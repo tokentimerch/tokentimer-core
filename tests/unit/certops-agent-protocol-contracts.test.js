@@ -500,6 +500,7 @@ describe("CertOps agent protocol contracts", () => {
       "revoke-trust",
       "adcs-preflight",
       "validate-deployment-destination",
+      "execute-deployment-destination",
       "observe-deployment-destination",
     ];
     assert.deepEqual(

@@ -68,6 +68,19 @@ describe("CertOps agent-protocol AJV parity (agent vs API)", () => {
       const unsafeResult = structuredClone(result);
       unsafeResult.body.deploymentDestinationValidation.validation.unexpected = true;
       assert.equal(validate(unsafeResult).valid, false);
+      const bounded = structuredClone(result);
+      const allowed = bounded.body.deploymentDestinationValidation.validation;
+      allowed.permittedEffects = [
+        "upload-certificate", "upload-key", "upload-chain",
+        "import-certificate", "import-key", "import-chain",
+        "create-transaction", "queue-profile-binding", "submit-transaction", "save-all-partitions",
+      ];
+      assert.equal(validate(bounded).valid, true);
+      allowed.permittedEffects.push("restore-prior-certificate");
+      assert.equal(validate(bounded).valid, false);
+      allowed.permittedEffects.pop();
+      allowed.permittedEffects[0] = allowed.permittedEffects[1];
+      assert.equal(validate(bounded).valid, false);
     }
   });
 
@@ -96,7 +109,7 @@ describe("CertOps agent-protocol AJV parity (agent vs API)", () => {
     }
   });
 
-  it("keeps destination execution off claim polls and pairs each preview receipt with its outcome", () => {
+  it("admits the destination execution claim action and pairs each execution receipt with its outcome", () => {
     const claim = FIXTURES.find(({ id }) => id === "claim-valid").message;
     const result = FIXTURES.find(({ id }) => id === "result-succeeded-valid").message;
     for (const validate of [validateAgentSide, validateApiSide]) {
@@ -105,7 +118,7 @@ describe("CertOps agent-protocol AJV parity (agent vs API)", () => {
       } }).valid, true);
       assert.equal(validate({ ...claim, body: { ...claim.body,
         supportedActions: [...claim.body.supportedActions, "execute-deployment-destination"],
-      } }).valid, false);
+      } }).valid, true);
       const confirmed = {
         state: "confirmed", verifiedFingerprintSha256: "a".repeat(64),
         verifiedServiceRefs: ["portal"], verificationSha256: "b".repeat(64),

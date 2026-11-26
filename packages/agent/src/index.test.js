@@ -17,6 +17,7 @@ const { EventEmitter } = require("node:events");
 
 const {
   handleClaimedJob,
+  runAgent,
   completedJobLeaseLossOutcome,
   UNVERIFIED_JOB_ID_PLACEHOLDER,
   buildExecutionContext,
@@ -94,6 +95,20 @@ it("preserves recovery after a completed AD CS or ACME store job loses its lease
   assert.strictEqual(completedJobLeaseLossOutcome({ action: "renew", target: { type: "windows-cert-store" } }, { status: "dry_run_complete" }, abort), abort);
   assert.strictEqual(completedJobLeaseLossOutcome({ action: "renew", target: { type: "windows-iis" } }, { status: "succeeded" }, abort), abort);
 });
+it("keeps a completed appliance job uncertain when its result loses the lease", () => {
+  const job = { action: "execute-deployment-destination" };
+  const abort = { status: "blocked", errorMessage: "lease lost" };
+  const outcome = {
+    status: "succeeded",
+    deploymentDestinationExecutionReceipt: { outcome: { state: "confirmed" } },
+  };
+  assert.deepEqual(completedJobLeaseLossOutcome(job, outcome, abort), {
+    status: "orphaned_unknown_effect",
+    errorMessage: "destination_execution_unknown_effect",
+  });
+  assert.strictEqual(completedJobLeaseLossOutcome(job, { status: "blocked" }, abort), abort);
+});
+
 const {
   markSideEffectReached,
   recordWindowsCngContainer,
@@ -805,6 +820,13 @@ describe("runWindowsDiscoveryScan", () => {
   });
 });
 
+it("refuses invalid destination receipt authority before agent startup", async () => {
+  await assert.rejects(runAgent([], { authorizeDestinationValidationReceipt: true }), {
+    name: "TypeError",
+    message: "Invalid destination validation receipt authority",
+  });
+});
+
 describe("registerIfNeeded", () => {
   let dir;
 
@@ -1208,6 +1230,48 @@ describe("observe-only claim policy (B3)", () => {
     // and capability-freshness gate are otherwise fully wired up.
     assert.ok(EXECUTABLE_JOB_ACTIONS.includes("distribute-trust"));
     assert.ok(EXECUTABLE_JOB_ACTIONS.includes("revoke-trust"));
+  });
+
+  it("advertises a composed appliance writer only with protected state in live mode", (t) => {
+    const { registerDeploymentDestinations } = require("./deployment-destinations");
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-destinations-"));
+    t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+    const registry = registerDeploymentDestinations([{
+      version: 1, destinationKind: "fixture-destination",
+      validate() {}, prepareExecution() {}, authorizeExecution() {}, execute() {},
+    }]);
+    const context = {
+      enabled: true,
+      execution: { dryRun: false },
+      deploymentDestinationRegistry: registry,
+      deploymentDestinationStateDir: fs.realpathSync(stateDir),
+    };
+    const action = "execute-deployment-destination";
+    assert.equal(resolveClaimSupportedActions(context).includes(action), process.platform === "linux");
+    assert(!resolveClaimSupportedActions({ ...context, execution: { dryRun: true } }).includes(action));
+    assert(!resolveClaimSupportedActions({ ...context, deploymentDestinationStateDir: null }).includes(action));
+    assert(!resolveClaimSupportedActions({ ...context, deploymentDestinationRegistry: registerDeploymentDestinations([]) }).includes(action));
+  });
+
+  it("rejects an unbranded Windows appliance ledger even when the registered adapter can write", {
+    skip: process.platform !== "win32",
+  }, () => {
+    const { registerDeploymentDestinations } = require("./deployment-destinations");
+    const action = "execute-deployment-destination";
+    let probeCalls = 0;
+    const registry = registerDeploymentDestinations([{
+      version: 1, destinationKind: "fixture-destination",
+      validate() {}, prepareExecution() {}, authorizeExecution() {}, execute() {},
+    }], {
+      windowsLedger: { probe() { probeCalls += 1; return true; } },
+    });
+    assert(!resolveClaimSupportedActions({
+      enabled: true,
+      execution: { dryRun: false },
+      deploymentDestinationRegistry: registry,
+      deploymentDestinationStateDir: path.join(os.tmpdir(), "tt-destination-state"),
+    }).includes(action));
+    assert.equal(probeCalls, 0);
   });
 
   it("never polls the claim endpoint when observe-only", () => {
@@ -7102,7 +7166,7 @@ describe("signed deployment destination lifecycle", () => {
   }
 
   function setup({
-    validate, authorizeExecution, prepareExecution, authorizeObservation, observe, dryRun = true,
+    validate, authorizeExecution, prepareExecution, execute, authorizeObservation, observe, dryRun = true,
     targetSelectors = ["portal-1"], client = createRecordingClient(),
   } = {}) {
     const outboxDir = path.join(workDir, "outbox");
@@ -7125,7 +7189,7 @@ describe("signed deployment destination lifecycle", () => {
       deploymentDestinations: validate
         ? [{
           version: 1, destinationKind: "test-appliance", validate, authorizeExecution, prepareExecution,
-          authorizeObservation, observe,
+          execute, authorizeObservation, observe,
         }]
         : [],
     });
@@ -7511,6 +7575,50 @@ describe("signed deployment destination lifecycle", () => {
     const readOnly = signValidationJob({ nonce: "ownership-read-only-nonce-001" });
     assert.equal((await next.run(readOnly)).status, "succeeded");
     assert.equal(fs.readFileSync(marker, "utf8"), markerAtFirstDelivery);
+  });
+
+  it("persists a receipt through the signed appliance writer path and replays delivery only", {
+    skip: process.platform !== "linux",
+  }, async () => {
+    const { createDeploymentDestinationExecutionIntent, hasMatchingDeploymentDestinationExecutionReceipt } =
+      require("../../contracts/certops/deployment-destination.cjs");
+    const domain = "1".repeat(64);
+    const job = signOwnedExecutionJob(domain);
+    const intent = createDeploymentDestinationExecutionIntent(job);
+    let applied = 0;
+    const { run, outboxDir, client, executionContext } = setup({
+      dryRun: false,
+      validate: () => validation,
+      authorizeExecution: () => true,
+      prepareExecution: () => ({
+        validation: { ...validation, mutationDomainSha256: domain }, mutationDomainSha256: domain,
+      }),
+      async execute({ runEffect }) {
+        await runEffect("replace-certificate", () => {
+          assert(hasUnresolvedJournalForJob(workDir, job.jobId));
+          applied += 1;
+        });
+        return {
+          state: "confirmed",
+          verifiedFingerprintSha256: destination.fingerprintSha256,
+          verifiedServiceRefs: validation.affectedServiceRefs,
+          verificationSha256: "8".repeat(64),
+        };
+      },
+    });
+    assert(resolveClaimSupportedActions(executionContext).includes(job.action));
+    const report = client.reportResult;
+    client.reportResult = async () => { throw new Error("delivery unavailable"); };
+    const result = await run(job);
+    assert.equal(result.status, "succeeded");
+    const [entry] = listOutboxEntries(outboxDir);
+    assert.equal(entry.result.claimId, job.claimId);
+    assert(hasMatchingDeploymentDestinationExecutionReceipt(job, intent, entry.result.deploymentDestinationExecutionReceipt));
+    client.reportResult = report;
+    await drainOutbox(outboxDir, client);
+    assert.deepEqual(client.calls.reportResult, [entry.result]);
+    assert.deepEqual(listOutboxEntries(outboxDir), []);
+    assert.equal(applied, 1);
   });
 
   for (const state of ["confirmed", "unknown"]) {

@@ -10,6 +10,8 @@ const {
   isDeploymentDestinationAction: isDestinationOperation,
   hashDeploymentDestinationValidation,
   createDeploymentDestinationOperation,
+  createDeploymentDestinationExecutionIntent,
+  hasMatchingDeploymentDestinationExecutionReceipt,
   hasMatchingDeploymentDestinationOperation,
 } = require("../../../../packages/contracts/certops/deployment-destination.cjs");
 const {
@@ -203,10 +205,71 @@ function verifyReceipt({ jobId, claimId, workspaceId, agentId, scope, receipt })
       }, receipt.validation)) throw destinationError(INVALID_RECEIPT);
 }
 
+async function checkExecutionResult({ client, policy, agent, job, body, jobStatus }) {
+  if (job.operation !== EXECUTE || typeof policy?.verifyExecutionReceipt !== "function") {
+    throw destinationError();
+  }
+
+  const receipt = body.deploymentDestinationExecutionReceipt ?? null;
+  const reportedReceipt = Object.hasOwn(body, "deploymentDestinationExecutionReceipt");
+  const dispatch = job.result_metadata?.deploymentDestinationDispatch;
+  const active = job.status === "claimed" || job.status === "running";
+  const expectedStatus = receipt?.outcome?.state === "confirmed" ? "succeeded" : "orphaned_unknown_effect";
+  const mixedOutput = ["trustResult", "enrollmentResult", "preflightResult", "publicationReceipt",
+    "publicationCertificatePem", "deploymentReceipt", "cleanupReceipt", "reconciliationReceipt",
+    "keyRotated", "deploymentDestinationValidation", "deploymentDestinationObservationReceipt"]
+    .some((field) => body[field] != null);
+  if (job.mode !== "real" || !agent.agentId || !validScope(job.payload?.deploymentDestination) ||
+      !validExecution(job.payload?.deploymentDestinationExecution) || typeof body.nonce !== "string" ||
+      (active && job.lease_live !== true) || (reportedReceipt && (!receipt || containsSecret(receipt))) ||
+      mixedOutput || jobStatus !== expectedStatus) {
+    throw destinationError(INVALID_RECEIPT);
+  }
+
+  assertSignedDestinationAuthority(job);
+  const claim = {
+    ...deploymentOperationJob(agent, job), action: EXECUTE, mode: job.mode,
+    attemptId: String(job.claim_id), nonce: body.nonce,
+    deploymentDestinationOperation: dispatch.operation,
+  };
+  const scope = claim.deploymentDestination;
+  if (dispatch.bindingSha256 !== claimBinding({ ...claim, operation: EXECUTE, scope }) ||
+      !hasMatchingDeploymentDestinationOperation(claim)) throw destinationError(INVALID_RECEIPT);
+  await assertRecordedDestinationOperation({ client, agent, job, operation: dispatch.operation });
+
+  const intent = createDeploymentDestinationExecutionIntent(claim);
+  if (!intent || (receipt !== null && !hasMatchingDeploymentDestinationExecutionReceipt(claim, intent, receipt))) {
+    throw destinationError(INVALID_RECEIPT);
+  }
+
+  if (active) {
+    const verified = await policy.verifyExecutionReceipt({
+      client, workspaceId: agent.workspaceId, agentRowId: agent.id, agentId: agent.agentId,
+      jobId: claim.jobId, claimId: claim.claimId, jobStatus, intent: Object.freeze(intent),
+      scope: Object.freeze(structuredClone(scope)), receipt: structuredClone(receipt),
+    });
+    if (verified !== true) throw destinationError(INVALID_RECEIPT);
+  } else {
+    const committed = job.result_metadata?.deploymentDestinationExecution;
+    if (job.status !== jobStatus || !Object.hasOwn(committed ?? {}, "receipt") ||
+        hashPublic(committed.receipt) !== hashPublic(receipt)) {
+      throw destinationError(INVALID_RECEIPT);
+    }
+  }
+
+  return {
+    deploymentDestinationDispatch: dispatch,
+    deploymentDestinationExecution: {
+      version: 1, agentId: claim.agentId, claimId: claim.claimId, receipt: structuredClone(receipt),
+    },
+  };
+}
 async function checkDestinationResult({ client, policy, agent, job, body, jobStatus }) {
-  // Execution receipts have a preview wire shape. Ingestion stays closed
-  // until native mutation and qualified evidence verification are available.
-  if (Object.hasOwn(body, "deploymentDestinationExecutionReceipt")) throw destinationError();
+  if (Object.hasOwn(body, "deploymentDestinationExecutionReceipt") ||
+      (job.operation === EXECUTE && jobStatus === "orphaned_unknown_effect" &&
+        typeof policy?.verifyExecutionReceipt === "function")) {
+    return checkExecutionResult({ client, policy, agent, job, body, jobStatus });
+  }
   const validationReceipt = body.deploymentDestinationValidation ?? null;
   const observationReceipt = body.deploymentDestinationObservationReceipt ?? null;
   if (!isDestinationOperation(job.operation)) {
@@ -220,8 +283,8 @@ async function checkDestinationResult({ client, policy, agent, job, body, jobSta
   const receiptField = observing ? "deploymentDestinationObservation" : "deploymentDestinationValidation";
   const active = job.status === "claimed" || job.status === "running";
   const expectsReceipt = job.operation !== EXECUTE && jobStatus === "succeeded";
-  // Execution is preflight-only. Neither a mutation nor an unknown effect is
-  // reportable through the read-only result contract.
+  // Success and uncertain effects from a writer use the execution result path.
+  // This path still accepts safe closed execution statuses without a receipt.
   const allowedStatus = expectsReceipt || ["failed", "blocked", "rejected"].includes(jobStatus);
   const mixedOutput = (observing ? validationReceipt !== null : observationReceipt !== null) ||
     ["trustResult", "enrollmentResult", "preflightResult", "publicationReceipt",
@@ -385,7 +448,8 @@ async function prepareDestinationJob(options, workspaceId, operation) {
     });
     if (accepted.agentId !== agent.agentId) throw destinationError();
     requireValidatedMutationDomain(accepted);
-    if (accepted.execution.receipt.validation.permittedEffects.length === 0) throw destinationError();
+    if (accepted.execution.receipt.validation.permittedEffects.length === 0 ||
+        typeof policy.verifyExecutionReceipt !== "function") throw destinationError();
     payload.deploymentDestination = accepted.scope;
     payload.deploymentDestinationExecution = accepted.execution;
   }

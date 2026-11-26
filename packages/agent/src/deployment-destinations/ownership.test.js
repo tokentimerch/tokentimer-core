@@ -7,7 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { execFile, spawnSync } = require("node:child_process");
 const { promisify } = require("node:util");
-const { holdDestinationOwnership } = require("./ownership");
+const { hasProtectedDeploymentDestinationState, holdDestinationOwnership } = require("./ownership");
 
 const directory = "deployment-destination-ownership";
 const linuxOnly = { skip: process.platform !== "linux" };
@@ -36,10 +36,26 @@ test("destination hold storage is unavailable off Linux and leaves state untouch
   skip: process.platform === "linux",
 }, (t) => {
   const stateDir = stateDirectory(t);
+  assert.equal(hasProtectedDeploymentDestinationState(stateDir), false);
   assert.throws(() => holdDestinationOwnership({ ...initial, stateDir }), {
     code: "destination_execution_ownership_unavailable",
   });
   assert.deepEqual(fs.readdirSync(stateDir), []);
+});
+
+test("writer readiness checks the canonical private state root without creating records", linuxOnly, (t) => {
+  const stateDir = stateDirectory(t);
+  const nested = path.join(stateDir, "private");
+  const alias = path.join(stateDir, "alias");
+  assert.equal(hasProtectedDeploymentDestinationState(nested), false);
+  fs.mkdirSync(nested, { mode: 0o700 });
+  fs.symlinkSync(nested, alias);
+  assert.equal(hasProtectedDeploymentDestinationState(nested), true);
+  assert.equal(hasProtectedDeploymentDestinationState(alias), false);
+  assert.equal(hasProtectedDeploymentDestinationState(nested + "/"), false);
+  fs.chmodSync(nested, 0o755);
+  assert.equal(hasProtectedDeploymentDestinationState(nested), false);
+  assert.deepEqual(fs.readdirSync(nested), []);
 });
 
 test("holds ownership across jobs and claims for a workspace's canonical mutation domain", linuxOnly, (t) => {

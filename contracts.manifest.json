@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "aa0a7ed3cc4573ee877dc0dd1917261ae49be4683ec3eaffa76cf75221595b24"
+          "sha256": "af4c89d2ce5fcdaa3c7ce144e9677fa27328d5251bf377129f8f2776fb69b5bf"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "aa0a7ed3cc4573ee877dc0dd1917261ae49be4683ec3eaffa76cf75221595b24"
+          "sha256": "af4c89d2ce5fcdaa3c7ce144e9677fa27328d5251bf377129f8f2776fb69b5bf"
         },
         {
           "id": "auth-route-compat-contract",
@@ -253,14 +253,14 @@
           "kind": "schema",
           "path": "packages/contracts/certops/agent-protocol.schema.json",
           "status": "existing",
-          "sha256": "f7eef964e789cfd384cdd86ce13b10cb8887d2202070a55e12636b42f66663c7"
+          "sha256": "af1af5aa97b358b55454eea293c481d3fddee5e99492e9e0cfbeb4492c3b6505"
         },
         {
           "id": "certops-deployment-destination-schema",
           "kind": "schema",
           "path": "packages/contracts/certops/deployment-destination.schema.json",
           "status": "existing",
-          "sha256": "ae05de41767e49776d484aeb9cbbfaf3a2461df98ecfb9b1d31b4e713919ba76"
+          "sha256": "81bbb1d6158696ea953443e3ae43b21b2c31f9b7e085c04dff2869923db08d81"
         },
         {
           "id": "certops-deployment-destination-job-payload-schema",

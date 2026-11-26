@@ -538,10 +538,14 @@ function resolveClaimSupportedActions(executionContext) {
       ? Object.freeze([...EXECUTABLE_JOB_ACTIONS, "adcs-installation-proof"])
       : EXECUTABLE_JOB_ACTIONS;
     const { deploymentDestinationRegistry: destinations } = executionContext;
-    if (!destinations?.hasValidators && !destinations?.hasObservers) return actions;
+    const canExecuteDestination = destinations?.hasWriters &&
+      executionContext.execution?.dryRun === false &&
+      destinations.hasProtectedState(executionContext.deploymentDestinationStateDir);
+    if (!destinations?.hasValidators && !destinations?.hasObservers && !canExecuteDestination) return actions;
     return Object.freeze([
       ...actions,
       ...(destinations.hasValidators ? [VALIDATE_DEPLOYMENT_DESTINATION] : []),
+      ...(canExecuteDestination ? [EXECUTE_DEPLOYMENT_DESTINATION] : []),
       ...(destinations.hasObservers ? [OBSERVE_DEPLOYMENT_DESTINATION] : []),
     ]);
   }
@@ -1643,6 +1647,10 @@ async function reportStepEvidence(client, jobId, items, claimId = null) {
 }
 
 function completedJobLeaseLossOutcome(job, outcome, heartbeatAbort) {
+  if (outcome?.status === "succeeded" && job?.action === EXECUTE_DEPLOYMENT_DESTINATION &&
+      outcome.deploymentDestinationExecutionReceipt?.outcome?.state === "confirmed") {
+    return { status: "orphaned_unknown_effect", errorMessage: "destination_execution_unknown_effect" };
+  }
   if (outcome?.status === "succeeded" && job?.target?.type === "windows-cert-store" &&
       ["renew", "continue-enrollment"].includes(job?.action)) {
     return { status: "orphaned_unknown_effect", keyRotated: null,
@@ -2316,6 +2324,9 @@ async function handleSignedJob({
         ...(outcome.deploymentDestinationObservationReceipt
           ? { deploymentDestinationObservationReceipt: outcome.deploymentDestinationObservationReceipt }
           : {}),
+        ...(outcome.deploymentDestinationExecutionReceipt
+          ? { deploymentDestinationExecutionReceipt: outcome.deploymentDestinationExecutionReceipt }
+          : {}),
         // ADR-0014: awaiting_issuer (and other AD CS outcomes) carry enrollment
         // state; required by agent-protocol when status is awaiting_issuer.
         ...(outcome.enrollmentResult
@@ -2329,7 +2340,9 @@ async function handleSignedJob({
       log,
     });
 
-    if (stateDir && outcome && typeof outcome.status === "string") {
+    const destinationRecoveryPending = job.action === EXECUTE_DEPLOYMENT_DESTINATION &&
+      outcome?.status !== "succeeded";
+    if (stateDir && outcome && typeof outcome.status === "string" && !destinationRecoveryPending) {
       try {
         clearJournalOnTerminal({
           stateDir,
@@ -2472,7 +2485,7 @@ async function handleObserveOnlyJob({
  */
 function stepForAction(action) {
   if (action === "renew") return "acme";
-  if (action === "deploy") return "deploy";
+  if (action === "deploy" || action === EXECUTE_DEPLOYMENT_DESTINATION) return "deploy";
   if (action === "reload") return "reload";
   if (action === "distribute-trust" || action === "revoke-trust") return "trust";
   return "other";
@@ -2568,7 +2581,10 @@ async function executeJob({
     };
     if (action === VALIDATE_DEPLOYMENT_DESTINATION) return validateDeploymentDestination(destinationJob);
     if (action === OBSERVE_DEPLOYMENT_DESTINATION) return observeDeploymentDestination(destinationJob);
-    return preflightDeploymentDestinationExecution({ ...destinationJob, dryRun: execution.dryRun });
+    return preflightDeploymentDestinationExecution({
+      ...destinationJob, dryRun: execution.dryRun,
+      markMutation: journalCtx ? markMutation : undefined,
+    });
   }
 
   if (action === "adcs-preflight") {
@@ -7380,7 +7396,7 @@ function createCandidateAgentId(hostname = os.hostname(), pid = process.pid) {
  */
 function buildExecutionContext({
   config, acmeExecFileImpl, windowsExecFileImpl, windowsConnectImpl, windowsKeySurvivorHelperPath,
-  deploymentDestinations = [], deploymentDestinationStateDir,
+  deploymentDestinations = [], deploymentDestinationStateDir, deploymentDestinationWindowsLedger,
 } = {}) {
   if (!config?.execution || config.execution.enabled !== true) {
     return null;
@@ -7423,7 +7439,9 @@ function buildExecutionContext({
     acmeAccounts: config.acmeAccounts || null,
     materialStores: config.materialStores || null,
     materialBindings: config.materialBindings || null,
-    deploymentDestinationRegistry: registerDeploymentDestinations(deploymentDestinations),
+    deploymentDestinationRegistry: registerDeploymentDestinations(deploymentDestinations, {
+      windowsLedger: deploymentDestinationWindowsLedger,
+    }),
     deploymentDestinationStateDir,
     acmeExecFileImpl,
     windowsExecFileImpl,
@@ -7444,18 +7462,26 @@ function buildExecutionContext({
  *
  * @param {string[]} _argv CLI arguments (none supported yet; configuration
  *   is via config.json and TOKENTIMER_AGENT_* env vars)
- * @param {{ signal?: AbortSignal }} [options] optional external abort
- *   signal, used by tests to stop the loops deterministically
+ * @param {object} [options] trusted runtime composition
+ * @param {AbortSignal} [options.signal] aborts the polling loops
+ * @param {Function} [options.authorizeDestinationValidationReceipt] rechecks
+ *   customer-local authority before sending or retrying a validation receipt
  * @returns {Promise<void>}
  */
-async function runAgent(_argv, { signal: externalSignal, deploymentDestinations } = {}) {
+async function runAgent(_argv, {
+  signal: externalSignal, deploymentDestinations, deploymentDestinationWindowsLedger,
+  authorizeDestinationValidationReceipt,
+} = {}) {
+  if (authorizeDestinationValidationReceipt !== undefined && typeof authorizeDestinationValidationReceipt !== "function") {
+    throw new TypeError("Invalid destination validation receipt authority");
+  }
   const configDir = resolveConfigDir();
   const config = loadAgentConfig({ configDir });
 
   // Execution context (null in bootstrap/observe-only mode). Built before
   // any network call so a corrupted replay store fails startup immediately.
   const executionContext = buildExecutionContext({
-    config, deploymentDestinations, deploymentDestinationStateDir: configDir,
+    config, deploymentDestinations, deploymentDestinationStateDir: configDir, deploymentDestinationWindowsLedger,
   });
   const canRunWindowsMaintenance =
     process.platform === "win32" && executionContext?.execution.dryRun === false;
@@ -7543,6 +7569,7 @@ async function runAgent(_argv, { signal: externalSignal, deploymentDestinations 
       allowInsecureLocalHttp: config.allowInsecureLocalHttp,
       onServerDate,
       sequenceAllocator,
+      authorizeDestinationValidationReceipt,
     });
 
   // For a not-yet-registered agent the envelope needs a client-generated

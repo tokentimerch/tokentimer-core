@@ -441,6 +441,7 @@
               "cleanup-from-store",
               "reconcile-from-store",
               "validate-deployment-destination",
+              "execute-deployment-destination",
               "observe-deployment-destination"
             ]
           },
@@ -2008,7 +2009,7 @@
         },
         "permittedEffects": {
           "type": "array",
-          "maxItems": 8,
+          "maxItems": 10,
           "uniqueItems": true,
           "items": {
             "type": "string",

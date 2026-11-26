@@ -9,6 +9,7 @@ const { EXECUTE, VALIDATE, OBSERVE, assertDestinationObservationSource, prepareD
   checkDestinationResult, loadDestinationValidation } =
   require("../../apps/api/services/certops/deploymentDestinations");
 const { hashDeploymentDestinationValidation, hasMatchingDeploymentDestinationOperation,
+  createDeploymentDestinationExecutionIntent, bindDeploymentDestinationExecutionReceipt,
   createDeploymentDestinationOperation, hashDeploymentDestinationObservation } = require("../../packages/contracts/certops/deployment-destination.cjs");
 
 const workspaceId = "00000000-0000-4000-8000-000000000001";
@@ -55,7 +56,10 @@ function fixtures({ includeMutationDomain = true } = {}) {
     options: {
       client, workspaceId, requestedByUserId: requesterId, transactionOwned: true, assignedAgentId,
       destinationValidationJobId: validationJobId,
-      deploymentDestinationPolicy: { authorize(context) { checks.push(context); return true; } },
+      deploymentDestinationPolicy: {
+        authorize(context) { checks.push(context); return true; },
+        verifyExecutionReceipt: () => true,
+      },
     },
   };
 }
@@ -98,7 +102,8 @@ test("execution ignores no authority fields and refuses token callers, caller su
     { payload: { deploymentDestination: scope } },
     { requestedByApiTokenId: "token-id" },
     { status: "pending" },
-    { deploymentDestinationPolicy: { authorize: () => false } },
+    { deploymentDestinationPolicy: { authorize: () => true } },
+    { deploymentDestinationPolicy: { authorize: () => false, verifyExecutionReceipt: () => true } },
   ]) await assert.rejects(prepareDestinationJob({ ...options, ...override }, workspaceId, EXECUTE), unavailable);
 });
 
@@ -266,6 +271,65 @@ test("reserves one canonical mutation domain across jobs, claims, aliases, agent
   await assert.rejects(checkDestinationResult({
     client, agent, job: claimed, policy: resultPolicy, body: { nonce }, jobStatus: "succeeded",
   }), { code: "CERTOPS_DESTINATION_VALIDATION_RECEIPT_INVALID" });
+  const dispatchJob = { ...signedJob, attemptId: claimId, mode: "real", nonce };
+  const intent = createDeploymentDestinationExecutionIntent(dispatchJob);
+  assert.ok(intent);
+  const confirmed = bindDeploymentDestinationExecutionReceipt(dispatchJob, intent, {
+    state: "confirmed", verifiedFingerprintSha256: scope.fingerprintSha256,
+    verificationSha256: "f".repeat(64), verifiedServiceRefs: validation.affectedServiceRefs,
+  });
+  const unknown = bindDeploymentDestinationExecutionReceipt(dispatchJob, intent, { state: "unknown" });
+  assert.ok(confirmed && unknown);
+
+  const resultCheck = { client, agent, job: claimed,
+    body: { nonce, deploymentDestinationExecutionReceipt: confirmed }, jobStatus: "succeeded" };
+  await assert.rejects(checkDestinationResult({ ...resultCheck, policy: resultPolicy }), unavailable);
+  const invalid = { code: "CERTOPS_DESTINATION_VALIDATION_RECEIPT_INVALID" };
+  let verified = 0;
+  const writerPolicy = { verifyExecutionReceipt() { return false; } };
+  await assert.rejects(checkDestinationResult({ ...resultCheck, policy: writerPolicy }), invalid);
+  writerPolicy.verifyExecutionReceipt = ({ intent: verifiedIntent, receipt, scope: verifiedScope }) => {
+    verified += 1;
+    assert.deepEqual(verifiedIntent, intent);
+    assert.equal(Object.isFrozen(verifiedIntent), true);
+    assert.deepEqual(verifiedScope, scope);
+    assert.equal(Object.isFrozen(verifiedScope), true);
+    assert.ok(receipt.bindingSha256 === confirmed.bindingSha256 || receipt.bindingSha256 === unknown.bindingSha256);
+    return true;
+  };
+  await assert.rejects(checkDestinationResult({
+    ...resultCheck, policy: writerPolicy, jobStatus: "orphaned_unknown_effect",
+  }), invalid);
+  await assert.rejects(checkDestinationResult({
+    ...resultCheck, policy: writerPolicy, body: {
+      nonce, deploymentDestinationExecutionReceipt: { ...confirmed, bindingSha256: "c".repeat(64) },
+    },
+  }), invalid);
+  assert.equal(verified, 0);
+  const executionResult = await checkDestinationResult({ ...resultCheck, policy: writerPolicy });
+  assert.deepEqual(executionResult.deploymentDestinationExecution, {
+    version: 1, agentId: wireAgentId, claimId, receipt: confirmed,
+  });
+  await checkDestinationResult({ ...resultCheck, policy: writerPolicy,
+    job: { ...claimed, status: "succeeded", result_metadata: executionResult },
+  });
+  assert.equal(verified, 1);
+  const interrupted = await checkDestinationResult({
+    ...resultCheck, policy: writerPolicy, jobStatus: "orphaned_unknown_effect",
+    body: { nonce, deploymentDestinationExecutionReceipt: unknown },
+  });
+  assert.deepEqual(interrupted.deploymentDestinationExecution.receipt, unknown);
+  assert.equal(verified, 2);
+  const receiptUnavailable = await checkDestinationResult({
+    ...resultCheck, jobStatus: "orphaned_unknown_effect", body: { nonce },
+    policy: { verifyExecutionReceipt({ jobStatus, intent: recordedIntent, receipt }) {
+      assert.equal(jobStatus, "orphaned_unknown_effect");
+      assert.deepEqual(recordedIntent, intent);
+      return receipt === null;
+    } },
+  });
+  assert.equal(receiptUnavailable.deploymentDestinationExecution.receipt, null);
+  assert.equal(holds.size, 1);
   holds.delete(domain);
   await assert.rejects(assertDestinationOperationLease({ client, agent, job: claimed, policy }), unavailable);
   await assert.rejects(checkDestinationResult({

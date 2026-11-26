@@ -85,7 +85,7 @@
         },
         "permittedEffects": {
           "type": "array",
-          "maxItems": 8,
+          "maxItems": 10,
           "uniqueItems": true,
           "items": {
             "type": "string",

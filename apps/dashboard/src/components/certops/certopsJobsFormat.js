@@ -46,6 +46,9 @@ const JOB_OPERATION_LABELS = {
   'adcs-preflight': 'AD CS preflight',
   'adcs-installation-proof': 'Verify AD CS installation',
   'reconcile-from-store': 'Read-only deployment reconciliation',
+  'validate-deployment-destination': 'Validate appliance destination',
+  'execute-deployment-destination': 'Distribute certificate to appliance',
+  'observe-deployment-destination': 'Observe appliance destination',
 };
 
 const EVENT_TYPE_LABELS = {

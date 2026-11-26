@@ -59,6 +59,55 @@ beforeEach(() => {
   listTrustAnchorsMock.mockResolvedValue({ items: [] });
 });
 
+describe('JobExecutionSummary appliance distribution', () => {
+  const fingerprint = 'a'.repeat(64);
+  const confirmed = {
+    operation: 'execute-deployment-destination',
+    status: 'succeeded',
+    resultMetadata: {
+      deploymentDestinationExecution: {
+        version: 1,
+        claimId: 'lease-credential',
+        receipt: {
+          version: 1,
+          outcome: {
+            state: 'confirmed',
+            verifiedFingerprintSha256: fingerprint,
+            verifiedServiceRefs: ['device-portal', 'service-vip'],
+            verificationSha256: 'b'.repeat(64),
+          },
+        },
+      },
+    },
+  };
+
+  it('shows the served fingerprint and exact service references on a completed job', () => {
+    renderSummary(confirmed);
+    expect(screen.getByText('Served certificate verified')).toBeVisible();
+    expect(
+      screen.getByText('Verified services device-portal, service-vip')
+    ).toBeVisible();
+    expect(screen.getByText('Certificate SHA-256 fingerprint')).toBeVisible();
+    expect(screen.getByTitle(fingerprint)).toBeVisible();
+    expect(screen.queryByText('lease-credential')).toBeNull();
+  });
+
+  it('requires reconciliation on uncertain outcomes even without a receipt', () => {
+    renderSummary({
+      ...confirmed,
+      status: 'orphaned_unknown_effect',
+      resultMetadata: {},
+    });
+    expect(screen.getByText(/The appliance may have changed/)).toBeVisible();
+    expect(screen.queryByText('Served certificate verified')).toBeNull();
+  });
+
+  it('does not show served proof based on a succeeded status alone', () => {
+    renderSummary({ ...confirmed, resultMetadata: {} });
+    expect(screen.queryByText('Served certificate verified')).toBeNull();
+  });
+});
+
 describe('JobExecutionSummary trust-anchor links', () => {
   const trustJob = {
     subjectType: 'trust_anchor',
