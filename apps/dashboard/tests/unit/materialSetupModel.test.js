@@ -35,6 +35,35 @@ describe('material onboarding evidence and planner', () => {
       'Enable the required execution operation locally, then restart/check in.'
     );
   });
+  it('requires a separately qualified Windows issuer, acme.sh profile, and OpenBao', () => {
+    const linuxIssuer =
+      materialContext('openbao-kv2').summary.certops.agents.items[0];
+    const windowsIssuer = {
+      ...linuxIssuer,
+      platform: 'win32',
+      commandProfiles: ['acme-windows'],
+    };
+    const capability = 'windows-openbao-publication-v1';
+    expect(agentRequirements(windowsIssuer, 'openbao-kv2')).toContain(
+      `Missing capability: ${capability}`
+    );
+    const qualified = {
+      ...windowsIssuer,
+      declaredCapabilities: [...windowsIssuer.declaredCapabilities, capability],
+    };
+    expect(agentRequirements(qualified, 'openbao-kv2')).toEqual([]);
+    expect(agentRequirements(qualified, 'vault-kv2')).toContain(
+      'Choose OpenBao KV v2 for a Windows issuer.'
+    );
+    expect(
+      agentRequirements(
+        { ...qualified, commandProfiles: ['certbot'] },
+        'openbao-kv2'
+      )
+    ).toContain(
+      'Register the acme-windows acme.sh command profile on the Windows issuer.'
+    );
+  });
   it('adds both steps to the existing goal and holds an observed completion until Continue', () => {
     expect(stepsForGoal('certops_vault')).toContain('certops_material_store');
     expect(stepsForGoal('certops_vault')).toContain('certops_consumers');

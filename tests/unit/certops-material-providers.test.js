@@ -146,3 +146,33 @@ test("dispatch requires fresh provider and Windows connector capabilities before
       }
     }
 });
+
+test("issue and renewal dispatch require Windows OpenBao publication qualification", () => {
+  const now = Date.now();
+  const windowsPublication = "windows-openbao-publication-v1";
+  const agent = { id, status: "active", platform: "win32", supportedOperations: ["renew"],
+    targetSelectors: ["example.com"], capabilitiesUpdatedAt: new Date(now).toISOString(),
+    declaredCapabilities: [...PROVIDERS.map(providerCapability), "certificate-publication-v1", "evidence-claim-binding-v1"],
+    dnsProviders: [], commandProfiles: [] };
+  const payload = { target: { type: "domain", reference: "example.com" }, keyMode: "vault-managed",
+    acmeKind: "acme.sh", publication: { type: "openbao-kv2" } };
+  function eligible(operation, jobPayload = payload, agentOverrides = {}) {
+    return evaluateAgentJobEligibility({ agent: { ...agent, ...agentOverrides },
+      job: { operation, assignedAgentId: id, payload: jobPayload },
+      compatibility: { compatibilityState: "compatible" }, now, env: {} });
+  }
+  const qualified = { declaredCapabilities: [...agent.declaredCapabilities, windowsPublication] };
+  for (const operation of ["issue", "renew"]) {
+    assert.equal(eligible(operation).reason, "material_capability_unavailable");
+    assert.equal(eligible(operation, payload, qualified).eligible, true);
+    assert.equal(eligible(operation, payload, { ...qualified, capabilitiesUpdatedAt: "2020-01-01T00:00:00.000Z" }).reason,
+      "material_capability_unavailable");
+    for (const unsupported of [
+      { publication: { type: "vault-kv2" } }, { publication: { type: "azure-key-vault" } },
+      { acmeKind: "certbot" }, { issuerKind: "adcs" }, { keyMode: "os-store-managed" },
+    ]) assert.equal(eligible(operation, { ...payload, ...unsupported }, qualified).reason, "material_capability_unavailable");
+    for (const provider of PROVIDERS) {
+      assert.equal(eligible(operation, { ...payload, publication: { type: provider } }, { platform: "linux" }).eligible, true);
+    }
+  }
+});
