@@ -88,6 +88,20 @@ func parseHostLaunch(args, env []string) ([]string, []string, error) {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == applianceLedgerCommand {
+		if runInstalledApplianceLedger(os.Stdin, os.Stdout) != nil {
+			fmt.Fprintln(os.Stderr, applianceLedgerUnavailable)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == applianceLedgerInitializeCommand {
+		if initializeInstalledApplianceLedger() != nil {
+			fmt.Fprintln(os.Stderr, applianceLedgerUnavailable)
+			os.Exit(1)
+		}
+		return
+	}
 	childArgs, env, err := parseHostLaunch(os.Args[1:], os.Environ())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tokentimer-agent-host: %v; usage: tokentimer-agent-host.exe [%s <origin>] <child-exe> [child-args...]\n", err, preparedServerFlag)

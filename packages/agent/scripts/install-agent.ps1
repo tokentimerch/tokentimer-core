@@ -93,6 +93,7 @@ $script:CaBundle = ""
 $script:DryRun = $false
 $script:Uninstall = $false
 $script:PrepareOnly = $false
+$script:EnableApplianceLedger = $false
 $script:WritePaths = New-Object System.Collections.Generic.List[string]
 $script:ReloadServices = New-Object System.Collections.Generic.List[string]
 $script:WritePathsFile = ""
@@ -722,6 +723,10 @@ Options:
                          production. Also writes allowInsecureLocalHttp=true
                          into config.json.
   --dry-run              Print every action without executing anything.
+  --enable-appliance-ledger
+                         Provision the protected machine ledger for a trusted
+                         appliance writer. Existing records survive repair,
+                         upgrade, uninstall and reinstall.
   --prepare-only         Prepare a disabled service from a verified package
                          and a protected, already enrolled state directory.
                          Requires no existing agent app or service.
@@ -805,6 +810,7 @@ function Parse-Arguments {
             '^--allow-insecure-local-http$' { $script:AllowInsecureLocalHttp = $true; $i += 1; continue }
             '^--dry-run$' { $script:DryRun = $true; $i += 1; continue }
             '^--prepare-only$' { $script:PrepareOnly = $true; $i += 1; continue }
+            '^--enable-appliance-ledger$' { $script:EnableApplianceLedger = $true; $i += 1; continue }
             '^--uninstall$' { $script:Uninstall = $true; $i += 1; continue }
             '^(-h|--help)$' { Show-Usage; exit 0 }
             default { Fail "unknown argument: $arg (see --help)" }
@@ -813,6 +819,9 @@ function Parse-Arguments {
 }
 
 Parse-Arguments -Arguments $args
+if ($script:EnableApplianceLedger -and ($script:Uninstall -or $script:PrepareOnly)) {
+    Fail "--enable-appliance-ledger requires an installation or upgrade"
+}
 if ($script:RequiresBundledRuntime -and $script:PrepareOnly) {
     Fail 'bundled package supports fresh installations only; --prepare-only requires the generic archive'
 }
@@ -2210,6 +2219,15 @@ if (-not $script:DryRun -and -not (Test-Path -LiteralPath $serviceHostExe)) {
         "service host binary not found at $serviceHostExe; the staged app dir looks incomplete " +
         "or was not built with 'pnpm run build:windows-service-host' before packaging"
     )
+}
+if ($script:EnableApplianceLedger) {
+    Invoke-Step "provision the protected Windows appliance ledger with the installed host" {
+        $null = Get-ProtectedPackageFingerprint -Directory $AppDir -Verify
+        & $serviceHostExe --initialize-appliance-ledger
+        if ($LASTEXITCODE -ne 0) {
+            Fail "the installed agent host could not provision the protected appliance ledger"
+        }
+    }
 }
 $binPath = Get-WindowsServiceBinPath -AppDirectory $AppDir -NodeExecutable $script:InstalledNodeExe -Architecture $arch `
     -CaOptions $script:NodeCaOptions -PreparedServerUrl $script:PreviousPreparedServerUrl

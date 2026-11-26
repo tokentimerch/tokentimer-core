@@ -1358,7 +1358,7 @@ describe("agentDispatch.claimJobs", () => {
     };
     const domain = "f".repeat(64);
 
-    for (const scenario of ["conflict", "signing-failure", "success"]) {
+    for (const scenario of ["no-verifier", "conflict", "signing-failure", "success"]) {
       let reserved;
       let claimed = false;
       const dbPool = createMockPool((sql, params) => {
@@ -1394,7 +1394,10 @@ describe("agentDispatch.claimJobs", () => {
         dbPool, agent, body: { supportedActions: [operation] }, env: { CERTOPS_AGENT_LOG_STORAGE_ENABLED: "false" },
         deps: {
           ...CLAIM_DEPS_BASE,
-          deploymentDestinationPolicy: { authorize: () => true, resolveMutationDomain: () => domain },
+          deploymentDestinationPolicy: {
+            authorize: () => true, resolveMutationDomain: () => domain,
+            verifyExecutionReceipt: scenario === "no-verifier" ? undefined : () => true,
+          },
           signJobForDispatch({ job }) {
             assert(claimed);
             assert.deepEqual(job.deploymentDestinationOperation, {
@@ -2857,7 +2860,7 @@ describe("agentDispatch.renewJobLease", () => {
         assert.equal(context.requestedByUserId, row.requested_by_user_id);
         assert.equal(context.approvedByUserId, row.approved_by_user_id ?? null);
         return true;
-      } } },
+      }, verifyExecutionReceipt: () => true } },
     });
     const denied = { code: "CERTOPS_DESTINATION_VALIDATION_UNAVAILABLE" };
     await assert.rejects(renew(), denied);
@@ -3276,11 +3279,13 @@ describe("agentDispatch.ingestResult", () => {
     assert.equal(policyChecks, 3);
   });
 
-  it("accepts only fail-closed preflight results with durable execution ownership, on first delivery and replay", async () => {
+  it("requires a composed verifier to commit a claim-bound destination write result", async () => {
     const { EXECUTE, INVALID_RECEIPT, UNAVAILABLE, persistSignedDestinationDispatch } =
       require("../../apps/api/services/certops/deploymentDestinations");
-    const { createDeploymentDestinationOperation, hashDeploymentDestinationValidation } =
-      require("../../packages/contracts/certops/deployment-destination.cjs");
+    const {
+      bindDeploymentDestinationExecutionReceipt, createDeploymentDestinationExecutionIntent,
+      createDeploymentDestinationOperation, hashDeploymentDestinationValidation,
+    } = require("../../packages/contracts/certops/deployment-destination.cjs");
     const { preflightDeploymentDestinationExecution, registerDeploymentDestinations } =
       require("../../packages/agent/src/deployment-destinations");
     const agent = agentFixture({
@@ -3347,6 +3352,8 @@ describe("agentDispatch.ingestResult", () => {
       operation: EXECUTE, mode: "real", status: "running", lease_live: true, assigned_agent_id: agent.id,
       payload: { deploymentDestination, deploymentDestinationExecution: job.deploymentDestinationExecution },
       result_metadata: { deploymentDestinationDispatch: dispatch },
+      approved_payload_hash: job.deploymentDestinationApproval.payloadSha256,
+      approved_canonical_intent_hash: job.deploymentDestinationApproval.intentSha256,
     });
     let row = liveClaim;
     let consumes = 0;
@@ -3366,10 +3373,10 @@ describe("agentDispatch.ingestResult", () => {
       }
       throw new Error(`unexpected query: ${sql}`);
     });
-    const report = (result) => ingestResult({
+    const report = (result, verifyExecutionReceipt) => ingestResult({
       dbPool, agent, body: resultBody({ nonce, errorMessage: null, ...result }),
       deps: {
-        deploymentDestinationPolicy: { authorize: () => true },
+        deploymentDestinationPolicy: { authorize: () => true, verifyExecutionReceipt },
         consumeNonce() {
           consumes += 1;
           return row.completed_at ? { consumed: false, code: "CERTOPS_NONCE_REPLAYED" } : { consumed: true };
@@ -3417,6 +3424,32 @@ describe("agentDispatch.ingestResult", () => {
     assert.equal(consumes, 6);
     assert.equal(writes, 3);
     assert.equal(dbPool.state.jobLogs.length, 3);
+
+    row = liveClaim;
+    const intent = createDeploymentDestinationExecutionIntent(signedJob);
+    const executionReceipt = bindDeploymentDestinationExecutionReceipt(signedJob, intent, confirmed);
+    assert.ok(executionReceipt);
+    const result = { status: "succeeded", deploymentDestinationExecutionReceipt: executionReceipt };
+    await assert.rejects(report(result, () => false), { code: INVALID_RECEIPT });
+    assert.equal(consumes, 6);
+    let verified = 0;
+    function verifyExecutionReceipt(context) {
+      verified += 1;
+      assert.deepEqual(context.intent, intent);
+      assert.deepEqual(context.scope, deploymentDestination);
+      assert.deepEqual(context.receipt, executionReceipt);
+      return true;
+    }
+    assert.equal((await report(result, verifyExecutionReceipt)).status, "succeeded");
+    assert.deepEqual(row.result_metadata.deploymentDestinationExecution, {
+      version: 1, agentId: agent.agentId, claimId: job.claimId, receipt: executionReceipt,
+    });
+    assert.equal((await report(result, verifyExecutionReceipt)).duplicate, true);
+    assert.equal(verified, 1);
+    assert.equal(consumes, 8);
+    assert.equal(writes, 4);
+    holdExists = false;
+    await assert.rejects(report(result, verifyExecutionReceipt), { code: UNAVAILABLE });
     assert.equal(dbPool.state.queries.filter(({ text }) => /^(?:INSERT INTO|UPDATE|DELETE FROM) certops_deployment_destination_operations/.test(text.trim())).length, 0);
   });
 

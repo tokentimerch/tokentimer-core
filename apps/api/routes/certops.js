@@ -338,14 +338,16 @@ function canViewClaimId(req) {
 function redactJobMetadataClaimIds(req, metadata) {
   if (!metadata || canViewClaimId(req)) return metadata;
   const { deploymentDestinationDispatch: dispatch, deploymentDestinationValidation: validation,
-    deploymentDestinationObservation: observation } = metadata;
-  if (!metadata.claimId && !dispatch?.operation?.ownerClaimId && !validation?.claimId && !observation?.claimId) {
+    deploymentDestinationObservation: observation, deploymentDestinationExecution: execution } = metadata;
+  if (!metadata.claimId && !dispatch?.operation?.ownerClaimId && !validation?.claimId &&
+      !observation?.claimId && !execution?.claimId) {
     return metadata;
   }
   const projected = { ...metadata };
   if (projected.claimId) projected.claimId = undefined;
   if (validation?.claimId) projected.deploymentDestinationValidation = { ...validation, claimId: undefined };
   if (observation?.claimId) projected.deploymentDestinationObservation = { ...observation, claimId: undefined };
+  if (execution?.claimId) projected.deploymentDestinationExecution = { ...execution, claimId: undefined };
   if (dispatch?.operation?.ownerClaimId) {
     projected.deploymentDestinationDispatch = {
       ...dispatch,

@@ -1033,9 +1033,11 @@ async function claimJobs({
     Number.isInteger(body.maxJobs) && body.maxJobs >= 1 && body.maxJobs <= 16
       ? body.maxJobs
       : 1;
+  const destinationPolicy = deps.deploymentDestinationPolicy;
   const supportedActions = Array.isArray(body.supportedActions)
     ? body.supportedActions.filter((action) => typeof action === "string" &&
-      (!isDestinationOperation(action) || typeof deps.deploymentDestinationPolicy?.authorize === "function"))
+      (!isDestinationOperation(action) || typeof destinationPolicy?.authorize === "function") &&
+      (action !== EXECUTE_DESTINATION || typeof destinationPolicy?.verifyExecutionReceipt === "function"))
     : [];
   const supportedDnsProviders = normalizeStringList(
     body.supportedDnsProviders,
@@ -2038,6 +2040,11 @@ async function assertDestinationDispatchAllowed(client, agent, job, policy, phas
     return;
   }
   if (job.operation !== EXECUTE_DESTINATION) return;
+  if (typeof policy?.verifyExecutionReceipt !== "function") {
+    throw Object.assign(new Error("Destination execution receipt verification is unavailable"), {
+      code: DESTINATION_UNAVAILABLE,
+    });
+  }
 
   const approval = {
     operation: job.operation,
@@ -2953,6 +2960,7 @@ async function ingestResult({
               subject_type, subject_id, error_code, completed_at, mode, result_metadata,
               source, payload, assigned_agent_id, management_period_id, certificate_identity_id,
               required_target_selector, requested_by_user_id, approved_by_user_id, enrollment_id, attempt_count,
+              approved_payload_hash, approved_canonical_intent_hash,
               (lease_expires_at > clock_timestamp()) AS lease_live
          FROM certificate_jobs
         WHERE id = $1

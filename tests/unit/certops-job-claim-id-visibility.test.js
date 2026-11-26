@@ -247,6 +247,17 @@ it("hides the destination owner claim on live and terminal job views below admin
   }
 });
 
+it("keeps served execution evidence visible without exposing its claim identity", () => {
+  const receipt = { version: 1, outcome: { state: "confirmed", verifiedFingerprintSha256: "a".repeat(64) } };
+  const execution = { version: 1, agentId: "agent-id", claimId: CLAIM_ID, receipt };
+  const detail = { resultMetadata: { deploymentDestinationExecution: execution } };
+  const view = redactClaimIdForNonAdmins({ authz: { workspaceRole: "viewer" } }, detail);
+  assert.deepEqual(JSON.parse(JSON.stringify(view.resultMetadata.deploymentDestinationExecution)), {
+    version: 1, agentId: "agent-id", receipt,
+  });
+  assert.equal(detail.resultMetadata.deploymentDestinationExecution.claimId, CLAIM_ID);
+});
+
 it("conceals historical observation claim IDs on viewer job details", () => {
   const detail = {
     payload: { deploymentDestinationObservation: { ownerClaimId: "source-claim", operationId: "source-operation" } },

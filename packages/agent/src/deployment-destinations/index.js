@@ -6,6 +6,8 @@ const {
   VALIDATE_DEPLOYMENT_DESTINATION,
   EXECUTE_DEPLOYMENT_DESTINATION,
   OBSERVE_DEPLOYMENT_DESTINATION,
+  bindDeploymentDestinationExecutionReceipt,
+  createDeploymentDestinationExecutionIntent,
   hashDeploymentDestinationObservation,
   hashDeploymentDestinationValidation,
   hasMatchingDeploymentDestinationReceipt,
@@ -18,9 +20,18 @@ const {
 } = require("../../vendor/contracts/deployment-destination-validator.generated.js");
 
 const { canonicalizeJobPayload } = require("../../vendor/contracts/canonical-json.cjs");
-const { holdDestinationOwnership, hasDestinationOwnership } = require("./ownership");
+const {
+  createInstalledWindowsApplianceLedger,
+  createWindowsApplianceLedger,
+  hasProtectedDeploymentDestinationState,
+  holdDestinationOwnership,
+  hasDestinationOwnership,
+  persistDestinationExecutionIntent,
+  readDestinationExecutionIntent,
+} = require("./ownership");
 
 const PREFLIGHT_TIMEOUT_MS = 30_000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
 const READ_LEASE_REUSE_MS = 1000;
 
 // Read-only adapter checks may share a recent controller confirmation. The
@@ -63,26 +74,29 @@ function createReadLeaseChecks(signal, renewLease, clockOffsetMs) {
     else assertCurrent();
   }
 
-  return { check, refresh };
+  return { assertCurrent, check, refresh };
 }
 
-function registerDeploymentDestinations(adapters) {
+function registerDeploymentDestinations(adapters, { windowsLedger } = {}) {
   const validators = new Map();
   const executionPreparers = new Map();
   const observers = new Map();
   for (const adapter of adapters) {
-    const { version, destinationKind, validate, authorizeExecution, prepareExecution, authorizeObservation, observe } = adapter;
+    const {
+      version, destinationKind, validate, authorizeExecution, prepareExecution, execute, authorizeObservation, observe,
+    } = adapter;
     if (version !== 1 || typeof destinationKind !== "string" ||
         !/^[a-z][a-z0-9-]{0,63}$/.test(destinationKind) ||
         typeof validate !== "function" || validators.has(destinationKind)) {
       throw new Error("Invalid deployment destination adapter registration");
     }
     validators.set(destinationKind, validate);
-    if (authorizeExecution !== undefined || prepareExecution !== undefined) {
-      if (typeof authorizeExecution !== "function" || typeof prepareExecution !== "function") {
+    if (authorizeExecution !== undefined || prepareExecution !== undefined || execute !== undefined) {
+      if (typeof authorizeExecution !== "function" || typeof prepareExecution !== "function" ||
+          (execute !== undefined && typeof execute !== "function")) {
         throw new Error("Deployment destination execution preparation requires local authorization");
       }
-      executionPreparers.set(destinationKind, Object.freeze({ authorizeExecution, prepareExecution }));
+      executionPreparers.set(destinationKind, Object.freeze({ authorizeExecution, prepareExecution, execute }));
     }
     if (authorizeObservation !== undefined || observe !== undefined) {
       if (typeof authorizeObservation !== "function" || typeof observe !== "function") {
@@ -93,7 +107,11 @@ function registerDeploymentDestinations(adapters) {
   }
   return Object.freeze({
     hasValidators: validators.size > 0,
+    hasWriters: (process.platform === "linux" || (process.platform === "win32" && windowsLedger !== undefined)) &&
+      [...executionPreparers.values()].some(({ execute }) => typeof execute === "function"),
     hasObservers: observers.size > 0,
+    hasProtectedState: (stateDir) => hasProtectedDeploymentDestinationState(stateDir, windowsLedger),
+    windowsLedger,
     resolveValidator: (kind) => validators.get(kind),
     resolveExecutionPreparer: (kind) => executionPreparers.get(kind),
     resolveObserver: (kind) => observers.get(kind),
@@ -128,10 +146,14 @@ function isDeploymentDestinationObservationJob(job) {
     validationJobId !== job.jobId && validationJobId !== ownerJobId;
 }
 
+function publicFactsAreSecretFree(facts) {
+  return !containsPrivateKeyMaterial(facts) &&
+    JSON.stringify(redactGenericSecrets(facts)) === JSON.stringify(facts);
+}
+
 function clonePublicFacts(observed, validate) {
   const facts = structuredClone(observed);
-  if (!validate(facts) || containsPrivateKeyMaterial(facts) ||
-      JSON.stringify(redactGenericSecrets(facts)) !== JSON.stringify(facts)) return null;
+  if (!validate(facts) || !publicFactsAreSecretFree(facts)) return null;
   return facts;
 }
 
@@ -143,11 +165,11 @@ function destinationScope(job) {
   });
 }
 
-function destinationLifetime(job, signal, clockOffsetMs) {
+function destinationLifetime(job, signal, clockOffsetMs, timeoutMs = PREFLIGHT_TIMEOUT_MS) {
   const remaining = Math.floor(Date.parse(job.expiresAt) - (Date.now() + (clockOffsetMs ?? 0)));
   if (!(remaining > 0)) return null;
 
-  const timeout = AbortSignal.timeout(Math.min(remaining, PREFLIGHT_TIMEOUT_MS));
+  const timeout = AbortSignal.timeout(Math.min(remaining, timeoutMs));
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
@@ -189,68 +211,201 @@ async function validateDeploymentDestination({ job, jobId, claimId, attemptId, r
   }
 }
 
-async function preflightDeploymentDestinationExecution({
-  job, jobId, claimId, attemptId, registry, signal, checkLease, clockOffsetMs, dryRun, stateDir,
-}) {
-  if (!isDeploymentDestinationExecutionJob(job) || job.jobId !== jobId ||
-      job.claimId !== claimId || job.attemptId !== attemptId) {
-    return { status: "blocked", errorMessage: "destination_execution_scope_invalid" };
+async function prepareDestinationExecution({ adapter, job, jobId, signal, lease }) {
+  const { validationJobId, validationClaimId, receipt } = job.deploymentDestinationExecution;
+  const validation = clonePublicFacts(receipt.validation, validateObservation);
+  if (!validation) return { blocked: "destination_execution_evidence_invalid" };
+  Object.freeze(validation.affectedServiceRefs);
+  Object.freeze(validation.permittedEffects);
+  const request = Object.freeze({
+    scope: destinationScope(job), jobId, validationJobId, validationClaimId,
+    validation: Object.freeze(validation), signal, checkLease: lease.check,
+  });
+  await lease.refresh();
+  if (await adapter.authorizeExecution(request) !== true) {
+    return { blocked: "destination_execution_local_authorization_required" };
   }
-  if (dryRun !== false) return { status: "blocked", errorMessage: "destination_execution_local_dry_run" };
+  await lease.refresh();
+  const prepared = await adapter.prepareExecution(request);
+  const observed = clonePublicFacts(prepared?.validation, validateObservation);
+  if (!observed || canonicalizeJobPayload(observed) !== canonicalizeJobPayload(validation)) {
+    return { blocked: "destination_execution_validation_changed" };
+  }
+  const operation = job.deploymentDestinationOperation;
+  if (operation && prepared?.mutationDomainSha256 !== operation.mutationDomainSha256) {
+    return { blocked: "destination_execution_ownership_domain_mismatch" };
+  }
+  await lease.refresh();
+  return { request, prepared };
+}
 
-  const adapter = registry?.resolveExecutionPreparer(job.deploymentDestination.destinationKind);
-  if (!adapter) return { status: "blocked", errorMessage: "destination_execution_adapter_unavailable" };
-  const executionSignal = destinationLifetime(job, signal, clockOffsetMs);
-  if (!executionSignal) return { status: "blocked", errorMessage: "destination_execution_expired" };
+function blockedExecution(errorMessage) {
+  return { status: "blocked", errorMessage };
+}
 
-  const lease = createReadLeaseChecks(executionSignal, checkLease, clockOffsetMs);
+async function executeOwnedDestination({
+  job, jobId, stateDir, windowsLedger, adapter, prepared, request, operation, intent, lease, markMutation, clockOffsetMs,
+}) {
+  const ownership = { stateDir, windowsLedger, workspaceId: job.workspaceId, observation: { ...operation, ownerJobId: jobId } };
+  const expiresAt = Date.parse(job.expiresAt);
+  const effects = new Set();
+  let acceptingEffects = true;
+  let effectPending = false;
+  let effectFailed = false;
+
+  function confirmCurrentIntent() {
+    lease.assertCurrent();
+    if (!hasDestinationOwnership(ownership)) throw new Error("destination_execution_ownership_unavailable");
+    const recorded = readDestinationExecutionIntent(stateDir, intent, windowsLedger);
+    if (!recorded) throw new Error("destination_execution_intent_unavailable");
+    lease.assertCurrent();
+    if (expiresAt <= Date.now() + (clockOffsetMs ?? 0)) throw new Error("destination_execution_expired");
+    return recorded;
+  }
+
+  async function refreshAuthority() {
+    await lease.refresh();
+    if (await adapter.authorizeExecution(request) !== true) {
+      throw new Error("destination_execution_local_authorization_required");
+    }
+  }
+
+  async function executeEffect(effect, dispatch, recheck) {
+    if (!acceptingEffects || effectPending || effectFailed ||
+        !request.validation.permittedEffects.includes(effect) || effects.has(effect) ||
+        typeof dispatch !== "function" || (recheck !== undefined && typeof recheck !== "function")) {
+      effectFailed = true;
+      throw new Error("destination_execution_effect_refused");
+    }
+    effectPending = true;
+    try {
+      await refreshAuthority();
+      if (!acceptingEffects || effectFailed) throw new Error("destination_execution_effect_refused");
+      // Re-observe vendor state after the controller/local authorization waits.
+      // The trusted recheck is read-only and must never send the effect.
+      if (recheck) await recheck();
+      if (!acceptingEffects || effectFailed) throw new Error("destination_execution_effect_refused");
+      confirmCurrentIntent();
+      if (effects.size === 0) {
+        const marked = markMutation("deployment-destination");
+        if (marked && typeof marked.then === "function") {
+          void Promise.resolve(marked).catch(() => {});
+          throw new Error("destination_execution_intent_unavailable");
+        }
+        confirmCurrentIntent();
+      }
+      effects.add(effect);
+      // The trusted adapter initiates one external effect in dispatch. No
+      // awaited work separates the protected state recheck from invocation.
+      return await dispatch();
+    } catch (error) {
+      effectFailed = true;
+      throw error;
+    } finally {
+      effectPending = false;
+    }
+  }
+
+  function runEffect(effect, dispatch, recheck) {
+    const pending = executeEffect(effect, dispatch, recheck);
+    // Close a late gate even when an adapter neglects to await it.
+    void pending.catch(() => {});
+    return pending;
+  }
+
+  function unknownResult() {
+    const recorded = readDestinationExecutionIntent(stateDir, intent, windowsLedger);
+    const receipt = recorded && bindDeploymentDestinationExecutionReceipt(job, recorded, { state: "unknown" });
+    return {
+      status: "orphaned_unknown_effect",
+      errorMessage: "destination_execution_unknown_effect",
+      ...(receipt ? { deploymentDestinationExecutionReceipt: receipt } : {}),
+    };
+  }
 
   try {
     return await waitForDestinationWork(async () => {
-      const { validationJobId, validationClaimId, receipt } = job.deploymentDestinationExecution;
-      const validation = clonePublicFacts(receipt.validation, validateObservation);
-      if (!validation) return { status: "blocked", errorMessage: "destination_execution_evidence_invalid" };
-      Object.freeze(validation.affectedServiceRefs);
-      Object.freeze(validation.permittedEffects);
-      const request = Object.freeze({
-        scope: destinationScope(job), jobId, validationJobId, validationClaimId,
-        validation: Object.freeze(validation), signal: executionSignal, checkLease: lease.check,
-      });
-      await lease.refresh();
-      if (await adapter.authorizeExecution(request) !== true) {
-        return { status: "blocked", errorMessage: "destination_execution_local_authorization_required" };
+      await refreshAuthority();
+      confirmCurrentIntent();
+      const outcome = await adapter.execute(Object.freeze({ ...request, operation, intent, runEffect }), prepared);
+      acceptingEffects = false;
+      if (effects.size === 0) return blockedExecution("destination_execution_no_effect");
+      if (!effectFailed && !effectPending && outcome?.state === "confirmed") {
+        await refreshAuthority();
+        const recorded = confirmCurrentIntent();
+        const receipt = bindDeploymentDestinationExecutionReceipt(job, recorded, outcome);
+        if (receipt && publicFactsAreSecretFree(receipt)) {
+          return { status: "succeeded", deploymentDestinationExecutionReceipt: receipt };
+        }
       }
-      await lease.refresh();
-      const prepared = await adapter.prepareExecution(request);
-      const observed = clonePublicFacts(prepared?.validation, validateObservation);
-      if (!observed || canonicalizeJobPayload(observed) !== canonicalizeJobPayload(validation)) {
-        return { status: "blocked", errorMessage: "destination_execution_validation_changed" };
-      }
-      const operation = job.deploymentDestinationOperation;
-      if (operation && prepared?.mutationDomainSha256 !== operation.mutationDomainSha256) {
-        return { status: "blocked", errorMessage: "destination_execution_ownership_domain_mismatch" };
-      }
-      await lease.refresh();
-      if (!operation) return { status: "blocked", errorMessage: "destination_execution_protection_unavailable" };
-
-      // No mutator is invoked and ownership is never released by this slice.
-      // Keep the hold independent from the job journal and result outbox.
-      let held;
-      try {
-        held = holdDestinationOwnership({ stateDir, workspaceId: job.workspaceId, jobId, operation });
-      } catch {
-        return { status: "blocked", errorMessage: "destination_execution_ownership_unavailable" };
-      }
-      return {
-        status: "blocked",
-        errorMessage: held ? "destination_execution_ownership_held" : "destination_execution_ownership_conflict",
-      };
-    }, executionSignal);
+      return unknownResult();
+    }, request.signal);
   } catch {
-    return {
-      status: "blocked",
-      errorMessage: executionSignal.aborted ? "destination_execution_aborted" : "destination_execution_preflight_failed",
-    };
+    if (effects.size > 0) return unknownResult();
+    return blockedExecution(request.signal.aborted
+      ? "destination_execution_aborted" : "destination_execution_failed_before_effect");
+  } finally {
+    acceptingEffects = false;
+  }
+}
+
+async function preflightDeploymentDestinationExecution({
+  job, jobId, claimId, attemptId, registry, signal, checkLease, clockOffsetMs, dryRun, stateDir, markMutation,
+}) {
+  if (!isDeploymentDestinationExecutionJob(job) || job.jobId !== jobId ||
+      job.claimId !== claimId || job.attemptId !== attemptId) {
+    return blockedExecution("destination_execution_scope_invalid");
+  }
+  if (dryRun !== false) return blockedExecution("destination_execution_local_dry_run");
+
+  const adapter = registry?.resolveExecutionPreparer(job.deploymentDestination.destinationKind);
+  if (!adapter) return blockedExecution("destination_execution_adapter_unavailable");
+  const intent = adapter.execute && createDeploymentDestinationExecutionIntent(job);
+  if (adapter.execute && (!intent || typeof markMutation !== "function" ||
+      (process.platform !== "linux" && registry.hasProtectedState(stateDir) !== true))) {
+    return blockedExecution("destination_execution_protection_unavailable");
+  }
+  const executionSignal = destinationLifetime(
+    job, signal, clockOffsetMs, adapter.execute ? MAX_TIMER_MS : PREFLIGHT_TIMEOUT_MS,
+  );
+  if (!executionSignal) return blockedExecution("destination_execution_expired");
+
+  const lease = createReadLeaseChecks(executionSignal, checkLease, clockOffsetMs);
+  try {
+    const preflightSignal = adapter.execute ? destinationLifetime(job, executionSignal, clockOffsetMs) : executionSignal;
+    if (!preflightSignal) return blockedExecution("destination_execution_expired");
+    const preflightLease = adapter.execute ? createReadLeaseChecks(preflightSignal, checkLease, clockOffsetMs) : lease;
+    const preparation = await waitForDestinationWork(
+      () => prepareDestinationExecution({ adapter, job, jobId, signal: preflightSignal, lease: preflightLease }),
+      preflightSignal,
+    );
+    if (preparation.blocked) return blockedExecution(preparation.blocked);
+    const operation = job.deploymentDestinationOperation && Object.freeze({ ...job.deploymentDestinationOperation });
+    if (!operation) return blockedExecution("destination_execution_protection_unavailable");
+    preflightLease.assertCurrent();
+    if (adapter.execute) await waitForDestinationWork(() => lease.refresh(), executionSignal);
+    let held;
+    try {
+      held = holdDestinationOwnership({ stateDir, windowsLedger: registry.windowsLedger, workspaceId: job.workspaceId, jobId, operation });
+    } catch {
+      return blockedExecution("destination_execution_ownership_unavailable");
+    }
+    if (!held) return blockedExecution("destination_execution_ownership_conflict");
+    if (!adapter.execute) return blockedExecution("destination_execution_ownership_held");
+    try {
+      if (!persistDestinationExecutionIntent(stateDir, intent, registry.windowsLedger)) {
+        return blockedExecution("destination_execution_intent_unavailable");
+      }
+    } catch {
+      return blockedExecution("destination_execution_intent_unavailable");
+    }
+    const request = Object.freeze({ ...preparation.request, signal: executionSignal, checkLease: lease.check });
+    return await executeOwnedDestination({
+      job, jobId, stateDir, windowsLedger: registry.windowsLedger, adapter, prepared: preparation.prepared, request,
+      operation, intent: Object.freeze(intent), lease, markMutation, clockOffsetMs,
+    });
+  } catch {
+    return blockedExecution(executionSignal.aborted ? "destination_execution_aborted" : "destination_execution_preflight_failed");
   }
 }
 
@@ -276,7 +431,7 @@ async function observeDeploymentDestination({
   // cannot inadvertently copy the dispatched digest from this request.
   const { mutationDomainSha256, ...locator } = scope;
   const authorityRequest = Object.freeze({ ...request, scope: Object.freeze(locator) });
-  const ownership = { stateDir, workspaceId: job.workspaceId, observation: history };
+  const ownership = { stateDir, windowsLedger: registry.windowsLedger, workspaceId: job.workspaceId, observation: history };
 
   const blockedOwnership = { status: "blocked", errorMessage: "destination_observation_ownership_unavailable" };
   const blockedAuthority = { status: "blocked", errorMessage: "destination_observation_local_authorization_required" };
@@ -315,6 +470,9 @@ async function observeDeploymentDestination({
 }
 
 module.exports = {
+  createInstalledWindowsApplianceLedger,
+  createWindowsApplianceLedger,
+  hasProtectedDeploymentDestinationState,
   isDeploymentDestinationObservationJob,
   observeDeploymentDestination,
   isDeploymentDestinationValidationJob,
