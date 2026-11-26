@@ -253,14 +253,14 @@
           "kind": "schema",
           "path": "packages/contracts/certops/agent-protocol.schema.json",
           "status": "existing",
-          "sha256": "af1af5aa97b358b55454eea293c481d3fddee5e99492e9e0cfbeb4492c3b6505"
+          "sha256": "04c675a91798c2c47754423157798e1b0873fb8c3b3c8569bdc6c24d2f2cca1c"
         },
         {
           "id": "certops-deployment-destination-schema",
           "kind": "schema",
           "path": "packages/contracts/certops/deployment-destination.schema.json",
           "status": "existing",
-          "sha256": "81bbb1d6158696ea953443e3ae43b21b2c31f9b7e085c04dff2869923db08d81"
+          "sha256": "88d3d3bc7ad4062495725cefaf2ec825deef76f6356ceb6e2e22b78825d196d2"
         },
         {
           "id": "certops-deployment-destination-job-payload-schema",

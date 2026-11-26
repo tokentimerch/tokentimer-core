@@ -136,6 +136,10 @@
         "validationClaimId": {
           "$ref": "https://tokentimer.io/contracts/certops/signed-dispatch-payload.schema.json#/properties/claimId"
         },
+        "handoffObservationJobId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
         "receipt": {
           "$ref": "#/definitions/validationReceipt"
         }
@@ -264,6 +268,10 @@
             }
           ]
         },
+        "verifiedFingerprintSha256": {
+          "$ref": "#/definitions/sha256",
+          "description": "The same certificate fingerprint verified as served on every affected service. Required for ownership handoff."
+        },
         "affectedServiceRefs": {
           "type": "array",
           "minItems": 0,
@@ -288,6 +296,9 @@
             "$ref": "#/definitions/sha256"
           }
         }
+      },
+      "else": {
+        "not": { "required": ["verifiedFingerprintSha256"] }
       }
     },
     "observationReceipt": {
