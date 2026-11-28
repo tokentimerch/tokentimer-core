@@ -38,6 +38,17 @@ test("pilot requires one exact reviewed source and protected main workflow SHA",
   assert.ok(restore.index < packageCommands.indexOf("node scripts/verify-agent-native-package.js"));
 });
 
+test("launcher and package pilots use one exact reviewed source", () => {
+  const launcher = yaml.load(fs.readFileSync(
+    path.join(__dirname, "../.github/workflows/windows-agent-launcher-signing-pilot.yml"),
+    "utf8",
+  ));
+  const sourceBuilder = fs.readFileSync(path.join(__dirname, "windows-signing-pilot-launcher.ps1"), "utf8");
+  const builderPin = sourceBuilder.match(/^\$sourceCommit = '([a-f0-9]{40})'/m);
+  assert.equal(launcher.env.PILOT_SOURCE, workflow.env.PILOT_SOURCE);
+  assert.equal(builderPin?.[1], workflow.env.PILOT_SOURCE);
+});
+
 test("only the protected signer handles pinned main code and the exact same-run input", () => {
   assert.equal(sign.environment, "windows-agent-signing");
   assert.deepEqual(sign.permissions, { contents: "read", "id-token": "write" });
