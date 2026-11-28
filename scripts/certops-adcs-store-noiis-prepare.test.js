@@ -410,9 +410,9 @@ test('protected workflow requires independent proof before any VM path and keeps
   assert.match(cleanup, /store-noiis-registration\.ps1 -Mode remove/);
 });
 
-function simulatePreparation(preexistingDeployment, replaceMember = false, { recoveryInfra = false, missingFinalReceipt = false } = {}) {
+function simulatePreparation(preexistingDeployment, replaceMember = false, { recoveryInfra = false, missingFinalReceipt = false, mediaSource = 'b'.repeat(40), controllerReceipt = 'valid' } = {}) {
   const temp = fs.mkdtempSync(path.join(fixtureRoot, 'tt-store-prepare-test-'));
-  const { receipt, group } = fixture();
+  const { receipt, group } = fixture({ receipt: { mediaSourceCommit: mediaSource } });
   const file = path.join(temp, 'registration.json');
   const trace = path.join(temp, 'trace.txt');
   const output = path.join(temp, 'activation.txt');
@@ -462,10 +462,15 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, { rec
         return @{value=@(@{message='CERTOPS_STAGE=isolated-template-matrix-published'})}
       }
       if($env:TT_INFRA -eq '1' -and $Machine -ceq 'control-plane' -and $Script -ceq 'CERTOPS_STAGE=private-https-control-plane-running'){
-        if($TimeoutSeconds -gt 3600 -or "candidate=$env:GITHUB_SHA" -cnotin $Parameters){
+        if($TimeoutSeconds -gt 3600 -or "candidate=$env:TT_CONTROLLER_SOURCE" -cnotin $Parameters){
           throw 'Unexpected control-plane preparation parameters'
         }
+        if($env:TT_CONTROLLER_REQUIRED -ceq 'true'){
+          if($Parameters.Count -ne 4 -or 'controller_measure=1' -cnotin $Parameters){throw 'Exact candidate measurement selector missing'}
+          Add-Content -LiteralPath $env:TT_TRACE -Value ($Parameters -join ',')
+        } elseif($Parameters.Count -ne 3 -or 'controller_measure=1' -cin $Parameters){throw 'Unexpected controller measurement'}
         Add-Content -LiteralPath $env:TT_TRACE -Value $Script
+        if($env:TT_CONTROLLER_PROOF){return @{value=@(@{message=('CERTOPS_CONTROLLER=' + $env:TT_CONTROLLER_PROOF)},@{message=$Script},@{message=$env:TT_PEM})}}
         return @{value=@(@{message=$Script},@{message=$env:TT_PEM})}
       }
       if($Script -cnotin @('CERTOPS_STAGE=forest-created-reboot-required','CERTOPS_STAGE=enterprise-ca-service-running',
@@ -517,6 +522,12 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, { rec
       TT_DIGEST: sha256(bytes), TT_GROUP: JSON.stringify(group), GITHUB_OUTPUT: output,
       TT_VM: JSON.stringify(vm), TT_REPLACE_VM: String(replaceMember), TT_GUEST: Buffer.from(guest).toString('base64'),
       TT_INFRA: recoveryInfra ? '1' : '0', TT_PEM: controllerPem, TT_MISSING_FINAL: String(missingFinalReceipt),
+      TT_CONTROLLER_REQUIRED: String(mediaSource === '0aa415ad05e26243baebe2b12023d47c2d0dddcb' && recoveryInfra),
+      TT_CONTROLLER_SOURCE: mediaSource === '0aa415ad05e26243baebe2b12023d47c2d0dddcb' && recoveryInfra ? mediaSource : env.GITHUB_SHA,
+      TT_CONTROLLER_PROOF: mediaSource === '0aa415ad05e26243baebe2b12023d47c2d0dddcb' && recoveryInfra && controllerReceipt !== 'missing' ? Buffer.from(JSON.stringify({
+        schema: 'certops-adcs-store-controller-v1', sourceCommit: controllerReceipt === 'wrong-source' ? 'e'.repeat(40) : mediaSource,
+        apiTree: 'bbaa8e96d3a0cf7630d80216b9ad8531c0d8939f', packagesTree: '74e2544460e8f40d2df7d1bc91cd29718f957d2c', apiImageId: 'sha256:' + 'a'.repeat(64),
+      })).toString('base64') : '',
       TT_DEPLOYMENTS: preexistingDeployment ? '["prior-deployment"]' : '[]',
     }, temp);
     const report = path.join(temp, 'qualification-results', 'store-noiis-infrastructure.json');
@@ -581,4 +592,30 @@ test('recovery preparation cannot replay the first clean-member receipt after co
   assert.equal(report.status, 'failed');
   assert.equal(report.memberReadinessSha256, null);
   assert.equal(report.controllerTlsCertificateSha256, undefined);
+});
+
+test('exact candidate recovery records the measured controller and leaves the agent absent', () => {
+  const source = '0aa415ad05e26243baebe2b12023d47c2d0dddcb';
+  const { result, report, trace } = simulatePreparation(false, false, { recoveryInfra: true, mediaSource: source });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(trace.includes('candidate=' + source + ',journal_phase=none,adcs_ttl24h=0,controller_measure=1'));
+  assert.deepEqual(report.controller, {
+    schema: 'certops-adcs-store-controller-v1', sourceCommit: source,
+    apiTree: 'bbaa8e96d3a0cf7630d80216b9ad8531c0d8939f', packagesTree: '74e2544460e8f40d2df7d1bc91cd29718f957d2c',
+    apiImageId: 'sha256:' + 'a'.repeat(64),
+  });
+  assert.equal(report.agentInstalledByPreparation, false);
+  assert.equal(report.status, 'store-noiis-recovery-infrastructure-prepared');
+});
+
+test('exact candidate recovery rejects missing or wrong-source controller proof', () => {
+  for (const controllerReceipt of ['missing', 'wrong-source']) {
+    const { result, report } = simulatePreparation(false, false, {
+      recoveryInfra: true, mediaSource: '0aa415ad05e26243baebe2b12023d47c2d0dddcb', controllerReceipt,
+    });
+    assert.notEqual(result.status, 0, controllerReceipt);
+    assert.match(result.stderr, /controller measurement/i);
+    assert.equal(report.status, 'failed');
+    assert.equal(report.controller, undefined);
+  }
 });
