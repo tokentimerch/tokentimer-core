@@ -50,6 +50,7 @@ $storeRegistration = $null
 $storeMemberVmId = $null
 $storeGuestReceipt = $null
 $storeControllerTlsSha256 = $null
+$storeController = $null
 $storeDeploymentScope = @()
 if($StoreNoIisPrepare -eq '1'){
   if($Hours -ne 4 -or $WindowsVersion -ne '2022' -or $Language -ne 'en-US' -or
@@ -190,9 +191,34 @@ function Start-ControlPlane() {
   Refresh-LabAuthentication
   $timeout=3600
   if($StoreRecoveryInfrastructure -eq '1'){$timeout=Get-StoreBoundedStageTimeout $timeout}
-  $response=Invoke-CertOpsVmRunCommand -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup -Machine control-plane -Script ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'control-plane.sh'))) -Parameters @("candidate=$candidateSha","journal_phase=$JournalPhaseExperiment","adcs_ttl24h=$AdcsTtl24hPrepare") -TimeoutSeconds $timeout -RefreshAuthentication ${function:Refresh-LabAuthentication}
+  $measureController=$storeRegistration -and $StoreRecoveryInfrastructure -eq '1' -and
+    $storeRegistration.mediaSourceCommit -ceq '72d88c007ead73aff278680b5c5d8816df302baf'
+  $controllerSource=if($measureController){$storeRegistration.mediaSourceCommit}else{$candidateSha}
+  $parameters=@("candidate=$controllerSource","journal_phase=$JournalPhaseExperiment","adcs_ttl24h=$AdcsTtl24hPrepare")
+  if($measureController){$parameters+='controller_measure=1'}
+  $response=Invoke-CertOpsVmRunCommand -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup -Machine control-plane -Script ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'control-plane.sh'))) -Parameters $parameters -TimeoutSeconds $timeout -RefreshAuthentication ${function:Refresh-LabAuthentication}
   $message = ($response.value | ForEach-Object message) -join "`n"
-  if (-not $message.Contains('CERTOPS_STAGE=private-https-control-plane-running')) { throw 'Private HTTPS control plane receipt absent' }
+  if (-not $message.Contains('CERTOPS_STAGE=private-https-control-plane-running')) {
+    if($measureController){
+      $diagnostic=[regex]::Match($message,'(?m)^CERTOPS_CONTROLLER_FAILURE=(arguments|package-setup|checkout|compose|api-health|tls|controller-measurement):([0-9]{1,3})[\t ]*\r?$')
+      if($diagnostic.Success -and [int]$diagnostic.Groups[2].Value -le 255){Write-Output $diagnostic.Value.Trim()}
+    }
+    throw 'Private HTTPS control plane receipt absent'
+  }
+  if($measureController){
+    $controllerMatches=[regex]::Matches($message,'(?m)^CERTOPS_CONTROLLER=([A-Za-z0-9+/=]+)\s*$')
+    if($controllerMatches.Count -ne 1 -or $controllerMatches[0].Groups[1].Value.Length -gt 2048){throw 'Exact controller measurement missing or ambiguous'}
+    try {
+      $controllerBytes=[Convert]::FromBase64String($controllerMatches[0].Groups[1].Value)
+      $controller=[Text.UTF8Encoding]::new($false,$true).GetString($controllerBytes) | ConvertFrom-Json -AsHashtable -DateKind String
+    } catch { throw 'Invalid controller measurement' }
+    $controllerKeys=@('schema','sourceCommit','apiTree','packagesTree','apiImageId')
+    if($controller -isnot [System.Collections.IDictionary] -or (Compare-Object $controllerKeys @($controller.Keys) -CaseSensitive) -or
+      $controller.schema -cne 'certops-adcs-store-controller-v1' -or $controller.sourceCommit -cne $controllerSource -or
+      $controller.apiTree -cnotmatch '^[a-f0-9]{40}$' -or $controller.packagesTree -cnotmatch '^[a-f0-9]{40}$' -or
+      $controller.apiImageId -cnotmatch '^sha256:[a-f0-9]{64}$'){throw 'Controller measurement does not match the approved source'}
+    $script:storeController=$controller
+  }
   $match = [regex]::Match($message,'-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----')
   if (-not $match.Success) { throw 'Public API TLS trust bundle absent' }
   [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'certops-api-public.pem'),$match.Value)
@@ -367,6 +393,7 @@ try {
       mediaReceiptSha256=$storeRegistration.mediaReceiptSha256;registrationSha256=$StoreRegistrationSha256;
         expiresAt=$expiresAt;qualificationPassed=$false;agentInstalledByPreparation=$false;stages=@($receipts)}
       if($storeControllerTlsSha256){$storeReport.controllerTlsCertificateSha256 = $storeControllerTlsSha256}
+      if($storeController){$storeReport.controller = $storeController}
       $storeReport | ConvertTo-Json -Depth 5 | Set-Content 'qualification-results/store-noiis-infrastructure.json'
   } else {
     @{ candidateSha=$candidateSha; scope='disposable-enterprise-adcs-infrastructure'; qualificationScope=$QualificationScope; status=$reportStatus; resourceGroup=$ResourceGroup; expiresAt=$expiresAt; scenarioReport=$scenarioReport; hierarchyRole=$HierarchyRole; noncoverage=@('CMC renewal','Additional uncertainty fault variants','Retention and adoption'); stages=@($receipts) } | ConvertTo-Json -Depth 6 | Set-Content 'qualification-results/enterprise-adcs-infrastructure.json'

@@ -137,7 +137,8 @@ export default function WindowsCertificateUsage({
                   !canManage ||
                   busy ||
                   !profileId ||
-                  profileId === group.profileId
+                  (profileId === group.profileId &&
+                    group.automationEnabled !== false)
                 }
                 onClick={async () => {
                   if (await onProfile?.(group, profileId)) setEditing('');

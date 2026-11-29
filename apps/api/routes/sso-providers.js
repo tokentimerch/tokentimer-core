@@ -328,7 +328,7 @@ router.post(
       xml = await fetchIdpMetadataXml(url);
     } catch (err) {
       logger.error("POST /api/admin/sso/fetch-idp-metadata failed", { error: err.message });
-      return res.status(502).json({ error: err.message || "Fetch failed", code: "fetch_failed" });
+      return res.status(502).json({ error: "Fetch failed", code: "fetch_failed" });
     }
 
     try {

@@ -21,7 +21,7 @@ const READ_ONLY_OPERATIONS = new Set(["noop", "adcs-preflight"]);
 
 const MATERIAL_JOB_FIELDS = [
   "publication", "materialDeployment", "materialCleanup", "materialReconciliation",
-  "distributionRollout",
+  "distributionRollout", "distributionPolicyApproval",
 ];
 const NO_AGENT_DISPATCH = "Only agent jobs waiting for approval or bound to an agent can be cancelled here";
 

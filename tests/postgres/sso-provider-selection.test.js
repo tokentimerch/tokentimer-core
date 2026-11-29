@@ -211,6 +211,37 @@ it("retains the previous SAML certificate and locks when the replacement env is 
   assert.deepEqual(after.locked_fields, before.locked_fields);
 });
 
+it("refuses GitOps bootstrap when the keyring cannot store manifest secrets", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "sso-keyring-bootstrap-"));
+  const manifestPath = join(dir, "providers.json");
+  const previousBootstrap = process.env.SSO_PROVIDERS_BOOTSTRAP_FILE;
+  const previousKey = process.env.SSO_SECRETS_KEYRING;
+  const previousFile = process.env.SSO_SECRETS_KEYRING_FILE;
+  const secretEnv = "TT_TEST_OIDC_CLIENT_SECRET";
+  const previousSecret = process.env[secretEnv];
+  process.env.SSO_PROVIDERS_BOOTSTRAP_FILE = manifestPath;
+  delete process.env.SSO_SECRETS_KEYRING;
+  delete process.env.SSO_SECRETS_KEYRING_FILE;
+  process.env[secretEnv] = "client-secret-value";
+  t.after(async () => {
+    if (previousBootstrap === undefined) delete process.env.SSO_PROVIDERS_BOOTSTRAP_FILE;
+    else process.env.SSO_PROVIDERS_BOOTSTRAP_FILE = previousBootstrap;
+    if (previousKey === undefined) delete process.env.SSO_SECRETS_KEYRING;
+    else process.env.SSO_SECRETS_KEYRING = previousKey;
+    if (previousFile === undefined) delete process.env.SSO_SECRETS_KEYRING_FILE;
+    else process.env.SSO_SECRETS_KEYRING_FILE = previousFile;
+    if (previousSecret === undefined) delete process.env[secretEnv];
+    else process.env[secretEnv] = previousSecret;
+    await rm(dir, { recursive: true, force: true });
+  });
+  await writeFile(manifestPath, JSON.stringify({ providers: [{
+    slug: "keyring-missing", type: "oidc", enabled: false, config: oidc,
+    secrets: { client_secret: secretEnv },
+  }] }));
+  await assert.rejects(reconcileSsoProvidersFromEnv(pool, { logger: {} }), { code: "sso_secrets_keyring_required" });
+  assert.equal(await registry.getProvider(pool, "keyring-missing"), null);
+});
+
 it("keeps linked OIDC subjects bound to the original issuer", async () => {
   await assert.rejects(
     registry.updateProvider(pool, "openid", { config: { issuer: oidc.issuer + "/" } }),

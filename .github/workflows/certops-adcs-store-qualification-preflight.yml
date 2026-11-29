@@ -34,6 +34,14 @@ on:
         description: Custodian-approved sealed media receipt SHA-256
         type: string
         required: true
+      native_review_receipt:
+        description: Optional public-safe, signed native evidence summary (base64)
+        type: string
+        required: false
+      native_review_signature:
+        description: Detached evidence custodian signature (base64)
+        type: string
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -65,5 +73,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '24.22.3'
-      - name: Verify the protected preparation artifacts and original lab lease
+      - name: Verify preparation and any signed native evidence
+        env:
+          STORE_NATIVE_REVIEW_RECEIPT: ${{ inputs.native_review_receipt }}
+          STORE_NATIVE_REVIEW_SIGNATURE: ${{ inputs.native_review_signature }}
+          STORE_NATIVE_REVIEW_PUBLIC_KEY: ${{ vars.CERTOPS_ADCS_NATIVE_REVIEW_PUBLIC_KEY }}
         run: node infra/certops-adcs/store-noiis-qualification-inputs.cjs

@@ -4,6 +4,8 @@
 api:
   env:
     SSO_PROVIDERS_BOOTSTRAP_FILE: /etc/tokentimer/sso/sso-providers.json
+    # Set to "true" only after the IdP returns users to the login page.
+    SSO_POST_LOGOUT_REDIRECT: "false"
   envFrom:
     - secretRef:
         name: tokentimer-sso

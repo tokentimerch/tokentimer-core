@@ -1,0 +1,80 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+
+const { verifyControllerSource } = require("../infra/certops-adcs/store-noiis-controller-source.cjs");
+
+const repo = { full_name: "tokentimerch/tokentimer-core" };
+const sha = "72d88c007ead73aff278680b5c5d8816df302baf";
+const ref = "feat/core-021-adcs-store-qualified";
+const workflowSha = "a".repeat(40);
+const env = {
+  GITHUB_SHA: workflowSha,
+  STORE_EXPECTED_SHA: workflowSha,
+  STORE_MEDIA_SOURCE: sha,
+  STORE_RECOVERY_INFRASTRUCTURE: "1",
+};
+
+function metadata() {
+  return {
+    "/pulls/867": { state: "open", base: { repo, ref: "main" }, head: { repo, ref, sha } },
+    [`/commits/${sha}`]: { sha, commit: { verification: { verified: true } } },
+    "/actions/runs/46263949682": {
+      id: 46263949682,
+      run_attempt: 1,
+      path: ".github/workflows/ci.yml",
+      repository: repo,
+      head_repository: repo,
+      head_branch: ref,
+      head_sha: sha,
+      status: "completed",
+      conclusion: "success",
+    },
+  };
+}
+
+test("admits the verified #867 controller revision and CI attempt", async () => {
+  const responses = metadata();
+  const read = [];
+  await verifyControllerSource(env, async (route) => {
+    read.push(route);
+    return responses[route];
+  });
+  assert.deepEqual(read.sort(), Object.keys(responses).sort());
+});
+
+test("legacy preparations do not read candidate metadata", async () => {
+  await verifyControllerSource(
+    { STORE_MEDIA_SOURCE: "a".repeat(40), STORE_RECOVERY_INFRASTRUCTURE: "0" },
+    () => assert.fail("A legacy preparation looked up #867"),
+  );
+});
+
+test("refuses an exact candidate allocation without the recovery controller", async () => {
+  await assert.rejects(
+    verifyControllerSource({ ...env, STORE_RECOVERY_INFRASTRUCTURE: "0" }, () => assert.fail("Azure preflight was incomplete")),
+    /needs the recovery controller/,
+  );
+});
+
+test("refuses when the protected workflow differs from the reviewed revision", async () => {
+  await assert.rejects(
+    verifyControllerSource({ ...env, GITHUB_SHA: "b".repeat(40) }, () => assert.fail("The workflow was not reviewed")),
+    /not the reviewed commit/,
+  );
+});
+
+test("refuses a changed PR head, unverified signature or unrelated CI evidence", async () => {
+  const mutations = [
+    [(data) => { data["/pulls/867"].head.sha = "b".repeat(40); }, /head changed/],
+    [(data) => { data["/pulls/867"].head.repo = { full_name: "example/tokentimer-core" }; }, /candidate repository/],
+    [(data) => { data[`/commits/${sha}`].commit.verification.verified = false; }, /signature was not verified/],
+    [(data) => { data["/actions/runs/46263949682"].run_attempt = 2; }, /unexpected candidate CI attempt/i],
+    [(data) => { data["/actions/runs/46263949682"].head_sha = "b".repeat(40); }, /different candidate/],
+    [(data) => { data["/actions/runs/46263949682"].conclusion = "failure"; }, /CI did not pass/],
+  ];
+  for (const [mutate, expected] of mutations) {
+    const responses = metadata();
+    mutate(responses);
+    await assert.rejects(verifyControllerSource(env, async (route) => responses[route]), expected);
+  }
+});
