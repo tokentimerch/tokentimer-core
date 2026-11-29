@@ -152,7 +152,7 @@ function certificateIssuedBy(subjectPem, issuerPem) {
     const subjectFingerprint = subject.fingerprint256.replaceAll(":", "").toLowerCase();
     const issuerFingerprint = issuer.fingerprint256.replaceAll(":", "").toLowerCase();
     if (subjectFingerprint === issuerFingerprint) return false;
-    return subject.checkIssued(issuer);
+    return subject.checkIssued(issuer) && subject.verify(issuer.publicKey);
   } catch {
     return false;
   }
