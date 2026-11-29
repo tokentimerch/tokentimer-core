@@ -18,6 +18,7 @@ test("the Store result checkpoint reads only the exact committed audit pair", { 
   assert.ok(DB_USER);
   const { Pool } = require("pg");
   const { createAdcsStoreResultCheckpoint } = require("../helpers/adcs-store-result-checkpoint");
+  const { generateAgentCredential } = require("../../apps/api/services/certops/agentCredentials");
   const { recordStoreOutboxReceipt } = require("../../apps/api/services/certops/storeOutboxReceipts");
   const connection = {
     host: DB_HOST, database: DB_NAME, port, user: DB_USER, password: DB_PASSWORD, connectionTimeoutMillis: 3_000,
@@ -39,6 +40,7 @@ test("the Store result checkpoint reads only the exact committed audit pair", { 
     const jobId = randomUUID();
     const claimId = randomUUID();
     const publicAgentId = "fixture-" + agentId;
+    const credential = generateAgentCredential();
     const target = { type: "windows-cert-store", reference: "checkpoint.example.test", store: "My" };
     const user = (await writer.query(
       `INSERT INTO users(email,email_original,display_name,password_hash,auth_method,email_verified)
@@ -53,7 +55,7 @@ test("the Store result checkpoint reads only the exact committed audit pair", { 
     await writer.query(
       `INSERT INTO certops_agents(id,workspace_id,agent_id,name,agent_version,protocol_version,
          credential_prefix,credential_hash,status) VALUES($1,$2,$3,'Fixture','1','1.0.0',$4,$5,'active')`,
-      [agentId, workspaceId, publicAgentId, "ttagent_" + randomBytes(8).toString("hex"), randomBytes(32).toString("hex")],
+      [agentId, workspaceId, publicAgentId, credential.credentialPrefix, credential.credentialHash],
     );
     const issuerId = (await writer.query(
       "INSERT INTO certificate_issuers(workspace_id,kind,name,current_version) VALUES($1,'adcs','Fixture CA',1) RETURNING id",
@@ -76,6 +78,8 @@ test("the Store result checkpoint reads only the exact committed audit pair", { 
     const completedAt = new Date().toISOString();
     return {
       fixture: { workspaceId, agentId, enrollmentId, jobId, claimId },
+      publicAgentId,
+      credential,
       result: { ok: true, jobId, status: "succeeded", completedAt },
       input: { agent: { workspaceId, id: agentId }, body: { jobId, claimId }, outboxPassId },
     };
@@ -151,4 +155,121 @@ test("the Store result checkpoint reads only the exact committed audit pair", { 
     assert.equal(await withoutPair.ingestResult(unmatched.input), unmatched.result);
     assert.equal(withoutPair.observation(), null);
   }
+
+  await t.test("the authorized agent outbox retries against the actual result route", {
+    skip: process.env.TT_ADCS_STORE_CHECKPOINT_HTTP !== "1" && "requires explicit loopback HTTP fixture opt-in",
+  }, async httpTest => {
+    assert.equal(process.env.CERTOPS_ENABLED, "true");
+    const fs = require("node:fs");
+    const os = require("node:os");
+    const path = require("node:path");
+    const express = require("express");
+    const { createCertOpsAgentRouter } = require("../../apps/api/routes/certops-agent");
+    const { createAgentCredentialAuth } = require("../../apps/api/middleware/agent-auth");
+    const { createProtocolClient } = require("../../packages/agent/src/protocol");
+    const { enqueueOutboxEntry, drainOutbox, listOutboxEntries, listDeadLetterEntries } = require("../../packages/agent/src/outbox");
+    const { fixture, publicAgentId, credential } = await seedAttempt();
+    const { workspaceId, agentId, jobId, claimId } = fixture;
+    const nonce = randomBytes(24).toString("hex");
+    await writer.query(
+      `INSERT INTO certops_consumed_nonces(nonce,job_id,workspace_id,issued_to_agent_id,expires_at)
+       VALUES($1,$2,$3,$4,now()+interval '5 minutes')`,
+      [nonce, jobId, workspaceId, agentId],
+    );
+
+    const checkpoint = createAdcsStoreResultCheckpoint({ fixture, readOnlyPool });
+    const app = express();
+    app.use(express.json({ limit: "32kb" }));
+    app.use(createCertOpsAgentRouter({
+      dbPool: writer,
+      credentialAuthMiddleware: createAgentCredentialAuth({ client: writer }),
+      ingestResult: checkpoint.ingestResult,
+    }));
+    const server = await new Promise((resolve, reject) => {
+      const listener = app.listen(0, "127.0.0.1", () => resolve(listener));
+      listener.once("error", reject);
+    });
+    httpTest.after(() => new Promise((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+      server.closeAllConnections();
+    }));
+    const { address, port: serverPort } = server.address();
+    assert.equal(address, "127.0.0.1");
+    const serverUrl = "http://127.0.0.1:" + serverPort;
+    const denied = await fetch(serverUrl + "/api/v1/certops/agent/jobs/results", {
+      method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+      signal: AbortSignal.timeout(5_000),
+    });
+    assert.equal(denied.status, 401);
+    await denied.body.cancel();
+
+    const client = createProtocolClient({
+      serverUrl, agentId: publicAgentId, protocolVersion: "1.0.0",
+      getCredential: () => credential.plaintextCredential, allowInsecureLocalHttp: true, requestTimeoutMs: 5_000,
+    });
+    const temp = fs.realpathSync(os.tmpdir());
+    const directory = fs.mkdtempSync(path.join(temp, "tt-adcs-checkpoint-outbox-"));
+    httpTest.after(() => {
+      assert.equal(path.dirname(fs.realpathSync(directory)), temp);
+      fs.rmSync(directory, { recursive: true });
+    });
+    const persisted = enqueueOutboxEntry(directory, {
+      outboxCorrelationScope: "adcs-store",
+      evidence: [{ jobId, claimId, evidenceItems: [{
+        evidenceId: "fixture-store-verification", observedAt: new Date().toISOString(),
+        eventType: "validation.passed", metadata: [{ name: "step", value: "store-verify" }],
+      }] }],
+      result: { jobId, claimId, attemptId: claimId, nonce, status: "succeeded" },
+    });
+    const starts = [];
+    const failures = [];
+    const drainAt = now => drainOutbox(directory, client, {
+      now: () => now,
+      onError: error => failures.push(error.status),
+      onTransmissionStart: pass => starts.push(pass.outboxPassId),
+    });
+    const initial = await drainAt(Date.now());
+    assert.equal(initial.transmitted, 0);
+    assert.deepEqual(failures, [500]);
+    assert.equal(starts.length, 1);
+    assert.equal(checkpoint.observation()?.outboxPassId, starts[0]);
+    const [retained] = listOutboxEntries(directory);
+    assert.deepEqual(retained.result, persisted.result);
+    assert.deepEqual(retained.evidence, persisted.evidence);
+    const job = (await readOnlyPool.query(
+      "SELECT status,completed_at FROM certificate_jobs WHERE workspace_id=$1 AND id=$2", [workspaceId, jobId],
+    )).rows[0];
+    assert.equal(job.status, "succeeded");
+    assert.equal(job.completed_at.toISOString(), checkpoint.observation().completedAt);
+
+    assert.equal((await drainAt(Date.parse(retained.nextRetryAt))).transmitted, 1);
+    assert.deepEqual(listOutboxEntries(directory), []);
+    assert.deepEqual(listDeadLetterEntries(directory), []);
+    assert.equal(starts.length, 2);
+    assert.notEqual(starts[0], starts[1]);
+    const { rows: audits } = await readOnlyPool.query(
+      `SELECT id,metadata FROM audit_events WHERE workspace_id=$1
+        AND action='CERTOPS_ADCS_STORE_OUTBOX_RECEIPT' AND metadata->>'jobId'=$2 ORDER BY id`,
+      [workspaceId, jobId],
+    );
+    assert.deepEqual(audits.map(({ metadata }) => [metadata.kind, metadata.duplicate, metadata.passId]), [
+      ["evidence", false, starts[0]], ["result", false, starts[0]],
+      ["evidence", true, starts[1]], ["result", true, starts[1]],
+    ]);
+    for (let index = 0; index < 2; index++) {
+      const original = audits[index];
+      const retry = audits[index + 2].metadata;
+      assert.equal(retry.originalAuditId, String(original.id));
+      assert.equal(retry.samePayload, true);
+      assert.equal(retry.payloadSha256, original.metadata.payloadSha256);
+      assert.equal(retry.attemptSha256, checkpoint.observation().attemptSha256);
+    }
+    for (const query of [
+      "SELECT count(*)::int AS n FROM certificate_evidence WHERE workspace_id=$1 AND job_id=$2",
+      "SELECT count(*)::int AS n FROM certificate_job_log WHERE workspace_id=$1 AND job_id=$2 AND event_type='job.completed'",
+    ]) {
+      const { rows: counts } = await readOnlyPool.query(query, [workspaceId, jobId]);
+      assert.equal(counts[0].n, 1);
+    }
+  });
 });

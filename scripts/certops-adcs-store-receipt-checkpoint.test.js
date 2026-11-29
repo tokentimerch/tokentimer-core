@@ -11,7 +11,7 @@ const {
   buildEnrollmentContainerName, markIssuedContainerAccepted, readIssuedContainerRecord, recordIssuedContainer,
 } = require("../packages/agent/src/windows-cert-store");
 
-test("Store recovery persists the original ownership after one deferred receipt write", async t => {
+test("Store recovery persists the original ownership after cooperative cancellation before the receipt", { timeout: 5_000 }, async t => {
   const root = fs.realpathSync.native(os.tmpdir());
   const stateDir = fs.mkdtempSync(path.join(root, "tt-store-receipt-test-"));
   t.after(() => {
@@ -32,7 +32,9 @@ test("Store recovery persists the original ownership after one deferred receipt 
   const complete = { status: "complete", thumbprint, fingerprintSha256 };
   let accepts = 0;
   let verifiedAcceptance = false;
-  let receiptDeferred = false;
+  const cancellation = new AbortController();
+  const checkpoint = Promise.withResolvers();
+  let receiptWrites = 0;
   const options = {
     stateDir, workDir: stateDir, containerName, certificatePem, certificateValidated: true,
     onBeforeMutation() {},
@@ -44,22 +46,28 @@ test("Store recovery persists the original ownership after one deferred receipt 
       return { ok: true, thumbprint };
     },
   };
-  const incomplete = await installStoreOnlyCertificate({
+  const interrupted = installStoreOnlyCertificate({
     ...options,
     mode: "initial",
+    signal: cancellation.signal,
     onAcceptanceVerified(fingerprint) {
       assert.equal(fingerprint, fingerprintSha256);
       verifiedAcceptance = true;
     },
-    markReceiptImpl(receipt) {
+    beforeReceiptWriteImpl(signal) {
       assert.equal(verifiedAcceptance, true);
-      assert.equal(receiptDeferred, false);
-      assert.deepEqual(receipt, { stateDir, containerName, acceptedThumbprint: thumbprint, store: "My" });
-      receiptDeferred = true;
-      return false;
+      assert.equal(signal.aborted, false);
+      checkpoint.resolve(signal);
+      return new Promise(() => {});
     },
+    markReceiptImpl() { receiptWrites++; return false; },
   });
-  assert.equal(receiptDeferred, true);
+  const checkpointSignal = await Promise.race([checkpoint.promise, interrupted.then(() => assert.fail("checkpoint was not reached"))]);
+  assert.deepEqual(readIssuedContainerRecord(ownership), original);
+  cancellation.abort();
+  const incomplete = await interrupted;
+  assert.equal(checkpointSignal.aborted, true);
+  assert.equal(receiptWrites, 0);
   assert.equal(incomplete.status, "failed");
   assert.equal(incomplete.retryableInterrupt, true);
   assert.deepEqual(readIssuedContainerRecord(ownership), original);

@@ -245,6 +245,28 @@ test("receipt failures require reconciliation and recovery does not accept again
   }
 });
 
+test("a paused receipt write rechecks the Store proof before finalizing", async () => {
+  for (const stillVerified of [true, false]) {
+    const item = installation();
+    let reads = 0;
+    item.options.inspectImpl = async () => {
+      reads++;
+      if (reads === 1) return { status: "absent" };
+      return reads === 2 || stillVerified ? item.complete : { status: "absent" };
+    };
+    item.options.beforeReceiptWriteImpl = async signal => {
+      assert.equal(signal.aborted, false);
+      assert.equal(reads, 2);
+      assert.ok(!item.calls.includes("receipt"));
+      return true;
+    };
+    const result = await installStoreOnlyCertificate(item.options);
+    assert.equal(reads, 3);
+    assert.equal(result.status, stillVerified ? "succeeded" : "failed");
+    assert.equal(item.calls.includes("receipt"), stillVerified);
+  }
+});
+
 test("lease or enrollment-lock loss before accept never starts native mutation", async () => {
   const controller = new AbortController();
   let accepts = 0;
