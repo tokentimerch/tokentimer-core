@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PILOT_SOURCE: '0aa415ad05e26243baebe2b12023d47c2d0dddcb'
+  PILOT_SOURCE: '72d88c007ead73aff278680b5c5d8816df302baf'
   PILOT_VERSION: '0.20.0'
   PILOT_NODE_VERSION: '24.22.3'
   PILOT_GO_VERSION: '1.26.11'
@@ -29,7 +29,7 @@ env:
 
 jobs:
   build:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == '0aa415ad05e26243baebe2b12023d47c2d0dddcb'
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == '72d88c007ead73aff278680b5c5d8816df302baf'
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -133,7 +133,7 @@ jobs:
           retention-days: 1
 
   sign-amd64:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == '0aa415ad05e26243baebe2b12023d47c2d0dddcb'
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == '72d88c007ead73aff278680b5c5d8816df302baf'
     needs: build
     environment: windows-agent-signing
     permissions:
