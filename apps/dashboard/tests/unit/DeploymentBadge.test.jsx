@@ -1,7 +1,16 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { ChakraProvider } from '@chakra-ui/react';
+import { ChakraProvider, useColorModeValue } from '@chakra-ui/react';
 import { expect, it, vi } from 'vitest';
 import DeploymentBadge from '../../src/components/certops/DeploymentBadge.jsx';
+
+vi.mock('@chakra-ui/react', async importOriginal => {
+  const chakra = await importOriginal();
+  return {
+    ...chakra,
+    useColorModeValue: vi.fn(chakra.useColorModeValue),
+  };
+});
+
 const view = props => (
   <ChakraProvider>
     <DeploymentBadge {...props} />
@@ -93,10 +102,14 @@ it('preserves the same indicator and dimensions throughout background refresh an
   );
   expect(window.getComputedStyle(node).height).toBe(size);
 });
-it('stays blank while deployment status is loading and names a failed refresh', () => {
+it('keeps the theme hook active from hidden loading through failed refresh', () => {
+  vi.mocked(useColorModeValue).mockClear();
   const { rerender } = render(view({ loading: true, onClick: vi.fn() }));
   expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  expect(useColorModeValue).toHaveBeenCalledTimes(1);
+
   rerender(view({ error: 'offline', onClick: vi.fn() }));
+  expect(useColorModeValue).toHaveBeenCalledTimes(2);
   const node = screen.getByRole('button');
   expect(node).toHaveTextContent('Unavailable');
   expect(node).toHaveStyle({ height: '20px' });
