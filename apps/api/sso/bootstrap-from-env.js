@@ -134,6 +134,9 @@ async function upsertManifestProvider(pool, entry, meta = {}, txOpts = {}) {
     // The bootstrap owns the fields it locks; locks only guard UI/API edits.
     // Without this the upsert rejects its own secrets with field_locked.
     bypassLocks: true,
+    // Dashboard saves warn and keep the provider. GitOps must not report
+    // success after the keyring dropped a manifest secret.
+    failOnSkippedSecrets: true,
   };
   if (existing) {
     return updateProvider(pool, slug, payload, meta, registryOpts);
