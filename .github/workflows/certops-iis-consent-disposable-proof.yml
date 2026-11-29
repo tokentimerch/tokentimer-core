@@ -51,9 +51,10 @@ jobs:
           if (!$result.Success -or $result.RestartNeeded -ne 'No') { throw 'IIS feature initialization failed' }
           Start-Service W3SVC
       - name: Check explicit non-SNI binding discovery and refusal
-        shell: pwsh
+        shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
+          $env:PSModulePath = Join-Path $PSHOME 'Modules'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable GitHub-hosted runner' }
           $bin = $env:PGBIN
           if (!$bin -or !(Test-Path -LiteralPath (Join-Path $bin 'initdb.exe'))) {

@@ -12,7 +12,9 @@ const ADDRESS = "127.0.0.1";
 
 const fixtureFunctions = String.raw`
 $ErrorActionPreference = 'Stop'
-Import-Module Microsoft.PowerShell.Security
+if (!(Get-PSProvider Certificate -ErrorAction SilentlyContinue)) {
+  Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1')
+}
 Import-Module PKI
 Import-Module WebAdministration
 if (!(Get-PSDrive -Name Cert -ErrorAction SilentlyContinue)) {
