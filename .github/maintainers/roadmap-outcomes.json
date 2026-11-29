@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedAt": "2026-11-23",
+  "reviewedAt": "2026-11-29",
   "repository": "tokentimerch/tokentimer-core",
   "outcomes": [
     {
@@ -174,6 +174,15 @@
         379,
         377
       ]
+    },
+    {
+      "id": "windows-bundled-runtime",
+      "title": "Windows agent with a bundled runtime",
+      "issue": 542,
+      "edition": "core",
+      "horizon": "later",
+      "inRoadmap": true,
+      "implementationPrs": [614, 862]
     },
     {
       "id": "readiness",
