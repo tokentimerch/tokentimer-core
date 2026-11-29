@@ -192,7 +192,7 @@ function Start-ControlPlane() {
   $timeout=3600
   if($StoreRecoveryInfrastructure -eq '1'){$timeout=Get-StoreBoundedStageTimeout $timeout}
   $measureController=$storeRegistration -and $StoreRecoveryInfrastructure -eq '1' -and
-    $storeRegistration.mediaSourceCommit -ceq '72d88c007ead73aff278680b5c5d8816df302baf'
+    $storeRegistration.mediaSourceCommit -ceq '64cbed03a2b6186f40f5da4373e1b6e1920b8076'
   $controllerSource=if($measureController){$storeRegistration.mediaSourceCommit}else{$candidateSha}
   $parameters=@("candidate=$controllerSource","journal_phase=$JournalPhaseExperiment","adcs_ttl24h=$AdcsTtl24hPrepare")
   if($measureController){$parameters+='controller_measure=1'}

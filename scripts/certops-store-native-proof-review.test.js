@@ -7,7 +7,7 @@ const { verifyNativeReview } = require("../infra/certops-adcs/store-native-proof
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const digest = value => value.repeat(64);
-const source = "72d88c007ead73aff278680b5c5d8816df302baf";
+const source = "64cbed03a2b6186f40f5da4373e1b6e1920b8076";
 const now = Date.parse("2026-11-29T07:03:30.000Z");
 const prepared = {
   scope: "store-preparation-inputs-only",

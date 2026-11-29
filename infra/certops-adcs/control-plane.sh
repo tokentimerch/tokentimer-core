@@ -19,7 +19,7 @@ if [[ "$measure" == 1 ]]; then
   controller_phase=arguments
   trap 'status=$?; if (( status != 0 )); then printf "CERTOPS_CONTROLLER_FAILURE=%s:%d\n" "$controller_phase" "$status" >&2; fi' EXIT
 fi
-[[ "$measure" == 0 || ( "$candidate" == 72d88c007ead73aff278680b5c5d8816df302baf && "$journal_phase" == none ) ]] || { echo 'Controller measurement requires the exact approved source' >&2; exit 1; }
+[[ "$measure" == 0 || ( "$candidate" == 64cbed03a2b6186f40f5da4373e1b6e1920b8076 && "$journal_phase" == none ) ]] || { echo 'Controller measurement requires the exact approved source' >&2; exit 1; }
 ttl24h_arg="${3:-adcs_ttl24h=0}"
 ttl24h="${ttl24h_arg#*=}"
 case "$ttl24h" in 0|1) ;; *) echo 'Unsupported default TTL qualification selector' >&2; exit 1 ;; esac
