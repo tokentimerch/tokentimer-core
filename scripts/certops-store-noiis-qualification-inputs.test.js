@@ -35,6 +35,9 @@ test("the preflight passes the repository workflow guard with read-only permissi
     value => { value.permissions = {}; },
     value => { value.jobs.verify.if = "always()"; },
     value => { value.jobs.verify.permissions["id-token"] = "write"; },
+    value => { value.jobs.verify.steps[2].env.STORE_NATIVE_REVIEW_PUBLIC_KEY = "${{ inputs.native_review_receipt }}"; },
+    value => { value.jobs.verify.steps[0].with.ref = "${{ inputs.media_source_sha }}"; },
+    value => { value.jobs.verify.steps[2]["continue-on-error"] = true; },
   ]) {
     const denied = structuredClone(workflow);
     mutate(denied);
