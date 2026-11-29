@@ -2,12 +2,26 @@
 
 const { safeFetch } = require("./safe-fetch");
 
+const SAFE_FETCH_REASONS = new Set([
+  "blocked",
+  "blocked_host",
+  "blocked_ip",
+  "dns_failed",
+  "invalid_url",
+  "OUTBOUND_POLICY_DENIED",
+  "response_too_large",
+  "scheme_not_allowed",
+  "timeout",
+  "unreachable",
+]);
+
+class IdpMetadataFetchError extends Error {}
+
 function formatFetchReason(reason) {
-  const code = String(reason || "fetch_failed");
-  if (code.startsWith("http_")) {
-    return `HTTP ${code.replace("http_", "")}`;
+  if (typeof reason === "string" && /^http_[1-5][0-9]{2}$/.test(reason)) {
+    return `HTTP ${reason.slice(5)}`;
   }
-  return code.replace(/_/g, " ");
+  return SAFE_FETCH_REASONS.has(reason) ? reason.replace(/_/g, " ") : "Fetch failed";
 }
 
 /**
@@ -23,16 +37,17 @@ async function fetchIdpMetadataXml(url) {
   }
   const result = await safeFetch(target);
   if (!result.ok) {
-    throw new Error(formatFetchReason(result.reason));
+    throw new IdpMetadataFetchError(formatFetchReason(result.reason));
   }
   const xml = String(result.body || "").trim();
   if (!xml) {
-    throw new Error("Empty metadata response");
+    throw new IdpMetadataFetchError("Empty metadata response");
   }
   return xml;
 }
 
 module.exports = {
+  IdpMetadataFetchError,
   fetchIdpMetadataXml,
   formatFetchReason,
 };

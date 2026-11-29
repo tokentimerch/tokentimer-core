@@ -152,7 +152,7 @@ function certificateIssuedBy(subjectPem, issuerPem) {
     const subjectFingerprint = subject.fingerprint256.replaceAll(":", "").toLowerCase();
     const issuerFingerprint = issuer.fingerprint256.replaceAll(":", "").toLowerCase();
     if (subjectFingerprint === issuerFingerprint) return false;
-    return subject.checkIssued(issuer);
+    return subject.checkIssued(issuer) && subject.verify(issuer.publicKey);
   } catch {
     return false;
   }
@@ -161,15 +161,8 @@ function certificateIssuedBy(subjectPem, issuerPem) {
 function compromisedCaPemSql(observation) {
   return `SELECT certops_normalize_fingerprint(${observation.fingerprint}) AS fingerprint,
       ${observation.result} AS result,
-      COALESCE(identity.pem, managed.pem, anchor.pem) AS pem
+      COALESCE(managed.pem, anchor.pem) AS pem
     FROM ${observation.from}
-    LEFT JOIN LATERAL (
-      SELECT certificate_pem AS pem FROM certops_certificate_identities identity
-       WHERE identity.workspace_id = observed.workspace_id
-         AND identity.fingerprint_sha256 = certops_normalize_fingerprint(${observation.fingerprint})
-         AND identity.certificate_pem IS NOT NULL
-       LIMIT 1
-    ) identity ON true
     LEFT JOIN LATERAL (
       SELECT certificate_pem AS pem FROM managed_certificates managed
        WHERE managed.workspace_id = observed.workspace_id
@@ -190,13 +183,10 @@ function compromisedCaPemSql(observation) {
 }
 
 async function issuedByObservedCompromisedCa(client, workspaceId, fingerprintSha256) {
+  // Identity rows track lifecycle state. Public PEM lives in inventory and trust anchors.
   const subject = await client.query(
     `SELECT pem FROM (
-       SELECT certificate_pem AS pem FROM certops_certificate_identities
-        WHERE workspace_id = $1 AND certops_normalize_fingerprint(fingerprint_sha256) = $2
-          AND certificate_pem IS NOT NULL
-       UNION ALL
-       SELECT certificate_pem FROM managed_certificates
+       SELECT certificate_pem AS pem FROM managed_certificates
         WHERE workspace_id = $1 AND certops_normalize_fingerprint(fingerprint_sha256) = $2
           AND certificate_pem IS NOT NULL
        UNION ALL
