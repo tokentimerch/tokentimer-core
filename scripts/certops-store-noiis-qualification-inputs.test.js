@@ -226,9 +226,9 @@ test("optional recovery readiness binds the private TLS fingerprint and final cl
 
 
 test("exact candidate requires bound recovery controller proof; legacy receipts reject new proofs", () => {
-  const exact = { ...context, mediaSource: "0aa415ad05e26243baebe2b12023d47c2d0dddcb" };
+  const exact = { ...context, mediaSource: "72d88c007ead73aff278680b5c5d8816df302baf" };
   const controller = { schema: "certops-adcs-store-controller-v1", sourceCommit: exact.mediaSource,
-    apiTree: "bbaa8e96d3a0cf7630d80216b9ad8531c0d8939f", packagesTree: "74e2544460e8f40d2df7d1bc91cd29718f957d2c",
+    apiTree: "337349e12ff644f5379f21b13fa8c87639a83ef2", packagesTree: "39ba77eae15496277d2615cd22e75a2113b17729",
     apiImageId: "sha256:" + "a".repeat(64) };
   const readiness = { status: "store-noiis-recovery-infrastructure-prepared", controllerTlsCertificateSha256: "f".repeat(64),
     stages: ["CERTOPS_STAGE=protected-store-registration-and-expiry-read-back", "CERTOPS_STAGE=forest-created-reboot-required",

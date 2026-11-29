@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const { createHash, createPublicKey, verify } = require("node:crypto");
 
-const EXACT_SOURCE = "0aa415ad05e26243baebe2b12023d47c2d0dddcb";
+const EXACT_SOURCE = "72d88c007ead73aff278680b5c5d8816df302baf";
 const SHA256 = /^[a-f0-9]{64}$/;
 const TIMES = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 

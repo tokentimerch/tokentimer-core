@@ -523,12 +523,12 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, { rec
       TT_DIGEST: sha256(bytes), TT_GROUP: JSON.stringify(group), GITHUB_OUTPUT: output,
       TT_VM: JSON.stringify(vm), TT_REPLACE_VM: String(replaceMember), TT_GUEST: Buffer.from(guest).toString('base64'),
       TT_INFRA: recoveryInfra ? '1' : '0', TT_PEM: controllerPem, TT_MISSING_FINAL: String(missingFinalReceipt),
-      TT_CONTROLLER_REQUIRED: String(mediaSource === '0aa415ad05e26243baebe2b12023d47c2d0dddcb' && recoveryInfra),
+      TT_CONTROLLER_REQUIRED: String(mediaSource === '72d88c007ead73aff278680b5c5d8816df302baf' && recoveryInfra),
       TT_CONTROLLER_FAILURE: controllerFailure,
-      TT_CONTROLLER_SOURCE: mediaSource === '0aa415ad05e26243baebe2b12023d47c2d0dddcb' && recoveryInfra ? mediaSource : env.GITHUB_SHA,
-      TT_CONTROLLER_PROOF: mediaSource === '0aa415ad05e26243baebe2b12023d47c2d0dddcb' && recoveryInfra && controllerReceipt !== 'missing' ? Buffer.from(JSON.stringify({
+      TT_CONTROLLER_SOURCE: mediaSource === '72d88c007ead73aff278680b5c5d8816df302baf' && recoveryInfra ? mediaSource : env.GITHUB_SHA,
+      TT_CONTROLLER_PROOF: mediaSource === '72d88c007ead73aff278680b5c5d8816df302baf' && recoveryInfra && controllerReceipt !== 'missing' ? Buffer.from(JSON.stringify({
         schema: 'certops-adcs-store-controller-v1', sourceCommit: controllerReceipt === 'wrong-source' ? 'e'.repeat(40) : mediaSource,
-        apiTree: 'bbaa8e96d3a0cf7630d80216b9ad8531c0d8939f', packagesTree: '74e2544460e8f40d2df7d1bc91cd29718f957d2c', apiImageId: 'sha256:' + 'a'.repeat(64),
+        apiTree: '337349e12ff644f5379f21b13fa8c87639a83ef2', packagesTree: '39ba77eae15496277d2615cd22e75a2113b17729', apiImageId: 'sha256:' + 'a'.repeat(64),
       })).toString('base64') : '',
       TT_DEPLOYMENTS: preexistingDeployment ? '["prior-deployment"]' : '[]',
     }, temp);
@@ -597,13 +597,13 @@ test('recovery preparation cannot replay the first clean-member receipt after co
 });
 
 test('exact candidate recovery records the measured controller and leaves the agent absent', () => {
-  const source = '0aa415ad05e26243baebe2b12023d47c2d0dddcb';
+  const source = '72d88c007ead73aff278680b5c5d8816df302baf';
   const { result, report, trace } = simulatePreparation(false, false, { recoveryInfra: true, mediaSource: source });
   assert.equal(result.status, 0, result.stderr);
   assert.ok(trace.includes('candidate=' + source + ',journal_phase=none,adcs_ttl24h=0,controller_measure=1'));
   assert.deepEqual(report.controller, {
     schema: 'certops-adcs-store-controller-v1', sourceCommit: source,
-    apiTree: 'bbaa8e96d3a0cf7630d80216b9ad8531c0d8939f', packagesTree: '74e2544460e8f40d2df7d1bc91cd29718f957d2c',
+    apiTree: '337349e12ff644f5379f21b13fa8c87639a83ef2', packagesTree: '39ba77eae15496277d2615cd22e75a2113b17729',
     apiImageId: 'sha256:' + 'a'.repeat(64),
   });
   assert.equal(report.agentInstalledByPreparation, false);
@@ -613,7 +613,7 @@ test('exact candidate recovery records the measured controller and leaves the ag
 test('exact candidate recovery rejects missing or wrong-source controller proof', () => {
   for (const controllerReceipt of ['missing', 'wrong-source']) {
     const { result, report } = simulatePreparation(false, false, {
-      recoveryInfra: true, mediaSource: '0aa415ad05e26243baebe2b12023d47c2d0dddcb', controllerReceipt,
+      recoveryInfra: true, mediaSource: '72d88c007ead73aff278680b5c5d8816df302baf', controllerReceipt,
     });
     assert.notEqual(result.status, 0, controllerReceipt);
     assert.match(result.stderr, /controller measurement/i);
@@ -628,7 +628,7 @@ test('controller selector accepts positional and exact named forms before any se
   assert.ok(end > 0);
   const prefix = source.slice(0, end) + '\nprintf \"PREFIX_OK:%s\\n\" \"$measure\"\n';
   const bash = process.platform === 'win32' ? 'C:\\Program Files\\Git\\bin\\bash.exe' : 'bash';
-  const candidate = '0aa415ad05e26243baebe2b12023d47c2d0dddcb';
+  const candidate = '72d88c007ead73aff278680b5c5d8816df302baf';
   for (const [value, expected] of [['0', '0'], ['1', '1'], ['controller_measure=0', '0'], ['controller_measure=1', '1']]) {
     const result = spawnSync(bash, ['-s', '--', candidate, 'none', '0', value], { input: prefix, encoding: 'utf8' });
     assert.ifError(result.error); assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout.trim(), 'PREFIX_OK:' + expected);
@@ -647,7 +647,7 @@ test('controller selector accepts positional and exact named forms before any se
 });
 
 test('controller failure exposes only allowlisted bounded stage diagnostics', () => {
-  const mediaSource = '0aa415ad05e26243baebe2b12023d47c2d0dddcb';
+  const mediaSource = '72d88c007ead73aff278680b5c5d8816df302baf';
   for (const [marker, shown] of [['checkout:7', true], ['checkout:999', false], ['other:1', false]]) {
     const { result, report } = simulatePreparation(false, false, {
       recoveryInfra: true, mediaSource, controllerFailure: 'PRIVATE_FIXTURE_SECRET\nCERTOPS_CONTROLLER_FAILURE=' + marker,
