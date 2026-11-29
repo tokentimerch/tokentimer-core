@@ -16,9 +16,9 @@ const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const VM_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const REPORT_LIMIT = 64 * 1024;
-const EXACT_CONTROLLER_SOURCE = "0aa415ad05e26243baebe2b12023d47c2d0dddcb";
-const EXACT_CONTROLLER_API_TREE = "bbaa8e96d3a0cf7630d80216b9ad8531c0d8939f";
-const EXACT_CONTROLLER_PACKAGES_TREE = "74e2544460e8f40d2df7d1bc91cd29718f957d2c";
+const EXACT_CONTROLLER_SOURCE = "72d88c007ead73aff278680b5c5d8816df302baf";
+const EXACT_CONTROLLER_API_TREE = "337349e12ff644f5379f21b13fa8c87639a83ef2";
+const EXACT_CONTROLLER_PACKAGES_TREE = "39ba77eae15496277d2615cd22e75a2113b17729";
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 function readContext(env, workflow = WORKFLOW) {

@@ -1,9 +1,9 @@
 const assert = require("node:assert/strict");
 
 const REPOSITORY = "tokentimerch/tokentimer-core";
-const CANDIDATE = "0aa415ad05e26243baebe2b12023d47c2d0dddcb";
-const CANDIDATE_BRANCH = "feat/core-021-product-combined";
-const CI_RUN_ID = 46171374777;
+const CANDIDATE = "72d88c007ead73aff278680b5c5d8816df302baf";
+const CANDIDATE_BRANCH = "feat/core-021-adcs-store-qualified";
+const CI_RUN_ID = 46263949682;
 
 async function verifyControllerSource(env, read) {
   if (env.STORE_MEDIA_SOURCE !== CANDIDATE) return;
@@ -12,7 +12,7 @@ async function verifyControllerSource(env, read) {
   assert.equal(env.STORE_RECOVERY_INFRASTRUCTURE, "1", "Exact candidate needs the recovery controller");
 
   const [pull, commit, run] = await Promise.all([
-    read("/pulls/859"),
+    read("/pulls/867"),
     read(`/commits/${CANDIDATE}`),
     read(`/actions/runs/${CI_RUN_ID}`),
   ]);
