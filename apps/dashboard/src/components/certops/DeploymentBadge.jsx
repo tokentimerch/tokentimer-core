@@ -178,6 +178,10 @@ export default function DeploymentBadge({
   const showScan =
     Boolean(scanLabel) &&
     (!attentionOnly || ATTENTION_STATUSES.has(status) || (error && !summary));
+  const color = useColorModeValue(
+    `${descriptor.scheme}.700`,
+    `${descriptor.scheme}.300`
+  );
   if (!showVerified && !certificateCount && !showScan) return null;
   const label = showVerified || certificateCount ? detailedLabel : scanLabel;
   const description = certificateCount
@@ -190,10 +194,6 @@ export default function DeploymentBadge({
     : loading && !summary
       ? CircleDashed
       : icons[status] || Minus;
-  const color = useColorModeValue(
-    `${descriptor.scheme}.700`,
-    `${descriptor.scheme}.300`
-  );
   const indicator = (
     <HStack
       as='span'
@@ -211,7 +211,7 @@ export default function DeploymentBadge({
       aria-label={description}
     >
       <Icon size={13} aria-hidden='true' style={{ flexShrink: 0 }} />
-      <Box as='span' fontVariantNumeric='tabular-nums'>
+      <Box as='span' sx={{ fontVariantNumeric: 'tabular-nums' }}>
         {label}
       </Box>
     </HStack>

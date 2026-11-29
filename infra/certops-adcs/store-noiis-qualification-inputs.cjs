@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const artifactZip = require("../../scripts/certops-artifact-zip.cjs");
+const { verifyNativeReview } = require("./store-native-proof-review.cjs");
 
 const REPOSITORY = "tokentimerch/tokentimer-core";
 const REF = "refs/heads/main";
@@ -15,6 +16,9 @@ const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const VM_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const REPORT_LIMIT = 64 * 1024;
+const EXACT_CONTROLLER_SOURCE = "0aa415ad05e26243baebe2b12023d47c2d0dddcb";
+const EXACT_CONTROLLER_API_TREE = "bbaa8e96d3a0cf7630d80216b9ad8531c0d8939f";
+const EXACT_CONTROLLER_PACKAGES_TREE = "74e2544460e8f40d2df7d1bc91cd29718f957d2c";
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 function readContext(env, workflow = WORKFLOW) {
@@ -149,6 +153,20 @@ function verifyReceipts(registration, readiness, context, now) {
     assert.equal(prepared.status, "store-noiis-infrastructure-prepared");
     assert.equal(prepared.controllerTlsCertificateSha256, undefined);
   }
+  let controller;
+  if (context.mediaSource === EXACT_CONTROLLER_SOURCE) {
+    assert.ok(recoveryInfra, "Exact candidate requires recovery infrastructure");
+    controller = prepared.controller;
+    assert.ok(controller && typeof controller === "object" && !Array.isArray(controller));
+    assert.deepEqual(Object.keys(controller).sort(), ["apiImageId", "apiTree", "packagesTree", "schema", "sourceCommit"]);
+    assert.equal(controller.schema, "certops-adcs-store-controller-v1");
+    assert.equal(controller.sourceCommit, EXACT_CONTROLLER_SOURCE);
+    assert.equal(controller.apiTree, EXACT_CONTROLLER_API_TREE);
+    assert.equal(controller.packagesTree, EXACT_CONTROLLER_PACKAGES_TREE);
+    assert.match(controller.apiImageId, /^sha256:[a-f0-9]{64}$/);
+  } else {
+    assert.equal(prepared.controller, undefined, "Controller proof is unsupported for this media");
+  }
   assert.equal(prepared.resourceGroup, resourceGroup);
   assert.equal(prepared.registrationSha256, registrationDigest);
   assert.equal(prepared.memberReadinessSha256, hash(memberBytes));
@@ -183,6 +201,7 @@ function verifyReceipts(registration, readiness, context, now) {
     mediaSource: context.mediaSource,
     custodyDigest: context.custodyDigest,
     ...(recoveryInfra && { controllerTlsCertificateSha256: prepared.controllerTlsCertificateSha256 }),
+    ...(controller && { controller }),
   };
 }
 
@@ -231,6 +250,18 @@ module.exports = { readContext, assertVerifiedCommit, verifyRun, verifyArtifact,
 if (require.main === module) {
   const receiver = process.argv.length === 3 && process.argv[2] === "--receiver";
   verifyInputs(process.env, receiver ? RECEIVER_WORKFLOW : WORKFLOW).then(proof => {
+    const { STORE_NATIVE_REVIEW_RECEIPT: receiptBase64, STORE_NATIVE_REVIEW_SIGNATURE: signatureBase64,
+      STORE_NATIVE_REVIEW_PUBLIC_KEY: publicKey } = process.env;
+    if (!receiver && (receiptBase64 || signatureBase64)) {
+      try {
+        verifyNativeReview({ receiptBase64, signatureBase64, publicKey, prepared: proof });
+        console.log("Verified the custodian-signed post-acceptance and replay evidence summary.");
+      } catch {
+        console.error("CERTOPS_STORE_NATIVE_EVIDENCE_REJECTED");
+        process.exitCode = 1;
+        return;
+      }
+    }
     console.log(receiver ? JSON.stringify(proof) :
       "Verified the signed workflow inputs and exact protected no-IIS preparation artifacts.");
   }).catch(() => {

@@ -35,6 +35,9 @@ test("the preflight passes the repository workflow guard with read-only permissi
     value => { value.permissions = {}; },
     value => { value.jobs.verify.if = "always()"; },
     value => { value.jobs.verify.permissions["id-token"] = "write"; },
+    value => { value.jobs.verify.steps[2].env.STORE_NATIVE_REVIEW_PUBLIC_KEY = "${{ inputs.native_review_receipt }}"; },
+    value => { value.jobs.verify.steps[0].with.ref = "${{ inputs.media_source_sha }}"; },
+    value => { value.jobs.verify.steps[2]["continue-on-error"] = true; },
   ]) {
     const denied = structuredClone(workflow);
     mutate(denied);
@@ -42,11 +45,11 @@ test("the preflight passes the repository workflow guard with read-only permissi
   }
 });
 
-function preparation({ registration = {}, readiness = {}, member = {} } = {}) {
+function preparation({ registration = {}, readiness = {}, member = {} } = {}, fixtureContext = context) {
   const report = json({
-    schema: "certops-adcs-store-registration-v1", workflowCommit: context.prepareSha,
+    schema: "certops-adcs-store-registration-v1", workflowCommit: fixtureContext.prepareSha,
     resourceGroup: group, runId: context.runId, runAttempt: context.attempt,
-    mediaSourceCommit: context.mediaSource, mediaReceiptSha256: context.custodyDigest,
+    mediaSourceCommit: fixtureContext.mediaSource, mediaReceiptSha256: fixtureContext.custodyDigest,
     workflowOwnedGroupVerified: true, independentExpiryVerified: true,
     registrationNonce: "1".repeat(64), subscriptionSha256: "2".repeat(64),
     provisionClientSha256: "3".repeat(64), cleanupClientSha256: "4".repeat(64),
@@ -57,8 +60,8 @@ function preparation({ registration = {}, readiness = {}, member = {} } = {}) {
   const memberBytes = json({ ...originalMember, ...member });
   const infrastructure = json({
     scope: "store-noiis-infrastructure-preparation", status: "store-noiis-infrastructure-prepared",
-    resourceGroup: group, workflowCommit: context.prepareSha, sourceCommit: context.mediaSource,
-    mediaReceiptSha256: context.custodyDigest, registrationSha256: hash(report),
+    resourceGroup: group, workflowCommit: fixtureContext.prepareSha, sourceCommit: fixtureContext.mediaSource,
+    mediaReceiptSha256: fixtureContext.custodyDigest, registrationSha256: hash(report),
     memberReadinessSha256: hash(memberBytes), expiresAt: expires, memberName: "windows-agent",
     memberVmId: "12345678-1234-1234-1234-123456789abc",
     qualificationPassed: false, agentInstalledByPreparation: false, ...readiness,
@@ -219,4 +222,28 @@ test("optional recovery readiness binds the private TLS fingerprint and final cl
   assert.throws(() => verifyReceipts(...preparation({ readiness: {
     ...readiness, status: "store-noiis-infrastructure-prepared",
   } }), context, now));
+});
+
+
+test("exact candidate requires bound recovery controller proof; legacy receipts reject new proofs", () => {
+  const exact = { ...context, mediaSource: "0aa415ad05e26243baebe2b12023d47c2d0dddcb" };
+  const controller = { schema: "certops-adcs-store-controller-v1", sourceCommit: exact.mediaSource,
+    apiTree: "bbaa8e96d3a0cf7630d80216b9ad8531c0d8939f", packagesTree: "74e2544460e8f40d2df7d1bc91cd29718f957d2c",
+    apiImageId: "sha256:" + "a".repeat(64) };
+  const readiness = { status: "store-noiis-recovery-infrastructure-prepared", controllerTlsCertificateSha256: "f".repeat(64),
+    stages: ["CERTOPS_STAGE=protected-store-registration-and-expiry-read-back", "CERTOPS_STAGE=forest-created-reboot-required",
+      "CERTOPS_STAGE=enterprise-ca-service-running", "CERTOPS_STAGE=member-joined-reboot-required",
+      "CERTOPS_STAGE=store-noiis-clean-member-ready", "CERTOPS_STAGE=isolated-template-matrix-published",
+      "CERTOPS_STAGE=private-https-control-plane-running", "CERTOPS_STAGE=store-noiis-clean-member-ready"], controller };
+  const check = value => verifyReceipts(...preparation({ readiness: value }, exact), exact, now);
+  assert.deepEqual(check(readiness).controller, controller);
+  for (const bad of [undefined, null, [], { ...controller, schema: "other" }, { ...controller, sourceCommit: context.mediaSource },
+    { ...controller, apiTree: "0".repeat(40) }, { ...controller, packagesTree: "0".repeat(40) },
+    { ...controller, apiImageId: "sha256:" + "A".repeat(64) }, { ...controller, apiImageId: "a".repeat(64) },
+    { ...controller, extra: true }, Object.fromEntries(Object.entries(controller).filter(([key]) => key !== "apiTree"))]) {
+    assert.throws(() => check({ ...readiness, controller: bad }));
+  }
+  assert.throws(() => verifyReceipts(...preparation({}, exact), exact, now));
+  assert.throws(() => verifyReceipts(...preparation({ readiness }), context, now));
+  assert.doesNotThrow(() => verifyReceipts(...preparation(), context, now));
 });

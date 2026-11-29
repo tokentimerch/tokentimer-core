@@ -756,7 +756,7 @@ function storePreparePolicy(workflow, errors) {
   const modes = {
     register: {
       timeout: 15, output: { registration: "${{ steps.register.outputs.registration }}" },
-      env: { GH_TOKEN: "${{ github.token }}", STORE_EXPECTED_SHA: "${{ inputs.reviewed_workflow_sha }}",
+      env: { STORE_EXPECTED_SHA: "${{ inputs.reviewed_workflow_sha }}",
         STORE_MEDIA_SOURCE: "${{ inputs.media_source_sha }}", STORE_MEDIA_RECEIPT_SHA: "${{ inputs.media_receipt_sha256 }}",
         STORE_LOCATION: location },
       command: "./infra/certops-adcs/store-noiis-registration.ps1 -Mode register",
@@ -810,17 +810,25 @@ function storePreparePolicy(workflow, errors) {
         job["runs-on"] !== "ubuntu-24.04" || job["timeout-minutes"] !== mode.timeout ||
         !same(job.needs, mode.needs) || !same(job.outputs, mode.output) ||
         !same(job.permissions, access) || !same(job.env, { ...azure, ...mode.env }) ||
-        !Array.isArray(job.steps) || job.steps.length !== (mode.artifact ? 4 : 3)) {
+        !Array.isArray(job.steps) || job.steps.length !== (id === "register" ? 4 : mode.artifact ? 4 : 3)) {
       errors.push(id + " must preserve the exact protected no-IIS lab identity, dependency and bounded run scope");
       continue;
     }
-    const [checkout, login, operation, upload] = job.steps;
+    const [checkout, admission, login, operation, upload] = id === "register"
+      ? job.steps : [job.steps[0], null, ...job.steps.slice(1)];
     const commandFields = mode.stepId ? ["name", "id", "shell", "run"] : ["name", "shell", "run"];
+    if (id === "register") commandFields.push("env");
+    if (id === "register" && !same(admission, {
+      name: "Verify the exact candidate controller source before Azure login",
+      shell: "bash",
+      env: { STORE_RECOVERY_INFRASTRUCTURE: "${{ inputs.prepare_recovery_infrastructure && '1' || '0' }}" },
+      run: 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"\nnode infra/certops-adcs/store-noiis-controller-source.cjs\n',
+    })) errors.push("register must verify the reviewed controller before Azure login");
     if (!keys(checkout, ["uses", "with"]) || !/^actions\/checkout@[a-f0-9]{40}$/.test(checkout.uses) ||
         !same(checkout.with, { "persist-credentials": false }) ||
         !same(login, { shell: "pwsh", run: "./infra/certops-adcs/login-oidc.ps1" }) ||
         !keys(operation, commandFields) || operation.shell !== "pwsh" || operation.id !== mode.stepId ||
-        operation.run !== mode.command) {
+        operation.run !== mode.command || (id === "register" && !same(operation.env, { GH_TOKEN: "${{ github.token }}" }))) {
       errors.push(id + " may run only the audited no-IIS lab operation under the exact run ownership");
     }
     if (mode.artifact && (!keys(upload, ["name", "if", "uses", "with"]) || upload.if !== "always()" ||
@@ -892,12 +900,43 @@ function validate(name, workflow) {
   }
   if (name === STORE_PREFLIGHT) {
     const verify = workflow.jobs?.verify;
-    if (!same(Object.keys(workflow.on || {}), ["workflow_dispatch"]) ||
+    const keys = (record, expected) => record && same(Object.keys(record).sort(), [...expected].sort());
+    if (!keys(workflow, ["name", "on", "permissions", "concurrency", "jobs"]) ||
+        !same(Object.keys(workflow.on || {}), ["workflow_dispatch"]) ||
         !same(Object.keys(workflow.jobs || {}), ["verify"]) ||
         !same(workflow.permissions, { contents: "read" }) ||
         !same(verify?.permissions, { contents: "read", actions: "read" }) ||
-        verify?.environment !== "certops-adcs-lab" || verify?.if !== STORE_PROVISION_IF)
+        verify?.environment !== "certops-adcs-lab" || verify?.if !== STORE_PROVISION_IF ||
+        !keys(verify, ["if", "runs-on", "environment", "timeout-minutes", "permissions", "env", "steps"]) ||
+        verify?.["runs-on"] !== "ubuntu-24.04" || verify?.["timeout-minutes"] !== 8 ||
+        !same(verify?.env, {
+          GH_TOKEN: "${{ github.token }}",
+          STORE_REVIEWED_WORKFLOW_SHA: "${{ inputs.reviewed_workflow_sha }}",
+          STORE_PREPARE_WORKFLOW_SHA: "${{ inputs.prepare_workflow_sha }}",
+          STORE_PREPARE_RUN_ID: "${{ inputs.prepare_run_id }}",
+          STORE_PREPARE_ATTEMPT: "${{ inputs.prepare_attempt }}",
+          STORE_REGISTRATION_ARTIFACT_ID: "${{ inputs.registration_artifact_id }}",
+          STORE_PREPARATION_ARTIFACT_ID: "${{ inputs.preparation_artifact_id }}",
+          STORE_MEDIA_SOURCE: "${{ inputs.media_source_sha }}",
+          STORE_MEDIA_RECEIPT_SHA: "${{ inputs.media_receipt_sha256 }}",
+        }))
       errors.push("Store preparation preflight must be read-only and require its protected main dispatch");
+    const steps = Array.isArray(verify?.steps) ? verify.steps : [];
+    const [checkout, setup, review] = steps;
+    if (steps.length !== 3 ||
+        !keys(checkout, ["uses", "with"]) || !/^actions\/checkout@[a-f0-9]{40}$/.test(checkout.uses) ||
+        !same(checkout.with, { "persist-credentials": false }) ||
+        !keys(setup, ["uses", "with"]) || !/^actions\/setup-node@[a-f0-9]{40}$/.test(setup.uses) ||
+        !same(setup.with, { "node-version": "24.22.3" }) ||
+        !same(review, {
+          name: "Verify preparation and any signed native evidence",
+          run: "node infra/certops-adcs/store-noiis-qualification-inputs.cjs",
+          env: {
+            STORE_NATIVE_REVIEW_RECEIPT: "${{ inputs.native_review_receipt }}",
+            STORE_NATIVE_REVIEW_SIGNATURE: "${{ inputs.native_review_signature }}",
+            STORE_NATIVE_REVIEW_PUBLIC_KEY: "${{ vars.CERTOPS_ADCS_NATIVE_REVIEW_PUBLIC_KEY }}",
+          },
+        })) errors.push("Store native review must use the trusted checkout and protected custodian key");
   }
   const known = PROVISION.includes(name) || LIFECYCLE.includes(name);
   const runs = Object.values(workflow.jobs || {}).flatMap((job) =>
