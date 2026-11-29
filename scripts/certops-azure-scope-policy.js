@@ -900,12 +900,43 @@ function validate(name, workflow) {
   }
   if (name === STORE_PREFLIGHT) {
     const verify = workflow.jobs?.verify;
-    if (!same(Object.keys(workflow.on || {}), ["workflow_dispatch"]) ||
+    const keys = (record, expected) => record && same(Object.keys(record).sort(), [...expected].sort());
+    if (!keys(workflow, ["name", "on", "permissions", "concurrency", "jobs"]) ||
+        !same(Object.keys(workflow.on || {}), ["workflow_dispatch"]) ||
         !same(Object.keys(workflow.jobs || {}), ["verify"]) ||
         !same(workflow.permissions, { contents: "read" }) ||
         !same(verify?.permissions, { contents: "read", actions: "read" }) ||
-        verify?.environment !== "certops-adcs-lab" || verify?.if !== STORE_PROVISION_IF)
+        verify?.environment !== "certops-adcs-lab" || verify?.if !== STORE_PROVISION_IF ||
+        !keys(verify, ["if", "runs-on", "environment", "timeout-minutes", "permissions", "env", "steps"]) ||
+        verify?.["runs-on"] !== "ubuntu-24.04" || verify?.["timeout-minutes"] !== 8 ||
+        !same(verify?.env, {
+          GH_TOKEN: "${{ github.token }}",
+          STORE_REVIEWED_WORKFLOW_SHA: "${{ inputs.reviewed_workflow_sha }}",
+          STORE_PREPARE_WORKFLOW_SHA: "${{ inputs.prepare_workflow_sha }}",
+          STORE_PREPARE_RUN_ID: "${{ inputs.prepare_run_id }}",
+          STORE_PREPARE_ATTEMPT: "${{ inputs.prepare_attempt }}",
+          STORE_REGISTRATION_ARTIFACT_ID: "${{ inputs.registration_artifact_id }}",
+          STORE_PREPARATION_ARTIFACT_ID: "${{ inputs.preparation_artifact_id }}",
+          STORE_MEDIA_SOURCE: "${{ inputs.media_source_sha }}",
+          STORE_MEDIA_RECEIPT_SHA: "${{ inputs.media_receipt_sha256 }}",
+        }))
       errors.push("Store preparation preflight must be read-only and require its protected main dispatch");
+    const steps = Array.isArray(verify?.steps) ? verify.steps : [];
+    const [checkout, setup, review] = steps;
+    if (steps.length !== 3 ||
+        !keys(checkout, ["uses", "with"]) || !/^actions\/checkout@[a-f0-9]{40}$/.test(checkout.uses) ||
+        !same(checkout.with, { "persist-credentials": false }) ||
+        !keys(setup, ["uses", "with"]) || !/^actions\/setup-node@[a-f0-9]{40}$/.test(setup.uses) ||
+        !same(setup.with, { "node-version": "24.22.3" }) ||
+        !same(review, {
+          name: "Verify preparation and any signed native evidence",
+          run: "node infra/certops-adcs/store-noiis-qualification-inputs.cjs",
+          env: {
+            STORE_NATIVE_REVIEW_RECEIPT: "${{ inputs.native_review_receipt }}",
+            STORE_NATIVE_REVIEW_SIGNATURE: "${{ inputs.native_review_signature }}",
+            STORE_NATIVE_REVIEW_PUBLIC_KEY: "${{ vars.CERTOPS_ADCS_NATIVE_REVIEW_PUBLIC_KEY }}",
+          },
+        })) errors.push("Store native review must use the trusted checkout and protected custodian key");
   }
   const known = PROVISION.includes(name) || LIFECYCLE.includes(name);
   const runs = Object.values(workflow.jobs || {}).flatMap((job) =>

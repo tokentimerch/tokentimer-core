@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const artifactZip = require("../../scripts/certops-artifact-zip.cjs");
+const { verifyNativeReview } = require("./store-native-proof-review.cjs");
 
 const REPOSITORY = "tokentimerch/tokentimer-core";
 const REF = "refs/heads/main";
@@ -249,6 +250,18 @@ module.exports = { readContext, assertVerifiedCommit, verifyRun, verifyArtifact,
 if (require.main === module) {
   const receiver = process.argv.length === 3 && process.argv[2] === "--receiver";
   verifyInputs(process.env, receiver ? RECEIVER_WORKFLOW : WORKFLOW).then(proof => {
+    const { STORE_NATIVE_REVIEW_RECEIPT: receiptBase64, STORE_NATIVE_REVIEW_SIGNATURE: signatureBase64,
+      STORE_NATIVE_REVIEW_PUBLIC_KEY: publicKey } = process.env;
+    if (!receiver && (receiptBase64 || signatureBase64)) {
+      try {
+        verifyNativeReview({ receiptBase64, signatureBase64, publicKey, prepared: proof });
+        console.log("Verified the custodian-signed post-acceptance and replay evidence summary.");
+      } catch {
+        console.error("CERTOPS_STORE_NATIVE_EVIDENCE_REJECTED");
+        process.exitCode = 1;
+        return;
+      }
+    }
     console.log(receiver ? JSON.stringify(proof) :
       "Verified the signed workflow inputs and exact protected no-IIS preparation artifacts.");
   }).catch(() => {
