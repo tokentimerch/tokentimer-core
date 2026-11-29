@@ -1068,7 +1068,11 @@ export default function CertOpsAdcs({
       if (focusIssuerPage.current.id !== focusIssuerId) {
         focusIssuerPage.current = { id: focusIssuerId, length: -1 };
       }
-      if (focusIssuerPage.current.length === issuers.length || loadingMore === 'issuers') return;
+      if (
+        focusIssuerPage.current.length === issuers.length ||
+        loadingMore === 'issuers'
+      )
+        return;
       focusIssuerPage.current = { id: focusIssuerId, length: issuers.length };
       loadMoreIssuers();
       return;
@@ -1093,7 +1097,8 @@ export default function CertOpsAdcs({
   }, [workspaceId]);
 
   useEffect(() => {
-    if (focusIssuerId || issuerListReady.current || issuers.length === 0) return;
+    if (focusIssuerId || issuerListReady.current || issuers.length === 0)
+      return;
     issuerListReady.current = true;
     const first = issuers.find(item => item.kind === 'adcs');
     setOpenIssuerId(first ? first.id : null);

@@ -217,9 +217,9 @@ describe('New AD CS issuer deep link', () => {
     expect(
       screen.getByRole('button', { name: 'Collapse Target CA' })
     ).toHaveAttribute('aria-expanded', 'true');
-    expect(
-      screen.getAllByRole('button', { name: 'Check again' })
-    ).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Check again' })).toHaveLength(
+      1
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     expect(
       screen.getByRole('combobox', { name: 'Agent for Target CA' })
