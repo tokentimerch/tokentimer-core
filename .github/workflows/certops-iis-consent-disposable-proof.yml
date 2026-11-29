@@ -10,7 +10,7 @@ env:
 jobs:
   iis-consent:
     if: github.repository == 'tokentimerch/tokentimer-core'
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 20
     env:
       NODE_ENV: test
@@ -57,12 +57,12 @@ jobs:
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable GitHub-hosted runner' }
           $bin = $env:PGBIN
           if (!$bin -or !(Test-Path -LiteralPath (Join-Path $bin 'initdb.exe'))) {
-            $bin = Get-ChildItem -LiteralPath (Join-Path $env:ProgramFiles 'PostgreSQL') -Directory |
-              ForEach-Object { Join-Path $_.FullName 'bin' } |
-              Where-Object { Test-Path -LiteralPath (Join-Path $_ 'initdb.exe') } |
-              Select-Object -First 1
+            throw 'Hosted runner PostgreSQL tools unavailable'
           }
-          if (!$bin) { throw 'Hosted runner PostgreSQL tools unavailable' }
+          $version = & (Join-Path $bin 'pg_ctl.exe') --version
+          if ($LASTEXITCODE -or $version -notmatch '\b17\.') {
+            throw 'This qualification uses the hosted PostgreSQL 17 installation'
+          }
           if (Get-NetTCPConnection -LocalPort $env:DB_PORT -State Listen -ErrorAction SilentlyContinue) {
             throw 'Qualification PostgreSQL port is occupied'
           }
@@ -100,7 +100,8 @@ jobs:
             harnessCommit = $env:GITHUB_SHA
             runId = $env:GITHUB_RUN_ID
             runAttempt = $env:GITHUB_RUN_ATTEMPT
-            platform = 'windows-2022'
+            platform = 'windows-2025'
+            postgresVersion = $version
             probe = 'iis-explicit-ip-non-sni-observation-only-consent'
             status = 'passed'
           } | ConvertTo-Json | Set-Content -LiteralPath $summary -Encoding utf8
