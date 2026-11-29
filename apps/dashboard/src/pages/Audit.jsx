@@ -161,6 +161,8 @@ const ALL_ACTION_TYPES = [
   'CERTOPS_MANAGEMENT_STARTED',
   'CERTOPS_MANAGEMENT_STOPPED',
   'CERTOPS_WINDOWS_STORE_REASSOCIATED',
+  'CERTOPS_WINDOWS_IIS_UPDATE_ENABLED',
+  'CERTOPS_WINDOWS_IIS_UPDATE_DISABLED',
   'CERTOPS_WORKSPACE_PAUSED',
   'CERTOPS_WORKSPACE_RESUMED',
   'CERTOPS_CONTROLLER_PROVISION_INTENT_CREATED',
@@ -1660,6 +1662,8 @@ export default function Audit({ session, onLogout, onAccountClick }) {
         'CERTOPS_MANAGEMENT_STARTED',
         'CERTOPS_MANAGEMENT_STOPPED',
         'CERTOPS_WINDOWS_STORE_REASSOCIATED',
+        'CERTOPS_WINDOWS_IIS_UPDATE_ENABLED',
+        'CERTOPS_WINDOWS_IIS_UPDATE_DISABLED',
       ].includes(action)
     ) {
       const md = ev?.metadata || {};
@@ -1676,6 +1680,12 @@ export default function Audit({ session, onLogout, onAccountClick }) {
         ['Renewal profile ID', md.renewalProfileId || md.profileId],
         ['Agent ID', md.agentId],
         ['Fingerprint', md.fingerprintSha256],
+        ['Previous fingerprint', md.previousFingerprintSha256],
+        ['IIS site', md.site],
+        ['IIS port', md.port],
+        ['IIS host', md.sniHost],
+        ['Listener address', md.boundAddress || md.bindingAddress],
+        ['Previous listener address', md.previousBindingAddress],
         [
           'Automation',
           md.automationEnabled == null

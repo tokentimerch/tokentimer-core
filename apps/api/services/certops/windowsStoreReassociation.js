@@ -232,8 +232,9 @@ async function reassociateWindowsStore({ dbPool = pool, workspaceId, legacyId, c
     await writeAudit({ client, actorUserId, subjectUserId: actorUserId,
       action: "CERTOPS_WINDOWS_STORE_REASSOCIATED", targetType: "managed_certificate", targetId: null, workspaceId,
       metadata: { legacyId,currentId,legacyPeriodId,currentPeriodId,newPeriodId:replacement.periodId,agentId,
-        fingerprintSha256:expectedFingerprintSha256,dnsName:dns,profileId:old.renewal_profile_id,
-        ...(explicitMove ? { bindingAddress:expectedAddress } : {}) } });
+        fingerprintSha256:current.fingerprint_sha256,previousFingerprintSha256:old.fingerprint_sha256 || null,
+        dnsName:dns,profileId:old.renewal_profile_id,
+        ...(explicitMove ? { bindingAddress:expectedAddress, previousBindingAddress: profile.target?.binding?.address || null } : {}) } });
     await client.query("COMMIT");
     return { managedCertificateId: currentId, periodId: replacement.periodId };
   } catch (error) { await client.query("ROLLBACK"); throw error; }

@@ -134,6 +134,12 @@ function freezeSnapshot(input) {
     throw serviceError("enrollment snapshot exceeds 28 KiB", "CERTOPS_SNAPSHOT_INVALID");
   }
   const frozen = JSON.parse(bytes.toString("utf8"));
+  for (const item of frozen.iisConsumers || []) {
+    const address = item?.binding?.address;
+    if (address !== "*" && require("node:net").isIP(String(address || "")) === 0) {
+      throw serviceError("enrollment snapshot does not match its contract", "CERTOPS_SNAPSHOT_INVALID");
+    }
+  }
   if (!validateSnapshot(frozen)) {
     throw serviceError(
       "enrollment snapshot does not match its contract",

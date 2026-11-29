@@ -1,6 +1,6 @@
 # DNS and ACME configuration
 
-The bundled agent uses **DNS-01**. It proves domain control by publishing a TXT record and supports wildcard certificates. Configure the provider, zone, CA endpoint, and local command profile before requesting issuance.
+The bundled agent uses **DNS-01**. It proves domain control by publishing a TXT record and supports wildcard certificates. Configure the provider, zone, CA endpoint, and local command profile before requesting issuance. The agent does not pass `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE` to the ACME client or DNS hook. Configure private CA trust for those programs separately.
 
 For **HTTP-01**, use an external ACME client or cert-manager and connect its public certificate results through the executor/controller workflow. The native agent does not switch to HTTP-01 by changing its command profile. See [challenge selection and the HTTP-01 webroot example](https://tokentimer.ch/docs/self-hosted/certops/acme-challenges).
 

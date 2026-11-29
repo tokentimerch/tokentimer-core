@@ -505,7 +505,11 @@ async function ensureDerivedRenewalProfile({
     const profileId = String(inserted.rows[0].id);
     const linkedProfile = await client.query(`UPDATE managed_certificates SET profile_id=$3::uuid,updated_at=NOW() WHERE workspace_id=$1 AND id=$2::uuid AND profile_id IS NULL`, [workspaceId, certificateId, profileId]);
     if (!linkedProfile.rowCount) return { profileId: null, created: false, reason: DERIVATION_REASON_LINK_CONFLICT };
-    await auditWriter({ client, actorUserId: null, subjectUserId: null, action: "CERTOPS_RENEWAL_PROFILE_DERIVED", targetType: "certificate_profile", targetId: null, workspaceId, metadata: { profileId, managedCertificateId: String(certificateId) } });
+    await auditWriter({ client, actorUserId: null, subjectUserId: null, action: "CERTOPS_RENEWAL_PROFILE_DERIVED", targetType: "certificate_profile", targetId: null, workspaceId, metadata: {
+      profileId, profileName: name, created: true, managedCertificateId: String(certificateId),
+      renewBeforeDays: renewBeforeDays ?? 30, targetType: "windows-cert-store", windowsStore: "My",
+      keyAlgorithm: snapshot.keyAlgorithm ?? null, keySize: snapshot.keySize ?? null,
+    } });
     return { profileId, created: true, reason: null };
   }
 
