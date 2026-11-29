@@ -12,7 +12,12 @@ const ADDRESS = "127.0.0.1";
 
 const fixtureFunctions = String.raw`
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Security
+Import-Module PKI
 Import-Module WebAdministration
+if (!(Get-PSDrive -Name Cert -ErrorAction SilentlyContinue)) {
+  New-PSDrive -Name Cert -PSProvider Certificate -Root '\' -Scope Script | Out-Null
+}
 $site = $env:TT_IIS_PROBE_SITE
 $directory = $env:TT_IIS_PROBE_DIRECTORY
 $port = [int]$env:TT_IIS_PROBE_PORT
@@ -200,18 +205,25 @@ async function main() {
     TT_IIS_PROBE_DNS: dnsName,
     TT_IIS_PROBE_CONTAINER: "TokenTimerIISProbe-" + identity,
   };
-  const powerShell = (command) => execFileSync(
-    "powershell.exe",
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
-      Buffer.from(fixtureFunctions + "\n" + command, "utf16le").toString("base64")],
-    { env: environment, encoding: "utf8", timeout: 30000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
-  ).trim();
+  const powerShell = (stage, command) => {
+    try {
+      return execFileSync(
+        "powershell.exe",
+        ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+          Buffer.from(fixtureFunctions + "\n" + command, "utf16le").toString("base64")],
+        { env: environment, encoding: "utf8", timeout: 30000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+      ).trim();
+    } catch (error) {
+      const detail = String(error.stderr || error.code || error.status).trim().slice(-2600);
+      throw new Error("IIS fixture " + stage + " failed: " + detail, { cause: error });
+    }
+  };
 
   let fixtureMayExist = false;
   try {
-    powerShell(preflight);
+    powerShell("preflight", preflight);
     fixtureMayExist = true;
-    const before = JSON.parse(powerShell(createFixture));
+    const before = JSON.parse(powerShell("creation", createFixture));
     const fingerprintSha256 = createHash("sha256").update(Buffer.from(before.certificate.der, "base64")).digest("hex");
     const { createProtocolClient } = require(path.join(repo, "packages/agent/src/protocol"));
     const matchingItems = [];
@@ -247,9 +259,9 @@ async function main() {
       windowsHide: true,
       stdio: "inherit",
     });
-    assert.deepEqual(JSON.parse(powerShell(readFixture)), before, "Native fixture changed during observation and consent refusal");
+    assert.deepEqual(JSON.parse(powerShell("readback", readFixture)), before, "Native fixture changed during observation and consent refusal");
   } finally {
-    if (fixtureMayExist) powerShell(cleanFixture);
+    if (fixtureMayExist) powerShell("cleanup", cleanFixture);
     fs.rmdirSync(directory);
   }
   console.log("Verified exact-source native non-SNI IIS observation and owned cleanup.");
