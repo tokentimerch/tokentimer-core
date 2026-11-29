@@ -39,7 +39,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PILOT_SOURCE: '0aa415ad05e26243baebe2b12023d47c2d0dddcb'
+  PILOT_SOURCE: '113a6d5f81d89a71d0fc3c14f4711bb036fdcfef'
   PACKAGE_WORKFLOW_SHA: ${{ inputs.package_workflow_sha }}
   PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
   PACKAGE_RUN_ATTEMPT: ${{ inputs.package_run_attempt }}

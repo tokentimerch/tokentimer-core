@@ -12,7 +12,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$sourceCommit = '0aa415ad05e26243baebe2b12023d47c2d0dddcb'
+$sourceCommit = '113a6d5f81d89a71d0fc3c14f4711bb036fdcfef'
 $goVersion = 'go1.26.11'
 $goArchiveSha256 = '71ae086f0137e665f855a811cc119152b6a783e0bbc1b906e709f46d80141eb0'
 $modulePath = 'packages/agent/reference/verified-extraction'
