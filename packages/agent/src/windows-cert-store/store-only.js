@@ -132,7 +132,7 @@ async function observeStoreOnlyPredecessor({ fingerprintSha256, execFileImpl = e
  * A recovery never runs bare accept when inspection cannot prove it safe.
  */
 async function installStoreOnlyCertificate({ certificatePem, containerName, stateDir, workDir,
-  mode, certificateValidated, onBeforeMutation, onInstallStep, execFileImpl, signal,
+  mode, certificateValidated, onBeforeMutation, onInstallStep, onAcceptanceVerified, execFileImpl, signal,
   acquireLockImpl = acquireStoreLock, inspectImpl = inspectStoreOnlyCertificate,
   acceptImpl = acceptCertificateViaCng, readReceiptImpl = readIssuedContainerRecord,
   markReceiptImpl = markIssuedContainerAccepted }) {
@@ -164,7 +164,8 @@ async function installStoreOnlyCertificate({ certificatePem, containerName, stat
       let proof = await inspectImpl(opts);
       lock.assertHeld();
       if (operationSignal?.aborted) return { status: "failed", retryableInterrupt: true, errorMessage: "machine store inspection aborted" };
-      if (proof.status === "absent") {
+      const needsAcceptance = proof.status === "absent";
+      if (needsAcceptance) {
         if (mode === "recovery" || receipt?.status === "enrolled_by_agent") return { status: "failed", retryableInterrupt: true,
           errorMessage: "accepted certificate is absent; reconcile before retrying acceptance" };
         onBeforeMutation("store-accept");
@@ -183,6 +184,10 @@ async function installStoreOnlyCertificate({ certificatePem, containerName, stat
       if (proof.status !== "complete" || proof.thumbprint !== expected || proof.fingerprintSha256 !== expectedSha256) return { status: "failed", retryableInterrupt: true,
         errorMessage: proof.error || "store certificate and protected key could not be verified" };
       if (operationSignal?.aborted) return { status: "failed", retryableInterrupt: true, errorMessage: "machine store verification aborted" };
+      if (needsAcceptance && typeof onAcceptanceVerified === "function") {
+        try { onAcceptanceVerified(expectedSha256); }
+        catch { /* The synchronous diagnostic cannot affect installation or ownership bookkeeping. */ }
+      }
       // The ownership receipt is required for future lifecycle decisions.
       // If persistence fails, retain the key and reconcile the installed leaf.
       onBeforeMutation("store-acceptance-receipt");
