@@ -1524,6 +1524,9 @@ async function claimJobs({
           // introduce a new selector through the payload fallback.
           payload: {
             publication: row.payload?.publication,
+            keyMode: row.payload?.keyMode,
+            acmeKind: row.payload?.acmeKind,
+            issuerKind: row.payload?.issuerKind,
             materialDeployment: row.payload?.materialDeployment,
             materialCleanup: row.payload?.materialCleanup,
             materialReconciliation: row.payload?.materialReconciliation,
