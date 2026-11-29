@@ -1,0 +1,113 @@
+name: CertOps native IIS consent boundary
+on:
+  push:
+    branches: [feat/core-021-iis-consent-native-proof]
+permissions:
+  contents: read
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  CORE_CANDIDATE_SHA: 0aa415ad05e26243baebe2b12023d47c2d0dddcb
+jobs:
+  iis-consent:
+    if: github.repository == 'tokentimerch/tokentimer-core'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      NODE_ENV: test
+      CERTOPS_ENABLED: 'true'
+      CERTOPS_WINDOWS_DISPOSABLE_HOST: '1'
+      DB_HOST: '127.0.0.1'
+      DB_PORT: '55432'
+      DB_USER: postgres
+      DB_PASSWORD: disposable-core-iis-only
+      DB_NAME: tt_iis_observation_native
+    steps:
+      - name: Checkout qualification harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout exact Core candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CORE_CANDIDATE_SHA }}
+          path: qualification-candidate
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Verify source and install candidate dependencies
+        shell: pwsh
+        working-directory: qualification-candidate
+        run: |
+          if ((git rev-parse HEAD) -ne $env:CORE_CANDIDATE_SHA) { throw 'Unexpected Core source' }
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE) { throw 'Candidate dependency install failed' }
+      - name: Enable IIS on the disposable Windows runner
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $result = Install-WindowsFeature Web-Server,Web-Mgmt-Tools,Web-Scripting-Tools
+          if (!$result.Success -or $result.RestartNeeded -ne 'No') { throw 'IIS feature initialization failed' }
+          Start-Service W3SVC
+      - name: Check explicit non-SNI binding discovery and refusal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable GitHub-hosted runner' }
+          $bin = $env:PGBIN
+          if (!$bin -or !(Test-Path -LiteralPath (Join-Path $bin 'initdb.exe'))) {
+            $bin = Get-ChildItem -LiteralPath (Join-Path $env:ProgramFiles 'PostgreSQL') -Directory |
+              ForEach-Object { Join-Path $_.FullName 'bin' } |
+              Where-Object { Test-Path -LiteralPath (Join-Path $_ 'initdb.exe') } |
+              Select-Object -First 1
+          }
+          if (!$bin) { throw 'Hosted runner PostgreSQL tools unavailable' }
+          if (Get-NetTCPConnection -LocalPort $env:DB_PORT -State Listen -ErrorAction SilentlyContinue) {
+            throw 'Qualification PostgreSQL port is occupied'
+          }
+          $run = "$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $data = Join-Path $env:RUNNER_TEMP "tt-iis-consent-pg-$run"
+          $receipt = Join-Path $env:RUNNER_TEMP "tt-iis-consent-observation-$run.json"
+          $candidate = Join-Path $env:GITHUB_WORKSPACE 'qualification-candidate'
+          $harness = Join-Path $env:GITHUB_WORKSPACE '.github/maintainers/certops/qualification/windows'
+          $pgCtl = Join-Path $bin 'pg_ctl.exe'
+          $pidFile = Join-Path $data 'postmaster.pid'
+          if (Test-Path -LiteralPath $data) { throw 'Qualification data directory already exists' }
+          try {
+            & (Join-Path $bin 'initdb.exe') -D $data -U $env:DB_USER -A trust --encoding=UTF8
+            if ($LASTEXITCODE) { throw 'Isolated PostgreSQL initialization failed' }
+            & $pgCtl -D $data -l (Join-Path $env:RUNNER_TEMP "tt-iis-consent-pg-$run.log") -o "-h $env:DB_HOST -p $env:DB_PORT" -w start
+            if ($LASTEXITCODE) { throw 'Isolated PostgreSQL start failed' }
+            & (Join-Path $bin 'createdb.exe') -h $env:DB_HOST -p $env:DB_PORT -U $env:DB_USER $env:DB_NAME
+            if ($LASTEXITCODE) { throw 'Qualification database creation failed' }
+            Push-Location $candidate
+            try {
+              pnpm --filter @tokentimer/api migrate
+              if ($LASTEXITCODE) { throw 'Candidate migrations failed' }
+            } finally { Pop-Location }
+            node (Join-Path $harness 'native-iis-discovery.cjs') $candidate $receipt (Join-Path $harness 'native-iis-consent.cjs')
+            if ($LASTEXITCODE) { throw 'Native IIS consent qualification failed' }
+          } finally {
+            if (Test-Path -LiteralPath $pidFile) {
+              & $pgCtl -D $data -m fast -w stop
+              if ($LASTEXITCODE -or (Test-Path -LiteralPath $pidFile)) { throw 'Isolated PostgreSQL cleanup failed' }
+            }
+          }
+          $summary = Join-Path $env:RUNNER_TEMP 'core-iis-consent-summary.json'
+          [ordered]@{
+            coreCommit = $env:CORE_CANDIDATE_SHA
+            harnessCommit = $env:GITHUB_SHA
+            runId = $env:GITHUB_RUN_ID
+            runAttempt = $env:GITHUB_RUN_ATTEMPT
+            platform = 'windows-2022'
+            probe = 'iis-explicit-ip-non-sni-observation-only-consent'
+            status = 'passed'
+          } | ConvertTo-Json | Set-Content -LiteralPath $summary -Encoding utf8
+      - name: Preserve the bounded result
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: core-859-iis-consent-summary
+          path: ${{ runner.temp }}/core-iis-consent-summary.json
+          if-no-files-found: error
+          retention-days: 7
