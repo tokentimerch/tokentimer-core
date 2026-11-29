@@ -287,11 +287,11 @@ test("no-IIS preparation retains only the independently verified run and bounds 
 
 test("controller admission makes only fixed public GitHub requests without credentials", async t => {
  const {main}=require("../infra/certops-adcs/store-noiis-controller-source.cjs");
- const source="72d88c007ead73aff278680b5c5d8816df302baf", repo={full_name:"tokentimerch/tokentimer-core"};
+ const source="64cbed03a2b6186f40f5da4373e1b6e1920b8076", repo={full_name:"tokentimerch/tokentimer-core"};
  const records={
-  "/pulls/867":{state:"open",base:{repo,ref:"main"},head:{repo,ref:"feat/core-021-adcs-store-qualified",sha:source}},
+  "/pulls/873":{state:"open",base:{repo,ref:"main"},head:{repo,ref:"feat/core-021-adcs-observer-candidate",sha:source}},
   ["/commits/"+source]:{sha:source,commit:{verification:{verified:true}}},
-  "/actions/runs/46263949682":{id:46263949682,run_attempt:1,repository:repo,head_repository:repo,head_branch:"feat/core-021-adcs-store-qualified",head_sha:source,path:".github/workflows/ci.yml",status:"completed",conclusion:"success"},
+  "/actions/runs/46278667099":{id:46278667099,run_attempt:1,repository:repo,head_repository:repo,head_branch:"feat/core-021-adcs-observer-candidate",head_sha:source,path:".github/workflows/ci.yml",status:"completed",conclusion:"success"},
  };
  const calls=[];
  t.mock.method(globalThis,"fetch",async (url,options)=>{

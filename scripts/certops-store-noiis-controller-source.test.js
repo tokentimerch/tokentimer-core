@@ -4,8 +4,8 @@ const test = require("node:test");
 const { verifyControllerSource } = require("../infra/certops-adcs/store-noiis-controller-source.cjs");
 
 const repo = { full_name: "tokentimerch/tokentimer-core" };
-const sha = "72d88c007ead73aff278680b5c5d8816df302baf";
-const ref = "feat/core-021-adcs-store-qualified";
+const sha = "64cbed03a2b6186f40f5da4373e1b6e1920b8076";
+const ref = "feat/core-021-adcs-observer-candidate";
 const workflowSha = "a".repeat(40);
 const env = {
   GITHUB_SHA: workflowSha,
@@ -16,10 +16,10 @@ const env = {
 
 function metadata() {
   return {
-    "/pulls/867": { state: "open", base: { repo, ref: "main" }, head: { repo, ref, sha } },
+    "/pulls/873": { state: "open", base: { repo, ref: "main" }, head: { repo, ref, sha } },
     [`/commits/${sha}`]: { sha, commit: { verification: { verified: true } } },
-    "/actions/runs/46263949682": {
-      id: 46263949682,
+    "/actions/runs/46278667099": {
+      id: 46278667099,
       run_attempt: 1,
       path: ".github/workflows/ci.yml",
       repository: repo,
@@ -32,7 +32,7 @@ function metadata() {
   };
 }
 
-test("admits the verified #867 controller revision and CI attempt", async () => {
+test("admits the verified #873 controller revision and CI attempt", async () => {
   const responses = metadata();
   const read = [];
   await verifyControllerSource(env, async (route) => {
@@ -45,7 +45,7 @@ test("admits the verified #867 controller revision and CI attempt", async () => 
 test("legacy preparations do not read candidate metadata", async () => {
   await verifyControllerSource(
     { STORE_MEDIA_SOURCE: "a".repeat(40), STORE_RECOVERY_INFRASTRUCTURE: "0" },
-    () => assert.fail("A legacy preparation looked up #867"),
+    () => assert.fail("A legacy preparation looked up #873"),
   );
 });
 
@@ -65,12 +65,12 @@ test("refuses when the protected workflow differs from the reviewed revision", a
 
 test("refuses a changed PR head, unverified signature or unrelated CI evidence", async () => {
   const mutations = [
-    [(data) => { data["/pulls/867"].head.sha = "b".repeat(40); }, /head changed/],
-    [(data) => { data["/pulls/867"].head.repo = { full_name: "example/tokentimer-core" }; }, /candidate repository/],
+    [(data) => { data["/pulls/873"].head.sha = "b".repeat(40); }, /head changed/],
+    [(data) => { data["/pulls/873"].head.repo = { full_name: "example/tokentimer-core" }; }, /candidate repository/],
     [(data) => { data[`/commits/${sha}`].commit.verification.verified = false; }, /signature was not verified/],
-    [(data) => { data["/actions/runs/46263949682"].run_attempt = 2; }, /unexpected candidate CI attempt/i],
-    [(data) => { data["/actions/runs/46263949682"].head_sha = "b".repeat(40); }, /different candidate/],
-    [(data) => { data["/actions/runs/46263949682"].conclusion = "failure"; }, /CI did not pass/],
+    [(data) => { data["/actions/runs/46278667099"].run_attempt = 2; }, /unexpected candidate CI attempt/i],
+    [(data) => { data["/actions/runs/46278667099"].head_sha = "b".repeat(40); }, /different candidate/],
+    [(data) => { data["/actions/runs/46278667099"].conclusion = "failure"; }, /CI did not pass/],
   ];
   for (const [mutate, expected] of mutations) {
     const responses = metadata();
