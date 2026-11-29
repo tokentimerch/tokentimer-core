@@ -213,17 +213,23 @@ async function main() {
     fixtureMayExist = true;
     const before = JSON.parse(powerShell(createFixture));
     const fingerprintSha256 = createHash("sha256").update(Buffer.from(before.certificate.der, "base64")).digest("hex");
+    const { createProtocolClient } = require(path.join(repo, "packages/agent/src/protocol"));
     const matchingItems = [];
-    await runWindowsDiscoveryScan({
-      stores: ["My"],
-      client: {
-        reportEvidence(body) {
-          matchingItems.push(...body.evidenceItems.filter((item) => selectEvidence(item, siteName, port)));
-        },
+    const client = createProtocolClient({
+      serverUrl: "https://wire-fixture.invalid",
+      agentId: "wire-fixture-agent",
+      protocolVersion: "1.0.0",
+      getCredential: () => "synthetic-fixture-credential",
+      async fetchImpl(_url, request) {
+        const { body } = JSON.parse(request.body);
+        matchingItems.push(...body.evidenceItems.filter((item) => selectEvidence(item, siteName, port)));
+        return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
       },
     });
+    await runWindowsDiscoveryScan({ stores: ["My"], client });
     assert.equal(matchingItems.length, 1, "Require one production IIS discovery evidence item for the owned binding");
     const [evidenceItem] = matchingItems;
+    assert.ok(typeof evidenceItem.evidenceId === "string" && evidenceItem.evidenceId.length > 0);
     const metadata = readMetadata(evidenceItem);
     assert.equal(metadata.boundAddress, ADDRESS);
     assert.equal(metadata.locationSlot, siteName + ":" + port + "@" + ADDRESS);
