@@ -16,7 +16,11 @@ const {
 const { previewProviderChangeImpact } = require("../sso/change-impact.js");
 const { runOidcDiagnostics } = require("../sso/oidc-diagnostics.js");
 const { runProviderTest } = require("../sso/provider-test.js");
-const { fetchIdpMetadataXml, formatFetchReason } = require("../sso/fetch-idp-metadata.js");
+const {
+  IdpMetadataFetchError,
+  fetchIdpMetadataXml,
+  formatFetchReason,
+} = require("../sso/fetch-idp-metadata.js");
 const { validateOutboundUrl } = require("../sso/safe-fetch.js");
 const { buildSsoDiagnosticBundle } = require("../sso/diagnostic-bundle.js");
 const {
@@ -327,8 +331,9 @@ router.post(
       }
       xml = await fetchIdpMetadataXml(url);
     } catch (err) {
-      logger.error("POST /api/admin/sso/fetch-idp-metadata failed", { error: err.message });
-      return res.status(502).json({ error: "Fetch failed", code: "fetch_failed" });
+      const error = err instanceof IdpMetadataFetchError ? err.message : "Fetch failed";
+      logger.error("POST /api/admin/sso/fetch-idp-metadata failed", { error });
+      return res.status(502).json({ error, code: "fetch_failed" });
     }
 
     try {
@@ -342,8 +347,8 @@ router.post(
         workspaceId: null,
         metadata: { url_host: outbound.parsed?.hostname || null },
       });
-    } catch (err) {
-      logger.error("Could not audit SSO metadata fetch", { error: err.message });
+    } catch {
+      logger.error("Could not audit SSO metadata fetch");
       return res.status(502).json({ error: "Fetch failed", code: "fetch_failed" });
     }
     res.json({ xml });
