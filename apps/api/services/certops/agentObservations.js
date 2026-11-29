@@ -2,6 +2,7 @@
 
 const { isIP } = require("node:net");
 const { createHash } = require("node:crypto");
+const { recordStoreOutboxReceipt } = require("./storeOutboxReceipts");
 
 /**
  * Agent certificate discovery, generalized beyond filesystem paths to Windows
@@ -1185,6 +1186,7 @@ async function persistAgentJobEvidenceBatch({
   jobId,
   claimId = null,
   evidenceItems,
+  outboxPassId = null,
   deps = {},
 } = {}) {
   if (!agent?.id || !agent?.workspaceId || !agent?.agentId) {
@@ -1217,7 +1219,16 @@ async function persistAgentJobEvidenceBatch({
       jobId,
       claimId,
       allowTerminalStoreReplay: true,
+      ...(outboxPassId ? { includeOutboxScope: true } : {}),
     });
+    const receipt = binding.adcsStoreOutbox &&
+      evidenceItems.some(item => item?.eventType === "validation.passed" &&
+        metadataMapFromItem(item).step === "store-verify") &&
+      evidenceItems.every(item => item &&
+        !["adcs.expected-identity", "acme-store-receipt"].includes(metadataMapFromItem(item).step))
+      ? { client, agent, jobId, claimId: binding.claimId, attemptCount: binding.attemptCount,
+          passId: outboxPassId, kind: "evidence", payload: evidenceItems }
+      : null;
 
     // A committed Store result can be retried after its response is lost.
     // Its outbox sends evidence first, so admit only a byte-independent match
@@ -1257,11 +1268,13 @@ async function persistAgentJobEvidenceBatch({
           binding.attemptCount, item.eventType, JSON.stringify(metadata), item.observedAt ?? null]);
         if (found.rows.length !== 1) throw observationError("Terminal evidence replay differs from committed evidence");
       }
+      if (receipt) await recordStoreOutboxReceipt({ ...receipt, duplicate: true });
       await client.query("COMMIT");
       return { ok: true, evidenceCount: evidenceItems.length, items: [], duplicate: true };
     }
 
     const created = [];
+    let inserted = 0;
     const expectedIdentityReceipts = [];
     for (const item of evidenceItems) {
       if (!item || typeof item !== "object" || Array.isArray(item)) {
@@ -1326,6 +1339,7 @@ async function persistAgentJobEvidenceBatch({
         // currently on, plus the server's own attempt counter.
         claimId: binding?.claimId || null,
         attemptCount: binding?.attemptCount ?? null,
+        ...(receipt ? { onInsert: () => { inserted++; } } : {}),
       });
       if (clientMeta.step === "adcs.expected-identity") {
         if (item.eventType !== "validation.passed" || !evidence?.id) throw observationError("AD CS expected identity requires persisted claim evidence");
@@ -1337,6 +1351,9 @@ async function persistAgentJobEvidenceBatch({
       if (evidence) created.push(evidence);
     }
 
+    if (receipt && inserted === evidenceItems.length) {
+      await recordStoreOutboxReceipt({ ...receipt, duplicate: false });
+    }
     await client.query("COMMIT");
     if (expectedIdentityReceipts.length) {
       await client.query("BEGIN");

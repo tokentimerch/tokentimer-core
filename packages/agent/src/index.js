@@ -1491,6 +1491,7 @@ function resolveJobEabAccountRef(job) {
  * @param {object} params.client live protocol client (network)
  * @param {object} params.result reportResult payload
  * @param {object[]} [params.evidence] reportEvidence bodies, in order
+ * @param {"adcs-store"} [params.outboxCorrelationScope]
  * @param {(msg: string, details?: *) => void} [params.log]
  * @returns {Promise<{ status: string, rejectionReason: string|null }>}
  */
@@ -1499,11 +1500,12 @@ async function persistAndTransmitOutcome({
   client,
   result,
   evidence = [],
+  outboxCorrelationScope,
   log = null,
 }) {
-  const entry = enqueueOutboxEntry(outboxDir, { result, evidence });
+  const entry = enqueueOutboxEntry(outboxDir, { result, evidence, outboxCorrelationScope });
   try {
-    await transmitOutboxEntry(entry, client);
+    await transmitOutboxEntry(entry, client, { onTransmissionStart: logAdcsStoreOutboxPass });
     acknowledgeOutboxEntry(outboxDir, entry.id);
   } catch (err) {
     emitLog(
@@ -1517,6 +1519,12 @@ async function persistAndTransmitOutcome({
     status: result.status,
     rejectionReason: result.rejectionReason ?? null,
   };
+}
+
+function logAdcsStoreOutboxPass({ jobId, attemptId, outboxPassId }) {
+  defaultAgentLogger.info("adcs-store-outbox-pass-started-v1", {
+    jobId, attemptId, outboxPassId, workerPid: process.pid,
+  });
 }
 
 /**
@@ -2237,6 +2245,17 @@ async function handleSignedJob({
       assertEvidencePayloadSafe(body);
     }
 
+    const outboxCorrelationScope =
+      job.issuerKind === "adcs" &&
+      job.keyMode === "os-store-managed" &&
+      job.target?.type === "windows-cert-store" &&
+      job.target.store === "My" &&
+      ["renew", "continue-enrollment"].includes(job.action) &&
+      outcome.status === "succeeded" &&
+      outcome.enrollmentResult?.state === "installed" &&
+      evidenceBodies.length > 0
+        ? "adcs-store"
+        : undefined;
     const transmitted = await persistAndTransmitOutcome({
       outboxDir: resolvedOutboxDir,
       client,
@@ -2268,6 +2287,7 @@ async function handleSignedJob({
           : {}),
       },
       evidence: evidenceBodies,
+      outboxCorrelationScope,
       log,
     });
 
@@ -3440,6 +3460,9 @@ function getAdcsWindowsIisExecutors() {
       reportIssuanceEvidence,
       reportStepEvidence,
       reportAdcsExpectedIdentity,
+      logStoreAcceptance: (observation) => defaultAgentLogger.info("adcs-store-acceptance-verified-v1", {
+        ...observation, workerPid: process.pid,
+      }),
       runWindowsIisDeployTail,
       finalizeWindowsIisDeployBookkeeping,
       emitInfo,
@@ -3694,6 +3717,7 @@ async function runWindowsIisDeployTail({
   leaseOpts = null,
   onBeforeMutation = null,
   onInstallStep = null,
+  onStoreAcceptanceVerified,
   startAtStep = "accept",
   retainKeyOnAcceptFailure = false,
   requireStoreAbsenceBeforeKeyDelete = false,
@@ -3728,6 +3752,7 @@ async function runWindowsIisDeployTail({
     const installed = await installStoreOnlyCertificate({
       certificatePem, containerName, stateDir, workDir: cngWorkDir,
       mode: storeRecovery ? "recovery" : "initial", certificateValidated: storeValidated,
+      onAcceptanceVerified: onStoreAcceptanceVerified,
       onBeforeMutation, onInstallStep, execFileImpl: windowsExecFileImpl, signal,
     });
     if (installed.status !== "succeeded") {
@@ -7514,6 +7539,7 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
   // before transmission cannot leave a success stranded or re-executed.
   if (executionContext) {
     await drainOutbox(executionContext.outboxDir, client, {
+      onTransmissionStart: logAdcsStoreOutboxPass,
       onError: (err, entry) =>
         defaultAgentLogger.error(
           `outbox drain failed for ${entry.id}; will retry`,
@@ -7616,6 +7642,7 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
           // Retry any outbox entries that failed to transmit before claiming
           // more work (idempotent; never re-executes).
           await drainOutbox(executionContext.outboxDir, client, {
+            onTransmissionStart: logAdcsStoreOutboxPass,
             onError: (err, entry) =>
               defaultAgentLogger.error(
                 `outbox drain failed for ${entry.id}; will retry`,
