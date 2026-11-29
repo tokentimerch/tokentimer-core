@@ -14,7 +14,7 @@ const args = { agent, jobId, claimId, envelope: {}, evidenceItems: [evidence], d
 test.before(async () => {
   container = docker(["run", "-d", "--name", containerName, "--label", "tokentimer.test=store-replay", "--memory=512m", "--cpus=2", "-p", "127.0.0.1::5432", "-e", "POSTGRES_USER=replay_fixture", "-e", "POSTGRES_PASSWORD=replay_fixture_only", "-e", "POSTGRES_DB=replay_fixture_only", "postgres:16-alpine"]);
   let ready = false;
-  for (let i=0; i<240; i++) { if (cp.spawnSync("docker", ["exec", container, "pg_isready", "-U", "replay_fixture"], { timeout: 10000 }).status === 0) { ready=true; break; } await new Promise(resolve => setTimeout(resolve,250)); }
+  for (let i=0; i<240; i++) { if (cp.spawnSync("docker", ["exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "replay_fixture"], { timeout: 10000 }).status === 0) { ready=true; break; } await new Promise(resolve => setTimeout(resolve,250)); }
   assert.ok(ready);
   const inspected = JSON.parse(docker(["inspect", container]))[0];
   assert.equal(inspected.Name, "/" + containerName);
