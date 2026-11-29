@@ -198,7 +198,13 @@ function Start-ControlPlane() {
   if($measureController){$parameters+='controller_measure=1'}
   $response=Invoke-CertOpsVmRunCommand -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup -Machine control-plane -Script ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'control-plane.sh'))) -Parameters $parameters -TimeoutSeconds $timeout -RefreshAuthentication ${function:Refresh-LabAuthentication}
   $message = ($response.value | ForEach-Object message) -join "`n"
-  if (-not $message.Contains('CERTOPS_STAGE=private-https-control-plane-running')) { throw 'Private HTTPS control plane receipt absent' }
+  if (-not $message.Contains('CERTOPS_STAGE=private-https-control-plane-running')) {
+    if($measureController){
+      $diagnostic=[regex]::Match($message,'(?m)^CERTOPS_CONTROLLER_FAILURE=(arguments|package-setup|checkout|compose|api-health|tls|controller-measurement):([0-9]{1,3})[\t ]*\r?$')
+      if($diagnostic.Success -and [int]$diagnostic.Groups[2].Value -le 255){Write-Output $diagnostic.Value.Trim()}
+    }
+    throw 'Private HTTPS control plane receipt absent'
+  }
   if($measureController){
     $controllerMatches=[regex]::Matches($message,'(?m)^CERTOPS_CONTROLLER=([A-Za-z0-9+/=]+)\s*$')
     if($controllerMatches.Count -ne 1 -or $controllerMatches[0].Groups[1].Value.Length -gt 2048){throw 'Exact controller measurement missing or ambiguous'}

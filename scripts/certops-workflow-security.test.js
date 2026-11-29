@@ -253,7 +253,13 @@ test("no-IIS preparation retains only the independently verified run and bounds 
   ["recovery selector outside preparation",w=>w.jobs.register.env.STORE_RECOVERY_INFRASTRUCTURE=w.jobs.prepare.env.STORE_RECOVERY_INFRASTRUCTURE],
   ["substituted manual proof",w=>w.jobs.verify.env.STORE_MANUAL_JANITOR_RUN_ID="1234"],
   ["manual proof outside verify",w=>w.jobs.prepare.env.STORE_MANUAL_JANITOR_RUN_ID=w.jobs.verify.env.STORE_MANUAL_JANITOR_RUN_ID],
-  ["verification mutation",w=>w.jobs.verify.steps[2].run=w.jobs.register.steps[2].run],
+  ["missing admission",w=>w.jobs.register.steps.splice(1,1)],
+  ["admission after login",w=>{const s=w.jobs.register.steps;[s[1],s[2]]=[s[2],s[1]];}],
+  ["altered admission command",w=>w.jobs.register.steps[1].run="node other.js"],
+  ["admission selector",w=>w.jobs.register.steps[1].env.STORE_RECOVERY_INFRASTRUCTURE="1"],
+  ["admission token",w=>w.jobs.register.steps[1].env.GH_TOKEN="${{ github.token }}"],
+  ["extra permissions",w=>w.jobs.register.permissions["pull-requests"]="read"],
+  ["verification mutation",w=>w.jobs.verify.steps[2].run=w.jobs.register.steps[3].run],
   ["failure evidence",w=>delete w.jobs.verify.steps[3].if],
   ["registration evidence path",w=>w.jobs.verify.steps[3].with.path="qualification-results/"],
   ["successful verify without evidence",w=>w.jobs.verify.steps[3].with["if-no-files-found"]="warn"],
@@ -276,4 +282,25 @@ test("no-IIS preparation retains only the independently verified run and bounds 
  const unrelated=validateWorkflow(workflow,"certops-unrelated-paid-lab.yml");
  assert.ok(unrelated.some(error=>error.includes("lifecycle inventory")));
  assert.ok(unrelated.some(error=>error.includes("independent always cleanup")));
+});
+
+
+test("controller admission makes only fixed public GitHub requests without credentials", async t => {
+ const {main}=require("../infra/certops-adcs/store-noiis-controller-source.cjs");
+ const source="0aa415ad05e26243baebe2b12023d47c2d0dddcb", repo={full_name:"tokentimerch/tokentimer-core"};
+ const records={
+  "/pulls/859":{state:"open",base:{repo,ref:"main"},head:{repo,ref:"feat/core-021-product-combined",sha:source}},
+  ["/commits/"+source]:{sha:source,commit:{verification:{verified:true}}},
+  "/actions/runs/46171374777":{id:46171374777,run_attempt:1,repository:repo,head_repository:repo,head_branch:"feat/core-021-product-combined",head_sha:source,path:".github/workflows/ci.yml",status:"completed",conclusion:"success"},
+ };
+ const calls=[];
+ t.mock.method(globalThis,"fetch",async (url,options)=>{
+  const prefix="https://api.github.com/repos/tokentimerch/tokentimer-core";
+  assert.ok(url.startsWith(prefix)); const route=url.slice(prefix.length);
+  assert.ok(Object.hasOwn(records,route)); assert.equal(options.redirect,"error");
+  assert.equal(Object.keys(options.headers).some(k=>k.toLowerCase()==="authorization"),false);
+  calls.push(route); return {ok:true,json:async()=>records[route]};
+ });
+ await main({STORE_MEDIA_SOURCE:source,STORE_RECOVERY_INFRASTRUCTURE:"1",GITHUB_SHA:"a".repeat(40),STORE_EXPECTED_SHA:"a".repeat(40),GH_TOKEN:"must-not-be-sent"});
+ assert.deepEqual(calls.sort(),Object.keys(records).sort());
 });

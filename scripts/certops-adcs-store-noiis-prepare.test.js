@@ -410,7 +410,7 @@ test('protected workflow requires independent proof before any VM path and keeps
   assert.match(cleanup, /store-noiis-registration\.ps1 -Mode remove/);
 });
 
-function simulatePreparation(preexistingDeployment, replaceMember = false, { recoveryInfra = false, missingFinalReceipt = false, mediaSource = 'b'.repeat(40), controllerReceipt = 'valid' } = {}) {
+function simulatePreparation(preexistingDeployment, replaceMember = false, { recoveryInfra = false, missingFinalReceipt = false, mediaSource = 'b'.repeat(40), controllerReceipt = 'valid', controllerFailure = '' } = {}) {
   const temp = fs.mkdtempSync(path.join(fixtureRoot, 'tt-store-prepare-test-'));
   const { receipt, group } = fixture({ receipt: { mediaSourceCommit: mediaSource } });
   const file = path.join(temp, 'registration.json');
@@ -470,6 +470,7 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, { rec
           Add-Content -LiteralPath $env:TT_TRACE -Value ($Parameters -join ',')
         } elseif($Parameters.Count -ne 3 -or 'controller_measure=1' -cin $Parameters){throw 'Unexpected controller measurement'}
         Add-Content -LiteralPath $env:TT_TRACE -Value $Script
+        if($env:TT_CONTROLLER_FAILURE){return @{value=@(@{message=$env:TT_CONTROLLER_FAILURE})}}
         if($env:TT_CONTROLLER_PROOF){return @{value=@(@{message=('CERTOPS_CONTROLLER=' + $env:TT_CONTROLLER_PROOF)},@{message=$Script},@{message=$env:TT_PEM})}}
         return @{value=@(@{message=$Script},@{message=$env:TT_PEM})}
       }
@@ -523,6 +524,7 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, { rec
       TT_VM: JSON.stringify(vm), TT_REPLACE_VM: String(replaceMember), TT_GUEST: Buffer.from(guest).toString('base64'),
       TT_INFRA: recoveryInfra ? '1' : '0', TT_PEM: controllerPem, TT_MISSING_FINAL: String(missingFinalReceipt),
       TT_CONTROLLER_REQUIRED: String(mediaSource === '0aa415ad05e26243baebe2b12023d47c2d0dddcb' && recoveryInfra),
+      TT_CONTROLLER_FAILURE: controllerFailure,
       TT_CONTROLLER_SOURCE: mediaSource === '0aa415ad05e26243baebe2b12023d47c2d0dddcb' && recoveryInfra ? mediaSource : env.GITHUB_SHA,
       TT_CONTROLLER_PROOF: mediaSource === '0aa415ad05e26243baebe2b12023d47c2d0dddcb' && recoveryInfra && controllerReceipt !== 'missing' ? Buffer.from(JSON.stringify({
         schema: 'certops-adcs-store-controller-v1', sourceCommit: controllerReceipt === 'wrong-source' ? 'e'.repeat(40) : mediaSource,
@@ -617,5 +619,41 @@ test('exact candidate recovery rejects missing or wrong-source controller proof'
     assert.match(result.stderr, /controller measurement/i);
     assert.equal(report.status, 'failed');
     assert.equal(report.controller, undefined);
+  }
+});
+
+test('controller selector accepts positional and exact named forms before any setup', () => {
+  const source = fs.readFileSync(path.join(infra, 'control-plane.sh'), 'utf8');
+  const end = source.indexOf('api_certificate_days=1');
+  assert.ok(end > 0);
+  const prefix = source.slice(0, end) + '\nprintf \"PREFIX_OK:%s\\n\" \"$measure\"\n';
+  const bash = process.platform === 'win32' ? 'C:\\Program Files\\Git\\bin\\bash.exe' : 'bash';
+  const candidate = '0aa415ad05e26243baebe2b12023d47c2d0dddcb';
+  for (const [value, expected] of [['0', '0'], ['1', '1'], ['controller_measure=0', '0'], ['controller_measure=1', '1']]) {
+    const result = spawnSync(bash, ['-s', '--', candidate, 'none', '0', value], { input: prefix, encoding: 'utf8' });
+    assert.ifError(result.error); assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout.trim(), 'PREFIX_OK:' + expected);
+  }
+  for (const value of ['foreign=1', 'controller_measure=2', '2', 'other=0']) {
+    const result = spawnSync(bash, ['-s', '--', candidate, 'none', '0', value], { input: prefix, encoding: 'utf8' });
+    assert.ifError(result.error); assert.notEqual(result.status, 0); assert.equal(result.stdout, '');
+    assert.match(result.stderr, /^CERTOPS_CONTROLLER_FAILURE=arguments:1\s*$/);
+  }
+  const trapped = spawnSync(bash, ['-s', '--', candidate, 'none', '0', '1'], {
+    input: prefix + '\ncontroller_phase=checkout\nfalse\n', encoding: 'utf8',
+  });
+  assert.notEqual(trapped.status, 0); assert.match(trapped.stderr, /^CERTOPS_CONTROLLER_FAILURE=checkout:1\s*$/);
+  const wrongSource = spawnSync(bash, ['-s', '--', 'a'.repeat(40), 'none', '0', '1'], { input: prefix, encoding: 'utf8' });
+  assert.notEqual(wrongSource.status, 0); assert.match(wrongSource.stderr, /CERTOPS_CONTROLLER_FAILURE=arguments:1/);
+});
+
+test('controller failure exposes only allowlisted bounded stage diagnostics', () => {
+  const mediaSource = '0aa415ad05e26243baebe2b12023d47c2d0dddcb';
+  for (const [marker, shown] of [['checkout:7', true], ['checkout:999', false], ['other:1', false]]) {
+    const { result, report } = simulatePreparation(false, false, {
+      recoveryInfra: true, mediaSource, controllerFailure: 'PRIVATE_FIXTURE_SECRET\nCERTOPS_CONTROLLER_FAILURE=' + marker,
+    });
+    assert.notEqual(result.status, 0); assert.equal(report.status, 'failed');
+    assert.equal(result.stdout.includes('CERTOPS_CONTROLLER_FAILURE=' + marker), shown);
+    assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_FIXTURE_SECRET/);
   }
 });

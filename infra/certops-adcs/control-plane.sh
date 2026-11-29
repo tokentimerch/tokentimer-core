@@ -9,9 +9,16 @@ candidate="${1#*=}"
 journal_phase_arg="${2:-journal_phase=none}"
 journal_phase="${journal_phase_arg#*=}"
 case "$journal_phase" in none|keygen_intent|prepared|submitting|issued|installing|accepted-before-bind|bound-before-complete) ;; *) echo 'Unsupported journal phase experiment' >&2; exit 1 ;; esac
-measure_arg="${4:-controller_measure=0}"
-[[ "$measure_arg" == controller_measure=0 || "$measure_arg" == controller_measure=1 ]] || { echo 'Unsupported controller measurement selector' >&2; exit 1; }
-measure="${measure_arg#*=}"
+measure_arg="${4:-0}"
+case "$measure_arg" in
+  0|1) measure="$measure_arg" ;;
+  controller_measure=0|controller_measure=1) measure="${measure_arg#*=}" ;;
+  *) echo 'CERTOPS_CONTROLLER_FAILURE=arguments:1' >&2; exit 1 ;;
+esac
+if [[ "$measure" == 1 ]]; then
+  controller_phase=arguments
+  trap 'status=$?; if (( status != 0 )); then printf "CERTOPS_CONTROLLER_FAILURE=%s:%d\n" "$controller_phase" "$status" >&2; fi' EXIT
+fi
 [[ "$measure" == 0 || ( "$candidate" == 0aa415ad05e26243baebe2b12023d47c2d0dddcb && "$journal_phase" == none ) ]] || { echo 'Controller measurement requires the exact approved source' >&2; exit 1; }
 ttl24h_arg="${3:-adcs_ttl24h=0}"
 ttl24h="${ttl24h_arg#*=}"
@@ -21,6 +28,7 @@ api_certificate_days=1
 if [[ "$ttl24h" == 1 ]]; then api_certificate_days=7; fi
 workspace=/opt/ttqualification
 test ! -e "$workspace" || { echo 'Refusing existing qualification workspace' >&2; exit 1; }
+if [[ "$measure" == 1 ]]; then controller_phase=package-setup; fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -y -q git openssl nginx ca-certificates curl
@@ -32,6 +40,7 @@ echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.
 apt-get update -q
 apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 systemctl enable --now docker
+if [[ "$measure" == 1 ]]; then controller_phase=checkout; fi
 git clone --no-checkout https://github.com/tokentimerch/tokentimer-core.git "$workspace"
 git -C "$workspace" checkout --detach "$candidate"
 test "$(git -C "$workspace" rev-parse HEAD)" = "$candidate"
@@ -47,12 +56,15 @@ services:
 TIMING
   compose_files+=(-f "$workspace/qualification-journal-timing.yml")
 fi
+if [[ "$measure" == 1 ]]; then controller_phase=compose; fi
 docker compose "${compose_files[@]}" up -d --build postgres api mailhog
+if [[ "$measure" == 1 ]]; then controller_phase=api-health; fi
 for attempt in $(seq 1 120); do
   if curl -fsS http://127.0.0.1:4000/health >/dev/null; then break; fi
   sleep 2
 done
 curl -fsS http://127.0.0.1:4000/health >/dev/null
+if [[ "$measure" == 1 ]]; then controller_phase=tls; fi
 install -d -m 700 /etc/ttqualification
 openssl req -x509 -newkey rsa:2048 -nodes -days "$api_certificate_days" -subj /CN=tt-control.lab.certops.test -addext subjectAltName=DNS:tt-control.lab.certops.test,IP:10.64.0.6 -keyout /etc/ttqualification/api.key -out /etc/ttqualification/api.pem >/dev/null 2>&1
 chmod 600 /etc/ttqualification/api.key
@@ -75,6 +87,7 @@ nginx -t
 systemctl restart nginx
 curl --cacert /etc/ttqualification/api.pem -fsS https://10.64.0.6/ >/dev/null
 if [[ "$measure" == 1 ]]; then
+  controller_phase=controller-measurement
   # The API uses bind-mounted sources. Inspect both the checkout and the
   # actual running container, rather than treating the image ID as source proof.
   [[ "$(git -C "$workspace" rev-parse HEAD)" == "$candidate" ]]

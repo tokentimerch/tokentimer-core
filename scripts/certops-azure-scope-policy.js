@@ -756,7 +756,7 @@ function storePreparePolicy(workflow, errors) {
   const modes = {
     register: {
       timeout: 15, output: { registration: "${{ steps.register.outputs.registration }}" },
-      env: { GH_TOKEN: "${{ github.token }}", STORE_EXPECTED_SHA: "${{ inputs.reviewed_workflow_sha }}",
+      env: { STORE_EXPECTED_SHA: "${{ inputs.reviewed_workflow_sha }}",
         STORE_MEDIA_SOURCE: "${{ inputs.media_source_sha }}", STORE_MEDIA_RECEIPT_SHA: "${{ inputs.media_receipt_sha256 }}",
         STORE_LOCATION: location },
       command: "./infra/certops-adcs/store-noiis-registration.ps1 -Mode register",
@@ -810,17 +810,25 @@ function storePreparePolicy(workflow, errors) {
         job["runs-on"] !== "ubuntu-24.04" || job["timeout-minutes"] !== mode.timeout ||
         !same(job.needs, mode.needs) || !same(job.outputs, mode.output) ||
         !same(job.permissions, access) || !same(job.env, { ...azure, ...mode.env }) ||
-        !Array.isArray(job.steps) || job.steps.length !== (mode.artifact ? 4 : 3)) {
+        !Array.isArray(job.steps) || job.steps.length !== (id === "register" ? 4 : mode.artifact ? 4 : 3)) {
       errors.push(id + " must preserve the exact protected no-IIS lab identity, dependency and bounded run scope");
       continue;
     }
-    const [checkout, login, operation, upload] = job.steps;
+    const [checkout, admission, login, operation, upload] = id === "register"
+      ? job.steps : [job.steps[0], null, ...job.steps.slice(1)];
     const commandFields = mode.stepId ? ["name", "id", "shell", "run"] : ["name", "shell", "run"];
+    if (id === "register") commandFields.push("env");
+    if (id === "register" && !same(admission, {
+      name: "Verify the exact candidate controller source before Azure login",
+      shell: "bash",
+      env: { STORE_RECOVERY_INFRASTRUCTURE: "${{ inputs.prepare_recovery_infrastructure && '1' || '0' }}" },
+      run: 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"\nnode infra/certops-adcs/store-noiis-controller-source.cjs\n',
+    })) errors.push("register must verify the reviewed controller before Azure login");
     if (!keys(checkout, ["uses", "with"]) || !/^actions\/checkout@[a-f0-9]{40}$/.test(checkout.uses) ||
         !same(checkout.with, { "persist-credentials": false }) ||
         !same(login, { shell: "pwsh", run: "./infra/certops-adcs/login-oidc.ps1" }) ||
         !keys(operation, commandFields) || operation.shell !== "pwsh" || operation.id !== mode.stepId ||
-        operation.run !== mode.command) {
+        operation.run !== mode.command || (id === "register" && !same(operation.env, { GH_TOKEN: "${{ github.token }}" }))) {
       errors.push(id + " may run only the audited no-IIS lab operation under the exact run ownership");
     }
     if (mode.artifact && (!keys(upload, ["name", "if", "uses", "with"]) || upload.if !== "always()" ||

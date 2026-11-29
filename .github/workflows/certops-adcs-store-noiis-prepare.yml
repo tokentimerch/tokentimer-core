@@ -41,9 +41,7 @@ jobs:
     environment: certops-adcs-lab
     timeout-minutes: 15
     permissions:
-      actions: read
       contents: read
-      pull-requests: read
       id-token: write
     outputs:
       registration: ${{ steps.register.outputs.registration }}
@@ -51,19 +49,18 @@ jobs:
       AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
       AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      GH_TOKEN: ${{ github.token }}
       STORE_EXPECTED_SHA: ${{ inputs.reviewed_workflow_sha }}
       STORE_MEDIA_SOURCE: ${{ inputs.media_source_sha }}
       STORE_MEDIA_RECEIPT_SHA: ${{ inputs.media_receipt_sha256 }}
       STORE_LOCATION: ${{ inputs.location }}
-      STORE_RECOVERY_INFRASTRUCTURE: ${{ inputs.prepare_recovery_infrastructure && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Verify the exact candidate controller source before Azure login
         shell: bash
+        env:
+          STORE_RECOVERY_INFRASTRUCTURE: ${{ inputs.prepare_recovery_infrastructure && '1' || '0' }}
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node infra/certops-adcs/store-noiis-controller-source.cjs
@@ -72,6 +69,8 @@ jobs:
       - name: Register only the empty four-hour owned resource group
         id: register
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: ./infra/certops-adcs/store-noiis-registration.ps1 -Mode register
   verify:
     if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && vars.CERTOPS_ADCS_LAB_ENABLED == 'true'

@@ -45,7 +45,6 @@ async function main(env = process.env) {
       signal: AbortSignal.timeout(30_000),
       headers: {
         Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${env.GH_TOKEN}`,
         "X-GitHub-Api-Version": "2022-11-28",
       },
     });
@@ -61,4 +60,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { verifyControllerSource };
+module.exports = { verifyControllerSource, main };
