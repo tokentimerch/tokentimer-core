@@ -48,6 +48,7 @@ test("the preflight passes the repository workflow guard with read-only permissi
     value => { value.jobs.verify.if = "always()"; },
     value => { value.jobs.verify.permissions["id-token"] = "write"; },
     value => { value.jobs.verify.steps[2].env.STORE_NATIVE_REVIEW_PUBLIC_KEY = "${{ inputs.native_review_receipt }}"; },
+    value => { value.jobs.verify.steps[2].env.STORE_COLLECTOR_REVIEW_PUBLIC_KEY = "${{ inputs.collector_review }}"; },
     value => { value.jobs.verify.steps[0].with.ref = "${{ inputs.media_source_sha }}"; },
     value => { value.jobs.verify.steps[2]["continue-on-error"] = true; },
   ]) {
@@ -103,6 +104,10 @@ test("intake accepts only the exact protected main dispatch and reviewed source 
   assert.deepEqual(readContext(receiverEnv, receiver), context);
   const measurement = { ...env, STORE_MEDIA_SOURCE: checkpoint };
   assert.equal(readContext(measurement).mediaSource, checkpoint);
+  assert.equal(readContext({ ...measurement, STORE_COLLECTOR_REVIEW: "fixture" }).mediaSource, checkpoint);
+  assert.throws(() => readContext({ ...env, STORE_COLLECTOR_REVIEW: "fixture", STORE_NATIVE_REVIEW_SIGNATURE: "fixture" }),
+    /separate reviews/);
+  assert.throws(() => readContext({ ...receiverEnv, STORE_COLLECTOR_REVIEW: "fixture" }, receiver), /cannot prepare a receiver/);
   assert.throws(() => readContext({ ...env, STORE_MEDIA_SOURCE: superseded }), /Superseded checkpoint source is not admitted/);
   assert.throws(() => readContext({ ...receiverEnv, STORE_MEDIA_SOURCE: superseded }, receiver),
     /Superseded checkpoint source is not admitted/);

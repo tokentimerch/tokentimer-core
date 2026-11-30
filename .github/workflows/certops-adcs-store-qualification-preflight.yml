@@ -42,6 +42,10 @@ on:
         description: Detached evidence custodian signature (base64)
         type: string
         required: false
+      collector_review:
+        description: Optional public-safe collector submission with detached signature (JSON)
+        type: string
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -73,9 +77,11 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '24.22.3'
-      - name: Verify preparation and any signed native evidence
+      - name: Verify preparation and any signed Store review
         env:
           STORE_NATIVE_REVIEW_RECEIPT: ${{ inputs.native_review_receipt }}
           STORE_NATIVE_REVIEW_SIGNATURE: ${{ inputs.native_review_signature }}
           STORE_NATIVE_REVIEW_PUBLIC_KEY: ${{ vars.CERTOPS_ADCS_NATIVE_REVIEW_PUBLIC_KEY }}
+          STORE_COLLECTOR_REVIEW: ${{ inputs.collector_review }}
+          STORE_COLLECTOR_REVIEW_PUBLIC_KEY: ${{ vars.CERTOPS_ADCS_COLLECTOR_REVIEW_PUBLIC_KEY }}
         run: node infra/certops-adcs/store-noiis-qualification-inputs.cjs

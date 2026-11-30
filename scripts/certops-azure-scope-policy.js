@@ -929,14 +929,16 @@ function validate(name, workflow) {
         !keys(setup, ["uses", "with"]) || !/^actions\/setup-node@[a-f0-9]{40}$/.test(setup.uses) ||
         !same(setup.with, { "node-version": "24.22.3" }) ||
         !same(review, {
-          name: "Verify preparation and any signed native evidence",
+          name: "Verify preparation and any signed Store review",
           run: "node infra/certops-adcs/store-noiis-qualification-inputs.cjs",
           env: {
             STORE_NATIVE_REVIEW_RECEIPT: "${{ inputs.native_review_receipt }}",
             STORE_NATIVE_REVIEW_SIGNATURE: "${{ inputs.native_review_signature }}",
             STORE_NATIVE_REVIEW_PUBLIC_KEY: "${{ vars.CERTOPS_ADCS_NATIVE_REVIEW_PUBLIC_KEY }}",
+            STORE_COLLECTOR_REVIEW: "${{ inputs.collector_review }}",
+            STORE_COLLECTOR_REVIEW_PUBLIC_KEY: "${{ vars.CERTOPS_ADCS_COLLECTOR_REVIEW_PUBLIC_KEY }}",
           },
-        })) errors.push("Store native review must use the trusted checkout and protected custodian key");
+        })) errors.push("Store review must use the trusted checkout and protected custodian keys");
   }
   const known = PROVISION.includes(name) || LIFECYCLE.includes(name);
   const runs = Object.values(workflow.jobs || {}).flatMap((job) =>
