@@ -12,11 +12,12 @@ Defaults come from code fallbacks in `apps/*` and `packages/config/*`, then from
 
 ## Core runtime and bootstrap
 
-API error messages in the dashboard show a **Reference** when the response
-includes a valid server-generated `X-Request-Id`. Include it when contacting
-support or your operator; it matches `correlationId` in API logs. This is enabled
-by default. Network failures and older servers or proxies that omit the header
-have no reference. Queued worker jobs do not yet inherit the request ID.
+Dashboard API errors show a **Reference** when the response includes a valid
+`X-Request-Id`. A production dashboard failure can also show a reference after
+the API accepts a report from a signed-in session. Reports contain only the
+error category and dashboard area. Share the reference when contacting your
+administrator. Search for `correlationId` in API logs and, for certificate
+distribution rollout requests and approvals, in the CertOps worker logs.
 
 | Variable                  | Description                              | Default value                  | Scope                  |
 | ------------------------- | ---------------------------------------- | ------------------------------ | ---------------------- |
@@ -231,7 +232,7 @@ For Microsoft Teams, create a Teams Workflows incoming webhook with the trigger 
 | `WEBHOOK_ENFORCE_PRIVATE_IP_CHECK`        | Force the private-IP check even when `NODE_ENV=test` (test infrastructure)  | `false`                               | Webhook security     |
 | `WEBHOOK_PROVIDER_HOSTS`                  | Legacy alias for `WEBHOOK_EXTRA_PROVIDER_HOSTS`. Both variables are parsed and unioned together (not a fallback -- if both are set, hosts from either are allowed). Neither variable replaces the built-in provider allowlist (Slack, Discord, Teams incl. legacy `office.com`/`office365.com`, PagerDuty, and Power Automate/Logic Apps `*.logic.azure.com` / `*.environment.api.powerplatform.com`), which is always allowed in addition to whatever these add. Prefer `WEBHOOK_EXTRA_PROVIDER_HOSTS` for new entries. | `empty (built-in list still allowed)` | Webhook security     |
 | `WEBHOOK_EXTRA_PROVIDER_HOSTS`            | Additional allowed hosts, unioned with the built-in provider allowlist above and with `WEBHOOK_PROVIDER_HOSTS` if both are set (comma-separated) | `empty`                               | Webhook security     |
-| `INTEGRATION_ALLOW_PRIVATE_IPS`           | Allow Vault, GitLab, GitHub and Azure Key Vault scans to connect to private or loopback base URLs when `true` (self-hosted). Helm: `config.integrationAllowPrivateIps` | `false`                               | Integration security |
+| `INTEGRATION_ALLOW_PRIVATE_IPS`           | Allow integration scans and ACME directory checks to connect to private or loopback base URLs when `true` (self-hosted). Helm: `config.integrationAllowPrivateIps` | `false`                               | Integration security |
 | `VAULT_ADDRESS_ALLOWLIST`                 | Vault integration host allowlist                                            | `empty (no host restriction)`         | Integration security |
 | `AZURE_VAULT_ADDRESS_ALLOWLIST`           | Azure Key Vault host allowlist                                              | `empty (no host restriction)`         | Integration security |
 | `GITHUB_ADDRESS_ALLOWLIST`                | GitHub host allowlist                                                       | `empty (no host restriction)`         | Integration security |
@@ -349,11 +350,25 @@ posture.
 Kubernetes auth is out of scope unless operators confirm AppRole is
 insufficient.
 
+## Single sign-on
+
+To manage provider secrets in the dashboard, give every API replica the same `SSO_SECRETS_KEYRING_FILE` or `SSO_SECRETS_KEYRING`. The JSON shape is `{"primary":"k1","keys":{"k1":"<base64 key>"}}`. Generate 32 random bytes per key. Store the keyring separately from the database and restrict access to the API identity.
+
+- **Compose.** For dashboard setup, put `SSO_SECRETS_KEYRING` in the deployment's `.env` and recreate the API. For file-based bootstrap, copy `sso-providers.example.json` beside the Compose file as `sso-providers.json`. Remove the inline keyring, put the keyring in `secrets/sso-keyring.json`, and set the referenced provider secrets and SAML certificate in `secrets/sso.env`. Add the SSO override to the install command. [Compose override](../deploy/compose/docker-compose.sso.yml)
+- **Helm.** For dashboard setup, put `SSO_SECRETS_KEYRING` in a namespace Secret and reference it via `api.envFrom`. For bootstrap, mount the manifest ConfigMap and add the referenced secrets to the same Secret. Supply the example values alongside your deployment values. [Helm values](../deploy/helm/examples/values-sso.yaml)
+- **Bootstrap limit.** Set `enabled: true` on at most one manifest entry. Core rejects a manifest with multiple enabled providers at startup. To recover an adopted database with multiple enabled providers through GitOps, name one of the currently enabled providers as the only enabled entry and make sure a local administrator can sign in.
+- **Network.** The API blocks private IdP addresses by default. Set `SSO_ALLOWED_IDP_CIDRS` to the intended IPv4 CIDRs in the Compose `.env` or Helm `api.env`. If the shared outbound policy is enabled, also add each IdP host to `OUTBOUND_ALLOWLIST`. Discovery and metadata requests then connect directly to the validated endpoint. Recreate the API containers or roll out the pods after changing the settings.
+- **Logout and secrets.** Set `SSO_POST_LOGOUT_REDIRECT=true` in the Compose `.env` or Helm `api.env` only after the IdP is registered to return users to `${APP_URL}/login`. File-based bootstrap refuses the provider when `SSO_SECRETS_KEYRING` or `SSO_SECRETS_KEYRING_FILE` cannot store a manifest secret. Dashboard edits keep the provider and warn instead.
+- **First administrator.** Keep the local bootstrap enabled for recovery. To skip it on a fresh SSO-only installation, bootstrap one working provider with `config.bootstrap_admin_groups` set to groups emitted for the intended administrator. Sign in and verify access to System Settings before inviting users.
+- **Rotation and rollback.** Distribute the new key to all replicas while retaining the old key. Switch the primary, restart the API and run `node apps/api/scripts/rotate-sso-secrets.js` inside the API container. Keep old keys with backups that need them. Before adopting an existing database, back up PostgreSQL, the manifest, external secret references and matching keyring together. To roll back, stop writers and restore that set with the previous images.
+
+See [authentication and provider setup](AUTHENTICATION.md#single-sign-on).
+
 ## Integration base URLs
 
 Use `OUTBOUND_ALLOWLIST` (Helm `config.outboundAllowlist`) to restrict app-initiated integration, webhook, email, WhatsApp, endpoint and metrics connections. List exact hosts, wildcard domains or literal IP ranges. Set `OFFLINE_MODE=true` (Helm `config.offlineMode`) to deny these connections when the list is empty. Domain discovery is disabled with a policy because Subfinder selects its own external sources. Existing webhook and integration private-address restrictions still apply. Include any forward-proxy host used by those requests. Use the exact destination hostname in `NO_PROXY` when your proxy is outside the allowlist. Existing monitors show when policy blocks checks. After allowing a host, use a manual check to verify recovery. Production webhook tests and delivery require HTTPS. Deployment-internal database and worker-to-API connections run independently of this policy.
 
-The Vault, GitLab, GitHub and Azure Key Vault inventory scans connect to an address the user types in. By default the API refuses base URLs that point at private, loopback, link-local or other reserved addresses (including hostnames that resolve to them) and answers with 400 `INTEGRATION_PRIVATE_ADDRESS_BLOCKED`. A self-hosted GitLab, GitHub Enterprise or Vault on your own network is a legitimate target: set `INTEGRATION_ALLOW_PRIVATE_IPS=true` (Helm `config.integrationAllowPrivateIps`) on the API to allow it. The `*_ADDRESS_ALLOWLIST` host lists still apply on top. This is separate from `WEBHOOK_ALLOW_PRIVATE_IPS`, which only covers webhooks.
+By default the API rejects private, loopback, link-local or other reserved addresses for Vault, GitLab, GitHub and Azure Key Vault inventory scans and ACME directory checks. This includes hostnames that resolve to these addresses. Look for `INTEGRATION_PRIVATE_ADDRESS_BLOCKED` (HTTP 400 for inventory scans or 403 for directory checks). To permit a private service you operate, set `INTEGRATION_ALLOW_PRIVATE_IPS=true` (Helm `config.integrationAllowPrivateIps`) on the API. The general `OUTBOUND_ALLOWLIST` and any integration-specific `*_ADDRESS_ALLOWLIST` still apply. Webhooks use their own `WEBHOOK_ALLOW_PRIVATE_IPS` setting.
 
 ## Proxy
 

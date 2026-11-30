@@ -922,6 +922,7 @@ export default function CertOpsAdcs({
   const [openIssuerId, setOpenIssuerId] = useState(null);
   const pollRef = useRef(null);
   const issuerListReady = useRef(false);
+  const focusIssuerPage = useRef({ id: null, length: -1 });
 
   const stopPreflightPoll = useCallback(() => {
     const poll = pollRef.current;
@@ -1047,8 +1048,8 @@ export default function CertOpsAdcs({
     onRequestHandled,
   ]);
 
-  // A deep link names one issuer to open, for a re-check. Once the list is
-  // loaded the issuer is expanded and the request is handed back.
+  // A deep link names one issuer to open, for a re-check. Keep the request
+  // until that issuer is on a loaded page or the list is exhausted.
   useEffect(() => {
     if (
       !focusIssuerId ||
@@ -1060,14 +1061,32 @@ export default function CertOpsAdcs({
     if (issuers.some(item => item.id === focusIssuerId)) {
       issuerListReady.current = true;
       setOpenIssuerId(focusIssuerId);
+      onFocusHandled?.();
+      return;
+    }
+    if (issuers.length < issuerTotal) {
+      if (focusIssuerPage.current.id !== focusIssuerId) {
+        focusIssuerPage.current = { id: focusIssuerId, length: -1 };
+      }
+      if (
+        focusIssuerPage.current.length === issuers.length ||
+        loadingMore === 'issuers'
+      )
+        return;
+      focusIssuerPage.current = { id: focusIssuerId, length: issuers.length };
+      loadMoreIssuers();
+      return;
     }
     onFocusHandled?.();
   }, [
     focusIssuerId,
     loading,
+    loadingMore,
     roleStatus,
     issuers,
+    issuerTotal,
     onFocusHandled,
+    loadMoreIssuers,
     loadedWorkspaceId,
     workspaceId,
   ]);
@@ -1078,11 +1097,12 @@ export default function CertOpsAdcs({
   }, [workspaceId]);
 
   useEffect(() => {
-    if (issuerListReady.current || issuers.length === 0) return;
+    if (focusIssuerId || issuerListReady.current || issuers.length === 0)
+      return;
     issuerListReady.current = true;
     const first = issuers.find(item => item.kind === 'adcs');
     setOpenIssuerId(first ? first.id : null);
-  }, [issuers]);
+  }, [issuers, focusIssuerId]);
 
   const startPreflightPoll = useCallback(
     (issuerId, issuerName, jobId) => {

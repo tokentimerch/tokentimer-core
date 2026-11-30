@@ -7,7 +7,7 @@ and CSV/JSON export. See [Audit event catalog](../audit-events.md) for other
 TokenTimer actions.
 
 - `CERTOPS_ISSUER_CREATED`: `{ issuerId, issuerName, kind }` records issuer creation.
-- `CERTOPS_ISSUER_PREFLIGHT_DISPATCHED`: `{ issuerId, issuerName, caConfig, template, jobId, agentId }` records a CA preflight request. Older events may contain only IDs.
+- `CERTOPS_ISSUER_PREFLIGHT_DISPATCHED`: `{ issuerId, issuerName, caConfig, template, jobId, agentId }` records a CA preflight requested manually or by the renewal scheduler. Older events may contain only IDs.
 - `CERTOPS_ISSUER_KEY_CONFIRMED`: `{ issuerId, issuerName, version, caKeySha256, caConfig, template }` records confirmation of a CA public-key pin.
 - `CERTOPS_ENROLLMENT_CREATED`: `{ enrollmentId, issuerId, jobId }` records a new enrollment request.
 - `CERTOPS_ENROLLMENT_RECONCILE_PROPOSED`: `{ enrollmentId, requestId }` records an operator-provided CA request ID for reconciliation.
@@ -62,10 +62,13 @@ included in the audit metadata.
 - **CERTOPS_RENEWAL_PROFILE_DERIVATION_DECLINED** metadata: `{ managedCertificateId, commonName, jobId, operation, agentId, derivationReason, reconciliationReason, detail, targetType }`.
 - **CERTOPS_RENEWAL_PROFILE_UPDATED** metadata: `{ profileId, profileName, issuerId, issuerName, previousIssuerName, changes }`.
 - **CERTOPS_MANAGEMENT_STARTED** / **CERTOPS_MANAGEMENT_STOPPED** identify the certificate and management period; new events also include the certificate name, fingerprint, renewal profile ID and automatic-renewal setting when available. Older events may contain only IDs.
-- **CERTOPS_WINDOWS_STORE_REASSOCIATED** identifies the previous and new registrations and periods, certificate name and fingerprint, agent, and renewal profile.
+- **CERTOPS_WINDOWS_STORE_REASSOCIATED** identifies the previous and new registrations and periods, certificate name, current and previous fingerprints, agent, and renewal profile. An explicit listener move also records `bindingAddress` and `previousBindingAddress`.
+- **CERTOPS_WINDOWS_IIS_UPDATE_ENABLED** metadata: `{ periodId, consumerId, site, port, sniHost, boundAddress, fingerprintSha256 }`.
+- **CERTOPS_WINDOWS_IIS_UPDATE_DISABLED** metadata: `{ consumerId, site, port, sniHost, boundAddress }`.
 - **CERTOPS_RENEWAL_PROFILE_DETACHED** metadata: `{ managedCertificateId, commonName, profileId, profileName, invalidatedIntents }`.
 - **CERTOPS_JOB_APPROVAL_GRANTED** metadata: `{ jobId, status, payloadHash, canonicalIntentHash, reason }` (`reason` present only when the approver supplied one).
 - **CERTOPS_JOB_APPROVAL_REJECTED** metadata: `{ jobId, status, reason }` (`reason` present only when the approver supplied one).
+- **CERTOPS_JOB_CANCELLED** records the operator, job ID, previous status, terminal status and whether host reconciliation is required.
 - **CERTOPS_WORKSPACE_APPROVAL_POLICY_ENABLED** / **CERTOPS_WORKSPACE_APPROVAL_POLICY_DISABLED** metadata: `{ workspaceId, previousRequireApprovalAlways, certOpsRequireApprovalAlways }`.
 - **CERTOPS_WORKSPACE_PAUSED** / **CERTOPS_WORKSPACE_RESUMED** metadata: `{ workspaceId, previousCertOpsPaused, certOpsPaused, certOpsEnabled, certOpsActive, reason }`.
 - **CERTOPS_CONTROLLER_OBSERVATION_ACCEPTED** metadata: `{ apiTokenId, clusterId, managedCertificateId, observationId, resourceRecreated, targetId, certificateInstanceId }`.

@@ -39,7 +39,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PILOT_SOURCE: '9c47d07bb7c4e4763e83c0bc1b590fea0e89f924'
+  PILOT_SOURCE: '12f570fdc8fc617c821a422ae0e189f916ba46c2'
   PACKAGE_WORKFLOW_SHA: ${{ inputs.package_workflow_sha }}
   PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
   PACKAGE_RUN_ATTEMPT: ${{ inputs.package_run_attempt }}
@@ -202,7 +202,7 @@ jobs:
         run: ./scripts/windows-signing-pilot-launcher-custody.ps1 -Operation Bind -Stage $env:LAUNCHER_STAGE
 
       - name: Authenticate the protected main job
-        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_SIGNING_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_SIGNING_TENANT_ID }}

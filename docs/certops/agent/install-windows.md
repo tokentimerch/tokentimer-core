@@ -14,7 +14,7 @@ Enable CertOps and provision the signing and registration encryption keys. In th
 
 ## Install
 
-Download the matching generic agent archive and verify its published checksum. Extract it into a new protected directory under Program Files. Set the owner to Administrators and allow only Administrators and SYSTEM to modify the tree. Use a machine-wide Node.js installation protected from unprivileged changes. Run installation and elevated dry runs from the protected extraction directory:
+Download the matching generic agent archive and [verify it](#verify-the-archive). Extract it into a new protected directory under Program Files. Set the owner to Administrators and allow only Administrators and SYSTEM to modify the tree. Use a machine-wide Node.js installation protected from unprivileged changes. Run installation and elevated dry runs from the protected extraction directory:
 
 ```powershell
 $workspaceId = Read-Host 'Workspace ID'
@@ -25,7 +25,7 @@ Get-Service TokenTimerAgent
 
 The installer prompts privately for the bootstrap token. The service runs as LocalSystem through the bundled native service host. The app lives at `C:\ProgramData\TokenTimerAgent\app`; configuration and custody state live at `C:\ProgramData\TokenTimerAgent\state`.
 
-For a private API CA, set `caBundlePath` in the agent configuration. `--ca-bundle` applies to a new configuration. The installer preserves explicit per-service CA flags as Node arguments and copies an explicit machine `NODE_USE_SYSTEM_CA` value when the service has no override. Configure per-service trust before retrying a conflicting policy. Upgrades require a verified existing application. Preserve credentials, keys and state if preflight refuses the installation.
+For a private API CA, set `caBundlePath` in the agent configuration. `--ca-bundle` applies to a new configuration. The classic installer preserves supported per-service CA flags as Node arguments and copies an explicit machine `NODE_USE_SYSTEM_CA` value when the service has no override. It strips inherited `NODE_OPTIONS` and `NODE_PATH`, including preloads. If machine `NODE_OPTIONS` contains CA settings, or preflight rejects the Node version, set a supported per-service trust policy or select a supported Node version before retrying. This configures API trust only. The agent does not pass `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE` to the ACME client or DNS hook. Configure trust for those programs separately. Upgrades require a verified existing application. Preserve credentials, keys and state if preflight refuses the installation.
 
 Write your policy first, then run the installer: it keeps an existing `config.json` and only creates one when absent. Command profile names and target selectors are read when the agent starts, so prepare them before the first registration. With a loopback `http` API address, pass `--allow-insecure-local-http` and also add `"allowInsecureLocalHttp": true` to a hand-written `config.json`. For an already enrolled agent, follow [unattended Windows upgrades](operations.md#unattended-windows-upgrades).
 
@@ -36,6 +36,8 @@ Windows state is protected with `icacls` ACLs. Local Administrators can access a
 For a protected config that even an elevated editor cannot change, follow [Windows configuration maintenance](../windows-maintenance.md). Never delete enrolled identity or keys to get past an access error.
 
 For a controlled reinstall of an enrolled agent, use `--prepare-only` from the verified generic archive extracted into a protected directory. This mode requires a verified state restore, matching API URL and workspace, and an empty application and service slot. It preserves the restored state and leaves the new LocalSystem service disabled for inspection. The prepared service uses the verified API origin at startup. After an interruption, preserve the staged files and inspect the disabled registration before recovery. Enable the service only after verifying the installed candidate and its state.
+
+**From the published v0.20.0 Windows package.** Its application directory has no installation fingerprint. In-place upgrades of that layout stop before changing the service. Preserve a verified backup of enrolled state and use this controlled reinstall to move to protected application storage. Confirm the original fleet row reports a fresh heartbeat before resuming unattended upgrades. During rollback, preserve the current enrolled state. Restoring an older agent disk can leave its signed request sequence behind the controller.
 
 If the verified installer reports `recovery_required` or retained staging, stop retries and contact support. Preserve the staging directories, their `.intent` records and `state\upgrade-recovery.json`: they are needed to assess the operation. A launcher-backed upgrade retains its backup and journal even after a successful health check; a failed check requires review rather than automatic rollback. Do not manually remove or move these files to resume installation. Process checks alone cannot establish that services or other persistent Windows components will not act later. An administrator can run the authenticated launcher with `--inspect-upgrade-recovery` to collect a read-only local report for support; the report does not authorize recovery. If a different account installed the agent and its access is still present, inspection may refuse; contact support.
 
@@ -50,6 +52,23 @@ powershell.exe -NoProfile -NonInteractive -File .\scripts\install-agent.ps1 --ap
 ```
 
 Clear the environment variable and remove any staged token file after the installer exits. Pause on any nonzero exit. Advance after exit `0`, a running service and a fresh, compatible heartbeat in the intended workspace.
+
+### Verify the archive
+
+Compare `Get-FileHash -Algorithm SHA256` on the downloaded `.tgz` with the published checksum before extracting it. For releases that announce Authenticode signing, run this in the extracted `package` directory. Require `Valid`, `Authenticode` and a timestamp for each of the eight executables and six scripts. Match `PublisherSha256` to the corresponding file in `windows-authenticode.json` from the release's `agent-native-verification` Actions artifact. The signed inventory covers amd64 and arm64 files. Use the installation support listed for the release.
+
+```powershell
+Get-ChildItem -Recurse -File -Include *.exe,*.ps1 | ForEach-Object {
+    Get-AuthenticodeSignature -LiteralPath $_.FullName
+} | Select-Object Path, Status, SignatureType, TimeStamperCertificate, @{
+    Name = 'PublisherSha256'
+    Expression = {
+        if ($_.SignerCertificate) {
+            $_.SignerCertificate.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256).ToLowerInvariant()
+        }
+    }
+}
+```
 
 ## Verify
 

@@ -25,7 +25,7 @@ api:
   image:
     registry: ""
     repository: tokentimer-core-api
-    tag: "0.20.0"  # align with Chart.appVersion; release workflow updates this per tag
+    tag: "0.21.0-rc.2"  # align with Chart.appVersion; release workflow updates this per tag
     digest: ""    # takes precedence over tag; pin from release-manifest.json for reproducible deploys (:latest is not the source of truth)
     pullPolicy: IfNotPresent
 
@@ -118,7 +118,7 @@ dashboard:
   image:
     registry: ""
     repository: tokentimer-core-dashboard
-    tag: "0.20.0"  # align with Chart.appVersion; release workflow updates this per tag
+    tag: "0.21.0-rc.2"  # align with Chart.appVersion; release workflow updates this per tag
     digest: ""
     pullPolicy: IfNotPresent
 
@@ -165,7 +165,7 @@ worker:
   image:
     registry: ""
     repository: tokentimer-core-worker
-    tag: "0.20.0"  # align with Chart.appVersion; release workflow updates this per tag
+    tag: "0.21.0-rc.2"  # align with Chart.appVersion; release workflow updates this per tag
     digest: ""
     pullPolicy: IfNotPresent
 
@@ -318,7 +318,7 @@ certops:
     image:
       registry: ""
       repository: tokentimer-core-k8s-controller
-      tag: "0.20.0"  # align with Chart.appVersion; release workflow updates this per tag
+      tag: "0.21.0-rc.2"  # align with Chart.appVersion; release workflow updates this per tag
       digest: ""
       pullPolicy: IfNotPresent
 
@@ -481,7 +481,7 @@ config:
   adminEmail: ""          # required (unless existingSecret is set)
   adminPassword: ""       # auto-generated if empty
   adminName: "Administrator"
-  # Set to true to skip automatic admin creation (e.g. when users are managed via SSO).
+  # For SSO-only bootstrap, provide a working provider and bootstrap_admin_groups first.
   disableAdminBootstrap: false
   # Set to true to block manual workspace invites (POST /api/v1/workspaces/:id/members
   # returns 403 MANUAL_INVITES_DISABLED) when users are provisioned exclusively through

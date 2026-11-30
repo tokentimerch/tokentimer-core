@@ -2,6 +2,10 @@
 
 Run local framework checks with `pnpm run test:certops:qualification` and collector checks with `pnpm run test:certops:release-collector`. These use fixtures; they do not qualify a Windows host.
 
+## Store offline pilot
+
+With Node.js 24 and the Core dependencies cached by pnpm, run `pwsh -NoProfile -File scripts/certops-adcs-store-offline-pilot/run.ps1`. The pilot uses a Git archive of the signed #873 commit. It checks recovery after synthetic acceptance, retries against a simulated controller and the pinned controller's terminal replay behavior. Fetch `refs/pull/873/head` from `origin` if the pinned Git object is missing. The report records the native guard's refusal and `nativeQualification: not-run`.
+
 ## Dispatch
 
 Normal CI runs the three AD CS API suites on its existing integration stack and uploads verified reports. From trusted main, dispatch `certops-qualification.yml`: choose `tooling` for local checks or `stack`/`all` for the separate PostgreSQL qualification. No PR dispatch is enabled.
@@ -9,6 +13,16 @@ Normal CI runs the three AD CS API suites on its existing integration stack and 
 For native enrollment, pending approval/denial, renewal, recovery, IIS/CNG custody and browser authorization, dispatch `certops-enterprise-adcs-qualification.yml`. Choose an Azure region and VM size available to the subscription, Server version and language explicitly. The lab checks SKU restrictions and six-vCPU regional/family quota before creating resources. This creates a temporary domain-backed lab; it requires repository variable `CERTOPS_ADCS_LAB_ENABLED=true` and protected environment `certops-adcs-lab` with Azure OIDC variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`. Non-English images also require `CERTOPS_WINDOWS_LANGUAGE_ASSETS`. Azure is used only for the domain lab.
 
 Set `CERTOPS_WINDOWS_LANGUAGE_ASSETS` to a JSON object keyed by OS/language, for example `2022/de-DE`, with `uri` and `sha256` for each official Server display-language CAB. Use a private HTTPS Azure Blob and a read-only SAS that remains valid through installation on both CA and member; refresh expired URLs before another dispatch. The checksum, installed resources and actual SYSTEM language are verified. A Basic language capability alone does not qualify a display-language slot.
+
+In the protected no-IIS preparation workflow, enable **prepare_recovery_infrastructure** to publish the isolated CA templates and start the private test API before the temporary domain credential is discarded. The receipt includes the controller TLS certificate SHA-256 and a fresh check that the member still has neither IIS nor the agent. This mode prepares infrastructure for the separately reviewed installed tests.
+
+Use **Prepare private Store media receiver** on a successful, unexpired preparation to create the private Blob endpoint and verify the original Windows member’s system identity. The workflow receipt gives the endpoint and principal fingerprint for the separate container-scoped access review. Assign the reader and authorize the exact custody handoff before transferring the sealed media.
+
+For the Core #873 no-IIS candidate, the Store input review accepts the completed native observation summary and detached Ed25519 signature during the original lab lease. The lab approver independently verifies the custodian and sets `CERTOPS_ADCS_NATIVE_REVIEW_PUBLIC_KEY` only on the protected environment. Dispatch inputs may be public. Use only the bounded summary of hashes and verdicts from the [review fixture](../../../../../scripts/certops-store-native-proof-review.test.js). Keep original observations in private custody. The check verifies the signature and consistency of the custodian's exact installation and observation attestations. Native execution, revocation and cleanup have separate evidence.
+
+For the Store checkpoint candidate in [#882](https://github.com/tokentimerch/tokentimer-core/pull/882), dispatch **CertOps / Review Store controller source** from the reviewed main commit and supply that workflow's exact SHA. The protected job checks the signed candidate, its controller source trees and the completed API image build and scan. Qualify the measured controller separately through the preparation and native evidence gates.
+
+For the exact #882 source, protected no-IIS recovery preparation requires an approved media custody digest. Its measurement records the running API container, image and source trees under the registered lease. The preparation leaves the member clean, and the input review accepts this receipt for measurement only.
 
 ## Results and cleanup
 

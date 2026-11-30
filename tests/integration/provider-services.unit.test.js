@@ -1042,12 +1042,12 @@ describe("Provider service unit coverage", () => {
       expect(result.items.find((i) => i.sourceObjectId === "blocked")).to.include(
         {
           expiration: null,
-          metric_expiration: "2030-08-01T16:45:00Z",
+          metric_expiration: null,
         },
       );
       expect(result.items.find((i) => i.sourceObjectId === "ok")).to.include({
         expiration: "2030-07-01",
-        metric_expiration: undefined,
+        metric_expiration: "2030-07-01T12:30:00.000Z",
       });
       expect(result.summary).to.have.length(1);
       expect(result.summary[0]).to.include({

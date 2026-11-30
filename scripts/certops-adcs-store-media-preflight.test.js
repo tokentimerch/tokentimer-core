@@ -24,7 +24,7 @@ test("CLI requests only signed commit identity when the full response exceeds th
     assert.equal(command, "gh");
     assert.equal(options.maxBuffer, 256 * 1024);
     assert.ok(Buffer.byteLength(oversized) > options.maxBuffer);
-    assert.deepEqual(args, ["api", "--method", "GET", "repos/tokentimerch/tokentimer-core/commits/" + candidate,
+    assert.deepEqual(args, ["api", "--hostname", "github.com", "--method", "GET", "repos/tokentimerch/tokentimer-core/commits/" + candidate,
       "--jq", "{sha,commit:{verification:{verified:.commit.verification.verified}}}"]);
     return JSON.stringify(commit);
   });
@@ -36,7 +36,7 @@ test("CLI keeps full metadata and the existing buffer for signing workflow looku
   const response = { id: 42, run_attempt: 1, event: "workflow_dispatch" };
   assert.deepEqual(readGitHubMetadata(endpoint, (command, args, options) => {
     assert.equal(command, "gh");
-    assert.deepEqual(args, ["api", "--method", "GET", "repos/tokentimerch/tokentimer-core/" + endpoint]);
+    assert.deepEqual(args, ["api", "--hostname", "github.com", "--method", "GET", "repos/tokentimerch/tokentimer-core/" + endpoint]);
     assert.equal(options.maxBuffer, 256 * 1024);
     return JSON.stringify(response);
   }), response);
@@ -70,9 +70,9 @@ function fixture({ launcherWorkflow = workflow } = {}) {
   responses.set("actions/runs/200/attempts/1", { ...job, head_sha: launcherWorkflow, id: 200, run_attempt: 1,
     path: launcherPath + "@refs/heads/main" });
   responses.set("actions/artifacts/300", { id: 300, workflow_run: { id: 100 },
-    name: "windows-amd64-pilot-sealed-2", digest: receipt.packageArtifactDigest });
+    name: "windows-amd64-pilot-sealed-2", expired: false, expires_at: "2030-01-02T00:00:00Z", digest: receipt.packageArtifactDigest });
   responses.set("actions/artifacts/400", { id: 400, workflow_run: { id: 200 },
-    name: "windows-amd64-launcher-sealed-1", digest: receipt.launcherArtifactDigest });
+    name: "windows-amd64-launcher-sealed-1", expired: false, expires_at: "2030-01-02T00:00:00Z", digest: receipt.launcherArtifactDigest });
   function verify({ approvedDigest, expectedSource = candidate, expectedWorkflow = workflow, expectedLauncherWorkflow } = {}) {
     const raw = Buffer.from(JSON.stringify(receipt));
     return verifyMediaPreflight(raw, { receiptSha256: approvedDigest ?? createHash("sha256").update(raw).digest("hex"),
@@ -103,6 +103,23 @@ test("refuses an unpinned, expired or unsigned custody receipt", () => {
   assert.throws(() => verify(), /did not verify/);
   receipt.packageOfflinePublisherNotAfterUtc = "2029-12-31T00:00:00Z";
   assert.throws(() => verify(), /expired/);
+});
+
+test("refuses a sealed package or launcher outside GitHub retention", () => {
+  for (const id of ["300", "400"]) {
+    const { verify, responses } = fixture();
+    const route = "actions/artifacts/" + id;
+    const artifact = responses.get(route);
+    for (const changed of [
+      { expired: true },
+      { expires_at: undefined },
+      { expires_at: "tomorrow" },
+      { expires_at: "2030-01-01T00:00:00Z" },
+    ]) {
+      responses.set(route, { ...artifact, ...changed });
+      assert.throws(() => verify(), /no valid retention deadline/);
+    }
+  }
 });
 
 test("refuses a wrong source pin, plausible alternate run and mismatching artifact", () => {
@@ -166,6 +183,7 @@ function stagedFixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "store-staging-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const { receipt } = fixture({ launcherWorkflow: newerWorkflow });
+  receipt.packageOfflinePublisherNotAfterUtc = new Date(Math.max(now, Date.now()) + 24 * 60 * 60 * 1000).toISOString();
   const packageStage = path.join(dir, "package");
   const launcherStage = path.join(dir, "launcher");
   fs.mkdirSync(packageStage);

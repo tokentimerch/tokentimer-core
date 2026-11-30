@@ -2030,7 +2030,11 @@ async function renewJobLease({
     if (job.status !== "claimed" && job.status !== "running") {
       throw serviceError(
         "Certificate job is not in a renewable lease state",
-        CERTOPS_AGENT_LEASE_INVALID,
+        // A fenced claim is terminal for the agent. The 409 ownership
+        // response stops renewal immediately instead of allowing grace.
+        job.status === "cancelled" || job.status === "orphaned_unknown_effect"
+          ? CERTOPS_AGENT_CLAIM_OWNERSHIP_MISMATCH
+          : CERTOPS_AGENT_LEASE_INVALID,
       );
     }
 
@@ -3490,9 +3494,10 @@ async function assertEvidenceClaimOwnership({
   agent,
   jobId,
   claimId = null,
+  allowTerminalStoreReplay = false,
 } = {}) {
   const result = await dbPool.query(
-    `SELECT claimed_by_agent_id, claim_id, attempt_count, operation, payload, status,
+    `SELECT claimed_by_agent_id, claim_id, attempt_count, operation, payload, status, completed_at,
             (lease_expires_at > clock_timestamp()) AS lease_live
        FROM certificate_jobs
       WHERE id = $1
@@ -3523,6 +3528,9 @@ async function assertEvidenceClaimOwnership({
   if (row.payload?.target?.type === "windows-cert-store") {
     if (!claimId || !row.claim_id) {
       throw serviceError("Store installation evidence requires the current claim", CERTOPS_AGENT_CLAIM_OWNERSHIP_MISMATCH);
+    }
+    if (allowTerminalStoreReplay === true && row.status === "succeeded" && row.completed_at) {
+      return { claimId: row.claim_id, attemptCount: row.attempt_count, terminalReplayOnly: true };
     }
     if (!["claimed", "running"].includes(row.status) || row.lease_live !== true) {
       throw serviceError("Store installation claim has expired", CERTOPS_AGENT_LEASE_INVALID);

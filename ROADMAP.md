@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-11-20 (Core 0.20.0, main 9deb2fc5).
+Last reviewed: 2026-11-30 (Core 0.21.0-rc.2, main e5cd0ed5).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -50,27 +50,12 @@ called stable while they are open.
   Core ACME, step-ca, and webhook issuers. CA-backed revoke,
   replace-compromised, decommission, and verify-revocation. Encrypted
   issuer credentials fail closed if the key is missing.
+  The first increment validates ACME directories through the issuer API.
+  CA-backed revocation, step-ca and webhook connectors remain open.
 - **Operational diagnostics**
   ([#232](https://github.com/tokentimerch/tokentimer-core/issues/232)).
-  Correlation identifiers across API and workers; production error
-  reporting with secret scrubbing.
-  API request logs now share a generated `correlationId`, returned as
-  `X-Request-Id`, which dashboard API errors display as a request reference.
-  Worker propagation and production error-boundary reporting remain open.
-
----
-
-## Alongside 0.x -- does not gate v1.0.0
-
-Accepted work that ships in 0.x stages on its own schedule. v1.0.0 can be
-called stable while it is open.
-
-- **MCP operator interface**
-  ([#502](https://github.com/tokentimerch/tokentimer-core/issues/502),
-  implementation [PR #406](https://github.com/tokentimerch/tokentimer-core/pull/406)).
-  Scoped inventory queries and updates, contact and invitation actions,
-  remote sign-in, and ACME issuance and renewal requests ship in 0.19.0.
-  Deletes and provider-side actions remain follow-on work.
+  Extend request correlation beyond certificate distribution to other worker
+  paths and give operators clearer next actions for more kinds of failure.
 
 ---
 
@@ -110,6 +95,9 @@ Per-user personal default already exists. v1.0.0 adds a separate
 These themes make queued requests and follow-ons discoverable. Inclusion
 does not promise a version or add a v1.0.0 gate.
 
+- **MCP operator follow-ons**: inventory deletion, provider-side actions,
+  and workspace-manager invitations require separate scope and edition
+  decisions. See the [shipped Core interface](packages/mcp/README.md).
 - **Incident response and escalation**
   ([#503](https://github.com/tokentimerch/tokentimer-core/issues/503)):
   owner/backup thresholds, acknowledgement, delivery fallback and external
@@ -122,12 +110,16 @@ does not promise a version or add a v1.0.0 gate.
   ([#504](https://github.com/tokentimerch/tokentimer-core/issues/504)):
   service discovery, typed connectors, controlled activation and fleet
   operations build on shipped Windows/IIS and AD CS support.
+  AD CS and ACME issuance, renewal, and recovery without IIS still require
+  native qualification on the exact signed Windows package.
   Distribution provides consumer discovery and lifecycle groundwork. Other
   service connectors and unsupported activation methods remain separate work.
 - **Windows agent with a bundled runtime**
   ([#542](https://github.com/tokentimerch/tokentimer-core/issues/542)):
   qualify fresh amd64 installation first, using the exact publisher-signed
   package. Existing-agent upgrades, rollback and ARM64 remain follow-up work.
+  Signing the Windows files in the generic archive is covered separately
+  under [release signatures and SBOM](https://github.com/tokentimerch/tokentimer-core/issues/537).
 - **Workspace readiness and actionable recovery**
   ([#505](https://github.com/tokentimerch/tokentimer-core/issues/505)):
   persistent readiness, safe diagnostics, verified recipes and contributor
@@ -149,9 +141,14 @@ does not promise a version or add a v1.0.0 gate.
   [cancellation #344](https://github.com/tokentimerch/tokentimer-core/issues/344),
   [manual evidence #341](https://github.com/tokentimerch/tokentimer-core/issues/341)
   and [restore decommissioned identities #410](https://github.com/tokentimerch/tokentimer-core/issues/410).
-  Scope each against the released lifecycle before implementation.
+  Core cancellation covers eligible agent jobs and requires reconciliation
+  when real host effects are uncertain. Jobs with dedicated enrollment or
+  distribution lifecycle controls stay on those paths. Controller, external
+  executor and consuming-edition adoption remain follow-on work.
 - **Release provenance**
   ([#300](https://github.com/tokentimerch/tokentimer-core/issues/300)).
+  Require release-branch ancestry and successful push CI for the exact tag
+  commit before publication. Verify the gate in a prerelease run.
 
 Performance tests with regression budgets
 ([#235](https://github.com/tokentimerch/tokentimer-core/issues/235));

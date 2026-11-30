@@ -22,11 +22,13 @@ on:
         type: choice
         options: ['en-US', 'de-DE', 'fr-FR']
         default: 'en-US'
-permissions: {}
+permissions:
+  contents: read
 jobs:
   preflight:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && vars.CERTOPS_ADCS_LAB_ENABLED == 'true'
+    if: github.ref == 'refs/heads/main' && vars.CERTOPS_ADCS_LAB_ENABLED == 'true'
     runs-on: ubuntu-latest
+    permissions: {}
     timeout-minutes: 5
     steps:
       - name: Require a supported journal phase before protected lab admission
@@ -39,10 +41,11 @@ jobs:
           }
   lab:
     needs: preflight
+    if: github.ref == 'refs/heads/main' && vars.CERTOPS_ADCS_LAB_ENABLED == 'true'
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
-    runs-on: ubuntu-latest
     environment: certops-adcs-lab
     timeout-minutes: 150
     env:

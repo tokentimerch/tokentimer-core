@@ -69,9 +69,9 @@ function manual(f, overrides = {}) {
     certificateId: f.certificate.id, agentId: f.agentId, target: TARGET, authorizedDnsNames: [TARGET.reference],
     keyAlgorithm: "rsa", keySize: 2048, actorUserId: f.actor, audit: async () => {}, ...overrides });
 }
-function automatic(f, dbPool = pool) {
+function automatic(f, dbPool = pool, mode = "real") {
   return scheduler.createAutomaticAdcsRenewal({ dbPool, certificate: { ...f.certificate,
-    profile_issuer_id: f.issuerId, profile_public_metadata: f.publicMetadata }, mode: "real",
+    profile_issuer_id: f.issuerId, profile_public_metadata: f.publicMetadata }, mode,
     env: { CERTOPS_ENABLED: "true" }, auditWriter: async () => {} });
 }
 async function duplicateObservation(f) {
@@ -327,6 +327,10 @@ test("automatic renewal retries a dry-run refusal on the same unsubmitted enroll
   const jobId = first.job.id;
   const refusal = 'refusing mode:"real" job because local execution.dryRun is true; set execution.dryRun to false to perform real side effects, or ask the control plane for a mode:"dry_run" job';
   await pool.query("UPDATE certificate_jobs SET status='blocked', error_code='AGENT_RESULT_BLOCKED', error_message=$2, updated_at=NOW()-interval '20 minutes' WHERE id=$1", [jobId, refusal]);
+  const preview = await automatic(f, pool, "dry_run");
+  assert.equal(preview.created, false);
+  const afterPreview = (await pool.query("SELECT id,mode,status FROM certificate_jobs WHERE workspace_id=$1 AND operation='renew'", [f.workspaceId])).rows;
+  assert.deepEqual(afterPreview, [{ id: jobId, mode: "real", status: "blocked" }]);
   const results = await Promise.all([automatic(f), automatic(f)]);
   assert.equal(results.filter(result => result.created).length, 1);
   assert.equal(await count(f), 1);
@@ -1389,7 +1393,26 @@ test("IIS consent requires a fresh matching Store agent and rejects existing ren
     const check = { client,agent: { id:f.agentId,workspaceId:f.workspaceId },jobId:enrollment.jobId,
       claimId:claim,consumerId:created.id,authorizationRevision:created.authorizationRevision };
     assert.equal(await authorize(check), true);
+    await pool.query("UPDATE certificate_targets SET public_metadata=jsonb_set(public_metadata,'{boundAddress}',to_jsonb('192.0.2.10'::text)) WHERE id=$1", [target.id]);
+    assert.deepEqual(await snapshot(snapshotArgs), []);
+    assert.equal(await authorize(check), false);
+    await pool.query("UPDATE certificate_targets SET public_metadata=jsonb_set(public_metadata,'{boundAddress}',to_jsonb('::1'::text)) WHERE id=$1", [target.id]);
+    assert.deepEqual(await snapshot(snapshotArgs), []);
+    assert.equal(await authorize(check), false);
+    await pool.query("UPDATE certificate_targets SET public_metadata=jsonb_set(public_metadata,'{boundAddress}',to_jsonb('0.0.0.0'::text)) WHERE id=$1", [target.id]);
+    assert.equal(await authorize(check), true);
+    await pool.query("UPDATE certificate_targets SET public_metadata=public_metadata - 'boundAddress' WHERE id=$1", [target.id]);
+    const previousSource = (await pool.query("SELECT source_ref FROM certificate_targets WHERE id=$1", [target.id])).rows[0].source_ref;
+    await pool.query("UPDATE certificate_targets SET source_ref=$2 WHERE id=$1", [target.id, "agent/host/iis_binding/Site:443@192.0.2.10"]);
+    assert.deepEqual(await snapshot(snapshotArgs), []);
+    assert.equal(await authorize(check), false);
+    await pool.query("UPDATE certificate_targets SET source_ref=$2,windows_sni_host=$3 WHERE id=$1", [target.id, previousSource, "www.example.test"]);
+    assert.deepEqual(await snapshot(snapshotArgs), []);
+    assert.equal(await authorize(check), false);
+    await pool.query("UPDATE certificate_targets SET windows_sni_host=NULL WHERE id=$1", [target.id]);
+    assert.equal(await authorize(check), true);
     await pool.query("UPDATE certificate_targets SET public_metadata=public_metadata || '{\"observationOnly\":true}'::jsonb WHERE id=$1", [target.id]);
+    assert.deepEqual(await snapshot(snapshotArgs), []);
     assert.equal(await authorize(check), false);
     await pool.query("UPDATE certificate_targets SET public_metadata=public_metadata - 'observationOnly' WHERE id=$1", [target.id]);
     assert.equal(await authorize({ ...check, claimId:randomUUID() }), false);

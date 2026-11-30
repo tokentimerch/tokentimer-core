@@ -1,12 +1,26 @@
 # DNS and ACME configuration
 
-The bundled agent uses **DNS-01**. It proves domain control by publishing a TXT record and supports wildcard certificates. Configure the provider, zone, CA endpoint, and local command profile before requesting issuance.
+The bundled agent uses **DNS-01**. It proves domain control by publishing a TXT record and supports wildcard certificates. Configure the provider, zone, CA endpoint, and local command profile before requesting issuance. The agent does not pass `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE` to the ACME client or DNS hook. Configure private CA trust for those programs separately.
 
 For **HTTP-01**, use an external ACME client or cert-manager and connect its public certificate results through the executor/controller workflow. The native agent does not switch to HTTP-01 by changing its command profile. See [challenge selection and the HTTP-01 webroot example](https://tokentimer.ch/docs/self-hosted/certops/acme-challenges).
 
 The bundled executor also has no native TLS-ALPN-01 solver. Native DNS-01,
 external HTTP-01 and controller HTTP-01 qualification use separate execution
 reports; success in one does not qualify another challenge method.
+
+### Check an ACME directory
+
+1. With CertOps enabled, sign in as a workspace manager or administrator. If you need an issuer,
+   POST `{"kind":"acme","name":"Internal CA"}` to
+   `/api/v1/workspaces/{id}/certops/issuers` and copy `issuer.id`.
+2. POST `caEndpoint` as a JSON string field to
+   `/api/v1/workspaces/{id}/certops/issuers/{issuerId}/validate`. Use the final
+   HTTPS directory URL. The API connects directly and reports revocation
+   support and external account binding requirements. For a private CA, see
+   [outbound and private-address settings](../../CONFIGURATION.md#integration-base-urls).
+
+The check stores no URL or credentials. Issuance uses the agent's own network,
+CA trust, and DNS or account setup.
 
 <a id="dns-01-providers"></a>
 

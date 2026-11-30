@@ -29,6 +29,20 @@ test("selects every first-party executable and leaves the Node runtime untouched
   assert.ok(list.every(name => !name.toLowerCase().endsWith("node.exe")));
 });
 
+test("generic release requires both architectures and excludes runtime and launcher", t => {
+  const root = fixture(t);
+  const runtime = path.join(root, "runtime", "amd64", "node.exe");
+  assert.throws(() => collect(root, "generic"), /Unsupported|Unexpected/);
+  fs.unlinkSync(runtime);
+  assert.equal(collect(root, "generic").length, 14);
+  const launcher = path.join(root, "tokentimer-agent-launcher.exe");
+  fs.writeFileSync(launcher, "fixture");
+  assert.throws(() => collect(root, "generic"), /Unexpected/);
+  fs.unlinkSync(launcher);
+  fs.unlinkSync(path.join(root, "bin", "tokentimer-agent-host-arm64.exe"));
+  assert.throws(() => collect(root, "generic"), /missing/);
+});
+
 test("fails closed for unexpected, missing or linked executable material", async t => {
   await t.test("unexpected executable", t => {
     const root = fixture(t);

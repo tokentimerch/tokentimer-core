@@ -98,7 +98,7 @@ no single asset owner. These metrics retain their low-cardinality labels.
 
 ### Optional configuration and asset labels
 
-- Apply migrations through 115 with matching API/dashboard code; aggregate counters stay unchanged.
+- Apply the target release’s full migration set, including migration 127, with matching API, worker, and dashboard code. Aggregate counters stay unchanged.
 - System Settings → Auto-sync independently overrides metrics/labels and monitoring group, locking integration controls. Otherwise, integrations retain their choices.
 - Environment wins: `AUTO_SYNC_METRICS_ENABLED=true/false`, optional `AUTO_SYNC_METRICS_LABELS` (CSV or `none`), and independent `AUTO_SYNC_METRICS_MONITORING_GROUP`. Empty restores saved values; `AUTO_SYNC_METRICS_EXTRA_LABELS` optionally restricts asset labels.
 - Helm: `monitoring.metrics.autoSyncEnabled`, `autoSyncLabels`, `autoSyncMonitoringGroup` (under `tokentimer` in Enterprise). Available labels are listed beside these settings.
@@ -115,7 +115,7 @@ no single asset owner. These metrics retain their low-cardinality labels.
 ### Asset expiration labels
 
 - For one connection, allow **Asset expiration** in **System Settings → Auto-sync** with **Override integration metrics** off. Then enable additional metrics and select it on the connection. For all connections, select it in the system override. Helm can allow it through `monitoring.metrics.extraLabels`.
-- The label records a date or UTC timestamp for newly created assets with a verified source expiry. Core supports GitLab. Enterprise adds AWS ACM, Azure Key Vault, Entra ID, GCP and Vault.
+- The label records a date or UTC timestamp for newly created assets with a verified source expiry. Core records it for GitLab, AWS ACM, Azure Key Vault, Entra ID, GCP Secret Manager, GCP Certificate Manager, Compute Engine SSL certificates, and Vault PKI and KV. A GCP secret whose version expiry could not be read is stored without an expiration label.
 - After a new creation, verify `expiration` on `auto_sync_last_creation_timestamp_seconds` in Grafana. Allow and select `asset_name` to show names. The bundled critical rule also requires `monitoring_group=critical`.
 - Use an instant query, retain `expiration` in `max by (...)`, and use a query or threshold alert condition. Preview `{{ $labels.expiration }}` in the rule annotation. [Grafana annotation templates](https://grafana.com/docs/grafana/latest/alerting/alerting-rules/templates/reference/#labels).
 

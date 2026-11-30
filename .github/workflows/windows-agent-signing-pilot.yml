@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PILOT_SOURCE: '9c47d07bb7c4e4763e83c0bc1b590fea0e89f924'
+  PILOT_SOURCE: '12f570fdc8fc617c821a422ae0e189f916ba46c2'
   PILOT_VERSION: '0.20.0'
   PILOT_NODE_VERSION: '24.22.3'
   PILOT_GO_VERSION: '1.26.11'
@@ -29,7 +29,7 @@ env:
 
 jobs:
   build:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == '9c47d07bb7c4e4763e83c0bc1b590fea0e89f924'
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == '12f570fdc8fc617c821a422ae0e189f916ba46c2'
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -55,7 +55,7 @@ jobs:
         with:
           node-version: ${{ env.PILOT_NODE_VERSION }}
           package-manager-cache: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.PILOT_GO_VERSION }}
           cache: false
@@ -133,7 +133,7 @@ jobs:
           retention-days: 1
 
   sign-amd64:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == '9c47d07bb7c4e4763e83c0bc1b590fea0e89f924'
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == '12f570fdc8fc617c821a422ae0e189f916ba46c2'
     needs: build
     environment: windows-agent-signing
     permissions:
@@ -161,7 +161,7 @@ jobs:
         with:
           node-version: ${{ env.PILOT_NODE_VERSION }}
           package-manager-cache: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.PILOT_GO_VERSION }}
           cache: false

@@ -1,5 +1,7 @@
 "use strict";
 
+const { X509Certificate } = require("node:crypto");
+
 // Security observations are not management lifecycle transitions. In
 // particular, reporting a revocation must not close management periods or
 // suppress alerts needed to replace a certificate that is still deployed.
@@ -65,6 +67,13 @@ function observedRevocationKnownSql(result, verdict) {
     (NOT (${observedRevocationFreshGoodSql(result)}) AND ${previous}->>'verdict' = '${verdict}' AND ${observedRevocationCredibleSql(previous)}))`;
 }
 
+// Late or clock-skewed good results must not erase verified revocation.
+function retainObservedRevocationOnUnverifiedGoodSql(previous, incoming) {
+  return `(${incoming}->>'verdict' = 'good' AND NOT ${observedRevocationFreshGoodSql(incoming)}
+    AND (${observedRevocationKnownSql(previous, "revoked")}
+      OR ${observedRevocationKnownSql(previous, "issuer_revoked")}))`;
+}
+
 // A chain check identifies the exact intermediate certificate, independently
 // of its name or public key. Re-express that proof as a direct revocation of
 // the intermediate when projecting that fingerprint's inventory record.
@@ -126,9 +135,106 @@ async function isObservedCertificateCompromised(client, workspaceId, fingerprint
            AND certops_normalize_fingerprint(instance.observed_fingerprint_sha256)=observed.fingerprint_sha256
            AND instance.presence_state IS DISTINCT FROM 'confirmed_absent')`,
   [workspaceId, fingerprintSha256]);
-  return observations.rows.some(({ result }) => ["revoked", "issuer_revoked", "last_known_revoked", "last_known_issuer_revoked"].includes(
-    classifyCertificateSecurity({ observedRevocation: result }).state,
-  ));
+  if (observations.rows.some(({ result }) => compromisedObservation(result))) return true;
+  return issuedByObservedCompromisedCa(client, workspaceId, fingerprintSha256);
 }
 
-module.exports = { classifyCertificateSecurity, observedRevocationKnownSql, observedRevocationPrioritySql, issuerEvidenceSql, isObservedCertificateCompromised };
+const COMPROMISED_STATES = ["revoked", "issuer_revoked", "last_known_revoked", "last_known_issuer_revoked"];
+
+function compromisedObservation(result) {
+  return COMPROMISED_STATES.includes(classifyCertificateSecurity({ observedRevocation: result }).state);
+}
+
+function certificateIssuedBy(subjectPem, issuerPem) {
+  try {
+    const subject = new X509Certificate(subjectPem);
+    const issuer = new X509Certificate(issuerPem);
+    const subjectFingerprint = subject.fingerprint256.replaceAll(":", "").toLowerCase();
+    const issuerFingerprint = issuer.fingerprint256.replaceAll(":", "").toLowerCase();
+    if (subjectFingerprint === issuerFingerprint) return false;
+    return subject.checkIssued(issuer) && subject.verify(issuer.publicKey);
+  } catch {
+    return false;
+  }
+}
+
+function compromisedCaPemSql(observation) {
+  return `SELECT certops_normalize_fingerprint(${observation.fingerprint}) AS fingerprint,
+      ${observation.result} AS result,
+      COALESCE(managed.pem, anchor.pem) AS pem
+    FROM ${observation.from}
+    LEFT JOIN LATERAL (
+      SELECT certificate_pem AS pem FROM managed_certificates managed
+       WHERE managed.workspace_id = observed.workspace_id
+         AND certops_normalize_fingerprint(managed.fingerprint_sha256) = certops_normalize_fingerprint(${observation.fingerprint})
+         AND managed.certificate_pem IS NOT NULL
+       LIMIT 1
+    ) managed ON true
+    LEFT JOIN LATERAL (
+      SELECT pem FROM certops_trust_anchors anchor
+       WHERE anchor.workspace_id = observed.workspace_id
+         AND certops_normalize_fingerprint(anchor.fingerprint_sha256) = certops_normalize_fingerprint(${observation.fingerprint})
+         AND anchor.pem IS NOT NULL
+       LIMIT 1
+    ) anchor ON true
+    WHERE observed.workspace_id = $1
+      AND certops_normalize_fingerprint(${observation.fingerprint}) <> $2
+      AND ${observation.where}`;
+}
+
+async function issuedByObservedCompromisedCa(client, workspaceId, fingerprintSha256) {
+  // Identity rows track lifecycle state. Public PEM lives in inventory and trust anchors.
+  const subject = await client.query(
+    `SELECT pem FROM (
+       SELECT certificate_pem AS pem FROM managed_certificates
+        WHERE workspace_id = $1 AND certops_normalize_fingerprint(fingerprint_sha256) = $2
+          AND certificate_pem IS NOT NULL
+       UNION ALL
+       SELECT pem FROM certops_trust_anchors
+        WHERE workspace_id = $1 AND certops_normalize_fingerprint(fingerprint_sha256) = $2
+          AND pem IS NOT NULL
+     ) certificates
+     LIMIT 1`,
+    [workspaceId, fingerprintSha256],
+  );
+  const subjectPem = subject.rows[0]?.pem;
+  if (typeof subjectPem !== "string" || !subjectPem.trim()) return false;
+  const adverse = `(observed_result->>'verdict' IN ('revoked', 'issuer_revoked')
+    OR observed_result->'lastVerified'->>'verdict' IN ('revoked', 'issuer_revoked'))`;
+  const candidates = await client.query(
+    `${compromisedCaPemSql({
+      fingerprint: "observed.observed_fingerprint_sha256",
+      result: "observed.public_metadata->'observedRevocation'",
+      from: "certificate_instances observed",
+      where: `observed.source IN ('agent_filesystem','agent_windows')
+        AND observed.presence_state IS DISTINCT FROM 'confirmed_absent'
+        AND ${adverse.replaceAll("observed_result", "observed.public_metadata->'observedRevocation'")}`,
+    })}
+    UNION ALL
+    ${compromisedCaPemSql({
+      fingerprint: "observed.fingerprint_sha256",
+      result: "observed.observed_revocation",
+      from: "certops_slot_observations observed",
+      where: `observed.source IN ('agent_filesystem','agent_windows')
+        AND ${adverse.replaceAll("observed_result", "observed.observed_revocation")}
+        AND NOT EXISTS (SELECT 1 FROM certificate_instances instance
+          WHERE instance.workspace_id = observed.workspace_id AND instance.target_id = observed.target_id
+            AND instance.source = observed.source AND instance.source_ref = observed.source_ref
+            AND certops_normalize_fingerprint(instance.observed_fingerprint_sha256) = observed.fingerprint_sha256
+            AND instance.presence_state IS DISTINCT FROM 'confirmed_absent')`,
+    })}`,
+    [workspaceId, fingerprintSha256],
+  );
+  return candidates.rows.some(row => typeof row.pem === "string" && compromisedObservation(row.result) &&
+    certificateIssuedBy(subjectPem, row.pem));
+}
+
+module.exports = {
+  classifyCertificateSecurity,
+  observedRevocationKnownSql,
+  observedRevocationPrioritySql,
+  retainObservedRevocationOnUnverifiedGoodSql,
+  issuerEvidenceSql,
+  isObservedCertificateCompromised,
+  _test: { certificateIssuedBy },
+};

@@ -14,7 +14,7 @@ const SHA = /^[a-f0-9]{40}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 const ARTIFACT_DIGEST = /^sha256:[a-f0-9]{64}$/;
 const ID = /^[1-9][0-9]{0,18}$/;
-const OFFLINE_DEADLINE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z$/;
+const UTC_DEADLINE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z$/;
 const SOURCES = Object.freeze({
   package: {
     workflow: ".github/workflows/windows-agent-signing-pilot.yml",
@@ -32,7 +32,7 @@ function requireVerifiedGitHubCommit(read, sha) {
     "GitHub did not verify an exact reviewed source or workflow commit");
 }
 
-function requireOfficialMedia(read, type, receipt, workflowCommit) {
+function requireOfficialMedia(read, type, receipt, workflowCommit, now) {
   const source = SOURCES[type];
   const runId = receipt[type + "Run"];
   const attempt = receipt[type + "Attempt"];
@@ -58,6 +58,9 @@ function requireOfficialMedia(read, type, receipt, workflowCommit) {
   assert.ok(String(artifact?.id) === artifactId && String(artifact?.workflow_run?.id) === runId &&
     artifact.name === source.artifact + attempt && artifact.digest === receipt[type + "ArtifactDigest"],
   "Sealed artifact differs from the independently pinned receipt");
+  assert.ok(artifact.expired === false && typeof artifact.expires_at === "string" &&
+    UTC_DEADLINE.test(artifact.expires_at) && Date.parse(artifact.expires_at) > now,
+  "Official sealed artifact has expired or has no valid retention deadline");
   return { runId, attempt, artifactId, artifactDigest: artifact.digest, sha256: receipt[type + "Sha256"],
     receiptSha256: receipt[type + "ReceiptSha256"] };
 }
@@ -91,7 +94,7 @@ function parseApprovedReceipt(raw, receiptSha256, now) {
   assert.match(receipt.packagePublisherLeafSha256, SHA256);
   assert.equal(receipt.launcherPublisherLeafSha256, receipt.packagePublisherLeafSha256,
     "Launcher publisher differs from the package policy binding");
-  assert.match(receipt.packageOfflinePublisherNotAfterUtc, OFFLINE_DEADLINE);
+  assert.match(receipt.packageOfflinePublisherNotAfterUtc, UTC_DEADLINE);
   assert.ok(Date.parse(receipt.packageOfflinePublisherNotAfterUtc) > now, "Offline publisher admission expired");
   return { ...receipt, packageWorkflowCommit, launcherWorkflowCommit };
 }
@@ -119,8 +122,8 @@ function verifyMediaPreflight(raw, {
     ...(packageWorkflowCommit === launcherWorkflowCommit ? { workflowCommit: packageWorkflowCommit } : {}),
     packageWorkflowCommit,
     launcherWorkflowCommit,
-    package: requireOfficialMedia(read, "package", receipt, packageWorkflowCommit),
-    launcher: requireOfficialMedia(read, "launcher", receipt, launcherWorkflowCommit),
+    package: requireOfficialMedia(read, "package", receipt, packageWorkflowCommit, now),
+    launcher: requireOfficialMedia(read, "launcher", receipt, launcherWorkflowCommit, now),
     policySha256: receipt.policySha256,
     issuerSha256: receipt.issuerSha256,
     publisherLeafSha256: receipt.packagePublisherLeafSha256,
@@ -201,7 +204,7 @@ function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherRec
 }
 
 function readGitHubMetadata(apiPath, invoke = execFileSync) {
-  const args = ["api", "--method", "GET", "repos/" + REPOSITORY + "/" + apiPath];
+  const args = ["api", "--hostname", "github.com", "--method", "GET", "repos/" + REPOSITORY + "/" + apiPath];
   if (apiPath.startsWith("commits/") && SHA.test(apiPath.slice("commits/".length))) {
     // Commit responses include diffs that can exceed the local metadata buffer.
     args.push("--jq", "{sha,commit:{verification:{verified:.commit.verification.verified}}}");
