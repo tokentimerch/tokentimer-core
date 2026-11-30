@@ -55,12 +55,19 @@ Clear the environment variable and remove any staged token file after the instal
 
 ### Verify the archive
 
-Compare `Get-FileHash -Algorithm SHA256` on the downloaded `.tgz` with the published checksum before extracting it. For releases that announce Authenticode signing, run this in the extracted `package` directory. Require `Valid` and a timestamp for each of the eight executables and six scripts. Match the signer certificate's SHA-256 to the corresponding file in `windows-authenticode.json` from the release's `agent-native-verification` Actions artifact. The signed inventory covers amd64 and arm64 files. Use the installation support listed for the release.
+Compare `Get-FileHash -Algorithm SHA256` on the downloaded `.tgz` with the published checksum before extracting it. For releases that announce Authenticode signing, run this in the extracted `package` directory. Require `Valid`, `Authenticode` and a timestamp for each of the eight executables and six scripts. Match `PublisherSha256` to the corresponding file in `windows-authenticode.json` from the release's `agent-native-verification` Actions artifact. The signed inventory covers amd64 and arm64 files. Use the installation support listed for the release.
 
 ```powershell
 Get-ChildItem -Recurse -File -Include *.exe,*.ps1 | ForEach-Object {
     Get-AuthenticodeSignature -LiteralPath $_.FullName
-} | Select-Object Path, Status, SignatureType, SignerCertificate, TimeStamperCertificate
+} | Select-Object Path, Status, SignatureType, TimeStamperCertificate, @{
+    Name = 'PublisherSha256'
+    Expression = {
+        if ($_.SignerCertificate) {
+            $_.SignerCertificate.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256).ToLowerInvariant()
+        }
+    }
+}
 ```
 
 ## Verify
