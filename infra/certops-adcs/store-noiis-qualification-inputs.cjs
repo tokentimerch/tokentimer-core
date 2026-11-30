@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const artifactZip = require("../../scripts/certops-artifact-zip.cjs");
+const { rejectUnreviewedCheckpointRecovery } = require("./store-noiis-controller-source.cjs");
 const { verifyNativeReview } = require("./store-native-proof-review.cjs");
 
 const REPOSITORY = "tokentimerch/tokentimer-core";
@@ -137,6 +138,7 @@ function verifyReceipts(registration, readiness, context, now) {
   const prepared = parse(readiness.get("store-noiis-infrastructure.json"));
   assert.equal(prepared.scope, "store-noiis-infrastructure-preparation");
   const recoveryInfra = prepared.status === "store-noiis-recovery-infrastructure-prepared";
+  rejectUnreviewedCheckpointRecovery(context.mediaSource, recoveryInfra);
   if (recoveryInfra) {
     assert.match(prepared.controllerTlsCertificateSha256, DIGEST);
     assert.deepEqual(prepared.stages, [

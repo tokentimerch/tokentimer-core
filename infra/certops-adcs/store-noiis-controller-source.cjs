@@ -4,8 +4,17 @@ const REPOSITORY = "tokentimerch/tokentimer-core";
 const CANDIDATE = "64cbed03a2b6186f40f5da4373e1b6e1920b8076";
 const CANDIDATE_BRANCH = "feat/core-021-adcs-observer-candidate";
 const CI_RUN_ID = 46278667099;
+const CHECKPOINT_CANDIDATE = "15afd51dcc6386f19635094723c5c1c526823d82";
+
+function rejectUnreviewedCheckpointRecovery(mediaSource, recoveryInfrastructure) {
+  assert.ok(
+    !recoveryInfrastructure || mediaSource !== CHECKPOINT_CANDIDATE,
+    "Checkpoint recovery requires a reviewed controller for the exact media source",
+  );
+}
 
 async function verifyControllerSource(env, read) {
+  rejectUnreviewedCheckpointRecovery(env.STORE_MEDIA_SOURCE, env.STORE_RECOVERY_INFRASTRUCTURE === "1");
   if (env.STORE_MEDIA_SOURCE !== CANDIDATE) return;
   assert.match(env.GITHUB_SHA, /^[a-f0-9]{40}$/, "Invalid protected workflow SHA");
   assert.equal(env.STORE_EXPECTED_SHA, env.GITHUB_SHA, "Protected workflow SHA is not the reviewed commit");
@@ -60,4 +69,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { verifyControllerSource, main };
+module.exports = { verifyControllerSource, rejectUnreviewedCheckpointRecovery, main };

@@ -200,7 +200,7 @@ test("joined receipts bind a live four-hour lease, clean member, approved media 
   assert.throws(() => verifyReceipts(otherRegistration, otherReadiness, context, now));
 });
 
-test("optional recovery readiness binds the private TLS fingerprint and final clean-member observation", () => {
+test("recovery readiness binds legacy infrastructure and refuses the unreviewed checkpoint controller", () => {
   const steps = [
     "CERTOPS_STAGE=protected-store-registration-and-expiry-read-back",
     "CERTOPS_STAGE=forest-created-reboot-required",
@@ -217,6 +217,12 @@ test("optional recovery readiness binds the private TLS fingerprint and final cl
   };
   const proof = verifyReceipts(...preparation({ readiness }), context, now);
   assert.equal(proof.controllerTlsCertificateSha256, readiness.controllerTlsCertificateSha256);
+  const checkpoint = { ...context, mediaSource: "15afd51dcc6386f19635094723c5c1c526823d82" };
+  assert.throws(
+    () => verifyReceipts(...preparation({ readiness }, checkpoint), checkpoint, now),
+    /Checkpoint recovery requires a reviewed controller for the exact media source/,
+  );
+  assert.doesNotThrow(() => verifyReceipts(...preparation({}, checkpoint), checkpoint, now));
   assert.throws(() => verifyReceipts(...preparation({ readiness: { ...readiness, stages: steps.slice(0, -1) } }), context, now));
   assert.throws(() => verifyReceipts(...preparation({ readiness: { ...readiness, controllerTlsCertificateSha256: undefined } }), context, now));
   assert.throws(() => verifyReceipts(...preparation({ readiness: {
