@@ -244,8 +244,14 @@ async function verifySamlLogoutWithConcurrentRead({
       const deadline = Date.now() + 10000;
       let waiting = false;
       do {
+        // The holder transaction can retain a stale pg_stat_activity snapshot
+        // that omits an API backend connected after the first poll.
         const { rows } = await db.query(
-          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS waiting",
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_locks
+             WHERE locktype = 'relation' AND relation = 'workspaces'::regclass
+               AND NOT granted AND $1 = ANY(pg_blocking_pids(pid))
+           ) AS waiting`,
           [pid],
         );
         waiting = rows[0].waiting;
