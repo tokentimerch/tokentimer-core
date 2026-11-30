@@ -18,7 +18,8 @@ const pkgPath = path.join(repoRoot, "package.json");
 const REQUIRED_PINS = {
   glob: { 9: "14.0.2", 10: "14.0.2", 11: "14.0.2", 12: "14.0.2", 13: "14.0.2", 14: "14.0.2" },
   tar: { "*": "7.5.7" },
-  "fast-xml-parser": { "*": "5.7.3" },
+  "fast-xml-builder": { "*": "1.3.1" },
+  "fast-xml-parser": { "*": "5.12.0" },
   minimatch: { "*": "11.0.1" },
   "brace-expansion": { "*": "5.0.12" },
   "path-to-regexp": { "*": "8.4.0" },

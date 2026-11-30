@@ -17,6 +17,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **AD CS Store recovery.** Operators can request verification of an uncertain installation on its original agent and retry a failed installation with the issued certificate and protected key. Native recovery qualification on the final signed package remains open. See the [AD CS guide](docs/certops/agent/adcs.md).
 
+## [0.21.0-rc.2] - 2026-11-30
+
+This candidate uses the generic agent archive with system Node.js on Windows. The bundled-runtime package and launcher remain under qualification.
+
+### Added
+
+- **Signed Windows files in the generic agent archive.** The release verifies Authenticode and trusted timestamps on the amd64 and arm64 Windows executables and six PowerShell scripts. Windows installation still uses system Node.js. See [Windows installation](docs/certops/agent/install-windows.md#verify-the-archive).
+
+### Security
+
+- Updated the Windows AD CS chain helper's Go dependency to remediate [GO-2026-5024](https://pkg.go.dev/vuln/GO-2026-5024).
+- Updated the API's XML parser dependency to remediate [GHSA-474x-hrwr-fgx4](https://github.com/advisories/GHSA-474x-hrwr-fgx4).
+
 ## [0.21.0-rc.1] - 2026-11-29
 
 This release candidate uses the generic agent archive. AD CS enrollment through IIS remains available. AD CS and ACME issuance, renewal, and recovery without IIS remain under qualification, along with the Windows agent with bundled Node.js.

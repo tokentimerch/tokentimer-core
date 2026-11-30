@@ -3,8 +3,8 @@
 /**
  * Build a release tarball for @tokentimer/agent and write a SHA-256 checksum
  * sidecar. Distribution is tarball + install-agent.sh (package stays private;
- * see README.md). This does not sign the artifact — signing infrastructure is
- * not present in this repository yet.
+ * see README.md). The protected Windows agent release workflow signs and
+ * verifies the Windows files before the archive is eligible for publication.
  *
  *   node scripts/pack-release.js [--out-dir DIR] [--windows-runtime-dir DIR [--windows-store-iis-qualification] | --linux-only]
  */
@@ -352,7 +352,7 @@ function main(argv = process.argv.slice(2)) {
       `SHA256 ${digest}`,
       `Checksum file ${checksumName}`,
       ...windowsArchives.map((artifact) => `Windows ${artifact.architecture}: ${path.basename(artifact.archive)} SHA256 ${artifact.sha256}`),
-      "Signing: not available in this repository (document checksum out-of-band).",
+      "Signing: unsigned build output.",
       "",
     ].join("\n"),
   );
