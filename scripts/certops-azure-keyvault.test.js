@@ -1108,16 +1108,27 @@ test("final Azure package workflow preserves immutable identity, pre-credential 
   assert.equal(release[guard].env.QUALIFIED_AGENT_SHA256, "${{ vars.CORE_0200_QUALIFIED_AGENT_SHA256 }}");
   assert.match(release[guard].run, /certops-azure-keyvault-package\.cjs verify-release/);
   const acceptance = release.findIndex(step => step.id === "accepted-agent");
-  const pack = release.findIndex(step => step.name === "Pack agent release tarball");
-  assert.ok(acceptance >= 0 && acceptance < pack && pack < guard);
+  const signed = release.findIndex(step => step.id === "signed-agent");
+  const download = release.findIndex(step => step.name === "Download the exact verified generic agent archive");
+  const receipt = release.findIndex(step => step.name === "Require the final archive's Windows signature evidence");
+  assert.ok(acceptance >= 0 && acceptance < signed && signed < download && download < receipt && receipt < guard);
   assert.equal(release[acceptance].if, release[guard].if);
   assert.match(release[acceptance].run, /certops-agent-acceptance\.cjs .* agent-dist$/);
-  assert.equal(release[pack].if, "steps.accepted-agent.outcome == 'skipped'");
+  assert.equal(release[signed].if, "steps.accepted-agent.outcome == 'skipped'");
+  assert.equal(release[download].with["artifact-ids"], "${{ steps.signed-agent.outputs.artifact-id }}");
+  assert.equal(release[download].with["digest-mismatch"], "error");
+  assert.equal(release[receipt].if, "steps.signed-agent.outcome == 'success'");
+  assert.equal(release.some(step => step.run?.includes("pack-release.js")), false);
   assert.deepEqual(workflow("release.yml").jobs["build-and-push-docker"].needs, ["verify-provenance", "pack-agent"]);
   assert.equal(workflow("release.yml").jobs["pack-agent"].needs, "verify-provenance");
   assert.equal(workflow("release.yml").jobs["build-helm-chart"].needs, "verify-provenance");
   assert.equal(workflow("release.yml").jobs["pack-agent"].env.GOFLAGS, "-buildvcs=false");
-  assert.match(release.find(step => step.name === "Pack agent release tarball").run, /test "\$\(npm --version\)" = 11\.19\.1/);
+  const producer = workflow("windows-agent-release-signing.yml").jobs;
+  assert.match(producer.build.steps.find(step => step.id === "archive").run, /test "\$\(npm --version\)" = 11\.19\.1/);
+  assert.match(producer.build.if, /github\.ref == 'refs\/heads\/main'/);
+  assert.equal(producer.sign.environment, "windows-agent-signing");
+  assert.deepEqual(producer.verify.needs, ["build", "sign"]);
+  assert.equal(producer.verify.permissions["id-token"], undefined);
 });
 test("offline fault-boundary contract preserves TLS and only loses successful owned responses", async (t) => {
   const https = require("node:https"),

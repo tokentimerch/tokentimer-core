@@ -755,7 +755,7 @@ function storePreparePolicy(workflow, errors) {
   const activation = "${{ needs.prepare.outputs.cleanup_activation }}";
   const modes = {
     register: {
-      timeout: 15, output: { registration: "${{ steps.register.outputs.registration }}" },
+      timeout: 15, actionsRead: true, output: { registration: "${{ steps.register.outputs.registration }}" },
       env: { STORE_EXPECTED_SHA: "${{ inputs.reviewed_workflow_sha }}",
         STORE_MEDIA_SOURCE: "${{ inputs.media_source_sha }}", STORE_MEDIA_RECEIPT_SHA: "${{ inputs.media_receipt_sha256 }}",
         STORE_LOCATION: location },
@@ -821,7 +821,7 @@ function storePreparePolicy(workflow, errors) {
     if (id === "register" && !same(admission, {
       name: "Verify the exact candidate controller source before Azure login",
       shell: "bash",
-      env: { STORE_RECOVERY_INFRASTRUCTURE: "${{ inputs.prepare_recovery_infrastructure && '1' || '0' }}" },
+      env: { GH_TOKEN: "${{ github.token }}", STORE_RECOVERY_INFRASTRUCTURE: "${{ inputs.prepare_recovery_infrastructure && '1' || '0' }}" },
       run: 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"\nnode infra/certops-adcs/store-noiis-controller-source.cjs\n',
     })) errors.push("register must verify the reviewed controller before Azure login");
     if (!keys(checkout, ["uses", "with"]) || !/^actions\/checkout@[a-f0-9]{40}$/.test(checkout.uses) ||

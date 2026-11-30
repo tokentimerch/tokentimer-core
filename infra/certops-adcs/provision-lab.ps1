@@ -51,6 +51,7 @@ $storeMemberVmId = $null
 $storeGuestReceipt = $null
 $storeControllerTlsSha256 = $null
 $storeController = $null
+$storeControllerPin = $null
 $storeDeploymentScope = @()
 if($StoreNoIisPrepare -eq '1'){
   if($Hours -ne 4 -or $WindowsVersion -ne '2022' -or $Language -ne 'en-US' -or
@@ -62,6 +63,14 @@ if($StoreNoIisPrepare -eq '1'){
   }
   . (Join-Path $PSScriptRoot 'store-noiis-prepare-guard.ps1')
   $storeRegistration = Read-CertOpsStoreRegistration -Path $StoreRegistrationReceipt -ExpectedSha256 $StoreRegistrationSha256 -ResourceGroup $ResourceGroup -Location $Location
+  $controllerPins = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'store-noiis-controller-pins.json') -Raw | ConvertFrom-Json -AsHashtable
+  $storeControllerPin = $controllerPins[$storeRegistration.mediaSourceCommit]
+  if($storeControllerPin -and $storeControllerPin['preparationRejected']){
+    throw 'Superseded checkpoint source is not admitted for Store preparation'
+  }
+  if($storeControllerPin -and $StoreRecoveryInfrastructure -ne '1'){
+    throw 'Exact candidate requires recovery infrastructure for controller measurement'
+  }
   $storeDeploymentScope = @('--subscription',$env:AZURE_SUBSCRIPTION_ID)
 } elseif($StoreRecoveryInfrastructure -eq '1' -or $PSBoundParameters.ContainsKey('StoreRegistrationReceipt') -or $PSBoundParameters.ContainsKey('StoreRegistrationSha256')){
   throw 'Store registration is only accepted for explicit no-IIS preparation'
@@ -191,8 +200,7 @@ function Start-ControlPlane() {
   Refresh-LabAuthentication
   $timeout=3600
   if($StoreRecoveryInfrastructure -eq '1'){$timeout=Get-StoreBoundedStageTimeout $timeout}
-  $measureController=$storeRegistration -and $StoreRecoveryInfrastructure -eq '1' -and
-    $storeRegistration.mediaSourceCommit -ceq '64cbed03a2b6186f40f5da4373e1b6e1920b8076'
+  $measureController=$storeRegistration -and $StoreRecoveryInfrastructure -eq '1' -and $storeControllerPin
   $controllerSource=if($measureController){$storeRegistration.mediaSourceCommit}else{$candidateSha}
   $parameters=@("candidate=$controllerSource","journal_phase=$JournalPhaseExperiment","adcs_ttl24h=$AdcsTtl24hPrepare")
   if($measureController){$parameters+='controller_measure=1'}
@@ -213,9 +221,12 @@ function Start-ControlPlane() {
       $controller=[Text.UTF8Encoding]::new($false,$true).GetString($controllerBytes) | ConvertFrom-Json -AsHashtable -DateKind String
     } catch { throw 'Invalid controller measurement' }
     $controllerKeys=@('schema','sourceCommit','apiTree','packagesTree','apiImageId')
+    if($storeControllerPin['preparationOnly']){$controllerKeys+='apiContainerId'}
     if($controller -isnot [System.Collections.IDictionary] -or (Compare-Object $controllerKeys @($controller.Keys) -CaseSensitive) -or
-      $controller.schema -cne 'certops-adcs-store-controller-v1' -or $controller.sourceCommit -cne $controllerSource -or
-      $controller.apiTree -cnotmatch '^[a-f0-9]{40}$' -or $controller.packagesTree -cnotmatch '^[a-f0-9]{40}$' -or
+      ($controllerKeys | Where-Object { $controller[$_] -isnot [string] }) -or
+      $controller.schema -cne $storeControllerPin.schema -or $controller.sourceCommit -cne $controllerSource -or
+      $controller.apiTree -cne $storeControllerPin.apiTree -or $controller.packagesTree -cne $storeControllerPin.packagesTree -or
+      ($storeControllerPin['preparationOnly'] -and $controller.apiContainerId -cnotmatch '^[a-f0-9]{64}$') -or
       $controller.apiImageId -cnotmatch '^sha256:[a-f0-9]{64}$'){throw 'Controller measurement does not match the approved source'}
     $script:storeController=$controller
   }

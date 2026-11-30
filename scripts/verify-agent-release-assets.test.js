@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 
 const root = path.resolve(__dirname, "..");
 const workflow = fs.readFileSync(path.join(root, ".github/workflows/release.yml"), "utf8").replace(/\r\n/g, "\n");
@@ -34,7 +35,7 @@ function node() {
 function gh() { printf 'ARG:%s\\n' "$@"; }
 `;
 
-function runRelease({ windows = false, linux = true, tagMatches = true } = {}) {
+function runRelease({ windows = false, linux = true, tagMatches = true, tampered = false } = {}) {
   const parent = fs.realpathSync(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(parent, "tt-release-assets-"));
   try {
@@ -43,13 +44,18 @@ function runRelease({ windows = false, linux = true, tagMatches = true } = {}) {
     const names = [];
     if (linux) names.push("tokentimer-agent-0.18.2.tgz", "tokentimer-agent-0.18.2.tgz.sha256");
     if (windows) for (const arch of ["amd64", "arm64"]) names.push(`tokentimer-agent-0.18.2-windows-${arch}.tgz`, `tokentimer-agent-0.18.2-windows-${arch}.tgz.sha256`);
-    for (const name of names) fs.writeFileSync(path.join(artifacts, name), "fixture");
+    const digest = createHash("sha256").update("fixture").digest("hex");
+    for (const name of names) {
+      const content = name.endsWith(".sha256") ? `${digest}  ${name.slice(0, -7)}\n` : tampered ? "changed" : "fixture";
+      fs.writeFileSync(path.join(artifacts, name), content);
+    }
     const result = spawnSync(bash, ["-c", mockCommands + script], {
       cwd: dir,
       env: {
         ...process.env,
         GITHUB_REF: "refs/tags/v0.18.2",
         EXPECTED_RELEASE_COMMIT: expectedCommit,
+        EXPECTED_ARCHIVE_SHA256: digest,
         MOCK_RELEASE_TAG_MATCHES: String(tagMatches),
       },
       encoding: "utf8",
@@ -85,4 +91,10 @@ test("a rejected release tag check blocks GitHub release creation", () => {
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stdout, /^CHECK_TAG$/m);
   assert.doesNotMatch(result.stdout, /ARG:release/);
+});
+
+test("a changed archive fails before GitHub release creation", () => {
+  const result = runRelease({ tampered: true });
+  assert.notEqual(result.status, 0);
+  assert.doesNotMatch(result.stdout, /CHECK_TAG|ARG:release/);
 });

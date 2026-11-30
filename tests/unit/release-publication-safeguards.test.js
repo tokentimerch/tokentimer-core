@@ -146,6 +146,7 @@ test("privileged workflow jobs use the verified source and keep the release pref
   )).jobs;
   const release = workflow("release");
   const verifiedCommit = "${{ needs.verify-provenance.outputs.commit }}";
+  const verifiedTag = "${{ needs.verify-provenance.outputs.tag-object }}";
   for (const name of ["build-and-push-docker", "build-helm-chart", "pack-agent", "sign-images", "publish-helm-chart", "create-release"]) {
     const job = release[name];
     assert.ok([job.needs].flat().includes("verify-provenance"), name);
@@ -154,13 +155,15 @@ test("privileged workflow jobs use the verified source and keep the release pref
   for (const name of ["build-and-push-docker", "sign-images", "publish-helm-chart", "create-release"]) {
     const step = release[name].steps.find(step => step.run?.includes("check-release-provenance.cjs --verify-tag"));
     assert.equal(step.env.EXPECTED_RELEASE_COMMIT, verifiedCommit, name);
+    assert.equal(step.env.EXPECTED_RELEASE_TAG_OBJECT, verifiedTag, name);
   }
   assert.equal(release["create-release"].if, "needs.verify-provenance.outputs.prerelease == 'false'");
   const createRelease = release["create-release"].steps.find(step => step.run?.includes("gh release create"));
   const upload = createRelease.run.slice(createRelease.run.indexOf("gh release create"));
   assert.match(upload, /--verify-tag/);
-  assert.equal(upload.trim().split("\n").at(-1).trim(), '"$LINUX_ARCHIVE" "${LINUX_ARCHIVE}.sha256"');
+  assert.equal(upload.trim().split("\n").at(-1).trim(), '"$AGENT_ARCHIVE" "${AGENT_ARCHIVE}.sha256"');
   assert.doesNotMatch(upload, /agent-dist\/\*.(?:tgz|sha256)/);
+  assert.equal(createRelease.env.EXPECTED_ARCHIVE_SHA256, "${{ needs.verify-release.outputs.agent-archive-sha256 }}");
   const manual = workflow("publish");
   assert.equal(manual["validate-tags"].permissions.contents, "read");
   assert.equal(manual["validate-tags"].permissions.packages, undefined);
@@ -185,28 +188,31 @@ test("privileged workflow jobs use the verified source and keep the release pref
   const goVersion = "${{ steps.accepted-agent.outcome == 'success' && env.RETAINED_0200_GO_VERSION || env.GO_VERSION }}";
   assert.equal(setupGo.with["go-version"], goVersion);
   assert.ok(agent.steps.indexOf(retainedStep) < agent.steps.indexOf(setupGo));
-  const packStep = agent.steps.find(step => step.name === "Pack agent release tarball");
-  assert.equal(packStep.if, "steps.accepted-agent.outcome == 'skipped'");
-  assert.equal(packStep.env?.EXPECTED_RELEASE_COMMIT, verifiedCommit);
-  assert.ok(agent.steps.indexOf(setupGo) < agent.steps.indexOf(packStep));
-  assert.ok(packStep.run.includes('test "$(go env GOVERSION)" = "go${GO_VERSION}"'));
-  const commands = packStep.run.replace(/\\\n[ \t]*/g, "").split("\n");
-  const sourceCheck = commands.indexOf('test "$(git rev-parse HEAD)" = "$EXPECTED_RELEASE_COMMIT"');
-  const cleanCheck = commands.indexOf("git diff --quiet HEAD -- packages/agent");
-  const packCommand = commands.indexOf("node packages/agent/scripts/pack-release.js --out-dir agent-dist");
-  const restore = commands.findIndex(command => command.startsWith("git restore "));
-  assert.equal(commands.filter(command => command.startsWith("git restore ")).length, 1);
-  assert.ok(sourceCheck >= 0 && sourceCheck < cleanCheck && cleanCheck < packCommand && packCommand < restore,
-    "The exact clean source must be checked before packaging and generated outputs restored afterward");
-  assert.deepEqual(commands[restore].split(/\s+/), [
-    "git", "restore", '--source="$EXPECTED_RELEASE_COMMIT"', "--worktree", "--",
-    "packages/agent/bin/tokentimer-observed-revocation-linux-amd64",
-    "packages/agent/bin/tokentimer-observed-revocation-linux-arm64",
-  ]);
+  const resolveSigned = agent.steps.find(step => step.id === "signed-agent");
+  assert.equal(resolveSigned.if, "steps.accepted-agent.outcome == 'skipped'");
+  assert.equal(resolveSigned.env.EXPECTED_RELEASE_COMMIT, verifiedCommit);
+  assert.equal(resolveSigned.env.EXPECTED_RELEASE_TAG_OBJECT, verifiedTag);
+  assert.match(resolveSigned.run, /--verify-tag\s+node scripts\/check-agent-signing-handoff\.cjs resolve/);
+  const downloadSigned = agent.steps.find(step => step.name === "Download the exact verified generic agent archive");
+  const verifySigned = agent.steps.find(step => step.name === "Require the final archive's Windows signature evidence");
+  assert.equal(downloadSigned.with["run-id"], "${{ steps.signed-agent.outputs.run-id }}");
+  assert.equal(downloadSigned.with["artifact-ids"], "${{ steps.signed-agent.outputs.artifact-id }}");
+  assert.equal(downloadSigned.with["digest-mismatch"], "error");
+  assert.match(verifySigned.run, /check-agent-signing-handoff\.cjs receipt agent-dist/);
+  assert.equal(agent.steps.some(step => step.run?.includes("pack-release.js")), false);
   const verifyNative = agent.steps.find(step => step.name === "Verify shipped native toolchain and provenance");
-  assert.ok(agent.steps.indexOf(packStep) < agent.steps.indexOf(verifyNative));
+  const ordered = [setupGo, resolveSigned, downloadSigned, verifySigned, verifyNative].map(step => agent.steps.indexOf(step));
+  assert.ok(ordered.every((index, i) => index >= 0 && (!i || index > ordered[i - 1])));
   assert.equal(verifyNative.env.EXPECTED_AGENT_GO_VERSION, goVersion);
   assert.ok(verifyNative.run.includes('--go-version "$EXPECTED_AGENT_GO_VERSION"'));
+  const signing = workflow("windows-agent-release-signing");
+  const checkSource = signing.build.steps.find(step => step.run?.includes("--verify-signing-source"));
+  const buildUnsigned = signing.build.steps.find(step => step.id === "archive");
+  assert.ok(checkSource && buildUnsigned && signing.build.steps.indexOf(checkSource) < signing.build.steps.indexOf(buildUnsigned));
+  assert.match(buildUnsigned.run, /test "\$\(git rev-parse HEAD\)" = "\$GITHUB_SHA"/);
+  assert.match(buildUnsigned.run, /node packages\/agent\/scripts\/pack-release\.js/);
+  assert.equal(signing.sign.needs, "build");
+  assert.deepEqual(signing.verify.needs, ["build", "sign"]);
   const expression = value => "${{ " + value + " }}";
   for (const [job, uploader, name] of [
     [chart, "upload-chart", "helm-chart"],

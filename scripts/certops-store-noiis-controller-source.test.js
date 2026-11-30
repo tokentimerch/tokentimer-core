@@ -6,6 +6,9 @@ const { verifyControllerSource } = require("../infra/certops-adcs/store-noiis-co
 const repo = { full_name: "tokentimerch/tokentimer-core" };
 const sha = "64cbed03a2b6186f40f5da4373e1b6e1920b8076";
 const ref = "feat/core-021-adcs-observer-candidate";
+const checkpoint = "12f570fdc8fc617c821a422ae0e189f916ba46c2";
+const superseded = "15afd51dcc6386f19635094723c5c1c526823d82";
+const checkpointRef = "feat/core-store-qualification-checkpoints";
 const workflowSha = "a".repeat(40);
 const env = {
   GITHUB_SHA: workflowSha,
@@ -32,6 +35,70 @@ function metadata() {
   };
 }
 
+function checkpointMetadata() {
+  return {
+    "/pulls/882": { state: "open", base: { repo, ref, sha }, head: { repo, ref: checkpointRef, sha: checkpoint } },
+    [`/commits/${checkpoint}`]: { sha: checkpoint, commit: { verification: { verified: true } } },
+    "/actions/runs/46410195366": {
+      ...metadata()["/actions/runs/46278667099"],
+      id: 46410195366, head_branch: checkpointRef, head_sha: checkpoint,
+    },
+    "/actions/runs/46418113413": {
+      id: 46418113413, run_attempt: 1, repository: repo, head_repository: repo, head_branch: "main",
+      head_sha: "7fc4edc162a83a1f61eeb0b626a2de92a46a5c31",
+      path: ".github/workflows/certops-adcs-store-controller-review.yml", event: "workflow_dispatch",
+      status: "completed", conclusion: "success",
+    },
+  };
+}
+
+const measurementEnv = { ...env, STORE_MEDIA_SOURCE: checkpoint, STORE_MEDIA_RECEIPT_SHA: "d".repeat(64) };
+
+test("refuses the superseded checkpoint before reading metadata in either preparation mode", async () => {
+  for (const recovery of ["0", "1"]) {
+    await assert.rejects(verifyControllerSource({
+      ...measurementEnv, STORE_MEDIA_SOURCE: superseded, STORE_RECOVERY_INFRASTRUCTURE: recovery,
+    }, () => assert.fail("A rejected source requested metadata")), /Superseded checkpoint source is not admitted/);
+  }
+});
+
+test("admits measurement provenance for the exact reviewed checkpoint and custody input", async () => {
+  const responses = checkpointMetadata();
+  const requests = [];
+  await verifyControllerSource(measurementEnv, route => {
+    requests.push(route);
+    return responses[route];
+  });
+  assert.deepEqual(requests.sort(), Object.keys(responses).sort());
+});
+
+test("refuses incomplete measurement inputs before reading metadata", async () => {
+  for (const [change, error] of [
+    [{ STORE_RECOVERY_INFRASTRUCTURE: "0" }, /needs the recovery controller/],
+    [{ STORE_MEDIA_RECEIPT_SHA: undefined }, /media custody digest/],
+    [{ STORE_MEDIA_RECEIPT_SHA: "D".repeat(64) }, /media custody digest/],
+  ]) {
+    await assert.rejects(verifyControllerSource({ ...measurementEnv, ...change },
+      () => assert.fail("Unexpected metadata request")), error);
+  }
+});
+
+test("refuses changed checkpoint ancestry, CI and protected review", async () => {
+  for (const [change, error] of [
+    [d => { d["/pulls/882"].base.sha = "e".repeat(40); }, /base changed/],
+    [d => { d["/pulls/882"].head.sha = sha; }, /head changed/],
+    [d => { d[`/commits/${checkpoint}`].commit.verification.verified = false; }, /signature was not verified/],
+    [d => { d["/actions/runs/46410195366"].head_sha = sha; }, /different candidate/],
+    [d => { d["/actions/runs/46418113413"].head_sha = sha; }, /source review workflow commit/],
+    [d => { d["/actions/runs/46418113413"].run_attempt = 2; }, /source review attempt/],
+    [d => { d["/actions/runs/46418113413"].conclusion = "failure"; }, /source review did not pass/],
+  ]) {
+    const responses = checkpointMetadata();
+    change(responses);
+    await assert.rejects(verifyControllerSource(measurementEnv, route => responses[route]), error);
+  }
+});
+
 test("admits the verified #873 controller revision and CI attempt", async () => {
   const responses = metadata();
   const read = [];
@@ -47,18 +114,6 @@ test("legacy preparations do not read candidate metadata", async () => {
     { STORE_MEDIA_SOURCE: "a".repeat(40), STORE_RECOVERY_INFRASTRUCTURE: "0" },
     () => assert.fail("A legacy preparation looked up #873"),
   );
-});
-
-test("refuses checkpoint recovery before reading metadata for an unreviewed controller", async () => {
-  for (const source of ["15afd51dcc6386f19635094723c5c1c526823d82", "12f570fdc8fc617c821a422ae0e189f916ba46c2"]) {
-    const checkpoint = { ...env, STORE_MEDIA_SOURCE: source };
-    const read = () => assert.fail("Checkpoint preparation should not query GitHub");
-    await assert.rejects(
-      verifyControllerSource(checkpoint, read),
-      /Checkpoint recovery requires a reviewed controller for the exact media source/,
-    );
-    await verifyControllerSource({ ...checkpoint, STORE_RECOVERY_INFRASTRUCTURE: "0" }, read);
-  }
 });
 
 test("refuses an exact candidate allocation without the recovery controller", async () => {

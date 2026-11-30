@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const artifactZip = require("../../scripts/certops-artifact-zip.cjs");
-const { rejectUnreviewedCheckpointRecovery } = require("./store-noiis-controller-source.cjs");
+const { controllerPin } = require("./store-noiis-controller-source.cjs");
 const { verifyNativeReview } = require("./store-native-proof-review.cjs");
 
 const REPOSITORY = "tokentimerch/tokentimer-core";
@@ -17,9 +17,6 @@ const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const VM_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const REPORT_LIMIT = 64 * 1024;
-const EXACT_CONTROLLER_SOURCE = "64cbed03a2b6186f40f5da4373e1b6e1920b8076";
-const EXACT_CONTROLLER_API_TREE = "c998cf11a7f3a520a77808e9b87f820c338410b2";
-const EXACT_CONTROLLER_PACKAGES_TREE = "ff04990cb69c33dff84d0b90a7112b9f6b480790";
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 function readContext(env, workflow = WORKFLOW) {
@@ -50,6 +47,11 @@ function readContext(env, workflow = WORKFLOW) {
   assert.match(context.custodyDigest, DIGEST);
   assert.notEqual(context.runId, env.GITHUB_RUN_ID);
   assert.notEqual(context.registrationId, context.preparationId);
+  if (controllerPin(context.mediaSource)?.preparationOnly) {
+    assert.equal(workflow, WORKFLOW, "Controller measurement-only media cannot prepare a receiver");
+    assert.ok(!env.STORE_NATIVE_REVIEW_RECEIPT && !env.STORE_NATIVE_REVIEW_SIGNATURE,
+      "Controller measurement-only media cannot verify native evidence");
+  }
   return context;
 }
 
@@ -108,6 +110,7 @@ const hash = value => createHash("sha256").update(value).digest("hex");
 const parse = value => JSON.parse(utf8.decode(value));
 
 function verifyReceipts(registration, readiness, context, now) {
+  const pin = controllerPin(context.mediaSource);
   assert.deepEqual([...registration.keys()].sort(), ["store-noiis-registration.json", "store-noiis-registration.sha256"]);
   assert.deepEqual([...readiness.keys()].sort(), ["store-noiis-infrastructure.json", "store-noiis-member.json"]);
   const registrationBytes = registration.get("store-noiis-registration.json");
@@ -138,7 +141,6 @@ function verifyReceipts(registration, readiness, context, now) {
   const prepared = parse(readiness.get("store-noiis-infrastructure.json"));
   assert.equal(prepared.scope, "store-noiis-infrastructure-preparation");
   const recoveryInfra = prepared.status === "store-noiis-recovery-infrastructure-prepared";
-  rejectUnreviewedCheckpointRecovery(context.mediaSource, recoveryInfra);
   if (recoveryInfra) {
     assert.match(prepared.controllerTlsCertificateSha256, DIGEST);
     assert.deepEqual(prepared.stages, [
@@ -156,16 +158,19 @@ function verifyReceipts(registration, readiness, context, now) {
     assert.equal(prepared.controllerTlsCertificateSha256, undefined);
   }
   let controller;
-  if (context.mediaSource === EXACT_CONTROLLER_SOURCE) {
+  if (pin) {
     assert.ok(recoveryInfra, "Exact candidate requires recovery infrastructure");
     controller = prepared.controller;
     assert.ok(controller && typeof controller === "object" && !Array.isArray(controller));
-    assert.deepEqual(Object.keys(controller).sort(), ["apiImageId", "apiTree", "packagesTree", "schema", "sourceCommit"]);
-    assert.equal(controller.schema, "certops-adcs-store-controller-v1");
-    assert.equal(controller.sourceCommit, EXACT_CONTROLLER_SOURCE);
-    assert.equal(controller.apiTree, EXACT_CONTROLLER_API_TREE);
-    assert.equal(controller.packagesTree, EXACT_CONTROLLER_PACKAGES_TREE);
+    const fields = ["apiImageId", "apiTree", "packagesTree", "schema", "sourceCommit"];
+    if (pin.preparationOnly) fields.unshift("apiContainerId");
+    assert.deepEqual(Object.keys(controller).sort(), fields);
+    assert.equal(controller.schema, pin.schema);
+    assert.equal(controller.sourceCommit, context.mediaSource);
+    assert.equal(controller.apiTree, pin.apiTree);
+    assert.equal(controller.packagesTree, pin.packagesTree);
     assert.match(controller.apiImageId, /^sha256:[a-f0-9]{64}$/);
+    if (pin.preparationOnly) assert.match(controller.apiContainerId, DIGEST);
   } else {
     assert.equal(prepared.controller, undefined, "Controller proof is unsupported for this media");
   }

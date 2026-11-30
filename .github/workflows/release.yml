@@ -27,6 +27,7 @@ jobs:
     outputs:
       commit: ${{ steps.provenance.outputs.commit }}
       prerelease: ${{ steps.provenance.outputs.prerelease }}
+      tag-object: ${{ steps.provenance.outputs.tag-object }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -149,6 +150,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_RELEASE_COMMIT: ${{ needs.verify-provenance.outputs.commit }}
+          EXPECTED_RELEASE_TAG_OBJECT: ${{ needs.verify-provenance.outputs.tag-object }}
         run: node scripts/check-release-provenance.cjs --verify-tag
 
       - name: Log in to GitHub Container Registry
@@ -224,6 +226,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_RELEASE_COMMIT: ${{ needs.verify-provenance.outputs.commit }}
+          EXPECTED_RELEASE_TAG_OBJECT: ${{ needs.verify-provenance.outputs.tag-object }}
         run: node scripts/check-release-provenance.cjs --verify-tag
       - name: Extract version from tag
         id: get_version
@@ -326,7 +329,7 @@ jobs:
           path: .helm-pkg/tokentimer-${{ steps.get_version.outputs.VERSION }}.tgz
           if-no-files-found: error
 
-  # Stage 1c: build agent release tarball + checksum (verified in verify-release).
+  # Stage 1c: admit the exact signed agent archive, then scan and verify its contents.
   pack-agent:
     needs: verify-provenance
     runs-on: ubuntu-latest
@@ -337,6 +340,7 @@ jobs:
       pull-requests: read
     outputs:
       artifact-id: ${{ steps.upload-agent.outputs.artifact-id }}
+      archive-sha256: ${{ steps.checksum.outputs.sha256 }}
     env:
       GO_VERSION: "1.26.11"
       # Required only to inspect the immutable accepted archive.
@@ -370,24 +374,35 @@ jobs:
           go-version: ${{ steps.accepted-agent.outcome == 'success' && env.RETAINED_0200_GO_VERSION || env.GO_VERSION }}
           cache: false
 
-      - name: Pack agent release tarball
+      - name: Resolve the exact verified agent artifact pinned by the release tag
+        id: signed-agent
         if: steps.accepted-agent.outcome == 'skipped'
         env:
+          GH_TOKEN: ${{ github.token }}
           EXPECTED_RELEASE_COMMIT: ${{ needs.verify-provenance.outputs.commit }}
+          EXPECTED_RELEASE_TAG_OBJECT: ${{ needs.verify-provenance.outputs.tag-object }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_RELEASE_COMMIT"
-          git diff --quiet HEAD -- packages/agent
-          test "$(go env GOVERSION)" = "go${GO_VERSION}"
-          test "$(go env GOFLAGS)" = -buildvcs=false
-          test "$(node --version)" = v24.22.3
-          test "$(npm --version)" = 11.19.1
-          node packages/agent/scripts/pack-release.js --out-dir agent-dist
-          # The archive already contains the rebuilt helpers. Restore only these
-          # tracked build outputs so provenance can verify the original source.
-          git restore --source="$EXPECTED_RELEASE_COMMIT" --worktree -- \
-            packages/agent/bin/tokentimer-observed-revocation-linux-amd64 \
-            packages/agent/bin/tokentimer-observed-revocation-linux-arm64
+          node scripts/check-release-provenance.cjs --verify-tag
+          node scripts/check-agent-signing-handoff.cjs resolve
+
+      - name: Download the exact verified generic agent archive
+        if: steps.signed-agent.outcome == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.signed-agent.outputs.run-id }}
+          artifact-ids: ${{ steps.signed-agent.outputs.artifact-id }}
+          path: agent-dist
+          digest-mismatch: error
+
+      - name: Require the final archive's Windows signature evidence
+        if: steps.signed-agent.outcome == 'success'
+        env:
+          EXPECTED_RELEASE_COMMIT: ${{ needs.verify-provenance.outputs.commit }}
+          TT_PRODUCER_RUN: ${{ steps.signed-agent.outputs.run-id }}
+          TT_PRODUCER_ATTEMPT: ${{ steps.signed-agent.outputs.run-attempt }}
+        run: node scripts/check-agent-signing-handoff.cjs receipt agent-dist
 
       - name: Verify shipped native toolchain and provenance
         env:
@@ -395,6 +410,8 @@ jobs:
           EXPECTED_AGENT_GO_VERSION: ${{ steps.accepted-agent.outcome == 'success' && env.RETAINED_0200_GO_VERSION || env.GO_VERSION }}
           PRODUCER_SOURCE_SHA: ${{ steps.accepted-agent.outputs.source_sha }}
           PRODUCER_RUN_ID: ${{ steps.accepted-agent.outputs.producer_run_id }}
+          SIGNED_PRODUCER_RUN_ID: ${{ steps.signed-agent.outputs.run-id }}
+          SIGNED_PRODUCER_RUN_ATTEMPT: ${{ steps.signed-agent.outputs.run-attempt }}
         run: |
           set -euo pipefail
           node --test scripts/verify-agent-native-package.test.js
@@ -402,7 +419,7 @@ jobs:
           test "${#archive[@]}" -eq 1
           source_dir="$GITHUB_WORKSPACE"
           source_sha="$EXPECTED_RELEASE_COMMIT"
-          producer_run="$GITHUB_RUN_ID"
+          producer_run="$SIGNED_PRODUCER_RUN_ID"
           if [ -n "$PRODUCER_SOURCE_SHA" ]; then
             source_dir="$RUNNER_TEMP/qualified-agent-source"
             source_sha="$PRODUCER_SOURCE_SHA"
@@ -411,7 +428,8 @@ jobs:
             trap 'git -C "$GITHUB_WORKSPACE" worktree remove "$source_dir"' EXIT
           fi
           cd "$source_dir"
-          GITHUB_RUN_ID="$producer_run" node "$GITHUB_WORKSPACE/scripts/verify-agent-native-package.js" \
+          GITHUB_RUN_ID="$producer_run" TT_AGENT_PRODUCER_ATTEMPT="$SIGNED_PRODUCER_RUN_ATTEMPT" \
+            node "$GITHUB_WORKSPACE/scripts/verify-agent-native-package.js" \
             --archive "${archive[0]}" --go-version "$EXPECTED_AGENT_GO_VERSION" \
             --source-sha "$source_sha" --out "$GITHUB_WORKSPACE/agent-dist/native-provenance.json"
 
@@ -429,10 +447,14 @@ jobs:
             --fail-on high --only-fixed -o json --file agent-dist/native-security.json
 
       - name: Verify agent checksum
+        id: checksum
         run: |
+          set -euo pipefail
           cd agent-dist
-          ls -la
-          sha256sum -c ./*.sha256
+          archive=(tokentimer-agent-*.tgz)
+          test "${#archive[@]}" -eq 1
+          sha256sum -c "${archive[0]}.sha256"
+          echo "sha256=$(sha256sum "${archive[0]}" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
       - name: Upload native package verification evidence
         if: always()
@@ -442,6 +464,7 @@ jobs:
           path: |
             agent-dist/native-provenance.json
             agent-dist/native-security.json
+            agent-dist/windows-authenticode.json
           if-no-files-found: warn
 
       - name: Require exact qualified 0.20.0 agent bytes
@@ -476,6 +499,7 @@ jobs:
     outputs:
       chart-artifact-id: ${{ needs.build-helm-chart.outputs.artifact-id }}
       agent-artifact-id: ${{ needs.pack-agent.outputs.artifact-id }}
+      agent-archive-sha256: ${{ needs.pack-agent.outputs.archive-sha256 }}
     permissions:
       packages: read
       contents: read
@@ -543,14 +567,18 @@ jobs:
         with:
           artifact-ids: ${{ needs.pack-agent.outputs.artifact-id }}
           path: agent-dist
+          digest-mismatch: error
 
       - name: Verify agent release artifacts
+        env:
+          EXPECTED_ARCHIVE_SHA256: ${{ needs.pack-agent.outputs.archive-sha256 }}
         run: |
           set -euo pipefail
           cd agent-dist
-          test -n "$(ls *.tgz 2>/dev/null)"
-          test -n "$(ls *.sha256 2>/dev/null)"
-          sha256sum -c ./*.sha256
+          archive=(tokentimer-agent-*.tgz)
+          test "${#archive[@]}" -eq 1
+          sha256sum -c "${archive[0]}.sha256"
+          printf '%s  %s\n' "$EXPECTED_ARCHIVE_SHA256" "${archive[0]}" | sha256sum -c -
 
   # Stage 3a: publish Helm to OCI only after verification (chart refs versioned images).
   publish-helm-chart:
@@ -597,6 +625,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_RELEASE_COMMIT: ${{ needs.verify-provenance.outputs.commit }}
+          EXPECTED_RELEASE_TAG_OBJECT: ${{ needs.verify-provenance.outputs.tag-object }}
         run: node scripts/check-release-provenance.cjs --verify-tag
 
       - name: Log in to OCI registry
@@ -661,6 +690,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.verify-release.outputs.agent-artifact-id }}
           path: agent-dist
+          digest-mismatch: error
 
       - name: Detect existing GitHub Release for tag
         id: release_lookup
@@ -685,20 +715,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_RELEASE_COMMIT: ${{ needs.verify-provenance.outputs.commit }}
+          EXPECTED_RELEASE_TAG_OBJECT: ${{ needs.verify-provenance.outputs.tag-object }}
+          EXPECTED_ARCHIVE_SHA256: ${{ needs.verify-release.outputs.agent-archive-sha256 }}
         run: |
           set -euo pipefail
           TAG_NAME="${GITHUB_REF#refs/tags/}"
           AGENT_VERSION="${TAG_NAME#v}"
-          LINUX_ARCHIVE="agent-dist/tokentimer-agent-${AGENT_VERSION}.tgz"
-          test -f "$LINUX_ARCHIVE"
-          test -f "${LINUX_ARCHIVE}.sha256"
+          AGENT_ARCHIVE="agent-dist/tokentimer-agent-${AGENT_VERSION}.tgz"
+          test -f "$AGENT_ARCHIVE"
+          test -f "${AGENT_ARCHIVE}.sha256"
           if compgen -G 'agent-dist/*-windows-*.tgz' >/dev/null; then
             echo '::warning::Windows bundled-runtime archives are withheld pending signed, digest-bound pre-publication qualification.'
           fi
+          printf '%s  %s\n' "$EXPECTED_ARCHIVE_SHA256" "$AGENT_ARCHIVE" | sha256sum -c -
+          (cd agent-dist && sha256sum -c "tokentimer-agent-${AGENT_VERSION}.tgz.sha256")
           node scripts/check-release-provenance.cjs --verify-tag
           gh release create "$TAG_NAME" \
             --repo "${{ github.repository }}" \
             --verify-tag \
             --title "${TAG_NAME}" \
             --notes "Automated placeholder release for ${TAG_NAME}. Windows bundled-runtime archives are withheld pending qualification. See CHANGELOG.md; finalized release notes are added shortly after publication." \
-            "$LINUX_ARCHIVE" "${LINUX_ARCHIVE}.sha256"
+            "$AGENT_ARCHIVE" "${AGENT_ARCHIVE}.sha256"

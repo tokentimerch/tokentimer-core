@@ -2,6 +2,10 @@
 
 Run local framework checks with `pnpm run test:certops:qualification` and collector checks with `pnpm run test:certops:release-collector`. These use fixtures; they do not qualify a Windows host.
 
+## Store offline pilot
+
+With Node.js 24 and the Core dependencies cached by pnpm, run `pwsh -NoProfile -File scripts/certops-adcs-store-offline-pilot/run.ps1`. The pilot uses a Git archive of the signed #873 commit. It checks recovery after synthetic acceptance, retries against a simulated controller and the pinned controller's terminal replay behavior. Fetch `refs/pull/873/head` from `origin` if the pinned Git object is missing. The report records the native guard's refusal and `nativeQualification: not-run`.
+
 ## Dispatch
 
 Normal CI runs the three AD CS API suites on its existing integration stack and uploads verified reports. From trusted main, dispatch `certops-qualification.yml`: choose `tooling` for local checks or `stack`/`all` for the separate PostgreSQL qualification. No PR dispatch is enabled.
@@ -12,11 +16,13 @@ Set `CERTOPS_WINDOWS_LANGUAGE_ASSETS` to a JSON object keyed by OS/language, for
 
 In the protected no-IIS preparation workflow, enable **prepare_recovery_infrastructure** to publish the isolated CA templates and start the private test API before the temporary domain credential is discarded. The receipt includes the controller TLS certificate SHA-256 and a fresh check that the member still has neither IIS nor the agent. This mode prepares infrastructure for the separately reviewed installed tests.
 
-For the Store checkpoint candidate in [#882](https://github.com/tokentimerch/tokentimer-core/pull/882), wait for approval of a controller bound to the candidate's exact commit before preparing recovery infrastructure. Earlier recovery receipts cannot qualify that candidate.
-
 Use **Prepare private Store media receiver** on a successful, unexpired preparation to create the private Blob endpoint and verify the original Windows member’s system identity. The workflow receipt gives the endpoint and principal fingerprint for the separate container-scoped access review. Assign the reader and authorize the exact custody handoff before transferring the sealed media.
 
 For the Core #873 no-IIS candidate, the Store input review accepts the completed native observation summary and detached Ed25519 signature during the original lab lease. The lab approver independently verifies the custodian and sets `CERTOPS_ADCS_NATIVE_REVIEW_PUBLIC_KEY` only on the protected environment. Dispatch inputs may be public. Use only the bounded summary of hashes and verdicts from the [review fixture](../../../../../scripts/certops-store-native-proof-review.test.js). Keep original observations in private custody. The check verifies the signature and consistency of the custodian's exact installation and observation attestations. Native execution, revocation and cleanup have separate evidence.
+
+For the Store checkpoint candidate in [#882](https://github.com/tokentimerch/tokentimer-core/pull/882), dispatch **CertOps / Review Store controller source** from the reviewed main commit and supply that workflow's exact SHA. The protected job checks the signed candidate, its controller source trees and the completed API image build and scan. Qualify the measured controller separately through the preparation and native evidence gates.
+
+For the exact #882 source, protected no-IIS preparation requires an approved custody digest for the sealed package and launcher. If either hosted artifact expires, renew the pair for the same source and verify the replacement bytes and receipt before requesting a lease. The measurement records the running API container, image and source trees under that lease. The member stays clean, and the input review accepts this receipt for measurement only.
 
 ## Results and cleanup
 
