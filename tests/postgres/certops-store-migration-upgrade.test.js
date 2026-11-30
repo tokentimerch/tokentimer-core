@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const { Client } = require("pg");
+const { MIGRATION_V1_SQL, MIGRATION_V2_SQL, MIGRATION_V3_SQL } = require("../../apps/api/migrations/sso-schema");
 
 const name = "tt-store-upgrade-" + randomUUID();
 let container, pool, migrations;
@@ -195,6 +196,82 @@ for (const [history, applied, remaining] of [
     });
   }, { timeout: 180000 });
 }
+
+test("adopts an existing Enterprise SSO schema without changing administrator grants or provider links", async () => {
+  await withAppliedHistory(migrations.migrations.filter(({ version }) => version <= 114), async (client, database) => {
+    const coreLedgerBefore = await readLedger(client);
+    await client.query(MIGRATION_V1_SQL);
+    const { rows: [{ id: localAdmin }, { id: ssoAdmin }, { id: viewer }] } = await client.query(`
+      INSERT INTO users (email, email_original, display_name, password_hash, auth_method, is_admin)
+      VALUES
+        ('local-admin@example.test', 'local-admin@example.test', 'Local administrator', 'fixture-only', 'local', TRUE),
+        ('sso-admin@example.test', 'sso-admin@example.test', 'SSO administrator', 'SSO_NO_PASSWORD', 'oidc', TRUE),
+        ('sso-viewer@example.test', 'sso-viewer@example.test', 'SSO viewer', 'SSO_NO_PASSWORD', 'saml', FALSE)
+      RETURNING id
+    `);
+    await client.query(`
+      INSERT INTO sso_providers (slug, type, display_name, enabled)
+      VALUES ('legacy-oidc', 'oidc', 'Legacy OIDC', TRUE), ('legacy-saml', 'saml', 'Legacy SAML', FALSE)
+    `);
+    await client.query(`
+      INSERT INTO external_identities (user_id, provider_slug, protocol, subject_id)
+      VALUES ($1, 'legacy-oidc', 'oidc', 'admin-oidc'),
+             ($1, 'legacy-saml', 'saml', 'admin-saml'),
+             ($2, 'legacy-saml', 'saml', 'viewer-saml')
+    `, [ssoAdmin, viewer]);
+    await client.query(MIGRATION_V2_SQL);
+    await client.query(MIGRATION_V3_SQL);
+    await client.query(`
+      CREATE TABLE enterprise_migrations (
+        version INTEGER PRIMARY KEY, name TEXT NOT NULL, executed_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+      INSERT INTO enterprise_migrations (version, name)
+      VALUES (1, 'multi_provider_sso_v1'), (2, 'sso_system_admin_grants_v2'), (3, 'sso_global_settings_v3');
+    `);
+    // Keep the identity linked after its provider-specific administrator grant was revoked.
+    const revoked = await client.query(
+      "DELETE FROM sso_system_admin_grants WHERE user_id = $1 AND provider_slug = 'legacy-saml'",
+      [ssoAdmin],
+    );
+    assert.equal(revoked.rowCount, 1);
+
+    async function readSsoState() {
+      const { rows: [{ state }] } = await client.query(`
+        SELECT jsonb_build_object(
+          'users', (SELECT jsonb_agg(to_jsonb(u) ORDER BY id) FROM (
+            SELECT id, is_admin, is_admin_manual FROM users WHERE id = ANY($1::integer[])
+          ) u),
+          'providers', (SELECT jsonb_agg(to_jsonb(p) ORDER BY slug) FROM sso_providers p),
+          'identities', (SELECT jsonb_agg(to_jsonb(i) ORDER BY provider_slug, subject_id) FROM external_identities i),
+          'grants', (SELECT jsonb_agg(to_jsonb(g) ORDER BY user_id, provider_slug) FROM sso_system_admin_grants g),
+          'ledger', (SELECT jsonb_agg(to_jsonb(m) ORDER BY version) FROM enterprise_migrations m)
+        ) AS state
+      `, [[localAdmin, ssoAdmin, viewer]]);
+      return state;
+    }
+
+    const before = await readSsoState();
+    assert.deepEqual(before.users, [
+      { id: localAdmin, is_admin: true, is_admin_manual: true },
+      { id: ssoAdmin, is_admin: true, is_admin_manual: false },
+      { id: viewer, is_admin: false, is_admin_manual: false },
+    ]);
+    assert.equal(before.identities.length, 3);
+    assert.deepEqual(before.grants.map(({ user_id, provider_slug }) => [user_id, provider_slug]), [
+      [ssoAdmin, "legacy-oidc"],
+    ]);
+
+    migrate(database);
+    assert.deepEqual(await readSsoState(), before);
+    const upgraded = await readLedger(client);
+    assert.deepEqual(upgraded.slice(0, coreLedgerBefore.length), coreLedgerBefore);
+    assert.equal(upgraded.find(({ version }) => version === 128)?.name, "shared_sso_schema");
+
+    migrate(database);
+    assert.deepEqual(await readSsoState(), before);
+    assert.deepEqual(await readLedger(client), upgraded);
+  });
+}, { timeout: 180000 });
 
 test("settles only provably unstarted historical ACME Store cancellation", async () => {
   await withAppliedHistory(migrations.migrations.filter(({ version }) => version < 129), async (client, database) => {
