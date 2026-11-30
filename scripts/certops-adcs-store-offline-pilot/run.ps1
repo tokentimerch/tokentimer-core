@@ -7,7 +7,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 $candidate = '64cbed03a2b6186f40f5da4373e1b6e1920b8076'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 if ((node --version) -notmatch '^v24\.') { throw 'The Store pilot requires Node.js 24.' }
-$resolvedCandidate = git -C $repo rev-parse --verify "$candidate^{commit}"
+$resolvedCandidate = git --no-replace-objects -C $repo rev-parse --verify "$candidate^{commit}"
 if ($resolvedCandidate -cne $candidate) { throw 'The exact #873 source is required.' }
 
 $parent = [IO.Path]::TrimEndingDirectorySeparator((Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path)
@@ -21,7 +21,7 @@ try {
     $source = (New-Item -ItemType Directory -Path (Join-Path $scratch 'source')).FullName
     $fixtures = (New-Item -ItemType Directory -Path (Join-Path $scratch 'fixtures')).FullName
     $archive = Join-Path $scratch 'source.tar'
-    git -C $repo archive --format=tar --output=$archive $candidate
+    git --no-replace-objects -C $repo archive --format=tar --output=$archive $candidate
     tar -xf $archive -C $source
 
     foreach ($name in @('NODE_PATH', 'NODE_OPTIONS', 'NODE_TEST_CONTEXT')) {
@@ -47,13 +47,13 @@ try {
         throw 'The Store pilot must execute all seven checks.'
     }
 
-    [ordered] @{
+    $result = [ordered] @{
         scope = 'offline-synthetic'
         candidateSha = $candidate
         result = 'passed'
         nativeGuard = 'refused'
         nativeQualification = 'not-run'
-    } | ConvertTo-Json
+    }
 } finally {
     foreach ($name in $envNames) {
         if ($null -eq $previous[$name]) {
@@ -68,3 +68,5 @@ try {
     }
     Remove-Item -LiteralPath $resolvedScratch -Recurse -Force
 }
+
+$result | ConvertTo-Json
