@@ -8,6 +8,9 @@
     "apiTree": "c998cf11a7f3a520a77808e9b87f820c338410b2",
     "packagesTree": "ff04990cb69c33dff84d0b90a7112b9f6b480790"
   },
+  "15afd51dcc6386f19635094723c5c1c526823d82": {
+    "preparationRejected": true
+  },
   "12f570fdc8fc617c821a422ae0e189f916ba46c2": {
     "pull": 882,
     "baseRef": "feat/core-021-adcs-observer-candidate",

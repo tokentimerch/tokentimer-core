@@ -110,6 +110,7 @@ const hash = value => createHash("sha256").update(value).digest("hex");
 const parse = value => JSON.parse(utf8.decode(value));
 
 function verifyReceipts(registration, readiness, context, now) {
+  const pin = controllerPin(context.mediaSource);
   assert.deepEqual([...registration.keys()].sort(), ["store-noiis-registration.json", "store-noiis-registration.sha256"]);
   assert.deepEqual([...readiness.keys()].sort(), ["store-noiis-infrastructure.json", "store-noiis-member.json"]);
   const registrationBytes = registration.get("store-noiis-registration.json");
@@ -157,7 +158,6 @@ function verifyReceipts(registration, readiness, context, now) {
     assert.equal(prepared.controllerTlsCertificateSha256, undefined);
   }
   let controller;
-  const pin = controllerPin(context.mediaSource);
   if (pin) {
     assert.ok(recoveryInfra, "Exact candidate requires recovery infrastructure");
     controller = prepared.controller;

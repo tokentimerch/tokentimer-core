@@ -4,7 +4,9 @@ const pins = require("./store-noiis-controller-pins.json");
 const REPOSITORY = "tokentimerch/tokentimer-core";
 
 function controllerPin(source) {
-  return Object.hasOwn(pins, source) ? pins[source] : undefined;
+  const pin = Object.hasOwn(pins, source) ? pins[source] : undefined;
+  assert.ok(!pin?.preparationRejected, "Superseded checkpoint source is not admitted for Store preparation");
+  return pin;
 }
 
 async function verifyControllerSource(env, read) {

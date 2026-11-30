@@ -22,6 +22,7 @@ const context = {
 const group = "tt-certops-100-2";
 const expires = "2026-10-01T14:00:00.1234567+00:00";
 const checkpoint = "12f570fdc8fc617c821a422ae0e189f916ba46c2";
+const superseded = "15afd51dcc6386f19635094723c5c1c526823d82";
 const recoverySteps = [
   "CERTOPS_STAGE=protected-store-registration-and-expiry-read-back",
   "CERTOPS_STAGE=forest-created-reboot-required",
@@ -102,6 +103,9 @@ test("intake accepts only the exact protected main dispatch and reviewed source 
   assert.deepEqual(readContext(receiverEnv, receiver), context);
   const measurement = { ...env, STORE_MEDIA_SOURCE: checkpoint };
   assert.equal(readContext(measurement).mediaSource, checkpoint);
+  assert.throws(() => readContext({ ...env, STORE_MEDIA_SOURCE: superseded }), /Superseded checkpoint source is not admitted/);
+  assert.throws(() => readContext({ ...receiverEnv, STORE_MEDIA_SOURCE: superseded }, receiver),
+    /Superseded checkpoint source is not admitted/);
   assert.throws(() => readContext({ ...receiverEnv, STORE_MEDIA_SOURCE: checkpoint }, receiver),
     /cannot prepare a receiver/);
   for (const input of ["STORE_NATIVE_REVIEW_RECEIPT", "STORE_NATIVE_REVIEW_SIGNATURE"]) {
@@ -290,4 +294,10 @@ test("checkpoint measurement binds the running API identity, lease and media wit
   assert.throws(() => verifyReceipts(...preparation({ readiness, member: { agentServiceAbsent: false } }, exact), exact, now));
   assert.throws(() => verifyReceipts(...preparation({ readiness }, exact), exact, Date.parse("2026-10-01T15:00:00Z")));
   assert.throws(() => verifyReceipts(...preparation({ readiness }), context, now), /unsupported for this media/);
+});
+
+test("refuses intake of a clean preparation receipt for the superseded source", () => {
+  const retired = { ...context, mediaSource: superseded };
+  assert.throws(() => verifyReceipts(...preparation({}, retired), retired, now),
+    /Superseded checkpoint source is not admitted/);
 });

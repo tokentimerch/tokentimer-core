@@ -12,6 +12,7 @@ const guard = path.join(infra, 'store-noiis-prepare-guard.ps1');
 const files = ['provision-lab.ps1', 'store-noiis-prepare-guard.ps1', 'store-noiis-clean-member.ps1', 'store-noiis-registration.ps1'];
 const controllerPins = require('../infra/certops-adcs/store-noiis-controller-pins.json');
 const checkpointSource = '12f570fdc8fc617c821a422ae0e189f916ba46c2';
+const supersededSource = '15afd51dcc6386f19635094723c5c1c526823d82';
 const uuid = '11111111-1111-1111-1111-111111111111';
 const provision = '22222222-2222-2222-2222-222222222222';
 const cleanup = '33333333-3333-3333-3333-333333333333';
@@ -494,7 +495,7 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
   `);
   const bytes = JSON.stringify(receipt);
   const pin = controllerPins[mediaSource];
-  const measured = Boolean(pin && recoveryInfra);
+  const measured = Boolean(pin?.schema && recoveryInfra);
   const controller = measured && controllerReceipt !== 'missing' ? Buffer.from(JSON.stringify({
     schema: pin.schema, sourceCommit: controllerReceipt === 'wrong-source' ? 'e'.repeat(40) : mediaSource,
     apiTree: pin.apiTree, packagesTree: pin.packagesTree, apiImageId: 'sha256:' + 'a'.repeat(64),
@@ -671,6 +672,15 @@ test('checkpoint preparation rejects another packages tree or missing container 
   assert.ok(!missingSelector.trace.includes('deployment group create'));
 });
 
+test('refuses preparation of the superseded checkpoint before any deployment', () => {
+  for (const recoveryInfra of [false, true]) {
+    const { result, trace } = simulatePreparation(false, false, { mediaSource: supersededSource, recoveryInfra });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /superseded checkpoint source is not admitted/i);
+    assert.ok(!trace.includes('deployment group create'));
+  }
+});
+
 test('controller selector accepts positional and exact named forms before any setup', () => {
   const source = fs.readFileSync(path.join(infra, 'control-plane.sh'), 'utf8');
   const end = source.indexOf('api_certificate_days=1');
@@ -691,11 +701,16 @@ test('controller selector accepts positional and exact named forms before any se
     input: prefix + '\ncontroller_phase=checkout\nfalse\n', encoding: 'utf8',
   });
   assert.notEqual(trapped.status, 0); assert.match(trapped.stderr, /^CERTOPS_CONTROLLER_FAILURE=checkout:1\s*$/);
-  const wrongSource = spawnSync(bash, ['-s', '--', 'a'.repeat(40), 'none', '0', '1'], { input: prefix, encoding: 'utf8' });
-  assert.notEqual(wrongSource.status, 0); assert.match(wrongSource.stderr, /CERTOPS_CONTROLLER_FAILURE=arguments:1/);
+  for (const source of ['a'.repeat(40), supersededSource]) {
+    const wrongSource = spawnSync(bash, ['-s', '--', source, 'none', '0', '1'], { input: prefix, encoding: 'utf8' });
+    assert.ifError(wrongSource.error); assert.notEqual(wrongSource.status, 0);
+    assert.match(wrongSource.stderr, /CERTOPS_CONTROLLER_FAILURE=arguments:1/);
+  }
   const checkpoint = spawnSync(bash, ['-s', '--', checkpointSource, 'none', '0', '1'], { input: prefix, encoding: 'utf8' });
   assert.ifError(checkpoint.error); assert.equal(checkpoint.status, 0, checkpoint.stderr);
-  for (const [phase, ttl] of [['prepared', '0'], ['none', '1']]) {
+  for (const [phase, ttl] of [
+    ['prepared', '0'], ['accepted-before-bind', '0'], ['bound-before-complete', '0'], ['none', '1'],
+  ]) {
     const refused = spawnSync(bash, ['-s', '--', checkpointSource, phase, ttl, '1'], { input: prefix, encoding: 'utf8' });
     assert.ifError(refused.error); assert.notEqual(refused.status, 0);
     assert.match(refused.stderr, /CERTOPS_CONTROLLER_FAILURE=arguments:1/);

@@ -65,6 +65,9 @@ if($StoreNoIisPrepare -eq '1'){
   $storeRegistration = Read-CertOpsStoreRegistration -Path $StoreRegistrationReceipt -ExpectedSha256 $StoreRegistrationSha256 -ResourceGroup $ResourceGroup -Location $Location
   $controllerPins = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'store-noiis-controller-pins.json') -Raw | ConvertFrom-Json -AsHashtable
   $storeControllerPin = $controllerPins[$storeRegistration.mediaSourceCommit]
+  if($storeControllerPin -and $storeControllerPin['preparationRejected']){
+    throw 'Superseded checkpoint source is not admitted for Store preparation'
+  }
   if($storeControllerPin -and $StoreRecoveryInfrastructure -ne '1'){
     throw 'Exact candidate requires recovery infrastructure for controller measurement'
   }

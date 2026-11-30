@@ -7,6 +7,7 @@ const repo = { full_name: "tokentimerch/tokentimer-core" };
 const sha = "64cbed03a2b6186f40f5da4373e1b6e1920b8076";
 const ref = "feat/core-021-adcs-observer-candidate";
 const checkpoint = "12f570fdc8fc617c821a422ae0e189f916ba46c2";
+const superseded = "15afd51dcc6386f19635094723c5c1c526823d82";
 const checkpointRef = "feat/core-store-qualification-checkpoints";
 const workflowSha = "a".repeat(40);
 const env = {
@@ -52,6 +53,14 @@ function checkpointMetadata() {
 }
 
 const measurementEnv = { ...env, STORE_MEDIA_SOURCE: checkpoint, STORE_MEDIA_RECEIPT_SHA: "d".repeat(64) };
+
+test("refuses the superseded checkpoint before reading metadata in either preparation mode", async () => {
+  for (const recovery of ["0", "1"]) {
+    await assert.rejects(verifyControllerSource({
+      ...measurementEnv, STORE_MEDIA_SOURCE: superseded, STORE_RECOVERY_INFRASTRUCTURE: recovery,
+    }, () => assert.fail("A rejected source requested metadata")), /Superseded checkpoint source is not admitted/);
+  }
+});
 
 test("admits measurement provenance for the exact reviewed checkpoint and custody input", async () => {
   const responses = checkpointMetadata();
