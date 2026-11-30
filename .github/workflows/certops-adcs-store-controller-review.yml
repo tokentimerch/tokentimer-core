@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   review:
@@ -29,6 +30,7 @@ jobs:
       - name: Verify exact controller source and CI
         env:
           STORE_REVIEWED_WORKFLOW_SHA: ${{ inputs.reviewed_workflow_sha }}
+          STORE_CONTROLLER_REVIEW_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"

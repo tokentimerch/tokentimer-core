@@ -63,13 +63,13 @@ function verifyImageBuild(result) {
 async function reviewControllerSource(env, read) {
   const workflowSha = reviewContext(env);
   const [pull, commit, workflowCommit, run, jobs, root, apps] = await Promise.all([
-    read("/pulls/882"),
-    read(`/commits/${CANDIDATE}`),
-    read(`/commits/${workflowSha}`),
-    read(`/actions/runs/${CI_RUN}`),
-    read(`/actions/runs/${CI_RUN}/attempts/1/jobs?per_page=100`),
-    read(`/git/trees/${SOURCE_TREE}`),
-    read(`/git/trees/${APPS_TREE}`),
+    read("/pulls/882", "candidate pull request"),
+    read(`/commits/${CANDIDATE}`, "candidate commit"),
+    read(`/commits/${workflowSha}`, "workflow commit"),
+    read(`/actions/runs/${CI_RUN}`, "CI run"),
+    read(`/actions/runs/${CI_RUN}/attempts/1/jobs?per_page=100`, "CI attempt jobs"),
+    read(`/git/trees/${SOURCE_TREE}`, "candidate root tree"),
+    read(`/git/trees/${APPS_TREE}`, "candidate apps tree"),
   ]);
 
   assert.equal(pull.number, 882);
@@ -118,17 +118,37 @@ async function reviewControllerSource(env, read) {
 }
 
 async function main(env = process.env) {
-  return reviewControllerSource(env, async route => {
-    const response = await fetch(`https://api.github.com/repos/${REPOSITORY}${route}`, {
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-      headers: {
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-      },
-    });
-    assert.ok(response.ok, `Could not read controller provenance (${response.status})`);
-    return response.json();
+  const token = env.STORE_CONTROLLER_REVIEW_TOKEN;
+  assert.ok(typeof token === "string" && /^\S+$/.test(token), "GitHub job token is required for controller source review");
+  return reviewControllerSource(env, async (route, label) => {
+    let response;
+    try {
+      response = await fetch(`https://api.github.com/repos/${REPOSITORY}${route}`, {
+        method: "GET",
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${token}`,
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+      });
+    } catch {
+      throw new Error(`Could not connect to GitHub for ${label}`);
+    }
+    if (!response.ok) {
+      const details = [`HTTP ${response.status}`];
+      for (const name of ["x-ratelimit-remaining", "x-ratelimit-reset", "retry-after"]) {
+        const value = response.headers.get(name);
+        if (/^\d{1,12}$/.test(value)) details.push(`${name}=${value}`);
+      }
+      throw new Error(`Could not read GitHub ${label} (${details.join(", ")})`);
+    }
+    try {
+      return await response.json();
+    } catch {
+      throw new Error(`Invalid GitHub JSON for ${label}`);
+    }
   });
 }
 
