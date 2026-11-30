@@ -30,6 +30,7 @@ const env = {
   GITHUB_WORKFLOW_REF: `${repo.full_name}/.github/workflows/${workflow}@refs/heads/main`,
   STORE_REVIEWED_WORKFLOW_SHA: workflowSha,
 };
+const hostedEnv = { ...env, STORE_CONTROLLER_REVIEW_TOKEN: "ephemeral-job-fixture" };
 const runId = 46410195366;
 const jobId = 141825954729;
 const ciRoute = `/actions/runs/${runId}`;
@@ -88,7 +89,7 @@ test("review stays protected and has only the three read-only steps", () => {
   assert.equal(inputs.reviewed_workflow_sha.required, true);
   assert.equal(inputs.reviewed_workflow_sha.type, "string");
   assert.equal(inputs.reviewed_workflow_sha.default, undefined);
-  assert.deepEqual(config.permissions, { contents: "read" });
+  assert.deepEqual(config.permissions, { actions: "read", contents: "read" });
   assert.deepEqual(config.jobs, {
     review: {
       if: "github.ref == 'refs/heads/main'",
@@ -100,7 +101,10 @@ test("review stays protected and has only the three read-only steps", () => {
         { uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1", with: { "node-version": "24.22.3" } },
         {
           name: "Verify exact controller source and CI",
-          env: { STORE_REVIEWED_WORKFLOW_SHA: "${{ inputs.reviewed_workflow_sha }}" },
+          env: {
+            STORE_REVIEWED_WORKFLOW_SHA: "${{ inputs.reviewed_workflow_sha }}",
+            STORE_CONTROLLER_REVIEW_TOKEN: "${{ github.token }}",
+          },
           shell: "bash",
           run: 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"\nnode infra/certops-adcs/store-controller-source-review.cjs\n',
         },
@@ -109,7 +113,7 @@ test("review stays protected and has only the three read-only steps", () => {
   });
 });
 
-test("reviews the exact signed controller trees and image CI through fixed public endpoints", async t => {
+test("reviews the exact signed controller trees and image CI through fixed authenticated reads", async t => {
   const data = records();
   const calls = [];
   const prefix = `https://api.github.com/repos/${repo.full_name}`;
@@ -118,11 +122,13 @@ test("reviews the exact signed controller trees and image CI through fixed publi
     const route = url.slice(prefix.length);
     assert.ok(Object.hasOwn(data, route));
     assert.equal(options.redirect, "error");
-    assert.deepEqual(Object.keys(options.headers).sort(), ["Accept", "X-GitHub-Api-Version"]);
+    assert.equal(options.method, "GET");
+    assert.deepEqual(Object.keys(options.headers).sort(), ["Accept", "Authorization", "X-GitHub-Api-Version"]);
+    assert.equal(options.headers.Authorization, "Bearer ephemeral-job-fixture");
     calls.push(route);
     return { ok: true, json: async () => data[route] };
   });
-  const review = await main({ ...env, GH_TOKEN: "unused" });
+  const review = await main({ ...hostedEnv, GH_TOKEN: "unused" });
   assert.deepEqual(calls.sort(), Object.keys(data).sort());
   assert.deepEqual(review, {
     scope: "store-controller-source-review", workflowCommit: workflowSha,
@@ -130,6 +136,45 @@ test("reviews the exact signed controller trees and image CI through fixed publi
     ciRun: runId, ciAttempt: 1, imageBuildJob: jobId,
     controllerRuntimeVerified: false, deploymentApproved: false, nativeQualification: "not-run",
   });
+});
+
+test("requires the job token before making requests", async t => {
+  t.mock.method(globalThis, "fetch", () => assert.fail("Unexpected anonymous request"));
+  await assert.rejects(main({ ...env, GH_TOKEN: "unrelated" }), /GitHub job token is required/);
+});
+
+test("identifies a forbidden endpoint using only numeric rate headers", async t => {
+  const data = records();
+  const prefix = `https://api.github.com/repos/${repo.full_name}`;
+  t.mock.method(globalThis, "fetch", async url => {
+    const route = url.slice(prefix.length);
+    if (route !== jobsRoute) return { ok: true, json: async () => data[route] };
+    return {
+      ok: false,
+      status: 403,
+      headers: new Headers({
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": "1796043600",
+        "retry-after": "unexpected diagnostic contents",
+      }),
+      json: async () => assert.fail("Do not read the error body"),
+    };
+  });
+  await assert.rejects(main(hostedEnv), {
+    message: "Could not read GitHub CI attempt jobs (HTTP 403, x-ratelimit-remaining=0, x-ratelimit-reset=1796043600)",
+  });
+});
+
+test("omits untrusted body text from malformed JSON diagnostics", async t => {
+  const data = records();
+  const prefix = `https://api.github.com/repos/${repo.full_name}`;
+  t.mock.method(globalThis, "fetch", async url => {
+    const route = url.slice(prefix.length);
+    return route === ciRoute
+      ? { ok: true, json: async () => { throw new SyntaxError("untrusted response body"); } }
+      : { ok: true, json: async () => data[route] };
+  });
+  await assert.rejects(main(hostedEnv), { message: "Invalid GitHub JSON for CI run" });
 });
 
 test("rejects foreign, mutable or unreviewed workflow contexts before reading anything", async () => {
