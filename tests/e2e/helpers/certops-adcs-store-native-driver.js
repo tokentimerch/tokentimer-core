@@ -17,6 +17,7 @@ const { inspectStoreOnlyCertificate } = require("../../../packages/agent/src/win
 const { validateNativeCngEvidence, nativeCngEvidenceSha256 } = require("./certops-adcs-store-native-cng");
 const { NAMED_STORE_SCOPE, validateNamedStoreEvidence, verifyNamedStoreIdentity, namedStoreEvidenceDigest } = require("./certops-adcs-store-named-observation");
 const { MAX_PHASE_EVIDENCE_BYTES, PHASE_RECEIPT_ID, verifyNamedStorePhaseEvidence } = require("./certops-adcs-store-phase-evidence");
+const { bindOriginalStoreReadback, verifyOriginalStoreDrainage } = require("./certops-adcs-store-process-drainage");
 
 const OBSERVATION_RUN_ID = /^[a-f0-9]{32}$/;
 const STORE_SERVICE_PROCESS = "$s=Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\" -ErrorAction Stop; " +
@@ -36,7 +37,8 @@ function requireStoreServiceProcess(process) {
   return process;
 }
 
-async function verifyOwnedServiceDrainage({ stopAndVerifyOwnedService, candidateArchiveSha256, captureId, serviceProcess }) {
+async function verifyOwnedServiceDrainage({ stopAndVerifyOwnedService, candidateArchiveSha256, captureId,
+  serviceProcess, originalReadback }) {
   const proof = await stopAndVerifyOwnedService({
     candidateArchiveSha256, captureId, pid: serviceProcess.pid, created: serviceProcess.created,
   });
@@ -48,7 +50,19 @@ async function verifyOwnedServiceDrainage({ stopAndVerifyOwnedService, candidate
   assert.equal(proof.serviceStopped, true);
   assert.deepEqual(proof.activeDescendants, [], "Owned service descendants have not drained");
   assert.match(proof.evidenceSha256, /^[a-f0-9]{64}$/);
+  if (originalReadback) {
+    verifyOriginalStoreDrainage({ raw: proof.originalReadback?.raw, signature: proof.originalReadback?.signature,
+      ...originalReadback,
+      evidenceSha256: proof.evidenceSha256, candidateArchiveSha256, captureId, serviceProcess });
+  }
   return proof.evidenceSha256;
+}
+
+async function readOriginalStoreTrace(context, observationRunId) {
+  if (context.observationScope !== NAMED_STORE_SCOPE) return undefined;
+  assert.equal(typeof context.readPreStartProcessTrace, "function", "Independent pre-start process trace is required");
+  const trace = await context.readPreStartProcessTrace({ observationRunId });
+  return bindOriginalStoreReadback({ trace, observationRunId, publicKey: context.originalDrainageReadbackPublicKey });
 }
 
 function validateObservedServiceStart(proof, { candidateArchiveSha256, captureId, previousObservationRunId, serviceProcess }) {
@@ -455,6 +469,7 @@ async function qualifyNativeStoreRecovery(context) {
   let { observationRunId, serviceProcess } = installedService;
   assert.match(observationRunId, OBSERVATION_RUN_ID);
   const initialObservationRunId = observationRunId;
+  let originalReadback = await readOriginalStoreTrace(context, observationRunId);
   const root = path.resolve(__dirname, "../../..");
   const receipt = path.join(workDir, "store-accept-target.json");
   const query = (sql, args = []) => fixture.pool.query(sql, args);
@@ -511,7 +526,7 @@ async function qualifyNativeStoreRecovery(context) {
         if (named) {
           serviceDrainageSha256 = await verifyOwnedServiceDrainage({
             stopAndVerifyOwnedService: (identity) => observer.readDrainage(identity),
-            candidateArchiveSha256: context.candidateArchiveSha256, captureId: capture.captureId, serviceProcess,
+            candidateArchiveSha256: context.candidateArchiveSha256, captureId: capture.captureId, serviceProcess, originalReadback,
           });
         }
         await observer.stopAndDrain(); assert.equal(observer.hasLiveChild(), false);
@@ -588,12 +603,13 @@ async function qualifyNativeStoreRecovery(context) {
         assert.equal(recovery.status, 201); recoveryJobId = recovery.body.jobId;
         const serviceDrainageSha256 = await verifyOwnedServiceDrainage({
           stopAndVerifyOwnedService, candidateArchiveSha256: context.candidateArchiveSha256,
-          captureId: capture.captureId, serviceProcess,
+          captureId: capture.captureId, serviceProcess, originalReadback,
         });
         await checkpoint("before-service-start", { serviceDrainageSha256 });
         const restarted = await startObservedStoreService(context, capture.captureId, observationRunId, serviceProcess);
         serviceProcess = restarted.process;
         observationRunId = restarted.observationRunId;
+        originalReadback = await readOriginalStoreTrace(context, observationRunId);
         await recordEvidence("service-restarted", {
           candidateSha256: context.candidateArchiveSha256, dnsName, captureId: capture.captureId,
           observationId: caObservation.observationId, observationRunId, serviceStartSha256: restarted.serviceStartSha256,
@@ -638,7 +654,7 @@ async function qualifyNativeStoreRecovery(context) {
       if (capture || caObservation) {
         serviceDrainageSha256 = await verifyOwnedServiceDrainage({
           stopAndVerifyOwnedService, candidateArchiveSha256: context.candidateArchiveSha256,
-          captureId: capture?.captureId ?? null, serviceProcess,
+          captureId: capture?.captureId ?? null, serviceProcess, originalReadback,
         });
       }
       // Leave independent evidence sources live when the startup drain cannot be verified.
