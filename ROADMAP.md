@@ -118,8 +118,8 @@ does not promise a version or add a v1.0.0 gate.
   ([#542](https://github.com/tokentimerch/tokentimer-core/issues/542)):
   qualify fresh amd64 installation first, using the exact publisher-signed
   package. Existing-agent upgrades, rollback and ARM64 remain follow-up work.
-  Signing the Windows files in the generic archive is covered separately
-  under [release signatures and SBOM](https://github.com/tokentimerch/tokentimer-core/issues/537).
+  The generic archive uses system Node.js. Its per-file Authenticode receipt
+  is part of [release signatures and SBOM](https://github.com/tokentimerch/tokentimer-core/issues/537).
 - **Workspace readiness and actionable recovery**
   ([#505](https://github.com/tokentimerch/tokentimer-core/issues/505)):
   persistent readiness, safe diagnostics, verified recipes and contributor

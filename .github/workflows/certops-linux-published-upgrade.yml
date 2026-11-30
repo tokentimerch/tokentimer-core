@@ -1,4 +1,4 @@
-name: "CertOps / Published Linux archive upgrade qualification"
+name: "CertOps / Historical Linux service upgrade"
 on:
   workflow_dispatch:
 permissions:
