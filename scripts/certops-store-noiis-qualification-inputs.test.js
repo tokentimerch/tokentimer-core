@@ -21,6 +21,18 @@ const context = {
 };
 const group = "tt-certops-100-2";
 const expires = "2026-10-01T14:00:00.1234567+00:00";
+const checkpoint = "12f570fdc8fc617c821a422ae0e189f916ba46c2";
+const superseded = "15afd51dcc6386f19635094723c5c1c526823d82";
+const recoverySteps = [
+  "CERTOPS_STAGE=protected-store-registration-and-expiry-read-back",
+  "CERTOPS_STAGE=forest-created-reboot-required",
+  "CERTOPS_STAGE=enterprise-ca-service-running",
+  "CERTOPS_STAGE=member-joined-reboot-required",
+  "CERTOPS_STAGE=store-noiis-clean-member-ready",
+  "CERTOPS_STAGE=isolated-template-matrix-published",
+  "CERTOPS_STAGE=private-https-control-plane-running",
+  "CERTOPS_STAGE=store-noiis-clean-member-ready",
+];
 const originalMember = {
   scope: "store-noiis-clean-member-readiness", windowsBuild: "20348", architecture: "x64",
   localSystem: true, ownedDomain: true, iisAbsent: true, agentServiceAbsent: true, caRpcPing: true,
@@ -89,6 +101,16 @@ test("intake accepts only the exact protected main dispatch and reviewed source 
   const receiverEnv = { ...env, GITHUB_WORKFLOW_REF: "tokentimerch/tokentimer-core/" + receiver + "@refs/heads/main" };
   assert.throws(() => readContext(receiverEnv));
   assert.deepEqual(readContext(receiverEnv, receiver), context);
+  const measurement = { ...env, STORE_MEDIA_SOURCE: checkpoint };
+  assert.equal(readContext(measurement).mediaSource, checkpoint);
+  assert.throws(() => readContext({ ...env, STORE_MEDIA_SOURCE: superseded }), /Superseded checkpoint source is not admitted/);
+  assert.throws(() => readContext({ ...receiverEnv, STORE_MEDIA_SOURCE: superseded }, receiver),
+    /Superseded checkpoint source is not admitted/);
+  assert.throws(() => readContext({ ...receiverEnv, STORE_MEDIA_SOURCE: checkpoint }, receiver),
+    /cannot prepare a receiver/);
+  for (const input of ["STORE_NATIVE_REVIEW_RECEIPT", "STORE_NATIVE_REVIEW_SIGNATURE"]) {
+    assert.throws(() => readContext({ ...measurement, [input]: "fixture" }), /cannot verify native evidence/);
+  }
   for (const mutation of [
     { GITHUB_REPOSITORY: "other/tokentimer-core" }, { GITHUB_REF: "refs/heads/test" },
     { GITHUB_EVENT_NAME: "pull_request_target" }, { GITHUB_WORKFLOW_REF: "other" },
@@ -201,23 +223,13 @@ test("joined receipts bind a live four-hour lease, clean member, approved media 
 });
 
 test("optional recovery readiness binds the private TLS fingerprint and final clean-member observation", () => {
-  const steps = [
-    "CERTOPS_STAGE=protected-store-registration-and-expiry-read-back",
-    "CERTOPS_STAGE=forest-created-reboot-required",
-    "CERTOPS_STAGE=enterprise-ca-service-running",
-    "CERTOPS_STAGE=member-joined-reboot-required",
-    "CERTOPS_STAGE=store-noiis-clean-member-ready",
-    "CERTOPS_STAGE=isolated-template-matrix-published",
-    "CERTOPS_STAGE=private-https-control-plane-running",
-    "CERTOPS_STAGE=store-noiis-clean-member-ready",
-  ];
   const readiness = {
     status: "store-noiis-recovery-infrastructure-prepared",
-    controllerTlsCertificateSha256: "f".repeat(64), stages: steps,
+    controllerTlsCertificateSha256: "f".repeat(64), stages: recoverySteps,
   };
   const proof = verifyReceipts(...preparation({ readiness }), context, now);
   assert.equal(proof.controllerTlsCertificateSha256, readiness.controllerTlsCertificateSha256);
-  assert.throws(() => verifyReceipts(...preparation({ readiness: { ...readiness, stages: steps.slice(0, -1) } }), context, now));
+  assert.throws(() => verifyReceipts(...preparation({ readiness: { ...readiness, stages: recoverySteps.slice(0, -1) } }), context, now));
   assert.throws(() => verifyReceipts(...preparation({ readiness: { ...readiness, controllerTlsCertificateSha256: undefined } }), context, now));
   assert.throws(() => verifyReceipts(...preparation({ readiness: {
     ...readiness, status: "store-noiis-infrastructure-prepared",
@@ -246,4 +258,46 @@ test("exact candidate requires bound recovery controller proof; legacy receipts 
   assert.throws(() => verifyReceipts(...preparation({}, exact), exact, now));
   assert.throws(() => verifyReceipts(...preparation({ readiness }), context, now));
   assert.doesNotThrow(() => verifyReceipts(...preparation(), context, now));
+});
+
+test("checkpoint measurement binds the running API identity, lease and media with a clean member", () => {
+  const exact = { ...context, mediaSource: checkpoint };
+  const controller = {
+    schema: "certops-adcs-store-controller-v2", sourceCommit: checkpoint,
+    apiTree: "c998cf11a7f3a520a77808e9b87f820c338410b2", packagesTree: "493a77a828c2d14f38f15a764f8dd5437a7e1e04",
+    apiContainerId: "b".repeat(64), apiImageId: "sha256:" + "a".repeat(64),
+  };
+  const readiness = {
+    status: "store-noiis-recovery-infrastructure-prepared",
+    controllerTlsCertificateSha256: "f".repeat(64), stages: recoverySteps, controller,
+  };
+  const proof = verifyReceipts(...preparation({ readiness }, exact), exact, now);
+  assert.equal(proof.scope, "store-preparation-inputs-only");
+  assert.deepEqual(proof.controller, controller);
+  assert.equal(proof.expiresAt, expires);
+  assert.equal(proof.custodyDigest, exact.custodyDigest);
+  for (const change of [
+    { apiContainerId: undefined }, { apiContainerId: "B".repeat(64) },
+    { apiContainerId: "sha256:" + "b".repeat(64) },
+    { schema: "certops-adcs-store-controller-v1" }, { packagesTree: "ff04990cb69c33dff84d0b90a7112b9f6b480790" },
+  ]) {
+    assert.throws(() => verifyReceipts(...preparation({ readiness: {
+      ...readiness, controller: { ...controller, ...change },
+    } }, exact), exact, now));
+  }
+  for (const change of [
+    { mediaReceiptSha256: "1".repeat(64) }, { expiresAt: "2026-10-01T13:00:00Z" },
+    { agentInstalledByPreparation: true }, { qualificationPassed: true },
+  ]) {
+    assert.throws(() => verifyReceipts(...preparation({ readiness: { ...readiness, ...change } }, exact), exact, now));
+  }
+  assert.throws(() => verifyReceipts(...preparation({ readiness, member: { agentServiceAbsent: false } }, exact), exact, now));
+  assert.throws(() => verifyReceipts(...preparation({ readiness }, exact), exact, Date.parse("2026-10-01T15:00:00Z")));
+  assert.throws(() => verifyReceipts(...preparation({ readiness }), context, now), /unsupported for this media/);
+});
+
+test("refuses intake of a clean preparation receipt for the superseded source", () => {
+  const retired = { ...context, mediaSource: superseded };
+  assert.throws(() => verifyReceipts(...preparation({}, retired), retired, now),
+    /Superseded checkpoint source is not admitted/);
 });

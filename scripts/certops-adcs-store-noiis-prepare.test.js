@@ -10,6 +10,9 @@ const test = require('node:test');
 const infra = path.resolve(__dirname, '../infra/certops-adcs');
 const guard = path.join(infra, 'store-noiis-prepare-guard.ps1');
 const files = ['provision-lab.ps1', 'store-noiis-prepare-guard.ps1', 'store-noiis-clean-member.ps1', 'store-noiis-registration.ps1'];
+const controllerPins = require('../infra/certops-adcs/store-noiis-controller-pins.json');
+const checkpointSource = '12f570fdc8fc617c821a422ae0e189f916ba46c2';
+const supersededSource = '15afd51dcc6386f19635094723c5c1c526823d82';
 const uuid = '11111111-1111-1111-1111-111111111111';
 const provision = '22222222-2222-2222-2222-222222222222';
 const cleanup = '33333333-3333-3333-3333-333333333333';
@@ -410,7 +413,10 @@ test('protected workflow requires independent proof before any VM path and keeps
   assert.match(cleanup, /store-noiis-registration\.ps1 -Mode remove/);
 });
 
-function simulatePreparation(preexistingDeployment, replaceMember = false, { recoveryInfra = false, missingFinalReceipt = false, mediaSource = 'b'.repeat(40), controllerReceipt = 'valid', controllerFailure = '' } = {}) {
+function simulatePreparation(preexistingDeployment, replaceMember = false, {
+  recoveryInfra = false, missingFinalReceipt = false, mediaSource = 'b'.repeat(40),
+  controllerReceipt = 'valid', controllerFailure = '', controllerOverrides = {},
+} = {}) {
   const temp = fs.mkdtempSync(path.join(fixtureRoot, 'tt-store-prepare-test-'));
   const { receipt, group } = fixture({ receipt: { mediaSourceCommit: mediaSource } });
   const file = path.join(temp, 'registration.json');
@@ -422,7 +428,7 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, { rec
   const controllerPem = fs.readFileSync(path.resolve(__dirname, '../packages/agent/src/verify/fixtures/selfsigned.crt.pem'), 'utf8');
   const vm = {id:group.id + '/providers/Microsoft.Compute/virtualMachines/windows-agent',
     vmId:memberId,provisioningState:'Succeeded',tags:group.tags};
-  const repoFiles = [files[0], files[1]];
+  const repoFiles = [files[0], files[1], 'store-noiis-controller-pins.json'];
   for (const name of repoFiles) fs.copyFileSync(path.join(infra, name), path.join(temp, name));
   for (const stub of ['assert-lab-capacity.ps1','report-error.ps1','login-oidc.ps1']) {
     fs.writeFileSync(path.join(temp, stub), '');
@@ -488,6 +494,14 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, { rec
     }
   `);
   const bytes = JSON.stringify(receipt);
+  const pin = controllerPins[mediaSource];
+  const measured = Boolean(pin?.schema && recoveryInfra);
+  const controller = measured && controllerReceipt !== 'missing' ? Buffer.from(JSON.stringify({
+    schema: pin.schema, sourceCommit: controllerReceipt === 'wrong-source' ? 'e'.repeat(40) : mediaSource,
+    apiTree: pin.apiTree, packagesTree: pin.packagesTree, apiImageId: 'sha256:' + 'a'.repeat(64),
+    ...(pin.preparationOnly && { apiContainerId: 'b'.repeat(64) }),
+    ...controllerOverrides,
+  })).toString('base64') : '';
   fs.writeFileSync(file, bytes);
   try {
     const result = ps(String.raw`
@@ -523,19 +537,17 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, { rec
       TT_DIGEST: sha256(bytes), TT_GROUP: JSON.stringify(group), GITHUB_OUTPUT: output,
       TT_VM: JSON.stringify(vm), TT_REPLACE_VM: String(replaceMember), TT_GUEST: Buffer.from(guest).toString('base64'),
       TT_INFRA: recoveryInfra ? '1' : '0', TT_PEM: controllerPem, TT_MISSING_FINAL: String(missingFinalReceipt),
-      TT_CONTROLLER_REQUIRED: String(mediaSource === '64cbed03a2b6186f40f5da4373e1b6e1920b8076' && recoveryInfra),
+      TT_CONTROLLER_REQUIRED: String(measured),
       TT_CONTROLLER_FAILURE: controllerFailure,
-      TT_CONTROLLER_SOURCE: mediaSource === '64cbed03a2b6186f40f5da4373e1b6e1920b8076' && recoveryInfra ? mediaSource : env.GITHUB_SHA,
-      TT_CONTROLLER_PROOF: mediaSource === '64cbed03a2b6186f40f5da4373e1b6e1920b8076' && recoveryInfra && controllerReceipt !== 'missing' ? Buffer.from(JSON.stringify({
-        schema: 'certops-adcs-store-controller-v1', sourceCommit: controllerReceipt === 'wrong-source' ? 'e'.repeat(40) : mediaSource,
-        apiTree: 'c998cf11a7f3a520a77808e9b87f820c338410b2', packagesTree: 'ff04990cb69c33dff84d0b90a7112b9f6b480790', apiImageId: 'sha256:' + 'a'.repeat(64),
-      })).toString('base64') : '',
+      TT_CONTROLLER_SOURCE: measured ? mediaSource : env.GITHUB_SHA,
+      TT_CONTROLLER_PROOF: controller,
       TT_DEPLOYMENTS: preexistingDeployment ? '["prior-deployment"]' : '[]',
     }, temp);
     const report = path.join(temp, 'qualification-results', 'store-noiis-infrastructure.json');
     const traceLines = fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/) : [];
     const activation = fs.existsSync(output) ? fs.readFileSync(output, 'utf8').trim() : null;
-    return { result, trace: traceLines, activation, memberId, guest, controllerPem, report: fs.existsSync(report) ? JSON.parse(fs.readFileSync(report, 'utf8')) : null };
+    return { result, trace: traceLines, activation, memberId, guest, controllerPem, receipt,
+      report: fs.existsSync(report) ? JSON.parse(fs.readFileSync(report, 'utf8')) : null };
   } finally {
     removeFixture(temp);
   }
@@ -622,6 +634,53 @@ test('exact candidate recovery rejects missing or wrong-source controller proof'
   }
 });
 
+test('checkpoint preparation binds the measured container to the same custody and lease without installing the agent', () => {
+  const { result, report, receipt, trace } = simulatePreparation(false, false, {
+    recoveryInfra: true, mediaSource: checkpointSource,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(trace.includes('candidate=' + checkpointSource + ',journal_phase=none,adcs_ttl24h=0,controller_measure=1'));
+  assert.deepEqual(report.controller, {
+    schema: 'certops-adcs-store-controller-v2', sourceCommit: checkpointSource,
+    apiTree: 'c998cf11a7f3a520a77808e9b87f820c338410b2', packagesTree: '493a77a828c2d14f38f15a764f8dd5437a7e1e04',
+    apiImageId: 'sha256:' + 'a'.repeat(64), apiContainerId: 'b'.repeat(64),
+  });
+  assert.equal(report.expiresAt, receipt.expiresAt);
+  assert.equal(report.mediaReceiptSha256, receipt.mediaReceiptSha256);
+  assert.equal(report.registrationSha256, sha256(JSON.stringify(receipt)));
+  assert.equal(report.agentInstalledByPreparation, false);
+  assert.equal(report.qualificationPassed, false);
+});
+
+test('checkpoint preparation rejects another packages tree or missing container identity', () => {
+  for (const controllerOverrides of [
+    { packagesTree: 'ff04990cb69c33dff84d0b90a7112b9f6b480790' },
+    { apiContainerId: undefined },
+    { apiContainerId: ['b'.repeat(64)] },
+  ]) {
+    const { result, report } = simulatePreparation(false, false, {
+      recoveryInfra: true, mediaSource: checkpointSource, controllerOverrides,
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /controller measurement/i);
+    assert.equal(report.status, 'failed');
+    assert.equal(report.controller, undefined);
+  }
+  const missingSelector = simulatePreparation(false, false, { mediaSource: checkpointSource });
+  assert.notEqual(missingSelector.result.status, 0);
+  assert.match(missingSelector.result.stderr, /requires recovery infrastructure for controller measurement/);
+  assert.ok(!missingSelector.trace.includes('deployment group create'));
+});
+
+test('refuses preparation of the superseded checkpoint before any deployment', () => {
+  for (const recoveryInfra of [false, true]) {
+    const { result, trace } = simulatePreparation(false, false, { mediaSource: supersededSource, recoveryInfra });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /superseded checkpoint source is not admitted/i);
+    assert.ok(!trace.includes('deployment group create'));
+  }
+});
+
 test('controller selector accepts positional and exact named forms before any setup', () => {
   const source = fs.readFileSync(path.join(infra, 'control-plane.sh'), 'utf8');
   const end = source.indexOf('api_certificate_days=1');
@@ -642,8 +701,20 @@ test('controller selector accepts positional and exact named forms before any se
     input: prefix + '\ncontroller_phase=checkout\nfalse\n', encoding: 'utf8',
   });
   assert.notEqual(trapped.status, 0); assert.match(trapped.stderr, /^CERTOPS_CONTROLLER_FAILURE=checkout:1\s*$/);
-  const wrongSource = spawnSync(bash, ['-s', '--', 'a'.repeat(40), 'none', '0', '1'], { input: prefix, encoding: 'utf8' });
-  assert.notEqual(wrongSource.status, 0); assert.match(wrongSource.stderr, /CERTOPS_CONTROLLER_FAILURE=arguments:1/);
+  for (const source of ['a'.repeat(40), supersededSource]) {
+    const wrongSource = spawnSync(bash, ['-s', '--', source, 'none', '0', '1'], { input: prefix, encoding: 'utf8' });
+    assert.ifError(wrongSource.error); assert.notEqual(wrongSource.status, 0);
+    assert.match(wrongSource.stderr, /CERTOPS_CONTROLLER_FAILURE=arguments:1/);
+  }
+  const checkpoint = spawnSync(bash, ['-s', '--', checkpointSource, 'none', '0', '1'], { input: prefix, encoding: 'utf8' });
+  assert.ifError(checkpoint.error); assert.equal(checkpoint.status, 0, checkpoint.stderr);
+  for (const [phase, ttl] of [
+    ['prepared', '0'], ['accepted-before-bind', '0'], ['bound-before-complete', '0'], ['none', '1'],
+  ]) {
+    const refused = spawnSync(bash, ['-s', '--', checkpointSource, phase, ttl, '1'], { input: prefix, encoding: 'utf8' });
+    assert.ifError(refused.error); assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /CERTOPS_CONTROLLER_FAILURE=arguments:1/);
+  }
 });
 
 test('controller failure exposes only allowlisted bounded stage diagnostics', () => {
