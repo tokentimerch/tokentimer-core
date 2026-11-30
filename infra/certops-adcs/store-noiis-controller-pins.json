@@ -1,0 +1,26 @@
+{
+  "64cbed03a2b6186f40f5da4373e1b6e1920b8076": {
+    "pull": 873,
+    "baseRef": "main",
+    "headRef": "feat/core-021-adcs-observer-candidate",
+    "ciRun": 46278667099,
+    "schema": "certops-adcs-store-controller-v1",
+    "apiTree": "c998cf11a7f3a520a77808e9b87f820c338410b2",
+    "packagesTree": "ff04990cb69c33dff84d0b90a7112b9f6b480790"
+  },
+  "12f570fdc8fc617c821a422ae0e189f916ba46c2": {
+    "pull": 882,
+    "baseRef": "feat/core-021-adcs-observer-candidate",
+    "baseCommit": "64cbed03a2b6186f40f5da4373e1b6e1920b8076",
+    "headRef": "feat/core-store-qualification-checkpoints",
+    "ciRun": 46410195366,
+    "schema": "certops-adcs-store-controller-v2",
+    "apiTree": "c998cf11a7f3a520a77808e9b87f820c338410b2",
+    "packagesTree": "493a77a828c2d14f38f15a764f8dd5437a7e1e04",
+    "preparationOnly": true,
+    "sourceReview": {
+      "run": 46418113413,
+      "workflowCommit": "7fc4edc162a83a1f61eeb0b626a2de92a46a5c31"
+    }
+  }
+}

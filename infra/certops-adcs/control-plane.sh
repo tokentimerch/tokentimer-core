@@ -18,12 +18,18 @@ esac
 if [[ "$measure" == 1 ]]; then
   controller_phase=arguments
   trap 'status=$?; if (( status != 0 )); then printf "CERTOPS_CONTROLLER_FAILURE=%s:%d\n" "$controller_phase" "$status" >&2; fi' EXIT
+  case "$candidate" in
+    64cbed03a2b6186f40f5da4373e1b6e1920b8076) controller_schema=certops-adcs-store-controller-v1 ;;
+    12f570fdc8fc617c821a422ae0e189f916ba46c2) controller_schema=certops-adcs-store-controller-v2 ;;
+    *) echo 'Controller measurement requires the exact approved source' >&2; exit 1 ;;
+  esac
+  [[ "$journal_phase" == none ]] || { echo 'Controller measurement refuses journal experiments' >&2; exit 1; }
 fi
-[[ "$measure" == 0 || ( "$candidate" == 64cbed03a2b6186f40f5da4373e1b6e1920b8076 && "$journal_phase" == none ) ]] || { echo 'Controller measurement requires the exact approved source' >&2; exit 1; }
 ttl24h_arg="${3:-adcs_ttl24h=0}"
 ttl24h="${ttl24h_arg#*=}"
 case "$ttl24h" in 0|1) ;; *) echo 'Unsupported default TTL qualification selector' >&2; exit 1 ;; esac
 [[ "$ttl24h" == 0 || "$journal_phase" == none ]] || { echo 'Default TTL qualification cannot combine timing experiments' >&2; exit 1; }
+[[ "$measure" == 0 || "$ttl24h" == 0 ]] || { echo 'Controller measurement requires the ordinary lab lease' >&2; exit 1; }
 api_certificate_days=1
 if [[ "$ttl24h" == 1 ]]; then api_certificate_days=7; fi
 workspace=/opt/ttqualification
@@ -101,13 +107,14 @@ if [[ "$measure" == 1 ]]; then
   [[ "$ids" =~ ^[a-f0-9]{64}$ ]]
   receipt="$(docker inspect "$ids" | python3 -c "$(cat <<'PY'
 import base64, json, os, re, sys
-workspace, source, api, packages = sys.argv[1:]
+workspace, source, api, packages, container_id, schema = sys.argv[1:]
 containers = json.load(sys.stdin)
 if len(containers) != 1:
     raise SystemExit('Expected one API container')
 container = containers[0]
 image = container.get('Image', '')
-if container.get('State', {}).get('Running') is not True or not re.fullmatch(r'sha256:[a-f0-9]{64}', image):
+if (container.get('Id') != container_id or container.get('State', {}).get('Running') is not True
+        or not re.fullmatch(r'sha256:[a-f0-9]{64}', image)):
     raise SystemExit('API container is not running with an identified image')
 mounts = container.get('Mounts')
 if not isinstance(mounts, list):
@@ -131,10 +138,12 @@ for source_dir, destination in [('apps/api', '/app/apps/api'), ('packages', '/ap
         target = mount.get('Destination', '')
         if target.startswith(destination + '/') and (target not in dependency_volumes or mount.get('Type') != 'volume'):
             raise SystemExit('Unexpected nested API source mount')
-report = dict(schema='certops-adcs-store-controller-v1', sourceCommit=source, apiTree=api, packagesTree=packages, apiImageId=image)
+report = dict(schema=schema, sourceCommit=source, apiTree=api, packagesTree=packages, apiImageId=image)
+if schema == 'certops-adcs-store-controller-v2':
+    report['apiContainerId'] = container_id
 print(base64.b64encode(json.dumps(report, separators=(',', ':')).encode()).decode())
 PY
-)" "$workspace" "$candidate" "$api_tree" "$packages_tree")"
+)" "$workspace" "$candidate" "$api_tree" "$packages_tree" "$ids" "$controller_schema")"
   [[ "$(git -C "$workspace" rev-parse HEAD)" == "$candidate" ]]
   git_status="$(git -C "$workspace" status --porcelain --untracked-files=all -- apps/api packages)"
   git_untracked="$(git -C "$workspace" ls-files --others -- apps/api packages)"
