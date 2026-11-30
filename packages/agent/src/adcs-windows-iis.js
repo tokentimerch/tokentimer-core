@@ -1565,6 +1565,7 @@ function createAdcsWindowsIisExecutors(deps) {
           jobId, claimId: leaseOpts?.claimId, decoded, requestId: issuance.requestId,
           csrSpkiSha256, destinationSha256: snapshot.destinationSha256,
         }) : undefined,
+        beforeStoreReceiptWrite: windowsTarget.type === "windows-cert-store" ? executionContext.beforeStoreReceiptWrite : undefined,
         jobId,
         client,
         certificatePem,
@@ -1846,6 +1847,7 @@ function createAdcsWindowsIisExecutors(deps) {
         onBeforeMutation,
         startAtStep: progress.startAtStep,
         storeRecovery: windowsTarget.type === "windows-cert-store",
+        beforeStoreReceiptWrite: windowsTarget.type === "windows-cert-store" ? executionContext.beforeStoreReceiptWrite : undefined,
         retainKeyOnAcceptFailure: true,
         journaledPredecessorThumbprint:
           typeof journal.predecessorThumbprint === "string" &&
@@ -1988,6 +1990,7 @@ function createAdcsWindowsIisExecutors(deps) {
         jobId, claimId: leaseOpts?.claimId, decoded, requestId: journal.requestId,
         csrSpkiSha256: journal.csrSpkiSha256, destinationSha256: snapshot.destinationSha256,
       }) : undefined,
+      beforeStoreReceiptWrite: windowsTarget.type === "windows-cert-store" ? executionContext.beforeStoreReceiptWrite : undefined,
       jobId,
       client,
       certificatePem,
@@ -2244,6 +2247,7 @@ function createAdcsWindowsIisExecutors(deps) {
           const replay = await runWindowsIisDeployTail({
             signal,
             storeValidated: true, storeRecovery: true, storeEnrollmentId: decoded.enrollmentId,
+            beforeStoreReceiptWrite: executionContext.beforeStoreReceiptWrite,
             storeConsumerSnapshot: snapshot, storeDestinationSha256: snapshot.destinationSha256, jobId, client,
             certificatePem: artifacts.leafPem, target: windowsTarget, stateDir, cngWorkDir,
             log, containerName, leaseOpts, windowsExecFileImpl,

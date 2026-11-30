@@ -10,7 +10,7 @@ const { promisify } = require("node:util");
 const ADMISSION_ENV = "TOKENTIMER_AGENT_HOST_ADMISSION";
 const ADMISSION_DENIED = "OBSERVATION_ADMISSION_DENIED";
 const operations = Object.freeze({ claim: 1, native: 2, "cng-create": 3, "ca-submit": 4,
-  "ca-retrieve": 5, "store-accept": 6, "store-cleanup": 7 });
+  "ca-retrieve": 5, "store-accept": 6, "store-cleanup": 7, "store-receipt": 8 });
 
 function admissionDenied() {
   return Object.assign(new Error("Required observation admission unavailable"), { code: ADMISSION_DENIED });

@@ -29,7 +29,7 @@ const admissionRequestBytes = 1 + 16
 const admissionTimeout = 2 * time.Second
 
 var admissionOperations = [...]string{
-	"", "claim", "native", "cng-create", "ca-submit", "ca-retrieve", "store-accept", "store-cleanup",
+	"", "claim", "native", "cng-create", "ca-submit", "ca-retrieve", "store-accept", "store-cleanup", "store-receipt",
 }
 
 type observedAdmission struct {

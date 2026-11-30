@@ -3740,6 +3740,7 @@ async function runWindowsIisDeployTail({
   onBeforeMutation = null,
   onInstallStep = null,
   onStoreAcceptanceVerified,
+  beforeStoreReceiptWrite,
   startAtStep = "accept",
   retainKeyOnAcceptFailure = false,
   requireStoreAbsenceBeforeKeyDelete = false,
@@ -3775,6 +3776,7 @@ async function runWindowsIisDeployTail({
       certificatePem, containerName, stateDir, workDir: cngWorkDir,
       mode: storeRecovery ? "recovery" : "initial", certificateValidated: storeValidated,
       onAcceptanceVerified: onStoreAcceptanceVerified,
+      beforeReceiptWriteImpl: beforeStoreReceiptWrite,
       onBeforeMutation, onInstallStep, execFileImpl: windowsExecFileImpl, signal,
     });
     if (installed.status !== "succeeded") {
@@ -7468,6 +7470,10 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
     const observedExec = guardNativeExec(admit, controller.signal);
     executionContext.windowsExecFileImpl = observedExec;
     executionContext.adcsExecFileImpl = observedExec;
+    executionContext.beforeStoreReceiptWrite = async signal => {
+      await admit("store-receipt", signal);
+      return true;
+    };
   }
   if (externalSignal) {
     if (externalSignal.aborted) return;

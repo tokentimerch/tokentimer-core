@@ -267,6 +267,19 @@ test("a paused receipt write rechecks the Store proof before finalizing", async 
   }
 });
 
+test("a recovery receipt requires fresh admission without accepting the certificate again", async () => {
+  const item = installation({ mode: "recovery" });
+  item.options.inspectImpl = () => item.complete;
+  item.options.beforeReceiptWriteImpl = () => {
+    item.calls.push("checkpoint");
+    return false;
+  };
+  const result = await installStoreOnlyCertificate(item.options);
+  assert.equal(result.status, "failed");
+  assert.equal(result.retryableInterrupt, true);
+  assert.deepEqual(item.calls, ["checkpoint", "release"]);
+});
+
 test("lease or enrollment-lock loss before accept never starts native mutation", async () => {
   const controller = new AbortController();
   let accepts = 0;
@@ -297,23 +310,31 @@ test("lease loss during accept aborts the native call and preserves the key for 
   assert.equal(observations, 0);
 });
 
-test("AD CS deployment forwards cancellation and reports an uncertain installation for recovery", async () => {
+test("observation loss at the AD CS receipt checkpoint preserves the enrollment for recovery", async () => {
   const store = require("./store-only");
   const original = store.installStoreOnlyCertificate;
   const controller = new AbortController();
+  const item = installation();
+  const beforeStoreReceiptWrite = checkpointSignal => {
+    assert.equal(checkpointSignal.aborted, false);
+    item.calls.push("checkpoint");
+    controller.abort();
+    return true;
+  };
   try {
-    store.installStoreOnlyCertificate = async ({ signal }) => {
+    store.installStoreOnlyCertificate = ({ signal, beforeReceiptWriteImpl }) => {
       assert.strictEqual(signal, controller.signal);
-      controller.abort();
-      return { status: "failed", retryableInterrupt: true, errorMessage: "acceptance aborted" };
+      return original({ ...item.options, signal, beforeReceiptWriteImpl });
     };
     const result = await require("../index").runWindowsIisDeployTail({
       target: { type: "windows-cert-store", reference: "app.example.com", store: "My" },
       storeEnrollmentId: "enrollment", storeDestinationSha256: "a".repeat(64), signal: controller.signal,
+      beforeStoreReceiptWrite,
     });
     assert.equal(result.status, "orphaned_unknown_effect");
     assert.equal(result.retryableInterrupt, true);
     assert.match(result.errorMessage, /needsOperatorReconciliation=true/);
+    assert.deepEqual(item.calls, ["inspect", "store-accept", "journal:accept", "accept", "inspect", "checkpoint", "release"]);
   } finally {
     store.installStoreOnlyCertificate = original;
   }

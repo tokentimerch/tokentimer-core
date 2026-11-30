@@ -137,16 +137,23 @@ func TestAdmissionNodeWorkerUsesAuthenticatedPermit(t *testing.T) {
 	const script = "const m = require(process.argv[1]); " +
 		"const b = m.takeAdmissionBinding(); " +
 		"if (process.env.TOKENTIMER_AGENT_HOST_ADMISSION !== undefined) process.exit(3); " +
-		"m.createOperationAdmission(b, () => {})('store-accept').catch((error) => { console.error(error.message); process.exitCode = 2; });"
+		"const admit = m.createOperationAdmission(b, () => {}); " +
+		"admit('store-accept').then(() => admit('store-receipt')).catch((error) => { console.error(error.message); process.exitCode = 2; });"
 	cmd := exec.Command(nodeExe(t), "-e", script, module)
 	cmd.Env = append(os.Environ(), admissionEnv+"="+broker.binding())
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("Node admission handshake: %v: %s", err, output)
 	}
 	records := readAdmissionRecords(t, broker)
-	if len(records) != 1 || records[0]["decision"] != "eligible" || records[0]["operation"] != "store-accept" ||
-		records[0]["sequence"] != float64(1) || records[0]["run"] != broker.run {
-		t.Fatalf("durable permit eligibility missing: %v", records)
+	operations := []string{"store-accept", "store-receipt"}
+	if len(records) != len(operations) {
+		t.Fatalf("wrong number of admission records: %v", records)
+	}
+	for i, operation := range operations {
+		if records[i]["decision"] != "eligible" || records[i]["operation"] != operation ||
+			records[i]["sequence"] != float64(i+1) || records[i]["run"] != broker.run {
+			t.Fatalf("durable permit eligibility missing for %s: %v", operation, records)
+		}
 	}
 }
 

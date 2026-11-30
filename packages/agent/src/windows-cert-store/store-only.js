@@ -206,9 +206,9 @@ async function installStoreOnlyCertificate({ certificatePem, containerName, stat
         try { onAcceptanceVerified(expectedSha256); }
         catch { /* The synchronous diagnostic cannot affect installation or ownership bookkeeping. */ }
       }
-      // An in-process fixture may pause here. Finalization still requires
-      // the original lock, current admission and a fresh matching Store proof.
-      if (needsAcceptance && beforeReceiptWriteImpl) {
+      // The observed worker renews admission here before finalizing. It must
+      // still hold the original lock and prove the same certificate and key.
+      if (beforeReceiptWriteImpl) {
         const proceed = await awaitReceiptCheckpoint(beforeReceiptWriteImpl, operationSignal);
         lock.assertHeld();
         if (proceed !== true || operationSignal?.aborted) return { status: "failed", retryableInterrupt: true,
