@@ -20,7 +20,7 @@ env:
 
 jobs:
   build:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -232,6 +232,18 @@ jobs:
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
           ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
         run: |
+          $tag = "v$env:TT_AGENT_VERSION"
+          $annotation = "Windows-Agent-Artifact: $env:GITHUB_RUN_ID/$env:GITHUB_RUN_ATTEMPT/$env:ARTIFACT_ID sha256:$env:ARTIFACT_DIGEST"
+          "## Create an annotated release tag" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
           "Source $env:GITHUB_SHA and agent $env:TT_AGENT_VERSION" >> $env:GITHUB_STEP_SUMMARY
           "Archive SHA-256: $env:TT_ARCHIVE_SHA256" >> $env:GITHUB_STEP_SUMMARY
-          "Windows-Agent-Artifact: $env:GITHUB_RUN_ID/$env:GITHUB_RUN_ATTEMPT/$env:ARTIFACT_ID sha256:$env:ARTIFACT_DIGEST" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+          "    $annotation" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+          if ($env:TT_AGENT_VERSION -notlike '*-*') {
+            "Create the rehearsal tag first. Use the stable tag command after the rehearsal succeeds." >> $env:GITHUB_STEP_SUMMARY
+            "" >> $env:GITHUB_STEP_SUMMARY
+            "    git tag -a ${tag}-beta.1 $env:GITHUB_SHA -m '$annotation'" >> $env:GITHUB_STEP_SUMMARY
+          }
+          "    git tag -a $tag $env:GITHUB_SHA -m '$annotation'" >> $env:GITHUB_STEP_SUMMARY
