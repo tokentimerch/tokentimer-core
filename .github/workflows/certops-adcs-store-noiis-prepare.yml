@@ -42,6 +42,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
       id-token: write
     outputs:
       registration: ${{ steps.register.outputs.registration }}
@@ -60,6 +61,7 @@ jobs:
       - name: Verify the exact candidate controller source before Azure login
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           STORE_RECOVERY_INFRASTRUCTURE: ${{ inputs.prepare_recovery_infrastructure && '1' || '0' }}
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"

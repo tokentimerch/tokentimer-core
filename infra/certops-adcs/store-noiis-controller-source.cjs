@@ -64,15 +64,19 @@ async function verifyControllerSource(env, read) {
 
 async function main(env = process.env) {
   await verifyControllerSource(env, async (route) => {
+    const token = env.GH_TOKEN;
+    assert.ok(typeof token === "string" && /^\S+$/.test(token), "GitHub job token is required for controller admission");
     const response = await fetch(`https://api.github.com/repos/${REPOSITORY}${route}`, {
+      method: "GET",
       redirect: "error",
       signal: AbortSignal.timeout(30_000),
       headers: {
         Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${token}`,
         "X-GitHub-Api-Version": "2022-11-28",
       },
     });
-    assert.ok(response.ok, `Could not verify candidate metadata (${response.status})`);
+    assert.ok(response.ok, `Could not verify candidate metadata at ${route} (HTTP ${response.status})`);
     return response.json();
   });
 }

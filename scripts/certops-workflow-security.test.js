@@ -257,7 +257,9 @@ test("no-IIS preparation retains only the independently verified run and bounds 
   ["admission after login",w=>{const s=w.jobs.register.steps;[s[1],s[2]]=[s[2],s[1]];}],
   ["altered admission command",w=>w.jobs.register.steps[1].run="node other.js"],
   ["admission selector",w=>w.jobs.register.steps[1].env.STORE_RECOVERY_INFRASTRUCTURE="1"],
-  ["admission token",w=>w.jobs.register.steps[1].env.GH_TOKEN="${{ github.token }}"],
+  ["missing admission token",w=>delete w.jobs.register.steps[1].env.GH_TOKEN],
+  ["elevated admission token",w=>w.jobs.register.steps[1].env.GH_TOKEN="${{ secrets.ADMIN_TOKEN }}"],
+  ["write access",w=>w.jobs.register.permissions.actions="write"],
   ["extra permissions",w=>w.jobs.register.permissions["pull-requests"]="read"],
   ["verification mutation",w=>w.jobs.verify.steps[2].run=w.jobs.register.steps[3].run],
   ["failure evidence",w=>delete w.jobs.verify.steps[3].if],
@@ -285,7 +287,7 @@ test("no-IIS preparation retains only the independently verified run and bounds 
 });
 
 
-test("controller admission makes only fixed public GitHub requests without credentials", async t => {
+test("controller admission sends only authenticated GET requests to the fixed Core repository", async t => {
  const {main}=require("../infra/certops-adcs/store-noiis-controller-source.cjs");
  const source="64cbed03a2b6186f40f5da4373e1b6e1920b8076", repo={full_name:"tokentimerch/tokentimer-core"};
  const records={
@@ -298,9 +300,13 @@ test("controller admission makes only fixed public GitHub requests without crede
   const prefix="https://api.github.com/repos/tokentimerch/tokentimer-core";
   assert.ok(url.startsWith(prefix)); const route=url.slice(prefix.length);
   assert.ok(Object.hasOwn(records,route)); assert.equal(options.redirect,"error");
-  assert.equal(Object.keys(options.headers).some(k=>k.toLowerCase()==="authorization"),false);
+  assert.equal(options.method,"GET");
+  assert.equal(options.headers.Authorization,"Bearer fixture-job-token");
   calls.push(route); return {ok:true,json:async()=>records[route]};
  });
- await main({STORE_MEDIA_SOURCE:source,STORE_RECOVERY_INFRASTRUCTURE:"1",GITHUB_SHA:"a".repeat(40),STORE_EXPECTED_SHA:"a".repeat(40),GH_TOKEN:"must-not-be-sent"});
+ const env={STORE_MEDIA_SOURCE:source,STORE_RECOVERY_INFRASTRUCTURE:"1",GITHUB_SHA:"a".repeat(40),STORE_EXPECTED_SHA:"a".repeat(40)};
+ await assert.rejects(main(env),/GitHub job token is required/);
+ assert.equal(calls.length,0);
+ await main({...env,GH_TOKEN:"fixture-job-token"});
  assert.deepEqual(calls.sort(),Object.keys(records).sort());
 });
