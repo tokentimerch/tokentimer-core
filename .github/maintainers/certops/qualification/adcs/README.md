@@ -22,7 +22,7 @@ For the Core #873 no-IIS candidate, the Store input review accepts the completed
 
 For the Store checkpoint candidate in [#882](https://github.com/tokentimerch/tokentimer-core/pull/882), dispatch **CertOps / Review Store controller source** from the reviewed main commit and supply that workflow's exact SHA. The protected job checks the signed candidate, its controller source trees and the completed API image build and scan. Qualify the measured controller separately through the preparation and native evidence gates.
 
-For the exact #882 source, protected no-IIS recovery preparation requires an approved media custody digest. Its measurement records the running API container, image and source trees under the registered lease. The preparation leaves the member clean, and the input review accepts this receipt for measurement only.
+For the exact #882 source, protected no-IIS preparation requires an approved custody digest for the sealed package and launcher. If either hosted artifact expires, renew the pair for the same source and verify the replacement bytes and receipt before requesting a lease. The measurement records the running API container, image and source trees under that lease. The member stays clean, and the input review accepts this receipt for measurement only.
 
 ## Results and cleanup
 
