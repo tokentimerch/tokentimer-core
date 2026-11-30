@@ -43,8 +43,7 @@ RUN apk update && apk upgrade --no-cache \
         nginx-module-xslt \
     && apk add --no-cache 'nginx~1.28.3' \
     && apk info --exists "libcrypto3>=3.5.9-r1" "libssl3>=3.5.9-r1" "zlib>=1.3.2-r1" "curl>=8.23.0-r0" "libcurl>=8.23.0-r0" \
-    && nginx_version="$(apk info -v nginx | sed 's/^nginx-//')" \
-    && test "$(apk version -t "$nginx_version" "1.28.3-r10")" != "<" \
+    && apk info --exists 'nginx>=1.28.3-r10' \
     && mkdir -p /run/nginx
 
 RUN mkdir -p /usr/share/nginx/html && \
