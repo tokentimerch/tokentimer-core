@@ -217,12 +217,14 @@ test("recovery readiness binds legacy infrastructure and refuses the unreviewed 
   };
   const proof = verifyReceipts(...preparation({ readiness }), context, now);
   assert.equal(proof.controllerTlsCertificateSha256, readiness.controllerTlsCertificateSha256);
-  const checkpoint = { ...context, mediaSource: "15afd51dcc6386f19635094723c5c1c526823d82" };
-  assert.throws(
-    () => verifyReceipts(...preparation({ readiness }, checkpoint), checkpoint, now),
-    /Checkpoint recovery requires a reviewed controller for the exact media source/,
-  );
-  assert.doesNotThrow(() => verifyReceipts(...preparation({}, checkpoint), checkpoint, now));
+  for (const mediaSource of ["15afd51dcc6386f19635094723c5c1c526823d82", "12f570fdc8fc617c821a422ae0e189f916ba46c2"]) {
+    const checkpoint = { ...context, mediaSource };
+    assert.throws(
+      () => verifyReceipts(...preparation({ readiness }, checkpoint), checkpoint, now),
+      /Checkpoint recovery requires a reviewed controller for the exact media source/,
+    );
+    assert.doesNotThrow(() => verifyReceipts(...preparation({}, checkpoint), checkpoint, now));
+  }
   assert.throws(() => verifyReceipts(...preparation({ readiness: { ...readiness, stages: steps.slice(0, -1) } }), context, now));
   assert.throws(() => verifyReceipts(...preparation({ readiness: { ...readiness, controllerTlsCertificateSha256: undefined } }), context, now));
   assert.throws(() => verifyReceipts(...preparation({ readiness: {

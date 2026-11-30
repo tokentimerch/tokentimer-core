@@ -50,13 +50,15 @@ test("legacy preparations do not read candidate metadata", async () => {
 });
 
 test("refuses checkpoint recovery before reading metadata for an unreviewed controller", async () => {
-  const checkpoint = { ...env, STORE_MEDIA_SOURCE: "15afd51dcc6386f19635094723c5c1c526823d82" };
-  const read = () => assert.fail("Checkpoint preparation should not query GitHub");
-  await assert.rejects(
-    verifyControllerSource(checkpoint, read),
-    /Checkpoint recovery requires a reviewed controller for the exact media source/,
-  );
-  await verifyControllerSource({ ...checkpoint, STORE_RECOVERY_INFRASTRUCTURE: "0" }, read);
+  for (const source of ["15afd51dcc6386f19635094723c5c1c526823d82", "12f570fdc8fc617c821a422ae0e189f916ba46c2"]) {
+    const checkpoint = { ...env, STORE_MEDIA_SOURCE: source };
+    const read = () => assert.fail("Checkpoint preparation should not query GitHub");
+    await assert.rejects(
+      verifyControllerSource(checkpoint, read),
+      /Checkpoint recovery requires a reviewed controller for the exact media source/,
+    );
+    await verifyControllerSource({ ...checkpoint, STORE_RECOVERY_INFRASTRUCTURE: "0" }, read);
+  }
 });
 
 test("refuses an exact candidate allocation without the recovery controller", async () => {

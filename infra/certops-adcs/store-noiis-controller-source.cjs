@@ -4,11 +4,14 @@ const REPOSITORY = "tokentimerch/tokentimer-core";
 const CANDIDATE = "64cbed03a2b6186f40f5da4373e1b6e1920b8076";
 const CANDIDATE_BRANCH = "feat/core-021-adcs-observer-candidate";
 const CI_RUN_ID = 46278667099;
-const CHECKPOINT_CANDIDATE = "15afd51dcc6386f19635094723c5c1c526823d82";
+const UNREVIEWED_CHECKPOINT_CANDIDATES = new Set([
+  "15afd51dcc6386f19635094723c5c1c526823d82",
+  "12f570fdc8fc617c821a422ae0e189f916ba46c2",
+]);
 
 function rejectUnreviewedCheckpointRecovery(mediaSource, recoveryInfrastructure) {
   assert.ok(
-    !recoveryInfrastructure || mediaSource !== CHECKPOINT_CANDIDATE,
+    !recoveryInfrastructure || !UNREVIEWED_CHECKPOINT_CANDIDATES.has(mediaSource),
     "Checkpoint recovery requires a reviewed controller for the exact media source",
   );
 }
