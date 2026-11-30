@@ -11,11 +11,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Signed Windows files in the generic agent archive.** The release verifies Authenticode and trusted timestamps on the amd64 and arm64 Windows executables and six PowerShell scripts. Windows installation still uses system Node.js. See [Windows installation](docs/certops/agent/install-windows.md#verify-the-archive).
+
 - **Signed Windows agent pilot.** The amd64 archive bundles Node.js 24.22.3. The matching `tokentimer-agent-launcher.exe` carries an Authenticode signature from Azure Artifact Signing and verifies the archive and SBOM against the signed inventory. An earlier signed pilot built from [Core 9c47d07b](https://github.com/tokentimerch/tokentimer-core/commit/9c47d07b) passed fresh installation and enrollment on Windows Server 2019, 2022, and 2025. Qualification of the final release pair remains open. **Operator guidance:** use the generic archive with system Node.js for production. See the [Windows installation guide](docs/certops/agent/install-windows.md).
 
 - **Windows Store AD CS issuance and renewal.** Qualified agents install certificates with protected keys in `LocalMachine\My` without requiring IIS. New Store registrations track expiry with automatic renewal off by default. **Operator action:** enable a Store profile on the owning registration. If that profile is already attached and renewal is still off, save it again to turn renewal on. Opt in each IIS binding that should update, up to 32 per Store registration. Consent follows the observed listener address. Existing sets above 32 pause IIS updates while Store renewal continues. Verify the certificate the service serves. See [Windows Store renewal](docs/certops/agent/adcs.md#operator-sequence).
 
 - **AD CS Store recovery.** Operators can request verification of an uncertain installation on its original agent and retry a failed installation with the issued certificate and protected key. Native recovery qualification on the final signed package remains open. See the [AD CS guide](docs/certops/agent/adcs.md).
+
+### Security
+
+- Updated the Windows AD CS chain helper's Go dependency to remediate [GO-2026-5024](https://pkg.go.dev/vuln/GO-2026-5024).
+- Updated the API's XML parser dependency to remediate [GHSA-474x-hrwr-fgx4](https://github.com/advisories/GHSA-474x-hrwr-fgx4).
 
 ## [0.21.0-rc.1] - 2026-11-29
 

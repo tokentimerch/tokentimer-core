@@ -14,7 +14,7 @@ Enable CertOps and provision the signing and registration encryption keys. In th
 
 ## Install
 
-Download the matching generic agent archive and verify its published checksum. Extract it into a new protected directory under Program Files. Set the owner to Administrators and allow only Administrators and SYSTEM to modify the tree. Use a machine-wide Node.js installation protected from unprivileged changes. Run installation and elevated dry runs from the protected extraction directory:
+Download the matching generic agent archive and [verify it](#verify-the-archive). Extract it into a new protected directory under Program Files. Set the owner to Administrators and allow only Administrators and SYSTEM to modify the tree. Use a machine-wide Node.js installation protected from unprivileged changes. Run installation and elevated dry runs from the protected extraction directory:
 
 ```powershell
 $workspaceId = Read-Host 'Workspace ID'
@@ -52,6 +52,16 @@ powershell.exe -NoProfile -NonInteractive -File .\scripts\install-agent.ps1 --ap
 ```
 
 Clear the environment variable and remove any staged token file after the installer exits. Pause on any nonzero exit. Advance after exit `0`, a running service and a fresh, compatible heartbeat in the intended workspace.
+
+### Verify the archive
+
+Compare `Get-FileHash -Algorithm SHA256` on the downloaded `.tgz` with the published checksum before extracting it. For releases that announce Authenticode signing, run this in the extracted `package` directory. Require `Valid` and a timestamp for each of the eight executables and six scripts. Match the signer certificate's SHA-256 to the corresponding file in `windows-authenticode.json` from the release's `agent-native-verification` Actions artifact. The signed inventory covers amd64 and arm64 files. Use the installation support listed for the release.
+
+```powershell
+Get-ChildItem -Recurse -File -Include *.exe,*.ps1 | ForEach-Object {
+    Get-AuthenticodeSignature -LiteralPath $_.FullName
+} | Select-Object Path, Status, SignatureType, SignerCertificate, TimeStamperCertificate
+```
 
 ## Verify
 

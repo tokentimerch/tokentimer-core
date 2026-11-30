@@ -88,11 +88,17 @@ function verifyCurrentTag(env, gh = (args, message) => runCommand("gh", args, me
   if (current !== expected) {
     throw new Error("The current release tag does not match the verified commit. Stop and recover the original release.");
   }
+  if (env.EXPECTED_RELEASE_TAG_OBJECT) {
+    const name = ref.slice("refs/tags/".length);
+    const object = gh(["api", `repos/${repo}/git/ref/tags/${encodeURIComponent(name)}`, "--jq", ".object.sha"],
+      "Unable to resolve the release tag object.");
+    if (object !== env.EXPECTED_RELEASE_TAG_OBJECT) {
+      throw new Error("The release tag object changed after verification. Stop and recover the original release.");
+    }
+  }
 }
 
-function verifyRelease(env) {
-  const repo = releaseRepository(env.GITHUB_REPOSITORY);
-  const commit = releaseCommit(env);
+function requirePushCI(repo, commit) {
   const result = runCommand("gh", ["api", "--method", "GET",
     `repos/${repo}/actions/workflows/ci.yml/runs`,
     "--raw-field", `branch=${releaseBranch}`,
@@ -105,16 +111,37 @@ function verifyRelease(env) {
   if (!run) {
     throw new Error(`No successful completed CI push run on ${releaseBranch} matches ${commit}. Wait for that exact run or rerun it before retrying release.`);
   }
+  return run;
+}
+
+function verifyRelease(env) {
+  const repo = releaseRepository(env.GITHUB_REPOSITORY);
+  const commit = releaseCommit(env);
+  const run = requirePushCI(repo, commit);
+  const tag = runCommand("git", ["rev-parse", "--verify", env.GITHUB_REF], "Unable to resolve the release tag object.");
   if (env.GITHUB_OUTPUT) {
     const { prerelease } = releaseVersion(env.GITHUB_REF);
-    appendFileSync(env.GITHUB_OUTPUT, `commit=${commit}\nprerelease=${prerelease}\n`);
+    appendFileSync(env.GITHUB_OUTPUT, `commit=${commit}\nprerelease=${prerelease}\ntag-object=${tag}\n`);
   }
   console.log(`Release commit ${commit} passed the provenance check via CI run ${run.id}.`);
+}
+
+function verifySigningSource(env) {
+  const { GITHUB_REPOSITORY: repo, GITHUB_REF: ref, GITHUB_EVENT_NAME: event, GITHUB_SHA: sha,
+    EXPECTED_RELEASE_COMMIT: expected } = env;
+  if (repo !== "tokentimerch/tokentimer-core" || event !== "workflow_dispatch" || ref !== "refs/heads/main" ||
+      !commitPattern.test(expected) || sha !== expected ||
+      runCommand("git", ["rev-parse", "HEAD"], "Unable to resolve signing checkout.") !== expected) {
+    throw new Error("Release signing requires the exact reviewed main commit.");
+  }
+  const run = requirePushCI(repo, sha);
+  console.log(`Signing source ${sha} passed push CI in run ${run.id}.`);
 }
 
 if (require.main === module) {
   try {
     if (process.argv[2] === "--verify-tag") verifyCurrentTag(process.env);
+    else if (process.argv[2] === "--verify-signing-source") verifySigningSource(process.env);
     else verifyRelease(process.env);
   } catch (error) {
     console.error(error instanceof SyntaxError ? "The authoritative CI workflow returned invalid JSON." : error.message);

@@ -141,6 +141,10 @@ function main(argv = process.argv.slice(2)) {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tt-agent-native-verify-"));
   try {
     const receipt = { schemaVersion: 1, status: "passed", archive: path.basename(archive), archiveSha256: sha256(fs.readFileSync(archive)), sourceSha: options["source-sha"], goVersion: "go" + options["go-version"], goToolchain: "local", builtAtRun: process.env.GITHUB_RUN_ID || null, verifiedAt: new Date().toISOString(), binaries: [] };
+    if (process.env.TT_AGENT_PRODUCER_ATTEMPT) {
+      assert.match(process.env.TT_AGENT_PRODUCER_ATTEMPT, /^[1-9][0-9]*$/, "Invalid native package producer attempt");
+      receipt.builtAtAttempt = process.env.TT_AGENT_PRODUCER_ATTEMPT;
+    }
     for (const entry of binaries) {
       if (entry.startsWith("package/runtime/")) {
         const bytes = run("tar", ["-xOzf", archive, entry], true);

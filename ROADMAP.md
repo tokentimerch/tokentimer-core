@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-11-29 (Core 0.21.0-rc.1, main 22601d89).
+Last reviewed: 2026-11-30 (Core 0.21.0-rc.1, main 4ead46a2).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -118,6 +118,8 @@ does not promise a version or add a v1.0.0 gate.
   ([#542](https://github.com/tokentimerch/tokentimer-core/issues/542)):
   qualify fresh amd64 installation first, using the exact publisher-signed
   package. Existing-agent upgrades, rollback and ARM64 remain follow-up work.
+  Signing the Windows files in the generic archive is covered separately
+  under [release signatures and SBOM](https://github.com/tokentimerch/tokentimer-core/issues/537).
 - **Workspace readiness and actionable recovery**
   ([#505](https://github.com/tokentimerch/tokentimer-core/issues/505)):
   persistent readiness, safe diagnostics, verified recipes and contributor

@@ -41,14 +41,27 @@ def verified_members(archive, expected_sha, upstream):
         "metadata": {"component": {"type": "file", "version": "sha256:" + expected_sha}},
     }).encode()
     SBOM.enrich(archive, expected_sha, upstream, baseline, "amd64")
+    return read_members(archive)
 
+
+def read_members(archive):
     members = []
+    seen = {}
+    total = 0
     tar_end = 0
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as source:
         for member in source:
             if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE):
                 raise ValueError("Pilot archive requires regular files and directories")
             name = BINDING._name(member.name, member.isdir())
+            key = name.lower()
+            if (len(seen) >= BINDING.MAX_FILES or key in seen or member.size < 0
+                    or member.pax_headers or (member.isdir() and member.size != 0)):
+                raise ValueError("Duplicate or invalid archive member")
+            seen[key] = member.isdir()
+            total += member.size
+            if total > BINDING.MAX_EXPANDED:
+                raise ValueError("Archive expansion limit exceeded")
             tar_end = member.offset_data + ((member.size + 511) // 512) * 512
             if member.isdir():
                 members.append((name, member.mode, None))
@@ -58,6 +71,10 @@ def verified_members(archive, expected_sha, upstream):
             if len(data) != member.size:
                 raise ValueError("Truncated entry in pilot archive")
             members.append((name, member.mode, data))
+    for key in seen:
+        parts = key.split("/")
+        if any(seen.get("/".join(parts[:i])) is False for i in range(1, len(parts))):
+            raise ValueError("Archive file is a parent directory")
     BINDING._check_complete_stream(archive, tar_end)
     return members
 
