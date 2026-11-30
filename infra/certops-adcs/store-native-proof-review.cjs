@@ -53,13 +53,18 @@ const replayFields = {
   evidenceRows: nonemptyCount, caRequests: once, namedKeys: once, promotions: once,
 };
 
+function readReviewKey(publicKey) {
+  assert.match(publicKey, /^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----\r?\n?$/);
+  const key = createPublicKey(publicKey);
+  assert.equal(key.asymmetricKeyType, "ed25519");
+  return key;
+}
+
 function readSignedReview({ receiptBase64, signatureBase64, publicKey }) {
   const receipt = fromBase64(receiptBase64, 8192);
   const signature = fromBase64(signatureBase64, 64);
   assert.equal(signature.length, 64);
-  assert.match(publicKey, /^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----\r?\n?$/);
-  const key = createPublicKey(publicKey);
-  assert.equal(key.asymmetricKeyType, "ed25519");
+  const key = readReviewKey(publicKey);
   assert.ok(verify(null, receipt, key, signature), "Untrusted Store review receipt");
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(receipt));
 }
@@ -124,4 +129,4 @@ function verifyNativeReview({ prepared, now = Date.now(), ...signedReview }) {
   checkSameSnapshots(committed, resent, replayFields);
 }
 
-module.exports = { readSignedReview, verifyNativeReview };
+module.exports = { readReviewKey, readSignedReview, verifyNativeReview };

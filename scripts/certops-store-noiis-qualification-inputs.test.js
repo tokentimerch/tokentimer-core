@@ -2,14 +2,18 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createHash } = require("node:crypto");
-const { readFileSync } = require("node:fs");
+const { createHash, generateKeyPairSync, sign } = require("node:crypto");
+const { execFileSync } = require("node:child_process");
+const { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
 const { createRequire } = require("node:module");
 const { join } = require("node:path");
 const { download } = require("./certops-artifact-zip.cjs");
 const { validateWorkflow } = require("./certops-workflow-security");
 const { readContext, assertVerifiedCommit, verifyRun, verifyArtifact, verifyReceipts } =
   require("../infra/certops-adcs/store-noiis-qualification-inputs.cjs");
+const { verifyCollectorSubmission } = require("../infra/certops-adcs/store-collector-review.cjs");
+const { main: collectorSubmission } = require("./certops-store-collector-submission");
 
 const now = Date.parse("2026-10-01T11:00:00Z");
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -265,17 +269,21 @@ test("exact candidate requires bound recovery controller proof; legacy receipts 
   assert.doesNotThrow(() => verifyReceipts(...preparation(), context, now));
 });
 
-test("checkpoint measurement binds the running API identity, lease and media with a clean member", () => {
-  const exact = { ...context, mediaSource: checkpoint };
-  const controller = {
+const checkpointContext = { ...context, mediaSource: checkpoint };
+const checkpointReadiness = {
+  status: "store-noiis-recovery-infrastructure-prepared",
+  controllerTlsCertificateSha256: "f".repeat(64), stages: recoverySteps,
+  controller: {
     schema: "certops-adcs-store-controller-v2", sourceCommit: checkpoint,
     apiTree: "c998cf11a7f3a520a77808e9b87f820c338410b2", packagesTree: "493a77a828c2d14f38f15a764f8dd5437a7e1e04",
     apiContainerId: "b".repeat(64), apiImageId: "sha256:" + "a".repeat(64),
-  };
-  const readiness = {
-    status: "store-noiis-recovery-infrastructure-prepared",
-    controllerTlsCertificateSha256: "f".repeat(64), stages: recoverySteps, controller,
-  };
+  },
+};
+
+test("checkpoint measurement binds the running API identity, lease and media with a clean member", () => {
+  const exact = checkpointContext;
+  const readiness = checkpointReadiness;
+  const { controller } = readiness;
   const proof = verifyReceipts(...preparation({ readiness }, exact), exact, now);
   assert.equal(proof.scope, "store-preparation-inputs-only");
   assert.deepEqual(proof.controller, controller);
@@ -299,6 +307,86 @@ test("checkpoint measurement binds the running API identity, lease and media wit
   assert.throws(() => verifyReceipts(...preparation({ readiness, member: { agentServiceAbsent: false } }, exact), exact, now));
   assert.throws(() => verifyReceipts(...preparation({ readiness }, exact), exact, Date.parse("2026-10-01T15:00:00Z")));
   assert.throws(() => verifyReceipts(...preparation({ readiness }), context, now), /unsupported for this media/);
+});
+
+function zipFixture(files) {
+  const script = [
+    "import base64,io,json,sys,zipfile",
+    "archive = io.BytesIO()",
+    "with zipfile.ZipFile(archive, 'w') as package:",
+    "    for name,data in json.load(sys.stdin).items():",
+    "        package.writestr(name, base64.b64decode(data))",
+    "sys.stdout.buffer.write(archive.getvalue())",
+  ].join("\n");
+  const input = JSON.stringify(Object.fromEntries([...files].map(([name, bytes]) => [name, bytes.toString("base64")])));
+  return execFileSync(process.platform === "win32" ? "python" : "python3", ["-c", script], { input, timeout: 10000 });
+}
+
+test("collector custodian can prepare, fingerprint and package the exact signed bytes without exposing private inputs", t => {
+  const directory = mkdtempSync(join(tmpdir(), "store-collector-submission-"));
+  const paths = [];
+  t.after(() => {
+    for (const file of paths) unlinkSync(file);
+    rmdirSync(directory);
+  });
+  const write = (name, bytes) => {
+    const file = join(directory, name);
+    writeFileSync(file, bytes);
+    paths.push(file);
+    return file;
+  };
+  const [registration, readiness] = preparation({ readiness: checkpointReadiness }, checkpointContext);
+  const registrationZip = zipFixture(registration);
+  const preparationZip = zipFixture(readiness);
+  const binary = Buffer.from("MZ software fixture");
+  const publisherLeafSha256 = "a".repeat(64);
+  const archive = zipFixture(new Map([["store-collector.exe", binary], ["authenticode.json", json({
+    publisher: "Software fixture", publisherSha256: publisherLeafSha256, sha256: hash(binary),
+    timestamp: "2026-10-01T10:30:00.0000000Z", timestampSignerSha256: "b".repeat(64),
+  })]]));
+  const coordinates = {
+    context: checkpointContext,
+    registrationZipSha256: hash(registrationZip),
+    preparationZipSha256: hash(preparationZip),
+    build: {
+      sourceCommit: "3".repeat(40), signingWorkflowCommit: "4".repeat(40),
+      runId: "30", runAttempt: "2", artifactId: "40", artifactZipSha256: hash(archive), publisherLeafSha256,
+    },
+  };
+  const procedure = Buffer.from("Private fixture procedure should appear only as a digest.");
+  const args = ["prepare", write("coordinates.json", json(coordinates)), write("registration.zip", registrationZip),
+    write("preparation.zip", preparationZip), write("collector.zip", archive), write("procedure.txt", procedure)];
+  const prepared = verifyReceipts(registration, readiness, checkpointContext, now);
+  const receipt = collectorSubmission(args, now);
+  assert.ok(Buffer.isBuffer(receipt));
+  assert.equal(receipt.includes(procedure), false);
+  assert.equal(receipt.includes(prepared.memberVmId), false);
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pem = publicKey.export({ format: "pem", type: "spki" });
+  const pemFile = write("custodian.pem", pem);
+  const expectedKey = hash(publicKey.export({ format: "der", type: "spki" }));
+  assert.deepEqual(collectorSubmission(["key", pemFile]), { algorithm: "Ed25519", spkiSha256: expectedKey });
+  assert.throws(() => collectorSubmission(["key", write("invalid.pem", "not a public key")]));
+  const offlineSignature = write("custodian.bin", sign(null, receipt, privateKey));
+  const submit = ["package", write("receipt.json", receipt), offlineSignature, pemFile, expectedKey];
+  const input = collectorSubmission(submit);
+  assert.ok(Buffer.from(input.receiptBase64, "base64").equals(receipt));
+  const approved = verifyCollectorSubmission({ ...input, publicKey: pem, prepared, now });
+  assert.equal(approved.procedureSha256, hash(procedure));
+  assert.equal(approved.binarySha256, hash(binary));
+
+  assert.throws(() => collectorSubmission([...submit.slice(0, -1), "0".repeat(64)]), /fingerprint differs/);
+  writeFileSync(submit[1], Buffer.concat([receipt, Buffer.from(" ")]));
+  assert.throws(() => collectorSubmission(submit), /Untrusted Store review/);
+  const tooMuch = json({ ...JSON.parse(receipt), procedure: "Private fixture procedure" });
+  writeFileSync(submit[1], tooMuch);
+  writeFileSync(offlineSignature, sign(null, tooMuch, privateKey));
+  assert.throws(() => collectorSubmission(submit));
+  assert.throws(() => collectorSubmission(args, Date.parse(expires)), /lease is unavailable/);
+  writeFileSync(args[4], Buffer.concat([archive, Buffer.from("changed")]));
+  assert.throws(() => collectorSubmission(args, now), /archive differs/);
+  writeFileSync(args[2], preparationZip);
+  assert.throws(() => collectorSubmission(args, now), /Exact preparation ZIP digest/);
 });
 
 test("refuses intake of a clean preparation receipt for the superseded source", () => {

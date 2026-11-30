@@ -2,26 +2,25 @@
 
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
-const { readSignedReview } = require("./store-native-proof-review.cjs");
+const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
+const artifactZip = require("../../scripts/certops-artifact-zip.cjs");
 
 const SOURCE = "12f570fdc8fc617c821a422ae0e189f916ba46c2";
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const ID = /^[1-9][0-9]{0,15}$/;
 const LEASE_MS = 4 * 60 * 60 * 1000;
+const SCHEMA = "certops-adcs-store-collector-submission-v1";
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 
 // Review of the submission is read-only. The protected key authenticates the
 // independent Windows Authenticode readback and reviewed procedure. Live role
 // identity, continuous capture and process exit must be proven in the lab.
-function verifyCollectorSubmission({ prepared, now = Date.now(), ...signedReview }) {
-  const review = readSignedReview(signedReview);
-  assert.deepEqual(Object.keys(review).sort(), ["collector", "observedAt", "preparation", "schema"]);
-  assert.equal(review.schema, "certops-adcs-store-collector-submission-v1");
+function preparationBinding(prepared) {
   assert.equal(prepared.scope, "store-preparation-inputs-only");
   assert.equal(prepared.mediaSource, SOURCE);
   assert.equal(prepared.controller.sourceCommit, SOURCE);
-  assert.deepEqual(review.preparation, {
+  return {
     sourceCommit: SOURCE,
     workflowCommit: prepared.prepareWorkflowSha,
     runId: prepared.prepareRunId,
@@ -33,14 +32,28 @@ function verifyCollectorSubmission({ prepared, now = Date.now(), ...signedReview
     mediaReceiptSha256: prepared.custodyDigest,
     apiImageId: prepared.controller.apiImageId,
     apiContainerId: prepared.controller.apiContainerId,
-  });
-  const expires = Date.parse(prepared.expiresAt);
+  };
+}
+
+function checkPublicSubmission(review) {
+  assert.deepEqual(Object.keys(review).sort(), ["collector", "observedAt", "preparation", "schema"]);
+  assert.equal(review.schema, SCHEMA);
+  const { preparation, collector } = review;
+  assert.deepEqual(Object.keys(preparation).sort(), [
+    "apiContainerId", "apiImageId", "attempt", "expiresAt", "mediaReceiptSha256", "memberVmIdSha256",
+    "preparationSha256", "registrationSha256", "runId", "sourceCommit", "workflowCommit",
+  ]);
+  assert.equal(preparation.sourceCommit, SOURCE);
+  assert.match(preparation.workflowCommit, SHA);
+  assert.match(preparation.runId, ID);
+  assert.match(preparation.attempt, ID);
+  assert.match(preparation.apiImageId, /^sha256:[a-f0-9]{64}$/);
+  for (const field of ["memberVmIdSha256", "registrationSha256", "preparationSha256", "mediaReceiptSha256",
+    "apiContainerId"]) assert.match(preparation[field], DIGEST);
+  assert.match(preparation.expiresAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|\+00:00)$/);
   const observed = Date.parse(review.observedAt);
-  assert.ok(expires - LEASE_MS <= observed && observed <= now && now < expires,
-    "Collector readback must belong to the active protected lease");
   assert.equal(new Date(observed).toISOString(), review.observedAt);
 
-  const { collector } = review;
   assert.deepEqual(Object.keys(collector).sort(), [
     "artifactId", "artifactZipSha256", "authenticodeReadbackSha256", "binarySha256",
     "principalSid", "procedureSha256", "publisherLeafSha256", "runAttempt", "runId",
@@ -53,6 +66,19 @@ function verifyCollectorSubmission({ prepared, now = Date.now(), ...signedReview
   for (const field of ["artifactZipSha256", "binarySha256", "publisherLeafSha256",
     "authenticodeReadbackSha256", "procedureSha256"]) assert.match(collector[field], DIGEST);
   return { ...collector, observed };
+}
+
+function checkSubmission(review, prepared, now) {
+  const collector = checkPublicSubmission(review);
+  assert.deepEqual(review.preparation, preparationBinding(prepared));
+  const expires = Date.parse(prepared.expiresAt);
+  assert.ok(expires - LEASE_MS <= collector.observed && collector.observed <= now && now < expires,
+    "Collector readback must belong to the active protected lease");
+  return collector;
+}
+
+function verifyCollectorSubmission({ prepared, now = Date.now(), ...signedReview }) {
+  return checkSubmission(readSignedReview(signedReview), prepared, now);
 }
 
 function verifyCollectorArtifact(artifact, run, collector, repoId, now = Date.now()) {
@@ -98,4 +124,41 @@ function verifyCollectorArchive(files, collector) {
   assert.match(readback.timestampSignerSha256, DIGEST);
 }
 
-module.exports = { verifyCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive };
+function prepareCollectorSubmission({ prepared, build, archive, procedure, now = Date.now() }) {
+  assert.deepEqual(Object.keys(build).sort(), [
+    "artifactId", "artifactZipSha256", "publisherLeafSha256", "runAttempt", "runId", "signingWorkflowCommit", "sourceCommit",
+  ]);
+  assert.equal(hash(archive), build.artifactZipSha256, "Collector archive differs from the reviewed artifact");
+  assert.ok(procedure.length > 0, "Reviewed LocalSystem procedure is required");
+  const files = artifactZip.read(archive);
+  assert.deepEqual([...files.keys()].sort(), ["authenticode.json", "store-collector.exe"]);
+  const review = {
+    schema: SCHEMA,
+    observedAt: new Date(now).toISOString(),
+    preparation: preparationBinding(prepared),
+    collector: {
+      ...build,
+      principalSid: "S-1-5-18",
+      procedureSha256: hash(procedure),
+      binarySha256: hash(files.get("store-collector.exe")),
+      authenticodeReadbackSha256: hash(files.get("authenticode.json")),
+    },
+  };
+  verifyCollectorArchive(files, checkSubmission(review, prepared, now));
+  return Buffer.from(JSON.stringify(review) + "\n", "utf8");
+}
+
+function collectorReviewKeySha256(publicKey) {
+  return hash(readReviewKey(publicKey).export({ format: "der", type: "spki" }));
+}
+
+function packageCollectorReview({ receipt, signature, publicKey, expectedKeySha256 }) {
+  assert.match(expectedKeySha256, DIGEST);
+  assert.equal(collectorReviewKeySha256(publicKey), expectedKeySha256, "Collector custodian key fingerprint differs");
+  const input = { receiptBase64: receipt.toString("base64"), signatureBase64: signature.toString("base64") };
+  checkPublicSubmission(readSignedReview({ ...input, publicKey }));
+  return input;
+}
+
+module.exports = { verifyCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive,
+  prepareCollectorSubmission, collectorReviewKeySha256, packageCollectorReview };
