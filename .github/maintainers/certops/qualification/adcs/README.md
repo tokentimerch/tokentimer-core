@@ -2,6 +2,10 @@
 
 Run local framework checks with `pnpm run test:certops:qualification` and collector checks with `pnpm run test:certops:release-collector`. These use fixtures; they do not qualify a Windows host.
 
+## Store offline pilot
+
+With Node.js 24 and the Core dependencies cached by pnpm, run `pwsh -NoProfile -File scripts/certops-adcs-store-offline-pilot/run.ps1`. The pilot uses a Git archive of the signed #873 commit. It checks recovery after synthetic acceptance, retries against a simulated controller and the pinned controller's terminal replay behavior. Fetch `refs/pull/873/head` from `origin` if the pinned Git object is missing. The report records the native guard's refusal and `nativeQualification: not-run`.
+
 ## Dispatch
 
 Normal CI runs the three AD CS API suites on its existing integration stack and uploads verified reports. From trusted main, dispatch `certops-qualification.yml`: choose `tooling` for local checks or `stack`/`all` for the separate PostgreSQL qualification. No PR dispatch is enabled.
