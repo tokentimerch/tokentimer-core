@@ -312,4 +312,4 @@ function armStoreCollectorCheckpointRelay({ launchCollector, selection, relayOpt
 }
 
 module.exports = { createStoreCollectorCheckpointRelay, runStoreCollectorCheckpointRelay, armStoreCollectorCheckpointRelay,
-  normalizeBinding, beforeAbort, writeFrame, readStoreCollectorFrames, MAX_RETAINED_BYTES };
+  normalizeBinding, checkpointHost, beforeAbort, writeFrame, readStoreCollectorFrames, MAX_RETAINED_BYTES };
