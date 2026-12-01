@@ -18,9 +18,31 @@ const sha256 = data => createHash("sha256").update(data).digest("hex");
 const wire = value => Buffer.from(JSON.stringify(value));
 
 function writeFrame(input, data) {
+  assert.ok(Buffer.isBuffer(data) && data.length > 0 && data.length < MAX_FRAME_BYTES, "Collector frame exceeds its bound");
   return new Promise((resolve, reject) => {
     input.write(Buffer.concat([data, Buffer.from("\n")]), error => error ? reject(error) : resolve());
   });
+}
+
+async function* readStoreCollectorFrames(output) {
+  let remaining = Buffer.alloc(0);
+  for await (const chunk of output) {
+    assert.ok(Buffer.isBuffer(chunk));
+    let start = 0;
+    for (let end = chunk.indexOf(10); end >= 0; end = chunk.indexOf(10, start)) {
+      const length = remaining.length + end - start;
+      assert.ok(length > 0 && length < MAX_FRAME_BYTES, "Collector relay frame exceeds its bound");
+      const bytes = Buffer.concat([remaining, chunk.subarray(start, end)], length);
+      remaining = Buffer.alloc(0);
+      start = end + 1;
+      const json = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      yield JSON.parse(json);
+    }
+    const length = remaining.length + chunk.length - start;
+    assert.ok(length < MAX_FRAME_BYTES, "Collector relay frame exceeds its bound");
+    remaining = Buffer.concat([remaining, chunk.subarray(start)], length);
+  }
+  assert.ok(remaining.length === 0, "Native collector closed before a complete frame");
 }
 
 function readBytes(value, limit) {
@@ -192,7 +214,7 @@ function createStoreCollectorCheckpointRelay({ binding, readers, custody, review
 // Consume the signed native collector's bounded standard-output protocol and
 // return signed replies on its inherited input. On any error or source exit,
 // closing the pipe withdraws authorization from the installed service.
-async function runStoreCollectorCheckpointRelay({ output, input, relay, onListening = () => {} }) {
+async function runStoreCollectorCheckpointRelay({ output, input, relay, onListening = () => {}, onRelayed = () => {} }) {
   const { binding, signal } = relay;
   const dispose = addAbortListener(signal, () => {
     input.destroy();
@@ -200,30 +222,20 @@ async function runStoreCollectorCheckpointRelay({ output, input, relay, onListen
   });
   let listening = false;
   let replies = 0;
-  let remaining = Buffer.alloc(0);
   try {
-    for await (const chunk of output) {
+    for await (const frame of readStoreCollectorFrames(output)) {
       signal.throwIfAborted();
-      assert.ok(Buffer.isBuffer(chunk) && chunk.length <= MAX_FRAME_BYTES);
-      remaining = Buffer.concat([remaining, chunk]);
-      let end;
-      while ((end = remaining.indexOf(10)) >= 0) {
-        assert.ok(end > 0 && end < MAX_FRAME_BYTES, "Collector relay frame exceeds its bound");
-        const json = new TextDecoder("utf-8", { fatal: true }).decode(remaining.subarray(0, end));
-        remaining = remaining.subarray(end + 1);
-        const frame = JSON.parse(json);
-        if (!listening) {
-          assert.deepEqual(frame, { type: "listening", observationRunId: binding.observationRunId, captureId: binding.captureId });
-          listening = true;
-          onListening();
-        } else {
-          await relay.respond(frame, response => writeFrame(input, wire(response)));
-          replies++;
-        }
+      if (!listening) {
+        assert.deepEqual(frame, { type: "listening", observationRunId: binding.observationRunId, captureId: binding.captureId });
+        listening = true;
+        onListening();
+      } else {
+        await relay.respond(frame, response => writeFrame(input, wire(response)));
+        onRelayed(checkpointHost(frame.host));
+        replies++;
       }
-      assert.ok(remaining.length < MAX_FRAME_BYTES);
     }
-    assert.ok(replies > 0 && remaining.length === 0, "Native collector closed before a verified challenge or complete frame");
+    assert.ok(replies > 0, "Native collector closed before a verified challenge");
     signal.throwIfAborted();
   } catch (error) {
     relay.close(error);
@@ -261,6 +273,7 @@ function armStoreCollectorCheckpointRelay({ launchCollector, selection, relayOpt
   const child = launchCollector();
   assert.ok(child instanceof ChildProcess, "Original owned Store collector process required");
   const readiness = Promise.withResolvers();
+  const firstCheckpoint = Promise.withResolvers();
   const exited = Promise.withResolvers();
   const stop = addAbortListener(relay.signal, () => {
     if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
@@ -281,18 +294,22 @@ function armStoreCollectorCheckpointRelay({ launchCollector, selection, relayOpt
       await beforeAbort(relay.signal, () => writeFrame(child.stdin, frame));
       await runStoreCollectorCheckpointRelay({
         input: child.stdin, output: child.stdout, relay, onListening: () => readiness.resolve(relay.binding),
+        onRelayed: host => firstCheckpoint.resolve(host),
       });
       relay.signal.throwIfAborted();
     } catch (error) {
       relay.close(error);
       readiness.reject(relay.signal.reason);
+      firstCheckpoint.reject(relay.signal.reason);
       throw relay.signal.reason;
     }
   })();
   void readiness.promise.catch(() => {});
+  void firstCheckpoint.promise.catch(() => {});
   void finished.catch(() => {});
-  return { signal: relay.signal, ready: readiness.promise, finished, exited: exited.promise, close: relay.close };
+  return { processId: child.pid, signal: relay.signal, ready: readiness.promise, firstCheckpoint: firstCheckpoint.promise,
+    finished, exited: exited.promise, close: relay.close };
 }
 
 module.exports = { createStoreCollectorCheckpointRelay, runStoreCollectorCheckpointRelay, armStoreCollectorCheckpointRelay,
-  normalizeBinding, MAX_RETAINED_BYTES };
+  normalizeBinding, beforeAbort, writeFrame, readStoreCollectorFrames, MAX_RETAINED_BYTES };
