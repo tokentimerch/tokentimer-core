@@ -102,7 +102,7 @@ test("the issuance fence refuses a live workspace, queued work and a pause trans
   const workspaceId = makePermit().workspaceId;
   const binding = { archiveSha256: "a".repeat(64), collectorSha256: "b".repeat(64), preparationSha256: "c".repeat(64),
     observationRunId: "d".repeat(32), captureId: "e".repeat(32), expiresUnixMs: now + 3600000 };
-  let row = { certops_paused: true, no_jobs: true, no_enrollments: true, revision: "3" };
+  let row = { read_only: true, certops_paused: true, no_jobs: true, no_enrollments: true, revision: "3" };
   const signal = new AbortController().signal;
   const readOnlyPool = {
     async query(sql, args) {
@@ -115,8 +115,8 @@ test("the issuance fence refuses a live workspace, queued work and a pause trans
   assert.throws(() => fence.verifyIssuanceDisabled({ phase: "before", binding, signal }), /before installation/);
   await fence.beforeInstall({ signal });
   await fence.verifyIssuanceDisabled({ phase: "before", binding, signal });
-  for (const change of [{ certops_paused: false }, { no_jobs: false }, { no_enrollments: false }, { revision: "5" }]) {
-    row = { certops_paused: true, no_jobs: true, no_enrollments: true, revision: "3", ...change };
+  for (const change of [{ read_only: false }, { certops_paused: false }, { no_jobs: false }, { no_enrollments: false }, { revision: "5" }]) {
+    row = { read_only: true, certops_paused: true, no_jobs: true, no_enrollments: true, revision: "3", ...change };
     await assert.rejects(fence.verifyIssuanceDisabled({ phase: "after", binding, signal }));
   }
 });

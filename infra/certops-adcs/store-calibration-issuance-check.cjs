@@ -4,7 +4,8 @@ const assert = require("node:assert/strict");
 const { beforeAbort, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 
 const SQL = `
-  SELECT certops_paused, certops_distribution_authorization_revision::text AS revision,
+  SELECT current_setting('transaction_read_only')::boolean AS read_only,
+    certops_paused, certops_distribution_authorization_revision::text AS revision,
     NOT EXISTS (SELECT 1 FROM certificate_jobs WHERE workspace_id = workspaces.id) AS no_jobs,
     NOT EXISTS (SELECT 1 FROM certificate_enrollments WHERE workspace_id = workspaces.id) AS no_enrollments
   FROM workspaces WHERE id = $1
@@ -23,7 +24,8 @@ function createStoreCalibrationIssuanceCheck({ workspaceId, readOnlyPool, bindin
     assert.deepEqual(scope, binding);
     const { rows } = await beforeAbort(signal, () => readOnlyPool.query(SQL, [workspaceId]));
     assert.equal(rows.length, 1, "Original calibration workspace required");
-    const { certops_paused: paused, no_jobs: noJobs, no_enrollments: noEnrollments, revision } = rows[0];
+    const { read_only: readOnly, certops_paused: paused, no_jobs: noJobs, no_enrollments: noEnrollments, revision } = rows[0];
+    assert.equal(readOnly, true, "The calibration database connection must be read-only");
     assert.deepEqual({ paused, noJobs, noEnrollments }, { paused: true, noJobs: true, noEnrollments: true },
       "Calibration requires a paused, empty workspace on the original lab controller");
     assert.match(revision, /^(0|[1-9][0-9]*)$/);
