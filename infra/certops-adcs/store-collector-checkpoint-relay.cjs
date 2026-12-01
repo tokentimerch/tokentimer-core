@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { ChildProcess } = require("node:child_process");
 const { createHash, verify } = require("node:crypto");
 const { addAbortListener } = require("node:events");
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
@@ -10,10 +11,17 @@ const HASH = /^[a-f0-9]{64}$/;
 const ID = /^[a-f0-9]{32}$/;
 const FILETIME = /^[0-7][a-f0-9]{15}$/;
 const MAX_EVIDENCE_BYTES = 256 * 1024;
+const MAX_RETAINED_BYTES = Math.ceil(MAX_EVIDENCE_BYTES / 3) * 4 + 16384;
 const MAX_FRAME_BYTES = 16384;
 const DEADLINE_MS = 320;
 const sha256 = data => createHash("sha256").update(data).digest("hex");
 const wire = value => Buffer.from(JSON.stringify(value));
+
+function writeFrame(input, data) {
+  return new Promise((resolve, reject) => {
+    input.write(Buffer.concat([data, Buffer.from("\n")]), error => error ? reject(error) : resolve());
+  });
+}
 
 function readBytes(value, limit) {
   assert.ok(Buffer.isBuffer(value) && value.length > 0 && value.length <= limit, "Expected bounded original evidence bytes");
@@ -87,7 +95,7 @@ function createStoreCollectorCheckpointRelay({ binding, readers, custody, review
     "Reader, custody, and runtime review keys must be distinct");
 
   const revoke = new AbortController();
-  const live = AbortSignal.any([signal, revoke.signal, ...sources.map(source => source.lifetime)]);
+  const live = AbortSignal.any([signal, revoke.signal, AbortSignal.timeout(remaining), ...sources.map(source => source.lifetime)]);
   const leaseEnd = performance.now() + remaining;
   let originalHost, originalChallenge, pending = false, sequence = 0;
   let previous = sources.map(source => ({ retainedSha256: source.baselineSha256 }));
@@ -110,7 +118,7 @@ function createStoreCollectorCheckpointRelay({ binding, readers, custody, review
     const receiptId = await beforeAbort(active, () => writeAndFlush(Buffer.from(retained), { signal: active }));
     assert.match(receiptId, HASH);
     const record = await beforeAbort(active, () => readBack(receiptId, { signal: active }));
-    const bytes = readBytes(record.bytes, Math.ceil(MAX_EVIDENCE_BYTES / 3) * 4 + 16384);
+    const bytes = readBytes(record.bytes, MAX_RETAINED_BYTES);
     assert.ok(bytes.equals(retained), "Off-host readback returned changed bytes");
     assert.deepEqual(readSignedReview({ ...record.review, publicKey: custodyPEM }), {
       schema: "certops-adcs-store-cut-readback-v1", receiptId, retainedSha256,
@@ -120,7 +128,7 @@ function createStoreCollectorCheckpointRelay({ binding, readers, custody, review
       retainedSha256, lostRecords: 0, receiptId, evidenceSha256 };
   }
 
-  async function respond(request) {
+  async function respond(request, sendReply) {
     live.throwIfAborted();
     if (pending) {
       revoke.abort(new Error("Overlapping collector challenge"));
@@ -131,6 +139,10 @@ function createStoreCollectorCheckpointRelay({ binding, readers, custody, review
     const timer = setTimeout(() => timed.abort(new Error("Store evidence deadline elapsed")), DEADLINE_MS);
     const deadline = performance.now() + DEADLINE_MS;
     const active = AbortSignal.any([live, timed.signal]);
+    function requireCurrent() {
+      active.throwIfAborted();
+      assert.ok(Date.now() < binding.expiresUnixMs && performance.now() < Math.min(leaseEnd, deadline), "Signed Store response expired");
+    }
     try {
       const host = checkpointHost(request.host);
       const { challenge } = request;
@@ -148,16 +160,23 @@ function createStoreCollectorCheckpointRelay({ binding, readers, custody, review
       const payload = wire({ schema: "certops-adcs-store-observation-checkpoint-v1", binding, host, challenge, issuedUnixMs,
         sources: records.map(({ receiptId, evidenceSha256, ...record }) => ({ ...record, observedUnixMs: issuedUnixMs })) });
       const signature = await beforeAbort(active, () => signCheckpoint(Buffer.from(payload), { signal: active }));
-      active.throwIfAborted();
-      assert.ok(Date.now() < binding.expiresUnixMs && performance.now() < Math.min(leaseEnd, deadline), "Signed Store response expired");
+      requireCurrent();
       assert.ok(Buffer.isBuffer(signature) && signature.length === 64 && verify(null, payload, reviewerKey, signature),
         "Runtime signer differs from the protected reviewer");
+      const reply = { receipt: payload.toString("base64"), signature: signature.toString("base64") };
+      if (sendReply) {
+        await beforeAbort(active, () => {
+          requireCurrent();
+          return sendReply(reply);
+        });
+        requireCurrent();
+      }
       previous = records;
       originalHost = host;
       originalChallenge = challenge;
       sequence++;
       lastIssuedMs = issuedUnixMs;
-      return { receipt: payload.toString("base64"), signature: signature.toString("base64") };
+      return reply;
     } catch (error) {
       revoke.abort(error);
       throw error;
@@ -167,13 +186,13 @@ function createStoreCollectorCheckpointRelay({ binding, readers, custody, review
     }
   }
 
-  return { binding, respond, signal: live, close: () => revoke.abort(new Error("Original collector pipe closed")) };
+  return { binding, respond, signal: live, close: (reason = new Error("Original collector pipe closed")) => revoke.abort(reason) };
 }
 
 // Consume the signed native collector's bounded standard-output protocol and
 // return signed replies on its inherited input. On any error or source exit,
 // closing the pipe withdraws authorization from the installed service.
-async function runStoreCollectorCheckpointRelay({ output, input, relay }) {
+async function runStoreCollectorCheckpointRelay({ output, input, relay, onListening = () => {} }) {
   const { binding, signal } = relay;
   const dispose = addAbortListener(signal, () => {
     input.destroy();
@@ -196,10 +215,9 @@ async function runStoreCollectorCheckpointRelay({ output, input, relay }) {
         if (!listening) {
           assert.deepEqual(frame, { type: "listening", observationRunId: binding.observationRunId, captureId: binding.captureId });
           listening = true;
+          onListening();
         } else {
-          const response = await relay.respond(frame);
-          await beforeAbort(signal, () => new Promise((resolve, reject) =>
-            input.write(wire(response).toString() + "\n", error => error ? reject(error) : resolve())));
+          await relay.respond(frame, response => writeFrame(input, wire(response)));
           replies++;
         }
       }
@@ -207,6 +225,9 @@ async function runStoreCollectorCheckpointRelay({ output, input, relay }) {
     }
     assert.ok(replies > 0 && remaining.length === 0, "Native collector closed before a verified challenge or complete frame");
     signal.throwIfAborted();
+  } catch (error) {
+    relay.close(error);
+    throw error;
   } finally {
     dispose[Symbol.dispose]();
     relay.close();
@@ -215,4 +236,63 @@ async function runStoreCollectorCheckpointRelay({ output, input, relay }) {
   }
 }
 
-module.exports = { createStoreCollectorCheckpointRelay, runStoreCollectorCheckpointRelay };
+// The protected launcher owns the reviewed LocalSystem executable. It must
+// wait for readiness and check the live signal before enabling the stopped,
+// disabled SCM service.
+// Closing this session withdraws observation. Service/descendant drainage
+// still needs the original process handles and the independent ETW readback.
+function armStoreCollectorCheckpointRelay({ launchCollector, selection, relayOptions }) {
+  assert.equal(typeof launchCollector, "function");
+  const { binding, readers, reviewerPublicKey } = relayOptions;
+  const { collector, archiveSha256, observationRunId } = selection;
+  assert.deepEqual(collector?.binding, binding);
+  assert.equal(archiveSha256, binding.archiveSha256);
+  assert.equal(observationRunId, binding.observationRunId);
+  assert.deepEqual(collector.sourceBaselines,
+    Object.fromEntries(SOURCES.map(source => [source, readers[source].baselineSha256])));
+  const reviewer = readReviewKey(reviewerPublicKey).export({ type: "spki", format: "der" });
+  assert.ok(readReviewKey(collector.reviewerPublicKey).export({ type: "spki", format: "der" }).equals(reviewer));
+  assert.equal(collector.reviewerSpkiSha256, sha256(reviewer));
+  const frame = wire(selection);
+  assert.ok(frame.length > 0 && frame.length < MAX_FRAME_BYTES, "Collector selection exceeds its bound");
+
+  const relay = createStoreCollectorCheckpointRelay(relayOptions);
+  relay.signal.throwIfAborted();
+  const child = launchCollector();
+  assert.ok(child instanceof ChildProcess, "Original owned Store collector process required");
+  const readiness = Promise.withResolvers();
+  const exited = Promise.withResolvers();
+  const stop = addAbortListener(relay.signal, () => {
+    if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
+  });
+  child.once("exit", () => relay.close(new Error("Original Store collector exited")));
+  child.once("close", (code, signal) => {
+    stop[Symbol.dispose]();
+    relay.close(new Error("Original Store collector streams closed"));
+    exited.resolve({ code, signal });
+  });
+  for (const peer of [child, child.stdin, child.stdout]) {
+    peer?.on("error", error => relay.close(error));
+  }
+  const finished = (async () => {
+    try {
+      assert.ok(child.stdin && child.stdout && child.exitCode === null && child.signalCode === null,
+        "Live Store collector with owned pipes required");
+      await beforeAbort(relay.signal, () => writeFrame(child.stdin, frame));
+      await runStoreCollectorCheckpointRelay({
+        input: child.stdin, output: child.stdout, relay, onListening: () => readiness.resolve(relay.binding),
+      });
+      relay.signal.throwIfAborted();
+    } catch (error) {
+      relay.close(error);
+      readiness.reject(relay.signal.reason);
+      throw relay.signal.reason;
+    }
+  })();
+  void readiness.promise.catch(() => {});
+  void finished.catch(() => {});
+  return { signal: relay.signal, ready: readiness.promise, finished, exited: exited.promise, close: relay.close };
+}
+
+module.exports = { createStoreCollectorCheckpointRelay, runStoreCollectorCheckpointRelay, armStoreCollectorCheckpointRelay,
+  normalizeBinding, MAX_RETAINED_BYTES };

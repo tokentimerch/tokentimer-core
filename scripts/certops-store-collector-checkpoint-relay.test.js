@@ -2,10 +2,11 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createHash, generateKeyPairSync, sign, verify } = require("node:crypto");
+const { spawn } = require("node:child_process");
+const { createHash, createPublicKey, generateKeyPairSync, sign, verify } = require("node:crypto");
 const { Readable, Writable } = require("node:stream");
 const { setTimeout: pause } = require("node:timers/promises");
-const { createStoreCollectorCheckpointRelay, runStoreCollectorCheckpointRelay } =
+const { armStoreCollectorCheckpointRelay, createStoreCollectorCheckpointRelay, runStoreCollectorCheckpointRelay } =
   require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -149,5 +150,90 @@ test("a listening message alone cannot complete the pipe or be reused", async ()
   const output = Readable.from([Buffer.concat([json(listening), Buffer.from("\n")])]);
   const input = new Writable({ write() { assert.fail("unverified response sent"); } });
   await assert.rejects(runStoreCollectorCheckpointRelay({ input, output, relay }), /verified challenge/);
-  await assert.rejects(relay.respond(request("after EOF")), /pipe closed/);
+  await assert.rejects(relay.respond(request("after EOF")), /verified challenge/);
+});
+
+test("a stalled collector write consumes the same checkpoint deadline and permanently revokes observation", async () => {
+  const { options, binding, request } = fixture();
+  const relay = createStoreCollectorCheckpointRelay(options);
+  const output = Readable.from([
+    wireLine({ type: "listening", observationRunId: binding.observationRunId, captureId: binding.captureId }),
+    wireLine(request("stalled write")),
+  ]);
+  const input = new Writable({ write() {} });
+  await assert.rejects(runStoreCollectorCheckpointRelay({ input, output, relay }), /deadline/);
+  assert.equal(input.destroyed, true);
+  await assert.rejects(relay.respond(request("after stalled write")), /deadline/);
+});
+
+const wireLine = value => Buffer.from(JSON.stringify(value) + "\n");
+
+function collectorSelection(options) {
+  const { binding, reviewerPublicKey } = options;
+  const key = createPublicKey(reviewerPublicKey).export({ type: "spki", format: "der" });
+  return { archiveSha256: binding.archiveSha256, observationRunId: binding.observationRunId, collector: {
+    binding, reviewerPublicKey, reviewerSpkiSha256: hash(key),
+    sourceBaselines: Object.fromEntries(roles.map(source => [source, options.readers[source].baselineSha256])),
+  } };
+}
+
+test("refuses changed media, source baselines and reviewer pins before launching the collector", () => {
+  const { options } = fixture();
+  const original = collectorSelection(options);
+  const launchCollector = () => assert.fail("collector must remain stopped");
+  for (const selection of [
+    { ...original, archiveSha256: hash("other archive") },
+    { ...original, collector: { ...original.collector, reviewerSpkiSha256: hash("other reviewer") } },
+    { ...original, collector: { ...original.collector,
+      sourceBaselines: { ...original.collector.sourceBaselines, etw: hash("other baseline") } } },
+  ]) {
+    assert.throws(() => armStoreCollectorCheckpointRelay({ launchCollector, relayOptions: options, selection }),
+      { code: "ERR_ASSERTION" });
+  }
+});
+
+test("arms on the owned collector's exact pipe frame and terminates that process on idle reader loss", { timeout: 5000 }, async t => {
+  const { options, binding, lifetimes, events } = fixture();
+  const selection = collectorSelection(options);
+  let child;
+  const session = armStoreCollectorCheckpointRelay({
+    selection, relayOptions: options,
+    launchCollector() {
+      child = spawn(process.execPath, ["-e", `
+        const { createInterface } = require("node:readline");
+        createInterface({ input: process.stdin }).once("line", line => {
+          if (line !== process.argv[1]) process.exit(2);
+          const { observationRunId, captureId } = JSON.parse(line).collector.binding;
+          process.stdout.write(JSON.stringify({ type: "listening", observationRunId, captureId }) + "\\n");
+        });
+        setInterval(() => {}, 1000);
+      `, JSON.stringify(selection)], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+      return child;
+    },
+  });
+  t.after(() => session.close());
+  assert.deepEqual(await session.ready, binding);
+  assert.equal(session.signal.aborted, false);
+  assert.equal(child.exitCode, null);
+  assert.equal(child.signalCode, null);
+  assert.deepEqual(events, []);
+  const loss = new Error("Original native reader ended while the collector was idle");
+  lifetimes.get("security").abort(loss);
+  await assert.rejects(session.finished, error => error === loss);
+  const exit = await session.exited;
+  assert.ok(exit.code !== null || exit.signal !== null, "Original owned collector exit must be observed");
+  assert.deepEqual(events, []);
+});
+
+test("a collector exit before arming rejects readiness", { timeout: 5000 }, async () => {
+  const { options } = fixture();
+  const session = armStoreCollectorCheckpointRelay({
+    relayOptions: options,
+    selection: collectorSelection(options),
+    launchCollector: () => spawn(process.execPath, ["-e", "process.exit(2)"],
+      { stdio: ["pipe", "pipe", "ignore"], windowsHide: true }),
+  });
+  await assert.rejects(session.ready);
+  await assert.rejects(session.finished);
+  assert.deepEqual(await session.exited, { code: 2, signal: null });
 });
