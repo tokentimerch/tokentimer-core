@@ -8,7 +8,7 @@ const { verifyNativeReview } = require("./store-native-proof-review.cjs");
 const { verifyCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive } = require("./store-collector-review.cjs");
 const { verifyCollectorCalibration, verifyCollectorTrialReview } = require("./store-collector-native-review.cjs");
 const { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia } = require("./store-calibration-admission.cjs");
-const { readGitHubMetadata, verifyMediaPreflight } = require("../../scripts/certops-adcs-store-media-preflight.js");
+const { readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight } = require("../../scripts/certops-adcs-store-media-preflight.js");
 
 const REPOSITORY = "tokentimerch/tokentimer-core";
 const REF = "refs/heads/main";
@@ -246,6 +246,7 @@ function readCalibrationTransfer(value) {
 async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "standard") {
   const context = readContext(env, workflow, mode);
   const transfer = mode === "calibration-transfer" ? readCalibrationTransfer(env.STORE_CALIBRATION_TRANSFER_BUNDLE) : null;
+  if (transfer) publicCalibrationCustodyBase64(transfer.custodyReceipt, context.custodyDigest);
   const read = async route => {
     const response = await fetch("https://api.github.com/repos/" + REPOSITORY + route, {
       redirect: "error", signal: AbortSignal.timeout(30000),

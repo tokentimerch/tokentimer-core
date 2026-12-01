@@ -135,7 +135,11 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
     "-ExpiresAt", permit.expiresAt];
   // The stock launcher owns its installation transaction. The prepared
   // service stays disabled if the original observation lease is lost.
-  await runFile("pwsh.exe", args, { windowsHide: true, maxBuffer: 256 * 1024 });
+  try {
+    await runFile("pwsh.exe", args, { windowsHide: true, maxBuffer: 256 * 1024 });
+  } catch {
+    throw new Error("The official launcher could not finish protected Store preparation");
+  }
   lifetime.throwIfAborted();
   const calibration = await calibrateProtectedInstalledStoreService({
     ...runtime, relayOptions: { ...relayOptions, signal: AbortSignal.any([relayOptions.signal, lifetime]) },

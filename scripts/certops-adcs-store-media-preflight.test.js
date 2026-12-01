@@ -7,7 +7,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { readGitHubMetadata, verifyMediaPreflight, verifyStagedMedia } = require("./certops-adcs-store-media-preflight");
+const { readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight,
+  verifyStagedMedia } = require("./certops-adcs-store-media-preflight");
 
 const candidate = "a".repeat(40);
 const workflow = "b".repeat(40);
@@ -80,6 +81,20 @@ function fixture({ launcherWorkflow = workflow } = {}) {
   }
   return { verify, receipt, responses };
 }
+
+test("exports only the exact public custody metadata and refuses duplicate or private fields", () => {
+  const { receipt } = fixture();
+  const approvedHash = raw => createHash("sha256").update(raw).digest("hex");
+  const raw = Buffer.from(JSON.stringify(receipt, null, 2) + "\n");
+  assert.equal(publicCalibrationCustodyBase64(raw, approvedHash(raw), now), raw.toString("base64"));
+  const extra = Buffer.from(JSON.stringify({ ...receipt, privateNote: "private fixture value" }));
+  const duplicate = Buffer.from('{"channel":"private fixture value",' + JSON.stringify(receipt).slice(1));
+  for (const unsuitable of [extra, duplicate]) {
+    assert.throws(() => publicCalibrationCustodyBase64(unsuitable, approvedHash(unsuitable), now),
+      { message: "The approved custody receipt is unsafe for public calibration dispatch" });
+  }
+  assert.throws(() => publicCalibrationCustodyBase64(raw, "0".repeat(64), now), /unsafe for public/);
+});
 
 test("independently verifies exact protected package and launcher coordinates as metadata only", () => {
   const { verify, receipt } = fixture();
