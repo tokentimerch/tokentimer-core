@@ -5,6 +5,8 @@ const { createHash } = require("node:crypto");
 const artifactZip = require("../../scripts/certops-artifact-zip.cjs");
 const { controllerPin } = require("./store-noiis-controller-source.cjs");
 const { verifyNativeReview } = require("./store-native-proof-review.cjs");
+const { verifyCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive } = require("./store-collector-review.cjs");
+const { verifyCollectorCalibration, verifyCollectorTrialReview } = require("./store-collector-native-review.cjs");
 
 const REPOSITORY = "tokentimerch/tokentimer-core";
 const REF = "refs/heads/main";
@@ -51,6 +53,11 @@ function readContext(env, workflow = WORKFLOW) {
     assert.equal(workflow, WORKFLOW, "Controller measurement-only media cannot prepare a receiver");
     assert.ok(!env.STORE_NATIVE_REVIEW_RECEIPT && !env.STORE_NATIVE_REVIEW_SIGNATURE,
       "Controller measurement-only media cannot verify native evidence");
+  }
+  if (env.STORE_COLLECTOR_REVIEW) {
+    assert.equal(workflow, WORKFLOW, "Collector submission review cannot prepare a receiver");
+    assert.ok(!env.STORE_NATIVE_REVIEW_RECEIPT && !env.STORE_NATIVE_REVIEW_SIGNATURE,
+      "Collector submission and native results require separate reviews");
   }
   return context;
 }
@@ -248,6 +255,32 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW) {
   ]);
   const registered = artifactZip.read(registrationZip);
   const prepared = verifyReceipts(registered, artifactZip.read(readinessZip), context, Date.now());
+  if (env.STORE_COLLECTOR_REVIEW) {
+    assert.ok(env.STORE_COLLECTOR_REVIEW.length <= 36000, "Collector review exceeds input limit");
+    const { calibration, trials, ...submission } = JSON.parse(env.STORE_COLLECTOR_REVIEW);
+    assert.deepEqual(Object.keys(submission).sort(), ["receiptBase64", "signatureBase64"]);
+    assert.ok(trials === undefined || calibration !== undefined, "Trial review requires a collector calibration");
+    const collectorPublicKey = env.STORE_COLLECTOR_REVIEW_PUBLIC_KEY;
+    const nativePublicKey = env.STORE_NATIVE_REVIEW_PUBLIC_KEY;
+    const collector = verifyCollectorSubmission({ ...submission, prepared, publicKey: collectorPublicKey });
+    const [artifact, run] = await Promise.all([
+      read("/actions/artifacts/" + collector.artifactId),
+      read(`/actions/runs/${collector.runId}/attempts/${collector.runAttempt}`),
+      readCommit(collector.signingWorkflowCommit),
+    ]);
+    verifyCollectorArtifact(artifact, run, collector, context.repoId);
+    const zip = await artifactZip.download(REPOSITORY, collector.artifactId, artifact, env.GH_TOKEN);
+    verifyCollectorArchive(artifactZip.read(zip), collector);
+    assert.ok(Date.now() < Date.parse(prepared.expiresAt), "Collector review lease elapsed");
+    if (calibration === undefined) return { ...prepared, collectorVerification: "submission" };
+
+    const verifiedCalibration = verifyCollectorCalibration({ envelope: calibration, submission, collector,
+      collectorPublicKey, nativePublicKey, workflowCommit: context.workflowSha, expiresAt: prepared.expiresAt });
+    if (trials === undefined) return { ...prepared, collectorVerification: "calibration" };
+
+    verifyCollectorTrialReview({ envelope: trials, calibration: verifiedCalibration, nativePublicKey });
+    return { ...prepared, collectorVerification: "trials" };
+  }
   return workflow === RECEIVER_WORKFLOW
     ? { prepared, registration: parse(registered.get("store-noiis-registration.json")) }
     : prepared;
@@ -268,6 +301,16 @@ if (require.main === module) {
         process.exitCode = 1;
         return;
       }
+    }
+    if (proof.collectorVerification) {
+      console.log("Verified the signed collector submission and exact archived bytes for read-only review.");
+    }
+    if (proof.collectorVerification === "calibration" || proof.collectorVerification === "trials") {
+      console.log("Verified signed independent observation-loss calibration for the exact collector and lease.");
+    }
+    if (proof.collectorVerification === "trials") {
+      console.log("Verified the separately retained post-acceptance recovery evidence summary.");
+      console.log("Verified the separately retained post-commit replay evidence summary.");
     }
     console.log(receiver ? JSON.stringify(proof) :
       "Verified the signed workflow inputs and exact protected no-IIS preparation artifacts.");

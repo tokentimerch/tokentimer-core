@@ -2,14 +2,18 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createHash } = require("node:crypto");
-const { readFileSync } = require("node:fs");
+const { createHash, generateKeyPairSync, sign } = require("node:crypto");
+const { execFileSync } = require("node:child_process");
+const { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
 const { createRequire } = require("node:module");
 const { join } = require("node:path");
 const { download } = require("./certops-artifact-zip.cjs");
 const { validateWorkflow } = require("./certops-workflow-security");
-const { readContext, assertVerifiedCommit, verifyRun, verifyArtifact, verifyReceipts } =
+const { readContext, assertVerifiedCommit, verifyRun, verifyArtifact, verifyReceipts, verifyInputs } =
   require("../infra/certops-adcs/store-noiis-qualification-inputs.cjs");
+const { verifyCollectorSubmission } = require("../infra/certops-adcs/store-collector-review.cjs");
+const { main: collectorSubmission } = require("./certops-store-collector-submission");
 
 const now = Date.parse("2026-10-01T11:00:00Z");
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -48,6 +52,7 @@ test("the preflight passes the repository workflow guard with read-only permissi
     value => { value.jobs.verify.if = "always()"; },
     value => { value.jobs.verify.permissions["id-token"] = "write"; },
     value => { value.jobs.verify.steps[2].env.STORE_NATIVE_REVIEW_PUBLIC_KEY = "${{ inputs.native_review_receipt }}"; },
+    value => { value.jobs.verify.steps[2].env.STORE_COLLECTOR_REVIEW_PUBLIC_KEY = "${{ inputs.collector_review }}"; },
     value => { value.jobs.verify.steps[0].with.ref = "${{ inputs.media_source_sha }}"; },
     value => { value.jobs.verify.steps[2]["continue-on-error"] = true; },
   ]) {
@@ -84,8 +89,8 @@ function preparation({ registration = {}, readiness = {}, member = {} } = {}, fi
   ];
 }
 
-test("intake accepts only the exact protected main dispatch and reviewed source inputs", () => {
-  const env = {
+function workflowEnv(input = context) {
+  return {
     GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "tokentimerch/tokentimer-core", GITHUB_REPOSITORY_ID: "20",
     GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/main", GITHUB_RUN_ID: "199",
     GITHUB_WORKFLOW_REF: "tokentimerch/tokentimer-core/.github/workflows/certops-adcs-store-qualification-preflight.yml@refs/heads/main",
@@ -93,8 +98,12 @@ test("intake accepts only the exact protected main dispatch and reviewed source 
     STORE_REVIEWED_WORKFLOW_SHA: context.workflowSha, STORE_PREPARE_WORKFLOW_SHA: context.prepareSha,
     STORE_PREPARE_RUN_ID: context.runId, STORE_PREPARE_ATTEMPT: context.attempt,
     STORE_REGISTRATION_ARTIFACT_ID: context.registrationId, STORE_PREPARATION_ARTIFACT_ID: context.preparationId,
-    STORE_MEDIA_SOURCE: context.mediaSource, STORE_MEDIA_RECEIPT_SHA: context.custodyDigest,
+    STORE_MEDIA_SOURCE: input.mediaSource, STORE_MEDIA_RECEIPT_SHA: input.custodyDigest,
   };
+}
+
+test("intake accepts only the exact protected main dispatch and reviewed source inputs", () => {
+  const env = workflowEnv();
   assert.deepEqual(readContext(env), context);
   const receiver = ".github/workflows/certops-adcs-store-private-receiver.yml";
   assert.throws(() => readContext(env, receiver));
@@ -103,6 +112,10 @@ test("intake accepts only the exact protected main dispatch and reviewed source 
   assert.deepEqual(readContext(receiverEnv, receiver), context);
   const measurement = { ...env, STORE_MEDIA_SOURCE: checkpoint };
   assert.equal(readContext(measurement).mediaSource, checkpoint);
+  assert.equal(readContext({ ...measurement, STORE_COLLECTOR_REVIEW: "fixture" }).mediaSource, checkpoint);
+  assert.throws(() => readContext({ ...env, STORE_COLLECTOR_REVIEW: "fixture", STORE_NATIVE_REVIEW_SIGNATURE: "fixture" }),
+    /separate reviews/);
+  assert.throws(() => readContext({ ...receiverEnv, STORE_COLLECTOR_REVIEW: "fixture" }, receiver), /cannot prepare a receiver/);
   assert.throws(() => readContext({ ...env, STORE_MEDIA_SOURCE: superseded }), /Superseded checkpoint source is not admitted/);
   assert.throws(() => readContext({ ...receiverEnv, STORE_MEDIA_SOURCE: superseded }, receiver),
     /Superseded checkpoint source is not admitted/);
@@ -260,17 +273,21 @@ test("exact candidate requires bound recovery controller proof; legacy receipts 
   assert.doesNotThrow(() => verifyReceipts(...preparation(), context, now));
 });
 
-test("checkpoint measurement binds the running API identity, lease and media with a clean member", () => {
-  const exact = { ...context, mediaSource: checkpoint };
-  const controller = {
+const checkpointContext = { ...context, mediaSource: checkpoint };
+const checkpointReadiness = {
+  status: "store-noiis-recovery-infrastructure-prepared",
+  controllerTlsCertificateSha256: "f".repeat(64), stages: recoverySteps,
+  controller: {
     schema: "certops-adcs-store-controller-v2", sourceCommit: checkpoint,
     apiTree: "c998cf11a7f3a520a77808e9b87f820c338410b2", packagesTree: "493a77a828c2d14f38f15a764f8dd5437a7e1e04",
     apiContainerId: "b".repeat(64), apiImageId: "sha256:" + "a".repeat(64),
-  };
-  const readiness = {
-    status: "store-noiis-recovery-infrastructure-prepared",
-    controllerTlsCertificateSha256: "f".repeat(64), stages: recoverySteps, controller,
-  };
+  },
+};
+
+test("checkpoint measurement binds the running API identity, lease and media with a clean member", () => {
+  const exact = checkpointContext;
+  const readiness = checkpointReadiness;
+  const { controller } = readiness;
   const proof = verifyReceipts(...preparation({ readiness }, exact), exact, now);
   assert.equal(proof.scope, "store-preparation-inputs-only");
   assert.deepEqual(proof.controller, controller);
@@ -294,6 +311,160 @@ test("checkpoint measurement binds the running API identity, lease and media wit
   assert.throws(() => verifyReceipts(...preparation({ readiness, member: { agentServiceAbsent: false } }, exact), exact, now));
   assert.throws(() => verifyReceipts(...preparation({ readiness }, exact), exact, Date.parse("2026-10-01T15:00:00Z")));
   assert.throws(() => verifyReceipts(...preparation({ readiness }), context, now), /unsupported for this media/);
+});
+
+function zipFixture(files) {
+  const script = [
+    "import base64,io,json,sys,zipfile",
+    "archive = io.BytesIO()",
+    "with zipfile.ZipFile(archive, 'w') as package:",
+    "    for name,data in json.load(sys.stdin).items():",
+    "        package.writestr(name, base64.b64decode(data))",
+    "sys.stdout.buffer.write(archive.getvalue())",
+  ].join("\n");
+  const input = JSON.stringify(Object.fromEntries([...files].map(([name, bytes]) => [name, bytes.toString("base64")])));
+  return execFileSync(process.platform === "win32" ? "python" : "python3", ["-c", script], { input, timeout: 10000 });
+}
+
+test("collector custodian can prepare, fingerprint and package the exact signed bytes without exposing private inputs", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "store-collector-submission-"));
+  const paths = [];
+  t.after(() => {
+    for (const file of paths) unlinkSync(file);
+    rmdirSync(directory);
+  });
+  const write = (name, bytes) => {
+    const file = join(directory, name);
+    writeFileSync(file, bytes);
+    paths.push(file);
+    return file;
+  };
+  const [registration, readiness] = preparation({ readiness: checkpointReadiness }, checkpointContext);
+  const registrationZip = zipFixture(registration);
+  const preparationZip = zipFixture(readiness);
+  const binary = Buffer.from("MZ software fixture");
+  const publisherLeafSha256 = "a".repeat(64);
+  const archive = zipFixture(new Map([["store-collector.exe", binary], ["authenticode.json", json({
+    publisher: "Software fixture", publisherSha256: publisherLeafSha256, sha256: hash(binary),
+    timestamp: "2026-10-01T10:30:00.0000000Z", timestampSignerSha256: "b".repeat(64),
+  })]]));
+  const coordinates = {
+    context: checkpointContext,
+    registrationZipSha256: hash(registrationZip),
+    preparationZipSha256: hash(preparationZip),
+    build: {
+      sourceCommit: "4".repeat(40), signingWorkflowCommit: "4".repeat(40),
+      runId: "30", runAttempt: "2", artifactId: "40", artifactZipSha256: hash(archive), publisherLeafSha256,
+    },
+  };
+  const procedure = Buffer.from("Private fixture procedure should appear only as a digest.");
+  const args = ["prepare", write("coordinates.json", json(coordinates)), write("registration.zip", registrationZip),
+    write("preparation.zip", preparationZip), write("collector.zip", archive), write("procedure.txt", procedure)];
+  const prepared = verifyReceipts(registration, readiness, checkpointContext, now);
+  const receipt = collectorSubmission(args, now);
+  assert.ok(Buffer.isBuffer(receipt));
+  assert.equal(receipt.includes(procedure), false);
+  assert.equal(receipt.includes(prepared.memberVmId), false);
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pem = publicKey.export({ format: "pem", type: "spki" });
+  const pemFile = write("custodian.pem", pem);
+  const expectedKey = hash(publicKey.export({ format: "der", type: "spki" }));
+  assert.deepEqual(collectorSubmission(["key", pemFile]), { algorithm: "Ed25519", spkiSha256: expectedKey });
+  assert.throws(() => collectorSubmission(["key", write("invalid.pem", "not a public key")]));
+  const offlineSignature = write("custodian.bin", sign(null, receipt, privateKey));
+  const submit = ["package", write("receipt.json", receipt), offlineSignature, pemFile, expectedKey];
+  const input = collectorSubmission(submit);
+  assert.ok(Buffer.from(input.receiptBase64, "base64").equals(receipt));
+  const approved = verifyCollectorSubmission({ ...input, publicKey: pem, prepared, now });
+  assert.equal(approved.procedureSha256, hash(procedure));
+  assert.equal(approved.binarySha256, hash(binary));
+
+  await t.test("protected preflight verifies the archive and refuses a trial review without its calibration", async t => {
+    const prepareRun = {
+      id: 100, path: ".github/workflows/certops-adcs-store-noiis-prepare.yml", event: "workflow_dispatch",
+      head_branch: "main", head_sha: context.prepareSha, run_attempt: 2, repository: { id: 20 },
+      head_repository: { id: 20 }, status: "completed", conclusion: "success",
+    };
+    const collectorRun = { ...prepareRun, id: 30, head_sha: approved.signingWorkflowCommit,
+      path: ".github/workflows/windows-store-collector-signing.yml",
+      run_started_at: "2026-10-01T10:30:00Z", updated_at: "2026-10-01T10:45:00Z" };
+    const jobs = ["register", "verify", "prepare"].map(name => ({ name, run_id: 100, run_attempt: 2,
+      head_sha: context.prepareSha, status: "completed", conclusion: "success" }));
+    const metadata = new Map([
+      ["/actions/runs/100", prepareRun], ["/actions/runs/30/attempts/2", collectorRun],
+      ["/actions/runs/100/attempts/2/jobs?per_page=100", { total_count: 3, jobs }],
+    ]);
+    for (const sha of [context.workflowSha, context.prepareSha, checkpoint, approved.sourceCommit, approved.signingWorkflowCommit]) {
+      metadata.set(`/commits/${sha}`, { sha, commit: { verification: { verified: true } } });
+    }
+    const blobs = new Map();
+    for (const [id, name, bytes, run] of [
+      [300, "disposable-store-registration-100-2", registrationZip, prepareRun],
+      [400, "disposable-store-noiis-preparation-2", preparationZip, prepareRun],
+      [40, "certops-store-collector-signed-attempt-2", archive, collectorRun],
+    ]) {
+      metadata.set(`/actions/artifacts/${id}`, { id, name, size_in_bytes: bytes.length, expired: false,
+        expires_at: expires, created_at: "2026-10-01T10:40:00Z", digest: `sha256:${hash(bytes)}`,
+        workflow_run: { id: run.id, repository_id: 20, head_repository_id: 20, head_branch: "main", head_sha: run.head_sha } });
+      const blob = `https://fixture.blob.core.windows.net/private/${id}`;
+      blobs.set(blob, bytes);
+      metadata.set(`/actions/artifacts/${id}/zip`, blob);
+    }
+    t.mock.method(Date, "now", () => now + 1000);
+    t.mock.method(globalThis, "fetch", async url => {
+      if (url instanceof URL) {
+        assert.ok(blobs.has(url.href));
+        return new Response(blobs.get(url.href));
+      }
+      const resource = url.split("/repos/tokentimerch/tokentimer-core")[1];
+      assert.ok(metadata.has(resource));
+      const value = metadata.get(resource);
+      if (typeof value === "string") return new Response(null, { status: 302, headers: { location: value } });
+      return Response.json(value);
+    });
+
+    const nativeReviewer = generateKeyPairSync("ed25519");
+    const env = { ...workflowEnv(checkpointContext), STORE_COLLECTOR_REVIEW_PUBLIC_KEY: pem,
+      STORE_NATIVE_REVIEW_PUBLIC_KEY: nativeReviewer.publicKey.export({ format: "pem", type: "spki" }) };
+    const verify = review => verifyInputs({ ...env, STORE_COLLECTOR_REVIEW: JSON.stringify(review) });
+    assert.equal((await verify(input)).collectorVerification, "submission");
+    await assert.rejects(verify({ ...input, trials: {} }), /requires a collector calibration/);
+    await assert.rejects(verify({ ...input, calibration: input }), /Untrusted Store review/);
+    await assert.rejects(verify({ ...input, runNative: true }));
+
+    const observedCalibration = {
+      schema: "certops-adcs-store-collector-calibration-v1",
+      binding: { collectorSubmissionSha256: hash(receipt), runningCollectorSha256: hash(binary),
+        principalSid: "S-1-5-18", workflowCommit: context.workflowSha },
+      observation: { armedAt: "2026-10-01T11:00:00.000Z", lossDetectedAt: "2026-10-01T11:00:00.001Z",
+        drainedAt: "2026-10-01T11:00:00.002Z", readBackAt: "2026-10-01T11:00:00.003Z", continuousUntilLoss: true,
+        originalProcessesDrained: true, records: Object.fromEntries(
+          ["ca", "security", "etw", "runtime", "lossSignal", "processDrainage"].map(name => [name, hash(name)])) },
+    };
+    function signedCalibrationAt(reviewedAt) {
+      const bytes = json({ ...observedCalibration, reviewedAt });
+      return { receiptBase64: bytes.toString("base64"),
+        signatureBase64: sign(null, bytes, nativeReviewer.privateKey).toString("base64") };
+    }
+    await assert.rejects(verify({ ...input, calibration: signedCalibrationAt("2026-10-01T11:00:00.000Z") }),
+      /within the original lease/);
+    const calibration = signedCalibrationAt("2026-10-01T11:00:00.004Z");
+    assert.equal((await verify({ ...input, calibration })).collectorVerification, "calibration");
+    await assert.rejects(verify({ ...input, calibration, trials: input }), /Untrusted Store review/);
+  });
+
+  assert.throws(() => collectorSubmission([...submit.slice(0, -1), "0".repeat(64)]), /fingerprint differs/);
+  writeFileSync(submit[1], Buffer.concat([receipt, Buffer.from(" ")]));
+  assert.throws(() => collectorSubmission(submit), /Untrusted Store review/);
+  const tooMuch = json({ ...JSON.parse(receipt), procedure: "Private fixture procedure" });
+  writeFileSync(submit[1], tooMuch);
+  writeFileSync(offlineSignature, sign(null, tooMuch, privateKey));
+  assert.throws(() => collectorSubmission(submit));
+  assert.throws(() => collectorSubmission(args, Date.parse(expires)), /lease is unavailable/);
+  writeFileSync(args[4], Buffer.concat([archive, Buffer.from("changed")]));
+  assert.throws(() => collectorSubmission(args, now), /archive differs/);
+  writeFileSync(args[2], preparationZip);
+  assert.throws(() => collectorSubmission(args, now), /Exact preparation ZIP digest/);
 });
 
 test("refuses intake of a clean preparation receipt for the superseded source", () => {

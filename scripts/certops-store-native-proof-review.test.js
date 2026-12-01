@@ -4,6 +4,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const { verifyNativeReview } = require("../infra/certops-adcs/store-native-proof-review.cjs");
+const { verifyCollectorCalibration, verifyCollectorTrialReview } =
+  require("../infra/certops-adcs/store-collector-native-review.cjs");
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const digest = value => value.repeat(64);
@@ -68,6 +70,94 @@ function signed(receipt = summary()) {
     publicKey: publicKey.export({ format: "pem", type: "spki" }), prepared, now,
   };
 }
+
+function calibrationFixture() {
+  const collectorPublicKey = generateKeyPairSync("ed25519").publicKey.export({ format: "pem", type: "spki" });
+  const nativePublicKey = publicKey.export({ format: "pem", type: "spki" });
+  const submission = signed();
+  const collector = { binarySha256: digest("f"), observed: Date.parse("2026-11-29T05:00:00.000Z") };
+  const workflowCommit = "d".repeat(40);
+  const review = {
+    schema: "certops-adcs-store-collector-calibration-v1",
+    binding: {
+      collectorSubmissionSha256: createHash("sha256").update(Buffer.from(submission.receiptBase64, "base64")).digest("hex"),
+      runningCollectorSha256: collector.binarySha256,
+      principalSid: "S-1-5-18",
+      workflowCommit,
+    },
+    observation: {
+      armedAt: "2026-11-29T05:03:00.000Z", lossDetectedAt: "2026-11-29T05:04:00.000Z",
+      drainedAt: "2026-11-29T05:04:01.000Z", readBackAt: "2026-11-29T05:05:00.000Z",
+      continuousUntilLoss: true, originalProcessesDrained: true,
+      records: { ca: digest("a"), security: digest("b"), etw: digest("c"), runtime: digest("d"),
+        lossSignal: digest("e"), processDrainage: digest("f") },
+    },
+    reviewedAt: "2026-11-29T05:07:00.000Z",
+  };
+  return { review, input: { submission, collector, collectorPublicKey, nativePublicKey, workflowCommit,
+    expiresAt: prepared.expiresAt, now } };
+}
+
+function envelope(review) {
+  const { receiptBase64, signatureBase64 } = signed(review);
+  return { receiptBase64, signatureBase64 };
+}
+
+test("collector calibration requires an independent signed readback of the exact collector after submission", () => {
+  const { review, input } = calibrationFixture();
+  const signedCalibration = envelope(review);
+  const verified = verifyCollectorCalibration({ ...input, envelope: signedCalibration });
+  assert.equal(verified.reviewed, Date.parse(review.reviewedAt));
+  for (const overrides of [
+    { collectorPublicKey: input.nativePublicKey }, { nativePublicKey: input.collectorPublicKey },
+    { submission: signed(summary().postAcceptance) }, { workflowCommit: "a".repeat(40) },
+    { expiresAt: new Date(now).toISOString() }, { collector: { ...input.collector, binarySha256: digest("0") } },
+  ]) assert.throws(() => verifyCollectorCalibration({ ...input, envelope: signedCalibration, ...overrides }));
+  for (const mutate of [
+    value => { value.binding.principalSid = "S-1-5-19"; },
+    value => { value.observation.originalProcessesDrained = false; },
+    value => { value.observation.continuousUntilLoss = false; },
+    value => { value.observation.armedAt = "2026-11-29T04:59:00.000Z"; },
+    value => { value.observation.drainedAt = value.observation.lossDetectedAt; },
+    value => { value.observation.records.security = value.observation.records.ca; },
+    value => { delete value.observation.records.etw; },
+  ]) {
+    const changed = structuredClone(review);
+    mutate(changed);
+    assert.throws(() => verifyCollectorCalibration({ ...input, envelope: envelope(changed) }));
+  }
+});
+
+test("collector trial review requires both verdicts after calibration and a separately observed post-commit failure", () => {
+  const { review, input } = calibrationFixture();
+  const calibration = verifyCollectorCalibration({ ...input, envelope: envelope(review) });
+  const { installation, noIis, postAcceptance, replay } = summary();
+  const trials = {
+    schema: "certops-adcs-native-store-collector-review-v1", calibrationSha256: calibration.sha256,
+    reviewedAt: "2026-11-29T06:05:00.000Z", installation, noIis, postAcceptance, replay,
+    replayCheckpoint: { receiptSha256: digest("7"), attemptIdentitySha256: replay.committed.attemptIdentitySha256,
+      acknowledgementFailedAt: "2026-11-29T06:00:00.500Z" },
+  };
+  const verify = review => verifyCollectorTrialReview({ envelope: envelope(review), calibration,
+    nativePublicKey: input.nativePublicKey, now });
+  assert.doesNotThrow(() => verify(trials));
+  for (const mutate of [
+    value => { delete value.postAcceptance; }, value => { delete value.replay; },
+    value => { value.calibrationSha256 = digest("0"); },
+    value => { value.postAcceptance.observedAt = "2026-11-29T05:05:00.000Z"; },
+    value => { value.postAcceptance.observedAt = "2026-11-29T06:02:00.000Z"; },
+    value => { value.postAcceptance.recovered.namedKeyIdentitySha256 = digest("0"); },
+    value => { value.replay.resultDuplicate = false; },
+    value => { value.replay.resent.evidenceBatchSha256 = digest("0"); },
+    value => { value.replayCheckpoint.attemptIdentitySha256 = digest("0"); },
+    value => { value.replayCheckpoint.acknowledgementFailedAt = "2026-11-29T05:59:59.999Z"; },
+    value => { value.replayCheckpoint.acknowledgementFailedAt = value.replay.resent.observedAt; },
+  ]) {
+    const changed = structuredClone(trials);
+    mutate(changed);
+    assert.throws(() => verify(changed));
+  }
+});
 
 test("accepts both observations in a custodian-signed summary bound to the exact prepared candidate", () => {
   assert.doesNotThrow(() => verifyNativeReview(signed()));
