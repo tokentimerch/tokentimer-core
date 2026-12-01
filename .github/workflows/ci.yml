@@ -777,7 +777,7 @@ jobs:
         run: node scripts/select-release-upgrade-baseline.cjs
       - name: Save the Core upgrade baseline
         if: steps.prior_baseline.outputs.artifact-id == ''
-        uses: actions/upload-artifact@cf430e30ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: core-upgrade-baseline
           path: ${{ runner.temp }}/core-upgrade-baseline.json
