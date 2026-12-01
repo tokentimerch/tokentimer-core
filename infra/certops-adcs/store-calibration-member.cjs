@@ -11,7 +11,8 @@ const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const { readGitHubMetadata, verifyMediaPreflight, verifyStagedMedia, PROTECTED_PACKAGE } =
   require("../../scripts/certops-adcs-store-media-preflight.js");
-const { normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
+const { beforeAbort, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
+const { readReviewKey } = require("./store-native-proof-review.cjs");
 const { verifyCollectorSubmission } = require("./store-collector-review.cjs");
 const { verifyStoreCalibrationAdmission, verifyStoreCalibrationControllerBinding,
   verifyStoreCalibrationMedia } = require("./store-calibration-admission.cjs");
@@ -58,11 +59,37 @@ async function verifyController(apiOrigin, expected, certificatePem, signal) {
   }
 }
 
+// The protected supervisor owns the transaction and verifies rollback before
+// returning on expiry or cancellation. A transport timeout cannot kill or
+// silently abandon the original installer.
+async function prepareStoreCalibrationInstallation(supervisor, { command, args, binding, signal }) {
+  assert.equal(typeof supervisor?.prepareWithinLease, "function", "An admitted bounded installation supervisor is required");
+  assert.equal(typeof supervisor.cancelAndVerifyRollback, "function", "A verified installation rollback path is required");
+  signal.throwIfAborted();
+  const remaining = binding.expiresUnixMs - Date.now();
+  assert.ok(remaining > 0, "The installation lease elapsed");
+  const leaseSignal = AbortSignal.any([signal, AbortSignal.timeout(remaining)]);
+  const request = Object.freeze({ command, args: Object.freeze([...args]), binding });
+  try {
+    await beforeAbort(leaseSignal, () => supervisor.prepareWithinLease(request, { signal: leaseSignal }));
+    leaseSignal.throwIfAborted();
+    assert.ok(Date.now() < binding.expiresUnixMs, "The installation lease elapsed");
+  } catch {
+    try {
+      await supervisor.cancelAndVerifyRollback(request);
+    } catch {
+      throw new Error("Protected installation failed and original member rollback could not be verified");
+    }
+    throw new Error("The protected Store preparation failed and the supervisor verified rollback");
+  }
+}
+
 // Called by the reviewed Windows member runner. openNative owns actual
 // independently admitted readers and the role-specific locked Windows
 // executables. Its closure returns only handles for this original lease.
 async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission, collectorSubmission, keys,
-  custodyReceipt, mediaPaths, programPaths, controllerBinding, controllerCertificatePem, readOnlyPool, openNative, signal,
+  custodyReceipt, mediaPaths, programPaths, controllerBinding, controllerCertificatePem,
+  readIssuanceEvidence, issuancePublicKey, openNative, signal,
   readMediaMetadata = readGitHubMetadata }) {
   assert.equal(process.platform, "win32");
   assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
@@ -71,7 +98,8 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   const collector = verifyCollectorSubmission({ ...collectorSubmission, prepared, publicKey: keys.collector });
   const permit = verifyStoreCalibrationAdmission({ signed: admission, publicKey: keys.admission,
     otherReviewKeys: [keys.collector, keys.nativeResults], prepared, collector, collectorSubmission, workflowCommit });
-  const { apiOrigin, workspaceId } = verifyStoreCalibrationControllerBinding(permit, controllerBinding);
+  const controller = verifyStoreCalibrationControllerBinding(permit, controllerBinding);
+  const { apiOrigin, workspaceId } = controller;
   const expiresUnixMs = Date.parse(permit.expiresAt);
   const lifetime = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, expiresUnixMs - Date.now()))]);
   const binding = normalizeBinding({ archiveSha256: permit.media.archiveSha256,
@@ -88,7 +116,12 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   const staged = verifyStagedMedia(custodyReceipt, { ...mediaPaths, receiptSha256: prepared.custodyDigest });
   assert.equal(staged.packageSha256, binding.archiveSha256);
   assert.equal(staged.launcherSha256, permit.media.launcherSha256);
-  const issuance = createStoreCalibrationIssuanceCheck({ workspaceId, readOnlyPool, binding });
+  const issuanceAuthority = readReviewKey(issuancePublicKey);
+  assert.ok([keys.admission, keys.collector, keys.nativeResults].every(key => !issuanceAuthority.equals(readReviewKey(key))),
+    "The controller issuance proof requires a separate signing role");
+  const issuance = createStoreCalibrationIssuanceCheck({ workspaceId, binding,
+    databaseSha256: controller.databaseSha256, issuanceSignerSpkiSha256: controller.issuanceSignerSpkiSha256,
+    issuancePublicKey, readEvidence: readIssuanceEvidence });
   const programs = { collector: { binarySha256: collector.binarySha256,
     publisherLeafSha256: collector.publisherLeafSha256, sourceCommit: collector.sourceCommit }, ...permit.helpers };
   assert.equal(typeof openNative, "function", "Original protected native runtime is required before installation");
@@ -133,13 +166,8 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
     "-ManifestSha256", staged.cmsSha256, "-SbomSha256", staged.sbomSha256, "-PublisherLeafSha256", media.publisherLeafSha256,
     "-ApiOrigin", apiOrigin, "-WorkspaceId", workspaceId, "-ObservationRunId", binding.observationRunId,
     "-ExpiresAt", permit.expiresAt];
-  // The stock launcher owns its installation transaction. The prepared
-  // service stays disabled if the original observation lease is lost.
-  try {
-    await runFile("pwsh.exe", args, { windowsHide: true, maxBuffer: 256 * 1024 });
-  } catch {
-    throw new Error("The official launcher could not finish protected Store preparation");
-  }
+  await prepareStoreCalibrationInstallation(runtime.installationSupervisor,
+    { command: "pwsh.exe", args, binding, signal: lifetime });
   lifetime.throwIfAborted();
   const calibration = await calibrateProtectedInstalledStoreService({
     ...runtime, relayOptions: { ...relayOptions, signal: AbortSignal.any([relayOptions.signal, lifetime]) },
@@ -149,4 +177,4 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   return { calibration, admissionSha256: sha256(Buffer.from(admission.receiptBase64, "base64")) };
 }
 
-module.exports = { runAdmittedStoreCalibration };
+module.exports = { prepareStoreCalibrationInstallation, runAdmittedStoreCalibration };
