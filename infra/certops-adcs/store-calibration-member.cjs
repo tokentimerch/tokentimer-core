@@ -7,8 +7,6 @@ const { get } = require("node:http");
 const { isIP } = require("node:net");
 const path = require("node:path");
 const { connect } = require("node:tls");
-const { execFile } = require("node:child_process");
-const { promisify } = require("node:util");
 const { readGitHubMetadata, verifyMediaPreflight, verifyStagedMedia, PROTECTED_PACKAGE } =
   require("../../scripts/certops-adcs-store-media-preflight.js");
 const { beforeAbort, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
@@ -17,9 +15,9 @@ const { verifyCollectorSubmission } = require("./store-collector-review.cjs");
 const { verifyStoreCalibrationAdmission, verifyStoreCalibrationControllerBinding,
   verifyStoreCalibrationMedia } = require("./store-calibration-admission.cjs");
 const { createStoreCalibrationIssuanceCheck } = require("./store-calibration-issuance-check.cjs");
+const { holdStoreCalibrationPrograms } = require("./store-calibration-program-custody.cjs");
 const { calibrateProtectedInstalledStoreService } = require("./store-scm-controller.cjs");
 
-const runFile = promisify(execFile);
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
 function readMemberVmId(signal) {
@@ -84,11 +82,10 @@ async function prepareStoreCalibrationInstallation(supervisor, { command, args, 
   }
 }
 
-// Called by the reviewed Windows member runner. openNative owns actual
-// independently admitted readers and the role-specific locked Windows
-// executables. Its closure returns only handles for this original lease.
+// The member holds staged media and helpers. The reviewed native runtime
+// provides the original roles, independently admitted readers and installer supervisor.
 async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission, collectorSubmission, keys,
-  custodyReceipt, mediaPaths, programPaths, controllerBinding, controllerCertificatePem,
+  custodyReceipt, mediaPaths, programPaths, helperBuildReceiptPaths, controllerBinding, controllerCertificatePem,
   readIssuanceEvidence, issuancePublicKey, openNative, signal,
   readMediaMetadata = readGitHubMetadata }) {
   assert.equal(process.platform, "win32");
@@ -101,12 +98,12 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   const controller = verifyStoreCalibrationControllerBinding(permit, controllerBinding);
   const { apiOrigin, workspaceId } = controller;
   const expiresUnixMs = Date.parse(permit.expiresAt);
-  const lifetime = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, expiresUnixMs - Date.now()))]);
+  const lease = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, expiresUnixMs - Date.now()))]);
   const binding = normalizeBinding({ archiveSha256: permit.media.archiveSha256,
     collectorSha256: collector.binarySha256, preparationSha256: prepared.preparationDigest,
     observationRunId: permit.observationRunId, captureId: permit.captureId, expiresUnixMs });
-  assert.equal(await readMemberVmId(lifetime), prepared.memberVmId, "Calibration requires the original prepared VM");
-  await verifyController(apiOrigin, permit.preparation.controllerTlsCertificateSha256, controllerCertificatePem, lifetime);
+  assert.equal(await readMemberVmId(lease), prepared.memberVmId, "Calibration requires the original prepared VM");
+  await verifyController(apiOrigin, permit.preparation.controllerTlsCertificateSha256, controllerCertificatePem, lease);
   const media = verifyMediaPreflight(custodyReceipt, {
     receiptSha256: prepared.custodyDigest, expectedSource: prepared.mediaSource,
     expectedWorkflow: permit.media.packageWorkflowCommit, expectedLauncherWorkflow: permit.media.launcherWorkflowCommit,
@@ -122,26 +119,35 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   const issuance = createStoreCalibrationIssuanceCheck({ workspaceId, binding,
     databaseSha256: controller.databaseSha256, issuanceSignerSpkiSha256: controller.issuanceSignerSpkiSha256,
     issuancePublicKey, readEvidence: readIssuanceEvidence });
-  const programs = { collector: { binarySha256: collector.binarySha256,
-    publisherLeafSha256: collector.publisherLeafSha256, sourceCommit: collector.sourceCommit }, ...permit.helpers };
+  const programs = Object.freeze({
+    collector: Object.freeze({ binarySha256: collector.binarySha256,
+      publisherLeafSha256: collector.publisherLeafSha256, sourceCommit: collector.sourceCommit }),
+    processWitness: Object.freeze(permit.helpers.processWitness),
+    scmController: Object.freeze(permit.helpers.scmController),
+  });
   assert.equal(typeof openNative, "function", "Original protected native runtime is required before installation");
-  await issuance.beforeInstall({ signal: lifetime });
-  assert.deepEqual(Object.keys(programPaths).sort(), Object.keys(programs).sort());
-  await Promise.all(Object.entries(programs).map(([role, program]) => runFile("pwsh.exe", [
-    "-NoProfile", "-NonInteractive", "-File", path.join(__dirname, "verify-store-calibration-program.ps1"),
-    "-ProgramPath", programPaths[role], "-ProgramSha256", program.binarySha256, "-PublisherLeafSha256", program.publisherLeafSha256,
-  ], { signal: lifetime, windowsHide: true, maxBuffer: 32 * 1024 })));
+  await issuance.beforeInstall({ signal: lease });
+  await using programCustody = await holdStoreCalibrationPrograms({
+    programs, programPaths, helperBuildReceiptPaths, signal: lease,
+  });
+  const lifetime = AbortSignal.any([lease, programCustody.signal]);
   lifetime.throwIfAborted();
-  const runtime = await openNative({ binding, programs, programPaths, lossSource: permit.lossSource, signal: lifetime });
+  const runtime = await openNative({ binding, programs, programPaths: programCustody.programPaths,
+    lossSource: permit.lossSource, signal: lifetime });
   assert.equal(typeof runtime.release, "function", "Native role lifetimes need an owned release operation");
   await using ownedRuntime = { [Symbol.asyncDispose]: () => runtime.release() };
   lifetime.throwIfAborted();
-  assert.deepEqual(runtime.verifiedPrograms, programs, "Native roles must use independently verified exact programs");
-  assert.deepEqual(runtime.programPaths, programPaths, "Native roles must retain the selected staged files");
+  assert.deepEqual(runtime.verifiedPrograms, programs, "Native roles must use the admitted programs");
+  assert.deepEqual(runtime.programPaths, programCustody.programPaths, "Native roles must use the held staged paths");
   const { launchCollector, launchWitness, launchScmController, interruptOriginalReader } = runtime;
   for (const launch of [launchCollector, launchWitness, launchScmController, interruptOriginalReader]) {
     assert.equal(typeof launch, "function", "Original native launch and loss operations are required");
   }
+  const whileHeld = launch => () => {
+    lifetime.throwIfAborted();
+    programCustody.assertHeld();
+    return launch();
+  };
   const { selection, relayOptions } = runtime;
   assert.deepEqual(relayOptions.binding, binding);
   assert.ok(relayOptions.signal instanceof AbortSignal && runtime.scmSignal instanceof AbortSignal);
@@ -170,10 +176,13 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
     { command: "pwsh.exe", args, binding, signal: lifetime });
   lifetime.throwIfAborted();
   const calibration = await calibrateProtectedInstalledStoreService({
-    ...runtime, relayOptions: { ...relayOptions, signal: AbortSignal.any([relayOptions.signal, lifetime]) },
+    ...runtime, launchCollector: whileHeld(launchCollector), launchWitness: whileHeld(launchWitness),
+    launchScmController: whileHeld(launchScmController),
+    relayOptions: { ...relayOptions, signal: AbortSignal.any([relayOptions.signal, lifetime]) },
     scmSignal: AbortSignal.any([runtime.scmSignal, lifetime]), lossSource: permit.lossSource,
     verifyIssuanceDisabled: issuance.verifyIssuanceDisabled,
   });
+  lifetime.throwIfAborted();
   return { calibration, admissionSha256: sha256(Buffer.from(admission.receiptBase64, "base64")) };
 }
 
