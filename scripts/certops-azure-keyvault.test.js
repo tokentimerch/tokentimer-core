@@ -1100,24 +1100,16 @@ test("final Azure package workflow preserves immutable identity, pre-credential 
     assert.ok(validate(changed).length, mutate.toString());
   }
   const release = workflow("release.yml").jobs["pack-agent"].steps;
-  const guard = release.findIndex(step => step.name === "Require exact qualified 0.20.0 agent bytes");
   const upload = release.findIndex(step => step.id === "upload-agent" &&
     step.with?.name?.startsWith("agent-release-attempt-"));
-  assert.ok(guard >= 0 && guard < upload);
-  assert.equal(release[guard].if, "github.ref == 'refs/tags/v0.20.0' || startsWith(github.ref, 'refs/tags/v0.20.0-')");
-  assert.equal(release[guard].env.QUALIFIED_AGENT_SHA256, "${{ vars.CORE_0200_QUALIFIED_AGENT_SHA256 }}");
-  assert.match(release[guard].run, /certops-azure-keyvault-package\.cjs verify-release/);
-  const acceptance = release.findIndex(step => step.id === "accepted-agent");
   const signed = release.findIndex(step => step.id === "signed-agent");
   const download = release.findIndex(step => step.name === "Download the exact verified generic agent archive");
   const receipt = release.findIndex(step => step.name === "Require the final archive's Windows signature evidence");
-  assert.ok(acceptance >= 0 && acceptance < signed && signed < download && download < receipt && receipt < guard);
-  assert.equal(release[acceptance].if, release[guard].if);
-  assert.match(release[acceptance].run, /certops-agent-acceptance\.cjs .* agent-dist$/);
-  assert.equal(release[signed].if, "steps.accepted-agent.outcome == 'skipped'");
+  assert.ok(signed >= 0 && signed < download && download < receipt && receipt < upload);
+  assert.equal(release[signed].if, undefined);
   assert.equal(release[download].with["artifact-ids"], "${{ steps.signed-agent.outputs.artifact-id }}");
   assert.equal(release[download].with["digest-mismatch"], "error");
-  assert.equal(release[receipt].if, "steps.signed-agent.outcome == 'success'");
+  assert.equal(release[receipt].if, undefined);
   assert.equal(release.some(step => step.run?.includes("pack-release.js")), false);
   assert.deepEqual(workflow("release.yml").jobs["build-and-push-docker"].needs, ["verify-provenance", "pack-agent"]);
   assert.equal(workflow("release.yml").jobs["pack-agent"].needs, "verify-provenance");

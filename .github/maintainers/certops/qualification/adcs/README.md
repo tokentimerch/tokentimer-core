@@ -6,6 +6,12 @@ Run local framework checks with `pnpm run test:certops:qualification` and collec
 
 With Node.js 24 and the Core dependencies cached by pnpm, run `pwsh -NoProfile -File scripts/certops-adcs-store-offline-pilot/run.ps1`. The pilot uses a Git archive of the signed #873 commit. It checks recovery after synthetic acceptance, retries against a simulated controller and the pinned controller's terminal replay behavior. Fetch `refs/pull/873/head` from `origin` if the pinned Git object is missing. The report records the native guard's refusal and `nativeQualification: not-run`.
 
+## Collector submission review
+
+For the exact #882 media, use **CertOps / Verify prepared Store qualification inputs** from reviewed `main`. Use `scripts/verify-windows-store-collector.ps1` and `scripts/certops-store-collector-submission.js` to bind the signed collector, reviewed procedure, live four-hour lease and unexpired GitHub artifact. Keep the procedure and raw observations in private custody.
+
+Independently verify the custodian's Ed25519 SPKI SHA-256 before setting `CERTOPS_ADCS_COLLECTOR_REVIEW_PUBLIC_KEY` in `certops-adcs-lab`. The custodian signs the bounded receipt using `scripts/sign-store-collector-review.ps1` with the approved digests or external signing with `package` mode. Submit the envelope as `collector_review`. The preflight is read-only. Service startup and trial reviews require protected admission and separate native evidence. [Submission fixture](../../../../../scripts/certops-store-noiis-qualification-inputs.test.js)
+
 ## Dispatch
 
 Normal CI runs the three AD CS API suites on its existing integration stack and uploads verified reports. From trusted main, dispatch `certops-qualification.yml`: choose `tooling` for local checks or `stack`/`all` for the separate PostgreSQL qualification. No PR dispatch is enabled.
@@ -22,9 +28,7 @@ For the Core #873 no-IIS candidate, the Store input review accepts the completed
 
 For the Store checkpoint candidate in [#882](https://github.com/tokentimerch/tokentimer-core/pull/882), dispatch **CertOps / Review Store controller source** from the reviewed main commit and supply that workflow's exact SHA. The protected job checks the signed candidate, its controller source trees and the completed API image build and scan. Qualify the measured controller separately through the preparation and native evidence gates.
 
-For the exact #882 source, protected no-IIS recovery preparation requires an approved media custody digest. Its measurement records the running API container, image and source trees under the registered lease. The preparation leaves the member clean, and the input review accepts this receipt for measurement only.
-
-For #882, independently verify `store-collector.exe` with `scripts/verify-windows-store-collector.ps1`. Prepare the receipt with `scripts/certops-store-collector-submission.js` and keep the procedure private. Verify the custodian's Ed25519 SPKI SHA-256 fingerprint before setting the public PEM as `CERTOPS_ADCS_COLLECTOR_REVIEW_PUBLIC_KEY` in `certops-adcs-lab`. For Windows DPAPI custody use `scripts/sign-store-collector-review.ps1` with the approved receipt SHA-256 and key fingerprint. It emits the protected `collector_review` input. Custodians with external signing use the submission script's `package` mode. Live admission still requires independent calibration and drainage. [Submission fixture](../../../../../scripts/certops-store-noiis-qualification-inputs.test.js)
+For the exact #882 source, protected no-IIS preparation requires an approved custody digest for the sealed package and launcher. If either hosted artifact expires, renew the pair for the same source and verify the replacement bytes and receipt before requesting a lease. The measurement records the running API container, image and source trees under that lease. The member stays clean, and the input review accepts this receipt for measurement only.
 
 ## Results and cleanup
 

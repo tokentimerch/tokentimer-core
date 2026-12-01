@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createHash, generateKeyPairSync, sign } = require("node:crypto");
-const { execFileSync } = require("node:child_process");
+const { execFileSync, spawnSync } = require("node:child_process");
 const { existsSync, mkdtempSync, rmdirSync, unlinkSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
@@ -154,9 +154,10 @@ test("Windows DPAPI signer reopens a disposable custodian key and packages a ver
 }, t => {
   const directory = mkdtempSync(join(tmpdir(), "store-review-dpapi-"));
   const custody = join(directory, "custody.json");
+  const weakCustody = join(directory, "weak-custody.json");
   const receiptPath = join(directory, "receipt.json");
   t.after(() => {
-    for (const file of [custody, receiptPath]) if (existsSync(file)) unlinkSync(file);
+    for (const file of [custody, weakCustody, receiptPath]) if (existsSync(file)) unlinkSync(file);
     rmdirSync(directory);
   });
   const review = submission();
@@ -174,6 +175,21 @@ $acl.SetOwner($sid)
 $acl.SetAccessRuleProtection($true,$false)
 $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
 Set-Acl -LiteralPath $entry.directory -AclObject $acl
+function Initialize-CustodyFile([string]$Path, [switch]$AllowOtherReaders) {
+  [IO.File]::Open($Path,[IO.FileMode]::CreateNew).Dispose()
+  # A new file takes its owner from the process token, which can be a group.
+  $fileAcl=[Security.AccessControl.FileSecurity]::new()
+  $fileAcl.SetOwner($sid)
+  $fileAcl.SetAccessRuleProtection($true,$false)
+  $fileAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))
+  if ($AllowOtherReaders) {
+    $everyone=[Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+    $fileAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($everyone,'Read','Allow'))
+  }
+  Set-Acl -LiteralPath $Path -AclObject $fileAcl
+}
+Initialize-CustodyFile $entry.custody
+Initialize-CustodyFile $entry.weakCustody -AllowOtherReaders
 $privateBytes=[Convert]::FromBase64String($entry.privateDer)
 try {
   $entropy=[Text.Encoding]::UTF8.GetBytes('tokentimerch/tokentimer-core/certops-adcs-lab/CERTOPS_ADCS_COLLECTOR_REVIEW_PUBLIC_KEY/v1')
@@ -187,15 +203,21 @@ try {
   const ephemeralDer = privateKey.export({ format: "der", type: "pkcs8" });
   try {
     execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", protection], {
-      input: JSON.stringify({ directory, custody, publicPem: pem(publicKey), approvedKey,
+      input: JSON.stringify({ directory, custody, weakCustody, publicPem: pem(publicKey), approvedKey,
         privateDer: ephemeralDer.toString("base64") }), timeout: 15000, windowsHide: true,
     });
   } finally { ephemeralDer.fill(0); }
-  const output = execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-File",
+  const signer = ["-NoProfile", "-NonInteractive", "-File",
     join(__dirname, "sign-store-collector-review.ps1"), "-Receipt", receiptPath, "-ApprovedReceiptSha256", hash(receipt),
-    "-ApprovedKeySha256", approvedKey, "-CustodyRecord", custody], { timeout: 20000, windowsHide: true });
+    "-ApprovedKeySha256", approvedKey, "-CustodyRecord"];
+  const output = execFileSync("pwsh", [...signer, custody], { timeout: 20000, windowsHide: true });
   const input = JSON.parse(output);
   assert.ok(Buffer.from(input.receiptBase64, "base64").equals(receipt));
   assert.equal(verifyCollectorSubmission({ ...input, publicKey: pem(publicKey),
     prepared: { ...prepared, expiresAt: review.preparation.expiresAt } }).procedureSha256, review.collector.procedureSha256);
+  const refused = spawnSync("pwsh", [...signer, weakCustody], { encoding: "utf8", timeout: 20000, windowsHide: true });
+  assert.ifError(refused.error);
+  assert.equal(refused.status, 1);
+  assert.equal(refused.stdout, "");
+  assert.match(refused.stderr, /Custody key file access must be restricted to the current Windows user/);
 });
