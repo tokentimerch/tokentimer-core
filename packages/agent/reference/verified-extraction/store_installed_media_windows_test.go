@@ -1,0 +1,148 @@
+//go:build windows && amd64 && reviewedrecoveryexperiment
+
+package verifiedextraction
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc/mgr"
+)
+
+func TestStoreMediaWitnessRequiresExactApprovedArchive(t *testing.T) {
+	contents := "test archive"
+	sha := fmt.Sprintf("%x", sha256.Sum256([]byte(contents)))
+	if err := verifyStoreArchive(strings.NewReader(contents), sha); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []string{"", contents + "trailing bytes", "other archive"} {
+		if err := verifyStoreArchive(strings.NewReader(other), sha); err == nil {
+			t.Fatal("substituted archive accepted")
+		}
+	}
+	candidate := Candidate{SourceCommit: "12f570fdc8fc617c821a422ae0e189f916ba46c2", Architecture: "amd64"}
+	if witness, err := ArmStoreInstalledMedia(candidate, sha, "", strings.Repeat("a", 32)); witness != nil || err == nil {
+		t.Fatal("armed without approved archive bytes")
+	}
+}
+
+func TestStoreMediaWitnessAcceptsOnlyExactInstalledServiceCommand(t *testing.T) {
+	app := `C:\Program Files\TokenTimerAgent\app`
+	const origin = "https://controller.lab.certops.test:8443"
+	host := filepath.Join(app, "bin", "tokentimer-agent-host-amd64.exe")
+	node := filepath.Join(app, "runtime", "amd64", "node.exe")
+	entry := filepath.Join(app, "bin", "tokentimer-agent.js")
+	verify := func(args []string, origin, startName string) error {
+		return verifyStoreServiceConfig(mgr.Config{ServiceType: windows.SERVICE_WIN32_OWN_PROCESS,
+			ServiceStartName: startName, BinaryPathName: windows.ComposeCommandLine(args)}, app, origin)
+	}
+	if err := verify([]string{host, node, entry}, "", "LocalSystem"); err != nil {
+		t.Fatal(err)
+	}
+	good := []string{host, "--prepared-server-url", origin, node, "--use-system-ca", entry}
+	if err := verify(good, origin, "LocalSystem"); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{node, node, entry}, {host, `C:\other\node.exe`, entry}, {host, node, `C:\other\tokentimer-agent.js`},
+		{host, "--prepared-server-url", "https://other.invalid", node, entry},
+		{host, "--prepared-server-url", origin, node, "--require", "loader.js", entry},
+		{host, "--prepared-server-url", origin, node, entry, "--other"},
+	} {
+		if err := verify(args, origin, "LocalSystem"); err == nil {
+			t.Fatal("foreign service launch accepted")
+		}
+	}
+	if err := verify(good, origin, "LocalService"); err == nil {
+		t.Fatal("foreign service account accepted")
+	}
+}
+
+func TestStoreMediaWitnessRejectsStaleRunsAndUnboundExits(t *testing.T) {
+	run := strings.Repeat("a", 32)
+	binding := "TOKENTIMER_AGENT_HOST_OBSERVATION_RUN=" + run
+	if err := verifyStoreRunBinding([]string{binding}, run); err != nil {
+		t.Fatal(err)
+	}
+	for _, entries := range [][]string{nil, {binding, binding}, {binding, "Node_Options=--require stale.js"},
+		{binding, "NODE_PATH=other"}, {"TOKENTIMER_AGENT_HOST_OBSERVATION_RUN=" + strings.Repeat("b", 32)}} {
+		if err := verifyStoreRunBinding(entries, run); err == nil {
+			t.Fatal("unsafe service environment accepted")
+		}
+	}
+	if !storeCreationMatches(10, 11, 12) || storeCreationMatches(10, 10, 12) || storeCreationMatches(10, 13, 12) {
+		t.Fatal("creation lifetime ordering differs")
+	}
+	witness := &StoreMediaWitness{}
+	if _, err := witness.Bind(); err == nil {
+		t.Fatal("unarmed witness bound")
+	}
+	if _, err := witness.ReadStopped(context.Background(), 12); err == nil {
+		t.Fatal("unbound exits accepted")
+	}
+}
+
+func TestStoreMediaWitnessRequiresInstallerFingerprintOfMeasuredFiles(t *testing.T) {
+	app := t.TempDir()
+	file := filepath.Join(app, installerFingerprint)
+	records := []string{"F\tbin\\tokentimer-agent.js\t" + strings.Repeat("A", 64), "D\tbin"}
+	want := fmt.Sprintf("%X", sha256.Sum256([]byte("D\tbin\n"+records[0])))
+	if err := verifyInstallerFingerprint(app, records); err == nil {
+		t.Fatal("missing installer fingerprint accepted")
+	}
+	for _, value := range []string{want + "\n", strings.ToLower(want), strings.Repeat("F", 64), want} {
+		if err := os.WriteFile(file, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifyInstallerFingerprint(app, records); (err == nil) != (value == want) {
+			t.Fatalf("installer fingerprint validation differs: %v", err)
+		}
+	}
+}
+
+func TestStoreMediaWitnessLocksInstalledFingerprintWithPayload(t *testing.T) {
+	fixture := newReleaseFixture(t, strings.Repeat("f", 32))
+	app := filepath.Join(filepath.Dir(filepath.Dir(fixture.journal)), "app")
+	if err := createRestrictedDirectory(app, fixture.sddl); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("approved entrypoint")
+	sum := sha256.Sum256(content)
+	entry := Entry{Path: "package/agent.js", SHA256: fmt.Sprintf("%x", sum), Size: int64(len(content))}
+	manifest := Manifest{Files: []Entry{entry}}
+	if err := os.WriteFile(filepath.Join(app, "agent.js"), content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	seal := filepath.Join(app, installerFingerprint)
+	writeSeal := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(seal, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSeal(strings.Repeat("0", 64))
+	if locks, err := lockInstalledAppTree(app, manifest, fixture.parentPolicy, true); err == nil {
+		locks.Close()
+		t.Fatal("forged installer fingerprint accepted")
+	}
+	writeSeal(fmt.Sprintf("%X", sha256.Sum256([]byte("F\tagent.js\t"+strings.ToUpper(entry.SHA256)))))
+	locks, err := lockInstalledAppTree(app, manifest, fixture.parentPolicy, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locks.Close()
+	if err := os.WriteFile(seal, []byte("replaced"), 0600); err == nil {
+		t.Fatal("attested fingerprint allowed replacement")
+	}
+	locks.Close()
+	if strict, err := lockVerifiedInstalledApp(app, manifest, fixture.parentPolicy); err == nil {
+		strict.Close()
+		t.Fatal("the existing upgrade verifier accepted an unexpected file")
+	}
+}
