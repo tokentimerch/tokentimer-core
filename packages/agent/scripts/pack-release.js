@@ -6,7 +6,7 @@
  * see README.md). The protected Windows agent release workflow signs and
  * verifies the Windows files before the archive is eligible for publication.
  *
- *   node scripts/pack-release.js [--out-dir DIR] [--windows-runtime-dir DIR [--windows-store-iis-qualification] | --linux-only]
+ * See --help for optional Windows qualification profiles.
  */
 
 const fs = require("node:fs");
@@ -24,7 +24,8 @@ const {
   targets: observedRevocationTargets,
 } = require("./build-observed-revocation-helper.js");
 const { buildOne: buildWindowsHelper, TARGET_ARCHES } = require("./build-windows-chain-helper.js");
-const { buildWindowsArchives } = require("./windows-runtime-package.js");
+const { buildWindowsArchives, WINDOWS_STORE_QUALIFICATION_PROFILES } =
+  require("./windows-runtime-package.js");
 
 const packageRoot = path.resolve(__dirname, "..");
 const pkg = JSON.parse(
@@ -206,7 +207,7 @@ function assertExecutableEntries(tarballPath, { platform = process.platform } = 
 function parseArgs(argv) {
   let outDir = path.join(packageRoot, "dist");
   let windowsRuntimeDir;
-  let windowsStoreIisQualification = false;
+  let windowsStoreQualification;
   let linuxOnly = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -226,12 +227,19 @@ function parseArgs(argv) {
       const value = arg.slice("--windows-runtime-dir=".length);
       if (!value) throw new Error("--windows-runtime-dir requires a directory");
       windowsRuntimeDir = path.resolve(value);
-    } else if (arg === "--windows-store-iis-qualification") {
-      windowsStoreIisQualification = true;
+    } else if (arg === "--windows-store-iis-qualification" || arg === "--windows-store-qualification") {
+      if (windowsStoreQualification !== undefined) throw new Error("Select one Windows Store qualification profile");
+      const profile = arg === "--windows-store-iis-qualification" ? "adcs-iis" : argv[++i];
+      if (!Object.hasOwn(WINDOWS_STORE_QUALIFICATION_PROFILES, profile)) {
+        throw new Error("--windows-store-qualification requires adcs-iis, adcs-proof-only, or acme-store");
+      }
+      windowsStoreQualification = profile;
     } else if (arg === "--linux-only") {
       linuxOnly = true;
     } else if (arg === "-h" || arg === "--help") {
-      process.stdout.write("Usage: node scripts/pack-release.js [--out-dir DIR] [--windows-runtime-dir DIR [--windows-store-iis-qualification] | --linux-only]\n");
+      process.stdout.write("Usage: node scripts/pack-release.js [--out-dir DIR] " +
+        "[--windows-runtime-dir DIR [--windows-store-qualification PROFILE] | --linux-only]\n" +
+        "Windows Store qualification profiles (AMD64 only): adcs-iis, adcs-proof-only, acme-store\n");
       process.exit(0);
     } else {
       throw new Error(`unknown argument: ${arg}`);
@@ -240,10 +248,10 @@ function parseArgs(argv) {
   if (linuxOnly && windowsRuntimeDir) {
     throw new Error("--linux-only and --windows-runtime-dir cannot be combined");
   }
-  if (windowsStoreIisQualification && !windowsRuntimeDir) {
-    throw new Error("--windows-store-iis-qualification requires --windows-runtime-dir");
+  if (windowsStoreQualification && !windowsRuntimeDir) {
+    throw new Error("Windows Store qualification requires --windows-runtime-dir");
   }
-  return { outDir, windowsRuntimeDir, windowsStoreIisQualification, linuxOnly };
+  return { outDir, windowsRuntimeDir, windowsStoreQualification, linuxOnly };
 }
 
 function sha256File(filePath) {
@@ -260,7 +268,7 @@ function main(argv = process.argv.slice(2)) {
     );
   }
 
-  const { outDir, windowsRuntimeDir, windowsStoreIisQualification, linuxOnly } = parseArgs(argv);
+  const { outDir, windowsRuntimeDir, windowsStoreQualification, linuxOnly } = parseArgs(argv);
   if (linuxOnly) {
     assert.equal(process.platform, "linux");
     assert.deepEqual(pkg.os, ["linux"]);
@@ -338,7 +346,7 @@ function main(argv = process.argv.slice(2)) {
   fs.writeFileSync(checksumPath, `${digest}  ${tarballName}\n`, "utf8");
 
   const windowsArchives = windowsRuntimeDir
-    ? buildWindowsArchives(tarballPath, windowsRuntimeDir, outDir, pkg.version, { windowsStoreIisQualification })
+    ? buildWindowsArchives(tarballPath, windowsRuntimeDir, outDir, pkg.version, { windowsStoreQualification })
     : [];
   for (const artifact of windowsArchives) {
     assertNoPrivateKeyMaterial(artifact.archive);
@@ -362,6 +370,7 @@ function main(argv = process.argv.slice(2)) {
 
 module.exports = {
   main,
+  parseArgs,
   sha256File,
   assertNoPrivateKeyMaterial,
   assertExecutableEntries,

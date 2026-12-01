@@ -28,6 +28,10 @@ For the Store checkpoint candidate in [#882](https://github.com/tokentimerch/tok
 
 For the exact #882 source, protected no-IIS preparation requires an approved custody digest for the sealed package and launcher. If either hosted artifact expires, renew the pair for the same source and verify the replacement bytes and receipt before requesting a lease. The measurement records the running API container, image and source trees under that lease. The member stays clean, and the input review accepts this receipt for measurement only.
 
+## Store qualification builds
+
+For a reviewed Windows AMD64 lab source, pass `--windows-store-qualification adcs-proof-only` to `packages/agent/scripts/pack-release.js` with the pinned Windows runtime directory. It compiles AD CS Store and proof-only into an archive suffixed `-qualification-adcs-proof-only`. Use `acme-store` for the separate ACME Store trial. Check the generated capabilities in the archive and arrange independently verified signing for the exact lab media before installing it. The standard build uses the release manifest.
+
 ## Results and cleanup
 
 **Shards.** The `shard` input defaults to `all`: one serial lab, the only mode that produces release evidence. `parallel` provisions five labs at once (`issuance`, `renewals`, `pending-and-ca`, `templates-and-uncertain`, `uncertain-recovery`; 30 vCPUs, so check regional quota) and a failure in one shard cannot hide the scenarios of another. Shards are diagnostic: their reports are `not-qualified`/`experimental`, each is checked only for completing every scenario it owns, and none can fill a native release slot. Shards apply to the plain comprehensive scope only; `issuance` also carries the production worker and package acceptance. The scenario-to-shard map is `tests/e2e/helpers/certops-adcs-shards.js`, and a unit test fails if a mandatory scenario has no owner.
