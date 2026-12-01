@@ -82,9 +82,6 @@ importers:
 
   apps/api:
     dependencies:
-      '@tokentimer/config':
-        specifier: workspace:*
-        version: link:../../packages/config
       '@aws-sdk/client-acm':
         specifier: 3.1045.0
         version: 3.1045.0
@@ -106,6 +103,9 @@ importers:
       '@tokentimer/alert-eligibility':
         specifier: workspace:*
         version: link:../../packages/alert-eligibility
+      '@tokentimer/config':
+        specifier: workspace:*
+        version: link:../../packages/config
       '@tokentimer/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -279,8 +279,8 @@ importers:
         specifier: 3.39.3
         version: 3.39.3(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       react-router:
-        specifier: 7.18.2
-        version: 7.18.2(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+        specifier: 7.18.5
+        version: 7.18.5(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       xlsx:
         specifier: npm:@e965/xlsx@0.20.3
         version: '@e965/xlsx@0.20.3'
@@ -370,12 +370,12 @@ importers:
 
   apps/worker:
     dependencies:
-      '@tokentimer/config':
-        specifier: workspace:*
-        version: link:../../packages/config
       '@tokentimer/alert-eligibility':
         specifier: workspace:*
         version: link:../../packages/alert-eligibility
+      '@tokentimer/config':
+        specifier: workspace:*
+        version: link:../../packages/config
       '@tokentimer/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -4208,8 +4208,8 @@ packages:
       '@types/react':
         optional: true
 
-  react-router@7.18.2:
-    resolution: {integrity: sha512-aUVMjFm3GAPTTZL7oYr5E7ETiqfQCHRLH+B+5afnICvf0r7kkK4eR6SMuwbSTJw/7t+12khT/Kahij49fqOCIg==}
+  react-router@7.18.5:
+    resolution: {integrity: sha512-dTgvcXDOrLPrlLHrcZAqWveiK1hMSqN+rGAJzegP8HtmNkfRxOoshGWBNX3ZJ0cZjOHkRdlUJtaIhZMLLyGyPw==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
       react: '>=18'
@@ -9621,7 +9621,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 18.3.28
 
-  react-router@7.18.2(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
+  react-router@7.18.5(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
     dependencies:
       cookie: 1.1.1
       react: 18.3.1
