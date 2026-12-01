@@ -89,6 +89,10 @@ function verifyNativeReview({ prepared, now = Date.now(), ...signedReview }) {
   const expires = Date.parse(prepared.expiresAt);
   const created = expires - 4 * 60 * 60 * 1000;
   assert.ok(created <= now && now < expires, "Review requires the original protected lease");
+  verifyNativeObservations(review, created, now);
+}
+
+function verifyNativeObservations(review, created, now) {
   assert.equal(review.noIis, true);
 
   const { installation } = review;
@@ -129,4 +133,4 @@ function verifyNativeReview({ prepared, now = Date.now(), ...signedReview }) {
   checkSameSnapshots(committed, resent, replayFields);
 }
 
-module.exports = { readReviewKey, readSignedReview, verifyNativeReview };
+module.exports = { readReviewKey, readSignedReview, verifyNativeReview, verifyNativeObservations };

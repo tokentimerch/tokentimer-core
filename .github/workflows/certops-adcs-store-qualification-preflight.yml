@@ -43,7 +43,7 @@ on:
         type: string
         required: false
       collector_review:
-        description: Optional public-safe collector submission with detached signature (JSON)
+        description: Optional signed collector submission with independent calibration and trial reviews (public-safe JSON)
         type: string
         required: false
 permissions:
