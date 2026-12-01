@@ -4,9 +4,12 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const { execFileSync } = require("node:child_process");
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync } = require("node:fs");
+const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { verifyOwnedServiceDrainage } = require("../tests/e2e/helpers/certops-adcs-store-native-driver");
-const { bindOriginalStoreReadback } = require("../tests/e2e/helpers/certops-adcs-store-process-drainage");
+const { bindOriginalStoreReadback, prepareOriginalStoreDrainage, verifyOriginalStoreDrainage } =
+  require("../tests/e2e/helpers/certops-adcs-store-process-drainage");
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const provider = "{22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716}";
@@ -121,4 +124,44 @@ test("Windows query-only handles witness the exact original stock processes thro
   { skip: process.platform !== "win32" }, () => {
     execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-File", path.join(__dirname, "certops-store-process-drainage.test.ps1")],
       { timeout: 30000, windowsHide: true });
+  });
+
+test("Windows witness builds reproducibly and supplies native stock exits to the signed readback contract",
+  { skip: process.platform !== "win32", timeout: 60000 }, t => {
+    const scratch = mkdtempSync(path.join(tmpdir(), "store-native-witness-"));
+    const directories = ["first", "second"].map(name => path.join(scratch, name));
+    const images = directories.map(directory => path.join(directory, "store-process-witness.exe"));
+    t.after(() => {
+      for (const image of images) if (existsSync(image)) unlinkSync(image);
+      for (const directory of directories) if (existsSync(directory)) rmdirSync(directory);
+      rmdirSync(scratch);
+    });
+    for (const directory of directories) mkdirSync(directory);
+    const powershell = ["-NoProfile", "-NonInteractive", "-File"];
+    const buildReports = images.map(image => JSON.parse(execFileSync("pwsh", [...powershell,
+      path.join(__dirname, "build-store-process-witness.ps1"), "-Output", image], {
+      timeout: 15000, windowsHide: true, env: { ...process.env, DOTNET_NOLOGO: "1", DOTNET_CLI_TELEMETRY_OPTOUT: "1" },
+    })));
+    assert.deepEqual(buildReports[0], buildReports[1]);
+    assert.equal(buildReports[0].scope, "unsigned-store-process-witness-build");
+    for (const image of images) {
+      assert.equal(createHash("sha256").update(readFileSync(image)).digest("hex"), buildReports[0].executable.sha256);
+    }
+    const { witness, serviceProcess: exactService } = JSON.parse(execFileSync("pwsh", [...powershell,
+      path.join(__dirname, "certops-store-process-witness.test.ps1"), "-Executable", images[0]],
+    { timeout: 35000, windowsHide: true }));
+
+    // Only the process handles here are native. This ETW input exercises the
+    // join without activating a privileged trace session or the signed agent.
+    const original = { ...receipt().etw, throughOrdinal: "44" };
+    const { host: observedHost, worker: observedWorker } = witness.handles;
+    original.events = [event(1, 41, observedHost, "1"), event(1, 42, observedWorker, "2", observedHost.pid, "1"),
+      event(2, 43, observedWorker, "2"), event(2, 44, observedHost, "1")];
+    const binding = { witness, etw: original, trace, candidateArchiveSha256, captureId, serviceProcess: exactService };
+    const raw = prepareOriginalStoreDrainage(binding);
+    const evidenceSha256 = createHash("sha256").update(raw).digest("hex");
+    assert.equal(verifyOriginalStoreDrainage({ ...bind(), raw, signature: sign(null, raw, privateKey),
+      evidenceSha256, candidateArchiveSha256, captureId, serviceProcess: exactService }), evidenceSha256);
+    assert.throws(() => prepareOriginalStoreDrainage({ ...binding, witness: { ...witness, captureId: "d".repeat(32) } }));
+    assert.throws(() => prepareOriginalStoreDrainage({ ...binding, etw: { ...original, events: original.events.slice(0, 3) } }));
   });

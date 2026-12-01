@@ -124,12 +124,21 @@ function verifyOriginalStoreDrainage({ raw, signature, key, trace, evidenceSha25
   assert.equal(createHash("sha256").update(raw).digest("hex"), evidenceSha256);
   assert.ok(verify(null, raw, key, signature), "Original process drainage readback signature is invalid");
   const proof = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
+  checkOriginalStoreDrainage(proof, { trace, candidateArchiveSha256, captureId, serviceProcess });
+  return evidenceSha256;
+}
+
+function checkOriginalStoreDrainage(proof, { trace, candidateArchiveSha256, captureId, serviceProcess }) {
   assert.equal(proof.schema, "certops-adcs-store-original-process-drainage-v1");
   assert.equal(proof.captureId, captureId);
   assert.equal(proof.observationRunId, trace.observationRunId);
   assert.match(candidateArchiveSha256, DIGEST);
   assert.equal(proof.candidateArchiveSha256, candidateArchiveSha256);
 
+  assert.deepEqual(Object.keys(proof.handles).sort(), ["host", "worker"]);
+  for (const entry of [proof.handles.host, proof.handles.worker]) {
+    assert.deepEqual(Object.keys(entry).sort(), ["createdFileTime", "exitedFileTime", "image", "pid"]);
+  }
   const host = processIdentity(proof.handles.host);
   const worker = processIdentity(proof.handles.worker);
   assert.equal(host.pid, serviceProcess.pid);
@@ -141,7 +150,20 @@ function verifyOriginalStoreDrainage({ raw, signature, key, trace, evidenceSha25
   assert.ok(filetime(proof.handles.host.exitedFileTime) >= interrupted &&
     filetime(proof.handles.worker.exitedFileTime) >= interrupted, "Both original handles must report exits after interruption");
   verifyDescendantExits(proof.etw, trace, host, worker);
-  return evidenceSha256;
 }
 
-module.exports = { bindOriginalStoreReadback, verifyOriginalStoreDrainage };
+// The protected adapter supplies measured process witness output and the
+// authenticated original ETW stream. It signs only after durable retention.
+function prepareOriginalStoreDrainage({ witness, etw, ...binding }) {
+  assert.deepEqual(Object.keys(witness).sort(), ["candidateArchiveSha256", "captureId", "handles",
+    "interruptionFileTime", "observationRunId", "type"]);
+  assert.equal(witness.type, "exits");
+  const { type, ...facts } = witness;
+  const proof = { schema: "certops-adcs-store-original-process-drainage-v1", ...facts, etw };
+  checkOriginalStoreDrainage(proof, binding);
+  const raw = Buffer.from(JSON.stringify(proof), "utf8");
+  assert.ok(raw.length <= MAX_BYTES);
+  return raw;
+}
+
+module.exports = { bindOriginalStoreReadback, prepareOriginalStoreDrainage, verifyOriginalStoreDrainage };
