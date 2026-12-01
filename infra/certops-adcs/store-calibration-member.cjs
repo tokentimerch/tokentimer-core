@@ -13,7 +13,8 @@ const { readGitHubMetadata, verifyMediaPreflight, verifyStagedMedia, PROTECTED_P
   require("../../scripts/certops-adcs-store-media-preflight.js");
 const { normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { verifyCollectorSubmission } = require("./store-collector-review.cjs");
-const { verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia } = require("./store-calibration-admission.cjs");
+const { verifyStoreCalibrationAdmission, verifyStoreCalibrationControllerBinding,
+  verifyStoreCalibrationMedia } = require("./store-calibration-admission.cjs");
 const { createStoreCalibrationIssuanceCheck } = require("./store-calibration-issuance-check.cjs");
 const { calibrateProtectedInstalledStoreService } = require("./store-scm-controller.cjs");
 
@@ -44,10 +45,9 @@ function readMemberVmId(signal) {
   });
 }
 
-async function verifyController(permit, certificatePem, signal) {
-  const expected = permit.preparation.controllerTlsCertificateSha256;
+async function verifyController(apiOrigin, expected, certificatePem, signal) {
   assert.equal(sha256(new X509Certificate(certificatePem).raw), expected, "Wrong calibration controller certificate");
-  const { hostname, port } = new URL(permit.apiOrigin);
+  const { hostname, port } = new URL(apiOrigin);
   const socket = connect({ host: hostname, port: port || 443, ca: certificatePem,
     ...(isIP(hostname) ? {} : { servername: hostname }), rejectUnauthorized: true });
   try {
@@ -62,7 +62,7 @@ async function verifyController(permit, certificatePem, signal) {
 // independently admitted readers and the role-specific locked Windows
 // executables. Its closure returns only handles for this original lease.
 async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission, collectorSubmission, keys,
-  custodyReceipt, mediaPaths, programPaths, controllerCertificatePem, readOnlyPool, openNative, signal,
+  custodyReceipt, mediaPaths, programPaths, controllerBinding, controllerCertificatePem, readOnlyPool, openNative, signal,
   readMediaMetadata = readGitHubMetadata }) {
   assert.equal(process.platform, "win32");
   assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
@@ -71,13 +71,14 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   const collector = verifyCollectorSubmission({ ...collectorSubmission, prepared, publicKey: keys.collector });
   const permit = verifyStoreCalibrationAdmission({ signed: admission, publicKey: keys.admission,
     otherReviewKeys: [keys.collector, keys.nativeResults], prepared, collector, collectorSubmission, workflowCommit });
+  const { apiOrigin, workspaceId } = verifyStoreCalibrationControllerBinding(permit, controllerBinding);
   const expiresUnixMs = Date.parse(permit.expiresAt);
   const lifetime = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, expiresUnixMs - Date.now()))]);
   const binding = normalizeBinding({ archiveSha256: permit.media.archiveSha256,
     collectorSha256: collector.binarySha256, preparationSha256: prepared.preparationDigest,
     observationRunId: permit.observationRunId, captureId: permit.captureId, expiresUnixMs });
   assert.equal(await readMemberVmId(lifetime), prepared.memberVmId, "Calibration requires the original prepared VM");
-  await verifyController(permit, controllerCertificatePem, lifetime);
+  await verifyController(apiOrigin, permit.preparation.controllerTlsCertificateSha256, controllerCertificatePem, lifetime);
   const media = verifyMediaPreflight(custodyReceipt, {
     receiptSha256: prepared.custodyDigest, expectedSource: prepared.mediaSource,
     expectedWorkflow: permit.media.packageWorkflowCommit, expectedLauncherWorkflow: permit.media.launcherWorkflowCommit,
@@ -87,7 +88,7 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   const staged = verifyStagedMedia(custodyReceipt, { ...mediaPaths, receiptSha256: prepared.custodyDigest });
   assert.equal(staged.packageSha256, binding.archiveSha256);
   assert.equal(staged.launcherSha256, permit.media.launcherSha256);
-  const issuance = createStoreCalibrationIssuanceCheck({ workspaceId: permit.workspaceId, readOnlyPool, binding });
+  const issuance = createStoreCalibrationIssuanceCheck({ workspaceId, readOnlyPool, binding });
   const programs = { collector: { binarySha256: collector.binarySha256,
     publisherLeafSha256: collector.publisherLeafSha256, sourceCommit: collector.sourceCommit }, ...permit.helpers };
   assert.equal(typeof openNative, "function", "Original protected native runtime is required before installation");
@@ -116,7 +117,7 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   assert.ok(runtime.processTrace?.signal instanceof AbortSignal);
   runtime.processTrace.signal.throwIfAborted();
   assert.equal(selection.archiveSha256, binding.archiveSha256);
-  assert.equal(selection.preparedOrigin, permit.apiOrigin);
+  assert.equal(selection.preparedOrigin, apiOrigin);
   assert.equal(selection.observationRunId, binding.observationRunId);
   assert.deepEqual(Object.keys(relayOptions.readers).sort(), ["ca", "cng", "etw", "security"]);
   for (const reader of Object.values(relayOptions.readers)) {
@@ -130,7 +131,7 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
     "-Launcher", mediaPaths.launcherPath, "-Archive", artifact(".tgz"), "-Manifest", artifact(".inventory.json.p7"),
     "-Sbom", artifact(".cdx.json"), "-MediaSha256", binding.archiveSha256, "-LauncherSha256", permit.media.launcherSha256,
     "-ManifestSha256", staged.cmsSha256, "-SbomSha256", staged.sbomSha256, "-PublisherLeafSha256", media.publisherLeafSha256,
-    "-ApiOrigin", permit.apiOrigin, "-WorkspaceId", permit.workspaceId, "-ObservationRunId", binding.observationRunId,
+    "-ApiOrigin", apiOrigin, "-WorkspaceId", workspaceId, "-ObservationRunId", binding.observationRunId,
     "-ExpiresAt", permit.expiresAt];
   // The stock launcher owns its installation transaction. The prepared
   // service stays disabled if the original observation lease is lost.

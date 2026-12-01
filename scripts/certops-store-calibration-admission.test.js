@@ -3,7 +3,8 @@
 const assert = require("node:assert/strict");
 const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const { test } = require("node:test");
-const { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia } =
+const { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia,
+  storeCalibrationControllerBindingSha256, verifyStoreCalibrationControllerBinding } =
   require("../infra/certops-adcs/store-calibration-admission.cjs");
 const { readContext } = require("../infra/certops-adcs/store-noiis-qualification-inputs.cjs");
 
@@ -29,6 +30,8 @@ const prepared = {
 };
 const collector = { binarySha256: "4".repeat(64), observed: now - 1000 };
 const collectorSubmission = envelope({ schema: "collector" }, collectorKey.privateKey);
+const privateController = Object.freeze({ apiOrigin: "https://10.64.0.6",
+  workspaceId: "11111111-1111-4111-8111-111111111111", nonce: "0".repeat(64) });
 const makePermit = () => ({
   schema: "certops-adcs-store-calibration-admission-v1", scope: "store-calibration-install-no-issuance",
   reviewedAt: new Date(now).toISOString(), expiresAt: prepared.expiresAt, workflowCommit,
@@ -40,7 +43,7 @@ const makePermit = () => ({
   collectorSubmissionSha256: sha256(Buffer.from(collectorSubmission.receiptBase64, "base64")),
   media: { packageWorkflowCommit: "b".repeat(40), launcherWorkflowCommit: "c".repeat(40),
     archiveSha256: "6".repeat(64), launcherSha256: "7".repeat(64) },
-  apiOrigin: "https://10.64.0.6", workspaceId: "11111111-1111-4111-8111-111111111111",
+  controllerBindingSha256: storeCalibrationControllerBindingSha256(privateController),
   observationRunId: "d".repeat(32), captureId: "e".repeat(32), lossSource: "cng",
   helpers: {
     scmController: { sourceCommit: "f".repeat(40), buildReceiptSha256: "a".repeat(64),
@@ -77,7 +80,26 @@ test("calibration admission refuses an old lease, a read-only reviewer, and a sw
   permit.helpers.scmController.binarySha256 = collector.binarySha256;
   assert.throws(() => verify(permit), /distinct binary/);
   assert.throws(() => verify({ ...makePermit(), lossSource: "ca" }), /retain the original CA/);
-  assert.throws(() => verify({ ...makePermit(), apiOrigin: "https://10.64.0.6/unreviewed" }));
+  assert.throws(() => verify({ ...makePermit(), controllerBindingSha256: "invalid" }));
+});
+
+test("the dispatch carries only the controller commitment and the member rejects mismatched private coordinates", () => {
+  const expected = { apiOrigin: privateController.apiOrigin, workspaceId: privateController.workspaceId };
+  const permit = verify(makePermit());
+  assert.deepEqual(verifyStoreCalibrationControllerBinding(permit, privateController), expected);
+  const raw = Buffer.from(envelope(permit).receiptBase64, "base64").toString("utf8");
+  for (const [field, value] of Object.entries(privateController)) {
+    assert.ok(!raw.includes(value));
+    assert.throws(() => verify({ ...permit, [field]: value }));
+  }
+  for (const change of [{ apiOrigin: "https://10.64.0.7" },
+    { workspaceId: "22222222-2222-4222-8222-222222222222" }, { nonce: "1".repeat(64) }]) {
+    assert.throws(() => verifyStoreCalibrationControllerBinding(permit, { ...privateController, ...change }),
+      /do not match the signed calibration admission/);
+  }
+  assert.throws(() => verifyStoreCalibrationControllerBinding(permit, {
+    ...privateController, apiOrigin: privateController.apiOrigin + "/path",
+  }), /bare HTTPS controller origin/);
 });
 
 test("the standard receiver still refuses the measurement-only scope and read-only reviews cannot authorize transfer", () => {
@@ -99,7 +121,7 @@ test("the standard receiver still refuses the measurement-only scope and read-on
 
 test("the issuance fence refuses a live workspace, queued work and a pause transition", async () => {
   const { createStoreCalibrationIssuanceCheck } = require("../infra/certops-adcs/store-calibration-issuance-check.cjs");
-  const workspaceId = makePermit().workspaceId;
+  const workspaceId = privateController.workspaceId;
   const binding = { archiveSha256: "a".repeat(64), collectorSha256: "b".repeat(64), preparationSha256: "c".repeat(64),
     observationRunId: "d".repeat(32), captureId: "e".repeat(32), expiresUnixMs: now + 3600000 };
   let row = { read_only: true, certops_paused: true, no_jobs: true, no_enrollments: true, revision: "3" };
