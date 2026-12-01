@@ -3,8 +3,9 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { createHash, generateKeyPairSync, sign } = require("node:crypto");
+const { PassThrough } = require("node:stream");
 const { setTimeout: pause } = require("node:timers/promises");
-const { createStoreEtwCutSource, createStoreEtwCutReader } = require("../infra/certops-adcs/store-etw-cut-reader.cjs");
+const { openProtectedStoreEtwCutSource, createStoreEtwCutReader } = require("../infra/certops-adcs/store-etw-cut-reader.cjs");
 const { createStoreCollectorCheckpointRelay } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 const { readSignedReview } = require("../infra/certops-adcs/store-native-proof-review.cjs");
 
@@ -39,22 +40,28 @@ function fixture(overrides = {}) {
   const request = { binding, host, challenge: sha256("current collector challenge"), sequence: 1, source: "etw",
     lifetimeId: nativeBinding.LifetimeID, previousSha256: options.baselineSha256 };
   const nativePackets = [];
-  const source = createStoreEtwCutSource({ ...options,
-    readNativeCheckpoint(nativeRequest) {
-      if (overrides.replay && nativePackets.length) return nativePackets[0];
-      const bytes = wire({ Scope: "native-etw-window-v1", ...nativeRequest,
-        Sample: {
-          RunID: binding.observationRunId, SessionName: "TokenTimer-NamedADCS-" + binding.observationRunId,
-          SessionGUID: "{" + sessionGuid.toUpperCase() + "}", TraceHandle: 10, Mode: 0x10000100,
-          EventsLost: overrides.loss ? 1 : 0, LogBuffersLost: 0, RealTimeBuffersLost: 0, BuffersWritten: 12,
-          QueryStarted: "2026-11-25T19:18:34.312345Z", QueryCompleted: "2026-11-25T19:18:34.312999Z",
-        },
-      });
-      const packet = { bytes, signature: sign(null, bytes, native.privateKey) };
-      nativePackets.push(packet);
-      return packet;
-    },
-    signCut: raw => sign(null, raw, reader.privateKey),
+  function readNativeCheckpoint(nativeRequest) {
+    if (overrides.replay && nativePackets.length) return nativePackets[0];
+    const bytes = wire({ Scope: "native-etw-window-v1", ...nativeRequest,
+      Sample: {
+        RunID: binding.observationRunId, SessionName: "TokenTimer-NamedADCS-" + binding.observationRunId,
+        SessionGUID: "{" + sessionGuid.toUpperCase() + "}", TraceHandle: 10, Mode: 0x10000100,
+        EventsLost: overrides.loss ? 1 : 0, LogBuffersLost: 0, RealTimeBuffersLost: 0, BuffersWritten: 12,
+        QueryStarted: "2026-11-25T19:18:34.312345Z", QueryCompleted: "2026-11-25T19:18:34.312999Z",
+      },
+    });
+    const packet = { bytes, signature: sign(null, bytes, native.privateKey) };
+    nativePackets.push(packet);
+    return packet;
+  }
+  const checkpointInput = new PassThrough();
+  const checkpointOutput = new PassThrough();
+  checkpointInput.on("data", frame => {
+    const { bytes, signature } = readNativeCheckpoint(JSON.parse(frame.toString("utf8")));
+    checkpointOutput.write(JSON.stringify({ bytes: bytes.toString("base64"), signature: signature.toString("base64") }) + "\n");
+  });
+  const source = openProtectedStoreEtwCutSource({
+    ...options, checkpointInput, checkpointOutput, signCut: raw => sign(null, raw, reader.privateKey),
   });
   const saved = new Map();
   const calls = [];
