@@ -34,6 +34,10 @@ on:
         description: Custodian-approved sealed media receipt SHA-256
         type: string
         required: true
+      calibration_transfer_bundle:
+        description: Optional signed calibration admission, collector submission and sealed-media custody receipt
+        type: string
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -59,6 +63,10 @@ jobs:
       STORE_PREPARATION_ARTIFACT_ID: ${{ inputs.preparation_artifact_id }}
       STORE_MEDIA_SOURCE: ${{ inputs.media_source_sha }}
       STORE_MEDIA_RECEIPT_SHA: ${{ inputs.media_receipt_sha256 }}
+      STORE_CALIBRATION_TRANSFER_BUNDLE: ${{ inputs.calibration_transfer_bundle }}
+      STORE_CALIBRATION_ADMISSION_PUBLIC_KEY: ${{ vars.CERTOPS_ADCS_CALIBRATION_ADMISSION_PUBLIC_KEY }}
+      STORE_COLLECTOR_REVIEW_PUBLIC_KEY: ${{ vars.CERTOPS_ADCS_COLLECTOR_REVIEW_PUBLIC_KEY }}
+      STORE_NATIVE_REVIEW_PUBLIC_KEY: ${{ vars.CERTOPS_ADCS_NATIVE_REVIEW_PUBLIC_KEY }}
       AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
       AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}

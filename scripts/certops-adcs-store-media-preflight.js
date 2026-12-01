@@ -241,4 +241,4 @@ if (require.main === module) {
   try { main(process.argv.slice(2)); }
   catch (error) { process.stderr.write("Named Store media preflight refused: " + error.message.split("\n")[0] + "\n"); process.exitCode = 1; }
 }
-module.exports = { readGitHubMetadata, verifyMediaPreflight, verifyStagedMedia };
+module.exports = { PROTECTED_PACKAGE, readGitHubMetadata, verifyMediaPreflight, verifyStagedMedia };

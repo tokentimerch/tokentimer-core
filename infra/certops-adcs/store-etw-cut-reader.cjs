@@ -2,8 +2,10 @@
 
 const assert = require("node:assert/strict");
 const { createHash, verify } = require("node:crypto");
+const { addAbortListener } = require("node:events");
 const { beforeAbort, checkpointHost, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { createOriginalStoreStartupVerifier } = require("./store-etw-startup-verifier.cjs");
+const { openProtectedEtwCheckpointWire } = require("./store-etw-checkpoint-wire.cjs");
 const { readReviewKey } = require("./store-native-proof-review.cjs");
 
 const ROUTE = "/v1/store-etw-cut";
@@ -136,6 +138,23 @@ function createStoreEtwCutSource({ readNativeCheckpoint, signCut, ...options }) 
   return Object.freeze({ signal: contract.lifetime, handlers: { [ROUTE]: read } });
 }
 
+// The admitted native role owns these inherited pipes and the original ETW launch.
+function openProtectedStoreEtwCutSource({ checkpointInput, checkpointOutput, ...options }) {
+  const connection = openProtectedEtwCheckpointWire({
+    input: checkpointInput, output: checkpointOutput, signal: options.signal,
+  });
+  try {
+    const source = createStoreEtwCutSource({
+      ...options, signal: connection.signal, readNativeCheckpoint: connection.readNativeCheckpoint,
+    });
+    addAbortListener(source.signal, connection.close);
+    return Object.freeze({ ...source, close: connection.close });
+  } catch (error) {
+    connection.close();
+    throw error;
+  }
+}
+
 // Install on the relay using the original role's pinned peer and lifetime.
 // Startup must match original open handle identities and a signed, freshly
 // reopened native ETW start. Native health counters alone cannot admit a cut.
@@ -214,4 +233,4 @@ function createStoreEtwCutReader({ post, startup, reviewerPublicKey, ...options 
     baselineSha256, read, verifyEvidence });
 }
 
-module.exports = { createStoreEtwCutSource, createStoreEtwCutReader };
+module.exports = { createStoreEtwCutSource, openProtectedStoreEtwCutSource, createStoreEtwCutReader };

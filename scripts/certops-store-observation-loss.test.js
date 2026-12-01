@@ -108,8 +108,9 @@ test("Windows observation loss drains the original contained host, worker and de
     const witnesses = [];
     try {
       fs.writeFileSync(script, stockTree, { flag: "wx" });
+      // The cold compiler runs before the native observation lifetime starts.
       execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-File", path.join(__dirname, "build-store-process-witness.ps1"),
-        "-Output", executable], { timeout: 18000, windowsHide: true });
+        "-Output", executable], { timeout: 60_000, windowsHide: true });
       owned = await startContainedNativeProcess({ executable: process.execPath, args: [script, "0", ready],
         workDir: directory, maxLifetimeMs: 90000, onCreated: resource => { owned = resource; } });
       const [host, worker, descendant] = await readOwnedTree(files);
