@@ -222,7 +222,7 @@ jobs:
         working-directory: packages/agent/reference/verified-extraction
         run: >-
           go test -tags reviewedrecoveryexperiment
-          -run '^Test(StoreMediaWitness|StoreWitness|LockedInstalledInventory|AuthenticatedActiveVerifier|CapturedChildRequiresStableAssociation|ProcessSnapshotBindsChildCreation)'
+          -run '^Test(StoreMediaWitness|StoreWitness|StoreCheckpointVerifier|StoreObservationPipe|LockedInstalledInventory|AuthenticatedActiveVerifier|CapturedChildRequiresStableAssociation|ProcessSnapshotBindsChildCreation)'
           . ./cmd/store-installed-observer
       - name: Expose shipped Git OpenSSL and fail if missing
         shell: pwsh

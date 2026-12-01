@@ -62,6 +62,7 @@ function checkPublicSubmission(review) {
   assert.equal(collector.principalSid, "S-1-5-18");
   for (const value of [collector.sourceCommit, collector.signingWorkflowCommit]) assert.match(value, SHA);
   assert.notEqual(collector.sourceCommit, SOURCE, "Collector source must be reviewed separately");
+  assert.equal(collector.sourceCommit, collector.signingWorkflowCommit, "The signing workflow must build that exact reviewed source");
   for (const value of [collector.runId, collector.runAttempt, collector.artifactId]) assert.match(value, ID);
   for (const field of ["artifactZipSha256", "binarySha256", "publisherLeafSha256",
     "authenticodeReadbackSha256", "procedureSha256"]) assert.match(collector[field], DIGEST);
@@ -83,6 +84,7 @@ function verifyCollectorSubmission({ prepared, now = Date.now(), ...signedReview
 
 function verifyCollectorArtifact(artifact, run, collector, repoId, now = Date.now()) {
   assert.equal(String(artifact.id), collector.artifactId);
+  assert.equal(artifact.name, `certops-store-collector-signed-attempt-${collector.runAttempt}`);
   assert.equal(artifact.digest, `sha256:${collector.artifactZipSha256}`);
   assert.equal(artifact.expired, false);
   assert.ok(now < Date.parse(artifact.expires_at));
@@ -93,7 +95,10 @@ function verifyCollectorArtifact(artifact, run, collector, repoId, now = Date.no
   assert.equal(String(run.id), collector.runId);
   assert.equal(String(run.run_attempt), collector.runAttempt);
   assert.equal(run.head_sha, collector.signingWorkflowCommit);
+  assert.equal(run.head_sha, collector.sourceCommit);
   assert.equal(run.head_branch, "main");
+  assert.equal(run.event, "workflow_dispatch");
+  assert.equal(run.path, ".github/workflows/windows-store-collector-signing.yml");
   assert.equal(String(run.repository.id), repoId);
   assert.equal(String(run.head_repository.id), repoId);
   assert.equal(run.status, "completed");

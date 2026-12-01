@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,17 +22,26 @@ import (
 )
 
 type selection struct {
-	Archive             string `json:"archive"`
-	ArchiveSHA256       string `json:"archiveSha256"`
-	CMS                 string `json:"cms"`
-	SBOM                string `json:"sbom"`
-	SourceCommit        string `json:"sourceCommit"`
-	Version             string `json:"version"`
-	PublisherPin        string `json:"publisherPin"`
-	RuntimePublisherPin string `json:"runtimePublisherPin"`
-	InstallerSHA256     string `json:"installerSha256"`
-	PreparedOrigin      string `json:"preparedOrigin"`
-	ObservationRun      string `json:"observationRunId"`
+	Archive             string              `json:"archive"`
+	ArchiveSHA256       string              `json:"archiveSha256"`
+	CMS                 string              `json:"cms"`
+	SBOM                string              `json:"sbom"`
+	SourceCommit        string              `json:"sourceCommit"`
+	Version             string              `json:"version"`
+	PublisherPin        string              `json:"publisherPin"`
+	RuntimePublisherPin string              `json:"runtimePublisherPin"`
+	InstallerSHA256     string              `json:"installerSha256"`
+	PreparedOrigin      string              `json:"preparedOrigin"`
+	ObservationRun      string              `json:"observationRunId"`
+	Collector           *collectorSelection `json:"collector,omitempty"`
+}
+
+type collectorSelection struct {
+	Binding      observer.StoreObservationBinding `json:"binding"`
+	Baselines    map[string]string                `json:"sourceBaselines"`
+	ReviewerPEM  string                           `json:"reviewerPublicKey"`
+	ReviewerPin  string                           `json:"reviewerSpkiSha256"`
+	PublisherPin string                           `json:"publisherLeafSha256"`
 }
 
 type command struct {
@@ -118,6 +128,9 @@ func run(input io.Reader, output io.Writer) error {
 	}
 	defer witness.Close()
 	encoder := json.NewEncoder(output)
+	if selected.Collector != nil {
+		return serveCollector(scanner, encoder, witness, *selected.Collector)
+	}
 	if err = encoder.Encode(struct {
 		Type           string `json:"type"`
 		ArchiveSHA256  string `json:"archiveSha256"`
@@ -164,6 +177,52 @@ func run(input io.Reader, output io.Writer) error {
 		return fmt.Errorf("Store witness release required after descendant readback")
 	}
 	return nil
+}
+
+func serveCollector(scanner *bufio.Scanner, output *json.Encoder, witness *observer.StoreMediaWitness, selected collectorSelection) error {
+	key, err := observer.StoreReviewerKey([]byte(selected.ReviewerPEM), selected.ReviewerPin)
+	if err != nil {
+		return err
+	}
+	verifier, err := observer.NewStoreCheckpointVerifier(selected.Binding, key, selected.Baselines)
+	if err != nil {
+		return err
+	}
+	return witness.ServeStoreObservation(verifier, selected.PublisherPin, func() error {
+		return output.Encode(struct {
+			Type    string `json:"type"`
+			Run     string `json:"observationRunId"`
+			Capture string `json:"captureId"`
+		}{"listening", selected.Binding.ObservationRunID, selected.Binding.CaptureID})
+	}, func(ctx context.Context, host observer.StoreObservationHost, challenge [32]byte) ([]byte, []byte, error) {
+		if err := output.Encode(struct {
+			Type      string                           `json:"type"`
+			Binding   observer.StoreObservationBinding `json:"binding"`
+			Host      observer.StoreObservationHost    `json:"host"`
+			Challenge string                           `json:"challenge"`
+		}{"checkpoint", selected.Binding, host, hex.EncodeToString(challenge[:])}); err != nil {
+			return nil, nil, err
+		}
+		type reply struct {
+			Receipt   []byte `json:"receipt"`
+			Signature []byte `json:"signature"`
+			err       error
+		}
+		result := make(chan reply, 1)
+		// After a deadline the pipe is closed and this process exits. Only one
+		// read can be pending, including when the parent never sends a reply.
+		go func() {
+			var frame reply
+			frame.err = readFrame(scanner, &frame)
+			result <- frame
+		}()
+		select {
+		case frame := <-result:
+			return frame.Receipt, frame.Signature, frame.err
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	})
 }
 
 func main() {

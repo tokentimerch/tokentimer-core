@@ -266,7 +266,6 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW) {
     const [artifact, run] = await Promise.all([
       read("/actions/artifacts/" + collector.artifactId),
       read(`/actions/runs/${collector.runId}/attempts/${collector.runAttempt}`),
-      readCommit(collector.sourceCommit),
       readCommit(collector.signingWorkflowCommit),
     ]);
     verifyCollectorArtifact(artifact, run, collector, context.repoId);

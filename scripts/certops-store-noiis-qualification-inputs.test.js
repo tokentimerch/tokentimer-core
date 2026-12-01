@@ -353,7 +353,7 @@ test("collector custodian can prepare, fingerprint and package the exact signed 
     registrationZipSha256: hash(registrationZip),
     preparationZipSha256: hash(preparationZip),
     build: {
-      sourceCommit: "3".repeat(40), signingWorkflowCommit: "4".repeat(40),
+      sourceCommit: "4".repeat(40), signingWorkflowCommit: "4".repeat(40),
       runId: "30", runAttempt: "2", artifactId: "40", artifactZipSha256: hash(archive), publisherLeafSha256,
     },
   };
@@ -386,6 +386,7 @@ test("collector custodian can prepare, fingerprint and package the exact signed 
       head_repository: { id: 20 }, status: "completed", conclusion: "success",
     };
     const collectorRun = { ...prepareRun, id: 30, head_sha: approved.signingWorkflowCommit,
+      path: ".github/workflows/windows-store-collector-signing.yml",
       run_started_at: "2026-10-01T10:30:00Z", updated_at: "2026-10-01T10:45:00Z" };
     const jobs = ["register", "verify", "prepare"].map(name => ({ name, run_id: 100, run_attempt: 2,
       head_sha: context.prepareSha, status: "completed", conclusion: "success" }));
@@ -400,7 +401,7 @@ test("collector custodian can prepare, fingerprint and package the exact signed 
     for (const [id, name, bytes, run] of [
       [300, "disposable-store-registration-100-2", registrationZip, prepareRun],
       [400, "disposable-store-noiis-preparation-2", preparationZip, prepareRun],
-      [40, "collector-fixture", archive, collectorRun],
+      [40, "certops-store-collector-signed-attempt-2", archive, collectorRun],
     ]) {
       metadata.set(`/actions/artifacts/${id}`, { id, name, size_in_bytes: bytes.length, expired: false,
         expires_at: expires, created_at: "2026-10-01T10:40:00Z", digest: `sha256:${hash(bytes)}`,

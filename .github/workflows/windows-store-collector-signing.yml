@@ -1,0 +1,198 @@
+name: Sign and verify the Windows Store collector
+
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_main_sha:
+        description: Exact reviewed Core main commit containing the collector and this workflow
+        required: true
+        type: string
+      unsigned_sha256:
+        description: SHA-256 of the independently reviewed reproducible unsigned collector
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: windows-store-collector-signing-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  build:
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.reviewed_main_sha
+    runs-on: windows-2025
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Build and check the exact approved unsigned collector
+        working-directory: packages/agent/reference/verified-extraction
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_UNSIGNED_SHA256: ${{ inputs.unsigned_sha256 }}
+          GOTOOLCHAIN: local
+          GOOS: windows
+          GOARCH: amd64
+          GOAMD64: v1
+          CGO_ENABLED: '0'
+        run: |
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
+              $env:STORE_UNSIGNED_SHA256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Exact review inputs required' }
+          $verified = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA" --jq '.commit.verification.verified'
+          if ($LASTEXITCODE -ne 0 -or $verified -cne 'true') { throw 'Verified signed collector commit required' }
+          Remove-Item Env:GH_TOKEN
+          go test -tags reviewedrecoveryexperiment -run '^Test(StoreCheckpointVerifier|StoreObservationPipe|StoreWitness)' . ./cmd/store-installed-observer
+          if ($LASTEXITCODE -ne 0) { throw 'Collector controls failed' }
+          $file = Join-Path $env:RUNNER_TEMP 'store-collector.exe'
+          if (Test-Path -LiteralPath $file) { throw 'Collector output already exists' }
+          go build -trimpath -buildvcs=false -ldflags=-buildid= -tags reviewedrecoveryexperiment -o $file ./cmd/store-installed-observer
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -cne $env:STORE_UNSIGNED_SHA256) {
+            throw 'Build differs from the independently reviewed collector'
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: certops-store-collector-unsigned-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/store-collector.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 12
+    environment: windows-agent-signing
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.receipt.outputs.sha256 }}
+      publisher-leaf: ${{ steps.receipt.outputs.publisher-leaf }}
+      profile-eku: ${{ steps.receipt.outputs.profile-eku }}
+      issuer-sha256: ${{ steps.receipt.outputs.issuer-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: ${{ runner.temp }}/store-collector-signing
+          digest-mismatch: error
+      - name: Bind the signing step to the approved unmodified PE
+        id: bind
+        env:
+          STORE_UNSIGNED_SHA256: ${{ inputs.unsigned_sha256 }}
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'store-collector-signing'
+          $files = @(Get-ChildItem -LiteralPath $root -Force)
+          if ($files.Count -ne 1 -or $files[0] -isnot [IO.FileInfo] -or $files[0].Name -cne 'store-collector.exe' -or
+              ($files[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              (Get-FileHash -LiteralPath $files[0].FullName).Hash.ToLowerInvariant() -cne $env:STORE_UNSIGNED_SHA256 -or
+              (Get-AuthenticodeSignature -LiteralPath $files[0].FullName).Status -ne 'NotSigned') {
+            throw 'Unsafe Store collector signing input'
+          }
+          "file=$($files[0].FullName)" >> $env:GITHUB_OUTPUT
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_SIGNING_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_SIGNING_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SIGNING_SUBSCRIPTION_ID }}
+      - name: Authenticode sign the exact Store collector
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files: ${{ steps.bind.outputs.file }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+          cache-dependencies: false
+      - name: Measure the signed PE and expected signer
+        id: receipt
+        env:
+          STORE_COLLECTOR_FILE: ${{ steps.bind.outputs.file }}
+          TT_SIGNING_PROFILE_EKU: ${{ vars.AZURE_SIGNING_PROFILE_EKU }}
+          TT_SIGNING_ISSUER_SHA256: ${{ vars.AZURE_SIGNING_ISSUER_SHA256 }}
+        run: |
+          Import-Module ./scripts/windows-release-authenticode.psm1
+          $receipt = Confirm-ReleaseAuthenticodeSignature -Path $env:STORE_COLLECTOR_FILE `
+            -PublisherProfileEku $env:TT_SIGNING_PROFILE_EKU -PublisherIssuerSha256 $env:TT_SIGNING_ISSUER_SHA256
+          "sha256=$($receipt.sha256)" >> $env:GITHUB_OUTPUT
+          "publisher-leaf=$($receipt.publisherSha256)" >> $env:GITHUB_OUTPUT
+          "profile-eku=$env:TT_SIGNING_PROFILE_EKU" >> $env:GITHUB_OUTPUT
+          "issuer-sha256=$env:TT_SIGNING_ISSUER_SHA256" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: certops-store-collector-signer-output-attempt-${{ github.run_attempt }}
+          path: ${{ steps.bind.outputs.file }}
+          if-no-files-found: error
+          retention-days: 1
+
+  verify:
+    needs: sign
+    runs-on: windows-2025
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact-id }}
+          path: ${{ runner.temp }}/store-collector-verified
+          digest-mismatch: error
+      - name: Independently verify the exact Authenticode archive input
+        env:
+          STORE_COLLECTOR_SHA256: ${{ needs.sign.outputs.sha256 }}
+          STORE_COLLECTOR_PUBLISHER: ${{ needs.sign.outputs.publisher-leaf }}
+          TT_SIGNING_PROFILE_EKU: ${{ needs.sign.outputs.profile-eku }}
+          TT_SIGNING_ISSUER_SHA256: ${{ needs.sign.outputs.issuer-sha256 }}
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'store-collector-verified'
+          $files = @(Get-ChildItem -LiteralPath $root -Force)
+          if ($files.Count -ne 1 -or $files[0].Name -cne 'store-collector.exe') { throw 'Unexpected signing output' }
+          $receipt = ./scripts/verify-windows-store-collector.ps1 -Path $files[0].FullName `
+            -ExpectedSha256 $env:STORE_COLLECTOR_SHA256 -PublisherLeafSha256 $env:STORE_COLLECTOR_PUBLISHER
+          [IO.File]::WriteAllText((Join-Path $root 'authenticode.json'), $receipt, [Text.UTF8Encoding]::new($false))
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: certops-store-collector-signed-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/store-collector-verified/store-collector.exe
+            ${{ runner.temp }}/store-collector-verified/authenticode.json
+          if-no-files-found: error
+          retention-days: 1

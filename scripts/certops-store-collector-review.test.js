@@ -41,7 +41,7 @@ function submission() {
       apiContainerId: prepared.controller.apiContainerId,
     },
     collector: {
-      sourceCommit: "3".repeat(40), signingWorkflowCommit: "4".repeat(40),
+      sourceCommit: "4".repeat(40), signingWorkflowCommit: "4".repeat(40),
       runId: "30", runAttempt: "2", artifactId: "40", artifactZipSha256: "5".repeat(64),
       binarySha256: hash(exe), authenticodeReadbackSha256: hash(json(readback)),
       publisherLeafSha256: readback.publisherSha256, principalSid: "S-1-5-18", procedureSha256: "6".repeat(64),
@@ -94,21 +94,26 @@ test("archived bytes must come from the exact successful signing run attempt", (
   const repo = { id: 10 };
   const run = {
     id: 30, run_attempt: 2, head_sha: collector.signingWorkflowCommit, head_branch: "main",
+    path: ".github/workflows/windows-store-collector-signing.yml", event: "workflow_dispatch",
     repository: repo, head_repository: repo, status: "completed", conclusion: "success",
     run_started_at: "2026-11-30T16:05:00Z", updated_at: "2026-11-30T16:20:00Z",
   };
   const artifact = {
     id: 40, digest: `sha256:${collector.artifactZipSha256}`, expired: false, expires_at: prepared.expiresAt,
+    name: "certops-store-collector-signed-attempt-2",
     created_at: "2026-11-30T16:17:00Z",
     workflow_run: { id: run.id, repository_id: repo.id, head_repository_id: repo.id, head_sha: run.head_sha },
   };
   assert.doesNotThrow(() => verifyCollectorArtifact(artifact, run, collector, "10", now));
   for (const changed of [
     { created_at: "2026-11-30T16:04:59Z" }, { expired: true }, { id: 41 }, { digest: "fixture" },
+    { name: "certops-store-collector-signer-output-attempt-2" },
     { workflow_run: { ...artifact.workflow_run, head_repository_id: 11 } },
   ]) assert.throws(() => verifyCollectorArtifact({ ...artifact, ...changed }, run, collector, "10", now));
   assert.throws(() => verifyCollectorArtifact(artifact, { ...run, run_attempt: 1 }, collector, "10", now));
   assert.throws(() => verifyCollectorArtifact(artifact, { ...run, conclusion: "failure" }, collector, "10", now));
+  assert.throws(() => verifyCollectorArtifact(artifact, { ...run, path: "lookalike.yml" }, collector, "10", now));
+  assert.throws(() => verifyCollectorArtifact(artifact, run, { ...collector, sourceCommit: "3".repeat(40) }, "10", now));
 });
 
 test("collector archive refuses additional payloads, changed bytes and readback for another signature", () => {
