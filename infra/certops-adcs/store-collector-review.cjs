@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { createHash } = require("node:crypto");
+const { createHash, createPrivateKey, sign } = require("node:crypto");
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
 const artifactZip = require("../../scripts/certops-artifact-zip.cjs");
 
@@ -160,5 +160,22 @@ function packageCollectorReview({ receipt, signature, publicKey, expectedKeySha2
   return input;
 }
 
+function signApprovedCollectorReview({ receipt, expectedReceiptSha256, privateKeyDer, publicKey,
+  expectedKeySha256, now = Date.now() }) {
+  assert.ok(Buffer.isBuffer(receipt) && receipt.length > 0 && receipt.length <= 8192);
+  assert.match(expectedReceiptSha256, DIGEST);
+  assert.equal(hash(receipt), expectedReceiptSha256, "Collector receipt bytes differ from the approved submission");
+  assert.match(expectedKeySha256, DIGEST);
+  assert.equal(collectorReviewKeySha256(publicKey), expectedKeySha256, "Collector custodian key fingerprint differs");
+  const review = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(receipt));
+  const { observed } = checkPublicSubmission(review);
+  const expires = Date.parse(review.preparation.expiresAt);
+  assert.ok(expires - LEASE_MS <= observed && observed <= now && now < expires,
+    "Collector submission requires the original live lease");
+  const key = createPrivateKey({ key: privateKeyDer, format: "der", type: "pkcs8" });
+  assert.equal(key.asymmetricKeyType, "ed25519");
+  return packageCollectorReview({ receipt, signature: sign(null, receipt, key), publicKey, expectedKeySha256 });
+}
+
 module.exports = { verifyCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive,
-  prepareCollectorSubmission, collectorReviewKeySha256, packageCollectorReview };
+  prepareCollectorSubmission, collectorReviewKeySha256, packageCollectorReview, signApprovedCollectorReview };

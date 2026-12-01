@@ -3,8 +3,12 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createHash, generateKeyPairSync, sign } = require("node:crypto");
+const { execFileSync } = require("node:child_process");
+const { existsSync, mkdtempSync, rmdirSync, unlinkSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
 const {
-  verifyCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive,
+  verifyCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive, signApprovedCollectorReview,
 } = require("../infra/certops-adcs/store-collector-review.cjs");
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -118,4 +122,75 @@ test("collector archive refuses additional payloads, changed bytes and readback 
   const otherLeaf = json({ ...readback, publisherSha256: "0".repeat(64) });
   assert.throws(() => verifyCollectorArchive(new Map([...files, ["authenticode.json", otherLeaf]]),
     { ...collector, authenticodeReadbackSha256: hash(otherLeaf) }));
+});
+
+test("custodian signs only the approved public receipt bytes for a live lease with the expected Ed25519 identity", () => {
+  const receipt = json(submission());
+  const key = privateKey.export({ format: "der", type: "pkcs8" });
+  try {
+    const options = { receipt, expectedReceiptSha256: hash(receipt), privateKeyDer: key, publicKey: pem(publicKey),
+      expectedKeySha256: hash(publicKey.export({ format: "der", type: "spki" })), now };
+    const outcome = signApprovedCollectorReview(options);
+    assert.deepEqual(verifyCollectorSubmission({ ...outcome, publicKey: options.publicKey, prepared, now }),
+      verifyCollectorSubmission(signed()));
+    for (const change of [{ expectedReceiptSha256: "0".repeat(64) }, { expectedKeySha256: "0".repeat(64) },
+      { now: Date.parse(prepared.expiresAt) }, { receipt: Buffer.concat([receipt, Buffer.from("\n")]) }]) {
+      assert.throws(() => signApprovedCollectorReview({ ...options, ...change }));
+    }
+    const other = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" });
+    try {
+      assert.throws(() => signApprovedCollectorReview({ ...options, privateKeyDer: other }));
+    } finally { other.fill(0); }
+  } finally { key.fill(0); }
+});
+
+test("Windows DPAPI signer reopens a disposable custodian key and packages a verifiable signature", {
+  skip: process.platform !== "win32",
+}, t => {
+  const directory = mkdtempSync(join(tmpdir(), "store-review-dpapi-"));
+  const custody = join(directory, "custody.json");
+  const receiptPath = join(directory, "receipt.json");
+  t.after(() => {
+    for (const file of [custody, receiptPath]) if (existsSync(file)) unlinkSync(file);
+    rmdirSync(directory);
+  });
+  const review = submission();
+  review.observedAt = new Date(Date.now() - 1000).toISOString();
+  review.preparation.expiresAt = new Date(Date.now() + 600000).toISOString();
+  const receipt = json(review);
+  writeFileSync(receiptPath, receipt);
+  const approvedKey = hash(publicKey.export({ format: "der", type: "spki" }));
+  const protection = String.raw`
+$ErrorActionPreference='Stop'
+$entry=[Console]::In.ReadToEnd() | ConvertFrom-Json
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl=[Security.AccessControl.DirectorySecurity]::new()
+$acl.SetOwner($sid)
+$acl.SetAccessRuleProtection($true,$false)
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+Set-Acl -LiteralPath $entry.directory -AclObject $acl
+$privateBytes=[Convert]::FromBase64String($entry.privateDer)
+try {
+  $entropy=[Text.Encoding]::UTF8.GetBytes('tokentimerch/tokentimer-core/certops-adcs-lab/CERTOPS_ADCS_COLLECTOR_REVIEW_PUBLIC_KEY/v1')
+  $cipher=[Security.Cryptography.ProtectedData]::Protect($privateBytes,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+  $record=@{schema='tokentimer-collector-custody-key-v1';custodian='tokentimerch';repository='tokentimerch/tokentimer-core';
+    environment='certops-adcs-lab';variable='CERTOPS_ADCS_COLLECTOR_REVIEW_PUBLIC_KEY';encryption='Windows DPAPI CurrentUser';
+    spkiSha256=$entry.approvedKey;publicPem=$entry.publicPem;encryptedPkcs8Base64=[Convert]::ToBase64String($cipher)}
+  [IO.File]::WriteAllText($entry.custody,($record | ConvertTo-Json -Compress))
+} finally { [Security.Cryptography.CryptographicOperations]::ZeroMemory($privateBytes) }
+`;
+  const ephemeralDer = privateKey.export({ format: "der", type: "pkcs8" });
+  try {
+    execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", protection], {
+      input: JSON.stringify({ directory, custody, publicPem: pem(publicKey), approvedKey,
+        privateDer: ephemeralDer.toString("base64") }), timeout: 15000, windowsHide: true,
+    });
+  } finally { ephemeralDer.fill(0); }
+  const output = execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-File",
+    join(__dirname, "sign-store-collector-review.ps1"), "-Receipt", receiptPath, "-ApprovedReceiptSha256", hash(receipt),
+    "-ApprovedKeySha256", approvedKey, "-CustodyRecord", custody], { timeout: 20000, windowsHide: true });
+  const input = JSON.parse(output);
+  assert.ok(Buffer.from(input.receiptBase64, "base64").equals(receipt));
+  assert.equal(verifyCollectorSubmission({ ...input, publicKey: pem(publicKey),
+    prepared: { ...prepared, expiresAt: review.preparation.expiresAt } }).procedureSha256, review.collector.procedureSha256);
 });
