@@ -35,7 +35,7 @@ if (-not $hostInfo.PartOfDomain -or $hostInfo.Domain -ine 'lab.certops.test' -or
 }
 
 . (Join-Path $PSScriptRoot 'store-calibration-file-guard.ps1')
-$held = [Collections.Generic.List[IO.FileStream]]::new()
+$held = [Collections.Generic.List[IDisposable]]::new()
 try {
     $held.Add((Open-VerifiedStoreCalibrationFile $Launcher $LauncherSha256))
     $held.Add((Open-VerifiedStoreCalibrationFile $Archive $MediaSha256))
