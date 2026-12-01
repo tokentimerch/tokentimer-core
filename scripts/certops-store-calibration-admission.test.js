@@ -31,7 +31,8 @@ const prepared = {
 const collector = { binarySha256: "4".repeat(64), observed: now - 1000 };
 const collectorSubmission = envelope({ schema: "collector" }, collectorKey.privateKey);
 const privateController = Object.freeze({ apiOrigin: "https://10.64.0.6",
-  workspaceId: "11111111-1111-4111-8111-111111111111", nonce: "0".repeat(64) });
+  workspaceId: "11111111-1111-4111-8111-111111111111", nonce: "0".repeat(64),
+  databaseSha256: sha256("original PostgreSQL backend"), issuanceSignerSpkiSha256: sha256("protected issuer fence signer") });
 const makePermit = () => ({
   schema: "certops-adcs-store-calibration-admission-v1", scope: "store-calibration-install-no-issuance",
   reviewedAt: new Date(now).toISOString(), expiresAt: prepared.expiresAt, workflowCommit,
@@ -84,7 +85,7 @@ test("calibration admission refuses an old lease, a read-only reviewer, and a sw
 });
 
 test("the dispatch carries only the controller commitment and the member rejects mismatched private coordinates", () => {
-  const expected = { apiOrigin: privateController.apiOrigin, workspaceId: privateController.workspaceId };
+  const { nonce, ...expected } = privateController;
   const permit = verify(makePermit());
   assert.deepEqual(verifyStoreCalibrationControllerBinding(permit, privateController), expected);
   const raw = Buffer.from(envelope(permit).receiptBase64, "base64").toString("utf8");
@@ -93,7 +94,8 @@ test("the dispatch carries only the controller commitment and the member rejects
     assert.throws(() => verify({ ...permit, [field]: value }));
   }
   for (const change of [{ apiOrigin: "https://10.64.0.7" },
-    { workspaceId: "22222222-2222-4222-8222-222222222222" }, { nonce: "1".repeat(64) }]) {
+    { workspaceId: "22222222-2222-4222-8222-222222222222" }, { nonce: "1".repeat(64) },
+    { databaseSha256: sha256("different PostgreSQL backend") }, { issuanceSignerSpkiSha256: sha256("different issuer fence signer") }]) {
     assert.throws(() => verifyStoreCalibrationControllerBinding(permit, { ...privateController, ...change }),
       /do not match the signed calibration admission/);
   }

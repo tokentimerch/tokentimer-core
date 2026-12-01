@@ -81,21 +81,24 @@ function verifyStoreCalibrationAdmission({ signed, publicKey, otherReviewKeys, p
 
 // The salt and controller coordinates belong to the private member handoff.
 function storeCalibrationControllerBindingSha256(binding) {
-  exact(binding, ["apiOrigin", "workspaceId", "nonce"]);
-  const { apiOrigin, workspaceId, nonce } = binding;
+  exact(binding, ["apiOrigin", "workspaceId", "nonce", "databaseSha256", "issuanceSignerSpkiSha256"]);
+  const { apiOrigin, workspaceId, nonce, databaseSha256, issuanceSignerSpkiSha256 } = binding;
   assert.match(workspaceId, GUID);
   assert.match(nonce, DIGEST);
+  assert.match(databaseSha256, DIGEST);
+  assert.match(issuanceSignerSpkiSha256, DIGEST);
   const origin = new URL(apiOrigin);
   assert.equal(origin.protocol, "https:");
   assert.equal(apiOrigin, origin.origin, "The calibration requires the approved bare HTTPS controller origin");
   return sha256(JSON.stringify({ schema: "certops-adcs-store-calibration-controller-binding-v1",
-    apiOrigin, workspaceId, nonce }));
+    apiOrigin, workspaceId, nonce, databaseSha256, issuanceSignerSpkiSha256 }));
 }
 
 function verifyStoreCalibrationControllerBinding(permit, binding) {
   assert.equal(storeCalibrationControllerBindingSha256(binding), permit.controllerBindingSha256,
     "Controller coordinates do not match the signed calibration admission");
-  return Object.freeze({ apiOrigin: binding.apiOrigin, workspaceId: binding.workspaceId });
+  const { apiOrigin, workspaceId, databaseSha256, issuanceSignerSpkiSha256 } = binding;
+  return Object.freeze({ apiOrigin, workspaceId, databaseSha256, issuanceSignerSpkiSha256 });
 }
 
 function verifyStoreCalibrationMedia(permit, media) {
