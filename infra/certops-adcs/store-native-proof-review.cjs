@@ -53,16 +53,24 @@ const replayFields = {
   evidenceRows: nonemptyCount, caRequests: once, namedKeys: once, promotions: once,
 };
 
-function verifyNativeReview({ receiptBase64, signatureBase64, publicKey, prepared, now = Date.now() }) {
-  const receipt = fromBase64(receiptBase64, 8192);
-  const signature = fromBase64(signatureBase64, 64);
-  assert.equal(signature.length, 64);
+function readReviewKey(publicKey) {
   assert.match(publicKey, /^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----\r?\n?$/);
   const key = createPublicKey(publicKey);
   assert.equal(key.asymmetricKeyType, "ed25519");
-  assert.ok(verify(null, receipt, key, signature), "Untrusted native review receipt");
+  return key;
+}
 
-  const review = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(receipt));
+function readSignedReview({ receiptBase64, signatureBase64, publicKey }) {
+  const receipt = fromBase64(receiptBase64, 8192);
+  const signature = fromBase64(signatureBase64, 64);
+  assert.equal(signature.length, 64);
+  const key = readReviewKey(publicKey);
+  assert.ok(verify(null, receipt, key, signature), "Untrusted Store review receipt");
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(receipt));
+}
+
+function verifyNativeReview({ prepared, now = Date.now(), ...signedReview }) {
+  const review = readSignedReview(signedReview);
   checkKeys(review, ["schema", "preparation", "installation", "noIis", "postAcceptance", "replay"]);
   assert.equal(review.schema, "certops-adcs-native-store-review-v1");
   assert.equal(prepared.scope, "store-preparation-inputs-only");
@@ -81,6 +89,10 @@ function verifyNativeReview({ receiptBase64, signatureBase64, publicKey, prepare
   const expires = Date.parse(prepared.expiresAt);
   const created = expires - 4 * 60 * 60 * 1000;
   assert.ok(created <= now && now < expires, "Review requires the original protected lease");
+  verifyNativeObservations(review, created, now);
+}
+
+function verifyNativeObservations(review, created, now) {
   assert.equal(review.noIis, true);
 
   const { installation } = review;
@@ -121,4 +133,4 @@ function verifyNativeReview({ receiptBase64, signatureBase64, publicKey, prepare
   checkSameSnapshots(committed, resent, replayFields);
 }
 
-module.exports = { verifyNativeReview };
+module.exports = { readReviewKey, readSignedReview, verifyNativeReview, verifyNativeObservations };

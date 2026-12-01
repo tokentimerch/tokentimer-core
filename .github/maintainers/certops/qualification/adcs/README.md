@@ -6,6 +6,10 @@ Run local framework checks with `pnpm run test:certops:qualification` and collec
 
 With Node.js 24 and the Core dependencies cached by pnpm, run `pwsh -NoProfile -File scripts/certops-adcs-store-offline-pilot/run.ps1`. The pilot uses a Git archive of the signed #873 commit. It checks recovery after synthetic acceptance, retries against a simulated controller and the pinned controller's terminal replay behavior. Fetch `refs/pull/873/head` from `origin` if the pinned Git object is missing. The report records the native guard's refusal and `nativeQualification: not-run`.
 
+## Collector submission review
+
+For the exact #882 media, use **CertOps / Verify prepared Store qualification inputs** from reviewed `main`. Independently check the signed collector with `scripts/verify-windows-store-collector.ps1` and use `scripts/certops-store-collector-submission.js` to bind the reviewed procedure, live four-hour preparation lease and unexpired GitHub artifact. The independent collector custodian signs only the bounded public receipt, using `scripts/sign-store-collector-review.ps1` or the submission tool's `package` mode. Set `collector_review` to that envelope. This preflight reads receipts and gives no permission to start the service. Calibration and trial reviews need separately signed native evidence. Keep raw observations in private custody.
+
 ## Dispatch
 
 Normal CI runs the three AD CS API suites on its existing integration stack and uploads verified reports. From trusted main, dispatch `certops-qualification.yml`: choose `tooling` for local checks or `stack`/`all` for the separate PostgreSQL qualification. No PR dispatch is enabled.
