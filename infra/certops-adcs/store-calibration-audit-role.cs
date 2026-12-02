@@ -81,8 +81,12 @@ public sealed class ProtectedRolePipeProcess : IDisposable
     public string CreationFileTime()
     {
         long created, exited, kernel, user;
-        if (!GetProcessTimes(process, out created, out exited, out kernel, out user) || created <= 0 || exited != 0)
+        if (WaitForSingleObject(process, 0) != 258)
+            throw new InvalidOperationException("original-audit-process-exited-before-binding");
+        if (!GetProcessTimes(process, out created, out exited, out kernel, out user))
             throw Failure("original-audit-process-time");
+        if (created <= 0 || WaitForSingleObject(process, 0) != 258)
+            throw new InvalidOperationException("original-audit-process-birth-is-unavailable");
         return created.ToString("x16");
     }
 
