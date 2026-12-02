@@ -28,6 +28,7 @@ import {
   recordAutoSyncCompleted,
   recordAutoSyncFailure,
   recordAutoSyncRecovery,
+  requestAutoSyncApi,
   sanitizeAutoSyncError,
   summarizeImportErrors,
 } from "./shared/autoSyncFailure.js";
@@ -223,7 +224,8 @@ async function runAutoSync() {
           created_by: createdBy,
           cleanup_obsolete: cleanupObsoleteFlag,
         } = config;
-        logger.info(`Syncing ${provider} for workspace ${workspace_id}`);
+        const runLogContext = { runId: config.runId, workspace_id, provider };
+        logger.info("Auto-sync run started", runLogContext);
 
         // Guard against stale rows (e.g. restored from an enterprise backup).
         // Core rejects providers outside the github/gitlab allowlist without
@@ -250,7 +252,7 @@ async function runAutoSync() {
               status: "failed", error: message, errors: 1, nextSync,
             });
           });
-          logger.warn(message, { workspace_id, provider });
+          logger.warn(message, runLogContext);
           cAutoSync.inc({ provider, status: "failure" });
           gAutoSyncLastRun.set(
             { provider, status: "failure" },
@@ -338,10 +340,12 @@ async function runAutoSync() {
           }
 
           // 1. Scan: discover items from the provider
-          const scanResponse = await axios.post(scanUrl, { ...scanBody, auto_sync_run: runContext(config) }, {
-            timeout: 120000,
-            headers: authHeaders,
-          });
+          const scanResponse = await requestAutoSyncApi(config.runId, "scan", () =>
+            axios.post(scanUrl, { ...scanBody, auto_sync_run: runContext(config) }, {
+              timeout: 120000,
+              headers: authHeaders,
+            }),
+          );
           const scanResult = scanResponse.data;
           const itemsCount = scanResult?.items?.length || 0;
           const scanId = scanResult?.scan_id || null;
@@ -390,17 +394,19 @@ async function runAutoSync() {
                 { workspace_id, configId: id },
               );
             }
-            const importResponse = await axios.post(
-              importUrl,
-              buildAutoSyncImportBody({
-                items: scanResult.items,
-                scanId,
-                cleanup,
-                autoSyncRun: runContext(config),
-                contactGroupIds: scan_params?.contactGroupIds,
-                filterRules: scan_params?.filterRules,
-              }),
-              { timeout: 60000, headers: authHeaders },
+            const importResponse = await requestAutoSyncApi(config.runId, "import", () =>
+              axios.post(
+                importUrl,
+                buildAutoSyncImportBody({
+                  items: scanResult.items,
+                  scanId,
+                  cleanup,
+                  autoSyncRun: runContext(config),
+                  contactGroupIds: scan_params?.contactGroupIds,
+                  filterRules: scan_params?.filterRules,
+                }),
+                { timeout: 60000, headers: authHeaders },
+              ),
             );
             const importResult = importResponse.data || {};
             importedCount =
@@ -504,11 +510,11 @@ async function runAutoSync() {
           );
           logger.info(
             `Auto-sync ${provider} completed: ${importedCount}/${itemsCount} items imported (${syncStatus})`,
-            { workspace_id },
+            runLogContext,
           );
         } catch (syncErr) {
           logger.error(`Auto-sync ${provider} failed`, {
-            workspace_id,
+            ...runLogContext,
             error: formatAutoSyncError(syncErr),
             httpStatus: syncErr?.response?.status,
           });

@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-11-30 (Core 0.21.0-rc.2, main e5cd0ed5).
+Last reviewed: 2026-12-02 (Core 0.21.0-rc.2, main 40794936).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -54,8 +54,9 @@ called stable while they are open.
   CA-backed revocation, step-ca and webhook connectors remain open.
 - **Operational diagnostics**
   ([#232](https://github.com/tokentimerch/tokentimer-core/issues/232)).
-  Extend request correlation beyond certificate distribution to other worker
-  paths and give operators clearer next actions for more kinds of failure.
+  Certificate distribution has request correlation. Provider sync correlation is prepared for the following release.
+  Extend it to other worker paths and give operators clearer next actions
+  for more kinds of failure.
 
 ---
 

@@ -22,6 +22,12 @@ const states = {
   superseded: ['Superseded', 'gray'],
   cancelled: ['Cancelled', 'gray'],
 };
+const recoveryActions = {
+  failed:
+    'Review provider access, saved credentials and scan settings before retrying.',
+  partial:
+    'Review scan scope and import errors before retrying. Confirm the expected inventory changes.',
+};
 const count = value =>
   value === null ||
   value === undefined ||
@@ -208,6 +214,13 @@ export default function AutoSyncRecentRuns({
                           <Text fontSize='sm' mt={2}>
                             Run ID: {run.run_id}
                           </Text>
+                          {recoveryActions[run.status] ? (
+                            <Text fontSize='sm' mt={2}>
+                              {recoveryActions[run.status]} Share the Run ID
+                              with your administrator to find this run in the
+                              worker logs.
+                            </Text>
+                          ) : null}
                           <Text fontSize='sm'>
                             Finished:{' '}
                             {run.finished_at

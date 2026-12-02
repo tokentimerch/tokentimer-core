@@ -39,6 +39,21 @@ it('shows structured history with separate outcomes and inventory columns', () =
   ).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /Details for/ }));
   expect(screen.getByText('One project was inaccessible')).toBeVisible();
+  expect(
+    screen.getByText(/Review scan scope and import errors/)
+  ).toHaveTextContent('Share the Run ID with your administrator');
+});
+it('shows a recovery action for a failed run without a saved error', () => {
+  render(
+    <ChakraProvider>
+      <AutoSyncRecentRuns runs={[{ ...run, status: 'failed', error: null }]} />
+    </ChakraProvider>
+  );
+  fireEvent.click(screen.getByRole('button', { name: /Details for/ }));
+  expect(screen.getByText('Run ID: run')).toBeVisible();
+  expect(
+    screen.getByText(/Review provider access, saved credentials/)
+  ).toBeVisible();
 });
 it('hides previous history while the selected configuration is loading', () => {
   render(
@@ -122,6 +137,7 @@ it('opens saved details for successful runs without an error', () => {
   );
   fireEvent.click(screen.getByRole('button', { name: /Details for/ }));
   expect(screen.getByText('Run ID: run')).toBeVisible();
+  expect(screen.queryByText(/Share the Run ID/)).not.toBeInTheDocument();
   expect(screen.getByText(/Generation: 7/)).toBeVisible();
   expect(screen.getByText(/cleanup obsolete: false/)).toBeVisible();
   expect(screen.getByRole('button', { name: /Details for/ })).toHaveAttribute(

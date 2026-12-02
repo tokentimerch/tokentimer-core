@@ -1,4 +1,5 @@
 import { logger } from "../logger.js";
+import requestContext from "../../../api/utils/request-context.js";
 import { sanitizeAutoSyncLocation } from "./autoSyncLocation.js";
 import {
   raiseOperationalNotification,
@@ -15,6 +16,24 @@ const AUTO_SYNC_CRITICAL_THRESHOLD =
   Number.isSafeInteger(thresholdNumber)
     ? thresholdNumber
     : 3;
+
+export async function requestAutoSyncApi(runId, phase, send) {
+  let response;
+  try {
+    response = await send();
+    return response;
+  } catch (error) {
+    response = error?.response;
+    throw error;
+  } finally {
+    // The API generates this reference. Do not log arbitrary headers or a
+    // provider response body, which can contain credentials.
+    const correlationId = response?.headers?.["x-request-id"];
+    if (requestContext.isRequestCorrelationId(correlationId)) {
+      logger.info("Auto-sync API response", { runId, phase, correlationId });
+    }
+  }
+}
 
 /**
  * Prefer API error body over generic Axios message for last_sync_error / audit.
