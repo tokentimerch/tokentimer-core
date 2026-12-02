@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -49,17 +50,33 @@ func CheckStoreObservationArguments(args []string) error {
 // control pipe check. A verified receipt never authorizes service registration
 // or release of the original quarantine.
 func (s *StoreFreshPreparationSlot) StageObservation(ctx context.Context, candidate Candidate, args []string, leaseOpen func() bool) (RunResult, error) {
-	return s.stageObservation(ctx, candidate, args, leaseOpen, false)
+	return s.stageObservation(ctx, candidate, args, leaseOpen, nil)
 }
 
 // RehearseObservationRollback is the separately linked review path. It
 // restores the original staged directory to quarantine when native
 // rollback settles and does not produce a preparation admission.
 func (s *StoreFreshPreparationSlot) RehearseObservationRollback(ctx context.Context, candidate Candidate, args []string, leaseOpen func() bool) (RunResult, error) {
-	return s.stageObservation(ctx, candidate, args, leaseOpen, true)
+	return s.stageObservation(ctx, candidate, args, leaseOpen, func(prepared *Prepared, scratch *PrivateStaging, intent ExecutionIntent) error {
+		return s.completeObservation(ctx, prepared, scratch, intent, args, leaseOpen, nil)
+	})
 }
 
-func (s *StoreFreshPreparationSlot) stageObservation(ctx context.Context, candidate Candidate, args []string, leaseOpen func() bool, reviewRollback bool) (RunResult, error) {
+// PublishObservation is reserved for the separately linked qualification launcher.
+// report must accept prepared only after the protected peer admits this exact
+// transaction. A restored frame is emitted after the original stage is reread.
+func (s *StoreFreshPreparationSlot) PublishObservation(ctx context.Context, candidate Candidate, args []string, leaseOpen func() bool, report func(StorePublicationFrame) error) (RunResult, error) {
+	token, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if runtime.GOARCH != "amd64" || err != nil || token.User.Sid == nil || !token.User.Sid.IsWellKnown(windows.WinLocalSystemSid) || report == nil {
+		return RunResult{}, errors.New("the protected Store publication requires the original native LocalSystem owner")
+	}
+	return s.stageObservation(ctx, candidate, args, leaseOpen, func(prepared *Prepared, scratch *PrivateStaging, intent ExecutionIntent) error {
+		return s.completeObservation(ctx, prepared, scratch, intent, args, leaseOpen, report)
+	})
+}
+
+func (s *StoreFreshPreparationSlot) stageObservation(ctx context.Context, candidate Candidate, args []string, leaseOpen func() bool,
+	complete func(*Prepared, *PrivateStaging, ExecutionIntent) error) (RunResult, error) {
 	if err := CheckStoreObservationArguments(args); err != nil {
 		return RunResult{}, err
 	}
@@ -88,8 +105,8 @@ func (s *StoreFreshPreparationSlot) stageObservation(ctx context.Context, candid
 		}
 		ownedScratch := scratch.(*PrivateStaging)
 		prepared := p.(*Prepared)
-		if reviewRollback {
-			return s.completeObservationRollback(ctx, prepared, ownedScratch, intent, args, leaseOpen)
+		if complete != nil {
+			return complete(prepared, ownedScratch, intent)
 		}
 		if err := verifyStoreStage(ownedScratch.Root(), ownedScratch.policy, prepared.Manifest(), intent, args); err != nil {
 			return err
@@ -111,14 +128,24 @@ func checkStorePreparationLease(ctx context.Context, leaseOpen func() bool) erro
 }
 
 type storeObservationStageReceipt struct {
-	SchemaVersion      int    `json:"schemaVersion"`
-	Transaction        string `json:"transaction"`
-	ArchiveSHA256      string `json:"archiveSha256"`
-	ObservationRunID   string `json:"observationRunId"`
-	RootIdentity       string `json:"rootIdentity"`
-	AppIdentity        string `json:"appIdentity"`
-	PackageFingerprint string `json:"packageFingerprint"`
-	ConfigSHA256       string `json:"configSha256"`
+	SchemaVersion      int                   `json:"schemaVersion"`
+	Transaction        string                `json:"transaction"`
+	ArchiveSHA256      string                `json:"archiveSha256"`
+	ObservationRunID   string                `json:"observationRunId"`
+	RootIdentity       string                `json:"rootIdentity"`
+	AppIdentity        string                `json:"appIdentity"`
+	PackageFingerprint string                `json:"packageFingerprint"`
+	ConfigSHA256       string                `json:"configSha256"`
+	PublicationTrust   storePublicationTrust `json:"publicationTrust"`
+}
+
+type storePublicationTrust struct {
+	Recorded           bool   `json:"recorded"`
+	NodeArguments      string `json:"nodeArguments"`
+	MachineOptions     string `json:"machineOptions"`
+	HasMachineOptions  bool   `json:"hasMachineOptions"`
+	MachineSystemCA    string `json:"machineSystemCa"`
+	HasMachineSystemCA bool   `json:"hasMachineSystemCa"`
 }
 
 type storeObservationStageConfig struct {

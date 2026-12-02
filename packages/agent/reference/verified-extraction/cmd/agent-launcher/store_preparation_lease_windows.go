@@ -3,7 +3,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"sync"
@@ -40,54 +42,67 @@ func storePreparationLeaseInputs(now time.Time, expiry, handle string, args []st
 }
 
 func startStorePreparationLease(parent context.Context, expiresAt time.Time, control windows.Handle) (context.Context, func() bool, func(), error) {
-	if err := parent.Err(); err != nil {
+	lease, err := startStorePreparationPipe(parent, expiresAt, control, false)
+	if err != nil {
 		return nil, nil, nil, err
+	}
+	return lease.ctx, lease.open, lease.close, nil
+}
+
+const storePublicationFrameLimit = 1024
+
+type storePreparationPipe struct {
+	ctx          context.Context
+	cancel       context.CancelFunc
+	handle       windows.Handle
+	done         chan struct{}
+	mu           sync.Mutex
+	closeOnce    sync.Once
+	publication  bool
+	writeDamaged bool
+	expected     []byte
+	accepted     chan struct{}
+	closed       bool
+}
+
+func startStorePreparationPipe(parent context.Context, expiresAt time.Time, control windows.Handle, publication bool) (*storePreparationPipe, error) {
+	if err := parent.Err(); err != nil {
+		return nil, err
 	}
 	for _, stream := range []uint32{windows.STD_INPUT_HANDLE, windows.STD_OUTPUT_HANDLE, windows.STD_ERROR_HANDLE} {
 		handle, _ := windows.GetStdHandle(stream)
 		if handle == control {
-			return nil, nil, nil, errors.New("the Store preparation control pipe must be separate from standard streams")
+			return nil, errors.New("the Store preparation control pipe must be separate from standard streams")
 		}
 	}
 
-	// The original supervisor supplies a connected, dedicated, inbound server
-	// end in nonblocking byte mode. Never read a pipe that could block here.
+	// The original supervisor supplies a connected, dedicated server end in
+	// nonblocking byte mode. Publication additionally requires duplex access.
 	var pipeType, mode uint32
 	if err := windows.GetNamedPipeInfo(control, &pipeType, nil, nil, nil); err != nil || pipeType&(windows.PIPE_SERVER_END|windows.PIPE_TYPE_MESSAGE) != windows.PIPE_SERVER_END {
-		return nil, nil, nil, errors.New("the original local Store preparation pipe server is required")
+		return nil, errors.New("the original local Store preparation pipe server is required")
 	}
 	if err := windows.GetNamedPipeHandleState(control, &mode, nil, nil, nil, nil, 0); err != nil || mode != windows.PIPE_NOWAIT {
-		return nil, nil, nil, errors.New("the Store preparation control pipe must be in nonblocking byte mode")
+		return nil, errors.New("the Store preparation control pipe must be in nonblocking byte mode")
 	}
 	if err := windows.SetHandleInformation(control, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
-		return nil, nil, nil, errors.New("the Store preparation control pipe cannot be isolated from the installer child")
+		return nil, errors.New("the Store preparation control pipe cannot be isolated from the installer child")
 	}
 
 	ctx, cancel := context.WithDeadline(parent, expiresAt)
-	var readLock sync.Mutex
-	open := func() bool {
-		readLock.Lock()
-		defer readLock.Unlock()
-		if ctx.Err() != nil {
-			return false
-		}
-		var byteRead [1]byte
-		var count uint32
-		err := windows.ReadFile(control, byteRead[:], &count, nil)
-		if err != windows.ERROR_NO_DATA || count != 0 {
-			// The pipe is empty while authorized. Disconnect, a byte, or any
-			// other error is terminal, including when a checkpoint sees it.
+	pipe := &storePreparationPipe{ctx: ctx, cancel: cancel, handle: control, done: make(chan struct{}), publication: publication}
+	if !pipe.open() {
+		return nil, errors.New("the original Store preparation control pipe is unavailable")
+	}
+	if publication {
+		// Check that a bounded write is possible before the first installer action.
+		if err := pipe.write([]byte("{\"type\":\"storePublicationControl\",\"version\":1}\n")); err != nil {
 			cancel()
-			return false
+			return nil, err
 		}
-		return ctx.Err() == nil
 	}
-	if !open() {
-		return nil, nil, nil, errors.New("the original Store preparation control pipe is unavailable")
-	}
-	done := make(chan struct{})
 	go func() {
-		defer close(done)
+		defer close(pipe.done)
 		poll := time.NewTicker(25 * time.Millisecond)
 		defer poll.Stop()
 		for {
@@ -95,17 +110,119 @@ func startStorePreparationLease(parent context.Context, expiresAt time.Time, con
 			case <-ctx.Done():
 				return
 			case <-poll.C:
-				if !open() {
+				if !pipe.open() {
 					return
 				}
 			}
 		}
 	}()
-	return ctx, open, sync.OnceFunc(func() {
-		cancel()
-		<-done
-		readLock.Lock()
-		defer readLock.Unlock()
-		windows.CloseHandle(control)
-	}), nil
+	return pipe, nil
+}
+
+func (p *storePreparationPipe) open() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ctx.Err() != nil {
+		return false
+	}
+	var incoming [storePublicationFrameLimit]byte
+	var count uint32
+	err := windows.ReadFile(p.handle, incoming[:], &count, nil)
+	if err == windows.ERROR_NO_DATA && count == 0 {
+		return p.ctx.Err() == nil
+	}
+	// Only the canonical acceptance for the current native prepared frame is
+	// legal. A disconnect, a mismatched byte or any extra data withdraws it.
+	if err != nil || count == 0 || count > uint32(len(p.expected)) ||
+		!bytes.Equal(incoming[:count], p.expected[:count]) {
+		p.cancel()
+		return false
+	}
+	p.expected = p.expected[count:]
+	if len(p.expected) == 0 {
+		close(p.accepted)
+	}
+	return p.ctx.Err() == nil
+}
+
+func (p *storePreparationPipe) write(frame []byte) error {
+	if p.closed || p.writeDamaged || len(frame) == 0 || len(frame) > storePublicationFrameLimit {
+		return errors.New("the bounded Store publication control output is unavailable")
+	}
+	// PIPE_NOWAIT may write a prefix on pressure. The peer must discard an
+	// incomplete frame. Never block or append a later frame to that prefix.
+	var count uint32
+	if err := windows.WriteFile(p.handle, frame, &count, nil); err != nil || count != uint32(len(frame)) {
+		p.writeDamaged = true
+		return errors.New("the original Store publication control frame was not written in full")
+	}
+	return nil
+}
+
+func (p *storePreparationPipe) report(frame verified.StorePublicationFrame) error {
+	bytes, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+	wire := append(bytes, '\n')
+	switch frame.Type {
+	case "restored":
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.write(wire)
+	case "prepared":
+		return p.accept(wire, frame)
+	default:
+		return errors.New("unknown Store publication state")
+	}
+}
+
+func (p *storePreparationPipe) accept(wire []byte, frame verified.StorePublicationFrame) error {
+	frame.Type = "accept"
+	raw, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+	if !p.open() {
+		return errors.New("the original Store publication control was withdrawn")
+	}
+	p.mu.Lock()
+	if !p.publication || p.accepted != nil || p.ctx.Err() != nil {
+		p.mu.Unlock()
+		return errors.New("the original Store publication is unavailable for acceptance")
+	}
+	accepted := make(chan struct{})
+	p.expected = append(raw, '\n')
+	p.accepted = accepted
+	if err := p.write(wire); err != nil {
+		p.cancel()
+		p.mu.Unlock()
+		return err
+	}
+	p.mu.Unlock()
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-accepted:
+		if !p.open() {
+			return errors.New("the original Store publication control was withdrawn")
+		}
+		return nil
+	case <-p.ctx.Done():
+		return p.ctx.Err()
+	case <-timer.C:
+		p.cancel()
+		return errors.New("the original Store publication acceptance timed out")
+	}
+}
+
+func (p *storePreparationPipe) close() {
+	p.closeOnce.Do(func() {
+		p.cancel()
+		<-p.done
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.closed = true
+		windows.CloseHandle(p.handle)
+	})
 }

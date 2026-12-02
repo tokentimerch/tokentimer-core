@@ -2292,6 +2292,14 @@ function Write-StoreObservationStageReceipt {
         appIdentity = Get-PackageDirectoryIdentity -Directory $AppDir
         packageFingerprint = (Get-ProtectedPackageFingerprint -Directory $AppDir -Verify).ToLowerInvariant()
         configSha256 = (Get-FileHash -LiteralPath $ConfigPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        publicationTrust = [ordered]@{
+            recorded = $true
+            nodeArguments = [string]($script:NodeCaOptions -join ' ')
+            machineOptions = [string]$script:ServiceTrustSnapshot.MachineOptions
+            hasMachineOptions = ($null -ne $script:ServiceTrustSnapshot.MachineOptions)
+            machineSystemCa = [string]$script:ServiceTrustSnapshot.MachineSystemCa
+            hasMachineSystemCa = ($null -ne $script:ServiceTrustSnapshot.MachineSystemCa)
+        }
     }
     $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($receipt | ConvertTo-Json -Compress))
     if ($bytes.Length -gt 4096) { throw 'Store observation staging receipt exceeds its size limit' }

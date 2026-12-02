@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -83,8 +84,13 @@ func main() {
 			leaseRequested = true
 		}
 	})
-	if storePreparationLeaseBuild != "" && storePreparationLeaseBuild != "true" && storePreparationLeaseBuild != "review-native-rollback" {
+	publicationBuild := storePreparationLeaseBuild == "qualification-native-publication"
+	if storePreparationLeaseBuild != "" && storePreparationLeaseBuild != "true" && storePreparationLeaseBuild != "review-native-rollback" && !publicationBuild {
 		fmt.Fprintln(os.Stderr, "invalid build policy for Store preparation")
+		os.Exit(2)
+	}
+	if publicationBuild && os.Getenv("CERTOPS_ADCS_DISPOSABLE_LAB") != "1" {
+		fmt.Fprintln(os.Stderr, "the owned disposable Store member is required for publication")
 		os.Exit(2)
 	}
 	leaseBuild := storePreparationLeaseBuild != ""
@@ -172,6 +178,7 @@ func main() {
 	bootstrapToken := os.Getenv("TOKENTIMER_AGENT_BOOTSTRAP_TOKEN")
 	var leaseOpen func() bool
 	var freshSlot *verified.StoreFreshPreparationSlot
+	var publication *storePreparationPipe
 	if leaseBuild {
 		if !leaseRequested {
 			fmt.Fprintln(os.Stderr, "the original Store preparation lease is required")
@@ -182,14 +189,17 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
-		lease, checkControl, closeControl, err := startStorePreparationLease(ctx, expiresAt, pipe)
+		control, err := startStorePreparationPipe(ctx, expiresAt, pipe, publicationBuild)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		defer closeControl()
-		leaseOpen = checkControl
-		ctx = lease
+		defer control.close()
+		leaseOpen = control.open
+		ctx = control.ctx
+		if publicationBuild {
+			publication = control
+		}
 		freshSlot, err = verified.HoldStoreFreshPreparationSlot(ctx)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "Store fresh slot refused:", err)
@@ -227,7 +237,21 @@ func main() {
 		}
 	}
 	var result verified.RunResult
-	if reviewRollback {
+	if publication != nil {
+		result, err = freshSlot.PublishObservation(ctx, candidate, flag.Args(), leaseOpen, publication.report)
+		publication.close()
+		if err == nil && result.InstallerErr == nil && !result.ObservationStageRecorded {
+			err = errors.New("the original Store publication disposition was not recorded")
+		}
+		if err != nil || result.InstallerErr != nil {
+			fmt.Fprintln(os.Stderr, "Protected Store publication did not complete:", errors.Join(err, result.InstallerErr))
+			os.Exit(1)
+		}
+		// Acceptance was decided while holding the original registration. The
+		// peer checks the prepared frame and this exit, after which it may
+		// observe the disabled service. Both quarantine markers are retained.
+		return
+	} else if reviewRollback {
 		result, err = freshSlot.RehearseObservationRollback(ctx, candidate, flag.Args(), leaseOpen)
 	} else if freshSlot != nil {
 		result, err = freshSlot.StageObservation(ctx, candidate, flag.Args(), leaseOpen)

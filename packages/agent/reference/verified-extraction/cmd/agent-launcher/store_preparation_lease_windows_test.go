@@ -53,6 +53,10 @@ func TestStorePreparationLeaseInputsBindNoEnrollment(t *testing.T) {
 }
 
 func newStorePreparationTestPipe(t *testing.T, nonblocking bool) (windows.Handle, windows.Handle) {
+	return newStoreControlTestPipe(t, nonblocking, false)
+}
+
+func newStoreControlTestPipe(t *testing.T, nonblocking, duplex bool) (windows.Handle, windows.Handle) {
 	t.Helper()
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
@@ -66,12 +70,16 @@ func newStorePreparationTestPipe(t *testing.T, nonblocking bool) (windows.Handle
 	if nonblocking {
 		mode |= windows.PIPE_NOWAIT
 	}
-	read, err := windows.CreateNamedPipe(name, windows.PIPE_ACCESS_INBOUND|windows.FILE_FLAG_FIRST_PIPE_INSTANCE,
-		mode, 1, 0, 256, 0, nil)
+	access, clientAccess, outgoing := uint32(windows.PIPE_ACCESS_INBOUND), uint32(windows.GENERIC_WRITE), uint32(0)
+	if duplex {
+		access, clientAccess, outgoing = windows.PIPE_ACCESS_DUPLEX, windows.GENERIC_READ|windows.GENERIC_WRITE, storePublicationFrameLimit
+	}
+	read, err := windows.CreateNamedPipe(name, access|windows.FILE_FLAG_FIRST_PIPE_INSTANCE,
+		mode, 1, outgoing, storePublicationFrameLimit, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	write, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, 0, 0)
+	write, err := windows.CreateFile(name, clientAccess, 0, nil, windows.OPEN_EXISTING, 0, 0)
 	if err != nil {
 		windows.CloseHandle(read)
 		t.Fatal(err)

@@ -47,7 +47,7 @@ func (s *StoreFreshPreparationSlot) rehearseStoreSCMRollbackLocked(ctx context.C
 	})
 }
 
-func disabledStoreServiceCommand(root string, stage *heldStoreStage) (string, error) {
+func disabledStoreServiceCommand(root string, stage *heldStoreStage, nodeOptions ...string) (string, error) {
 	if stage == nil || stage.locks == nil || !filepath.IsAbs(root) ||
 		!stringsEqualPath(root, stage.root) || strings.ContainsAny(root, "\"\x00\r\n") ||
 		stage.architecture != runtime.GOARCH || (stage.architecture != "amd64" && stage.architecture != "arm64") {
@@ -60,9 +60,8 @@ func disabledStoreServiceCommand(root string, stage *heldStoreStage) (string, er
 	if !stage.locks.ContainsFile(host) || !stage.locks.ContainsFile(node) || !stage.locks.ContainsFile(entry) {
 		return "", errors.New("the exact Store service host, Node runtime and entrypoint are not held")
 	}
-	// This is a registration and immediate rollback only. It never writes the
-	// environment or starts the service; the admitted runner owns that step.
-	return fmt.Sprintf("\"%s\" --prepared-server-url \"%s\" \"%s\" \"%s\"", host, stage.origin, node, entry), nil
+	return fmt.Sprintf("\"%s\" --prepared-server-url \"%s\" \"%s\" %s\"%s\"", host, stage.origin, node,
+		strings.Join(append(nodeOptions, ""), " "), entry), nil
 }
 
 // runStoreSCMRollback synchronizes all SCM writes in the caller. Once a
@@ -83,6 +82,11 @@ func runStoreSCMRollback(ctx context.Context, absent func(context.Context) error
 		return false, errors.Join(errors.New("Store registration returned no original service handle"), err, storeServiceRollbackReadback(absent))
 	}
 
+	terminal := errors.Join(err, settleStoreSCMRollback(original, absent))
+	return terminal == nil, errors.Join(terminal, checkLease())
+}
+
+func settleStoreSCMRollback(original ownedStoreService, absent func(context.Context) error) error {
 	observed := original.verifyDisabled()
 	var deletion error
 	if observed == nil {
@@ -92,8 +96,7 @@ func runStoreSCMRollback(ctx context.Context, absent func(context.Context) error
 	// DeleteService marks for deletion. It is only terminal after closing
 	// our original handle and reading absence in both reserved namespaces.
 	readback := storeServiceRollbackReadback(absent)
-	terminal := errors.Join(err, observed, deletion, closed, readback)
-	return terminal == nil, errors.Join(terminal, checkLease())
+	return errors.Join(observed, deletion, closed, readback)
 }
 
 func storeServiceRollbackReadback(absent func(context.Context) error) error {
@@ -142,6 +145,15 @@ func (service *nativeOwnedStoreService) verifyDisabled() error {
 		(!strings.EqualFold(cfg.ServiceStartName, "LocalSystem") && !strings.EqualFold(cfg.ServiceStartName, "NT AUTHORITY\\SYSTEM")) ||
 		cfg.LoadOrderGroup != "" || len(cfg.Dependencies) != 0 {
 		return errors.New("the original Store service configuration changed")
+	}
+	recovery, err := original.RecoveryActions()
+	if err != nil {
+		return fmt.Errorf("read failure actions from original Store service handle: %w", err)
+	}
+	for _, action := range recovery {
+		if action.Type != mgr.NoAction {
+			return errors.New("the original Store service has automatic recovery")
+		}
 	}
 	var status windows.SERVICE_STATUS_PROCESS
 	var needed uint32

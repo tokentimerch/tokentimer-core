@@ -16,9 +16,22 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// StorePublicationFrame describes the original native stage and SCM baseline.
+// The launcher transport retains identity across the publication decision.
+type StorePublicationFrame struct {
+	Type              string `json:"type"`
+	Transaction       string `json:"transaction"`
+	ArchiveSHA256     string `json:"archiveSha256"`
+	ObservationRunID  string `json:"observationRunId"`
+	RootIdentity      string `json:"rootIdentity"`
+	ConfigSHA256      string `json:"configSha256"`
+	PreviousSCMSHA256 string `json:"previousScmSha256"`
+}
+
 // Reacquire the original install mutex after the staging Job has drained.
-// Both original quarantine markers remain held, intact and unmodified.
-func (s *StoreFreshPreparationSlot) completeObservationRollback(ctx context.Context, prepared *Prepared, scratch *PrivateStaging, intent ExecutionIntent, args []string, leaseOpen func() bool) (err error) {
+// Both original quarantine markers remain held through the final decision.
+func (s *StoreFreshPreparationSlot) completeObservation(ctx context.Context, prepared *Prepared, scratch *PrivateStaging,
+	intent ExecutionIntent, args []string, leaseOpen func() bool, report func(StorePublicationFrame) error) (err error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	mutex, err := lockInstall(ctx)
@@ -60,6 +73,11 @@ func (s *StoreFreshPreparationSlot) completeObservationRollback(ctx context.Cont
 	}
 	expected := staged.receipt
 	staged.close()
+	if report != nil {
+		if err := checkStorePublicationTrust(expected.PublicationTrust); err != nil {
+			return err
+		}
+	}
 	transfer, err := openStoreStageTransfer(source, target, expected.RootIdentity, scratch.policy)
 	if err != nil {
 		return err
@@ -77,7 +95,17 @@ func (s *StoreFreshPreparationSlot) completeObservationRollback(ctx context.Cont
 		}
 		return current, nil
 	}
-	return runStoreObservationRollback(checkLease, func() error {
+	reportState := func(state string) error {
+		if report == nil {
+			return nil
+		}
+		return report(StorePublicationFrame{
+			Type: state, Transaction: intent.Transaction, ArchiveSHA256: intent.ArchiveSHA256,
+			ObservationRunID: expected.ObservationRunID, RootIdentity: expected.RootIdentity,
+			ConfigSHA256: expected.ConfigSHA256, PreviousSCMSHA256: intent.PreviousSCMSHA256,
+		})
+	}
+	return runStoreObservationTransaction(checkLease, func() error {
 		if err := s.recheckAbsenceLocked(ctx); err != nil {
 			return err
 		}
@@ -85,16 +113,20 @@ func (s *StoreFreshPreparationSlot) completeObservationRollback(ctx context.Cont
 			return err
 		}
 		return transfer.activate()
-	}, func() (bool, error) {
+	}, func() (committed, settled bool, err error) {
 		if err := requireFreshStorePathAbsentInParent(scratch.Root(), storeObservationStageName); err != nil {
-			return false, err
+			return false, false, err
 		}
 		active, err := openOriginal(target)
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		defer active.close()
-		return s.rehearseStoreSCMRollbackLocked(ctx, active, checkLease)
+		if report == nil {
+			settled, err = s.rehearseStoreSCMRollbackLocked(ctx, active, checkLease)
+			return false, settled, err
+		}
+		return s.publishStoreSCMLocked(ctx, active, checkLease, func() error { return reportState("prepared") })
 	}, func() error {
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -109,13 +141,23 @@ func (s *StoreFreshPreparationSlot) completeObservationRollback(ctx context.Cont
 			return err
 		}
 		defer restored.close()
-		return s.recheckAbsenceLocked(cleanup)
+		if err := s.recheckAbsenceLocked(cleanup); err != nil {
+			return err
+		}
+		return reportState("restored")
 	})
 }
 
 // A cancelled lease forbids new work. It never authorizes abandoning an
 // in-flight SCM operation or returning files from an unsettled one.
 func runStoreObservationRollback(checkLease func() error, activate func() error, registerAndRemove func() (bool, error), restore func() error) error {
+	return runStoreObservationTransaction(checkLease, activate, func() (bool, bool, error) {
+		settled, err := registerAndRemove()
+		return false, settled, err
+	}, restore)
+}
+
+func runStoreObservationTransaction(checkLease func() error, activate func() error, publish func() (bool, bool, error), restore func() error) error {
 	if err := checkLease(); err != nil {
 		return err
 	}
@@ -125,7 +167,11 @@ func runStoreObservationRollback(checkLease func() error, activate func() error,
 	scopeErr := checkLease()
 	settled := true
 	if scopeErr == nil {
-		settled, scopeErr = registerAndRemove()
+		var committed bool
+		committed, settled, scopeErr = publish()
+		if committed {
+			return scopeErr
+		}
 	}
 	if !settled {
 		return errors.Join(ErrExecutionRecoveryPending, scopeErr)
