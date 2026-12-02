@@ -94,6 +94,8 @@ $script:DryRun = $false
 $script:Uninstall = $false
 $script:PrepareOnly = $false
 $script:ObservationRunId = ""
+$script:StoreObservationStageOnly = $false
+$script:LauncherArchiveSha256 = $null
 $script:WritePaths = New-Object System.Collections.Generic.List[string]
 $script:ReloadServices = New-Object System.Collections.Generic.List[string]
 $script:WritePathsFile = ""
@@ -617,6 +619,13 @@ function Get-WindowsServiceTrustEnvironment {
 
 function Assert-ServiceTrustSnapshot {
     param([Parameter(Mandatory)]$Expected)
+    if ($script:StoreObservationStageOnly) {
+        Assert-FreshAgentServiceRegistry
+        if ((Get-MachineNodeOptions) -cne $Expected.MachineOptions -or (Get-MachineNodeSystemCa) -cne $Expected.MachineSystemCa) {
+            throw 'machine CA settings changed during Store observation staging'
+        }
+        return
+    }
     $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'" -ErrorAction Stop
     $command = if ($service) { [string]$service.PathName } else { '' }
     $environment = @(Get-ExistingServiceEnvironment -ServiceKey "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName")
@@ -883,6 +892,11 @@ function Parse-Arguments {
                 $script:ObservationRunId = $Arguments[$i + 1]
                 $i += 2; continue
             }
+            '^--store-observation-stage-only$' {
+                if ($script:StoreObservationStageOnly) { Fail 'duplicate Store observation staging option' }
+                $script:StoreObservationStageOnly = $true
+                $i += 1; continue
+            }
             '^--uninstall$' { $script:Uninstall = $true; $i += 1; continue }
             '^(-h|--help)$' { Show-Usage; exit 0 }
             default { Fail "unknown argument: $arg (see --help)" }
@@ -900,6 +914,11 @@ if ($script:PrepareOnly -and ($script:DryRun -or $script:Uninstall -or $script:B
 if ($script:ObservationRunId -and (-not $script:RequiresBundledRuntime -or
     $script:DryRun -or $script:PrepareOnly -or $script:Uninstall)) {
     Fail '--prepare-for-observation requires a fresh bundled installation through the official launcher'
+}
+if ($script:StoreObservationStageOnly -and (-not $script:ObservationRunId -or $script:BootstrapToken -or $script:CaBundle -or
+    $script:WritePaths.Count -or $script:WritePathsFile -or $script:ReloadServices.Count -or
+    $script:TrustStore -or $script:NoTrustStore -or $script:AllowInsecureLocalHttp)) {
+    Fail 'Store observation staging requires fresh bundled media and an observation run without enrollment options'
 }
 
 # ------------------------------------------------------------- OS/arch gate
@@ -1082,6 +1101,7 @@ function Assert-AuthorizedLauncherOrNoIntent {
         $actual = [Text.Encoding]::ASCII.GetString($bytes)
         if ($actual -cne $records[0].secret) { throw 'launcher authorization rejected' }
         $script:AuthorizedLauncherTransaction = [string]$records[0].transaction
+        $script:LauncherArchiveSha256 = [string]$records[0].archiveSha256
         $script:LauncherExpectedStages = @($payload, $scratch)
         $script:LauncherExpectedIdentities = @($records | ForEach-Object { $index=([uint64]$_.indexHigh -shl 32) -bor [uint64]$_.indexLow; "{0}:{1}" -f [uint32]$_.volume, $index })
     } finally { $stream.Dispose(); $handle.Dispose() }
@@ -1106,6 +1126,16 @@ if (-not $script:DryRun) {
             Assert-AuthorizedLauncherOrNoIntent
             if ($script:ObservationRunId -and $null -eq $script:AuthorizedLauncherTransaction) {
                 throw '--prepare-for-observation requires the verified launcher transaction'
+            }
+            if ($script:StoreObservationStageOnly) {
+                $scope = [Environment]::GetEnvironmentVariable('TOKENTIMER_AGENT_STORE_STAGE_TRANSACTION', 'Process')
+                [Environment]::SetEnvironmentVariable('TOKENTIMER_AGENT_STORE_STAGE_TRANSACTION', $null, 'Process')
+                if ($scope -cnotmatch '^[a-f0-9]{32}$' -or $scope -cne $script:AuthorizedLauncherTransaction) {
+                    throw 'Store observation staging requires the active launcher lease transaction'
+                }
+                $InstallRoot = Join-Path $script:LauncherExpectedStages[1] 'store-observation-stage'
+                $AppDir = Join-Path $InstallRoot 'app'
+                $StateDir = Join-Path $InstallRoot 'state'
             }
         } catch { Fail "recovery_required: launcher authorization failed ($($_.Exception.Message))" }
     }
@@ -1214,9 +1244,16 @@ function New-BundledFreshInstallRoot {
 }
 function Assert-BundledFreshMachine {
     Assert-FreshInstallParents
-    if ((Test-FreshPathExists -Path $InstallRoot) -or (Test-FreshPathExists -Path $LegacyInstallRoot)) {
+    if ((Test-FreshPathExists -Path $BundledInstallRoot) -or (Test-FreshPathExists -Path $LegacyInstallRoot)) {
         throw 'existing agent installation or state is present'
     }
+    Assert-FreshAgentServiceRegistry
+    if ($script:StoreObservationStageOnly) { return }
+    $service = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName' OR Name LIKE '$ServiceName-%'" -ErrorAction Stop)
+    if ($service.Count -ne 0) { throw 'existing agent service is present' }
+}
+
+function Assert-FreshAgentServiceRegistry {
     # Include the reserved generation service namespace as well as the
     # historical singleton, including registry entries pending SCM deletion.
     $registryParent = 'HKLM:\SYSTEM\CurrentControlSet\Services'
@@ -1224,8 +1261,6 @@ function Assert-BundledFreshMachine {
         $_.PSChildName -ieq $ServiceName -or $_.PSChildName -ilike "$ServiceName-*"
     })
     if ($registryMatches.Count -ne 0) { throw 'existing agent service registry state is present' }
-    $service = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName' OR Name LIKE '$ServiceName-%'" -ErrorAction Stop)
-    if ($service.Count -ne 0) { throw 'existing agent service is present' }
 }
 if (-not $script:RequiresBundledRuntime -and -not $script:DryRun) {
     try {
@@ -1411,7 +1446,8 @@ if ([string]::IsNullOrEmpty($script:WorkspaceId)) { Fail "--workspace-id is requ
 # command carries no token; the operator pastes it here, with terminal echo
 # disabled (Read-Host -AsSecureString), so it never touches shell history or
 # process listings.
-if (-not $script:PrepareOnly -and [string]::IsNullOrEmpty($script:BootstrapToken) -and -not $script:DryRun) {
+if (-not $script:PrepareOnly -and -not $script:StoreObservationStageOnly -and
+    [string]::IsNullOrEmpty($script:BootstrapToken) -and -not $script:DryRun) {
     if ([System.Environment]::UserInteractive) {
         $secure = Read-Host -Prompt "install-agent: paste the bootstrap token (input hidden)" -AsSecureString
         $bstr = [Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($secure)
@@ -1422,7 +1458,9 @@ if (-not $script:PrepareOnly -and [string]::IsNullOrEmpty($script:BootstrapToken
         }
     }
 }
-if ($script:PrepareOnly) {
+if ($script:StoreObservationStageOnly) {
+    Write-Log 'Staging fresh media for observation without enrollment.'
+} elseif ($script:PrepareOnly) {
     Write-Log "Preparing an already enrolled state without a bootstrap token."
 } elseif ([string]::IsNullOrEmpty($script:BootstrapToken) -and $script:DryRun) {
     Write-Log "dry-run: no bootstrap token supplied; a real install prompts for it interactively."
@@ -1466,6 +1504,9 @@ if ($script:AllowInsecureLocalHttp) { $validateArgs += "--allow-insecure-local-h
 $normalizedApiUrl = Invoke-PackagedNode -NodeArguments (@($ValidateServerUrlJs) + $validateArgs) 2>$null
 if ($LASTEXITCODE -ne 0) {
     Fail "--api-url was rejected by the same rule the agent runtime uses (https required; http only for loopback with --allow-insecure-local-http)"
+}
+if ($script:StoreObservationStageOnly -and $script:ApiUrl -cne $normalizedApiUrl.Trim()) {
+    Fail 'Store observation staging requires the normalized lease origin'
 }
 $script:ApiUrl = $normalizedApiUrl.Trim()
 if ($script:PrepareOnly) {
@@ -1536,8 +1577,12 @@ foreach ($reloadService in $script:ReloadServices) {
 $script:ReloadServices = $validatedReloadServices
 
 Write-Log "Node $nodeVersionRaw satisfies engines.node '$($package.engines.node)'."
-$serviceEnvironment = @(Get-ExistingServiceEnvironment -ServiceKey "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName")
-$serviceAtCaPreflight = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'" -ErrorAction Stop
+$serviceEnvironment = @()
+$serviceAtCaPreflight = $null
+if (-not $script:StoreObservationStageOnly) {
+    $serviceEnvironment = @(Get-ExistingServiceEnvironment -ServiceKey "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName")
+    $serviceAtCaPreflight = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'" -ErrorAction Stop
+}
 $previousCaCommand = if ($serviceAtCaPreflight) { [string]$serviceAtCaPreflight.PathName } else { '' }
 if ($serviceAtCaPreflight -and [string]::IsNullOrWhiteSpace($previousCaCommand)) { Fail 'existing service command is unreadable; no installation changes were made' }
 $machineNodeOptions = Get-MachineNodeOptions
@@ -2152,7 +2197,9 @@ if ($script:DryRun) {
 if (-not $script:DryRun) {
     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
 }
-Invoke-Step "apply restricted ACL to $StateDir" { Invoke-PlatformAcl -TargetPath $StateDir -Kind "directory" -IncludeAdministrators }
+if (-not $script:StoreObservationStageOnly) {
+    Invoke-Step "apply restricted ACL to $StateDir" { Invoke-PlatformAcl -TargetPath $StateDir -Kind "directory" -IncludeAdministrators }
+}
 
 # ---------------------------------------------- acme.sh dnsapi hook (Windows)
 # install-agent.sh symlinks bin/dns_certops.sh into
@@ -2225,7 +2272,53 @@ if (-not $script:DryRun -and (Test-Path -LiteralPath $configPath)) {
 
 # Repair legacy SYSTEM-only configuration ACLs on upgrade without rewriting
 # the operator's configuration or changing the credential's separate ACL.
-Invoke-Step "apply operator ACL to $configPath" { Invoke-PlatformAcl -TargetPath $configPath -Kind "file" -IncludeAdministrators }
+if (-not $script:StoreObservationStageOnly) {
+    Invoke-Step "apply operator ACL to $configPath" { Invoke-PlatformAcl -TargetPath $configPath -Kind "file" -IncludeAdministrators }
+}
+
+function Write-StoreObservationStageReceipt {
+    param([Parameter(Mandatory)][string]$ConfigPath)
+    Assert-AuthorizedLauncherIdentities
+    Assert-BundledFreshMachine
+    Assert-ServiceTrustSnapshot -Expected $script:ServiceTrustSnapshot
+
+    $null = Get-UnlinkedInstallItem -Path $ConfigPath
+    $receipt = [ordered]@{
+        schemaVersion = 1
+        transaction = $script:AuthorizedLauncherTransaction
+        archiveSha256 = $script:LauncherArchiveSha256
+        observationRunId = $script:ObservationRunId
+        rootIdentity = Get-PackageDirectoryIdentity -Directory $InstallRoot
+        appIdentity = Get-PackageDirectoryIdentity -Directory $AppDir
+        packageFingerprint = (Get-ProtectedPackageFingerprint -Directory $AppDir -Verify).ToLowerInvariant()
+        configSha256 = (Get-FileHash -LiteralPath $ConfigPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        publicationTrust = [ordered]@{
+            recorded = $true
+            nodeArguments = [string]($script:NodeCaOptions -join ' ')
+            machineOptions = [string]$script:ServiceTrustSnapshot.MachineOptions
+            hasMachineOptions = ($null -ne $script:ServiceTrustSnapshot.MachineOptions)
+            machineSystemCa = [string]$script:ServiceTrustSnapshot.MachineSystemCa
+            hasMachineSystemCa = ($null -ne $script:ServiceTrustSnapshot.MachineSystemCa)
+        }
+    }
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($receipt | ConvertTo-Json -Compress))
+    if ($bytes.Length -gt 4096) { throw 'Store observation staging receipt exceeds its size limit' }
+    $path = Join-Path $InstallRoot 'receipt.json'
+    $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush($true)
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+if ($script:StoreObservationStageOnly) {
+    Write-StoreObservationStageReceipt -ConfigPath $configPath
+    Write-Log 'Protected observation media is staged for review.'
+    if ($null -ne $script:NodeRuntimeLock) { $script:NodeRuntimeLock.Dispose(); $script:NodeRuntimeLock = $null }
+    exit 0
+}
 
 # --------------------------------------- bootstrap token env file
 # Written for parity with install-agent.sh (documentation, and a manual/dev

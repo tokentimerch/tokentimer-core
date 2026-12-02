@@ -239,6 +239,10 @@ func (j *ProcessJob) Stop(timeout time.Duration) error {
 }
 
 func runContained(ctx context.Context, cmd *exec.Cmd, beforeResume func() error) error {
+	return runContainedInstaller(ctx, cmd, beforeResume, false)
+}
+
+func runContainedInstaller(ctx context.Context, cmd *exec.Cmd, beforeResume func() error, drain bool) error {
 	// The installer must retain protected staging until its direct child exits.
 	job, err := startProcessInJob(ctx, cmd, beforeResume, nil, 0)
 	if err != nil {
@@ -250,14 +254,17 @@ func runContained(ctx context.Context, cmd *exec.Cmd, beforeResume func() error)
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	select {
-	case err := <-done:
-		return err
+	case err = <-done:
 	case <-ctx.Done():
 		// External actors may remain active. Keep protected paths quarantined.
-		return waitCanceledChild(ctx.Err(), done, job.Terminate, func() {
+		err = waitCanceledChild(ctx.Err(), done, job.Terminate, func() {
 			fmt.Fprintln(os.Stderr, "agent launcher: process job termination failed; protected staging remains locked while waiting for the installer")
 		})
 	}
+	if drain {
+		err = errors.Join(err, job.Stop(5*time.Second), ctx.Err())
+	}
+	return err
 }
 
 // Do not return on a failed termination: RunCandidate retains its locked

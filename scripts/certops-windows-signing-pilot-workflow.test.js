@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { createRequire } = require("node:module");
@@ -81,4 +82,46 @@ test("signed output leaves the Windows worker only as the encrypted handoff", ()
   assert.equal(uploads[0].with["if-no-files-found"], "error");
   assert.equal(uploads[0].if, undefined);
   assert.match(sign.steps.at(-2).run, /-Operation Seal/);
+});
+
+
+test("Store preparation launcher mode stays in reviewed configuration and travels through signing custody", () => {
+  const launcher = yaml.load(fs.readFileSync(
+    path.join(__dirname, "../.github/workflows/windows-agent-launcher-signing-pilot.yml"), "utf8",
+  ));
+  assert.equal(launcher.env.PILOT_LAUNCHER_MODE, "standard");
+  assert.ok(Object.keys(launcher.on.workflow_dispatch.inputs).every(input => !input.includes("mode")));
+  assert.match(launcher.jobs.build.steps.find(step => step.id === "build").run,
+    /-LauncherMode \$env:PILOT_LAUNCHER_MODE/);
+  assert.deepEqual(launcher.jobs.build.permissions, { actions: "read", contents: "read" });
+  assert.equal(launcher.jobs["sign-launcher"].environment, "windows-agent-signing");
+
+  const builder = fs.readFileSync(path.join(__dirname, "windows-signing-pilot-launcher.ps1"), "utf8");
+  assert.match(builder, /if \(\$LauncherMode -ceq 'store-preparation'\) \{[\s\S]*store_preparation_lease_windows\.go[\s\S]*-X main\.storePreparationLeaseBuild=true/);
+  assert.match(builder, /Invoke-OfflineGo @\('tool','nm',\$output\)/);
+  const custody = fs.readFileSync(path.join(__dirname, "windows-signing-pilot-launcher-custody.ps1"), "utf8");
+  assert.match(custody, /function Assert-ProducerReceipt[\s\S]*Assert-LauncherBuildMode \$receipt/);
+  assert.match(custody, /'RecordBuild' \{[\s\S]*Assert-LauncherBuildMode \$receipt/);
+  assert.match(custody, /'Seal' \{[\s\S]*Assert-ProducerReceipt[\s\S]*\$custody\.launcherMode = \$env:PILOT_LAUNCHER_MODE/);
+});
+
+test("Windows custody refuses a missing or substituted Store preparation build mode", {
+  skip: process.platform !== "win32",
+}, () => {
+  const result = spawnSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-Command", [
+    "$ErrorActionPreference = 'Stop'",
+    "$children = $null; $errors = $null",
+    "$script = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'scripts/windows-signing-pilot-launcher-custody.ps1').Path,[ref]$children,[ref]$errors)",
+    "if($errors){throw 'Cannot parse mode guard'}",
+    "$function = $script.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Assert-LauncherBuildMode' }, $true)",
+    ". ([scriptblock]::Create($function.Extent.Text))",
+    "$standard = [pscustomobject]@{}; $prepared = [pscustomobject]@{launcherMode='store-preparation'}",
+    "function Expect-Refused($receipt) { $failed=$false; try { Assert-LauncherBuildMode $receipt } catch { $failed=$true }; if(!$failed){throw 'Unexpected signing custody admission'} }",
+    "$env:PILOT_LAUNCHER_MODE='standard'; Assert-LauncherBuildMode $standard; Expect-Refused $prepared",
+    "$env:PILOT_LAUNCHER_MODE='store-preparation'; Assert-LauncherBuildMode $prepared; Expect-Refused $standard",
+    "Expect-Refused ([pscustomobject]@{launcherMode='other'})",
+    "$env:PILOT_LAUNCHER_MODE='unknown'; Expect-Refused $standard",
+  ].join("\n")], { cwd: path.resolve(__dirname, ".."), windowsHide: true, timeout: 15000, encoding: "utf8" });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
 });
