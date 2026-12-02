@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"time"
 
 	verified "tokentimer-verified-extraction"
 )
@@ -30,6 +31,8 @@ var (
 	qualifiedSourceCommit    string
 	qualifiedVersion         string
 	qualifiedArchitecture    string
+	// Set only for the separately reviewed and signed Store preparation build.
+	storePreparationLeaseBuild string
 )
 
 type trustPolicy struct{ publisher, runtimePublisher, installer, commit, version, architecture string }
@@ -71,7 +74,28 @@ func main() {
 	manifestPath := flag.String("manifest", "", "encapsulated signed CMS manifest")
 	archivePath := flag.String("archive", "", "agent archive")
 	sbomPath := flag.String("sbom", "", "SBOM")
+	observationExpiry := flag.String("observation-lease-expires-unix-ms", "", "original Store preparation lease expiry")
+	observationControl := flag.String("observation-lease-control-handle", "", "dedicated inherited Store preparation control pipe")
 	flag.Parse()
+	leaseRequested := false
+	flag.Visit(func(option *flag.Flag) {
+		if option.Name == "observation-lease-expires-unix-ms" || option.Name == "observation-lease-control-handle" {
+			leaseRequested = true
+		}
+	})
+	if storePreparationLeaseBuild != "" && storePreparationLeaseBuild != "true" {
+		fmt.Fprintln(os.Stderr, "invalid build policy for Store preparation")
+		os.Exit(2)
+	}
+	leaseBuild := storePreparationLeaseBuild == "true"
+	if leaseRequested && (!leaseBuild || *inspect || *inspectUpgrade || *inspectSCM || *release != "" || *acknowledge) {
+		fmt.Fprintln(os.Stderr, "Store preparation lease control is reserved for the separately signed preparation path")
+		os.Exit(2)
+	}
+	if leaseBuild && (*release != "" || *acknowledge) {
+		fmt.Fprintln(os.Stderr, "the supervised launcher cannot release quarantine")
+		os.Exit(2)
+	}
 	policy := currentTrustPolicy()
 	if err := policy.validate(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -142,6 +166,29 @@ func main() {
 		fmt.Fprintln(os.Stderr, "signed manifest, archive and SBOM are required")
 		os.Exit(2)
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	bootstrapToken := os.Getenv("TOKENTIMER_AGENT_BOOTSTRAP_TOKEN")
+	var leaseOpen func() bool
+	if leaseBuild {
+		if !leaseRequested {
+			fmt.Fprintln(os.Stderr, "the original Store preparation lease is required")
+			os.Exit(2)
+		}
+		expiresAt, pipe, err := storePreparationLeaseInputs(time.Now(), *observationExpiry, *observationControl, flag.Args(), bootstrapToken)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		lease, checkControl, closeControl, err := startStorePreparationLease(ctx, expiresAt, pipe)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		defer closeControl()
+		leaseOpen = checkControl
+		ctx = lease
+	}
 	cms, err := bounded(*manifestPath, 8<<20)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "manifest read failed")
@@ -161,9 +208,11 @@ func main() {
 	candidate := verified.Candidate{CMS: cms, PublisherPin: policy.publisher, RuntimePublisherPin: policy.runtimePublisher, InstallerSHA256: policy.installer, SourceCommit: policy.commit, Version: policy.version, Architecture: policy.architecture, ArchiveName: filepath.Base(*archivePath), Archive: archive, SBOMName: filepath.Base(*sbomPath), SBOM: sbom}
 	// Installer flags follow --; the bootstrap token is read from a protected
 	// environment variable or prompted by the existing installer, never logged.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	result, err := verified.RunCandidate(ctx, candidate, flag.Args(), os.Getenv("TOKENTIMER_AGENT_BOOTSTRAP_TOKEN"))
+	if leaseOpen != nil && (ctx.Err() != nil || !leaseOpen()) {
+		fmt.Fprintln(os.Stderr, "the original Store preparation lease ended")
+		os.Exit(1)
+	}
+	result, err := verified.RunCandidate(ctx, candidate, flag.Args(), bootstrapToken)
 	if result.CleanupPending {
 		fmt.Fprintln(os.Stderr, "Protected staging retained; operator reconciliation is required.")
 	}
@@ -173,6 +222,10 @@ func main() {
 	}
 	if result.InstallerErr != nil {
 		fmt.Fprintln(os.Stderr, "agent installation failed:", result.InstallerErr)
+		os.Exit(1)
+	}
+	if leaseOpen != nil && (ctx.Err() != nil || !leaseOpen()) {
+		fmt.Fprintln(os.Stderr, "the original Store preparation lease ended")
 		os.Exit(1)
 	}
 }
