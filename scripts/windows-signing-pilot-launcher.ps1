@@ -13,7 +13,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$sourceCommit = 'eedcd34b70aab65f0e32284fd3ec72daa728f482'
+$sourceCommit = '40a91d891bd0453b1dd2a26971f5a2039cb24940'
 $pilotVersion = if ($env:PILOT_VERSION) { $env:PILOT_VERSION } else { '0.20.0' }
 if ($pilotVersion -cnotin @('0.20.0','0.21.0-rc.2','0.21.0')) { throw 'Exact reviewed pilot version required' }
 $goVersion = 'go1.26.11'
