@@ -1,11 +1,15 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { createHash, randomBytes } = require("node:crypto");
+const { createHash, createPublicKey, randomBytes, X509Certificate } = require("node:crypto");
+const { isAbsolute } = require("node:path");
 const { verifyCollectorSubmission } = require("../../../infra/certops-adcs/store-collector-review.cjs");
 const { verifyCollectorCalibration } = require("../../../infra/certops-adcs/store-collector-native-review.cjs");
 const { readSignedReview } = require("../../../infra/certops-adcs/store-native-proof-review.cjs");
 const { buildEnrollmentContainerName } = require("../../../packages/agent/src/windows-cert-store");
+const { readEnrollmentJournal } = require("../../../packages/agent/src/issuers/adcs-enrollment-journal");
+const { extractSpkiFromCsr, pemToDer } = require("../../../packages/agent/src/issuers/der-extensions");
+const { observeStoreControlledCaAction } = require("./certops-adcs-store-controlled-ca");
 
 const OPERATION = "adcs-installation-proof";
 const SCHEMA = "certops-adcs-proof-only-observation-v1";
@@ -30,7 +34,7 @@ async function readProofState(pool, workspaceId, { enrollmentId, originalJobId }
         j.assigned_agent_id AS original_agent_id, j.attempt_count, j.claim_id, j.lease_expires_at, j.completed_at,
         j.needs_operator_reconciliation,
         j.reconciliation_reason AS original_reason, m.status AS certificate_status,
-        m.fingerprint_sha256, m.reconciliation_reason,
+        m.fingerprint_sha256, m.reconciliation_reason, e.request_id::text AS request_id,
         EXISTS (SELECT 1 FROM certificate_job_log l WHERE l.workspace_id=j.workspace_id AND l.job_id=j.id
           AND l.event_type='job.failed' AND l.status='orphaned_unknown_effect'
           AND l.created_by_user_id IS NULL AND l.created_by_api_token_id IS NULL
@@ -118,6 +122,77 @@ function verifyOriginalReceipt({ original, receipts }, owned) {
   });
 }
 
+function readControlledProofCaManifest({ manifest, approvedManifestSha256 }, { campaign, calibration, workspaceId, owned, missingIdentity }) {
+  assert.match(approvedManifestSha256, SHA256);
+  assert.ok(Buffer.isBuffer(manifest) && manifest.length > 0 && manifest.length <= 8192,
+    "An exact proof-only campaign manifest is required");
+  assert.equal(hash(manifest), approvedManifestSha256, "Approved proof-only manifest bytes changed");
+  const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(manifest));
+  assert.match(campaign.prepared.memberVmId, UUID);
+  assert.deepEqual(parsed, {
+    schema: "certops-adcs-store-proof-only-controlled-ca-v1",
+    workflowCommit: campaign.workflowCommit,
+    candidateArchiveSha256: campaign.candidateArchiveSha256,
+    calibrationSha256: calibration.sha256,
+    memberVmId: campaign.prepared.memberVmId,
+    workspaceId,
+    enrollmentId: owned.enrollmentId,
+    missingIdentityEnrollmentId: missingIdentity.enrollmentId,
+    expiresAt: calibration.expiresAt,
+    notBeforeUnixMs: parsed.notBeforeUnixMs,
+    subject: parsed.subject,
+    caVmId: parsed.caVmId,
+    caCertificateSha256: parsed.caCertificateSha256,
+  }, "Manifest differs from the original proof-only campaign");
+  assert.ok(Number.isSafeInteger(parsed.notBeforeUnixMs) && parsed.notBeforeUnixMs >= calibration.reviewed,
+    "Proof-only observation window predates the reviewed calibration");
+  return Object.freeze({
+    manifestSha256: approvedManifestSha256, caVmId: parsed.caVmId, caCertificateSha256: parsed.caCertificateSha256,
+    subject: parsed.subject, notBeforeUnixMs: parsed.notBeforeUnixMs, expiresUnixMs: time(parsed.expiresAt),
+  });
+}
+
+function optionalCaRequestId(value) {
+  if (value == null) return undefined;
+  assert.ok(typeof value === "string" || Number.isInteger(value), "Invalid original CA RequestId");
+  assert.match(String(value), /^[1-9][0-9]{0,9}$/);
+  const number = Number(value);
+  assert.ok(number <= 2147483647, "Original CA RequestId exceeds the native range");
+  return number;
+}
+
+function verifyControlledProofCaIdentity(read, original, expected, subject) {
+  assert.equal(read.kind, "valid", "A reread of the original enrollment journal is required");
+  const { journal, artifacts } = read;
+  assert.equal(journal.snapshotSha256, expected.snapshotSha256, "Original CSR belongs to another enrollment snapshot");
+  assert.equal(journal.containerName, buildEnrollmentContainerName(expected.enrollmentId));
+  assert.equal(journal.csrSpkiSha256, expected.csrSpkiSha256, "Original journal identifies another CSR key");
+  assert.ok(typeof artifacts?.csrPem === "string" && artifacts.csrPem.length > 0,
+    "Original public CSR bytes are missing from the journal readback");
+  assert.equal(hash(artifacts.csrPem), journal.csrSha256, "Original journal CSR bytes changed");
+  const csr = pemToDer(artifacts.csrPem);
+  const key = createPublicKey({ key: extractSpkiFromCsr(csr), type: "spki", format: "der" });
+  const spki = key.export({ type: "spki", format: "der" });
+  assert.equal(hash(spki), expected.csrSpkiSha256,
+    "Reread public CSR differs from the key in the original receipt");
+  const leaf = new X509Certificate(artifacts.leafPem);
+  assert.equal(hash(leaf.raw), expected.fingerprintSha256, "Reread leaf differs from the original receipt");
+  assert.ok(leaf.publicKey.export({ type: "spki", format: "der" }).equals(spki),
+    "Original leaf does not use the reread CSR key");
+  assert.equal(leaf.checkHost(subject), subject, "Original leaf does not match the approved proof-only subject");
+  const observed = optionalCaRequestId(journal.requestId);
+  const recorded = optionalCaRequestId(original.request_id);
+  if (observed !== undefined && recorded !== undefined) {
+    assert.equal(observed, recorded, "Original journal and enrollment disagree about the CA RequestId");
+  }
+  return {
+    csrSha256: hash(csr),
+    spkiSha256: expected.csrSpkiSha256,
+    certificateSha256: expected.fingerprintSha256,
+    requestId: observed ?? recorded,
+  };
+}
+
 function readObservation(envelope, publicKey, phase, binding) {
   assert.deepEqual(Object.keys(envelope).sort(), ["receiptBase64", "signatureBase64"]);
   const observed = readSignedReview({ ...envelope, publicKey });
@@ -197,7 +272,7 @@ function requestProof(fixture, owned) {
 // and wraps the callback in the reviewed observation and ACK-loss adapter.
 // The callback receives the signed armed observation and a function that
 // waits for independent retained replay and drainage evidence for the job.
-async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, campaign, withProtectedReplay }) {
+async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, campaign, withProtectedReplay, controlledCa }) {
   for (const scenario of [owned, missingIdentity]) {
     for (const field of ["enrollmentId", "originalJobId", "originalClaimId", "agentId"]) assert.match(scenario[field], UUID);
     assert.ok(Number.isSafeInteger(scenario.originalAttempt) && scenario.originalAttempt > 0);
@@ -218,55 +293,86 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
   const unresolved = await read(missingIdentity);
   verifyReapedOriginal(unresolved, missingIdentity);
   assert.ok(unresolved.receipts.every(receipt => receipt.committed_seen_at === null), "Negative cohort has an admissible identity witness");
+  let caCampaign, caExpected;
+  if (controlledCa !== undefined) {
+    caCampaign = readControlledProofCaManifest(controlledCa, {
+      campaign, calibration, workspaceId: fixture.workspaceId, owned, missingIdentity,
+    });
+    assert.ok(isAbsolute(controlledCa.configDir), "An original enrollment journal directory is required");
+    caExpected = verifyControlledProofCaIdentity(readEnrollmentJournal(controlledCa.configDir, owned.enrollmentId),
+      before.original, expected, caCampaign.subject);
+  }
   const binding = Object.freeze({ workspaceId: fixture.workspaceId, expectedIdentity: expected, calibrationSha256: calibration.sha256,
     collectorSha256: collector.binarySha256, candidateArchiveSha256: campaign.candidateArchiveSha256,
+    ...(caCampaign && { controlledCaManifestSha256: caCampaign.manifestSha256 }),
     challenge: randomBytes(16).toString("hex") });
-  let entered = false, result;
-  await withProtectedReplay(binding, async ({ readyEnvelope, waitForSignedReplay }) => {
-    assert.equal(entered, false, "The protected adapter attempted to replay the campaign entry point");
-    entered = true;
-    assert.equal(typeof waitForSignedReplay, "function", "Signed proof replay readback is required before dispatch");
-    const ready = readObservation(readyEnvelope, campaign.nativePublicKey, "armed", binding);
-    assert.equal(ready.principalSid, "S-1-5-18");
-    assert.equal(ready.installedFilesMatchArchive, true);
-    assert.equal(ready.protectedInstallation, true);
-    assert.equal(ready.proofOnlyCapability, true);
-    assert.ok(calibration.reviewed <= time(ready.armedAt) && time(ready.armedAt) <= Date.now() &&
-      Date.now() < time(calibration.expiresAt), "A fresh observation must be armed before invoking the proof API");
-    const queued = await requestProof(fixture, owned);
-    assert.equal(queued.status, 201);
-    assert.equal(queued.body.state, "queued");
-    assert.equal(queued.body.job.operation, OPERATION);
-    assert.equal(queued.body.job.assignedAgentId, owned.agentId);
-    const proofJobId = queued.body.job.id;
-    assert.match(proofJobId, UUID);
-    assert.notEqual(proofJobId, owned.originalJobId);
-    const joined = await requestProof(fixture, owned);
-    assert.equal(joined.status, 200);
-    assert.ok(["queued", "completed"].includes(joined.body.state));
-    assert.equal(joined.body.job.id, proofJobId);
-    const completedEnvelope = await waitForSignedReplay(proofJobId);
-    const completed = readObservation(completedEnvelope, campaign.nativePublicKey, "complete", binding);
-    const terminal = await requestProof(fixture, owned);
-    assert.equal(terminal.status, 200);
-    assert.equal(terminal.body.state, "completed");
-    assert.equal(terminal.body.job.id, proofJobId);
-    verifyReplayObservation({ ready, completed, proofJobId, state: await read(owned), expected, leaseExpiresAt: calibration.expiresAt });
-    result = { proofJobId, receiptId: expected.receiptId, observationRunId: completed.observationRunId,
-      observationSha256: hash(Buffer.from(completedEnvelope.receiptBase64, "base64")) };
-  });
-  assert.ok(result, "The protected adapter did not execute the qualification");
 
-  verifyReapedOriginal(await read(missingIdentity), missingIdentity);
-  const missing = await requestProof(fixture, missingIdentity);
-  assert.equal(missing.status, 200);
-  assert.deepEqual(missing.body, { state: "expected_identity_unavailable", created: false });
-  const after = await read(missingIdentity);
-  verifyReapedOriginal(after, missingIdentity);
-  assert.equal(after.original.reconciliation_reason, "expected_identity_unavailable");
-  assert.equal(after.original.fingerprint_sha256, unresolved.original.fingerprint_sha256);
-  assert.equal(after.original.certificate_status, unresolved.original.certificate_status);
-  return { ...result, unavailableEnrollmentId: missingIdentity.enrollmentId };
+  async function performProofOnly({ signal } = {}) {
+    let entered = false, result;
+    signal?.throwIfAborted();
+    await withProtectedReplay(binding, async ({ readyEnvelope, waitForSignedReplay }) => {
+      assert.equal(entered, false, "The protected adapter attempted to replay the campaign entry point");
+      entered = true;
+      assert.equal(typeof waitForSignedReplay, "function", "Signed proof replay readback is required before dispatch");
+      const ready = readObservation(readyEnvelope, campaign.nativePublicKey, "armed", binding);
+      assert.equal(ready.principalSid, "S-1-5-18");
+      assert.equal(ready.installedFilesMatchArchive, true);
+      assert.equal(ready.protectedInstallation, true);
+      assert.equal(ready.proofOnlyCapability, true);
+      assert.ok(calibration.reviewed <= time(ready.armedAt) && time(ready.armedAt) <= Date.now() &&
+        Date.now() < time(calibration.expiresAt), "A fresh observation must be armed before invoking the proof API");
+      signal?.throwIfAborted();
+      const queued = await requestProof(fixture, owned);
+      assert.equal(queued.status, 201);
+      assert.equal(queued.body.state, "queued");
+      assert.equal(queued.body.job.operation, OPERATION);
+      assert.equal(queued.body.job.assignedAgentId, owned.agentId);
+      const proofJobId = queued.body.job.id;
+      assert.match(proofJobId, UUID);
+      assert.notEqual(proofJobId, owned.originalJobId);
+      signal?.throwIfAborted();
+      const joined = await requestProof(fixture, owned);
+      assert.equal(joined.status, 200);
+      assert.ok(["queued", "completed"].includes(joined.body.state));
+      assert.equal(joined.body.job.id, proofJobId);
+      const completedEnvelope = await waitForSignedReplay(proofJobId);
+      const completed = readObservation(completedEnvelope, campaign.nativePublicKey, "complete", binding);
+      signal?.throwIfAborted();
+      const terminal = await requestProof(fixture, owned);
+      assert.equal(terminal.status, 200);
+      assert.equal(terminal.body.state, "completed");
+      assert.equal(terminal.body.job.id, proofJobId);
+      verifyReplayObservation({ ready, completed, proofJobId, state: await read(owned), expected, leaseExpiresAt: calibration.expiresAt });
+      result = { proofJobId, receiptId: expected.receiptId, observationRunId: completed.observationRunId,
+        observationSha256: hash(Buffer.from(completedEnvelope.receiptBase64, "base64")) };
+    });
+    assert.ok(result, "The protected adapter did not execute the qualification");
+
+    verifyReapedOriginal(await read(missingIdentity), missingIdentity);
+    signal?.throwIfAborted();
+    const missing = await requestProof(fixture, missingIdentity);
+    assert.equal(missing.status, 200);
+    assert.deepEqual(missing.body, { state: "expected_identity_unavailable", created: false });
+    const after = await read(missingIdentity);
+    verifyReapedOriginal(after, missingIdentity);
+    assert.equal(after.original.reconciliation_reason, "expected_identity_unavailable");
+    assert.equal(after.original.fingerprint_sha256, unresolved.original.fingerprint_sha256);
+    assert.equal(after.original.certificate_status, unresolved.original.certificate_status);
+    return { ...result, unavailableEnrollmentId: missingIdentity.enrollmentId };
+  }
+
+  if (!caCampaign) return performProofOnly();
+  const observed = await observeStoreControlledCaAction({
+    campaign: caCampaign, scenario: "proof-only", evidenceDirectory: controlledCa.evidenceDirectory,
+    signal: controlledCa.signal,
+    async perform(options) {
+      return { result: await performProofOnly(options), expected: caExpected };
+    },
+  });
+  return { ...observed.result, ca: observed.ca };
 }
 
-module.exports = { qualifyAdcsStoreProofOnly, verifyOriginalReceipt, verifyReplayObservation };
+module.exports = {
+  qualifyAdcsStoreProofOnly, verifyOriginalReceipt, verifyReplayObservation,
+  readControlledProofCaManifest, verifyControlledProofCaIdentity,
+};

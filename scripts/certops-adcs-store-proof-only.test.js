@@ -1,14 +1,42 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { createHash } = require("node:crypto");
+const { createHash, X509Certificate } = require("node:crypto");
 const test = require("node:test");
-const { qualifyAdcsStoreProofOnly, verifyOriginalReceipt, verifyReplayObservation } =
-  require("../tests/e2e/helpers/certops-adcs-store-proof-only");
+const {
+  qualifyAdcsStoreProofOnly, verifyOriginalReceipt, verifyReplayObservation,
+  readControlledProofCaManifest, verifyControlledProofCaIdentity,
+} = require("../tests/e2e/helpers/certops-adcs-store-proof-only");
+const { buildEnrollmentContainerName } = require("../packages/agent/src/windows-cert-store");
 
 const id = suffix => `6e7fb01f-fabd-460f-b19d-${suffix.toString(16).padStart(12, "0")}`;
 const digest = character => character.repeat(64);
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
+// These two public DER objects are from a disposable certificate fixture.
+const controlledCsr = "MIHKMH4CAQAwSzFJMEcGA1UEAwxAY2VydG9wcy1hZGNzLTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmLXN0b3JlLmV4YW1wbGUudGVzdDAqMAUGAytlcAMhADc/f8TsX1boZ59SXC+IlGhI0WoqkSrBTlSN9BpEth3HoAAwBQYDK2VwA0EAcgK+bmHZlpW/7QbrrlEtBjl0GIWGIaemUPxSIqZFcqLTxsYYvCvxdHD9ShzCiVaZ+AdnfL2Ld6CiGYo73+2EDw==";
+const controlledLeaf = "MIIBZzCCARmgAwIBAgIBAjAFBgMrZXAwKzEpMCcGA1UEAwwgRGlzcG9zYWJsZSBDb250cm9sbGVkIENBIEZpeHR1cmUwHhcNMjYxMjAyMTE0MzA5WhcNMjYxMjAzMTE0MzA5WjBLMUkwRwYDVQQDDEBjZXJ0b3BzLWFkY3MtMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYtc3RvcmUuZXhhbXBsZS50ZXN0MCowBQYDK2VwAyEANz9/xOxfVuhnn1JcL4iUaEjRaiqRKsFOVI30GkS2HcejQjBAMB0GA1UdDgQWBBTNCXaqdcprEMIZwAqvkaQo/baxUTAfBgNVHSMEGDAWgBS2tg8UfUsZTkLJ3didc6Rgn9jUtjAFBgMrZXADQQDhqWBWDaM5yd42xxZUlAB6slznrmJ6W74JNhlIOMMdgL+zZRH+VZ15naEXypdS1Zgzg3Msudfw2gNTGnhv2BIO";
+
+const subject = "certops-adcs-0123456789abcdef0123456789abcdef-store.example.test";
+
+function originalArtifacts() {
+  const { owned, snapshot } = receiptFixture();
+  const csrPem = "-----BEGIN CERTIFICATE REQUEST-----\n" + controlledCsr + "\n-----END CERTIFICATE REQUEST-----\n";
+  const leafPem = "-----BEGIN CERTIFICATE-----\n" + controlledLeaf + "\n-----END CERTIFICATE-----\n";
+  const leaf = new X509Certificate(leafPem);
+  snapshot.receipts[0].fingerprint_sha256 = sha256(leaf.raw);
+  snapshot.receipts[0].csr_spki_sha256 = sha256(leaf.publicKey.export({ type: "spki", format: "der" }));
+  const expected = verifyOriginalReceipt(snapshot, owned);
+  return {
+    expected, original: snapshot.original,
+    read: {
+      kind: "valid",
+      journal: { snapshotSha256: expected.snapshotSha256, containerName: buildEnrollmentContainerName(owned.enrollmentId),
+        csrSpkiSha256: expected.csrSpkiSha256, csrSha256: sha256(csrPem) },
+      artifacts: { csrPem, leafPem },
+    },
+  };
+}
 function receiptFixture() {
   const owned = { enrollmentId: id(1), agentId: id(2), originalJobId: id(3), originalClaimId: id(4), originalAttempt: 2,
     originalClaimDeadline: "2026-11-20 10:00:00.000001+00" };
@@ -115,4 +143,58 @@ test("native entry fails before any operator request without its protected servi
   const { owned } = receiptFixture();
   const missingIdentity = { ...owned, enrollmentId: id(9), originalJobId: id(10), originalClaimId: id(11) };
   await assert.rejects(qualifyAdcsStoreProofOnly({ fixture: { workspaceId: id(12) }, owned, missingIdentity }), /adapter required/);
+});
+
+test("controlled proof-only evidence must match exact approved manifest bytes and the current protected flow", () => {
+  const now = Date.now();
+  const scope = {
+    campaign: { workflowCommit: "a".repeat(40), candidateArchiveSha256: digest("b"), prepared: { memberVmId: id(13) } },
+    calibration: { reviewed: now - 2000, expiresAt: new Date(now + 10000).toISOString(), sha256: digest("c") },
+    workspaceId: id(12), owned: { enrollmentId: id(1) }, missingIdentity: { enrollmentId: id(16) },
+  };
+  const fields = {
+    schema: "certops-adcs-store-proof-only-controlled-ca-v1",
+    workflowCommit: scope.campaign.workflowCommit, candidateArchiveSha256: scope.campaign.candidateArchiveSha256,
+    calibrationSha256: scope.calibration.sha256, memberVmId: id(13), workspaceId: id(12), enrollmentId: id(1),
+    missingIdentityEnrollmentId: id(16), expiresAt: scope.calibration.expiresAt, notBeforeUnixMs: now - 1000,
+    subject, caVmId: id(14), caCertificateSha256: digest("d"),
+  };
+  const manifest = Buffer.from(JSON.stringify(fields));
+  const approvedManifestSha256 = sha256(manifest);
+  const result = readControlledProofCaManifest({ manifest, approvedManifestSha256 }, scope);
+  assert.equal(result.manifestSha256, approvedManifestSha256);
+  assert.equal(result.caVmId, id(14));
+  const amendedBytes = Buffer.concat([manifest, Buffer.from("\n")]);
+  assert.throws(() => readControlledProofCaManifest({ manifest: amendedBytes, approvedManifestSha256 }, scope),
+    /bytes changed/);
+  for (const change of [{ enrollmentId: id(42) }, { memberVmId: id(32) }, { schema: "store-calibration-install-no-issuance" }]) {
+    const changed = Buffer.from(JSON.stringify({ ...fields, ...change }));
+    assert.throws(() => readControlledProofCaManifest({ manifest: changed, approvedManifestSha256: sha256(changed) }, scope),
+      /original proof-only campaign/);
+  }
+});
+
+test("controlled proof-only uses the original reread CSR DER and supports an unrecorded immediate RequestId", () => {
+  const { read, original, expected } = originalArtifacts();
+  const bound = verifyControlledProofCaIdentity(read, original, expected, subject);
+  assert.equal(bound.csrSha256, sha256(Buffer.from(controlledCsr, "base64")));
+  assert.notEqual(bound.csrSha256, read.journal.csrSha256);
+  assert.equal(bound.certificateSha256, expected.fingerprintSha256);
+  assert.equal(bound.spkiSha256, expected.csrSpkiSha256);
+  assert.equal(bound.requestId, undefined);
+  read.journal.requestId = 13;
+  assert.equal(verifyControlledProofCaIdentity(read, { ...original, request_id: "13" }, expected, subject).requestId, 13);
+  assert.throws(() => verifyControlledProofCaIdentity(read, { ...original, request_id: "14" }, expected, subject),
+    /disagree about the CA RequestId/);
+});
+
+test("controlled proof-only refuses missing, altered, or foreign original evidence before dispatch", () => {
+  const { read, original, expected } = originalArtifacts();
+  assert.throws(() => verifyControlledProofCaIdentity({ kind: "missing" }, original, expected, subject), /reread/);
+  assert.throws(() => verifyControlledProofCaIdentity({ ...read, artifacts: {} }, original, expected, subject), /CSR bytes are missing/);
+  const changed = { ...read, artifacts: { ...read.artifacts, csrPem: read.artifacts.csrPem + "\n" } };
+  assert.throws(() => verifyControlledProofCaIdentity(changed, original, expected, subject), /CSR bytes changed/);
+  assert.throws(() => verifyControlledProofCaIdentity(read, original, { ...expected, fingerprintSha256: digest("e") }, subject),
+    /leaf differs/);
+  assert.throws(() => verifyControlledProofCaIdentity(read, original, expected, "other.example.test"), /approved proof-only subject/);
 });
