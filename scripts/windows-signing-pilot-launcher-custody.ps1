@@ -11,6 +11,9 @@ $ErrorActionPreference = 'Stop'
 $hashPattern = '^[a-f0-9]{64}$'
 $positiveNumber = '^[1-9][0-9]{0,18}$'
 $launcherName = 'tokentimer-agent-launcher.exe'
+$pilotVersion = if ($env:PILOT_VERSION) { $env:PILOT_VERSION } else { '0.20.0' }
+if ($pilotVersion -cnotin @('0.20.0','0.21.0-rc.2','0.21.0')) { throw 'Exact reviewed pilot version required' }
+$packageName = "tokentimer-agent-$pilotVersion-windows-amd64.tgz"
 $policyPath = Join-Path $Stage 'launcher-policy.json'
 $launcher = Join-Path $Stage "unsigned/$launcherName"
 $unsignedCopy = Join-Path $Stage 'unsigned-launcher.original'
@@ -57,15 +60,31 @@ function Save-LauncherPolicy {
     $null = Read-LauncherPolicy
 }
 
+function Assert-LauncherBuildMode($Receipt) {
+    $expected = $env:PILOT_LAUNCHER_MODE
+    switch -CaseSensitive ($expected) {
+        { $_ -ceq 'standard' -or [string]::IsNullOrEmpty($_) } {
+            if ($null -ne $Receipt.PSObject.Properties['launcherMode']) {
+                throw 'Standard signing does not accept a Store preparation build'
+            }
+        }
+        { $_ -ceq 'store-preparation' -or $_ -ceq 'store-calibration-publication' } {
+            if ($Receipt.launcherMode -cne $expected) { throw 'Missing exact Store preparation build provenance' }
+        }
+        default { throw 'Unexpected reviewed launcher build mode' }
+    }
+}
+
 function Assert-ProducerReceipt {
     $files = @(Get-ChildItem -LiteralPath (Split-Path -Parent $launcher) -Force)
     if ($files.Count -ne 2 -or (Compare-Object @($launcherName,'unsigned-launcher-receipt.json') @($files.Name) -CaseSensitive)) {
         throw 'Expected only the exact same-run launcher and its producer receipt'
     }
     $receipt = Read-JsonReceipt (Join-Path (Split-Path -Parent $launcher) 'unsigned-launcher-receipt.json')
+    Assert-LauncherBuildMode $receipt
     if ($env:LAUNCHER_UNSIGNED_ARTIFACT -cnotmatch $positiveNumber -or $env:LAUNCHER_UNSIGNED_SHA256 -cnotmatch $hashPattern -or
         $receipt.unsignedLauncherSha256 -cne $env:LAUNCHER_UNSIGNED_SHA256 -or $receipt.unsignedLauncher -cne $launcherName -or
-        $receipt.sourceCommit -cne $env:PILOT_SOURCE -or $receipt.version -cne '0.20.0' -or $receipt.architecture -cne 'amd64' -or
+        $receipt.sourceCommit -cne $env:PILOT_SOURCE -or $receipt.version -cne $pilotVersion -or $receipt.architecture -cne 'amd64' -or
         $receipt.policySha256 -cne $env:LAUNCHER_POLICY_SHA256 -or $receipt.workflowCommit -cne $env:GITHUB_SHA -or
         $receipt.runId -cne $env:GITHUB_RUN_ID -or $receipt.runAttempt -cne $env:GITHUB_RUN_ATTEMPT -or
         $receipt.packageWorkflowCommit -cne $env:PACKAGE_WORKFLOW_SHA -or $receipt.packageRunId -cne $env:PACKAGE_RUN_ID -or
@@ -116,7 +135,7 @@ switch ($Operation) {
         $receipt = Read-JsonReceipt (Join-Path $packageDir 'receipt.json')
         if ($receipt.workflowCommit -cne $env:PACKAGE_WORKFLOW_SHA -or $receipt.runId -cne $env:PACKAGE_RUN_ID -or
             $receipt.runAttempt -cne $env:PACKAGE_RUN_ATTEMPT -or $receipt.sourceCommit -cne $env:PILOT_SOURCE -or
-            $receipt.architecture -cne 'amd64' -or $receipt.archive -cne 'tokentimer-agent-0.20.0-windows-amd64.tgz' -or
+            $receipt.architecture -cne 'amd64' -or $receipt.archive -cne $packageName -or
             $receipt.disposition -cne 'lab-only' -or $receipt.launcherRequiredBeforeInstallation -ne $true -or
             $receipt.launcherPolicySha256 -cne $env:LAUNCHER_POLICY_SHA256 -or $receipt.encryptedHandoffSha256 -cnotmatch $hashPattern -or
             (Get-Sha (Join-Path $packageDir 'windows-amd64-pilot.zip.age')) -cne $receipt.encryptedHandoffSha256) {
@@ -127,6 +146,7 @@ switch ($Operation) {
         $exe = Join-Path $Stage $launcherName
         $receiptPath = Join-Path $Stage 'unsigned-launcher-receipt.json'
         $receipt = Read-JsonReceipt $receiptPath
+        Assert-LauncherBuildMode $receipt
         if ($receipt.policySha256 -cne $env:LAUNCHER_POLICY_SHA256 -or $receipt.unsignedLauncher -cne $launcherName -or
             $receipt.sourceCommit -cne $env:PILOT_SOURCE -or $receipt.architecture -cne 'amd64' -or
             $receipt.unsignedLauncherSha256 -cne (Get-Sha $exe) -or
@@ -225,6 +245,9 @@ switch ($Operation) {
             launcher = $launcherName
             architecture = 'amd64'
             disposition = 'lab-only'
+        }
+        if ($env:PILOT_LAUNCHER_MODE -cin @('store-preparation','store-calibration-publication')) {
+            $custody.launcherMode = $env:PILOT_LAUNCHER_MODE
         }
         $privateReceipt = Join-Path $Stage 'launcher-receipt.json'
         $custody | ConvertTo-Json -Compress | Set-Content -LiteralPath $privateReceipt -Encoding utf8NoBOM
