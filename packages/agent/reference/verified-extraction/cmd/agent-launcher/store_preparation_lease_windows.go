@@ -5,21 +5,15 @@ package main
 import (
 	"context"
 	"errors"
-	"net/url"
-	"regexp"
 	"strconv"
 	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
+	verified "tokentimer-verified-extraction"
 )
 
 const storePreparationLeaseMax = 4 * time.Hour
-
-var (
-	storePreparationWorkspace = regexp.MustCompile("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
-	storePreparationRun       = regexp.MustCompile("^[0-9a-f]{32}$")
-)
 
 func storePreparationLeaseInputs(now time.Time, expiry, handle string, args []string, bootstrapToken string) (time.Time, windows.Handle, error) {
 	refuse := errors.New("an original live Store preparation lease and a separate inherited control pipe are required")
@@ -36,15 +30,11 @@ func storePreparationLeaseInputs(now time.Time, expiry, handle string, args []st
 	if err != nil || strconv.FormatUint(raw, 10) != handle || control == 0 || control == windows.InvalidHandle {
 		return time.Time{}, 0, refuse
 	}
-	if bootstrapToken != "" || len(args) != 6 || args[0] != "--api-url" ||
-		args[2] != "--workspace-id" || !storePreparationWorkspace.MatchString(args[3]) ||
-		args[4] != "--prepare-for-observation" || !storePreparationRun.MatchString(args[5]) {
-		return time.Time{}, 0, errors.New("the supervised launcher only prepares the fresh Store service without enrollment")
+	if bootstrapToken != "" {
+		return time.Time{}, 0, errors.New("the supervised launcher only stages fresh Store media without enrollment")
 	}
-	origin, err := url.Parse(args[1])
-	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||
-		origin.Path != "" || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" || origin.String() != args[1] {
-		return time.Time{}, 0, errors.New("a bare HTTPS origin is required for supervised Store preparation")
+	if err := verified.CheckStoreObservationArguments(args); err != nil {
+		return time.Time{}, 0, err
 	}
 	return expiresAt, control, nil
 }

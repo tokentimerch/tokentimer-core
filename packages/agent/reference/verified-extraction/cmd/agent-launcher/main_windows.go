@@ -225,7 +225,12 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	result, err := verified.RunCandidate(ctx, candidate, flag.Args(), bootstrapToken)
+	var result verified.RunResult
+	if freshSlot != nil {
+		result, err = freshSlot.StageObservation(ctx, candidate, flag.Args(), leaseOpen)
+	} else {
+		result, err = verified.RunCandidate(ctx, candidate, flag.Args(), bootstrapToken)
+	}
 	if freshSlot != nil && (err != nil || result.InstallerErr != nil || ctx.Err() != nil || !leaseOpen()) {
 		readback, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		readErr := freshSlot.RecheckAbsence(readback)
@@ -250,5 +255,14 @@ func main() {
 	if leaseOpen != nil && (ctx.Err() != nil || !leaseOpen()) {
 		fmt.Fprintln(os.Stderr, "the original Store preparation lease ended")
 		os.Exit(1)
+	}
+	if freshSlot != nil {
+		if !result.ObservationStageRecorded {
+			fmt.Fprintln(os.Stderr, "The private Store observation stage was not verified.")
+			os.Exit(1)
+		}
+		fmt.Fprintln(os.Stderr, "Store observation stage recorded privately; service registration is pending review.")
+		// Existing install callers must never interpret staging as registration.
+		os.Exit(3)
 	}
 }
