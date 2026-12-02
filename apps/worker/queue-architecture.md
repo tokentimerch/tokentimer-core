@@ -93,7 +93,7 @@ the Helm CronJob schedules.
 |-----|--------------|--------------------------|---------------|
 | Alert Discovery | `*/5 * * * *` | `WORKER_DISCOVERY_CRON` | No |
 | Alert Delivery | `1/5 * * * *` | `WORKER_DELIVERY_CRON` | No |
-| Weekly Digest | `2 * * * *` | `WORKER_WEEKLY_DIGEST_CRON` | No |
+| Weekly Digest | `0 9 * * 1` | `WORKER_WEEKLY_DIGEST_CRON` | No |
 | Endpoint Check | `*/1 * * * *` | `WORKER_ENDPOINT_CHECK_CRON` | No |
 | Auto Sync | `*/1 * * * *` | `WORKER_AUTO_SYNC_CRON` | No |
 | CertOps Maintenance | `*/1 * * * *` | `WORKER_CERTOPS_CRON` | No |

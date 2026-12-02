@@ -21,7 +21,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **Weekly digest delivery.** The worker checks hourly and can send or retry throughout Monday UTC, including outside the workspace's alert delivery hours. See [worker schedules](apps/worker/queue-architecture.md#default-schedules).
+- **Weekly digest delivery.** The worker can send or retry throughout Monday UTC, including outside the workspace's alert delivery hours. See [worker schedules](apps/worker/queue-architecture.md#default-schedules).
 
 ## [0.21.0-rc.2] - 2026-11-30
 

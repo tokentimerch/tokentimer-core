@@ -68,7 +68,7 @@ worker:
       schedule: "*/5 * * * *"
     weeklyDigest:
       enabled: true
-      schedule: "2 * * * *"
+      schedule: "0 9 * * 1"
     endpointCheck:
       enabled: true
       schedule: "*/1 * * * *"
