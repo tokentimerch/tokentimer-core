@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-11-30 (Core 0.21.0-rc.2, main e5cd0ed5).
+Last reviewed: 2026-12-02 (Core 0.21.0-rc.2, main 40794936).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -99,13 +99,13 @@ does not promise a version or add a v1.0.0 gate.
   and workspace-manager invitations require separate scope and edition
   decisions. See the [shipped Core interface](packages/mcp/README.md).
 - **Incident response and escalation**
-  ([#503](https://github.com/tokentimerch/tokentimer-core/issues/503)):
-  owner/backup thresholds, acknowledgement, delivery fallback and external
-  incident lifecycle are distinct outcomes.
-  PagerDuty expiration incidents ([PR #496](https://github.com/tokentimerch/tokentimer-core/pull/496))
-  with resolution after verified renewal or confirmed certificate retirement
-  and audited manager ACK/Resolve actions, alongside distribution incidents ([PR #498](https://github.com/tokentimerch/tokentimer-core/pull/498))
-  are active increments, not completion of the entire umbrella.
+  ([#503](https://github.com/tokentimerch/tokentimer-core/issues/503)).
+  Core 0.19.0 shipped PagerDuty expiration incident correlation and audited
+  acknowledgement and resolution. Core 0.20.0 added distribution verification
+  incidents and recovery. Owner and backup routing, acknowledgement escalation,
+  delivery fallback and broader ticketing remain open.
+  [Core 0.19.0](https://github.com/tokentimerch/tokentimer-core/releases/tag/v0.19.0)
+  and [Core 0.20.0](https://github.com/tokentimerch/tokentimer-core/releases/tag/v0.20.0).
 - **Windows service certificates beyond IIS**
   ([#504](https://github.com/tokentimerch/tokentimer-core/issues/504)):
   service discovery, typed connectors, controlled activation and fleet
