@@ -108,16 +108,20 @@ function createStoreCollectorCheckpointRelay({ binding, readers, custody, review
   for (const field of ["lifetime", "lifetimeId", "baselineSha256", "read"]) {
     assert.equal(new Set(sources.map(source => source[field])).size, SOURCES.length, "Independent native readers required");
   }
-  const { writeAndFlush, readBack, publicKey: custodyPEM } = custody;
+  const { writeAndFlush, readBack, publicKey: custodyPEM, signal: custodyLifetime } = custody;
   assert.ok(typeof writeAndFlush === "function" && typeof readBack === "function" && writeAndFlush !== readBack,
     "Independent retained evidence readback required");
+  assert.ok(custodyLifetime === undefined || custodyLifetime instanceof AbortSignal,
+    "Custody transport lifetime must be an AbortSignal");
   const custodyKey = readReviewKey(custodyPEM);
   const keys = [reviewerKey, custodyKey, ...sources.map(source => source.key)];
   assert.equal(new Set(keys.map(key => sha256(key.export({ type: "spki", format: "der" })))).size, keys.length,
     "Reader, custody, and runtime review keys must be distinct");
 
   const revoke = new AbortController();
-  const live = AbortSignal.any([signal, revoke.signal, AbortSignal.timeout(remaining), ...sources.map(source => source.lifetime)]);
+  const lifetimes = [signal, revoke.signal, AbortSignal.timeout(remaining), ...sources.map(source => source.lifetime)];
+  if (custodyLifetime) lifetimes.push(custodyLifetime);
+  const live = AbortSignal.any(lifetimes);
   const leaseEnd = performance.now() + remaining;
   let originalHost, originalChallenge, pending = false, sequence = 0;
   let previous = sources.map(source => ({ retainedSha256: source.baselineSha256 }));
