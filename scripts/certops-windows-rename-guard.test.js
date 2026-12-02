@@ -37,11 +37,16 @@ function assertUnresolvedHolders(directory) {
     f.child.emit("close", 0);
     assert.throws(() => f.receipt.complete(true));
     assert.throws(() => helper.assertCleanupSafe(f.root, kind));
-    fs.unlinkSync(f.file);
+    // Windows can keep an unlinked name pending deletion while the receipt
+    // descriptor is open. Move the original aside while retaining that handle.
+    fs.renameSync(f.file, `${f.file}.original`);
+    assert.equal(fs.existsSync(f.file), false);
     assert.throws(() => helper.assertCleanupSafe(f.root, kind));
-    fs.writeFileSync(f.file, original);
-    // Replacement inode intentionally cannot be adopted even with original bytes.
-    assert.throws(() => f.receipt.complete(true));
+    fs.writeFileSync(f.file, original, { flag: "wx" });
+    assert.throws(
+      () => f.receipt.complete(true),
+      /Owned holder receipt replacement preserves native state/,
+    );
   }
 }
 
