@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strconv"
 	"time"
 	"unsafe"
@@ -48,6 +49,8 @@ var (
 func ProduceStoreNamedCNGCalls(ctx context.Context, scope StoreNamedCNGGenerationScope, rsaBits uint32,
 	callKey ed25519.PublicKey, buildCSR, signCalls func(context.Context, []byte) ([]byte, error),
 ) (StoreNamedCNGGenerationScope, []byte, []byte, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	var birth, exit, kernel, user windows.Filetime
 	if err := windows.GetProcessTimes(windows.CurrentProcess(), &birth, &exit, &kernel, &user); err != nil {
 		return scope, nil, nil, err
@@ -66,14 +69,14 @@ func ProduceStoreNamedCNGCalls(ctx context.Context, scope StoreNamedCNGGeneratio
 		scope.CSRKeySHA != "" || len(callKey) != ed25519.PublicKeySize || buildCSR == nil || signCalls == nil {
 		return scope, nil, nil, errors.New("original named CNG caller and live scope required")
 	}
-	account, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil || account.User.Sid.String() != storeCNGSystemSID {
-		return scope, nil, nil, errors.New("original machine CNG caller must run as LocalSystem")
+	if err := requireStoreCNGCallerToken(scope.LogonID); err != nil {
+		return scope, nil, nil, err
 	}
 	ctx, cancel := context.WithDeadline(ctx, expiry)
 	defer cancel()
 	var raw, signature []byte
-	err = withStoreNamedCNGKey(ctx, scope.ContainerName, scope.Algorithm, rsaBits, true, func(calls storeNamedCNGCalls) error {
+	observedScope := scope
+	err := withStoreNamedCNGKey(ctx, scope.ContainerName, scope.Algorithm, rsaBits, true, func(calls storeNamedCNGCalls) error {
 		csrBytes, err := buildCSR(ctx, bytes.Clone(calls.PublicDER))
 		if err != nil {
 			return err
@@ -89,8 +92,8 @@ func ProduceStoreNamedCNGCalls(ctx context.Context, scope StoreNamedCNGGeneratio
 			return err
 		}
 		publicSHA := sha256.Sum256(calls.PublicDER)
-		scope.CSRKeySHA = hex.EncodeToString(publicSHA[:])
-		calls.Scope = scope
+		observedScope.CSRKeySHA = hex.EncodeToString(publicSHA[:])
+		calls.Scope = observedScope
 		calls.Schema = "certops-adcs-store-named-cng-calls-v1"
 		raw, err = json.Marshal(calls)
 		if err != nil {
@@ -105,7 +108,31 @@ func ProduceStoreNamedCNGCalls(ctx context.Context, scope StoreNamedCNGGeneratio
 	if err != nil {
 		return scope, nil, nil, err
 	}
-	return scope, raw, signature, nil
+	return observedScope, raw, signature, nil
+}
+
+func requireStoreCNGCallerToken(logonID string) error {
+	var thread windows.Token
+	err := windows.OpenThreadToken(windows.CurrentThread(), windows.TOKEN_QUERY, true, &thread)
+	if err == nil {
+		thread.Close()
+	}
+	if !errors.Is(err, windows.ERROR_NO_TOKEN) {
+		return errors.New("original named CNG caller may not impersonate another token")
+	}
+	token := windows.GetCurrentProcessToken()
+	account, err := token.GetTokenUser()
+	if err != nil || account == nil || account.User.Sid == nil || account.User.Sid.String() != storeCNGSystemSID {
+		return errors.New("original machine CNG caller must run as LocalSystem")
+	}
+	// TOKEN_STATISTICS starts with TokenId and AuthenticationId, both LUIDs.
+	var statistics [128]byte
+	var size uint32
+	err = windows.GetTokenInformation(token, windows.TokenStatistics, &statistics[0], uint32(len(statistics)), &size)
+	if err != nil || size < 16 || fmt.Sprintf("0x%x", binary.LittleEndian.Uint64(statistics[8:16])) != logonID {
+		return errors.New("original named CNG caller logon differs")
+	}
+	return nil
 }
 
 // machine keeps the original key for enrollment and established journal cleanup.
