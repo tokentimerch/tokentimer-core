@@ -13,8 +13,10 @@ const { beforeAbort, normalizeBinding, prepareStoreCollectorCheckpointRelay } = 
 const { readReviewKey } = require("./store-native-proof-review.cjs");
 const { verifyCalibrationCollectorSubmission } = require("./store-collector-review.cjs");
 const { verifyStoreCalibrationAdmission, verifyStoreCalibrationControllerBinding,
-  verifyStoreCalibrationMedia } = require("./store-calibration-admission.cjs");
+  verifyStoreCalibrationMedia, verifyCompletedCalibrationTransfer, verifyControlledCalibrationRequest } =
+  require("./store-calibration-admission.cjs");
 const { createStoreCalibrationIssuanceCheck } = require("./store-calibration-issuance-check.cjs");
+const { openStoreCalibrationCaReader } = require("./store-ca-audit-cut-process.cjs");
 const { holdStoreCalibrationPrograms } = require("./store-calibration-program-custody.cjs");
 const { calibrateProtectedInstalledStoreService } = require("./store-scm-controller.cjs");
 const { bindOriginalStoreReadback } = require("../../tests/e2e/helpers/certops-adcs-store-process-drainage");
@@ -106,7 +108,7 @@ async function prepareStoreCalibrationWithOriginalSources(runtime, { command, ar
 
 // The member holds staged media and helpers. The reviewed native runtime
 // provides the original roles, independently admitted readers and installer supervisor.
-async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission, collectorSubmission, keys,
+async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission, controlledApproval, collectorSubmission, keys,
   custodyReceipt, mediaPaths, programPaths, helperBuildReceiptPaths, controllerBinding, controllerCertificatePem,
   readIssuanceEvidence, issuancePublicKey, openNative, signal,
   readMediaMetadata = readGitHubMetadata }) {
@@ -115,8 +117,18 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   assert.ok(signal instanceof AbortSignal);
   signal.throwIfAborted();
   const collector = verifyCalibrationCollectorSubmission({ ...collectorSubmission, prepared, publicKey: keys.collector });
-  const permit = verifyStoreCalibrationAdmission({ signed: admission, publicKey: keys.admission,
-    otherReviewKeys: [keys.collector, keys.nativeResults], prepared, collector, collectorSubmission, workflowCommit });
+  assert.ok(Boolean(admission) !== Boolean(controlledApproval), "Choose exactly one calibration admission path");
+  const transfer = controlledApproval && await verifyCompletedCalibrationTransfer({
+    ...controlledApproval, workflowCommit, signal,
+  });
+  if (transfer) {
+    assert.deepEqual(transfer.collectorSubmission, collectorSubmission, "Collector submission differs from the approved bundle");
+    assert.ok(transfer.custodyReceipt.equals(Buffer.from(custodyReceipt)), "Media receipt differs from the approved bundle");
+  }
+  const requestBinding = { prepared, collector, collectorSubmission, workflowCommit };
+  const permit = transfer ? verifyControlledCalibrationRequest(transfer.admission, requestBinding)
+    : verifyStoreCalibrationAdmission({ signed: admission, publicKey: keys.admission,
+      otherReviewKeys: [keys.collector, keys.nativeResults], ...requestBinding });
   const controller = verifyStoreCalibrationControllerBinding(permit, controllerBinding);
   const { apiOrigin, workspaceId } = controller;
   const expiresUnixMs = Date.parse(permit.expiresAt);
@@ -136,7 +148,8 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   assert.equal(staged.packageSha256, binding.archiveSha256);
   assert.equal(staged.launcherSha256, permit.media.launcherSha256);
   const issuanceAuthority = readReviewKey(issuancePublicKey);
-  assert.ok([keys.admission, keys.collector, keys.nativeResults].every(key => !issuanceAuthority.equals(readReviewKey(key))),
+  const evidenceKeys = transfer ? [keys.collector, keys.nativeResults] : [keys.admission, keys.collector, keys.nativeResults];
+  assert.ok(evidenceKeys.every(key => !issuanceAuthority.equals(readReviewKey(key))),
     "The controller issuance proof requires a separate signing role");
   const issuance = createStoreCalibrationIssuanceCheck({ workspaceId, binding,
     databaseSha256: controller.databaseSha256, issuanceSignerSpkiSha256: controller.issuanceSignerSpkiSha256,
@@ -170,9 +183,16 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
     programCustody.assertHeld();
     return launch();
   };
-  const { selection, relayOptions } = runtime;
+  const { selection } = runtime;
+  let { relayOptions } = runtime;
   assert.deepEqual(relayOptions.binding, binding);
   assert.equal(selection.preparedOrigin, apiOrigin);
+  const caReader = transfer && openStoreCalibrationCaReader({ ...runtime.caAudit, binding, signal: lifetime });
+  using ownedCaReader = caReader ? { [Symbol.dispose]: caReader.close } : undefined;
+  if (caReader) {
+    await beforeAbort(lifetime, () => caReader.ready);
+    relayOptions = { ...relayOptions, readers: { ...relayOptions.readers, ca: caReader } };
+  }
   await issuance.beforeInstall({ signal: lifetime });
   lifetime.throwIfAborted();
   const artifact = name => path.join(mediaPaths.packageStage, PROTECTED_PACKAGE + name);
@@ -182,7 +202,7 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
     "-ManifestSha256", staged.cmsSha256, "-SbomSha256", staged.sbomSha256, "-PublisherLeafSha256", media.publisherLeafSha256,
     "-ApiOrigin", apiOrigin, "-WorkspaceId", workspaceId, "-ObservationRunId", binding.observationRunId,
     "-ExpiresAt", permit.expiresAt];
-  await prepareStoreCalibrationWithOriginalSources(runtime,
+  await prepareStoreCalibrationWithOriginalSources({ ...runtime, relayOptions },
     { command: "pwsh.exe", args, binding, signal: lifetime });
   lifetime.throwIfAborted();
   const calibration = await calibrateProtectedInstalledStoreService({
@@ -193,7 +213,8 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
     verifyIssuanceDisabled: issuance.verifyIssuanceDisabled,
   });
   lifetime.throwIfAborted();
-  return { calibration, admissionSha256: sha256(Buffer.from(admission.receiptBase64, "base64")) };
+  return transfer ? { calibration, calibrationApproval: transfer.approval }
+    : { calibration, admissionSha256: sha256(Buffer.from(admission.receiptBase64, "base64")) };
 }
 
 module.exports = { prepareStoreCalibrationInstallation, prepareStoreCalibrationWithOriginalSources, runAdmittedStoreCalibration };

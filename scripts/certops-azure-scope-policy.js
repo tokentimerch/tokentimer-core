@@ -848,6 +848,7 @@ function storeReceiverPolicy(workflow, errors) {
     STORE_REGISTRATION_ARTIFACT_ID: "registration_artifact_id", STORE_PREPARATION_ARTIFACT_ID: "preparation_artifact_id",
     STORE_MEDIA_SOURCE: "media_source_sha", STORE_MEDIA_RECEIPT_SHA: "media_receipt_sha256",
     STORE_CALIBRATION_TRANSFER_BUNDLE: "calibration_transfer_bundle",
+    STORE_CALIBRATION_MANIFEST_SHA256: "calibration_manifest_sha256",
   };
   const env = Object.fromEntries(Object.entries(names).map(([key, name]) => [key, "${{ inputs." + name + " }}"]));
   for (const key of ["AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID"])
@@ -858,11 +859,14 @@ function storeReceiverPolicy(workflow, errors) {
     STORE_NATIVE_REVIEW_PUBLIC_KEY: "CERTOPS_ADCS_NATIVE_REVIEW_PUBLIC_KEY",
   })) env[key] = "${{ vars." + variable + " }}";
   env.GH_TOKEN = "${{ github.token }}";
+  const optionalInputs = new Set(["calibration_transfer_bundle", "calibration_manifest_sha256"]);
+  const title = "${{ inputs.calibration_manifest_sha256 && format('Store receiver / calibration {0}', inputs.calibration_manifest_sha256) || 'Store private receiver' }}";
   if (!same(Object.keys(workflow.on || {}), ["workflow_dispatch"]) ||
       !same(Object.keys(workflow.jobs || {}), ["receiver"]) ||
       !same(Object.keys(inputs || {}).sort(), Object.values(names).sort()) ||
       Object.entries(inputs || {}).some(([name, input]) =>
-        input.required !== (name !== "calibration_transfer_bundle") || input.type !== "string" || Object.hasOwn(input, "default")) ||
+        input.required !== !optionalInputs.has(name) || input.type !== "string" || Object.hasOwn(input, "default")) ||
+      workflow["run-name"] !== title ||
       !same(workflow.permissions, { contents: "read" }) ||
       !same(workflow.concurrency, {
         group: "certops-adcs-store-receiver-${{ inputs.prepare_run_id }}-${{ inputs.prepare_attempt }}", "cancel-in-progress": false,

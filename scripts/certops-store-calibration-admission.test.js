@@ -4,7 +4,8 @@ const assert = require("node:assert/strict");
 const { createHash, createPublicKey, generateKeyPairSync, sign } = require("node:crypto");
 const { test } = require("node:test");
 const { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia,
-  storeCalibrationControllerBindingSha256, verifyStoreCalibrationControllerBinding } =
+  storeCalibrationControllerBindingSha256, verifyStoreCalibrationControllerBinding,
+  verifyControlledCalibrationRequest, verifyProtectedCalibrationApproval, verifyCompletedCalibrationTransfer } =
   require("../infra/certops-adcs/store-calibration-admission.cjs");
 const { readContext } = require("../infra/certops-adcs/store-noiis-qualification-inputs.cjs");
 
@@ -80,8 +81,67 @@ test("calibration admission refuses an old lease, a read-only reviewer, and a sw
   const permit = makePermit();
   permit.helpers.scmController.binarySha256 = collector.binarySha256;
   assert.throws(() => verify(permit), /distinct binary/);
-  assert.throws(() => verify({ ...makePermit(), lossSource: "ca" }), /retain the original CA/);
+  assert.throws(() => verify({ ...makePermit(), lossSource: "ca" }), /controlled CNG or Security/);
   assert.throws(() => verify({ ...makePermit(), controllerBindingSha256: "invalid" }));
+});
+
+test("a controlled receiver request retains exact lease, member and media binding", () => {
+  const request = { ...makePermit(), schema: "certops-adcs-store-controlled-calibration-request-v1" };
+  const binding = { prepared, collector, collectorSubmission, workflowCommit, now };
+  assert.deepEqual(verifyControlledCalibrationRequest(request, binding), request);
+  assert.throws(() => verifyControlledCalibrationRequest(makePermit(), binding));
+  assert.throws(() => verifyControlledCalibrationRequest(request, { ...binding,
+    prepared: { ...prepared, memberVmId: "different-member" } }));
+  assert.throws(() => verifyControlledCalibrationRequest(request, { ...binding, now: Date.parse(prepared.expiresAt) }));
+});
+
+test("the protected receiver admits exactly the manifest approved by the lab operator on the fresh dispatch", async () => {
+  const manifest = '{"calibration":"test fixture"}';
+  const digest = sha256(manifest);
+  const input = { manifest, digest, runId: "19", attempt: "1", repoId: "5", workflowCommit };
+  const run = { id: 19, run_attempt: 1, repository: { id: 5 }, head_repository: { id: 5 },
+    event: "workflow_dispatch", head_branch: "main", head_sha: workflowCommit, status: "in_progress",
+    path: ".github/workflows/certops-adcs-store-private-receiver.yml",
+    display_title: "Store receiver / calibration " + digest };
+  const reviews = [{ state: "approved", user: { login: "tokentimerch" }, environments: [{ name: "certops-adcs-lab" }] }];
+  const read = (selectedRun, selectedReviews) => async route => ({
+    "/actions/runs/19": selectedRun,
+    "/actions/runs/19/approvals": selectedReviews,
+  })[route];
+  assert.deepEqual(await verifyProtectedCalibrationApproval(input, read(run, reviews)), {
+    runId: "19", attempt: "1", reviewer: "tokentimerch", manifestSha256: digest,
+  });
+  await assert.rejects(verifyProtectedCalibrationApproval({ ...input, manifest: manifest + " " }, read(run, reviews)));
+  await assert.rejects(verifyProtectedCalibrationApproval({ ...input, attempt: "2" }, read(run, reviews)));
+  await assert.rejects(verifyProtectedCalibrationApproval(input, read({ ...run, display_title: "different manifest" }, reviews)));
+  await assert.rejects(verifyProtectedCalibrationApproval(input, read({ ...run, head_repository: { id: 6 } }, reviews)));
+  await assert.rejects(verifyProtectedCalibrationApproval(input, read(run, [])));
+  await assert.rejects(verifyProtectedCalibrationApproval(input, read(run, [{ ...reviews[0], state: "rejected" }])));
+  await assert.rejects(verifyProtectedCalibrationApproval(input, read(run, [{ ...reviews[0], user: { login: "other" } }])));
+  await assert.rejects(verifyProtectedCalibrationApproval(input, read(run, [{ ...reviews[0], environments: [{ name: "other" }] }])));
+});
+
+test("the member rereads the same approval after a successful receiver run", async () => {
+  const request = { ...makePermit(), schema: "certops-adcs-store-controlled-calibration-request-v1" };
+  const custodyReceipt = Buffer.from("fixture receipt");
+  const manifest = JSON.stringify({ admission: request, collectorSubmission, custodyReceiptBase64: custodyReceipt.toString("base64") });
+  const digest = sha256(manifest);
+  const input = { manifest, digest, workflowCommit, runId: "20", signal: AbortSignal.timeout(5000) };
+  const run = { id: 20, run_attempt: 1, repository: { id: 1198826052 }, head_repository: { id: 1198826052 },
+    event: "workflow_dispatch", head_branch: "main", head_sha: workflowCommit, status: "completed", conclusion: "success",
+    path: ".github/workflows/certops-adcs-store-private-receiver.yml", display_title: "Store receiver / calibration " + digest };
+  const reviews = [{ state: "approved", user: { login: "tokentimerch" }, environments: [{ name: "certops-adcs-lab" }] }];
+  const read = selectedRun => async (route, signal) => {
+    assert.equal(signal, input.signal);
+    return { "/actions/runs/20": selectedRun, "/actions/runs/20/approvals": reviews }[route];
+  };
+  assert.deepEqual(await verifyCompletedCalibrationTransfer(input, read(run)), {
+    admission: request, collectorSubmission, custodyReceipt,
+    approval: { runId: "20", attempt: "1", reviewer: "tokentimerch", manifestSha256: digest },
+  });
+  await assert.rejects(verifyCompletedCalibrationTransfer(input, read({ ...run, status: "in_progress" })), /has not finished/);
+  await assert.rejects(verifyCompletedCalibrationTransfer(input, read({ ...run, conclusion: "failure" })), /did not succeed/);
+  await assert.rejects(verifyCompletedCalibrationTransfer(input, read({ ...run, run_attempt: 2 })));
 });
 
 test("the dispatch carries only the controller commitment and the member rejects mismatched private coordinates", () => {
@@ -97,7 +157,7 @@ test("the dispatch carries only the controller commitment and the member rejects
     { workspaceId: "22222222-2222-4222-8222-222222222222" }, { nonce: "1".repeat(64) },
     { databaseSha256: sha256("different PostgreSQL backend") }, { issuanceSignerSpkiSha256: sha256("different issuer fence signer") }]) {
     assert.throws(() => verifyStoreCalibrationControllerBinding(permit, { ...privateController, ...change }),
-      /do not match the signed calibration admission/);
+      /do not match the approved calibration request/);
   }
   assert.throws(() => verifyStoreCalibrationControllerBinding(permit, {
     ...privateController, apiOrigin: privateController.apiOrigin + "/path",
@@ -215,5 +275,8 @@ test("the reviewed receiver gives the transfer inputs the intended isolated trus
   const receiver = workflow.jobs.receiver;
   assert.equal(receiver.environment, "certops-adcs-lab");
   assert.equal(workflow.on.workflow_dispatch.inputs.calibration_transfer_bundle.required, false);
+  assert.equal(workflow.on.workflow_dispatch.inputs.calibration_manifest_sha256.required, false);
+  assert.match(workflow["run-name"], /Store receiver \/ calibration \{0\}/);
   assert.equal(receiver.env.STORE_CALIBRATION_ADMISSION_PUBLIC_KEY, "${{ vars.CERTOPS_ADCS_CALIBRATION_ADMISSION_PUBLIC_KEY }}");
+  assert.equal(receiver.env.STORE_CALIBRATION_MANIFEST_SHA256, "${{ inputs.calibration_manifest_sha256 }}");
 });

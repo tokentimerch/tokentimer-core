@@ -1,23 +1,25 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
 const { test } = require("node:test");
-const { openStoreCaAuditCutProcess } = require("../infra/certops-adcs/store-ca-audit-cut-process.cjs");
+const { openStoreCaAuditCutProcess, openStoreCalibrationCaReader } = require("../infra/certops-adcs/store-ca-audit-cut-process.cjs");
+const { readSignedReview } = require("../infra/certops-adcs/store-native-proof-review.cjs");
 
 const binding = Object.freeze({ lifetimeId: "a".repeat(32), floor: "100", pid: 123,
   creationFileTime: "134401703132510624", fileIdentitySha256: "b".repeat(64), logCreationUtcTicks: "639015938050000000" });
 
 // The streams exercise the stock process wire contract without opening a log
 // or connecting to a Windows CA. Native admission requires its own evidence.
-function fixture(reply = value => value) {
+function fixture(reply = value => value, open = openStoreCaAuditCutProcess) {
   const child = new EventEmitter();
   Object.assign(child, { pid: 321, exitCode: null, signalCode: null,
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
   child.kill = () => { child.killed = true; };
   const lease = new AbortController();
-  const cut = openStoreCaAuditCutProcess({ child, binding, signal: lease.signal });
+  const cut = open({ child, binding, signal: lease.signal });
   const originalReplies = [];
   const requests = [];
   const send = value => {
@@ -41,6 +43,41 @@ function fixture(reply = value => value) {
   });
   return { child, cut, lease, originalReplies, requests };
 }
+
+test("the controlled calibration uses original live CA audit bytes and rejects request events", async () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pem = publicKey.export({ type: "spki", format: "pem" });
+  const scope = { archiveSha256: "a".repeat(64), collectorSha256: "b".repeat(64),
+    preparationSha256: "c".repeat(64), observationRunId: "d".repeat(32), captureId: "e".repeat(32),
+    expiresUnixMs: Date.now() + 30000 };
+  const open = ({ child, binding: auditBinding, signal }) => openStoreCalibrationCaReader({
+    child, auditBinding, binding: scope, signal, publicKey: pem,
+    signCut: receipt => sign(null, receipt, privateKey),
+  });
+  const regularAudit = value => ({ ...value, records: [{ ...value.records[0], eventId: 4624 }] });
+  const { cut, lease, child, originalReplies } = fixture(regularAudit, open);
+  await cut.ready;
+  const request = Object.freeze({ binding: scope, host: { pid: 52, createdFileTime: "01dd7c9111f00000" },
+    challenge: "a".repeat(64), sequence: 1, source: "ca", lifetimeId: binding.lifetimeId,
+    previousSha256: cut.baselineSha256 });
+  const options = { signal: lease.signal };
+  const result = await cut.read(request, options);
+  assert.deepEqual(result.bytes, originalReplies[0]);
+  assert.deepEqual(readSignedReview({ ...result.review, publicKey: pem }), {
+    schema: "certops-adcs-store-source-cut-v1", ...request,
+    evidenceSha256: createHash("sha256").update(result.bytes).digest("hex"), lostRecords: 0,
+  });
+  assert.equal(cut.verifyEvidence(Buffer.from(result.bytes), request, options), true);
+  const next = { ...request, sequence: 2, challenge: "b".repeat(64), previousSha256: "1".repeat(64) };
+  await cut.read(next, options);
+  assert.throws(() => cut.verifyEvidence(Buffer.from("changed"), next, options), /CA audit bytes changed/);
+  assert.equal(child.killed, true);
+
+  const issuing = fixture(undefined, open);
+  await assert.rejects(issuing.cut.read({ ...request, previousSha256: issuing.cut.baselineSha256 },
+    { signal: issuing.lease.signal }), /Observed a CA request/);
+  assert.equal(issuing.cut.signal.aborted, true);
+});
 
 test("preserves original CA audit bytes and one cursor across repeated native requests", async () => {
   const { cut, lease, originalReplies, requests } = fixture();
