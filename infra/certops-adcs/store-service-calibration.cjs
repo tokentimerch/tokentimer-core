@@ -39,7 +39,7 @@ async function calibrateInstalledStoreService({ selection, relayOptions, launchC
   assert.ok(typeof expectedServiceCommand === "string" && expectedServiceCommand.length > 0);
   assert.ok(lossSource === "cng" || lossSource === "security", "Calibration keeps the original CA and ETW observations live");
   const remaining = binding.expiresUnixMs - Date.now();
-  assert.ok(remaining > 0 && remaining <= 4 * 60 * 60 * 1000, "Original Store calibration lease required");
+  assert.ok(remaining > 0 && remaining <= 8 * 60 * 60 * 1000, "Original Store calibration lease required");
   const lease = AbortSignal.any([relayOptions.signal, AbortSignal.timeout(remaining)]);
   // The trace signal reports unexpected coverage loss. A verified final cut
   // can subsequently close the original native trace.

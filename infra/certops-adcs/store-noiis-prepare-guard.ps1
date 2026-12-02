@@ -1,4 +1,4 @@
-# The separate cleanup identity verifies the run-owned group and four-hour
+# The separate cleanup identity verifies the run-owned group and original
 # expiry before any VM deployment. ARM group upsert is not a create-only
 # claim. The provisioner never creates or retags the already registered group.
 function Get-CertOpsStoreHash {
@@ -17,6 +17,15 @@ function Assert-CertOpsStorePreparationWorkflow {
     throw 'Protected Store preparation workflow and exact run group are required'
   }
 }
+function Get-CertOpsStoreRegistrationHours {
+  param([string]$MediaSource,[string]$MediaReceiptSha256)
+  $pins = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'store-noiis-controller-pins.json') -Raw | ConvertFrom-Json -AsHashtable
+  $pin = $pins[$MediaSource]
+  if($pin -and $pin.Contains('calibrationMediaReceiptSha256') -and
+    $pin.calibrationMediaReceiptSha256 -ceq $MediaReceiptSha256){ return 8 }
+  return 4
+}
+
 function Assert-CertOpsStoreRegistrationTime {
   param([System.Collections.IDictionary]$Registration,[DateTimeOffset]$Now)
   $utc = '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|\+00:00)$'
@@ -26,9 +35,11 @@ function Assert-CertOpsStoreRegistrationTime {
   $created = [DateTimeOffset]::Parse($Registration.createdAt,[Globalization.CultureInfo]::InvariantCulture)
   $expiry = [DateTimeOffset]::Parse($Registration.expiresAt,[Globalization.CultureInfo]::InvariantCulture)
   $observed = [DateTimeOffset]::Parse($Registration.observedAt,[Globalization.CultureInfo]::InvariantCulture)
-  if($expiry -ne $created.AddHours(4) -or $observed -lt $created -or $observed -gt $Now -or
+  $validDuration = $expiry -eq $created.AddHours(4) -or ($expiry -eq $created.AddHours(8) -and
+    (Get-CertOpsStoreRegistrationHours -MediaSource $Registration.mediaSourceCommit -MediaReceiptSha256 $Registration.mediaReceiptSha256) -eq 8)
+  if(!$validDuration -or $observed -lt $created -or $observed -gt $Now -or
     $observed -lt $Now.AddMinutes(-10) -or $expiry -lt $Now.AddMinutes(210)){
-    throw 'Store registration must have a fresh independent readback and usable four-hour lease'
+    throw 'Store registration must have a fresh independent readback and usable approved lease'
   }
 }
 

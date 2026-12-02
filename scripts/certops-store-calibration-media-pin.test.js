@@ -87,7 +87,7 @@ const futurePin = { pull, baseRef, baseCommit, headRef, ciRun, apiTree, packages
 const modules = [
   "store-noiis-controller-source.cjs", "store-native-proof-review.cjs", "store-collector-review.cjs",
   "store-collector-native-review.cjs", "store-calibration-admission.cjs", "store-noiis-qualification-inputs.cjs",
-  "store-controller-source-review.cjs",
+  "store-controller-source-review.cjs", "store-lease.cjs",
 ];
 
 function isolatedRepository(t, fixturePins, sourcePolicy = { selectedCalibrationSource: future,
@@ -264,6 +264,24 @@ test("an exact calibration pin requires its signed schema, original preparation 
       expected: nativeSource,
     });
   }
+});
+
+test("calibration collector review uses the registered eight-hour origin without widening historical evidence", t => {
+  const { collector } = isolatedRepository(t, { ...pins, [future]: futurePin });
+  const { prepared, receipt } = fixture(future, calibratedSchema);
+  prepared.leaseCreatedAt = "2026-11-30T12:00:00Z";
+  receipt.preparation.leaseCreatedAt = prepared.leaseCreatedAt;
+  receipt.observedAt = "2026-11-30T12:00:00.000Z";
+  const check = (value, verifiedPreparation = prepared) =>
+    collector.verifyCalibrationCollectorSubmission({ ...signed(value), prepared: verifiedPreparation });
+  assert.equal(check(receipt).observed, Date.parse(prepared.leaseCreatedAt));
+  assert.throws(() => check({ ...receipt, observedAt: "2026-11-30T11:59:59.999Z" }), /active protected lease/);
+  const swappedOrigin = { ...receipt, preparation: { ...receipt.preparation, leaseCreatedAt: "2026-11-30T12:01:00Z" } };
+  assert.throws(() => check(swappedOrigin));
+  assert.throws(() => check(receipt, { ...prepared, leaseCreatedAt: undefined }));
+  const historical = fixture(oldSource, legacySchema);
+  assert.throws(() => collector.verifyCollectorSubmission({ ...signed({ ...historical.receipt, observedAt: receipt.observedAt }),
+    prepared: historical.prepared }), /active protected lease/);
 });
 
 test("pinned calibration has a read-only result review separate from transfer and trials", async t => {

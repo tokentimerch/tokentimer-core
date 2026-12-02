@@ -7,6 +7,7 @@ const { EventEmitter } = require("node:events");
 const path = require("node:path");
 const { PassThrough } = require("node:stream");
 const { beforeAbort } = require("./store-collector-checkpoint-relay.cjs");
+const { storeOperationDeadline } = require("./store-lease.cjs");
 const { openStoreCngObserverProcess, openStoreSecurityObserverProcess } = require("./store-security-observer-process.cjs");
 const { createStoreCngCutSource, createStoreCngCutReader, createStoreSecurityCutSource, createStoreSecurityCutReader } =
   require("./store-security-cut-reader.cjs");
@@ -14,10 +15,10 @@ const { createStoreCngCutSource, createStoreCngCutReader, createStoreSecurityCut
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const wire = value => Buffer.from(JSON.stringify(value));
 
-function openLimitedRole(source, roleRoot, mediaStage, roleSha256, expiresUnixMs) {
+function openLimitedRole(source, roleRoot, mediaStage, roleSha256, expiresUnixMs, observerDeadlineUnixMs) {
   const parent = spawn("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", path.join(__dirname, "start-store-calibration-audit-role.ps1"),
     "-Source", source, "-RoleRoot", roleRoot, "-MediaStage", mediaStage, "-ExpectedNativeRoleSha256", roleSha256,
-    "-ExpiresUnixMs", String(expiresUnixMs)],
+    "-ExpiresUnixMs", String(expiresUnixMs), "-ObserverDeadlineUnixMs", String(observerDeadlineUnixMs)],
   { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   const started = Promise.withResolvers();
   const closed = Promise.withResolvers();
@@ -118,13 +119,15 @@ async function openStoreCalibrationAuditSource({ source, config, roleRoot, media
   const open = isCng ? openStoreCngObserverProcess : openStoreSecurityObserverProcess;
   const startSource = isCng ? createStoreCngCutSource : createStoreSecurityCutSource;
   const startReader = isCng ? createStoreCngCutReader : createStoreSecurityCutReader;
-  const launched = openLimitedRole(source, roleRoot, mediaStage, roleSha256, binding.expiresUnixMs);
+  // The native reader uses its own process deadline. Signed cuts keep the original binding.
+  const observerDeadlineUnixMs = storeOperationDeadline(binding.expiresUnixMs);
+  const launched = openLimitedRole(source, roleRoot, mediaStage, roleSha256, binding.expiresUnixMs, observerDeadlineUnixMs);
   let port, interrupted = false;
   try {
     const opening = AbortSignal.any([signal, AbortSignal.timeout(21000)]);
     const { original, identity } = await launched.ready(opening);
     port = open({ child: original, protectedBinding, startupProfile, binding: { ...scope, calibrationSha256: config.calibrationSha256 },
-      roleSid, baseline, certreqImage: program.certreqImage, leaseExpiryUtc: new Date(binding.expiresUnixMs).toISOString(), leaseSignal: signal,
+      roleSid, baseline, certreqImage: program.certreqImage, leaseExpiryUtc: new Date(observerDeadlineUnixMs).toISOString(), leaseSignal: signal,
       store, approvedStoreKeySha256, emitProbe: emitSecurityProbe, ...(isCng && { emitCngProbe: probe.emitCngProbe }),
       async publishCalibration(observed, { signal }) {
         const endingSecurityCursor = { recordId: observed.throughRecordId, bookmarkSha256: observed.endingProbe.bookmarkSha256 };

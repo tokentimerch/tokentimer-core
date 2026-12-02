@@ -91,7 +91,7 @@ async function beforeAbort(signal, action) {
 function createStoreCollectorCheckpointRelay({ binding, readers, custody, reviewerPublicKey, signCheckpoint, signal }) {
   binding = normalizeBinding(binding);
   const remaining = binding.expiresUnixMs - Date.now();
-  assert.ok(remaining > 0 && remaining <= 4 * 60 * 60 * 1000, "Original Store lease required");
+  assert.ok(remaining > 0 && remaining <= 8 * 60 * 60 * 1000, "Original Store lease required");
   assert.ok(signal instanceof AbortSignal);
   assert.equal(typeof signCheckpoint, "function");
   const reviewerKey = readReviewKey(reviewerPublicKey);

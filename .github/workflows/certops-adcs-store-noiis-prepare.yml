@@ -68,7 +68,7 @@ jobs:
           node infra/certops-adcs/store-noiis-controller-source.cjs
       - shell: pwsh
         run: ./infra/certops-adcs/login-oidc.ps1
-      - name: Register only the empty four-hour owned resource group
+      - name: Register only the empty owned Store resource group
         id: register
         shell: pwsh
         env:
@@ -146,7 +146,7 @@ jobs:
           $path = Join-Path $env:RUNNER_TEMP 'store-registration.json'
           try {
             [IO.File]::WriteAllText($path,$env:STORE_REGISTRATION_RECEIPT,[Text.UTF8Encoding]::new($false))
-            ./infra/certops-adcs/provision-lab.ps1 -ResourceGroup $env:STORE_GROUP -Hours 4 -WindowsVersion 2022 -Language en-US -Location $env:STORE_LOCATION -StoreNoIisPrepare 1 -StoreRegistrationReceipt $path -StoreRegistrationSha256 $env:STORE_REGISTRATION_SHA256 -StoreRecoveryInfrastructure $env:STORE_RECOVERY_INFRASTRUCTURE
+            ./infra/certops-adcs/provision-lab.ps1 -ResourceGroup $env:STORE_GROUP -WindowsVersion 2022 -Language en-US -Location $env:STORE_LOCATION -StoreNoIisPrepare 1 -StoreRegistrationReceipt $path -StoreRegistrationSha256 $env:STORE_REGISTRATION_SHA256 -StoreRecoveryInfrastructure $env:STORE_RECOVERY_INFRASTRUCTURE
           } finally {
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
           }

@@ -43,7 +43,7 @@ function readCut(bytes, binding) {
 function createStoreCutCustodyRoutes({ binding, retainedStore, publicKey, signReadback }) {
   binding = normalizeBinding(binding);
   const remaining = binding.expiresUnixMs - Date.now();
-  assert.ok(remaining > 0 && remaining <= 4 * 60 * 60 * 1000, "Original Store custody lease required");
+  assert.ok(remaining > 0 && remaining <= 8 * 60 * 60 * 1000, "Original Store custody lease required");
   const lease = AbortSignal.timeout(remaining);
   const key = readReviewKey(publicKey);
   const storeId = hash(key.export({ type: "spki", format: "der" }));

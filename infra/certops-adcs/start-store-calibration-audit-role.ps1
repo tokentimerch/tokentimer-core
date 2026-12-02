@@ -3,7 +3,8 @@ param(
   [Parameter(Mandatory)][string]$RoleRoot,
   [Parameter(Mandatory)][string]$MediaStage,
   [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedNativeRoleSha256,
-  [Parameter(Mandatory)][long]$ExpiresUnixMs
+  [Parameter(Mandatory)][long]$ExpiresUnixMs,
+  [Parameter(Mandatory)][long]$ObserverDeadlineUnixMs
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -22,6 +23,10 @@ try {
       (Get-FileHash -LiteralPath $config).Hash -ine $ExpectedNativeRoleSha256) { throw 'Original member roles changed' }
   $native = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json -AsHashtable
   if ([long]$native.binding.expiresUnixMs -ne $ExpiresUnixMs) { throw 'Original audit lease changed' }
+  $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ($ExpiresUnixMs -le $now -or $ExpiresUnixMs - $now -gt 28800000 -or
+      $ObserverDeadlineUnixMs -le $now -or $ObserverDeadlineUnixMs -gt $ExpiresUnixMs -or
+      $ObserverDeadlineUnixMs - $now -gt 14400000) { throw 'Original bounded audit role deadline required' }
   $selection = $native.audit[$Source]
   if ($selection.roleSid -cnotmatch '^S-1-5-21-(?:[0-9]+-){3}[0-9]+$') { throw 'Original restricted reader SID required' }
   $program = Join-Path $MediaStage 'security-observer-reader.exe'
@@ -44,7 +49,7 @@ try {
     try {
       $role = [ProtectedRolePipeProcess]::Start($selection.account,$selection.roleSid,$secret,$program,'',$env:ProgramData)
     } finally { [Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($secret) }
-    $remaining = $ExpiresUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $remaining = $ObserverDeadlineUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     if ($remaining -le 0 -or $remaining -gt 14400000) { throw 'Original audit lease elapsed' }
     [Console]::Out.WriteLine((@{pid=$role.ProcessId;createdFileTime=$role.CreationFileTime()} | ConvertTo-Json -Compress))
     [Console]::Out.Flush()

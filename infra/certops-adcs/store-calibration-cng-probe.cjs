@@ -5,12 +5,14 @@ const { ChildProcess } = require("node:child_process");
 const { addAbortListener } = require("node:events");
 const { beforeAbort, normalizeBinding, readStoreCollectorFrames, writeFrame } = require("./store-collector-checkpoint-relay.cjs");
 const { machineCngOpenProbe } = require("./store-cng-checkpoint-probe.cjs");
+const { storeOperationDeadline } = require("./store-lease.cjs");
 
 // The original observer arms the read first. The separate owned process only
 // attempts the matching machine Open. Its reply is never used as audit data.
 async function openStoreCalibrationCngProbe({ binding, startupNonce, signal, launchCngProbe }) {
   binding = normalizeBinding(binding);
   assert.match(startupNonce, /^[a-f0-9]{32}$/);
+  const expiresUnixMs = storeOperationDeadline(binding.expiresUnixMs);
   signal.throwIfAborted();
   const child = launchCngProbe();
   assert.ok(child instanceof ChildProcess && child.stdin && child.stdout);
@@ -41,7 +43,7 @@ async function openStoreCalibrationCngProbe({ binding, startupNonce, signal, lau
     })();
   }
   try {
-    await exchange({ startupNonce, expiresUnixMs: binding.expiresUnixMs }, { type: "ready", pid: child.pid },
+    await exchange({ startupNonce, expiresUnixMs }, { type: "ready", pid: child.pid },
       AbortSignal.any([live, AbortSignal.timeout(5000)]));
   } catch (error) {
     failure.abort(error);

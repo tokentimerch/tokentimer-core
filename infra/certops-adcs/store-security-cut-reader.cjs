@@ -38,7 +38,7 @@ function createAuditCutContract(source, { binding, lifetimeId, nativeBinding, lo
   const sourceKey = readReviewKey(readerPublicKey);
   assert.ok(signal instanceof AbortSignal);
   const remaining = binding.expiresUnixMs - Date.now();
-  assert.ok(remaining > 0 && remaining <= 4 * 60 * 60 * 1000, "Original Security lease required");
+  assert.ok(remaining > 0 && remaining <= 8 * 60 * 60 * 1000, "Original Security lease required");
   const revoke = new AbortController();
   const lifetime = AbortSignal.any([signal, revoke.signal, AbortSignal.timeout(remaining)]);
 

@@ -29,7 +29,7 @@ async function main() {
   const key = createPublicKey(signer);
   assert.equal(createHash("sha256").update(key.export({ type: "spki", format: "der" })).digest("hex"), config.signerSpkiSha256);
   const remaining = binding.expiresUnixMs - Date.now();
-  assert.ok(remaining > 0 && remaining <= 4 * 60 * 60 * 1000);
+  assert.ok(remaining > 0 && remaining <= 8 * 60 * 60 * 1000);
   const stop = new AbortController();
   const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(remaining)]);
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });

@@ -13,6 +13,7 @@ const fixtureSource = `
   const assert = require("node:assert/strict");
   const lines = require("node:readline").createInterface({ input: process.stdin });
   const scenario = process.argv[1];
+  const originalExpiry = Number(process.argv[2]);
   const transactionSha256 = "1".repeat(64);
   const stateSha256 = "2".repeat(64);
   const drainageSha256 = "3".repeat(64);
@@ -25,6 +26,12 @@ const fixtureSource = `
     const action = JSON.parse(line);
     if (phase === "initial") {
       assert.equal(action.type, "open");
+      const now = Date.now();
+      if (originalExpiry > now + 4 * 60 * 60 * 1000) {
+        assert.ok(action.expiresUnixMs > now && action.expiresUnixMs <= now + 4 * 60 * 60 * 1000);
+      } else {
+        assert.equal(action.expiresUnixMs, originalExpiry);
+      }
       assert.equal(action.archive, "C:\\\\Private media\\\\agent.tgz");
       assert.deepEqual(action.args, ["--api-url", "https://10.64.0.6", "--workspace-id",
         "11111111-1111-4111-8111-111111111111", "--prepare-for-observation", "d".repeat(32)]);
@@ -72,17 +79,18 @@ const fixtureSource = `
   });
 `;
 
-function fixture(t, scenario) {
+function fixture(t, scenario, leaseMs = 30000) {
   const binding = Object.freeze({
     archiveSha256: "a".repeat(64), collectorSha256: "b".repeat(64), preparationSha256: "c".repeat(64),
-    observationRunId: "d".repeat(32), captureId: "e".repeat(32), expiresUnixMs: Date.now() + 30000,
+    observationRunId: "d".repeat(32), captureId: "e".repeat(32), expiresUnixMs: Date.now() + leaseMs,
   });
   const controller = new AbortController();
   const invoked = Promise.withResolvers();
   const launchGuard = () => spawn(process.execPath, ["-e",
     'console.log(JSON.stringify({type:"held"}));process.stdin.resume();'], { stdio: ["pipe", "pipe", "ignore"] });
   const launchInstallation = () => {
-    const child = spawn(process.execPath, ["-e", fixtureSource, scenario], { stdio: ["pipe", "pipe", "ignore", "ipc"] });
+    const child = spawn(process.execPath, ["-e", fixtureSource, scenario, String(binding.expiresUnixMs)],
+      { stdio: ["pipe", "pipe", "ignore", "ipc"] });
     child.once("message", message => { assert.equal(message, "invoked"); invoked.resolve(); });
     return child;
   };
@@ -102,7 +110,7 @@ function fixture(t, scenario) {
 }
 
 test("installation port returns the observed tree and verifies the fresh state after cleanup", async t => {
-  const { port, request } = fixture(t, "prepared");
+  const { port, request } = fixture(t, "prepared", 8 * 60 * 60 * 1000);
   await prepareStoreCalibrationInstallation(port.installationSupervisor, request);
   assert.equal(port.readPublishedTree().appIdentity, "1:3");
   assert.ok(Object.isFrozen(port.readPublishedTree().markers));

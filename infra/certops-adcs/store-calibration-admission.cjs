@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
+const { storeLeaseCreatedAt } = require("./store-lease.cjs");
 
 const SCHEMA = "certops-adcs-store-calibration-admission-v1";
 const CONTROLLED_SCHEMA = "certops-adcs-store-controlled-calibration-request-v1";
@@ -11,7 +12,6 @@ const COMMIT = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const RUN = /^[a-f0-9]{32}$/;
 const GUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const LEASE_MS = 4 * 60 * 60 * 1000;
 const CORE_REPOSITORY_ID = "1198826052";
 const CORE_API = "https://api.github.com/repos/tokentimerch/tokentimer-core";
 const sha256 = value => createHash("sha256").update(value).digest("hex");
@@ -77,7 +77,7 @@ function verifyCalibrationRequest(permit, schema, { prepared, collector, collect
   const reviewed = Date.parse(permit.reviewedAt);
   const expiry = Date.parse(permit.expiresAt);
   assert.ok(Number.isFinite(reviewed) && new Date(reviewed).toISOString() === permit.reviewedAt
-    && reviewed >= Math.max(collector.observed, expiry - LEASE_MS) && reviewed <= now && now < expiry,
+    && reviewed >= Math.max(collector.observed, storeLeaseCreatedAt(prepared)) && reviewed <= now && now < expiry,
   "Calibration admission must belong to the original live lease and signed collector readback");
   assert.equal(permit.collectorSubmissionSha256, sha256(Buffer.from(collectorSubmission.receiptBase64, "base64")));
   for (const id of [permit.observationRunId, permit.captureId]) assert.match(id, RUN);

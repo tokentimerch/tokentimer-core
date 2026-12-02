@@ -11,6 +11,7 @@ const infra = path.resolve(__dirname, '../infra/certops-adcs');
 const guard = path.join(infra, 'store-noiis-prepare-guard.ps1');
 const files = ['provision-lab.ps1', 'store-noiis-prepare-guard.ps1', 'store-noiis-clean-member.ps1', 'store-noiis-registration.ps1'];
 const controllerPins = require('../infra/certops-adcs/store-noiis-controller-pins.json');
+const calibrationSource = '40a91d891bd0453b1dd2a26971f5a2039cb24940';
 const checkpointSource = '12f570fdc8fc617c821a422ae0e189f916ba46c2';
 const supersededSource = '15afd51dcc6386f19635094723c5c1c526823d82';
 const uuid = '11111111-1111-1111-1111-111111111111';
@@ -179,7 +180,7 @@ test('rejects expired, stale and extended registrations', () => {
     expiresAt: '2026-11-16T15:00:00.000Z',
   } }, /fresh independent readback/);
   refused({ receipt: { observedAt: new Date(Date.now() - 180000).toISOString() } }, /fresh independent readback/);
-  refused({ receipt: { expiresAt: new Date(Date.now() + 5 * 3600000).toISOString() } }, /four-hour lease/);
+  refused({ receipt: { expiresAt: new Date(Date.now() + 5 * 3600000).toISOString() } }, /approved lease/);
 });
 
 test('rejects a foreign group, modified ownership or deployment/resource preexistence', () => {
@@ -215,7 +216,7 @@ test('default Store preparation stops before templates and every Store mode stop
 
 function simulateRegistration(mode, options = {}) {
   const temp = fs.mkdtempSync(path.join(fixtureRoot, 'tt-store-registration-test-'));
-  const { receipt, group } = fixture();
+  const { receipt, group } = fixture({ receipt: options.receipt });
   const { observedAt, cleanupClientSha256, workflowOwnedGroupVerified, independentExpiryVerified, janitorRunId, janitorCommit, ...registered } = receipt;
   const output = path.join(temp, 'outputs.txt');
   const trace = path.join(temp, 'trace.txt');
@@ -232,7 +233,8 @@ function simulateRegistration(mode, options = {}) {
       .map((name) => ({ name, status: 'completed', conclusion: 'success' })),
     ...options.cleanupJob,
   };
-  for (const file of [files[1], files[3]]) fs.copyFileSync(path.join(infra, file), path.join(temp, file));
+  for (const file of [files[1], files[3], 'store-noiis-controller-pins.json'])
+    fs.copyFileSync(path.join(infra, file), path.join(temp, file));
   fs.writeFileSync(path.join(temp, 'assert-lab-capacity.ps1'), '');
   fs.writeFileSync(path.join(temp, 'arm-operation.ps1'), String.raw`
       function Invoke-CertOpsArmRequest {
@@ -355,6 +357,21 @@ test('independent cleanup identity reads only group expiry and pins the exact re
   assert.deepEqual(disabled.output, []);
 });
 
+test('eight-hour origin is admitted only for the exact pinned Store calibration media', () => {
+  const media = { mediaSourceCommit: calibrationSource,
+    mediaReceiptSha256: controllerPins[calibrationSource].calibrationMediaReceiptSha256 };
+  const registered = simulateRegistration('register', { receipt: media });
+  assert.equal(registered.result.status, 0, registered.result.stderr);
+  const lease = JSON.parse(registered.output[0].slice('registration='.length));
+  assert.equal(Date.parse(lease.expiresAt) - Date.parse(lease.createdAt), 8 * 3600000);
+  const original = { ...media, createdAt: lease.createdAt, expiresAt: lease.expiresAt,
+    observedAt: new Date().toISOString() };
+  passed(exercise({ receipt: original }));
+  refused({ receipt: { ...original, mediaReceiptSha256: 'c'.repeat(64) } }, /approved lease/);
+  refused({ receipt: { ...original, mediaSourceCommit: checkpointSource } }, /approved lease/);
+  refused({ receipt: { ...original, expiresAt: new Date(Date.parse(lease.expiresAt) + 1000).toISOString() } }, /approved lease/);
+});
+
 test('the exact fresh manual janitor attempt yields the same independently pinned registration', () => {
   const { result, trace, output } = simulateRegistration('verify', { manualRunId: '9876' });
   assert.equal(result.status, 0, result.stderr);
@@ -405,7 +422,8 @@ test('protected workflow requires independent proof before any VM path and keeps
   assert.doesNotMatch(verify, /provision-lab\.ps1/);
   assert.match(prepare, /needs: \[register, verify\]/);
   assert.match(prepare, /needs\.verify\.outputs\.receipt_sha256/);
-  assert.match(prepare, /provision-lab\.ps1 .* -Hours 4 -WindowsVersion 2022 .* -StoreNoIisPrepare 1/);
+  assert.match(prepare, /provision-lab\.ps1 .* -WindowsVersion 2022 .* -StoreNoIisPrepare 1/);
+  assert.doesNotMatch(prepare, /provision-lab\.ps1 .* -Hours /);
   assert.match(cleanup, /if: always\(\) && needs\.verify\.result == 'success' && needs\.prepare\.result != 'success' && needs\.prepare\.outputs\.cleanup_activation != ''/);
   assert.match(cleanup, /path: qualification-results\/enterprise-adcs-cleanup\.json/);
   assert.match(verify, /qualification-results\/store-noiis-registration\.sha256/);

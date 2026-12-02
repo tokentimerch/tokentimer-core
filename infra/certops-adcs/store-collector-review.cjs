@@ -4,12 +4,12 @@ const assert = require("node:assert/strict");
 const { createHash, createPrivateKey, sign } = require("node:crypto");
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
 const { HISTORICAL_COLLECTOR_SOURCE, requireCalibrationMediaPin } = require("./store-noiis-controller-source.cjs");
+const { storeLeaseCreatedAt } = require("./store-lease.cjs");
 const artifactZip = require("../../scripts/certops-artifact-zip.cjs");
 
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const ID = /^[1-9][0-9]{0,15}$/;
-const LEASE_MS = 4 * 60 * 60 * 1000;
 const SCHEMA = "certops-adcs-store-collector-submission-v1";
 const CALIBRATION_SCHEMA = "certops-adcs-store-calibration-collector-submission-v1";
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -31,12 +31,14 @@ function preparationBinding(prepared, schema) {
   assert.equal(prepared.scope, "store-preparation-inputs-only");
   checkPreparationSource(schema, prepared.mediaSource, prepared.custodyDigest);
   assert.equal(prepared.controller.sourceCommit, prepared.mediaSource);
+  if (prepared.leaseCreatedAt !== undefined) assert.equal(schema, CALIBRATION_SCHEMA);
   return {
     sourceCommit: prepared.mediaSource,
     workflowCommit: prepared.prepareWorkflowSha,
     runId: prepared.prepareRunId,
     attempt: prepared.prepareAttempt,
     expiresAt: prepared.expiresAt,
+    ...(prepared.leaseCreatedAt !== undefined && { leaseCreatedAt: prepared.leaseCreatedAt }),
     memberVmIdSha256: hash(prepared.memberVmId),
     registrationSha256: prepared.registrationDigest,
     preparationSha256: prepared.preparationDigest,
@@ -52,8 +54,10 @@ function checkPublicSubmission(review) {
   assert.deepEqual(Object.keys(preparation).sort(), [
     "apiContainerId", "apiImageId", "attempt", "expiresAt", "mediaReceiptSha256", "memberVmIdSha256",
     "preparationSha256", "registrationSha256", "runId", "sourceCommit", "workflowCommit",
-  ]);
+    ...(preparation.leaseCreatedAt !== undefined ? ["leaseCreatedAt"] : []),
+  ].sort());
   checkPreparationSource(review.schema, preparation.sourceCommit, preparation.mediaReceiptSha256);
+  if (preparation.leaseCreatedAt !== undefined) assert.equal(review.schema, CALIBRATION_SCHEMA);
   assert.match(preparation.workflowCommit, SHA);
   assert.match(preparation.runId, ID);
   assert.match(preparation.attempt, ID);
@@ -85,7 +89,7 @@ function checkSubmission(review, prepared, now, schema) {
   const collector = checkPublicSubmission(review);
   assert.deepEqual(review.preparation, preparationBinding(prepared, schema));
   const expires = Date.parse(prepared.expiresAt);
-  assert.ok(expires - LEASE_MS <= collector.observed && collector.observed <= now && now < expires,
+  assert.ok(storeLeaseCreatedAt(prepared) <= collector.observed && collector.observed <= now && now < expires,
     "Collector readback must belong to the active protected lease");
   return collector;
 }
@@ -196,7 +200,7 @@ function signApprovedCollectorReview({ receipt, expectedReceiptSha256, privateKe
   const review = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(receipt));
   const { observed } = checkPublicSubmission(review);
   const expires = Date.parse(review.preparation.expiresAt);
-  assert.ok(expires - LEASE_MS <= observed && observed <= now && now < expires,
+  assert.ok(storeLeaseCreatedAt(review.preparation) <= observed && observed <= now && now < expires,
     "Collector submission requires the original live lease");
   const key = createPrivateKey({ key: privateKeyDer, format: "der", type: "pkcs8" });
   assert.equal(key.asymmetricKeyType, "ed25519");

@@ -55,15 +55,20 @@ $storeControllerPin = $null
 $storeCalibrationControllerSource = $null
 $storeDeploymentScope = @()
 if($StoreNoIisPrepare -eq '1'){
-  if($Hours -ne 4 -or $WindowsVersion -ne '2022' -or $Language -ne 'en-US' -or
+  if($WindowsVersion -ne '2022' -or $Language -ne 'en-US' -or
     $QualificationScope -ne 'comprehensive' -or $HierarchyRole -ne 'root' -or $Shard -ne 'all' -or
     $JournalPhaseExperiment -ne 'none' -or
     '1' -in @($IssuerReassignment,$PendingElapsedQualification,$Retention24hPrepare,$AdcsTtl24hPrepare,
       $RetentionCadencePrepare,$ResponseLossExperiment,$BundledWindowsRuntime,$DebugMode)){
-    throw 'Store preparation requires the isolated four-hour Server 2022 en-US profile'
+    throw 'Store preparation requires the isolated Server 2022 en-US profile'
   }
   . (Join-Path $PSScriptRoot 'store-noiis-prepare-guard.ps1')
   $storeRegistration = Read-CertOpsStoreRegistration -Path $StoreRegistrationReceipt -ExpectedSha256 $StoreRegistrationSha256 -ResourceGroup $ResourceGroup -Location $Location
+  $storeLeaseHours = ([DateTimeOffset]$storeRegistration.expiresAt - [DateTimeOffset]$storeRegistration.createdAt).TotalHours
+  if($PSBoundParameters.ContainsKey('Hours') -and $Hours -ne $storeLeaseHours){
+    throw 'Store preparation must use the original registered lease duration'
+  }
+  $Hours = [int]$storeLeaseHours
   $controllerPins = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'store-noiis-controller-pins.json') -Raw | ConvertFrom-Json -AsHashtable
   $storeControllerPin = $controllerPins[$storeRegistration.mediaSourceCommit]
   if($storeControllerPin -and $storeControllerPin['preparationRejected']){

@@ -14,6 +14,7 @@ const { readContext, assertVerifiedCommit, verifyRun, verifyArtifact, verifyRece
   require("../infra/certops-adcs/store-noiis-qualification-inputs.cjs");
 const { verifyCollectorSubmission } = require("../infra/certops-adcs/store-collector-review.cjs");
 const { main: collectorSubmission } = require("./certops-store-collector-submission");
+const controllerPins = require("../infra/certops-adcs/store-noiis-controller-pins.json");
 
 const now = Date.parse("2026-10-01T11:00:00Z");
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -26,6 +27,7 @@ const context = {
 const group = "tt-certops-100-2";
 const expires = "2026-10-01T14:00:00.1234567+00:00";
 const checkpoint = "12f570fdc8fc617c821a422ae0e189f916ba46c2";
+const calibrationSource = "40a91d891bd0453b1dd2a26971f5a2039cb24940";
 const superseded = "15afd51dcc6386f19635094723c5c1c526823d82";
 const recoverySteps = [
   "CERTOPS_STAGE=protected-store-registration-and-expiry-read-back",
@@ -319,6 +321,23 @@ const checkpointReadiness = {
     apiContainerId: "b".repeat(64), apiImageId: "sha256:" + "a".repeat(64),
   },
 };
+
+test("receiver and continuation retain the exact origin of a pinned eight-hour calibration", () => {
+  const pin = controllerPins[calibrationSource];
+  const exact = { ...context, mediaSource: calibrationSource, custodyDigest: pin.calibrationMediaReceiptSha256 };
+  const expiresAt = "2026-10-01T18:00:00.1234567+00:00";
+  const readiness = { ...checkpointReadiness, expiresAt, controller: {
+    ...checkpointReadiness.controller, sourceCommit: calibrationSource, apiTree: pin.apiTree, packagesTree: pin.packagesTree,
+  } };
+  const prepared = verifyReceipts(...preparation({ registration: { expiresAt }, readiness }, exact), exact, now);
+  assert.equal(prepared.leaseCreatedAt, "2026-10-01T10:00:00.1234567+00:00");
+  assert.equal(prepared.expiresAt, expiresAt);
+  const mismatched = { ...exact, custodyDigest: "0".repeat(64) };
+  assert.throws(() => verifyReceipts(...preparation({ registration: { expiresAt }, readiness }, mismatched), mismatched, now),
+    /Unapproved Store registration duration/);
+  assert.throws(() => verifyReceipts(...preparation({ registration: { expiresAt } }), context, now),
+    /Unapproved Store registration duration/);
+});
 
 test("checkpoint measurement binds the running API identity, lease and media with a clean member", () => {
   const exact = checkpointContext;

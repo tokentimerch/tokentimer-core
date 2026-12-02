@@ -37,7 +37,7 @@ async function main([filename]) {
   assert.deepEqual(nativeRole.binding, binding);
   const { custody, readerPublicKeys, reviewerPublicKey } = nativeRole;
   const remaining = binding.expiresUnixMs - Date.now();
-  assert.ok(remaining > 0 && remaining <= 4 * 60 * 60 * 1000);
+  assert.ok(remaining > 0 && remaining <= 8 * 60 * 60 * 1000);
   const privateKey = createPrivateKey(readRoleFile(path.join(roleDirectory, "issuance-ed25519.pem"), 4096));
   assert.equal(privateKey.asymmetricKeyType, "ed25519");
   const issuancePublicKey = createPublicKey(privateKey);

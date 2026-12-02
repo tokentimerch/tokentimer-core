@@ -44,7 +44,7 @@ async function main([metadataPath, roleRoot, stage]) {
   const controllerCertificatePem = readRegular(path.join(ROLE_ROOT, "controller.pem"), 16384);
   const { controllerBinding, issuancePublicKey } = role;
   const remaining = Date.parse(prepared.expiresAt) - Date.now();
-  assert.ok(remaining > 0 && remaining <= 4 * 60 * 60 * 1000);
+  assert.ok(remaining > 0 && remaining <= 8 * 60 * 60 * 1000);
   const signal = AbortSignal.timeout(remaining);
   const runtimePath = path.join(__dirname, "store-calibration-runtime.cjs");
   assert.ok(fs.existsSync(runtimePath), "The reviewed native Store runtime is not wired on this commit");

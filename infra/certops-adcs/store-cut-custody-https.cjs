@@ -58,7 +58,7 @@ function openLease(binding, signal) {
   signal.throwIfAborted();
   binding = normalizeBinding(binding);
   const remaining = binding.expiresUnixMs - Date.now();
-  assert.ok(remaining > 0 && remaining <= 4 * 60 * 60 * 1000, "Original Store custody lease required");
+  assert.ok(remaining > 0 && remaining <= 8 * 60 * 60 * 1000, "Original Store custody lease required");
   const stop = new AbortController();
   const lifetime = AbortSignal.any([signal, AbortSignal.timeout(remaining), stop.signal]);
   const leaseEnd = performance.now() + remaining;

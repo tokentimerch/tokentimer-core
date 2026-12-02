@@ -28,7 +28,7 @@ function openProtectedStoreProcessTrace({ input, output, binding, signal, native
   assert.match(expectedSessionGuid, GUID);
   assert.ok(typeof expectedComputer === "string" && expectedComputer.length > 0 && expectedComputer.length <= 255);
   const remaining = binding.expiresUnixMs - Date.now();
-  assert.ok(remaining > 0 && remaining <= 4 * 60 * 60 * 1000, "Original process trace lease required");
+  assert.ok(remaining > 0 && remaining <= 8 * 60 * 60 * 1000, "Original process trace lease required");
   const invalid = new AbortController();
   const owner = AbortSignal.any([signal, AbortSignal.timeout(remaining)]);
   const lifetime = AbortSignal.any([owner, invalid.signal]);

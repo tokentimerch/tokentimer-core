@@ -46,7 +46,7 @@ function createEtwCutContract({ binding, memberVmId, nativeBinding, sessionGuid,
   assert.ok(!nativeKey.equals(readerKey), "Native ETW and source transport signers must differ");
   assert.ok(signal instanceof AbortSignal);
   const remaining = binding.expiresUnixMs - Date.now();
-  assert.ok(remaining > 0 && remaining <= 4 * 60 * 60 * 1000, "Original ETW cut lease required");
+  assert.ok(remaining > 0 && remaining <= 8 * 60 * 60 * 1000, "Original ETW cut lease required");
   const invalid = new AbortController();
   const lifetime = AbortSignal.any([signal, invalid.signal, AbortSignal.timeout(remaining)]);
 
