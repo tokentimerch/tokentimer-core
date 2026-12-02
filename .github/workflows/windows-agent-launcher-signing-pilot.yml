@@ -39,7 +39,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PILOT_SOURCE: 'eedcd34b70aab65f0e32284fd3ec72daa728f482'
+  PILOT_SOURCE: '40a91d891bd0453b1dd2a26971f5a2039cb24940'
   PILOT_VERSION: '0.21.0-rc.2'
   # This mode is set by review of the pinned pair, never by dispatch input.
   PILOT_LAUNCHER_MODE: 'store-calibration-publication'
