@@ -1,0 +1,200 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const { createHash, generateKeyPairSync, randomBytes, sign } = require("node:crypto");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+const { openStoreSecurityObserverProcess, openStoreCngObserverProcess } = require("../infra/certops-adcs/store-security-observer-process.cjs");
+
+const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const securityGuid = "{54849625-5478-4994-a5ba-3e3b0328c30d}";
+const baseline = '<BookmarkList><Bookmark Channel="Security" RecordId="90" IsCurrent="true"/></BookmarkList>';
+const lifetimeId = "2".repeat(32);
+const calibrationNonce = "3".repeat(32);
+const computer = "fixture.example.test";
+const roleSid = "S-1-5-21-111-222-333-1011";
+const binding = { runId: "4".repeat(32), captureId: "5".repeat(32), candidateSha256: "6".repeat(64), calibrationSha256: "7".repeat(64) };
+const protectedBinding = { lifetimeId, computer, nonce: calibrationNonce, securityFloor: "90",
+  securityBookmarkSha256: sha(baseline), securityLogSha256: "8".repeat(64) };
+const startupProfile = { Nonce: calibrationNonce, ProbeImage: "C:\\Windows\\System32\\cmd.exe",
+  ProbeCommandBeforeNonce: "cmd.exe /d /c rem tokentimer-observation-", ProbeCommandAfterNonce: "" };
+
+async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false } = {}) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-security-reader-proof-"));
+  t.after(async () => {
+    for (const name of await fs.readdir(dir)) {
+      assert.match(name, /^[a-f0-9]{64}\.bin$/);
+      await fs.unlink(path.join(dir, name));
+    }
+    await fs.rmdir(dir);
+  });
+  const keys = generateKeyPairSync("ed25519");
+  const storeId = sha(keys.publicKey.export({ type: "spki", format: "der" }));
+  const store = {
+    publicKey: keys.publicKey,
+    async writeAndFlush({ bytes, contentSha256, signal }) {
+      signal.throwIfAborted();
+      assert.equal(sha(bytes), contentSha256);
+      const file = await fs.open(path.join(dir, contentSha256 + ".bin"), "wx");
+      try { await file.writeFile(bytes); await file.sync(); }
+      finally { await file.close(); }
+      return { receiptId: contentSha256, contentSha256, storeId, flushCompleted: true };
+    },
+    async readBack({ receiptId, nonce, maxBytes, signal }) {
+      const bytes = await fs.readFile(path.join(dir, receiptId + ".bin"), { signal });
+      assert.ok(bytes.length <= maxBytes);
+      const proof = Buffer.from(JSON.stringify({ receiptId, storeId, nonce, contentSha256: sha(bytes) }));
+      return { bytes, signature: sign(null, proof, keys.privateKey) };
+    },
+  };
+  // A protocol peer fixture. The production peer is the pinned Windows reader
+  // binary, whose original EvtSubscribe lifetime must be verified separately.
+  const fixture = `
+    const {createHash}=require('node:crypto');
+    const {createInterface}=require('node:readline');
+    const rl=createInterface({input:process.stdin});
+    let cfg, seq=0, active, waiting=false, probeWaiting, saved=[];
+    const hash=(x)=>createHash('sha256').update(x).digest('hex');
+    function send(kind,o){process.stdout.write(JSON.stringify({scope:cfg.scope,lifetimeId:cfg.lifetimeId,kind,...o})+'\\n');}
+    function data(id,recordId,fields){const base=134087021750000000n+BigInt(recordId);return {
+      Bookmark:'bookmark '+recordId,RawXML:'<Event>fixture '+recordId+'</Event>',Record:{computer:cfg.computer,
+      channel:'Security',provider:${JSON.stringify(securityGuid)},id,recordId,auditTimeFileTime:base.toString(16).padStart(16,'0'),fields}};}
+    function retain(value,finished){
+      const bytes=Buffer.from(JSON.stringify(value));
+      seq++; active={digest:hash(bytes), finished};
+      send('retain',{sequence:seq,deliverySha256:active.digest,delivery:bytes.toString('base64')});
+    }
+    function checkpoint(e){return {recordId:e.Record.recordId,eventId:e.Record.id,bookmarkSha256:hash(e.Bookmark),eventSha256:hash(e.RawXML)}}
+    function ending(){if(waiting && !active && saved.length===3){waiting=false;send('startup',checkpoint(saved[2]));}}
+    function probes(nonce){return {CommandLine:cfg.startupProfile.ProbeCommandBeforeNonce+nonce+cfg.startupProfile.ProbeCommandAfterNonce}};
+    function deliverProbe(nonce) {
+      const cng=cfg.startupProfile.CNGCheckpointProbes===true;
+      const fields=cng ? {KeyName:'tokentimer-audit-calibration-'+cfg.startupProfile.Nonce+'-'+nonce,
+        SubjectUserSid:'S-1-5-18',ProviderName:'Microsoft Software Key Storage Provider',KeyType:'%%2499',
+        Operation:'%%2480',ReturnCode:'0x80090016',Keywords:'0x8010000000000000',...${JSON.stringify(changedFields)}} : probes(nonce);
+      const probe=data(cng ? 5061 : 4688,'96',fields);
+      retain(probe,()=>{saved.push(probe);send('probe',{...checkpoint(probe),nonce});});
+    }
+    rl.on('line',line=>{
+      const f=JSON.parse(line);
+      if(f.kind==='open'){
+        cfg=f;
+        const common={SubjectUserSid:'S-1-5-18',ProviderName:'Microsoft Software Key Storage Provider',
+          KeyName:'tokentimer-audit-calibration-'+cfg.startupProfile.Nonce,KeyType:'%%2499'};
+        const opened=data(5061,'91',{...common,Operation:'%%2480',ReturnCode:'0x80090016',AlgorithmName:'UNKNOWN',Keywords:'0x8010000000000000'});
+        const created=data(5061,'93',{...common,Operation:'%%2481',ReturnCode:'0x0',AlgorithmName:'RSA',Keywords:'0x8020000000000000'});
+        const final=data(4688,'95',probes(cfg.startupProfile.Nonce));
+        send('armed',{pid:process.pid,roleSid:cfg.roleSid,floor:cfg.floor});
+        retain(opened,()=>{saved.push(opened);retain(created,()=>{saved.push(created);retain(final,()=> {saved.push(final);ending();});});});
+      } else if(f.kind==='retained'){
+        if(!active || seq!==f.sequence || f.deliverySha256!==active.digest || !f.receiptId) process.exit(2);
+        const next=active.finished;active=null;next();
+      } else if(f.kind==='await-startup'){waiting=true;ending();}
+      else if(f.kind==='require-cursor'){send('cursor',{recordId:saved[2].Record.recordId,bookmarkSha256:hash(saved[2].Bookmark)})}
+      else if(f.kind==='read-probe'||f.kind==='read-cng-probe'){
+        if((f.kind==='read-cng-probe')!==(cfg.startupProfile.CNGCheckpointProbes===true))process.exit(5);
+        probeWaiting=f;
+        if(${beforeArm})deliverProbe(f.nonce);
+        send('probe-armed',{nonce:f.nonce,after:f.after});
+      }
+      else if(f.kind==='stop'){
+        send('drained',{last:saved.at(-1)?.Record.recordId ?? cfg.floor});
+        rl.close();process.stdin.unref();process.disconnect();
+      } else process.exit(3);
+    });
+    process.on('message',notice=>{
+      if(!probeWaiting||probeWaiting.nonce!==notice.nonce)process.exit(4);
+      const nonce=probeWaiting.nonce;
+      probeWaiting=null;
+      deliverProbe(nonce);
+    });`;
+  const child = spawn(process.execPath, ["-e", fixture], { stdio: ["pipe", "pipe", "pipe", "ipc"], windowsHide: true });
+  const ended = new Promise((resolve) => child.once("close", resolve));
+  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill(); await ended; });
+  const owner = new AbortController();
+  const options = { signal: AbortSignal.timeout(8000) };
+  let published;
+  const readBack = async (receiptId, { signal }) => {
+    const result = await store.readBack({ receiptId, signal, nonce: randomBytes(32).toString("hex"), maxBytes: 16000 });
+    return result.bytes;
+  };
+  const open = cng ? openStoreCngObserverProcess : openStoreSecurityObserverProcess;
+  const source = open({ child, protectedBinding, startupProfile: cng ? { ...startupProfile, CNGCheckpointProbes: true } : startupProfile,
+    binding, roleSid, baseline,
+    certreqImage: "C:\\Windows\\System32\\certreq.exe", leaseExpiryUtc: new Date(Date.now() + 60000).toISOString(),
+    leaseSignal: owner.signal, approvedStoreKeySha256: storeId,
+    store: corruptReadback ? { ...store, readBack: async args => {
+      const result = await store.readBack(args);
+      return corruptReadback === "signature" ? { ...result, signature: Buffer.alloc(64) } :
+        { ...result, bytes: Buffer.from("different bytes") };
+    } } : store,
+    publishCalibration: async (body, { signal }) => {
+      published = body;
+      const bytes = Buffer.from(JSON.stringify(body));
+      const contentSha256 = sha(bytes);
+      return store.writeAndFlush({ bytes, contentSha256, signal });
+    },
+    [cng ? "emitCngProbe" : "emitProbe"]: async challenge => {
+      if (cng) assert.equal(challenge.keyName, "tokentimer-audit-calibration-" + calibrationNonce + "-" + challenge.nonce);
+      child.send({ nonce: challenge.nonce });
+    },
+  });
+  return { options, source, readBack, published: () => published };
+}
+
+test("original Security process supplies durable named startup and a fresh idle receipt before drainage", async (t) => {
+  const { source, options, readBack, published } = await setup(t, false);
+  assert.equal(await source.arm(protectedBinding, options), true);
+  const reference = await source.closeAndPublishWindow(protectedBinding, options);
+  assert.ok((await readBack(reference.receiptId, options)).equals(Buffer.from(JSON.stringify(published()))));
+  assert.equal(published().openFailure.recordId, "91");
+  assert.equal(published().create.recordId, "93");
+  assert.equal(published().endingProbe.recordId, "95");
+  assert.equal(await source.reader.requireCurrentCursor({ recordId: "95", bookmarkSha256: sha("bookmark 95") }, options), true);
+  const probe = await source.reader.readApprovedProbe({ challenge: { nonce: "9".repeat(64) }, afterRecordId: "95", ...options });
+  const { receiptId, ...body } = probe;
+  assert.equal(body.recordId, "96");
+  assert.ok((await readBack(receiptId, options)).equals(Buffer.from(JSON.stringify(body))));
+  assert.equal(await source.stopAndDrain(options), true);
+  assert.equal(source.reader.signal.aborted, true);
+});
+
+test("a mismatched durable readback cancels the original reader before any startup claim", async (t) => {
+  for (const corruption of ["bytes", "signature"]) {
+    const { source, options, published } = await setup(t, corruption);
+    await source.arm(protectedBinding, options);
+    await assert.rejects(source.closeAndPublishWindow(protectedBinding, options), /Independent Security delivery readback differs/);
+    assert.equal(published(), undefined);
+    assert.equal(await source.stopAndDrain(options), false);
+  }
+});
+
+test("independent CNG child advances only on its armed absent machine-key Open", async t => {
+  const { source, options, readBack } = await setup(t, false, { cng: true });
+  await source.arm(protectedBinding, options);
+  await source.closeAndPublishWindow(protectedBinding, options);
+  assert.equal(source.reader.cngStartupNonce, calibrationNonce);
+  const nonce = "e".repeat(64);
+  const probe = await source.reader.readApprovedProbe({ challenge: { nonce }, afterRecordId: "95", ...options });
+  const { receiptId, ...body } = probe;
+  assert.equal(body.scope, "cng-positive-machine-open-v1");
+  assert.equal(body.eventId, 5061);
+  assert.equal(body.cng.keyType, "%%2499");
+  assert.equal(body.cng.keyName, "tokentimer-audit-calibration-" + calibrationNonce + "-" + nonce);
+  assert.ok((await readBack(receiptId, options)).equals(Buffer.from(JSON.stringify(body))));
+  assert.equal(await source.stopAndDrain(options), true);
+});
+
+test("CNG child refuses pre-arm deliveries and altered provider operation fields", async t => {
+  for (const injected of [{ beforeArm: true }, { changedFields: { KeyType: "%%2500" } }, { changedFields: { ReturnCode: "0x0" } }]) {
+    const { source, options } = await setup(t, false, { cng: true, ...injected });
+    await source.arm(protectedBinding, options);
+    await source.closeAndPublishWindow(protectedBinding, options);
+    await assert.rejects(source.reader.readApprovedProbe({ challenge: { nonce: "e".repeat(64) }, afterRecordId: "95", ...options }),
+      /before its armed probe|differs from the approved absent machine-key Open/);
+    assert.equal(source.reader.signal.aborted, true);
+  }
+});
