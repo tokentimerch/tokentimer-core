@@ -180,7 +180,8 @@ try {
         throw 'Private Store scratch ownership changed'
       }
       Remove-Item -LiteralPath $scratch -Recurse -Force
-      $result.cleanupVerified = -not (Test-Path -LiteralPath $scratch)
+      $result.stagingCleanupVerified = -not (Test-Path -LiteralPath $scratch)
+      $result.cleanupVerified = $ok -and $result.stagingCleanupVerified
     } catch { $result.cleanupVerified = $false }
   }
   $result.stage = if ($ok -and $result.cleanupVerified) { 'complete' } else { $stage }
