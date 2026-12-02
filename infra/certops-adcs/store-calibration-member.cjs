@@ -187,8 +187,10 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   let { relayOptions } = runtime;
   assert.deepEqual(relayOptions.binding, binding);
   assert.equal(selection.preparedOrigin, apiOrigin);
-  const caReader = transfer && openStoreCalibrationCaReader({ ...runtime.caAudit, binding, signal: lifetime });
-  using ownedCaReader = caReader ? { [Symbol.dispose]: caReader.close } : undefined;
+  if (transfer) assert.ok(Boolean(runtime.caReader) !== Boolean(runtime.caAudit), "One original CA observation source is required");
+  const localCaReader = transfer && runtime.caAudit && openStoreCalibrationCaReader({ ...runtime.caAudit, binding, signal: lifetime });
+  using ownedCaReader = localCaReader ? { [Symbol.dispose]: localCaReader.close } : undefined;
+  const caReader = transfer && (runtime.caReader ?? localCaReader);
   if (caReader) {
     await beforeAbort(lifetime, () => caReader.ready);
     relayOptions = { ...relayOptions, readers: { ...relayOptions.readers, ca: caReader } };

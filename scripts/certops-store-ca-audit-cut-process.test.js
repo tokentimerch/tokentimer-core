@@ -129,3 +129,50 @@ test("does not allow a replay or substitute a new CA client after the original e
   await assert.rejects(second.cut.read({ nonce, signal: second.lease.signal }), /exited/);
   assert.notEqual(second.child.killed, true);
 });
+
+test("the member preserves the signed CA bytes over the bounded WinRM pipe and rejects substitution",
+  { skip: process.platform !== "win32" }, async t => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const pem = publicKey.export({ type: "spki", format: "pem" });
+    const scope = { archiveSha256: "a".repeat(64), collectorSha256: "b".repeat(64),
+      preparationSha256: "c".repeat(64), observationRunId: "d".repeat(32), captureId: "e".repeat(32),
+      expiresUnixMs: Date.now() + 30000 };
+    const { lifetimeId } = binding;
+    const child = new EventEmitter();
+    Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    const original = fixture(value => ({ ...value, records: [{ ...value.records[0], eventId: 4624 }] }),
+      ({ child, signal }) => openStoreCalibrationCaReader({ child, auditBinding: binding, binding: scope, signal, publicKey: pem,
+        signCut: receipt => sign(null, receipt, privateKey) }));
+    t.after(() => original.cut.close());
+    const { baselineSha256 } = original.cut;
+    const signerSpkiSha256 = createHash("sha256").update(publicKey.export({ type: "spki", format: "der" })).digest("hex");
+    const ready = { type: "ready", lifetimeId, baselineSha256, signerSpkiSha256 };
+    const send = value => child.stdout.write(JSON.stringify(value) + "\n");
+    child.stdin.on("finish", () => child.emit("close", 0));
+    child.stdin.on("data", async data => {
+      const request = JSON.parse(data);
+      const result = await original.cut.read(request, { signal: original.lease.signal });
+      assert.equal(original.cut.verifyEvidence(result.bytes, request, { signal: original.lease.signal }), true);
+      const bytes = request.sequence === 1 ? result.bytes : Buffer.concat([result.bytes, Buffer.from(" ")]);
+      send({ type: "cut", challenge: request.challenge, evidenceBase64: bytes.toString("base64"), review: result.review });
+    });
+    const spawn = t.mock.method(require("node:child_process"), "spawn", () => {
+      setImmediate(() => send(ready));
+      return child;
+    });
+    const { openStoreCalibrationCaWinRmReader } = require("../infra/certops-adcs/store-calibration-ca-winrm.cjs");
+    const caVmId = "12345678-1234-1234-1234-123456789abc";
+    const caEntrySha256 = "f".repeat(64);
+    const options = { signal: new AbortController().signal };
+    const port = await openStoreCalibrationCaWinRmReader({ binding: scope, ...options, lifetimeId, baselineSha256,
+      publicKey: pem, auditBinding: binding, caVmId, caEntrySha256 });
+    assert.deepEqual(spawn.mock.calls[0].arguments[1].slice(-4), ["-ExpectedCaVmId", caVmId, "-ExpectedEntrySha256", caEntrySha256]);
+    const first = { binding: scope, host: { pid: 52, createdFileTime: "01dd7c9111f00000" },
+      challenge: "a".repeat(64), sequence: 1, source: "ca", lifetimeId, previousSha256: baselineSha256 };
+    const result = await port.read(first, options);
+    assert.deepEqual(result.bytes, original.originalReplies[0]);
+    assert.equal(port.verifyEvidence(result.bytes, first, options), true);
+    await assert.rejects(port.read({ ...first, challenge: "b".repeat(64), sequence: 2, previousSha256: "1".repeat(64) }, options));
+    assert.equal(port.signal.aborted, true);
+    await port.release();
+  });

@@ -7,6 +7,7 @@ const path = require("node:path");
 const { readCalibrationTransfer } = require("./store-calibration-admission.cjs");
 const { runAdmittedStoreCalibration } = require("./store-calibration-member.cjs");
 const { openStoreCalibrationIssuanceHttpsClient } = require("./store-calibration-issuance-https.cjs");
+const { openStoreCalibrationCaWinRmReader } = require("./store-calibration-ca-winrm.cjs");
 
 const ROLE_ROOT = "C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration";
 
@@ -53,6 +54,9 @@ async function main([metadataPath, roleRoot, stage]) {
     apiOrigin: controllerBinding.apiOrigin, nonce: controllerBinding.nonce, controllerCertificatePem,
     controllerTlsCertificateSha256: prepared.controllerTlsCertificateSha256,
   });
+  const ca = JSON.parse(readRegular(path.join(ROLE_ROOT, "ca-channel.json"), 32768));
+  assert.match(metadata.caVmId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+  assert.equal(ca.caVmId, metadata.caVmId, "CA channel does not point to the original registered lab CA");
   const result = await runAdmittedStoreCalibration({
     prepared, workflowCommit, controlledApproval: { manifest, digest: approval.manifestSha256, runId: approval.runId },
     collectorSubmission: transfer.collectorSubmission, custodyReceipt: transfer.custodyReceipt,
@@ -64,7 +68,32 @@ async function main([metadataPath, roleRoot, stage]) {
     helperBuildReceiptPaths: { processWitness: path.join(stage, "store-process-witness-build.json"),
       scmController: path.join(stage, "store-scm-controller-build.json") },
     controllerBinding, controllerCertificatePem, readIssuanceEvidence, issuancePublicKey, readMediaMetadata: readPublicMediaMetadata,
-    openNative: options => openStoreCalibrationRuntime({ ...options, roleRoot, controllerBinding }), signal,
+    async openNative(options) {
+      const caReader = await openStoreCalibrationCaWinRmReader({
+        ...ca.reader, caVmId: metadata.caVmId, caEntrySha256: ca.entrySha256,
+        binding: options.binding, signal: options.signal,
+      });
+      let runtime;
+      try {
+        runtime = await openStoreCalibrationRuntime({ ...options, roleRoot, controllerBinding, caReader });
+        assert.equal(typeof runtime.release, "function");
+        return {
+          ...runtime, caReader,
+          async release() {
+            const results = await Promise.allSettled([Promise.resolve().then(() => runtime.release()), caReader.release()]);
+            const failures = results.filter(result => result.status === "rejected").map(result => result.reason);
+            if (failures.length) throw new AggregateError(failures, "Original calibration roles did not release");
+          },
+        };
+      } catch (error) {
+        const releases = [caReader.release()];
+        if (typeof runtime?.release === "function") releases.push(Promise.resolve().then(() => runtime.release()));
+        const failures = (await Promise.allSettled(releases))
+          .filter(result => result.status === "rejected").map(result => result.reason);
+        if (failures.length) throw new AggregateError([error, ...failures], "Original calibration startup did not release");
+        throw error;
+      }
+    }, signal,
   });
   assert.deepEqual(result.calibrationApproval, approval);
   assert.equal(result.calibration.scope, "store-service-loss-drainage");

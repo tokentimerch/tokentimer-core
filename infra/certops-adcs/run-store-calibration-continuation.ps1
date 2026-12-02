@@ -50,6 +50,10 @@ try {
   $principal = az vm show @scope --resource-group $group --name windows-agent --query identity.principalId -o tsv
   if ($LASTEXITCODE -or $principal -cnotmatch '^[a-f0-9-]{36}$' -or
       (Get-CertOpsStoreHash $principal) -cne $receiver.memberPrincipalSha256) { throw 'Original receiver identity changed' }
+  $caId = az vm show @scope --resource-group $group --name domain-ca --query vmId -o tsv
+  if ($LASTEXITCODE -or $caId -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$') {
+    throw 'Original registered dedicated CA is unavailable'
+  }
 
   $stage = 'private-intake'
   $account = $receiver.blobHostname.Split('.')[0]
@@ -94,6 +98,7 @@ try {
     manifest=$env:STORE_CALIBRATION_TRANSFER_BUNDLE;approval=$binding.calibrationApproval
     collectorPublicKey=$env:STORE_COLLECTOR_REVIEW_PUBLIC_KEY;nativePublicKey=$env:STORE_NATIVE_REVIEW_PUBLIC_KEY
     ciphertextSha256=$env:STORE_HANDOFF_CIPHERTEXT_SHA256
+    caVmId=$caId
     memberResourceId="/subscriptions/$subscription/resourceGroups/$group/providers/Microsoft.Compute/virtualMachines/windows-agent"
   } | ConvertTo-Json -Depth 12 -Compress
   $payloadBytes = [Text.Encoding]::UTF8.GetBytes($payload)
