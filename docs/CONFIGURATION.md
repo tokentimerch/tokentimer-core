@@ -277,7 +277,7 @@ Vault scans.
 
 ### Minimum policy
 
-The AppRole token needs at least:
+Grant the scan token the permissions for the engines you scan.
 
 ```hcl
 path "sys/mounts" {
@@ -295,16 +295,16 @@ path "secret/data/*" {
 path "pki/certs" {
   capabilities = ["list"]
 }
-
-path "pki/cert/*" {
-  capabilities = ["read"]
-}
 ```
 
-Adjust mount paths to match the engines you scan. KV v2 uses `metadata/`
-and `data/` prefixes. TokenTimer **lists** KV metadata and **GETs** KV v2
-secret data (and PKI public certificate PEM) in memory to discover expiry
-and type; it does **not persist** secret values or private keys.
+Adjust the mount names to match your deployment. The scanner reads
+`sys/mounts` to discover engines. The `secret/metadata/*` rule allows
+listing the KV v2 mount root and its subfolders. For PKI, TokenTimer lists
+stored serials on `pki/certs` and fetches public certificates by serial
+from `pki/cert/:serial`, which Vault and OpenBao expose without authentication.
+
+TokenTimer processes KV v2 secret data and public certificates in memory
+to discover expiry and type. It retains only the resulting metadata.
 
 ### Custom auth mount
 
