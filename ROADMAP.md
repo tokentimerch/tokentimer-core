@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-12-02 (Core 0.21.0-rc.2, main 7d9bc42d).
+Last reviewed: 2026-12-02 (Core 0.21.0-rc.2, main 40794936).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -56,9 +56,9 @@ called stable while they are open.
   ([#232](https://github.com/tokentimerch/tokentimer-core/issues/232)).
   Extend request correlation beyond certificate distribution to other worker
   paths and give operators clearer next actions for more kinds of failure.
-  Active increments cover provider sync failures
-  ([#906](https://github.com/tokentimerch/tokentimer-core/pull/906))
-  and bulk alert requeue from Control Center through delivery.
+
+  Bulk alert requeue correlation is prepared for the following release
+  ([#913](https://github.com/tokentimerch/tokentimer-core/pull/913)).
 
 ---
 
