@@ -301,15 +301,19 @@ function main(argv = process.argv.slice(2)) {
     });
   }
 
-  const pack = spawnSync(
-    "npm",
-    ["pack", "--pack-destination", outDir],
-    {
-      cwd: packageRoot,
-      encoding: "utf8",
-      shell: process.platform === "win32",
-    },
+  const packEnv = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([key]) => key.toLowerCase() !== "npm_config_pack_destination",
+    ),
   );
+  // Keep the destination out of the Windows command shell arguments.
+  packEnv.npm_config_pack_destination = outDir;
+  const pack = spawnSync("npm", ["pack"], {
+    cwd: packageRoot,
+    encoding: "utf8",
+    shell: process.platform === "win32",
+    env: packEnv,
+  });
   if (pack.status !== 0) {
     throw new Error(
       `npm pack failed:\n${pack.stdout || ""}\n${pack.stderr || ""}`,
