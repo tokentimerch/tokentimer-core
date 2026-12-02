@@ -1,4 +1,4 @@
-// Deploy only from the reviewed, independently verified four-hour Store lab
+// Deploy only from the reviewed, independently verified Store lab
 // lifecycle. The caller re-reads the original group and immutable member.
 // The existing lab Contributor provisions the receiver without granting access.
 targetScope = 'resourceGroup'

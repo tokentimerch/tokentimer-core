@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const artifactZip = require("../../scripts/certops-artifact-zip.cjs");
 const { controllerPin, requireCalibrationMediaPin, HISTORICAL_COLLECTOR_SOURCE } = require("./store-noiis-controller-source.cjs");
+const { LEGACY_STORE_LEASE_MS, STORE_CALIBRATION_LEASE_MS } = require("./store-lease.cjs");
 const { verifyNativeReview } = require("./store-native-proof-review.cjs");
 const { verifyCollectorSubmission, verifyCalibrationCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive } =
   require("./store-collector-review.cjs");
@@ -180,7 +181,9 @@ function verifyReceipts(registration, readiness, context, now) {
   const created = utc(registered.createdAt);
   const observed = utc(registered.observedAt);
   const expires = utc(registered.expiresAt);
-  assert.equal(expires - created, 4 * 60 * 60 * 1000);
+  const calibrationLease = expires - created === STORE_CALIBRATION_LEASE_MS &&
+    pin?.calibrationMediaReceiptSha256 !== undefined && pin.calibrationMediaReceiptSha256 === context.custodyDigest;
+  assert.ok(expires - created === LEGACY_STORE_LEASE_MS || calibrationLease, "Unapproved Store registration duration");
   assert.ok(created <= observed && observed <= now && now < expires, "Original lab lease is unavailable");
   const prepared = parse(readiness.get("store-noiis-infrastructure.json"));
   assert.equal(prepared.scope, "store-noiis-infrastructure-preparation");
@@ -246,6 +249,7 @@ function verifyReceipts(registration, readiness, context, now) {
     registrationDigest,
     preparationDigest: hash(readiness.get("store-noiis-infrastructure.json")),
     expiresAt: registered.expiresAt,
+    ...(calibrationLease && { leaseCreatedAt: registered.createdAt }),
     prepareRunId: context.runId,
     prepareAttempt: context.attempt,
     prepareWorkflowSha: context.prepareSha,

@@ -8,6 +8,8 @@ const { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrati
   verifyControlledCalibrationRequest, verifyProtectedCalibrationApproval, verifyCompletedCalibrationTransfer } =
   require("../infra/certops-adcs/store-calibration-admission.cjs");
 const { readContext } = require("../infra/certops-adcs/store-noiis-qualification-inputs.cjs");
+const { storeOperationDeadline, LEGACY_STORE_LEASE_MS, STORE_CALIBRATION_LEASE_MS } =
+  require("../infra/certops-adcs/store-lease.cjs");
 
 const sha256 = value => createHash("sha256").update(value).digest("hex");
 const role = () => {
@@ -93,6 +95,24 @@ test("a controlled receiver request retains exact lease, member and media bindin
   assert.throws(() => verifyControlledCalibrationRequest(request, { ...binding,
     prepared: { ...prepared, memberVmId: "different-member" } }));
   assert.throws(() => verifyControlledCalibrationRequest(request, { ...binding, now: Date.parse(prepared.expiresAt) }));
+});
+
+test("calibration binds an eight-hour origin and caps native child time separately", () => {
+  const long = { ...prepared, leaseCreatedAt: "2026-12-01T05:00:00.000Z" };
+  const reviewedAt = "2026-12-01T06:00:00.000Z";
+  const earlyCollector = { ...collector, observed: Date.parse(reviewedAt) - 1000 };
+  assert.equal(verify({ ...makePermit(), reviewedAt }, { prepared: long, collector: earlyCollector }).reviewedAt, reviewedAt);
+  const tooEarly = "2026-12-01T04:59:59.999Z";
+  assert.throws(() => verify({ ...makePermit(), reviewedAt: tooEarly }, {
+    prepared: long, collector: { ...collector, observed: Date.parse(tooEarly) - 1000 },
+  }), /original live lease/);
+  assert.throws(() => verify({ ...makePermit(), reviewedAt }, {
+    prepared: { ...long, leaseCreatedAt: undefined }, collector: earlyCollector,
+  }), /original live lease/);
+  assert.equal(storeOperationDeadline(now + STORE_CALIBRATION_LEASE_MS, now), now + LEGACY_STORE_LEASE_MS);
+  assert.equal(storeOperationDeadline(now + 30000, now), now + 30000);
+  assert.throws(() => storeOperationDeadline(now, now), /Original Store lease/);
+  assert.throws(() => storeOperationDeadline(now + STORE_CALIBRATION_LEASE_MS + 1, now), /Original Store lease/);
 });
 
 test("the protected receiver admits exactly the manifest approved by the lab operator on the fresh dispatch", async () => {

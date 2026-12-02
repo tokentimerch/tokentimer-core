@@ -5,6 +5,7 @@ const { ChildProcess, spawn } = require("node:child_process");
 const { addAbortListener } = require("node:events");
 const { beforeAbort, normalizeBinding, readStoreCollectorFrames, writeFrame } = require("./store-collector-checkpoint-relay.cjs");
 const { createStoreCalibrationInstallationSupervisor } = require("./store-calibration-installation-supervisor.cjs");
+const { storeOperationDeadline } = require("./store-lease.cjs");
 
 const HASH = /^[a-f0-9]{64}$/u;
 
@@ -42,7 +43,7 @@ function nativeSelection(request, requestSha256) {
     origin, workspace, run] = request.args.slice(5).filter((_, index) => index % 2 === 0);
   return { type: "open", requestSha256, launcher, archive, manifest, sbom, archiveSha256, launcherSha256, manifestSha256,
     sbomSha256, args: ["--api-url", origin, "--workspace-id", workspace.toLowerCase(), "--prepare-for-observation", run],
-    expiresUnixMs: request.binding.expiresUnixMs };
+    expiresUnixMs: storeOperationDeadline(request.binding.expiresUnixMs) };
 }
 
 function openStoreCalibrationInstallationPort({ binding, launchInstallation, signal, launchGuard = launchMediaGuard }) {

@@ -18,6 +18,7 @@ import (
 
 const storeCheckpointSchema = "certops-adcs-store-observation-checkpoint-v1"
 const storeCheckpointMaxAge = 750 * time.Millisecond
+const storeObservationMaxLease = 8 * time.Hour
 
 var storeID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 var storeFileTime = regexp.MustCompile(`^[0-7][a-f0-9]{15}$`)
@@ -72,7 +73,7 @@ type StoreCheckpointVerifier struct {
 func NewStoreCheckpointVerifier(binding StoreObservationBinding, key ed25519.PublicKey, baselines map[string]string) (*StoreCheckpointVerifier, error) {
 	now := time.Now()
 	remaining := time.UnixMilli(binding.ExpiresUnixMs).Sub(now)
-	if remaining <= 0 || remaining > 4*time.Hour || !digest.MatchString(binding.ArchiveSHA256) ||
+	if remaining <= 0 || remaining > storeObservationMaxLease || !digest.MatchString(binding.ArchiveSHA256) ||
 		!digest.MatchString(binding.CollectorSHA256) || !digest.MatchString(binding.PreparationSHA256) ||
 		!storeID.MatchString(binding.ObservationRunID) || !storeID.MatchString(binding.CaptureID) ||
 		len(key) != ed25519.PublicKeySize || len(baselines) != len(storeSources) {

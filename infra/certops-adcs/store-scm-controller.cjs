@@ -6,6 +6,7 @@ const { addAbortListener } = require("node:events");
 const { beforeAbort, checkpointHost, normalizeBinding, readStoreCollectorFrames, writeFrame } =
   require("./store-collector-checkpoint-relay.cjs");
 const { calibrateInstalledStoreService } = require("./store-service-calibration.cjs");
+const { storeOperationDeadline } = require("./store-lease.cjs");
 
 const FILETIME = /^[0-7][a-f0-9]{15}$/;
 
@@ -18,6 +19,7 @@ function armStoreScmController({ binding, expectedServiceCommand, preparedOrigin
   const origin = new URL(preparedOrigin);
   assert.equal(preparedOrigin, origin.origin);
   assert.equal(origin.protocol, "https:");
+  const expiresUnixMs = storeOperationDeadline(binding.expiresUnixMs);
   signal.throwIfAborted();
   const child = launchController();
   assert.ok(child instanceof ChildProcess, "Owned Store SCM controller process required");
@@ -45,7 +47,7 @@ function armStoreScmController({ binding, expectedServiceCommand, preparedOrigin
   const ready = (async () => {
     try {
       assert.ok(child.stdin && frames, "Owned Store SCM controller streams required");
-      const { observationRunId, expiresUnixMs } = binding;
+      const { observationRunId } = binding;
       const selection = { serviceCommand: expectedServiceCommand, preparedOrigin, observationRunId, expiresUnixMs };
       await beforeAbort(lifetime, () => writeFrame(child.stdin, Buffer.from(JSON.stringify(selection))));
       assert.deepEqual(await nextFrame(), { type: "ready", observationRunId });
