@@ -534,7 +534,7 @@ export function useControlCenterData(initialWorkspaceId = '') {
             workspace => workspace.id === selectedWorkspaceId
           )
         ? 'Manager or admin access is required for this workspace.'
-        : 'Requeue failed or plan-limit blocked alerts for this workspace';
+        : 'Requeue eligible failed or blocked alerts for this workspace';
 
   const requeueAlerts = useCallback(async () => {
     if (!canRequeue || requeueInFlightRef.current) return;
