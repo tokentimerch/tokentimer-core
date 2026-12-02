@@ -41,8 +41,12 @@ function fixture(t, mode) {
             if (JSON.stringify(request.originalHost) !== JSON.stringify(options.host)) process.exit(5);
             process.send(request.type);
             send({ type: request.type });
-          } else if (request.type === "release") {
-            send({ type: "release" });
+          } else if (request.type === "release" || request.type === "retire") {
+            if (request.type === "retire") {
+              if (JSON.stringify(request.originalHost) !== JSON.stringify(options.host)) process.exit(5);
+              process.send("retire original");
+            }
+            send({ type: request.type });
             input.close();
             process.stdin.destroy();
           } else {
@@ -89,6 +93,14 @@ test("SCM does not write start if observation ends just before the native reques
   await control.restoreAfterFailure({ binding, service, originalHost: expectedHost, signal: new AbortController().signal });
   await control.release();
   assert.deepEqual(events, ["restore"]);
+});
+
+test("completed Store calibration can retire only its original observed host", { timeout: 5000 }, async t => {
+  const { control, events } = fixture(t);
+  await control.ready;
+  await control.release(expectedHost);
+  assert.deepEqual(events, ["retire original"]);
+  assert.deepEqual(await control.exited, { code: 0, signal: null });
 });
 
 test("a foreign Store run cannot control the prepared service", { timeout: 5000 }, async t => {

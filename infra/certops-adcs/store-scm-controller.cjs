@@ -88,7 +88,7 @@ function armStoreScmController({ binding, expectedServiceCommand, preparedOrigin
       }
       const { type: ignored, error, ...result } = response;
       if (error) throw new Error(error);
-      if (type === "release") releaseIssued = true;
+      if (type === "release" || type === "retire") releaseIssued = true;
       return result;
     });
     queue = operation.catch(() => {});
@@ -129,9 +129,9 @@ function armStoreScmController({ binding, expectedServiceCommand, preparedOrigin
       return confirm("disable-after-loss", context, context.originalHost);
     },
     restoreAfterFailure: context => confirm("restore", context, context.originalHost),
-    async release() {
+    async release(retireHost) {
       await ready;
-      assert.deepEqual(await send("release", lifetime), {});
+      assert.deepEqual(await send(retireHost ? "retire" : "release", lifetime, retireHost), {});
       assert.deepEqual(await beforeAbort(lifetime, () => exited.promise), { code: 0, signal: null });
     },
   });
@@ -157,7 +157,9 @@ async function calibrateProtectedInstalledStoreService({
     failure = error;
   }
   try {
-    await scm.release();
+    // Only a completed calibration has persisted and independently reopened
+    // the original drainage before the service registration is removed.
+    await scm.release(result?.originalHost);
   } catch (releaseError) {
     throw new AggregateError(failure ? [failure, releaseError] : [releaseError],
       "Original Store SCM controller could not verify release");

@@ -120,7 +120,7 @@ func run(input io.Reader, output io.Writer) (result error) {
 			}
 			command = frame.command
 		}
-		if command.OriginalHost != nil && command.Type != "disable-after-loss" && command.Type != "restore" {
+		if command.OriginalHost != nil && command.Type != "disable-after-loss" && command.Type != "restore" && command.Type != "retire" {
 			return fmt.Errorf("unexpected SCM process identity")
 		}
 		if lease.Err() != nil && command.Type != "restore" && command.Type != "release" && command.Type != "read" {
@@ -149,6 +149,13 @@ func run(input io.Reader, output io.Writer) (result error) {
 			ctx, done := context.WithTimeout(context.Background(), 30*time.Second)
 			err = control.RestoreAfterFailure(ctx, command.OriginalHost)
 			done()
+		case "retire":
+			if command.OriginalHost == nil {
+				return fmt.Errorf("original Store host required for retirement")
+			}
+			ctx, done := context.WithTimeout(lease, 5*time.Second)
+			released, err = control.RetireAfterCalibration(ctx, *command.OriginalHost)
+			done()
 		case "release":
 			err = control.RequireDisabledAndStopped()
 			released = err == nil
@@ -158,11 +165,11 @@ func run(input io.Reader, output io.Writer) (result error) {
 		if err != nil {
 			answer = reply{Type: command.Type, Error: err.Error()}
 		}
-		if err = encoder.Encode(answer); err != nil {
-			return err
+		if writeErr := encoder.Encode(answer); writeErr != nil {
+			return writeErr
 		}
 		if released {
-			return nil
+			return err
 		}
 	}
 }

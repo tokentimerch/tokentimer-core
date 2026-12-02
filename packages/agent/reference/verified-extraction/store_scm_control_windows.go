@@ -4,6 +4,7 @@ package verifiedextraction
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -58,7 +59,7 @@ func OpenStoreScmControl(command, preparedOrigin, runID string) (*StoreScmContro
 	}
 	defer windows.CloseServiceHandle(scm)
 	handle, err := windows.OpenService(scm, windows.StringToUTF16Ptr("TokenTimerAgent"),
-		windows.SERVICE_QUERY_STATUS|windows.SERVICE_QUERY_CONFIG|windows.SERVICE_CHANGE_CONFIG|windows.SERVICE_START|windows.SERVICE_STOP)
+		windows.SERVICE_QUERY_STATUS|windows.SERVICE_QUERY_CONFIG|windows.SERVICE_CHANGE_CONFIG|windows.SERVICE_START|windows.SERVICE_STOP|windows.DELETE)
 	if err != nil {
 		return nil, err
 	}
@@ -326,10 +327,50 @@ func (c *StoreScmControl) RestoreAfterFailure(ctx context.Context, expected *Sto
 	}
 }
 
+// Retirement is separate from restoration. Only the original stopped service
+// whose host was observed can be deleted. This operation cannot send Stop.
+func (c *StoreScmControl) RetireAfterCalibration(ctx context.Context, expected StoreObservationHost) (bool, error) {
+	if c.host == 0 || c.original != expected {
+		return false, fmt.Errorf("Store retirement requires the original observed host")
+	}
+	if err := c.RequireDisabledAndStopped(); err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := c.service.Delete(); err != nil {
+		return false, err
+	}
+	// Once marked, the handle is consumed even if the independent namespace
+	// read fails. Compensation must never target a later service of that name.
+	service := c.service
+	c.service = nil
+	if err := service.Close(); err != nil {
+		return true, err
+	}
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		_, err := readFreshStoreServicePublication(ctx)
+		if err == nil {
+			return true, nil
+		}
+		select {
+		case <-ctx.Done():
+			return true, errors.Join(ctx.Err(), err)
+		case <-ticker.C:
+		}
+	}
+}
+
 func (c *StoreScmControl) Close() {
 	if c.host != 0 {
 		windows.CloseHandle(c.host)
 		c.host = 0
 	}
-	c.service.Close()
+	if c.service != nil {
+		c.service.Close()
+		c.service = nil
+	}
 }
