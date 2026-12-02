@@ -5,6 +5,7 @@ const { createHash } = require("node:crypto");
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
 
 const SCHEMA = "certops-adcs-store-calibration-admission-v1";
+const CONTROLLED_SCHEMA = "certops-adcs-store-controlled-calibration-request-v1";
 const SCOPE = "store-calibration-install-no-issuance";
 const COMMIT = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
@@ -31,14 +32,19 @@ function admissionEnvelope(value) {
 // authenticate evidence within their own scope.
 function verifyStoreCalibrationAdmission({ signed, publicKey, otherReviewKeys, prepared, collector,
   collectorSubmission, workflowCommit, now = Date.now() }) {
-  assert.equal(prepared.scope, "store-preparation-inputs-only");
   const authority = readReviewKey(publicKey);
   assert.ok(otherReviewKeys.length > 0 && otherReviewKeys.every(pem => !authority.equals(readReviewKey(pem))),
     "Calibration admission requires its own review authority");
   const permit = readSignedReview({ ...signed, publicKey });
+  return verifyCalibrationRequest(permit, SCHEMA, { prepared, collector, collectorSubmission, workflowCommit, now });
+}
+
+function verifyCalibrationRequest(permit, schema, { prepared, collector, collectorSubmission, workflowCommit,
+  now = Date.now() }) {
+  assert.equal(prepared.scope, "store-preparation-inputs-only");
   exact(permit, ["schema", "scope", "reviewedAt", "expiresAt", "workflowCommit", "preparation",
     "collectorSubmissionSha256", "media", "controllerBindingSha256", "observationRunId", "captureId", "lossSource", "helpers"]);
-  assert.equal(permit.schema, SCHEMA);
+  assert.equal(permit.schema, schema);
   assert.equal(permit.scope, SCOPE);
   assert.match(workflowCommit, COMMIT);
   assert.equal(permit.workflowCommit, workflowCommit);
@@ -62,7 +68,7 @@ function verifyStoreCalibrationAdmission({ signed, publicKey, otherReviewKeys, p
   for (const id of [permit.observationRunId, permit.captureId]) assert.match(id, RUN);
   assert.notEqual(permit.observationRunId, permit.captureId);
   assert.ok(permit.lossSource === "cng" || permit.lossSource === "security",
-    "The calibration must retain the original CA and ETW sources");
+    "Calibration requires a controlled CNG or Security observation loss");
 
   exact(permit.media, ["packageWorkflowCommit", "launcherWorkflowCommit", "archiveSha256", "launcherSha256"]);
   for (const field of ["packageWorkflowCommit", "launcherWorkflowCommit"]) assert.match(permit.media[field], COMMIT);
@@ -77,6 +83,39 @@ function verifyStoreCalibrationAdmission({ signed, publicKey, otherReviewKeys, p
     binaries.add(helper.binarySha256);
   }
   return permit;
+}
+
+// This scope is granted only inside the protected GitHub receiver job. The
+// manifest is a reviewed request, not a portable admission credential.
+async function verifyProtectedCalibrationApproval({ manifest, digest, runId, attempt, repoId, workflowCommit }, read) {
+  assert.match(digest, DIGEST);
+  assert.equal(sha256(manifest), digest, "Controlled calibration manifest bytes changed");
+  assert.match(runId, /^[1-9][0-9]{0,15}$/);
+  // GitHub's review history is run-wide, so a fresh dispatch keeps the
+  // approval attributable to the attempt that is executing.
+  assert.equal(attempt, "1", "Dispatch a fresh controlled calibration request");
+  const route = "/actions/runs/" + runId;
+  const [run, approvals] = await Promise.all([read(route), read(route + "/approvals")]);
+  assert.equal(String(run.id), runId);
+  assert.equal(String(run.run_attempt), attempt);
+  assert.equal(String(run.repository.id), repoId);
+  assert.equal(String(run.head_repository.id), repoId);
+  assert.equal(run.path, ".github/workflows/certops-adcs-store-private-receiver.yml");
+  assert.equal(run.event, "workflow_dispatch");
+  assert.equal(run.head_branch, "main");
+  assert.equal(run.head_sha, workflowCommit);
+  assert.equal(run.status, "in_progress");
+  assert.equal(run.display_title, "Store receiver / calibration " + digest);
+  assert.ok(Array.isArray(approvals));
+  const reviewer = approvals.filter(review => review.environments.some(environment => environment.name === "certops-adcs-lab"));
+  assert.equal(reviewer.length, 1, "An explicit certops-adcs-lab approval is required");
+  assert.equal(reviewer[0].state, "approved");
+  assert.equal(reviewer[0].user.login, "tokentimerch");
+  return Object.freeze({ runId, attempt, reviewer: "tokentimerch", manifestSha256: digest });
+}
+
+function verifyControlledCalibrationRequest(permit, binding) {
+  return verifyCalibrationRequest(permit, CONTROLLED_SCHEMA, binding);
 }
 
 // The salt and controller coordinates belong to the private member handoff.
@@ -113,4 +152,5 @@ function verifyStoreCalibrationMedia(permit, media) {
 }
 
 module.exports = { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia,
+  verifyProtectedCalibrationApproval, verifyControlledCalibrationRequest,
   storeCalibrationControllerBindingSha256, verifyStoreCalibrationControllerBinding };

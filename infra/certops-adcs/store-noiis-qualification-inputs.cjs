@@ -8,7 +8,8 @@ const { verifyNativeReview } = require("./store-native-proof-review.cjs");
 const { verifyCollectorSubmission, verifyCalibrationCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive } =
   require("./store-collector-review.cjs");
 const { verifyCollectorCalibration, verifyCollectorTrialReview } = require("./store-collector-native-review.cjs");
-const { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia } = require("./store-calibration-admission.cjs");
+const { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia,
+  verifyProtectedCalibrationApproval, verifyControlledCalibrationRequest } = require("./store-calibration-admission.cjs");
 const { readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight } = require("../../scripts/certops-adcs-store-media-preflight.js");
 
 const REPOSITORY = "tokentimerch/tokentimer-core";
@@ -28,6 +29,11 @@ function readContext(env, workflow = WORKFLOW, mode = "standard") {
   assert.ok(workflow === WORKFLOW || workflow === RECEIVER_WORKFLOW);
   assert.ok(mode === "standard" || mode === "calibration-transfer");
   const calibration = mode === "calibration-transfer";
+  const manifestDigest = env.STORE_CALIBRATION_MANIFEST_SHA256 || undefined;
+  if (manifestDigest !== undefined) {
+    assert.ok(calibration, "A controlled manifest belongs only to the protected calibration receiver");
+    assert.match(manifestDigest, DIGEST);
+  }
   assert.equal(Boolean(env.STORE_CALIBRATION_TRANSFER_BUNDLE), calibration,
     "A calibration transfer bundle belongs only to the explicit calibration receiver mode");
   if (calibration) {
@@ -53,6 +59,7 @@ function readContext(env, workflow = WORKFLOW, mode = "standard") {
     preparationId: env.STORE_PREPARATION_ARTIFACT_ID,
     mediaSource: env.STORE_MEDIA_SOURCE,
     custodyDigest: env.STORE_MEDIA_RECEIPT_SHA,
+    ...(manifestDigest && { manifestDigest }),
   };
   for (const key of ["repoId", "runId", "attempt", "registrationId", "preparationId"])
     assert.match(context[key], ID);
@@ -241,11 +248,11 @@ function verifyReceipts(registration, readiness, context, now) {
   };
 }
 
-function readCalibrationTransfer(value) {
+function readCalibrationTransfer(value, controlled) {
   assert.ok(typeof value === "string" && value.length <= 48000, "Calibration transfer bundle exceeds input limit");
   const bundle = JSON.parse(value);
   assert.deepEqual(Object.keys(bundle).sort(), ["admission", "collectorSubmission", "custodyReceiptBase64"]);
-  const admission = admissionEnvelope(JSON.stringify(bundle.admission));
+  const admission = controlled ? bundle.admission : admissionEnvelope(JSON.stringify(bundle.admission));
   const collectorSubmission = admissionEnvelope(JSON.stringify(bundle.collectorSubmission));
   assert.ok(typeof bundle.custodyReceiptBase64 === "string");
   const custodyReceipt = Buffer.from(bundle.custodyReceiptBase64, "base64");
@@ -269,7 +276,8 @@ function readCollectorReview(env, transfer, calibrationReadback) {
 
 async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "standard") {
   const context = readContext(env, workflow, mode);
-  const transfer = mode === "calibration-transfer" ? readCalibrationTransfer(env.STORE_CALIBRATION_TRANSFER_BUNDLE) : null;
+  const transfer = mode === "calibration-transfer"
+    ? readCalibrationTransfer(env.STORE_CALIBRATION_TRANSFER_BUNDLE, context.manifestDigest) : null;
   if (transfer) publicCalibrationCustodyBase64(transfer.custodyReceipt, context.custodyDigest);
   const collectorReview = readCollectorReview(env, transfer, context.calibrationReadback);
   const read = async route => {
@@ -284,6 +292,10 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "stan
     assert.ok(response.ok);
     return response.json();
   };
+  const approval = context.manifestDigest && await verifyProtectedCalibrationApproval({
+    manifest: env.STORE_CALIBRATION_TRANSFER_BUNDLE, digest: context.manifestDigest,
+    runId: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, repoId: context.repoId, workflowCommit: context.workflowSha,
+  }, read);
   const runRoute = "/actions/runs/" + context.runId;
   const signedCommits = new Set([context.workflowSha, context.prepareSha, context.mediaSource]);
   const readCommit = async sha => assertVerifiedCommit(await read("/commits/" + sha), sha);
@@ -323,9 +335,10 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "stan
     verifyCollectorArchive(artifactZip.read(zip), collector);
     assert.ok(Date.now() < Date.parse(prepared.expiresAt), "Collector review lease elapsed");
     if (transfer) {
-      const admission = verifyStoreCalibrationAdmission({ signed: transfer.admission,
-        publicKey: env.STORE_CALIBRATION_ADMISSION_PUBLIC_KEY, otherReviewKeys: [collectorPublicKey, nativePublicKey],
-        prepared, collector, collectorSubmission: submission, workflowCommit: context.workflowSha });
+      const binding = { prepared, collector, collectorSubmission: submission, workflowCommit: context.workflowSha };
+      const admission = approval ? verifyControlledCalibrationRequest(transfer.admission, binding)
+        : verifyStoreCalibrationAdmission({ signed: transfer.admission, publicKey: env.STORE_CALIBRATION_ADMISSION_PUBLIC_KEY,
+          otherReviewKeys: [collectorPublicKey, nativePublicKey], ...binding });
       const media = verifyMediaPreflight(transfer.custodyReceipt, {
         receiptSha256: context.custodyDigest, expectedSource: context.mediaSource,
         expectedWorkflow: admission.media.packageWorkflowCommit,
@@ -335,7 +348,8 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "stan
       await Promise.all(Object.values(admission.helpers).map(helper => readCommit(helper.sourceCommit)));
       assert.ok(Date.now() < Date.parse(prepared.expiresAt), "Calibration transfer lease elapsed");
       return { prepared, registration: parse(registered.get("store-noiis-registration.json")),
-        calibrationAdmissionSha256: hash(Buffer.from(transfer.admission.receiptBase64, "base64")) };
+        ...(approval ? { calibrationApproval: approval }
+          : { calibrationAdmissionSha256: hash(Buffer.from(transfer.admission.receiptBase64, "base64")) }) };
     }
     if (calibration === undefined) return { ...prepared, collectorVerification: "submission" };
 

@@ -1,4 +1,5 @@
 name: "CertOps / Prepare private Store media receiver"
+run-name: ${{ inputs.calibration_manifest_sha256 && format('Store receiver / calibration {0}', inputs.calibration_manifest_sha256) || 'Store private receiver' }}
 on:
   workflow_dispatch:
     inputs:
@@ -35,7 +36,11 @@ on:
         type: string
         required: true
       calibration_transfer_bundle:
-        description: Optional signed calibration admission, collector submission and sealed-media custody receipt
+        description: Calibration request, collector submission and sealed-media custody receipt
+        type: string
+        required: false
+      calibration_manifest_sha256:
+        description: SHA-256 of the exact bundle approved for a controlled calibration
         type: string
         required: false
 permissions:
@@ -64,6 +69,7 @@ jobs:
       STORE_MEDIA_SOURCE: ${{ inputs.media_source_sha }}
       STORE_MEDIA_RECEIPT_SHA: ${{ inputs.media_receipt_sha256 }}
       STORE_CALIBRATION_TRANSFER_BUNDLE: ${{ inputs.calibration_transfer_bundle }}
+      STORE_CALIBRATION_MANIFEST_SHA256: ${{ inputs.calibration_manifest_sha256 }}
       STORE_CALIBRATION_ADMISSION_PUBLIC_KEY: ${{ vars.CERTOPS_ADCS_CALIBRATION_ADMISSION_PUBLIC_KEY }}
       STORE_COLLECTOR_REVIEW_PUBLIC_KEY: ${{ vars.CERTOPS_ADCS_COLLECTOR_REVIEW_PUBLIC_KEY }}
       STORE_NATIVE_REVIEW_PUBLIC_KEY: ${{ vars.CERTOPS_ADCS_NATIVE_REVIEW_PUBLIC_KEY }}
