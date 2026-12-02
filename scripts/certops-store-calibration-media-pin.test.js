@@ -200,8 +200,9 @@ test("the installed Windows member checks the calibration pin before it can inst
     }), /source is not pinned/);
   });
 
-test("no free source selector can produce calibration proof without a repository selection", async () => {
-  await assert.rejects(reviewControllerSource(proofEnvironment({ STORE_CONTROLLER_REVIEW_SOURCE: future }),
+test("no free source selector can produce calibration proof without a repository selection", async t => {
+  const { sourceReview } = isolatedRepository(t, pins, { selectedCalibrationSource: null, calibrationSources: {} });
+  await assert.rejects(sourceReview(proofEnvironment({ STORE_CONTROLLER_REVIEW_SOURCE: future }),
     () => assert.fail("Read metadata for an unpinned source"), "calibration-source"), /repository allowlist/);
 });
 
