@@ -847,15 +847,22 @@ function storeReceiverPolicy(workflow, errors) {
     STORE_PREPARE_RUN_ID: "prepare_run_id", STORE_PREPARE_ATTEMPT: "prepare_attempt",
     STORE_REGISTRATION_ARTIFACT_ID: "registration_artifact_id", STORE_PREPARATION_ARTIFACT_ID: "preparation_artifact_id",
     STORE_MEDIA_SOURCE: "media_source_sha", STORE_MEDIA_RECEIPT_SHA: "media_receipt_sha256",
+    STORE_CALIBRATION_TRANSFER_BUNDLE: "calibration_transfer_bundle",
   };
   const env = Object.fromEntries(Object.entries(names).map(([key, name]) => [key, "${{ inputs." + name + " }}"]));
   for (const key of ["AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID"])
     env[key] = "${{ vars." + key + " }}";
+  for (const [key, variable] of Object.entries({
+    STORE_CALIBRATION_ADMISSION_PUBLIC_KEY: "CERTOPS_ADCS_CALIBRATION_ADMISSION_PUBLIC_KEY",
+    STORE_COLLECTOR_REVIEW_PUBLIC_KEY: "CERTOPS_ADCS_COLLECTOR_REVIEW_PUBLIC_KEY",
+    STORE_NATIVE_REVIEW_PUBLIC_KEY: "CERTOPS_ADCS_NATIVE_REVIEW_PUBLIC_KEY",
+  })) env[key] = "${{ vars." + variable + " }}";
   env.GH_TOKEN = "${{ github.token }}";
   if (!same(Object.keys(workflow.on || {}), ["workflow_dispatch"]) ||
       !same(Object.keys(workflow.jobs || {}), ["receiver"]) ||
       !same(Object.keys(inputs || {}).sort(), Object.values(names).sort()) ||
-      Object.values(inputs || {}).some(input => input.required !== true || input.type !== "string" || Object.hasOwn(input, "default")) ||
+      Object.entries(inputs || {}).some(([name, input]) =>
+        input.required !== (name !== "calibration_transfer_bundle") || input.type !== "string" || Object.hasOwn(input, "default")) ||
       !same(workflow.permissions, { contents: "read" }) ||
       !same(workflow.concurrency, {
         group: "certops-adcs-store-receiver-${{ inputs.prepare_run_id }}-${{ inputs.prepare_attempt }}", "cancel-in-progress": false,
