@@ -25,5 +25,23 @@
       "run": 46418113413,
       "workflowCommit": "7fc4edc162a83a1f61eeb0b626a2de92a46a5c31"
     }
+  },
+  "40a91d891bd0453b1dd2a26971f5a2039cb24940": {
+    "pull": 920,
+    "baseRef": "test/certops-signed-adcs-store-recovery",
+    "baseCommit": "eedcd34b70aab65f0e32284fd3ec72daa728f482",
+    "headRef": "feat/store-product-review-021",
+    "ciRun": 46922065148,
+    "schema": "certops-adcs-store-controller-v2",
+    "apiTree": "3e27f36fb1017ecd3b6022baf623765405c16bfa",
+    "packagesTree": "b6feac3df99385e652254949141e0f18711ad702",
+    "preparationOnly": true,
+    "sourceReview": {
+      "run": 46926596649,
+      "workflowCommit": "4fea82bebb4731824c32f13b45b71ea682d773c6",
+      "artifactId": 15629813812,
+      "artifactZipSha256": "df6996428a6049f0521e7622873e9a7951388298678be8e77acd6ad8068545be"
+    },
+    "calibrationMediaReceiptSha256": "52b442895969ac4a49c7b033d51e2a7564ee60a0d678957281d3c585e3c0ae53"
   }
 }
