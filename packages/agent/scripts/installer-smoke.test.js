@@ -242,8 +242,7 @@ foreach ($name in @('Get-NativeProgramFiles', 'Test-FreshPathExists', 'Assert-Fr
     . (Find-Statement "function $name {")
 }
 . (Find-Statement '$LegacyInstallRoot =')
-$script:DryRun = $true
-$script:StoreObservationStageOnly = $false
+$script:DryRun = $true; $script:StoreObservationStageOnly = $false
 $expectedParent = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
 $env:ProgramFiles = 'C:\TokenTimer-Test-Untrusted-Environment'
 $env:ProgramW6432 = $env:ProgramFiles
