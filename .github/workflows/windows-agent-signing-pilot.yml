@@ -19,8 +19,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PILOT_SOURCE: '12f570fdc8fc617c821a422ae0e189f916ba46c2'
-  PILOT_VERSION: '0.20.0'
+  PILOT_SOURCE: 'eedcd34b70aab65f0e32284fd3ec72daa728f482'
+  PILOT_VERSION: '0.21.0-rc.2'
   PILOT_NODE_VERSION: '24.22.3'
   PILOT_GO_VERSION: '1.26.11'
   PILOT_NODE_ZIP_HASH: 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f'
@@ -29,7 +29,7 @@ env:
 
 jobs:
   build:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == '12f570fdc8fc617c821a422ae0e189f916ba46c2'
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == 'eedcd34b70aab65f0e32284fd3ec72daa728f482'
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -126,14 +126,14 @@ jobs:
         with:
           name: windows-pilot-unsigned-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/windows-pilot-unsigned/tokentimer-agent-0.20.0-windows-amd64.tgz
+            ${{ runner.temp }}/windows-pilot-unsigned/tokentimer-agent-${{ env.PILOT_VERSION }}-windows-amd64.tgz
             ${{ runner.temp }}/windows-pilot-unsigned/producer.json
             ${{ runner.temp }}/windows-pilot-unsigned/native-provenance.json
           if-no-files-found: error
           retention-days: 1
 
   sign-amd64:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == '12f570fdc8fc617c821a422ae0e189f916ba46c2'
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == 'eedcd34b70aab65f0e32284fd3ec72daa728f482'
     needs: build
     environment: windows-agent-signing
     permissions:
