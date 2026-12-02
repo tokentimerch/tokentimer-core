@@ -17,6 +17,7 @@ import {
   pushMetrics,
 } from "./metrics.js";
 import { computeDaysLeft } from "./shared/thresholds.js";
+import { deliveryWindowAdmission } from "./shared/deliveryWindow.js";
 import { confirmDigestConsent, destinationAllowed, verificationMode } from "./shared/recipientDeliveryGate.js";
 import {
   buildWeeklyDigestWhatsAppTemplateVariables,
@@ -31,6 +32,8 @@ import {
 import { loadAssignedGroupIdsForAssets } from "./shared/replaceAssetContactGroups.js";
 import {
   invertDigestCandidates,
+  hasPendingAcceptedWeeklyDigests,
+  finalizeExpiredAcceptedWeeklyDigests,
   claimWeeklyDigestRecipient,
   releaseWeeklyDigestRecipientClaim,
   runOwnedDigestDelivery,
@@ -49,13 +52,11 @@ const WEEKLY_DIGEST_LEASE_RENEW_MS = Math.min(
   Math.max(5000, Math.floor(WEEKLY_DIGEST_CLAIM_LEASE_MS / 3)),
 );
 
-function getWeekStartDate() {
-  const now = new Date();
-  const day = now.getUTCDay();
-  const diff = day === 0 ? 6 : day - 1;
-  const monday = new Date(now);
-  monday.setUTCDate(now.getUTCDate() - diff);
-  monday.setUTCHours(0, 0, 0, 0);
+function getWeekStartDate(now) {
+  const daysSinceMonday = (now.getDay() + 6) % 7;
+  const monday = new Date(
+    Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() - daysSinceMonday),
+  );
   return monday.toISOString().slice(0, 10);
 }
 
@@ -149,55 +150,6 @@ function maskWebhookUrl(url) {
     }
     return url;
   }
-}
-
-function isWithinDeliveryWindow(ws) {
-  let start = String(ws.delivery_window_start || "").trim();
-  let end = String(ws.delivery_window_end || "").trim();
-  const tzInput = String(ws.delivery_window_tz || "").trim();
-
-  if (!start && !end) {
-    start = process.env.DELIVERY_WINDOW_DEFAULT_START || "00:00";
-    end = process.env.DELIVERY_WINDOW_DEFAULT_END || "23:59";
-  }
-
-  if (!start || !end) {
-    return { inWindow: true, cur: null, start, end, tzInput };
-  }
-
-  const now = new Date();
-  let hh;
-  let mm;
-
-  if (tzInput) {
-    try {
-      const fmt = new Intl.DateTimeFormat("en-US", {
-        timeZone: tzInput,
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      });
-      const parts = fmt.formatToParts(now);
-      hh = parts.find((p) => p.type === "hour")?.value || "00";
-      mm = parts.find((p) => p.type === "minute")?.value || "00";
-    } catch (_err) {
-      hh = String(now.getUTCHours()).padStart(2, "0");
-      mm = String(now.getUTCMinutes()).padStart(2, "0");
-      if (tzInput) {
-        logger.warn(
-          `Invalid delivery_window_tz: ${tzInput}, falling back to UTC`,
-        );
-      }
-    }
-  } else {
-    hh = String(now.getUTCHours()).padStart(2, "0");
-    mm = String(now.getUTCMinutes()).padStart(2, "0");
-  }
-
-  const cur = `${hh}:${mm}`;
-  const inWindow =
-    start <= end ? cur >= start && cur <= end : cur >= start || cur <= end;
-  return { inWindow, cur, start, end, tzInput };
 }
 
 function buildDigestEmailContent(
@@ -836,14 +788,17 @@ export async function deliverRecipientDigest({
 }
 
 export async function weeklyDigestJob() {
-  const startedAt = Date.now();
+  const now = new Date();
+  const startedAt = now.getTime();
   let processed = 0,
     sent = 0,
     skipped = 0,
     totalTokensIncluded = 0,
     digestCount = 0;
 
-  const weekStartDate = getWeekStartDate();
+  const weekStartDate = getWeekStartDate(now);
+  const isMonday = now.getDay() === 1;
+  const schedulerTimeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
   logger.info(
     JSON.stringify({
@@ -874,7 +829,7 @@ export async function weeklyDigestJob() {
     }
 
     const workspacesRes = await client.query(
-      `SELECT 
+      `SELECT
          w.id AS workspace_id,
          w.name AS workspace_name,
          w.created_by AS owner_user_id,
@@ -903,19 +858,21 @@ export async function weeklyDigestJob() {
       );
       if (digestGroups.length === 0) continue;
 
-      try {
-        const window = isWithinDeliveryWindow(ws);
-        if (!window.inWindow) {
-          logger.info(
-            `Skipping weekly digest for workspace ${ws.workspace_id}: outside delivery window (${window.cur} not in ${window.start}-${window.end} ${window.tzInput || "UTC"})`,
-          );
-          skipped++;
-          continue;
+      const admission = isMonday ? deliveryWindowAdmission(ws, now) : null;
+      if (admission?.invalidTimezone) {
+        logger.warn(`Invalid delivery_window_tz: ${ws.delivery_window_tz}, falling back to UTC`);
+      }
+      const acceptedOnly = !isMonday || !admission.allowed;
+
+      if (
+        acceptedOnly &&
+        !(await hasPendingAcceptedWeeklyDigests(client, ws.workspace_id, weekStartDate))
+      ) {
+        if (admission) {
+          logger.info(`Skipping weekly digest for workspace ${ws.workspace_id}: outside delivery window`);
         }
-      } catch (err) {
-        logger.warn(
-          `Error checking delivery window for workspace ${ws.workspace_id}: ${err.message}`,
-        );
+        skipped++;
+        continue;
       }
 
       const thresholds = Array.isArray(ws.alert_thresholds)
@@ -932,7 +889,7 @@ export async function weeklyDigestJob() {
       const maxThreshold = Math.max(...validThresholds);
 
       const tokensRes = await client.query(
-        `SELECT 
+        `SELECT
            t.id,
            t.id AS token_id,
            t.name,
@@ -1116,6 +1073,8 @@ export async function weeklyDigestJob() {
           recipientKey: row.recipientKey,
           tokensCount: row.tokens.length,
           leaseMs: WEEKLY_DIGEST_CLAIM_LEASE_MS,
+          acceptedOnly,
+          timeZone: schedulerTimeZone,
         });
         if (!claim) {
           skipped++;
@@ -1262,6 +1221,8 @@ export async function weeklyDigestJob() {
         });
       }
     }
+
+    await finalizeExpiredAcceptedWeeklyDigests(client);
   });
 
   const durationMs = Date.now() - startedAt;

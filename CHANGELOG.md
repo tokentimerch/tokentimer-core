@@ -19,6 +19,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **AD CS Store recovery.** Operators can request verification of an uncertain installation on its original agent and retry a failed installation with the issued certificate and protected key. Native recovery qualification on the final signed package remains open. See the [AD CS guide](docs/certops/agent/adcs.md).
 
+### Fixed
+
+- **Weekly digest delivery.** A Monday run in the scheduler's timezone can deliver or retry a digest during the workspace's configured delivery window. See [worker schedules](apps/worker/queue-architecture.md#default-schedules).
+
 ### Security
 
 - Core container images require Alpine OpenSSL runtime libraries 3.5.10-r0 or newer and BusyBox runtime packages 1.37.0-r31 or newer.

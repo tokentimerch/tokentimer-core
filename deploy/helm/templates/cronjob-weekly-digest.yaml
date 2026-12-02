@@ -1,5 +1,6 @@
 {{- if .Values.worker.cronjobs.weeklyDigest.enabled }}
 {{- $job := .Values.worker.cronjobs.weeklyDigest }}
+{{- $timeZone := default "Etc/UTC" $job.timeZone }}
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -9,6 +10,7 @@ metadata:
     app.kubernetes.io/component: weekly-digest
 spec:
   schedule: {{ $job.schedule | quote }}
+  timeZone: {{ $timeZone | quote }}
   concurrencyPolicy: {{ $job.concurrencyPolicy }}
   startingDeadlineSeconds: {{ $job.startingDeadlineSeconds }}
   successfulJobsHistoryLimit: {{ $job.successfulJobsHistoryLimit }}
@@ -57,14 +59,14 @@ spec:
                 {{- with .Values.worker.envFrom }}
                 {{- include "tokentimer.renderEnvFromExtras" (dict "root" $ "entries" .) | nindent 16 }}
                 {{- end }}
-              {{- $workerExtraEnv := omit .Values.worker.env "OP_NOTIFICATION_EMAIL_DAILY_CAP" "ALERT_DEGRADED_ATTEMPTS_THRESHOLD" "AUTO_SYNC_CRITICAL_THRESHOLD" }}
-              {{- if $workerExtraEnv }}
+              {{- $workerExtraEnv := omit .Values.worker.env "OP_NOTIFICATION_EMAIL_DAILY_CAP" "ALERT_DEGRADED_ATTEMPTS_THRESHOLD" "AUTO_SYNC_CRITICAL_THRESHOLD" "TZ" }}
               env:
+                - name: TZ
+                  value: {{ $timeZone | quote }}
                 {{- range $key, $value := $workerExtraEnv }}
                 - name: {{ $key }}
                   value: {{ $value | quote }}
                 {{- end }}
-              {{- end }}
               volumeMounts:
                 - name: tmp
                   mountPath: /tmp
