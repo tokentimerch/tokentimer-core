@@ -89,7 +89,9 @@ const PARENT_SCOPED_KINDS = new Set([
 function isCompleteCleanupScope(scope) {
   if (scope?.complete !== true) return false;
   if (scope.sourceKind === "gitlab-pat") {
-    return ["all", "own"].includes(scope.dimensions?.gitLabPatCoverage);
+    // Older scan records could claim PAT coverage while excluding live tokens.
+    return scope.gitLabPatCleanupVerified === true &&
+      ["all", "own"].includes(scope.dimensions?.gitLabPatCoverage);
   }
   if (!PARENT_SCOPED_KINDS.has(scope.sourceKind)) return true;
   // Scans persisted before parent coverage was recorded cannot prove absence.

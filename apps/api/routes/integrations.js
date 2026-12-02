@@ -90,14 +90,15 @@ function gitHostingCleanupSubScopes(result) {
     .map(scope => {
       const parents = result.cleanupParentIds?.[scope.sourceKind];
       const dimensions = {};
+      const complete = scope.complete === true;
+      const patCoverage = scope.sourceKind === "gitlab-pat" ? result.gitLabPatCoverage : null;
       if (Array.isArray(parents)) dimensions.sourceObjectParentIds = parents;
-      if (scope.sourceKind === "gitlab-pat" && result.gitLabPatCoverage) {
-        dimensions.gitLabPatCoverage = result.gitLabPatCoverage;
-      }
+      if (patCoverage) dimensions.gitLabPatCoverage = patCoverage;
       return {
         sourceKind: scope.sourceKind,
         dimensions,
-        complete: scope.complete === true,
+        complete,
+        ...(complete && patCoverage ? { gitLabPatCleanupVerified: true } : {}),
         reason: scope.error ? "error" : scope.truncated ? "truncated" : null,
       };
     });

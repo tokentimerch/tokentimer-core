@@ -1066,7 +1066,10 @@ async function scanGitLab({
             // results we gathered before the failure.
             adminScanFailed = true;
           }
-          if (!adminScanFailed && !patsTruncated && !ownerClassificationIncomplete) {
+          if (skippedUserPATs > 0) {
+            // A filtered listing cannot prove that any omitted PAT is obsolete.
+            gitLabPatCoverage = undefined;
+          } else if (!adminScanFailed && !patsTruncated && !ownerClassificationIncomplete) {
             // The account's is_admin flag can remain true when this PAT lacks
             // Admin Mode privileges. Confirm effective access before using
             // absence to clean up another user's PAT.
@@ -1160,6 +1163,7 @@ async function scanGitLab({
               ownScanError = error;
             }
           } else {
+            gitLabPatCoverage = undefined;
             logger.info(
               "Skipping own PATs - excludeUserPATs filter enabled and user is not a service account",
             );

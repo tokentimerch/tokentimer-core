@@ -12,6 +12,7 @@ const assert = require("node:assert");
 const {
   KNOWN_PROVIDERS,
   validateCleanupRequest,
+  isCompleteCleanupScope,
   buildDimensionFilterSql,
 } = require("../../apps/api/services/importCleanup");
 
@@ -106,6 +107,34 @@ describe("importCleanup.validateCleanupRequest", () => {
         "vault",
       ].sort(),
     );
+  });
+});
+
+describe("importCleanup.isCompleteCleanupScope", () => {
+  it("requires verified GitLab PAT coverage before allowing cleanup", () => {
+    for (const coverage of ["own", "all"]) {
+      const legacyScope = {
+        sourceKind: "gitlab-pat",
+        dimensions: { gitLabPatCoverage: coverage },
+        complete: true,
+      };
+      assert.strictEqual(isCompleteCleanupScope(legacyScope), false);
+      assert.strictEqual(isCompleteCleanupScope({
+        ...legacyScope,
+        gitLabPatCleanupVerified: true,
+      }), true);
+    }
+
+    assert.strictEqual(isCompleteCleanupScope({
+      sourceKind: "gitlab-pat",
+      dimensions: {},
+      complete: true,
+    }), false);
+    assert.strictEqual(isCompleteCleanupScope({
+      sourceKind: "gitlab-project-token",
+      dimensions: { sourceObjectParentIds: ["42"] },
+      complete: true,
+    }), true);
   });
 });
 
