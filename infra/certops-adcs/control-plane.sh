@@ -21,6 +21,7 @@ if [[ "$measure" == 1 ]]; then
   case "$candidate" in
     64cbed03a2b6186f40f5da4373e1b6e1920b8076) controller_schema=certops-adcs-store-controller-v1 ;;
     12f570fdc8fc617c821a422ae0e189f916ba46c2) controller_schema=certops-adcs-store-controller-v2 ;;
+    __TT_PINNED_STORE_CALIBRATION_SOURCE__) controller_schema=certops-adcs-store-controller-v2 ;;
     *) echo 'Controller measurement requires the exact approved source' >&2; exit 1 ;;
   esac
   [[ "$journal_phase" == none ]] || { echo 'Controller measurement refuses journal experiments' >&2; exit 1; }

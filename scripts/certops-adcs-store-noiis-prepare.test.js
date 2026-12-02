@@ -416,6 +416,7 @@ test('protected workflow requires independent proof before any VM path and keeps
 function simulatePreparation(preexistingDeployment, replaceMember = false, {
   recoveryInfra = false, missingFinalReceipt = false, mediaSource = 'b'.repeat(40),
   controllerReceipt = 'valid', controllerFailure = '', controllerOverrides = {},
+  calibrationMode = '',
 } = {}) {
   const temp = fs.mkdtempSync(path.join(fixtureRoot, 'tt-store-prepare-test-'));
   const { receipt, group } = fixture({ receipt: { mediaSourceCommit: mediaSource } });
@@ -428,8 +429,20 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
   const controllerPem = fs.readFileSync(path.resolve(__dirname, '../packages/agent/src/verify/fixtures/selfsigned.crt.pem'), 'utf8');
   const vm = {id:group.id + '/providers/Microsoft.Compute/virtualMachines/windows-agent',
     vmId:memberId,provisioningState:'Succeeded',tags:group.tags};
-  const repoFiles = [files[0], files[1], 'store-noiis-controller-pins.json'];
+  const repoFiles = [files[0], files[1], 'store-noiis-controller-pins.json', 'store-controller-source-review-pins.json'];
   for (const name of repoFiles) fs.copyFileSync(path.join(infra, name), path.join(temp, name));
+  const fixturePins = { ...controllerPins };
+  if (calibrationMode) {
+    const { apiTree, packagesTree } = controllerPins[checkpointSource];
+    fs.writeFileSync(path.join(temp, 'store-controller-source-review-pins.json'), JSON.stringify({
+      selectedCalibrationSource: mediaSource, calibrationSources: { [mediaSource]: { apiTree, packagesTree } },
+    }));
+    if (calibrationMode !== 'source-only') {
+      fixturePins[mediaSource] = { ...controllerPins[checkpointSource],
+        calibrationMediaReceiptSha256: calibrationMode === 'wrong-custody' ? 'a'.repeat(64) : receipt.mediaReceiptSha256 };
+      fs.writeFileSync(path.join(temp, 'store-noiis-controller-pins.json'), JSON.stringify(fixturePins));
+    }
+  }
   for (const stub of ['assert-lab-capacity.ps1','report-error.ps1','login-oidc.ps1']) {
     fs.writeFileSync(path.join(temp, stub), '');
   }
@@ -443,7 +456,8 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
   if (recoveryInfra) {
     fs.writeFileSync(path.join(temp, 'templates.ps1'), 'CERTOPS_STAGE=isolated-template-matrix-published');
     fs.writeFileSync(path.join(temp, 'safety-cases.json'), '{}');
-    fs.writeFileSync(path.join(temp, 'control-plane.sh'), 'CERTOPS_STAGE=private-https-control-plane-running');
+    fs.writeFileSync(path.join(temp, 'control-plane.sh'), 'CERTOPS_STAGE=private-https-control-plane-running' +
+      (calibrationMode ? '\n__TT_PINNED_STORE_CALIBRATION_SOURCE__' : ''));
   }
   fs.writeFileSync(path.join(temp, 'arm-operation.ps1'), String.raw`
     function Invoke-CertOpsArmOperation {
@@ -467,7 +481,10 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
         Add-Content -LiteralPath $env:TT_TRACE -Value 'CERTOPS_STAGE=isolated-template-matrix-published'
         return @{value=@(@{message='CERTOPS_STAGE=isolated-template-matrix-published'})}
       }
-      if($env:TT_INFRA -eq '1' -and $Machine -ceq 'control-plane' -and $Script -ceq 'CERTOPS_STAGE=private-https-control-plane-running'){
+      if($env:TT_INFRA -eq '1' -and $Machine -ceq 'control-plane' -and $Script.StartsWith('CERTOPS_STAGE=private-https-control-plane-running')){
+        $stage = 'CERTOPS_STAGE=private-https-control-plane-running'
+        $expectedScript = if($env:TT_CALIBRATION -eq '1'){$stage + [char]10 + $env:TT_CONTROLLER_SOURCE}else{$stage}
+        if($Script -cne $expectedScript){throw 'Controller script did not materialize the exact trusted source'}
         if($TimeoutSeconds -gt 3600 -or "candidate=$env:TT_CONTROLLER_SOURCE" -cnotin $Parameters){
           throw 'Unexpected control-plane preparation parameters'
         }
@@ -475,10 +492,10 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
           if($Parameters.Count -ne 4 -or 'controller_measure=1' -cnotin $Parameters){throw 'Exact candidate measurement selector missing'}
           Add-Content -LiteralPath $env:TT_TRACE -Value ($Parameters -join ',')
         } elseif($Parameters.Count -ne 3 -or 'controller_measure=1' -cin $Parameters){throw 'Unexpected controller measurement'}
-        Add-Content -LiteralPath $env:TT_TRACE -Value $Script
+        Add-Content -LiteralPath $env:TT_TRACE -Value $stage
         if($env:TT_CONTROLLER_FAILURE){return @{value=@(@{message=$env:TT_CONTROLLER_FAILURE})}}
-        if($env:TT_CONTROLLER_PROOF){return @{value=@(@{message=('CERTOPS_CONTROLLER=' + $env:TT_CONTROLLER_PROOF)},@{message=$Script},@{message=$env:TT_PEM})}}
-        return @{value=@(@{message=$Script},@{message=$env:TT_PEM})}
+        if($env:TT_CONTROLLER_PROOF){return @{value=@(@{message=('CERTOPS_CONTROLLER=' + $env:TT_CONTROLLER_PROOF)},@{message=$stage},@{message=$env:TT_PEM})}}
+        return @{value=@(@{message=$stage},@{message=$env:TT_PEM})}
       }
       if($Script -cnotin @('CERTOPS_STAGE=forest-created-reboot-required','CERTOPS_STAGE=enterprise-ca-service-running',
         'CERTOPS_STAGE=member-joined-reboot-required','CERTOPS_STAGE=store-noiis-clean-member-ready')){
@@ -494,7 +511,7 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
     }
   `);
   const bytes = JSON.stringify(receipt);
-  const pin = controllerPins[mediaSource];
+  const pin = fixturePins[mediaSource];
   const measured = Boolean(pin?.schema && recoveryInfra);
   const controller = measured && controllerReceipt !== 'missing' ? Buffer.from(JSON.stringify({
     schema: pin.schema, sourceCommit: controllerReceipt === 'wrong-source' ? 'e'.repeat(40) : mediaSource,
@@ -537,6 +554,7 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
       TT_DIGEST: sha256(bytes), TT_GROUP: JSON.stringify(group), GITHUB_OUTPUT: output,
       TT_VM: JSON.stringify(vm), TT_REPLACE_VM: String(replaceMember), TT_GUEST: Buffer.from(guest).toString('base64'),
       TT_INFRA: recoveryInfra ? '1' : '0', TT_PEM: controllerPem, TT_MISSING_FINAL: String(missingFinalReceipt),
+      TT_CALIBRATION: calibrationMode ? '1' : '0',
       TT_CONTROLLER_REQUIRED: String(measured),
       TT_CONTROLLER_FAILURE: controllerFailure,
       TT_CONTROLLER_SOURCE: measured ? mediaSource : env.GITHUB_SHA,
@@ -672,6 +690,21 @@ test('checkpoint preparation rejects another packages tree or missing container 
   assert.ok(!missingSelector.trace.includes('deployment group create'));
 });
 
+test('calibration preparation materializes only the final pinned source and custody before controller measurement', () => {
+  const source = '7'.repeat(40);
+  for (const calibrationMode of ['source-only', 'wrong-custody']) {
+    const { result, trace } = simulatePreparation(false, false, { recoveryInfra: true, mediaSource: source, calibrationMode });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /final repository pin and exact media custody/);
+    assert.ok(!trace.includes('deployment group create'));
+  }
+  const { result, report } = simulatePreparation(false, false,
+    { recoveryInfra: true, mediaSource: source, calibrationMode: 'final' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(report.controller.sourceCommit, source);
+  assert.equal(report.agentInstalledByPreparation, false);
+});
+
 test('refuses preparation of the superseded checkpoint before any deployment', () => {
   for (const recoveryInfra of [false, true]) {
     const { result, trace } = simulatePreparation(false, false, { mediaSource: supersededSource, recoveryInfra });
@@ -706,6 +739,14 @@ test('controller selector accepts positional and exact named forms before any se
     assert.ifError(wrongSource.error); assert.notEqual(wrongSource.status, 0);
     assert.match(wrongSource.stderr, /CERTOPS_CONTROLLER_FAILURE=arguments:1/);
   }
+  const selected = '7'.repeat(40);
+  const rendered = prefix.replace('__TT_PINNED_STORE_CALIBRATION_SOURCE__', selected);
+  const selectedResult = spawnSync(bash, ['-s', '--', selected, 'none', '0', '1'], { input: rendered, encoding: 'utf8' });
+  assert.ifError(selectedResult.error);
+  assert.equal(selectedResult.status, 0, selectedResult.stderr);
+  const other = spawnSync(bash, ['-s', '--', '8'.repeat(40), 'none', '0', '1'], { input: rendered, encoding: 'utf8' });
+  assert.ifError(other.error);
+  assert.notEqual(other.status, 0);
   const checkpoint = spawnSync(bash, ['-s', '--', checkpointSource, 'none', '0', '1'], { input: prefix, encoding: 'utf8' });
   assert.ifError(checkpoint.error); assert.equal(checkpoint.status, 0, checkpoint.stderr);
   for (const [phase, ttl] of [

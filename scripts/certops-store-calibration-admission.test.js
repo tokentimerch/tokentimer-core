@@ -1,9 +1,10 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { createHash, generateKeyPairSync, sign } = require("node:crypto");
+const { createHash, createPublicKey, generateKeyPairSync, sign } = require("node:crypto");
 const { test } = require("node:test");
-const { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia } =
+const { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia,
+  storeCalibrationControllerBindingSha256, verifyStoreCalibrationControllerBinding } =
   require("../infra/certops-adcs/store-calibration-admission.cjs");
 const { readContext } = require("../infra/certops-adcs/store-noiis-qualification-inputs.cjs");
 
@@ -29,6 +30,9 @@ const prepared = {
 };
 const collector = { binarySha256: "4".repeat(64), observed: now - 1000 };
 const collectorSubmission = envelope({ schema: "collector" }, collectorKey.privateKey);
+const privateController = Object.freeze({ apiOrigin: "https://10.64.0.6",
+  workspaceId: "11111111-1111-4111-8111-111111111111", nonce: "0".repeat(64),
+  databaseSha256: sha256("original PostgreSQL backend"), issuanceSignerSpkiSha256: sha256("protected issuer fence signer") });
 const makePermit = () => ({
   schema: "certops-adcs-store-calibration-admission-v1", scope: "store-calibration-install-no-issuance",
   reviewedAt: new Date(now).toISOString(), expiresAt: prepared.expiresAt, workflowCommit,
@@ -40,7 +44,7 @@ const makePermit = () => ({
   collectorSubmissionSha256: sha256(Buffer.from(collectorSubmission.receiptBase64, "base64")),
   media: { packageWorkflowCommit: "b".repeat(40), launcherWorkflowCommit: "c".repeat(40),
     archiveSha256: "6".repeat(64), launcherSha256: "7".repeat(64) },
-  apiOrigin: "https://10.64.0.6", workspaceId: "11111111-1111-4111-8111-111111111111",
+  controllerBindingSha256: storeCalibrationControllerBindingSha256(privateController),
   observationRunId: "d".repeat(32), captureId: "e".repeat(32), lossSource: "cng",
   helpers: {
     scmController: { sourceCommit: "f".repeat(40), buildReceiptSha256: "a".repeat(64),
@@ -77,7 +81,27 @@ test("calibration admission refuses an old lease, a read-only reviewer, and a sw
   permit.helpers.scmController.binarySha256 = collector.binarySha256;
   assert.throws(() => verify(permit), /distinct binary/);
   assert.throws(() => verify({ ...makePermit(), lossSource: "ca" }), /retain the original CA/);
-  assert.throws(() => verify({ ...makePermit(), apiOrigin: "https://10.64.0.6/unreviewed" }));
+  assert.throws(() => verify({ ...makePermit(), controllerBindingSha256: "invalid" }));
+});
+
+test("the dispatch carries only the controller commitment and the member rejects mismatched private coordinates", () => {
+  const { nonce, ...expected } = privateController;
+  const permit = verify(makePermit());
+  assert.deepEqual(verifyStoreCalibrationControllerBinding(permit, privateController), expected);
+  const raw = Buffer.from(envelope(permit).receiptBase64, "base64").toString("utf8");
+  for (const [field, value] of Object.entries(privateController)) {
+    assert.ok(!raw.includes(value));
+    assert.throws(() => verify({ ...permit, [field]: value }));
+  }
+  for (const change of [{ apiOrigin: "https://10.64.0.7" },
+    { workspaceId: "22222222-2222-4222-8222-222222222222" }, { nonce: "1".repeat(64) },
+    { databaseSha256: sha256("different PostgreSQL backend") }, { issuanceSignerSpkiSha256: sha256("different issuer fence signer") }]) {
+    assert.throws(() => verifyStoreCalibrationControllerBinding(permit, { ...privateController, ...change }),
+      /do not match the signed calibration admission/);
+  }
+  assert.throws(() => verifyStoreCalibrationControllerBinding(permit, {
+    ...privateController, apiOrigin: privateController.apiOrigin + "/path",
+  }), /bare HTTPS controller origin/);
 });
 
 test("the standard receiver still refuses the measurement-only scope and read-only reviews cannot authorize transfer", () => {
@@ -97,28 +121,86 @@ test("the standard receiver still refuses the measurement-only scope and read-on
   assert.equal(readContext(bundle, receiver, "calibration-transfer").mediaSource, prepared.mediaSource);
 });
 
-test("the issuance fence refuses a live workspace, queued work and a pause transition", async () => {
-  const { createStoreCalibrationIssuanceCheck } = require("../infra/certops-adcs/store-calibration-issuance-check.cjs");
-  const workspaceId = makePermit().workspaceId;
+test("the authenticated issuance fence refuses another backend, replay, live workspace, queued work and pause transitions", async () => {
+  const { createStoreCalibrationIssuanceSource, createStoreCalibrationIssuanceCheck, storeCalibrationDatabaseSha256 } =
+    require("../infra/certops-adcs/store-calibration-issuance-check.cjs");
+  const { workspaceId } = privateController;
   const binding = { archiveSha256: "a".repeat(64), collectorSha256: "b".repeat(64), preparationSha256: "c".repeat(64),
-    observationRunId: "d".repeat(32), captureId: "e".repeat(32), expiresUnixMs: now + 3600000 };
-  let row = { read_only: true, certops_paused: true, no_jobs: true, no_enrollments: true, revision: "3" };
+    observationRunId: "d".repeat(32), captureId: "e".repeat(32), expiresUnixMs: Date.now() + 60000 };
+  const backend = { backend_database: "original", backend_address: "10.1.0.5", backend_port: 5432, backend_started: "1760000000000000" };
+  const databaseSha256 = storeCalibrationDatabaseSha256(backend);
+  const defaults = { ...backend, read_only: true, certops_paused: true, no_jobs: true, no_enrollments: true, revision: "3" };
+  let row = defaults;
   const signal = new AbortController().signal;
   const readOnlyPool = {
     async query(sql, args) {
+      assert.match(sql, /pg_postmaster_start_time/);
       assert.match(sql, /certops_distribution_authorization_revision/);
       assert.deepEqual(args, [workspaceId]);
       return { rows: [row] };
     },
   };
-  const fence = createStoreCalibrationIssuanceCheck({ workspaceId, binding, readOnlyPool });
-  assert.throws(() => fence.verifyIssuanceDisabled({ phase: "before", binding, signal }), /before installation/);
-  await fence.beforeInstall({ signal });
-  await fence.verifyIssuanceDisabled({ phase: "before", binding, signal });
-  for (const change of [{ read_only: false }, { certops_paused: false }, { no_jobs: false }, { no_enrollments: false }, { revision: "5" }]) {
-    row = { read_only: true, certops_paused: true, no_jobs: true, no_enrollments: true, revision: "3", ...change };
-    await assert.rejects(fence.verifyIssuanceDisabled({ phase: "after", binding, signal }));
+  const controller = role();
+  const issuanceSignerSpkiSha256 = sha256(createPublicKey(controller.pem).export({ format: "der", type: "spki" }));
+  const readRealEvidence = createStoreCalibrationIssuanceSource({ workspaceId, binding, databaseSha256,
+    readOnlyPool, signEvidence: bytes => sign(null, bytes, controller.privateKey) });
+  let previous;
+  let replay = false;
+  let corrupt = false;
+  async function readEvidence(request, options) {
+    if (replay) return previous;
+    previous = await readRealEvidence(request, options);
+    return corrupt ? { ...previous, signatureBase64: Buffer.alloc(64).toString("base64") } : previous;
   }
+  const options = { workspaceId, binding, databaseSha256, issuanceSignerSpkiSha256, issuancePublicKey: controller.pem, readEvidence };
+  assert.throws(() => createStoreCalibrationIssuanceCheck({ ...options, issuancePublicKey: native.pem }), /differs from the admitted key/);
+  const fence = createStoreCalibrationIssuanceCheck(options);
+  function sample(phase) { return fence.verifyIssuanceDisabled({ phase, binding, signal }); }
+  assert.throws(() => sample("before"), /before installation/);
+  assert.equal(await fence.beforeInstall({ signal }), true);
+  assert.equal(await sample("before"), true);
+  replay = true;
+  await assert.rejects(sample("after"), /original challenge/);
+  replay = false;
+  corrupt = true;
+  await assert.rejects(sample("after"), /Untrusted/);
+  corrupt = false;
+  row = { ...defaults, backend_started: "1760000000100000" };
+  await assert.rejects(sample("after"), /differs from the approved controller backend/);
+  for (const change of [{ read_only: false }, { certops_paused: false }, { no_jobs: false }, { no_enrollments: false }, { revision: "5" }]) {
+    row = { ...defaults, ...change };
+    await assert.rejects(sample("after"));
+  }
+});
+
+test("installation requires a finite supervisor and waits for verified rollback when its lease is revoked", async () => {
+  const { prepareStoreCalibrationInstallation } = require("../infra/certops-adcs/store-calibration-member.cjs");
+  const cancellation = new AbortController();
+  const binding = { expiresUnixMs: Date.now() + 60000 };
+  const request = { command: "fixture", args: ["private fixture identifier"], binding, signal: cancellation.signal };
+  await assert.rejects(prepareStoreCalibrationInstallation(undefined, request), /admitted bounded/);
+  let began = false;
+  let restored = false;
+  const supervisor = {
+    async prepareWithinLease(original, { signal }) {
+      assert.equal(original.binding, binding);
+      assert.equal(signal.aborted, false);
+      began = true;
+      cancellation.abort(new Error("fixture lease revoked"));
+      throw new Error(original.args[0]);
+    },
+    async cancelAndVerifyRollback(original) {
+      assert.equal(original.binding, binding);
+      await Promise.resolve();
+      restored = true;
+    },
+  };
+  await assert.rejects(prepareStoreCalibrationInstallation(supervisor, request),
+    { message: "The protected Store preparation failed and the supervisor verified rollback" });
+  assert.equal(began, true);
+  assert.equal(restored, true);
+  const expired = { ...request, binding: { expiresUnixMs: Date.now() - 1 }, signal: new AbortController().signal };
+  await assert.rejects(prepareStoreCalibrationInstallation(supervisor, expired), /installation lease elapsed/);
 });
 
 test("the reviewed receiver gives the transfer inputs the intended isolated trust and environment", () => {

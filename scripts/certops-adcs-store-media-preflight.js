@@ -99,6 +99,33 @@ function parseApprovedReceipt(raw, receiptSha256, now) {
   return { ...receipt, packageWorkflowCommit, launcherWorkflowCommit };
 }
 
+// The receiver's public dispatch accepts only a pinned custody record with
+// the known scalar metadata. Preserve the approved original bytes and reject
+// duplicate keys or alternate JSON encodings that could hide extra content.
+function publicCalibrationCustodyBase64(raw, receiptSha256, now = Date.now()) {
+  try {
+    parseApprovedReceipt(raw, receiptSha256, now);
+    const document = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+    const receipt = JSON.parse(document);
+    const allowed = new Set(["channel", "sourceCommit", "policySha256", "issuerSha256",
+      "packagePublisherLeafSha256", "launcherPublisherLeafSha256", "packageOfflinePublisherNotAfterUtc",
+      ...(Object.hasOwn(receipt, "workflowCommit") ? ["workflowCommit"] : ["packageWorkflowCommit", "launcherWorkflowCommit"])]);
+    for (const type of ["package", "launcher"]) {
+      for (const field of ["Run", "Attempt", "ArtifactId", "ArtifactDigest", "Sha256", "ReceiptSha256"]) {
+        allowed.add(type + field);
+      }
+    }
+    const fields = Object.keys(receipt);
+    assert.ok(fields.length === allowed.size && fields.every(field => allowed.has(field)));
+    const withoutWhitespace = document.replace(/"(?:\\.|[^"\\])*"|[ \r\n\t]+/g,
+      token => token.startsWith('"') ? token : "");
+    assert.equal(withoutWhitespace, JSON.stringify(receipt));
+    return raw.toString("base64");
+  } catch {
+    throw new Error("The approved custody receipt is unsafe for public calibration dispatch");
+  }
+}
+
 function verifyMediaPreflight(raw, {
   receiptSha256, expectedSource, expectedWorkflow: expectedPackageWorkflow,
   expectedLauncherWorkflow = expectedPackageWorkflow, read, now = Date.now(),
@@ -218,6 +245,12 @@ function readGitHubMetadata(apiPath, invoke = execFileSync) {
 }
 
 function main(args) {
+  if (args[0] === "--public-calibration-custody") {
+    assert.equal(args.length, 3, "Expected --public-calibration-custody <receipt> <approved-sha256>");
+    const { bytes } = measureRegularFile(args[1], RECEIPT_LIMIT, true);
+    process.stdout.write(publicCalibrationCustodyBase64(bytes, args[2]) + "\n");
+    return;
+  }
   if (args[0] === "--staged") {
     assert.equal(args.length, 7,
       "Expected --staged <custody-receipt> <approved-receipt-sha256> <package-receipt> <launcher-receipt> <package-stage> <launcher-exe>");
@@ -241,4 +274,4 @@ if (require.main === module) {
   try { main(process.argv.slice(2)); }
   catch (error) { process.stderr.write("Named Store media preflight refused: " + error.message.split("\n")[0] + "\n"); process.exitCode = 1; }
 }
-module.exports = { PROTECTED_PACKAGE, readGitHubMetadata, verifyMediaPreflight, verifyStagedMedia };
+module.exports = { PROTECTED_PACKAGE, readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight, verifyStagedMedia };
