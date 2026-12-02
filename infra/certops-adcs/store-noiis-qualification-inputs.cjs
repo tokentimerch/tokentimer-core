@@ -3,9 +3,10 @@
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const artifactZip = require("../../scripts/certops-artifact-zip.cjs");
-const { controllerPin } = require("./store-noiis-controller-source.cjs");
+const { controllerPin, requireCalibrationMediaPin, HISTORICAL_COLLECTOR_SOURCE } = require("./store-noiis-controller-source.cjs");
 const { verifyNativeReview } = require("./store-native-proof-review.cjs");
-const { verifyCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive } = require("./store-collector-review.cjs");
+const { verifyCollectorSubmission, verifyCalibrationCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive } =
+  require("./store-collector-review.cjs");
 const { verifyCollectorCalibration, verifyCollectorTrialReview } = require("./store-collector-native-review.cjs");
 const { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia } = require("./store-calibration-admission.cjs");
 const { readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight } = require("../../scripts/certops-adcs-store-media-preflight.js");
@@ -60,7 +61,14 @@ function readContext(env, workflow = WORKFLOW, mode = "standard") {
   assert.match(context.custodyDigest, DIGEST);
   assert.notEqual(context.runId, env.GITHUB_RUN_ID);
   assert.notEqual(context.registrationId, context.preparationId);
-  if (controllerPin(context.mediaSource)?.preparationOnly) {
+  const pin = controllerPin(context.mediaSource);
+  if (calibration && context.mediaSource !== HISTORICAL_COLLECTOR_SOURCE) {
+    requireCalibrationMediaPin(context.mediaSource, context.custodyDigest);
+  }
+  if (pin?.calibrationMediaReceiptSha256 !== undefined) {
+    assert.ok(calibration, "Pinned calibration media requires the protected calibration receiver");
+  }
+  if (pin?.preparationOnly) {
     assert.ok(workflow === WORKFLOW || calibration, "Controller measurement-only media cannot prepare a receiver");
     assert.ok(!env.STORE_NATIVE_REVIEW_RECEIPT && !env.STORE_NATIVE_REVIEW_SIGNATURE,
       "Controller measurement-only media cannot verify native evidence");
@@ -289,7 +297,8 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "stan
     assert.ok(trials === undefined || calibration !== undefined, "Trial review requires a collector calibration");
     const collectorPublicKey = env.STORE_COLLECTOR_REVIEW_PUBLIC_KEY;
     const nativePublicKey = env.STORE_NATIVE_REVIEW_PUBLIC_KEY;
-    const collector = verifyCollectorSubmission({ ...submission, prepared, publicKey: collectorPublicKey });
+    const verifySubmission = transfer ? verifyCalibrationCollectorSubmission : verifyCollectorSubmission;
+    const collector = verifySubmission({ ...submission, prepared, publicKey: collectorPublicKey });
     const [artifact, run] = await Promise.all([
       read("/actions/artifacts/" + collector.artifactId),
       read(`/actions/runs/${collector.runId}/attempts/${collector.runAttempt}`),

@@ -52,6 +52,7 @@ $storeGuestReceipt = $null
 $storeControllerTlsSha256 = $null
 $storeController = $null
 $storeControllerPin = $null
+$storeCalibrationControllerSource = $null
 $storeDeploymentScope = @()
 if($StoreNoIisPrepare -eq '1'){
   if($Hours -ne 4 -or $WindowsVersion -ne '2022' -or $Language -ne 'en-US' -or
@@ -67,6 +68,20 @@ if($StoreNoIisPrepare -eq '1'){
   $storeControllerPin = $controllerPins[$storeRegistration.mediaSourceCommit]
   if($storeControllerPin -and $storeControllerPin['preparationRejected']){
     throw 'Superseded checkpoint source is not admitted for Store preparation'
+  }
+  $sourcePolicy = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'store-controller-source-review-pins.json') -Raw | ConvertFrom-Json -AsHashtable
+  $calibrationPin = $sourcePolicy.calibrationSources[$storeRegistration.mediaSourceCommit]
+  $hasFinalPin = $storeControllerPin -and $storeControllerPin.Contains('calibrationMediaReceiptSha256')
+  if($calibrationPin -or $hasFinalPin){
+    if(!$calibrationPin -or !$hasFinalPin -or $storeControllerPin.schema -cne 'certops-adcs-store-controller-v2' -or
+      $storeControllerPin.preparationOnly -isnot [bool] -or !$storeControllerPin.preparationOnly -or
+      $storeControllerPin.calibrationMediaReceiptSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+      $storeControllerPin.calibrationMediaReceiptSha256 -cne $storeRegistration.mediaReceiptSha256 -or
+      $storeControllerPin.apiTree -cne $calibrationPin.apiTree -or $storeControllerPin.packagesTree -cne $calibrationPin.packagesTree){
+      throw 'Calibration controller requires its final repository pin and exact media custody'
+    }
+    $storeCalibrationControllerSource = $storeRegistration.mediaSourceCommit
+    if($storeCalibrationControllerSource -cnotmatch '^[a-f0-9]{40}$'){throw 'Invalid pinned calibration controller source'}
   }
   if($storeControllerPin -and $StoreRecoveryInfrastructure -ne '1'){
     throw 'Exact candidate requires recovery infrastructure for controller measurement'
@@ -204,7 +219,16 @@ function Start-ControlPlane() {
   $controllerSource=if($measureController){$storeRegistration.mediaSourceCommit}else{$candidateSha}
   $parameters=@("candidate=$controllerSource","journal_phase=$JournalPhaseExperiment","adcs_ttl24h=$AdcsTtl24hPrepare")
   if($measureController){$parameters+='controller_measure=1'}
-  $response=Invoke-CertOpsVmRunCommand -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup -Machine control-plane -Script ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'control-plane.sh'))) -Parameters $parameters -TimeoutSeconds $timeout -RefreshAuthentication ${function:Refresh-LabAuthentication}
+  $controllerScript = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'control-plane.sh'))
+  if($storeCalibrationControllerSource){
+    $marker = '__TT_PINNED_STORE_CALIBRATION_SOURCE__'
+    if(!$measureController -or $controllerSource -cne $storeCalibrationControllerSource -or
+      [regex]::Matches($controllerScript, [regex]::Escape($marker)).Count -ne 1){
+      throw 'Approved calibration controller script binding is missing or ambiguous'
+    }
+    $controllerScript = $controllerScript.Replace($marker, $storeCalibrationControllerSource)
+  }
+  $response=Invoke-CertOpsVmRunCommand -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup -Machine control-plane -Script $controllerScript -Parameters $parameters -TimeoutSeconds $timeout -RefreshAuthentication ${function:Refresh-LabAuthentication}
   $message = ($response.value | ForEach-Object message) -join "`n"
   if (-not $message.Contains('CERTOPS_STAGE=private-https-control-plane-running')) {
     if($measureController){
