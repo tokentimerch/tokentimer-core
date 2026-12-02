@@ -170,6 +170,7 @@ func main() {
 	defer stop()
 	bootstrapToken := os.Getenv("TOKENTIMER_AGENT_BOOTSTRAP_TOKEN")
 	var leaseOpen func() bool
+	var freshSlot *verified.StoreFreshPreparationSlot
 	if leaseBuild {
 		if !leaseRequested {
 			fmt.Fprintln(os.Stderr, "the original Store preparation lease is required")
@@ -188,6 +189,12 @@ func main() {
 		defer closeControl()
 		leaseOpen = checkControl
 		ctx = lease
+		freshSlot, err = verified.HoldStoreFreshPreparationSlot(ctx)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Store fresh slot refused:", err)
+			os.Exit(1)
+		}
+		defer freshSlot.Close()
 	}
 	cms, err := bounded(*manifestPath, 8<<20)
 	if err != nil {
@@ -212,7 +219,23 @@ func main() {
 		fmt.Fprintln(os.Stderr, "the original Store preparation lease ended")
 		os.Exit(1)
 	}
+	if freshSlot != nil {
+		if err := freshSlot.RecheckAbsence(ctx); err != nil {
+			fmt.Fprintln(os.Stderr, "Store slot changed before invocation:", err)
+			os.Exit(1)
+		}
+	}
 	result, err := verified.RunCandidate(ctx, candidate, flag.Args(), bootstrapToken)
+	if freshSlot != nil && (err != nil || result.InstallerErr != nil || ctx.Err() != nil || !leaseOpen()) {
+		readback, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		readErr := freshSlot.RecheckAbsence(readback)
+		cancel()
+		if readErr != nil {
+			fmt.Fprintln(os.Stderr, "Store slot readback requires reconciliation:", readErr)
+		} else {
+			fmt.Fprintln(os.Stderr, "Store slot absence observed; installer actors and protected staging still require reconciliation.")
+		}
+	}
 	if result.CleanupPending {
 		fmt.Fprintln(os.Stderr, "Protected staging retained; operator reconciliation is required.")
 	}
