@@ -1,8 +1,10 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const { addAbortListener } = require("node:events");
-const { beforeAbort } = require("./store-collector-checkpoint-relay.cjs");
+const { beforeAbort, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
+const { readReviewKey } = require("./store-native-proof-review.cjs");
 
 const HASH = /^[a-f0-9]{64}$/;
 const ID = /^[a-f0-9]{32}$/;
@@ -11,6 +13,8 @@ const MAX_FRAME = 24576;
 const MAX_RECORDS = 256;
 const INVALIDATING_EVENTS = new Set([1100, 1101, 1102, 1104, 1108, 4719, 4875, 4878, 4879,
   4880, 4881, 4882, 4884, 4885, 4891, 4892, 4896]);
+const REQUEST_EVENTS = new Set([4868, 4869, 4886, 4887, 4888, 4889]);
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
 // Wire protocol of the original Windows CA audit cut process. The launcher
 // establishes that process's role and media. The Windows process measures the
@@ -144,4 +148,62 @@ function openStoreCaAuditCutProcess({ child, binding, signal }) {
     close: () => stop(new Error("Original CA audit process closed")) });
 }
 
-module.exports = { openStoreCaAuditCutProcess };
+// Keeps the CA observation slot live in the paused, empty calibration. The
+// CA audit reader measures continuity in the delivered Security log. Issuance
+// uniqueness uses a separate request and certificate comparison.
+function openStoreCalibrationCaReader({ child, auditBinding, binding, signal, publicKey, signCut }) {
+  binding = normalizeBinding(binding);
+  assert.equal(typeof signCut, "function");
+  readReviewKey(publicKey);
+  const audit = openStoreCaAuditCutProcess({ child, binding: auditBinding, signal });
+  const { lifetimeId } = auditBinding;
+  const baselineSha256 = sha256(JSON.stringify({ scope: "controlled-store-calibration-ca-v1", binding, auditBinding }));
+  let pending;
+  let sequence = 0;
+
+  return Object.freeze({
+    lifetimeId, baselineSha256, signal: audit.signal, key: publicKey, ready: audit.ready, close: audit.close,
+    async read(request, { signal: attempt }) {
+      try {
+        assert.equal(pending, undefined, "Previous controlled CA cut was not verified");
+        assert.deepEqual(request.binding, binding);
+        assert.equal(request.source, "ca");
+        assert.equal(request.lifetimeId, lifetimeId);
+        assert.equal(request.sequence, sequence + 1);
+        assert.match(request.previousSha256, HASH);
+        if (sequence === 0) assert.equal(request.previousSha256, baselineSha256);
+        const active = AbortSignal.any([audit.signal, attempt]);
+        const { bytes } = await audit.read({ nonce: request.challenge, signal: active });
+        const observed = JSON.parse(bytes.toString("utf8"));
+        assert.ok(observed.records.every(record => !REQUEST_EVENTS.has(record.eventId)),
+          "Observed a CA request during the no-issuance calibration");
+        const evidenceSha256 = sha256(bytes);
+        const receipt = Buffer.from(JSON.stringify({ schema: "certops-adcs-store-source-cut-v1", ...request,
+          evidenceSha256, lostRecords: 0 }));
+        const signature = await beforeAbort(active, () => signCut(Buffer.from(receipt), { signal: active }));
+        assert.ok(Buffer.isBuffer(signature) && signature.length === 64);
+        active.throwIfAborted();
+        pending = { request, evidenceSha256 };
+        return { bytes, review: { receiptBase64: receipt.toString("base64"), signatureBase64: signature.toString("base64") } };
+      } catch (error) {
+        audit.close();
+        throw error;
+      }
+    },
+    verifyEvidence(bytes, request, { signal: attempt }) {
+      try {
+        AbortSignal.any([audit.signal, attempt]).throwIfAborted();
+        assert.deepEqual(request, pending?.request);
+        assert.equal(sha256(bytes), pending.evidenceSha256, "CA audit bytes changed between capture and verification");
+        sequence++;
+        pending = undefined;
+        return true;
+      } catch (error) {
+        audit.close();
+        throw error;
+      }
+    },
+  });
+}
+
+module.exports = { openStoreCaAuditCutProcess, openStoreCalibrationCaReader };

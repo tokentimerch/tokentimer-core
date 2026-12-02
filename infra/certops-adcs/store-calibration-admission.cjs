@@ -12,6 +12,8 @@ const DIGEST = /^[a-f0-9]{64}$/;
 const RUN = /^[a-f0-9]{32}$/;
 const GUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const LEASE_MS = 4 * 60 * 60 * 1000;
+const CORE_REPOSITORY_ID = "1198826052";
+const CORE_API = "https://api.github.com/repos/tokentimerch/tokentimer-core";
 const sha256 = value => createHash("sha256").update(value).digest("hex");
 
 function exact(value, names) {
@@ -25,6 +27,19 @@ function admissionEnvelope(value) {
   const signed = JSON.parse(value);
   exact(signed, ["receiptBase64", "signatureBase64"]);
   return signed;
+}
+
+function readCalibrationTransfer(value, controlled) {
+  assert.ok(typeof value === "string" && value.length <= 48000, "Calibration transfer bundle exceeds input limit");
+  const bundle = JSON.parse(value);
+  exact(bundle, ["admission", "collectorSubmission", "custodyReceiptBase64"]);
+  const admission = controlled ? bundle.admission : admissionEnvelope(JSON.stringify(bundle.admission));
+  const collectorSubmission = admissionEnvelope(JSON.stringify(bundle.collectorSubmission));
+  assert.ok(typeof bundle.custodyReceiptBase64 === "string");
+  const custodyReceipt = Buffer.from(bundle.custodyReceiptBase64, "base64");
+  assert.ok(custodyReceipt.length > 0 && custodyReceipt.toString("base64") === bundle.custodyReceiptBase64,
+    "Invalid custody receipt encoding");
+  return { admission, collectorSubmission, custodyReceipt };
 }
 
 // This signature authorizes the calibration-specific transfer and member
@@ -85,9 +100,9 @@ function verifyCalibrationRequest(permit, schema, { prepared, collector, collect
   return permit;
 }
 
-// This scope is granted only inside the protected GitHub receiver job. The
-// manifest is a reviewed request, not a portable admission credential.
-async function verifyProtectedCalibrationApproval({ manifest, digest, runId, attempt, repoId, workflowCommit }, read) {
+// The manifest is a reviewed request. The member checks the protected run
+// again before it can use the same bytes for installation.
+async function verifyCalibrationApproval({ manifest, digest, runId, attempt, repoId, workflowCommit }, read, completed) {
   assert.match(digest, DIGEST);
   assert.equal(sha256(manifest), digest, "Controlled calibration manifest bytes changed");
   assert.match(runId, /^[1-9][0-9]{0,15}$/);
@@ -104,7 +119,12 @@ async function verifyProtectedCalibrationApproval({ manifest, digest, runId, att
   assert.equal(run.event, "workflow_dispatch");
   assert.equal(run.head_branch, "main");
   assert.equal(run.head_sha, workflowCommit);
-  assert.equal(run.status, "in_progress");
+  if (completed) {
+    assert.equal(run.status, "completed", "Protected calibration receiver has not finished");
+    assert.equal(run.conclusion, "success", "Protected calibration receiver did not succeed");
+  } else {
+    assert.equal(run.status, "in_progress");
+  }
   assert.equal(run.display_title, "Store receiver / calibration " + digest);
   assert.ok(Array.isArray(approvals));
   const reviewer = approvals.filter(review => review.environments.some(environment => environment.name === "certops-adcs-lab"));
@@ -112,6 +132,28 @@ async function verifyProtectedCalibrationApproval({ manifest, digest, runId, att
   assert.equal(reviewer[0].state, "approved");
   assert.equal(reviewer[0].user.login, "tokentimerch");
   return Object.freeze({ runId, attempt, reviewer: "tokentimerch", manifestSha256: digest });
+}
+
+function verifyProtectedCalibrationApproval(binding, read) {
+  return verifyCalibrationApproval(binding, read, false);
+}
+
+async function readPublicReceiverMetadata(route, signal) {
+  const response = await fetch(CORE_API + route, {
+    headers: { Accept: "application/vnd.github+json" }, redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+  });
+  assert.ok(response.ok, "Protected receiver approval could not be reread from GitHub");
+  return response.json();
+}
+
+async function verifyCompletedCalibrationTransfer({ manifest, digest, runId, workflowCommit, signal },
+  read = readPublicReceiverMetadata) {
+  signal.throwIfAborted();
+  const transfer = readCalibrationTransfer(manifest, true);
+  const approval = await verifyCalibrationApproval({ manifest, digest, runId, workflowCommit,
+    attempt: "1", repoId: CORE_REPOSITORY_ID }, route => read(route, signal), true);
+  return { ...transfer, approval };
 }
 
 function verifyControlledCalibrationRequest(permit, binding) {
@@ -135,7 +177,7 @@ function storeCalibrationControllerBindingSha256(binding) {
 
 function verifyStoreCalibrationControllerBinding(permit, binding) {
   assert.equal(storeCalibrationControllerBindingSha256(binding), permit.controllerBindingSha256,
-    "Controller coordinates do not match the signed calibration admission");
+    "Controller coordinates do not match the approved calibration request");
   const { apiOrigin, workspaceId, databaseSha256, issuanceSignerSpkiSha256 } = binding;
   return Object.freeze({ apiOrigin, workspaceId, databaseSha256, issuanceSignerSpkiSha256 });
 }
@@ -152,5 +194,5 @@ function verifyStoreCalibrationMedia(permit, media) {
 }
 
 module.exports = { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia,
-  verifyProtectedCalibrationApproval, verifyControlledCalibrationRequest,
+  verifyProtectedCalibrationApproval, verifyControlledCalibrationRequest, verifyCompletedCalibrationTransfer, readCalibrationTransfer,
   storeCalibrationControllerBindingSha256, verifyStoreCalibrationControllerBinding };

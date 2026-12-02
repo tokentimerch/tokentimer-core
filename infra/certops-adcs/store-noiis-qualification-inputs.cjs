@@ -8,7 +8,7 @@ const { verifyNativeReview } = require("./store-native-proof-review.cjs");
 const { verifyCollectorSubmission, verifyCalibrationCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive } =
   require("./store-collector-review.cjs");
 const { verifyCollectorCalibration, verifyCollectorTrialReview } = require("./store-collector-native-review.cjs");
-const { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia,
+const { verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia, readCalibrationTransfer,
   verifyProtectedCalibrationApproval, verifyControlledCalibrationRequest } = require("./store-calibration-admission.cjs");
 const { readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight } = require("../../scripts/certops-adcs-store-media-preflight.js");
 
@@ -246,19 +246,6 @@ function verifyReceipts(registration, readiness, context, now) {
     ...(recoveryInfra && { controllerTlsCertificateSha256: prepared.controllerTlsCertificateSha256 }),
     ...(controller && { controller }),
   };
-}
-
-function readCalibrationTransfer(value, controlled) {
-  assert.ok(typeof value === "string" && value.length <= 48000, "Calibration transfer bundle exceeds input limit");
-  const bundle = JSON.parse(value);
-  assert.deepEqual(Object.keys(bundle).sort(), ["admission", "collectorSubmission", "custodyReceiptBase64"]);
-  const admission = controlled ? bundle.admission : admissionEnvelope(JSON.stringify(bundle.admission));
-  const collectorSubmission = admissionEnvelope(JSON.stringify(bundle.collectorSubmission));
-  assert.ok(typeof bundle.custodyReceiptBase64 === "string");
-  const custodyReceipt = Buffer.from(bundle.custodyReceiptBase64, "base64");
-  assert.ok(custodyReceipt.length > 0 && custodyReceipt.length <= REPORT_LIMIT
-    && custodyReceipt.toString("base64") === bundle.custodyReceiptBase64, "Invalid custody receipt encoding");
-  return { admission, collectorSubmission, custodyReceipt };
 }
 
 function readCollectorReview(env, transfer, calibrationReadback) {
