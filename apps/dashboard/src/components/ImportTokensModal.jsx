@@ -1315,7 +1315,7 @@ function ImportTokensModalContent({
     invalidateIntegrationImport();
   }, [
     isOpen,
-    source,
+    selectedSource,
     workspaceId,
     autoSyncManageMode,
     invalidateIntegrationImport,
@@ -1790,7 +1790,7 @@ function ImportTokensModalContent({
   const scanContext = JSON.stringify([
     isOpen,
     workspaceId,
-    source,
+    selectedSource,
     integrationSubTab,
     autoSyncConfig?.id,
     requestedAutoSyncConfig,
@@ -2178,7 +2178,7 @@ function ImportTokensModalContent({
     setBulkSection('');
     setBulkContactGroupIds([]);
     setIntegrationSelectedCount(0);
-  }, [source]);
+  }, [selectedSource]);
 
   // Note: We no longer pre-fill bulkSection with generic integration names
   // This allows tokens to keep their granular source-based sections
@@ -3576,12 +3576,13 @@ function ImportTokensModalContent({
 
               {source === 'vault' && !autoSyncManageMode ? (
                 <ImportVaultForm
+                  key={selectedSource}
                   isOpenBao={isOpenBao}
                   hideDocs={hideDocs}
                   errorContent={!autoSyncManageMode ? renderErrorAlert() : null}
                   ref={vaultFormRef}
                   initialScanParams={
-                    restoredScanParamsFor === 'vault'
+                    !isOpenBao && restoredScanParamsFor === 'vault'
                       ? restoredScanParams
                       : null
                   }

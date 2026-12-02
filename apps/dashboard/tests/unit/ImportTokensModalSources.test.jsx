@@ -15,6 +15,7 @@ const {
   apiGetMock,
   apiDeleteMock,
   listVaultMounts,
+  scanVault,
   gitlabFormProps,
   githubFormProps,
   wsCtx,
@@ -22,6 +23,7 @@ const {
   apiGetMock: vi.fn(),
   apiDeleteMock: vi.fn(),
   listVaultMounts: vi.fn().mockResolvedValue([]),
+  scanVault: vi.fn(),
   gitlabFormProps: [],
   githubFormProps: [],
   wsCtx: { id: 'ws-1' },
@@ -59,7 +61,7 @@ vi.mock('../../src/utils/apiClient', () => ({
       integrationScansRemaining: null,
     }),
   },
-  vaultAPI: { listMounts: listVaultMounts },
+  vaultAPI: { listMounts: listVaultMounts, scan: scanVault },
   azureADAPI: { scan: vi.fn() },
   integrationAPI: {
     checkDuplicates: vi
@@ -72,7 +74,12 @@ vi.mock('../../src/utils/apiClient', () => ({
 }));
 
 vi.mock('../../src/components/IntegrationImportTable', () => ({
-  default: () => <div>import-table</div>,
+  default: ({ onToggleRow }) => (
+    <div>
+      import-table
+      <button onClick={() => onToggleRow(0)}>Select first item</button>
+    </div>
+  ),
 }));
 vi.mock('../../src/components/BulkIntegrationAssignment', () => ({
   default: () => <div>bulk-assignment</div>,
@@ -179,6 +186,7 @@ const pressed = name =>
 describe('ImportTokensModal source options', () => {
   beforeEach(() => {
     cleanup();
+    localStorage.clear();
     vi.clearAllMocks();
     apiGetMock.mockResolvedValue({ data: { items: [] } });
   });
@@ -254,6 +262,65 @@ describe('ImportTokensModal source options', () => {
       })
     );
   });
+
+  it.each([
+    ['vault', 'Vault', 'openbao', 'OpenBao'],
+    ['openbao', 'OpenBao', 'vault', 'HashiCorp Vault'],
+  ])(
+    'clears the scan when leaving the %s entry',
+    async (from, fromLabel, to, toLabel) => {
+      localStorage.setItem(
+        `tt_${to}_address`,
+        'https://remembered.example.test'
+      );
+      scanVault.mockResolvedValueOnce({
+        items: [
+          { name: 'Scoped credential', type: 'other', category: 'general' },
+        ],
+        summary: [],
+        scan_id: 'first-scan',
+      });
+
+      renderPlain({ initialSource: from });
+      fireEvent.change(
+        screen.getByPlaceholderText(`https://${from}.your-org.com`),
+        {
+          target: { value: 'https://first.example.test' },
+        }
+      );
+      fireEvent.change(
+        screen.getByPlaceholderText(`Paste ${fromLabel} token`),
+        {
+          target: { value: 'first-token' },
+        }
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Scan', exact: true })
+      );
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Select first item' })
+      );
+      const importButton = () =>
+        screen.getByRole('button', { name: 'Import selected' });
+      await waitFor(() => expect(importButton()).toBeEnabled());
+
+      fireEvent.click(
+        screen.getByRole('button', { name: toLabel, exact: true })
+      );
+      expect(
+        screen.getByPlaceholderText(`https://${to}.your-org.com`)
+      ).toHaveValue('https://remembered.example.test');
+      expect(
+        screen.getByPlaceholderText(
+          `Paste ${to === 'vault' ? 'Vault' : toLabel} token`
+        )
+      ).toHaveValue('');
+      expect(
+        screen.queryByRole('button', { name: 'Select first item' })
+      ).toBeNull();
+      expect(importButton()).toBeDisabled();
+    }
+  );
 
   it('hides OpenBao when the Vault provider is excluded', () => {
     renderPlain({ initialSource: 'openbao', hiddenSources: ['vault'] });

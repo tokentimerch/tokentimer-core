@@ -152,11 +152,12 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
 ) {
   const maxItemsPerMount = 1000;
   const providerLabel = isOpenBao ? 'OpenBao' : 'Vault';
+  const storagePrefix = isOpenBao ? 'tt_openbao' : 'tt_vault';
 
   // Vault integration state
   const [vaultAddress, setVaultAddress] = React.useState(() => {
     try {
-      return localStorage.getItem('tt_vault_address') || '';
+      return localStorage.getItem(`${storagePrefix}_address`) || '';
     } catch (_) {
       return '';
     }
@@ -169,7 +170,10 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   const [vaultNamespace, setVaultNamespace] = React.useState('');
   const [includeKV, setIncludeKV] = React.useState(() => {
     try {
-      return (localStorage.getItem('tt_vault_include_kv') || 'true') === 'true';
+      return (
+        (localStorage.getItem(`${storagePrefix}_include_kv`) || 'true') ===
+        'true'
+      );
     } catch (_) {
       return true;
     }
@@ -177,7 +181,8 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   const [includePKI, setIncludePKI] = React.useState(() => {
     try {
       return (
-        (localStorage.getItem('tt_vault_include_pki') || 'true') === 'true'
+        (localStorage.getItem(`${storagePrefix}_include_pki`) || 'true') ===
+        'true'
       );
     } catch (_) {
       return true;
@@ -185,7 +190,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   });
   const [pathPrefix, setPathPrefix] = React.useState(() => {
     try {
-      return localStorage.getItem('tt_vault_path_prefix') || '';
+      return localStorage.getItem(`${storagePrefix}_path_prefix`) || '';
     } catch (_) {
       return '';
     }
@@ -579,7 +584,10 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
               onChange={e => {
                 setVaultAddress(e.target.value);
                 try {
-                  localStorage.setItem('tt_vault_address', e.target.value);
+                  localStorage.setItem(
+                    `${storagePrefix}_address`,
+                    e.target.value
+                  );
                 } catch (_) {}
               }}
             />
@@ -700,7 +708,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
                 setIncludeKV(e.target.checked);
                 try {
                   localStorage.setItem(
-                    'tt_vault_include_kv',
+                    `${storagePrefix}_include_kv`,
                     String(e.target.checked)
                   );
                 } catch (_) {}
@@ -727,7 +735,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
                 setIncludePKI(e.target.checked);
                 try {
                   localStorage.setItem(
-                    'tt_vault_include_pki',
+                    `${storagePrefix}_include_pki`,
                     String(e.target.checked)
                   );
                 } catch (_) {}
@@ -933,7 +941,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
                       setPathPrefix(e.target.value);
                       try {
                         localStorage.setItem(
-                          'tt_vault_path_prefix',
+                          `${storagePrefix}_path_prefix`,
                           e.target.value
                         );
                       } catch (_) {}
