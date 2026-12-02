@@ -130,8 +130,9 @@ Use `cert-manager` or connect an external executor with a machine token for supp
 
 ### Native integrations, auto-sync, and automated discovery
 
-- **Provider imports** collect expiration metadata from HashiCorp Vault, AWS Secrets
-  Manager, Azure Key Vault, Microsoft Entra ID, GCP Secret Manager, GitHub, and GitLab.
+- **Provider imports** collect expiration metadata from HashiCorp Vault, OpenBao,
+  AWS Secrets Manager, Azure Key Vault, Microsoft Entra ID, GCP Secret Manager,
+  GitHub, and GitLab.
   Core schedules GitHub and GitLab sync; Enterprise adds schedules for other entitled
   providers.
 - **Import filters** include or exclude assets by name, description, or location using

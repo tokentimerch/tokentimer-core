@@ -265,6 +265,9 @@ The three operational notification settings accept integers of at least `1`.
 
 ## Vault AppRole authentication
 
+Use the **HashiCorp Vault** import option with OpenBao 2.4.1. Token and
+AppRole authentication are verified for KV v2 and PKI inventory.
+
 Inventory import can authenticate to Vault with a static token **or**
 AppRole (role ID and secret ID). The two modes are exclusive. A Vault
 Enterprise namespace is optional and applies to both modes
