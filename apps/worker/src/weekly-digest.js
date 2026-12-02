@@ -32,6 +32,7 @@ import { loadAssignedGroupIdsForAssets } from "./shared/replaceAssetContactGroup
 import {
   invertDigestCandidates,
   hasPendingAcceptedWeeklyDigests,
+  finalizeExpiredAcceptedWeeklyDigests,
   claimWeeklyDigestRecipient,
   releaseWeeklyDigestRecipientClaim,
   runOwnedDigestDelivery,
@@ -51,11 +52,10 @@ const WEEKLY_DIGEST_LEASE_RENEW_MS = Math.min(
 );
 
 function getWeekStartDate(now) {
-  const day = now.getUTCDay();
-  const diff = day === 0 ? 6 : day - 1;
-  const monday = new Date(now);
-  monday.setUTCDate(now.getUTCDate() - diff);
-  monday.setUTCHours(0, 0, 0, 0);
+  const daysSinceMonday = (now.getDay() + 6) % 7;
+  const monday = new Date(
+    Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() - daysSinceMonday),
+  );
   return monday.toISOString().slice(0, 10);
 }
 
@@ -796,7 +796,8 @@ export async function weeklyDigestJob() {
     digestCount = 0;
 
   const weekStartDate = getWeekStartDate(now);
-  const acceptedOnly = now.getUTCDay() !== 1;
+  const acceptedOnly = now.getDay() !== 1;
+  const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
   logger.info(
     JSON.stringify({
@@ -1060,6 +1061,7 @@ export async function weeklyDigestJob() {
           tokensCount: row.tokens.length,
           leaseMs: WEEKLY_DIGEST_CLAIM_LEASE_MS,
           acceptedOnly,
+          timeZone,
         });
         if (!claim) {
           skipped++;
@@ -1206,6 +1208,8 @@ export async function weeklyDigestJob() {
         });
       }
     }
+
+    await finalizeExpiredAcceptedWeeklyDigests(client);
   });
 
   const durationMs = Date.now() - startedAt;

@@ -554,6 +554,7 @@ describe("Retired certificate alerts against PostgreSQL", function () {
       "apps/worker",
       withFixedClock({
         ...process.env,
+        TZ: "UTC",
         NODE_ENV: "test",
         SMTP_HOST: process.env.SMTP_HOST || "localhost",
         SMTP_PORT: process.env.SMTP_PORT || "1025",

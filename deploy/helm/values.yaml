@@ -231,6 +231,7 @@ worker:
     weeklyDigest:
       enabled: true
       schedule: "0 9 * * 1"
+      timeZone: "Etc/UTC"
       concurrencyPolicy: Forbid
       startingDeadlineSeconds: 300
       successfulJobsHistoryLimit: 5

@@ -53,8 +53,10 @@ describe("Weekly digest worker integration", function () {
     }
   });
 
-  it("sends only on Monday UTC, at any hour, and records one digest per week", async () => {
+  it("uses the scheduler's Monday and deduplicates across UTC midnight", async () => {
     const weekStart = getWeekStartDateUtc();
+    const earlyMonday = new Date(`${weekStart}T22:00:00Z`);
+    earlyMonday.setUTCDate(earlyMonday.getUTCDate() - 1);
     const wednesday = new Date(`${weekStart}T09:02:00Z`);
     wednesday.setUTCDate(wednesday.getUTCDate() + 2);
     const runDigest = (time) =>
@@ -62,7 +64,7 @@ describe("Weekly digest worker integration", function () {
         "node",
         ["src/weekly-digest-runner.js"],
         "apps/worker",
-        withFixedClock({ ...process.env, NODE_ENV: "test" }, time),
+        withFixedClock({ ...process.env, NODE_ENV: "test", TZ: "Australia/Sydney" }, time),
       );
 
     await TestUtils.execQuery(
@@ -124,7 +126,7 @@ describe("Weekly digest worker integration", function () {
     );
     expect(midweek.rows).to.have.length(0);
 
-    await runDigest(`${weekStart}T00:02:00Z`);
+    await runDigest(earlyMonday.toISOString());
     const firstRun = await TestUtils.execQuery(
       `SELECT tokens_count
        FROM weekly_digest_log
@@ -148,7 +150,7 @@ describe("Weekly digest worker integration", function () {
     expect(firstClaim.rows[0].recipient_key).to.not.equal(testUser.email);
 
     // Skip is the recipient claim row, not weekly_digest_log.
-    await runDigest(`${weekStart}T23:02:00Z`);
+    await runDigest(`${weekStart}T08:02:00Z`);
 
     const secondRun = await TestUtils.execQuery(
       `SELECT COUNT(*)::int AS c

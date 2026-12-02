@@ -98,8 +98,10 @@ the Helm CronJob schedules.
 | Auto Sync | `*/1 * * * *` | `WORKER_AUTO_SYNC_CRON` | No |
 | CertOps Maintenance | `*/1 * * * *` | `WORKER_CERTOPS_CRON` | No |
 
-Weekly digests can send or retry at any hour on Monday UTC. If you set a
-custom digest schedule, include a run on Monday UTC.
+Weekly digests can send or retry at any hour on Monday in the scheduler's
+timezone. The workspace alert delivery window applies to ordinary alerts.
+Compose uses `TZ` (UTC by default). Helm uses `worker.cronjobs.weeklyDigest.timeZone`
+(`Etc/UTC` by default). Include a Monday run if you customize the schedule.
 
 The runner also supports legacy interval mode for local testing or special
 deployments: set a worker cron variable to `interval`, then configure the

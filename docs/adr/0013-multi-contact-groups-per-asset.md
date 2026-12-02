@@ -283,8 +283,9 @@ group tables.
 6. **Weekly digest is recipient-centric aggregation, not per-group send
    plus suppress.**
 
-   Per workspace, per existing `week_start_date` (Monday 00:00 UTC,
-   unchanged):
+   Per workspace, per `week_start_date` (the date of Monday in the worker
+   scheduler's timezone). A receipt written by an older UTC-key worker for
+   that local Monday still counts toward the same digest:
 
    1. Collect candidate assets **per digest-enabled group**. A group is
       digest-enabled when at least one of `weekly_digest_email`,
@@ -347,8 +348,8 @@ group tables.
      or webhooks.
    - A failed send leaves `status = 'pending'`, increments
      `attempt_count`, and clears or expires the lease so a later pass
-     can reclaim on another Monday UTC run. Later runs in the same week
-     can finalize a recorded provider acceptance. Extra runs are safe
+     can reclaim on another Monday run. A later run can finalize a recorded
+     provider acceptance even after the recipient stops being routed. Extra runs are safe
      since `sent` rows are never reclaimed.
 
    Keep `weekly_digest_log` as an optional group-level audit write if
