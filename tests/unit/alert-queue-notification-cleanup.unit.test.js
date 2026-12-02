@@ -4,17 +4,22 @@ const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const Module = require("module");
 const path = require("path");
+const {
+  attachRequestContext,
+  runWithRequestCorrelation,
+} = require("../../apps/api/utils/request-context");
 
 const alertQueueModulePath = path.resolve(
   __dirname,
   "../../apps/api/services/alertQueue.js",
 );
 
-function loadAlertQueue(pool) {
+function loadAlertQueue(pool, log = () => {}) {
   const originalLoad = Module._load;
   delete require.cache[alertQueueModulePath];
   Module._load = function patchedLoad(request, parent, isMain) {
     if (request === "../db/database") return { pool };
+    if (request === "../utils/logger") return { logger: { info: log } };
     return originalLoad.call(this, request, parent, isMain);
   };
   try {
@@ -70,6 +75,39 @@ describe("alertQueue.requeueAlertsCore (operational notification cleanup)", () =
         "delivery_degraded:11",
       ],
     ]);
+  });
+
+  it("correlates only the requeued alert IDs in bounded log records", async () => {
+    const correlationId = "12345678-1234-4123-8123-123456789abc";
+    const alertIds = Array.from({ length: 112 }, (_, index) => index + 10);
+    const rows = alertIds.map((id) => ({ id, workspace_id: "ws-1" }));
+    const records = [];
+    const service = loadAlertQueue(
+      { query: async () => ({ rows, rowCount: rows.length }) },
+      (message, fields) =>
+        records.push(attachRequestContext({ message, ...fields })),
+    );
+
+    const count = await runWithRequestCorrelation(correlationId, () =>
+      service.requeueAlertsCore({ userId: "user-1", workspaceId: "ws-1" }),
+    );
+
+    assert.equal(count, 112);
+    const expectedBatches = [
+      alertIds.slice(0, 50),
+      alertIds.slice(50, 100),
+      alertIds.slice(100),
+    ];
+    assert.deepEqual(
+      records,
+      expectedBatches.map((batch) => ({
+        message: "Alert delivery requeued",
+        alertIds: batch,
+        correlationId,
+      })),
+    );
+    await service.requeueAlertsCore({ userId: "user-1" });
+    assert.equal(records.length, 3);
   });
 
   it("pairs each alert with its own workspace in an account-wide requeue", async () => {

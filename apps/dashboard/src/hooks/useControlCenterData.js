@@ -550,11 +550,14 @@ export function useControlCenterData(initialWorkspaceId = '') {
         workspaceId: targetWorkspaceId,
       });
       const count = Number(result?.updated || 0);
+      const requestReference = result?.requestReference
+        ? ` Request reference ${result.requestReference}.`
+        : '';
       setRequeueState({
         workspaceId: targetWorkspaceId,
         pending: false,
         message: count
-          ? `Requeued ${count} alert${count === 1 ? '' : 's'}.`
+          ? `Requeued ${count} alert${count === 1 ? '' : 's'}.${requestReference}`
           : 'No eligible alerts to requeue.',
       });
       if (selectedWorkspaceRef.current === targetWorkspaceId)
