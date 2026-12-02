@@ -168,7 +168,7 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   const lifetime = AbortSignal.any([lease, programCustody.signal]);
   lifetime.throwIfAborted();
   const runtime = await openNative({ binding, programs, programPaths: programCustody.programPaths,
-    lossSource: permit.lossSource, signal: lifetime });
+    assertProgramsHeld: programCustody.assertHeld, lossSource: permit.lossSource, signal: lifetime });
   assert.equal(typeof runtime.release, "function", "Native role lifetimes need an owned release operation");
   await using ownedRuntime = { [Symbol.asyncDispose]: () => runtime.release() };
   lifetime.throwIfAborted();

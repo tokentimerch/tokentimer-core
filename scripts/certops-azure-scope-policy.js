@@ -11,6 +11,7 @@ const IIS_ACCESS = "certops-iis-lab-access.yml";
 const STORE_PREPARE = "certops-adcs-store-noiis-prepare.yml";
 const STORE_PREFLIGHT = "certops-adcs-store-qualification-preflight.yml";
 const STORE_RECEIVER = "certops-adcs-store-private-receiver.yml";
+const STORE_CALIBRATION = "certops-adcs-store-calibration.yml";
 const PROVISION = Object.freeze([
   KV,
   OPERATOR,
@@ -72,7 +73,7 @@ function allowedCondition(name, value) {
   if (name === IIS_ACCESS) return Object.values(IIS_CONDITIONS).includes(value);
   if (name === STORE_PREPARE) return [STORE_PROVISION_IF, STORE_CLEANUP_IF].includes(value);
   if (name === STORE_PREFLIGHT) return value === STORE_PROVISION_IF;
-  if (name === STORE_RECEIVER) return value === STORE_PROVISION_IF;
+  if (name === STORE_RECEIVER || name === STORE_CALIBRATION) return value === STORE_PROVISION_IF;
   return PROVISION.includes(name)
     ? value === PROVISION_IF
     : LIFECYCLE.includes(name) && value === LIFECYCLE_IF;
@@ -895,6 +896,47 @@ function storeReceiverPolicy(workflow, errors) {
       })) errors.push("Private Store receiver may only provision the owned receiver and publish the sanitized receipt");
 }
 
+function storeCalibrationPolicy(workflow, errors) {
+  const { calibration } = workflow.jobs || {};
+  const { inputs } = workflow.on?.workflow_dispatch || {};
+  const names = {
+    STORE_REVIEWED_WORKFLOW_SHA: "reviewed_workflow_sha", STORE_PREPARE_WORKFLOW_SHA: "prepare_workflow_sha",
+    STORE_REGISTRATION_ARTIFACT_ID: "registration_artifact_id", STORE_PREPARATION_ARTIFACT_ID: "preparation_artifact_id",
+    STORE_RECEIVER_RUN_ID: "receiver_run_id", STORE_RECEIVER_ARTIFACT_ID: "receiver_artifact_id",
+    STORE_RECEIVER_RECEIPT_SHA256: "receiver_receipt_sha256", STORE_CALIBRATION_TRANSFER_BUNDLE: "calibration_transfer_bundle",
+    STORE_CALIBRATION_MANIFEST_SHA256: "calibration_manifest_sha256", STORE_HANDOFF_CIPHERTEXT_SHA256: "handoff_ciphertext_sha256",
+  };
+  const env = Object.fromEntries(Object.entries(names).map(([key, name]) => [key, "${{ inputs." + name + " }}"]));
+  for (const key of ["AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID"]) env[key] = "${{ vars." + key + " }}";
+  env.GH_TOKEN = "${{ github.token }}";
+  env.STORE_COLLECTOR_REVIEW_PUBLIC_KEY = "${{ vars.CERTOPS_ADCS_COLLECTOR_REVIEW_PUBLIC_KEY }}";
+  env.STORE_NATIVE_REVIEW_PUBLIC_KEY = "${{ vars.CERTOPS_ADCS_NATIVE_REVIEW_PUBLIC_KEY }}";
+  if (!same(Object.keys(workflow.on || {}), ["workflow_dispatch"]) ||
+      !same(Object.keys(workflow.jobs || {}), ["calibration"]) ||
+      !same(Object.keys(inputs || {}).sort(), Object.values(names).sort()) ||
+      Object.values(inputs || {}).some(input => input.type !== "string" || input.required !== true || Object.hasOwn(input, "default")) ||
+      workflow["run-name"] !== "Store calibration / receiver ${{ inputs.receiver_run_id }} / ${{ inputs.calibration_manifest_sha256 }}" ||
+      !same(workflow.permissions, { contents: "read" }) ||
+      !same(workflow.concurrency, { group: "certops-adcs-store-calibration-${{ inputs.receiver_run_id }}", "cancel-in-progress": false }) ||
+      calibration?.if !== STORE_PROVISION_IF || calibration?.environment !== "certops-adcs-lab" ||
+      calibration?.["runs-on"] !== "ubuntu-24.04" || calibration?.["timeout-minutes"] !== 30 ||
+      !same(calibration?.permissions, { contents: "read", actions: "read", "id-token": "write" }) ||
+      !same(calibration?.env, env) || calibration?.steps?.length !== 4) {
+    errors.push("Store calibration requires a fresh protected dispatch with an exact completed receiver");
+    return;
+  }
+  const [checkout, setup, run, upload] = calibration.steps;
+  if (!same(checkout, { uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", with: { "persist-credentials": false } }) ||
+      !same(setup, { uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1", with: { "node-version": "24.22.3" } }) ||
+      !same(run, { name: "Run calibration on the original Windows member", shell: "pwsh",
+        run: "./infra/certops-adcs/run-store-calibration-continuation.ps1" }) ||
+      !same(upload, { name: "Preserve the sanitized calibration result", if: "always()",
+        uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", with: {
+          name: "disposable-store-calibration-${{ github.run_id }}-${{ github.run_attempt }}",
+          path: "qualification-results/store-calibration-continuation.json", "if-no-files-found": "ignore", "retention-days": 1,
+        } })) errors.push("Store calibration may only run the reviewed continuation and retain its sanitized result");
+}
+
 function validate(name, workflow) {
   const errors = [];
   if (name === IIS_ACCESS) {
@@ -907,6 +949,10 @@ function validate(name, workflow) {
   }
   if (name === STORE_RECEIVER) {
     storeReceiverPolicy(workflow, errors);
+    return errors;
+  }
+  if (name === STORE_CALIBRATION) {
+    storeCalibrationPolicy(workflow, errors);
     return errors;
   }
   if (name === STORE_PREFLIGHT) {

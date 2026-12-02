@@ -16,6 +16,7 @@ const REPOSITORY = "tokentimerch/tokentimer-core";
 const REF = "refs/heads/main";
 const WORKFLOW = ".github/workflows/certops-adcs-store-qualification-preflight.yml";
 const RECEIVER_WORKFLOW = ".github/workflows/certops-adcs-store-private-receiver.yml";
+const CONTINUATION_WORKFLOW = ".github/workflows/certops-adcs-store-calibration.yml";
 const PREPARE = ".github/workflows/certops-adcs-store-noiis-prepare.yml";
 const REQUIRED_JOBS = ["register", "verify", "prepare"];
 const ID = /^[1-9][0-9]{0,15}$/;
@@ -26,9 +27,10 @@ const REPORT_LIMIT = 64 * 1024;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 function readContext(env, workflow = WORKFLOW, mode = "standard") {
-  assert.ok(workflow === WORKFLOW || workflow === RECEIVER_WORKFLOW);
-  assert.ok(mode === "standard" || mode === "calibration-transfer");
-  const calibration = mode === "calibration-transfer";
+  assert.ok([WORKFLOW, RECEIVER_WORKFLOW, CONTINUATION_WORKFLOW].includes(workflow));
+  assert.ok(["standard", "calibration-transfer", "calibration-continuation"].includes(mode));
+  const continuation = mode === "calibration-continuation";
+  const calibration = mode !== "standard";
   const manifestDigest = env.STORE_CALIBRATION_MANIFEST_SHA256 || undefined;
   if (manifestDigest !== undefined) {
     assert.ok(calibration, "A controlled manifest belongs only to the protected calibration receiver");
@@ -37,7 +39,9 @@ function readContext(env, workflow = WORKFLOW, mode = "standard") {
   assert.equal(Boolean(env.STORE_CALIBRATION_TRANSFER_BUNDLE), calibration,
     "A calibration transfer bundle belongs only to the explicit calibration receiver mode");
   if (calibration) {
-    assert.equal(workflow, RECEIVER_WORKFLOW, "Calibration transfer requires the protected receiver workflow");
+    assert.equal(workflow, continuation ? CONTINUATION_WORKFLOW : RECEIVER_WORKFLOW,
+      continuation ? "Calibration continuation requires the protected continuation workflow"
+        : "Calibration transfer requires the protected receiver workflow");
     assert.ok(!env.STORE_COLLECTOR_REVIEW && !env.STORE_NATIVE_REVIEW_RECEIPT && !env.STORE_NATIVE_REVIEW_SIGNATURE,
       "Read-only review inputs cannot authorize calibration transfer");
   }
@@ -49,6 +53,10 @@ function readContext(env, workflow = WORKFLOW, mode = "standard") {
   assert.equal(env.GITHUB_SHA, env.STORE_REVIEWED_WORKFLOW_SHA);
   assert.equal(env.GITHUB_WORKFLOW_SHA, env.GITHUB_SHA);
   assert.ok(env.GH_TOKEN, "GitHub read token required");
+  if (continuation) {
+    assert.equal(env.GITHUB_RUN_ATTEMPT, "1", "Dispatch a fresh continuation after a completed receiver");
+    assert.match(manifestDigest, DIGEST);
+  }
   const context = {
     repoId: env.GITHUB_REPOSITORY_ID,
     workflowSha: env.GITHUB_SHA,
@@ -70,7 +78,7 @@ function readContext(env, workflow = WORKFLOW, mode = "standard") {
   assert.notEqual(context.registrationId, context.preparationId);
   const pin = controllerPin(context.mediaSource);
   const pinnedCalibration = pin?.calibrationMediaReceiptSha256 !== undefined;
-  if (pinnedCalibration || (calibration && context.mediaSource !== HISTORICAL_COLLECTOR_SOURCE)) {
+  if (continuation || pinnedCalibration || (calibration && context.mediaSource !== HISTORICAL_COLLECTOR_SOURCE)) {
     requireCalibrationMediaPin(context.mediaSource, context.custodyDigest);
   }
   if (pinnedCalibration && !calibration) {
@@ -261,12 +269,28 @@ function readCollectorReview(env, transfer, calibrationReadback) {
   return { calibration, trials, submission };
 }
 
+function verifyCompletedReceiverReceipt(raw, digest, prepared, approval, workflowCommit, now = Date.now()) {
+  assert.match(digest, DIGEST);
+  assert.equal(hash(raw), digest, "Original receiver receipt bytes changed");
+  const receipt = parse(raw);
+  assert.equal(receipt.scope, "store-private-media-receiver-infrastructure");
+  assert.equal(receipt.workflowCommit, workflowCommit);
+  assert.deepEqual(receipt.calibrationApproval, approval, "Receiver approval differs from the exact completed run");
+  for (const [key, expected] of Object.entries({
+    prepareRunId: prepared.prepareRunId, prepareAttempt: prepared.prepareAttempt, registrationSha256: prepared.registrationDigest,
+    preparationSha256: prepared.preparationDigest, mediaReceiptSha256: prepared.custodyDigest,
+    resourceGroup: prepared.resourceGroup, memberVmId: prepared.memberVmId,
+    expiresAt: prepared.expiresAt, receiverReaderGranted: false, mediaTransferred: false, qualificationPassed: false,
+  })) assert.equal(receipt[key], expected, "Original receiver receipt mismatch for " + key);
+  assert.ok(utc(receipt.expiresAt) > now, "Original receiver lease expired");
+  assert.match(receipt.blobHostname, /^ttstore[a-z0-9]{13}\.blob\.core\.windows\.net$/);
+  assert.match(receipt.endpointPrivateAddress, /^10\.64\.0\.(?:[7-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-4])$/);
+  assert.match(receipt.memberPrincipalSha256, DIGEST);
+  return receipt;
+}
+
 async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "standard") {
-  const context = readContext(env, workflow, mode);
-  const transfer = mode === "calibration-transfer"
-    ? readCalibrationTransfer(env.STORE_CALIBRATION_TRANSFER_BUNDLE, context.manifestDigest) : null;
-  if (transfer) publicCalibrationCustodyBase64(transfer.custodyReceipt, context.custodyDigest);
-  const collectorReview = readCollectorReview(env, transfer, context.calibrationReadback);
+  const continuation = mode === "calibration-continuation";
   const read = async route => {
     const response = await fetch("https://api.github.com/repos/" + REPOSITORY + route, {
       redirect: "error", signal: AbortSignal.timeout(30000),
@@ -279,10 +303,46 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "stan
     assert.ok(response.ok);
     return response.json();
   };
-  const approval = context.manifestDigest && await verifyProtectedCalibrationApproval({
+  let completed;
+  let receiverRaw;
+  if (continuation) {
+    assert.equal(env.GITHUB_ACTIONS, "true");
+    assert.equal(env.GITHUB_REPOSITORY, REPOSITORY);
+    assert.equal(env.GITHUB_EVENT_NAME, "workflow_dispatch");
+    assert.equal(env.GITHUB_REF, REF);
+    assert.equal(env.GITHUB_SHA, env.STORE_REVIEWED_WORKFLOW_SHA);
+    assert.equal(env.GITHUB_RUN_ATTEMPT, "1");
+    assert.equal(env.GITHUB_WORKFLOW_REF, REPOSITORY + "/" + CONTINUATION_WORKFLOW + "@" + REF);
+    assert.match(env.STORE_RECEIVER_RUN_ID, ID);
+    assert.match(env.STORE_RECEIVER_ARTIFACT_ID, ID);
+    assert.match(env.STORE_RECEIVER_RECEIPT_SHA256, DIGEST);
+    assert.notEqual(env.STORE_RECEIVER_RUN_ID, env.GITHUB_RUN_ID);
+    completed = await verifyCompletedCalibrationTransfer({
+      manifest: env.STORE_CALIBRATION_TRANSFER_BUNDLE, digest: env.STORE_CALIBRATION_MANIFEST_SHA256,
+      runId: env.STORE_RECEIVER_RUN_ID, workflowCommit: env.GITHUB_SHA, signal: AbortSignal.timeout(30000),
+    }, read);
+    const artifactId = env.STORE_RECEIVER_ARTIFACT_ID;
+    const artifact = await read("/actions/artifacts/" + artifactId);
+    verifyArtifact(artifact, artifactId, `disposable-store-private-receiver-${completed.approval.runId}-1`, {
+      runId: completed.approval.runId, repoId: env.GITHUB_REPOSITORY_ID, prepareSha: env.GITHUB_SHA,
+    }, Date.now());
+    const files = artifactZip.read(await artifactZip.download(REPOSITORY, artifactId, artifact, env.GH_TOKEN, REPORT_LIMIT));
+    assert.deepEqual([...files.keys()], ["store-private-media-receiver.json"]);
+    receiverRaw = files.get("store-private-media-receiver.json");
+    assert.equal(hash(receiverRaw), env.STORE_RECEIVER_RECEIPT_SHA256);
+    const receipt = parse(receiverRaw);
+    env = { ...env, STORE_PREPARE_RUN_ID: receipt.prepareRunId, STORE_PREPARE_ATTEMPT: receipt.prepareAttempt,
+      STORE_MEDIA_RECEIPT_SHA: receipt.mediaReceiptSha256, STORE_MEDIA_SOURCE: completed.admission.preparation.sourceCommit };
+  }
+  const context = readContext(env, workflow, mode);
+  const transfer = completed ?? (mode === "calibration-transfer"
+    ? readCalibrationTransfer(env.STORE_CALIBRATION_TRANSFER_BUNDLE, context.manifestDigest) : null);
+  if (transfer) publicCalibrationCustodyBase64(transfer.custodyReceipt, context.custodyDigest);
+  const collectorReview = readCollectorReview(env, transfer, context.calibrationReadback);
+  const approval = completed?.approval ?? (context.manifestDigest && await verifyProtectedCalibrationApproval({
     manifest: env.STORE_CALIBRATION_TRANSFER_BUNDLE, digest: context.manifestDigest,
     runId: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, repoId: context.repoId, workflowCommit: context.workflowSha,
-  }, read);
+  }, read));
   const runRoute = "/actions/runs/" + context.runId;
   const signedCommits = new Set([context.workflowSha, context.prepareSha, context.mediaSource]);
   const readCommit = async sha => assertVerifiedCommit(await read("/commits/" + sha), sha);
@@ -335,6 +395,8 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "stan
       await Promise.all(Object.values(admission.helpers).map(helper => readCommit(helper.sourceCommit)));
       assert.ok(Date.now() < Date.parse(prepared.expiresAt), "Calibration transfer lease elapsed");
       return { prepared, registration: parse(registered.get("store-noiis-registration.json")),
+        ...(continuation && { receiver: verifyCompletedReceiverReceipt(receiverRaw, env.STORE_RECEIVER_RECEIPT_SHA256,
+          prepared, approval, context.workflowSha), admission, collector, media }),
         ...(approval ? { calibrationApproval: approval }
           : { calibrationAdmissionSha256: hash(Buffer.from(transfer.admission.receiptBase64, "base64")) }) };
     }
@@ -352,14 +414,16 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "stan
     : prepared;
 }
 
-module.exports = { readContext, assertVerifiedCommit, verifyRun, verifyArtifact, verifyReceipts, verifyInputs };
+module.exports = { readContext, assertVerifiedCommit, verifyRun, verifyArtifact, verifyReceipts, verifyInputs,
+  verifyCompletedReceiverReceipt };
 if (require.main === module) {
   const args = process.argv.slice(2);
   const calibration = args.length === 1 && args[0] === "--calibration-receiver";
+  const continuation = args.length === 1 && args[0] === "--calibration-continuation";
   const receiver = calibration || (args.length === 1 && args[0] === "--receiver");
-  assert.ok(args.length === 0 || receiver, "Unexpected Store preparation command");
-  verifyInputs(process.env, receiver ? RECEIVER_WORKFLOW : WORKFLOW,
-    calibration ? "calibration-transfer" : "standard").then(proof => {
+  assert.ok(args.length === 0 || receiver || continuation, "Unexpected Store preparation command");
+  verifyInputs(process.env, continuation ? CONTINUATION_WORKFLOW : receiver ? RECEIVER_WORKFLOW : WORKFLOW,
+    continuation ? "calibration-continuation" : calibration ? "calibration-transfer" : "standard").then(proof => {
     const { STORE_NATIVE_REVIEW_RECEIPT: receiptBase64, STORE_NATIVE_REVIEW_SIGNATURE: signatureBase64,
       STORE_NATIVE_REVIEW_PUBLIC_KEY: publicKey } = process.env;
     if (!receiver && (receiptBase64 || signatureBase64)) {
@@ -382,7 +446,7 @@ if (require.main === module) {
       console.log("Verified the separately retained post-acceptance recovery evidence summary.");
       console.log("Verified the separately retained post-commit replay evidence summary.");
     }
-    console.log(receiver ? JSON.stringify(proof) :
+    console.log(receiver || continuation ? JSON.stringify(proof) :
       "Verified the signed workflow inputs and exact protected no-IIS preparation artifacts.");
   }).catch(() => {
     console.error("CERTOPS_STORE_PREPARATION_INPUTS_REJECTED");

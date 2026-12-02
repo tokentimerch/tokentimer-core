@@ -40,6 +40,8 @@ For a controlled lab receiver, use schema `certops-adcs-store-controlled-calibra
 
 For the controlled no-issuance calibration, supply the original Windows CA audit process as `runtime.caAudit`. The relay verifies continuous delivered Security records and rejects request events. The paused workspace check reads the same controller backend before and after service activity. Qualify issuance separately on a dedicated CA with the original requests, CSR, certificate and named key.
 
+After the receiver succeeds, use **CertOps / Run protected Store calibration** from the same reviewed `main`. Supply the original manifest and digest, receiver run, receipt artifact ID and digest, preparation workflow and artifact IDs, and the exact sealed handoff digest. The existing private sender deposits `store-calibration-<sha256>.age` in `store-media`. The member uses its existing container reader and recipient. The continuation reports success only after independent drainage readback and verification that the original service and staging directory are gone. The original lease janitor owns group removal.
+
 ## Store qualification builds
 
 For a reviewed Windows AMD64 lab source, pass `--windows-store-qualification adcs-proof-only` to `packages/agent/scripts/pack-release.js` with the pinned Windows runtime directory. It compiles AD CS Store and proof-only into an archive suffixed `-qualification-adcs-proof-only`. Use `acme-store` for the separate ACME Store trial. Check the generated capabilities in the archive and arrange independently verified signing for the exact lab media before installing it. The standard build uses the release manifest.
