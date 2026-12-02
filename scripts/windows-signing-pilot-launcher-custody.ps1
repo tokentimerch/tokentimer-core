@@ -6,6 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'windows-signing-chain-cache.ps1')
+. (Join-Path $PSScriptRoot 'windows-authenticode-pe-image.ps1')
 & (Join-Path $PSScriptRoot 'windows-signing-pilot-stage.ps1') -RunnerTemp $env:RUNNER_TEMP -VerifyStage $Stage
 
 $hashPattern = '^[a-f0-9]{64}$'
@@ -78,31 +79,7 @@ function Assert-ImagePreserved {
     if ((Get-Sha $unsignedCopy) -cne $env:LAUNCHER_UNSIGNED_SHA256) {
         throw 'The independently bound unsigned launcher copy changed'
     }
-    $original = [IO.File]::ReadAllBytes($unsignedCopy)
-    $signed = [IO.File]::ReadAllBytes($launcher)
-    $optionalHeader = [BitConverter]::ToInt32($original, 0x3c) + 24
-    $certDirectory = $optionalHeader + 144
-    if ($certDirectory + 8 -gt $original.Length -or $signed.Length -le $original.Length -or
-        [BitConverter]::ToUInt16($original, $optionalHeader) -ne 0x20b -or
-        [BitConverter]::ToUInt64($original, $certDirectory) -ne 0) {
-        throw 'Unexpected Authenticode signature directory'
-    }
-    $certOffset = [int64][BitConverter]::ToUInt32($signed, $certDirectory)
-    $certLength = [int64][BitConverter]::ToUInt32($signed, $certDirectory + 4)
-    if ($certOffset -lt $original.Length -or $certOffset -gt $original.Length + 7 -or
-        $certOffset % 8 -ne 0 -or $certLength -lt 8 -or $certOffset + $certLength -ne $signed.Length) {
-        throw 'A single Authenticode certificate table must follow the original image'
-    }
-    for ($i = $original.Length; $i -lt $certOffset; $i++) {
-        if ($signed[$i] -ne 0) { throw 'Unexpected image data in Authenticode alignment' }
-    }
-    $projected = [byte[]]::new($original.Length)
-    [Array]::Copy($signed, $projected, $projected.Length)
-    $checksum = $optionalHeader + 64
-    [Array]::Copy($original, $checksum, $projected, $checksum, 4)
-    [Array]::Copy($original, $certDirectory, $projected, $certDirectory, 8)
-    $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($projected)).ToLowerInvariant()
-    if ($digest -cne $env:LAUNCHER_UNSIGNED_SHA256) { throw 'Signing changed the original launcher image' }
+    Confirm-WindowsAuthenticodeImage -Original ([IO.File]::ReadAllBytes($unsignedCopy)) -Signed ([IO.File]::ReadAllBytes($launcher)) -OriginalSha256 $env:LAUNCHER_UNSIGNED_SHA256
 }
 
 switch ($Operation) {
