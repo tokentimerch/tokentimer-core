@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"time"
 
 	verified "tokentimer-verified-extraction"
 )
@@ -30,6 +32,8 @@ var (
 	qualifiedSourceCommit    string
 	qualifiedVersion         string
 	qualifiedArchitecture    string
+	// Set only for the separately reviewed and signed Store preparation build.
+	storePreparationLeaseBuild string
 )
 
 type trustPolicy struct{ publisher, runtimePublisher, installer, commit, version, architecture string }
@@ -71,7 +75,34 @@ func main() {
 	manifestPath := flag.String("manifest", "", "encapsulated signed CMS manifest")
 	archivePath := flag.String("archive", "", "agent archive")
 	sbomPath := flag.String("sbom", "", "SBOM")
+	observationExpiry := flag.String("observation-lease-expires-unix-ms", "", "original Store preparation lease expiry")
+	observationControl := flag.String("observation-lease-control-handle", "", "dedicated inherited Store preparation control pipe")
 	flag.Parse()
+	leaseRequested := false
+	flag.Visit(func(option *flag.Flag) {
+		if option.Name == "observation-lease-expires-unix-ms" || option.Name == "observation-lease-control-handle" {
+			leaseRequested = true
+		}
+	})
+	publicationBuild := storePreparationLeaseBuild == "qualification-native-publication"
+	if storePreparationLeaseBuild != "" && storePreparationLeaseBuild != "true" && storePreparationLeaseBuild != "review-native-rollback" && !publicationBuild {
+		fmt.Fprintln(os.Stderr, "invalid build policy for Store preparation")
+		os.Exit(2)
+	}
+	if publicationBuild && os.Getenv("CERTOPS_ADCS_DISPOSABLE_LAB") != "1" {
+		fmt.Fprintln(os.Stderr, "the owned disposable Store member is required for publication")
+		os.Exit(2)
+	}
+	leaseBuild := storePreparationLeaseBuild != ""
+	reviewRollback := storePreparationLeaseBuild == "review-native-rollback"
+	if leaseRequested && (!leaseBuild || *inspect || *inspectUpgrade || *inspectSCM || *release != "" || *acknowledge) {
+		fmt.Fprintln(os.Stderr, "Store preparation lease control is reserved for the separately signed preparation path")
+		os.Exit(2)
+	}
+	if leaseBuild && (*release != "" || *acknowledge) {
+		fmt.Fprintln(os.Stderr, "the supervised launcher cannot release quarantine")
+		os.Exit(2)
+	}
 	policy := currentTrustPolicy()
 	if err := policy.validate(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -142,6 +173,40 @@ func main() {
 		fmt.Fprintln(os.Stderr, "signed manifest, archive and SBOM are required")
 		os.Exit(2)
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	bootstrapToken := os.Getenv("TOKENTIMER_AGENT_BOOTSTRAP_TOKEN")
+	var leaseOpen func() bool
+	var freshSlot *verified.StoreFreshPreparationSlot
+	var publication *storePreparationPipe
+	if leaseBuild {
+		if !leaseRequested {
+			fmt.Fprintln(os.Stderr, "the original Store preparation lease is required")
+			os.Exit(2)
+		}
+		expiresAt, pipe, err := storePreparationLeaseInputs(time.Now(), *observationExpiry, *observationControl, flag.Args(), bootstrapToken)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		control, err := startStorePreparationPipe(ctx, expiresAt, pipe, publicationBuild)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		defer control.close()
+		leaseOpen = control.open
+		ctx = control.ctx
+		if publicationBuild {
+			publication = control
+		}
+		freshSlot, err = verified.HoldStoreFreshPreparationSlot(ctx)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Store fresh slot refused:", err)
+			os.Exit(1)
+		}
+		defer freshSlot.Close()
+	}
 	cms, err := bounded(*manifestPath, 8<<20)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "manifest read failed")
@@ -161,9 +226,48 @@ func main() {
 	candidate := verified.Candidate{CMS: cms, PublisherPin: policy.publisher, RuntimePublisherPin: policy.runtimePublisher, InstallerSHA256: policy.installer, SourceCommit: policy.commit, Version: policy.version, Architecture: policy.architecture, ArchiveName: filepath.Base(*archivePath), Archive: archive, SBOMName: filepath.Base(*sbomPath), SBOM: sbom}
 	// Installer flags follow --; the bootstrap token is read from a protected
 	// environment variable or prompted by the existing installer, never logged.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	result, err := verified.RunCandidate(ctx, candidate, flag.Args(), os.Getenv("TOKENTIMER_AGENT_BOOTSTRAP_TOKEN"))
+	if leaseOpen != nil && (ctx.Err() != nil || !leaseOpen()) {
+		fmt.Fprintln(os.Stderr, "the original Store preparation lease ended")
+		os.Exit(1)
+	}
+	if freshSlot != nil {
+		if err := freshSlot.RecheckAbsence(ctx); err != nil {
+			fmt.Fprintln(os.Stderr, "Store slot changed before invocation:", err)
+			os.Exit(1)
+		}
+	}
+	var result verified.RunResult
+	if publication != nil {
+		result, err = freshSlot.PublishObservation(ctx, candidate, flag.Args(), leaseOpen, publication.report)
+		publication.close()
+		if err == nil && result.InstallerErr == nil && !result.ObservationStageRecorded {
+			err = errors.New("the original Store publication disposition was not recorded")
+		}
+		if err != nil || result.InstallerErr != nil {
+			fmt.Fprintln(os.Stderr, "Protected Store publication did not complete:", errors.Join(err, result.InstallerErr))
+			os.Exit(1)
+		}
+		// Acceptance was decided while holding the original registration. The
+		// peer checks the prepared frame and this exit, after which it may
+		// observe the disabled service. Both quarantine markers are retained.
+		return
+	} else if reviewRollback {
+		result, err = freshSlot.RehearseObservationRollback(ctx, candidate, flag.Args(), leaseOpen)
+	} else if freshSlot != nil {
+		result, err = freshSlot.StageObservation(ctx, candidate, flag.Args(), leaseOpen)
+	} else {
+		result, err = verified.RunCandidate(ctx, candidate, flag.Args(), bootstrapToken)
+	}
+	if freshSlot != nil && (err != nil || result.InstallerErr != nil || ctx.Err() != nil || !leaseOpen()) {
+		readback, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		readErr := freshSlot.RecheckAbsence(readback)
+		cancel()
+		if readErr != nil {
+			fmt.Fprintln(os.Stderr, "Store slot readback requires reconciliation:", readErr)
+		} else {
+			fmt.Fprintln(os.Stderr, "Store slot absence observed; installer actors and protected staging still require reconciliation.")
+		}
+	}
 	if result.CleanupPending {
 		fmt.Fprintln(os.Stderr, "Protected staging retained; operator reconciliation is required.")
 	}
@@ -174,5 +278,22 @@ func main() {
 	if result.InstallerErr != nil {
 		fmt.Fprintln(os.Stderr, "agent installation failed:", result.InstallerErr)
 		os.Exit(1)
+	}
+	if leaseOpen != nil && (ctx.Err() != nil || !leaseOpen()) {
+		fmt.Fprintln(os.Stderr, "the original Store preparation lease ended")
+		os.Exit(1)
+	}
+	if freshSlot != nil {
+		if !result.ObservationStageRecorded {
+			fmt.Fprintln(os.Stderr, "The private Store observation stage was not verified.")
+			os.Exit(1)
+		}
+		if reviewRollback {
+			fmt.Fprintln(os.Stderr, "Store rollback rehearsal ended; protected staging requires operator reconciliation.")
+		} else {
+			fmt.Fprintln(os.Stderr, "Store observation stage recorded privately; service registration is pending review.")
+		}
+		// Existing install callers must never interpret staging as registration.
+		os.Exit(3)
 	}
 }

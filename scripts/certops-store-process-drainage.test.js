@@ -7,6 +7,7 @@ const { execFileSync } = require("node:child_process");
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
+const { verifyOwnedServiceDrainage } = require("../tests/e2e/helpers/certops-adcs-store-native-driver");
 const { bindOriginalStoreReadback, prepareOriginalStoreDrainage, verifyOriginalStoreDrainage } =
   require("../tests/e2e/helpers/certops-adcs-store-process-drainage");
 
@@ -56,6 +57,22 @@ function fixture(proof = receipt(), change = {}) {
     evidenceSha256, candidateArchiveSha256, captureId, serviceProcess, ...change,
   };
 }
+
+test("the named Store driver requires signed process drainage even after SCM reports stopped", async () => {
+  const { raw, signature, evidenceSha256 } = fixture();
+  const input = { candidateArchiveSha256, captureId, serviceProcess, originalReadback: bind() };
+  const stopped = target => ({
+    ...target, evidenceSha256, independentReader: true, serviceStopped: true, activeDescendants: [],
+  });
+  assert.equal(await verifyOwnedServiceDrainage({
+    ...input, async stopAndVerifyOwnedService(target) {
+      return { ...stopped(target), originalReadback: { raw, signature } };
+    },
+  }), evidenceSha256);
+  await assert.rejects(verifyOwnedServiceDrainage({
+    ...input, async stopAndVerifyOwnedService(target) { return stopped(target); },
+  }));
+});
 
 test("named Store drainage joins the original process handles and all ETW descendants to signed readback", () => {
   const proof = fixture();
