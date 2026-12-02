@@ -60,8 +60,12 @@ func disabledStoreServiceCommand(root string, stage *heldStoreStage, nodeOptions
 	if !stage.locks.ContainsFile(host) || !stage.locks.ContainsFile(node) || !stage.locks.ContainsFile(entry) {
 		return "", errors.New("the exact Store service host, Node runtime and entrypoint are not held")
 	}
-	return fmt.Sprintf("\"%s\" --prepared-server-url \"%s\" \"%s\" %s\"%s\"", host, stage.origin, node,
-		strings.Join(append(nodeOptions, ""), " "), entry), nil
+	return storePublicationServiceCommand(host, stage.origin, node, entry, nodeOptions), nil
+}
+
+func storePublicationServiceCommand(host, origin, node, entry string, nodeOptions []string) string {
+	return fmt.Sprintf("\"%s\" --prepared-server-url \"%s\" \"%s\" %s\"%s\"", host, origin, node,
+		strings.Join(append(nodeOptions, ""), " "), entry)
 }
 
 // runStoreSCMRollback synchronizes all SCM writes in the caller. Once a
