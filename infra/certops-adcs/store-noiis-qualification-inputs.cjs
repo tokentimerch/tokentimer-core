@@ -62,11 +62,14 @@ function readContext(env, workflow = WORKFLOW, mode = "standard") {
   assert.notEqual(context.runId, env.GITHUB_RUN_ID);
   assert.notEqual(context.registrationId, context.preparationId);
   const pin = controllerPin(context.mediaSource);
-  if (calibration && context.mediaSource !== HISTORICAL_COLLECTOR_SOURCE) {
+  const pinnedCalibration = pin?.calibrationMediaReceiptSha256 !== undefined;
+  if (pinnedCalibration || (calibration && context.mediaSource !== HISTORICAL_COLLECTOR_SOURCE)) {
     requireCalibrationMediaPin(context.mediaSource, context.custodyDigest);
   }
-  if (pin?.calibrationMediaReceiptSha256 !== undefined) {
-    assert.ok(calibration, "Pinned calibration media requires the protected calibration receiver");
+  if (pinnedCalibration && !calibration) {
+    assert.ok(workflow === WORKFLOW && env.STORE_COLLECTOR_REVIEW,
+      "Pinned calibration media requires the protected calibration receiver or a read-only collector review");
+    context.calibrationReadback = true;
   }
   if (pin?.preparationOnly) {
     assert.ok(workflow === WORKFLOW || calibration, "Controller measurement-only media cannot prepare a receiver");
@@ -251,10 +254,24 @@ function readCalibrationTransfer(value) {
   return { admission, collectorSubmission, custodyReceipt };
 }
 
+function readCollectorReview(env, transfer, calibrationReadback) {
+  if (!transfer && !env.STORE_COLLECTOR_REVIEW) return null;
+  assert.ok(transfer || env.STORE_COLLECTOR_REVIEW.length <= 36000, "Collector review exceeds input limit");
+  const { calibration, trials, ...submission } = transfer
+    ? transfer.collectorSubmission : JSON.parse(env.STORE_COLLECTOR_REVIEW);
+  assert.deepEqual(Object.keys(submission).sort(), ["receiptBase64", "signatureBase64"]);
+  if (calibrationReadback) {
+    assert.equal(trials, undefined, "Trial receipts require a separately authorized campaign");
+  }
+  assert.ok(trials === undefined || calibration !== undefined, "Trial review requires a collector calibration");
+  return { calibration, trials, submission };
+}
+
 async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "standard") {
   const context = readContext(env, workflow, mode);
   const transfer = mode === "calibration-transfer" ? readCalibrationTransfer(env.STORE_CALIBRATION_TRANSFER_BUNDLE) : null;
   if (transfer) publicCalibrationCustodyBase64(transfer.custodyReceipt, context.custodyDigest);
+  const collectorReview = readCollectorReview(env, transfer, context.calibrationReadback);
   const read = async route => {
     const response = await fetch("https://api.github.com/repos/" + REPOSITORY + route, {
       redirect: "error", signal: AbortSignal.timeout(30000),
@@ -289,15 +306,12 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "stan
   ]);
   const registered = artifactZip.read(registrationZip);
   const prepared = verifyReceipts(registered, artifactZip.read(readinessZip), context, Date.now());
-  if (transfer || env.STORE_COLLECTOR_REVIEW) {
-    assert.ok(transfer || env.STORE_COLLECTOR_REVIEW.length <= 36000, "Collector review exceeds input limit");
-    const { calibration, trials, ...submission } = transfer
-      ? transfer.collectorSubmission : JSON.parse(env.STORE_COLLECTOR_REVIEW);
-    assert.deepEqual(Object.keys(submission).sort(), ["receiptBase64", "signatureBase64"]);
-    assert.ok(trials === undefined || calibration !== undefined, "Trial review requires a collector calibration");
+  if (collectorReview) {
+    const { calibration, trials, submission } = collectorReview;
     const collectorPublicKey = env.STORE_COLLECTOR_REVIEW_PUBLIC_KEY;
     const nativePublicKey = env.STORE_NATIVE_REVIEW_PUBLIC_KEY;
-    const verifySubmission = transfer ? verifyCalibrationCollectorSubmission : verifyCollectorSubmission;
+    const verifySubmission = transfer || context.calibrationReadback
+      ? verifyCalibrationCollectorSubmission : verifyCollectorSubmission;
     const collector = verifySubmission({ ...submission, prepared, publicKey: collectorPublicKey });
     const [artifact, run] = await Promise.all([
       read("/actions/artifacts/" + collector.artifactId),

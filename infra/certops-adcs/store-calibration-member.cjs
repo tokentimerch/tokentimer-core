@@ -11,7 +11,7 @@ const { readGitHubMetadata, verifyMediaPreflight, verifyStagedMedia, PROTECTED_P
   require("../../scripts/certops-adcs-store-media-preflight.js");
 const { beforeAbort, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { readReviewKey } = require("./store-native-proof-review.cjs");
-const { verifyCollectorSubmission } = require("./store-collector-review.cjs");
+const { verifyCalibrationCollectorSubmission } = require("./store-collector-review.cjs");
 const { verifyStoreCalibrationAdmission, verifyStoreCalibrationControllerBinding,
   verifyStoreCalibrationMedia } = require("./store-calibration-admission.cjs");
 const { createStoreCalibrationIssuanceCheck } = require("./store-calibration-issuance-check.cjs");
@@ -92,7 +92,7 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
   assert.ok(signal instanceof AbortSignal);
   signal.throwIfAborted();
-  const collector = verifyCollectorSubmission({ ...collectorSubmission, prepared, publicKey: keys.collector });
+  const collector = verifyCalibrationCollectorSubmission({ ...collectorSubmission, prepared, publicKey: keys.collector });
   const permit = verifyStoreCalibrationAdmission({ signed: admission, publicKey: keys.admission,
     otherReviewKeys: [keys.collector, keys.nativeResults], prepared, collector, collectorSubmission, workflowCommit });
   const controller = verifyStoreCalibrationControllerBinding(permit, controllerBinding);
