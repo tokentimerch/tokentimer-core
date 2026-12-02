@@ -11,6 +11,8 @@ const workflow = yaml.load(readFileSync(join(__dirname, "../.github/workflows/wi
 
 test("the Store collector signer is confined to the exact independently reviewed main commit", () => {
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.component.options, ["collector", "scmController", "processWitness"]);
+  assert.equal(workflow.on.workflow_dispatch.inputs.component.default, "collector");
   assert.deepEqual(workflow.permissions, {});
   assert.deepEqual(Object.keys(workflow.jobs), ["build", "sign", "verify"]);
   const { build, sign, verify } = workflow.jobs;
@@ -30,6 +32,7 @@ test("the Store collector signer is confined to the exact independently reviewed
     for (const step of job.steps.filter(step => step.uses)) assert.match(step.uses, /^[\w-]+\/[\w-]+@[a-f0-9]{40}$/);
   }
   const compiled = build.steps.find(step => step.name?.startsWith("Build and check"));
+  assert.equal(compiled.if, "inputs.component == 'collector'");
   assert.equal(compiled.env.STORE_UNSIGNED_SHA256, "${{ inputs.unsigned_sha256 }}");
   assert.match(compiled.run, /\.commit\.verification\.verified/);
   assert.match(compiled.run, /go build .* -tags reviewedrecoveryexperiment -o \$file \.\/cmd\/store-installed-observer/);
@@ -40,9 +43,10 @@ test("the signed archive is independently reconstructed from the single approved
   const { build, sign, verify } = workflow.jobs;
   const upload = job => job.steps.filter(step => step.uses?.startsWith("actions/upload-artifact@"));
   assert.equal(upload(build).length, 1);
-  assert.equal(upload(build)[0].with.path, "${{ runner.temp }}/store-collector.exe");
+  assert.equal(upload(build)[0].with.path,
+    "${{ inputs.component == 'collector' && format('{0}/store-collector.exe', runner.temp) || format('{0}/store-helper-unsigned/', runner.temp) }}");
   assert.equal(upload(sign).length, 1);
-  assert.equal(upload(sign)[0].with.path, "${{ steps.bind.outputs.file }}");
+  assert.equal(upload(sign)[0].with.path, "${{ steps.bind.outputs.artifact-path }}");
   for (const [job, previous] of [[sign, "build"], [verify, "sign"]]) {
     const downloads = job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
     assert.equal(downloads.length, 1);
@@ -59,9 +63,27 @@ test("the signed archive is independently reconstructed from the single approved
   assert.equal(sign.steps[signing].with["file-digest"], "SHA256");
   assert.equal(sign.steps[signing].with["timestamp-digest"], "SHA256");
   assert.match(verify.steps[2].run, /verify-windows-store-collector\.ps1/);
-  assert.equal(upload(verify)[0].with.name, "certops-store-collector-signed-attempt-${{ github.run_attempt }}");
-  assert.deepEqual(upload(verify)[0].with.path.trim().split("\n"), [
-    "${{ runner.temp }}/store-collector-verified/store-collector.exe",
-    "${{ runner.temp }}/store-collector-verified/authenticode.json",
-  ]);
+  assert.equal(verify.steps[2].if, "inputs.component == 'collector'");
+  assert.equal(upload(verify)[0].with.name, "certops-store-${{ inputs.component }}-signed-attempt-${{ github.run_attempt }}");
+  assert.equal(upload(verify)[0].with.path, "${{ runner.temp }}/store-collector-verified/");
+  assert.equal(upload(verify)[0].with["retention-days"], "${{ inputs.component == 'collector' && 1 || 3 }}");
+});
+
+test("the helper branch retains the original unsigned build receipt through independent verification", () => {
+  const { build, sign, verify } = workflow.jobs;
+  const builder = build.steps.find(step => step.name?.includes("approved unsigned helper"));
+  const binder = sign.steps.find(step => step.id === "bind");
+  const independent = verify.steps.find(step => step.name?.includes("signed helper receipt"));
+  assert.match(builder.run, /-cnotin @\('scmController','processWitness'\)/);
+  assert.match(builder.run, /\.commit\.verification\.verified/);
+  assert.match(builder.run, /build-store-calibration-helper\.ps1 -Role \$env:STORE_COMPONENT -SourceCommit \$env:GITHUB_SHA/);
+  for (const step of [builder, binder, independent]) {
+    assert.equal(step.env.STORE_COMPONENT, "${{ inputs.component }}");
+    assert.match(step.run, /windows-store-calibration-helper-receipt\.ps1/);
+  }
+  assert.equal(sign.outputs["unsigned-build-sha256"], "${{ steps.bind.outputs.unsigned-build-sha256 }}");
+  assert.equal(independent.env.STORE_UNSIGNED_BUILD, "${{ needs.sign.outputs.unsigned-build-sha256 }}");
+  assert.equal(independent.env.STORE_SIGNED_PE, "${{ needs.sign.outputs.sha256 }}");
+  assert.match(independent.run, /-UnsignedBuildSha256 \$env:STORE_UNSIGNED_BUILD/);
+  assert.match(independent.run, /-PublisherLeafSha256 \$env:STORE_PUBLISHER/);
 });

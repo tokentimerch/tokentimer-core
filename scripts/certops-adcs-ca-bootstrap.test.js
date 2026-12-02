@@ -23,6 +23,22 @@ function Test-Path {param($Path)if($Path -like 'HKLM:*'){return $false};Microsof
 function Install-WindowsFeature {param($Name,[switch]$IncludeManagementTools)$global:roleCalls++;if($env:CA_MODE -eq 'role-failure'){throw 'fixture-sensitive-password'};[pscustomobject]@{Success=$true;RestartNeeded='No'}}
 function Install-AdcsCertificationAuthority {param($CAType,$CACommonName,$CryptoProviderName,$KeyLength,$HashAlgorithmName,$ValidityPeriod,$ValidityPeriodUnits,[switch]$Force)}
 function Get-Service {param($Name)[pscustomobject]@{Status='Running'}}
+$global:auditSteps=@()
+function auditpol.exe {
+ if(($args -join ' ') -cne '/set /subcategory:{0CCE9221-69AE-11D9-BED3-505054503030} /success:enable /failure:enable'){throw 'Unexpected audit policy'}
+ $global:LASTEXITCODE=0;$global:auditSteps+='policy'
+}
+function certutil.exe {
+ if(($args -join ' ') -cne '-setreg CA\AuditFilter 127'){throw 'Unexpected CA audit filter'}
+ $global:LASTEXITCODE=0;$global:auditSteps+='filter'
+}
+function Restart-Service {param($Name,$ErrorAction)if($Name -cne 'CertSvc'){throw 'Unexpected service'};$global:auditSteps+='restart'}
+function Get-ItemPropertyValue {
+ param($LiteralPath,$Name)
+ if($Name -ceq 'Active'){return 'TTQualificationRoot'}
+ if($Name -ceq 'AuditFilter'){return 127}
+ throw 'Unexpected registry read'
+}
 function Invoke-Command {
  param($ComputerName,$Credential,$SessionOption,[switch]$AsJob,$ArgumentList,$ScriptBlock)
  if(-not $AsJob -or $ComputerName -ne 'localhost' -or $Credential.UserName -ne 'TTQUAL\ttqualification'){throw 'Unbound remoting invocation'}
@@ -36,11 +52,12 @@ function Receive-Job {param($Job,$ErrorAction)if($Job.Preflight){if($global:pref
 function Stop-Job {param($Job,$ErrorAction)$global:stopped=$true;$Job.State='Stopped'}
 function Remove-Job {param($Job,[switch]$Force,$ErrorAction)$global:removed=$true}
 $failed=$false
-try{& $env:CA_SCRIPT -DomainPassword 'fixture-sensitive-password' -BootstrapWorker}catch{$failed=$true;Write-Output ($_.Exception.Message.Replace('fixture-sensitive-password','[redacted]'));if($_.Exception.Message -match 'fixture-sensitive-password'){throw 'Private error escaped'}}
+try{& $env:CA_SCRIPT -DomainPassword 'fixture-sensitive-password' -BootstrapWorker -StoreAudit ([int]($env:CA_MODE -eq 'store-audit'))}catch{$failed=$true;Write-Output ($_.Exception.Message.Replace('fixture-sensitive-password','[redacted]'));if($_.Exception.Message -match 'fixture-sensitive-password'){throw 'Private error escaped'}}
 $receipt=Get-Content (Join-Path (Split-Path $env:CA_SCRIPT) 'domain-ca-stage.json') -Raw|ConvertFrom-Json
 if(-not $global:removed){throw 'Owned remoting job was retained'}
-if($env:CA_MODE -eq 'success'){
+if($env:CA_MODE -in @('success','store-audit')){
  if($failed -or $receipt.status -ne 'completed' -or $receipt.stage -ne 'service-check' -or $global:roleCalls -ne 1 -or -not $global:received){throw 'Normal CA path failed'}
+ if(($global:auditSteps -join ',') -cne $(if($env:CA_MODE -eq 'store-audit'){'policy,filter,restart'}else{''})){throw 'Unexpected audit setup sequence'}
 }elseif($env:CA_MODE -eq 'timeout'){
  if(-not $failed -or $receipt.status -ne 'failed' -or $receipt.timedOut -ne $true -or $receipt.stage -ne 'remoting-setup' -or -not $global:stopped -or $global:received -or $global:roleCalls -ne 0){throw 'Timeout failed to contain stalled job'}
 }else{
@@ -50,7 +67,7 @@ Write-Output ('CA_FIXTURE_OK='+$env:CA_MODE)
 `);
  return spawnSync(process.platform==="win32"?"powershell.exe":"pwsh",["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",wrapper],{encoding:"utf8",windowsHide:true,timeout:20000,env:{...process.env,CA_MODE:mode,CA_SCRIPT:script}});
 }
-for(const mode of ["success","timeout","role-failure"])test(`CA bootstrap ${mode} executes once with bounded sanitized diagnosis`,t=>{const result=run(t,mode);assert.equal(result.status,0,result.stderr+result.stdout);assert.match(result.stdout,new RegExp(`CA_FIXTURE_OK=${mode}`));assert.doesNotMatch(result.stdout+result.stderr,/fixture-sensitive-password/);});
+for(const mode of ["success","store-audit","timeout","role-failure"])test(`CA bootstrap ${mode} executes once with bounded sanitized diagnosis`,t=>{const result=run(t,mode);assert.equal(result.status,0,result.stderr+result.stdout);assert.match(result.stdout,new RegExp(`CA_FIXTURE_OK=${mode}`));assert.doesNotMatch(result.stdout+result.stderr,/fixture-sensitive-password/);});
 
 
 test("real provisioner forwards only bounded CA phases and gives only CA setup a 900s outer deadline",t=>{

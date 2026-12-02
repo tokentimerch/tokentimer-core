@@ -1,0 +1,162 @@
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'store-noiis-prepare-guard.ps1')
+. (Join-Path $PSScriptRoot 'arm-operation.ps1')
+. (Join-Path $PSScriptRoot 'managed-campaign.ps1')
+
+$stage = 'receiver-verification'
+$receipt = [ordered]@{scope='store-calibration-continuation-v1';qualificationPassed=$false;cleanupVerified=$false}
+$sourceArchive = $null
+$controllerId = $null
+try {
+  if ((git rev-parse HEAD) -cne $env:GITHUB_SHA -or $env:STORE_HANDOFF_CIPHERTEXT_SHA256 -cnotmatch '^[a-f0-9]{64}$') {
+    throw 'Exact reviewed continuation checkout and sealed handoff digest required'
+  }
+  $proof = node (Join-Path $PSScriptRoot 'store-noiis-qualification-inputs.cjs') --calibration-continuation
+  if ($LASTEXITCODE -or -not $proof) { throw 'Completed receiver and live preparation required' }
+  $binding = $proof | ConvertFrom-Json -AsHashtable -DateKind String
+  $registration = $binding.registration
+  $prepared = $binding.prepared
+  $receiver = $binding.receiver
+  $expiry = [DateTimeOffset]::Parse($registration.expiresAt,[Globalization.CultureInfo]::InvariantCulture)
+  $receipt.receiverRunId = $binding.calibrationApproval.runId
+  $receipt.manifestSha256 = $binding.calibrationApproval.manifestSha256
+  $receipt.memberVmId = $prepared.memberVmId
+  $receipt.workflowCommit = $env:GITHUB_SHA
+  $receipt.handoffCiphertextSha256 = $env:STORE_HANDOFF_CIPHERTEXT_SHA256
+  if ($registration.subscriptionSha256 -cne (Get-CertOpsStoreHash $env:AZURE_SUBSCRIPTION_ID) -or
+      $registration.provisionClientSha256 -cne (Get-CertOpsStoreHash $env:AZURE_CLIENT_ID)) {
+    throw 'Original isolated subscription and provisioning identity required'
+  }
+
+  $stage = 'source-bootstrap'
+  if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'store-calibration-runtime.cjs') -PathType Leaf)) {
+    throw 'The reviewed native runtime must be wired before scheduling a guest command'
+  }
+  $sourceArchive = Join-Path $env:RUNNER_TEMP ('store-calibration-source-' + [Guid]::NewGuid().ToString('N') + '.zip')
+  Invoke-WebRequest -Uri "https://codeload.github.com/tokentimerch/tokentimer-core/zip/$env:GITHUB_SHA" `
+    -MaximumRedirection 0 -TimeoutSec 90 -OutFile $sourceArchive
+  $sourceSha = (Get-FileHash -LiteralPath $sourceArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+
+  $stage = 'original-member'
+  function Refresh-StoreCalibrationLogin { & (Join-Path $PSScriptRoot 'login-oidc.ps1') }
+  Refresh-StoreCalibrationLogin
+  $subscription = $env:AZURE_SUBSCRIPTION_ID
+  $group = $registration.resourceGroup
+  $scope = @('--subscription',$subscription,'--only-show-errors')
+  $groupJson = az group show @scope --name $group -o json
+  if ($LASTEXITCODE) { throw 'Original registered Store group unavailable' }
+  Assert-CertOpsStoreGroupIdentity -Registration $registration -Group ($groupJson | ConvertFrom-Json -DateKind String)
+  if ((Read-CertOpsStoreMemberVmId -Registration $registration) -cne $prepared.memberVmId) { throw 'Original Windows member changed' }
+  $principal = az vm show @scope --resource-group $group --name windows-agent --query identity.principalId -o tsv
+  if ($LASTEXITCODE -or $principal -cnotmatch '^[a-f0-9-]{36}$' -or
+      (Get-CertOpsStoreHash $principal) -cne $receiver.memberPrincipalSha256) { throw 'Original receiver identity changed' }
+  $caId = az vm show @scope --resource-group $group --name domain-ca --query vmId -o tsv
+  if ($LASTEXITCODE -or $caId -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$') {
+    throw 'Original registered dedicated CA is unavailable'
+  }
+
+  $stage = 'private-intake'
+  $account = $receiver.blobHostname.Split('.')[0]
+  $storageId = "/subscriptions/$subscription/resourceGroups/$group/providers/Microsoft.Storage/storageAccounts/$account"
+  $container = "$storageId/blobServices/default/containers/store-media"
+  $storageJson = az storage account show @scope --ids $storageId --query `
+    '{network:publicNetworkAccess,anonymous:allowBlobPublicAccess,sharedKey:allowSharedKeyAccess,tls:minimumTlsVersion}' -o json
+  if ($LASTEXITCODE) { throw 'Original receiver policy unavailable' }
+  $storage = $storageJson | ConvertFrom-Json
+  if ($storage.network -cne 'Disabled' -or $storage.anonymous -ne $false -or $storage.sharedKey -ne $false -or $storage.tls -cne 'TLS1_2') {
+    throw 'Original private receiver policy changed'
+  }
+  $roleJson = az role assignment list @scope --assignee-object-id $principal --scope $container --include-inherited --fill-principal-name false -o json
+  if ($LASTEXITCODE) { throw 'Original private reader grant could not be verified' }
+  $roles = $roleJson | ConvertFrom-Json -NoEnumerate
+  if ($roles.Count -ne 1 -or $roles[0].scope -ine $container -or $roles[0].principalId -ine $principal -or
+      $roles[0].principalType -cne 'ServicePrincipal' -or $roles[0].roleDefinitionId -inotmatch '/2a2b9908-6ea1-4ae2-8e65-a410df84e7d1$') {
+    throw 'The original member requires its container-scoped reader grant'
+  }
+
+  $remaining = [int][Math]::Floor(($expiry - [DateTimeOffset]::UtcNow).TotalSeconds)
+  if ($remaining -lt 900) { throw 'The original lease no longer has time for bounded execution and evidence recovery' }
+  $guestTimeout = [Math]::Min(1200, $remaining - 180)
+  if ((Read-CertOpsStoreMemberVmId -Registration $registration) -cne $prepared.memberVmId) { throw 'Original Windows member changed before launch' }
+  $stage = 'controller-issuance'
+  $controllerResource = "/subscriptions/$subscription/resourceGroups/$group/providers/Microsoft.Compute/virtualMachines/control-plane"
+  $controllerSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'store-calibration-controller-role.sh'))
+  $controllerArgs = @(
+    'operation=start',"identity=$controllerResource","manifest=$($receipt.manifestSha256)","source=$env:GITHUB_SHA",
+    "archive=$sourceSha","api=$($prepared.controller.apiContainerId)","image=$($prepared.controller.apiImageId)","media=$($prepared.mediaSource)"
+  )
+  $controllerResult = Invoke-CertOpsVmRunCommand -SubscriptionId $subscription -ResourceGroup $group -Machine control-plane `
+    -Script $controllerSource -Parameters $controllerArgs -TimeoutSeconds 150 -RefreshAuthentication ${function:Refresh-StoreCalibrationLogin}
+  $ready = [regex]::Matches(($controllerResult.value.message -join "`n"),'(?m)^CERTOPS_STORE_ISSUANCE_SOURCE=([a-f0-9]{64})\r?$')
+  if ($ready.Count -ne 1) { throw 'Original controller did not report the exact read-only issuance source' }
+  $controllerId = $ready[0].Groups[1].Value
+  if ([DateTimeOffset]::UtcNow.AddSeconds($guestTimeout + 120) -ge $expiry -or
+      (Read-CertOpsStoreMemberVmId -Registration $registration) -cne $prepared.memberVmId) { throw 'Original member or execution window changed' }
+  $stage = 'windows-execution'
+  $payload = [ordered]@{
+    prepared=$prepared;receiver=$receiver;workflowCommit=$env:GITHUB_SHA;sourceArchiveSha256=$sourceSha
+    manifest=$env:STORE_CALIBRATION_TRANSFER_BUNDLE;approval=$binding.calibrationApproval
+    collectorPublicKey=$env:STORE_COLLECTOR_REVIEW_PUBLIC_KEY;nativePublicKey=$env:STORE_NATIVE_REVIEW_PUBLIC_KEY
+    ciphertextSha256=$env:STORE_HANDOFF_CIPHERTEXT_SHA256
+    caVmId=$caId
+    memberResourceId="/subscriptions/$subscription/resourceGroups/$group/providers/Microsoft.Compute/virtualMachines/windows-agent"
+  } | ConvertTo-Json -Depth 12 -Compress
+  $payloadBytes = [Text.Encoding]::UTF8.GetBytes($payload)
+  $compressed = [IO.MemoryStream]::new()
+  try {
+    $writer = [IO.Compression.GZipStream]::new($compressed,[IO.Compression.CompressionLevel]::Optimal,$true)
+    try { $writer.Write($payloadBytes,0,$payloadBytes.Length) } finally { $writer.Dispose() }
+    $encoded = [Convert]::ToBase64String($compressed.ToArray())
+  } finally { $compressed.Dispose() }
+  if ($encoded.Length -gt 16000) { throw 'The bounded managed command payload exceeds its Windows argument budget' }
+  $guest = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'stage-store-calibration-member.ps1'))
+  $terminal = Invoke-CertOpsManagedCampaign -SubscriptionId $subscription -ResourceGroup $group -Location $registration.location `
+    -CommandName store-calibration -GuestTimeoutSeconds $guestTimeout -ReturnTerminalStatus `
+    -Script $guest -Parameters @("ContinuationBase64=$encoded") -RefreshAuthentication ${function:Refresh-StoreCalibrationLogin}
+  $receipt.executionState = $terminal.state
+  $matches = [regex]::Matches($terminal.output,'(?m)^CERTOPS_STORE_CALIBRATION_RESULT=([a-zA-Z0-9+/=]{20,3240})\r?$')
+  if ($matches.Count -eq 1) {
+    $json = [Text.UTF8Encoding]::new($false,$true).GetString([Convert]::FromBase64String($matches[0].Groups[1].Value))
+    $guestResult = $json | ConvertFrom-Json -AsHashtable
+    if ($guestResult.manifestSha256 -cne $receipt.manifestSha256 -or $guestResult.memberVmId -cne $receipt.memberVmId -or
+        $guestResult.stage -cnotmatch '^(identity|bootstrap|private-intake|staged-media|native-runtime|calibration|complete)$') {
+      throw 'Invalid exact member result'
+    }
+    $receipt.memberStage = $guestResult.stage
+    $receipt.cleanupVerified = $guestResult.cleanupVerified -ceq $true
+    if ($terminal.state -ceq 'Succeeded' -and $terminal.exitCode -eq 0 -and $guestResult.stage -ceq 'complete' -and
+        $receipt.cleanupVerified -and $guestResult.evidenceSha256 -cmatch '^[a-f0-9]{64}$' -and
+        $guestResult.evidenceReceiptId -cmatch '^[a-f0-9]{64}$') {
+      $receipt.evidenceSha256 = $guestResult.evidenceSha256
+      $receipt.evidenceReceiptId = $guestResult.evidenceReceiptId
+      $receipt.qualificationPassed = $true
+    }
+  }
+  if (-not $receipt.qualificationPassed) { throw 'Original member calibration failed or evidence and cleanup are unverified' }
+} catch {
+  throw "Store calibration stopped at $stage. See the sanitized continuation receipt."
+} finally {
+  $receipt.stage = $stage
+  $requireEvidenceReopen = $receipt.qualificationPassed
+  if ($controllerId) {
+    try {
+      $stopped = Invoke-CertOpsVmRunCommand -SubscriptionId $subscription -ResourceGroup $group -Machine control-plane `
+        -Script $controllerSource -Parameters @('operation=stop',"identity=$controllerResource","manifest=$($receipt.manifestSha256)","id=$controllerId",
+          "evidence_id=$($receipt['evidenceReceiptId'])","evidence_sha=$($receipt['evidenceSha256'])") `
+        -TimeoutSeconds 45 -RefreshAuthentication ${function:Refresh-StoreCalibrationLogin}
+      $log = $stopped.value.message -join "`n"
+      $receipt.controllerCleanupVerified = $log -cmatch '(?m)^CERTOPS_STORE_ISSUANCE_SOURCE_RELEASED\r?$'
+      $receipt.controllerEvidenceReopened = $log -cmatch '(?m)^CERTOPS_STORE_TERMINAL_REOPENED\r?$'
+    } catch { $receipt.controllerCleanupVerified = $false; $receipt.controllerEvidenceReopened = $false }
+    if (-not $receipt.controllerCleanupVerified) {
+      $receipt.cleanupVerified = $false
+      $receipt.qualificationPassed = $false
+    }
+    if ($requireEvidenceReopen -and -not $receipt.controllerEvidenceReopened) { $receipt.qualificationPassed = $false }
+  }
+  if ($sourceArchive -and (Test-Path -LiteralPath $sourceArchive -PathType Leaf)) { Remove-Item -LiteralPath $sourceArchive -Force }
+  New-Item -ItemType Directory -Force qualification-results | Out-Null
+  $receipt | ConvertTo-Json -Compress | Set-Content -LiteralPath 'qualification-results/store-calibration-continuation.json'
+  if ($controllerId -and -not $receipt.controllerCleanupVerified) { throw 'Original controller cleanup could not be verified' }
+  if ($requireEvidenceReopen -and -not $receipt.controllerEvidenceReopened) { throw 'Retained native proof could not be reopened on the original controller' }
+}

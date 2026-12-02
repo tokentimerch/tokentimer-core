@@ -184,6 +184,22 @@ test("checked-in pins keep exact historical collector evidence and refuse unpinn
   assert.equal(readContext(env(oldSource, receiver, true), receiver, "calibration-transfer").mediaSource, oldSource);
 });
 
+test("the installed Windows member checks the calibration pin before it can install anything",
+  { skip: process.platform !== "win32" }, async t => {
+    const { runAdmittedStoreCalibration } = require(relative + "store-calibration-member.cjs");
+    const previous = process.env.CERTOPS_ADCS_DISPOSABLE_LAB;
+    process.env.CERTOPS_ADCS_DISPOSABLE_LAB = "1";
+    t.after(() => {
+      if (previous === undefined) delete process.env.CERTOPS_ADCS_DISPOSABLE_LAB;
+      else process.env.CERTOPS_ADCS_DISPOSABLE_LAB = previous;
+    });
+    const { prepared, signed: { receiptBase64, signatureBase64 } } = fixture(future, calibratedSchema);
+    await assert.rejects(runAdmittedStoreCalibration({
+      prepared, collectorSubmission: { receiptBase64, signatureBase64 }, keys: { collector: publicPem },
+      signal: new AbortController().signal,
+    }), /source is not pinned/);
+  });
+
 test("no free source selector can produce calibration proof without a repository selection", async () => {
   await assert.rejects(reviewControllerSource(proofEnvironment({ STORE_CONTROLLER_REVIEW_SOURCE: future }),
     () => assert.fail("Read metadata for an unpinned source"), "calibration-source"), /repository allowlist/);
@@ -247,6 +263,23 @@ test("an exact calibration pin requires its signed schema, original preparation 
       expected: nativeSource,
     });
   }
+});
+
+test("pinned calibration has a read-only result review separate from transfer and trials", async t => {
+  const { inputs } = isolatedRepository(t, { ...pins, [future]: futurePin });
+  const { signed: { receiptBase64, signatureBase64 } } = fixture(future, calibratedSchema);
+  const review = { receiptBase64, signatureBase64 };
+  const standardEnv = env(future, standard, false, { STORE_COLLECTOR_REVIEW: JSON.stringify(review) });
+  assert.equal(inputs.readContext(standardEnv).calibrationReadback, true);
+  assert.throws(() => inputs.readContext({ ...standardEnv, STORE_MEDIA_RECEIPT_SHA: digest("8") }),
+    /differs from its repository pin/);
+  assert.throws(() => inputs.readContext({ ...standardEnv, STORE_NATIVE_REVIEW_RECEIPT: "fixture" }),
+    /cannot verify native evidence/);
+  assert.throws(() => inputs.readContext(env(future, receiver, false, { STORE_COLLECTOR_REVIEW: "fixture" }), receiver),
+    /requires the protected calibration receiver or a read-only collector review/);
+  await assert.rejects(inputs.verifyInputs({ ...standardEnv,
+    STORE_COLLECTOR_REVIEW: JSON.stringify({ ...review, calibration: {}, trials: {} }),
+  }), /Trial receipts require a separately authorized campaign/);
 });
 
 test("a future pin preserves source review and rejects wrong custody before preparation metadata reads", async t => {

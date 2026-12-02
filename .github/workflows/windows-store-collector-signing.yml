@@ -1,4 +1,4 @@
-name: Sign and verify the Windows Store collector
+name: Sign and verify Windows Store calibration programs
 
 on:
   workflow_dispatch:
@@ -8,9 +8,17 @@ on:
         required: true
         type: string
       unsigned_sha256:
-        description: SHA-256 of the independently reviewed reproducible unsigned collector
+        description: SHA-256 of the independently reviewed reproducible unsigned PE
         required: true
         type: string
+      component:
+        description: Reviewed program to sign
+        type: choice
+        default: collector
+        options:
+          - collector
+          - scmController
+          - processWitness
 
 permissions: {}
 
@@ -40,6 +48,7 @@ jobs:
           go-version: '1.26.11'
           cache: false
       - name: Build and check the exact approved unsigned collector
+        if: inputs.component == 'collector'
         working-directory: packages/agent/reference/verified-extraction
         env:
           GH_TOKEN: ${{ github.token }}
@@ -63,11 +72,34 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -cne $env:STORE_UNSIGNED_SHA256) {
             throw 'Build differs from the independently reviewed collector'
           }
+      - name: Build and check the exact approved unsigned helper
+        if: inputs.component != 'collector'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_COMPONENT: ${{ inputs.component }}
+          STORE_UNSIGNED_SHA256: ${{ inputs.unsigned_sha256 }}
+          GOTOOLCHAIN: local
+          GOOS: windows
+          GOARCH: amd64
+          GOAMD64: v1
+          CGO_ENABLED: '0'
+        run: |
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
+              $env:STORE_UNSIGNED_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or $env:STORE_COMPONENT -cnotin @('scmController','processWitness')) {
+            throw 'Exact Store helper review inputs required'
+          }
+          $verified = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA" --jq '.commit.verification.verified'
+          if ($LASTEXITCODE -ne 0 -or $verified -cne 'true') { throw 'Verified signed helper commit required' }
+          Remove-Item Env:GH_TOKEN
+          $root = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'store-helper-unsigned')).FullName
+          ./scripts/build-store-calibration-helper.ps1 -Role $env:STORE_COMPONENT -SourceCommit $env:GITHUB_SHA -OutputDirectory $root
+          $null = ./scripts/windows-store-calibration-helper-receipt.ps1 -Role $env:STORE_COMPONENT -SourceCommit $env:GITHUB_SHA `
+            -UnsignedPeSha256 $env:STORE_UNSIGNED_SHA256 -Directory $root
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
-          name: certops-store-collector-unsigned-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/store-collector.exe
+          name: certops-store-${{ inputs.component }}-unsigned-attempt-${{ github.run_attempt }}
+          path: ${{ inputs.component == 'collector' && format('{0}/store-collector.exe', runner.temp) || format('{0}/store-helper-unsigned/', runner.temp) }}
           if-no-files-found: error
           retention-days: 1
 
@@ -86,6 +118,7 @@ jobs:
       publisher-leaf: ${{ steps.receipt.outputs.publisher-leaf }}
       profile-eku: ${{ steps.receipt.outputs.profile-eku }}
       issuer-sha256: ${{ steps.receipt.outputs.issuer-sha256 }}
+      unsigned-build-sha256: ${{ steps.bind.outputs.unsigned-build-sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,9 +132,18 @@ jobs:
       - name: Bind the signing step to the approved unmodified PE
         id: bind
         env:
+          STORE_COMPONENT: ${{ inputs.component }}
           STORE_UNSIGNED_SHA256: ${{ inputs.unsigned_sha256 }}
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'store-collector-signing'
+          if ($env:STORE_COMPONENT -cne 'collector') {
+            $checked = ./scripts/windows-store-calibration-helper-receipt.ps1 -Role $env:STORE_COMPONENT -SourceCommit $env:GITHUB_SHA `
+              -UnsignedPeSha256 $env:STORE_UNSIGNED_SHA256 -Directory $root
+            "file=$($checked.path)" >> $env:GITHUB_OUTPUT
+            "unsigned-build-sha256=$($checked.unsignedBuildSha256)" >> $env:GITHUB_OUTPUT
+            "artifact-path=$root/" >> $env:GITHUB_OUTPUT
+            return
+          }
           $files = @(Get-ChildItem -LiteralPath $root -Force)
           if ($files.Count -ne 1 -or $files[0] -isnot [IO.FileInfo] -or $files[0].Name -cne 'store-collector.exe' -or
               ($files[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -or
@@ -110,12 +152,13 @@ jobs:
             throw 'Unsafe Store collector signing input'
           }
           "file=$($files[0].FullName)" >> $env:GITHUB_OUTPUT
+          "artifact-path=$($files[0].FullName)" >> $env:GITHUB_OUTPUT
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_SIGNING_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_SIGNING_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SIGNING_SUBSCRIPTION_ID }}
-      - name: Authenticode sign the exact Store collector
+      - name: Authenticode sign the exact Store PE
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
@@ -153,8 +196,8 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
-          name: certops-store-collector-signer-output-attempt-${{ github.run_attempt }}
-          path: ${{ steps.bind.outputs.file }}
+          name: certops-store-${{ inputs.component }}-signer-output-attempt-${{ github.run_attempt }}
+          path: ${{ steps.bind.outputs.artifact-path }}
           if-no-files-found: error
           retention-days: 1
 
@@ -176,6 +219,7 @@ jobs:
           path: ${{ runner.temp }}/store-collector-verified
           digest-mismatch: error
       - name: Independently verify the exact Authenticode archive input
+        if: inputs.component == 'collector'
         env:
           STORE_COLLECTOR_SHA256: ${{ needs.sign.outputs.sha256 }}
           STORE_COLLECTOR_PUBLISHER: ${{ needs.sign.outputs.publisher-leaf }}
@@ -188,11 +232,28 @@ jobs:
           $receipt = ./scripts/verify-windows-store-collector.ps1 -Path $files[0].FullName `
             -ExpectedSha256 $env:STORE_COLLECTOR_SHA256 -PublisherLeafSha256 $env:STORE_COLLECTOR_PUBLISHER
           [IO.File]::WriteAllText((Join-Path $root 'authenticode.json'), $receipt, [Text.UTF8Encoding]::new($false))
+      - name: Independently verify and bind the signed helper receipt
+        if: inputs.component != 'collector'
+        env:
+          STORE_COMPONENT: ${{ inputs.component }}
+          STORE_UNSIGNED_PE: ${{ inputs.unsigned_sha256 }}
+          STORE_UNSIGNED_BUILD: ${{ needs.sign.outputs.unsigned-build-sha256 }}
+          STORE_SIGNED_PE: ${{ needs.sign.outputs.sha256 }}
+          STORE_PUBLISHER: ${{ needs.sign.outputs.publisher-leaf }}
+          TT_SIGNING_PROFILE_EKU: ${{ needs.sign.outputs.profile-eku }}
+          TT_SIGNING_ISSUER_SHA256: ${{ needs.sign.outputs.issuer-sha256 }}
+        run: |
+          if ($env:STORE_SIGNED_PE -cnotmatch '^[a-f0-9]{64}$' -or $env:STORE_UNSIGNED_BUILD -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'The independent Store helper check requires the signer measurements'
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'store-collector-verified'
+          ./scripts/windows-store-calibration-helper-receipt.ps1 -Role $env:STORE_COMPONENT -SourceCommit $env:GITHUB_SHA `
+            -UnsignedPeSha256 $env:STORE_UNSIGNED_PE -UnsignedBuildSha256 $env:STORE_UNSIGNED_BUILD `
+            -SignedPeSha256 $env:STORE_SIGNED_PE -PublisherLeafSha256 $env:STORE_PUBLISHER `
+            -ProfileEku $env:TT_SIGNING_PROFILE_EKU -IssuerSha256 $env:TT_SIGNING_ISSUER_SHA256 -Directory $root
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: certops-store-collector-signed-attempt-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/store-collector-verified/store-collector.exe
-            ${{ runner.temp }}/store-collector-verified/authenticode.json
+          name: certops-store-${{ inputs.component }}-signed-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/store-collector-verified/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: ${{ inputs.component == 'collector' && 1 || 3 }}

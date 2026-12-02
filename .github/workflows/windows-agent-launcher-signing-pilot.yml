@@ -40,6 +40,9 @@ concurrency:
 
 env:
   PILOT_SOURCE: '12f570fdc8fc617c821a422ae0e189f916ba46c2'
+  PILOT_VERSION: '0.20.0'
+  # This mode is set by review of the pinned pair, never by dispatch input.
+  PILOT_LAUNCHER_MODE: 'standard'
   PACKAGE_WORKFLOW_SHA: ${{ inputs.package_workflow_sha }}
   PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
   PACKAGE_RUN_ATTEMPT: ${{ inputs.package_run_attempt }}
@@ -139,7 +142,7 @@ jobs:
               $file = "v0.28.0.$extension"
               Invoke-WebRequest -Uri "https://proxy.golang.org/golang.org/x/sys/@v/$file" -OutFile (Join-Path $module $file) -MaximumRedirection 2 -TimeoutSec 120
           }
-          $stage = & ./reviewed/scripts/windows-signing-pilot-launcher.ps1 -PolicyPath (Join-Path $env:PREPARE_STAGE 'launcher-policy.json') -ExpectedPolicySha256 $env:LAUNCHER_POLICY_SHA256 -SourceCheckout ./source -SourceSigningPolicy ./reviewed/scripts/windows-signing-pilot-source.allowed-signers -GoArchive $goArchive -OfflineModuleCache $moduleCache -StageParent $env:RUNNER_TEMP
+          $stage = & ./reviewed/scripts/windows-signing-pilot-launcher.ps1 -PolicyPath (Join-Path $env:PREPARE_STAGE 'launcher-policy.json') -ExpectedPolicySha256 $env:LAUNCHER_POLICY_SHA256 -SourceCheckout ./source -SourceSigningPolicy ./reviewed/scripts/windows-signing-pilot-source.allowed-signers -GoArchive $goArchive -OfflineModuleCache $moduleCache -StageParent $env:RUNNER_TEMP -LauncherMode $env:PILOT_LAUNCHER_MODE
           & ./reviewed/scripts/windows-signing-pilot-launcher-custody.ps1 -Operation RecordBuild -Stage $stage
           "path=$stage" >> $env:GITHUB_OUTPUT
 
