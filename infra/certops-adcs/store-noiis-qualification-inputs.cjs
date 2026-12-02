@@ -9,7 +9,7 @@ const { verifyCollectorSubmission, verifyCalibrationCollectorSubmission, verifyC
   require("./store-collector-review.cjs");
 const { verifyCollectorCalibration, verifyCollectorTrialReview } = require("./store-collector-native-review.cjs");
 const { verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia, readCalibrationTransfer,
-  verifyProtectedCalibrationApproval, verifyControlledCalibrationRequest } = require("./store-calibration-admission.cjs");
+  verifyProtectedCalibrationApproval, verifyCompletedCalibrationTransfer, verifyControlledCalibrationRequest } = require("./store-calibration-admission.cjs");
 const { readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight } = require("../../scripts/certops-adcs-store-media-preflight.js");
 
 const REPOSITORY = "tokentimerch/tokentimer-core";
