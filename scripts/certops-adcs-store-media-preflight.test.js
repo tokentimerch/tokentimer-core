@@ -7,7 +7,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight,
+const { PROTECTED_PACKAGE, readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight,
   verifyStagedMedia } = require("./certops-adcs-store-media-preflight");
 
 const candidate = "a".repeat(40);
@@ -270,6 +270,26 @@ test("staged mode refuses another package and unapproved official receipt bytes"
   f.signedLauncher.packageArtifactId = f.receipt.packageArtifactId;
   f.pkg.archive = "other.tgz";
   assert.throws(() => f.verify(f.pinReceipts()), /differs from the approved signed package/);
+});
+
+test("calibration binds 0.21 media to the native publication launcher and rejects the historical pair", (t) => {
+  const fixture = stagedFixture(t);
+  const options = { requireCalibrationPublication: true };
+  assert.throws(() => fixture.verify(undefined, options), /requires a signed 0\.21/);
+  const stem = "tokentimer-agent-0.21.0-rc.2-windows-amd64-qualification-adcs-proof-only";
+  for (const suffix of [".tgz", ".cdx.json", ".inventory.json.p7"]) {
+    fs.renameSync(path.join(fixture.pins.packageStage, PROTECTED_PACKAGE + suffix), path.join(fixture.pins.packageStage, stem + suffix));
+  }
+  fixture.pkg.archive = stem + ".tgz";
+  fixture.pinReceipts();
+  assert.throws(() => fixture.verify(undefined, options), /requires the signed launcher/);
+  fixture.signedLauncher.launcherMode = "store-preparation";
+  assert.throws(() => fixture.verify(fixture.pinReceipts(), options), /requires the signed launcher/);
+  fixture.signedLauncher.launcherMode = "store-calibration-publication";
+  const verified = fixture.verify(fixture.pinReceipts(), options);
+  assert.equal(verified.launcherSha256, fixture.receipt.launcherSha256);
+  assert.equal(verified.archiveStem, stem);
+  assert.equal(verified.packageVersion, "0.21.0-rc.2");
 });
 
 test("staged mode refuses changed launcher inputs, package policy and an unbounded receipt", (t) => {
