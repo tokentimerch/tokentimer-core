@@ -348,9 +348,10 @@ group tables.
      or webhooks.
    - A failed send leaves `status = 'pending'`, increments
      `attempt_count`, and clears or expires the lease so a later pass
-     can reclaim on another Monday run. A later run can finalize a recorded
-     provider acceptance even after the recipient stops being routed. Extra runs are safe
-     since `sent` rows are never reclaimed.
+     can reclaim on another Monday run during the workspace's delivery window.
+     A later run can finalize a recorded provider acceptance even after the
+     recipient stops being routed. Extra runs are safe since `sent` rows are
+     never reclaimed.
 
    Keep `weekly_digest_log` as an optional group-level audit write if
    useful. Do **not** `SELECT` it as a skip key. The unique

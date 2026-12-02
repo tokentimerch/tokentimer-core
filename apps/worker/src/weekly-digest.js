@@ -17,6 +17,7 @@ import {
   pushMetrics,
 } from "./metrics.js";
 import { computeDaysLeft } from "./shared/thresholds.js";
+import { deliveryWindowAdmission } from "./shared/deliveryWindow.js";
 import { confirmDigestConsent, destinationAllowed, verificationMode } from "./shared/recipientDeliveryGate.js";
 import {
   buildWeeklyDigestWhatsAppTemplateVariables,
@@ -796,8 +797,8 @@ export async function weeklyDigestJob() {
     digestCount = 0;
 
   const weekStartDate = getWeekStartDate(now);
-  const acceptedOnly = now.getDay() !== 1;
-  const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const isMonday = now.getDay() === 1;
+  const schedulerTimeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
   logger.info(
     JSON.stringify({
@@ -836,7 +837,10 @@ export async function weeklyDigestJob() {
          ws.contact_groups,
          ws.default_contact_group_id,
          ws.alert_thresholds,
-         ws.webhook_urls
+         ws.webhook_urls,
+         ws.delivery_window_start,
+         ws.delivery_window_end,
+         ws.delivery_window_tz
        FROM workspaces w
        JOIN workspace_settings ws ON ws.workspace_id = w.id
        JOIN users u ON u.id = w.created_by
@@ -854,10 +858,19 @@ export async function weeklyDigestJob() {
       );
       if (digestGroups.length === 0) continue;
 
+      const admission = isMonday ? deliveryWindowAdmission(ws, now) : null;
+      if (admission?.invalidTimezone) {
+        logger.warn(`Invalid delivery_window_tz: ${ws.delivery_window_tz}, falling back to UTC`);
+      }
+      const acceptedOnly = !isMonday || !admission.allowed;
+
       if (
         acceptedOnly &&
         !(await hasPendingAcceptedWeeklyDigests(client, ws.workspace_id, weekStartDate))
       ) {
+        if (admission) {
+          logger.info(`Skipping weekly digest for workspace ${ws.workspace_id}: outside delivery window`);
+        }
         skipped++;
         continue;
       }
@@ -1061,7 +1074,7 @@ export async function weeklyDigestJob() {
           tokensCount: row.tokens.length,
           leaseMs: WEEKLY_DIGEST_CLAIM_LEASE_MS,
           acceptedOnly,
-          timeZone,
+          timeZone: schedulerTimeZone,
         });
         if (!claim) {
           skipped++;
