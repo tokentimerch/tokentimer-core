@@ -65,7 +65,7 @@ function Assert-LauncherBuildMode($Receipt) {
                 throw 'Standard signing does not accept a Store preparation build'
             }
         }
-        'store-preparation' {
+        { $_ -ceq 'store-preparation' -or $_ -ceq 'store-calibration-publication' } {
             if ($Receipt.launcherMode -cne $expected) { throw 'Missing exact Store preparation build provenance' }
         }
         default { throw 'Unexpected reviewed launcher build mode' }
@@ -243,7 +243,9 @@ switch ($Operation) {
             architecture = 'amd64'
             disposition = 'lab-only'
         }
-        if ($env:PILOT_LAUNCHER_MODE -ceq 'store-preparation') { $custody.launcherMode = $env:PILOT_LAUNCHER_MODE }
+        if ($env:PILOT_LAUNCHER_MODE -cin @('store-preparation','store-calibration-publication')) {
+            $custody.launcherMode = $env:PILOT_LAUNCHER_MODE
+        }
         $privateReceipt = Join-Path $Stage 'launcher-receipt.json'
         $custody | ConvertTo-Json -Compress | Set-Content -LiteralPath $privateReceipt -Encoding utf8NoBOM
         $zip = Join-Path $Stage 'windows-amd64-launcher.zip'

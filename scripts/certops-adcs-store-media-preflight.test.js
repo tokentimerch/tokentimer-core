@@ -272,6 +272,16 @@ test("staged mode refuses another package and unapproved official receipt bytes"
   assert.throws(() => f.verify(f.pinReceipts()), /differs from the approved signed package/);
 });
 
+test("calibration cannot promote an old preparation-only launcher to native publication", (t) => {
+  const fixture = stagedFixture(t);
+  const options = { requireCalibrationPublication: true };
+  assert.throws(() => fixture.verify(undefined, options), /requires the signed launcher/);
+  fixture.signedLauncher.launcherMode = "store-preparation";
+  assert.throws(() => fixture.verify(fixture.pinReceipts(), options), /requires the signed launcher/);
+  fixture.signedLauncher.launcherMode = "store-calibration-publication";
+  assert.equal(fixture.verify(fixture.pinReceipts(), options).launcherSha256, fixture.receipt.launcherSha256);
+});
+
 test("staged mode refuses changed launcher inputs, package policy and an unbounded receipt", (t) => {
   const f = stagedFixture(t);
   for (const file of [f.cms, f.sbom, f.policyPath, f.pins.launcherPath]) {

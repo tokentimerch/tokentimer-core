@@ -144,7 +144,8 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
     read: readMediaMetadata,
   });
   verifyStoreCalibrationMedia(permit, media);
-  const staged = verifyStagedMedia(custodyReceipt, { ...mediaPaths, receiptSha256: prepared.custodyDigest });
+  const staged = verifyStagedMedia(custodyReceipt, { ...mediaPaths, receiptSha256: prepared.custodyDigest,
+    requireCalibrationPublication: Boolean(transfer) });
   assert.equal(staged.packageSha256, binding.archiveSha256);
   assert.equal(staged.launcherSha256, permit.media.launcherSha256);
   const issuanceAuthority = readReviewKey(issuancePublicKey);

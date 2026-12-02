@@ -7,7 +7,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='Build')][string]$OfflineModuleCache,
     [Parameter(Mandatory,ParameterSetName='Build')][string]$StageParent,
     [Parameter(ParameterSetName='Build')][string]$SourceSigningPolicy,
-    [Parameter(ParameterSetName='Build')][ValidateSet('standard','store-preparation',IgnoreCase=$false)][string]$LauncherMode = 'standard',
+    [Parameter(ParameterSetName='Build')][ValidateSet('standard','store-preparation','store-calibration-publication',IgnoreCase=$false)][string]$LauncherMode = 'standard',
     [Parameter(Mandatory,ParameterSetName='Validate')][switch]$ValidatePolicy,
     [Parameter(ParameterSetName='Validate')][string]$InspectLauncherPath
 )
@@ -219,13 +219,17 @@ $null = Invoke-OfflineGo @('mod','download','golang.org/x/sys')
 $null = Invoke-OfflineGo @('mod','verify')
 if ((Get-Sha256 $goSum) -cne $goSumSha256) { throw 'Dependency verification changed the signed Go checksums' }
 $flags = ($trust.GetEnumerator() | ForEach-Object { "-X main.$($_.Key)=$($_.Value)" }) -join ' '
-if ($LauncherMode -ceq 'store-preparation') {
+if ($LauncherMode -cne 'standard') {
     # From the locally verified archive of the exact signed package source.
     $leaseSource = Join-Path $module 'cmd/agent-launcher/store_preparation_lease_windows.go'
     if (!(Test-Path -LiteralPath $leaseSource -PathType Leaf)) {
         throw 'The exact package source has no Store preparation launcher lease'
     }
-    $flags += ' -X main.storePreparationLeaseBuild=true'
+    if ($LauncherMode -ceq 'store-preparation') {
+        $flags += ' -X main.storePreparationLeaseBuild=true'
+    } else {
+        $flags += ' -X main.storePreparationLeaseBuild=qualification-native-publication'
+    }
 }
 $output = Join-Path $stage $launcherName
 $null = Invoke-OfflineGo @('build','-mod=readonly','-trimpath','-buildvcs=false','-ldflags',$flags,'-o',$output,'./cmd/agent-launcher')
@@ -236,7 +240,7 @@ if ($build -cnotmatch "(?m)^.+: $([regex]::Escape($goVersion))\r?$" -or
     throw 'Offline build differs from the expected launcher module and target'
 }
 Assert-LauncherImage $output
-if ($LauncherMode -ceq 'store-preparation') {
+if ($LauncherMode -cne 'standard') {
     # The Go linker ignores unknown -X names. Require its backing string for
     # the scoped launcher variable in this exact output, without execution.
     $symbols = Invoke-OfflineGo @('tool','nm',$output)
@@ -257,6 +261,6 @@ $receipt = [ordered]@{
     goArchiveSha256 = $goArchiveSha256
     publisherNotAfterUtc = $policy.publisherNotAfterUtc
 }
-if ($LauncherMode -ceq 'store-preparation') { $receipt.launcherMode = $LauncherMode }
+if ($LauncherMode -cne 'standard') { $receipt.launcherMode = $LauncherMode }
 $receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'unsigned-launcher-receipt.json') -Encoding utf8NoBOM
 $stage

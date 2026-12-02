@@ -97,7 +97,8 @@ test("Store preparation launcher mode stays in reviewed configuration and travel
   assert.equal(launcher.jobs["sign-launcher"].environment, "windows-agent-signing");
 
   const builder = fs.readFileSync(path.join(__dirname, "windows-signing-pilot-launcher.ps1"), "utf8");
-  assert.match(builder, /if \(\$LauncherMode -ceq 'store-preparation'\) \{[\s\S]*store_preparation_lease_windows\.go[\s\S]*-X main\.storePreparationLeaseBuild=true/);
+  assert.match(builder, /store_preparation_lease_windows\.go[\s\S]*-X main\.storePreparationLeaseBuild=true/);
+  assert.match(builder, /-X main\.storePreparationLeaseBuild=qualification-native-publication/);
   assert.match(builder, /Invoke-OfflineGo @\('tool','nm',\$output\)/);
   const custody = fs.readFileSync(path.join(__dirname, "windows-signing-pilot-launcher-custody.ps1"), "utf8");
   assert.match(custody, /function Assert-ProducerReceipt[\s\S]*Assert-LauncherBuildMode \$receipt/);
@@ -115,10 +116,11 @@ test("Windows custody refuses a missing or substituted Store preparation build m
     "if($errors){throw 'Cannot parse mode guard'}",
     "$function = $script.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Assert-LauncherBuildMode' }, $true)",
     ". ([scriptblock]::Create($function.Extent.Text))",
-    "$standard = [pscustomobject]@{}; $prepared = [pscustomobject]@{launcherMode='store-preparation'}",
+    "$standard = [pscustomobject]@{}; $prepared = [pscustomobject]@{launcherMode='store-preparation'}; $publication = [pscustomobject]@{launcherMode='store-calibration-publication'}",
     "function Expect-Refused($receipt) { $failed=$false; try { Assert-LauncherBuildMode $receipt } catch { $failed=$true }; if(!$failed){throw 'Unexpected signing custody admission'} }",
-    "$env:PILOT_LAUNCHER_MODE='standard'; Assert-LauncherBuildMode $standard; Expect-Refused $prepared",
-    "$env:PILOT_LAUNCHER_MODE='store-preparation'; Assert-LauncherBuildMode $prepared; Expect-Refused $standard",
+    "$env:PILOT_LAUNCHER_MODE='standard'; Assert-LauncherBuildMode $standard; Expect-Refused $prepared; Expect-Refused $publication",
+    "$env:PILOT_LAUNCHER_MODE='store-preparation'; Assert-LauncherBuildMode $prepared; Expect-Refused $standard; Expect-Refused $publication",
+    "$env:PILOT_LAUNCHER_MODE='store-calibration-publication'; Assert-LauncherBuildMode $publication; Expect-Refused $standard; Expect-Refused $prepared",
     "Expect-Refused ([pscustomobject]@{launcherMode='other'})",
     "$env:PILOT_LAUNCHER_MODE='unknown'; Expect-Refused $standard",
   ].join("\n")], { cwd: path.resolve(__dirname, ".."), windowsHide: true, timeout: 15000, encoding: "utf8" });

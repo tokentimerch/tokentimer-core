@@ -193,7 +193,8 @@ function readOfficialReceipt(file, expectedSha256, label) {
   return receipt;
 }
 
-function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherReceiptPath, packageStage, launcherPath, now = Date.now() }) {
+function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherReceiptPath, packageStage, launcherPath,
+  requireCalibrationPublication = false, now = Date.now() }) {
   const approved = parseApprovedReceipt(raw, receiptSha256, now);
   const pkg = readOfficialReceipt(packageReceiptPath, approved.packageReceiptSha256, "Package");
   const launcher = readOfficialReceipt(launcherReceiptPath, approved.launcherReceiptSha256, "Launcher");
@@ -211,6 +212,10 @@ function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherRec
     launcher.packageWorkflowCommit === approved.packageWorkflowCommit && launcher.packageRunId === approved.packageRun &&
     launcher.packageRunAttempt === approved.packageAttempt && launcher.packageArtifactId === approved.packageArtifactId &&
     launcher.launcherPolicySha256 === approved.policySha256, "Official launcher receipt does not bind the approved exact package");
+  if (requireCalibrationPublication) {
+    assert.equal(launcher.launcherMode, "store-calibration-publication",
+      "The calibration requires the signed launcher with the original publication transaction");
+  }
   assert.match(pkg.cmsSha256, SHA256);
   assert.match(pkg.sbomSha256, SHA256);
   assert.ok(fs.lstatSync(packageStage).isDirectory(), "Expected a regular package staging directory");
