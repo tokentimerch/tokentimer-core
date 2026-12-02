@@ -55,11 +55,10 @@ import apiClient, {
 import { showWarning } from '../utils/toast.js';
 import { showAutoSyncEnableError } from '../utils/autoSyncActivation.jsx';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
-import { FiDownload, FiShield, FiAlertTriangle, FiKey } from 'react-icons/fi';
+import { FiDownload, FiShield, FiAlertTriangle } from 'react-icons/fi';
 import IntegrationImportTable from './IntegrationImportTable';
 import BulkIntegrationAssignment from './BulkIntegrationAssignment';
 import {
-  IMPORT_SOURCE_LOGOS,
   ImportSourceLogo,
   isSourceVisible,
   resolveStartSource,
@@ -1017,10 +1016,11 @@ function ImportTokensModalContent({
   const hiddenSources = excludedSources?.includes('vault')
     ? [...excludedSources, 'openbao']
     : excludedSources;
-  const startSource = resolveStartSource(
-    { initialSource, sourceChoices, hiddenSources },
-    ['file', ...Object.keys(IMPORT_SOURCE_LOGOS), 'openbao', 'cert-pem']
-  );
+  const startSource = resolveStartSource({
+    initialSource,
+    sourceChoices,
+    hiddenSources,
+  });
   const [selectedSource, setSource] = React.useState(startSource);
   const isOpenBao = selectedSource === 'openbao';
   // OpenBao uses the Vault provider for requests and inventory identity.
@@ -3056,8 +3056,6 @@ function ImportTokensModalContent({
                       key: 'openbao',
                       label: 'OpenBao',
                       alt: 'OpenBao',
-                      type: 'icon',
-                      icon: FiKey,
                     },
                     {
                       key: 'gitlab',

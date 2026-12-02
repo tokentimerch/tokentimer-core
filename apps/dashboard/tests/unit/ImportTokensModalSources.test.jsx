@@ -216,7 +216,12 @@ describe('ImportTokensModal source options', () => {
 
   it('opens OpenBao with its own guide and loads engines through Vault', async () => {
     renderPlain();
-    fireEvent.click(screen.getByRole('button', { name: 'OpenBao' }));
+    const openBao = screen.getByRole('button', { name: 'OpenBao' });
+    expect(openBao.querySelector('img')).toHaveAttribute(
+      'src',
+      '/Branding/vendor-logos/openbao.png'
+    );
+    fireEvent.click(openBao);
     expect(pressed('OpenBao')).toBe('true');
     expect(pressed('HashiCorp Vault')).toBe('false');
     expect(
