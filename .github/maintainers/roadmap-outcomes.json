@@ -183,10 +183,7 @@
       "edition": "core",
       "horizon": "later",
       "inRoadmap": true,
-      "implementationPrs": [
-        614,
-        862
-      ]
+      "implementationPrs": [614, 862]
     },
     {
       "id": "agent-release-signatures",
