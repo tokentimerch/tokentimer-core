@@ -9,7 +9,7 @@ const path = require("node:path");
 const { connect } = require("node:tls");
 const { readGitHubMetadata, verifyMediaPreflight, verifyStagedMedia, PROTECTED_PACKAGE } =
   require("../../scripts/certops-adcs-store-media-preflight.js");
-const { beforeAbort, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
+const { beforeAbort, normalizeBinding, prepareStoreCollectorCheckpointRelay } = require("./store-collector-checkpoint-relay.cjs");
 const { readReviewKey } = require("./store-native-proof-review.cjs");
 const { verifyCalibrationCollectorSubmission } = require("./store-collector-review.cjs");
 const { verifyStoreCalibrationAdmission, verifyStoreCalibrationControllerBinding,
@@ -17,6 +17,7 @@ const { verifyStoreCalibrationAdmission, verifyStoreCalibrationControllerBinding
 const { createStoreCalibrationIssuanceCheck } = require("./store-calibration-issuance-check.cjs");
 const { holdStoreCalibrationPrograms } = require("./store-calibration-program-custody.cjs");
 const { calibrateProtectedInstalledStoreService } = require("./store-scm-controller.cjs");
+const { bindOriginalStoreReadback } = require("../../tests/e2e/helpers/certops-adcs-store-process-drainage");
 
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
@@ -79,6 +80,31 @@ async function prepareStoreCalibrationInstallation(supervisor, { command, args, 
       throw new Error("Protected installation failed and original member rollback could not be verified");
     }
     throw new Error("The protected Store preparation failed and the supervisor verified rollback");
+  }
+}
+
+// Validate native inputs before the first installer action. During preparation
+// a source exit cancels the original installer through its rollback supervisor.
+async function prepareStoreCalibrationWithOriginalSources(runtime, { command, args, binding, signal }) {
+  const { selection, relayOptions, scmSignal, processTrace, retention, installationSupervisor } = runtime;
+  assert.ok(signal instanceof AbortSignal && scmSignal instanceof AbortSignal && processTrace?.signal instanceof AbortSignal,
+    "Original calibration, SCM and process trace lifetimes required");
+  assert.deepEqual(relayOptions.binding, binding);
+  assert.ok(relayOptions.custody?.signal instanceof AbortSignal, "Original off-host cut custody lifetime required");
+  assert.equal(typeof processTrace.readFinalCut, "function", "Original native final process cut required");
+  assert.equal(typeof retention?.writeAndFlush, "function", "Original off-host drainage retention required");
+  assert.equal(typeof retention.readBack, "function", "Original off-host drainage readback required");
+  const { relay } = prepareStoreCollectorCheckpointRelay({ selection, relayOptions });
+  try {
+    const active = AbortSignal.any([signal, relay.signal, scmSignal, processTrace.signal]);
+    const trace = await beforeAbort(active, () => processTrace.ready);
+    const { key } = bindOriginalStoreReadback({ trace, observationRunId: binding.observationRunId, publicKey: retention.publicKey });
+    for (const pem of [relayOptions.reviewerPublicKey, ...Object.values(relayOptions.readers).map(reader => reader.key)]) {
+      assert.ok(!key.equals(readReviewKey(pem)), "Drainage readback uses a separate custody authority");
+    }
+    await prepareStoreCalibrationInstallation(installationSupervisor, { command, args, binding, signal: active });
+  } finally {
+    relay.close();
   }
 }
 
@@ -150,19 +176,7 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   };
   const { selection, relayOptions } = runtime;
   assert.deepEqual(relayOptions.binding, binding);
-  assert.ok(relayOptions.signal instanceof AbortSignal && runtime.scmSignal instanceof AbortSignal);
-  relayOptions.signal.throwIfAborted();
-  runtime.scmSignal.throwIfAborted();
-  assert.ok(runtime.processTrace?.signal instanceof AbortSignal);
-  runtime.processTrace.signal.throwIfAborted();
-  assert.equal(selection.archiveSha256, binding.archiveSha256);
   assert.equal(selection.preparedOrigin, apiOrigin);
-  assert.equal(selection.observationRunId, binding.observationRunId);
-  assert.deepEqual(Object.keys(relayOptions.readers).sort(), ["ca", "cng", "etw", "security"]);
-  for (const reader of Object.values(relayOptions.readers)) {
-    assert.ok(reader.signal instanceof AbortSignal && typeof reader.read === "function" && typeof reader.verifyEvidence === "function");
-    reader.signal.throwIfAborted();
-  }
   await issuance.beforeInstall({ signal: lifetime });
   lifetime.throwIfAborted();
   const artifact = name => path.join(mediaPaths.packageStage, PROTECTED_PACKAGE + name);
@@ -172,7 +186,7 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
     "-ManifestSha256", staged.cmsSha256, "-SbomSha256", staged.sbomSha256, "-PublisherLeafSha256", media.publisherLeafSha256,
     "-ApiOrigin", apiOrigin, "-WorkspaceId", workspaceId, "-ObservationRunId", binding.observationRunId,
     "-ExpiresAt", permit.expiresAt];
-  await prepareStoreCalibrationInstallation(runtime.installationSupervisor,
+  await prepareStoreCalibrationWithOriginalSources(runtime,
     { command: "pwsh.exe", args, binding, signal: lifetime });
   lifetime.throwIfAborted();
   const calibration = await calibrateProtectedInstalledStoreService({
@@ -186,4 +200,4 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   return { calibration, admissionSha256: sha256(Buffer.from(admission.receiptBase64, "base64")) };
 }
 
-module.exports = { prepareStoreCalibrationInstallation, runAdmittedStoreCalibration };
+module.exports = { prepareStoreCalibrationInstallation, prepareStoreCalibrationWithOriginalSources, runAdmittedStoreCalibration };

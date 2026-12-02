@@ -95,7 +95,7 @@ function createStoreCollectorCheckpointRelay({ binding, readers, custody, review
   assert.ok(signal instanceof AbortSignal);
   assert.equal(typeof signCheckpoint, "function");
   const reviewerKey = readReviewKey(reviewerPublicKey);
-  assert.deepEqual(Object.keys(readers).sort(), SOURCES);
+  assert.deepEqual(Object.keys(readers ?? {}).sort(), SOURCES, "All four original native readers are required");
   const sources = SOURCES.map(source => {
     const { lifetimeId, signal: lifetime, key: pem, baselineSha256, read, verifyEvidence } = readers[source];
     assert.match(lifetimeId, ID);
@@ -252,6 +252,29 @@ async function runStoreCollectorCheckpointRelay({ output, input, relay, onListen
   }
 }
 
+function prepareStoreCollectorCheckpointRelay({ selection, relayOptions }) {
+  const relay = createStoreCollectorCheckpointRelay(relayOptions);
+  try {
+    relay.signal.throwIfAborted();
+    const { binding, readers, reviewerPublicKey } = relayOptions;
+    const { collector, archiveSha256, observationRunId } = selection;
+    assert.deepEqual(collector?.binding, binding);
+    assert.equal(archiveSha256, binding.archiveSha256);
+    assert.equal(observationRunId, binding.observationRunId);
+    assert.deepEqual(collector.sourceBaselines,
+      Object.fromEntries(SOURCES.map(source => [source, readers[source].baselineSha256])));
+    const reviewer = readReviewKey(reviewerPublicKey).export({ type: "spki", format: "der" });
+    assert.ok(readReviewKey(collector.reviewerPublicKey).export({ type: "spki", format: "der" }).equals(reviewer));
+    assert.equal(collector.reviewerSpkiSha256, sha256(reviewer));
+    const frame = wire(selection);
+    assert.ok(frame.length > 0 && frame.length < MAX_FRAME_BYTES, "Collector selection exceeds its bound");
+    return { relay, frame };
+  } catch (error) {
+    relay.close(error);
+    throw error;
+  }
+}
+
 // The protected launcher owns the reviewed LocalSystem executable. It must
 // wait for readiness and check the live signal before enabling the stopped,
 // disabled SCM service.
@@ -259,21 +282,7 @@ async function runStoreCollectorCheckpointRelay({ output, input, relay, onListen
 // still needs the original process handles and the independent ETW readback.
 function armStoreCollectorCheckpointRelay({ launchCollector, selection, relayOptions }) {
   assert.equal(typeof launchCollector, "function");
-  const { binding, readers, reviewerPublicKey } = relayOptions;
-  const { collector, archiveSha256, observationRunId } = selection;
-  assert.deepEqual(collector?.binding, binding);
-  assert.equal(archiveSha256, binding.archiveSha256);
-  assert.equal(observationRunId, binding.observationRunId);
-  assert.deepEqual(collector.sourceBaselines,
-    Object.fromEntries(SOURCES.map(source => [source, readers[source].baselineSha256])));
-  const reviewer = readReviewKey(reviewerPublicKey).export({ type: "spki", format: "der" });
-  assert.ok(readReviewKey(collector.reviewerPublicKey).export({ type: "spki", format: "der" }).equals(reviewer));
-  assert.equal(collector.reviewerSpkiSha256, sha256(reviewer));
-  const frame = wire(selection);
-  assert.ok(frame.length > 0 && frame.length < MAX_FRAME_BYTES, "Collector selection exceeds its bound");
-
-  const relay = createStoreCollectorCheckpointRelay(relayOptions);
-  relay.signal.throwIfAborted();
+  const { relay, frame } = prepareStoreCollectorCheckpointRelay({ selection, relayOptions });
   const child = launchCollector();
   assert.ok(child instanceof ChildProcess, "Original owned Store collector process required");
   const readiness = Promise.withResolvers();
@@ -316,4 +325,5 @@ function armStoreCollectorCheckpointRelay({ launchCollector, selection, relayOpt
 }
 
 module.exports = { createStoreCollectorCheckpointRelay, runStoreCollectorCheckpointRelay, armStoreCollectorCheckpointRelay,
-  normalizeBinding, checkpointHost, beforeAbort, writeFrame, readStoreCollectorFrames, MAX_RETAINED_BYTES };
+  prepareStoreCollectorCheckpointRelay, normalizeBinding, checkpointHost, beforeAbort, writeFrame,
+  readStoreCollectorFrames, MAX_RETAINED_BYTES };

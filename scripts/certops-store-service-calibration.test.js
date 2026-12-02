@@ -5,6 +5,7 @@ const test = require("node:test");
 const { spawn } = require("node:child_process");
 const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const { calibrateInstalledStoreService } = require("../infra/certops-adcs/store-service-calibration.cjs");
+const { prepareStoreCalibrationWithOriginalSources } = require("../infra/certops-adcs/store-calibration-member.cjs");
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const bytes = value => Buffer.from(JSON.stringify(value));
@@ -189,6 +190,40 @@ function calibrationFixture(t, overrides = {}) {
   };
   return { options, events, currentWitness: () => witness };
 }
+
+test("installation requires original source and custody configuration and rolls back if custody is lost", { timeout: 10000 }, async t => {
+  const { options } = calibrationFixture(t);
+  const custody = new AbortController();
+  const started = Promise.withResolvers();
+  const operations = [];
+  const runtime = { ...options, scmSignal: new AbortController().signal, installationSupervisor: {
+    async prepareWithinLease(request, { signal }) {
+      operations.push("prepare");
+      started.resolve(signal);
+      await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    },
+    cancelAndVerifyRollback() { operations.push("verified rollback"); },
+  } };
+  const { binding, signal, readers } = runtime.relayOptions;
+  const preparation = { command: "fixture", args: [], binding, signal };
+  await assert.rejects(prepareStoreCalibrationWithOriginalSources(runtime, preparation), /off-host cut custody lifetime/);
+  assert.deepEqual(operations, []);
+
+  runtime.relayOptions = { ...runtime.relayOptions, custody: { ...runtime.relayOptions.custody, signal: custody.signal } };
+  const { ca: absent, ...partial } = readers;
+  await assert.rejects(prepareStoreCalibrationWithOriginalSources({
+    ...runtime, relayOptions: { ...runtime.relayOptions, readers: partial },
+  }, preparation), /All four original native readers/);
+  assert.deepEqual(operations, []);
+
+  const prepared = prepareStoreCalibrationWithOriginalSources(runtime, preparation);
+  const refused = assert.rejects(prepared, /supervisor verified rollback/);
+  const installerLifetime = await started.promise;
+  custody.abort(new Error("Original custody connection closed"));
+  assert.ok(installerLifetime.aborted);
+  await refused;
+  assert.deepEqual(operations, ["prepare", "verified rollback"]);
+});
 
 test("calibration releases media only after a deliberate source loss and independently reopened original descendant proof", { timeout: 10000 }, async t => {
   const { options, events } = calibrationFixture(t);
