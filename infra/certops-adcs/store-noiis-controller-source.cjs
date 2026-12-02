@@ -1,15 +1,84 @@
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const pins = require("./store-noiis-controller-pins.json");
+const { calibrationSource, calibrationSourceReceipt, HISTORICAL_COLLECTOR_SOURCE, CALIBRATION_SOURCE_RECEIPT } =
+  require("./store-controller-source-review.cjs");
+const artifactZip = require("../../scripts/certops-artifact-zip.cjs");
 
 const REPOSITORY = "tokentimerch/tokentimer-core";
+const SHA256 = /^[a-f0-9]{64}$/;
+const REVIEW_ARTIFACT_LIMIT = 16 * 1024;
 
 function controllerPin(source) {
   const pin = Object.hasOwn(pins, source) ? pins[source] : undefined;
   assert.ok(!pin?.preparationRejected, "Superseded checkpoint source is not admitted for Store preparation");
+  const candidate = calibrationSource(source);
+  if (candidate) {
+    assert.ok(pin?.calibrationMediaReceiptSha256 !== undefined,
+      "Controller source review alone cannot authorize calibration preparation");
+  }
+  if (pin?.calibrationMediaReceiptSha256 !== undefined) {
+    assert.notEqual(source, HISTORICAL_COLLECTOR_SOURCE, "Historical collector media cannot acquire a calibration pin");
+    assert.equal(pin.preparationOnly, true, "A calibration pin requires preparation-only controller measurements");
+    assert.equal(pin.schema, "certops-adcs-store-controller-v2");
+    assert.ok(pin.sourceReview, "A calibration pin requires an independent controller source review");
+    assert.ok(candidate, "Calibration media requires a separately allowlisted controller source");
+    for (const field of ["pull", "baseRef", "baseCommit", "headRef", "ciRun", "apiTree", "packagesTree"]) {
+      assert.equal(pin[field], candidate[field], "Calibration measurement pin differs from the source review: " + field);
+    }
+    const reviewed = pin.sourceReview;
+    const old = pins[HISTORICAL_COLLECTOR_SOURCE].sourceReview;
+    assert.ok(Number.isSafeInteger(reviewed.run) && reviewed.run > 0);
+    assert.match(reviewed.workflowCommit, /^[a-f0-9]{40}$/);
+    assert.ok(reviewed.run !== old.run && reviewed.workflowCommit !== old.workflowCommit,
+      "The historical source review cannot authorize calibration media");
+    assert.ok(Number.isSafeInteger(reviewed.artifactId) && reviewed.artifactId > 0);
+    assert.match(reviewed.artifactZipSha256, SHA256);
+    assert.match(pin.calibrationMediaReceiptSha256, SHA256);
+  }
   return pin;
 }
 
-async function verifyControllerSource(env, read) {
+function requireCalibrationMediaPin(source, mediaReceiptSha256) {
+  const pinned = controllerPin(source)?.calibrationMediaReceiptSha256;
+  assert.ok(pinned !== undefined, "Calibration media source is not pinned");
+  assert.equal(mediaReceiptSha256, pinned, "Calibration media custody receipt differs from its repository pin");
+}
+
+async function verifyCalibrationSourceReceipt(source, pin, review, read, download) {
+  const { artifactId, artifactZipSha256 } = pin.sourceReview;
+  const [commit, artifact] = await Promise.all([
+    read(`/commits/${review.head_sha}`),
+    read(`/actions/artifacts/${artifactId}`),
+  ]);
+  assert.equal(commit.sha, review.head_sha, "Unexpected source review workflow commit");
+  assert.equal(commit.commit?.verification?.verified, true, "Source review workflow signature was not verified");
+  assert.equal(artifact.id, artifactId);
+  assert.equal(artifact.name, `certops-store-controller-calibration-source-${source}-attempt-${review.run_attempt}`);
+  assert.equal(artifact.digest, "sha256:" + artifactZipSha256);
+  assert.equal(artifact.expired, false);
+  assert.ok(Date.now() < Date.parse(artifact.expires_at), "Controller source proof artifact is unavailable");
+  assert.equal(artifact.workflow_run.id, review.id);
+  assert.ok(Number.isSafeInteger(review.repository.id) && review.repository.id > 0);
+  assert.equal(artifact.workflow_run.repository_id, review.repository.id);
+  assert.equal(artifact.workflow_run.head_repository_id, review.repository.id);
+  assert.equal(artifact.workflow_run.head_sha, review.head_sha);
+  assert.equal(artifact.workflow_run.head_branch, "main");
+  const uploaded = Date.parse(artifact.created_at);
+  assert.ok(Date.parse(review.run_started_at) <= uploaded && uploaded <= Date.parse(review.updated_at),
+    "Controller source proof was not uploaded in the reviewed attempt");
+  const bytes = await download(String(artifactId), artifact);
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), artifactZipSha256);
+  const files = artifactZip.read(bytes);
+  assert.deepEqual([...files.keys()], [CALIBRATION_SOURCE_RECEIPT]);
+  const report = files.get(CALIBRATION_SOURCE_RECEIPT);
+  assert.ok(report.length > 0 && report.length <= 4096, "Invalid controller source receipt size");
+  const receipt = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(report));
+  assert.deepEqual(receipt, calibrationSourceReceipt(calibrationSource(source), review.head_sha,
+    String(review.id), String(review.run_attempt)), "Controller source proof belongs to a different source or scope");
+}
+
+async function verifyControllerSource(env, read, download) {
   const source = env.STORE_MEDIA_SOURCE;
   const pin = controllerPin(source);
   if (!pin) return;
@@ -18,6 +87,9 @@ async function verifyControllerSource(env, read) {
   assert.equal(env.STORE_RECOVERY_INFRASTRUCTURE, "1", "Exact candidate needs the recovery controller");
   if (pin.preparationOnly) {
     assert.match(env.STORE_MEDIA_RECEIPT_SHA ?? "", /^[a-f0-9]{64}$/, "Exact measurement needs the media custody digest");
+  }
+  if (pin.calibrationMediaReceiptSha256 !== undefined) {
+    requireCalibrationMediaPin(source, env.STORE_MEDIA_RECEIPT_SHA);
   }
 
   const [pull, commit, run] = await Promise.all([
@@ -59,6 +131,9 @@ async function verifyControllerSource(env, read) {
     assert.equal(review.event, "workflow_dispatch", "Source review requires a protected dispatch");
     assert.equal(review.status, "completed", "Controller source review is incomplete");
     assert.equal(review.conclusion, "success", "Controller source review did not pass");
+    if (pin.calibrationMediaReceiptSha256 !== undefined) {
+      await verifyCalibrationSourceReceipt(source, pin, review, read, download);
+    }
   }
 }
 
@@ -78,7 +153,7 @@ async function main(env = process.env) {
     });
     assert.ok(response.ok, `Could not verify candidate metadata at ${route} (HTTP ${response.status})`);
     return response.json();
-  });
+  }, (id, artifact) => artifactZip.download(REPOSITORY, id, artifact, env.GH_TOKEN, REVIEW_ARTIFACT_LIMIT));
 }
 
 if (require.main === module) {
@@ -88,4 +163,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { controllerPin, verifyControllerSource, main };
+module.exports = { controllerPin, requireCalibrationMediaPin, HISTORICAL_COLLECTOR_SOURCE, verifyControllerSource, main };
