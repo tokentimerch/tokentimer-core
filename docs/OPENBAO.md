@@ -4,8 +4,10 @@ In **Import tokens**, select **OpenBao**. Enter your OpenBao address and
 authenticate with a read-only token or AppRole. Follow the
 [Vault inventory policy](CONFIGURATION.md#minimum-policy) for the OpenBao
 mounts you want to scan. Review the scan preview before importing. OpenBao
-2.4.1 was verified for one-time KV v2 and PKI imports. For private addresses,
+2.4.1 was verified for KV v2 and PKI inventory. For private addresses,
 see [integration address settings](CONFIGURATION.md#integration-base-urls).
+Use the [scan and import API](https://tokentimer.ch/docs/self-hosted/integrations/openbao#api-workflow)
+for automated refreshes.
 
 ## KV v2 expiration
 
@@ -16,5 +18,5 @@ string in UTC with a trailing `Z`.
 {"expires_at": "2030-01-15T12:00:00Z"}
 ```
 
-TokenTimer imports the UTC date (`2030-01-15`). PKI certificates use the
-certificate's `notAfter` date.
+TokenTimer imports the UTC date (`2030-01-15`). TLS certificates stored in
+KV v2 and certificates issued by PKI use their own `notAfter` date for expiry.
