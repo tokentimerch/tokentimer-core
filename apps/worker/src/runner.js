@@ -38,7 +38,7 @@ export const DEFAULT_WORKER_CRONS = {
   delivery: "1/5 * * * *",
   "auto-sync": "*/1 * * * *",
   "endpoint-check": "*/1 * * * *",
-  "weekly-digest": "0 9 * * 1",
+  "weekly-digest": "2 * * * *",
   certops: "*/1 * * * *",
 };
 
@@ -124,7 +124,7 @@ export const workerDefinitions = {
     defaultCron: DEFAULT_WORKER_CRONS["weekly-digest"],
     intervalEnv: "WORKER_WEEKLY_DIGEST_INTERVAL_MS",
     runOnStartEnv: "WORKER_WEEKLY_DIGEST_RUN_ON_START",
-    defaultIntervalMs: 86_400_000,
+    defaultIntervalMs: 3_600_000,
     runOnStartDefault: false,
     cronRunOnStartDefault: false,
     run: createLazyWorkerRun(

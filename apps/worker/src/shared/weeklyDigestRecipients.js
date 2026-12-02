@@ -61,6 +61,22 @@ WHERE weekly_digest_recipient_log.status <> 'sent'
   )
 RETURNING *`;
 
+const ACCEPTED_DIGEST_READY_SQL = `status = 'pending'
+  AND provider_accepted_at IS NOT NULL
+  AND (lease_expires_at IS NULL OR lease_expires_at < NOW())`;
+
+const CLAIM_ACCEPTED_SQL = `UPDATE weekly_digest_recipient_log
+   SET attempt_count = attempt_count + 1,
+       lease_expires_at = NOW() + ($5::int * interval '1 millisecond'),
+       tokens_count = $6,
+       claim_token = $7,
+       delivery_state = 'accepted',
+       retry_after = NULL,
+       updated_at = NOW()
+ WHERE workspace_id = $1 AND week_start_date = $2 AND channel = $3 AND recipient_key = $4
+   AND ${ACCEPTED_DIGEST_READY_SQL}
+RETURNING *`;
+
 function isUncertainProviderFailure(value) {
   if (!value) return false;
   if (value.uncertain === true) return true;
@@ -217,12 +233,29 @@ function claimParams(input) {
     input.leaseMs,
     input.tokensCount,
     crypto.randomUUID(),
-    digestUncertainRetrySeconds(input.uncertainRetrySeconds),
   ];
 }
 
+async function hasPendingAcceptedWeeklyDigests(client, workspaceId, weekStartDate) {
+  const res = await client.query(
+    `SELECT 1
+       FROM weekly_digest_recipient_log
+      WHERE workspace_id = $1 AND week_start_date = $2
+        AND ${ACCEPTED_DIGEST_READY_SQL}
+      LIMIT 1`,
+    [workspaceId, weekStartDate],
+  );
+  return res.rowCount > 0;
+}
+
 async function claimWeeklyDigestRecipient(client, input) {
-  const res = await client.query(CLAIM_SQL, claimParams(input));
+  const params = claimParams(input);
+  const res = input.acceptedOnly
+    ? await client.query(CLAIM_ACCEPTED_SQL, params)
+    : await client.query(CLAIM_SQL, [
+        ...params,
+        digestUncertainRetrySeconds(input.uncertainRetrySeconds),
+      ]);
   return res.rows && res.rows[0] ? res.rows[0] : null;
 }
 
@@ -423,6 +456,7 @@ function weeklyDigestWhatsAppIdempotencyKey({
 export {
   aggregateDigestRecipients,
   invertDigestCandidates,
+  hasPendingAcceptedWeeklyDigests,
   claimWeeklyDigestRecipient,
   releaseWeeklyDigestRecipientClaim,
   markWeeklyDigestRecipientSent,

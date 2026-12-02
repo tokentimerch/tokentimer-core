@@ -347,14 +347,10 @@ group tables.
      or webhooks.
    - A failed send leaves `status = 'pending'`, increments
      `attempt_count`, and clears or expires the lease so a later pass
-     can reclaim. The default Helm schedule is once per week (Monday
-     09:00). That next run uses a new `week_start_date`, so it will
-     not reclaim last week's expired `pending` row. Automatic retry
-     therefore requires another digest pass **in the same week**
-     (manual rerun, or a more frequent dispatcher). Extra runs are
-     safe: `sent` rows are never reclaimed. Do not read the five-minute
-     lease as a promise that the weekly cron will retry a failed
-     recipient.
+     can reclaim. The worker checks hourly by default and can send or
+     retry at any hour on Monday UTC. Later runs in the same week can
+     finalize a recorded provider acceptance. Extra runs are safe since
+     `sent` rows are never reclaimed.
 
    Keep `weekly_digest_log` as an optional group-level audit write if
    useful. Do **not** `SELECT` it as a skip key. The unique

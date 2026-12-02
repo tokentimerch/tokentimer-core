@@ -231,7 +231,14 @@ test("a lost digest claim is not counted and a recorded acceptance is not sent a
       "UPDATE weekly_digest_recipient_log SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE claim_token = $1",
       [acceptedOwner.claim_token],
     );
-    const nextOwner = await digest.claimWeeklyDigestRecipient(client, claimInput);
+    assert.equal(await digest.hasPendingAcceptedWeeklyDigests(client, workspaceId, claimInput.weekStartDate), true);
+    const fresh = await digest.claimWeeklyDigestRecipient(client, {
+      ...claimInput,
+      recipientKey: "fresh@example.com",
+      acceptedOnly: true,
+    });
+    assert.equal(fresh, null);
+    const nextOwner = await digest.claimWeeklyDigestRecipient(client, { ...claimInput, acceptedOnly: true });
     assert.ok(nextOwner.provider_accepted_at);
     const staleFinish = await digest.finalizeWeeklyDigestDelivery(client, {
       ...claimInput,

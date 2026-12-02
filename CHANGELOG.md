@@ -19,6 +19,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **AD CS Store recovery.** Operators can request verification of an uncertain installation on its original agent and retry a failed installation with the issued certificate and protected key. Native recovery qualification on the final signed package remains open. See the [AD CS guide](docs/certops/agent/adcs.md).
 
+### Fixed
+
+- **Weekly digest delivery.** The worker checks hourly and can send or retry throughout Monday UTC, including outside the workspace's alert delivery hours. See [worker schedules](apps/worker/queue-architecture.md#default-schedules).
+
 ## [0.21.0-rc.2] - 2026-11-30
 
 This candidate uses the generic agent archive with system Node.js on Windows. The bundled-runtime package and launcher remain under qualification.
