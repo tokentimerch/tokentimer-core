@@ -1,18 +1,31 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import {
+  render,
+  screen,
+  cleanup,
+  fireEvent,
+  waitFor,
+} from '@testing-library/react';
 import { ChakraProvider } from '@chakra-ui/react';
 
 import ImportTokensModal from '../../src/components/ImportTokensModal.jsx';
 
-const { apiGetMock, apiDeleteMock, gitlabFormProps, githubFormProps, wsCtx } =
-  vi.hoisted(() => ({
-    apiGetMock: vi.fn(),
-    apiDeleteMock: vi.fn(),
-    gitlabFormProps: [],
-    githubFormProps: [],
-    wsCtx: { id: 'ws-1' },
-  }));
+const {
+  apiGetMock,
+  apiDeleteMock,
+  listVaultMounts,
+  gitlabFormProps,
+  githubFormProps,
+  wsCtx,
+} = vi.hoisted(() => ({
+  apiGetMock: vi.fn(),
+  apiDeleteMock: vi.fn(),
+  listVaultMounts: vi.fn().mockResolvedValue([]),
+  gitlabFormProps: [],
+  githubFormProps: [],
+  wsCtx: { id: 'ws-1' },
+}));
 
 vi.mock('../../src/utils/logger', () => ({
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), log: vi.fn() },
@@ -46,6 +59,7 @@ vi.mock('../../src/utils/apiClient', () => ({
       integrationScansRemaining: null,
     }),
   },
+  vaultAPI: { listMounts: listVaultMounts },
   azureADAPI: { scan: vi.fn() },
   integrationAPI: {
     checkDuplicates: vi
@@ -67,11 +81,6 @@ vi.mock('../../src/components/CopyableCodeBlock', () => ({
   default: () => <div>code-block</div>,
 }));
 
-vi.mock('../../src/components/imports/ImportVaultForm', () => ({
-  default: React.forwardRef(function VaultMock(_props, _ref) {
-    return <div>vault-form</div>;
-  }),
-}));
 vi.mock('../../src/components/imports/ImportGitLabForm', () => ({
   default: React.forwardRef(function GitLabMock(props, _ref) {
     gitlabFormProps.push(props.initialScanParams);
@@ -203,6 +212,48 @@ describe('ImportTokensModal source options', () => {
       expect(screen.getByRole('button', { name })).toBeInTheDocument()
     );
     expect(pressed('HashiCorp Vault')).toBe('true');
+  });
+
+  it('opens OpenBao with its own guide and loads engines through Vault', async () => {
+    renderPlain();
+    fireEvent.click(screen.getByRole('button', { name: 'OpenBao' }));
+    expect(pressed('OpenBao')).toBe('true');
+    expect(pressed('HashiCorp Vault')).toBe('false');
+    expect(
+      screen.getByRole('link', { name: 'Importing from OpenBao' })
+    ).toHaveAttribute(
+      'href',
+      'https://tokentimer.ch/docs/self-hosted/integrations/openbao'
+    );
+
+    fireEvent.change(
+      screen.getByPlaceholderText('https://openbao.your-org.com'),
+      {
+        target: { value: 'https://bao.example.com' },
+      }
+    );
+    fireEvent.change(screen.getByPlaceholderText('Paste OpenBao token'), {
+      target: { value: 'test-token' },
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: /Secrets engines and path filtering/ })
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Load engines' })
+    );
+    await waitFor(() =>
+      expect(listVaultMounts).toHaveBeenCalledWith({
+        workspaceId: 'ws-1',
+        address: 'https://bao.example.com',
+        token: 'test-token',
+      })
+    );
+  });
+
+  it('hides OpenBao when the Vault provider is excluded', () => {
+    renderPlain({ initialSource: 'openbao', hiddenSources: ['vault'] });
+    expect(pressed('File import')).toBe('true');
+    expect(screen.queryByRole('button', { name: 'OpenBao' })).toBeNull();
   });
 
   it('starts on the source it is asked to', () => {

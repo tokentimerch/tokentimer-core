@@ -126,6 +126,8 @@ does not promise a version or add a v1.0.0 gate.
   setup extend completed wizards; coordinate error reporting with #232.
 - **Discovery and provider expansion**
   ([#506](https://github.com/tokentimerch/tokentimer-core/issues/506)):
+  OpenBao KV v2 and PKI inventory is tracked in
+  [#917](https://github.com/tokentimerch/tokentimer-core/pull/917).
   Bitbucket, registrar discovery and additional secret inventories need
   explicit provider and edition scope.
 - **Telegram notifications**

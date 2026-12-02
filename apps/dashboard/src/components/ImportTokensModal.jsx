@@ -55,10 +55,11 @@ import apiClient, {
 import { showWarning } from '../utils/toast.js';
 import { showAutoSyncEnableError } from '../utils/autoSyncActivation.jsx';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
-import { FiDownload, FiShield, FiAlertTriangle } from 'react-icons/fi';
+import { FiDownload, FiShield, FiAlertTriangle, FiKey } from 'react-icons/fi';
 import IntegrationImportTable from './IntegrationImportTable';
 import BulkIntegrationAssignment from './BulkIntegrationAssignment';
 import {
+  IMPORT_SOURCE_LOGOS,
   ImportSourceLogo,
   isSourceVisible,
   resolveStartSource,
@@ -939,7 +940,7 @@ function ImportTokensModalContent({
   // Source keys the dialog may show. Unset means every source.
   sourceChoices = null,
   // Source keys to hide, e.g. ['file', 'cert-pem'] for integrations only.
-  hiddenSources = null,
+  hiddenSources: excludedSources = null,
   // Source the dialog opens on (and returns to after a reset). Default File.
   initialSource = null,
   // Workspace the setup guide is configuring; the URL may not carry it.
@@ -1013,12 +1014,17 @@ function ImportTokensModalContent({
     }
   }, []);
 
-  const startSource = resolveStartSource({
-    initialSource,
-    sourceChoices,
-    hiddenSources,
-  });
-  const [source, setSource] = React.useState(startSource); // 'file' | 'vault' | 'gitlab' | 'github' | 'aws' | 'azure' | 'azure-ad' | 'gcp'
+  const hiddenSources = excludedSources?.includes('vault')
+    ? [...excludedSources, 'openbao']
+    : excludedSources;
+  const startSource = resolveStartSource(
+    { initialSource, sourceChoices, hiddenSources },
+    ['file', ...Object.keys(IMPORT_SOURCE_LOGOS), 'openbao', 'cert-pem']
+  );
+  const [selectedSource, setSource] = React.useState(startSource);
+  const isOpenBao = selectedSource === 'openbao';
+  // OpenBao uses the Vault provider for requests and inventory identity.
+  const source = isOpenBao ? 'vault' : selectedSource;
   const [isViewer, setIsViewer] = React.useState(false);
   // Integration quota state
   const [integrationQuota, setIntegrationQuota] = React.useState({
@@ -3047,6 +3053,13 @@ function ImportTokensModalContent({
                       alt: 'HashiCorp Vault',
                     },
                     {
+                      key: 'openbao',
+                      label: 'OpenBao',
+                      alt: 'OpenBao',
+                      type: 'icon',
+                      icon: FiKey,
+                    },
+                    {
                       key: 'gitlab',
                       label: 'GitLab',
                       alt: 'GitLab',
@@ -3081,7 +3094,7 @@ function ImportTokensModalContent({
                       label: 'Certificate (PEM)',
                       alt: 'Public certificate PEM import',
                       type: 'icon',
-                      icon: 'shield',
+                      icon: FiShield,
                     },
                   ]
                     .filter(card =>
@@ -3139,13 +3152,13 @@ function ImportTokensModalContent({
                           bg={modalTokens.fieldBg}
                           border='1px solid'
                           borderColor={
-                            source === card.key
+                            selectedSource === card.key
                               ? modalTokens.focusBorder
                               : modalTokens.border
                           }
                           borderRadius='12px'
                           boxShadow={
-                            source === card.key
+                            selectedSource === card.key
                               ? '0 0 0 1px rgba(59, 130, 246, 0.35)'
                               : 'none'
                           }
@@ -3165,7 +3178,7 @@ function ImportTokensModalContent({
                           role='button'
                           aria-label={card.alt}
                           aria-disabled={isLocked}
-                          aria-pressed={source === card.key}
+                          aria-pressed={selectedSource === card.key}
                           transition='border-color 0.15s ease, box-shadow 0.15s ease'
                           _hover={
                             isLocked
@@ -3200,12 +3213,10 @@ function ImportTokensModalContent({
                           {card.type === 'icon' ? (
                             <Box p={2}>
                               <Box
-                                as={
-                                  card.icon === 'shield' ? FiShield : FiDownload
-                                }
+                                as={card.icon || FiDownload}
                                 boxSize={{ base: '40px', md: '56px' }}
                                 color={
-                                  source === card.key
+                                  selectedSource === card.key
                                     ? modalTokens.focusBorder
                                     : modalTokens.muted
                                 }
@@ -3567,6 +3578,7 @@ function ImportTokensModalContent({
 
               {source === 'vault' && !autoSyncManageMode ? (
                 <ImportVaultForm
+                  isOpenBao={isOpenBao}
                   hideDocs={hideDocs}
                   errorContent={!autoSyncManageMode ? renderErrorAlert() : null}
                   ref={vaultFormRef}
