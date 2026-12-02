@@ -126,7 +126,7 @@ jobs:
         with:
           name: windows-pilot-unsigned-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/windows-pilot-unsigned/tokentimer-agent-0.20.0-windows-amd64.tgz
+            ${{ runner.temp }}/windows-pilot-unsigned/tokentimer-agent-${{ env.PILOT_VERSION }}-windows-amd64.tgz
             ${{ runner.temp }}/windows-pilot-unsigned/producer.json
             ${{ runner.temp }}/windows-pilot-unsigned/native-provenance.json
           if-no-files-found: error

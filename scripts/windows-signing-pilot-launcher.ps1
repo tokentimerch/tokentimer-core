@@ -14,6 +14,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $sourceCommit = '12f570fdc8fc617c821a422ae0e189f916ba46c2'
+$pilotVersion = if ($env:PILOT_VERSION) { $env:PILOT_VERSION } else { '0.20.0' }
+if ($pilotVersion -cnotin @('0.20.0','0.21.0-rc.2','0.21.0')) { throw 'Exact reviewed pilot version required' }
 $goVersion = 'go1.26.11'
 $goArchiveSha256 = '71ae086f0137e665f855a811cc119152b6a783e0bbc1b906e709f46d80141eb0'
 $modulePath = 'packages/agent/reference/verified-extraction'
@@ -48,7 +50,7 @@ function Read-Policy([string]$Path) {
             if ($key -eq 'firstPartyLeaves') { continue }
             $policy[$key] = $document.RootElement.GetProperty($key).GetString()
         }
-        if ($policy.sourceCommit -cne $sourceCommit -or $policy.version -cne '0.20.0' -or $policy.architecture -cne 'amd64' -or
+        if ($policy.sourceCommit -cne $sourceCommit -or $policy.version -cne $pilotVersion -or $policy.architecture -cne 'amd64' -or
             @(@('publisherLeafSha256','upstreamRuntimePublisherLeafSha256','installerSha256') | Where-Object {
                 $policy[$_] -cnotmatch $hashPattern
             }).Count -ne 0) {

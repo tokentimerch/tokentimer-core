@@ -70,7 +70,7 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
   signal.throwIfAborted();
   assert.ok(lossSource === "cng" || lossSource === "security");
   assert.match(controllerBinding.nativeRoleSha256, SHA);
-  const raw = readRoleFile(roleRoot, "native-role.json", 65536);
+  const raw = readRoleFile(packageStage, "native-role.json", 65536);
   assert.equal(hash(raw), controllerBinding.nativeRoleSha256, "Original Store role configuration differs from the approved manifest");
   const role = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
   assert.equal(role.schema, "certops-adcs-store-native-role-v1");
@@ -150,12 +150,14 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
     const cutSigner = roleSigner(roleRoot, "etw-cut-ed25519.pem", role.readerPublicKeys.etw);
     const nativeSigner = roleSigner(roleRoot, "etw-native-ed25519.pem", etw.nativePublicKey);
     const seed = Buffer.from(nativeSigner.export({ format: "jwk" }).d, "base64url");
+    const images = Object.fromEntries(Object.keys(etw.images).sort().map(name => [name, etw.images[name]]));
     const armedFiletime = (BigInt(Date.now()) * 10000n + EPOCH_TICKS).toString();
     const finalStartupFiletime = (BigInt(binding.expiresUnixMs) * 10000n + EPOCH_TICKS).toString();
     const etwActor = await openStoreCalibrationEtwActor({
       config: { binding, etwBinding: { VMID: memberVmId, RunID: binding.observationRunId, CaptureID: binding.captureId,
         LifetimeID: etw.lifetimeId, CandidateSHA256: binding.archiveSha256, ControllerIdentitySHA256: etw.controllerIdentitySha256 },
-      computer: etw.computer, images: etw.images, serviceImage: etw.serviceImage, expectedEtwImage: etw.expectedEtwImage,
+      computer: etw.computer, images,
+      serviceImage: etw.serviceImage, expectedEtwImage: etw.expectedEtwImage,
       launchIntentSha256: etw.launchIntentSha256, armedFiletime, finalStartupFiletime, etwSpkiSha256: spki(readReviewKey(etw.nativePublicKey)),
       startupStoreId: role.custody.signerSpkiSha256, recordStoreId: role.custody.signerSpkiSha256, lossSource,
       lossLifetimeId: audit[lossSource].reader.lifetimeId, lossReaderImage: path.join(packageStage, "security-observer-reader.exe"),

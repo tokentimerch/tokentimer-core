@@ -166,7 +166,7 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
     } });
 
     const loss = exchange(sockets.get("loss"));
-    const scope = { scope: SCOPE, binding, source: config.lossSource, lifetimeId: config.lossLifetimeId };
+    const { lossSource: sourceName, lossLifetimeId: lifetimeId } = config;
     let bound, interrupted;
     return Object.freeze({ reader, processTrace: Object.freeze({
       ...trace, readFinalCut(options) {
@@ -179,7 +179,8 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
         assert.ok(Number.isInteger(pid) && pid > 0);
         assert.ok(Number.isInteger(brokerPid) && brokerPid > 0 && brokerPid !== pid);
         assert.match(createdFileTime, FILETIME);
-        const request = { ...scope, kind: "bindLoss", pid, createdFileTime, brokerPid, nonce: nonce() };
+        const request = { scope: SCOPE, kind: "bindLoss", binding, source: sourceName, lifetimeId,
+          pid, createdFileTime, brokerPid, nonce: nonce() };
         await loss.send(request, signal);
         assert.deepEqual(await loss.read(signal), { ...request, kind: "bound" });
         bound = true;
@@ -187,10 +188,11 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
       async interruptOriginalReader({ fault, signal }, interrupt) {
         assert.equal(bound, true);
         assert.equal(interrupted, undefined);
-        assert.equal(fault.source, scope.source);
-        assert.equal(fault.lifetimeId, scope.lifetimeId);
+        assert.equal(fault.source, sourceName);
+        assert.equal(fault.lifetimeId, lifetimeId);
         interrupted = true;
-        const request = { ...scope, kind: "arm", faultStartedFileTime: fault.faultStartedFileTime, nonce: nonce() };
+        const request = { scope: SCOPE, kind: "arm", binding, source: sourceName, lifetimeId,
+          faultStartedFileTime: fault.faultStartedFileTime, nonce: nonce() };
         await loss.send(request, signal);
         assert.deepEqual(await loss.read(signal), { ...request, kind: "armed" });
         await interrupt();

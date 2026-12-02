@@ -44,6 +44,7 @@ try {
     $allowed.Add('store-scm-controller-build.json',4096)
     $allowed.Add('security-observer-reader.exe',16MB)
     $allowed.Add('protected-etw-store-reader.exe',32MB)
+    $allowed.Add('native-role.json',65536)
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
         $pattern = '^tokentimer-agent-0\.21\.0(?:-rc\.[1-9][0-9]{0,3})?-windows-amd64(?:-qualification-adcs-proof-only)?\.tgz$'

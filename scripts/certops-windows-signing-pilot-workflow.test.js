@@ -48,6 +48,17 @@ test("launcher and package pilots use one exact reviewed source", () => {
   const builderPin = sourceBuilder.match(/^\$sourceCommit = '([a-f0-9]{40})'/m);
   assert.equal(launcher.env.PILOT_SOURCE, workflow.env.PILOT_SOURCE);
   assert.equal(builderPin?.[1], workflow.env.PILOT_SOURCE);
+  assert.equal(launcher.env.PILOT_VERSION, workflow.env.PILOT_VERSION);
+  assert.ok(["0.20.0", "0.21.0-rc.2", "0.21.0"].includes(workflow.env.PILOT_VERSION));
+  for (const job of [workflow, launcher]) {
+    assert.ok(Object.keys(job.on.workflow_dispatch.inputs).every(input => !input.includes("version")));
+  }
+  const custody = fs.readFileSync(path.join(__dirname, "windows-signing-pilot-launcher-custody.ps1"), "utf8");
+  assert.match(sourceBuilder, /\$policy\.version -cne \$pilotVersion/);
+  assert.match(custody, /\$receipt\.version -cne \$pilotVersion/);
+  assert.match(custody, /\$receipt\.archive -cne \$packageName/);
+  assert.match(build.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with.path,
+    /tokentimer-agent-\$\{\{ env\.PILOT_VERSION \}\}-windows-amd64\.tgz/);
 });
 
 test("only the protected signer handles pinned main code and the exact same-run input", () => {

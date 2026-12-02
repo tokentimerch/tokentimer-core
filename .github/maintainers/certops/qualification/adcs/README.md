@@ -42,6 +42,8 @@ For the controlled no-issuance calibration, supply the original Windows CA audit
 
 After the receiver succeeds, use **CertOps / Run protected Store calibration** from the same reviewed `main`. Supply the original manifest and digest, receiver run, receipt artifact ID and digest, preparation workflow and artifact IDs, and the exact sealed handoff digest. The existing private sender deposits `store-calibration-<sha256>.age` in `store-media`. The member uses its existing container reader and recipient. The continuation reports success only after independent drainage readback and verification that the original service and staging directory are gone. The original lease janitor owns group removal.
 
+The sealed handoff includes the signed 0.21 AMD64 package, launcher, helpers, Security reader, ETW reader and `native-role.json`. Bind the byte-identical role file on the member and controller through `nativeRoleSha256` in the approved controller commitment. Stage reader credentials and signing keys through the existing protected roles. The controller reopens the retained drainage after member cleanup. On failed calibration, verified restoration may use an emergency stop and the run still fails.
+
 ## Store qualification builds
 
 For a reviewed Windows AMD64 lab source, pass `--windows-store-qualification adcs-proof-only` to `packages/agent/scripts/pack-release.js` with the pinned Windows runtime directory. It compiles AD CS Store and proof-only into an archive suffixed `-qualification-adcs-proof-only`. Use `acme-store` for the separate ACME Store trial. Check the generated capabilities in the archive and arrange independently verified signing for the exact lab media before installing it. The standard build uses the release manifest.
@@ -49,10 +51,6 @@ For a reviewed Windows AMD64 lab source, pass `--windows-store-qualification adc
 ## Windows service observation trial
 
 Pass `--prepare-for-observation <run>` to the signed bundled installer through the official launcher with a bare API origin. It leaves the LocalSystem service disabled and records a fresh 32-character lowercase hexadecimal run ID. Verify the installed package and the approved observer’s off-host readiness before enabling the service. Bind CA/CNG evidence to the actual SCM process ID, LocalSystem SID, UTC creation time and run ID. The host checks the observer before starting the worker and applies the Job limit on loss. Use a fresh run ID on restart. A committed workspace pause fences later API claims. Reconcile claims already in flight against independent evidence.
-
-## Store qualification builds
-
-For a reviewed Windows AMD64 lab source, pass `--windows-store-qualification adcs-proof-only` to `packages/agent/scripts/pack-release.js` with the pinned Windows runtime directory. It compiles AD CS Store and proof-only into an archive suffixed `-qualification-adcs-proof-only`. Use `acme-store` for the separate ACME Store trial. Check the generated capabilities in the archive and arrange independently verified signing for the exact lab media before installing it. The standard build uses the release manifest.
 
 ## Results and cleanup
 

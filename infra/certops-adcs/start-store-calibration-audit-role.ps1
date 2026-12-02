@@ -16,7 +16,7 @@ try {
       (Split-Path -Parent $run) -cne $RoleRoot -or (Split-Path -Leaf $run) -cnotmatch '^run-[a-f0-9]{32}$') {
     throw 'Original private media directory required'
   }
-  $config = Join-Path $RoleRoot 'native-role.json'
+  $config = Join-Path $MediaStage 'native-role.json'
   $file = Get-Item -LiteralPath $config -Force
   if ($file.Length -gt 65536 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
       (Get-FileHash -LiteralPath $config).Hash -ine $ExpectedNativeRoleSha256) { throw 'Original member roles changed' }

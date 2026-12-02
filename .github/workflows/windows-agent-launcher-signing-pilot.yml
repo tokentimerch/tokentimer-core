@@ -40,6 +40,7 @@ concurrency:
 
 env:
   PILOT_SOURCE: '12f570fdc8fc617c821a422ae0e189f916ba46c2'
+  PILOT_VERSION: '0.20.0'
   # This mode is set by review of the pinned pair, never by dispatch input.
   PILOT_LAUNCHER_MODE: 'standard'
   PACKAGE_WORKFLOW_SHA: ${{ inputs.package_workflow_sha }}
