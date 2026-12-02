@@ -120,7 +120,10 @@ async function resolveDistributionJobDefaults({ client, workspaceId, operation, 
         binding.activation_policy.validUntil && Date.parse(binding.activation_policy.validUntil) <= Date.now()) fail("CERTOPS_DEPLOYMENT_OUTSIDE_MAINTENANCE");
     }
   }
-  return { autoAssignedAgentId: assignedAgentId, rolloutApprovalAuthority };
+  return {
+    autoAssignedAgentId: assignedAgentId,
+    ...(rolloutApprovalAuthority ? { rolloutApprovalAuthority } : {}),
+  };
 }
 
 async function createGroupForSource({ client, workspaceId, certificateId, issuerAgentId, materialStoreRef, issuanceProfileRef, profileRevision, type = "vault-kv2", groupId = crypto.randomUUID() }) {
