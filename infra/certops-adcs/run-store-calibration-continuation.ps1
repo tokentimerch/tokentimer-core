@@ -143,7 +143,7 @@ try {
       $stopped = Invoke-CertOpsVmRunCommand -SubscriptionId $subscription -ResourceGroup $group -Machine control-plane `
         -Script $controllerSource -Parameters @('operation=stop',"identity=$controllerResource","manifest=$($receipt.manifestSha256)","id=$controllerId",
           "evidence_id=$($receipt['evidenceReceiptId'])","evidence_sha=$($receipt['evidenceSha256'])") `
-        -TimeoutSeconds 45 -RefreshAuthentication ${function:Refresh-StoreCalibrationLogin}
+        -TimeoutSeconds 90 -RefreshAuthentication ${function:Refresh-StoreCalibrationLogin}
       $log = $stopped.value.message -join "`n"
       $receipt.controllerCleanupVerified = $log -cmatch '(?m)^CERTOPS_STORE_ISSUANCE_SOURCE_RELEASED\r?$'
       $receipt.controllerEvidenceReopened = $log -cmatch '(?m)^CERTOPS_STORE_TERMINAL_REOPENED\r?$'

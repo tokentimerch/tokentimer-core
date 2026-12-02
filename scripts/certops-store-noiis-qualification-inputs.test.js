@@ -136,6 +136,42 @@ test("intake accepts only the exact protected main dispatch and reviewed source 
   assert.throws(() => assertVerifiedCommit({ sha: context.prepareSha, commit: { verification: { verified: false } } }, context.prepareSha));
 });
 
+test("the live continuation entry refuses a receiver without completed success", async t => {
+  const continuation = ".github/workflows/certops-adcs-store-calibration.yml";
+  const repository = "tokentimerch/tokentimer-core";
+  const manifest = JSON.stringify({
+    admission: {},
+    collectorSubmission: { receiptBase64: "e30=", signatureBase64: "AA==" },
+    custodyReceiptBase64: "e30=",
+  });
+  const run = {
+    id: 200, run_attempt: 1,
+    repository: { id: 1198826052 }, head_repository: { id: 1198826052 },
+    path: ".github/workflows/certops-adcs-store-private-receiver.yml",
+    event: "workflow_dispatch", head_branch: "main", head_sha: context.workflowSha,
+    status: "in_progress", conclusion: null,
+  };
+  t.mock.method(globalThis, "fetch", async url => {
+    const route = "https://api.github.com/repos/" + repository + "/actions/runs/200";
+    assert.ok(url === route || url === route + "/approvals", "Do not fetch receiver artifacts before successful approval");
+    return Response.json(url === route ? run : []);
+  });
+  const env = {
+    ...workflowEnv(),
+    GITHUB_WORKFLOW_REF: repository + "/" + continuation + "@refs/heads/main",
+    GITHUB_RUN_ID: "201",
+    GITHUB_RUN_ATTEMPT: "1",
+    STORE_RECEIVER_RUN_ID: "200",
+    STORE_RECEIVER_ARTIFACT_ID: "202",
+    STORE_RECEIVER_RECEIPT_SHA256: "e".repeat(64),
+    STORE_CALIBRATION_TRANSFER_BUNDLE: manifest,
+    STORE_CALIBRATION_MANIFEST_SHA256: hash(manifest),
+  };
+  await assert.rejects(verifyInputs(env, continuation, "calibration-continuation"), /receiver has not finished/);
+  Object.assign(run, { status: "completed", conclusion: "failure" });
+  await assert.rejects(verifyInputs(env, continuation, "calibration-continuation"), /receiver did not succeed/);
+});
+
 test("exact prepare attempt requires separate successful evidence for registration, verification and preparation", () => {
   const run = {
     id: 100, path: ".github/workflows/certops-adcs-store-noiis-prepare.yml", event: "workflow_dispatch",

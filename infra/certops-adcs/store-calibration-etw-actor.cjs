@@ -62,12 +62,9 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
       shuttingDown = true;
       for (const socket of sockets.values()) socket.destroy();
       child?.stdin.end();
-      try {
-        if (exited) {
-          const [code, killed] = await beforeAbort(AbortSignal.timeout(9000), () => exited);
-          assert.deepEqual({ code, killed }, { code: 0, killed: null }, "Original ETW actor release was not verified");
-        }
-      } finally { await files.release(); }
+      const exit = child?.pid && await beforeAbort(AbortSignal.timeout(9000), () => exited);
+      await files.release();
+      if (exit) assert.deepEqual(exit, [0, null], "Original ETW actor release was not verified");
     })();
   }
 
@@ -96,7 +93,8 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
     assert.equal(ready.kind, "ready");
     assert.deepEqual(ready.binding, binding);
     assert.deepEqual(ready.etwBinding, etwBinding);
-    assert.equal(ready.computer, computer);
+    assert.equal(ready.computer.toLowerCase(), computer.toLowerCase());
+    const originalComputer = ready.computer;
     assert.equal(ready.etwSpkiSha256, config.etwSpkiSha256);
     assert.match(ready.sessionGuid, GUID);
     assert.deepEqual(Object.keys(ready.pipes).sort(), ROLES);
@@ -127,16 +125,16 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
 
     const trace = openProtectedStoreProcessTrace({ binding, signal: active,
       input: sockets.get("processTrace"), output: sockets.get("processTrace"),
-      nativePublicKey, nativeSpkiSha256: config.etwSpkiSha256, expectedComputer: computer, expectedSessionGuid: ready.sessionGuid });
+      nativePublicKey, nativeSpkiSha256: config.etwSpkiSha256, expectedComputer: originalComputer, expectedSessionGuid: ready.sessionGuid });
     const checkpoint = sockets.get("checkpoint");
-    const baselineSha256 = hash(wire({ scope: SCOPE, binding, etwBinding, sessionGuid: ready.sessionGuid, computer }));
+    const baselineSha256 = hash(wire({ scope: SCOPE, binding, etwBinding, sessionGuid: ready.sessionGuid, computer: originalComputer }));
     const options = { binding, memberVmId: etwBinding.VMID, nativeBinding: etwBinding, sessionGuid: ready.sessionGuid,
       baselineSha256, nativePublicKey, nativeSpkiSha256: config.etwSpkiSha256, readerPublicKey, signal: active };
     const source = openProtectedStoreEtwCutSource({ ...options, checkpointInput: checkpoint, checkpointOutput: checkpoint, signCut });
     const startupPipe = exchange(sockets.get("startup"));
     let originalHost;
     const window = {
-      computer, approvedImagePath: config.serviceImage, approvedImageSha256, expectedEtwImage: config.expectedEtwImage,
+      computer: originalComputer, approvedImagePath: config.serviceImage, approvedImageSha256, expectedEtwImage: config.expectedEtwImage,
       sessionGuid: ready.sessionGuid, launchIntentSha256: config.launchIntentSha256,
       controllerSha256: etwBinding.ControllerIdentitySHA256, armedFiletime: config.armedFiletime,
       finalStartupFiletime: config.finalStartupFiletime, afterOrdinal: "0", scmProcess: ready.services,
@@ -169,9 +167,12 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
     const { lossSource: sourceName, lossLifetimeId: lifetimeId } = config;
     let bound, interrupted;
     return Object.freeze({ reader, processTrace: Object.freeze({
-      ...trace, readFinalCut(options) {
+      ...trace, async readFinalCut(options) {
         finalRequested = true;
-        return trace.readFinalCut(options);
+        const final = await trace.readFinalCut(options);
+        const completed = AbortSignal.any([options.signal, active, AbortSignal.timeout(9000)]);
+        assert.deepEqual(await beforeAbort(completed, () => exited), [0, null], "Original ETW actor did not drain after its final cut");
+        return final;
       },
     }),
       async bindLossReader({ pid, createdFileTime, brokerPid }, { signal }) {

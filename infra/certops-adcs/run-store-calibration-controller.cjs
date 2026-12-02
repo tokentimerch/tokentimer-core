@@ -6,7 +6,7 @@ const { once } = require("node:events");
 const fs = require("node:fs");
 const path = require("node:path");
 const { createRequire } = require("node:module");
-const { createStoreCalibrationIssuanceSource } = require("./store-calibration-issuance-check.cjs");
+const { createStoreCalibrationIssuanceCheck, createStoreCalibrationIssuanceSource } = require("./store-calibration-issuance-check.cjs");
 const { ADDRESS, PORT, createStoreCalibrationIssuanceHttpsServer } = require("./store-calibration-issuance-https.cjs");
 const { normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { createStoreCutCustodyHttpsServer } = require("./store-cut-custody-https.cjs");
@@ -40,7 +40,8 @@ async function main([filename]) {
   assert.ok(remaining > 0 && remaining <= 4 * 60 * 60 * 1000);
   const privateKey = createPrivateKey(readRoleFile(path.join(roleDirectory, "issuance-ed25519.pem"), 4096));
   assert.equal(privateKey.asymmetricKeyType, "ed25519");
-  const spki = createPublicKey(privateKey).export({ format: "der", type: "spki" });
+  const issuancePublicKey = createPublicKey(privateKey);
+  const spki = issuancePublicKey.export({ format: "der", type: "spki" });
   assert.equal(hash(spki), config.issuanceSignerSpkiSha256);
   const tls = { key: readRoleFile("/etc/ttqualification/api.key", 16384), cert: fs.readFileSync("/etc/ttqualification/api.pem") };
   const custodyKey = createPrivateKey(readRoleFile(path.join(roleDirectory, "custody-ed25519.pem"), 4096));
@@ -64,8 +65,15 @@ async function main([filename]) {
   for (const event of ["SIGTERM", "SIGINT"]) process.once(event, () => stop.abort());
   let durable;
   try {
-    const readEvidence = createStoreCalibrationIssuanceSource({ binding, workspaceId: config.workspaceId,
-      databaseSha256: config.databaseSha256, readOnlyPool: pool, signEvidence: bytes => sign(null, bytes, privateKey) });
+    const issuance = { binding, workspaceId: config.workspaceId, databaseSha256: config.databaseSha256 };
+    const readEvidence = createStoreCalibrationIssuanceSource({
+      ...issuance, readOnlyPool: pool, signEvidence: bytes => sign(null, bytes, privateKey),
+    });
+    await createStoreCalibrationIssuanceCheck({ ...issuance,
+      issuanceSignerSpkiSha256: config.issuanceSignerSpkiSha256,
+      issuancePublicKey: issuancePublicKey.export({ format: "pem", type: "spki" }), readEvidence,
+    }).beforeInstall({ signal });
+    signal.throwIfAborted();
     const server = createStoreCalibrationIssuanceHttpsServer({ tls, nonce: config.nonce, signal, readEvidence });
     durable = createStoreCutCustodyHttpsServer({ binding, signal,
       tlsIdentity: { ...tls, ca: readRoleFile(path.join(roleDirectory, "custody-relay-ca.pem"), 16384) },
