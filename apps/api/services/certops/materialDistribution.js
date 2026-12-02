@@ -80,6 +80,7 @@ async function resolveDistributionJobDefaults({ client, workspaceId, operation, 
   // group's issuer; an explicitly different agent remains forbidden.
   if (payload.publication && !assignedAgentId) assignedAgentId = group.issuer_agent_id;
   if (!assignedAgentId || group.managed_certificate_id !== subjectId || group.material_store_ref !== intent.materialStoreRef) fail("CERTOPS_MATERIAL_ASSIGNMENT_REQUIRED", 422);
+  let rolloutApprovalAuthority = null;
   if (payload.publication) {
     if (!["issue", "renew"].includes(operation) || group.issuer_agent_id !== assignedAgentId ||
       group.management_period_id !== intent.managementPeriodId || group.issuance_profile_ref !== intent.issuanceProfileRef ||
@@ -104,7 +105,7 @@ async function resolveDistributionJobDefaults({ client, workspaceId, operation, 
       binding.material_version_id !== intent.materialVersionId || versionOf(binding) !== intent.providerVersion ||
       binding.fingerprint_sha256 !== intent.fingerprintSha256 || binding.deployment_profile_ref !== intent.deploymentProfileRef ||
       binding.profile_revision !== intent.profileRevision || binding.verification_policy !== intent.verificationPolicy) fail("CERTOPS_DEPLOYMENT_INTENT_MISMATCH");
-    await require("./distributionLifecycle").assertAutomaticRolloutAuthorized(client,workspaceId,group,binding.approval_job_id);
+    rolloutApprovalAuthority = await require("./distributionLifecycle").assertAutomaticRolloutAuthorized(client,workspaceId,group,binding.approval_job_id);
     if(hashIntent({policy:binding.activation_policy || null})!==hashIntent({policy:intent.activationPolicy || null}))fail("CERTOPS_DEPLOYMENT_ACTIVATION_POLICY_MISMATCH");
     if (intent.preparationOnly === true && (binding.verification_only || binding.activation_policy?.independentStaging !== true || binding.agent_platform === "win32"))
       fail("CERTOPS_DEPLOYMENT_STAGING_UNSUPPORTED");
@@ -115,7 +116,7 @@ async function resolveDistributionJobDefaults({ client, workspaceId, operation, 
         binding.activation_policy.validUntil && Date.parse(binding.activation_policy.validUntil) <= Date.now()) fail("CERTOPS_DEPLOYMENT_OUTSIDE_MAINTENANCE");
     }
   }
-  return { autoAssignedAgentId: assignedAgentId };
+  return { autoAssignedAgentId: assignedAgentId, rolloutApprovalAuthority };
 }
 
 async function createGroupForSource({ client, workspaceId, certificateId, issuerAgentId, materialStoreRef, issuanceProfileRef, profileRevision, type = "vault-kv2", groupId = crypto.randomUUID() }) {

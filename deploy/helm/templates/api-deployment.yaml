@@ -67,9 +67,10 @@ spec:
             {{- with .Values.api.envFrom }}
             {{- include "tokentimer.renderEnvFromExtras" (dict "root" $ "entries" .) | nindent 12 }}
             {{- end }}
-          {{- if .Values.api.env }}
+          {{- $apiExtraEnv := omit .Values.api.env "CERTOPS_DISABLE_JOB_APPROVALS" }}
+          {{- if $apiExtraEnv }}
           env:
-            {{- range $key, $value := .Values.api.env }}
+            {{- range $key, $value := $apiExtraEnv }}
             - name: {{ $key }}
               value: {{ $value | quote }}
             {{- end }}

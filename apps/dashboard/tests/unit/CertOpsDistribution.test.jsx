@@ -14,7 +14,31 @@ const policy={mode:'manual',maxParallel:1,authorizationExpiresAt:null,verificati
 const consumer={binding_id:'binding',assigned_agent_id:'agent',deployment_profile_ref:'nginx',profile_revision:1,authorization_revision:2,required:true,wave:0,verification_policy:'served',freshness_seconds:3600,
   binding_state:'active',agent_name:'Consumer host',agent_status:'offline',desired_version:2,observed_version:1,health_status:'old_certificate_active',verification_method:'installed',observed_at:new Date().toISOString(),observed_valid_to:'2027-01-01T00:00:00Z'};
 let data;
-function page({paused=false,resolved=true}={}){return render(<ChakraProvider><DashboardThemeProvider><MemoryRouter><Routes><Route element={<Outlet context={{certOpsPaused:paused,killSwitchResolved:resolved}}/>}><Route path='/' element={<CertOpsDistribution/>}/></Route></Routes></MemoryRouter></DashboardThemeProvider></ChakraProvider>);}
+function page({ paused = false, resolved = true, jobApprovalMode } = {}) {
+  return render(
+    <ChakraProvider>
+      <DashboardThemeProvider>
+        <MemoryRouter>
+          <Routes>
+            <Route
+              element={
+                <Outlet
+                  context={{
+                    certOpsPaused: paused,
+                    killSwitchResolved: resolved,
+                    killSwitch: { jobApprovalMode },
+                  }}
+                />
+              }
+            >
+              <Route path='/' element={<CertOpsDistribution />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </DashboardThemeProvider>
+    </ChakraProvider>
+  );
+}
 async function openView(name){fireEvent.click(await screen.findByRole('tab',{name:new RegExp('^'+name)}));}
 async function openDestinationActions(){fireEvent.click(await screen.findByRole('button',{name:'Actions for destination nginx'}));}
 beforeEach(()=>{vi.clearAllMocks();manage.mockReturnValue(true);admin.mockReturnValue(true);api.cleanup.mockResolvedValue({status:'pending_approval'});data={evaluated_at:new Date().toISOString(),group:{id:'group',state:'active',generation:1,material_store_ref:'customer',latest_material_version_id:latest},
@@ -51,10 +75,36 @@ describe('Distribution Management',()=>{
     expect(api.reconcile).not.toHaveBeenCalled();
     expect(screen.getByText(/A different authorized operator must approve it/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'Confirm'}));
-    await waitFor(()=>expect(api.reconcile).toHaveBeenCalledWith('workspace','original-job'));
+    await waitFor(()=>expect(api.reconcile).toHaveBeenCalledWith('workspace','original-job',undefined));
     expect(await screen.findByRole('link',{name:'Review the inspection in Jobs'})).toHaveAttribute('href',expect.stringContaining('inspection-job'));
     expect(api.retry).not.toHaveBeenCalled();expect(api.rollout).not.toHaveBeenCalled();
     expect(screen.queryByText('Review a retired destination')).not.toBeInTheDocument();
+  });
+  it('sends a confirmed read-only reconciliation for the exact original job in solo mode', async () => {
+    data.consumers[0].latest_deployment = {
+      jobId: 'original-job',
+      jobStatus: 'rejected',
+      needsOperatorReconciliation: true,
+    };
+    api.reconcile.mockResolvedValue({ job: { id: 'inspection-job' } });
+
+    page({ jobApprovalMode: 'solo_confirmation' });
+    await openView('Destinations');
+    await openDestinationActions();
+    fireEvent.click(
+      await screen.findByRole('menuitem', {
+        name: 'Request read-only reconciliation',
+      })
+    );
+    expect(screen.getByText(/inspection of deployment original-job/)).toBeInTheDocument();
+    expect(api.reconcile).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() =>
+      expect(api.reconcile).toHaveBeenCalledWith('workspace', 'original-job', {
+        soloConfirm: true,
+      })
+    );
   });
   it('does not offer reconciliation without an uncertain terminal original job or write access',async()=>{
     data.consumers[0].latest_deployment={jobId:'original-job',jobStatus:'completed',needsOperatorReconciliation:false};
@@ -219,6 +269,33 @@ describe('Distribution Management',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Confirm'}));await screen.findByText(/Request created. Review and approve/);
     expect(api.rollout).toHaveBeenCalledWith('workspace','group',expect.objectContaining({materialVersionId:retained,requiresApproval:true,verificationOnly:false}),expect.any(String));
   });
+  it('sends a solo rollback only after confirming the version and destination revision', async () => {
+    api.rollout.mockResolvedValue({ status: 'pending' });
+    page({ jobApprovalMode: 'solo_confirmation' });
+    fireEvent.change(await screen.findByLabelText('Exact published version'), {
+      target: { value: retained },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Review rollback' }));
+    expect(screen.getByText(`Confirm deployment of exact version ${retained}`, {
+      exact: false,
+    })).toBeInTheDocument();
+    expect(api.rollout).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() =>
+      expect(api.rollout).toHaveBeenCalledWith(
+        'workspace',
+        'group',
+        expect.objectContaining({
+          materialVersionId: retained,
+          verificationOnly: false,
+          soloConfirm: true,
+          expectedBindings: [{ bindingId: 'binding', authorizationRevision: 2 }],
+        }),
+        expect.any(String)
+      )
+    );
+  });
   it('uses verification-only jobs and never labels a request as successful deployment',async()=>{
     page();fireEvent.click(await screen.findByRole('button',{name:'Verify only'}));await waitFor(()=>expect(api.rollout).toHaveBeenCalled());
     expect(api.rollout.mock.calls[0][2]).toEqual(expect.objectContaining({verificationOnly:true,materialVersionId:latest}));
@@ -334,6 +411,35 @@ describe('Distribution Management',()=>{
     fireEvent.change(mode,{target:{value:'approval_request'}});fireEvent.click(screen.getByRole('button',{name:'Save distribution policy'}));
     await waitFor(()=>expect(api.policy).toHaveBeenCalledWith('workspace','group',expect.objectContaining({mode:'approval_request'}),0));
   });
+  it('confirms an automatic rollout policy against the reviewed destination revisions', async () => {
+    const authorizationExpiresAt = '2026-12-09T18:00:00Z';
+    page({ jobApprovalMode: 'solo_confirmation' });
+    await openView('Policy');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit policy settings' }));
+    fireEvent.change(screen.getByLabelText('After publication'), {
+      target: { value: 'preauthorized' },
+    });
+    fireEvent.change(screen.getByLabelText('Standing authorization expires'), {
+      target: { value: authorizationExpiresAt },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save distribution policy' }));
+    expect(await screen.findByText('Confirm automatic distribution')).toBeInTheDocument();
+    expect(api.policy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() =>
+      expect(api.policy).toHaveBeenCalledWith(
+        'workspace',
+        'group',
+        expect.objectContaining({ mode: 'preauthorized', authorizationExpiresAt }),
+        0,
+        {
+          soloConfirm: true,
+          expectedBindings: [{ bindingId: 'binding', authorizationRevision: 2 }],
+        }
+      )
+    );
+  });
   it('shows actionable preflight and protected retention reasons without creating a deployment',async()=>{
     page();fireEvent.click(await screen.findByRole('button',{name:'Run safe preflight'}));await screen.findByText(/Bring the registered agent online/);
     await openView('Policy');fireEvent.click(screen.getByRole('button',{name:'Preview retained versions'}));await screen.findByText(/desired consumer version/);expect(api.rollout).not.toHaveBeenCalled();
@@ -356,6 +462,29 @@ describe('Distribution Management',()=>{
     page();await openView('Policy');fireEvent.click(await screen.findByRole('button',{name:'Preview retained versions'}));fireEvent.click(await screen.findByRole('button',{name:'Request cleanup approval'}));expect(api.cleanup).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:'Confirm'}));await screen.findByText(/Cleanup approval requested in Jobs. Nothing has been deleted/);
     expect(api.cleanup).toHaveBeenCalledWith('workspace','group',{materialVersionId:retained,expectedRevision:1,reauthorize:false});
+  });
+  it('confirms one exact cleanup version and policy revision in solo mode', async () => {
+    data.policy = { revision: 1, policy: structuredClone(policy) };
+    api.retention.mockResolvedValue({
+      cleanupAvailable: true,
+      versions: [{ id: retained, provider_version: 1, retainedReasons: [], metadataEligible: true }],
+    });
+    page({ jobApprovalMode: 'solo_confirmation' });
+    await openView('Policy');
+    fireEvent.click(screen.getByRole('button', { name: 'Preview retained versions' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review exact-version cleanup' }));
+    expect(screen.getByText(new RegExp(`soft deletion of material version ${retained}`))).toBeInTheDocument();
+    expect(api.cleanup).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() =>
+      expect(api.cleanup).toHaveBeenCalledWith('workspace', 'group', {
+        materialVersionId: retained,
+        expectedRevision: 1,
+        reauthorize: false,
+        soloConfirm: true,
+      })
+    );
   });
   it('hides destructive cleanup from managers without administrator permission and excludes cleaned rollback material',async()=>{
     admin.mockReturnValue(false);data.versions[1].cleanup_state='soft_deleted';

@@ -11,6 +11,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Solo CertOps confirmation.** On self-hosted installations, set `CERTOPS_DISABLE_JOB_APPROVALS=true` to let an authorized operator confirm a reviewed certificate operation without a second account. The flag defaults off. Assistant and API-token requests still require independent approval when gated. [Configuration](docs/CONFIGURATION.md#certops-job-approval)
+
 - **Windows signature verification.** Stable releases include `windows-authenticode.json` alongside the generic agent archive and checksum. Use it to verify the archive and each Windows executable and PowerShell script before installation. See [Verify the archive](docs/certops/agent/install-windows.md#verify-the-archive).
 
 - **Signed Windows agent pilot.** The amd64 archive bundles Node.js 24.22.3. The matching `tokentimer-agent-launcher.exe` carries an Authenticode signature from Azure Artifact Signing and verifies the archive and SBOM against the signed inventory. An earlier signed pilot built from [Core 9c47d07b](https://github.com/tokentimerch/tokentimer-core/commit/9c47d07b) passed fresh installation and enrollment on Windows Server 2019, 2022, and 2025. Qualification of the final release pair remains open. **Operator guidance:** use the generic archive with system Node.js for production. See the [Windows installation guide](docs/certops/agent/install-windows.md).

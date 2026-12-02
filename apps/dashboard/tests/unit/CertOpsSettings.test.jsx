@@ -116,6 +116,25 @@ describe('CertOpsSettings job approval policy', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('shows installation solo confirmation instead of an editable workspace policy', () => {
+    useCertOpsWorkspaceKillSwitchMock.mockReturnValue({
+      certOpsRequireApprovalAlways: true,
+      jobApprovalMode: 'solo_confirmation',
+      loading: false,
+      error: '',
+      saving: false,
+      setRequireApprovalAlways: vi.fn(),
+    });
+
+    renderPage();
+
+    expect(screen.getByText('Solo confirmation')).toBeInTheDocument();
+    expect(screen.getByText(/confirm the exact held job/)).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText('Require approval for every new job')
+    ).not.toBeInTheDocument();
+  });
+
   it('lets an admin turn the policy on', async () => {
     const setRequireApprovalAlways = vi.fn().mockResolvedValue({});
     useCertOpsWorkspaceKillSwitchMock.mockReturnValue({

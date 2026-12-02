@@ -134,6 +134,51 @@ test("a rollout started by approval carries the reference from approval through 
   ]);
 });
 
+test("a solo-confirmed exact rollout queues bound children and rechecks parent authority at claim", async t => {
+  const key = "CERTOPS_DISABLE_JOB_APPROVALS";
+  const previous = process.env[key];
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+  process.env[key] = "true";
+  const f = await fixture({ requireApproval: true });
+  const app = rolloutTestApp(f.actor);
+  const path = `/api/v1/workspaces/${f.workspaceId}/certops/distribution-groups/${f.groupId}/rollouts`;
+  const payload = { materialVersionId: f.materialVersionId, soloConfirm: true };
+  await request(app).post(path).send({
+    ...payload, expectedBindings: [{ bindingId: f.bindingId, authorizationRevision: 2 }],
+  }).expect(409);
+  const { body: parent } = await request(app).post(path).send({
+    ...payload, expectedBindings: [{ bindingId: f.bindingId, authorizationRevision: 1 }],
+  }).expect(201);
+  assert.equal(parent.status, "pending");
+  assert.equal(parent.approvalAuthority, "solo_confirmation");
+  assert.equal(String(parent.approvedByUserId), String(f.actor));
+
+  const reviewed = await operations.transaction(client => operations.processDistributionIntent({
+    client,
+    row: { workspace_id: f.workspaceId, event_type: "distribution_approval_granted" },
+    payload: { jobId: parent.id },
+  }));
+  assert.equal(reviewed.queued, true);
+  const rollout = (await pool.query("SELECT id FROM certops_distribution_rollouts WHERE approval_job_id=$1", [parent.id])).rows[0];
+  await operations.transaction(client => operations.advanceRollout(client, f.workspaceId, f.groupId, rollout.id));
+  const child = (await pool.query("SELECT * FROM certificate_jobs WHERE workspace_id=$1 AND operation='deploy-from-store'", [f.workspaceId])).rows[0];
+  assert.equal(child.status, "pending");
+  assert.equal(child.approval_authority, null);
+  assert.equal(child.approved_by_user_id, null);
+  assert.equal(child.payload.materialDeployment.rolloutId, rollout.id);
+
+  const checkClaim = () => operations.transaction(client => require("../../apps/api/services/certops/materialDistribution").resolveDistributionJobDefaults({
+    client, workspaceId: f.workspaceId, operation: child.operation, subjectId: child.subject_id,
+    payload: child.payload, assignedAgentId: child.assigned_agent_id, jobId: child.id, forClaim: true,
+  }));
+  assert.equal((await checkClaim()).rolloutApprovalAuthority, "solo_confirmation");
+  process.env[key] = "false";
+  await assert.rejects(checkClaim(), { code: "CERTOPS_DISTRIBUTION_AUTHORIZATION_STALE" });
+});
+
 test("agent/profile collisions return a conflict and preserve disabled binding history",async()=>{
   const f=await fixture(),replacement=require("node:crypto").randomUUID();
   const input={...f,bindingId:replacement,binding:{...f.binding},actorUserId:f.actor};

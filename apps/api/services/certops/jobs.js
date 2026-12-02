@@ -2,6 +2,7 @@
 
 const crypto = require("node:crypto");
 const { pool } = require("../../db/database");
+const { isSoloConfirmationEnabled, SOLO_CONFIRMATION } = require("./jobApprovalAuthority");
 const {
   assertNoUnredactedGenericSecretMaterial,
   containsPrivateKeyMaterial,
@@ -314,6 +315,7 @@ const SAFE_JOB_SELECT_FIELDS = `
   required_dns_provider,
   required_command_profile,
   approved_by_user_id,
+  approval_authority,
   approved_at,
   approved_payload_hash,
   approved_canonical_intent_hash,
@@ -1785,6 +1787,7 @@ function jobFromRow(row) {
     requiredDnsProvider: row.required_dns_provider ?? null,
     requiredCommandProfile: row.required_command_profile ?? null,
     approvedByUserId: row.approved_by_user_id ?? null,
+    ...(row.approval_authority ? { approvalAuthority: row.approval_authority } : {}),
     approvedAt: dateToIso(row.approved_at),
     approvedPayloadHash: row.approved_payload_hash ?? null,
     approvedCanonicalIntentHash: row.approved_canonical_intent_hash ?? null,
@@ -2036,8 +2039,12 @@ async function createCertificateJob(options) {
   // true is OR'd in, but an explicit false cannot override a true DB value.
   // protocol_smoke is exempt by the same by-construction exclusion as every
   // other approval-flow concept.
+  const soloRoutineJob = isSoloConfirmationEnabled(options.env) &&
+    !options.requestedByApiTokenId && !options.requestedByConnectionId &&
+    options.source === "automation" && operation === "renew";
   const workspaceForcesApproval =
     operation !== "protocol_smoke" &&
+    !soloRoutineJob &&
     (await resolveWorkspaceRequiresApprovalAlways(
       db,
       workspaceId,
@@ -2055,7 +2062,7 @@ async function createCertificateJob(options) {
       CERTOPS_JOB_STATUS_INVALID,
     );
   }
-  const status = normalizeEnum(
+  let status = normalizeEnum(
     workspaceForcesApproval ? "pending_approval" : options.status,
     JOB_STATUS_SET,
     CERTOPS_JOB_STATUS_INVALID,
@@ -2195,7 +2202,7 @@ async function createCertificateJob(options) {
   ) {
     await assertDeployFromStoreIdentityAllowsMutation({ db, workspaceId, subjectId });
   }
-  const { autoAssignedAgentId } = await resolveManagedCertificateJobDefaults({
+  const { autoAssignedAgentId, rolloutApprovalAuthority } = await resolveManagedCertificateJobDefaults({
     db,
     workspaceId,
     source,
@@ -2205,6 +2212,15 @@ async function createCertificateJob(options) {
     payload,
     assignedAgentId: options.assignedAgentId || payload.assignedAgentId,
   });
+  // The locked material resolver verifies the exact version, rollout and
+  // destination before returning the recorded human confirmation of this
+  // parent rollout. Each child claim repeats those checks against the same
+  // parent. No independent or automatic-policy approval grants this path.
+  if (workspaceForcesApproval && !perJobRequiresApproval && source === "control-plane" &&
+      operation === "deploy-from-store" && payload.materialDeployment &&
+      rolloutApprovalAuthority === SOLO_CONFIRMATION) {
+    status = "pending";
+  }
   const {
     executorKind,
     assignedAgentId,

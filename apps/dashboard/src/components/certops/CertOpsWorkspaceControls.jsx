@@ -16,6 +16,7 @@ function JobApprovalPolicyRow() {
   const isAdmin = useCertOpsIsWorkspaceAdmin();
   const {
     certOpsRequireApprovalAlways,
+    jobApprovalMode,
     loading,
     error,
     saving,
@@ -23,6 +24,7 @@ function JobApprovalPolicyRow() {
   } = useCertOpsWorkspaceKillSwitch();
   const resolved =
     !loading && !error && certOpsRequireApprovalAlways !== undefined;
+  const soloConfirmation = resolved && jobApprovalMode === 'solo_confirmation';
   const handleToggle = async event => {
     const next = event.target.checked;
     try {
@@ -42,30 +44,40 @@ function JobApprovalPolicyRow() {
   return (
     <SettingsActionRow
       label='Job approval'
-      description='Require a different approver before new jobs can run.'
+      description={
+        soloConfirmation
+          ? 'This installation uses solo confirmation for held certificate jobs.'
+          : 'Require a different approver before new jobs can run.'
+      }
       note={
-        isAdmin
-          ? 'Applies to all job sources. Scheduled renewals also wait for approval when enabled.'
-          : 'Only workspace admins can enable or disable job approval.'
+        soloConfirmation
+          ? 'Ordinary jobs can queue immediately. An authorized operator can confirm the exact held job. Assistant and machine-token jobs keep their approval rules.'
+          : isAdmin
+            ? 'Applies to all job sources. Scheduled renewals also wait for approval when enabled.'
+            : 'Only workspace admins can enable or disable job approval.'
       }
       status={
         <CertOpsBadge
           colorScheme={
-            resolved && certOpsRequireApprovalAlways ? 'blue' : 'gray'
+            resolved && (soloConfirmation || certOpsRequireApprovalAlways)
+              ? 'blue'
+              : 'gray'
           }
         >
           {!resolved
             ? error
               ? 'Unavailable'
               : 'Checking…'
-            : certOpsRequireApprovalAlways
-              ? 'On'
-              : 'Off'}
+            : soloConfirmation
+              ? 'Solo confirmation'
+              : certOpsRequireApprovalAlways
+                ? 'On'
+                : 'Off'}
         </CertOpsBadge>
       }
       showDivider
     >
-      {isAdmin && resolved ? (
+      {isAdmin && resolved && !soloConfirmation ? (
         <Switch
           size='md'
           isChecked={certOpsRequireApprovalAlways === true}

@@ -25,7 +25,8 @@ export function useJobApprovalPolicy(workspaceId) {
         .then(state => {
           if (cancelled) return;
           setRequired(
-            typeof state?.certOpsRequireApprovalAlways === 'boolean'
+            state?.jobApprovalMode !== 'solo_confirmation' &&
+              typeof state?.certOpsRequireApprovalAlways === 'boolean'
               ? state.certOpsRequireApprovalAlways
               : null
           );
@@ -92,9 +93,8 @@ export function ApprovalWaitPanel({ job, title = 'Waiting for approval' }) {
   if (job?.status !== 'pending_approval') return null;
   return (
     <StatusPanel status='info' title={title} testId='approval-wait'>
-      A workspace manager other than the person who created this job must
-      approve it (Certificate Management, Jobs). You cannot approve your own
-      job. Nothing runs until then.
+      Review the exact request in Certificate Management, Jobs. The job waits
+      until an authorized operator completes its review.
     </StatusPanel>
   );
 }

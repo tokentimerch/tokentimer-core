@@ -77,7 +77,7 @@ async function putBinding({ workspaceId, groupId, bindingId = crypto.randomUUID(
     return row;
   });
 }
-async function requestRollout({ workspaceId, groupId, materialVersionId, maxParallel = 1, verificationOnly = false, requiresApproval = false, actorUserId, idempotencyKey, client: transactionClient, dbPool = pool }) {
+async function requestRollout({ workspaceId, groupId, materialVersionId, maxParallel = 1, verificationOnly = false, requiresApproval = false, soloConfirm = false, expectedBindings, actorUserId, idempotencyKey, client: transactionClient, dbPool = pool }) {
   workspaceId = material.normalizeDistributionId(workspaceId);
   groupId = material.normalizeDistributionId(groupId);
   materialVersionId = material.normalizeDistributionId(materialVersionId);
@@ -87,7 +87,7 @@ async function requestRollout({ workspaceId, groupId, materialVersionId, maxPara
     idempotencyKey = idempotencyKey.trim() || null;
     if (idempotencyKey) assertSafePublicValue(idempotencyKey);
   }
-  const requestHash = rolloutRequestHash({groupId,materialVersionId,maxParallel,verificationOnly,requiresApproval,actorUserId});
+  const requestHash = rolloutRequestHash({groupId,materialVersionId,maxParallel,verificationOnly,requiresApproval,soloConfirm,actorUserId});
   const work = async (client) => {
     await lockWorkspaceForCertOpsSideEffect({client,workspaceId});
     if (idempotencyKey) {
@@ -103,7 +103,8 @@ async function requestRollout({ workspaceId, groupId, materialVersionId, maxPara
         return getCertificateJobById({client,workspaceId,jobId:existing.id});
       }
     }
-    const { group, intent } = await material.buildRolloutIntent({ client, workspaceId, groupId, materialVersionId, maxParallel, verificationOnly });
+    const { group, intent, bindings } = await material.buildRolloutIntent({ client, workspaceId, groupId, materialVersionId, maxParallel, verificationOnly });
+    if (soloConfirm) require("./jobApprovalAuthority").assertReviewedDistributionBindings(expectedBindings, bindings);
     const job = await createCertificateJob({ client, workspaceId, operation: "noop", source: "control-plane",
       subjectType: "managed_certificate", subjectId: group.managed_certificate_id,
       assignedAgentId: group.issuer_agent_id, requestedByUserId: actorUserId,
@@ -119,14 +120,15 @@ async function requestRollout({ workspaceId, groupId, materialVersionId, maxPara
       await client.query("UPDATE certificate_jobs SET status='succeeded',completed_at=clock_timestamp(),updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2 AND status='pending'",[workspaceId,job.id]);
       return getCertificateJobById({ client, workspaceId, jobId: job.id });
     }
-    await require("./distributionLifecycle").notifyApproval(client,workspaceId,job);
-    return job;
+    const confirmed = await require("./jobApprovals").confirmNewJob({ client, job, soloConfirm, actorUserId });
+    await require("./distributionLifecycle").notifyApproval(client,workspaceId,confirmed);
+    return confirmed;
   };
   return transactionClient ? work(transactionClient) : transaction(work, dbPool);
 }
-function rolloutRequestHash({groupId,materialVersionId,maxParallel=1,verificationOnly=false,requiresApproval=false,actorUserId}) {
+function rolloutRequestHash({groupId,materialVersionId,maxParallel=1,verificationOnly=false,requiresApproval=false,soloConfirm=false,actorUserId}) {
   // Keep the legacy/default request hash stable across the upgrade.
-  return material.hashIntent({groupId:groupId.toLowerCase(),materialVersionId:materialVersionId.toLowerCase(),maxParallel,verificationOnly,...(requiresApproval?{requiresApproval:true}:{}),actorUserId:actorUserId==null?null:String(actorUserId)});
+  return material.hashIntent({groupId:groupId.toLowerCase(),materialVersionId:materialVersionId.toLowerCase(),maxParallel,verificationOnly,...(requiresApproval?{requiresApproval:true}:{}),...(soloConfirm?{soloConfirm:true}:{}),actorUserId:actorUserId==null?null:String(actorUserId)});
 }
 async function setRolloutState({ workspaceId, groupId, rolloutId, state, actorUserId }) {
   if (!["paused","deploying","retired"].includes(state)) fail("CERTOPS_ROLLOUT_STATE_INVALID",422);
@@ -301,7 +303,7 @@ async function processDistributionIntent({client,row,payload}) {
           "CERTOPS_DISTRIBUTION_POLICY_STALE","CERTOPS_ROLLOUT_REQUIRES_RECONCILIATION"].includes(error.code)) throw error;
         await client.query(`UPDATE certificate_jobs SET status='failed',error_code='CERTOPS_ROLLOUT_APPROVAL_STALE',
           error_message='Rollout authorization changed; request a new rollout approval',completed_at=clock_timestamp(),updated_at=clock_timestamp(),
-          approved_by_user_id=NULL,approved_at=NULL,approved_payload_hash=NULL,approved_canonical_intent_hash=NULL
+          approved_by_user_id=NULL,approved_at=NULL,approved_payload_hash=NULL,approved_canonical_intent_hash=NULL,approval_authority=NULL
           WHERE workspace_id=$1 AND id=$2`,[row.workspace_id,job.id]);
         await client.query(`INSERT INTO certops_job_approvals(workspace_id,job_id,decision,payload_hash,reason)
           VALUES($1,$2,'invalidated',$3,$4)`,[row.workspace_id,job.id,job.approved_payload_hash,error.code]);
