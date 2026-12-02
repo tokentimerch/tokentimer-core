@@ -14,11 +14,17 @@ const policy={mode:'manual',maxParallel:1,authorizationExpiresAt:null,verificati
 const consumer={binding_id:'binding',assigned_agent_id:'agent',deployment_profile_ref:'nginx',profile_revision:1,authorization_revision:2,required:true,wave:0,verification_policy:'served',freshness_seconds:3600,
   binding_state:'active',agent_name:'Consumer host',agent_status:'offline',desired_version:2,observed_version:1,health_status:'old_certificate_active',verification_method:'installed',observed_at:new Date().toISOString(),observed_valid_to:'2027-01-01T00:00:00Z'};
 let data;
-function page({ paused = false, resolved = true, jobApprovalMode } = {}) {
+function page({
+  paused = false,
+  resolved = true,
+  jobApprovalMode,
+  workspaceApprovalRequired = false,
+  initialEntries = ['/'],
+} = {}) {
   return render(
     <ChakraProvider>
       <DashboardThemeProvider>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={initialEntries}>
           <Routes>
             <Route
               element={
@@ -26,7 +32,10 @@ function page({ paused = false, resolved = true, jobApprovalMode } = {}) {
                   context={{
                     certOpsPaused: paused,
                     killSwitchResolved: resolved,
-                    killSwitch: { jobApprovalMode },
+                    killSwitch: {
+                      jobApprovalMode,
+                      certOpsRequireApprovalAlways: workspaceApprovalRequired,
+                    },
                   }}
                 />
               }
@@ -110,6 +119,28 @@ describe('Distribution Management',()=>{
     data.consumers[0].latest_deployment={jobId:'original-job',jobStatus:'completed',needsOperatorReconciliation:false};
     page();await openView('Destinations');
     await openDestinationActions();expect(screen.queryByRole('menuitem',{name:'Request read-only reconciliation'})).not.toBeInTheDocument();
+  });
+  it('links a retry still waiting for approval to the exact Jobs entry', async () => {
+    data.consumers[0].latest_deployment = {
+      jobId: 'original-job',
+      jobStatus: 'failed',
+    };
+    api.retry.mockResolvedValue({ id: 'retry-job', status: 'pending_approval' });
+    page();
+    await openView('Destinations');
+    await openDestinationActions();
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: 'Retry original job' })
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+
+    expect(
+      await screen.findByText(/The retry is waiting for approval/)
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Review retry in Jobs' })).toHaveAttribute(
+      'href',
+      expect.stringContaining('job=retry-job')
+    );
   });
   it('keeps the reconciliation action unavailable to viewers and paused workspaces',async()=>{
     data.consumers[0].latest_deployment={jobId:'original-job',jobStatus:'rejected',needsOperatorReconciliation:true};
@@ -301,6 +332,65 @@ describe('Distribution Management',()=>{
     expect(api.rollout.mock.calls[0][2]).toEqual(expect.objectContaining({verificationOnly:true,materialVersionId:latest}));
     expect(screen.queryByText('Deployment succeeded')).not.toBeInTheDocument();
   });
+  it('opens the exact wizard handoff review without submitting it', async () => {
+    page({
+      jobApprovalMode: 'solo_confirmation',
+      initialEntries: [{
+        pathname: '/',
+        search: `?group=group&version=${retained}&parallel=3`,
+        state: {
+          rolloutReview: {
+            workspaceId: 'workspace',
+            groupId: 'group',
+            materialVersionId: retained,
+            maxParallel: 3,
+          },
+        },
+      }],
+    });
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Confirm retained-version rollback',
+    });
+    expect(within(dialog).getByText(/Deploy to up to 3 destinations/)).toBeInTheDocument();
+    expect(api.rollout).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }));
+    await waitFor(() =>
+      expect(api.rollout).toHaveBeenCalledWith(
+        'workspace',
+        'group',
+        expect.objectContaining({
+          materialVersionId: retained,
+          maxParallel: 3,
+          expectedBindings: [{ bindingId: 'binding', authorizationRevision: 2 }],
+          soloConfirm: true,
+        }),
+        expect.any(String)
+      )
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    );
+  });
+  it('keeps manual review available when the wizard handoff names a different workspace', async () => {
+    page({
+      jobApprovalMode: 'solo_confirmation',
+      initialEntries: [{
+        pathname: '/',
+        search: `?group=group&version=${retained}&parallel=3`,
+        state: {
+          rolloutReview: {
+            workspaceId: 'other-workspace',
+            groupId: 'group',
+            materialVersionId: retained,
+            maxParallel: 3,
+          },
+        },
+      }],
+    });
+    expect(await screen.findByRole('button', { name: 'Review rollback' })).toBeEnabled();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(api.rollout).not.toHaveBeenCalled();
+  });
   it('uses a fresh idempotency key for each confirmed verification request',async()=>{
     api.rollout.mockResolvedValue({status:'pending'});page();
     const verify=await screen.findByRole('button',{name:'Verify only'});
@@ -437,6 +527,31 @@ describe('Distribution Management',()=>{
           soloConfirm: true,
           expectedBindings: [{ bindingId: 'binding', authorizationRevision: 2 }],
         }
+      )
+    );
+  });
+  it('blocks enabling a standing policy while workspace approval is on', async () => {
+    page({
+      jobApprovalMode: 'solo_confirmation',
+      workspaceApprovalRequired: true,
+    });
+    await openView('Policy');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit policy settings' }));
+    expect(screen.getByRole('option', { name: 'Reviewed automatic rollout' })).toBeDisabled();
+    expect(screen.getByRole('link', { name: 'Workspace Job approval' })).toHaveAttribute(
+      'href',
+      '/certops/settings?workspace=workspace#workspace-controls'
+    );
+    fireEvent.change(screen.getByLabelText('After publication'), {
+      target: { value: 'approval_request' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save distribution policy' }));
+    await waitFor(() =>
+      expect(api.policy).toHaveBeenCalledWith(
+        'workspace',
+        'group',
+        expect.objectContaining({ mode: 'approval_request' }),
+        0
       )
     );
   });

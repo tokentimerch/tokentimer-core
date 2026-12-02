@@ -15,7 +15,7 @@ const CERTOPS_SETTINGS = '/certops/settings';
  * status is the ground truth.
  */
 export function useJobApprovalPolicy(workspaceId) {
-  const [required, setRequired] = useState(null);
+  const [policy, setPolicy] = useState(null);
   useEffect(() => {
     if (!workspaceId) return undefined;
     let cancelled = false;
@@ -24,15 +24,20 @@ export function useJobApprovalPolicy(workspaceId) {
       getWorkspaceCertOpsPauseState(workspaceId, { signal: controller.signal })
         .then(state => {
           if (cancelled) return;
-          setRequired(
-            state?.jobApprovalMode !== 'solo_confirmation' &&
+          const soloConfirmation =
+            state?.jobApprovalMode === 'solo_confirmation';
+          setPolicy({
+            workspaceId,
+            soloConfirmation,
+            required:
+              !soloConfirmation &&
               typeof state?.certOpsRequireApprovalAlways === 'boolean'
-              ? state.certOpsRequireApprovalAlways
-              : null
-          );
+                ? state.certOpsRequireApprovalAlways
+                : null,
+          });
         })
         .catch(() => {
-          if (!cancelled) setRequired(null);
+          if (!cancelled) setPolicy(null);
         });
     load();
     // The setting is changed in another tab, so re-read it on return.
@@ -43,7 +48,9 @@ export function useJobApprovalPolicy(workspaceId) {
       window.removeEventListener('focus', load);
     };
   }, [workspaceId]);
-  return { required };
+  return policy && policy.workspaceId === workspaceId
+    ? policy
+    : { required: null, soloConfirmation: false };
 }
 
 /** In-app link when a router is present, a plain link otherwise. */

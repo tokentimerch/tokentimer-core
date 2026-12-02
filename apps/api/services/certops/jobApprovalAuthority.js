@@ -44,6 +44,11 @@ function isSoloConfirmationEnabled(env) {
   return getJobApprovalMode(env) === SOLO_CONFIRMATION;
 }
 
+function isSoloConfirmationEligible(job) {
+  return !job.requestedByConnectionId && !job.requestedByApiTokenId &&
+    ["api", "automation", "control-plane"].includes(job.source);
+}
+
 function isRecordedApprovalAuthorityCurrent(job, env) {
   if (job.approval_authority == null) {
     return job.requested_by_user_id == null ||
@@ -87,5 +92,6 @@ module.exports = {
   getJobApprovalMode,
   hasActiveJobApprover,
   isRecordedApprovalAuthorityCurrent,
+  isSoloConfirmationEligible,
   isSoloConfirmationEnabled,
 };

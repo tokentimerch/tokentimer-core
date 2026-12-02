@@ -245,6 +245,7 @@ const {
   requestApprovalReview,
   rejectJob,
 } = require("../services/certops/jobApprovals");
+const { getJobApprovalMode, isSoloConfirmationEligible } = require("../services/certops/jobApprovalAuthority");
 const {
   CERTOPS_JOB_CANCELLATION_FORBIDDEN,
   CERTOPS_JOB_CANCELLATION_UNAVAILABLE,
@@ -1551,7 +1552,7 @@ function workspacePauseStateResponse(state) {
     certOpsEnabled: state.certOpsEnabled,
     certOpsActive: state.certOpsActive,
     certOpsRequireApprovalAlways: state.certOpsRequireApprovalAlways === true,
-    jobApprovalMode: require("../services/certops/jobApprovalAuthority").getJobApprovalMode(),
+    jobApprovalMode: getJobApprovalMode(),
     ...(typeof state.changed === "boolean" ? { changed: state.changed } : {}),
   };
 }
@@ -1577,6 +1578,7 @@ function jobSummary(job) {
     approvedByUserId: job.approvedByUserId,
     approvedByDisplayName: job.approvedByDisplayName ?? null,
     ...(job.approvalAuthority ? { approvalAuthority: job.approvalAuthority } : {}),
+    soloConfirmationEligible: isSoloConfirmationEligible(job),
     approvedAt: job.approvedAt,
     assignedAgentId: job.assignedAgentId ?? null,
     claimedByAgentId: job.claimedByAgentId ?? null,

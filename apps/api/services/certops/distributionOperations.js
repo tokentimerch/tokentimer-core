@@ -3,7 +3,8 @@
 const crypto = require("node:crypto");
 const { pool } = require("../../db/database");
 const material = require("./materialDistribution");
-const { createCertificateJob, getCertificateJobById, assertSafePublicValue } = require("./jobs");
+const { createCertificateJob, getCertificateJobById, assertSafePublicValue, jobCreationRequestFingerprint } = require("./jobs");
+const { SOLO_CONFIRMATION } = require("./jobApprovalAuthority");
 const { assertDistributionPolicy: lockWorkspaceForCertOpsSideEffect } = require("./distributionPolicy");
 
 function fail(code, statusCode = 409) { const e = new Error(code); e.code = code; e.statusCode = statusCode; throw e; }
@@ -329,8 +330,9 @@ async function retryDistributionJob({ workspaceId,jobId,actorUserId }) {
     const group=await material.lockGroup(client,workspaceId,intent.groupId);
     if(!["failed","blocked","orphaned_unknown_effect"].includes(job.status) || job.attempt_count>=3)fail("CERTOPS_MATERIAL_RETRY_UNAVAILABLE");
     let degradedRolloutId=null;
+    let retainsSoloApproval = false;
     if(job.payload.materialDeployment){
-      const current=(await client.query(`SELECT d.authorization_revision,b.authorization_revision AS current_revision,
+      const current=(await client.query(`SELECT d.stage,d.authorization_revision,b.authorization_revision AS current_revision,
         d.assigned_agent_id,b.assigned_agent_id AS current_agent,b.state AS binding_state,r.generation,r.material_version_id,
         r.id AS rollout_id,r.state AS rollout_state,r.verification_only,r.approval_job_id,s.desired_generation,s.desired_material_version_id
         FROM certops_consumer_deployments d JOIN certops_consumer_bindings b ON b.workspace_id=d.workspace_id AND b.id=d.binding_id
@@ -344,7 +346,23 @@ async function retryDistributionJob({ workspaceId,jobId,actorUserId }) {
         Number(current.generation)!==Number(current.desired_generation) || current.material_version_id!==intent.materialVersionId ||
         current.desired_material_version_id!==intent.materialVersionId)fail("CERTOPS_MATERIAL_RETRY_AUTHORIZATION_STALE");
       await material.assertDeployableVersion(client,workspaceId,intent.groupId,intent.materialVersionId);
-      await require("./distributionLifecycle").assertAutomaticRolloutAuthorized(client,workspaceId,group,current.approval_job_id);
+      const rolloutAuthority = await require("./distributionLifecycle").assertAutomaticRolloutAuthorized(client,workspaceId,group,current.approval_job_id);
+      if (rolloutAuthority === SOLO_CONFIRMATION && !job.approved_payload_hash &&
+          job.status !== "orphaned_unknown_effect" && !job.needs_operator_reconciliation &&
+          current.stage !== "orphaned_unknown_effect" && job.source === "control-plane" &&
+          !job.requested_by_user_id && !job.requested_by_api_token_id && !job.requested_by_connection_id &&
+          job.creation_request_hash === jobCreationRequestFingerprint({
+            status: "pending", operation: job.operation, source: job.source, mode: job.mode,
+            subjectType: job.subject_type, subjectId: job.subject_id, payload: job.payload,
+          })) {
+        // Only resume the original job that entered the queue under the exact
+        // parent. An individually held job has a different creation digest.
+        const exact = await material.resolveDistributionJobDefaults({
+          client, workspaceId, operation: job.operation, subjectId: job.subject_id,
+          payload: job.payload, assignedAgentId: job.assigned_agent_id, jobId, forRetry: true,
+        });
+        retainsSoloApproval = exact.rolloutApprovalAuthority === SOLO_CONFIRMATION;
+      }
       if(degradedDeployment)degradedRolloutId=current.rollout_id;
     }else if(job.payload.materialCleanup){
       await require("./materialCleanup").resolveCleanupDefaults({client,workspaceId,operation:job.operation,subjectId:job.subject_id,payload:job.payload,assignedAgentId:job.assigned_agent_id,jobId:job.id});
@@ -361,7 +379,7 @@ async function retryDistributionJob({ workspaceId,jobId,actorUserId }) {
     // The payload/version/approval/consumer membership remain unchanged.
     // An uncertain local deployment still needs read-only reconciliation.
     const workspace=(await client.query(`SELECT certops_require_approval_always FROM workspaces WHERE id=$1 FOR SHARE`,[workspaceId])).rows[0];
-    const status=workspace.certops_require_approval_always&&!job.approved_payload_hash?"pending_approval":"pending";
+    const status=workspace.certops_require_approval_always&&!job.approved_payload_hash&&!retainsSoloApproval?"pending_approval":"pending";
     await client.query(`UPDATE certificate_jobs SET status=$3,claim_id=NULL,claimed_by_agent_id=NULL,lease_expires_at=NULL,
       lease_renewed_at=NULL,completed_at=NULL,started_at=NULL,next_attempt_at=NULL,error_code=NULL,error_message=NULL,updated_at=clock_timestamp()
       WHERE workspace_id=$1 AND id=$2`,[workspaceId,jobId,status]);

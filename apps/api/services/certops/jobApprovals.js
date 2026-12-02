@@ -44,7 +44,7 @@ const {
   redactGenericSecrets,
 } = require("../../utils/secretMaterial");
 const { writeAudit } = require("../audit");
-const { SOLO_CONFIRMATION, hasActiveJobApprover, isSoloConfirmationEnabled } = require("./jobApprovalAuthority");
+const { SOLO_CONFIRMATION, hasActiveJobApprover, isSoloConfirmationEligible, isSoloConfirmationEnabled } = require("./jobApprovalAuthority");
 const {
   CERTOPS_JOB_NOT_FOUND,
   appendCertificateJobLog,
@@ -472,13 +472,8 @@ async function requestApprovalState(options) {
 function computeSoloReviewHash(job) {
   return crypto.createHash("sha256").update(JSON.stringify([
     SOLO_CONFIRMATION, job.id, job.workspaceId, job.requestedByUserId,
-    job.requestedByApiTokenId, job.source, job.mode, computeCanonicalIntentHash(job),
+    job.source, job.mode, computeCanonicalIntentHash(job),
   ])).digest("hex");
-}
-
-function isSoloConfirmationEligible(job) {
-  return !job.requestedByConnectionId && !job.requestedByApiTokenId &&
-    ["api", "automation", "control-plane"].includes(job.source);
 }
 
 async function requestApprovalReview(options) {

@@ -610,7 +610,15 @@ describe('ExecutorJobsPanel approvals', () => {
   it('requires explicit, scoped confirmation before running the operator’s own held job', async () => {
     const soloReviewHash = 'a'.repeat(64);
     useCertOpsJobsMock.mockReturnValue(
-      jobsState({ jobs: [{ ...pendingJob, requestedByUserId: 42 }] })
+      jobsState({
+        jobs: [
+          {
+            ...pendingJob,
+            requestedByUserId: 42,
+            soloConfirmationEligible: true,
+          },
+        ],
+      })
     );
     getApprovalReviewMock.mockResolvedValue({
       soloReview: { canConfirm: true, reviewHash: soloReviewHash },
@@ -643,19 +651,37 @@ describe('ExecutorJobsPanel approvals', () => {
     );
   });
 
-  it('keeps independent approval for assistant and machine requests in solo mode', () => {
+  it('keeps independent approval for jobs excluded by server eligibility in solo mode', () => {
     useCertOpsJobsMock.mockReturnValue(
       jobsState({
         jobs: [
-          { ...pendingJob, requestedByConnectionId: 'assistant' },
-          { ...pendingJob, id: 'machine-job', requestedByApiTokenId: 'token' },
+          {
+            ...pendingJob,
+            requestedByConnectionId: 'assistant',
+            soloConfirmationEligible: false,
+          },
+          {
+            ...pendingJob,
+            id: 'machine-job',
+            requestedByApiTokenId: 'token',
+            soloConfirmationEligible: false,
+          },
+          {
+            ...pendingJob,
+            id: 'controller-job',
+            source: 'controller_provisioning',
+            requestedByUserId: 9,
+            soloConfirmationEligible: false,
+          },
         ],
       })
     );
 
     renderPanel({ jobApprovalMode: 'solo_confirmation' });
 
-    expect(screen.getAllByRole('button', { name: 'Approve' })).toHaveLength(2);
+    const approvals = screen.getAllByRole('button', { name: 'Approve' });
+    expect(approvals).toHaveLength(3);
+    for (const approve of approvals) expect(approve).toBeEnabled();
     expect(
       screen.queryByRole('button', { name: 'Confirm execution' })
     ).not.toBeInTheDocument();

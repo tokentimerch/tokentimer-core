@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "dfcd8d8504d48efc9c33a24602c2893448e70cba555278048b41f4d7bdad822c"
+          "sha256": "6e81641feec50f830f49f61dc533ab12ea05e1b36fbddfa9a03bfefe52e44eeb"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "dfcd8d8504d48efc9c33a24602c2893448e70cba555278048b41f4d7bdad822c"
+          "sha256": "6e81641feec50f830f49f61dc533ab12ea05e1b36fbddfa9a03bfefe52e44eeb"
         },
         {
           "id": "auth-route-compat-contract",
@@ -518,7 +518,7 @@
           "kind": "module",
           "path": "apps/dashboard/src/components/certops/CertOpsWorkspaceControls.jsx",
           "status": "existing",
-          "sha256": "d50df78628f2aa3c836bc79b4349bb90f64398cbdd6cdfadbdbbfac7b05b4650"
+          "sha256": "f0d68876dc04d55f5477ed2083c0e1a7b5dfd8c82c81c241432017c3428ca8fc"
         },
         {
           "id": "mcp-inventory-tools-schema",

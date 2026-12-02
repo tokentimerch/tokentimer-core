@@ -433,11 +433,23 @@ function RowActions({ name, onTrigger, children }) {
   );
 }
 
-function PolicyForm({ data, disabled, onSave, soloConfirmation }) {
+function PolicyForm({
+  data,
+  disabled,
+  onSave,
+  soloConfirmation,
+  workspaceApprovalRequired,
+}) {
   const { dashboard } = useDashboardTheme();
   const [policy, setPolicy] = useState(() =>
     structuredClone(data.policy?.policy || data.defaults)
   );
+  const automaticRolloutUnavailable =
+    soloConfirmation && workspaceApprovalRequired;
+  const enablingAutomaticRollout =
+    automaticRolloutUnavailable &&
+    policy.mode === 'preauthorized' &&
+    data.policy?.policy.mode !== 'preauthorized';
   const set = (section, key, value) =>
     setPolicy(previous =>
       section
@@ -449,7 +461,8 @@ function PolicyForm({ data, disabled, onSave, soloConfirmation }) {
       as='form'
       onSubmit={event => {
         event.preventDefault();
-        onSave(policy, data.policy?.revision || 0);
+        if (!enablingAutomaticRollout)
+          onSave(policy, data.policy?.revision || 0);
       }}
     >
       <Stack spacing={4}>
@@ -467,7 +480,12 @@ function PolicyForm({ data, disabled, onSave, soloConfirmation }) {
               <option value='approval_request'>
                 Request approval automatically
               </option>
-              <option value='preauthorized'>Reviewed automatic rollout</option>
+              <option
+                value='preauthorized'
+                disabled={automaticRolloutUnavailable}
+              >
+                Reviewed automatic rollout
+              </option>
             </Select>
           </Field>
           <NumberField
@@ -683,7 +701,7 @@ function PolicyForm({ data, disabled, onSave, soloConfirmation }) {
           alignSelf='start'
           type='submit'
           colorScheme='blue'
-          isDisabled={disabled}
+          isDisabled={disabled || enablingAutomaticRollout}
         >
           Save distribution policy
         </DashboardActionButton>
@@ -1149,14 +1167,28 @@ function MaintenanceForm({
   );
 }
 
+function OpenRolloutReview({ onOpen }) {
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!opened.current) {
+      opened.current = true;
+      onOpen();
+    }
+  }, [onOpen]);
+  return null;
+}
+
 function Management({
   workspaceId,
   groupId,
+  initialVersion,
+  requestedParallel,
   canManage,
   canAdmin,
   paused,
   pauseUnresolved,
   soloConfirmation,
+  workspaceApprovalRequired,
 }) {
   const read = useCallback(
     async (signal, startedAt) => {
@@ -1218,7 +1250,7 @@ function Management({
     [notice, setNotice] = useState('');
   const [editor, setEditor] = useState(null),
     [maintenance, setMaintenance] = useState(null),
-    [version, setVersion] = useState('');
+    [version, setVersion] = useState(initialVersion);
   const [preflight, setPreflight] = useState(null),
     [retention, setRetention] = useState(null),
     [confirmation, setConfirmation] = useState(null);
@@ -1289,6 +1321,8 @@ function Management({
   );
   const selectedVersion =
     version || data.group.latest_material_version_id || '';
+  const rolloutParallel =
+    requestedParallel ?? (data.policy?.policy.maxParallel || 1);
   const latestPublishedVersion = data.versions.find(
     item =>
       item.id === data.group.latest_material_version_id &&
@@ -1373,7 +1407,7 @@ function Management({
       groupId,
       body: {
         materialVersionId: selectedVersion,
-        maxParallel: data.policy?.policy.maxParallel || 1,
+        maxParallel: rolloutParallel,
         verificationOnly,
         requiresApproval: !verificationOnly && retained,
         ...(!verificationOnly && soloConfirmation
@@ -1411,8 +1445,52 @@ function Management({
   };
   const confirm = (title, description, action) =>
     setConfirmation({ title, description, action });
+  const reviewRollout = () =>
+    confirm(
+      retained
+        ? soloConfirmation
+          ? 'Confirm retained-version rollback'
+          : 'Request retained-version rollback'
+        : 'Request certificate rollout',
+      soloConfirmation ? (
+        <Stack spacing={2}>
+          <Text>
+            Confirm deployment of exact version {selectedVersion} to these
+            destinations. Deploy to up to {rolloutParallel} destinations at a
+            time. Disruptive activation follows its maintenance policy.
+          </Text>
+          {destinationReview}
+        </Stack>
+      ) : (
+        `Authorize exact version ${selectedVersion} for the listed destinations. Disruptive activation follows its approved maintenance policy. Retained versions require explicit approval.`
+      ),
+      () => requestRollout(false)
+    );
+  const rolloutReview = location.state?.rolloutReview;
+  const openHandoffReview =
+    soloConfirmation &&
+    !disabled &&
+    !pendingRollout &&
+    selectedPublishedVersion &&
+    activeConsumers > 0 &&
+    rolloutReview &&
+    rolloutReview.workspaceId === workspaceId &&
+    rolloutReview.groupId === groupId &&
+    rolloutReview.materialVersionId === selectedVersion &&
+    rolloutReview.maxParallel === rolloutParallel;
   return (
     <Stack spacing={4}>
+      {openHandoffReview ? (
+        <OpenRolloutReview
+          onOpen={() => {
+            reviewRollout();
+            navigate(`${location.pathname}${location.search}${location.hash}`, {
+              replace: true,
+              state: null,
+            });
+          }}
+        />
+      ) : null}
       {state.error ? (
         <Alert
           status='warning'
@@ -1651,8 +1729,7 @@ function Management({
                       ).length
                     }
                     . Canary waves and required destinations gate progression;
-                    maximum parallel deployments:{' '}
-                    {data.policy?.policy.maxParallel || 1}.
+                    maximum parallel deployments: {rolloutParallel}.
                   </Text>
                   <HStack flexWrap='wrap' spacing={2} rowGap={2}>
                     {canManage ? (
@@ -1669,35 +1746,15 @@ function Management({
                             !pendingRollout.body.verificationOnly
                           }
                           colorScheme='blue'
-                          onClick={() =>
-                            confirm(
-                              retained
-                                ? soloConfirmation
-                                  ? 'Confirm retained-version rollback'
-                                  : 'Request retained-version rollback'
-                                : 'Request certificate rollout',
-                              soloConfirmation ? (
-                                <Stack spacing={2}>
-                                  <Text>
-                                    Confirm deployment of exact version{' '}
-                                    {selectedVersion} to these destinations.
-                                    Disruptive activation follows its
-                                    maintenance policy.
-                                  </Text>
-                                  {destinationReview}
-                                </Stack>
-                              ) : (
-                                `Authorize exact version ${selectedVersion} for the listed destinations. Disruptive activation follows its approved maintenance policy. Retained versions require explicit approval.`
-                              ),
-                              () => requestRollout(false)
-                            )
-                          }
+                          onClick={reviewRollout}
                         >
                           {retained
                             ? soloConfirmation
                               ? 'Review rollback'
                               : 'Request rollback approval'
-                            : 'Request rollout'}
+                            : soloConfirmation
+                              ? 'Review rollout'
+                              : 'Request rollout'}
                         </DashboardActionButton>
                         <DashboardActionButton
                           variant='outline'
@@ -2232,7 +2289,36 @@ function Management({
                                                       consumer.latest_deployment
                                                         .jobId
                                                     ),
-                                                  'Original job retry requested. Resume the rollout after reconciliation, then obtain fresh verification.'
+                                                  result => {
+                                                    const retry =
+                                                      result?.job || result;
+                                                    const jobId =
+                                                      retry?.id ||
+                                                      consumer.latest_deployment
+                                                        .jobId;
+                                                    if (
+                                                      retry?.status ===
+                                                      'pending'
+                                                    ) {
+                                                      return 'Original job retry queued. Resume the rollout after reconciliation, then obtain fresh verification.';
+                                                    }
+                                                    return (
+                                                      <Text as='span'>
+                                                        {retry?.status ===
+                                                        'pending_approval'
+                                                          ? 'The retry is waiting for approval. '
+                                                          : 'Check the retry status before resuming. '}
+                                                        <JobLink
+                                                          workspaceId={
+                                                            workspaceId
+                                                          }
+                                                          id={jobId}
+                                                        >
+                                                          Review retry in Jobs
+                                                        </JobLink>
+                                                      </Text>
+                                                    );
+                                                  }
                                                 )
                                             )
                                           }
@@ -2932,14 +3018,30 @@ function Management({
                     pt={2}
                     hidden={!policyOpen}
                   >
+                    {soloConfirmation && workspaceApprovalRequired ? (
+                      <Text fontSize='sm' mb={3}>
+                        Turn off{' '}
+                        <Button
+                          as={RouterLink}
+                          to={`/certops/settings?workspace=${encodeURIComponent(workspaceId)}#workspace-controls`}
+                          variant='link'
+                          size='sm'
+                        >
+                          Workspace Job approval
+                        </Button>{' '}
+                        before enabling automatic distribution.
+                      </Text>
+                    ) : null}
                     <PolicyForm
                       key={`${groupId}/${data.policy?.revision || 0}`}
                       data={data}
                       disabled={disabled}
                       soloConfirmation={soloConfirmation}
+                      workspaceApprovalRequired={workspaceApprovalRequired}
                       onSave={(policy, revision) => {
                         if (
                           soloConfirmation &&
+                          !workspaceApprovalRequired &&
                           policy.mode === 'preauthorized'
                         ) {
                           confirm(
@@ -3185,6 +3287,15 @@ export default function CertOpsDistribution() {
     groupId = groups.some(group => group.id === params.get('group'))
       ? params.get('group')
       : groups[0]?.id;
+  const initialVersion = params.get('version') || '';
+  const parallel = Number(params.get('parallel'));
+  const requestedParallel =
+    initialVersion &&
+    Number.isInteger(parallel) &&
+    parallel >= 1 &&
+    parallel <= 16
+      ? parallel
+      : undefined;
   return (
     <Stack spacing={4}>
       <DashboardPanel>
@@ -3216,6 +3327,8 @@ export default function CertOpsDistribution() {
                 onChange={nextGroupId => {
                   const next = new URLSearchParams(params);
                   next.set('group', nextGroupId);
+                  next.delete('version');
+                  next.delete('parallel');
                   navigate({
                     pathname: location.pathname,
                     search: `?${next}`,
@@ -3252,14 +3365,19 @@ export default function CertOpsDistribution() {
         />
       ) : (
         <Management
-          key={`${workspaceId}/${groupId}`}
+          key={`${workspaceId}/${groupId}/${initialVersion}/${requestedParallel ?? ''}`}
           workspaceId={workspaceId}
           groupId={groupId}
+          initialVersion={initialVersion}
+          requestedParallel={requestedParallel}
           canManage={canManage}
           canAdmin={canAdmin}
           paused={Boolean(certOpsPaused)}
           pauseUnresolved={killSwitchResolved === false}
           soloConfirmation={killSwitch?.jobApprovalMode === 'solo_confirmation'}
+          workspaceApprovalRequired={
+            killSwitch?.certOpsRequireApprovalAlways === true
+          }
         />
       )}
     </Stack>

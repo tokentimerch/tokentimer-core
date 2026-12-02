@@ -16894,6 +16894,9 @@ components:
         - createdAt
         - updatedAt
       properties:
+        soloConfirmationEligible:
+          type: boolean
+          description: Included in Jobs list items. Job origin permits solo confirmation. The deployment mode, current job status and viewer's approval role determine whether a confirmation is available.
         approvalAuthority:
           type: string
           enum: [solo_confirmation]
@@ -17379,7 +17382,11 @@ components:
         - source
         - createdAt
         - updatedAt
+        - soloConfirmationEligible
       properties:
+        soloConfirmationEligible:
+          type: boolean
+          description: Job origin permits solo confirmation. The deployment mode, current job status and viewer's approval role determine whether a confirmation is available.
         approvalAuthority:
           type: string
           enum: [solo_confirmation]

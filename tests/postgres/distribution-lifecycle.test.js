@@ -134,7 +134,7 @@ test("a rollout started by approval carries the reference from approval through 
   ]);
 });
 
-test("a solo-confirmed exact rollout queues bound children and rechecks parent authority at claim", async t => {
+test("a solo-confirmed exact rollout authorizes bound children at creation, retry, and claim", async t => {
   const key = "CERTOPS_DISABLE_JOB_APPROVALS";
   const previous = process.env[key];
   t.after(() => {
@@ -175,8 +175,36 @@ test("a solo-confirmed exact rollout queues bound children and rechecks parent a
     payload: child.payload, assignedAgentId: child.assigned_agent_id, jobId: child.id, forClaim: true,
   }));
   assert.equal((await checkClaim()).rolloutApprovalAuthority, "solo_confirmation");
+
+  const retryPath = `/api/v1/workspaces/${f.workspaceId}/certops/distribution-jobs/${child.id}/retry`;
+  const resume = () => operations.setRolloutState({
+    workspaceId: f.workspaceId, groupId: f.groupId, rolloutId: rollout.id,
+    state: "deploying", actorUserId: f.actor,
+  });
+  await pool.query("UPDATE certificate_jobs SET status='failed',attempt_count=1 WHERE id=$1", [child.id]);
+  await pool.query("UPDATE certops_consumer_deployments SET stage='failed' WHERE job_id=$1", [child.id]);
+  await pool.query("UPDATE certops_distribution_rollouts SET state='degraded' WHERE id=$1", [rollout.id]);
+  process.env[key] = "false";
+  const stale = await request(app).post(retryPath).expect(409);
+  assert.equal(stale.body.code, "CERTOPS_DISTRIBUTION_AUTHORIZATION_STALE");
+  process.env[key] = "true";
+
+  const { body: retried } = await request(app).post(retryPath).expect(200);
+  assert.equal(retried.jobId, child.id);
+  assert.equal(retried.status, "pending");
+  await assert.rejects(checkClaim(), { code: "CERTOPS_DEPLOYMENT_INTENT_MISMATCH" });
+  await resume();
+  assert.equal((await checkClaim()).rolloutApprovalAuthority, "solo_confirmation");
+
   process.env[key] = "false";
   await assert.rejects(checkClaim(), { code: "CERTOPS_DISTRIBUTION_AUTHORIZATION_STALE" });
+  process.env[key] = "true";
+  await pool.query("UPDATE certificate_jobs SET status='orphaned_unknown_effect',needs_operator_reconciliation=true WHERE id=$1", [child.id]);
+  await pool.query("UPDATE certops_consumer_deployments SET stage='orphaned_unknown_effect' WHERE job_id=$1", [child.id]);
+  const { body: held } = await request(app).post(retryPath).expect(200);
+  assert.equal(held.status, "pending_approval");
+  const evidence = (await pool.query("SELECT stage FROM certops_consumer_deployments WHERE job_id=$1", [child.id])).rows[0];
+  assert.equal(evidence.stage, "orphaned_unknown_effect");
 });
 
 test("agent/profile collisions return a conflict and preserve disabled binding history",async()=>{

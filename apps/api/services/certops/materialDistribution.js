@@ -72,7 +72,7 @@ async function lockGroup(client, workspaceId, groupId, { allowInactive = false, 
   return group;
 }
 
-async function resolveDistributionJobDefaults({ client, workspaceId, operation, subjectId, payload, assignedAgentId, jobId, forClaim = false }) {
+async function resolveDistributionJobDefaults({ client, workspaceId, operation, subjectId, payload, assignedAgentId, jobId, forClaim = false, forRetry = false }) {
   const intent = validateDistributionContract(payload.publication ? "publication" : "materialDeployment", payload.publication || payload.materialDeployment);
   const group = await lockGroup(client, workspaceId, intent.groupId, { forClaim });
   if (providerOf(intent) !== (group.material_store_provider || "vault-kv2")) fail("CERTOPS_MATERIAL_PROVIDER_MISMATCH");
@@ -99,8 +99,10 @@ async function resolveDistributionJobDefaults({ client, workspaceId, operation, 
       JOIN certops_agents a ON a.workspace_id=d.workspace_id AND a.id=d.assigned_agent_id
       WHERE d.workspace_id=$1 AND d.group_id=$2 AND d.rollout_id=$3 AND d.binding_id=$4 FOR UPDATE OF d`,
     [workspaceId, group.id, intent.rolloutId, intent.bindingId])).rows[0];
-    if (!binding || jobId && (intent.preparationOnly === true ? binding.staging_job_id : binding.job_id) !== jobId || operation !== "deploy-from-store" || binding.assigned_agent_id !== assignedAgentId ||
-      (intent.verificationOnly === true) !== binding.verification_only || binding.binding_state !== "active" || !["pending","deploying"].includes(binding.rollout_state) || binding.current_revision !== intent.authorizationRevision ||
+    const validRolloutState = binding && (["pending", "deploying"].includes(binding.rollout_state) ||
+      forRetry && (binding.rollout_state === "paused" || binding.rollout_state === "degraded" && !binding.verification_only));
+    if (!validRolloutState || jobId && (intent.preparationOnly === true ? binding.staging_job_id : binding.job_id) !== jobId || operation !== "deploy-from-store" || binding.assigned_agent_id !== assignedAgentId ||
+      (intent.verificationOnly === true) !== binding.verification_only || binding.binding_state !== "active" || binding.current_revision !== intent.authorizationRevision ||
       Number(binding.generation) !== intent.generation || Number(binding.desired_generation) !== intent.generation ||
       binding.material_version_id !== intent.materialVersionId || versionOf(binding) !== intent.providerVersion ||
       binding.fingerprint_sha256 !== intent.fingerprintSha256 || binding.deployment_profile_ref !== intent.deploymentProfileRef ||
@@ -111,8 +113,10 @@ async function resolveDistributionJobDefaults({ client, workspaceId, operation, 
       fail("CERTOPS_DEPLOYMENT_STAGING_UNSUPPORTED");
     if(!binding.verification_only && binding.activation_policy) {
       const maintenance=require("./distributionMaintenance");
+      // A retry may queue before resume or before the next window. Dispatch
+      // still requires a deployable rollout state and an open window.
       if(!maintenance.supportedActivation(binding.activation_policy,binding.verification_policy,binding.agent_platform || "linux") ||
-        (intent.preparationOnly !== true && !maintenance.activationDecision(binding.activation_policy).allowed) ||
+        (!forRetry && intent.preparationOnly !== true && !maintenance.activationDecision(binding.activation_policy).allowed) ||
         binding.activation_policy.validUntil && Date.parse(binding.activation_policy.validUntil) <= Date.now()) fail("CERTOPS_DEPLOYMENT_OUTSIDE_MAINTENANCE");
     }
   }

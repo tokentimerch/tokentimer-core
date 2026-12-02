@@ -432,9 +432,7 @@ export default function ExecutorJobsPanel({
                 ? 'Confirmed'
                 : 'Approved';
             const canReviewSolo =
-              soloConfirmation &&
-              !job.requestedByConnectionId &&
-              !job.requestedByApiTokenId;
+              soloConfirmation && job.soloConfirmationEligible === true;
             const stalledByPause =
               certOpsPaused && AWAITING_EXECUTION_STATUSES.has(job.status);
             const agentLabel = formatAgentLabel(
