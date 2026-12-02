@@ -225,6 +225,25 @@ test("installation requires original source and custody configuration and rolls 
   assert.deepEqual(operations, ["prepare", "verified rollback"]);
 });
 
+test("completed preparation does not signal a false loss of original custody", async t => {
+  const { options } = calibrationFixture(t);
+  const custody = new AbortController();
+  const { binding, signal } = options.relayOptions;
+  let installerLifetime;
+  await prepareStoreCalibrationWithOriginalSources({
+    ...options, scmSignal: new AbortController().signal,
+    relayOptions: { ...options.relayOptions, custody: { ...options.relayOptions.custody, signal: custody.signal } },
+    installationSupervisor: {
+      prepareWithinLease(request, { signal }) { installerLifetime = signal; },
+      cancelAndVerifyRollback() { assert.fail("Unexpected rollback during successful preparation"); },
+    },
+  }, { command: "fixture", args: [], binding, signal });
+
+  assert.equal(installerLifetime.aborted, false);
+  custody.abort();
+  assert.equal(installerLifetime.aborted, true);
+});
+
 test("calibration releases media only after a deliberate source loss and independently reopened original descendant proof", { timeout: 10000 }, async t => {
   const { options, events } = calibrationFixture(t);
   const result = await calibrateInstalledStoreService(options);

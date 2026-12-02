@@ -67,9 +67,14 @@ function armStoreScmController({ binding, expectedServiceCommand, preparedOrigin
       assert.equal(releaseIssued, false, "Original Store SCM control was released");
       const request = { type };
       if (originalHost) request.originalHost = checkpointHost(originalHost);
+      let writeStarted = false;
       let response;
       try {
-        await beforeAbort(lifetime, () => writeFrame(child.stdin, Buffer.from(JSON.stringify(request))));
+        await beforeAbort(lifetime, () => {
+          attempt.throwIfAborted();
+          writeStarted = true;
+          return writeFrame(child.stdin, Buffer.from(JSON.stringify(request)));
+        });
         response = await nextFrame();
         assert.equal(response.type, type, "SCM controller reply is for a different operation");
         if (Object.hasOwn(response, "error")) {
@@ -77,7 +82,8 @@ function armStoreScmController({ binding, expectedServiceCommand, preparedOrigin
           assert.deepEqual(Object.keys(response).sort(), ["error", "type"]);
         }
       } catch (error) {
-        own.abort(error);
+        // A withdrawal before the write leaves the original actor available for cleanup.
+        if (writeStarted || !attempt.aborted || error !== attempt.reason) own.abort(error);
         throw error;
       }
       const { type: ignored, error, ...result } = response;

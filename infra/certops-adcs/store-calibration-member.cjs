@@ -95,17 +95,13 @@ async function prepareStoreCalibrationWithOriginalSources(runtime, { command, ar
   assert.equal(typeof retention?.writeAndFlush, "function", "Original off-host drainage retention required");
   assert.equal(typeof retention.readBack, "function", "Original off-host drainage readback required");
   const { relay } = prepareStoreCollectorCheckpointRelay({ selection, relayOptions });
-  try {
-    const active = AbortSignal.any([signal, relay.signal, scmSignal, processTrace.signal]);
-    const trace = await beforeAbort(active, () => processTrace.ready);
-    const { key } = bindOriginalStoreReadback({ trace, observationRunId: binding.observationRunId, publicKey: retention.publicKey });
-    for (const pem of [relayOptions.reviewerPublicKey, ...Object.values(relayOptions.readers).map(reader => reader.key)]) {
-      assert.ok(!key.equals(readReviewKey(pem)), "Drainage readback uses a separate custody authority");
-    }
-    await prepareStoreCalibrationInstallation(installationSupervisor, { command, args, binding, signal: active });
-  } finally {
-    relay.close();
+  const active = AbortSignal.any([signal, relay.signal, scmSignal, processTrace.signal]);
+  const trace = await beforeAbort(active, () => processTrace.ready);
+  const { key } = bindOriginalStoreReadback({ trace, observationRunId: binding.observationRunId, publicKey: retention.publicKey });
+  for (const pem of [relayOptions.reviewerPublicKey, ...Object.values(relayOptions.readers).map(reader => reader.key)]) {
+    assert.ok(!key.equals(readReviewKey(pem)), "Drainage readback uses a separate custody authority");
   }
+  await prepareStoreCalibrationInstallation(installationSupervisor, { command, args, binding, signal: active });
 }
 
 // The member holds staged media and helpers. The reviewed native runtime

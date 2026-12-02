@@ -77,6 +77,20 @@ test("native SCM transport serializes compensation until an in-flight start has 
   await control.release();
 });
 
+test("SCM does not write start if observation ends just before the native request", { timeout: 5000 }, async t => {
+  const { control, service, binding, events } = fixture(t);
+  await control.ready;
+  const start = new AbortController();
+  const loss = new Error("Original observation ended before the native write");
+  const pending = control.enableAndStart({ binding, service, signal: start.signal });
+  queueMicrotask(() => start.abort(loss));
+
+  await assert.rejects(pending, error => error === loss);
+  await control.restoreAfterFailure({ binding, service, originalHost: expectedHost, signal: new AbortController().signal });
+  await control.release();
+  assert.deepEqual(events, ["restore"]);
+});
+
 test("a foreign Store run cannot control the prepared service", { timeout: 5000 }, async t => {
   const { control, service, binding, events } = fixture(t);
   await control.ready;
