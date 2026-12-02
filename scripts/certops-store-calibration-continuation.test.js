@@ -1,12 +1,15 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { createHash } = require("node:crypto");
+const { createHash, generateKeyPairSync } = require("node:crypto");
+const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const path = require("node:path");
 const { createRequire } = require("node:module");
 const { test } = require("node:test");
+const { runInNewContext } = require("node:vm");
 const { verifyCompletedReceiverReceipt } = require("../infra/certops-adcs/store-noiis-qualification-inputs.cjs");
+const { storeCalibrationDatabaseSha256 } = require("../infra/certops-adcs/store-calibration-issuance-check.cjs");
 const { validateWorkflow } = require("./certops-workflow-security.js");
 
 const digest = value => createHash("sha256").update(value).digest("hex");
@@ -55,4 +58,90 @@ test("continuation only admits a separate protected dispatch with its sanitized 
     change(candidate);
     assert.ok(validateWorkflow(candidate, name).length > 0);
   }
+});
+
+const controllerFile = path.join(__dirname, "../infra/certops-adcs/run-store-calibration-controller.cjs");
+
+function startControllerFixture(queryDatabase) {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const custody = generateKeyPairSync("ed25519");
+  const spki = key => digest(key.export({ format: "der", type: "spki" }));
+  const pem = key => key.export({ format: "pem", type: "pkcs8" });
+  const binding = { archiveSha256: "a".repeat(64), collectorSha256: "b".repeat(64), preparationSha256: "c".repeat(64),
+    observationRunId: "d".repeat(32), captureId: "e".repeat(32), expiresUnixMs: Date.now() + 60000 };
+  const workspaceId = "f35820ce-8c18-46c7-bdc7-69e7457a9a15";
+  const row = { backend_database: "tokentimer", backend_address: "127.0.0.1", backend_port: 5432, backend_started: "1000000",
+    read_only: true, certops_paused: true, no_jobs: true, no_enrollments: true, revision: "1" };
+  const roleDir = "/run/store-role";
+  const roleBytes = Buffer.from(JSON.stringify({ schema: "certops-adcs-store-native-role-v1", binding,
+    custody: { signerSpkiSha256: spki(custody.publicKey) }, readerPublicKeys: {} }));
+  const configPath = roleDir + "/controller.json";
+  const files = new Map([
+    [configPath, Buffer.from(JSON.stringify({ binding, workspaceId, databaseSha256: storeCalibrationDatabaseSha256(row),
+      nativeRoleSha256: digest(roleBytes), issuanceSignerSpkiSha256: spki(publicKey) }))],
+    [roleDir + "/native-role.json", roleBytes],
+    [roleDir + "/issuance-ed25519.pem", pem(privateKey)],
+    [roleDir + "/custody-ed25519.pem", pem(custody.privateKey)],
+    [roleDir + "/custody-relay-ca.pem", "fixture relay trust"],
+    ["/etc/ttqualification/api.key", "fixture TLS key"],
+    ["/etc/ttqualification/api.pem", "fixture TLS cert"],
+  ]);
+
+  const events = [];
+  class Pool {
+    async query(sql, ids) {
+      events.push("sql");
+      assert.match(sql, /transaction_read_only/);
+      assert.deepEqual(ids, [workspaceId]);
+      return queryDatabase(row);
+    }
+    async end() { events.push("pool closed"); }
+  }
+  class Server extends EventEmitter {
+    listen() {
+      events.push("listening");
+      queueMicrotask(() => this.emit("listening"));
+      setImmediate(() => this.close());
+    }
+    close() { this.emit("close"); }
+    closeAllConnections() {}
+  }
+  const stubs = {
+    "node:fs": { realpathSync: name => name, readFileSync: name => files.get(name),
+      lstatSync: name => ({ isFile: () => files.has(name), nlink: 1, size: files.get(name).length, mode: 0o600 }) },
+    "node:path": path.posix,
+    "node:module": { createRequire: () => name => { assert.equal(name, "pg"); return { Pool }; } },
+    "./store-calibration-issuance-https.cjs": { createStoreCalibrationIssuanceHttpsServer: () => new Server() },
+    "./store-cut-custody-https.cjs": { createStoreCutCustodyHttpsServer() {
+      const server = new Server();
+      return { server, close: () => server.close() };
+    } },
+    "./store-calibration-retained-files.cjs": { openStoreCalibrationRetainedFiles: async () => ({ cuts: {} }) },
+  };
+  const load = createRequire(controllerFile);
+  const result = runInNewContext(fs.readFileSync(controllerFile, "utf8") + "\nmain([configPath]);", {
+    require: name => stubs[name] ?? load(name), __dirname: "/app/infra/certops-adcs", module: {}, configPath,
+    JSON, Buffer, AbortSignal, AbortController,
+    process: {
+      platform: "linux", env: { CERTOPS_ADCS_DISPOSABLE_LAB: "1", DB_HOST: "127.0.0.1", DB_PORT: "5432",
+        DB_NAME: "tokentimer", DB_USER: "fixture", DB_PASSWORD: "fixture" },
+      once() {},
+      stdout: { write(marker) { events.push(marker.trim()); } },
+    },
+  });
+  return { events, result };
+}
+
+test("controller requires the original pre-install SQL proof before opening ports and declaring readiness", async () => {
+  const unavailable = startControllerFixture(() => { throw new Error("fixture database unavailable"); });
+  await assert.rejects(unavailable.result, /fixture database unavailable/);
+  assert.deepEqual(unavailable.events, ["sql", "pool closed"]);
+
+  const active = startControllerFixture(row => ({ rows: [{ ...row, certops_paused: false }] }));
+  await assert.rejects(active.result, /paused, empty workspace/);
+  assert.deepEqual(active.events, ["sql", "pool closed"]);
+
+  const ready = startControllerFixture(row => ({ rows: [row] }));
+  await ready.result;
+  assert.deepEqual(ready.events, ["sql", "listening", "listening", "CERTOPS_STORE_ISSUANCE_SOURCE_READY", "pool closed"]);
 });
