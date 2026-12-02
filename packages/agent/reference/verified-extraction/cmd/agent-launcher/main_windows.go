@@ -83,11 +83,12 @@ func main() {
 			leaseRequested = true
 		}
 	})
-	if storePreparationLeaseBuild != "" && storePreparationLeaseBuild != "true" {
+	if storePreparationLeaseBuild != "" && storePreparationLeaseBuild != "true" && storePreparationLeaseBuild != "review-native-rollback" {
 		fmt.Fprintln(os.Stderr, "invalid build policy for Store preparation")
 		os.Exit(2)
 	}
-	leaseBuild := storePreparationLeaseBuild == "true"
+	leaseBuild := storePreparationLeaseBuild != ""
+	reviewRollback := storePreparationLeaseBuild == "review-native-rollback"
 	if leaseRequested && (!leaseBuild || *inspect || *inspectUpgrade || *inspectSCM || *release != "" || *acknowledge) {
 		fmt.Fprintln(os.Stderr, "Store preparation lease control is reserved for the separately signed preparation path")
 		os.Exit(2)
@@ -226,7 +227,9 @@ func main() {
 		}
 	}
 	var result verified.RunResult
-	if freshSlot != nil {
+	if reviewRollback {
+		result, err = freshSlot.RehearseObservationRollback(ctx, candidate, flag.Args(), leaseOpen)
+	} else if freshSlot != nil {
 		result, err = freshSlot.StageObservation(ctx, candidate, flag.Args(), leaseOpen)
 	} else {
 		result, err = verified.RunCandidate(ctx, candidate, flag.Args(), bootstrapToken)
@@ -261,7 +264,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, "The private Store observation stage was not verified.")
 			os.Exit(1)
 		}
-		fmt.Fprintln(os.Stderr, "Store observation stage recorded privately; service registration is pending review.")
+		if reviewRollback {
+			fmt.Fprintln(os.Stderr, "Store rollback rehearsal ended; protected staging requires operator reconciliation.")
+		} else {
+			fmt.Fprintln(os.Stderr, "Store observation stage recorded privately; service registration is pending review.")
+		}
 		// Existing install callers must never interpret staging as registration.
 		os.Exit(3)
 	}

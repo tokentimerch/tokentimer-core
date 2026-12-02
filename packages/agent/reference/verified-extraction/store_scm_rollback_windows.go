@@ -24,30 +24,22 @@ type ownedStoreService interface {
 	close() error
 }
 
-// rehearseStoreSCMRollback is the native SCM component. Its caller must be
-// the owner of the original preparation transaction, with the install guard
-// held and the verified tree already activated under its original identity.
-// The stage-only launcher never activates the tree or calls this method.
-func (s *StoreFreshPreparationSlot) rehearseStoreSCMRollback(ctx context.Context, stage *heldStoreStage, leaseOpen func() bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ancestors == nil || s.legacy == 0 || s.manager == nil || s.services == 0 {
-		return errors.New("the original Store preparation slot is closed")
-	}
-	checkLease := func() error { return checkStorePreparationLease(ctx, leaseOpen) }
+// The original slot mutex and installation guard must remain held across
+// registration, close and fresh SCM/registry observations.
+func (s *StoreFreshPreparationSlot) rehearseStoreSCMRollbackLocked(ctx context.Context, stage *heldStoreStage, checkLease func() error) (bool, error) {
 	if err := checkLease(); err != nil {
-		return err
+		return true, err
 	}
 	if err := requireFreshStorePathAbsent(legacyStoreParent); err != nil {
-		return err
+		return true, err
 	}
 	command, err := disabledStoreServiceCommand(filepath.Join(s.parent, freshStoreService), stage)
 	if err != nil {
-		return err
+		return true, err
 	}
 	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT|windows.SC_MANAGER_CREATE_SERVICE)
 	if err != nil {
-		return fmt.Errorf("open the local SCM for fresh Store registration: %w", err)
+		return true, fmt.Errorf("open the local SCM for fresh Store registration: %w", err)
 	}
 	defer windows.CloseServiceHandle(manager)
 	return runStoreSCMRollback(ctx, s.recheckServiceAbsenceLocked, checkLease, func() (ownedStoreService, error) {
@@ -76,17 +68,19 @@ func disabledStoreServiceCommand(root string, stage *heldStoreStage) (string, er
 // runStoreSCMRollback synchronizes all SCM writes in the caller. Once a
 // create begins, the caller must wait for it to settle, even after lease loss.
 // A returned SCM handle is the only authority to delete the new generation.
-func runStoreSCMRollback(ctx context.Context, absent func(context.Context) error, checkLease func() error, create func() (ownedStoreService, error)) error {
+// The bool states whether no registration was attempted or its exact cleanup
+// settled. It cannot replace the independent final absence check.
+func runStoreSCMRollback(ctx context.Context, absent func(context.Context) error, checkLease func() error, create func() (ownedStoreService, error)) (bool, error) {
 	if err := absent(ctx); err != nil {
-		return err
+		return true, err
 	}
 	if err := checkLease(); err != nil {
-		return err
+		return true, err
 	}
 	original, err := create()
 	if original == nil {
 		// Even an ambiguous RPC failure must never cause a name-based delete.
-		return errors.Join(errors.New("Store registration returned no original service handle"), err, storeServiceRollbackReadback(absent))
+		return false, errors.Join(errors.New("Store registration returned no original service handle"), err, storeServiceRollbackReadback(absent))
 	}
 
 	observed := original.verifyDisabled()
@@ -98,7 +92,8 @@ func runStoreSCMRollback(ctx context.Context, absent func(context.Context) error
 	// DeleteService marks for deletion. It is only terminal after closing
 	// our original handle and reading absence in both reserved namespaces.
 	readback := storeServiceRollbackReadback(absent)
-	return errors.Join(err, observed, deletion, closed, readback, checkLease())
+	terminal := errors.Join(err, observed, deletion, closed, readback)
+	return terminal == nil, errors.Join(terminal, checkLease())
 }
 
 func storeServiceRollbackReadback(absent func(context.Context) error) error {

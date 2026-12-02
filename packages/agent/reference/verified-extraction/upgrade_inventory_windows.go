@@ -20,38 +20,42 @@ import (
 // subsequent recovery operation is complete. Directory handles do not prevent
 // a privileged actor from creating new children: callers must independently
 // stop and review those actors and enforce the supplied ACL policy.
-func lockVerifiedInstalledApp(app string, manifest Manifest, policy bootstraplock.Policy) (_ *bootstraplock.Locks, err error) {
+func lockVerifiedInstalledApp(app string, manifest Manifest, policy bootstraplock.Policy) (*bootstraplock.Locks, error) {
+	locks, err := bootstraplock.LockProtectedTree(app, policy)
+	if err != nil {
+		return nil, fmt.Errorf("active application tree is not protected")
+	}
+	if err := verifyLockedInstalledApp(app, manifest); err != nil {
+		locks.Close()
+		return nil, err
+	}
+	return locks, nil
+}
+
+// Requires the original application's tree to remain locked by the caller.
+func verifyLockedInstalledApp(app string, manifest Manifest) error {
 	if len(manifest.Files) == 0 || len(manifest.Files) > maxFiles {
-		return nil, fmt.Errorf("invalid signed inventory")
+		return fmt.Errorf("invalid signed inventory")
 	}
 	expected := map[string]Entry{}
 	directories := map[string]bool{".": true}
 	for _, entry := range manifest.Files {
 		name, e := canonical(entry.Path, false)
 		if e != nil || !digest.MatchString(entry.SHA256) || entry.Size < 0 || entry.Size > maxFileBytes {
-			return nil, fmt.Errorf("invalid signed inventory")
+			return fmt.Errorf("invalid signed inventory")
 		}
 		name = filepath.FromSlash(name)
 		key := strings.ToLower(name)
 		if _, exists := expected[key]; exists {
-			return nil, fmt.Errorf("duplicate signed inventory path")
+			return fmt.Errorf("duplicate signed inventory path")
 		}
 		expected[key] = entry
 		for d := filepath.Dir(name); d != "."; d = filepath.Dir(d) {
 			directories[strings.ToLower(d)] = true
 		}
 	}
-	locks, err := bootstraplock.LockProtectedTree(app, policy)
-	if err != nil {
-		return nil, fmt.Errorf("active application tree is not protected")
-	}
-	defer func() {
-		if err != nil {
-			locks.Close()
-		}
-	}()
 	seen := map[string]bool{}
-	err = filepath.WalkDir(app, func(path string, item fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(app, func(path string, item fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return fmt.Errorf("application entry unavailable")
 		}
@@ -90,12 +94,12 @@ func lockVerifiedInstalledApp(app string, manifest Manifest, policy bootstraploc
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if len(seen) != len(expected) {
-		return nil, fmt.Errorf("signed application file missing")
+		return fmt.Errorf("signed application file missing")
 	}
-	return locks, nil
+	return nil
 }
 
 type installedAppLock struct{ locks *bootstraplock.Locks }

@@ -100,7 +100,11 @@ func holdFreshStoreParent(parent string) (windows.Handle, error) {
 }
 
 func requireFreshStorePathAbsent(parent string) error {
-	leaf, err := windows.UTF16PtrFromString(filepath.Join(parent, freshStoreService))
+	return requireFreshStorePathAbsentInParent(parent, freshStoreService)
+}
+
+func requireFreshStorePathAbsentInParent(parent, name string) error {
+	leaf, err := windows.UTF16PtrFromString(filepath.Join(parent, name))
 	if err != nil {
 		return err
 	}
@@ -132,6 +136,10 @@ func reservedFreshStoreService(names []string) bool {
 func (s *StoreFreshPreparationSlot) RecheckAbsence(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.recheckAbsenceLocked(ctx)
+}
+
+func (s *StoreFreshPreparationSlot) recheckAbsenceLocked(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

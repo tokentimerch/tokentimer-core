@@ -56,7 +56,7 @@ func TestFreshStoreSCMRollbackUsesOnlyTheOriginalHandle(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			checks := 0
-			err := runStoreSCMRollback(ctx, func(observation context.Context) error {
+			settled, err := runStoreSCMRollback(ctx, func(observation context.Context) error {
 				if _, ok := observation.Deadline(); !ok || observation.Err() != nil {
 					t.Fatal("missing rollback readback budget")
 				}
@@ -79,6 +79,9 @@ func TestFreshStoreSCMRollbackUsesOnlyTheOriginalHandle(t *testing.T) {
 			if test.name == "success" && err != nil || test.name != "success" && !errors.Is(err, block) {
 				t.Fatalf("incorrect rollback result: %v", err)
 			}
+			if settled != (test.name == "success" || test.name == "occupied") {
+				t.Fatalf("incorrect terminal state: %t", settled)
+			}
 			if !reflect.DeepEqual(fixture.events, test.want) {
 				t.Fatalf("unexpected operations: %v, want %v", fixture.events, test.want)
 			}
@@ -92,17 +95,24 @@ func TestFreshStoreSCMRollbackDoesNotAbandonAnInFlightCreateOnLeaseLoss(t *testi
 	fixture := &storeSCMRollbackFixture{}
 	entered, settle := make(chan struct{}), make(chan struct{})
 	finished := make(chan error, 1)
+	checkLease := func() error { return checkStorePreparationLease(ctx, func() bool { return true }) }
 	go func() {
-		finished <- runStoreSCMRollback(ctx, func(c context.Context) error {
-			fixture.events = append(fixture.events, "absent")
-			return c.Err()
+		finished <- runStoreObservationRollback(checkLease, func() error {
+			fixture.events = append(fixture.events, "activate")
+			return nil
+		}, func() (bool, error) {
+			return runStoreSCMRollback(ctx, func(c context.Context) error {
+				fixture.events = append(fixture.events, "absent")
+				return c.Err()
+			}, checkLease, func() (ownedStoreService, error) {
+				fixture.events = append(fixture.events, "create")
+				close(entered)
+				<-settle
+				return fixture, nil
+			})
 		}, func() error {
-			return checkStorePreparationLease(ctx, func() bool { return true })
-		}, func() (ownedStoreService, error) {
-			fixture.events = append(fixture.events, "create")
-			close(entered)
-			<-settle
-			return fixture, nil
+			fixture.events = append(fixture.events, "restore")
+			return nil
 		})
 	}()
 	select {
@@ -127,7 +137,7 @@ func TestFreshStoreSCMRollbackDoesNotAbandonAnInFlightCreateOnLeaseLoss(t *testi
 	case <-time.After(time.Second):
 		t.Fatal("rollback did not settle")
 	}
-	want := []string{"absent", "create", "verify original", "delete original", "close original", "absent"}
+	want := []string{"activate", "absent", "create", "verify original", "delete original", "close original", "absent", "restore"}
 	if !reflect.DeepEqual(fixture.events, want) {
 		t.Fatalf("late cancellation did not drain the original service: %v", fixture.events)
 	}

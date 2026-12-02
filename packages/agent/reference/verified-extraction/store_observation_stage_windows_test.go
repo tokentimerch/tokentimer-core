@@ -133,6 +133,35 @@ func TestStoreStageReadbackVerifiesOriginalBytesAndIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("invalid protected Store stage file")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+
+	target := filepath.Join(f.parent, "held-stage-readback")
+	transfer, err := openStoreStageTransfer(root, target, rootID, f.parentPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer transfer.close()
+	if err := transfer.activate(); err != nil {
+		t.Fatal(err)
+	}
+	verifyOriginal := func(path string) {
+		t.Helper()
+		stage, err := holdVerifiedStoreStage(path, f.parentPolicy, manifest, intent, args, transfer.handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stage.close()
+		if stage.receipt != baseline {
+			t.Fatal("receipt changed during the handle-bound transfer")
+		}
+	}
+	verifyOriginal(target)
+	if err := transfer.restore(); err != nil {
+		t.Fatal(err)
+	}
+	verifyOriginal(root)
 }
 
 func TestStoreStageInvocationUsesGuardedArgumentsAndEnvironment(t *testing.T) {

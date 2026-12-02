@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 	"tokentimer-verified-extraction/bootstraplock"
@@ -48,6 +49,17 @@ func CheckStoreObservationArguments(args []string) error {
 // control pipe check. A verified receipt never authorizes service registration
 // or release of the original quarantine.
 func (s *StoreFreshPreparationSlot) StageObservation(ctx context.Context, candidate Candidate, args []string, leaseOpen func() bool) (RunResult, error) {
+	return s.stageObservation(ctx, candidate, args, leaseOpen, false)
+}
+
+// RehearseObservationRollback is the separately linked review path. It
+// restores the original staged directory to quarantine when native
+// rollback settles and does not produce a preparation admission.
+func (s *StoreFreshPreparationSlot) RehearseObservationRollback(ctx context.Context, candidate Candidate, args []string, leaseOpen func() bool) (RunResult, error) {
+	return s.stageObservation(ctx, candidate, args, leaseOpen, true)
+}
+
+func (s *StoreFreshPreparationSlot) stageObservation(ctx context.Context, candidate Candidate, args []string, leaseOpen func() bool, reviewRollback bool) (RunResult, error) {
 	if err := CheckStoreObservationArguments(args); err != nil {
 		return RunResult{}, err
 	}
@@ -75,7 +87,11 @@ func (s *StoreFreshPreparationSlot) StageObservation(ctx context.Context, candid
 			return err
 		}
 		ownedScratch := scratch.(*PrivateStaging)
-		if err := verifyStoreStage(ownedScratch.Root(), ownedScratch.policy, p.(*Prepared).Manifest(), intent, args); err != nil {
+		prepared := p.(*Prepared)
+		if reviewRollback {
+			return s.completeObservationRollback(ctx, prepared, ownedScratch, intent, args, leaseOpen)
+		}
+		if err := verifyStoreStage(ownedScratch.Root(), ownedScratch.policy, prepared.Manifest(), intent, args); err != nil {
 			return err
 		}
 		if err := s.RecheckAbsence(ctx); err != nil {
@@ -151,7 +167,7 @@ func readStoreStageJSON(path string, out any) ([]byte, error) {
 }
 
 func storeStageDirectoryIdentity(path string) (string, error) {
-	id, err := getDirectoryIdentity(path)
+	id, err := getDirectoryIdentityShared(path, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
 	if err != nil || id.indexHigh == 0 && id.indexLow == 0 {
 		return "", errors.New("protected Store stage directory identity unavailable")
 	}
@@ -159,7 +175,7 @@ func storeStageDirectoryIdentity(path string) (string, error) {
 }
 
 func verifyStoreStage(scratch string, policy bootstraplock.Policy, manifest Manifest, intent ExecutionIntent, args []string) error {
-	stage, err := holdVerifiedStoreStage(filepath.Join(scratch, storeObservationStageName), policy, manifest, intent, args)
+	stage, err := holdVerifiedStoreStage(filepath.Join(scratch, storeObservationStageName), policy, manifest, intent, args, 0)
 	if err != nil {
 		return err
 	}
@@ -171,34 +187,43 @@ func verifyStoreStage(scratch string, policy bootstraplock.Policy, manifest Mani
 // supervisor releases it. The fields only come from native stage readback.
 type heldStoreStage struct {
 	root         string
+	receipt      storeObservationStageReceipt
 	architecture string
 	origin       string
 	locks        *bootstraplock.Locks
 }
 
 func (stage *heldStoreStage) close() {
-	stage.locks.Close()
-	stage.locks = nil
+	if stage.locks != nil {
+		stage.locks.Close()
+		stage.locks = nil
+	}
 }
 
-func holdVerifiedStoreStage(root string, policy bootstraplock.Policy, manifest Manifest, intent ExecutionIntent, args []string) (*heldStoreStage, error) {
+func holdVerifiedStoreStage(root string, policy bootstraplock.Policy, manifest Manifest, intent ExecutionIntent, args []string, original windows.Handle) (*heldStoreStage, error) {
 	if err := CheckStoreObservationArguments(args); err != nil {
 		return nil, err
 	}
-	locks, err := bootstraplock.LockProtectedTree(root, policy)
-	if err != nil {
-		return nil, errors.New("protected Store stage tree unavailable")
+	var locks *bootstraplock.Locks
+	var err error
+	if original == 0 {
+		locks, err = bootstraplock.LockProtectedTree(root, policy)
+	} else {
+		locks, err = bootstraplock.LockProtectedTreeWithOriginalRoot(root, policy, syscall.Handle(original))
 	}
-	if err := verifyLockedStoreStage(root, policy, manifest, intent, args); err != nil {
+	if err != nil {
+		return nil, fmt.Errorf("protected Store stage tree unavailable: %w", err)
+	}
+	var receipt storeObservationStageReceipt
+	if err := verifyLockedStoreStage(root, manifest, intent, args, &receipt); err != nil {
 		locks.Close()
 		return nil, err
 	}
-	return &heldStoreStage{root: root, architecture: manifest.Architecture, origin: args[1], locks: locks}, nil
+	return &heldStoreStage{root: root, receipt: receipt, architecture: manifest.Architecture, origin: args[1], locks: locks}, nil
 }
 
-func verifyLockedStoreStage(root string, policy bootstraplock.Policy, manifest Manifest, intent ExecutionIntent, args []string) error {
-	var receipt storeObservationStageReceipt
-	if _, err := readStoreStageJSON(filepath.Join(root, "receipt.json"), &receipt); err != nil {
+func verifyLockedStoreStage(root string, manifest Manifest, intent ExecutionIntent, args []string, receipt *storeObservationStageReceipt) error {
+	if _, err := readStoreStageJSON(filepath.Join(root, "receipt.json"), receipt); err != nil {
 		return err
 	}
 	if receipt.SchemaVersion != 1 || receipt.Transaction != intent.Transaction || receipt.ArchiveSHA256 != intent.ArchiveSHA256 ||
@@ -278,10 +303,5 @@ func verifyLockedStoreStage(root string, policy bootstraplock.Policy, manifest M
 	appManifest.Files = append(appManifest.Files, Entry{
 		Path: "package/.tokentimer-install-sha256", Size: int64(len(seal)), SHA256: hex.EncodeToString(sealSum[:]),
 	})
-	appLocks, err := lockVerifiedInstalledApp(app, appManifest, policy)
-	if err != nil {
-		return err
-	}
-	appLocks.Close()
-	return nil
+	return verifyLockedInstalledApp(app, appManifest)
 }
