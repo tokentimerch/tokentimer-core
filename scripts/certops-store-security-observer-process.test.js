@@ -7,7 +7,7 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { openStoreSecurityObserverProcess } = require("../infra/certops-adcs/store-security-observer-process.cjs");
+const { openStoreSecurityObserverProcess, openStoreCngObserverProcess } = require("../infra/certops-adcs/store-security-observer-process.cjs");
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const securityGuid = "{54849625-5478-4994-a5ba-3e3b0328c30d}";
@@ -22,7 +22,7 @@ const protectedBinding = { lifetimeId, computer, nonce: calibrationNonce, securi
 const startupProfile = { Nonce: calibrationNonce, ProbeImage: "C:\\Windows\\System32\\cmd.exe",
   ProbeCommandBeforeNonce: "cmd.exe /d /c rem tokentimer-observation-", ProbeCommandAfterNonce: "" };
 
-async function setup(t, corruptReadback) {
+async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-security-reader-proof-"));
   t.after(async () => {
     for (const name of await fs.readdir(dir)) {
@@ -70,6 +70,14 @@ async function setup(t, corruptReadback) {
     function checkpoint(e){return {recordId:e.Record.recordId,eventId:e.Record.id,bookmarkSha256:hash(e.Bookmark),eventSha256:hash(e.RawXML)}}
     function ending(){if(waiting && !active && saved.length===3){waiting=false;send('startup',checkpoint(saved[2]));}}
     function probes(nonce){return {CommandLine:cfg.startupProfile.ProbeCommandBeforeNonce+nonce+cfg.startupProfile.ProbeCommandAfterNonce}};
+    function deliverProbe(nonce) {
+      const cng=cfg.startupProfile.CNGCheckpointProbes===true;
+      const fields=cng ? {KeyName:'tokentimer-audit-calibration-'+cfg.startupProfile.Nonce+'-'+nonce,
+        SubjectUserSid:'S-1-5-18',ProviderName:'Microsoft Software Key Storage Provider',KeyType:'%%2499',
+        Operation:'%%2480',ReturnCode:'0x80090016',Keywords:'0x8010000000000000',...${JSON.stringify(changedFields)}} : probes(nonce);
+      const probe=data(cng ? 5061 : 4688,'96',fields);
+      retain(probe,()=>{saved.push(probe);send('probe',{...checkpoint(probe),nonce});});
+    }
     rl.on('line',line=>{
       const f=JSON.parse(line);
       if(f.kind==='open'){
@@ -86,7 +94,12 @@ async function setup(t, corruptReadback) {
         const next=active.finished;active=null;next();
       } else if(f.kind==='await-startup'){waiting=true;ending();}
       else if(f.kind==='require-cursor'){send('cursor',{recordId:saved[2].Record.recordId,bookmarkSha256:hash(saved[2].Bookmark)})}
-      else if(f.kind==='read-probe'){probeWaiting=f;send('probe-armed',{nonce:f.nonce,after:f.after});}
+      else if(f.kind==='read-probe'||f.kind==='read-cng-probe'){
+        if((f.kind==='read-cng-probe')!==(cfg.startupProfile.CNGCheckpointProbes===true))process.exit(5);
+        probeWaiting=f;
+        if(${beforeArm})deliverProbe(f.nonce);
+        send('probe-armed',{nonce:f.nonce,after:f.after});
+      }
       else if(f.kind==='stop'){
         send('drained',{last:saved.at(-1)?.Record.recordId ?? cfg.floor});
         rl.close();process.stdin.unref();process.disconnect();
@@ -96,8 +109,7 @@ async function setup(t, corruptReadback) {
       if(!probeWaiting||probeWaiting.nonce!==notice.nonce)process.exit(4);
       const nonce=probeWaiting.nonce;
       probeWaiting=null;
-      const probe=data(4688,'96',probes(nonce));
-      retain(probe,()=>{saved.push(probe);send('probe',{...checkpoint(probe),nonce});});
+      deliverProbe(nonce);
     });`;
   const child = spawn(process.execPath, ["-e", fixture], { stdio: ["pipe", "pipe", "pipe", "ipc"], windowsHide: true });
   const ended = new Promise((resolve) => child.once("close", resolve));
@@ -109,7 +121,9 @@ async function setup(t, corruptReadback) {
     const result = await store.readBack({ receiptId, signal, nonce: randomBytes(32).toString("hex"), maxBytes: 16000 });
     return result.bytes;
   };
-  const source = openStoreSecurityObserverProcess({ child, protectedBinding, startupProfile, binding, roleSid, baseline,
+  const open = cng ? openStoreCngObserverProcess : openStoreSecurityObserverProcess;
+  const source = open({ child, protectedBinding, startupProfile: cng ? { ...startupProfile, CNGCheckpointProbes: true } : startupProfile,
+    binding, roleSid, baseline,
     certreqImage: "C:\\Windows\\System32\\certreq.exe", leaseExpiryUtc: new Date(Date.now() + 60000).toISOString(),
     leaseSignal: owner.signal, approvedStoreKeySha256: storeId,
     store: corruptReadback ? { ...store, readBack: async args => {
@@ -123,7 +137,10 @@ async function setup(t, corruptReadback) {
       const contentSha256 = sha(bytes);
       return store.writeAndFlush({ bytes, contentSha256, signal });
     },
-    emitProbe: async (challenge) => { child.send({ nonce: challenge.nonce }); },
+    [cng ? "emitCngProbe" : "emitProbe"]: async challenge => {
+      if (cng) assert.equal(challenge.keyName, "tokentimer-audit-calibration-" + calibrationNonce + "-" + challenge.nonce);
+      child.send({ nonce: challenge.nonce });
+    },
   });
   return { options, source, readBack, published: () => published };
 }
@@ -152,5 +169,32 @@ test("a mismatched durable readback cancels the original reader before any start
     await assert.rejects(source.closeAndPublishWindow(protectedBinding, options), /Independent Security delivery readback differs/);
     assert.equal(published(), undefined);
     assert.equal(await source.stopAndDrain(options), false);
+  }
+});
+
+test("independent CNG child advances only on its armed absent machine-key Open", async t => {
+  const { source, options, readBack } = await setup(t, false, { cng: true });
+  await source.arm(protectedBinding, options);
+  await source.closeAndPublishWindow(protectedBinding, options);
+  assert.equal(source.reader.cngStartupNonce, calibrationNonce);
+  const nonce = "e".repeat(64);
+  const probe = await source.reader.readApprovedProbe({ challenge: { nonce }, afterRecordId: "95", ...options });
+  const { receiptId, ...body } = probe;
+  assert.equal(body.scope, "cng-positive-machine-open-v1");
+  assert.equal(body.eventId, 5061);
+  assert.equal(body.cng.keyType, "%%2499");
+  assert.equal(body.cng.keyName, "tokentimer-audit-calibration-" + calibrationNonce + "-" + nonce);
+  assert.ok((await readBack(receiptId, options)).equals(Buffer.from(JSON.stringify(body))));
+  assert.equal(await source.stopAndDrain(options), true);
+});
+
+test("CNG child refuses pre-arm deliveries and altered provider operation fields", async t => {
+  for (const injected of [{ beforeArm: true }, { changedFields: { KeyType: "%%2500" } }, { changedFields: { ReturnCode: "0x0" } }]) {
+    const { source, options } = await setup(t, false, { cng: true, ...injected });
+    await source.arm(protectedBinding, options);
+    await source.closeAndPublishWindow(protectedBinding, options);
+    await assert.rejects(source.reader.readApprovedProbe({ challenge: { nonce: "e".repeat(64) }, afterRecordId: "95", ...options }),
+      /before its armed probe|differs from the approved absent machine-key Open/);
+    assert.equal(source.reader.signal.aborted, true);
   }
 });

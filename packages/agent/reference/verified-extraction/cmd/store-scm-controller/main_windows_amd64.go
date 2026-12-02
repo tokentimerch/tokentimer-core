@@ -175,6 +175,13 @@ func run(input io.Reader, output io.Writer) (result error) {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--cng-probe-wire" {
+		if err := openMachineProbe(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "STORE_CNG_PROBE_REFUSED:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) != 1 {
 		os.Exit(2)
 	}

@@ -4,8 +4,8 @@ const assert = require("node:assert/strict");
 const { createHash, randomBytes, verify } = require("node:crypto");
 const { beforeAbort, checkpointHost, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { readReviewKey } = require("./store-native-proof-review.cjs");
+const { machineCngOpenProbe } = require("./store-cng-checkpoint-probe.cjs");
 
-const ROUTE = "/v1/store-security-cut";
 const HASH = /^[a-f0-9]{64}$/;
 const ID = /^[a-f0-9]{32}$/;
 const RECORD = /^[1-9][0-9]{0,19}$/;
@@ -15,8 +15,9 @@ const wire = value => Buffer.from(JSON.stringify(value));
 const pin = key => hash(key.export({ type: "spki", format: "der" }));
 const parse = bytes => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
 
-function createSecurityCutContract({ binding, lifetimeId, nativeBinding, logIdentitySha256, startingBookmarkSha256,
-  endingSecurityCursor, readerPublicKey, signal }) {
+function createAuditCutContract(source, { binding, lifetimeId, nativeBinding, logIdentitySha256, startingBookmarkSha256,
+  endingSecurityCursor, readerPublicKey, signal, startupNonce }) {
+  const cng = source === "cng";
   binding = normalizeBinding(binding);
   assert.match(lifetimeId, ID);
   assert.match(logIdentitySha256, HASH);
@@ -31,8 +32,9 @@ function createSecurityCutContract({ binding, lifetimeId, nativeBinding, logIden
   assert.match(start.recordId, RECORD);
   assert.match(start.bookmarkSha256, HASH);
   assert.notEqual(start.bookmarkSha256, startingBookmarkSha256, "Original Security calibration did not advance its bookmark");
-  const baselineSha256 = hash(wire({ schema: "certops-adcs-store-security-baseline-v1", binding, original, lifetimeId,
-    logIdentitySha256, startingBookmarkSha256, endingSecurityCursor: start }));
+  if (cng) assert.match(startupNonce, ID);
+  const baselineSha256 = hash(wire({ schema: "certops-adcs-store-" + source + "-baseline-v1", binding, original, lifetimeId,
+    logIdentitySha256, startingBookmarkSha256, endingSecurityCursor: start, ...(cng && { startupNonce }) }));
   const sourceKey = readReviewKey(readerPublicKey);
   assert.ok(signal instanceof AbortSignal);
   const remaining = binding.expiresUnixMs - Date.now();
@@ -46,9 +48,9 @@ function createSecurityCutContract({ binding, lifetimeId, nativeBinding, logIden
     assert.match(challenge, HASH);
     assert.match(previousSha256, HASH);
     if (ordinal === 1) assert.equal(previousSha256, baselineSha256, "Original Security baseline differs");
-    const request = { binding, host, challenge, sequence: ordinal, source: "security", lifetimeId, previousSha256 };
+    const request = { binding, host, challenge, sequence: ordinal, source, lifetimeId, previousSha256 };
     assert.deepEqual(value, request, "Security cut changed its original Store binding");
-    const nonce = hash(wire({ schema: "certops-adcs-store-security-cut-challenge-v1", ...request }));
+    const nonce = hash(wire({ schema: "certops-adcs-store-" + source + "-cut-challenge-v1", ...request }));
     return { request, nonce };
   }
 
@@ -58,8 +60,10 @@ function createSecurityCutContract({ binding, lifetimeId, nativeBinding, logIden
     assert.ok(BigInt(recordId) > BigInt(previous.recordId), "Original Security cursor did not advance");
     for (const digest of [bookmarkSha256, eventSha256, receiptId]) assert.match(digest, HASH);
     assert.notEqual(bookmarkSha256, previous.bookmarkSha256, "Original Security bookmark did not advance");
-    const originalProbe = { scope: "security-positive-idle-v1", ...original, lifetimeId, nonce, logIdentitySha256,
-      afterRecordId: previous.recordId, recordId, eventId: 4688, bookmarkSha256, eventSha256 };
+    const originalProbe = { scope: cng ? "cng-positive-machine-open-v1" : "security-positive-idle-v1",
+      ...original, lifetimeId, nonce, logIdentitySha256,
+      afterRecordId: previous.recordId, recordId, eventId: cng ? 5061 : 4688, bookmarkSha256, eventSha256,
+      ...(cng && { cng: machineCngOpenProbe(startupNonce, nonce) }) };
     const bytes = wire({ ...originalProbe, receiptId });
     assert.ok(bytes.equals(wire(probe)), "Positive Security delivery changed its original cursor, nonce or log");
     return { bytes, receiptId, retained: wire(originalProbe), cursor: { recordId, bookmarkSha256 } };
@@ -71,16 +75,20 @@ function createSecurityCutContract({ binding, lifetimeId, nativeBinding, logIden
 // The original Windows process opened a strict EvtSubscribe bookmark and
 // retained and reopened each raw XML delivery before acknowledging it. Its
 // protected launcher supplies the same process for startup and every probe.
-async function createStoreSecurityCutSource({ reader, verifyStartup, signCut, ...options }) {
+async function createStoreAuditCutSource(source, { reader, verifyStartup, signCut, ...options }) {
   const { signal, lifetimeId, logIdentitySha256, startingBookmarkSha256 } = options;
   assert.ok(reader?.signal instanceof AbortSignal && reader.signal !== signal, "Original Security process lifetime required");
   assert.equal(reader.lifetimeId, lifetimeId);
   assert.equal(reader.logIdentitySha256, logIdentitySha256);
   assert.equal(reader.startingBookmarkSha256, startingBookmarkSha256);
+  if (source === "cng") {
+    assert.match(options.startupNonce, ID);
+    assert.equal(reader.cngStartupNonce, options.startupNonce, "Original CNG startup and checkpoint must use the same child");
+  } else assert.equal(reader.cngStartupNonce, undefined, "The original 4688 source requires its own child");
   for (const method of [verifyStartup, signCut, reader.requireCurrentCursor, reader.readApprovedProbe]) {
     assert.equal(typeof method, "function");
   }
-  const contract = createSecurityCutContract({ ...options, signal: AbortSignal.any([signal, reader.signal]) });
+  const contract = createAuditCutContract(source, { ...options, signal: AbortSignal.any([signal, reader.signal]) });
   const startup = await beforeAbort(contract.lifetime, () => verifyStartup({ signal: contract.lifetime }));
   assert.deepEqual(startup.endingSecurityCursor, contract.start, "Protected Security startup cursor differs");
   assert.equal(await beforeAbort(contract.lifetime, () => reader.requireCurrentCursor(contract.start, { signal: contract.lifetime })),
@@ -117,16 +125,16 @@ async function createStoreSecurityCutSource({ reader, verifyStartup, signCut, ..
     }
   }
 
-  return Object.freeze({ signal: contract.lifetime, handlers: { [ROUTE]: read } });
+  return Object.freeze({ signal: contract.lifetime, handlers: { ["/v1/store-" + source + "-cut"]: read } });
 }
 
 // The relay reads the Security role over its pinned transport and reopens the
 // exact native probe body with the independent retained store, using a fresh
 // challenge and the original cursor bound by the role's startup.
-function createStoreSecurityCutReader({ post, store, reviewerPublicKey, ...options }) {
+function createStoreAuditCutReader(source, { post, store, reviewerPublicKey, ...options }) {
   assert.equal(typeof post, "function");
   assert.equal(typeof store.readBack, "function");
-  const contract = createSecurityCutContract(options);
+  const contract = createAuditCutContract(source, options);
   const storeKey = store.publicKey;
   assert.equal(storeKey?.type, "public");
   assert.equal(storeKey.asymmetricKeyType, "ed25519");
@@ -145,7 +153,7 @@ function createStoreSecurityCutReader({ post, store, reviewerPublicKey, ...optio
       pending = true;
       const { request } = contract.requestFor(value, ordinal);
       const { evidenceBase64, receiptBase64, signatureBase64, ...extra } =
-        await beforeAbort(active, () => post(ROUTE, request, { signal: active }));
+        await beforeAbort(active, () => post("/v1/store-" + source + "-cut", request, { signal: active }));
       assert.deepEqual(extra, {});
       assert.ok(typeof evidenceBase64 === "string" && evidenceBase64.length > 0 &&
         evidenceBase64.length <= Math.ceil(MAX_BYTES / 3) * 4, "Bounded native Security probe required");
@@ -190,4 +198,9 @@ function createStoreSecurityCutReader({ post, store, reviewerPublicKey, ...optio
     baselineSha256: contract.baselineSha256, read, verifyEvidence });
 }
 
-module.exports = { createStoreSecurityCutSource, createStoreSecurityCutReader };
+const createStoreSecurityCutSource = options => createStoreAuditCutSource("security", options);
+const createStoreSecurityCutReader = options => createStoreAuditCutReader("security", options);
+const createStoreCngCutSource = options => createStoreAuditCutSource("cng", options);
+const createStoreCngCutReader = options => createStoreAuditCutReader("cng", options);
+
+module.exports = { createStoreSecurityCutSource, createStoreSecurityCutReader, createStoreCngCutSource, createStoreCngCutReader };

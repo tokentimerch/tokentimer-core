@@ -11,6 +11,7 @@ const LAUNCHES = {
   installedMediaWitness: "collector",
   processWitness: "processWitness",
   scmController: "scmController",
+  cngProbe: "scmController",
 };
 
 function openStoreCalibrationLaunchers({ binding, programPaths, assertProgramsHeld, signal }) {
@@ -46,8 +47,11 @@ function openStoreCalibrationLaunchers({ binding, programPaths, assertProgramsHe
     checkActive();
     assert.equal(children.has(role), false, "The original Store process was already launched");
     const exe = paths[LAUNCHES[role]];
-    const child = spawn(exe, [], {
-      cwd: path.win32.dirname(exe), env, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+    const cngProbe = role === "cngProbe";
+    if (cngProbe) assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
+    const child = spawn(exe, cngProbe ? ["--cng-probe-wire"] : [], {
+      cwd: path.win32.dirname(exe), env: cngProbe ? { ...env, CERTOPS_ADCS_DISPOSABLE_LAB: "1" } : env,
+      shell: false, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
     });
     const closed = Promise.withResolvers();
     let spawnFailed = false;
@@ -84,6 +88,7 @@ function openStoreCalibrationLaunchers({ binding, programPaths, assertProgramsHe
     launchWitness: () => launch("installedMediaWitness"),
     launchProcessWitness: () => launch("processWitness"),
     launchScmController: () => launch("scmController"),
+    launchCngProbe: () => launch("cngProbe"),
     release,
   });
 }

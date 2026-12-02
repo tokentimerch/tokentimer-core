@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { addAbortListener } = require("node:events");
 const { createHash, randomBytes, verify } = require("node:crypto");
 const { beforeAbort } = require("./store-collector-checkpoint-relay.cjs");
+const { machineCngOpenProbe } = require("./store-cng-checkpoint-probe.cjs");
 
 const SCOPE = "protected-security-observer-process-v1";
 const HASH = /^[a-f0-9]{64}$/;
@@ -11,6 +12,7 @@ const RECORD = /^[1-9][0-9]{0,19}$/;
 const ID = /^[a-f0-9]{32}$/;
 const MAX_FRAME = 600 << 10;
 const MAX_DELIVERY_BYTES = 400 << 10;
+const originalChildren = new WeakSet();
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const decimalTime = (hex) => { assert.match(hex, /^[a-f0-9]{16}$/); return BigInt("0x" + hex).toString(); };
 
@@ -23,8 +25,9 @@ async function beforeStop(signal, operation) {
 // Connect to the reviewed security-observer-reader child under its original
 // protected identity. The launcher proves its image, role and lease and
 // supplies the approved benign probe and separately pinned retention role.
-function openStoreSecurityObserverProcess({ child, protectedBinding, startupProfile, binding, roleSid, baseline,
+function openStoreAuditObserverProcess(source, { child, protectedBinding, startupProfile, binding, roleSid, baseline,
   certreqImage, leaseExpiryUtc, leaseSignal, store, approvedStoreKeySha256, publishCalibration, emitProbe }) {
+  const cng = source === "cng";
   protectedBinding = structuredClone(protectedBinding);
   startupProfile = structuredClone(startupProfile);
   binding = structuredClone(binding);
@@ -47,6 +50,8 @@ function openStoreSecurityObserverProcess({ child, protectedBinding, startupProf
   assert.equal(digest(baseline), startingBookmarkSha256, "Original Security bookmark bytes differ");
   assert.match(logIdentitySha256, HASH);
   assert.equal(startupProfile.Nonce, startupNonce);
+  if (cng) assert.equal(startupProfile.CNGCheckpointProbes, true, "Original CNG checkpoint role required");
+  else assert.notEqual(startupProfile.CNGCheckpointProbes, true, "Security requires its own 4688 checkpoint role");
   const storeKey = store.publicKey;
   assert.equal(storeKey?.type, "public");
   assert.equal(storeKey.asymmetricKeyType, "ed25519");
@@ -56,6 +61,8 @@ function openStoreSecurityObserverProcess({ child, protectedBinding, startupProf
     assert.equal(typeof callback, "function");
   }
   assert.notEqual(store.writeAndFlush, store.readBack);
+  assert.ok(!originalChildren.has(child), "Each audit source requires its own original child");
+  originalChildren.add(child);
 
   const fail = new AbortController();
   const lease = AbortSignal.any([leaseSignal, AbortSignal.timeout(remaining)]);
@@ -139,6 +146,18 @@ function openStoreSecurityObserverProcess({ child, protectedBinding, startupProf
       assert.match(record.recordId, RECORD);
       assert.ok(BigInt(record.recordId) > lastRecordId && data.RawXML.length > 0);
     } else assert.equal(data.RawXML, "");
+    let cngProof;
+    const checkpoint = idle;
+    if (cng && record?.id === 5061 && typeof record.fields.KeyName === "string" &&
+      record.fields.KeyName.startsWith(expectedKey + "-")) {
+      assert.ok(checkpoint?.emitted && !checkpoint.retained, "Original CNG checkpoint arrived before its armed probe or repeated");
+      cngProof = machineCngOpenProbe(startupNonce, checkpoint.nonce);
+      const fields = record.fields;
+      assert.deepEqual({
+        startupNonce, keyName: fields.KeyName, subjectSid: fields.SubjectUserSid, provider: fields.ProviderName,
+        keyType: fields.KeyType, operation: fields.Operation, status: fields.ReturnCode?.toLowerCase(), keywords: fields.Keywords,
+      }, cngProof, "Original 5061 differs from the approved absent machine-key Open");
+    }
     retaining = true;
     try {
       const active = AbortSignal.any([signal, AbortSignal.timeout(600)]);
@@ -163,10 +182,15 @@ function openStoreSecurityObserverProcess({ child, protectedBinding, startupProf
             assert.equal(finalProbe, undefined, "Original positive Security ending probe repeated");
             finalProbe = dataHash;
           }
-          if (idle && record.fields.CommandLine === command(idle.nonce)) {
+          if (!cng && idle && record.fields.CommandLine === command(idle.nonce)) {
             assert.equal(idle.retained, undefined, "Original positive Security idle probe repeated");
             idle.retained = dataHash;
           }
+        }
+        if (cngProof) {
+          assert.equal(idle, checkpoint, "Original CNG checkpoint changed during retention");
+          idle.retained = dataHash;
+          idle.cng = cngProof;
         }
       }
       sequence++;
@@ -263,9 +287,10 @@ function openStoreSecurityObserverProcess({ child, protectedBinding, startupProf
       assert.equal(afterRecordId, current);
       assert.match(challenge.nonce, HASH);
       assert.equal(idle, undefined);
+      if (cng) assert.ok(calibrationClosed, "Original CNG startup proof required before ongoing cuts");
       idle = { nonce: challenge.nonce };
-      const active = AbortSignal.any([signal, attempt]);
-      await command("probe-armed", "read-probe", { nonce: challenge.nonce, after: current }, { signal: active },
+      const active = AbortSignal.any(cng ? [signal, attempt, AbortSignal.timeout(320)] : [signal, attempt]);
+      await command("probe-armed", cng ? "read-cng-probe" : "read-probe", { nonce: challenge.nonce, after: current }, { signal: active },
         (ack) => assert.deepEqual(ack, { nonce: challenge.nonce, after: current }));
       const delivered = expect("probe", active, (e) => {
         assert.ok(idle.retained);
@@ -274,13 +299,18 @@ function openStoreSecurityObserverProcess({ child, protectedBinding, startupProf
         return e;
       });
       void delivered.catch(() => {});
-      await beforeStop(active, () => emitProbe(challenge, { signal: active }));
+      await beforeStop(active, () => {
+        idle.emitted = true;
+        const approved = cng ? { nonce: challenge.nonce, keyName: machineCngOpenProbe(startupNonce, challenge.nonce).keyName } : challenge;
+        return emitProbe(approved, { signal: active });
+      });
       const probe = await delivered;
-      assert.equal(probe.eventId, 4688);
+      assert.equal(probe.eventId, cng ? 5061 : 4688);
       assert.ok(BigInt(probe.recordId) > BigInt(current));
-      const body = { scope: "security-positive-idle-v1", ...binding, lifetimeId,
+      const body = { scope: cng ? "cng-positive-machine-open-v1" : "security-positive-idle-v1", ...binding, lifetimeId,
         nonce: challenge.nonce, logIdentitySha256, afterRecordId: current, recordId: probe.recordId,
-        eventId: probe.eventId, bookmarkSha256: probe.bookmarkSha256, eventSha256: probe.eventSha256 };
+        eventId: probe.eventId, bookmarkSha256: probe.bookmarkSha256, eventSha256: probe.eventSha256,
+        ...(cng && { cng: idle.cng }) };
       const persisted = Buffer.from(JSON.stringify(body));
       const contentSha256 = digest(persisted);
       const retained = await flush(persisted, contentSha256, active);
@@ -300,8 +330,17 @@ function openStoreSecurityObserverProcess({ child, protectedBinding, startupProf
     } catch (error) { stop(error); throw error; }
   }
 
-  const reader = Object.freeze({ signal, lifetimeId, logIdentitySha256, startingBookmarkSha256, requireCurrentCursor, readApprovedProbe });
+  const reader = Object.freeze({ signal, lifetimeId, logIdentitySha256, startingBookmarkSha256, requireCurrentCursor, readApprovedProbe,
+    ...(cng && { cngStartupNonce: startupNonce }) });
   return Object.freeze({ reader, arm, closeAndPublishWindow, stopAndDrain });
 }
 
-module.exports = { openStoreSecurityObserverProcess };
+function openStoreSecurityObserverProcess(options) {
+  return openStoreAuditObserverProcess("security", options);
+}
+
+function openStoreCngObserverProcess({ emitCngProbe, ...options }) {
+  return openStoreAuditObserverProcess("cng", { ...options, emitProbe: emitCngProbe });
+}
+
+module.exports = { openStoreSecurityObserverProcess, openStoreCngObserverProcess };

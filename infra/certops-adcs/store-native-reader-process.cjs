@@ -9,7 +9,7 @@ const path = require("node:path");
 
 const { openStoreCalibrationCaReader } = require("./store-ca-audit-cut-process.cjs");
 const { beforeAbort, normalizeBinding, readStoreCollectorFrames, writeFrame } = require("./store-collector-checkpoint-relay.cjs");
-const { openStoreSecurityObserverProcess } = require("./store-security-observer-process.cjs");
+const { openStoreSecurityObserverProcess, openStoreCngObserverProcess } = require("./store-security-observer-process.cjs");
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const CA_SOURCE_NAMES = Object.freeze([
@@ -170,14 +170,17 @@ async function startStoreCaAuditReader({ scriptPath, scriptSha256, manifestPath,
 
 // Run under the admitted reader token. The original Go process verifies
 // that token and its native Security baseline at its own wire startup.
-async function startStoreSecurityAuditReader({ programPath, binarySha256, publisherLeafSha256, ...options }) {
+async function startStoreAuditReader(openReader, { programPath, binarySha256, publisherLeafSha256, ...options }) {
   assert.match(publisherLeafSha256, SHA256);
   const { port, release } = await startHeldReader({
     files: [{ path: programPath, sha256: binarySha256, maximumBytes: 64 * 1024 * 1024, publisherLeafSha256 }],
     command: programPath, args: [], signal: options.leaseSignal,
-    open: (child, leaseSignal) => openStoreSecurityObserverProcess({ ...options, child, leaseSignal }),
+    open: (child, leaseSignal) => openReader({ ...options, child, leaseSignal }),
   });
   return { ...port, release };
 }
 
-module.exports = { holdStoreNativeReaderFiles, startStoreCaAuditReader, startStoreSecurityAuditReader };
+const startStoreSecurityAuditReader = options => startStoreAuditReader(openStoreSecurityObserverProcess, options);
+const startStoreCngAuditReader = options => startStoreAuditReader(openStoreCngObserverProcess, options);
+
+module.exports = { holdStoreNativeReaderFiles, startStoreCaAuditReader, startStoreSecurityAuditReader, startStoreCngAuditReader };

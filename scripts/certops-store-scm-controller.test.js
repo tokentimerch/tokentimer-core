@@ -5,6 +5,7 @@ const test = require("node:test");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const { armStoreScmController } = require("../infra/certops-adcs/store-scm-controller.cjs");
+const { openStoreCalibrationCngProbe } = require("../infra/certops-adcs/store-calibration-cng-probe.cjs");
 
 const expectedHost = { pid: 85, createdFileTime: "01deadbeef123456" };
 const origin = "https://controller.example.test";
@@ -124,4 +125,38 @@ test("an SCM actor armed for another run never receives the start request", { ti
   await assert.rejects(control.enableAndStart({ binding, service, signal: new AbortController().signal }), /wrong/);
   assert.deepEqual(await control.exited, { code: 0, signal: null });
   assert.deepEqual(events, []);
+});
+
+test("the separate machine CNG emitter issues only the admitted missing-key Open", { timeout: 5000 }, async t => {
+  const startupNonce = "1".repeat(32);
+  const nonce = "2".repeat(64);
+  const keyName = "tokentimer-audit-calibration-" + startupNonce + "-" + nonce;
+  const binding = { archiveSha256: "a".repeat(64), collectorSha256: "b".repeat(64), preparationSha256: "c".repeat(64),
+    observationRunId: "1".repeat(32), captureId: "2".repeat(32), expiresUnixMs: Date.now() + 60000 };
+  const owner = new AbortController();
+  t.after(() => owner.abort());
+  const port = await openStoreCalibrationCngProbe({ binding, startupNonce, signal: owner.signal,
+    launchCngProbe() {
+      return spawn(process.execPath, ["-e", `
+        const { createInterface } = require("node:readline");
+        const [startupNonce, cutNonce, keyName, expiresUnixMs] = process.argv.slice(1);
+        const input = createInterface({ input: process.stdin });
+        let armed = false;
+        input.on("line", line => {
+          const request = JSON.parse(line);
+          if (!armed) {
+            if (request.startupNonce !== startupNonce || request.expiresUnixMs !== Number(expiresUnixMs)) process.exit(2);
+            armed = true;
+            console.log(JSON.stringify({ type: "ready", pid: process.pid }));
+            return;
+          }
+          if (JSON.stringify(request) !== JSON.stringify({ nonce: cutNonce })) process.exit(3);
+          console.log(JSON.stringify({ type: "opened-absent", nonce: cutNonce, keyName }));
+        });
+      `, startupNonce, nonce, keyName, String(binding.expiresUnixMs)], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+    } });
+  await port.emitCngProbe({ nonce, keyName }, { signal: owner.signal });
+  await assert.rejects(port.emitCngProbe({ nonce, keyName: "foreign" }, { signal: owner.signal }));
+  assert.equal(port.signal.aborted, true);
+  await port.release();
 });
