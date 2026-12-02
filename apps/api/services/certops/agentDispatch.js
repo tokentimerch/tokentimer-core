@@ -2168,18 +2168,25 @@ async function preserveRecoveredIssuanceIdentity({ client, workspaceId, job, fin
   if (job.payload?.target?.type !== "windows-cert-store") return;
   let result;
   if (job.operation === "adcs-installation-proof") {
+    // The receipt authenticates the current claim, which may be a continuation.
+    // Preserve the identity of the issuing job for the same enrollment and period.
     result = await client.query(`SELECT original.id, original.operation, original.certificate_identity_id
       FROM certops_adcs_proof_recovery_intents i
       JOIN certops_adcs_expected_identity_receipts r ON r.workspace_id=i.workspace_id AND r.id=i.receipt_id AND r.committed_seen_at IS NOT NULL
       JOIN certificate_enrollments e ON e.workspace_id=i.workspace_id AND e.id=i.enrollment_id
-      JOIN certificate_jobs original ON original.workspace_id=r.workspace_id AND original.id=r.original_job_id
+      JOIN certificate_jobs observed ON observed.workspace_id=r.workspace_id AND observed.id=r.original_job_id
+      JOIN certificate_jobs original ON original.workspace_id=observed.workspace_id AND original.enrollment_id=observed.enrollment_id
+        AND original.assigned_agent_id=observed.assigned_agent_id
+        AND original.subject_type=observed.subject_type AND original.subject_id=observed.subject_id
+        AND original.management_period_id IS NOT DISTINCT FROM observed.management_period_id
+        AND original.certificate_identity_id IS NOT DISTINCT FROM observed.certificate_identity_id
+        AND original.operation IN ('issue','renew')
+        AND (original.id=observed.id OR observed.operation='continue-enrollment')
       WHERE i.workspace_id=$1 AND i.proof_job_id=$2::uuid AND i.agent_id=$3::uuid
         AND r.enrollment_id=e.id AND r.agent_id=i.agent_id AND e.agent_id=i.agent_id
-        AND e.certificate_id=$4::uuid AND e.id=$5::uuid AND e.current_job_id=original.id
-        AND r.original_job_id=original.id AND r.fingerprint_sha256=$6
-        AND original.enrollment_id=e.id AND original.assigned_agent_id=i.agent_id
-        AND original.subject_type='managed_certificate' AND original.subject_id=$4::text
-        AND original.operation IN ('issue','renew')`,
+        AND e.certificate_id=$4::uuid AND e.id=$5::uuid AND e.current_job_id=observed.id
+        AND r.fingerprint_sha256=$6 AND observed.enrollment_id=e.id AND observed.assigned_agent_id=i.agent_id
+        AND observed.subject_type='managed_certificate' AND observed.subject_id=$4::text`,
     [workspaceId, job.id, job.assigned_agent_id, job.subject_id, job.enrollment_id, fingerprint.toLowerCase()]);
   } else if (job.operation === "continue-enrollment" && !job.enrollment_id) {
     result = await client.query(`SELECT original.id, original.operation, original.certificate_identity_id

@@ -1029,7 +1029,8 @@ test("AD CS receipt deadline upgrade preserves identities and refuses an unprove
   } finally { await client.query("ROLLBACK"); client.release(); }
 });
 
-for (const hasIisConsumers of [false, true]) test(`AD CS proof recovery verifies a reaped claim with ${hasIisConsumers ? "pending IIS" : "no IIS"}`, async () => {
+for (const [hasIisConsumers, fromContinuation] of [[false, false], [true, false], [false, true]]) test(
+  `AD CS proof recovery verifies a reaped ${fromContinuation ? "continuation " : ""}claim with ${hasIisConsumers ? "pending IIS" : "no IIS"}`, async () => {
   const f = await fixture();
   const crypto = require("node:crypto");
   const rawCredential = "expected-identity-" + randomUUID();
@@ -1039,12 +1040,23 @@ for (const hasIisConsumers of [false, true]) test(`AD CS proof recovery verifies
   const issue = require("../../apps/api/services/certops/issuance").createCertificateIssuanceJob;
   const recovery = require("../../apps/api/services/certops/adcsProofRecovery");
   const client = await pool.connect();
-  let job, evidenceId;
+  let job, issuanceJob, evidenceId;
   const originalClaimId = randomUUID();
   try {
     await client.query("BEGIN");
-    job = (await issue({ client, workspaceId: f.workspaceId, operation: "issue", source: "api", mode: "real", idempotencyKey: randomUUID(),
+    issuanceJob = (await issue({ client, workspaceId: f.workspaceId, operation: "issue", source: "api", mode: "real", idempotencyKey: randomUUID(),
       assignedAgentId: f.agentId, requestedByUserId: f.actor, payload: { issuerId: f.issuerId, target } })).job;
+    job = issuanceJob;
+    if (fromContinuation) {
+      await client.query("UPDATE certificate_jobs SET status='awaiting_issuer' WHERE id=$1", [issuanceJob.id]);
+      await client.query(`UPDATE certificate_enrollments SET state='pending_issuance',request_id=123,
+        pending_since=NOW(),next_poll_at=NOW()-interval '1 minute' WHERE id=$1`, [issuanceJob.enrollmentId]);
+      await client.query("COMMIT");
+      const continued = (await enrollments.scheduleDueEnrollments({ client: pool })).find(item => item.enrollmentId === issuanceJob.enrollmentId);
+      assert.ok(continued);
+      job = { ...issuanceJob, id: continued.jobId };
+      await client.query("BEGIN");
+    }
     await client.query(`UPDATE certificate_jobs SET status='running',claimed_by_agent_id=$2,claim_id=$3,attempt_count=1,
       lease_expires_at=NOW()+interval '5 minutes' WHERE id=$1`, [job.id, f.agentId, originalClaimId]);
     if (hasIisConsumers) {
@@ -1251,6 +1263,10 @@ for (const hasIisConsumers of [false, true]) test(`AD CS proof recovery verifies
   const recovered = (await pool.query("SELECT status,fingerprint_sha256 FROM managed_certificates WHERE id=$1", [job.subjectId])).rows[0];
   assert.equal(recovered.status, "active");
   assert.equal(recovered.fingerprint_sha256, metadata.fingerprintSha256);
+  const mappings = await pool.query(`SELECT mapping.job_id FROM certops_issuance_job_identities mapping
+    JOIN certops_certificate_identities identity ON identity.workspace_id=mapping.workspace_id AND identity.id=mapping.identity_id
+    WHERE mapping.workspace_id=$1 AND identity.fingerprint_sha256=$2`, [f.workspaceId, metadata.fingerprintSha256]);
+  assert.deepEqual(mappings.rows, [{ job_id: issuanceJob.id }]);
   const originalAfter = (await pool.query("SELECT status,needs_operator_reconciliation,reconciliation_reason FROM certificate_jobs WHERE id=$1", [job.id])).rows[0];
   assert.deepEqual(originalAfter, { status: "orphaned_unknown_effect", needs_operator_reconciliation: hasIisConsumers,
     reconciliation_reason: hasIisConsumers ? "installation_verified_iis_reconciliation_required" : "installation_verified_by_proof" });
