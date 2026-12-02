@@ -50,6 +50,18 @@ async function openStoreCalibrationCngProbe({ binding, startupNonce, signal, lau
   }
   return Object.freeze({
     signal: live, release,
+    async emitStartup({ signal: attempt }) {
+      const active = AbortSignal.any([live, attempt]);
+      try {
+        assert.equal(busy, false);
+        busy = true;
+        await exchange({ nonce: startupNonce, startup: true },
+          { type: "startup-exercised", nonce: startupNonce, keyName: "tokentimer-audit-calibration-" + startupNonce }, active);
+      } catch (error) {
+        failure.abort(error);
+        throw error;
+      } finally { busy = false; }
+    },
     async emitCngProbe({ nonce, keyName }, { signal: attempt }) {
       try {
         assert.equal(busy, false, "The original machine CNG probe is already in flight");

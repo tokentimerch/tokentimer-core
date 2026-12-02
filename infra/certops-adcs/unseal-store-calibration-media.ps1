@@ -33,9 +33,6 @@ try {
 try {
     if ((Get-Item -LiteralPath $zip).Length -gt 256MB) { throw 'Oversized original media bundle' }
     $allowed = [System.Collections.Generic.Dictionary[string,long]]::new([StringComparer]::Ordinal)
-    $allowed.Add('tokentimer-agent-0.20.0-windows-amd64.tgz',128MB)
-    $allowed.Add('tokentimer-agent-0.20.0-windows-amd64.inventory.json.p7',8MB)
-    $allowed.Add('tokentimer-agent-0.20.0-windows-amd64.cdx.json',16MB)
     $allowed.Add('launcher-policy.json',1MB)
     $allowed.Add('tokentimer-agent-launcher.exe',32MB)
     $allowed.Add('package-receipt.json',1MB)
@@ -45,8 +42,17 @@ try {
     $allowed.Add('store-process-witness-build.json',4096)
     $allowed.Add('store-scm-controller.exe',16MB)
     $allowed.Add('store-scm-controller-build.json',4096)
+    $allowed.Add('security-observer-reader.exe',16MB)
+    $allowed.Add('protected-etw-store-reader.exe',32MB)
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
+        $pattern = '^tokentimer-agent-0\.21\.0(?:-rc\.[1-9][0-9]{0,3})?-windows-amd64(?:-qualification-adcs-proof-only)?\.tgz$'
+        $packages = @($archive.Entries | Where-Object FullName -cmatch $pattern)
+        if ($packages.Count -ne 1) { throw 'Exactly one signed 0.21 Windows amd64 archive is required' }
+        $stem = [IO.Path]::GetFileNameWithoutExtension($packages[0].FullName)
+        $allowed.Add("$stem.tgz",128MB)
+        $allowed.Add("$stem.inventory.json.p7",8MB)
+        $allowed.Add("$stem.cdx.json",16MB)
         $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         if ($archive.Entries.Count -ne $allowed.Count) { throw 'Exact media and helper entry count required' }
         foreach ($entry in $archive.Entries) {

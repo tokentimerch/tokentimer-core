@@ -169,12 +169,16 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   const lifetime = AbortSignal.any([lease, programCustody.signal]);
   lifetime.throwIfAborted();
   const runtime = await openNative({ binding, programs, programPaths: programCustody.programPaths,
-    assertProgramsHeld: programCustody.assertHeld, lossSource: permit.lossSource, signal: lifetime });
+    verifiedMedia: staged, assertProgramsHeld: programCustody.assertHeld, lossSource: permit.lossSource, signal: lifetime });
   assert.equal(typeof runtime.release, "function", "Native role lifetimes need an owned release operation");
   await using ownedRuntime = { [Symbol.asyncDispose]: () => runtime.release() };
   lifetime.throwIfAborted();
   assert.deepEqual(runtime.verifiedPrograms, programs, "Native roles must use the admitted programs");
   assert.deepEqual(runtime.programPaths, programCustody.programPaths, "Native roles must use the held staged paths");
+  const { installationPort } = runtime;
+  assert.equal(typeof installationPort?.readPublishedTree, "function", "Original native installation publication is required");
+  assert.equal(typeof installationPort.cleanupPublished, "function", "Verified original installed tree cleanup is required");
+  assert.equal(runtime.installationSupervisor, installationPort.installationSupervisor);
   const { launchCollector, launchWitness, launchScmController, interruptOriginalReader } = runtime;
   for (const launch of [launchCollector, launchWitness, launchScmController, interruptOriginalReader]) {
     assert.equal(typeof launch, "function", "Original native launch and loss operations are required");
@@ -198,7 +202,7 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   }
   await issuance.beforeInstall({ signal: lifetime });
   lifetime.throwIfAborted();
-  const artifact = name => path.join(mediaPaths.packageStage, PROTECTED_PACKAGE + name);
+  const artifact = name => path.join(mediaPaths.packageStage, (staged.archiveStem ?? PROTECTED_PACKAGE) + name);
   const args = ["-NoProfile", "-NonInteractive", "-File", path.join(__dirname, "install-store-calibration-agent.ps1"),
     "-Launcher", mediaPaths.launcherPath, "-Archive", artifact(".tgz"), "-Manifest", artifact(".inventory.json.p7"),
     "-Sbom", artifact(".cdx.json"), "-MediaSha256", binding.archiveSha256, "-LauncherSha256", permit.media.launcherSha256,
@@ -208,13 +212,27 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   await prepareStoreCalibrationWithOriginalSources({ ...runtime, relayOptions },
     { command: "pwsh.exe", args, binding, signal: lifetime });
   lifetime.throwIfAborted();
-  const calibration = await calibrateProtectedInstalledStoreService({
-    ...runtime, launchCollector: whileHeld(launchCollector), launchWitness: whileHeld(launchWitness),
-    launchScmController: whileHeld(launchScmController),
-    relayOptions: { ...relayOptions, signal: AbortSignal.any([relayOptions.signal, lifetime]) },
-    scmSignal: AbortSignal.any([runtime.scmSignal, lifetime]), lossSource: permit.lossSource,
-    verifyIssuanceDisabled: issuance.verifyIssuanceDisabled,
-  });
+  const published = installationPort.readPublishedTree();
+  let calibration;
+  try {
+    calibration = await calibrateProtectedInstalledStoreService({
+      ...runtime, launchCollector: whileHeld(launchCollector), launchWitness: whileHeld(launchWitness),
+      launchScmController: whileHeld(launchScmController),
+      installedApp: path.join(published.activePath, "app"), expectedServiceCommand: published.serviceCommand,
+      relayOptions: { ...relayOptions, signal: AbortSignal.any([relayOptions.signal, lifetime]) },
+      scmSignal: AbortSignal.any([runtime.scmSignal, lifetime]), lossSource: permit.lossSource,
+      verifyIssuanceDisabled: issuance.verifyIssuanceDisabled,
+    });
+  } catch (failure) {
+    if (failure.originalStoreRegistrationRemoved === true) {
+      try { await installationPort.cleanupPublished({ signal: lifetime }); }
+      catch (cleanup) { throw new AggregateError([failure, cleanup], "Failed calibration did not restore the original Store tree"); }
+    }
+    throw failure;
+  }
+  // The successful calibration has already reopened retained drainage and
+  // the original SCM actor has retired its stopped service.
+  await installationPort.cleanupPublished({ signal: lifetime });
   lifetime.throwIfAborted();
   return transfer ? { calibration, calibrationApproval: transfer.approval }
     : { calibration, admissionSha256: sha256(Buffer.from(admission.receiptBase64, "base64")) };

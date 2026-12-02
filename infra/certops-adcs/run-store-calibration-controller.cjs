@@ -9,6 +9,11 @@ const { createRequire } = require("node:module");
 const { createStoreCalibrationIssuanceSource } = require("./store-calibration-issuance-check.cjs");
 const { ADDRESS, PORT, createStoreCalibrationIssuanceHttpsServer } = require("./store-calibration-issuance-https.cjs");
 const { normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
+const { createStoreCutCustodyHttpsServer } = require("./store-cut-custody-https.cjs");
+const { openStoreCalibrationRetainedFiles } = require("./store-calibration-retained-files.cjs");
+
+const CUSTODY_PORT = 3444;
+const hash = raw => createHash("sha256").update(raw).digest("hex");
 
 function readRoleFile(filename, limit) {
   const expected = path.resolve(filename);
@@ -24,13 +29,27 @@ async function main([filename]) {
   assert.ok(path.isAbsolute(filename));
   const config = JSON.parse(readRoleFile(filename, 16384));
   const binding = normalizeBinding(config.binding);
+  const roleDirectory = path.dirname(filename);
+  const nativeBytes = readRoleFile(path.join(roleDirectory, "native-role.json"), 65536);
+  assert.equal(hash(nativeBytes), config.nativeRoleSha256);
+  const nativeRole = JSON.parse(nativeBytes);
+  assert.equal(nativeRole.schema, "certops-adcs-store-native-role-v1");
+  assert.deepEqual(nativeRole.binding, binding);
+  const { custody, readerPublicKeys, reviewerPublicKey } = nativeRole;
   const remaining = binding.expiresUnixMs - Date.now();
   assert.ok(remaining > 0 && remaining <= 4 * 60 * 60 * 1000);
-  const privateKey = createPrivateKey(readRoleFile(path.join(path.dirname(filename), "issuance-ed25519.pem"), 4096));
+  const privateKey = createPrivateKey(readRoleFile(path.join(roleDirectory, "issuance-ed25519.pem"), 4096));
   assert.equal(privateKey.asymmetricKeyType, "ed25519");
   const spki = createPublicKey(privateKey).export({ format: "der", type: "spki" });
-  assert.equal(createHash("sha256").update(spki).digest("hex"), config.issuanceSignerSpkiSha256);
+  assert.equal(hash(spki), config.issuanceSignerSpkiSha256);
   const tls = { key: readRoleFile("/etc/ttqualification/api.key", 16384), cert: fs.readFileSync("/etc/ttqualification/api.pem") };
+  const custodyKey = createPrivateKey(readRoleFile(path.join(roleDirectory, "custody-ed25519.pem"), 4096));
+  assert.equal(custodyKey.asymmetricKeyType, "ed25519");
+  assert.equal(hash(createPublicKey(custodyKey).export({ format: "der", type: "spki" })), custody.signerSpkiSha256);
+  assert.notEqual(custody.signerSpkiSha256, config.issuanceSignerSpkiSha256);
+  const signReadback = bytes => sign(null, bytes, custodyKey);
+  const storage = await openStoreCalibrationRetainedFiles({ directory: "/run/store-evidence",
+    binding, storeId: custody.signerSpkiSha256, signReadback });
   const { Pool } = createRequire(path.resolve(__dirname, "../../apps/api/package.json"))("pg");
   assert.equal(process.env.DB_HOST, "127.0.0.1");
   assert.equal(process.env.DB_PORT, "5432");
@@ -43,18 +62,31 @@ async function main([filename]) {
   const stop = new AbortController();
   const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(remaining)]);
   for (const event of ["SIGTERM", "SIGINT"]) process.once(event, () => stop.abort());
+  let durable;
   try {
     const readEvidence = createStoreCalibrationIssuanceSource({ binding, workspaceId: config.workspaceId,
       databaseSha256: config.databaseSha256, readOnlyPool: pool, signEvidence: bytes => sign(null, bytes, privateKey) });
     const server = createStoreCalibrationIssuanceHttpsServer({ tls, nonce: config.nonce, signal, readEvidence });
-    const closed = once(server, "close");
-    void closed.catch(() => {});
+    durable = createStoreCutCustodyHttpsServer({ binding, signal,
+      tlsIdentity: { ...tls, ca: readRoleFile(path.join(roleDirectory, "custody-relay-ca.pem"), 16384) },
+      approvedRelayLeafSha256: custody.relayLeafSha256, publicKey: custody.publicKey,
+      approvedSignerSha256: custody.signerSpkiSha256, reviewerPublicKey,
+      readers: Object.fromEntries(Object.entries(readerPublicKeys).map(([source, key]) => [source, { key }])),
+      retainedStore: storage.cuts, calibrationStorage: storage, signReadback });
     signal.addEventListener("abort", () => { server.close(); server.closeAllConnections(); }, { once: true });
+    const closed = [once(server, "close"), once(durable.server, "close")];
+    for (const pending of closed) void pending.catch(() => {});
+    const listening = [once(server, "listening"), once(durable.server, "listening")];
     server.listen(PORT, ADDRESS);
-    await once(server, "listening");
+    durable.server.listen(CUSTODY_PORT, ADDRESS);
+    await Promise.all(listening);
     process.stdout.write("CERTOPS_STORE_ISSUANCE_SOURCE_READY\n");
-    await closed;
-  } finally { await pool.end(); }
+    await Promise.race(closed);
+  } finally {
+    stop.abort();
+    durable?.close();
+    await pool.end();
+  }
 }
 
 if (require.main === module) {

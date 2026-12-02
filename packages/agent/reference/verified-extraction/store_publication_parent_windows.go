@@ -35,10 +35,10 @@ type StorePublicationMedia struct {
 // StorePublicationParentResult carries a prepared or restored native frame
 // only after the corresponding independent checks and original process exit.
 type StorePublicationParentResult struct {
-	LauncherPID int
-	Prepared    *StorePublicationFrame
-	Restored    *StorePublicationFrame
-	Tree        *StorePublicationTreeReference
+	LauncherPID int                            `json:"launcherPid"`
+	Prepared    *StorePublicationFrame         `json:"prepared,omitempty"`
+	Restored    *StorePublicationFrame         `json:"restored,omitempty"`
+	Tree        *StorePublicationTreeReference `json:"tree,omitempty"`
 }
 
 // SuperviseStorePublication runs the separately signed qualification launcher.
@@ -224,6 +224,7 @@ func parseStorePublicationParentFrame(raw []byte, archive, run string) (StorePub
 		(frame.Type != "prepared" && frame.Type != "restored") ||
 		frame.ArchiveSHA256 != archive || frame.ObservationRunID != run ||
 		!stageNamePattern.MatchString("TokenTimer-Staging-"+frame.Transaction) ||
+		!stageNamePattern.MatchString(frame.ScratchStageName) ||
 		!digest.MatchString(frame.ConfigSHA256) || !digest.MatchString(frame.PreviousSCMSHA256) {
 		return StorePublicationFrame{}, errors.New("unexpected or unrelated Store publication frame")
 	}

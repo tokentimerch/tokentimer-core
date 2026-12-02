@@ -88,7 +88,7 @@ function armStoreScmController({ binding, expectedServiceCommand, preparedOrigin
       }
       const { type: ignored, error, ...result } = response;
       if (error) throw new Error(error);
-      if (type === "release" || type === "retire") releaseIssued = true;
+      if (type === "release" || type === "retire" || type === "retire-after-failure") releaseIssued = true;
       return result;
     });
     queue = operation.catch(() => {});
@@ -134,6 +134,11 @@ function armStoreScmController({ binding, expectedServiceCommand, preparedOrigin
       assert.deepEqual(await send(retireHost ? "retire" : "release", lifetime, retireHost), {});
       assert.deepEqual(await beforeAbort(lifetime, () => exited.promise), { code: 0, signal: null });
     },
+    async retireAfterFailure() {
+      await ready;
+      assert.deepEqual(await send("retire-after-failure", lifetime), {});
+      assert.deepEqual(await beforeAbort(lifetime, () => exited.promise), { code: 0, signal: null });
+    },
   });
 }
 
@@ -159,12 +164,17 @@ async function calibrateProtectedInstalledStoreService({
   try {
     // Only a completed calibration has persisted and independently reopened
     // the original drainage before the service registration is removed.
-    await scm.release(result?.originalHost);
+    if (failure) await scm.retireAfterFailure();
+    else await scm.release(result.originalHost);
   } catch (releaseError) {
     throw new AggregateError(failure ? [failure, releaseError] : [releaseError],
       "Original Store SCM controller could not verify release");
   }
-  if (failure) throw failure;
+  if (failure) {
+    const retired = new Error("Store calibration failed and original SCM registration was removed", { cause: failure });
+    retired.originalStoreRegistrationRemoved = true;
+    throw retired;
+  }
   return result;
 }
 

@@ -333,6 +333,19 @@ func (c *StoreScmControl) RetireAfterCalibration(ctx context.Context, expected S
 	if c.host == 0 || c.original != expected {
 		return false, fmt.Errorf("Store retirement requires the original observed host")
 	}
+	return c.removeOwnedStoppedRegistration(ctx)
+}
+
+// The failure path may stop the original service. The caller keeps the
+// calibration failed even when this compensation restores the reserved name.
+func (c *StoreScmControl) RetireAfterFailure(ctx context.Context) (bool, error) {
+	if err := c.RestoreAfterFailure(ctx, nil); err != nil {
+		return false, err
+	}
+	return c.removeOwnedStoppedRegistration(ctx)
+}
+
+func (c *StoreScmControl) removeOwnedStoppedRegistration(ctx context.Context) (bool, error) {
 	if err := c.RequireDisabledAndStopped(); err != nil {
 		return false, err
 	}

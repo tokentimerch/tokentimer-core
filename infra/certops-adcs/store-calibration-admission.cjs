@@ -162,17 +162,20 @@ function verifyControlledCalibrationRequest(permit, binding) {
 
 // The salt and controller coordinates belong to the private member handoff.
 function storeCalibrationControllerBindingSha256(binding) {
-  exact(binding, ["apiOrigin", "workspaceId", "nonce", "databaseSha256", "issuanceSignerSpkiSha256"]);
-  const { apiOrigin, workspaceId, nonce, databaseSha256, issuanceSignerSpkiSha256 } = binding;
+  const hasNativeRoles = Object.hasOwn(binding, "nativeRoleSha256");
+  exact(binding, ["apiOrigin", "workspaceId", "nonce", "databaseSha256", "issuanceSignerSpkiSha256",
+    ...(hasNativeRoles ? ["nativeRoleSha256"] : [])]);
+  const { apiOrigin, workspaceId, nonce, databaseSha256, issuanceSignerSpkiSha256, nativeRoleSha256 } = binding;
   assert.match(workspaceId, GUID);
   assert.match(nonce, DIGEST);
   assert.match(databaseSha256, DIGEST);
   assert.match(issuanceSignerSpkiSha256, DIGEST);
+  if (hasNativeRoles) assert.match(nativeRoleSha256, DIGEST);
   const origin = new URL(apiOrigin);
   assert.equal(origin.protocol, "https:");
   assert.equal(apiOrigin, origin.origin, "The calibration requires the approved bare HTTPS controller origin");
   return sha256(JSON.stringify({ schema: "certops-adcs-store-calibration-controller-binding-v1",
-    apiOrigin, workspaceId, nonce, databaseSha256, issuanceSignerSpkiSha256 }));
+    apiOrigin, workspaceId, nonce, databaseSha256, issuanceSignerSpkiSha256, ...(hasNativeRoles && { nativeRoleSha256 }) }));
 }
 
 function verifyStoreCalibrationControllerBinding(permit, binding) {

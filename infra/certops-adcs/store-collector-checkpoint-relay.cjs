@@ -24,14 +24,14 @@ function writeFrame(input, data) {
   });
 }
 
-async function* readStoreCollectorFrames(output) {
+async function* readStoreCollectorFrames(output, limit = MAX_FRAME_BYTES) {
   let remaining = Buffer.alloc(0);
   for await (const chunk of output) {
     assert.ok(Buffer.isBuffer(chunk));
     let start = 0;
     for (let end = chunk.indexOf(10); end >= 0; end = chunk.indexOf(10, start)) {
       const length = remaining.length + end - start;
-      assert.ok(length > 0 && length < MAX_FRAME_BYTES, "Collector relay frame exceeds its bound");
+      assert.ok(length > 0 && length < limit, "Collector relay frame exceeds its bound");
       const bytes = Buffer.concat([remaining, chunk.subarray(start, end)], length);
       remaining = Buffer.alloc(0);
       start = end + 1;
@@ -39,7 +39,7 @@ async function* readStoreCollectorFrames(output) {
       yield JSON.parse(json);
     }
     const length = remaining.length + chunk.length - start;
-    assert.ok(length < MAX_FRAME_BYTES, "Collector relay frame exceeds its bound");
+    assert.ok(length < limit, "Collector relay frame exceeds its bound");
     remaining = Buffer.concat([remaining, chunk.subarray(start)], length);
   }
   assert.ok(remaining.length === 0, "Native collector closed before a complete frame");

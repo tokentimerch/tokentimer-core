@@ -22,7 +22,7 @@ import (
 func parentFixtureFrame() StorePublicationFrame {
 	return StorePublicationFrame{Type: "prepared", Transaction: strings.Repeat("a", 32), ArchiveSHA256: strings.Repeat("b", 64),
 		ObservationRunID: strings.Repeat("c", 32), RootIdentity: "12:3456", ConfigSHA256: strings.Repeat("d", 64),
-		PreviousSCMSHA256: strings.Repeat("e", 64)}
+		PreviousSCMSHA256: strings.Repeat("e", 64), ScratchStageName: "TokenTimer-Staging-" + strings.Repeat("f", 32)}
 }
 
 // This subprocess exercises real inherited pipe ownership. Its prepared and

@@ -9,14 +9,18 @@ const { beforeAbort, checkpointHost, normalizeBinding, MAX_RETAINED_BYTES } =
   require("./store-collector-checkpoint-relay.cjs");
 const { createStoreCutCustodyClient, createStoreCutCustodyRoutes } = require("./store-collector-cut-custody.cjs");
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
+const { FINAL_WRITE, FINAL_READ, FINAL_LIMIT, createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention } =
+  require("./store-calibration-retention.cjs");
 
 const WRITE = "/v1/store-cut/write";
 const REOPEN = "/v1/store-cut/reopen";
+const ARM = "/v1/store-cut/arm";
 const SCOPE = "certops-adcs-store-cut-transport-v1";
 const SOURCES = ["ca", "cng", "etw", "security"];
 const SHA = /^[a-f0-9]{64}$/;
 const ID = /^[a-f0-9]{32}$/;
 const MAX_WIRE = Math.ceil(MAX_RETAINED_BYTES / 3) * 4 + 8192;
+const MAX_CALIBRATION_WIRE = Math.ceil(FINAL_LIMIT / 3) * 4 + 8192;
 const BUDGET_MS = 320;
 const wire = value => Buffer.from(JSON.stringify(value));
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -58,9 +62,9 @@ function openLease(binding, signal) {
   const stop = new AbortController();
   const lifetime = AbortSignal.any([signal, AbortSignal.timeout(remaining), stop.signal]);
   const leaseEnd = performance.now() + remaining;
-  return { binding, lifetime, stop, deadline(attempt) {
-    const deadline = Math.min(leaseEnd, performance.now() + BUDGET_MS);
-    const active = AbortSignal.any([lifetime, attempt, AbortSignal.timeout(BUDGET_MS)]);
+  return { binding, lifetime, stop, deadline(attempt, budget = BUDGET_MS) {
+    const deadline = Math.min(leaseEnd, performance.now() + budget);
+    const active = AbortSignal.any([lifetime, attempt, AbortSignal.timeout(budget)]);
     return { active, current() {
       active.throwIfAborted();
       assert.ok(performance.now() < deadline && Date.now() < binding.expiresUnixMs, "Store custody challenge expired");
@@ -78,14 +82,14 @@ function tlsOptions(identity) {
   return { ca, cert, key, minVersion: "TLSv1.3", rejectUnauthorized: true };
 }
 
-async function readJson(message) {
+async function readJson(message, limit = MAX_WIRE) {
   const { headers } = message;
   assert.equal(headers["content-type"], "application/json");
   assert.equal(headers["content-encoding"], undefined);
   assert.equal(headers["transfer-encoding"], undefined);
   assert.match(headers["content-length"] ?? "", /^[1-9][0-9]{0,6}$/);
   const length = Number(headers["content-length"]);
-  assert.ok(length <= MAX_WIRE, "Off-host custody frame exceeds its byte bound");
+  assert.ok(length <= limit, "Off-host custody frame exceeds its byte bound");
   let received = 0;
   const chunks = [];
   for await (const chunk of message) {
@@ -100,7 +104,7 @@ async function readJson(message) {
 // The custody process holds its private signer and the original append/reopen
 // store. The caller owns the listener and selects its protected bind address.
 function createStoreCutCustodyHttpsServer({ binding, signal, tlsIdentity, approvedRelayLeafSha256, publicKey,
-  approvedSignerSha256, reviewerPublicKey, readers, retainedStore, signReadback }) {
+  approvedSignerSha256, reviewerPublicKey, readers, retainedStore, signReadback, calibrationStorage }) {
   const lease = openLease(binding, signal);
   binding = lease.binding;
   assert.match(approvedRelayLeafSha256, SHA);
@@ -109,21 +113,42 @@ function createStoreCutCustodyHttpsServer({ binding, signal, tlsIdentity, approv
   const key = signatureKey(publicKey, approvedSignerSha256, [reviewerPublicKey, ...roleKeys]);
   assert.equal(new Set([reviewerPublicKey, ...roleKeys].map(pem => fingerprint(readReviewKey(pem)))).size, 5,
     "The runtime reviewer and native readers must have distinct keys");
-  const states = Object.fromEntries(SOURCES.map(source => {
-    const { lifetimeId, baselineSha256, key: pem } = readers[source];
-    assert.match(lifetimeId, ID);
-    assert.match(baselineSha256, SHA);
-    return [source, { lifetimeId, previousSha256: baselineSha256, pem, sequence: 0, outstanding: false }];
-  }));
-  for (const field of ["lifetimeId", "previousSha256"]) {
-    assert.equal(new Set(Object.values(states).map(state => state[field])).size, SOURCES.length,
-      "Original readers require distinct lifetimes and baselines");
+  function armReaders(cursors) {
+    fields(cursors, SOURCES);
+    const states = Object.fromEntries(SOURCES.map(source => {
+      const { lifetimeId, baselineSha256 } = cursors[source];
+      assert.match(lifetimeId, ID);
+      assert.match(baselineSha256, SHA);
+      return [source, { lifetimeId, previousSha256: baselineSha256, pem: readers[source].key, sequence: 0, outstanding: false }];
+    }));
+    for (const field of ["lifetimeId", "previousSha256"]) {
+      assert.equal(new Set(Object.values(states).map(state => state[field])).size, SOURCES.length,
+        "Original readers require distinct lifetimes and baselines");
+    }
+    return states;
   }
+  let states = calibrationStorage ? undefined : armReaders(readers);
   const routes = createStoreCutCustodyRoutes({ binding, retainedStore, publicKey, signReadback });
   const pending = new Map();
   let originalHost;
+  let cutFailed = false;
+  const auxiliary = calibrationStorage && createStoreCalibrationRetentionRoutes({ binding, storage: calibrationStorage,
+    key, storeId: approvedSignerSha256, signReadback, readOriginalHost() {
+      assert.ok(states && Object.values(states).every(state => state.sequence > 0),
+        "Terminal proof requires a prior verified checkpoint from every original reader");
+      return originalHost;
+    } });
 
   async function move(route, body, active) {
+    if (auxiliary && Object.hasOwn(auxiliary, route)) return auxiliary[route](body, active);
+    assert.equal(cutFailed, false, "Original checkpoint custody failed");
+    if (route === ARM) {
+      assert.equal(states, undefined, "Original cut lifetimes are already armed");
+      for (const source of SOURCES) fields(body[source], ["baselineSha256", "lifetimeId"]);
+      states = armReaders(body);
+      return { reply: {}, host: null };
+    }
+    assert.ok(states, "Original checkpoint custody has not armed");
     if (route === WRITE) {
       fields(body, ["bytes"]);
       const bytes = rawCut(body.bytes);
@@ -170,8 +195,10 @@ function createStoreCutCustodyHttpsServer({ binding, signal, tlsIdentity, approv
 
   const server = https.createServer({ ...tlsOptions(tlsIdentity), requestCert: true }, async (request, response) => {
     const peer = request.socket.getPeerCertificate().raw;
+    const extraRoute = auxiliary && Object.hasOwn(auxiliary, request.url);
+    const arm = Boolean(auxiliary && request.url === ARM);
     if (!request.socket.authorized || !Buffer.isBuffer(peer) || hash(peer) !== approvedRelayLeafSha256 ||
-        request.method !== "POST" || !Object.hasOwn(routes, request.url) || lease.lifetime.aborted) {
+        request.method !== "POST" || (!Object.hasOwn(routes, request.url) && !extraRoute && !arm) || lease.lifetime.aborted) {
       request.destroy();
       return;
     }
@@ -179,9 +206,11 @@ function createStoreCutCustodyHttpsServer({ binding, signal, tlsIdentity, approv
     response.once("close", () => {
       if (!response.writableFinished) connection.abort(new Error("Original custody connection closed"));
     });
-    const { active, current } = lease.deadline(connection.signal);
+    const final = request.url === FINAL_WRITE || request.url === FINAL_READ;
+    const { active, current } = lease.deadline(connection.signal, final ? 10000 : BUDGET_MS);
+    const limit = extraRoute ? MAX_CALIBRATION_WIRE : MAX_WIRE;
     try {
-      const packet = await beforeAbort(active, () => readJson(request));
+      const packet = await beforeAbort(active, () => readJson(request, limit));
       current();
       fields(packet, ["body", "nonce"]);
       assert.match(packet.nonce, SHA);
@@ -193,11 +222,15 @@ function createStoreCutCustodyHttpsServer({ binding, signal, tlsIdentity, approv
       assert.ok(Buffer.isBuffer(signature) && signature.length === 64 && verify(null, receipt, key, signature),
         "Independent custody signer changed");
       const envelope = wire({ reply, receiptBase64: receipt.toString("base64"), signatureBase64: signature.toString("base64") });
-      assert.ok(envelope.length <= MAX_WIRE);
+      assert.ok(envelope.length <= limit);
       response.writeHead(200, { "content-type": "application/json", "content-length": envelope.length, "cache-control": "no-store" });
       response.end(envelope);
     } catch (error) {
-      lease.stop.abort(error);
+      if (!auxiliary) lease.stop.abort(error);
+      else if (!extraRoute) {
+        cutFailed = true;
+        pending.clear();
+      }
       request.destroy();
       response.destroy();
     }
@@ -210,10 +243,10 @@ function createStoreCutCustodyHttpsServer({ binding, signal, tlsIdentity, approv
   return Object.freeze({ server, signal: lease.lifetime, close: () => lease.stop.abort(new Error("Original custody server closed")) });
 }
 
-function send(endpoint, route, packet, options, signal) {
+function send(endpoint, route, packet, options, signal, limit) {
   return new Promise((resolve, reject) => {
     const body = wire(packet);
-    assert.ok(body.length <= MAX_WIRE, "Off-host custody frame exceeds its byte bound");
+    assert.ok(body.length <= limit, "Off-host custody frame exceeds its byte bound");
     const request = https.request(new URL(route, endpoint), {
       ...options, method: "POST", agent: false, signal,
       headers: { "content-type": "application/json", "content-length": body.length },
@@ -223,7 +256,7 @@ function send(endpoint, route, packet, options, signal) {
         reject(new Error("Off-host custody refused the bounded request"));
         return;
       }
-      readJson(response).then(resolve, reject);
+      readJson(response, limit).then(resolve, reject);
     });
     request.once("error", reject);
     request.end(body);
@@ -233,25 +266,42 @@ function send(endpoint, route, packet, options, signal) {
 // This returns the stock relay custody interface with an owned lifetime. It
 // never loads a custody private key or retries a cut on another peer.
 function openStoreCutCustodyHttpsClient({ binding, signal, origin, tlsIdentity, approvedCustodyLeafSha256,
-  publicKey, approvedSignerSha256, reviewerPublicKey, readerPublicKeys }) {
+  publicKey, approvedSignerSha256, reviewerPublicKey, readerPublicKeys, calibration = false }) {
   const lease = openLease(binding, signal);
   binding = lease.binding;
   const endpoint = new URL(origin);
   assert.ok(endpoint.protocol === "https:" && endpoint.origin === origin, "Exact protected HTTPS custody origin required");
   assert.match(approvedCustodyLeafSha256, SHA);
   assert.ok(Array.isArray(readerPublicKeys) && readerPublicKeys.length === SOURCES.length, "Original native reader keys required");
-  signatureKey(publicKey, approvedSignerSha256, [reviewerPublicKey, ...readerPublicKeys]);
+  const key = signatureKey(publicKey, approvedSignerSha256, [reviewerPublicKey, ...readerPublicKeys]);
   const options = { ...tlsOptions(tlsIdentity), checkServerIdentity(hostname, certificate) {
     const error = tls.checkServerIdentity(hostname, certificate);
     if (error) return error;
     if (hash(certificate.raw) !== approvedCustodyLeafSha256) return new Error("Custody TLS peer differs from the reviewed pin");
   } };
   const pending = new Map();
-  addAbortListener(lease.lifetime, () => pending.clear());
+  const cutStop = new AbortController();
+  const cutLifetime = AbortSignal.any([lease.lifetime, cutStop.signal]);
+  addAbortListener(cutLifetime, () => pending.clear());
+  async function postRequest(route, body, host, attempt, isExtra = false) {
+    const final = route === FINAL_WRITE || route === FINAL_READ;
+    const { active, current } = lease.deadline(attempt, final ? 10000 : BUDGET_MS);
+    current();
+    const nonce = randomBytes(32).toString("hex");
+    const envelope = await beforeAbort(active, () => send(endpoint, route, { nonce, body }, options, active,
+      isExtra ? MAX_CALIBRATION_WIRE : MAX_WIRE));
+    current();
+    fields(envelope, ["receiptBase64", "reply", "signatureBase64"]);
+    const { reply, receiptBase64, signatureBase64 } = envelope;
+    assert.deepEqual(readSignedReview({ receiptBase64, signatureBase64, publicKey }),
+      transportClaim(binding, route, nonce, body, reply, host), "Off-host custody response is not bound to the fresh challenge");
+    return reply;
+  }
+
   const custody = createStoreCutCustodyClient({ publicKey, async post(route, body, { signal: attempt }) {
     try {
-      const { active, current } = lease.deadline(attempt);
-      current();
+      attempt = AbortSignal.any([attempt, cutLifetime]);
+      attempt.throwIfAborted();
       let written;
       if (route === WRITE) {
         assert.ok(pending.size < SOURCES.length, "Too many outstanding Store cuts");
@@ -263,13 +313,7 @@ function openStoreCutCustodyHttpsClient({ binding, signal, origin, tlsIdentity, 
         assert.ok(written, "Reopen requires an outstanding original cut");
         pending.delete(body.receiptId);
       }
-      const nonce = randomBytes(32).toString("hex");
-      const envelope = await beforeAbort(active, () => send(endpoint, route, { nonce, body }, options, active));
-      current();
-      fields(envelope, ["receiptBase64", "reply", "signatureBase64"]);
-      const { reply, receiptBase64, signatureBase64 } = envelope;
-      assert.deepEqual(readSignedReview({ receiptBase64, signatureBase64, publicKey }),
-        transportClaim(binding, route, nonce, body, reply, written.host), "Off-host custody response is not bound to the fresh challenge");
+      const reply = await postRequest(route, body, written.host, attempt);
       if (route === WRITE) {
         assert.match(reply.receiptId, SHA);
         assert.ok(!pending.has(reply.receiptId), "Remote custody receipt ID was reused");
@@ -277,14 +321,30 @@ function openStoreCutCustodyHttpsClient({ binding, signal, origin, tlsIdentity, 
       } else {
         assert.equal(hash(rawCut(reply.bytes)), written.retainedSha256, "Off-host readback differs from the written original cut");
       }
-      current();
       return reply;
     } catch (error) {
-      lease.stop.abort(error);
+      (calibration ? cutStop : lease.stop).abort(error);
       throw error;
     }
   } });
-  return Object.freeze({ ...custody, signal: lease.lifetime, close: () => lease.stop.abort(new Error("Original custody client closed")) });
+  const base = { ...custody, signal: cutLifetime, close: () => lease.stop.abort(new Error("Original custody client closed")) };
+  if (!calibration) return Object.freeze(base);
+  const extra = openStoreCalibrationRetention({ binding, publicKey, key, storeId: approvedSignerSha256,
+    post: (route, body, host, signal) => postRequest(route, body, host, signal, true) });
+  return Object.freeze({ ...base, ...extra, async armReaders(readers, { signal: attempt }) {
+    try {
+      fields(readers, SOURCES);
+      const cursors = Object.fromEntries(SOURCES.map((source, index) => {
+        const { lifetimeId, baselineSha256, key } = readers[source];
+        assert.equal(readReviewKey(key).equals(readReviewKey(readerPublicKeys[index])), true);
+        return [source, { lifetimeId, baselineSha256 }];
+      }));
+      assert.deepEqual(await postRequest(ARM, cursors, null, AbortSignal.any([attempt, cutLifetime])), {});
+    } catch (error) {
+      cutStop.abort(error);
+      throw error;
+    }
+  } });
 }
 
 module.exports = { createStoreCutCustodyHttpsServer, openStoreCutCustodyHttpsClient };

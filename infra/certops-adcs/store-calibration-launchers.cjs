@@ -12,7 +12,10 @@ const LAUNCHES = {
   processWitness: "processWitness",
   scmController: "scmController",
   cngProbe: "scmController",
+  securityProbe: "scmController",
+  installation: "scmController",
 };
+const SCOPED_WIRES = { cngProbe: "--cng-probe-wire", securityProbe: "--cng-probe-wire", installation: "--store-installation-wire" };
 
 function openStoreCalibrationLaunchers({ binding, programPaths, assertProgramsHeld, signal }) {
   assert.equal(process.platform, "win32");
@@ -47,10 +50,10 @@ function openStoreCalibrationLaunchers({ binding, programPaths, assertProgramsHe
     checkActive();
     assert.equal(children.has(role), false, "The original Store process was already launched");
     const exe = paths[LAUNCHES[role]];
-    const cngProbe = role === "cngProbe";
-    if (cngProbe) assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
-    const child = spawn(exe, cngProbe ? ["--cng-probe-wire"] : [], {
-      cwd: path.win32.dirname(exe), env: cngProbe ? { ...env, CERTOPS_ADCS_DISPOSABLE_LAB: "1" } : env,
+    const wire = SCOPED_WIRES[role];
+    if (wire) assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
+    const child = spawn(exe, wire ? [wire] : [], {
+      cwd: path.win32.dirname(exe), env: wire ? { ...env, CERTOPS_ADCS_DISPOSABLE_LAB: "1" } : env,
       shell: false, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
     });
     const closed = Promise.withResolvers();
@@ -88,7 +91,11 @@ function openStoreCalibrationLaunchers({ binding, programPaths, assertProgramsHe
     launchWitness: () => launch("installedMediaWitness"),
     launchProcessWitness: () => launch("processWitness"),
     launchScmController: () => launch("scmController"),
-    launchCngProbe: () => launch("cngProbe"),
+    launchCngProbe(source = "cng") {
+      assert.ok(source === "cng" || source === "security");
+      return launch(source === "cng" ? "cngProbe" : "securityProbe");
+    },
+    launchInstallation: () => launch("installation"),
     release,
   });
 }

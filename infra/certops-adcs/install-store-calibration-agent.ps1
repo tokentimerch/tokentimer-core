@@ -1,5 +1,5 @@
 # Private member step called after the signed transfer and local member admission.
-# The stock launcher verifies the CMS and prepares the Windows service disabled.
+# Hold the four original media handles while the separate native owner runs.
 param(
     [Parameter(Mandatory)][string]$Launcher,
     [Parameter(Mandatory)][string]$Archive,
@@ -33,6 +33,9 @@ if (-not $hostInfo.PartOfDomain -or $hostInfo.Domain -ine 'lab.certops.test' -or
     $null -ne (Get-CimInstance Win32_Service -Filter "Name='TokenTimerAgent'")) {
     throw 'A fresh Windows Server 2022 member without IIS or the agent is required'
 }
+if (-not (Test-ComputerSecureChannel)) { throw 'Domain trust unavailable' }
+$null = & (Join-Path $env:SystemRoot 'System32/certutil.exe') -config 'tt-ca.lab.certops.test\TTQualificationRoot' -ping 2>&1
+if ($LASTEXITCODE -ne 0) { throw 'CA RPC ping failed for the caller identity' }
 
 . (Join-Path $PSScriptRoot 'store-calibration-file-guard.ps1')
 $held = [Collections.Generic.List[IDisposable]]::new()
@@ -43,9 +46,9 @@ try {
     $held.Add((Open-VerifiedStoreCalibrationFile $Sbom $SbomSha256))
     Confirm-StoreCalibrationPublisher $Launcher $PublisherLeafSha256
     if ($expiry -le [DateTimeOffset]::UtcNow) { throw 'The installation lease elapsed' }
-    & $Launcher -manifest $Manifest -archive $Archive -sbom $Sbom -- --api-url $ApiOrigin --workspace-id "$WorkspaceId" --prepare-for-observation $ObservationRunId | Out-Null
-    if ($LASTEXITCODE) { throw 'The official launcher refused the protected preparation' }
-    & (Join-Path $PSScriptRoot 'store-member-readiness.ps1') -PreparedObservationRunId $ObservationRunId
+    [Console]::WriteLine('{"type":"held"}')
+    [Console]::Out.Flush()
+    if ($null -ne [Console]::ReadLine()) { throw 'Unexpected input during Store installation media custody' }
 } finally {
     foreach ($stream in $held) { $stream.Dispose() }
 }

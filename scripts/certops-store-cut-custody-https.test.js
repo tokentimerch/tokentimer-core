@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { createHash, generateKeyPairSync, sign, X509Certificate } = require("node:crypto");
 const { once } = require("node:events");
-const { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = require("node:fs");
+const { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = require("node:fs");
 const https = require("node:https");
 const { tmpdir } = require("node:os");
 const { dirname, join } = require("node:path");
@@ -13,6 +13,7 @@ const { createStoreCutCustodyHttpsServer, openStoreCutCustodyHttpsClient } =
   require("../infra/certops-adcs/store-cut-custody-https.cjs");
 const { createStoreCollectorCheckpointRelay } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 const { readSignedReview } = require("../infra/certops-adcs/store-native-proof-review.cjs");
+const { openStoreCalibrationRetainedFiles } = require("../infra/certops-adcs/store-calibration-retained-files.cjs");
 
 const sources = ["ca", "cng", "etw", "security"];
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -173,6 +174,50 @@ test("rejects a wrong custody TLS leaf and a different CA-valid relay leaf befor
     assert.equal(kit.custody.signal.aborted, true);
   }
 });
+
+test("durable calibration custody reopens separate native and terminal bytes after checkpoint failure",
+  { skip: process.platform !== "linux" }, async t => {
+    const binding = newLease();
+    const owner = new AbortController();
+    const directory = mkdtempSync(join(realpathSync.native(tmpdir()), "tt-calibration-evidence-"));
+    chmodSync(directory, 0o700);
+    t.after(() => {
+      assert.equal(dirname(realpathSync.native(directory)), realpathSync.native(tmpdir()));
+      rmSync(directory, { recursive: true });
+    });
+    const signReadback = bytes => sign(null, bytes, authority.privateKey);
+    const storage = await openStoreCalibrationRetainedFiles({ directory, binding, storeId: spki(authority), signReadback });
+    const hosted = createStoreCutCustodyHttpsServer({ binding, signal: owner.signal, tlsIdentity: certificates.server,
+      approvedRelayLeafSha256: leaf(certificates.relay.cert), ...common(), readers, retainedStore: storage.cuts,
+      calibrationStorage: storage, signReadback });
+    const origin = await listen(t, hosted.server);
+    const custody = openStoreCutCustodyHttpsClient({ binding, signal: owner.signal, origin, tlsIdentity: certificates.relay,
+      approvedCustodyLeafSha256: leaf(certificates.server.cert), ...common(), calibration: true });
+    t.after(() => { custody.close(); hosted.close(); });
+    const options = { signal: owner.signal };
+    const native = Buffer.from("exact startup bytes fixture");
+    const retained = await custody.native.writeAndFlush({ bytes: native, contentSha256: hash(native), ...options });
+    const reopened = await custody.native.readBack({ receiptId: retained.receiptId, nonce: hash("fresh challenge"),
+      maxBytes: 1024, ...options });
+    assert.deepEqual(reopened.bytes, native);
+    await custody.armReaders(readers, options);
+    for (const source of sources) {
+      const bytes = cut(binding, source);
+      const id = await custody.writeAndFlush(bytes, options);
+      assert.deepEqual((await custody.readBack(id, options)).bytes, bytes);
+    }
+    await assert.rejects(custody.writeAndFlush(cut(binding, "security"), options));
+    assert.equal(custody.signal.aborted, true);
+    assert.equal(hosted.signal.aborted, false);
+    const proof = wire({ schema: "certops-adcs-store-original-process-drainage-v1",
+      candidateArchiveSha256: binding.archiveSha256, captureId: binding.captureId, observationRunId: binding.observationRunId,
+      interruptionFileTime: "01dc8845047bc010", handles: { host }, etw: "terminal fixture" });
+    const id = await custody.retention.writeAndFlush(proof, options);
+    assert.notEqual(id, retained.receiptId);
+    assert.deepEqual(readFileSync(join(directory, "drainage-" + id + ".bin")), proof);
+    assert.deepEqual(await custody.retention.readBack(id, options), { bytes: proof, signature: signReadback(proof) });
+    await assert.rejects(custody.retention.readBack(id, options));
+  });
 
 test("rejects foreign role, evidence, sequence and original process lifetime on the actual socket", async t => {
   for (const change of [{ lifetimeId: "f".repeat(32) }, { sequence: 2 }, { evidenceSha256: hash("foreign bytes") }]) {

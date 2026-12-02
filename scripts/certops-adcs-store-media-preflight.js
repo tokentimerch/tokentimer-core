@@ -199,7 +199,11 @@ function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherRec
   const pkg = readOfficialReceipt(packageReceiptPath, approved.packageReceiptSha256, "Package");
   const launcher = readOfficialReceipt(launcherReceiptPath, approved.launcherReceiptSha256, "Launcher");
 
-  const exactArchive = PROTECTED_PACKAGE + ".tgz";
+  const calibrationArchive = requireCalibrationPublication &&
+    /^(tokentimer-agent-(0\.21\.0(?:-rc\.[1-9][0-9]{0,3})?)-windows-amd64(?:-qualification-adcs-proof-only)?)\.tgz$/.exec(pkg.archive);
+  if (requireCalibrationPublication) assert.ok(calibrationArchive, "The calibration requires a signed 0.21 Windows amd64 archive");
+  const archiveStem = calibrationArchive ? calibrationArchive[1] : PROTECTED_PACKAGE;
+  const exactArchive = archiveStem + ".tgz";
   assert.ok(pkg.sourceCommit === approved.sourceCommit && pkg.workflowCommit === approved.packageWorkflowCommit &&
     pkg.runId === approved.packageRun && pkg.runAttempt === approved.packageAttempt &&
     pkg.architecture === "amd64" && pkg.disposition === "lab-only" && pkg.launcherRequiredBeforeInstallation === true &&
@@ -223,8 +227,8 @@ function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherRec
 
   for (const [file, limit, expected] of [
     [path.join(packageStage, exactArchive), 128 << 20, approved.packageSha256],
-    [path.join(packageStage, PROTECTED_PACKAGE + ".inventory.json.p7"), 8 << 20, pkg.cmsSha256],
-    [path.join(packageStage, PROTECTED_PACKAGE + ".cdx.json"), 16 << 20, pkg.sbomSha256],
+    [path.join(packageStage, archiveStem + ".inventory.json.p7"), 8 << 20, pkg.cmsSha256],
+    [path.join(packageStage, archiveStem + ".cdx.json"), 16 << 20, pkg.sbomSha256],
     [path.join(packageStage, "launcher-policy.json"), RECEIPT_LIMIT, approved.policySha256],
     [launcherPath, 32 << 20, approved.launcherSha256],
   ]) {
@@ -232,7 +236,8 @@ function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherRec
   }
   return { scope: "adcs-named-store-staged-bytes", sourceCommit: approved.sourceCommit, custodyReceiptSha256: receiptSha256,
     packageSha256: approved.packageSha256, launcherSha256: approved.launcherSha256, policySha256: approved.policySha256,
-    cmsSha256: pkg.cmsSha256, sbomSha256: pkg.sbomSha256 };
+    cmsSha256: pkg.cmsSha256, sbomSha256: pkg.sbomSha256,
+    ...(calibrationArchive && { archiveStem, packageVersion: calibrationArchive[2] }) };
 }
 
 function readGitHubMetadata(apiPath, invoke = execFileSync) {

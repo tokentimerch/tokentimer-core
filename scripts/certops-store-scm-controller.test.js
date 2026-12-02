@@ -42,10 +42,14 @@ function fixture(t, mode) {
             if (JSON.stringify(request.originalHost) !== JSON.stringify(options.host)) process.exit(5);
             process.send(request.type);
             send({ type: request.type });
-          } else if (request.type === "release" || request.type === "retire") {
+          } else if (["release", "retire", "retire-after-failure"].includes(request.type)) {
             if (request.type === "retire") {
               if (JSON.stringify(request.originalHost) !== JSON.stringify(options.host)) process.exit(5);
               process.send("retire original");
+            }
+            if (request.type === "retire-after-failure") {
+              if (request.originalHost) process.exit(5);
+              process.send("retire failed installation");
             }
             send({ type: request.type });
             input.close();
@@ -101,6 +105,14 @@ test("completed Store calibration can retire only its original observed host", {
   await control.ready;
   await control.release(expectedHost);
   assert.deepEqual(events, ["retire original"]);
+  assert.deepEqual(await control.exited, { code: 0, signal: null });
+});
+
+test("failed Store calibration uses its distinct retirement command", { timeout: 5000 }, async t => {
+  const { control, events } = fixture(t);
+  await control.ready;
+  await control.retireAfterFailure();
+  assert.deepEqual(events, ["retire failed installation"]);
   assert.deepEqual(await control.exited, { code: 0, signal: null });
 });
 

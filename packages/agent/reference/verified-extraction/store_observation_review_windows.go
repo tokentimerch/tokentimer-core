@@ -26,6 +26,7 @@ type StorePublicationFrame struct {
 	RootIdentity      string `json:"rootIdentity"`
 	ConfigSHA256      string `json:"configSha256"`
 	PreviousSCMSHA256 string `json:"previousScmSha256"`
+	ScratchStageName  string `json:"scratchStageName"`
 }
 
 // Reacquire the original install mutex after the staging Job has drained.
@@ -103,6 +104,7 @@ func (s *StoreFreshPreparationSlot) completeObservation(ctx context.Context, pre
 			Type: state, Transaction: intent.Transaction, ArchiveSHA256: intent.ArchiveSHA256,
 			ObservationRunID: expected.ObservationRunID, RootIdentity: expected.RootIdentity,
 			ConfigSHA256: expected.ConfigSHA256, PreviousSCMSHA256: intent.PreviousSCMSHA256,
+			ScratchStageName: filepath.Base(scratch.Root()),
 		})
 	}
 	return runStoreObservationTransaction(checkLease, func() error {

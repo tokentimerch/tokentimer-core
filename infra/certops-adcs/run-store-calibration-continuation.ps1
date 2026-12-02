@@ -137,20 +137,26 @@ try {
   throw "Store calibration stopped at $stage. See the sanitized continuation receipt."
 } finally {
   $receipt.stage = $stage
+  $requireEvidenceReopen = $receipt.qualificationPassed
   if ($controllerId) {
     try {
       $stopped = Invoke-CertOpsVmRunCommand -SubscriptionId $subscription -ResourceGroup $group -Machine control-plane `
-        -Script $controllerSource -Parameters @('operation=stop',"identity=$controllerResource","manifest=$($receipt.manifestSha256)","id=$controllerId") `
+        -Script $controllerSource -Parameters @('operation=stop',"identity=$controllerResource","manifest=$($receipt.manifestSha256)","id=$controllerId",
+          "evidence_id=$($receipt['evidenceReceiptId'])","evidence_sha=$($receipt['evidenceSha256'])") `
         -TimeoutSeconds 45 -RefreshAuthentication ${function:Refresh-StoreCalibrationLogin}
-      $receipt.controllerCleanupVerified = ($stopped.value.message -join "`n") -cmatch '(?m)^CERTOPS_STORE_ISSUANCE_SOURCE_RELEASED\r?$'
-    } catch { $receipt.controllerCleanupVerified = $false }
+      $log = $stopped.value.message -join "`n"
+      $receipt.controllerCleanupVerified = $log -cmatch '(?m)^CERTOPS_STORE_ISSUANCE_SOURCE_RELEASED\r?$'
+      $receipt.controllerEvidenceReopened = $log -cmatch '(?m)^CERTOPS_STORE_TERMINAL_REOPENED\r?$'
+    } catch { $receipt.controllerCleanupVerified = $false; $receipt.controllerEvidenceReopened = $false }
     if (-not $receipt.controllerCleanupVerified) {
       $receipt.cleanupVerified = $false
       $receipt.qualificationPassed = $false
     }
+    if ($requireEvidenceReopen -and -not $receipt.controllerEvidenceReopened) { $receipt.qualificationPassed = $false }
   }
   if ($sourceArchive -and (Test-Path -LiteralPath $sourceArchive -PathType Leaf)) { Remove-Item -LiteralPath $sourceArchive -Force }
   New-Item -ItemType Directory -Force qualification-results | Out-Null
   $receipt | ConvertTo-Json -Compress | Set-Content -LiteralPath 'qualification-results/store-calibration-continuation.json'
   if ($controllerId -and -not $receipt.controllerCleanupVerified) { throw 'Original controller cleanup could not be verified' }
+  if ($requireEvidenceReopen -and -not $receipt.controllerEvidenceReopened) { throw 'Retained native proof could not be reopened on the original controller' }
 }

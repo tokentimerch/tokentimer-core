@@ -156,6 +156,10 @@ func run(input io.Reader, output io.Writer) (result error) {
 			ctx, done := context.WithTimeout(lease, 5*time.Second)
 			released, err = control.RetireAfterCalibration(ctx, *command.OriginalHost)
 			done()
+		case "retire-after-failure":
+			ctx, done := context.WithTimeout(lease, 30*time.Second)
+			released, err = control.RetireAfterFailure(ctx)
+			done()
 		case "release":
 			err = control.RequireDisabledAndStopped()
 			released = err == nil
@@ -175,6 +179,13 @@ func run(input io.Reader, output io.Writer) (result error) {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--store-installation-wire" {
+		if err := runStoreInstallationWire(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "STORE_INSTALLATION_REFUSED")
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--cng-probe-wire" {
 		if err := openMachineProbe(os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "STORE_CNG_PROBE_REFUSED:", err)
