@@ -81,6 +81,18 @@ test("only the protected signer handles pinned main code and the exact same-run 
   assert.match(pilotScript, /Confirm-WindowsInventoryCms @cmsArguments[\s\S]*Assert-WindowsSigningChain[\s\S]*Confirm-WindowsInventoryCms @cmsArguments/);
 });
 
+test("the inventory CMS signer uses the same closed version list as the package pilot", () => {
+  const pilot = fs.readFileSync(path.join(__dirname, "windows-signing-pilot.ps1"), "utf8");
+  const signer = fs.readFileSync(path.join(__dirname, "windows-inventory-cms-signer/Program.cs"), "utf8");
+  const pilotGate = pilot.match(/\$env:PILOT_VERSION -cnotin @\(([^)]+)\)/);
+  const signerGate = signer.match(/version is not \(([^)]+)\)/);
+  assert.ok(pilotGate && signerGate, "Both stages must enforce closed pilot version lists");
+  const pilotVersions = [...pilotGate[1].matchAll(/'([^']+)'/g)].map(([, version]) => version);
+  const signerVersions = signerGate[1].split(" or ").map((value) => JSON.parse(value));
+  assert.deepEqual(signerVersions, pilotVersions);
+  assert.ok(signerVersions.includes(workflow.env.PILOT_VERSION));
+});
+
 test("signed output leaves the Windows worker only as the encrypted handoff", () => {
   assert.equal(sign.env.PILOT_LAB_RECIPIENT, "${{ vars.WINDOWS_SIGNING_LAB_RECIPIENT }}");
   const uploads = sign.steps.filter(step => step.uses?.startsWith("actions/upload-artifact@"));

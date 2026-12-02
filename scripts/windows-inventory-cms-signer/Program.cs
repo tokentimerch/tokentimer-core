@@ -15,7 +15,7 @@ try
 
     string stage = RequireEnvironment("PILOT_STAGE");
     string version = RequireEnvironment("PILOT_VERSION");
-    if (!Path.IsPathFullyQualified(stage) || !Regex.IsMatch(version, @"\A[0-9]+\.[0-9]+\.[0-9]+\z"))
+    if (!Path.IsPathFullyQualified(stage) || version is not ("0.20.0" or "0.21.0-rc.2" or "0.21.0"))
         throw new InvalidOperationException("Expected the verified Windows package stage and version.");
     string inventoryPath = Path.Combine(stage, $"tokentimer-agent-{version}-windows-amd64.inventory.json");
     string output = inventoryPath + ".p7";
