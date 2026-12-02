@@ -51,13 +51,7 @@ func (s *StoreFreshPreparationSlot) StageObservation(ctx context.Context, candid
 	if err := CheckStoreObservationArguments(args); err != nil {
 		return RunResult{}, err
 	}
-	checkLease := func() error {
-		deadline, ok := ctx.Deadline()
-		if !ok || deadline.IsZero() || ctx.Err() != nil || leaseOpen == nil || !leaseOpen() {
-			return errors.New("the original Store preparation lease ended")
-		}
-		return nil
-	}
+	checkLease := func() error { return checkStorePreparationLease(ctx, leaseOpen) }
 	if err := checkLease(); err != nil {
 		return RunResult{}, err
 	}
@@ -90,6 +84,14 @@ func (s *StoreFreshPreparationSlot) StageObservation(ctx context.Context, candid
 		return checkLease()
 	}
 	return runCandidate(ctx, candidate, args, "", d)
+}
+
+func checkStorePreparationLease(ctx context.Context, leaseOpen func() bool) error {
+	deadline, ok := ctx.Deadline()
+	if !ok || deadline.IsZero() || ctx.Err() != nil || leaseOpen == nil || !leaseOpen() {
+		return errors.Join(errors.New("the original Store preparation lease ended"), ctx.Err())
+	}
+	return nil
 }
 
 type storeObservationStageReceipt struct {
@@ -157,13 +159,44 @@ func storeStageDirectoryIdentity(path string) (string, error) {
 }
 
 func verifyStoreStage(scratch string, policy bootstraplock.Policy, manifest Manifest, intent ExecutionIntent, args []string) error {
-	root := filepath.Join(scratch, storeObservationStageName)
+	stage, err := holdVerifiedStoreStage(filepath.Join(scratch, storeObservationStageName), policy, manifest, intent, args)
+	if err != nil {
+		return err
+	}
+	stage.close()
+	return nil
+}
+
+// heldStoreStage keeps the filesystem authority alive until the owning
+// supervisor releases it. The fields only come from native stage readback.
+type heldStoreStage struct {
+	root         string
+	architecture string
+	origin       string
+	locks        *bootstraplock.Locks
+}
+
+func (stage *heldStoreStage) close() {
+	stage.locks.Close()
+	stage.locks = nil
+}
+
+func holdVerifiedStoreStage(root string, policy bootstraplock.Policy, manifest Manifest, intent ExecutionIntent, args []string) (*heldStoreStage, error) {
+	if err := CheckStoreObservationArguments(args); err != nil {
+		return nil, err
+	}
 	locks, err := bootstraplock.LockProtectedTree(root, policy)
 	if err != nil {
-		return errors.New("protected Store stage tree unavailable")
+		return nil, errors.New("protected Store stage tree unavailable")
 	}
-	defer locks.Close()
+	if err := verifyLockedStoreStage(root, policy, manifest, intent, args); err != nil {
+		locks.Close()
+		return nil, err
+	}
+	return &heldStoreStage{root: root, architecture: manifest.Architecture, origin: args[1], locks: locks}, nil
+}
 
+func verifyLockedStoreStage(root string, policy bootstraplock.Policy, manifest Manifest, intent ExecutionIntent, args []string) error {
 	var receipt storeObservationStageReceipt
 	if _, err := readStoreStageJSON(filepath.Join(root, "receipt.json"), &receipt); err != nil {
 		return err

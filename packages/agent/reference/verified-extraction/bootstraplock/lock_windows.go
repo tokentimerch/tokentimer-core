@@ -71,6 +71,12 @@ func (l *Locks) Close() {
 	l.handles = nil
 }
 
+// ContainsFile reports whether the path is held by this lock set. The owner
+// must serialize the check with Close.
+func (l *Locks) ContainsFile(path string) bool {
+	return l != nil && len(l.handles) != 0 && l.files[strings.ToLower(filepath.Clean(path))]
+}
+
 func (l *Locks) open(name string, directory bool, validate func(syscall.Handle) error) error {
 	p, err := syscall.UTF16PtrFromString(name)
 	if err != nil {

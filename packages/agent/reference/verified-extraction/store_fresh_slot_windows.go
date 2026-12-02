@@ -143,6 +143,14 @@ func (s *StoreFreshPreparationSlot) RecheckAbsence(ctx context.Context) error {
 			return err
 		}
 	}
+	return s.recheckServiceAbsenceLocked(ctx)
+}
+
+// Requires the original slot mutex and its retained SCM and registry handles.
+func (s *StoreFreshPreparationSlot) recheckServiceAbsenceLocked(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	name, err := windows.UTF16PtrFromString(freshStoreService)
 	if err != nil {
 		return err
