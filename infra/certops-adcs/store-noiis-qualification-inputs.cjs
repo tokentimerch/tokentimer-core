@@ -7,6 +7,8 @@ const { controllerPin } = require("./store-noiis-controller-source.cjs");
 const { verifyNativeReview } = require("./store-native-proof-review.cjs");
 const { verifyCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive } = require("./store-collector-review.cjs");
 const { verifyCollectorCalibration, verifyCollectorTrialReview } = require("./store-collector-native-review.cjs");
+const { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia } = require("./store-calibration-admission.cjs");
+const { readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight } = require("../../scripts/certops-adcs-store-media-preflight.js");
 
 const REPOSITORY = "tokentimerch/tokentimer-core";
 const REF = "refs/heads/main";
@@ -21,8 +23,17 @@ const VM_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const REPORT_LIMIT = 64 * 1024;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
-function readContext(env, workflow = WORKFLOW) {
+function readContext(env, workflow = WORKFLOW, mode = "standard") {
   assert.ok(workflow === WORKFLOW || workflow === RECEIVER_WORKFLOW);
+  assert.ok(mode === "standard" || mode === "calibration-transfer");
+  const calibration = mode === "calibration-transfer";
+  assert.equal(Boolean(env.STORE_CALIBRATION_TRANSFER_BUNDLE), calibration,
+    "A calibration transfer bundle belongs only to the explicit calibration receiver mode");
+  if (calibration) {
+    assert.equal(workflow, RECEIVER_WORKFLOW, "Calibration transfer requires the protected receiver workflow");
+    assert.ok(!env.STORE_COLLECTOR_REVIEW && !env.STORE_NATIVE_REVIEW_RECEIPT && !env.STORE_NATIVE_REVIEW_SIGNATURE,
+      "Read-only review inputs cannot authorize calibration transfer");
+  }
   assert.equal(env.GITHUB_ACTIONS, "true");
   assert.equal(env.GITHUB_REPOSITORY, REPOSITORY);
   assert.equal(env.GITHUB_EVENT_NAME, "workflow_dispatch");
@@ -50,7 +61,7 @@ function readContext(env, workflow = WORKFLOW) {
   assert.notEqual(context.runId, env.GITHUB_RUN_ID);
   assert.notEqual(context.registrationId, context.preparationId);
   if (controllerPin(context.mediaSource)?.preparationOnly) {
-    assert.equal(workflow, WORKFLOW, "Controller measurement-only media cannot prepare a receiver");
+    assert.ok(workflow === WORKFLOW || calibration, "Controller measurement-only media cannot prepare a receiver");
     assert.ok(!env.STORE_NATIVE_REVIEW_RECEIPT && !env.STORE_NATIVE_REVIEW_SIGNATURE,
       "Controller measurement-only media cannot verify native evidence");
   }
@@ -219,8 +230,23 @@ function verifyReceipts(registration, readiness, context, now) {
   };
 }
 
-async function verifyInputs(env = process.env, workflow = WORKFLOW) {
-  const context = readContext(env, workflow);
+function readCalibrationTransfer(value) {
+  assert.ok(typeof value === "string" && value.length <= 48000, "Calibration transfer bundle exceeds input limit");
+  const bundle = JSON.parse(value);
+  assert.deepEqual(Object.keys(bundle).sort(), ["admission", "collectorSubmission", "custodyReceiptBase64"]);
+  const admission = admissionEnvelope(JSON.stringify(bundle.admission));
+  const collectorSubmission = admissionEnvelope(JSON.stringify(bundle.collectorSubmission));
+  assert.ok(typeof bundle.custodyReceiptBase64 === "string");
+  const custodyReceipt = Buffer.from(bundle.custodyReceiptBase64, "base64");
+  assert.ok(custodyReceipt.length > 0 && custodyReceipt.length <= REPORT_LIMIT
+    && custodyReceipt.toString("base64") === bundle.custodyReceiptBase64, "Invalid custody receipt encoding");
+  return { admission, collectorSubmission, custodyReceipt };
+}
+
+async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "standard") {
+  const context = readContext(env, workflow, mode);
+  const transfer = mode === "calibration-transfer" ? readCalibrationTransfer(env.STORE_CALIBRATION_TRANSFER_BUNDLE) : null;
+  if (transfer) publicCalibrationCustodyBase64(transfer.custodyReceipt, context.custodyDigest);
   const read = async route => {
     const response = await fetch("https://api.github.com/repos/" + REPOSITORY + route, {
       redirect: "error", signal: AbortSignal.timeout(30000),
@@ -255,9 +281,10 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW) {
   ]);
   const registered = artifactZip.read(registrationZip);
   const prepared = verifyReceipts(registered, artifactZip.read(readinessZip), context, Date.now());
-  if (env.STORE_COLLECTOR_REVIEW) {
-    assert.ok(env.STORE_COLLECTOR_REVIEW.length <= 36000, "Collector review exceeds input limit");
-    const { calibration, trials, ...submission } = JSON.parse(env.STORE_COLLECTOR_REVIEW);
+  if (transfer || env.STORE_COLLECTOR_REVIEW) {
+    assert.ok(transfer || env.STORE_COLLECTOR_REVIEW.length <= 36000, "Collector review exceeds input limit");
+    const { calibration, trials, ...submission } = transfer
+      ? transfer.collectorSubmission : JSON.parse(env.STORE_COLLECTOR_REVIEW);
     assert.deepEqual(Object.keys(submission).sort(), ["receiptBase64", "signatureBase64"]);
     assert.ok(trials === undefined || calibration !== undefined, "Trial review requires a collector calibration");
     const collectorPublicKey = env.STORE_COLLECTOR_REVIEW_PUBLIC_KEY;
@@ -272,6 +299,21 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW) {
     const zip = await artifactZip.download(REPOSITORY, collector.artifactId, artifact, env.GH_TOKEN);
     verifyCollectorArchive(artifactZip.read(zip), collector);
     assert.ok(Date.now() < Date.parse(prepared.expiresAt), "Collector review lease elapsed");
+    if (transfer) {
+      const admission = verifyStoreCalibrationAdmission({ signed: transfer.admission,
+        publicKey: env.STORE_CALIBRATION_ADMISSION_PUBLIC_KEY, otherReviewKeys: [collectorPublicKey, nativePublicKey],
+        prepared, collector, collectorSubmission: submission, workflowCommit: context.workflowSha });
+      const media = verifyMediaPreflight(transfer.custodyReceipt, {
+        receiptSha256: context.custodyDigest, expectedSource: context.mediaSource,
+        expectedWorkflow: admission.media.packageWorkflowCommit,
+        expectedLauncherWorkflow: admission.media.launcherWorkflowCommit, read: readGitHubMetadata,
+      });
+      verifyStoreCalibrationMedia(admission, media);
+      await Promise.all(Object.values(admission.helpers).map(helper => readCommit(helper.sourceCommit)));
+      assert.ok(Date.now() < Date.parse(prepared.expiresAt), "Calibration transfer lease elapsed");
+      return { prepared, registration: parse(registered.get("store-noiis-registration.json")),
+        calibrationAdmissionSha256: hash(Buffer.from(transfer.admission.receiptBase64, "base64")) };
+    }
     if (calibration === undefined) return { ...prepared, collectorVerification: "submission" };
 
     const verifiedCalibration = verifyCollectorCalibration({ envelope: calibration, submission, collector,
@@ -288,8 +330,12 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW) {
 
 module.exports = { readContext, assertVerifiedCommit, verifyRun, verifyArtifact, verifyReceipts, verifyInputs };
 if (require.main === module) {
-  const receiver = process.argv.length === 3 && process.argv[2] === "--receiver";
-  verifyInputs(process.env, receiver ? RECEIVER_WORKFLOW : WORKFLOW).then(proof => {
+  const args = process.argv.slice(2);
+  const calibration = args.length === 1 && args[0] === "--calibration-receiver";
+  const receiver = calibration || (args.length === 1 && args[0] === "--receiver");
+  assert.ok(args.length === 0 || receiver, "Unexpected Store preparation command");
+  verifyInputs(process.env, receiver ? RECEIVER_WORKFLOW : WORKFLOW,
+    calibration ? "calibration-transfer" : "standard").then(proof => {
     const { STORE_NATIVE_REVIEW_RECEIPT: receiptBase64, STORE_NATIVE_REVIEW_SIGNATURE: signatureBase64,
       STORE_NATIVE_REVIEW_PUBLIC_KEY: publicKey } = process.env;
     if (!receiver && (receiptBase64 || signatureBase64)) {

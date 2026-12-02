@@ -1,0 +1,137 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { createHash, generateKeyPairSync, sign } = require("node:crypto");
+const { test } = require("node:test");
+const { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia,
+  storeCalibrationControllerBindingSha256, verifyStoreCalibrationControllerBinding } =
+  require("../infra/certops-adcs/store-calibration-admission.cjs");
+const { readContext } = require("../infra/certops-adcs/store-noiis-qualification-inputs.cjs");
+
+const sha256 = value => createHash("sha256").update(value).digest("hex");
+const role = () => {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  return { privateKey, pem: publicKey.export({ format: "pem", type: "spki" }) };
+};
+const authority = role();
+const collectorKey = role();
+const native = role();
+const envelope = (value, key = authority.privateKey) => {
+  const bytes = Buffer.from(JSON.stringify(value));
+  return { receiptBase64: bytes.toString("base64"), signatureBase64: sign(null, bytes, key).toString("base64") };
+};
+const now = Date.parse("2026-12-01T12:00:00.000Z");
+const workflowCommit = "a".repeat(40);
+const prepared = {
+  scope: "store-preparation-inputs-only", mediaSource: "12f570fdc8fc617c821a422ae0e189f916ba46c2",
+  registrationDigest: "1".repeat(64), preparationDigest: "2".repeat(64), memberVmId: "original-member",
+  custodyDigest: "3".repeat(64), expiresAt: "2026-12-01T13:00:00.000Z",
+  controllerTlsCertificateSha256: "5".repeat(64),
+};
+const collector = { binarySha256: "4".repeat(64), observed: now - 1000 };
+const collectorSubmission = envelope({ schema: "collector" }, collectorKey.privateKey);
+const privateController = Object.freeze({ apiOrigin: "https://10.64.0.6",
+  workspaceId: "11111111-1111-4111-8111-111111111111", nonce: "0".repeat(64),
+  databaseSha256: sha256("original PostgreSQL backend"), issuanceSignerSpkiSha256: sha256("protected issuer fence signer") });
+const makePermit = () => ({
+  schema: "certops-adcs-store-calibration-admission-v1", scope: "store-calibration-install-no-issuance",
+  reviewedAt: new Date(now).toISOString(), expiresAt: prepared.expiresAt, workflowCommit,
+  preparation: {
+    sourceCommit: prepared.mediaSource, registrationSha256: prepared.registrationDigest,
+    preparationSha256: prepared.preparationDigest, memberVmIdSha256: sha256(prepared.memberVmId),
+    mediaReceiptSha256: prepared.custodyDigest, controllerTlsCertificateSha256: prepared.controllerTlsCertificateSha256,
+  },
+  collectorSubmissionSha256: sha256(Buffer.from(collectorSubmission.receiptBase64, "base64")),
+  media: { packageWorkflowCommit: "b".repeat(40), launcherWorkflowCommit: "c".repeat(40),
+    archiveSha256: "6".repeat(64), launcherSha256: "7".repeat(64) },
+  controllerBindingSha256: storeCalibrationControllerBindingSha256(privateController),
+  observationRunId: "d".repeat(32), captureId: "e".repeat(32), lossSource: "cng",
+  helpers: {
+    scmController: { sourceCommit: "f".repeat(40), buildReceiptSha256: "a".repeat(64),
+      binarySha256: "b".repeat(64), publisherLeafSha256: "c".repeat(64) },
+    processWitness: { sourceCommit: "d".repeat(40), buildReceiptSha256: "e".repeat(64),
+      binarySha256: "f".repeat(64), publisherLeafSha256: "c".repeat(64) },
+  },
+});
+function verify(permit, extra = {}) {
+  return verifyStoreCalibrationAdmission({ signed: envelope(permit), publicKey: authority.pem,
+    otherReviewKeys: [collectorKey.pem, native.pem], prepared, collector, collectorSubmission,
+    workflowCommit, now, ...extra });
+}
+
+test("calibration admission authenticates the separate helper builds and exact installed-media selection", () => {
+  const permit = verify(makePermit());
+  const media = {
+    scope: "adcs-named-store-media-metadata", sourceCommit: prepared.mediaSource,
+    custodyReceiptSha256: prepared.custodyDigest, packageWorkflowCommit: permit.media.packageWorkflowCommit,
+    launcherWorkflowCommit: permit.media.launcherWorkflowCommit, package: { sha256: permit.media.archiveSha256 },
+    launcher: { sha256: permit.media.launcherSha256 },
+  };
+  verifyStoreCalibrationMedia(permit, media);
+  assert.throws(() => verifyStoreCalibrationMedia(permit, { ...media, launcher: media.package }));
+  assert.throws(() => admissionEnvelope(JSON.stringify({ ...collectorSubmission, nativeResults: true })));
+});
+
+test("calibration admission refuses an old lease, a read-only reviewer, and a swapped native helper", () => {
+  assert.throws(() => verify(makePermit(), { now: Date.parse(prepared.expiresAt) }), /original live lease/);
+  assert.throws(() => verify(makePermit(), { otherReviewKeys: [authority.pem] }), /own review authority/);
+  assert.throws(() => verify(makePermit(), { signed: envelope(makePermit(), collectorKey.privateKey) }), /Untrusted/);
+  assert.throws(() => verify(makePermit(), { workflowCommit: "0".repeat(40) }));
+  const permit = makePermit();
+  permit.helpers.scmController.binarySha256 = collector.binarySha256;
+  assert.throws(() => verify(permit), /distinct binary/);
+  assert.throws(() => verify({ ...makePermit(), lossSource: "ca" }), /retain the original CA/);
+  assert.throws(() => verify({ ...makePermit(), controllerBindingSha256: "invalid" }));
+});
+
+test("the dispatch carries only the controller commitment and the member rejects mismatched private coordinates", () => {
+  const { nonce, ...expected } = privateController;
+  const permit = verify(makePermit());
+  assert.deepEqual(verifyStoreCalibrationControllerBinding(permit, privateController), expected);
+  const raw = Buffer.from(envelope(permit).receiptBase64, "base64").toString("utf8");
+  for (const [field, value] of Object.entries(privateController)) {
+    assert.ok(!raw.includes(value));
+    assert.throws(() => verify({ ...permit, [field]: value }));
+  }
+  for (const change of [{ apiOrigin: "https://10.64.0.7" },
+    { workspaceId: "22222222-2222-4222-8222-222222222222" }, { nonce: "1".repeat(64) },
+    { databaseSha256: sha256("different PostgreSQL backend") }, { issuanceSignerSpkiSha256: sha256("different issuer fence signer") }]) {
+    assert.throws(() => verifyStoreCalibrationControllerBinding(permit, { ...privateController, ...change }),
+      /do not match the signed calibration admission/);
+  }
+  assert.throws(() => verifyStoreCalibrationControllerBinding(permit, {
+    ...privateController, apiOrigin: privateController.apiOrigin + "/path",
+  }), /bare HTTPS controller origin/);
+});
+
+test("the standard receiver still refuses the measurement-only scope and read-only reviews cannot authorize transfer", () => {
+  const receiver = ".github/workflows/certops-adcs-store-private-receiver.yml";
+  const env = {
+    GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "tokentimerch/tokentimer-core", GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REF: "refs/heads/main", GITHUB_WORKFLOW_REF: "tokentimerch/tokentimer-core/" + receiver + "@refs/heads/main",
+    GITHUB_SHA: workflowCommit, GITHUB_WORKFLOW_SHA: workflowCommit, GITHUB_REPOSITORY_ID: "5", GITHUB_RUN_ID: "6",
+    GH_TOKEN: "local-fixture", STORE_REVIEWED_WORKFLOW_SHA: workflowCommit, STORE_PREPARE_WORKFLOW_SHA: "b".repeat(40),
+    STORE_PREPARE_RUN_ID: "7", STORE_PREPARE_ATTEMPT: "1", STORE_REGISTRATION_ARTIFACT_ID: "9",
+    STORE_PREPARATION_ARTIFACT_ID: "10", STORE_MEDIA_SOURCE: prepared.mediaSource, STORE_MEDIA_RECEIPT_SHA: prepared.custodyDigest,
+  };
+  assert.throws(() => readContext(env, receiver), /measurement-only/);
+  const bundle = { ...env, STORE_CALIBRATION_TRANSFER_BUNDLE: "{}" };
+  assert.throws(() => readContext(bundle, receiver), /explicit calibration receiver mode/);
+  assert.throws(() => readContext({ ...bundle, STORE_COLLECTOR_REVIEW: "{}" }, receiver, "calibration-transfer"), /Read-only review/);
+  assert.equal(readContext(bundle, receiver, "calibration-transfer").mediaSource, prepared.mediaSource);
+});
+
+test("the reviewed receiver gives the transfer inputs the intended isolated trust and environment", () => {
+  const { readFileSync } = require("node:fs");
+  const { createRequire } = require("node:module");
+  const { join } = require("node:path");
+  const { validateWorkflow } = require("./certops-workflow-security");
+  const yaml = createRequire(require.resolve("../node_modules/mocha/package.json"))("js-yaml");
+  const name = "certops-adcs-store-private-receiver.yml";
+  const workflow = yaml.load(readFileSync(join(__dirname, "../.github/workflows", name), "utf8"));
+  assert.deepEqual(validateWorkflow(workflow, name), []);
+  const receiver = workflow.jobs.receiver;
+  assert.equal(receiver.environment, "certops-adcs-lab");
+  assert.equal(workflow.on.workflow_dispatch.inputs.calibration_transfer_bundle.required, false);
+  assert.equal(receiver.env.STORE_CALIBRATION_ADMISSION_PUBLIC_KEY, "${{ vars.CERTOPS_ADCS_CALIBRATION_ADMISSION_PUBLIC_KEY }}");
+});

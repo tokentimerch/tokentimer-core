@@ -3,11 +3,16 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'store-noiis-prepare-guard.ps1')
 
-$proof = node (Join-Path $PSScriptRoot 'store-noiis-qualification-inputs.cjs') --receiver
+$calibrationTransfer = -not [string]::IsNullOrEmpty($env:STORE_CALIBRATION_TRANSFER_BUNDLE)
+$receiverMode = if ($calibrationTransfer) { '--calibration-receiver' } else { '--receiver' }
+$proof = node (Join-Path $PSScriptRoot 'store-noiis-qualification-inputs.cjs') $receiverMode
 if ($LASTEXITCODE -or -not $proof) { throw 'Verified Store preparation inputs required' }
 $binding = $proof | ConvertFrom-Json -AsHashtable -DateKind String
 $registration = $binding.registration
 $prepared = $binding.prepared
+if ($calibrationTransfer -and $binding.calibrationAdmissionSha256 -cnotmatch '^[a-f0-9]{64}$') {
+  throw 'A verified calibration transfer admission is required'
+}
 if ($prepared.scope -cne 'store-preparation-inputs-only' -or
     $registration.subscriptionSha256 -cne (Get-CertOpsStoreHash $env:AZURE_SUBSCRIPTION_ID) -or
     $registration.provisionClientSha256 -cne (Get-CertOpsStoreHash $env:AZURE_CLIENT_ID) -or
@@ -144,6 +149,7 @@ $receipt = [ordered]@{
   mediaTransferred = $false
   qualificationPassed = $false
 }
+if ($calibrationTransfer) { $receipt.calibrationAdmissionSha256 = $binding.calibrationAdmissionSha256 }
 New-Item -ItemType Directory -Force qualification-results | Out-Null
 $receipt | ConvertTo-Json -Compress | Set-Content -LiteralPath 'qualification-results/store-private-media-receiver.json'
 Write-Output 'Prepared the private Blob receiver and identified its Windows member system identity.'
