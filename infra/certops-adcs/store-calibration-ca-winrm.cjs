@@ -13,7 +13,7 @@ const MAX_FRAME = 45000;
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 
 async function openStoreCalibrationCaWinRmReader({ binding, signal, lifetimeId, baselineSha256, publicKey, auditBinding,
-  caVmId, caEntrySha256 }) {
+  caVmId, caEntrySha256, transport = "credential" }) {
   assert.equal(process.platform, "win32");
   binding = normalizeBinding(binding);
   assert.match(lifetimeId, /^[a-f0-9]{32}$/);
@@ -23,8 +23,10 @@ async function openStoreCalibrationCaWinRmReader({ binding, signal, lifetimeId, 
   assert.equal(auditBinding.lifetimeId, lifetimeId);
   const signerSpkiSha256 = hash(readReviewKey(publicKey).export({ format: "der", type: "spki" }));
   signal.throwIfAborted();
+  assert.ok(transport === "credential" || transport === "kerberos-member", "Unknown approved CA reader transport");
   const command = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const child = spawn(command, ["-NoProfile", "-NonInteractive", "-File", path.join(__dirname, "store-calibration-ca-winrm.ps1"),
+  const script = transport === "kerberos-member" ? "store-calibration-ca-winrm-restricted.ps1" : "store-calibration-ca-winrm.ps1";
+  const child = spawn(command, ["-NoProfile", "-NonInteractive", "-File", path.join(__dirname, script),
     "-ExpectedCaVmId", caVmId, "-ExpectedEntrySha256", caEntrySha256],
     { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   const stop = new AbortController();
