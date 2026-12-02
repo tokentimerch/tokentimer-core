@@ -5,7 +5,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { VERSION, RUNTIMES, markBundledPackage, markBundledInstaller, compileWindowsStoreIisQualification, buildWindowsArchives } = require("./windows-runtime-package");
+const { VERSION, RUNTIMES, markBundledPackage, markBundledInstaller, compileWindowsStoreQualification, buildWindowsArchives } = require("./windows-runtime-package");
+const { parseArgs } = require("./pack-release");
 
 test("marks only a Windows artifact as bundled and refuses an ambiguous source flavor", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-node-flavor-test-"));
@@ -35,22 +36,45 @@ test("sets the bundled flag in the packaged installer and rejects missing or amb
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("compiles exactly the two Store/IIS capabilities from the reviewed package input", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-store-iis-qualification-"));
-  try {
-    const capabilityPath = path.join(dir, "src", "capabilities");
-    fs.mkdirSync(capabilityPath, { recursive: true });
-    const input = path.join(capabilityPath, "qualified-capabilities.json");
-    const shipped = require("../src/capabilities/qualified-capabilities.json");
-    fs.writeFileSync(input, JSON.stringify(shipped));
-    const expected = [...shipped.qualified, "windows-store-only-adcs-v1", "windows-store-iis-consumers-v1"];
-    compileWindowsStoreIisQualification(dir);
-    assert.deepEqual(JSON.parse(fs.readFileSync(input, "utf8")), { ...shipped, qualified: expected });
-    assert.deepEqual(require(path.join(capabilityPath, "qualified-capabilities.generated.js")).qualified, expected);
-    assert.throws(() => compileWindowsStoreIisQualification(dir), /absent from the generic archive/);
-    assert.equal(shipped.qualified.includes("windows-store-only-adcs-v1"), false);
-    assert.equal(shipped.qualified.includes("windows-store-iis-consumers-v1"), false);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+const qualificationCases = [
+  ["adcs-iis", ["windows-store-only-adcs-v1", "windows-store-iis-consumers-v1"]],
+  ["adcs-proof-only", ["windows-store-only-adcs-v1", "adcs-store-proof-only-v1"]],
+  ["acme-store", ["windows-store-only-acme-v1"]],
+];
+
+for (const [profile, capabilities] of qualificationCases) {
+  test(`compiles only the capabilities selected by the ${profile} qualification profile`, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-store-qualification-"));
+    try {
+      const capabilityPath = path.join(dir, "src", "capabilities");
+      fs.mkdirSync(capabilityPath, { recursive: true });
+      const input = path.join(capabilityPath, "qualified-capabilities.json");
+      const shipped = require("../src/capabilities/qualified-capabilities.json");
+      for (const [, storeCapabilities] of qualificationCases) {
+        assert.ok(storeCapabilities.every(capability => !shipped.qualified.includes(capability)));
+      }
+      fs.writeFileSync(input, JSON.stringify(shipped));
+      const expected = [...shipped.qualified, ...capabilities];
+      compileWindowsStoreQualification(dir, profile);
+      assert.deepEqual(JSON.parse(fs.readFileSync(input, "utf8")), { ...shipped, qualified: expected });
+      assert.deepEqual(require(path.join(capabilityPath, "qualified-capabilities.generated.js")).qualified, expected);
+      assert.throws(() => compileWindowsStoreQualification(dir, "acme-store"), /absent from the generic archive/);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+test("the packer defaults to the standard manifest and requires explicit Windows qualification", () => {
+  const runtime = ["--windows-runtime-dir", "runtime"];
+  assert.equal(parseArgs(runtime).windowsStoreQualification, undefined);
+  assert.equal(parseArgs([...runtime, "--windows-store-iis-qualification"]).windowsStoreQualification, "adcs-iis");
+  for (const [profile] of qualificationCases) {
+    assert.equal(parseArgs([...runtime, "--windows-store-qualification", profile]).windowsStoreQualification, profile);
+  }
+  assert.throws(() => parseArgs(["--windows-store-qualification", "acme-store"]), /requires --windows-runtime-dir/);
+  assert.throws(() => parseArgs([...runtime, "--windows-store-qualification"]), /requires adcs-iis/);
+  assert.throws(() => parseArgs([...runtime, "--windows-store-qualification", "toString"]), /requires adcs-iis/);
+  assert.throws(() => parseArgs([...runtime, "--windows-store-iis-qualification", "--windows-store-qualification",
+    "acme-store"]), /Select one/);
 });
 
 test("rejects a changed upstream runtime before extraction or creating an archive", () => {

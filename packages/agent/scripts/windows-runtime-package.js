@@ -41,26 +41,31 @@ function markBundledInstaller(packageRoot) {
   }
   fs.writeFileSync(filename, source.replace(markers[0], markers[0].replace("$false", "$true")));
 }
-const WINDOWS_STORE_IIS_CAPABILITIES = Object.freeze([
-  "windows-store-only-adcs-v1",
-  "windows-store-iis-consumers-v1",
-]);
+const WINDOWS_STORE_QUALIFICATION_PROFILES = Object.freeze({
+  "adcs-iis": Object.freeze(["windows-store-only-adcs-v1", "windows-store-iis-consumers-v1"]),
+  "adcs-proof-only": Object.freeze(["windows-store-only-adcs-v1", "adcs-store-proof-only-v1"]),
+  "acme-store": Object.freeze(["windows-store-only-acme-v1"]),
+});
+const storeQualificationCapabilities = new Set(Object.values(WINDOWS_STORE_QUALIFICATION_PROFILES).flat());
 
-function compileWindowsStoreIisQualification(packageRoot) {
+function compileWindowsStoreQualification(packageRoot, profile) {
   const directory = path.join(packageRoot, "src", "capabilities");
   const input = path.join(directory, "qualified-capabilities.json");
   const qualified = readAndValidateManifest(input);
-  if (WINDOWS_STORE_IIS_CAPABILITIES.some(capability => qualified.includes(capability))) {
-    throw new Error("Store/IIS qualification capabilities must be absent from the generic archive");
+  if (qualified.some(capability => storeQualificationCapabilities.has(capability))) {
+    throw new Error("Store qualification capabilities must be absent from the generic archive");
   }
   const manifest = JSON.parse(fs.readFileSync(input, "utf8"));
-  manifest.qualified = [...qualified, ...WINDOWS_STORE_IIS_CAPABILITIES];
+  manifest.qualified = [...qualified, ...WINDOWS_STORE_QUALIFICATION_PROFILES[profile]];
   fs.writeFileSync(input, JSON.stringify(manifest, null, 2) + "\n");
   const generated = renderGeneratedModule(readAndValidateManifest(input));
   fs.writeFileSync(path.join(directory, "qualified-capabilities.generated.js"), generated);
 }
 
-function buildWindowsArchives(genericArchive, zipDirectory, outputDirectory, version, { windowsStoreIisQualification = false } = {}) {
+function buildWindowsArchives(genericArchive, zipDirectory, outputDirectory, version, { windowsStoreQualification } = {}) {
+  if (windowsStoreQualification !== undefined && !Object.hasOwn(WINDOWS_STORE_QUALIFICATION_PROFILES, windowsStoreQualification)) {
+    throw new Error("Unknown Windows Store qualification profile");
+  }
   const outputs = [];
   for (const [architecture, pin] of Object.entries(RUNTIMES)) {
     const zipName = `node-v${VERSION}-win-${pin.upstream}.zip`;
@@ -77,15 +82,17 @@ function buildWindowsArchives(genericArchive, zipDirectory, outputDirectory, ver
       const packageRoot = path.join(tmp, "package");
       markBundledPackage(packageRoot);
       markBundledInstaller(packageRoot);
-      // Only the sealed AMD64 qualification artifact carries this profile.
-      if (architecture === "amd64" && windowsStoreIisQualification) compileWindowsStoreIisQualification(packageRoot);
+      const profile = architecture === "amd64" ? windowsStoreQualification : undefined;
+      if (profile) compileWindowsStoreQualification(packageRoot, profile);
       const runtime = path.join(packageRoot, "runtime");
       const runtimeArch = path.join(runtime, architecture);
       fs.mkdirSync(runtimeArch, { recursive: true });
       fs.writeFileSync(path.join(runtimeArch, "node.exe"), executable);
       fs.writeFileSync(path.join(runtime, "LICENSE"), license);
       fs.writeFileSync(path.join(runtime, "manifest.json"), JSON.stringify({ version: VERSION, architecture, path: `runtime/${architecture}/node.exe`, sha256: pin.sha256 }, null, 2) + "\n");
-      const filename = `tokentimer-agent-${version}-windows-${architecture}.tgz`;
+      // The existing protected AD CS/IIS pilot expects its legacy archive name.
+      const suffix = profile && profile !== "adcs-iis" ? `-qualification-${profile}` : "";
+      const filename = `tokentimer-agent-${version}-windows-${architecture}${suffix}.tgz`;
       const archive = path.join(outputDirectory, filename);
       run("tar", ["-czf", archive, "-C", tmp, "package"]);
       const hash = digest(fs.readFileSync(archive));
@@ -95,4 +102,4 @@ function buildWindowsArchives(genericArchive, zipDirectory, outputDirectory, ver
   }
   return outputs;
 }
-module.exports = { VERSION, RUNTIMES, digest, markBundledPackage, markBundledInstaller, compileWindowsStoreIisQualification, buildWindowsArchives };
+module.exports = { VERSION, RUNTIMES, WINDOWS_STORE_QUALIFICATION_PROFILES, digest, markBundledPackage, markBundledInstaller, compileWindowsStoreQualification, buildWindowsArchives };
