@@ -10,6 +10,10 @@ const { openStoreCalibrationIssuanceHttpsClient } = require("./store-calibration
 const { openStoreCalibrationCaWinRmReader } = require("./store-calibration-ca-winrm.cjs");
 
 const ROLE_ROOT = "C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration";
+const FAILURE_PHASES = new Set([
+  "pre-admission", "github-receiver", "controller-tls", "media", "issuance", "ca-reader",
+  "audit-readers", "etw", "checkpoint-relay", "installation", "drainage", "cleanup",
+]);
 
 function readRegular(filename, sizeLimit) {
   const stat = fs.lstatSync(filename);
@@ -28,7 +32,7 @@ function readPublicMediaMetadata(route) {
   }));
 }
 
-async function main([metadataPath, roleRoot, stage]) {
+async function main([metadataPath, roleRoot, stage], reportPhase) {
   assert.equal(process.platform, "win32");
   assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
   assert.equal(roleRoot, ROLE_ROOT);
@@ -40,20 +44,24 @@ async function main([metadataPath, roleRoot, stage]) {
   const metadata = JSON.parse(readRegular(metadataPath, 100000));
   const { approval, workflowCommit, prepared, manifest, collectorPublicKey, nativePublicKey } = metadata;
   const transfer = readCalibrationTransfer(manifest, true);
-  const role = JSON.parse(readRegular(path.join(ROLE_ROOT, "controller.json"), 16384));
-  const controllerCertificatePem = readRegular(path.join(ROLE_ROOT, "controller.pem"), 16384);
-  const { controllerBinding, issuancePublicKey } = role;
   const remaining = Date.parse(prepared.expiresAt) - Date.now();
   assert.ok(remaining > 0 && remaining <= 8 * 60 * 60 * 1000);
   const signal = AbortSignal.timeout(remaining);
+  reportPhase("controller-tls");
+  const role = JSON.parse(readRegular(path.join(ROLE_ROOT, "controller.json"), 16384));
+  const controllerCertificatePem = readRegular(path.join(ROLE_ROOT, "controller.pem"), 16384);
+  const { controllerBinding, issuancePublicKey } = role;
+  reportPhase("media");
   const runtimePath = path.join(__dirname, "store-calibration-runtime.cjs");
   assert.ok(fs.existsSync(runtimePath), "The reviewed native Store runtime is not wired on this commit");
   const { openStoreCalibrationRuntime } = require(runtimePath);
   assert.equal(typeof openStoreCalibrationRuntime, "function");
+  reportPhase("controller-tls");
   const readIssuanceEvidence = openStoreCalibrationIssuanceHttpsClient({
     apiOrigin: controllerBinding.apiOrigin, nonce: controllerBinding.nonce, controllerCertificatePem,
     controllerTlsCertificateSha256: prepared.controllerTlsCertificateSha256,
   });
+  reportPhase("ca-reader");
   const ca = JSON.parse(readRegular(path.join(ROLE_ROOT, "ca-channel.json"), 32768));
   assert.match(metadata.caVmId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
   assert.equal(ca.caVmId, metadata.caVmId, "CA channel does not point to the original registered lab CA");
@@ -68,7 +76,9 @@ async function main([metadataPath, roleRoot, stage]) {
     helperBuildReceiptPaths: { processWitness: path.join(stage, "store-process-witness-build.json"),
       scmController: path.join(stage, "store-scm-controller-build.json") },
     controllerBinding, controllerCertificatePem, readIssuanceEvidence, issuancePublicKey, readMediaMetadata: readPublicMediaMetadata,
+    reportPhase,
     async openNative(options) {
+      reportPhase("ca-reader");
       const caReader = await openStoreCalibrationCaWinRmReader({
         ...ca.reader, caVmId: metadata.caVmId, caEntrySha256: ca.entrySha256,
         binding: options.binding, signal: options.signal,
@@ -76,7 +86,7 @@ async function main([metadataPath, roleRoot, stage]) {
       let runtime;
       try {
         runtime = await openStoreCalibrationRuntime({ ...options, roleRoot, controllerBinding, controllerCertificatePem, caReader,
-          memberVmId: prepared.memberVmId, packageStage: stage, sourceCommit: prepared.mediaSource });
+          memberVmId: prepared.memberVmId, packageStage: stage, sourceCommit: prepared.mediaSource, reportPhase });
         assert.equal(typeof runtime.release, "function");
         return {
           ...runtime, caReader,
@@ -96,14 +106,19 @@ async function main([metadataPath, roleRoot, stage]) {
       }
     }, signal,
   });
+  reportPhase("github-receiver");
   assert.deepEqual(result.calibrationApproval, approval);
+  reportPhase("drainage");
   assert.equal(result.calibration.scope, "store-service-loss-drainage");
   return { evidenceSha256: result.calibration.evidenceSha256, evidenceReceiptId: result.calibration.receiptId };
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then(proof => process.stdout.write(JSON.stringify(proof) + "\n")).catch(() => {
-    process.stderr.write("CERTOPS_STORE_MEMBER_EXECUTION_FAILED\n");
+  let failurePhase = "pre-admission";
+  main(process.argv.slice(2), phase => {
+    if (FAILURE_PHASES.has(phase)) failurePhase = phase;
+  }).then(proof => process.stdout.write(JSON.stringify(proof) + "\n")).catch(() => {
+    process.stdout.write(`CERTOPS_STORE_MEMBER_EXECUTION_FAILED=${failurePhase}\n`);
     process.exitCode = 1;
   });
 }

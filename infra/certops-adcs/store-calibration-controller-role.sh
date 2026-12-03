@@ -56,10 +56,14 @@ for file in "$role"/controller.json "$role"/issuance-ed25519.pem "$role"/issuanc
   [[ -s "$file" && -f "$file" && ! -L "$file" && "$(stat -c '%a:%u' "$file")" == 600:0 ]]
 done
 evidence="$role/evidence"
-[[ -d "$evidence" && ! -L "$evidence" && "$(stat -c '%a:%u' "$evidence")" == 700:0 ]]
 mount="$evidence/$manifest"
 env_names="$(awk -F= 'NF<2 || $1 !~ /^DB_(HOST|PORT|NAME|USER|PASSWORD)$/ { exit 1 } { print $1 }' "$role/issuance-db.env" | sort)"
 [[ "$env_names" == $'DB_HOST\nDB_NAME\nDB_PASSWORD\nDB_PORT\nDB_USER' ]]
+if [[ ! -e "$evidence" && ! -L "$evidence" ]]; then
+  [[ -d "$role" && ! -L "$role" && "$(realpath -e -- "$role")" == "$role" && "$(stat -c '%a:%u' "$role")" == 700:0 ]]
+  mkdir -m 700 -- "$evidence"
+fi
+[[ -d "$evidence" && ! -L "$evidence" && "$(stat -c '%a:%u' "$evidence")" == 700:0 ]]
 # The DB role file belongs to the existing controller. The endpoint verifies
 # the original backend fingerprint and also requires transaction_read_only.
 work="$(mktemp -d /var/tmp/tt-store-controller.XXXXXXXX)"
