@@ -267,6 +267,7 @@ test("no-IIS preparation retains only the independently verified run and bounds 
   ["successful verify without evidence",w=>w.jobs.verify.steps[3].with["if-no-files-found"]="warn"],
   ["registration handoff",w=>w.jobs.prepare.needs=["register"]],
   ["untrusted approval digest",w=>w.jobs.prepare.env.STORE_REGISTRATION_SHA256="test"],
+  ["overridden registered duration",w=>w.jobs.prepare.steps[2].run=w.jobs.prepare.steps[2].run.replace("-WindowsVersion 2022","-Hours 8 -WindowsVersion 2022")],
   ["unsupported preparation mode",w=>w.jobs.prepare.steps[2].run=w.jobs.prepare.steps[2].run.replace("-StoreNoIisPrepare 1","-StoreNoIisPrepare 0")],
   ["unbounded preparation",w=>w.jobs.prepare["timeout-minutes"]=181],
   ["cleanup of successful preparations",w=>w.jobs["cleanup-failed"].if=w.jobs["cleanup-failed"].if.replace(" != 'success'"," == 'success'")],
