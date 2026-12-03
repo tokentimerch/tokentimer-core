@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'store-noiis-prepare-guard.ps1')
 . (Join-Path $PSScriptRoot 'arm-operation.ps1')
 . (Join-Path $PSScriptRoot 'managed-campaign.ps1')
+. (Join-Path $PSScriptRoot 'store-calibration-receipt-refs.ps1')
 
 $stage = 'receiver-verification'
 $receipt = [ordered]@{scope='store-calibration-continuation-v1';qualificationPassed=$false;cleanupVerified=$false}
@@ -156,6 +157,7 @@ try {
         $receipt.cleanupVerified -and $receipt.commandLineAuditRestored -ceq $true -and
         $guestResult.evidenceSha256 -cmatch '^[a-f0-9]{64}$' -and
         $guestResult.evidenceReceiptId -cmatch '^[a-f0-9]{64}$') {
+      $receipt.nativeReceiptRefs = Read-StoreNativeReceiptRefs $guestResult.nativeReceiptRefs $guestResult.evidenceReceiptId $guestResult.evidenceSha256
       $receipt.evidenceSha256 = $guestResult.evidenceSha256
       $receipt.evidenceReceiptId = $guestResult.evidenceReceiptId
       $receipt.qualificationPassed = $true
@@ -184,8 +186,9 @@ try {
     if ($requireEvidenceReopen -and -not $receipt.controllerEvidenceReopened) { $receipt.qualificationPassed = $false }
   }
   if ($sourceArchive -and (Test-Path -LiteralPath $sourceArchive -PathType Leaf)) { Remove-Item -LiteralPath $sourceArchive -Force }
+  if (-not $receipt.qualificationPassed) { $receipt.Remove('nativeReceiptRefs') }
   New-Item -ItemType Directory -Force qualification-results | Out-Null
-  $receipt | ConvertTo-Json -Compress | Set-Content -LiteralPath 'qualification-results/store-calibration-continuation.json'
+  $receipt | ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath 'qualification-results/store-calibration-continuation.json'
   if ($controllerId -and -not $receipt.controllerCleanupVerified) { throw 'Original controller cleanup could not be verified' }
   if ($requireEvidenceReopen -and -not $receipt.controllerEvidenceReopened) { throw 'Retained native proof could not be reopened on the original controller' }
 }

@@ -263,6 +263,27 @@ test("calibration releases media only after a deliberate source loss and indepen
     "flush", "reopen", "no issuance after"]);
 });
 
+test("instrumented calibration refuses missing loss or runtime receipt references", { timeout: 10000 }, async t => {
+  for (const missingLoss of [true, false]) {
+    const { options, events } = calibrationFixture(t);
+    if (!missingLoss) options.processTrace.lossSignalReceipt = { receiptId: "a".repeat(64), contentSha256: "b".repeat(64) };
+    options.collectorRuntime = {
+      async hold(pid) {
+        assert.ok(pid > 0);
+        return { confirm() {}, release() {}, [Symbol.asyncDispose]() {} };
+      },
+      async retain(transcript) {
+        assert.equal(missingLoss, false);
+        assert.ok(transcript.listening.length && transcript.request.length && transcript.reply.signature);
+      },
+    };
+    await assert.rejects(calibrateInstalledStoreService(options),
+      missingLoss ? /Original loss and runtime evidence required/ : /Original collector runtime receipt required/);
+    assert.equal(events.at(-1), "fallback stop");
+    assert.ok(!events.includes("no issuance after"));
+  }
+});
+
 test("an invalid collector ready frame leaves the service disabled", { timeout: 10000 }, async t => {
   const { options, events } = calibrationFixture(t, { wrongArming: true });
   await assert.rejects(calibrateInstalledStoreService(options), /listening|observationRunId/);

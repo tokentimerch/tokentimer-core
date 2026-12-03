@@ -31,7 +31,7 @@ function requireService(snapshot, expected, runningHost) {
 // operations for this preparation, and supplies the original live trace and
 // separate off-host retention. The product qualification guards are separate.
 async function calibrateInstalledStoreService({ selection, relayOptions, launchCollector, launchWitness,
-  expectedServiceCommand, installedApp, control, processTrace, retention, lossSource }) {
+  expectedServiceCommand, installedApp, control, processTrace, retention, lossSource, collectorRuntime }) {
   const binding = normalizeBinding(relayOptions.binding);
   const { archiveSha256: candidateArchiveSha256, captureId, observationRunId } = binding;
   assert.match(installedApp, /^[A-Za-z]:\\/);
@@ -68,6 +68,7 @@ async function calibrateInstalledStoreService({ selection, relayOptions, launchC
       "The collector and installed media witness must be distinct original processes");
     void relay.firstCheckpoint.then(host => { originalHost = host; }).catch(() => {});
     await beforeAbort(relay.signal, () => Promise.all([media.ready, relay.ready]));
+    await using collectorProcess = collectorRuntime && await collectorRuntime.hold(relay.processId, relay.signal);
     requireService(await beforeAbort(relay.signal, () => control.readService({ ...context, signal: relay.signal })), expected);
     relay.signal.throwIfAborted();
     startupAttempted = true;
@@ -81,6 +82,9 @@ async function calibrateInstalledStoreService({ selection, relayOptions, launchC
       "The SCM host differs from the collector's first verified client");
     requireService(await beforeAbort(relay.signal, () => control.readService({ ...context, signal: relay.signal })),
       expected, originalHost);
+    const runtimeTranscript = collectorProcess && await beforeAbort(relay.signal, () => relay.firstTranscript);
+    await collectorProcess?.confirm();
+    await collectorProcess?.release();
 
     const faultStartedFileTime = await beforeAbort(relay.signal, () => control.readNativeFileTime({ ...context, signal: relay.signal }));
     assert.match(faultStartedFileTime, FILETIME);
@@ -120,10 +124,19 @@ async function calibrateInstalledStoreService({ selection, relayOptions, launchC
     const retained = await beforeAbort(lifetime, () => retention.readBack(receiptId, { signal: lifetime }));
     assert.ok(Buffer.isBuffer(retained.bytes) && retained.bytes.equals(raw), "Original drainage bytes were not reopened");
     verifyOriginalStoreDrainage({ raw: retained.bytes, signature: retained.signature, evidenceSha256, ...proofBinding });
+    let nativeReceiptRefs;
+    if (collectorRuntime) {
+      const lossSignal = processTrace.lossSignalReceipt;
+      assert.ok(lossSignal && runtimeTranscript, "Original loss and runtime evidence required");
+      const runtime = await collectorRuntime.retain(runtimeTranscript, lifetime);
+      assert.ok(runtime, "Original collector runtime receipt required");
+      nativeReceiptRefs = Object.freeze({ lossSignal, runtime });
+    }
     requireService(await beforeAbort(lifetime, () => control.readService(context)), expected);
     assert.equal(await beforeAbort(lifetime, () => control.verifyIssuanceDisabled({ ...context, phase: "after" })), true);
     await media.release();
-    return Object.freeze({ scope: "store-service-loss-drainage", binding, sourceLost: lossSource, originalHost, receiptId, evidenceSha256 });
+    return Object.freeze({ scope: "store-service-loss-drainage", binding, sourceLost: lossSource, originalHost, receiptId, evidenceSha256,
+      ...(nativeReceiptRefs && { nativeReceiptRefs }) });
   } catch (failure) {
     relay?.close(failure);
     const cleanup = AbortSignal.timeout(30000);

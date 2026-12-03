@@ -8,6 +8,7 @@ $created = $false
 $auditPolicyParent = $null
 $auditPolicy = $null
 $ok = $false
+$nativeReceiptRefs = $null
 $result = [ordered]@{stage=$stage;cleanupVerified=$false}
 
 function Read-StoreInstance([string]$Path) {
@@ -189,6 +190,8 @@ try {
   if ($proof.evidenceSha256 -cnotmatch '^[a-f0-9]{64}$' -or $proof.evidenceReceiptId -cnotmatch '^[a-f0-9]{64}$') {
     throw 'Independently reopened native drainage result required'
   }
+  . (Join-Path $source 'infra/certops-adcs/store-calibration-receipt-refs.ps1')
+  $nativeReceiptRefs = Read-StoreNativeReceiptRefs $proof.nativeReceiptRefs $proof.evidenceReceiptId $proof.evidenceSha256
   $result.evidenceSha256 = $proof.evidenceSha256
   $result.evidenceReceiptId = $proof.evidenceReceiptId
   $ok = $true
@@ -220,7 +223,8 @@ try {
     } catch { $result.cleanupVerified = $false }
   }
   $result.stage = if ($ok -and $result.cleanupVerified) { 'complete' } else { $stage }
-  $json = $result | ConvertTo-Json -Compress
+  if ($result.stage -ceq 'complete') { $result.nativeReceiptRefs = $nativeReceiptRefs }
+  $json = $result | ConvertTo-Json -Depth 4 -Compress
   Write-Output ('CERTOPS_STORE_CALIBRATION_RESULT=' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)))
 }
 if ($result.stage -cne 'complete') { exit 1 }
