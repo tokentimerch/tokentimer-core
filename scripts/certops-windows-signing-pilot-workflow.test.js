@@ -127,7 +127,11 @@ test("Store preparation launcher mode stays in reviewed configuration and travel
   const launcher = yaml.load(fs.readFileSync(
     path.join(__dirname, "../.github/workflows/windows-agent-launcher-signing-pilot.yml"), "utf8",
   ));
-  assert.equal(launcher.env.PILOT_LAUNCHER_MODE, "standard");
+  const calibrationSource = "40a91d891bd0453b1dd2a26971f5a2039cb24940";
+  const isCalibration = launcher.env.PILOT_SOURCE === calibrationSource;
+  const expectedMode = isCalibration ? "store-calibration-publication" : "standard";
+  assert.equal(launcher.env.PILOT_LAUNCHER_MODE, expectedMode);
+  if (isCalibration) assert.equal(launcher.env.PILOT_QUALIFICATION_PROFILE, "adcs-iis");
   assert.ok(Object.keys(launcher.on.workflow_dispatch.inputs).every(input => !input.includes("mode")));
   assert.match(launcher.jobs.build.steps.find(step => step.id === "build").run,
     /-LauncherMode \$env:PILOT_LAUNCHER_MODE/);
