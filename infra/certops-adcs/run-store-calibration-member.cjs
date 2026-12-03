@@ -21,6 +21,8 @@ const ETW_FAILURE_STEPS = new Set([
 const AUDIT_FAILURE_STEPS = new Set([
   "role-key", "probe-ready", "role-launch", "reader-ready", "cng-stimulus",
   "marker-stimulus", "startup-evidence", "receipt-flush", "receipt-readback",
+  "startup-child-error", "startup-child-exit", "startup-child-stderr", "startup-child-close", "startup-framing",
+  "startup-catchup-timeout", "startup-ending-ack", "startup-create", "startup-open", "startup-publication", "startup-cursor",
 ]);
 
 function readRegular(filename, sizeLimit) {

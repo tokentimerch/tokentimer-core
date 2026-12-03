@@ -8,7 +8,7 @@ const path = require("node:path");
 const { PassThrough } = require("node:stream");
 const { beforeAbort } = require("./store-collector-checkpoint-relay.cjs");
 const { storeOperationDeadline } = require("./store-lease.cjs");
-const { openStoreCngObserverProcess, openStoreSecurityObserverProcess, StoreAuditRetentionError } =
+const { openStoreCngObserverProcess, openStoreSecurityObserverProcess, StoreAuditRetentionError, StoreAuditStartupError } =
   require("./store-security-observer-process.cjs");
 const { createStoreCngCutSource, createStoreCngCutReader, createStoreSecurityCutSource, createStoreSecurityCutReader } =
   require("./store-security-cut-reader.cjs");
@@ -187,7 +187,7 @@ async function openStoreCalibrationAuditSource({ source, config, roleRoot, media
       },
     });
   } catch (error) {
-    if (error instanceof StoreAuditRetentionError) reportStep(error.step);
+    if (error instanceof StoreAuditRetentionError || error instanceof StoreAuditStartupError) reportStep(error.step);
     try { await launched.release(); }
     catch (releaseError) { throw new AggregateError([error, releaseError], "Original audit source setup and release failed"); }
     throw error;

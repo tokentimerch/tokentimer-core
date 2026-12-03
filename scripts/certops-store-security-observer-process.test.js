@@ -8,7 +8,7 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { openStoreSecurityObserverProcess, openStoreCngObserverProcess, StoreAuditRetentionError } =
+const { openStoreSecurityObserverProcess, openStoreCngObserverProcess, StoreAuditRetentionError, StoreAuditStartupError } =
   require("../infra/certops-adcs/store-security-observer-process.cjs");
 const { formatSecurityProbe } = require("../infra/certops-adcs/store-calibration-audit-runtime.cjs");
 
@@ -35,7 +35,7 @@ test("calibration frames the exact benign Windows marker for the original audit 
   }
 });
 
-async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false, backlog = 0, failedFlush } = {}) {
+async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false, backlog = 0, failedFlush, startupFailure } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-security-reader-proof-"));
   t.after(async () => {
     for (const name of await fs.readdir(dir)) {
@@ -71,6 +71,7 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
     const {createInterface}=require('node:readline');
     const rl=createInterface({input:process.stdin});
     const backlogLength=${backlog};
+    const failure=${JSON.stringify(startupFailure)};
     const startupOffset=backlogLength+(backlogLength>0?1:0);
     let cfg, seq=0, active, waiting=false, probeWaiting, startPending, saved=[];
     const hash=(x)=>createHash('sha256').update(x).digest('hex');
@@ -84,7 +85,14 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
       send('retain',{sequence:seq,deliverySha256:active.digest,delivery:bytes.toString('base64')});
     }
     function checkpoint(e){return {recordId:e.Record.recordId,eventId:e.Record.id,bookmarkSha256:hash(e.Bookmark),eventSha256:hash(e.RawXML)}}
-    function ending(){if(waiting && !active && saved.length===3){waiting=false;send('startup',checkpoint(saved[2]));}}
+    function ending(){
+      if(waiting && !active && saved.length===3){
+        waiting=false;
+        const proof=checkpoint(saved[2]);
+        if(failure==='ending-ack')proof.eventId=5061;
+        send('startup',proof);
+      }
+    }
     function probes(nonce){return {CommandLine:cfg.startupProfile.ProbeCommandBeforeNonce+nonce+cfg.startupProfile.ProbeCommandAfterNonce,
       NewProcessName:cfg.startupProfile.ProbeImage,SubjectUserSid:'S-1-5-18'};}
     function deliverBacklog(index,start){
@@ -110,8 +118,8 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
         cfg=f;
         const common={SubjectUserSid:'S-1-5-18',ProviderName:'Microsoft Software Key Storage Provider',
           KeyName:'tokentimer-audit-calibration-'+cfg.startupProfile.Nonce,KeyType:'%%2499'};
-        const opened=data(5061,String(91+startupOffset),{...common,Operation:'%%2480',ReturnCode:'0x80090016',AlgorithmName:'UNKNOWN',Keywords:'0x8010000000000000'});
-        const created=data(5061,String(93+startupOffset),{...common,Operation:'%%2481',ReturnCode:'0x0',AlgorithmName:'RSA',Keywords:'0x8020000000000000'});
+        const opened=data(5061,String(91+startupOffset),{...common,Operation:'%%2480',ReturnCode:failure==='open'?'0x1':'0x80090016',AlgorithmName:'UNKNOWN',Keywords:'0x8010000000000000'});
+        const created=data(5061,String(93+startupOffset),{...common,Operation:'%%2481',ReturnCode:failure==='create'?'0x1':'0x0',AlgorithmName:'RSA',Keywords:'0x8020000000000000'});
         const final=data(4688,String(95+startupOffset),probes(cfg.startupProfile.Nonce));
         send('armed',{pid:process.pid,roleSid:cfg.roleSid,floor:cfg.floor});
         const start=()=>retain(opened,()=>{saved.push(opened);retain(created,()=>{saved.push(created);retain(final,()=> {saved.push(final);ending();});});});
@@ -121,7 +129,7 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
         if(!active || seq!==f.sequence || f.deliverySha256!==active.digest || !f.receiptId) process.exit(2);
         const next=active.finished;active=null;next();
       } else if(f.kind==='await-startup'){waiting=true;ending();}
-      else if(f.kind==='require-cursor'){send('cursor',{recordId:saved[2].Record.recordId,bookmarkSha256:hash(saved[2].Bookmark)})}
+      else if(f.kind==='require-cursor'){send('cursor',{recordId:failure==='cursor'?'1':saved[2].Record.recordId,bookmarkSha256:hash(saved[2].Bookmark)})}
       else if(f.kind==='read-probe'||f.kind==='read-cng-probe'){
         if((f.kind==='read-cng-probe')!==(cfg.startupProfile.CNGCheckpointProbes===true))process.exit(5);
         probeWaiting=f;
@@ -134,6 +142,11 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
       } else process.exit(3);
     });
     process.on('message',notice=>{
+      if(notice.failStartup===true){
+        if(failure==='stderr'){process.stderr.write('fixture-private-detail');return;}
+        if(failure==='exit')process.exit(9);
+        if(failure==='framing'){process.stdout.write('{fixture-private-detail\\n');return;}
+      }
       if(notice.releaseStartup===true && startPending){
         const start=startPending;startPending=null;start();
         return;
@@ -173,6 +186,7 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
         { ...result, bytes: Buffer.from("different bytes") };
     } } : store,
     publishCalibration: async (body, { signal }) => {
+      if (startupFailure === "publication") throw new Error("fixture-private-detail");
       published = body;
       const bytes = Buffer.from(JSON.stringify(body));
       const contentSha256 = sha(bytes);
@@ -184,7 +198,8 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
     },
   });
   return { options, source, readBack, published: () => published, backlogRetained,
-    releaseStartup: () => child.send({ releaseStartup: true }), startupRequests: () => startupRequests };
+    releaseStartup: () => child.send({ releaseStartup: true }), startupRequests: () => startupRequests,
+    failStartup: () => child.send({ failStartup: true }) };
 }
 
 test("original Security process supplies durable named startup and a fresh idle receipt before drainage", async (t) => {
@@ -233,6 +248,61 @@ test("cancelled backlog catch-up refuses startup without an exact retained marke
   assert.equal(startupRequests(), 0);
   assert.equal(published(), undefined);
   assert.equal(source.reader.signal.aborted, true);
+});
+
+test("a stopped pre-marker prefix keeps child, framing and catch-up failures distinct", async t => {
+  for (const [failure, expected] of [
+    ["exit", "startup-child-exit"], ["stderr", "startup-child-stderr"],
+    ["framing", "startup-framing"], ["timeout", "startup-catchup-timeout"],
+  ]) {
+    const { source, options, backlogRetained, startupRequests, published, failStartup } =
+      await setup(t, false, { backlog: failure === "exit" ? 131 : 1, startupFailure: failure });
+    await source.arm(protectedBinding, options);
+    const timeout = new AbortController();
+    const pending = source.closeAndPublishWindow(protectedBinding, { signal: AbortSignal.any([options.signal, timeout.signal]) });
+    const refused = assert.rejects(pending, error => error instanceof StoreAuditStartupError &&
+      error.step === expected && !error.message.includes("fixture-private-detail"));
+    await backlogRetained;
+    if (failure === "timeout") timeout.abort(new DOMException("fixture-private-detail", "TimeoutError"));
+    else failStartup();
+    await refused;
+    assert.equal(startupRequests(), 0);
+    assert.equal(published(), undefined);
+  }
+});
+
+test("a 132-delivery retained prefix does not itself prevent Security startup", async t => {
+  const { source, options, backlogRetained, releaseStartup, startupRequests, published } =
+    await setup(t, false, { backlog: 131 });
+  await source.arm(protectedBinding, options);
+  const pending = source.closeAndPublishWindow(protectedBinding, options);
+  void pending.catch(() => {});
+  await backlogRetained;
+  assert.equal(startupRequests(), 0);
+  releaseStartup();
+  await pending;
+  assert.equal(startupRequests(), 1);
+  assert.equal(published().endingProbe.recordId, "227");
+  assert.equal(await source.stopAndDrain(options), true);
+});
+
+test("distinguishes ending ACK, named events, publication and cursor after the retained marker", async t => {
+  for (const [failure, expected] of [
+    ["ending-ack", "startup-ending-ack"], ["open", "startup-open"], ["create", "startup-create"],
+    ["publication", "startup-publication"], ["cursor", "startup-cursor"],
+  ]) {
+    const { source, options, startupRequests } = await setup(t, false, { startupFailure: failure });
+    await source.arm(protectedBinding, options);
+    const pending = source.closeAndPublishWindow(protectedBinding, options);
+    const rejected = error => error instanceof StoreAuditStartupError && error.step === expected &&
+      !error.message.includes("fixture-private-detail");
+    if (failure === "cursor") {
+      await pending;
+      await assert.rejects(source.reader.requireCurrentCursor({ recordId: "95", bookmarkSha256: sha("bookmark 95") }, options), rejected);
+    } else await assert.rejects(pending, rejected);
+    assert.equal(startupRequests(), 1);
+    assert.equal(source.reader.signal.aborted, true);
+  }
 });
 
 test("a mismatched durable readback cancels the original reader before any startup claim", async (t) => {

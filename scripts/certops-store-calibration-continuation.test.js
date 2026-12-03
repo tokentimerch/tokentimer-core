@@ -97,8 +97,11 @@ test("audit failure detail stays restricted to a known reader and startup step",
   const cases = [
     [[["audit-readers", "cng", "reader-ready"]], "audit-readers:cng:reader-ready"],
     [[["audit-readers", "security", "receipt-readback"]], "audit-readers:security:receipt-readback"],
+    ...steps.filter(step => step.startsWith("startup-")).map(step =>
+      [[["audit-readers", "security", step]], "audit-readers:security:" + step]),
     [[["audit-readers", "other", "reader-ready"]], "audit-readers"],
     [[["audit-readers", "cng", "reader-ready\nfixture-private-detail"]], "audit-readers"],
+    [[["audit-readers", "security", "startup-child-stderr\nfixture-private-detail"]], "audit-readers"],
     [[["audit-readers", "cng", "reader-ready"], ["etw"]], "etw"],
   ];
   for (const [phases, expected] of cases) {
