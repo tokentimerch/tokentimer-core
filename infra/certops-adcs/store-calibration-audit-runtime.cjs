@@ -15,6 +15,7 @@ const { createStoreCngCutSource, createStoreCngCutReader, createStoreSecurityCut
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const wire = value => Buffer.from(JSON.stringify(value));
 const SECURITY_PROBE_PREFIX = "tokentimer-observation-";
+const AUDIT_STARTUP_CATCHUP_MS = 180_000;
 
 function openLimitedRole(source, roleRoot, mediaStage, roleSha256, expiresUnixMs, observerDeadlineUnixMs) {
   const parent = spawn("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", path.join(__dirname, "start-store-calibration-audit-role.ps1"),
@@ -151,11 +152,10 @@ async function openStoreCalibrationAuditSource({ source, config, roleRoot, media
       },
     });
     await port.arm(protectedBinding, { signal: opening });
-    const result = port.closeAndPublishWindow(protectedBinding, { signal: opening });
-    void result.catch(() => {});
     await probe.emitStartup({ signal: opening });
     await emitSecurityProbe({ nonce: startupNonce }, { signal: opening });
-    const measured = await result;
+    const catchup = AbortSignal.any([signal, AbortSignal.timeout(AUDIT_STARTUP_CATCHUP_MS)]);
+    const measured = await port.closeAndPublishWindow(protectedBinding, { signal: catchup });
     const options = { binding, lifetimeId, nativeBinding: { ...scope, calibrationSha256: config.calibrationSha256 },
       logIdentitySha256, startingBookmarkSha256, endingSecurityCursor: measured.endingSecurityCursor, readerPublicKey,
       startupNonce, signal: port.reader.signal };

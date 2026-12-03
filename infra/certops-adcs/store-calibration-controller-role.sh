@@ -28,16 +28,29 @@ if [[ "$operation" == stop ]]; then
     fi
   fi
   existing="$(docker ps --all --quiet --no-trunc --filter "id=$id")"
+  stop_succeeded=0
   if [[ -n "$existing" ]]; then
     [[ "$existing" == "$id" ]]
     [[ "$(docker inspect -f '{{.Name}}' "$id")" == "/$owned_name" ]]
     [[ "$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-campaign"}}' "$id")" == "$manifest" ]]
     # An auto-removed container can disappear before docker stop returns.
     # Always verify exact absence below, including after a stop error.
-    docker stop --time 8 "$id" >/dev/null 2>&1 || true
+    if docker stop --time 8 "$id" >/dev/null 2>&1; then
+      stop_succeeded=1
+    fi
   fi
-  remaining="$(docker ps --all --quiet --no-trunc --filter "id=$id")"
-  [[ -z "$remaining" ]]
+  # Docker may finish automatic removal shortly after a successful stop.
+  for attempt in 1 2 3 4 5; do
+    remaining="$(docker ps --all --quiet --no-trunc --filter "id=$id")"
+    if [[ -z "$remaining" ]]; then
+      break
+    fi
+    [[ "$remaining" == "$id" && "$stop_succeeded" == 1 && "$attempt" != 5 ]]
+    sleep 1
+  done
+  # Refuse a replacement even when the original ID is gone.
+  remaining_name="$(docker ps --all --quiet --no-trunc --filter "name=^/?${owned_name}$")"
+  [[ -z "$remaining_name" ]]
   if [[ "$retained" == 1 ]]; then printf '%s\n' CERTOPS_STORE_TERMINAL_REOPENED; fi
   printf '%s\n' CERTOPS_STORE_ISSUANCE_SOURCE_RELEASED
   exit 0
