@@ -27,9 +27,12 @@ async function openStoreCalibrationRetainedFiles({ directory, binding, storeId, 
     assert.ok(Date.now() < binding.expiresUnixMs, "Original evidence lease elapsed");
   }
 
-  function streamStore(stream) {
+  function streamStore(stream, auditSource) {
     assert.ok(STREAMS.has(stream));
-    const identify = contentSha256 => digest(wire({ stream, binding, storeId, contentSha256 }));
+    // Both Security readers can retain the same original bookmark bytes.
+    // Keep those bytes unchanged and bind the audit role to its durable ID.
+    const role = auditSource === undefined ? {} : { auditSource };
+    const identify = contentSha256 => digest(wire({ stream, binding, storeId, contentSha256, ...role }));
     const filename = receiptId => path.join(directory, stream + "-" + receiptId + ".bin");
     return Object.freeze({
       async writeAndFlush({ bytes, contentSha256, signal }) {
@@ -83,7 +86,12 @@ async function openStoreCalibrationRetainedFiles({ directory, binding, storeId, 
     });
   }
 
-  return Object.freeze({ cuts: streamStore("cut"), native: streamStore("native"), drainage: streamStore("drainage") });
+  return Object.freeze({
+    cuts: streamStore("cut"),
+    native: streamStore("native"),
+    audit: Object.freeze({ cng: streamStore("native", "cng"), security: streamStore("native", "security") }),
+    drainage: streamStore("drainage"),
+  });
 }
 
 module.exports = { openStoreCalibrationRetainedFiles };

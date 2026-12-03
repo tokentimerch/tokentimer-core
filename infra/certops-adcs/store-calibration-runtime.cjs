@@ -144,7 +144,7 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
       audit[source] = await openStoreCalibrationAuditSource({ source, config, roleRoot, mediaStage: packageStage,
         roleSha256: controllerBinding.nativeRoleSha256,
         binding, program: { certreqImage: path.win32.join(process.env.SystemRoot, "System32", "certreq.exe") }, probe,
-        store: custody.native, approvedStoreKeySha256: role.custody.signerSpkiSha256, reviewerPublicKey: role.reviewerPublicKey,
+        store: custody.audit[source], approvedStoreKeySha256: role.custody.signerSpkiSha256, reviewerPublicKey: role.reviewerPublicKey,
         readerPublicKey: role.readerPublicKeys[source], signCut: bytes => sign(null, bytes, signer), signal: memberLifetime, reportStep });
       resources.push(audit[source].release);
     }
