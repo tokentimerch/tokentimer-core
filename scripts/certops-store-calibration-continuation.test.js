@@ -154,7 +154,9 @@ test("ETW failure details stay within the known startup steps at each boundary",
 
   const actor = source("store-calibration-etw-actor.cjs");
   assert.match(actor, /reportStep\("file-guard"\);\s+const files = await holdStoreNativeReaderFiles/);
-  assert.match(actor, /reportStep\("actor-ready"\);[\s\S]+const ready = await actor.read\(startup\)/);
+  assert.match(actor, /reportStep\("actor-spawn"\);[\s\S]+child = spawn\(program.path,/);
+  assert.match(actor, /reportStep\("actor-config"\);\s+await beforeAbort\(startup, \(\) => writeFrame\(child.stdin,/);
+  assert.match(actor, /reportStep\("actor-ready"\);\s+const ready = await actor.read\(startup\)/);
   assert.match(actor, /reportStep\("actor-pipes"\);[\s\S]+createConnection\(endpoint\)/);
   assert.match(source("store-calibration-runtime.cjs"), /reportEtwStep\("bind-loss"\);\s+await etwActor.bindLossReader/);
 });
@@ -191,7 +193,8 @@ test("PowerShell forwards only an allowed ETW step on a failed native member res
   const testCase = (detail, overrides = {}, state = "Failed") =>
     ({ line: "CERTOPS_STORE_MEMBER_EXECUTION_FAILED=" + detail, overrides, state });
   const cases = [
-    testCase("etw:actor-pipes"), testCase("etw:bind-loss"), testCase("etw:process-trace-ready"),
+    testCase("etw:actor-spawn"), testCase("etw:actor-config"), testCase("etw:actor-pipes"),
+    testCase("etw:bind-loss"), testCase("etw:process-trace-ready"),
     testCase("etw"), testCase("etw:actor-ready\nfixture-private-detail"),
     testCase("etw", { nativeEtwFailureStep: "unknown" }),
     testCase("etw", { nativeEtwFailureStep: ["actor-pipes"] }),
@@ -207,14 +210,16 @@ test("PowerShell forwards only an allowed ETW step on a failed native member res
   });
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   const observed = JSON.parse(result.stdout);
-  assert.deepEqual(observed.slice(0, 5), [
+  assert.deepEqual(observed.slice(0, 7), [
+    { accepted: true, phase: "etw", step: "actor-spawn" },
+    { accepted: true, phase: "etw", step: "actor-config" },
     { accepted: true, phase: "etw", step: "actor-pipes" },
     { accepted: true, phase: "etw", step: "bind-loss" },
     { accepted: true, phase: "etw", step: "process-trace-ready" },
     { accepted: true, phase: "etw", step: null },
     { accepted: true, phase: "unavailable", step: null },
   ]);
-  assert.ok(observed.slice(5).every(row => !row.accepted && row.step === null));
+  assert.ok(observed.slice(7).every(row => !row.accepted && row.step === null));
   assert.doesNotMatch(result.stdout, /fixture-private-detail/);
 });
 

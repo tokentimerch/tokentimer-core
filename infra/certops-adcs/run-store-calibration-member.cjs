@@ -15,7 +15,7 @@ const FAILURE_PHASES = new Set([
   "audit-readers", "etw", "checkpoint-relay", "installation", "drainage", "cleanup",
 ]);
 const ETW_FAILURE_STEPS = new Set([
-  "role-config", "file-guard", "actor-ready", "actor-pipes", "bind-loss",
+  "role-config", "file-guard", "actor-spawn", "actor-config", "actor-ready", "actor-pipes", "bind-loss",
   "process-trace-ready", "process-trace-binding",
 ]);
 const AUDIT_FAILURE_STEPS = new Set([

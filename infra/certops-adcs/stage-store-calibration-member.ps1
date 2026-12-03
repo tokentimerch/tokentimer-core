@@ -176,7 +176,7 @@ try {
       } elseif ($native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=audit-readers:((?:cng|security):(?:role-key|probe-ready|role-launch|reader-ready|cng-stimulus|marker-stimulus|startup-evidence|receipt-flush|receipt-readback))\z') {
         $result.nativeFailurePhase = 'audit-readers'
         $result.nativeAuditFailureStep = $Matches[1]
-      } elseif ($native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=etw:(role-config|file-guard|actor-ready|actor-pipes|bind-loss|process-trace-ready|process-trace-binding)\z') {
+      } elseif ($native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=etw:(role-config|file-guard|actor-spawn|actor-config|actor-ready|actor-pipes|bind-loss|process-trace-ready|process-trace-binding)\z') {
         $result.nativeFailurePhase = 'etw'
         $result.nativeEtwFailureStep = $Matches[1]
       }

@@ -70,7 +70,7 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
   }
 
   try {
-    reportStep("actor-ready");
+    reportStep("actor-spawn");
     active.throwIfAborted();
     const configuration = wire(config);
     child = spawn(program.path, ["--stdio", "--config-sha256=" + hash(configuration)], {
@@ -87,9 +87,11 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
     active.addEventListener("abort", () => void finish().catch(() => {}), { once: true });
     const startup = AbortSignal.any([active, AbortSignal.timeout(15000)]);
     const actor = exchange(child.stdout);
+    reportStep("actor-config");
     await beforeAbort(startup, () => writeFrame(child.stdin, wire({ scope: SCOPE,
       configuration: configuration.toString("base64"), signerSeed: signerSeed.toString("base64") })));
     signerSeed.fill(0);
+    reportStep("actor-ready");
     const ready = await actor.read(startup);
     assert.equal(ready.scope, SCOPE);
     assert.equal(ready.kind, "ready");

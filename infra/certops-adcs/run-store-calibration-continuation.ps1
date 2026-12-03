@@ -147,7 +147,7 @@ try {
     if ($guestResult.ContainsKey('nativeEtwFailureStep')) {
       $step = $guestResult.nativeEtwFailureStep
       if ($receipt['nativeFailurePhase'] -cne 'etw' -or $step -isnot [string] -or
-          $step -cnotmatch '\A(?:role-config|file-guard|actor-ready|actor-pipes|bind-loss|process-trace-ready|process-trace-binding)\z') {
+          $step -cnotmatch '\A(?:role-config|file-guard|actor-spawn|actor-config|actor-ready|actor-pipes|bind-loss|process-trace-ready|process-trace-binding)\z') {
         throw 'Invalid bounded member ETW failure step'
       }
       $receipt.nativeEtwFailureStep = $step
