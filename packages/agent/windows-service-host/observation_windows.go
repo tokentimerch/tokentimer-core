@@ -18,9 +18,10 @@ import (
 const observationRunEnv = "TOKENTIMER_AGENT_HOST_OBSERVATION_RUN"
 const observationInterval = time.Second
 const observationReplyTimeout = 500 * time.Millisecond
+const observationHealthCheck byte = 0
 
 type serviceObservation interface {
-	check() error
+	check(operation byte) error
 	reserve() error
 	close()
 }
@@ -106,11 +107,11 @@ func observationPeerAlive(peer windows.Handle) bool {
 	return err == nil && state == uint32(windows.WAIT_TIMEOUT)
 }
 
-func (o *observationPipe) check() error {
+func (o *observationPipe) check(operation byte) error {
 	if !observationPeerAlive(o.peer) {
 		return fmt.Errorf("observation peer exited")
 	}
-	if err := verifyObservationReply(o.pipe); err != nil {
+	if err := verifyObservationReply(o.pipe, operation); err != nil {
 		return err
 	}
 	if !observationPeerAlive(o.peer) {
@@ -126,12 +127,15 @@ type observationStream interface {
 
 // Only the independently qualified collector can attest CA and CNG coverage.
 // A fresh challenge proves a reply on this connection, not coverage by itself.
-func verifyObservationReply(stream observationStream) error {
+// The first byte names the authenticated operation, with zero reserved for
+// startup and liveness. The collector signs all 32 bytes of the challenge.
+func verifyObservationReply(stream observationStream, operation byte) error {
 	if err := stream.SetDeadline(time.Now().Add(observationReplyTimeout)); err != nil {
 		return fmt.Errorf("observation deadline unavailable")
 	}
 	var challenge, reply [32]byte
-	if _, err := rand.Read(challenge[:]); err != nil {
+	challenge[0] = operation
+	if _, err := rand.Read(challenge[1:]); err != nil {
 		return fmt.Errorf("observation challenge unavailable")
 	}
 	if n, err := stream.Write(challenge[:]); err != nil || n != len(challenge) {

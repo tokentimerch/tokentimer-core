@@ -20,13 +20,13 @@ import (
 )
 
 type simulatedObservation struct {
-	probe    func() error
+	probe    func(byte) error
 	reserved bool
 	closed   bool
 }
 
-func (o *simulatedObservation) check() error { return o.probe() }
-func (o *simulatedObservation) close()       { o.closed = true }
+func (o *simulatedObservation) check(operation byte) error { return o.probe(operation) }
+func (o *simulatedObservation) close()                     { o.closed = true }
 func (o *simulatedObservation) reserve() error {
 	if o.reserved {
 		return errors.New("simulated run already used")
@@ -83,7 +83,7 @@ func TestObservedServiceRefusesStartupWithoutFreshObservation(t *testing.T) {
 			log := newTestLogger(t)
 			host := newAgentHost(nodeExe(t), []string{"-e", "require('node:fs').writeFileSync(process.argv[1], 'started')", flag}, os.Environ(), log)
 			calls := 0
-			observer := &simulatedObservation{probe: func() error {
+			observer := &simulatedObservation{probe: func(_ byte) error {
 				calls++
 				if calls > allowedChecks {
 					return errors.New("simulated observation loss")
@@ -119,7 +119,7 @@ func TestObservedServiceLossDrainsWorkerAndGrandchild(t *testing.T) {
 			log := &hostLogger{out: io.MultiWriter(&testWriter{t: t}, &logs)}
 			host := newAgentHost(nodeExe(t), []string{"-e", script, pids}, os.Environ(), log)
 			var unavailable atomic.Bool
-			observer := &simulatedObservation{probe: func() error {
+			observer := &simulatedObservation{probe: func(_ byte) error {
 				if unavailable.Load() {
 					return errors.New("simulated observation loss")
 				}
@@ -254,10 +254,10 @@ func TestObservationRejectsReplay(t *testing.T) {
 		_, err := observer.Write(previous[:])
 		done <- err
 	}()
-	if err := verifyObservationReply(host); err != nil {
+	if err := verifyObservationReply(host, observationHealthCheck); err != nil {
 		t.Fatalf("fresh observer refused: %v", err)
 	}
-	if err := verifyObservationReply(host); err == nil {
+	if err := verifyObservationReply(host, observationHealthCheck); err == nil {
 		t.Fatal("replayed observer response accepted")
 	}
 	if err := <-done; err != nil {
@@ -268,6 +268,7 @@ func TestObservationRejectsReplay(t *testing.T) {
 // This exercises the actual overlapped Windows pipe transport without
 // installing an SCM service, starting a LocalSystem process, or writing HKLM.
 func TestObservationWindowsPipe(t *testing.T) {
+	const storeReceipt byte = 8
 	name, err := windows.UTF16PtrFromString(observationPipeName(strconv.FormatInt(time.Now().UnixNano(), 16)))
 	if err != nil {
 		t.Fatal(err)
@@ -304,16 +305,20 @@ func TestObservationWindowsPipe(t *testing.T) {
 			done <- err
 			return
 		}
+		if challenge[0] != storeReceipt {
+			done <- errors.New("observer did not receive the store-receipt operation")
+			return
+		}
 		_, err := observer.Write(challenge[:])
 		done <- err
 	}()
-	if err := verifyObservationReply(host); err != nil {
+	if err := verifyObservationReply(host, storeReceipt); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyObservationReply(host); err == nil {
+	if err := verifyObservationReply(host, observationHealthCheck); err == nil {
 		t.Fatal("stalled observer renewed the run")
 	}
 }

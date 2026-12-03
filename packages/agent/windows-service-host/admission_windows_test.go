@@ -86,7 +86,7 @@ func TestAdmissionRevokedWhileProbeIsSuspended(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			var first, unblock sync.Once
-			_, broker := admissionFixture(t, &simulatedObservation{probe: func() error {
+			_, broker := admissionFixture(t, &simulatedObservation{probe: func(_ byte) error {
 				first.Do(func() {
 					close(entered)
 					<-release
@@ -129,7 +129,11 @@ func TestAdmissionRevokedWhileProbeIsSuspended(t *testing.T) {
 }
 
 func TestAdmissionNodeWorkerUsesAuthenticatedPermit(t *testing.T) {
-	_, broker := admissionFixture(t, &simulatedObservation{probe: func() error { return nil }}, nil, nil)
+	stages := make(chan byte, 2)
+	_, broker := admissionFixture(t, &simulatedObservation{probe: func(operation byte) error {
+		stages <- operation
+		return nil
+	}}, nil, nil)
 	module, err := filepath.Abs("../src/observation-admission.js")
 	if err != nil {
 		t.Fatal(err)
@@ -146,10 +150,14 @@ func TestAdmissionNodeWorkerUsesAuthenticatedPermit(t *testing.T) {
 	}
 	records := readAdmissionRecords(t, broker)
 	operations := []string{"store-accept", "store-receipt"}
-	if len(records) != len(operations) {
-		t.Fatalf("wrong number of admission records: %v", records)
+	if len(records) != len(operations) || len(stages) != len(operations) {
+		t.Fatalf("wrong number of observer probes or admission records: %d, %v", len(stages), records)
 	}
+	codes := []byte{6, 8}
 	for i, operation := range operations {
+		if received := <-stages; received != codes[i] {
+			t.Fatalf("observer received operation %d instead of %d for %s", received, codes[i], operation)
+		}
 		if records[i]["decision"] != "eligible" || records[i]["operation"] != operation ||
 			records[i]["sequence"] != float64(i+1) || records[i]["run"] != broker.run {
 			t.Fatalf("durable permit eligibility missing for %s: %v", operation, records)
@@ -158,7 +166,7 @@ func TestAdmissionNodeWorkerUsesAuthenticatedPermit(t *testing.T) {
 }
 
 func TestAdmissionJournalFailureRevokesBeforePermit(t *testing.T) {
-	gate, broker := admissionFixture(t, &simulatedObservation{probe: func() error { return nil }}, nil, nil)
+	gate, broker := admissionFixture(t, &simulatedObservation{probe: func(_ byte) error { return nil }}, nil, nil)
 	if err := broker.journal.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +226,7 @@ func TestIssuedPermitCannotStartToolAfterWindowsJobFence(t *testing.T) {
 			host := newAgentHost(nodeExe(t), []string{"-e", script, module, ready, resume, started, outcome}, nil, newTestLogger(t))
 			var unavailable atomic.Bool
 			var fenceApplied bool
-			gate, broker := admissionFixture(t, &simulatedObservation{probe: func() error {
+			gate, broker := admissionFixture(t, &simulatedObservation{probe: func(_ byte) error {
 				if unavailable.Load() {
 					return errors.New("simulated observer loss after grant")
 				}
@@ -243,7 +251,7 @@ func TestIssuedPermitCannotStartToolAfterWindowsJobFence(t *testing.T) {
 			}
 			if fence {
 				unavailable.Store(true)
-				if err := gate.check(); err == nil {
+				if err := gate.check(observationHealthCheck); err == nil {
 					t.Fatal("observer loss was ignored")
 				}
 				select {
@@ -344,7 +352,7 @@ func TestRecordedRevocationBlocksSuspendedWorkerResume(t *testing.T) {
 	t.Cleanup(func() { release.Do(func() { close(continueStartup) }) })
 	var unavailable atomic.Bool
 	observerLoss := errors.New("simulated observer loss while startup is armed")
-	observer := &simulatedObservation{probe: func() error {
+	observer := &simulatedObservation{probe: func(_ byte) error {
 		if unavailable.Load() {
 			return observerLoss
 		}
@@ -361,7 +369,7 @@ func TestRecordedRevocationBlocksSuspendedWorkerResume(t *testing.T) {
 	started := make(chan error, 1)
 	go func() {
 		started <- host.startChild(func() error {
-			if err := observer.check(); err != nil {
+			if err := observer.check(observationHealthCheck); err != nil {
 				return err
 			}
 			close(startupReady)
@@ -378,7 +386,7 @@ func TestRecordedRevocationBlocksSuspendedWorkerResume(t *testing.T) {
 	}
 
 	unavailable.Store(true)
-	go gate.check()
+	go gate.check(observationHealthCheck)
 	select {
 	case <-interrupting:
 		if !gate.stopped.Load() {

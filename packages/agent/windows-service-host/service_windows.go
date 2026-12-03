@@ -87,7 +87,7 @@ func (s *tokenTimerAgentService) Execute(args []string, r <-chan svc.ChangeReque
 			return false, 0
 		}
 		defer observer.close()
-		if err := observer.check(); err != nil {
+		if err := observer.check(observationHealthCheck); err != nil {
 			s.log.Printf("required observation unavailable; worker not started: %v", err)
 			return false, 0
 		}
@@ -124,7 +124,7 @@ func (s *tokenTimerAgentService) Execute(args []string, r <-chan svc.ChangeReque
 		if err := s.host.startChild(func() error {
 			// Until the child resumes, only startup can probe the observer.
 			// Return failure to startChild, which owns the suspended job.
-			if err := observer.check(); err != nil {
+			if err := observer.check(observationHealthCheck); err != nil {
 				return err
 			}
 			close(armed)
@@ -243,7 +243,7 @@ func watchServiceObservation(admission *observedAdmission, armed, stop <-chan st
 		case <-stop:
 			return
 		case <-ticker.C:
-			if err := admission.check(); err != nil {
+			if err := admission.check(observationHealthCheck); err != nil {
 				return
 			}
 		}
