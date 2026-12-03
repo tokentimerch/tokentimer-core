@@ -82,6 +82,70 @@ test("member refusal exposes only a known phase through the guest and continuati
   assert.deepEqual(continuation.match(/\$phase -cnotmatch '\\A\(\?:([a-z-|]+)\)\\z'/)[1].split("|"), [...phases, "unavailable"]);
 });
 
+test("member enables process command-line auditing only after media staging and verifies restoration", () => {
+  const guest = source("stage-store-calibration-member.ps1");
+  const continuation = source("run-store-calibration-continuation.ps1");
+  assert.match(guest, /Scoped sealed media staging failed[\s\S]+Enable-StoreCalibrationProcessAudit[\s\S]+run-store-calibration-member\.cjs/);
+  assert.match(guest, /finally \{\s+try \{\s+if \(\$auditPolicy\) \{\s+Restore-StoreCalibrationProcessAudit[\s\S]+\$result\.commandLineAuditRestored = \$true/);
+  assert.match(continuation, /\$receipt\.commandLineAuditRestored -ceq \$true[\s\S]+\$receipt\.qualificationPassed = \$true/);
+});
+
+test("process audit helper restores the prior registry state and preserves other settings", {
+  skip: process.platform !== "win32",
+}, () => {
+  const script = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+. './infra/certops-adcs/store-calibration-process-audit.ps1'
+$dword = [Microsoft.Win32.RegistryValueKind]::DWord
+$name = 'ProcessCreationIncludeCmdLine_Enabled'
+$root = [Microsoft.Win32.Registry]::CurrentUser
+$fixture = 'TokenTimer-ProcessAudit-Test-' + [guid]::NewGuid().ToString('N')
+$parent = $root.CreateSubKey($fixture,[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,[Microsoft.Win32.RegistryOptions]::Volatile)
+try {
+  $state = Enable-StoreCalibrationProcessAudit $parent
+  if ($state.Key.GetValue($name) -ne 1) { throw 'The missing setting was not enabled' }
+  Restore-StoreCalibrationProcessAudit $state
+  if ($parent.OpenSubKey('Audit')) { throw 'The initially missing key remains' }
+
+  $key = $parent.CreateSubKey('Audit',[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,[Microsoft.Win32.RegistryOptions]::Volatile)
+  try {
+    $key.SetValue('OtherSetting',17,$dword)
+    foreach ($prior in $null,0,1) {
+      if ($null -eq $prior) { $key.DeleteValue($name,$false) }
+      else { $key.SetValue($name,$prior,$dword) }
+      $state = Enable-StoreCalibrationProcessAudit $parent
+      if ($key.GetValueKind($name) -ne $dword -or $key.GetValue($name) -ne 1) { throw 'Unexpected enabled state' }
+      Restore-StoreCalibrationProcessAudit $state
+      if ($key.GetValue($name) -ne $prior -or $key.GetValue('OtherSetting') -ne 17) { throw 'Unexpected restored state' }
+    }
+    $key.SetValue($name,'1',[Microsoft.Win32.RegistryValueKind]::String)
+    $refused = $false
+    try { $null = Enable-StoreCalibrationProcessAudit $parent } catch { $refused = $true }
+    if (!$refused -or $key.GetValueKind($name) -ne [Microsoft.Win32.RegistryValueKind]::String) {
+      throw 'Unexpected original setting was changed'
+    }
+    $key.DeleteValue($name)
+    $state = Enable-StoreCalibrationProcessAudit $parent
+    $key.SetValue($name,0,$dword)
+    $refused = $false
+    try { Restore-StoreCalibrationProcessAudit $state } catch { $refused = $true }
+    if (!$refused -or $key.GetValue($name) -ne 0) { throw 'Concurrent setting change was lost' }
+  } finally { $key.Dispose() }
+  $parent.DeleteSubKey('Audit')
+} finally {
+  $parent.Dispose()
+  $root.DeleteSubKeyTree($fixture)
+}
+`;
+  const command = Buffer.from(script, "utf16le").toString("base64");
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", command], {
+    cwd: path.resolve(infra, "../.."), encoding: "utf8", timeout: 15000,
+  });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  assert.equal(result.stderr.trim(), "");
+});
+
 function platformBash() {
   if (process.platform !== "win32") return "/bin/bash";
   const git = spawnSync("git", ["--exec-path"], { encoding: "utf8" });
