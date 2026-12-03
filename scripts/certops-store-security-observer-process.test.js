@@ -46,11 +46,16 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
   });
   const keys = generateKeyPairSync("ed25519");
   const storeId = sha(keys.publicKey.export({ type: "spki", format: "der" }));
+  const flushStarted = Promise.withResolvers();
   const store = {
     publicKey: keys.publicKey,
     async writeAndFlush({ bytes, contentSha256, signal }) {
       signal.throwIfAborted();
       if (failedFlush) throw failedFlush;
+      if (startupFailure === "stderr-pending") {
+        flushStarted.resolve();
+        await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+      }
       assert.equal(sha(bytes), contentSha256);
       const file = await fs.open(path.join(dir, contentSha256 + ".bin"), "wx");
       try { await file.writeFile(bytes); await file.sync(); }
@@ -123,6 +128,7 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
         const final=data(4688,String(95+startupOffset),probes(cfg.startupProfile.Nonce));
         send('armed',{pid:process.pid,roleSid:cfg.roleSid,floor:cfg.floor});
         const start=()=>retain(opened,()=>{saved.push(opened);retain(created,()=>{saved.push(created);retain(final,()=> {saved.push(final);ending();});});});
+        if(failure==='stderr-before-delivery')return;
         if(backlogLength>0)deliverBacklog(0,start);
         else start();
       } else if(f.kind==='retained'){
@@ -144,6 +150,8 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
     process.on('message',notice=>{
       if(notice.failStartup===true){
         if(failure==='stderr'){process.stderr.write('fixture-private-detail');return;}
+        if(failure==='stderr-before-delivery'){process.stderr.write('protected Security observer terminated\\n');return;}
+        if(failure==='stderr-pending'){process.stderr.write('CERTOPS_STORE_AUDIT_ROLE_FAILED\\n');return;}
         if(failure==='exit')process.exit(9);
         if(failure==='framing'){process.stdout.write('{fixture-private-detail\\n');return;}
       }
@@ -197,7 +205,7 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
       child.send({ nonce: challenge.nonce });
     },
   });
-  return { options, source, readBack, published: () => published, backlogRetained,
+  return { options, source, readBack, published: () => published, backlogRetained, flushStarted: flushStarted.promise,
     releaseStartup: () => child.send({ releaseStartup: true }), startupRequests: () => startupRequests,
     failStartup: () => child.send({ failStartup: true }) };
 }
@@ -252,7 +260,7 @@ test("cancelled backlog catch-up refuses startup without an exact retained marke
 
 test("a stopped pre-marker prefix keeps child, framing and catch-up failures distinct", async t => {
   for (const [failure, expected] of [
-    ["exit", "startup-child-exit"], ["stderr", "startup-child-stderr"],
+    ["exit", "startup-child-exit"], ["stderr", "startup-child-stderr-ack-written"],
     ["framing", "startup-framing"], ["timeout", "startup-catchup-timeout"],
   ]) {
     const { source, options, backlogRetained, startupRequests, published, failStartup } =
@@ -268,6 +276,25 @@ test("a stopped pre-marker prefix keeps child, framing and catch-up failures dis
     await refused;
     assert.equal(startupRequests(), 0);
     assert.equal(published(), undefined);
+  }
+});
+
+test("CNG stderr before any frame and during first retention closes startup with distinct bounded progress", async t => {
+  for (const [failure, step] of [
+    ["stderr-before-delivery", "startup-child-stderr-before-delivery"],
+    ["stderr-pending", "startup-child-stderr-delivery-pending"],
+  ]) {
+    const run = await setup(t, false, { cng: true, startupFailure: failure });
+    await run.source.arm(protectedBinding, run.options);
+    const rejected = assert.rejects(run.source.closeAndPublishWindow(protectedBinding, run.options),
+      error => error instanceof StoreAuditStartupError && error.step === step &&
+        error.message === "Original Security startup failed");
+    if (failure === "stderr-pending") await run.flushStarted;
+    run.failStartup();
+    await rejected;
+    assert.equal(run.source.reader.signal.aborted, true);
+    assert.equal(run.startupRequests(), 0);
+    assert.equal(run.published(), undefined);
   }
 });
 

@@ -95,6 +95,9 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   let expected;
   let retaining = false;
   let sequence = 0;
+  let armed = false;
+  let receivedDeliveries = 0;
+  let lastAckWritten = 0;
   let lastRecordId = BigInt(floor);
   let current = floor;
   let calibrationClosed = false;
@@ -116,16 +119,27 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   child.stdin.on("error", childError);
   child.stdout.on("error", childError);
   child.stderr.on("error", childError);
-  child.stderr.on("data", () => stop(duringStartup("startup-child-stderr", new Error("Original Security child fault"))));
+  child.stderr.on("data", () => {
+    let step = "startup-child-stderr";
+    if (armed) {
+      if (receivedDeliveries === 0) step = "startup-child-stderr-before-delivery";
+      else if (lastAckWritten < receivedDeliveries) step = "startup-child-stderr-delivery-pending";
+      else step = "startup-child-stderr-ack-written";
+    }
+    stop(duringStartup(step, new Error("Original Security child fault")));
+  });
   child.once("close", () => {
     revoked[Symbol.dispose]();
     if (!drained) stop(duringStartup("startup-child-close", new Error("Original Security child closed early")));
   });
 
-  function send(kind, values = {}) {
+  function send(kind, values = {}, onWritten) {
     signal.throwIfAborted();
     child.stdin.write(JSON.stringify({ scope: SCOPE, kind, lifetimeId, ...values }) + "\n",
-      (error) => { if (error) stop(error); });
+      (error) => {
+        if (error) stop(error);
+        else onWritten?.();
+      });
   }
 
   function expect(kind, active, accept = (v) => v) {
@@ -222,7 +236,8 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
         }
       }
       sequence++;
-      send("retained", { sequence, deliverySha256: payload.deliverySha256, receiptId });
+      send("retained", { sequence, deliverySha256: payload.deliverySha256, receiptId },
+        () => { lastAckWritten = payload.sequence; });
       if (record && finalProbe?.recordId === record.recordId) startupRetained.resolve();
     } catch (error) {
       if (retentionStep && !signal.aborted) throw new StoreAuditRetentionError(retentionStep, error);
@@ -241,6 +256,7 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
         assert.equal(scope, SCOPE);
         assert.equal(observed, lifetimeId);
         if (kind === "retain") {
+          receivedDeliveries++;
           void retain(payload).catch(error => stop(duringStartup("startup-framing", error)));
           continue;
         }
@@ -256,6 +272,7 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
 
   const ready = expect("armed", AbortSignal.any([signal, AbortSignal.timeout(10000)]), (ack) => {
     assert.deepEqual(ack, { pid: child.pid, roleSid, floor });
+    armed = true;
     return true;
   });
   void ready.catch(stop);
