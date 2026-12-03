@@ -99,8 +99,9 @@ async function prepareStoreCalibrationWithOriginalSources(runtime, { command, ar
   assert.equal(typeof retention.readBack, "function", "Original off-host drainage readback required");
   const { relay } = prepareStoreCollectorCheckpointRelay({ selection, relayOptions });
   const active = AbortSignal.any([signal, relay.signal, scmSignal, processTrace.signal]);
-  reportPhase("etw");
+  reportPhase("etw", null, "process-trace-ready");
   const trace = await beforeAbort(active, () => processTrace.ready);
+  reportPhase("etw", null, "process-trace-binding");
   const { key } = bindOriginalStoreReadback({ trace, observationRunId: binding.observationRunId, publicKey: retention.publicKey });
   for (const pem of [relayOptions.reviewerPublicKey, ...Object.values(relayOptions.readers).map(reader => reader.key)]) {
     assert.ok(!key.equals(readReviewKey(pem)), "Drainage readback uses a separate custody authority");

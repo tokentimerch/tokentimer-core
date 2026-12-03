@@ -216,6 +216,14 @@ test("installation requires original source and custody configuration and rolls 
   }, preparation), /All four original native readers/);
   assert.deepEqual(operations, []);
 
+  const phases = [];
+  const traceFailure = new Error("Original process trace did not arm");
+  await assert.rejects(prepareStoreCalibrationWithOriginalSources({
+    ...runtime, processTrace: { ...runtime.processTrace, ready: Promise.reject(traceFailure) },
+  }, { ...preparation, reportPhase: (...phase) => phases.push(phase) }), error => error === traceFailure);
+  assert.deepEqual(phases, [["checkpoint-relay"], ["etw", null, "process-trace-ready"]]);
+  assert.deepEqual(operations, []);
+
   const prepared = prepareStoreCalibrationWithOriginalSources(runtime, preparation);
   const refused = assert.rejects(prepared, /supervisor verified rollback/);
   const installerLifetime = await started.promise;

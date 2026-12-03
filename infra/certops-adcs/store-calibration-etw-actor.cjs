@@ -42,12 +42,13 @@ function exchange(stream, limit) {
 }
 
 async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativePublicKey, readerPublicKey,
-  reviewerPublicKey, signCut, store, approvedImageSha256, signal }) {
+  reviewerPublicKey, signCut, store, approvedImageSha256, signal, reportStep = () => {} }) {
   assert.equal(process.platform, "win32");
   assert.ok(Buffer.isBuffer(signerSeed) && signerSeed.length === 32);
   const { binding, etwBinding, computer } = config;
   const terminal = new AbortController();
   const live = AbortSignal.any([signal, terminal.signal]);
+  reportStep("file-guard");
   const files = await holdStoreNativeReaderFiles({ files: [program], signal: live });
   const active = AbortSignal.any([live, files.signal]);
   const sockets = new Map();
@@ -69,6 +70,7 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
   }
 
   try {
+    reportStep("actor-ready");
     active.throwIfAborted();
     const configuration = wire(config);
     child = spawn(program.path, ["--stdio", "--config-sha256=" + hash(configuration)], {
@@ -97,6 +99,7 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
     const originalComputer = ready.computer;
     assert.equal(ready.etwSpkiSha256, config.etwSpkiSha256);
     assert.match(ready.sessionGuid, GUID);
+    reportStep("actor-pipes");
     assert.deepEqual(Object.keys(ready.pipes).sort(), ROLES);
     assert.equal(new Set(Object.values(ready.pipes)).size, ROLES.length);
     await Promise.all(ROLES.map(async role => {

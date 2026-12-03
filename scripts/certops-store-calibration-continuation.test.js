@@ -117,6 +117,107 @@ test("audit failure detail stays restricted to a known reader and startup step",
   }
 });
 
+test("ETW failure details stay within the known startup steps at each boundary", async () => {
+  const entry = source("run-store-calibration-member.cjs");
+  const phaseTables = entry.slice(entry.indexOf("const FAILURE_PHASES"), entry.indexOf("function readRegular"));
+  const reporter = entry.slice(entry.indexOf("if (require.main === module) {"));
+  const steps = Array.from(phaseTables.match(/const ETW_FAILURE_STEPS = new Set\(\[([\s\S]+?)\]\);/)[1]
+    .matchAll(/"([a-z-]+)"/g), match => match[1]);
+  const guest = source("stage-store-calibration-member.ps1");
+  const continuation = source("run-store-calibration-continuation.ps1");
+  assert.deepEqual(guest.match(/=etw:\(([a-z-|]+)\)\\z/)[1].split("|"), steps);
+  assert.deepEqual(continuation.match(/\$step -cnotmatch '\\A\(\?:(role-config\|[a-z-|]+)\)\\z'/)[1].split("|"), steps);
+  assert.match(continuation, /\$receipt\['nativeFailurePhase'\] -cne 'etw'/);
+
+  const cases = [
+    ...steps.map(step => [[["etw", null, step]], "etw:" + step]),
+    [[["etw", null, "actor-ready\nfixture-private-detail"]], "etw"],
+    [[["etw", "cng", "bind-loss"]], "etw"],
+    [[["audit-readers", "cng", "bind-loss"]], "audit-readers"],
+    [[["etw", null, "actor-pipes"], ["installation"]], "installation"],
+    [[["etw", null, "actor-pipes"], ["etw"]], "etw"],
+  ];
+  for (const [phases, expected] of cases) {
+    const module = {};
+    let stdout = "";
+    const process = { argv: [], stdout: { write(chunk) { stdout += chunk; } } };
+    await runInNewContext(phaseTables + reporter, {
+      module, require: { main: module }, process,
+      async main(_, report) {
+        for (const phase of phases) report(...phase);
+        throw new Error("fixture-private-detail");
+      },
+    });
+    assert.equal(stdout, "CERTOPS_STORE_MEMBER_EXECUTION_FAILED=" + expected + "\n");
+    assert.equal(process.exitCode, 1);
+  }
+
+  const actor = source("store-calibration-etw-actor.cjs");
+  assert.match(actor, /reportStep\("file-guard"\);\s+const files = await holdStoreNativeReaderFiles/);
+  assert.match(actor, /reportStep\("actor-ready"\);[\s\S]+const ready = await actor.read\(startup\)/);
+  assert.match(actor, /reportStep\("actor-pipes"\);[\s\S]+createConnection\(endpoint\)/);
+  assert.match(source("store-calibration-runtime.cjs"), /reportEtwStep\("bind-loss"\);\s+await etwActor.bindLossReader/);
+});
+
+test("PowerShell forwards only an allowed ETW step on a failed native member result", { skip: process.platform !== "win32" }, () => {
+  const guest = source("stage-store-calibration-member.ps1");
+  const continuation = source("run-store-calibration-continuation.ps1");
+  const guestValidation = guest.slice(guest.indexOf("  if ($nativeExitCode -ne 0"), guest.indexOf("  $result.Remove('nativeFailurePhase')"));
+  const receiptValidation = continuation.slice(continuation.indexOf("    if ($guestResult.ContainsKey('nativeFailurePhase'))"),
+    continuation.indexOf("    if ($terminal.state -ceq 'Succeeded' -and $terminal.exitCode"));
+  assert.ok(guestValidation.length > 0 && receiptValidation.length > 0);
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$cases = [Console]::ReadLine() | ConvertFrom-Json -AsHashtable",
+    "$checked = foreach ($fixture in $cases) {",
+    "  $result = @{nativeFailurePhase='unavailable'}",
+    "  $native = @($fixture.line)",
+    "  $nativeExitCode = 1",
+    "  try {",
+    guestValidation,
+    "  } catch { if ($_.Exception.Message -cne 'Original member execution failed') { throw } }",
+    "  $guestResult = @{stage='native-runtime'} + $result",
+    "  foreach ($item in $fixture.overrides.GetEnumerator()) { $guestResult[$item.Key] = $item.Value }",
+    "  $terminal = @{state=$fixture.state}",
+    "  $receipt = @{}",
+    "  $accepted = $true",
+    "  try {",
+    receiptValidation,
+    "  } catch { $accepted = $false }",
+    "  @{accepted=$accepted; phase=$receipt['nativeFailurePhase']; step=$receipt['nativeEtwFailureStep']}",
+    "}",
+    "ConvertTo-Json -InputObject @($checked) -Compress",
+  ].join("\n");
+  const testCase = (detail, overrides = {}, state = "Failed") =>
+    ({ line: "CERTOPS_STORE_MEMBER_EXECUTION_FAILED=" + detail, overrides, state });
+  const cases = [
+    testCase("etw:actor-pipes"), testCase("etw:bind-loss"), testCase("etw:process-trace-ready"),
+    testCase("etw"), testCase("etw:actor-ready\nfixture-private-detail"),
+    testCase("etw", { nativeEtwFailureStep: "unknown" }),
+    testCase("etw", { nativeEtwFailureStep: ["actor-pipes"] }),
+    testCase("etw", { nativeEtwFailureStep: "actor-pipes\nfixture-private-detail" }),
+    testCase("etw", { nativeEtwFailureStep: "ACTOR-PIPES" }),
+    testCase("audit-readers:cng:role-key", { nativeEtwFailureStep: "actor-pipes" }),
+    testCase("etw:actor-pipes", { stage: "staged-media" }),
+    testCase("etw:actor-pipes", {}, "Succeeded"),
+  ];
+  const result = spawnSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+    Buffer.from(script, "utf16le").toString("base64")], {
+    input: JSON.stringify(cases) + "\n", encoding: "utf8", timeout: 15000,
+  });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  const observed = JSON.parse(result.stdout);
+  assert.deepEqual(observed.slice(0, 5), [
+    { accepted: true, phase: "etw", step: "actor-pipes" },
+    { accepted: true, phase: "etw", step: "bind-loss" },
+    { accepted: true, phase: "etw", step: "process-trace-ready" },
+    { accepted: true, phase: "etw", step: null },
+    { accepted: true, phase: "unavailable", step: null },
+  ]);
+  assert.ok(observed.slice(5).every(row => !row.accepted && row.step === null));
+  assert.doesNotMatch(result.stdout, /fixture-private-detail/);
+});
+
 test("member enables process command-line auditing only after media staging and verifies restoration", () => {
   const guest = source("stage-store-calibration-member.ps1");
   const continuation = source("run-store-calibration-continuation.ps1");

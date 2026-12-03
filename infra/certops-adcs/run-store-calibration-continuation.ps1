@@ -144,6 +144,14 @@ try {
       }
       $receipt.nativeAuditFailureStep = $step
     }
+    if ($guestResult.ContainsKey('nativeEtwFailureStep')) {
+      $step = $guestResult.nativeEtwFailureStep
+      if ($receipt['nativeFailurePhase'] -cne 'etw' -or $step -isnot [string] -or
+          $step -cnotmatch '\A(?:role-config|file-guard|actor-ready|actor-pipes|bind-loss|process-trace-ready|process-trace-binding)\z') {
+        throw 'Invalid bounded member ETW failure step'
+      }
+      $receipt.nativeEtwFailureStep = $step
+    }
     if ($terminal.state -ceq 'Succeeded' -and $terminal.exitCode -eq 0 -and $guestResult.stage -ceq 'complete' -and
         $receipt.cleanupVerified -and $receipt.commandLineAuditRestored -ceq $true -and
         $guestResult.evidenceSha256 -cmatch '^[a-f0-9]{64}$' -and
