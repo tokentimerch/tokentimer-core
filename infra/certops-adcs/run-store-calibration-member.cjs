@@ -16,6 +16,9 @@ const FAILURE_PHASES = new Set([
 ]);
 const ETW_FAILURE_STEPS = new Set([
   "role-config", "file-guard", "actor-spawn", "actor-config", "actor-ready", "actor-pipes", "bind-loss",
+  "bind-loss-wire", "bind-loss-identity", "bind-loss-pid", "bind-loss-filetime", "bind-loss-image", "bind-loss-sid",
+  "bind-loss-broker", "bind-loss-ancestry", "bind-loss-trace", "bind-loss-actor", "bind-loss-timeout", "bind-loss-ack",
+  "bind-loss-reader-ended",
   "process-trace-ready", "process-trace-binding",
 ]);
 const AUDIT_FAILURE_STEPS = new Set([

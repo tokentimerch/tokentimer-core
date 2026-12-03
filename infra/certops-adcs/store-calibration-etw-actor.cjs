@@ -21,6 +21,94 @@ const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const wire = value => Buffer.from(JSON.stringify(value));
 const nonce = () => randomBytes(32).toString("hex");
 
+const ACTOR_FAILURE_PREFIX = "protected ETW actor failed: ";
+const BIND_FAILURES = new Map([
+  ["invalid protected ETW wire frame", "bind-loss-wire"],
+  ["noncanonical or unexpected protected ETW wire fields", "bind-loss-wire"],
+  ["original reader loss scope, phase or selection differs", "bind-loss-wire"],
+  ["original reader process identity required before arming loss", "bind-loss-identity"],
+  ["original process PID differs", "bind-loss-pid"],
+  ["original process creation FILETIME differs", "bind-loss-filetime"],
+  ["original process image differs", "bind-loss-image"],
+  ["original process SID differs", "bind-loss-sid"],
+  ["original process token SID unavailable", "bind-loss-sid"],
+  ["original audit reader broker is unavailable", "bind-loss-broker"],
+  ["original audit reader broker PID differs", "bind-loss-broker"],
+  ["audit reader predates its claimed original broker", "bind-loss-broker"],
+  ["original audit reader parent identity is invalid", "bind-loss-ancestry"],
+  ["selected reader process chain differs from the protected parent", "bind-loss-ancestry"],
+  ["the original protected audit reader process chain is unavailable", "bind-loss-ancestry"],
+]);
+const PENDING_BIND_FAILURES = new Map([
+  ["original ETW source ended before the owned final request", "bind-loss-trace"],
+  ["original process trace request is incomplete or oversized", "bind-loss-trace"],
+  ["truncated or oversized protected ETW wire frame", "bind-loss-wire"],
+]);
+
+function createEtwBindLossDiagnostics(reportStep) {
+  const limit = 1024;
+  let state = "idle", pending = Buffer.alloc(0), remaining = limit, lineCount = 0, admittedPrefix = false;
+  let startedDuringBind = false, nativeStep, pendingBindStep, readerEnded = false;
+
+  function stderr(chunk) {
+    if (state === "idle" || state === "complete" || remaining === 0 || readerEnded) return;
+    if (pending.length === 0) startedDuringBind = state === "binding";
+    const part = chunk.subarray(0, remaining);
+    remaining -= part.length;
+    pending = Buffer.concat([pending, part]);
+    for (let end; lineCount < 4 && (end = pending.indexOf(10)) !== -1;) {
+      const original = startedDuringBind;
+      startedDuringBind = state === "binding";
+      let line = pending.subarray(0, end).toString("utf8");
+      pending = pending.subarray(end + 1);
+      if (++lineCount === 1) {
+        admittedPrefix = line.startsWith(ACTOR_FAILURE_PREFIX);
+        line = line.slice(ACTOR_FAILURE_PREFIX.length);
+      }
+      if (!admittedPrefix) break;
+      const step = BIND_FAILURES.get(line);
+      if (step && !nativeStep) {
+        nativeStep = step;
+        if (state === "failed") reportStep(step);
+      }
+      // Generic close/trace errors can also result from cleanup. They only
+      // classify the primary failure if that line started during the bind.
+      const pendingStep = PENDING_BIND_FAILURES.get(line);
+      if (original && !pendingBindStep && pendingStep) {
+        pendingBindStep = pendingStep;
+        if (state === "failed" && !nativeStep) reportStep(pendingStep);
+      }
+    }
+    if ((!admittedPrefix && lineCount > 0) || lineCount === 4 || remaining === 0) {
+      pending = Buffer.alloc(0);
+      remaining = 0;
+    }
+  }
+
+  async function bind(run, caller, actor, reader) {
+    state = "binding";
+    const signal = AbortSignal.any([caller, actor, reader]);
+    let stage = "bind-loss-identity";
+    try {
+      signal.throwIfAborted();
+      await run({ signal, onBindStage: next => { stage = next; } });
+      signal.throwIfAborted();
+      state = "complete";
+    } catch (error) {
+      state = "failed";
+      const callerEnded = caller.aborted && signal.reason === caller.reason;
+      readerEnded = reader.aborted && signal.reason === reader.reason && !callerEnded;
+      const fallback = signal.aborted ?
+        (callerEnded && caller.reason?.name === "TimeoutError" ?
+          "bind-loss-timeout" : "bind-loss-actor") : stage;
+      reportStep(readerEnded ? "bind-loss-reader-ended" : nativeStep ?? pendingBindStep ?? fallback);
+      throw error;
+    }
+  }
+
+  return Object.freeze({ stderr, bind });
+}
+
 function decode(value, limit) {
   assert.ok(typeof value === "string" && value.length > 0 && value.length <= Math.ceil(limit / 3) * 4);
   const bytes = Buffer.from(value, "base64");
@@ -48,14 +136,16 @@ function openStoreEtwLoss({ socket, binding, sourceName, lifetimeId, sessionGuid
   let bound, armed, exited, interrupted, retained;
 
   return Object.freeze({
-    async bindLossReader({ pid, createdFileTime, brokerPid }, { signal }) {
+    async bindLossReader({ pid, createdFileTime, brokerPid }, { signal, onBindStage = () => {} }) {
       assert.equal(bound, undefined);
       assert.ok(Number.isInteger(pid) && pid > 0);
       assert.ok(Number.isInteger(brokerPid) && brokerPid > 0 && brokerPid !== pid);
       assert.match(createdFileTime, FILETIME);
       const request = { scope: SCOPE, kind: "bindLoss", binding, source: sourceName, lifetimeId,
         pid, createdFileTime, brokerPid, nonce: nonce() };
+      onBindStage("bind-loss-wire");
       await loss.send(request, signal);
+      onBindStage("bind-loss-ack");
       const reply = await loss.read(signal);
       assert.deepEqual(reply.value, { ...request, kind: "bound" });
       bound = reply.bytes;
@@ -117,6 +207,7 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
   const files = await holdStoreNativeReaderFiles({ files: [program], signal: live });
   const active = AbortSignal.any([live, files.signal]);
   const sockets = new Map();
+  const bindDiagnostics = createEtwBindLossDiagnostics(reportStep);
   let child, exited, release, shuttingDown = false, finalRequested = false;
 
   function stop(error) {
@@ -148,7 +239,10 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
       if (!(finalRequested && code === 0 && signal === null)) stop(new Error("Original ETW actor exited"));
     });
     for (const stream of [child.stdin, child.stdout, child.stderr]) stream.on("error", stop);
-    child.stderr.on("data", () => stop(new Error("Original ETW actor reported a native failure")));
+    child.stderr.on("data", chunk => {
+      bindDiagnostics.stderr(chunk);
+      stop(new Error("Original ETW actor reported a native failure"));
+    });
     active.addEventListener("abort", () => void finish().catch(() => {}), { once: true });
     const startup = AbortSignal.any([active, AbortSignal.timeout(15000)]);
     const actor = exchange(child.stdout);
@@ -249,7 +343,9 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
         lossSignalReceipt = await loss.retain({ finalReceipt, lossFileTime: options.lossFileTime, signal: options.signal });
         return final;
       },
-    }), bindLossReader: loss.bindLossReader, interruptOriginalReader: loss.interruptOriginalReader, release: finish });
+    }), bindLossReader: (identity, { signal, readerSignal }) =>
+      bindDiagnostics.bind(attempt => loss.bindLossReader(identity, attempt), signal, active, readerSignal),
+    interruptOriginalReader: loss.interruptOriginalReader, release: finish });
   } catch (error) {
     signerSeed.fill(0);
     try { await finish(); }
@@ -258,4 +354,4 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
   }
 }
 
-module.exports = { openStoreCalibrationEtwActor, openStoreEtwLoss };
+module.exports = { createEtwBindLossDiagnostics, openStoreCalibrationEtwActor, openStoreEtwLoss };

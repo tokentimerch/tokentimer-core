@@ -4,7 +4,8 @@ const assert = require("node:assert/strict");
 const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const { Duplex, PassThrough } = require("node:stream");
 const { test } = require("node:test");
-const { openStoreEtwLoss } = require("../infra/certops-adcs/store-calibration-etw-actor.cjs");
+const { createEtwBindLossDiagnostics, openStoreEtwLoss } = require("../infra/certops-adcs/store-calibration-etw-actor.cjs");
+const { beforeAbort } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 
 const sessionGuid = "4d34984b-9606-41bd-8f8e-71ec1d6be89a";
 const lifetimeId = "1".repeat(32);
@@ -12,6 +13,83 @@ const receiptId = "6".repeat(64);
 const lossFileTime = "01dd035b10000100";
 const sourceName = "cng";
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+
+function diagnosticFixture() {
+  const actor = new AbortController(), caller = new AbortController(), reader = new AbortController();
+  const steps = [];
+  const diagnostic = createEtwBindLossDiagnostics(step => steps.push(step));
+  return { actor, caller, reader, steps,
+    stderr: chunk => diagnostic.stderr(Buffer.from(chunk)),
+    bind: run => diagnostic.bind(run, caller.signal, actor.signal, reader.signal) };
+}
+
+function waitForAck({ signal, onBindStage }) {
+  onBindStage("bind-loss-ack");
+  return beforeAbort(signal, () => new Promise(() => {}));
+}
+
+test("actor abort is immediate and fragmented stderr can refine the bounded reason", async () => {
+  const run = diagnosticFixture();
+  const result = run.bind(waitForAck);
+  run.stderr("protected ETW actor failed: original process image ");
+  run.actor.abort(new Error("fixture-private-actor-text"));
+  await assert.rejects(result);
+  assert.deepEqual(run.steps, ["bind-loss-actor"]);
+  run.stderr("differs\nfixture-private-native-detail\n");
+  assert.deepEqual(run.steps, ["bind-loss-actor", "bind-loss-image"]);
+});
+
+test("EOF, caller timeout and cleanup keep distinct bind loss results", async () => {
+  for (const { bind, timeout, step } of [
+    { bind: async ({ onBindStage }) => { onBindStage("bind-loss-ack"); throw new Error("unexpected EOF"); },
+      step: "bind-loss-ack" },
+    { bind: waitForAck, timeout: true, step: "bind-loss-timeout" },
+    { bind: async () => { throw new Error("invalid identity"); }, step: "bind-loss-identity" },
+  ]) {
+    const run = diagnosticFixture();
+    const result = run.bind(bind);
+    if (timeout) run.caller.abort(new DOMException("fixture-private-timeout", "TimeoutError"));
+    await assert.rejects(result);
+    run.stderr("protected ETW actor failed: original ETW source ended before the owned final request\n");
+    assert.deepEqual(run.steps, [step]);
+  }
+});
+
+test("the ended selected reader does not start a bind or admit a subsequent ACK", async () => {
+  const ended = new Error("fixture-private-reader-id");
+  const before = diagnosticFixture();
+  before.reader.abort(ended);
+  let writes = 0;
+  await assert.rejects(before.bind(() => { writes++; }), error => error === ended);
+  assert.equal(writes, 0);
+  assert.deepEqual(before.steps, ["bind-loss-reader-ended"]);
+
+  const during = diagnosticFixture();
+  const result = during.bind(() => { during.reader.abort(ended); });
+  await assert.rejects(result, error => error === ended);
+  during.stderr("protected ETW actor failed: original process PID differs\n");
+  assert.deepEqual(during.steps, ["bind-loss-reader-ended"]);
+});
+
+test("only complete allowlisted first Go diagnostics are projected", async () => {
+  for (const [message, expected] of [
+    ["protected ETW actor failed: original process trace request is incomplete or oversized\noriginal process SID differs\n", "bind-loss-sid"],
+    ["protected ETW actor failed: original ETW source ended before the owned final request\n", "bind-loss-trace"],
+    ["protected ETW actor failed: the original protected process is not running\n", "bind-loss-actor"],
+    ["protected ETW actor failed: truncated or oversized protected ETW wire frame\n", "bind-loss-wire"],
+    ["protected ETW actor failed: private path original process image differs\n", "bind-loss-actor"],
+    ["untrusted prefix\noriginal process PID differs\n", "bind-loss-actor"],
+    ["protected ETW actor failed: " + "x".repeat(1024) + "\noriginal process PID differs\n", "bind-loss-actor"],
+    ["protected ETW actor failed: unknown\nother\nprivate\nunknown\noriginal process SID differs\n", "bind-loss-actor"],
+  ]) {
+    const run = diagnosticFixture();
+    const result = run.bind(waitForAck);
+    run.stderr(message);
+    run.actor.abort();
+    await assert.rejects(result);
+    assert.deepEqual(run.steps, [expected]);
+  }
+});
 
 function lossFixture(t, options = {}) {
   const binding = { archiveSha256: "2".repeat(64), collectorSha256: "3".repeat(64),
