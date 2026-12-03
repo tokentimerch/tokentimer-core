@@ -7,19 +7,29 @@ const { logger } = require("../../utils/logger");
 
 const OUTBOX_PASS_HEADER = "x-certops-outbox-pass-id";
 const AUDIT_ACTION = "CERTOPS_ADCS_STORE_OUTBOX_RECEIPT";
-const STORE_OPERATIONS = new Set(["issue", "renew", "continue-enrollment"]);
+const STORE_EVIDENCE_STEPS = new Map([
+  ["issue", "store-verify"],
+  ["renew", "store-verify"],
+  ["continue-enrollment", "store-verify"],
+  ["adcs-installation-proof", "adcs-proof-only"],
+]);
 const MAX_DUPLICATE_RECEIPTS = 8;
 
 function readOutboxPassId(value) {
   return typeof value === "string" && value.length === 32 && /^[a-f0-9]{32}$/.test(value) ? value : null;
 }
 
-function isAdcsStoreOutboxJob(job) {
-  return Boolean(
+function getAdcsStoreOutboxEvidenceStep(job) {
+  if (!(
     job.enrollment_id && (job.mode || "real") === "real" &&
-    STORE_OPERATIONS.has(job.operation) &&
     job.payload?.target?.type === "windows-cert-store" && job.payload.target.store === "My"
-  );
+  )) return null;
+  if (job.operation === "adcs-installation-proof" && job.payload.keyMode !== "os-store-managed") return null;
+  return STORE_EVIDENCE_STEPS.get(job.operation) ?? null;
+}
+
+function isAdcsStoreOutboxJob(job) {
+  return getAdcsStoreOutboxEvidenceStep(job) !== null;
 }
 
 function canonicalDigest(body) {
@@ -83,6 +93,7 @@ async function recordStoreOutboxReceipt({
 
 module.exports = {
   OUTBOX_PASS_HEADER,
+  getAdcsStoreOutboxEvidenceStep,
   isAdcsStoreOutboxJob,
   readOutboxPassId,
   recordStoreOutboxReceipt,

@@ -13,7 +13,7 @@
 
 const { pool } = require("../../db/database");
 const { assertCurrentAgentCredential } = require("./agentCredentialFence");
-const { isAdcsStoreOutboxJob, recordStoreOutboxReceipt, resultPayload } = require("./storeOutboxReceipts");
+const { getAdcsStoreOutboxEvidenceStep, isAdcsStoreOutboxJob, recordStoreOutboxReceipt, resultPayload } = require("./storeOutboxReceipts");
 const crypto = require("node:crypto");
 const {
   consumeBootstrapToken,
@@ -3543,13 +3543,15 @@ async function assertEvidenceClaimOwnership({
       CERTOPS_AGENT_CLAIM_OWNERSHIP_MISMATCH,
     );
   }
-  const outboxScope = includeOutboxScope && isAdcsStoreOutboxJob(row) ? { adcsStoreOutbox: true } : {};
+  const outboxStep = getAdcsStoreOutboxEvidenceStep(row);
+  const outboxScope = includeOutboxScope && outboxStep ? { adcsStoreOutboxEvidenceStep: outboxStep } : {};
   if (row.payload?.target?.type === "windows-cert-store") {
     if (!claimId || !row.claim_id) {
       throw serviceError("Store installation evidence requires the current claim", CERTOPS_AGENT_CLAIM_OWNERSHIP_MISMATCH);
     }
     if (allowTerminalStoreReplay === true && row.status === "succeeded" && row.completed_at) {
-      return { claimId: row.claim_id, attemptCount: row.attempt_count, terminalReplayOnly: true, ...outboxScope };
+      return { claimId: row.claim_id, attemptCount: row.attempt_count, terminalReplayOnly: true,
+        ...(outboxStep === "adcs-proof-only" && { adcsProofOnly: true }), ...outboxScope };
     }
     if (!["claimed", "running"].includes(row.status) || row.lease_live !== true) {
       throw serviceError("Store installation claim has expired", CERTOPS_AGENT_LEASE_INVALID);

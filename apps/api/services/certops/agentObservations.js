@@ -1221,9 +1221,9 @@ async function persistAgentJobEvidenceBatch({
       allowTerminalStoreReplay: true,
       ...(outboxPassId ? { includeOutboxScope: true } : {}),
     });
-    const receipt = binding.adcsStoreOutbox &&
+    const receipt = binding.adcsStoreOutboxEvidenceStep &&
       evidenceItems.some(item => item?.eventType === "validation.passed" &&
-        metadataMapFromItem(item).step === "store-verify") &&
+        metadataMapFromItem(item).step === binding.adcsStoreOutboxEvidenceStep) &&
       evidenceItems.every(item => item &&
         !["adcs.expected-identity", "acme-store-receipt"].includes(metadataMapFromItem(item).step))
       ? { client, agent, jobId, claimId: binding.claimId, attemptCount: binding.attemptCount,
@@ -1241,20 +1241,27 @@ async function persistAgentJobEvidenceBatch({
         if (ids.has(evidenceId)) throw observationError("Duplicate replay item");
         ids.add(evidenceId);
         if (item.metadata != null && !Array.isArray(item.metadata)) throw observationError("Invalid replay metadata");
+        const clientMeta = metadataMapFromItem(item);
         const names = new Set();
         for (const field of item.metadata || []) {
           if (!field || typeof field.name !== "string" || !field.name.trim()) throw observationError("Invalid replay metadata");
           const name = field.name.trim();
-          if (names.has(name) || ["__proto__", "redaction", "agentId", "created_by_agent_id", "createdByAgentId", "summary", "fingerprintSha256", "evidenceId"].includes(name)) {
+          // Proof-only agents repeat the inspected fingerprint in metadata.
+          // Require exact agreement with the envelope before restoring the server-owned field.
+          const redundantProofFingerprint = name === "fingerprintSha256" && binding.adcsProofOnly === true &&
+            clientMeta.step === "adcs-proof-only" && typeof item.fingerprintSha256 === "string" &&
+            /^[a-f0-9]{64}$/.test(item.fingerprintSha256) && item.fingerprintSha256 === field.value;
+          if (names.has(name) || (!redundantProofFingerprint &&
+              ["__proto__", "redaction", "agentId", "created_by_agent_id", "createdByAgentId", "summary", "fingerprintSha256", "evidenceId"].includes(name))) {
             throw observationError("Ambiguous replay metadata");
           }
           names.add(name);
         }
-        if (["adcs.expected-identity", "acme-store-receipt"].includes(metadataMapFromItem(item).step)) {
+        if (["adcs.expected-identity", "acme-store-receipt"].includes(clientMeta.step)) {
           throw observationError("Receipt evidence requires separate witness verification");
         }
         const metadata = normalizePublicObject({
-          ...metadataMapFromItem(item),
+          ...clientMeta,
           summary: item.summary ?? null,
           fingerprintSha256: item.fingerprintSha256 ?? null,
           agentId: agent.agentId,
