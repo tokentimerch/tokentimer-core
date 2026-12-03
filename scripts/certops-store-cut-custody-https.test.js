@@ -200,6 +200,20 @@ test("durable calibration custody reopens separate native and terminal bytes aft
     const reopened = await custody.native.readBack({ receiptId: retained.receiptId, nonce: hash("fresh challenge"),
       maxBytes: 1024, ...options });
     assert.deepEqual(reopened.bytes, native);
+    const bookmark = wire({ Bookmark: "same starting cursor", RawXML: "", Record: null });
+    const delivery = { bytes: bookmark, contentSha256: hash(bookmark), ...options };
+    const cngReceipt = await custody.audit.cng.writeAndFlush(delivery);
+    const securityReceipt = await custody.audit.security.writeAndFlush(delivery);
+    assert.notEqual(cngReceipt.receiptId, securityReceipt.receiptId);
+    for (const [role, receipt] of [["cng", cngReceipt], ["security", securityReceipt]]) {
+      const readRequest = { receiptId: receipt.receiptId, nonce: hash("audit " + role), maxBytes: 1024, ...options };
+      assert.deepEqual((await custody.audit[role].readBack(readRequest)).bytes, bookmark);
+      assert.deepEqual(readFileSync(join(directory, "native-" + receipt.receiptId + ".bin")), bookmark);
+      await assert.rejects(storage.native.readBack(readRequest), /Original durable calibration bytes changed/);
+      const other = role === "cng" ? "security" : "cng";
+      await assert.rejects(storage.audit[other].readBack(readRequest), /Original durable calibration bytes changed/);
+    }
+    await assert.rejects(storage.audit.cng.writeAndFlush(delivery), { code: "EEXIST" });
     await custody.armReaders(readers, options);
     for (const source of sources) {
       const bytes = cut(binding, source);
