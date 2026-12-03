@@ -13,7 +13,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$sourceCommit = '8c3d67c11d145e80e6bf3de423acc79a2766c088'
+$sourceCommit = '40a91d891bd0453b1dd2a26971f5a2039cb24940'
 $pilotVersion = if ($env:PILOT_VERSION) { $env:PILOT_VERSION } else { '0.20.0' }
 if ($pilotVersion -cnotin @('0.20.0','0.21.0-rc.2','0.21.0')) { throw 'Exact reviewed pilot version required' }
 . (Join-Path $PSScriptRoot 'windows-signing-pilot-package.ps1')
