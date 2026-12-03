@@ -208,6 +208,7 @@
       "edition": "core",
       "horizon": "later",
       "inRoadmap": true,
+      "implementationPrs": [917],
       "feedback": [
         {
           "slug": "bitbucket-integration",
