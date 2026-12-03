@@ -149,7 +149,8 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
       resources.push(audit[source].release);
     }
 
-    reportPhase("etw");
+    const reportEtwStep = step => reportPhase("etw", null, step);
+    reportEtwStep("role-config");
     const etw = role.etw;
     assert.match(etw.lifetimeId, ID);
     assert.match(etw.controllerIdentitySha256, SHA);
@@ -174,12 +175,12 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
         publisherLeafSha256: etw.program.publisherLeafSha256, maximumBytes: 64 * 1024 * 1024 },
       signerSeed: seed, nativePublicKey: etw.nativePublicKey, readerPublicKey: role.readerPublicKeys.etw,
       reviewerPublicKey: role.reviewerPublicKey, signCut: bytes => sign(null, bytes, cutSigner),
-      approvedImageSha256: etw.serviceImageSha256, store: custody.native, signal: memberLifetime,
+      approvedImageSha256: etw.serviceImageSha256, store: custody.native, signal: memberLifetime, reportStep: reportEtwStep,
     });
     resources.push(etwActor.release);
     reportPhase("ca-reader");
     await beforeAbort(memberLifetime, () => caReader.ready);
-    reportPhase("etw");
+    reportEtwStep("bind-loss");
     await etwActor.bindLossReader(audit[lossSource].identity, { signal: AbortSignal.any([memberLifetime, AbortSignal.timeout(8000)]) });
     const readers = Object.freeze({ ca: caReader, cng: audit.cng.reader, etw: etwActor.reader, security: audit.security.reader });
     reportPhase("controller-tls");
