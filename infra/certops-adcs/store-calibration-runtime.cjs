@@ -62,7 +62,9 @@ function createSelection(role, binding, verifiedPrograms, readers, packageStage,
 }
 
 async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms, programPaths, verifiedMedia, assertProgramsHeld,
-  lossSource, signal, roleRoot, controllerBinding, controllerCertificatePem, memberVmId, packageStage, sourceCommit, caReader }) {
+  lossSource, signal, roleRoot, controllerBinding, controllerCertificatePem, memberVmId, packageStage, sourceCommit, caReader,
+  reportPhase = () => {} }) {
+  reportPhase("media");
   assert.equal(process.platform, "win32");
   assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
   assert.equal(roleRoot, ROLE_ROOT);
@@ -114,6 +116,7 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
   }
 
   try {
+    reportPhase("controller-tls");
     const runtimeReviewer = roleSigner(roleRoot, "reviewer-ed25519.pem", role.reviewerPublicKey);
     const custodyOrigin = new URL(controllerBinding.apiOrigin);
     custodyOrigin.port = "3444";
@@ -127,6 +130,7 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
       readerPublicKeys: SOURCES.map(source => role.readerPublicKeys[source]), calibration: true });
     resources.push(custody.close);
 
+    reportPhase("audit-readers");
     const audit = {};
     for (const source of ["cng", "security"]) {
       const config = role.audit[source];
@@ -142,6 +146,7 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
       resources.push(audit[source].release);
     }
 
+    reportPhase("etw");
     const etw = role.etw;
     assert.match(etw.lifetimeId, ID);
     assert.match(etw.controllerIdentitySha256, SHA);
@@ -169,9 +174,12 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
       approvedImageSha256: etw.serviceImageSha256, store: custody.native, signal: memberLifetime,
     });
     resources.push(etwActor.release);
+    reportPhase("ca-reader");
     await beforeAbort(memberLifetime, () => caReader.ready);
+    reportPhase("etw");
     await etwActor.bindLossReader(audit[lossSource].identity, { signal: AbortSignal.any([memberLifetime, AbortSignal.timeout(8000)]) });
     const readers = Object.freeze({ ca: caReader, cng: audit.cng.reader, etw: etwActor.reader, security: audit.security.reader });
+    reportPhase("controller-tls");
     await custody.armReaders(readers, { signal: memberLifetime });
     return Object.freeze({
       verifiedPrograms, programPaths, caReader, installationPort, installationSupervisor: installationPort.installationSupervisor,

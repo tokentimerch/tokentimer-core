@@ -87,7 +87,8 @@ async function prepareStoreCalibrationInstallation(supervisor, { command, args, 
 
 // Validate native inputs before the first installer action. During preparation
 // a source exit cancels the original installer through its rollback supervisor.
-async function prepareStoreCalibrationWithOriginalSources(runtime, { command, args, binding, signal }) {
+async function prepareStoreCalibrationWithOriginalSources(runtime, { command, args, binding, signal, reportPhase = () => {} }) {
+  reportPhase("checkpoint-relay");
   const { selection, relayOptions, scmSignal, processTrace, retention, installationSupervisor } = runtime;
   assert.ok(signal instanceof AbortSignal && scmSignal instanceof AbortSignal && processTrace?.signal instanceof AbortSignal,
     "Original calibration, SCM and process trace lifetimes required");
@@ -98,11 +99,13 @@ async function prepareStoreCalibrationWithOriginalSources(runtime, { command, ar
   assert.equal(typeof retention.readBack, "function", "Original off-host drainage readback required");
   const { relay } = prepareStoreCollectorCheckpointRelay({ selection, relayOptions });
   const active = AbortSignal.any([signal, relay.signal, scmSignal, processTrace.signal]);
+  reportPhase("etw");
   const trace = await beforeAbort(active, () => processTrace.ready);
   const { key } = bindOriginalStoreReadback({ trace, observationRunId: binding.observationRunId, publicKey: retention.publicKey });
   for (const pem of [relayOptions.reviewerPublicKey, ...Object.values(relayOptions.readers).map(reader => reader.key)]) {
     assert.ok(!key.equals(readReviewKey(pem)), "Drainage readback uses a separate custody authority");
   }
+  reportPhase("installation");
   await prepareStoreCalibrationInstallation(installationSupervisor, { command, args, binding, signal: active });
 }
 
@@ -111,13 +114,15 @@ async function prepareStoreCalibrationWithOriginalSources(runtime, { command, ar
 async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission, controlledApproval, collectorSubmission, keys,
   custodyReceipt, mediaPaths, programPaths, helperBuildReceiptPaths, controllerBinding, controllerCertificatePem,
   readIssuanceEvidence, issuancePublicKey, openNative, signal,
-  readMediaMetadata = readGitHubMetadata }) {
+  readMediaMetadata = readGitHubMetadata, reportPhase = () => {} }) {
+  reportPhase("pre-admission");
   assert.equal(process.platform, "win32");
   assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
   assert.ok(signal instanceof AbortSignal);
   signal.throwIfAborted();
   const collector = verifyCalibrationCollectorSubmission({ ...collectorSubmission, prepared, publicKey: keys.collector });
   assert.ok(Boolean(admission) !== Boolean(controlledApproval), "Choose exactly one calibration admission path");
+  if (controlledApproval) reportPhase("github-receiver");
   const transfer = controlledApproval && await verifyCompletedCalibrationTransfer({
     ...controlledApproval, workflowCommit, signal,
   });
@@ -125,6 +130,7 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
     assert.deepEqual(transfer.collectorSubmission, collectorSubmission, "Collector submission differs from the approved bundle");
     assert.ok(transfer.custodyReceipt.equals(Buffer.from(custodyReceipt)), "Media receipt differs from the approved bundle");
   }
+  reportPhase("pre-admission");
   const requestBinding = { prepared, collector, collectorSubmission, workflowCommit };
   const permit = transfer ? verifyControlledCalibrationRequest(transfer.admission, requestBinding)
     : verifyStoreCalibrationAdmission({ signed: admission, publicKey: keys.admission,
@@ -137,7 +143,9 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
     collectorSha256: collector.binarySha256, preparationSha256: prepared.preparationDigest,
     observationRunId: permit.observationRunId, captureId: permit.captureId, expiresUnixMs });
   assert.equal(await readMemberVmId(lease), prepared.memberVmId, "Calibration requires the original prepared VM");
+  reportPhase("controller-tls");
   await verifyController(apiOrigin, permit.preparation.controllerTlsCertificateSha256, controllerCertificatePem, lease);
+  reportPhase("media");
   const media = verifyMediaPreflight(custodyReceipt, {
     receiptSha256: prepared.custodyDigest, expectedSource: prepared.mediaSource,
     expectedWorkflow: permit.media.packageWorkflowCommit, expectedLauncherWorkflow: permit.media.launcherWorkflowCommit,
@@ -148,6 +156,7 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
     requireCalibrationPublication: Boolean(transfer) });
   assert.equal(staged.packageSha256, binding.archiveSha256);
   assert.equal(staged.launcherSha256, permit.media.launcherSha256);
+  reportPhase("issuance");
   const issuanceAuthority = readReviewKey(issuancePublicKey);
   const evidenceKeys = transfer ? [keys.collector, keys.nativeResults] : [keys.admission, keys.collector, keys.nativeResults];
   assert.ok(evidenceKeys.every(key => !issuanceAuthority.equals(readReviewKey(key))),
@@ -163,6 +172,7 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   });
   assert.equal(typeof openNative, "function", "Original protected native runtime is required before installation");
   await issuance.beforeInstall({ signal: lease });
+  reportPhase("media");
   await using programCustody = await holdStoreCalibrationPrograms({
     programs, programPaths, helperBuildReceiptPaths, signal: lease,
   });
@@ -170,6 +180,7 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   lifetime.throwIfAborted();
   const runtime = await openNative({ binding, programs, programPaths: programCustody.programPaths,
     verifiedMedia: staged, assertProgramsHeld: programCustody.assertHeld, lossSource: permit.lossSource, signal: lifetime });
+  reportPhase("installation");
   assert.equal(typeof runtime.release, "function", "Native role lifetimes need an owned release operation");
   await using ownedRuntime = { [Symbol.asyncDispose]: () => runtime.release() };
   lifetime.throwIfAborted();
@@ -197,11 +208,14 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   using ownedCaReader = localCaReader ? { [Symbol.dispose]: localCaReader.close } : undefined;
   const caReader = transfer && (runtime.caReader ?? localCaReader);
   if (caReader) {
+    reportPhase("ca-reader");
     await beforeAbort(lifetime, () => caReader.ready);
     relayOptions = { ...relayOptions, readers: { ...relayOptions.readers, ca: caReader } };
   }
+  reportPhase("issuance");
   await issuance.beforeInstall({ signal: lifetime });
   lifetime.throwIfAborted();
+  reportPhase("installation");
   const artifact = name => path.join(mediaPaths.packageStage, (staged.archiveStem ?? PROTECTED_PACKAGE) + name);
   const args = ["-NoProfile", "-NonInteractive", "-File", path.join(__dirname, "install-store-calibration-agent.ps1"),
     "-Launcher", mediaPaths.launcherPath, "-Archive", artifact(".tgz"), "-Manifest", artifact(".inventory.json.p7"),
@@ -210,10 +224,11 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
     "-ApiOrigin", apiOrigin, "-WorkspaceId", workspaceId, "-ObservationRunId", binding.observationRunId,
     "-ExpiresAt", permit.expiresAt];
   await prepareStoreCalibrationWithOriginalSources({ ...runtime, relayOptions },
-    { command: "pwsh.exe", args, binding, signal: lifetime });
+    { command: "pwsh.exe", args, binding, signal: lifetime, reportPhase });
   lifetime.throwIfAborted();
   const published = installationPort.readPublishedTree();
   let calibration;
+  reportPhase("drainage");
   try {
     calibration = await calibrateProtectedInstalledStoreService({
       ...runtime, launchCollector: whileHeld(launchCollector), launchWitness: whileHeld(launchWitness),
@@ -232,6 +247,7 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   }
   // The successful calibration has already reopened retained drainage and
   // the original SCM actor has retired its stopped service.
+  reportPhase("cleanup");
   await installationPort.cleanupPublished({ signal: lifetime });
   lifetime.throwIfAborted();
   return transfer ? { calibration, calibrationApproval: transfer.approval }

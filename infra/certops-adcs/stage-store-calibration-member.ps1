@@ -153,9 +153,23 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Scoped sealed media staging failed' }
   $stage = 'native-runtime'
   Assert-StoreLease
-  $native = & $nodeExe (Join-Path $source 'infra/certops-adcs/run-store-calibration-member.cjs') `
-    $metadataPath $roleRoot (Join-Path $scratch 'media')
-  if ($LASTEXITCODE -ne 0 -or -not $native) { throw 'Original member execution failed' }
+  $result.nativeFailurePhase = 'unavailable'
+  $previousPreference = $ErrorActionPreference
+  try {
+    # Windows PowerShell can terminate on redirected native stderr with Stop.
+    $ErrorActionPreference = 'Continue'
+    $native = @(& $nodeExe (Join-Path $source 'infra/certops-adcs/run-store-calibration-member.cjs') `
+      $metadataPath $roleRoot (Join-Path $scratch 'media') 2>$null)
+    $nativeExitCode = $LASTEXITCODE
+  } finally { $ErrorActionPreference = $previousPreference }
+  if ($nativeExitCode -ne 0 -or $native.Count -ne 1) {
+    if ($nativeExitCode -ne 0 -and $native.Count -eq 1 -and $native[0] -is [string] -and
+        $native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=(pre-admission|github-receiver|controller-tls|media|issuance|ca-reader|audit-readers|etw|checkpoint-relay|installation|drainage|cleanup)\z') {
+      $result.nativeFailurePhase = $Matches[1]
+    }
+    throw 'Original member execution failed'
+  }
+  $result.Remove('nativeFailurePhase')
   $stage = 'calibration'
   $proof = $native | ConvertFrom-Json
   if ($proof.evidenceSha256 -cnotmatch '^[a-f0-9]{64}$' -or $proof.evidenceReceiptId -cnotmatch '^[a-f0-9]{64}$') {

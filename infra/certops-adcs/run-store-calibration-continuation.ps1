@@ -124,6 +124,14 @@ try {
     }
     $receipt.memberStage = $guestResult.stage
     $receipt.cleanupVerified = $guestResult.cleanupVerified -ceq $true
+    if ($guestResult.ContainsKey('nativeFailurePhase')) {
+      $phase = $guestResult.nativeFailurePhase
+      if ($guestResult.stage -cne 'native-runtime' -or $terminal.state -ceq 'Succeeded' -or $phase -isnot [string] -or
+          $phase -cnotmatch '\A(?:pre-admission|github-receiver|controller-tls|media|issuance|ca-reader|audit-readers|etw|checkpoint-relay|installation|drainage|cleanup|unavailable)\z') {
+        throw 'Invalid bounded member failure phase'
+      }
+      $receipt.nativeFailurePhase = $phase
+    }
     if ($terminal.state -ceq 'Succeeded' -and $terminal.exitCode -eq 0 -and $guestResult.stage -ceq 'complete' -and
         $receipt.cleanupVerified -and $guestResult.evidenceSha256 -cmatch '^[a-f0-9]{64}$' -and
         $guestResult.evidenceReceiptId -cmatch '^[a-f0-9]{64}$') {

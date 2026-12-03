@@ -1,9 +1,11 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const { createHash, generateKeyPairSync } = require("node:crypto");
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { createRequire } = require("node:module");
 const { test } = require("node:test");
@@ -58,6 +60,67 @@ test("continuation only admits a separate protected dispatch with its sanitized 
     change(candidate);
     assert.ok(validateWorkflow(candidate, name).length > 0);
   }
+});
+
+const infra = path.join(__dirname, "../infra/certops-adcs");
+const source = name => fs.readFileSync(path.join(infra, name), "utf8").replace(/\r\n/g, "\n");
+
+test("member refusal exposes only a known phase through the guest and continuation", () => {
+  const entry = "run-store-calibration-member.cjs";
+  const child = spawnSync(process.execPath, [path.join(infra, entry)], {
+    encoding: "utf8", timeout: 10000, env: { ...process.env, CERTOPS_ADCS_DISPOSABLE_LAB: "0" },
+  });
+  assert.equal(child.status, 1);
+  assert.equal(child.stdout, "CERTOPS_STORE_MEMBER_EXECUTION_FAILED=pre-admission\n");
+  assert.equal(child.stderr, "");
+
+  const table = source(entry).match(/const FAILURE_PHASES = new Set\(\[([\s\S]+?)\]\);/)[1];
+  const phases = Array.from(table.matchAll(/"([a-z-]+)"/g), match => match[1]);
+  const guest = source("stage-store-calibration-member.ps1");
+  const continuation = source("run-store-calibration-continuation.ps1");
+  assert.deepEqual(guest.match(/\\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=\(([a-z-|]+)\)\\z/)[1].split("|"), phases);
+  assert.deepEqual(continuation.match(/\$phase -cnotmatch '\\A\(\?:([a-z-|]+)\)\\z'/)[1].split("|"), [...phases, "unavailable"]);
+});
+
+test("controller prepares missing evidence parent and refuses an existing attempt", () => {
+  let bash = "/bin/bash";
+  if (process.platform === "win32") {
+    const git = spawnSync("git", ["--exec-path"], { encoding: "utf8" });
+    assert.equal(git.status, 0);
+    bash = path.resolve(git.stdout.trim(), "../../../bin/bash.exe");
+  }
+  const role = source("store-calibration-controller-role.sh");
+  const setup = role.slice(role.indexOf('evidence="$role/evidence"'), role.indexOf("# The DB role file"));
+  const createAttempt = role.match(/^mkdir -m 700 -- "\$mount"$/m)[0];
+  // Git Bash cannot apply Linux modes to an NTFS fixture.
+  const mkdir = process.platform === "win32"
+    ? 'mkdir() { [[ "$1" == -m && "$2" == 700 && "$3" == -- ]] && command mkdir -- "$4"; }' : "";
+  // Use the stock creation logic with synthetic ownership for the local user.
+  const script = `set -euo pipefail
+role="$(pwd -P)"
+manifest=fixture
+stat() { printf '%s\\n' "$FIXTURE_MODE_OWNER"; }
+realpath() { (cd -- "$3" && pwd -P); }
+${mkdir}
+${setup}
+${createAttempt}
+`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "store-evidence-parent-"));
+  try {
+    fs.writeFileSync(path.join(dir, "issuance-db.env"), "DB_HOST=a\nDB_NAME=b\nDB_PASSWORD=c\nDB_PORT=d\nDB_USER=e\n");
+    const run = (modeOwner) => spawnSync(bash, ["-s"], {
+      cwd: dir, input: script, encoding: "utf8", timeout: 10000, env: { ...process.env, FIXTURE_MODE_OWNER: modeOwner },
+    });
+    assert.equal(run("755:0").status, 1);
+    assert.equal(fs.existsSync(path.join(dir, "evidence")), false);
+    const first = run("700:0");
+    assert.equal(first.status, 0, first.stderr);
+    if (process.platform !== "win32") assert.equal(fs.statSync(path.join(dir, "evidence")).mode & 0o777, 0o700);
+    const attempt = path.join(dir, "evidence", "fixture");
+    fs.writeFileSync(path.join(attempt, "kept"), "original");
+    assert.equal(run("700:0").status, 1);
+    assert.equal(fs.readFileSync(path.join(attempt, "kept"), "utf8"), "original");
+  } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); }
 });
 
 const controllerFile = path.join(__dirname, "../infra/certops-adcs/run-store-calibration-controller.cjs");
