@@ -418,4 +418,5 @@ async function qualifyCrashRecovery() {
   throw new Error("Native ACME qualification is unavailable: real observation and action drainage are not qualified");
 }
 
-module.exports = { PHASES, createRunDnsName, readCandidateArchive, validateCounter, verifyCrashRecovery, qualifyCrashRecovery };
+module.exports = { PHASES, createRunDnsName, readCandidateArchive, validateCounter, verifyCrashRecovery, qualifyCrashRecovery,
+  runObservedAction };

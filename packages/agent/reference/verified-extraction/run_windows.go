@@ -19,8 +19,9 @@ import (
 // RunResult distinguishes the installer's result from the mandatory manual
 // reconciliation of paths potentially used by out-of-job processes.
 type RunResult struct {
-	InstallerErr   error
-	CleanupPending bool
+	InstallerErr             error
+	CleanupPending           bool
+	ObservationStageRecorded bool
 }
 
 type preparedForRun interface {
@@ -36,13 +37,14 @@ type scratchForRun interface {
 	Close()
 }
 type executionDependencies struct {
-	nativeArch        func() (string, error)
-	prepare           func(Candidate) (preparedForRun, error)
-	scratch           func() (scratchForRun, error)
-	beginGuard        func(context.Context) (func() error, error)
-	scmDigest         func() (string, error)
-	invoke            func(context.Context, string, string, []string, string, string, string, func() error) error
-	abortBeforeInvoke func(preparedForRun, scratchForRun, ExecutionIntent) error
+	nativeArch              func() (string, error)
+	prepare                 func(Candidate) (preparedForRun, error)
+	scratch                 func() (scratchForRun, error)
+	beginGuard              func(context.Context) (func() error, error)
+	scmDigest               func() (string, error)
+	invoke                  func(context.Context, string, string, []string, string, string, string, func() error) error
+	abortBeforeInvoke       func(preparedForRun, scratchForRun, ExecutionIntent) error
+	verifyStagedObservation func(preparedForRun, scratchForRun, ExecutionIntent) error
 }
 
 // RunCandidate requires the caller to independently authenticate the launcher
@@ -50,7 +52,11 @@ type executionDependencies struct {
 // be used with an installer that honors the shared install mutex and the
 // protected-intent recovery protocol. Quarantine always requires reconciliation.
 func RunCandidate(ctx context.Context, candidate Candidate, args []string, token string) (RunResult, error) {
-	d := executionDependencies{
+	return runCandidate(ctx, candidate, args, token, nativeExecutionDependencies())
+}
+
+func nativeExecutionDependencies() executionDependencies {
+	return executionDependencies{
 		nativeArch: nativeSystemArchitecture,
 		prepare:    func(c Candidate) (preparedForRun, error) { return PrepareCandidate(c) },
 		scratch:    func() (scratchForRun, error) { return NewPrivateStaging() },
@@ -61,7 +67,6 @@ func RunCandidate(ctx context.Context, candidate Candidate, args []string, token
 			return abortBeforeInvocation(p.(*Prepared).staging, s.(*PrivateStaging), intent)
 		},
 	}
-	return runCandidate(ctx, candidate, args, token, d)
 }
 
 // runCandidate keeps both private directories after an installer may have
@@ -182,6 +187,15 @@ func runCandidate(ctx context.Context, candidate Candidate, args []string, token
 	if guardHeld && result.InstallerErr != nil && !abortFreshPair() {
 		return result, fmt.Errorf("%w; pre-invocation cleanup failed; quarantine retained", result.InstallerErr)
 	}
+	if result.InstallerErr == nil && d.verifyStagedObservation != nil {
+		if guardHeld {
+			return result, fmt.Errorf("observation staging did not start under its execution guard")
+		}
+		if err := d.verifyStagedObservation(p, scratch, intent); err != nil {
+			return result, err
+		}
+		result.ObservationStageRecorded = true
+	}
 	return result, nil
 }
 
@@ -222,6 +236,10 @@ func systemPowerShellPath() (string, string, error) {
 }
 
 func invokeInstaller(ctx context.Context, installer, scratch string, args []string, token, transaction, secret string, beforeResume func() error) error {
+	return invokeInstallerScoped(ctx, installer, scratch, args, token, transaction, secret, beforeResume, false)
+}
+
+func invokeInstallerScoped(ctx context.Context, installer, scratch string, args []string, token, transaction, secret string, beforeResume func() error, stageObservation bool) error {
 	if !digest.MatchString(secret) {
 		return fmt.Errorf("invalid protected execution secret")
 	}
@@ -243,6 +261,10 @@ func invokeInstaller(ctx context.Context, installer, scratch string, args []stri
 		return err
 	}
 	argv := append([]string{"-NoProfile", "-File", installer}, args...)
+	if stageObservation {
+		// Older signed installers reject this option before any work.
+		argv = append(argv, "--store-observation-stage-only")
+	}
 	cmd := exec.Command(ps, argv...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(readPipe)}}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -253,6 +275,11 @@ func invokeInstaller(ctx context.Context, installer, scratch string, args []stri
 		architecture = "ARM64"
 	}
 	cmd.Env = []string{"SystemRoot=" + root, "WINDIR=" + root, "PATH=" + systemDir + string(os.PathListSeparator) + filepath.Dir(ps), "PATHEXT=.COM;.EXE;.BAT;.CMD", "PSModulePath=" + filepath.Join(systemDir, "WindowsPowerShell", "v1.0", "Modules"), "TEMP=" + scratch, "TMP=" + scratch, "PROCESSOR_ARCHITECTURE=" + architecture, "TOKENTIMER_AGENT_EXECUTION_INTENT=" + transaction, "TOKENTIMER_AGENT_INTENT_HANDLE=" + strconv.FormatUint(uint64(readPipe), 10)}
+	if stageObservation {
+		cmd.Env = append(cmd.Env, "TOKENTIMER_AGENT_STORE_STAGE_TRANSACTION="+transaction)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
+		return runContainedInstaller(ctx, cmd, beforeResume, true)
+	}
 	if token != "" {
 		cmd.Env = append(cmd.Env, "TOKENTIMER_AGENT_BOOTSTRAP_TOKEN="+token)
 	}
