@@ -124,6 +124,10 @@ try {
     }
     $receipt.memberStage = $guestResult.stage
     $receipt.cleanupVerified = $guestResult.cleanupVerified -ceq $true
+    if ($guestResult.ContainsKey('commandLineAuditRestored')) {
+      if ($guestResult.commandLineAuditRestored -isnot [bool]) { throw 'Invalid process audit policy restoration result' }
+      $receipt.commandLineAuditRestored = $guestResult.commandLineAuditRestored
+    }
     if ($guestResult.ContainsKey('nativeFailurePhase')) {
       $phase = $guestResult.nativeFailurePhase
       if ($guestResult.stage -cne 'native-runtime' -or $terminal.state -ceq 'Succeeded' -or $phase -isnot [string] -or
@@ -133,7 +137,8 @@ try {
       $receipt.nativeFailurePhase = $phase
     }
     if ($terminal.state -ceq 'Succeeded' -and $terminal.exitCode -eq 0 -and $guestResult.stage -ceq 'complete' -and
-        $receipt.cleanupVerified -and $guestResult.evidenceSha256 -cmatch '^[a-f0-9]{64}$' -and
+        $receipt.cleanupVerified -and $receipt.commandLineAuditRestored -ceq $true -and
+        $guestResult.evidenceSha256 -cmatch '^[a-f0-9]{64}$' -and
         $guestResult.evidenceReceiptId -cmatch '^[a-f0-9]{64}$') {
       $receipt.evidenceSha256 = $guestResult.evidenceSha256
       $receipt.evidenceReceiptId = $guestResult.evidenceReceiptId

@@ -5,6 +5,8 @@ $ProgressPreference = 'SilentlyContinue'
 $stage = 'identity'
 $scratch = $null
 $created = $false
+$auditPolicyParent = $null
+$auditPolicy = $null
 $ok = $false
 $result = [ordered]@{stage=$stage;cleanupVerified=$false}
 
@@ -153,6 +155,11 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Scoped sealed media staging failed' }
   $stage = 'native-runtime'
   Assert-StoreLease
+  $result.nativeFailurePhase = 'audit-readers'
+  $result.commandLineAuditRestored = $false
+  . (Join-Path $source 'infra/certops-adcs/store-calibration-process-audit.ps1')
+  $auditPolicyParent = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System',$true)
+  $auditPolicy = Enable-StoreCalibrationProcessAudit $auditPolicyParent
   $result.nativeFailurePhase = 'unavailable'
   $previousPreference = $ErrorActionPreference
   try {
@@ -182,6 +189,13 @@ try {
   # Underlying HTTP errors and private runtime details stay on the member.
   $ok = $false
 } finally {
+  try {
+    if ($auditPolicy) {
+      Restore-StoreCalibrationProcessAudit $auditPolicy
+      $result.commandLineAuditRestored = $true
+    }
+  } catch { $ok = $false }
+  finally { if ($auditPolicyParent) { $auditPolicyParent.Dispose() } }
   if ($created) {
     try {
       $service = Get-CimInstance Win32_Service -Filter "Name='TokenTimerAgent'"
@@ -195,7 +209,7 @@ try {
       }
       Remove-Item -LiteralPath $scratch -Recurse -Force
       $result.stagingCleanupVerified = -not (Test-Path -LiteralPath $scratch)
-      $result.cleanupVerified = $ok -and $result.stagingCleanupVerified
+      $result.cleanupVerified = $ok -and $result.stagingCleanupVerified -and $result.commandLineAuditRestored
     } catch { $result.cleanupVerified = $false }
   }
   $result.stage = if ($ok -and $result.cleanupVerified) { 'complete' } else { $stage }
