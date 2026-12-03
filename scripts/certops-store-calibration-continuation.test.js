@@ -82,13 +82,15 @@ test("member refusal exposes only a known phase through the guest and continuati
   assert.deepEqual(continuation.match(/\$phase -cnotmatch '\\A\(\?:([a-z-|]+)\)\\z'/)[1].split("|"), [...phases, "unavailable"]);
 });
 
+function platformBash() {
+  if (process.platform !== "win32") return "/bin/bash";
+  const git = spawnSync("git", ["--exec-path"], { encoding: "utf8" });
+  assert.equal(git.status, 0);
+  return path.resolve(git.stdout.trim(), "../../../bin/bash.exe");
+}
+
 test("controller prepares missing evidence parent and refuses an existing attempt", () => {
-  let bash = "/bin/bash";
-  if (process.platform === "win32") {
-    const git = spawnSync("git", ["--exec-path"], { encoding: "utf8" });
-    assert.equal(git.status, 0);
-    bash = path.resolve(git.stdout.trim(), "../../../bin/bash.exe");
-  }
+  const bash = platformBash();
   const role = source("store-calibration-controller-role.sh");
   const setup = role.slice(role.indexOf('evidence="$role/evidence"'), role.indexOf("# The DB role file"));
   const createAttempt = role.match(/^mkdir -m 700 -- "\$mount"$/m)[0];
@@ -121,6 +123,59 @@ ${createAttempt}
     assert.equal(run("700:0").status, 1);
     assert.equal(fs.readFileSync(path.join(attempt, "kept"), "utf8"), "original");
   } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); }
+});
+
+test("controller verifies exact absence even when stopping an auto-removed reader returns an error", () => {
+  const bash = platformBash();
+  const role = source("store-calibration-controller-role.sh");
+  const stop = role.slice(role.indexOf('if [[ "$operation" == stop ]]'), role.indexOf('[[ "$operation" == start ]]'));
+  const script = `set -euo pipefail
+operation=stop
+owned_name=tt-store-calibration-issuance
+manifest=${"a".repeat(64)}
+reader=${"b".repeat(64)}
+set -- operation=stop identity=fixture manifest="$manifest" id="$reader"
+stopping=0
+docker() {
+  case "$1" in
+    ps)
+      [[ "$*" == "ps --all --quiet --no-trunc --filter id=$reader" ]] || return 2
+      if [[ "$stopping" == 0 || "$FIXTURE_SCENARIO" == still-present ]]; then
+        printf '%s\\n' "$reader"
+      elif [[ "$FIXTURE_SCENARIO" == readback-failed ]]; then
+        return 3
+      fi
+      ;;
+    inspect)
+      [[ "$4" == "$reader" ]] || return 2
+      if [[ "$3" == '{{.Name}}' ]]; then
+        printf '/%s\\n' "$owned_name"
+      elif [[ "$FIXTURE_SCENARIO" == wrong-owner ]]; then
+        printf '%s\\n' foreign
+      else
+        printf '%s\\n' "$manifest"
+      fi
+      ;;
+    stop)
+      [[ "$*" == "stop --time 8 $reader" ]] || return 2
+      stopping=1
+      return 1
+      ;;
+    *) return 2 ;;
+  esac
+}
+${stop}`;
+  const run = scenario => spawnSync(bash, ["-s"], {
+    input: script, encoding: "utf8", timeout: 10000, env: { ...process.env, FIXTURE_SCENARIO: scenario },
+  });
+  const gone = run("removed");
+  assert.equal(gone.status, 0, gone.stderr);
+  assert.equal(gone.stdout.trim(), "CERTOPS_STORE_ISSUANCE_SOURCE_RELEASED");
+  for (const scenario of ["still-present", "readback-failed", "wrong-owner"]) {
+    const result = run(scenario);
+    assert.notEqual(result.status, 0, scenario);
+    assert.equal(result.stdout, "", scenario);
+  }
 });
 
 const controllerFile = path.join(__dirname, "../infra/certops-adcs/run-store-calibration-controller.cjs");
