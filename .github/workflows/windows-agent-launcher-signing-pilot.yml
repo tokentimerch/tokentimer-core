@@ -42,7 +42,7 @@ env:
   PILOT_SOURCE: '8c3d67c11d145e80e6bf3de423acc79a2766c088'
   PILOT_VERSION: '0.21.0-rc.2'
   # Must match the reviewed source/profile pair of the successful package run.
-  PILOT_QUALIFICATION_PROFILE: 'adcs-proof-only'
+  PILOT_QUALIFICATION_PROFILE: 'adcs-iis'
   # This mode is set by review of the pinned pair, never by dispatch input.
   PILOT_LAUNCHER_MODE: 'standard'
   PACKAGE_WORKFLOW_SHA: ${{ inputs.package_workflow_sha }}

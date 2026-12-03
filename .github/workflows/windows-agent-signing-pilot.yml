@@ -22,7 +22,7 @@ env:
   PILOT_SOURCE: '8c3d67c11d145e80e6bf3de423acc79a2766c088'
   PILOT_VERSION: '0.21.0-rc.2'
   # This source/profile pair is fixed by the reviewed workflow commit.
-  PILOT_QUALIFICATION_PROFILE: 'adcs-proof-only'
+  PILOT_QUALIFICATION_PROFILE: 'adcs-iis'
   PILOT_NODE_VERSION: '24.22.3'
   PILOT_GO_VERSION: '1.26.11'
   PILOT_NODE_ZIP_HASH: 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f'
