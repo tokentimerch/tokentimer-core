@@ -42,6 +42,7 @@ test("the Store result checkpoint reads only the exact committed audit pair", { 
     const publicAgentId = "fixture-" + agentId;
     const credential = generateAgentCredential();
     const target = { type: "windows-cert-store", reference: "checkpoint.example.test", store: "My" };
+    const destinationSha256 = createHash("sha256").update(JSON.stringify(target)).digest("hex");
     const user = (await writer.query(
       `INSERT INTO users(email,email_original,display_name,password_hash,auth_method,email_verified)
        VALUES($1::text,$1::text,'Checkpoint fixture','fixture','local',true) RETURNING id`,
@@ -49,7 +50,8 @@ test("the Store result checkpoint reads only the exact committed audit pair", { 
     )).rows[0].id;
     await writer.query("INSERT INTO workspaces(id,name,created_by,plan) VALUES($1,'Checkpoint fixture',$2,'oss')", [workspaceId, user]);
     await writer.query(
-      "INSERT INTO managed_certificates(id,workspace_id,common_name) VALUES($1,$2,$3)",
+      `INSERT INTO managed_certificates(id,workspace_id,common_name,source,status)
+       VALUES($1,$2,$3,'agent_issuance','provisioning')`,
       [certificateId, workspaceId, target.reference],
     );
     await writer.query(
@@ -61,7 +63,7 @@ test("the Store result checkpoint reads only the exact committed audit pair", { 
       "INSERT INTO certificate_issuers(workspace_id,kind,name,current_version) VALUES($1,'adcs','Fixture CA',1) RETURNING id",
       [workspaceId],
     )).rows[0].id;
-    const snapshot = Buffer.from("{}");
+    const snapshot = Buffer.from(JSON.stringify({ destinationType: target.type, destinationSha256 }));
     const enrollmentId = (await writer.query(
       `INSERT INTO certificate_enrollments(workspace_id,certificate_id,issuer_id,issuer_version,
          agent_id,state,snapshot_bytes,snapshot_sha256,deploy_target,attempt)
@@ -78,6 +80,8 @@ test("the Store result checkpoint reads only the exact committed audit pair", { 
     const completedAt = new Date().toISOString();
     return {
       fixture: { workspaceId, agentId, enrollmentId, jobId, claimId },
+      certificateId,
+      destinationSha256,
       publicAgentId,
       credential,
       result: { ok: true, jobId, status: "succeeded", completedAt },
@@ -168,8 +172,15 @@ test("the Store result checkpoint reads only the exact committed audit pair", { 
     const { createAgentCredentialAuth } = require("../../apps/api/middleware/agent-auth");
     const { createProtocolClient } = require("../../packages/agent/src/protocol");
     const { enqueueOutboxEntry, drainOutbox, listOutboxEntries, listDeadLetterEntries } = require("../../packages/agent/src/outbox");
-    const { fixture, publicAgentId, credential } = await seedAttempt();
+    const { fixture, certificateId, destinationSha256, publicAgentId, credential } = await seedAttempt();
     const { workspaceId, agentId, jobId, claimId } = fixture;
+    const fingerprintSha256 = randomBytes(32).toString("hex");
+    const metadata = Object.entries({
+      step: "store-verify", store: "LocalMachine\\My", enrollmentId: fixture.enrollmentId,
+      destinationType: "windows-cert-store", destinationSha256,
+      validTo: new Date(Date.now() + 86_400_000).toISOString(),
+      keyPossessionVerified: true, machineKey: true, nonExportable: true,
+    }).map(([name, value]) => ({ name, value }));
     const nonce = randomBytes(24).toString("hex");
     await writer.query(
       `INSERT INTO certops_consumed_nonces(nonce,job_id,workspace_id,issued_to_agent_id,expires_at)
@@ -217,7 +228,7 @@ test("the Store result checkpoint reads only the exact committed audit pair", { 
       outboxCorrelationScope: "adcs-store",
       evidence: [{ jobId, claimId, evidenceItems: [{
         evidenceId: "fixture-store-verification", observedAt: new Date().toISOString(),
-        eventType: "validation.passed", metadata: [{ name: "step", value: "store-verify" }],
+        eventType: "validation.passed", fingerprintSha256, metadata,
       }] }],
       result: { jobId, claimId, attemptId: claimId, nonce, status: "succeeded" },
     });
@@ -228,6 +239,15 @@ test("the Store result checkpoint reads only the exact committed audit pair", { 
       onError: error => failures.push(error.status),
       onTransmissionStart: pass => starts.push(pass.outboxPassId),
     });
+    const readPromotion = async () => (await readOnlyPool.query(
+      `SELECT c.status, c.fingerprint_sha256,
+         (SELECT count(*)::int FROM audit_events a WHERE a.workspace_id=c.workspace_id
+           AND a.action='CERTOPS_CERTIFICATE_ISSUED' AND a.metadata->>'jobId'=$3
+           AND a.metadata->>'managedCertificateId'=c.id::text) AS promotions
+       FROM managed_certificates c WHERE c.workspace_id=$1 AND c.id=$2`,
+      [workspaceId, certificateId, jobId],
+    )).rows;
+    assert.deepEqual(await readPromotion(), [{ status: "provisioning", fingerprint_sha256: null, promotions: 0 }]);
     const initial = await drainAt(Date.now());
     assert.equal(initial.transmitted, 0);
     assert.deepEqual(failures, [500]);
@@ -241,12 +261,15 @@ test("the Store result checkpoint reads only the exact committed audit pair", { 
     )).rows[0];
     assert.equal(job.status, "succeeded");
     assert.equal(job.completed_at.toISOString(), checkpoint.observation().completedAt);
+    const promoted = [{ status: "active", fingerprint_sha256: fingerprintSha256, promotions: 1 }];
+    assert.deepEqual(await readPromotion(), promoted, "The first commit must include the certificate promotion");
 
     assert.equal((await drainAt(Date.parse(retained.nextRetryAt))).transmitted, 1);
     assert.deepEqual(listOutboxEntries(directory), []);
     assert.deepEqual(listDeadLetterEntries(directory), []);
     assert.equal(starts.length, 2);
     assert.notEqual(starts[0], starts[1]);
+    assert.deepEqual(await readPromotion(), promoted, "Replaying the outbox must not promote the certificate again");
     const { rows: audits } = await readOnlyPool.query(
       `SELECT id,metadata FROM audit_events WHERE workspace_id=$1
         AND action='CERTOPS_ADCS_STORE_OUTBOX_RECEIPT' AND metadata->>'jobId'=$2 ORDER BY id`,

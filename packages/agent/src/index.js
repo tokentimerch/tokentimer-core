@@ -2263,9 +2263,9 @@ async function handleSignedJob({
       job.keyMode === "os-store-managed" &&
       job.target?.type === "windows-cert-store" &&
       job.target.store === "My" &&
-      ["renew", "continue-enrollment"].includes(job.action) &&
       outcome.status === "succeeded" &&
-      outcome.enrollmentResult?.state === "installed" &&
+      ((["renew", "continue-enrollment"].includes(job.action) && outcome.enrollmentResult?.state === "installed") ||
+        (job.action === "adcs-installation-proof" && outcome.enrollmentResult == null)) &&
       evidenceBodies.length > 0
         ? "adcs-store"
         : undefined;
