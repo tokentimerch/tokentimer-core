@@ -3,9 +3,11 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { spawn } = require("node:child_process");
-const { once } = require("node:events");
+const { on } = require("node:events");
+const { setImmediate: nextTurn } = require("node:timers/promises");
 const { armStoreScmController } = require("../infra/certops-adcs/store-scm-controller.cjs");
 const { openStoreCalibrationCngProbe } = require("../infra/certops-adcs/store-calibration-cng-probe.cjs");
+const { writeFrame } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 
 const expectedHost = { pid: 85, createdFileTime: "01deadbeef123456" };
 const origin = "https://controller.example.test";
@@ -26,7 +28,9 @@ function fixture(t, mode) {
         const options = JSON.parse(process.argv[1]);
         const input = createInterface({ input: process.stdin });
         const send = value => process.stdout.write(JSON.stringify(value) + "\\n");
+        const acknowledgeStart = () => { process.send("start acknowledged"); send({ type: "start" }); };
         let initial = true;
+        let startHeld = false;
         input.on("line", line => {
           const request = JSON.parse(line);
           if (initial) {
@@ -37,7 +41,11 @@ function fixture(t, mode) {
           } else if (request.type === "start") {
             process.send("start issued");
             if (options.mode === "wrong-reply") send({ type: "unexpected" });
-            else setTimeout(() => { process.send("start acknowledged"); send({ type: "start" }); }, 20);
+            else if (options.mode === "hold-start") startHeld = true;
+            else acknowledgeStart();
+          } else if (request.type === "release-test-start" && startHeld) {
+            startHeld = false;
+            acknowledgeStart();
           } else if (request.type === "restore" || request.type === "disable-after-loss") {
             if (JSON.stringify(request.originalHost) !== JSON.stringify(options.host)) process.exit(5);
             process.send(request.type);
@@ -73,16 +81,24 @@ function fixture(t, mode) {
 }
 
 test("native SCM transport serializes compensation until an in-flight start has settled", { timeout: 5000 }, async t => {
-  const { control, child, service, binding, events } = fixture(t);
+  const { control, child, service, binding } = fixture(t, "hold-start");
+  const messages = on(child, "message", { signal: t.signal });
+  t.after(() => messages.return());
   const start = new AbortController();
-  const started = once(child, "message");
   const pending = control.enableAndStart({ binding, service, signal: start.signal });
-  assert.equal((await started)[0], "start issued");
+  assert.equal((await messages.next()).value[0], "start issued");
   start.abort();
   const cleanup = new AbortController().signal;
   const restored = control.restoreAfterFailure({ binding, service, originalHost: expectedHost, signal: cleanup });
-  await Promise.all([pending, restored]);
-  assert.deepEqual(events, ["start issued", "start acknowledged", "restore"]);
+  const observed = (async () => {
+    // Give any runnable restore a turn to reach the same input stream before
+    // releasing the start. Wait for IPC observations independently of stdout.
+    await nextTurn();
+    await writeFrame(child.stdin, Buffer.from('{"type":"release-test-start"}'));
+    assert.equal((await messages.next()).value[0], "start acknowledged");
+    assert.equal((await messages.next()).value[0], "restore");
+  })();
+  await Promise.all([pending, restored, observed]);
   await control.release();
 });
 
