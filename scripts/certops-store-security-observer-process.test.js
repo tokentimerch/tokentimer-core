@@ -8,7 +8,8 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { openStoreSecurityObserverProcess, openStoreCngObserverProcess } = require("../infra/certops-adcs/store-security-observer-process.cjs");
+const { openStoreSecurityObserverProcess, openStoreCngObserverProcess, StoreAuditRetentionError } =
+  require("../infra/certops-adcs/store-security-observer-process.cjs");
 const { formatSecurityProbe } = require("../infra/certops-adcs/store-calibration-audit-runtime.cjs");
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -34,7 +35,7 @@ test("calibration frames the exact benign Windows marker for the original audit 
   }
 });
 
-async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false, backlog = 0 } = {}) {
+async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false, backlog = 0, failedFlush } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-security-reader-proof-"));
   t.after(async () => {
     for (const name of await fs.readdir(dir)) {
@@ -49,6 +50,7 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
     publicKey: keys.publicKey,
     async writeAndFlush({ bytes, contentSha256, signal }) {
       signal.throwIfAborted();
+      if (failedFlush) throw failedFlush;
       assert.equal(sha(bytes), contentSha256);
       const file = await fs.open(path.join(dir, contentSha256 + ".bin"), "wx");
       try { await file.writeFile(bytes); await file.sync(); }
@@ -237,10 +239,23 @@ test("a mismatched durable readback cancels the original reader before any start
   for (const corruption of ["bytes", "signature"]) {
     const { source, options, published } = await setup(t, corruption);
     await source.arm(protectedBinding, options);
-    await assert.rejects(source.closeAndPublishWindow(protectedBinding, options), /Independent Security delivery readback differs/);
+    await assert.rejects(source.closeAndPublishWindow(protectedBinding, options), error =>
+      error instanceof StoreAuditRetentionError && error.step === "receipt-readback" &&
+      /Independent Security delivery readback differs/.test(error.message));
     assert.equal(published(), undefined);
     assert.equal(await source.stopAndDrain(options), false);
   }
+});
+
+test("a failed first write is distinguished from readback and never publishes a startup claim", async (t) => {
+  const failedFlush = new Error("fixture custody write failed");
+  const { source, options, published, startupRequests } = await setup(t, false, { cng: true, failedFlush });
+  await source.arm(protectedBinding, options);
+  await assert.rejects(source.closeAndPublishWindow(protectedBinding, options), error =>
+    error instanceof StoreAuditRetentionError && error.step === "receipt-flush" && error.cause === failedFlush);
+  assert.equal(startupRequests(), 0);
+  assert.equal(published(), undefined);
+  assert.equal(source.reader.signal.aborted, true);
 });
 
 test("independent CNG child advances only on its armed absent machine-key Open", async t => {

@@ -14,6 +14,10 @@ const FAILURE_PHASES = new Set([
   "pre-admission", "github-receiver", "controller-tls", "media", "issuance", "ca-reader",
   "audit-readers", "etw", "checkpoint-relay", "installation", "drainage", "cleanup",
 ]);
+const AUDIT_FAILURE_STEPS = new Set([
+  "role-key", "probe-ready", "role-launch", "reader-ready", "cng-stimulus",
+  "marker-stimulus", "startup-evidence", "receipt-flush", "receipt-readback",
+]);
 
 function readRegular(filename, sizeLimit) {
   const stat = fs.lstatSync(filename);
@@ -115,10 +119,14 @@ async function main([metadataPath, roleRoot, stage], reportPhase) {
 
 if (require.main === module) {
   let failurePhase = "pre-admission";
-  main(process.argv.slice(2), phase => {
-    if (FAILURE_PHASES.has(phase)) failurePhase = phase;
+  let auditFailureStep = "";
+  main(process.argv.slice(2), (phase, source, step) => {
+    if (!FAILURE_PHASES.has(phase)) return;
+    failurePhase = phase;
+    auditFailureStep = phase === "audit-readers" && (source === "cng" || source === "security") &&
+      AUDIT_FAILURE_STEPS.has(step) ? `:${source}:${step}` : "";
   }).then(proof => process.stdout.write(JSON.stringify(proof) + "\n")).catch(() => {
-    process.stdout.write(`CERTOPS_STORE_MEMBER_EXECUTION_FAILED=${failurePhase}\n`);
+    process.stdout.write(`CERTOPS_STORE_MEMBER_EXECUTION_FAILED=${failurePhase}${auditFailureStep}\n`);
     process.exitCode = 1;
   });
 }

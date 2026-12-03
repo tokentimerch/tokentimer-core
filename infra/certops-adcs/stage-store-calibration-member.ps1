@@ -170,9 +170,13 @@ try {
     $nativeExitCode = $LASTEXITCODE
   } finally { $ErrorActionPreference = $previousPreference }
   if ($nativeExitCode -ne 0 -or $native.Count -ne 1) {
-    if ($nativeExitCode -ne 0 -and $native.Count -eq 1 -and $native[0] -is [string] -and
-        $native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=(pre-admission|github-receiver|controller-tls|media|issuance|ca-reader|audit-readers|etw|checkpoint-relay|installation|drainage|cleanup)\z') {
-      $result.nativeFailurePhase = $Matches[1]
+    if ($nativeExitCode -ne 0 -and $native.Count -eq 1 -and $native[0] -is [string]) {
+      if ($native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=(pre-admission|github-receiver|controller-tls|media|issuance|ca-reader|audit-readers|etw|checkpoint-relay|installation|drainage|cleanup)\z') {
+        $result.nativeFailurePhase = $Matches[1]
+      } elseif ($native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=audit-readers:((?:cng|security):(?:role-key|probe-ready|role-launch|reader-ready|cng-stimulus|marker-stimulus|startup-evidence|receipt-flush|receipt-readback))\z') {
+        $result.nativeFailurePhase = 'audit-readers'
+        $result.nativeAuditFailureStep = $Matches[1]
+      }
     }
     throw 'Original member execution failed'
   }
