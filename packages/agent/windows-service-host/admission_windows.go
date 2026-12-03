@@ -70,13 +70,13 @@ func (a *observedAdmission) fail(err error) {
 	}
 }
 
-func (a *observedAdmission) check() error {
+func (a *observedAdmission) check(operation byte) error {
 	a.probeMu.Lock()
 	defer a.probeMu.Unlock()
 	if a.lost.Load() {
 		return fmt.Errorf("observation revoked")
 	}
-	if err := a.observer.check(); err != nil {
+	if err := a.observer.check(operation); err != nil {
 		a.fail(err)
 		return err
 	}
@@ -210,7 +210,7 @@ func (b *admissionBroker) handle(conn net.Conn) {
 		return
 	}
 	decision := "eligible"
-	if b.gate.stopped.Load() || b.gate.check() != nil || b.gate.stopped.Load() {
+	if b.gate.stopped.Load() || b.gate.check(request[0]) != nil || b.gate.stopped.Load() {
 		decision = "denied"
 	}
 	if err := b.record(admissionOperations[code], decision, request[1:]); err != nil {
