@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { createHash, generateKeyPairSync, randomBytes, sign } = require("node:crypto");
+const { once } = require("node:events");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
@@ -33,7 +34,7 @@ test("calibration frames the exact benign Windows marker for the original audit 
   }
 });
 
-async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false } = {}) {
+async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false, backlog = 0 } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-security-reader-proof-"));
   t.after(async () => {
     for (const name of await fs.readdir(dir)) {
@@ -67,7 +68,9 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
     const {createHash}=require('node:crypto');
     const {createInterface}=require('node:readline');
     const rl=createInterface({input:process.stdin});
-    let cfg, seq=0, active, waiting=false, probeWaiting, saved=[];
+    const backlogLength=${backlog};
+    const startupOffset=backlogLength+(backlogLength>0?1:0);
+    let cfg, seq=0, active, waiting=false, probeWaiting, startPending, saved=[];
     const hash=(x)=>createHash('sha256').update(x).digest('hex');
     function send(kind,o){process.stdout.write(JSON.stringify({scope:cfg.scope,lifetimeId:cfg.lifetimeId,kind,...o})+'\\n');}
     function data(id,recordId,fields){const base=134087021750000000n+BigInt(recordId);return {
@@ -80,13 +83,23 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
     }
     function checkpoint(e){return {recordId:e.Record.recordId,eventId:e.Record.id,bookmarkSha256:hash(e.Bookmark),eventSha256:hash(e.RawXML)}}
     function ending(){if(waiting && !active && saved.length===3){waiting=false;send('startup',checkpoint(saved[2]));}}
-    function probes(nonce){return {CommandLine:cfg.startupProfile.ProbeCommandBeforeNonce+nonce+cfg.startupProfile.ProbeCommandAfterNonce}};
+    function probes(nonce){return {CommandLine:cfg.startupProfile.ProbeCommandBeforeNonce+nonce+cfg.startupProfile.ProbeCommandAfterNonce,
+      NewProcessName:cfg.startupProfile.ProbeImage,SubjectUserSid:'S-1-5-18'};}
+    function deliverBacklog(index,start){
+      if(index===backlogLength){
+        const otherCaller=data(4688,String(91+index),{...probes(cfg.startupProfile.Nonce),SubjectUserSid:cfg.roleSid});
+        retain(otherCaller,()=>{startPending=start;process.send('backlog-retained');});
+        return;
+      }
+      const bookmark={Bookmark:'bookmark '+(91+index),RawXML:'',Record:null};
+      retain(bookmark,()=>deliverBacklog(index+1,start));
+    }
     function deliverProbe(nonce) {
       const cng=cfg.startupProfile.CNGCheckpointProbes===true;
       const fields=cng ? {KeyName:'tokentimer-audit-calibration-'+cfg.startupProfile.Nonce+'-'+nonce,
         SubjectUserSid:'S-1-5-18',ProviderName:'Microsoft Software Key Storage Provider',KeyType:'%%2499',
         Operation:'%%2480',ReturnCode:'0x80090016',Keywords:'0x8010000000000000',...${JSON.stringify(changedFields)}} : probes(nonce);
-      const probe=data(cng ? 5061 : 4688,'96',fields);
+      const probe=data(cng ? 5061 : 4688,String(96+startupOffset),fields);
       retain(probe,()=>{saved.push(probe);send('probe',{...checkpoint(probe),nonce});});
     }
     rl.on('line',line=>{
@@ -95,11 +108,13 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
         cfg=f;
         const common={SubjectUserSid:'S-1-5-18',ProviderName:'Microsoft Software Key Storage Provider',
           KeyName:'tokentimer-audit-calibration-'+cfg.startupProfile.Nonce,KeyType:'%%2499'};
-        const opened=data(5061,'91',{...common,Operation:'%%2480',ReturnCode:'0x80090016',AlgorithmName:'UNKNOWN',Keywords:'0x8010000000000000'});
-        const created=data(5061,'93',{...common,Operation:'%%2481',ReturnCode:'0x0',AlgorithmName:'RSA',Keywords:'0x8020000000000000'});
-        const final=data(4688,'95',probes(cfg.startupProfile.Nonce));
+        const opened=data(5061,String(91+startupOffset),{...common,Operation:'%%2480',ReturnCode:'0x80090016',AlgorithmName:'UNKNOWN',Keywords:'0x8010000000000000'});
+        const created=data(5061,String(93+startupOffset),{...common,Operation:'%%2481',ReturnCode:'0x0',AlgorithmName:'RSA',Keywords:'0x8020000000000000'});
+        const final=data(4688,String(95+startupOffset),probes(cfg.startupProfile.Nonce));
         send('armed',{pid:process.pid,roleSid:cfg.roleSid,floor:cfg.floor});
-        retain(opened,()=>{saved.push(opened);retain(created,()=>{saved.push(created);retain(final,()=> {saved.push(final);ending();});});});
+        const start=()=>retain(opened,()=>{saved.push(opened);retain(created,()=>{saved.push(created);retain(final,()=> {saved.push(final);ending();});});});
+        if(backlogLength>0)deliverBacklog(0,start);
+        else start();
       } else if(f.kind==='retained'){
         if(!active || seq!==f.sequence || f.deliverySha256!==active.digest || !f.receiptId) process.exit(2);
         const next=active.finished;active=null;next();
@@ -117,6 +132,10 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
       } else process.exit(3);
     });
     process.on('message',notice=>{
+      if(notice.releaseStartup===true && startPending){
+        const start=startPending;startPending=null;start();
+        return;
+      }
       if(!probeWaiting||probeWaiting.nonce!==notice.nonce)process.exit(4);
       const nonce=probeWaiting.nonce;
       probeWaiting=null;
@@ -127,6 +146,15 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
   t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill(); await ended; });
   const owner = new AbortController();
   const options = { signal: AbortSignal.timeout(8000) };
+  const backlogRetained = backlog ? once(child, "message", options).then(([notice]) => {
+    assert.equal(notice, "backlog-retained");
+  }) : undefined;
+  let startupRequests = 0;
+  const writeFrame = child.stdin.write.bind(child.stdin);
+  child.stdin.write = (frame, ...args) => {
+    if (JSON.parse(frame).kind === "await-startup") startupRequests++;
+    return writeFrame(frame, ...args);
+  };
   let published;
   const readBack = async (receiptId, { signal }) => {
     const result = await store.readBack({ receiptId, signal, nonce: randomBytes(32).toString("hex"), maxBytes: 16000 });
@@ -153,7 +181,8 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
       child.send({ nonce: challenge.nonce });
     },
   });
-  return { options, source, readBack, published: () => published };
+  return { options, source, readBack, published: () => published, backlogRetained,
+    releaseStartup: () => child.send({ releaseStartup: true }), startupRequests: () => startupRequests };
 }
 
 test("original Security process supplies durable named startup and a fresh idle receipt before drainage", async (t) => {
@@ -170,6 +199,37 @@ test("original Security process supplies durable named startup and a fresh idle 
   assert.equal(body.recordId, "96");
   assert.ok((await readBack(receiptId, options)).equals(Buffer.from(JSON.stringify(body))));
   assert.equal(await source.stopAndDrain(options), true);
+  assert.equal(source.reader.signal.aborted, true);
+});
+
+test("audit startup waits for the retained exact marker behind bookmark backlog", async (t) => {
+  const { source, options, backlogRetained, releaseStartup, startupRequests, published } =
+    await setup(t, false, { cng: true, backlog: 12 });
+  await source.arm(protectedBinding, options);
+  const proof = source.closeAndPublishWindow(protectedBinding, options);
+  void proof.catch(() => {});
+  await backlogRetained;
+  assert.equal(startupRequests(), 0);
+  assert.equal(published(), undefined);
+  releaseStartup();
+  await proof;
+  assert.equal(startupRequests(), 1);
+  assert.equal(published().endingProbe.recordId, "108");
+  assert.equal(await source.reader.requireCurrentCursor({ recordId: "108", bookmarkSha256: sha("bookmark 108") }, options), true);
+  assert.equal(await source.stopAndDrain(options), true);
+});
+
+test("cancelled backlog catch-up refuses startup without an exact retained marker", async (t) => {
+  const { source, options, backlogRetained, startupRequests, published } = await setup(t, false, { backlog: 1 });
+  await source.arm(protectedBinding, options);
+  const cancelled = new AbortController();
+  const proof = source.closeAndPublishWindow(protectedBinding, { signal: AbortSignal.any([options.signal, cancelled.signal]) });
+  void proof.catch(() => {});
+  await backlogRetained;
+  cancelled.abort(new Error("fixture startup expired"));
+  await assert.rejects(proof, /fixture startup expired/);
+  assert.equal(startupRequests(), 0);
+  assert.equal(published(), undefined);
   assert.equal(source.reader.signal.aborted, true);
 });
 

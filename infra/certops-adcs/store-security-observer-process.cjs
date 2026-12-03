@@ -71,6 +71,7 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   const utf8 = new TextDecoder("utf-8", { fatal: true });
   const expectedKey = "tokentimer-audit-calibration-" + startupNonce;
   const startupEvents = [];
+  const startupRetained = Promise.withResolvers();
   let bytes = Buffer.alloc(0);
   let expected;
   let retaining = false;
@@ -178,7 +179,9 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
         }
         if (record.id === 4688) {
           const command = (nonce) => startupProfile.ProbeCommandBeforeNonce + nonce + startupProfile.ProbeCommandAfterNonce;
-          if (!calibrationClosed && record.fields.CommandLine === command(startupNonce)) {
+          if (!calibrationClosed && record.fields.CommandLine === command(startupNonce) &&
+              record.fields.NewProcessName?.toLowerCase() === startupProfile.ProbeImage.toLowerCase() &&
+              record.fields.SubjectUserSid === "S-1-5-18") {
             assert.equal(finalProbe, undefined, "Original positive Security ending probe repeated");
             finalProbe = dataHash;
           }
@@ -195,6 +198,7 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
       }
       sequence++;
       send("retained", { sequence, deliverySha256: payload.deliverySha256, receiptId });
+      if (record && finalProbe?.recordId === record.recordId) startupRetained.resolve();
     } finally { retaining = false; }
   }
 
@@ -248,6 +252,10 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   async function publishStartup(candidate, options) {
     assert.deepEqual(candidate, protectedBinding);
     assert.equal(calibrationClosed, false);
+    const active = AbortSignal.any([signal, options.signal]);
+    // The native subscription drains on its own. Request its boundary only
+    // after the exact ending probe has been independently reopened.
+    await beforeStop(active, () => startupRetained.promise);
     const ended = await command("startup", "await-startup", {}, options, (reported) => {
       assert.ok(finalProbe && reported.eventId === 4688);
       const { time: _, ...expectedProbe } = finalProbe;
@@ -269,7 +277,6 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
     };
     calibrationClosed = true;
     current = ended.recordId;
-    const active = AbortSignal.any([signal, options.signal]);
     return beforeStop(active, () => publishCalibration({ logSha256: logIdentitySha256, startingBookmarkSha256,
       startingRecordId: floor, throughRecordId: ended.recordId, originalStrictSubscription: true, lossCount: 0,
       openFailure: row(opens[0]), create: row(creates[0]), endingProbe: { eventId: 4688,

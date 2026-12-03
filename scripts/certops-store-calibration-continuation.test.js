@@ -189,7 +189,7 @@ ${createAttempt}
   } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); }
 });
 
-test("controller verifies exact absence even when stopping an auto-removed reader returns an error", () => {
+test("controller waits only for the exact auto-removed reader and verifies absence", () => {
   const bash = platformBash();
   const role = source("store-calibration-controller-role.sh");
   const stop = role.slice(role.indexOf('if [[ "$operation" == stop ]]'), role.indexOf('[[ "$operation" == start ]]'));
@@ -200,15 +200,32 @@ manifest=${"a".repeat(64)}
 reader=${"b".repeat(64)}
 set -- operation=stop identity=fixture manifest="$manifest" id="$reader"
 stopping=0
+pauses=0
+sleep() {
+  [[ "$*" == 1 && "$stopping" == 1 ]] || return 2
+  pauses=$((pauses + 1))
+  printf '%s\\n' wait >&2
+}
 docker() {
   case "$1" in
     ps)
-      [[ "$*" == "ps --all --quiet --no-trunc --filter id=$reader" ]] || return 2
-      if [[ "$stopping" == 0 || "$FIXTURE_SCENARIO" == still-present ]]; then
-        printf '%s\\n' "$reader"
-      elif [[ "$FIXTURE_SCENARIO" == readback-failed ]]; then
-        return 3
+      if [[ "$*" == "ps --all --quiet --no-trunc --filter name=^/?$owned_name$" ]]; then
+        case "$FIXTURE_SCENARIO" in
+          same-name-replacement) printf '%s\\n' ${"c".repeat(64)} ;;
+          name-readback-failed) return 3 ;;
+        esac
+        return 0
       fi
+      [[ "$*" == "ps --all --quiet --no-trunc --filter id=$reader" ]] || return 2
+      if [[ "$stopping" == 0 || "$FIXTURE_SCENARIO" == still-present || "$FIXTURE_SCENARIO" == stop-failed-present ]]; then
+        printf '%s\\n' "$reader"
+        return 0
+      fi
+      case "$FIXTURE_SCENARIO" in
+        delayed) if [[ "$pauses" -lt 2 ]]; then printf '%s\\n' "$reader"; fi ;;
+        substituted-id) printf '%s\\n' ${"c".repeat(64)} ;;
+        readback-failed) return 3 ;;
+      esac
       ;;
     inspect)
       [[ "$4" == "$reader" ]] || return 2
@@ -221,9 +238,9 @@ docker() {
       fi
       ;;
     stop)
-      [[ "$*" == "stop --time 8 $reader" ]] || return 2
+      [[ "$*" == "stop --time 8 $reader" && "$stopping" == 0 ]] || return 2
       stopping=1
-      return 1
+      [[ "$FIXTURE_SCENARIO" != removed && "$FIXTURE_SCENARIO" != stop-failed-present ]]
       ;;
     *) return 2 ;;
   esac
@@ -235,10 +252,26 @@ ${stop}`;
   const gone = run("removed");
   assert.equal(gone.status, 0, gone.stderr);
   assert.equal(gone.stdout.trim(), "CERTOPS_STORE_ISSUANCE_SOURCE_RELEASED");
-  for (const scenario of ["still-present", "readback-failed", "wrong-owner"]) {
+  assert.equal(gone.stderr, "");
+  const delayed = run("delayed");
+  assert.equal(delayed.status, 0, delayed.stderr || "the exact reader disappears after two waits");
+  assert.equal(delayed.stdout.trim(), "CERTOPS_STORE_ISSUANCE_SOURCE_RELEASED");
+  assert.deepEqual(delayed.stderr.trim().split(/\r?\n/), ["wait", "wait"]);
+  const stuck = run("still-present");
+  assert.equal(stuck.status, 1);
+  assert.equal(stuck.stdout, "");
+  assert.deepEqual(stuck.stderr.trim().split(/\r?\n/), ["wait", "wait", "wait", "wait"]);
+  for (const scenario of ["stop-failed-present", "substituted-id", "same-name-replacement", "wrong-owner"]) {
     const result = run(scenario);
-    assert.notEqual(result.status, 0, scenario);
+    assert.equal(result.status, 1, scenario);
     assert.equal(result.stdout, "", scenario);
+    assert.equal(result.stderr, "", scenario);
+  }
+  for (const scenario of ["readback-failed", "name-readback-failed"]) {
+    const result = run(scenario);
+    assert.equal(result.status, 3, scenario);
+    assert.equal(result.stdout, "", scenario);
+    assert.equal(result.stderr, "", scenario);
   }
 });
 
