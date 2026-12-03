@@ -1,0 +1,97 @@
+name: CertOps / Run protected Store calibration
+run-name: Store calibration / receiver ${{ inputs.receiver_run_id }} / ${{ inputs.calibration_manifest_sha256 }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_workflow_sha:
+        description: Exact reviewed main commit used by the completed receiver and this continuation
+        type: string
+        required: true
+      receiver_run_id:
+        description: Successful protected receiver run ID, attempt 1
+        type: string
+        required: true
+      receiver_artifact_id:
+        description: Sanitized receipt artifact from the successful receiver
+        type: string
+        required: true
+      receiver_receipt_sha256:
+        description: SHA-256 of the receiver receipt JSON
+        type: string
+        required: true
+      prepare_workflow_sha:
+        description: Exact reviewed main commit that prepared the original lab
+        type: string
+        required: true
+      registration_artifact_id:
+        description: Original independent registration artifact ID
+        type: string
+        required: true
+      preparation_artifact_id:
+        description: Original no-IIS preparation artifact ID
+        type: string
+        required: true
+      calibration_transfer_bundle:
+        description: Exact public-safe bundle approved for the original receiver
+        type: string
+        required: true
+      calibration_manifest_sha256:
+        description: Original approval digest of the exact UTF-8 bundle
+        type: string
+        required: true
+      handoff_ciphertext_sha256:
+        description: SHA-256 of the single sealed media handoff on the original private receiver
+        type: string
+        required: true
+
+permissions:
+  contents: read
+concurrency:
+  group: certops-adcs-store-calibration-${{ inputs.receiver_run_id }}
+  cancel-in-progress: false
+jobs:
+  calibration:
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && vars.CERTOPS_ADCS_LAB_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    environment: certops-adcs-lab
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      STORE_COLLECTOR_REVIEW_PUBLIC_KEY: ${{ vars.CERTOPS_ADCS_COLLECTOR_REVIEW_PUBLIC_KEY }}
+      STORE_NATIVE_REVIEW_PUBLIC_KEY: ${{ vars.CERTOPS_ADCS_NATIVE_REVIEW_PUBLIC_KEY }}
+      STORE_REVIEWED_WORKFLOW_SHA: ${{ inputs.reviewed_workflow_sha }}
+      STORE_RECEIVER_RUN_ID: ${{ inputs.receiver_run_id }}
+      STORE_RECEIVER_ARTIFACT_ID: ${{ inputs.receiver_artifact_id }}
+      STORE_RECEIVER_RECEIPT_SHA256: ${{ inputs.receiver_receipt_sha256 }}
+      STORE_PREPARE_WORKFLOW_SHA: ${{ inputs.prepare_workflow_sha }}
+      STORE_REGISTRATION_ARTIFACT_ID: ${{ inputs.registration_artifact_id }}
+      STORE_PREPARATION_ARTIFACT_ID: ${{ inputs.preparation_artifact_id }}
+      STORE_CALIBRATION_TRANSFER_BUNDLE: ${{ inputs.calibration_transfer_bundle }}
+      STORE_CALIBRATION_MANIFEST_SHA256: ${{ inputs.calibration_manifest_sha256 }}
+      STORE_HANDOFF_CIPHERTEXT_SHA256: ${{ inputs.handoff_ciphertext_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.0.0
+        with:
+          node-version: '24.22.3'
+      - name: Run calibration on the original Windows member
+        shell: pwsh
+        run: ./infra/certops-adcs/run-store-calibration-continuation.ps1
+      - name: Preserve the sanitized calibration result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: disposable-store-calibration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qualification-results/store-calibration-continuation.json
+          if-no-files-found: ignore
+          retention-days: 1

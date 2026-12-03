@@ -26,8 +26,8 @@ Total skips found: 213
 | `packages/agent/scripts/installer-revocation-default.test.js` | 57 | Windows installer writes the requested default only to a new config | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-smoke.test.js` | 223 | selects the protected bundled root and refuses an occupied legacy or bundled slot | it(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-smoke.test.js` | 461 | reaches Running and survives a Stop-Service / Start-Service cycle | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `packages/agent/scripts/pack-release.test.js` | 228 | tracks install-agent.sh as executable in git (mode 100755) | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `packages/agent/scripts/pack-release.test.js` | 237 | assertExecutableEntries rejects a tarball whose installer lost the exec bit | dynamic (this.skip() / t.skip()) | `platform` |
+| `packages/agent/scripts/pack-release.test.js` | 229 | tracks install-agent.sh as executable in git (mode 100755) | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `packages/agent/scripts/pack-release.test.js` | 238 | assertExecutableEntries rejects a tarball whose installer lost the exec bit | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/scripts/windows-node-preflight.test.js` | 9 | checks external Node trust before any runtime probe | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/windows-service-ca.test.js` | 32 | Windows service CA arguments | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/windows-upgrade-recovery.test.js` | 130 | restores the original application after a process dies between renames | test(..., { skip }) option-object | `platform` |

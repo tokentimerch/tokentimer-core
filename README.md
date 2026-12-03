@@ -130,8 +130,9 @@ Use `cert-manager` or connect an external executor with a machine token for supp
 
 ### Native integrations, auto-sync, and automated discovery
 
-- **Provider imports** collect expiration metadata from HashiCorp Vault, AWS Secrets
-  Manager, Azure Key Vault, Microsoft Entra ID, GCP Secret Manager, GitHub, and GitLab.
+- **Provider imports** collect expiration metadata from HashiCorp Vault, OpenBao,
+  AWS Secrets Manager, Azure Key Vault, Microsoft Entra ID, GCP Secret Manager,
+  GitHub, and GitLab.
   Core schedules GitHub and GitLab sync; Enterprise adds schedules for other entitled
   providers.
 - **Import filters** include or exclude assets by name, description, or location using
@@ -219,6 +220,7 @@ New to TokenTimer? [Watch the guided product tour](https://www.youtube.com/watch
 | [Import assets and keep them current](docs/AUTO_SYNC.md) | Provider imports and self-hosted auto-sync · [Video](https://www.youtube.com/watch?v=RHF2afKACcE) |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Local development, worker runner, and cron scheduling |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Environment variables and Vault AppRole inventory authentication |
+| [OpenBao inventory](docs/OPENBAO.md) | Import KV v2 secrets and PKI certificates |
 | [.github/maintainers/certops/CONTEXT.md](.github/maintainers/certops/CONTEXT.md) | Certificate Lifecycle Management domain model and behavior (`certops` technical namespace) |
 | [Agent overview](docs/certops/agent.md) | Installation, policy, and focused operator references |
 | [Install an agent on Linux](docs/certops/agent/install-linux.md) | systemd installation and registration · [Linux renewal video](https://www.youtube.com/watch?v=mPhUbYYnfgo) |

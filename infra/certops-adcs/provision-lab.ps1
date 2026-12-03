@@ -52,21 +52,41 @@ $storeGuestReceipt = $null
 $storeControllerTlsSha256 = $null
 $storeController = $null
 $storeControllerPin = $null
+$storeCalibrationControllerSource = $null
 $storeDeploymentScope = @()
 if($StoreNoIisPrepare -eq '1'){
-  if($Hours -ne 4 -or $WindowsVersion -ne '2022' -or $Language -ne 'en-US' -or
+  if($WindowsVersion -ne '2022' -or $Language -ne 'en-US' -or
     $QualificationScope -ne 'comprehensive' -or $HierarchyRole -ne 'root' -or $Shard -ne 'all' -or
     $JournalPhaseExperiment -ne 'none' -or
     '1' -in @($IssuerReassignment,$PendingElapsedQualification,$Retention24hPrepare,$AdcsTtl24hPrepare,
       $RetentionCadencePrepare,$ResponseLossExperiment,$BundledWindowsRuntime,$DebugMode)){
-    throw 'Store preparation requires the isolated four-hour Server 2022 en-US profile'
+    throw 'Store preparation requires the isolated Server 2022 en-US profile'
   }
   . (Join-Path $PSScriptRoot 'store-noiis-prepare-guard.ps1')
   $storeRegistration = Read-CertOpsStoreRegistration -Path $StoreRegistrationReceipt -ExpectedSha256 $StoreRegistrationSha256 -ResourceGroup $ResourceGroup -Location $Location
+  $storeLeaseHours = ([DateTimeOffset]$storeRegistration.expiresAt - [DateTimeOffset]$storeRegistration.createdAt).TotalHours
+  if($PSBoundParameters.ContainsKey('Hours') -and $Hours -ne $storeLeaseHours){
+    throw 'Store preparation must use the original registered lease duration'
+  }
+  $Hours = [int]$storeLeaseHours
   $controllerPins = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'store-noiis-controller-pins.json') -Raw | ConvertFrom-Json -AsHashtable
   $storeControllerPin = $controllerPins[$storeRegistration.mediaSourceCommit]
   if($storeControllerPin -and $storeControllerPin['preparationRejected']){
     throw 'Superseded checkpoint source is not admitted for Store preparation'
+  }
+  $sourcePolicy = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'store-controller-source-review-pins.json') -Raw | ConvertFrom-Json -AsHashtable
+  $calibrationPin = $sourcePolicy.calibrationSources[$storeRegistration.mediaSourceCommit]
+  $hasFinalPin = $storeControllerPin -and $storeControllerPin.Contains('calibrationMediaReceiptSha256')
+  if($calibrationPin -or $hasFinalPin){
+    if(!$calibrationPin -or !$hasFinalPin -or $storeControllerPin.schema -cne 'certops-adcs-store-controller-v2' -or
+      $storeControllerPin.preparationOnly -isnot [bool] -or !$storeControllerPin.preparationOnly -or
+      $storeControllerPin.calibrationMediaReceiptSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+      $storeControllerPin.calibrationMediaReceiptSha256 -cne $storeRegistration.mediaReceiptSha256 -or
+      $storeControllerPin.apiTree -cne $calibrationPin.apiTree -or $storeControllerPin.packagesTree -cne $calibrationPin.packagesTree){
+      throw 'Calibration controller requires its final repository pin and exact media custody'
+    }
+    $storeCalibrationControllerSource = $storeRegistration.mediaSourceCommit
+    if($storeCalibrationControllerSource -cnotmatch '^[a-f0-9]{40}$'){throw 'Invalid pinned calibration controller source'}
   }
   if($storeControllerPin -and $StoreRecoveryInfrastructure -ne '1'){
     throw 'Exact candidate requires recovery infrastructure for controller measurement'
@@ -204,7 +224,16 @@ function Start-ControlPlane() {
   $controllerSource=if($measureController){$storeRegistration.mediaSourceCommit}else{$candidateSha}
   $parameters=@("candidate=$controllerSource","journal_phase=$JournalPhaseExperiment","adcs_ttl24h=$AdcsTtl24hPrepare")
   if($measureController){$parameters+='controller_measure=1'}
-  $response=Invoke-CertOpsVmRunCommand -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup -Machine control-plane -Script ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'control-plane.sh'))) -Parameters $parameters -TimeoutSeconds $timeout -RefreshAuthentication ${function:Refresh-LabAuthentication}
+  $controllerScript = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'control-plane.sh'))
+  if($storeCalibrationControllerSource){
+    $marker = '__TT_PINNED_STORE_CALIBRATION_SOURCE__'
+    if(!$measureController -or $controllerSource -cne $storeCalibrationControllerSource -or
+      [regex]::Matches($controllerScript, [regex]::Escape($marker)).Count -ne 1){
+      throw 'Approved calibration controller script binding is missing or ambiguous'
+    }
+    $controllerScript = $controllerScript.Replace($marker, $storeCalibrationControllerSource)
+  }
+  $response=Invoke-CertOpsVmRunCommand -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup -Machine control-plane -Script $controllerScript -Parameters $parameters -TimeoutSeconds $timeout -RefreshAuthentication ${function:Refresh-LabAuthentication}
   $message = ($response.value | ForEach-Object message) -join "`n"
   if (-not $message.Contains('CERTOPS_STAGE=private-https-control-plane-running')) {
     if($measureController){
@@ -277,7 +306,11 @@ try {
     Invoke-Stage 'offline-root' (Join-Path $PSScriptRoot 'hierarchy-root.ps1') 'CERTOPS_STAGE=subordinate-signed-root-offline' @('Action=sign',"RequestBase64=$($publicStageData.CERTOPS_SUBORDINATE_REQUEST)")
     if(-not $publicStageData.CERTOPS_SUBORDINATE_CERT){throw 'Signed subordinate public certificate missing'}
     Invoke-Stage 'domain-ca' (Join-Path $PSScriptRoot 'hierarchy-subordinate.ps1') 'CERTOPS_STAGE=enterprise-subordinate-service-running' @("DomainPassword=$password","RootCertificateBase64=$($publicStageData.CERTOPS_ROOT_CERT)","SubordinateCertificateBase64=$($publicStageData.CERTOPS_SUBORDINATE_CERT)")
-  }else{Invoke-Stage 'domain-ca' (Join-Path $PSScriptRoot 'domain-ca.ps1') 'CERTOPS_STAGE=enterprise-ca-service-running' @("DomainPassword=$password")}
+  }else{
+    $caParameters=@("DomainPassword=$password")
+    if($storeRegistration -and $StoreRecoveryInfrastructure -eq '1'){$caParameters+='StoreAudit=1'}
+    Invoke-Stage 'domain-ca' (Join-Path $PSScriptRoot 'domain-ca.ps1') 'CERTOPS_STAGE=enterprise-ca-service-running' $caParameters
+  }
   if($storeRegistration){
     $originalVmId = Read-CertOpsStoreMemberVmId -Registration $storeRegistration
     Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'domain-member.ps1') 'CERTOPS_STAGE=member-joined-reboot-required' @("DomainPassword=$password",'IisMode=absent')

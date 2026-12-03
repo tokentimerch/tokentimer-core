@@ -1,0 +1,362 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const { createHash, generateKeyPairSync } = require("node:crypto");
+const { EventEmitter } = require("node:events");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { createRequire } = require("node:module");
+const { test } = require("node:test");
+const { runInNewContext } = require("node:vm");
+const { verifyCompletedReceiverReceipt } = require("../infra/certops-adcs/store-noiis-qualification-inputs.cjs");
+const { storeCalibrationDatabaseSha256 } = require("../infra/certops-adcs/store-calibration-issuance-check.cjs");
+const { validateWorkflow } = require("./certops-workflow-security.js");
+
+const digest = value => createHash("sha256").update(value).digest("hex");
+const now = Date.now();
+const prepared = {
+  prepareRunId: "42", prepareAttempt: "1", registrationDigest: "1".repeat(64), preparationDigest: "2".repeat(64),
+  custodyDigest: "3".repeat(64), resourceGroup: "tt-certops-42-1", memberVmId: "7d7ff23a-03a6-4e62-9e6e-fb6af7d88f6d",
+  expiresAt: new Date(now + 10000).toISOString(),
+};
+const commit = "a".repeat(40);
+const approval = { runId: "43", attempt: "1", reviewer: "tokentimerch", manifestSha256: "4".repeat(64) };
+const receiver = {
+  workflowCommit: commit, scope: "store-private-media-receiver-infrastructure", calibrationApproval: approval,
+  prepareRunId: prepared.prepareRunId, prepareAttempt: prepared.prepareAttempt, registrationSha256: prepared.registrationDigest,
+  preparationSha256: prepared.preparationDigest, mediaReceiptSha256: prepared.custodyDigest, resourceGroup: prepared.resourceGroup,
+  memberVmId: prepared.memberVmId, expiresAt: prepared.expiresAt, receiverReaderGranted: false, mediaTransferred: false,
+  qualificationPassed: false, blobHostname: "ttstoreabcdefghijklm.blob.core.windows.net", endpointPrivateAddress: "10.64.0.7",
+  memberPrincipalSha256: "5".repeat(64),
+};
+
+function verify(receipt, expectedDigest, at = now) {
+  const raw = Buffer.from(JSON.stringify(receipt));
+  return verifyCompletedReceiverReceipt(raw, expectedDigest ?? digest(raw), prepared, approval, commit, at);
+}
+
+test("binds the completed receiver bytes to the live original preparation and explicit approval", () => {
+  assert.deepEqual(verify(receiver), receiver);
+  assert.throws(() => verify(receiver, "f".repeat(64)), /receipt bytes changed/);
+  assert.throws(() => verify(receiver, undefined, now + 10001), /lease expired/);
+  assert.throws(() => verify({ ...receiver, calibrationApproval: { ...approval, runId: "44" } }), /approval differs/);
+  for (const changed of [{ prepareAttempt: "2" }, { resourceGroup: "tt-certops-43-1" }, { memberVmId: "other" },
+    { mediaReceiptSha256: "6".repeat(64) }, { endpointPrivateAddress: "10.64.0.5" }, { qualificationPassed: true }]) {
+    assert.throws(() => verify({ ...receiver, ...changed }));
+  }
+});
+
+test("continuation only admits a separate protected dispatch with its sanitized output", () => {
+  const yaml = createRequire(require.resolve("../node_modules/mocha/package.json"))("js-yaml");
+  const name = "certops-adcs-store-calibration.yml";
+  const workflow = yaml.load(fs.readFileSync(path.join(__dirname, "../.github/workflows", name), "utf8"));
+  assert.deepEqual(validateWorkflow(workflow, name), []);
+  for (const change of [candidate => { candidate.on.workflow_run = {}; }, candidate => { delete candidate.jobs.calibration.environment; },
+    candidate => { candidate.jobs.calibration.steps[2].run = "echo unreviewed"; },
+    candidate => { candidate.jobs.calibration.steps[3].with.path = "**"; }]) {
+    const candidate = structuredClone(workflow);
+    change(candidate);
+    assert.ok(validateWorkflow(candidate, name).length > 0);
+  }
+});
+
+const infra = path.join(__dirname, "../infra/certops-adcs");
+const source = name => fs.readFileSync(path.join(infra, name), "utf8").replace(/\r\n/g, "\n");
+
+test("member refusal exposes only a known phase through the guest and continuation", () => {
+  const entry = "run-store-calibration-member.cjs";
+  const child = spawnSync(process.execPath, [path.join(infra, entry)], {
+    encoding: "utf8", timeout: 10000, env: { ...process.env, CERTOPS_ADCS_DISPOSABLE_LAB: "0" },
+  });
+  assert.equal(child.status, 1);
+  assert.equal(child.stdout, "CERTOPS_STORE_MEMBER_EXECUTION_FAILED=pre-admission\n");
+  assert.equal(child.stderr, "");
+
+  const table = source(entry).match(/const FAILURE_PHASES = new Set\(\[([\s\S]+?)\]\);/)[1];
+  const phases = Array.from(table.matchAll(/"([a-z-]+)"/g), match => match[1]);
+  const guest = source("stage-store-calibration-member.ps1");
+  const continuation = source("run-store-calibration-continuation.ps1");
+  assert.deepEqual(guest.match(/\\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=\(([a-z-|]+)\)\\z/)[1].split("|"), phases);
+  assert.deepEqual(continuation.match(/\$phase -cnotmatch '\\A\(\?:([a-z-|]+)\)\\z'/)[1].split("|"), [...phases, "unavailable"]);
+});
+
+test("member enables process command-line auditing only after media staging and verifies restoration", () => {
+  const guest = source("stage-store-calibration-member.ps1");
+  const continuation = source("run-store-calibration-continuation.ps1");
+  assert.match(guest, /Scoped sealed media staging failed[\s\S]+Enable-StoreCalibrationProcessAudit[\s\S]+run-store-calibration-member\.cjs/);
+  assert.match(guest, /finally \{\s+try \{\s+if \(\$auditPolicy\) \{\s+Restore-StoreCalibrationProcessAudit[\s\S]+\$result\.commandLineAuditRestored = \$true/);
+  assert.match(continuation, /\$receipt\.commandLineAuditRestored -ceq \$true[\s\S]+\$receipt\.qualificationPassed = \$true/);
+});
+
+test("process audit helper restores the prior registry state and preserves other settings", {
+  skip: process.platform !== "win32",
+}, () => {
+  const script = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+. './infra/certops-adcs/store-calibration-process-audit.ps1'
+$dword = [Microsoft.Win32.RegistryValueKind]::DWord
+$name = 'ProcessCreationIncludeCmdLine_Enabled'
+$root = [Microsoft.Win32.Registry]::CurrentUser
+$fixture = 'TokenTimer-ProcessAudit-Test-' + [guid]::NewGuid().ToString('N')
+$parent = $root.CreateSubKey($fixture,[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,[Microsoft.Win32.RegistryOptions]::Volatile)
+try {
+  $state = Enable-StoreCalibrationProcessAudit $parent
+  if ($state.Key.GetValue($name) -ne 1) { throw 'The missing setting was not enabled' }
+  Restore-StoreCalibrationProcessAudit $state
+  if ($parent.OpenSubKey('Audit')) { throw 'The initially missing key remains' }
+
+  $key = $parent.CreateSubKey('Audit',[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,[Microsoft.Win32.RegistryOptions]::Volatile)
+  try {
+    $key.SetValue('OtherSetting',17,$dword)
+    foreach ($prior in $null,0,1) {
+      if ($null -eq $prior) { $key.DeleteValue($name,$false) }
+      else { $key.SetValue($name,$prior,$dword) }
+      $state = Enable-StoreCalibrationProcessAudit $parent
+      if ($key.GetValueKind($name) -ne $dword -or $key.GetValue($name) -ne 1) { throw 'Unexpected enabled state' }
+      Restore-StoreCalibrationProcessAudit $state
+      if ($key.GetValue($name) -ne $prior -or $key.GetValue('OtherSetting') -ne 17) { throw 'Unexpected restored state' }
+    }
+    $key.SetValue($name,'1',[Microsoft.Win32.RegistryValueKind]::String)
+    $refused = $false
+    try { $null = Enable-StoreCalibrationProcessAudit $parent } catch { $refused = $true }
+    if (!$refused -or $key.GetValueKind($name) -ne [Microsoft.Win32.RegistryValueKind]::String) {
+      throw 'Unexpected original setting was changed'
+    }
+    $key.DeleteValue($name)
+    $state = Enable-StoreCalibrationProcessAudit $parent
+    $key.SetValue($name,0,$dword)
+    $refused = $false
+    try { Restore-StoreCalibrationProcessAudit $state } catch { $refused = $true }
+    if (!$refused -or $key.GetValue($name) -ne 0) { throw 'Concurrent setting change was lost' }
+  } finally { $key.Dispose() }
+  $parent.DeleteSubKey('Audit')
+} finally {
+  $parent.Dispose()
+  $root.DeleteSubKeyTree($fixture)
+}
+`;
+  const command = Buffer.from(script, "utf16le").toString("base64");
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", command], {
+    cwd: path.resolve(infra, "../.."), encoding: "utf8", timeout: 15000,
+  });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  assert.equal(result.stderr.trim(), "");
+});
+
+function platformBash() {
+  if (process.platform !== "win32") return "/bin/bash";
+  const git = spawnSync("git", ["--exec-path"], { encoding: "utf8" });
+  assert.equal(git.status, 0);
+  return path.resolve(git.stdout.trim(), "../../../bin/bash.exe");
+}
+
+test("controller prepares missing evidence parent and refuses an existing attempt", () => {
+  const bash = platformBash();
+  const role = source("store-calibration-controller-role.sh");
+  const setup = role.slice(role.indexOf('evidence="$role/evidence"'), role.indexOf("# The DB role file"));
+  const createAttempt = role.match(/^mkdir -m 700 -- "\$mount"$/m)[0];
+  // Git Bash cannot apply Linux modes to an NTFS fixture.
+  const mkdir = process.platform === "win32"
+    ? 'mkdir() { [[ "$1" == -m && "$2" == 700 && "$3" == -- ]] && command mkdir -- "$4"; }' : "";
+  // Use the stock creation logic with synthetic ownership for the local user.
+  const script = `set -euo pipefail
+role="$(pwd -P)"
+manifest=fixture
+stat() { printf '%s\\n' "$FIXTURE_MODE_OWNER"; }
+realpath() { (cd -- "$3" && pwd -P); }
+${mkdir}
+${setup}
+${createAttempt}
+`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "store-evidence-parent-"));
+  try {
+    fs.writeFileSync(path.join(dir, "issuance-db.env"), "DB_HOST=a\nDB_NAME=b\nDB_PASSWORD=c\nDB_PORT=d\nDB_USER=e\n");
+    const run = (modeOwner) => spawnSync(bash, ["-s"], {
+      cwd: dir, input: script, encoding: "utf8", timeout: 10000, env: { ...process.env, FIXTURE_MODE_OWNER: modeOwner },
+    });
+    assert.equal(run("755:0").status, 1);
+    assert.equal(fs.existsSync(path.join(dir, "evidence")), false);
+    const first = run("700:0");
+    assert.equal(first.status, 0, first.stderr);
+    if (process.platform !== "win32") assert.equal(fs.statSync(path.join(dir, "evidence")).mode & 0o777, 0o700);
+    const attempt = path.join(dir, "evidence", "fixture");
+    fs.writeFileSync(path.join(attempt, "kept"), "original");
+    assert.equal(run("700:0").status, 1);
+    assert.equal(fs.readFileSync(path.join(attempt, "kept"), "utf8"), "original");
+  } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); }
+});
+
+test("controller waits only for the exact auto-removed reader and verifies absence", () => {
+  const bash = platformBash();
+  const role = source("store-calibration-controller-role.sh");
+  const stop = role.slice(role.indexOf('if [[ "$operation" == stop ]]'), role.indexOf('[[ "$operation" == start ]]'));
+  const script = `set -euo pipefail
+operation=stop
+owned_name=tt-store-calibration-issuance
+manifest=${"a".repeat(64)}
+reader=${"b".repeat(64)}
+set -- operation=stop identity=fixture manifest="$manifest" id="$reader"
+stopping=0
+pauses=0
+sleep() {
+  [[ "$*" == 1 && "$stopping" == 1 ]] || return 2
+  pauses=$((pauses + 1))
+  printf '%s\\n' wait >&2
+}
+docker() {
+  case "$1" in
+    ps)
+      if [[ "$*" == "ps --all --quiet --no-trunc --filter name=^/?$owned_name$" ]]; then
+        case "$FIXTURE_SCENARIO" in
+          same-name-replacement) printf '%s\\n' ${"c".repeat(64)} ;;
+          name-readback-failed) return 3 ;;
+        esac
+        return 0
+      fi
+      [[ "$*" == "ps --all --quiet --no-trunc --filter id=$reader" ]] || return 2
+      if [[ "$stopping" == 0 || "$FIXTURE_SCENARIO" == still-present || "$FIXTURE_SCENARIO" == stop-failed-present ]]; then
+        printf '%s\\n' "$reader"
+        return 0
+      fi
+      case "$FIXTURE_SCENARIO" in
+        delayed) if [[ "$pauses" -lt 2 ]]; then printf '%s\\n' "$reader"; fi ;;
+        substituted-id) printf '%s\\n' ${"c".repeat(64)} ;;
+        readback-failed) return 3 ;;
+      esac
+      ;;
+    inspect)
+      [[ "$4" == "$reader" ]] || return 2
+      if [[ "$3" == '{{.Name}}' ]]; then
+        printf '/%s\\n' "$owned_name"
+      elif [[ "$FIXTURE_SCENARIO" == wrong-owner ]]; then
+        printf '%s\\n' foreign
+      else
+        printf '%s\\n' "$manifest"
+      fi
+      ;;
+    stop)
+      [[ "$*" == "stop --time 8 $reader" && "$stopping" == 0 ]] || return 2
+      stopping=1
+      [[ "$FIXTURE_SCENARIO" != removed && "$FIXTURE_SCENARIO" != stop-failed-present ]]
+      ;;
+    *) return 2 ;;
+  esac
+}
+${stop}`;
+  const run = scenario => spawnSync(bash, ["-s"], {
+    input: script, encoding: "utf8", timeout: 10000, env: { ...process.env, FIXTURE_SCENARIO: scenario },
+  });
+  const gone = run("removed");
+  assert.equal(gone.status, 0, gone.stderr);
+  assert.equal(gone.stdout.trim(), "CERTOPS_STORE_ISSUANCE_SOURCE_RELEASED");
+  assert.equal(gone.stderr, "");
+  const delayed = run("delayed");
+  assert.equal(delayed.status, 0, delayed.stderr || "the exact reader disappears after two waits");
+  assert.equal(delayed.stdout.trim(), "CERTOPS_STORE_ISSUANCE_SOURCE_RELEASED");
+  assert.deepEqual(delayed.stderr.trim().split(/\r?\n/), ["wait", "wait"]);
+  const stuck = run("still-present");
+  assert.equal(stuck.status, 1);
+  assert.equal(stuck.stdout, "");
+  assert.deepEqual(stuck.stderr.trim().split(/\r?\n/), ["wait", "wait", "wait", "wait"]);
+  for (const scenario of ["stop-failed-present", "substituted-id", "same-name-replacement", "wrong-owner"]) {
+    const result = run(scenario);
+    assert.equal(result.status, 1, scenario);
+    assert.equal(result.stdout, "", scenario);
+    assert.equal(result.stderr, "", scenario);
+  }
+  for (const scenario of ["readback-failed", "name-readback-failed"]) {
+    const result = run(scenario);
+    assert.equal(result.status, 3, scenario);
+    assert.equal(result.stdout, "", scenario);
+    assert.equal(result.stderr, "", scenario);
+  }
+});
+
+const controllerFile = path.join(__dirname, "../infra/certops-adcs/run-store-calibration-controller.cjs");
+
+function startControllerFixture(queryDatabase) {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const custody = generateKeyPairSync("ed25519");
+  const spki = key => digest(key.export({ format: "der", type: "spki" }));
+  const pem = key => key.export({ format: "pem", type: "pkcs8" });
+  const binding = { archiveSha256: "a".repeat(64), collectorSha256: "b".repeat(64), preparationSha256: "c".repeat(64),
+    observationRunId: "d".repeat(32), captureId: "e".repeat(32), expiresUnixMs: Date.now() + 60000 };
+  const workspaceId = "f35820ce-8c18-46c7-bdc7-69e7457a9a15";
+  const row = { backend_database: "tokentimer", backend_address: "127.0.0.1", backend_port: 5432, backend_started: "1000000",
+    read_only: true, certops_paused: true, no_jobs: true, no_enrollments: true, revision: "1" };
+  const roleDir = "/run/store-role";
+  const roleBytes = Buffer.from(JSON.stringify({ schema: "certops-adcs-store-native-role-v1", binding,
+    custody: { signerSpkiSha256: spki(custody.publicKey) }, readerPublicKeys: {} }));
+  const configPath = roleDir + "/controller.json";
+  const files = new Map([
+    [configPath, Buffer.from(JSON.stringify({ binding, workspaceId, databaseSha256: storeCalibrationDatabaseSha256(row),
+      nativeRoleSha256: digest(roleBytes), issuanceSignerSpkiSha256: spki(publicKey) }))],
+    [roleDir + "/native-role.json", roleBytes],
+    [roleDir + "/issuance-ed25519.pem", pem(privateKey)],
+    [roleDir + "/custody-ed25519.pem", pem(custody.privateKey)],
+    [roleDir + "/custody-relay-ca.pem", "fixture relay trust"],
+    ["/etc/ttqualification/api.key", "fixture TLS key"],
+    ["/etc/ttqualification/api.pem", "fixture TLS cert"],
+  ]);
+
+  const events = [];
+  class Pool {
+    async query(sql, ids) {
+      events.push("sql");
+      assert.match(sql, /transaction_read_only/);
+      assert.deepEqual(ids, [workspaceId]);
+      return queryDatabase(row);
+    }
+    async end() { events.push("pool closed"); }
+  }
+  class Server extends EventEmitter {
+    listen() {
+      events.push("listening");
+      queueMicrotask(() => this.emit("listening"));
+      setImmediate(() => this.close());
+    }
+    close() { this.emit("close"); }
+    closeAllConnections() {}
+  }
+  const stubs = {
+    "node:fs": { realpathSync: name => name, readFileSync: name => files.get(name),
+      lstatSync: name => ({ isFile: () => files.has(name), nlink: 1, size: files.get(name).length, mode: 0o600 }) },
+    "node:path": path.posix,
+    "node:module": { createRequire: () => name => { assert.equal(name, "pg"); return { Pool }; } },
+    "./store-calibration-issuance-https.cjs": { createStoreCalibrationIssuanceHttpsServer: () => new Server() },
+    "./store-cut-custody-https.cjs": { createStoreCutCustodyHttpsServer() {
+      const server = new Server();
+      return { server, close: () => server.close() };
+    } },
+    "./store-calibration-retained-files.cjs": { openStoreCalibrationRetainedFiles: async () => ({ cuts: {} }) },
+  };
+  const load = createRequire(controllerFile);
+  const result = runInNewContext(fs.readFileSync(controllerFile, "utf8") + "\nmain([configPath]);", {
+    require: name => stubs[name] ?? load(name), __dirname: "/app/infra/certops-adcs", module: {}, configPath,
+    JSON, Buffer, AbortSignal, AbortController,
+    process: {
+      platform: "linux", env: { CERTOPS_ADCS_DISPOSABLE_LAB: "1", DB_HOST: "127.0.0.1", DB_PORT: "5432",
+        DB_NAME: "tokentimer", DB_USER: "fixture", DB_PASSWORD: "fixture" },
+      once() {},
+      stdout: { write(marker) { events.push(marker.trim()); } },
+    },
+  });
+  return { events, result };
+}
+
+test("controller requires the original pre-install SQL proof before opening ports and declaring readiness", async () => {
+  const unavailable = startControllerFixture(() => { throw new Error("fixture database unavailable"); });
+  await assert.rejects(unavailable.result, /fixture database unavailable/);
+  assert.deepEqual(unavailable.events, ["sql", "pool closed"]);
+
+  const active = startControllerFixture(row => ({ rows: [{ ...row, certops_paused: false }] }));
+  await assert.rejects(active.result, /paused, empty workspace/);
+  assert.deepEqual(active.events, ["sql", "pool closed"]);
+
+  const ready = startControllerFixture(row => ({ rows: [row] }));
+  await ready.result;
+  assert.deepEqual(ready.events, ["sql", "listening", "listening", "CERTOPS_STORE_ISSUANCE_SOURCE_READY", "pool closed"]);
+});

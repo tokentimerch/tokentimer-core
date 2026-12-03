@@ -137,6 +137,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
     borderColor,
     helpTextColor,
     hideDocs = false,
+    isOpenBao = false,
     autoSyncTokenPlaceholder,
     updateQuotaFromResponse,
     refreshIntegrationQuota,
@@ -150,11 +151,13 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   ref
 ) {
   const maxItemsPerMount = 1000;
+  const providerLabel = isOpenBao ? 'OpenBao' : 'Vault';
+  const storagePrefix = isOpenBao ? 'tt_openbao' : 'tt_vault';
 
   // Vault integration state
   const [vaultAddress, setVaultAddress] = React.useState(() => {
     try {
-      return localStorage.getItem('tt_vault_address') || '';
+      return localStorage.getItem(`${storagePrefix}_address`) || '';
     } catch (_) {
       return '';
     }
@@ -167,7 +170,10 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   const [vaultNamespace, setVaultNamespace] = React.useState('');
   const [includeKV, setIncludeKV] = React.useState(() => {
     try {
-      return (localStorage.getItem('tt_vault_include_kv') || 'true') === 'true';
+      return (
+        (localStorage.getItem(`${storagePrefix}_include_kv`) || 'true') ===
+        'true'
+      );
     } catch (_) {
       return true;
     }
@@ -175,7 +181,8 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   const [includePKI, setIncludePKI] = React.useState(() => {
     try {
       return (
-        (localStorage.getItem('tt_vault_include_pki') || 'true') === 'true'
+        (localStorage.getItem(`${storagePrefix}_include_pki`) || 'true') ===
+        'true'
       );
     } catch (_) {
       return true;
@@ -183,7 +190,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   });
   const [pathPrefix, setPathPrefix] = React.useState(() => {
     try {
-      return localStorage.getItem('tt_vault_path_prefix') || '';
+      return localStorage.getItem(`${storagePrefix}_path_prefix`) || '';
     } catch (_) {
       return '';
     }
@@ -271,14 +278,15 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
 
   const vaultAuthReady = () => {
     if (!vaultAddress || !vaultAddress.trim())
-      return 'Vault address is required';
+      return `${providerLabel} address is required`;
     if (authMode === 'approle') {
       if (!vaultRoleId.trim() || !vaultSecretId.trim()) {
         return 'AppRole role ID and secret ID are required';
       }
       return null;
     }
-    if (!vaultToken || !vaultToken.trim()) return 'Vault token is required';
+    if (!vaultToken || !vaultToken.trim())
+      return `${providerLabel} token is required`;
     return null;
   };
 
@@ -542,8 +550,8 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
           <strong>Credentials:</strong> Used for scanning and stored encrypted
           if auto-sync is enabled. TokenTimer does not mint or rotate them.{' '}
           <br />
-          <strong>TLS:</strong> The Vault host must have a valid TLS certificate
-          for the import to work.
+          <strong>TLS:</strong> The server must have a valid TLS certificate for
+          the import to work.
         </Text>
         {hideDocs ? null : (
           <LearnMorePanel
@@ -551,8 +559,10 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
             mt={2}
             links={[
               {
-                label: 'Importing from HashiCorp Vault',
-                url: IMPORT_DOCS.vault,
+                label: isOpenBao
+                  ? 'Importing from OpenBao'
+                  : 'Importing from HashiCorp Vault',
+                url: isOpenBao ? IMPORT_DOCS.openbao : IMPORT_DOCS.vault,
               },
             ]}
           />
@@ -562,15 +572,22 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
         <HStack spacing={3} align='flex-end' flexWrap='wrap'>
           <Box minW='280px'>
             <Text fontSize='sm' mb={1}>
-              Vault Address
+              {providerLabel} Address
             </Text>
             <Input
-              placeholder='https://vault.your-org.com'
+              placeholder={
+                isOpenBao
+                  ? 'https://openbao.your-org.com'
+                  : 'https://vault.your-org.com'
+              }
               value={vaultAddress}
               onChange={e => {
                 setVaultAddress(e.target.value);
                 try {
-                  localStorage.setItem('tt_vault_address', e.target.value);
+                  localStorage.setItem(
+                    `${storagePrefix}_address`,
+                    e.target.value
+                  );
                 } catch (_) {}
               }}
             />
@@ -591,7 +608,9 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
               Namespace (optional)
             </Text>
             <Input
-              placeholder='Vault Enterprise namespace'
+              placeholder={
+                isOpenBao ? 'OpenBao namespace' : 'Vault Enterprise namespace'
+              }
               value={vaultNamespace}
               onChange={e => setVaultNamespace(e.target.value)}
             />
@@ -605,7 +624,9 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
             <InputGroup>
               <Input
                 type={showSecret ? 'text' : 'password'}
-                placeholder={autoSyncTokenPlaceholder || 'Paste Vault token'}
+                placeholder={
+                  autoSyncTokenPlaceholder || `Paste ${providerLabel} token`
+                }
                 value={vaultToken}
                 onChange={e => setVaultToken(e.target.value)}
               />
@@ -687,7 +708,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
                 setIncludeKV(e.target.checked);
                 try {
                   localStorage.setItem(
-                    'tt_vault_include_kv',
+                    `${storagePrefix}_include_kv`,
                     String(e.target.checked)
                   );
                 } catch (_) {}
@@ -714,7 +735,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
                 setIncludePKI(e.target.checked);
                 try {
                   localStorage.setItem(
-                    'tt_vault_include_pki',
+                    `${storagePrefix}_include_pki`,
                     String(e.target.checked)
                   );
                 } catch (_) {}
@@ -920,7 +941,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
                       setPathPrefix(e.target.value);
                       try {
                         localStorage.setItem(
-                          'tt_vault_path_prefix',
+                          `${storagePrefix}_path_prefix`,
                           e.target.value
                         );
                       } catch (_) {}

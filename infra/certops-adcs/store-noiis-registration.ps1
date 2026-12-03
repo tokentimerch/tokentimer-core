@@ -33,13 +33,14 @@ if($Mode -eq 'register'){
   $exists = az group exists --subscription $env:AZURE_SUBSCRIPTION_ID --name $resourceGroup --only-show-errors
   if($LASTEXITCODE -or $exists -cne 'false'){throw 'Store registration must use an unused workflow-owned group name'}
   $created = [DateTimeOffset]::UtcNow
+  $leaseHours = Get-CertOpsStoreRegistrationHours -MediaSource $env:STORE_MEDIA_SOURCE -MediaReceiptSha256 $env:STORE_MEDIA_RECEIPT_SHA
   $registration = [ordered]@{
     schema='certops-adcs-store-registration-v1';resourceGroup=$resourceGroup;
     subscriptionSha256=(Get-CertOpsStoreHash $env:AZURE_SUBSCRIPTION_ID);location=$env:STORE_LOCATION;
     workflowCommit=$env:GITHUB_SHA;runId=$env:GITHUB_RUN_ID;runAttempt=$env:GITHUB_RUN_ATTEMPT;
     mediaSourceCommit=$env:STORE_MEDIA_SOURCE;mediaReceiptSha256=$env:STORE_MEDIA_RECEIPT_SHA;
     registrationNonce=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant();
-    createdAt=$created.ToString('o');expiresAt=$created.AddHours(4).ToString('o');
+    createdAt=$created.ToString('o');expiresAt=$created.AddHours($leaseHours).ToString('o');
     provisionClientSha256=(Get-CertOpsStoreHash $env:AZURE_CLIENT_ID)
   }
   # A registration is not cleanup-eligible until Azure confirms 201 Created

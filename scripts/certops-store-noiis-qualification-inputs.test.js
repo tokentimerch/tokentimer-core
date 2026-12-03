@@ -14,6 +14,7 @@ const { readContext, assertVerifiedCommit, verifyRun, verifyArtifact, verifyRece
   require("../infra/certops-adcs/store-noiis-qualification-inputs.cjs");
 const { verifyCollectorSubmission } = require("../infra/certops-adcs/store-collector-review.cjs");
 const { main: collectorSubmission } = require("./certops-store-collector-submission");
+const controllerPins = require("../infra/certops-adcs/store-noiis-controller-pins.json");
 
 const now = Date.parse("2026-10-01T11:00:00Z");
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -26,6 +27,7 @@ const context = {
 const group = "tt-certops-100-2";
 const expires = "2026-10-01T14:00:00.1234567+00:00";
 const checkpoint = "12f570fdc8fc617c821a422ae0e189f916ba46c2";
+const calibrationSource = "40a91d891bd0453b1dd2a26971f5a2039cb24940";
 const superseded = "15afd51dcc6386f19635094723c5c1c526823d82";
 const recoverySteps = [
   "CERTOPS_STAGE=protected-store-registration-and-expiry-read-back",
@@ -134,6 +136,42 @@ test("intake accepts only the exact protected main dispatch and reviewed source 
   assert.doesNotThrow(() => assertVerifiedCommit({ sha: context.prepareSha, commit: { verification: { verified: true } } }, context.prepareSha));
   assert.throws(() => assertVerifiedCommit({ sha: context.workflowSha, commit: { verification: { verified: true } } }, context.prepareSha));
   assert.throws(() => assertVerifiedCommit({ sha: context.prepareSha, commit: { verification: { verified: false } } }, context.prepareSha));
+});
+
+test("the live continuation entry refuses a receiver without completed success", async t => {
+  const continuation = ".github/workflows/certops-adcs-store-calibration.yml";
+  const repository = "tokentimerch/tokentimer-core";
+  const manifest = JSON.stringify({
+    admission: {},
+    collectorSubmission: { receiptBase64: "e30=", signatureBase64: "AA==" },
+    custodyReceiptBase64: "e30=",
+  });
+  const run = {
+    id: 200, run_attempt: 1,
+    repository: { id: 1198826052 }, head_repository: { id: 1198826052 },
+    path: ".github/workflows/certops-adcs-store-private-receiver.yml",
+    event: "workflow_dispatch", head_branch: "main", head_sha: context.workflowSha,
+    status: "in_progress", conclusion: null,
+  };
+  t.mock.method(globalThis, "fetch", async url => {
+    const route = "https://api.github.com/repos/" + repository + "/actions/runs/200";
+    assert.ok(url === route || url === route + "/approvals", "Do not fetch receiver artifacts before successful approval");
+    return Response.json(url === route ? run : []);
+  });
+  const env = {
+    ...workflowEnv(),
+    GITHUB_WORKFLOW_REF: repository + "/" + continuation + "@refs/heads/main",
+    GITHUB_RUN_ID: "201",
+    GITHUB_RUN_ATTEMPT: "1",
+    STORE_RECEIVER_RUN_ID: "200",
+    STORE_RECEIVER_ARTIFACT_ID: "202",
+    STORE_RECEIVER_RECEIPT_SHA256: "e".repeat(64),
+    STORE_CALIBRATION_TRANSFER_BUNDLE: manifest,
+    STORE_CALIBRATION_MANIFEST_SHA256: hash(manifest),
+  };
+  await assert.rejects(verifyInputs(env, continuation, "calibration-continuation"), /receiver has not finished/);
+  Object.assign(run, { status: "completed", conclusion: "failure" });
+  await assert.rejects(verifyInputs(env, continuation, "calibration-continuation"), /receiver did not succeed/);
 });
 
 test("exact prepare attempt requires separate successful evidence for registration, verification and preparation", () => {
@@ -283,6 +321,23 @@ const checkpointReadiness = {
     apiContainerId: "b".repeat(64), apiImageId: "sha256:" + "a".repeat(64),
   },
 };
+
+test("receiver and continuation retain the exact origin of a pinned eight-hour calibration", () => {
+  const pin = controllerPins[calibrationSource];
+  const exact = { ...context, mediaSource: calibrationSource, custodyDigest: pin.calibrationMediaReceiptSha256 };
+  const expiresAt = "2026-10-01T18:00:00.1234567+00:00";
+  const readiness = { ...checkpointReadiness, expiresAt, controller: {
+    ...checkpointReadiness.controller, sourceCommit: calibrationSource, apiTree: pin.apiTree, packagesTree: pin.packagesTree,
+  } };
+  const prepared = verifyReceipts(...preparation({ registration: { expiresAt }, readiness }, exact), exact, now);
+  assert.equal(prepared.leaseCreatedAt, "2026-10-01T10:00:00.1234567+00:00");
+  assert.equal(prepared.expiresAt, expiresAt);
+  const mismatched = { ...exact, custodyDigest: "0".repeat(64) };
+  assert.throws(() => verifyReceipts(...preparation({ registration: { expiresAt }, readiness }, mismatched), mismatched, now),
+    /Unapproved Store registration duration/);
+  assert.throws(() => verifyReceipts(...preparation({ registration: { expiresAt } }), context, now),
+    /Unapproved Store registration duration/);
+});
 
 test("checkpoint measurement binds the running API identity, lease and media with a clean member", () => {
   const exact = checkpointContext;

@@ -54,7 +54,7 @@ function Read-SmallJson([string]$Path) {
 
 if ($env:PILOT_SOURCE -cnotmatch '^[a-f0-9]{40}$' -or $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$' -or
     $env:GITHUB_RUN_ID -cnotmatch '^[0-9]+$' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[0-9]+$' -or
-    $env:PILOT_VERSION -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or
+    $env:PILOT_VERSION -cnotin @('0.20.0','0.21.0-rc.2','0.21.0') -or
     $env:PILOT_UNSIGNED_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or $env:PILOT_UNSIGNED_ARTIFACT -cnotmatch '^[0-9]+$') {
     throw 'Invalid exact-run producer context'
 }
