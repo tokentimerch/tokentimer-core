@@ -6,6 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'windows-signing-chain-cache.ps1')
+. (Join-Path $PSScriptRoot 'windows-signing-pilot-package.ps1')
 & (Join-Path $PSScriptRoot 'windows-signing-pilot-stage.ps1') -RunnerTemp $env:RUNNER_TEMP -VerifyStage $Stage
 
 $hashPattern = '^[a-f0-9]{64}$'
@@ -13,7 +14,8 @@ $positiveNumber = '^[1-9][0-9]{0,18}$'
 $launcherName = 'tokentimer-agent-launcher.exe'
 $pilotVersion = if ($env:PILOT_VERSION) { $env:PILOT_VERSION } else { '0.20.0' }
 if ($pilotVersion -cnotin @('0.20.0','0.21.0-rc.2','0.21.0')) { throw 'Exact reviewed pilot version required' }
-$packageName = "tokentimer-agent-$pilotVersion-windows-amd64.tgz"
+$selection = Get-PilotPackageSelection $pilotVersion $env:PILOT_QUALIFICATION_PROFILE
+$packageName = $selection.Archive
 $policyPath = Join-Path $Stage 'launcher-policy.json'
 $launcher = Join-Path $Stage "unsigned/$launcherName"
 $unsignedCopy = Join-Path $Stage 'unsigned-launcher.original'
@@ -57,7 +59,7 @@ function Save-LauncherPolicy {
     $bytes = [Convert]::FromBase64String($encoded)
     if ([Convert]::ToBase64String($bytes) -cne $encoded) { throw 'Noncanonical launcher policy encoding' }
     [IO.File]::WriteAllBytes($policyPath, $bytes)
-    $null = Read-LauncherPolicy
+    Read-LauncherPolicy
 }
 
 function Assert-LauncherBuildMode($Receipt) {
@@ -75,7 +77,7 @@ function Assert-LauncherBuildMode($Receipt) {
     }
 }
 
-function Assert-ProducerReceipt {
+function Assert-ProducerReceipt($Policy) {
     $files = @(Get-ChildItem -LiteralPath (Split-Path -Parent $launcher) -Force)
     if ($files.Count -ne 2 -or (Compare-Object @($launcherName,'unsigned-launcher-receipt.json') @($files.Name) -CaseSensitive)) {
         throw 'Expected only the exact same-run launcher and its producer receipt'
@@ -91,6 +93,7 @@ function Assert-ProducerReceipt {
         $receipt.packageRunAttempt -cne $env:PACKAGE_RUN_ATTEMPT -or $receipt.packageArtifactId -cne $env:PACKAGE_ARTIFACT_ID) {
         throw 'Launcher producer receipt does not match this exact run, source and verified package'
     }
+    Assert-PilotLauncherPackageBinding $receipt $selection $Policy
 }
 
 function Assert-ImagePreserved {
@@ -126,7 +129,7 @@ function Assert-ImagePreserved {
 
 switch ($Operation) {
     'PrepareBuild' {
-        Save-LauncherPolicy
+        $policy = Save-LauncherPolicy
         $packageDir = Join-Path $Stage 'package'
         $files = @(Get-ChildItem -LiteralPath $packageDir -Force)
         if ($files.Count -ne 2 -or (Compare-Object @('receipt.json','windows-amd64-pilot.zip.age') @($files.Name) -CaseSensitive)) {
@@ -141,6 +144,7 @@ switch ($Operation) {
             (Get-Sha (Join-Path $packageDir 'windows-amd64-pilot.zip.age')) -cne $receipt.encryptedHandoffSha256) {
             throw 'The exact protected package run did not issue this policy and ciphertext'
         }
+        Assert-PilotLauncherPackageBinding $receipt $selection $policy
     }
     'RecordBuild' {
         $exe = Join-Path $Stage $launcherName
@@ -152,6 +156,11 @@ switch ($Operation) {
             $receipt.unsignedLauncherSha256 -cne (Get-Sha $exe) -or
             (Get-AuthenticodeSignature -LiteralPath $exe).Status -ne 'NotSigned') {
             throw 'Launcher build receipt does not match the exact unsigned PE'
+        }
+        if ($selection.OptIn) {
+            Assert-PilotLauncherPackageBinding $receipt $selection (Save-LauncherPolicy)
+        } else {
+            Assert-PilotQualificationReceipt $receipt $selection ''
         }
         $receipt.workflowCommit = $env:GITHUB_SHA
         $receipt.runId = $env:GITHUB_RUN_ID
@@ -173,7 +182,7 @@ switch ($Operation) {
             $env:PILOT_LAB_RECIPIENT -cnotmatch '^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$') {
             throw 'Expected independently verified signer pins and a protected age recipient'
         }
-        Save-LauncherPolicy
+        $null = Save-LauncherPolicy
         $zip = Join-Path $Stage 'age.zip'
         Invoke-WebRequest -Uri 'https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-windows-amd64.zip' -OutFile $zip -MaximumRedirection 2 -TimeoutSec 120
         if ((Get-Sha $zip) -cne 'f48d8f8f9ebe903ab5027ed067652f2cc1db94bc206976430133b905dcd8e8c7') {
@@ -187,8 +196,8 @@ switch ($Operation) {
         if ($LASTEXITCODE -ne 0) { throw 'Invalid protected age recipient' }
     }
     'Bind' {
-        Assert-ProducerReceipt
-        $null = Read-LauncherPolicy $launcher
+        $policy = Read-LauncherPolicy $launcher
+        Assert-ProducerReceipt $policy
         if ((Get-Sha $launcher) -cne $env:LAUNCHER_UNSIGNED_SHA256 -or
             (Get-AuthenticodeSignature -LiteralPath $launcher).Status -ne 'NotSigned') {
             throw 'Sign only the exact unsigned amd64 launcher produced by this run'
@@ -197,8 +206,8 @@ switch ($Operation) {
         "path=$launcher" >> $env:GITHUB_OUTPUT
     }
     'Seal' {
-        Assert-ProducerReceipt
         $policy = Read-LauncherPolicy $launcher
+        Assert-ProducerReceipt $policy
         $signature = Get-AuthenticodeSignature -LiteralPath $launcher
         if ($signature.Status -ne 'Valid' -or !$signature.SignerCertificate -or !$signature.TimeStamperCertificate) {
             throw 'Expected a valid timestamped launcher signature'
@@ -248,6 +257,9 @@ switch ($Operation) {
         }
         if ($env:PILOT_LAUNCHER_MODE -cin @('store-preparation','store-calibration-publication')) {
             $custody.launcherMode = $env:PILOT_LAUNCHER_MODE
+        }
+        if ($selection.OptIn) {
+            foreach ($field in (Get-PilotLauncherQualificationFields)) { $custody[$field] = $policy[$field] }
         }
         $privateReceipt = Join-Path $Stage 'launcher-receipt.json'
         $custody | ConvertTo-Json -Compress | Set-Content -LiteralPath $privateReceipt -Encoding utf8NoBOM

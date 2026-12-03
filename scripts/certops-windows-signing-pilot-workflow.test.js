@@ -27,16 +27,22 @@ test("pilot requires one exact reviewed source and protected main workflow SHA",
   assert.equal(build.environment, undefined);
   const checkout = build.steps.find(step => step.uses?.startsWith("actions/checkout@"));
   assert.deepEqual(checkout.with, { ref: "${{ env.PILOT_SOURCE }}", "persist-credentials": false });
+  const reviewedTooling = build.steps.find(step => step.with?.path === "reviewed-tooling");
+  assert.equal(reviewedTooling.if, "env.PILOT_QUALIFICATION_PROFILE != 'adcs-iis'");
+  assert.deepEqual(reviewedTooling.with, { ref: "${{ github.sha }}", path: "reviewed-tooling", "persist-credentials": false });
   assert.match(build.steps[0].run, /\.commit\.verification\.verified == true/);
   const packageCommands = build.steps.find(step => step.id === "package").run;
-  assert.match(packageCommands, /pack-release\.js[^\n]*--windows-store-iis-qualification/);
+  assert.match(packageCommands, /adcs-iis\) pack_args=\(--windows-store-iis-qualification\)/);
+  assert.match(packageCommands, /pack-release\.js[^\n]*"\$\{pack_args\[@\]\}"/);
+  assert.match(packageCommands, /adcs-proof-only\|acme-store\)[\s\S]*test "\$\(git -C reviewed-tooling rev-parse HEAD\)" = "\$GITHUB_SHA"/);
+  assert.match(packageCommands, /profile_args=\(--qualification-profile "\$PILOT_QUALIFICATION_PROFILE"\)/);
   assert.match(packageCommands, /windows-store-only-adcs-v1", "windows-store-iis-consumers-v1/);
   assert.match(packageCommands, /assert\.equal\(read\("qualified-capabilities\.generated\.js"\), renderGeneratedModule\(expected\)\)/);
   assert.match(packageCommands, /test "\$\(git rev-parse HEAD\)" = "\$PILOT_SOURCE"/);
   const restore = packageCommands.match(/^git restore --source="\$PILOT_SOURCE" --worktree -- \\\n  packages\/agent\/bin\/tokentimer-observed-revocation-linux-amd64 \\\n  packages\/agent\/bin\/tokentimer-observed-revocation-linux-arm64$/m);
   assert.ok(restore);
   assert.ok(packageCommands.indexOf("node packages/agent/scripts/pack-release.js") < restore.index);
-  assert.ok(restore.index < packageCommands.indexOf("node scripts/verify-agent-native-package.js"));
+  assert.ok(restore.index < packageCommands.indexOf('node "$verifier" --archive'));
 });
 
 test("launcher and package pilots use one exact reviewed source", () => {
@@ -49,16 +55,22 @@ test("launcher and package pilots use one exact reviewed source", () => {
   assert.equal(launcher.env.PILOT_SOURCE, workflow.env.PILOT_SOURCE);
   assert.equal(builderPin?.[1], workflow.env.PILOT_SOURCE);
   assert.equal(launcher.env.PILOT_VERSION, workflow.env.PILOT_VERSION);
+  assert.equal(launcher.env.PILOT_QUALIFICATION_PROFILE, workflow.env.PILOT_QUALIFICATION_PROFILE);
+  assert.ok(["adcs-iis", "adcs-proof-only", "acme-store"].includes(workflow.env.PILOT_QUALIFICATION_PROFILE));
   assert.ok(["0.20.0", "0.21.0-rc.2", "0.21.0"].includes(workflow.env.PILOT_VERSION));
   for (const job of [workflow, launcher]) {
-    assert.ok(Object.keys(job.on.workflow_dispatch.inputs).every(input => !input.includes("version")));
+    assert.ok(Object.keys(job.on.workflow_dispatch.inputs).every(input => !/version|profile/.test(input)));
   }
   const custody = fs.readFileSync(path.join(__dirname, "windows-signing-pilot-launcher-custody.ps1"), "utf8");
   assert.match(sourceBuilder, /\$policy\.version -cne \$pilotVersion/);
   assert.match(custody, /\$receipt\.version -cne \$pilotVersion/);
   assert.match(custody, /\$receipt\.archive -cne \$packageName/);
   assert.match(build.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with.path,
-    /tokentimer-agent-\$\{\{ env\.PILOT_VERSION \}\}-windows-amd64\.tgz/);
+    /windows-pilot-unsigned\/\$\{\{ steps\.package\.outputs\.archive_name \}\}/);
+  assert.equal(sign.env.PILOT_QUALIFICATION_CAPABILITIES_SHA256, "${{ needs.build.outputs.qualification_capabilities_sha256 }}");
+  assert.match(sourceBuilder, /\$trust\.qualifiedArchiveName = \$policy\.archive/);
+  assert.match(sourceBuilder, /\$trust\.qualifiedManifestSHA256 = \$policy\.cmsSha256/);
+  assert.match(custody, /Assert-PilotLauncherPackageBinding \$receipt \$selection \$policy/);
 });
 
 test("only the protected signer handles pinned main code and the exact same-run input", () => {
@@ -79,6 +91,8 @@ test("only the protected signer handles pinned main code and the exact same-run 
   assert.match(pilotScript, /& \$dotnet \(Join-Path \$build 'InventoryCmsSigner\.dll'\) \$publisherPins\[0\]/);
   assert.match(pilotScript, /restore \.\/InventoryCmsSigner\.csproj --configfile \.\/NuGet\.Config --locked-mode/);
   assert.match(pilotScript, /Confirm-WindowsInventoryCms @cmsArguments[\s\S]*Assert-WindowsSigningChain[\s\S]*Confirm-WindowsInventoryCms @cmsArguments/);
+  assert.match(pilotScript, /Invoke-PilotPython \$archiveScript \(@\('extract'\) \+ \$archiveArgs\)[\s\S]*Assert-PilotStagedQualification/);
+  assert.match(pilotScript, /'--qualification-profile', \$selection\.Profile, '--qualification-capabilities-sha256', \$capabilitiesSha/);
 });
 
 test("the inventory CMS signer uses the same closed version list as the package pilot", () => {
@@ -91,6 +105,7 @@ test("the inventory CMS signer uses the same closed version list as the package 
   const signerVersions = signerGate[1].split(" or ").map((value) => JSON.parse(value));
   assert.deepEqual(signerVersions, pilotVersions);
   assert.ok(signerVersions.includes(workflow.env.PILOT_VERSION));
+  assert.match(signer, /"adcs-proof-only" or "acme-store" when version != "0\.20\.0" => \$"-qualification-\{qualificationProfile\}"/);
 });
 
 test("signed output leaves the Windows worker only as the encrypted handoff", () => {
@@ -147,6 +162,56 @@ test("Windows custody refuses a missing or substituted Store preparation build m
     "Expect-Refused ([pscustomobject]@{launcherMode='other'})",
     "$env:PILOT_LAUNCHER_MODE='unknown'; Expect-Refused $standard",
   ].join("\n")], { cwd: path.resolve(__dirname, ".."), windowsHide: true, timeout: 15000, encoding: "utf8" });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("Windows pilot custody refuses foreign opt-in receipts and preserves the historical archive", {
+  skip: process.platform !== "win32",
+}, () => {
+  const script = String.raw`
+$ErrorActionPreference = 'Stop'
+. ./scripts/windows-signing-pilot-package.ps1
+function Expect-Refused([scriptblock]$Check) {
+    $failed = $false
+    try { & $Check } catch { $failed = $true }
+    if (!$failed) { throw 'Unexpected qualification custody admission' }
+}
+$version = '0.21.0-rc.2'
+$legacy = Get-PilotPackageSelection $version 'adcs-iis'
+if ($legacy.OptIn -or $legacy.Archive -cne "tokentimer-agent-$version-windows-amd64.tgz") { throw 'Historical stem changed' }
+Assert-PilotQualificationReceipt @{} $legacy ''
+Expect-Refused { Get-PilotPackageSelection '0.20.0' 'acme-store' }
+Expect-Refused { Get-PilotPackageSelection $version 'ACME-STORE' }
+Expect-Refused { Get-PilotPackageSelection $version 'other' }
+foreach ($profile in @('adcs-proof-only','acme-store')) {
+    $selection = Get-PilotPackageSelection $version $profile
+    if (!$selection.OptIn -or $selection.Archive -cne "tokentimer-agent-$version-windows-amd64-qualification-$profile.tgz") {
+        throw 'Wrong exact profile stem'
+    }
+    $policy = @{
+        qualificationProfile = $profile
+        qualificationCapabilitiesSha256 = 'a' * 64
+        archive = $selection.Archive
+        archiveSha256 = 'b' * 64
+        inventorySha256 = 'c' * 64
+        cmsSha256 = 'd' * 64
+    }
+    Assert-PilotLauncherPackageBinding $policy.Clone() $selection $policy
+    Expect-Refused { Assert-PilotLauncherPackageBinding @{} $selection $policy }
+    Expect-Refused { Assert-PilotLauncherPackageBinding $policy.Clone() $legacy $policy }
+    $forged = $policy.Clone()
+    $forged.qualificationProfile = if ($profile -ceq 'acme-store') { 'adcs-proof-only' } else { 'acme-store' }
+    Expect-Refused { Assert-PilotLauncherPackageBinding $forged $selection $policy }
+    foreach ($field in @('qualificationCapabilitiesSha256','archive','archiveSha256','inventorySha256','cmsSha256')) {
+        $forged = $policy.Clone()
+        $forged[$field] = 'e' * 64
+        Expect-Refused { Assert-PilotLauncherPackageBinding $forged $selection $policy }
+    }
+}
+`;
+  const result = spawnSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
+    { cwd: path.resolve(__dirname, ".."), windowsHide: true, timeout: 15000, encoding: "utf8" });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
 });
