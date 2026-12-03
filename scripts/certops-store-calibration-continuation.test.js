@@ -82,6 +82,41 @@ test("member refusal exposes only a known phase through the guest and continuati
   assert.deepEqual(continuation.match(/\$phase -cnotmatch '\\A\(\?:([a-z-|]+)\)\\z'/)[1].split("|"), [...phases, "unavailable"]);
 });
 
+test("audit failure detail stays restricted to a known reader and startup step", async () => {
+  const entry = source("run-store-calibration-member.cjs");
+  const phaseTables = entry.slice(entry.indexOf("const FAILURE_PHASES"), entry.indexOf("function readRegular"));
+  const reporter = entry.slice(entry.indexOf("if (require.main === module) {"));
+  const steps = Array.from(phaseTables.split("const AUDIT_FAILURE_STEPS =")[1].matchAll(/"([a-z-]+)"/g), match => match[1]);
+  const guest = source("stage-store-calibration-member.ps1");
+  const continuation = source("run-store-calibration-continuation.ps1");
+  assert.deepEqual(guest.match(/audit-readers:\(\(\?:cng\|security\):\(\?:([a-z-|]+)\)\)\\z/)[1].split("|"), steps);
+  assert.deepEqual(continuation.match(/\\A\(\?:cng\|security\):\(\?:([a-z-|]+)\)\\z/)[1].split("|"), steps);
+  assert.match(continuation, /\$receipt\['nativeFailurePhase'\] -cne 'audit-readers'/);
+
+  const prefix = "CERTOPS_STORE_MEMBER_EXECUTION_FAILED=";
+  const cases = [
+    [[["audit-readers", "cng", "reader-ready"]], "audit-readers:cng:reader-ready"],
+    [[["audit-readers", "security", "receipt-readback"]], "audit-readers:security:receipt-readback"],
+    [[["audit-readers", "other", "reader-ready"]], "audit-readers"],
+    [[["audit-readers", "cng", "reader-ready\nfixture-private-detail"]], "audit-readers"],
+    [[["audit-readers", "cng", "reader-ready"], ["etw"]], "etw"],
+  ];
+  for (const [phases, expected] of cases) {
+    const module = {};
+    let stdout = "";
+    const process = { argv: [], stdout: { write(chunk) { stdout += chunk; } } };
+    await runInNewContext(phaseTables + reporter, {
+      module, require: { main: module }, process,
+      async main(_, report) {
+        for (const phase of phases) report(...phase);
+        throw new Error("fixture-private-detail");
+      },
+    });
+    assert.equal(stdout, prefix + expected + "\n");
+    assert.equal(process.exitCode, 1);
+  }
+});
+
 test("member enables process command-line auditing only after media staging and verifies restoration", () => {
   const guest = source("stage-store-calibration-member.ps1");
   const continuation = source("run-store-calibration-continuation.ps1");

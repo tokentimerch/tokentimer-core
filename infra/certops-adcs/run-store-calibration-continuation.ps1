@@ -136,6 +136,14 @@ try {
       }
       $receipt.nativeFailurePhase = $phase
     }
+    if ($guestResult.ContainsKey('nativeAuditFailureStep')) {
+      $step = $guestResult.nativeAuditFailureStep
+      if ($receipt['nativeFailurePhase'] -cne 'audit-readers' -or $step -isnot [string] -or
+          $step -cnotmatch '\A(?:cng|security):(?:role-key|probe-ready|role-launch|reader-ready|cng-stimulus|marker-stimulus|startup-evidence|receipt-flush|receipt-readback)\z') {
+        throw 'Invalid bounded member audit failure step'
+      }
+      $receipt.nativeAuditFailureStep = $step
+    }
     if ($terminal.state -ceq 'Succeeded' -and $terminal.exitCode -eq 0 -and $guestResult.stage -ceq 'complete' -and
         $receipt.cleanupVerified -and $receipt.commandLineAuditRestored -ceq $true -and
         $guestResult.evidenceSha256 -cmatch '^[a-f0-9]{64}$' -and

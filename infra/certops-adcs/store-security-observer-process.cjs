@@ -16,6 +16,13 @@ const originalChildren = new WeakSet();
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const decimalTime = (hex) => { assert.match(hex, /^[a-f0-9]{16}$/); return BigInt("0x" + hex).toString(); };
 
+class StoreAuditRetentionError extends Error {
+  constructor(step, cause) {
+    super(cause?.message, { cause });
+    this.step = step;
+  }
+}
+
 async function beforeStop(signal, operation) {
   const result = await beforeAbort(signal, operation);
   signal.throwIfAborted();
@@ -160,15 +167,18 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
       }, cngProof, "Original 5061 differs from the approved absent machine-key Open");
     }
     retaining = true;
+    let retentionStep = "receipt-flush";
     try {
       const active = AbortSignal.any([signal, AbortSignal.timeout(600)]);
       const { receiptId, contentSha256 } = await flush(exact, payload.deliverySha256, active);
+      retentionStep = "receipt-readback";
       const nonce = randomBytes(32).toString("hex");
       const recovered = await beforeStop(active, () => store.readBack({ receiptId, nonce, maxBytes: MAX_DELIVERY_BYTES, signal: active }));
       const proof = Buffer.from(JSON.stringify({ receiptId, storeId, nonce, contentSha256 }));
       assert.ok(Buffer.isBuffer(recovered?.bytes) && recovered.bytes.equals(exact) &&
         Buffer.isBuffer(recovered.signature) && recovered.signature.length === 64 && verify(null, proof, storeKey, recovered.signature),
       "Independent Security delivery readback differs");
+      retentionStep = undefined;
       if (record) {
         lastRecordId = BigInt(record.recordId);
         const dataHash = { recordId: record.recordId, eventId: record.id, bookmarkSha256: digest(data.Bookmark),
@@ -199,6 +209,9 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
       sequence++;
       send("retained", { sequence, deliverySha256: payload.deliverySha256, receiptId });
       if (record && finalProbe?.recordId === record.recordId) startupRetained.resolve();
+    } catch (error) {
+      if (retentionStep && !signal.aborted) throw new StoreAuditRetentionError(retentionStep, error);
+      throw error;
     } finally { retaining = false; }
   }
 
@@ -350,4 +363,4 @@ function openStoreCngObserverProcess({ emitCngProbe, ...options }) {
   return openStoreAuditObserverProcess("cng", { ...options, emitProbe: emitCngProbe });
 }
 
-module.exports = { openStoreSecurityObserverProcess, openStoreCngObserverProcess };
+module.exports = { openStoreSecurityObserverProcess, openStoreCngObserverProcess, StoreAuditRetentionError };
