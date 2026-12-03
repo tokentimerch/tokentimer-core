@@ -34,3 +34,32 @@ function Read-StoreNativeReceiptRefs($References, $DrainageReceiptId, $DrainageS
   }
   return $clean
 }
+
+function Read-StoreNativeObservationReadback($Value, $NativeReceiptRefs, $DrainageReceiptId, $DrainageSha256) {
+  $fields = @(Get-StoreReceiptFields $Value)
+  if ($fields.Count -ne 3 -or $fields -cnotcontains 'etwStartup' -or
+      $fields -cnotcontains 'lossDetectedUnixMs' -or $fields -cnotcontains 'drainageVerifiedUnixMs') {
+    throw 'Exact original native observation readback required'
+  }
+  $startup = $Value.etwStartup
+  $pair = @(Get-StoreReceiptFields $startup)
+  if ($pair.Count -ne 2 -or $pair -cnotcontains 'receiptId' -or $pair -cnotcontains 'contentSha256') {
+    throw 'Exact original ETW startup coordinates required'
+  }
+  $id = $startup.receiptId
+  $sha = $startup.contentSha256
+  $digest = '\A[a-f0-9]{64}\z'
+  if ($id -isnot [string] -or $id -cnotmatch $digest -or
+      @($DrainageReceiptId, $NativeReceiptRefs.lossSignal.receiptId, $NativeReceiptRefs.runtime.receiptId) -ccontains $id -or
+      $sha -isnot [string] -or $sha -cnotmatch $digest -or
+      @($DrainageSha256, $NativeReceiptRefs.lossSignal.contentSha256, $NativeReceiptRefs.runtime.contentSha256) -ccontains $sha) {
+    throw 'Distinct original ETW startup coordinates required'
+  }
+  $loss = $Value.lossDetectedUnixMs
+  $verified = $Value.drainageVerifiedUnixMs
+  if ($loss -isnot [long] -or $verified -isnot [long] -or $loss -le 0 -or $verified -le $loss) {
+    throw 'Drainage verification must follow original loss'
+  }
+  $null = [DateTimeOffset]::FromUnixTimeMilliseconds($verified)
+  return [ordered]@{etwStartup=[ordered]@{receiptId=$id;contentSha256=$sha};lossDetectedUnixMs=$loss;drainageVerifiedUnixMs=$verified}
+}

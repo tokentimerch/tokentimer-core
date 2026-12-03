@@ -9,6 +9,7 @@ $auditPolicyParent = $null
 $auditPolicy = $null
 $ok = $false
 $nativeReceiptRefs = $null
+$nativeObservationReadback = $null
 $result = [ordered]@{stage=$stage;cleanupVerified=$false}
 
 function Read-StoreInstance([string]$Path) {
@@ -177,7 +178,7 @@ try {
       } elseif ($native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=audit-readers:((?:cng|security):(?:role-key|probe-ready|role-launch|reader-ready|cng-stimulus|marker-stimulus|startup-evidence|receipt-flush|receipt-readback|startup-child-error|startup-child-exit|startup-child-stderr|startup-child-close|startup-framing|startup-catchup-timeout|startup-ending-ack|startup-create|startup-open|startup-publication|startup-cursor))\z') {
         $result.nativeFailurePhase = 'audit-readers'
         $result.nativeAuditFailureStep = $Matches[1]
-      } elseif ($native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=etw:(role-config|file-guard|actor-spawn|actor-config|actor-ready|actor-pipes|bind-loss|process-trace-ready|process-trace-binding)\z') {
+      } elseif ($native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=etw:(role-config|file-guard|actor-spawn|actor-config|actor-ready|actor-pipes|bind-loss|bind-loss-wire|bind-loss-identity|bind-loss-pid|bind-loss-filetime|bind-loss-image|bind-loss-sid|bind-loss-broker|bind-loss-ancestry|bind-loss-trace|bind-loss-actor|bind-loss-timeout|bind-loss-ack|bind-loss-reader-ended|process-trace-ready|process-trace-binding)\z') {
         $result.nativeFailurePhase = 'etw'
         $result.nativeEtwFailureStep = $Matches[1]
       }
@@ -192,6 +193,9 @@ try {
   }
   . (Join-Path $source 'infra/certops-adcs/store-calibration-receipt-refs.ps1')
   $nativeReceiptRefs = Read-StoreNativeReceiptRefs $proof.nativeReceiptRefs $proof.evidenceReceiptId $proof.evidenceSha256
+  if ($proof.PSObject.Properties.Name -ccontains 'nativeObservationReadback') {
+    $nativeObservationReadback = Read-StoreNativeObservationReadback $proof.nativeObservationReadback $nativeReceiptRefs $proof.evidenceReceiptId $proof.evidenceSha256
+  }
   $result.evidenceSha256 = $proof.evidenceSha256
   $result.evidenceReceiptId = $proof.evidenceReceiptId
   $ok = $true
@@ -223,7 +227,10 @@ try {
     } catch { $result.cleanupVerified = $false }
   }
   $result.stage = if ($ok -and $result.cleanupVerified) { 'complete' } else { $stage }
-  if ($result.stage -ceq 'complete') { $result.nativeReceiptRefs = $nativeReceiptRefs }
+  if ($result.stage -ceq 'complete') {
+    $result.nativeReceiptRefs = $nativeReceiptRefs
+    if ($null -ne $nativeObservationReadback) { $result.nativeObservationReadback = $nativeObservationReadback }
+  }
   $json = $result | ConvertTo-Json -Depth 4 -Compress
   Write-Output ('CERTOPS_STORE_CALIBRATION_RESULT=' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)))
 }

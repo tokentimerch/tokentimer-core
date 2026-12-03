@@ -181,8 +181,13 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
     resources.push(etwActor.release);
     reportPhase("ca-reader");
     await beforeAbort(memberLifetime, () => caReader.ready);
+    const selectedReader = audit[lossSource];
+    reportEtwStep("process-trace-ready");
+    await beforeAbort(memberLifetime, () => etwActor.processTrace.ready);
     reportEtwStep("bind-loss");
-    await etwActor.bindLossReader(audit[lossSource].identity, { signal: AbortSignal.any([memberLifetime, AbortSignal.timeout(8000)]) });
+    await etwActor.bindLossReader(selectedReader.identity, {
+      signal: AbortSignal.any([memberLifetime, AbortSignal.timeout(8000)]), readerSignal: selectedReader.reader.signal,
+    });
     const readers = Object.freeze({ ca: caReader, cng: audit.cng.reader, etw: etwActor.reader, security: audit.security.reader });
     reportPhase("controller-tls");
     await custody.armReaders(readers, { signal: memberLifetime });

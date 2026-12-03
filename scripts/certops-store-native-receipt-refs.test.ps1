@@ -36,6 +36,30 @@ foreach ($change in @(
   Assert-Refused { Read-StoreNativeReceiptRefs $value $drainageId $drainageSha }
 }
 
+$observation = [ordered]@{
+  etwStartup=[ordered]@{receiptId=('1' * 64);contentSha256=('2' * 64)}
+  lossDetectedUnixMs=1796351000010L
+  drainageVerifiedUnixMs=1796351000200L
+}
+$observationJson = $observation | ConvertTo-Json -Depth 4 -Compress
+foreach ($shape in @(($observationJson | ConvertFrom-Json), ($observationJson | ConvertFrom-Json -AsHashtable))) {
+  $projection = Read-StoreNativeObservationReadback $shape $valid $drainageId $drainageSha
+  if (($projection | ConvertTo-Json -Depth 4 -Compress) -cne $observationJson) { throw 'Readback coordinates changed' }
+}
+foreach ($change in @(
+  { param($value) $value.etwStartup.receiptId = $drainageId },
+  { param($value) $value.etwStartup.receiptId = '0' * 63 },
+  { param($value) $value.etwStartup.contentSha256 = $valid.runtime.contentSha256 },
+  { param($value) $value.etwStartup.contentSha256 = 'Z' * 64 },
+  { param($value) $value.drainageVerifiedUnixMs = $value.lossDetectedUnixMs - 1L },
+  { param($value) $value.drainageVerifiedUnixMs = "$($value.drainageVerifiedUnixMs)" },
+  { param($value) $value.drainedAt = 'private' }
+)) {
+  $value = $observationJson | ConvertFrom-Json -AsHashtable
+  $null = & $change $value
+  Assert-Refused { Read-StoreNativeObservationReadback $value $valid $drainageId $drainageSha }
+}
+
 # Exercise the production result gate and cleanup projection without a guest,
 # controller, workflow or evidence transport.
 $source = Get-Content -LiteralPath (Join-Path $infra 'run-store-calibration-continuation.ps1') -Raw
@@ -56,8 +80,25 @@ $guestResult.nativeReceiptRefs = $valid
 if (!$receipt.qualificationPassed -or ($receipt.nativeReceiptRefs | ConvertTo-Json -Depth 4 -Compress) -cne $json) {
   throw 'Verified member references did not reach the protected result'
 }
+if ($receipt.Contains('nativeObservationReadback')) { throw 'Historical result acquired an observation block' }
+$receipt = [ordered]@{qualificationPassed=$false;cleanupVerified=$true;commandLineAuditRestored=$true}
+$guestResult.nativeObservationReadback = $observation
+$terminal.state = 'Failed'
+& $gate
+if ($receipt.Contains('nativeObservationReadback')) { throw 'Failed member exposed observation readback' }
+$terminal.state = 'Succeeded'
+& $gate
+if (!$receipt.qualificationPassed -or $receipt.nativeObservationReadback.drainageVerifiedAt -cne
+    [DateTimeOffset]::FromUnixTimeMilliseconds($observation.drainageVerifiedUnixMs).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'") -or
+    $receipt.nativeObservationReadback.etwStartup.receiptId -cne $observation.etwStartup.receiptId -or
+    $receipt.nativeObservationReadback.etwStartup.contentSha256 -cne $observation.etwStartup.contentSha256 -or
+    $receipt.nativeObservationReadback.Count -ne 2) {
+  throw 'Verified observables did not reach the exact protected result'
+}
 $receipt.qualificationPassed = $false
 & $projectFailure
-if ($receipt.Contains('nativeReceiptRefs')) { throw 'Failed controller closedown exposed success-only references' }
+if ($receipt.Contains('nativeReceiptRefs') -or $receipt.Contains('nativeObservationReadback')) {
+  throw 'Failed controller closedown exposed success-only references'
+}
 
-Write-Output 'Exact native receipt pairs passed. Missing, malformed, duplicate and failure-path references refused.'
+Write-Output 'Exact native receipts and drainage verification passed. Historical and failure projections passed.'

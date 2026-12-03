@@ -199,6 +199,8 @@ test("PowerShell forwards only an allowed ETW step on a failed native member res
     testCase("etw:actor-spawn"), testCase("etw:actor-config"), testCase("etw:actor-pipes"),
     testCase("etw:bind-loss"), testCase("etw:process-trace-ready"),
     testCase("etw"), testCase("etw:actor-ready\nfixture-private-detail"),
+    testCase("etw:bind-loss-sid"), testCase("etw:bind-loss-ack"), testCase("etw:bind-loss-timeout"),
+    testCase("etw:bind-loss-reader-ended"),
     testCase("etw", { nativeEtwFailureStep: "unknown" }),
     testCase("etw", { nativeEtwFailureStep: ["actor-pipes"] }),
     testCase("etw", { nativeEtwFailureStep: "actor-pipes\nfixture-private-detail" }),
@@ -213,7 +215,7 @@ test("PowerShell forwards only an allowed ETW step on a failed native member res
   });
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   const observed = JSON.parse(result.stdout);
-  assert.deepEqual(observed.slice(0, 7), [
+  assert.deepEqual(observed.slice(0, 11), [
     { accepted: true, phase: "etw", step: "actor-spawn" },
     { accepted: true, phase: "etw", step: "actor-config" },
     { accepted: true, phase: "etw", step: "actor-pipes" },
@@ -221,8 +223,12 @@ test("PowerShell forwards only an allowed ETW step on a failed native member res
     { accepted: true, phase: "etw", step: "process-trace-ready" },
     { accepted: true, phase: "etw", step: null },
     { accepted: true, phase: "unavailable", step: null },
+    { accepted: true, phase: "etw", step: "bind-loss-sid" },
+    { accepted: true, phase: "etw", step: "bind-loss-ack" },
+    { accepted: true, phase: "etw", step: "bind-loss-timeout" },
+    { accepted: true, phase: "etw", step: "bind-loss-reader-ended" },
   ]);
-  assert.ok(observed.slice(7).every(row => !row.accepted && row.step === null));
+  assert.ok(observed.slice(11).every(row => !row.accepted && row.step === null));
   assert.doesNotMatch(result.stdout, /fixture-private-detail/);
 });
 

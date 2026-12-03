@@ -148,7 +148,7 @@ try {
     if ($guestResult.ContainsKey('nativeEtwFailureStep')) {
       $step = $guestResult.nativeEtwFailureStep
       if ($receipt['nativeFailurePhase'] -cne 'etw' -or $step -isnot [string] -or
-          $step -cnotmatch '\A(?:role-config|file-guard|actor-spawn|actor-config|actor-ready|actor-pipes|bind-loss|process-trace-ready|process-trace-binding)\z') {
+          $step -cnotmatch '\A(?:role-config|file-guard|actor-spawn|actor-config|actor-ready|actor-pipes|bind-loss|bind-loss-wire|bind-loss-identity|bind-loss-pid|bind-loss-filetime|bind-loss-image|bind-loss-sid|bind-loss-broker|bind-loss-ancestry|bind-loss-trace|bind-loss-actor|bind-loss-timeout|bind-loss-ack|bind-loss-reader-ended|process-trace-ready|process-trace-binding)\z') {
         throw 'Invalid bounded member ETW failure step'
       }
       $receipt.nativeEtwFailureStep = $step
@@ -157,7 +157,16 @@ try {
         $receipt.cleanupVerified -and $receipt.commandLineAuditRestored -ceq $true -and
         $guestResult.evidenceSha256 -cmatch '^[a-f0-9]{64}$' -and
         $guestResult.evidenceReceiptId -cmatch '^[a-f0-9]{64}$') {
-      $receipt.nativeReceiptRefs = Read-StoreNativeReceiptRefs $guestResult.nativeReceiptRefs $guestResult.evidenceReceiptId $guestResult.evidenceSha256
+      $nativeReceiptRefs = Read-StoreNativeReceiptRefs $guestResult.nativeReceiptRefs $guestResult.evidenceReceiptId $guestResult.evidenceSha256
+      if ($guestResult.ContainsKey('nativeObservationReadback')) {
+        $observed = Read-StoreNativeObservationReadback $guestResult.nativeObservationReadback $nativeReceiptRefs $guestResult.evidenceReceiptId $guestResult.evidenceSha256
+        $verifiedAt = [DateTimeOffset]::FromUnixTimeMilliseconds($observed.drainageVerifiedUnixMs)
+        $receipt.nativeObservationReadback = [ordered]@{
+          etwStartup=$observed.etwStartup
+          drainageVerifiedAt=$verifiedAt.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+        }
+      }
+      $receipt.nativeReceiptRefs = $nativeReceiptRefs
       $receipt.evidenceSha256 = $guestResult.evidenceSha256
       $receipt.evidenceReceiptId = $guestResult.evidenceReceiptId
       $receipt.qualificationPassed = $true
@@ -186,7 +195,7 @@ try {
     if ($requireEvidenceReopen -and -not $receipt.controllerEvidenceReopened) { $receipt.qualificationPassed = $false }
   }
   if ($sourceArchive -and (Test-Path -LiteralPath $sourceArchive -PathType Leaf)) { Remove-Item -LiteralPath $sourceArchive -Force }
-  if (-not $receipt.qualificationPassed) { $receipt.Remove('nativeReceiptRefs') }
+  if (-not $receipt.qualificationPassed) { $receipt.Remove('nativeReceiptRefs'); $receipt.Remove('nativeObservationReadback') }
   New-Item -ItemType Directory -Force qualification-results | Out-Null
   $receipt | ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath 'qualification-results/store-calibration-continuation.json'
   if ($controllerId -and -not $receipt.controllerCleanupVerified) { throw 'Original controller cleanup could not be verified' }
