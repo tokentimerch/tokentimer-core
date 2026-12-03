@@ -13,6 +13,7 @@ const {
   KNOWN_PROVIDERS,
   validateCleanupRequest,
   isCompleteCleanupScope,
+  isCompleteAutoSyncScope,
   buildDimensionFilterSql,
 } = require("../../apps/api/services/importCleanup");
 
@@ -111,6 +112,21 @@ describe("importCleanup.validateCleanupRequest", () => {
 });
 
 describe("importCleanup.isCompleteCleanupScope", () => {
+  it("counts deliberately excluded PATs as scanned without permitting cleanup", () => {
+    const excluded = {
+      sourceKind: "gitlab-pat",
+      complete: true,
+      gitLabPatCleanupExcludedByFilter: true,
+    };
+    assert.strictEqual(isCompleteAutoSyncScope(excluded), true);
+    assert.strictEqual(isCompleteCleanupScope(excluded), false);
+    assert.strictEqual(isCompleteAutoSyncScope({ ...excluded, complete: false }), false);
+    assert.strictEqual(isCompleteAutoSyncScope({ ...excluded, gitLabPatCleanupExcludedByFilter: undefined }), false);
+    assert.strictEqual(isCompleteAutoSyncScope({ ...excluded, sourceKind: "gitlab-project-token" }), false);
+    assert.strictEqual(isCompleteCleanupScope({ ...excluded, gitLabPatCleanupVerified: true,
+      dimensions: { gitLabPatCoverage: "all" } }), false);
+  });
+
   it("requires verified GitLab PAT coverage before allowing cleanup", () => {
     for (const coverage of ["own", "all"]) {
       const legacyScope = {

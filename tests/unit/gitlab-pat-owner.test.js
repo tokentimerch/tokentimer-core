@@ -485,6 +485,7 @@ test("admin scans that filter regular-user PATs do not authorize PAT cleanup", a
   const filtered = await fixture.scan({ filters: { ...filters, excludeUserPATs: true } });
   assert.deepEqual(filtered.items.map(item => item.sourceObjectId), ["10"]);
   assert.equal(filtered.summary[0].skippedUserPATs, 1);
+  assert.equal(filtered.summary[0].cleanupExcludedByUserPatFilter, true);
   assertComplete(filtered);
   assert.equal(filtered.gitLabPatCoverage, undefined);
 });
@@ -495,6 +496,7 @@ test("filtered non-admin scans authorize PAT cleanup only if they scan the princ
   const filtered = await regularUser.scan(options);
   assert.deepEqual(filtered.items, []);
   assertComplete(filtered);
+  assert.equal(filtered.summary[0].cleanupExcludedByUserPatFilter, true);
   assert.equal(filtered.gitLabPatCoverage, undefined);
   assert.equal(regularUser.calls.some(call => call.pathname === "/api/v4/personal_access_tokens"), false);
 
@@ -503,6 +505,7 @@ test("filtered non-admin scans authorize PAT cleanup only if they scan the princ
   assert.deepEqual(scanned.items.map(item => item.sourceObjectId), ["10"]);
   assertComplete(scanned);
   assert.equal(scanned.gitLabPatCoverage, "own");
+  assert.equal(scanned.summary[0].cleanupExcludedByUserPatFilter, undefined);
 });
 
 test("non-admin missing username stays empty and an old PAT endpoint adds no inferred owner", async () => {

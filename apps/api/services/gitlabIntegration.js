@@ -849,6 +849,7 @@ async function scanGitLab({
         let patsTruncated = false; // maxItems cap hit before pagination was exhausted
         let unclassifiedUserPATs = 0; // Unknown owners cannot satisfy the user-exclusion filter.
         let ownerClassificationIncomplete = false;
+        let patsExcludedByUserFilter = false;
         let ownScanError;
         let observedOtherOwner = false;
 
@@ -1069,6 +1070,7 @@ async function scanGitLab({
           if (skippedUserPATs > 0) {
             // A filtered listing cannot prove that any omitted PAT is obsolete.
             gitLabPatCoverage = undefined;
+            patsExcludedByUserFilter = true;
           } else if (!adminScanFailed && !patsTruncated && !ownerClassificationIncomplete) {
             // The account's is_admin flag can remain true when this PAT lacks
             // Admin Mode privileges. Confirm effective access before using
@@ -1164,6 +1166,7 @@ async function scanGitLab({
             }
           } else {
             gitLabPatCoverage = undefined;
+            patsExcludedByUserFilter = true;
             logger.info(
               "Skipping own PATs - excludeUserPATs filter enabled and user is not a service account",
             );
@@ -1181,6 +1184,7 @@ async function scanGitLab({
             : undefined,
           skippedBotUserPATs,
         });
+        const truncated = adminScanFailed || patsTruncated || Boolean(ownScanError) || ownerClassificationIncomplete;
         summary.push({
           type: "personal_access_tokens",
           sourceKind: "gitlab-pat",
@@ -1192,8 +1196,9 @@ async function scanGitLab({
           skippedBotUserPATs,
           unclassifiedUserPATs,
           ...(ownScanError ? { error: ownScanError.message, status: ownScanError.status } : {}),
-          truncated: adminScanFailed || patsTruncated || Boolean(ownScanError) || ownerClassificationIncomplete,
-          complete: !adminScanFailed && !patsTruncated && !ownScanError && !ownerClassificationIncomplete,
+          truncated,
+          complete: !truncated,
+          ...(!truncated && patsExcludedByUserFilter ? { cleanupExcludedByUserPatFilter: true } : {}),
         });
       } catch (e) {
         // On self-hosted instances with older versions, this endpoint may not exist

@@ -21,7 +21,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **GitLab inventory cleanup.** Cleanup preserves previously imported personal access tokens when the scan intentionally excludes them. Run a fresh scan to clean up PAT inventory after upgrading.
+- **GitLab inventory cleanup.** When the built-in filter excludes personal access tokens, cleanup preserves PAT inventory and can still clean up other eligible item types. Turn off the filter and run a fresh scan with the required GitLab permissions to clean up PATs.
 
 ## [0.21.0-rc.2] - 2026-11-30
 

@@ -65,6 +65,7 @@ const {
 const {
   validateCleanupRequest,
   cleanupObsoleteTokens,
+  isCompleteCleanupScope,
 } = require("../services/importCleanup");
 const {
   persistScan,
@@ -92,6 +93,8 @@ function gitHostingCleanupSubScopes(result) {
       const dimensions = {};
       const complete = scope.complete === true;
       const patCoverage = scope.sourceKind === "gitlab-pat" ? result.gitLabPatCoverage : null;
+      const patCleanupExcluded = complete && scope.sourceKind === "gitlab-pat" &&
+        scope.cleanupExcludedByUserPatFilter === true;
       if (Array.isArray(parents)) dimensions.sourceObjectParentIds = parents;
       if (patCoverage) dimensions.gitLabPatCoverage = patCoverage;
       return {
@@ -99,6 +102,7 @@ function gitHostingCleanupSubScopes(result) {
         dimensions,
         complete,
         ...(complete && patCoverage ? { gitLabPatCleanupVerified: true } : {}),
+        ...(patCleanupExcluded ? { gitLabPatCleanupExcludedByFilter: true } : {}),
         reason: scope.error ? "error" : scope.truncated ? "truncated" : null,
       };
     });
@@ -1099,9 +1103,11 @@ router.post(
       // anchors the instance so two self-hosted GitLab servers with
       // colliding numeric user/project/group ids never share a cleanup
       // scope.
+        result.cleanupEligible = false;
       try {
         const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
         if (workspaceId && result.host && result.ownerKey) {
+            const subScopes = gitHostingCleanupSubScopes(result);
           const scan = await persistScan({
             request: req,
             workspaceId,
@@ -1115,9 +1121,10 @@ router.post(
                 ...(item.sourceKind === "gitlab-pat" && item.gitlab_pat_owned_by_principal === true
                   ? { gitlab_pat_owned_by_principal: true } : {}) },
             })),
-            subScopes: gitHostingCleanupSubScopes(result),
+              subScopes,
           });
           result.scan_id = scan.scanId;
+            result.cleanupEligible = subScopes.some(isCompleteCleanupScope);
         }
       } catch (scanPersistErr) {
         logger.warn("GitLab scan persistence failed (cleanup will be unavailable for this scan)", {
