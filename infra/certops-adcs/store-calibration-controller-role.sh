@@ -32,7 +32,9 @@ if [[ "$operation" == stop ]]; then
     [[ "$existing" == "$id" ]]
     [[ "$(docker inspect -f '{{.Name}}' "$id")" == "/$owned_name" ]]
     [[ "$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-campaign"}}' "$id")" == "$manifest" ]]
-    docker stop --time 8 "$id" >/dev/null
+    # An auto-removed container can disappear before docker stop returns.
+    # Always verify exact absence below, including after a stop error.
+    docker stop --time 8 "$id" >/dev/null 2>&1 || true
   fi
   remaining="$(docker ps --all --quiet --no-trunc --filter "id=$id")"
   [[ -z "$remaining" ]]

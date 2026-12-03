@@ -8,6 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const { openStoreSecurityObserverProcess, openStoreCngObserverProcess } = require("../infra/certops-adcs/store-security-observer-process.cjs");
+const { formatSecurityProbe } = require("../infra/certops-adcs/store-calibration-audit-runtime.cjs");
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const securityGuid = "{54849625-5478-4994-a5ba-3e3b0328c30d}";
@@ -19,8 +20,18 @@ const roleSid = "S-1-5-21-111-222-333-1011";
 const binding = { runId: "4".repeat(32), captureId: "5".repeat(32), candidateSha256: "6".repeat(64), calibrationSha256: "7".repeat(64) };
 const protectedBinding = { lifetimeId, computer, nonce: calibrationNonce, securityFloor: "90",
   securityBookmarkSha256: sha(baseline), securityLogSha256: "8".repeat(64) };
-const startupProfile = { Nonce: calibrationNonce, ProbeImage: "C:\\Windows\\System32\\cmd.exe",
-  ProbeCommandBeforeNonce: "cmd.exe /d /c rem tokentimer-observation-", ProbeCommandAfterNonce: "" };
+const startupProbe = formatSecurityProbe(calibrationNonce, "C:\\Windows");
+const startupProfile = { Nonce: calibrationNonce, ProbeImage: startupProbe.command,
+  ProbeCommandBeforeNonce: startupProbe.beforeNonce, ProbeCommandAfterNonce: "" };
+
+test("calibration frames the exact benign Windows marker for the original audit reader", () => {
+  const expectedBeforeNonce = '"C:\\Windows\\System32\\cmd.exe" /d /q /c rem tokentimer-observation-';
+  for (const nonce of [calibrationNonce, "c".repeat(64)]) {
+    const probe = formatSecurityProbe(nonce, "C:\\Windows");
+    assert.equal(probe.beforeNonce, expectedBeforeNonce);
+    assert.equal([probe.argv0, ...probe.args].join(" "), expectedBeforeNonce + nonce);
+  }
+});
 
 async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-security-reader-proof-"));

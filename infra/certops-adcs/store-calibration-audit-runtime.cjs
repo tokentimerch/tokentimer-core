@@ -14,6 +14,7 @@ const { createStoreCngCutSource, createStoreCngCutReader, createStoreSecurityCut
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const wire = value => Buffer.from(JSON.stringify(value));
+const SECURITY_PROBE_PREFIX = "tokentimer-observation-";
 
 function openLimitedRole(source, roleRoot, mediaStage, roleSha256, expiresUnixMs, observerDeadlineUnixMs) {
   const parent = spawn("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", path.join(__dirname, "start-store-calibration-audit-role.ps1"),
@@ -88,14 +89,22 @@ function openLimitedRole(source, roleRoot, mediaStage, roleSha256, expiresUnixMs
   };
 }
 
+function formatSecurityProbe(nonce, systemRoot = process.env.SystemRoot) {
+  assert.match(nonce, /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/);
+  const command = path.win32.join(systemRoot, "System32", "cmd.exe");
+  const argv0 = '"' + command + '"';
+  const fixedArgs = ["/d", "/q", "/c", "rem"];
+  return { command, argv0, args: [...fixedArgs, SECURITY_PROBE_PREFIX + nonce],
+    beforeNonce: [argv0, ...fixedArgs, SECURITY_PROBE_PREFIX].join(" ") };
+}
+
 // The fixed command only generates a 4688 marker. Its sole variable is the
 // reader's bounded hexadecimal challenge, never an operator command.
 async function emitSecurityProbe({ nonce }, { signal }) {
-  assert.match(nonce, /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/);
-  const command = path.win32.join(process.env.SystemRoot, "System32", "cmd.exe");
+  const { command, argv0, args } = formatSecurityProbe(nonce);
   signal.throwIfAborted();
-  const child = spawn(command, ["/d", "/q", "/c", "rem", "tokentimer-audit-calibration-" + nonce], {
-    argv0: '"' + command + '"', windowsVerbatimArguments: true, windowsHide: true, stdio: "ignore",
+  const child = spawn(command, args, {
+    argv0, windowsVerbatimArguments: true, windowsHide: true, stdio: "ignore",
   });
   const result = new Promise((resolve, reject) => {
     child.once("error", reject);
@@ -111,9 +120,9 @@ async function openStoreCalibrationAuditSource({ source, config, roleRoot, media
   const { protectedBinding, baseline, roleSid } = config;
   const { lifetimeId, securityLogSha256: logIdentitySha256, securityBookmarkSha256: startingBookmarkSha256, nonce: startupNonce } =
     protectedBinding;
-  const command = path.win32.join(process.env.SystemRoot, "System32", "cmd.exe");
-  const startupProfile = { Nonce: startupNonce, ProbeImage: command,
-    ProbeCommandBeforeNonce: '"' + command + '" /d /q /c rem tokentimer-audit-calibration-', ProbeCommandAfterNonce: "",
+  const { command: probeImage, beforeNonce } = formatSecurityProbe(startupNonce);
+  const startupProfile = { Nonce: startupNonce, ProbeImage: probeImage,
+    ProbeCommandBeforeNonce: beforeNonce, ProbeCommandAfterNonce: "",
     CNGCheckpointProbes: isCng };
   const scope = { runId: binding.observationRunId, captureId: binding.captureId, candidateSha256: binding.archiveSha256 };
   const open = isCng ? openStoreCngObserverProcess : openStoreSecurityObserverProcess;
@@ -178,4 +187,4 @@ async function openStoreCalibrationAuditSource({ source, config, roleRoot, media
   }
 }
 
-module.exports = { openStoreCalibrationAuditSource };
+module.exports = { openStoreCalibrationAuditSource, formatSecurityProbe };
