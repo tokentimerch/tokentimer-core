@@ -21,6 +21,8 @@ const ETW_FAILURE_STEPS = new Set([
 const AUDIT_FAILURE_STEPS = new Set([
   "role-key", "probe-ready", "role-launch", "reader-ready", "cng-stimulus",
   "marker-stimulus", "startup-evidence", "receipt-flush", "receipt-readback",
+  "startup-child-error", "startup-child-exit", "startup-child-stderr", "startup-child-close", "startup-framing",
+  "startup-catchup-timeout", "startup-ending-ack", "startup-create", "startup-open", "startup-publication", "startup-cursor",
 ]);
 
 function readRegular(filename, sizeLimit) {
@@ -118,7 +120,9 @@ async function main([metadataPath, roleRoot, stage], reportPhase) {
   assert.deepEqual(result.calibrationApproval, approval);
   reportPhase("drainage");
   assert.equal(result.calibration.scope, "store-service-loss-drainage");
-  return { evidenceSha256: result.calibration.evidenceSha256, evidenceReceiptId: result.calibration.receiptId };
+  const { evidenceSha256, receiptId: evidenceReceiptId, nativeReceiptRefs } = result.calibration;
+  assert.ok(nativeReceiptRefs?.lossSignal && nativeReceiptRefs.runtime, "Original native receipt references required");
+  return { evidenceSha256, evidenceReceiptId, nativeReceiptRefs };
 }
 
 if (require.main === module) {

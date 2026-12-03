@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'store-noiis-prepare-guard.ps1')
 . (Join-Path $PSScriptRoot 'arm-operation.ps1')
 . (Join-Path $PSScriptRoot 'managed-campaign.ps1')
+. (Join-Path $PSScriptRoot 'store-calibration-receipt-refs.ps1')
 
 $stage = 'receiver-verification'
 $receipt = [ordered]@{scope='store-calibration-continuation-v1';qualificationPassed=$false;cleanupVerified=$false}
@@ -139,7 +140,7 @@ try {
     if ($guestResult.ContainsKey('nativeAuditFailureStep')) {
       $step = $guestResult.nativeAuditFailureStep
       if ($receipt['nativeFailurePhase'] -cne 'audit-readers' -or $step -isnot [string] -or
-          $step -cnotmatch '\A(?:cng|security):(?:role-key|probe-ready|role-launch|reader-ready|cng-stimulus|marker-stimulus|startup-evidence|receipt-flush|receipt-readback)\z') {
+          $step -cnotmatch '\A(?:cng|security):(?:role-key|probe-ready|role-launch|reader-ready|cng-stimulus|marker-stimulus|startup-evidence|receipt-flush|receipt-readback|startup-child-error|startup-child-exit|startup-child-stderr|startup-child-close|startup-framing|startup-catchup-timeout|startup-ending-ack|startup-create|startup-open|startup-publication|startup-cursor)\z') {
         throw 'Invalid bounded member audit failure step'
       }
       $receipt.nativeAuditFailureStep = $step
@@ -156,6 +157,7 @@ try {
         $receipt.cleanupVerified -and $receipt.commandLineAuditRestored -ceq $true -and
         $guestResult.evidenceSha256 -cmatch '^[a-f0-9]{64}$' -and
         $guestResult.evidenceReceiptId -cmatch '^[a-f0-9]{64}$') {
+      $receipt.nativeReceiptRefs = Read-StoreNativeReceiptRefs $guestResult.nativeReceiptRefs $guestResult.evidenceReceiptId $guestResult.evidenceSha256
       $receipt.evidenceSha256 = $guestResult.evidenceSha256
       $receipt.evidenceReceiptId = $guestResult.evidenceReceiptId
       $receipt.qualificationPassed = $true
@@ -184,8 +186,9 @@ try {
     if ($requireEvidenceReopen -and -not $receipt.controllerEvidenceReopened) { $receipt.qualificationPassed = $false }
   }
   if ($sourceArchive -and (Test-Path -LiteralPath $sourceArchive -PathType Leaf)) { Remove-Item -LiteralPath $sourceArchive -Force }
+  if (-not $receipt.qualificationPassed) { $receipt.Remove('nativeReceiptRefs') }
   New-Item -ItemType Directory -Force qualification-results | Out-Null
-  $receipt | ConvertTo-Json -Compress | Set-Content -LiteralPath 'qualification-results/store-calibration-continuation.json'
+  $receipt | ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath 'qualification-results/store-calibration-continuation.json'
   if ($controllerId -and -not $receipt.controllerCleanupVerified) { throw 'Original controller cleanup could not be verified' }
   if ($requireEvidenceReopen -and -not $receipt.controllerEvidenceReopened) { throw 'Retained native proof could not be reopened on the original controller' }
 }

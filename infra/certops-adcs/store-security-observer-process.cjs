@@ -23,6 +23,18 @@ class StoreAuditRetentionError extends Error {
   }
 }
 
+class StoreAuditStartupError extends Error {
+  constructor(step, cause) {
+    super("Original Security startup failed", { cause });
+    this.step = step;
+  }
+}
+
+function startupFailure(step, cause) {
+  if (cause instanceof StoreAuditRetentionError || cause instanceof StoreAuditStartupError) return cause;
+  return new StoreAuditStartupError(step, cause);
+}
+
 async function beforeStop(signal, operation) {
   const result = await beforeAbort(signal, operation);
   signal.throwIfAborted();
@@ -86,6 +98,7 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   let lastRecordId = BigInt(floor);
   let current = floor;
   let calibrationClosed = false;
+  let startupEstablished = false;
   let finalProbe;
   let idle;
   let drained = false;
@@ -96,15 +109,17 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
     if (child.exitCode === null && child.signalCode === null) child.kill();
   }
   const revoked = addAbortListener(lease, () => stop(lease.reason));
-  child.on("error", stop);
-  child.once("exit", () => { if (!drained) stop(new Error("Original Security child exited early")); });
-  child.stdin.on("error", stop);
-  child.stdout.on("error", stop);
-  child.stderr.on("error", stop);
-  child.stderr.on("data", () => stop(new Error("Original Security child fault")));
+  const duringStartup = (step, error) => startupEstablished || idle ? error : startupFailure(step, error);
+  const childError = error => stop(duringStartup("startup-child-error", error));
+  child.on("error", childError);
+  child.once("exit", () => { if (!drained) stop(duringStartup("startup-child-exit", new Error("Original Security child exited early"))); });
+  child.stdin.on("error", childError);
+  child.stdout.on("error", childError);
+  child.stderr.on("error", childError);
+  child.stderr.on("data", () => stop(duringStartup("startup-child-stderr", new Error("Original Security child fault"))));
   child.once("close", () => {
     revoked[Symbol.dispose]();
-    if (!drained) stop(new Error("Original Security child closed early"));
+    if (!drained) stop(duringStartup("startup-child-close", new Error("Original Security child closed early")));
   });
 
   function send(kind, values = {}) {
@@ -225,7 +240,10 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
         bytes = bytes.subarray(end + 1);
         assert.equal(scope, SCOPE);
         assert.equal(observed, lifetimeId);
-        if (kind === "retain") { void retain(payload).catch(stop); continue; }
+        if (kind === "retain") {
+          void retain(payload).catch(error => stop(duringStartup("startup-framing", error)));
+          continue;
+        }
         assert.equal(kind, expected?.kind, "Unexpected reply from original Security process");
         const request = expected;
         const result = request.accept(payload);
@@ -233,7 +251,7 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
         if (kind === "drained") drained = true;
         request.resolve(result);
       }
-    } catch (error) { stop(error); }
+    } catch (error) { stop(duringStartup("startup-framing", error)); }
   });
 
   const ready = expect("armed", AbortSignal.any([signal, AbortSignal.timeout(10000)]), (ack) => {
@@ -243,11 +261,19 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   void ready.catch(stop);
   send("open", { roleSid, computer, certreqImage, baseline, floor, startupProfile, leaseExpiryUtc });
 
-  async function command(reply, kind, params, options, check) {
+  async function command(reply, kind, params, options, check, startupStep) {
     const active = AbortSignal.any([signal, options.signal]);
-    const result = expect(reply, active, check);
+    const result = expect(reply, active, startupStep ? payload => {
+      try { return check(payload); }
+      catch (error) { throw startupFailure(startupStep, error); }
+    } : check);
     void result.catch(() => {});
-    try { send(kind, params); return await result; } catch (error) { stop(error); throw error; }
+    try { send(kind, params); return await result; }
+    catch (error) {
+      const failure = startupStep ? startupFailure(startupStep, error) : error;
+      stop(failure);
+      throw failure;
+    }
   }
 
   async function arm(candidate, { signal: attempt }) {
@@ -268,18 +294,24 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
     const active = AbortSignal.any([signal, options.signal]);
     // The native subscription drains on its own. Request its boundary only
     // after the exact ending probe has been independently reopened.
-    await beforeStop(active, () => startupRetained.promise);
+    try { await beforeStop(active, () => startupRetained.promise); }
+    catch (error) {
+      if (!signal.aborted && options.signal.aborted && options.signal.reason?.name === "TimeoutError") {
+        throw startupFailure("startup-catchup-timeout", error);
+      }
+      throw error;
+    }
     const ended = await command("startup", "await-startup", {}, options, (reported) => {
       assert.ok(finalProbe && reported.eventId === 4688);
       const { time: _, ...expectedProbe } = finalProbe;
       assert.deepEqual(reported, expectedProbe);
       return finalProbe;
-    });
+    }, "startup-ending-ack");
     const creates = startupEvents.filter((r) => r.record.fields.Operation === "%%2481" && r.record.fields.ReturnCode === "0x0");
-    assert.equal(creates.length, 1, "Original Security named Create event is ambiguous or absent");
+    if (creates.length !== 1) throw startupFailure("startup-create");
     const opens = startupEvents.filter((r) => BigInt(r.recordId) < BigInt(creates[0].recordId) &&
       r.record.fields.Operation === "%%2480" && r.record.fields.ReturnCode.toLowerCase() === "0x80090016");
-    assert.equal(opens.length, 1, "Original Security named Open failure is ambiguous or absent");
+    if (opens.length !== 1) throw startupFailure("startup-open");
     const row = ({ record, recordId, eventSha256, time }) => {
       const f = record.fields;
       return { eventId: 5061, providerGuid: record.provider, computer: record.computer.toLowerCase(),
@@ -290,16 +322,22 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
     };
     calibrationClosed = true;
     current = ended.recordId;
-    return beforeStop(active, () => publishCalibration({ logSha256: logIdentitySha256, startingBookmarkSha256,
-      startingRecordId: floor, throughRecordId: ended.recordId, originalStrictSubscription: true, lossCount: 0,
-      openFailure: row(opens[0]), create: row(creates[0]), endingProbe: { eventId: 4688,
-        providerGuid: "{54849625-5478-4994-a5ba-3e3b0328c30d}", computer, nonce: startupNonce,
-        recordId: ended.recordId, observedFileTime: ended.time, bookmarkSha256: ended.bookmarkSha256,
-        rawEventSha256: ended.eventSha256 } }, { signal: active }));
+    try {
+      return await beforeStop(active, () => publishCalibration({ logSha256: logIdentitySha256, startingBookmarkSha256,
+        startingRecordId: floor, throughRecordId: ended.recordId, originalStrictSubscription: true, lossCount: 0,
+        openFailure: row(opens[0]), create: row(creates[0]), endingProbe: { eventId: 4688,
+          providerGuid: "{54849625-5478-4994-a5ba-3e3b0328c30d}", computer, nonce: startupNonce,
+          recordId: ended.recordId, observedFileTime: ended.time, bookmarkSha256: ended.bookmarkSha256,
+          rawEventSha256: ended.eventSha256 } }, { signal: active }));
+    } catch (error) { throw startupFailure("startup-publication", error); }
   }
 
   async function requireCurrentCursor(cursor, options) {
-    return command("cursor", "require-cursor", cursor, options, (reply) => { assert.deepEqual(reply, cursor); return true; });
+    return command("cursor", "require-cursor", cursor, options, (reply) => {
+      assert.deepEqual(reply, cursor);
+      startupEstablished = true;
+      return true;
+    }, "startup-cursor");
   }
 
   async function readApprovedProbe({ challenge, afterRecordId, signal: attempt }) {
@@ -363,4 +401,4 @@ function openStoreCngObserverProcess({ emitCngProbe, ...options }) {
   return openStoreAuditObserverProcess("cng", { ...options, emitProbe: emitCngProbe });
 }
 
-module.exports = { openStoreSecurityObserverProcess, openStoreCngObserverProcess, StoreAuditRetentionError };
+module.exports = { openStoreSecurityObserverProcess, openStoreCngObserverProcess, StoreAuditRetentionError, StoreAuditStartupError };

@@ -9,8 +9,10 @@ const { beforeAbort, readStoreCollectorFrames, writeFrame } = require("./store-c
 const { createStoreEtwCutReader, openProtectedStoreEtwCutSource } = require("./store-etw-cut-reader.cjs");
 const { openProtectedStoreProcessTrace } = require("./store-etw-process-trace.cjs");
 const { holdStoreNativeReaderFiles } = require("./store-native-reader-process.cjs");
+const { readSignedReview } = require("./store-native-proof-review.cjs");
 
 const SCOPE = "certops-adcs-store-etw-actor-v1";
+const LOSS_RECEIPT_SCHEMA = "certops-adcs-store-original-loss-signal-v1";
 const GUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const FILETIME = /^[0-7][a-f0-9]{15}$/;
 const ROLES = ["checkpoint", "loss", "processTrace", "retention", "startup"];
@@ -26,8 +28,8 @@ function decode(value, limit) {
   return bytes;
 }
 
-function exchange(stream, limit) {
-  const frames = readStoreCollectorFrames(stream, limit)[Symbol.asyncIterator]();
+function exchange(stream, limit, includeBytes = false) {
+  const frames = readStoreCollectorFrames(stream, limit, includeBytes)[Symbol.asyncIterator]();
   return Object.freeze({
     async read(signal) {
       const { value, done } = await beforeAbort(signal, () => frames.next());
@@ -38,6 +40,69 @@ function exchange(stream, limit) {
       return beforeAbort(signal, () => writeFrame(stream, wire(value)));
     },
     frames,
+  });
+}
+
+function openStoreEtwLoss({ socket, binding, sourceName, lifetimeId, sessionGuid, nativePublicKey, store }) {
+  const loss = exchange(socket, undefined, true);
+  let bound, armed, exited, interrupted, retained;
+
+  return Object.freeze({
+    async bindLossReader({ pid, createdFileTime, brokerPid }, { signal }) {
+      assert.equal(bound, undefined);
+      assert.ok(Number.isInteger(pid) && pid > 0);
+      assert.ok(Number.isInteger(brokerPid) && brokerPid > 0 && brokerPid !== pid);
+      assert.match(createdFileTime, FILETIME);
+      const request = { scope: SCOPE, kind: "bindLoss", binding, source: sourceName, lifetimeId,
+        pid, createdFileTime, brokerPid, nonce: nonce() };
+      await loss.send(request, signal);
+      const reply = await loss.read(signal);
+      assert.deepEqual(reply.value, { ...request, kind: "bound" });
+      bound = reply.bytes;
+    },
+    async interruptOriginalReader({ fault, signal }, interrupt) {
+      assert.ok(bound);
+      assert.equal(interrupted, undefined);
+      assert.equal(fault.source, sourceName);
+      assert.equal(fault.lifetimeId, lifetimeId);
+      interrupted = true;
+      const request = { scope: SCOPE, kind: "arm", binding, source: sourceName, lifetimeId,
+        faultStartedFileTime: fault.faultStartedFileTime, nonce: nonce() };
+      await loss.send(request, signal);
+      const reply = await loss.read(signal);
+      assert.deepEqual(reply.value, { ...request, kind: "armed" });
+      armed = reply.bytes;
+      await interrupt();
+      const exit = await loss.read(signal);
+      const { lossFileTime, ...receipt } = exit.value;
+      assert.match(lossFileTime, FILETIME);
+      assert.deepEqual(receipt, { ...request, kind: "exited" });
+      exited = exit;
+      return { ...fault, lossFileTime };
+    },
+    async retain({ finalReceipt, lossFileTime, signal }) {
+      signal.throwIfAborted();
+      assert.ok(bound && armed && exited, "Original loss pipe replies are incomplete");
+      assert.equal(retained, undefined);
+      assert.equal(exited.value.lossFileTime, lossFileTime);
+      const final = readSignedReview({ ...finalReceipt, publicKey: nativePublicKey });
+      assert.equal(final.scope, "certops-adcs-store-native-process-trace-v1");
+      assert.equal(final.kind, "final");
+      assert.deepEqual(final.binding, binding);
+      assert.equal(final.anchor.sessionGuid, sessionGuid);
+      assert.equal(final.lossFileTime, lossFileTime);
+      // Custody reopens these exact pipe bytes. Only the final cut receipt bears
+      // a native signature, which binds the loss time but not the role pipe replies.
+      const bytes = wire({ schema: LOSS_RECEIPT_SCHEMA, binding,
+        pipeRepliesBase64: [bound, armed, exited.bytes].map(reply => reply.toString("base64")),
+        finalReceipt });
+      retained = true;
+      const contentSha256 = hash(bytes);
+      const { receiptId } = await store.writeAndFlush({ bytes, contentSha256, signal });
+      const reopened = await store.readBack({ receiptId, nonce: nonce(), maxBytes: bytes.length, signal });
+      assert.ok(reopened.bytes.equals(bytes), "Off-host reopen changed the original loss signal");
+      return Object.freeze({ receiptId, contentSha256 });
+    },
   });
 }
 
@@ -168,45 +233,23 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
       },
     } });
 
-    const loss = exchange(sockets.get("loss"));
     const { lossSource: sourceName, lossLifetimeId: lifetimeId } = config;
-    let bound, interrupted;
+    const loss = openStoreEtwLoss({ socket: sockets.get("loss"), binding, sourceName, lifetimeId,
+      sessionGuid: ready.sessionGuid, nativePublicKey, store });
+    let lossSignalReceipt;
     return Object.freeze({ reader, processTrace: Object.freeze({
-      ...trace, async readFinalCut(options) {
+      ...trace,
+      get lossSignalReceipt() { return lossSignalReceipt; },
+      async readFinalCut(options) {
         finalRequested = true;
-        const final = await trace.readFinalCut(options);
+        let finalReceipt;
+        const final = await trace.readFinalCut({ ...options, onAuthenticatedReceipt: receipt => { finalReceipt = receipt; } });
         const completed = AbortSignal.any([options.signal, active, AbortSignal.timeout(9000)]);
         assert.deepEqual(await beforeAbort(completed, () => exited), [0, null], "Original ETW actor did not drain after its final cut");
+        lossSignalReceipt = await loss.retain({ finalReceipt, lossFileTime: options.lossFileTime, signal: options.signal });
         return final;
       },
-    }),
-      async bindLossReader({ pid, createdFileTime, brokerPid }, { signal }) {
-        assert.equal(bound, undefined);
-        assert.ok(Number.isInteger(pid) && pid > 0);
-        assert.ok(Number.isInteger(brokerPid) && brokerPid > 0 && brokerPid !== pid);
-        assert.match(createdFileTime, FILETIME);
-        const request = { scope: SCOPE, kind: "bindLoss", binding, source: sourceName, lifetimeId,
-          pid, createdFileTime, brokerPid, nonce: nonce() };
-        await loss.send(request, signal);
-        assert.deepEqual(await loss.read(signal), { ...request, kind: "bound" });
-        bound = true;
-      },
-      async interruptOriginalReader({ fault, signal }, interrupt) {
-        assert.equal(bound, true);
-        assert.equal(interrupted, undefined);
-        assert.equal(fault.source, sourceName);
-        assert.equal(fault.lifetimeId, lifetimeId);
-        interrupted = true;
-        const request = { scope: SCOPE, kind: "arm", binding, source: sourceName, lifetimeId,
-          faultStartedFileTime: fault.faultStartedFileTime, nonce: nonce() };
-        await loss.send(request, signal);
-        assert.deepEqual(await loss.read(signal), { ...request, kind: "armed" });
-        await interrupt();
-        const { lossFileTime, ...receipt } = await loss.read(signal);
-        assert.match(lossFileTime, FILETIME);
-        assert.deepEqual(receipt, { ...request, kind: "exited" });
-        return { ...fault, lossFileTime };
-      }, release: finish });
+    }), bindLossReader: loss.bindLossReader, interruptOriginalReader: loss.interruptOriginalReader, release: finish });
   } catch (error) {
     signerSeed.fill(0);
     try { await finish(); }
@@ -215,4 +258,4 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
   }
 }
 
-module.exports = { openStoreCalibrationEtwActor };
+module.exports = { openStoreCalibrationEtwActor, openStoreEtwLoss };

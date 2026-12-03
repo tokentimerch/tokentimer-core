@@ -12,6 +12,7 @@ const { openStoreCalibrationCngProbe } = require("./store-calibration-cng-probe.
 const { openStoreCalibrationAuditSource } = require("./store-calibration-audit-runtime.cjs");
 const { openStoreCalibrationEtwActor } = require("./store-calibration-etw-actor.cjs");
 const { openStoreCutCustodyHttpsClient } = require("./store-cut-custody-https.cjs");
+const { createStoreCollectorRuntime } = require("./store-calibration-collector-runtime.cjs");
 
 const ROLE_ROOT = "C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration";
 const SOURCES = ["ca", "cng", "etw", "security"];
@@ -193,6 +194,9 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
       launchCollector: launchers.launchCollector, launchWitness: launchers.launchWitness,
       launchScmController: launchers.launchScmController, scmSignal: memberLifetime,
       processTrace: etwActor.processTrace, retention: custody.retention,
+      collectorRuntime: createStoreCollectorRuntime({ binding, image: programPaths.collector,
+        collectorSha256: verifiedPrograms.collector.binarySha256, publisherLeafSha256: verifiedPrograms.collector.publisherLeafSha256,
+        assertProgramsHeld, store: custody.native }),
       interruptOriginalReader: command => etwActor.interruptOriginalReader(command, audit[lossSource].interrupt),
       release,
     });
