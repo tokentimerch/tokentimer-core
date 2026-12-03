@@ -95,7 +95,7 @@ func TestRequiredBundledFiles(t *testing.T) {
 			entries := completePackage(arch)
 			bom := []byte(fmt.Sprintf(`{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[{"name":"node","licenses":[{"license":{"id":"MIT"}}],"hashes":[{"alg":"SHA-256","content":"%s"}]},%s]}`, checksum([]byte("node")), componentsForPackage(entries)))
 			buildArchive := func(entries []fixture, sbom []byte) (inventory, error) {
-				return build("tokentimer-agent-1.2.3-windows-"+arch+".tgz", archive(t, entries...), sbom, "agent.cdx.json", "1.2.3", arch, strings.Repeat("a", 40))
+				return build("tokentimer-agent-1.2.3-windows-"+arch+".tgz", archive(t, entries...), sbom, "agent.cdx.json", "1.2.3", arch, strings.Repeat("a", 40), qualificationPolicy{})
 			}
 			result, err := buildArchive(entries, bom)
 			if err != nil {
@@ -132,12 +132,60 @@ func TestRequiredBundledFiles(t *testing.T) {
 	}
 }
 
+func TestQualificationRequiresExactProfileVersionArchitectureAndCapabilities(t *testing.T) {
+	const name = "tokentimer-agent-1.2.3-windows-amd64-qualification-"
+	const version = "1.2.3"
+	const arch = "amd64"
+	source := strings.Repeat("a", 40)
+	baseline := completePackage(arch)
+	bom := []byte(fmt.Sprintf(`{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[{"name":"node","licenses":[{"license":{"id":"MIT"}}],"hashes":[{"alg":"SHA-256","content":"%s"}]},%s]}`, checksum([]byte("node")), componentsForPackage(baseline)))
+	for _, profile := range []string{"adcs-proof-only", "acme-store"} {
+		t.Run(profile, func(t *testing.T) {
+			manifest := fixture{name: qualificationManifest, data: "manifest-" + profile}
+			generated := fixture{name: generatedQualification, data: "generated-" + profile}
+			files := append(append([]fixture{}, baseline...), manifest, generated)
+			compressed := archive(t, files...)
+			pin := checksum([]byte(checksum([]byte(manifest.data)) + "\n" + checksum([]byte(generated.data)) + "\n"))
+			policy := qualificationPolicy{profile, pin}
+			archiveName := name + profile + ".tgz"
+			if result, err := build(archiveName, compressed, bom, "agent.cdx.json", version, arch, source, policy); err != nil || result.Archive.Name != archiveName {
+				t.Fatalf("profile archive refused: %v", err)
+			}
+			otherProfile := "adcs-proof-only"
+			if profile == otherProfile {
+				otherProfile = "acme-store"
+			}
+			for _, invalid := range []struct {
+				test, file, version, arch string
+				data                      []byte
+				policy                    qualificationPolicy
+			}{
+				{"missing policy", archiveName, version, arch, compressed, qualificationPolicy{}},
+				{"missing pin", archiveName, version, arch, compressed, qualificationPolicy{profile, ""}},
+				{"wrong profile", archiveName, version, arch, compressed, qualificationPolicy{otherProfile, pin}},
+				{"unknown profile", archiveName, version, arch, compressed, qualificationPolicy{"adcs-iis", pin}},
+				{"legacy name", "tokentimer-agent-1.2.3-windows-amd64.tgz", version, arch, compressed, policy},
+				{"wrong version", archiveName, "1.2.4", arch, compressed, policy},
+				{"wrong architecture", archiveName, version, "arm64", compressed, policy},
+				{"wrong digest", archiveName, version, arch, compressed, qualificationPolicy{profile, strings.Repeat("b", 64)}},
+				{"missing generated file", archiveName, version, arch, archive(t, files[:len(files)-1]...), policy},
+			} {
+				t.Run(invalid.test, func(t *testing.T) {
+					if _, err := build(invalid.file, invalid.data, bom, "agent.cdx.json", invalid.version, invalid.arch, source, invalid.policy); err == nil {
+						t.Fatal("mismatched qualification accepted")
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestInventoryBindsActualArchiveAndSBOM(t *testing.T) {
 	entries := append(completePackage("amd64"), fixture{name: "package/b.js", data: "second"}, fixture{name: "package/a.js", data: "first"}, fixture{name: "package/bin/host.exe", data: "host"})
 	a := archive(t, entries...)
 	b := []byte(fmt.Sprintf(`{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[{"name":"node","licenses":[{"license":{"id":"MIT"}}],"hashes":[{"alg":"SHA-256","content":"%s"}]},{"name":"host","hashes":[{"alg":"SHA-256","content":"%s"}]},%s]}`, checksum([]byte("node")), checksum([]byte("host")), componentsForPackage(entries)))
 	commit := strings.Repeat("a", 40)
-	v, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, b, "agent.cdx.json", "1.2.3", "amd64", commit)
+	v, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, b, "agent.cdx.json", "1.2.3", "amd64", commit, qualificationPolicy{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +211,7 @@ func TestInventoryBindsActualArchiveAndSBOM(t *testing.T) {
 	if !bytes.Contains(encoded, []byte(`"schemaVersion":1`)) || !bytes.Contains(encoded, []byte(`"architecture":"amd64"`)) {
 		t.Fatal("launcher schema mismatch")
 	}
-	v2, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, b, "agent.cdx.json", "1.2.3", "amd64", commit)
+	v2, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, b, "agent.cdx.json", "1.2.3", "amd64", commit, qualificationPolicy{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,19 +220,19 @@ func TestInventoryBindsActualArchiveAndSBOM(t *testing.T) {
 		t.Fatal("nondeterministic inventory")
 	}
 	missingHost := []byte(fmt.Sprintf(`{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[{"name":"node","licenses":[{"license":{"id":"MIT"}}],"hashes":[{"alg":"SHA-256","content":"%s"}]}]}`, checksum([]byte("node"))))
-	if _, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, missingHost, "agent.cdx.json", "1.2.3", "amd64", commit); err == nil || !strings.Contains(err.Error(), "packaged executable") {
+	if _, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, missingHost, "agent.cdx.json", "1.2.3", "amd64", commit, qualificationPolicy{}); err == nil || !strings.Contains(err.Error(), "packaged executable") {
 		t.Fatal("missing helper digest accepted")
 	}
 	missingLicense := bytes.Replace(b, []byte(`"licenses":[{"license":{"id":"MIT"}}],`), nil, 1)
-	if _, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, missingLicense, "agent.cdx.json", "1.2.3", "amd64", commit); err == nil || !strings.Contains(err.Error(), "license") {
+	if _, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, missingLicense, "agent.cdx.json", "1.2.3", "amd64", commit, qualificationPolicy{}); err == nil || !strings.Contains(err.Error(), "license") {
 		t.Fatal("missing Node license accepted")
 	}
 	misnamedHost := bytes.Replace(b, []byte(`"name":"host"`), []byte(`"name":"unrelated"`), 1)
-	if _, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, misnamedHost, "agent.cdx.json", "1.2.3", "amd64", commit); err == nil || !strings.Contains(err.Error(), "identity and digest") {
+	if _, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, misnamedHost, "agent.cdx.json", "1.2.3", "amd64", commit, qualificationPolicy{}); err == nil || !strings.Contains(err.Error(), "identity and digest") {
 		t.Fatal("unrelated component identity accepted")
 	}
 	wrongNodeDigest := bytes.Replace(b, []byte(checksum([]byte("node"))), []byte(strings.Repeat("a", 64)), 1)
-	if _, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, wrongNodeDigest, "agent.cdx.json", "1.2.3", "amd64", commit); err == nil || !strings.Contains(err.Error(), "Node runtime digest") {
+	if _, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, wrongNodeDigest, "agent.cdx.json", "1.2.3", "amd64", commit, qualificationPolicy{}); err == nil || !strings.Contains(err.Error(), "Node runtime digest") {
 		t.Fatal("incorrect Node digest accepted")
 	}
 }
@@ -227,11 +275,11 @@ func TestSPDXIncludesPackagedRuntime(t *testing.T) {
 	entries := completePackage("amd64")
 	a := archive(t, entries...)
 	b := []byte(fmt.Sprintf(`{"spdxVersion":"SPDX-2.3","SPDXID":"SPDXRef-DOCUMENT","documentNamespace":"https://example.test/doc","packages":[{"name":"nodejs","SPDXID":"SPDXRef-node","licenseDeclared":"MIT","checksums":[{"algorithm":"SHA256","checksumValue":"%s"}]}],"files":[%s]}`, checksum([]byte("node")), componentsForPackage(entries)))
-	if _, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, b, "sbom.spdx.json", "1.2.3", "amd64", strings.Repeat("a", 40)); err != nil {
+	if _, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, b, "sbom.spdx.json", "1.2.3", "amd64", strings.Repeat("a", 40), qualificationPolicy{}); err != nil {
 		t.Fatal(err)
 	}
 	b = bytes.Replace(b, []byte(`"licenseDeclared":"MIT"`), []byte(`"licenseDeclared":"NOASSERTION"`), 1)
-	if _, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, b, "sbom.spdx.json", "1.2.3", "amd64", strings.Repeat("a", 40)); err == nil {
+	if _, err := build("tokentimer-agent-1.2.3-windows-amd64.tgz", a, b, "sbom.spdx.json", "1.2.3", "amd64", strings.Repeat("a", 40), qualificationPolicy{}); err == nil {
 		t.Fatal("unknown license accepted")
 	}
 }
@@ -251,7 +299,7 @@ func TestRejectWrongCandidateAndCorruption(t *testing.T) {
 		{"concatenated-gzip", "tokentimer-agent-1.2.3-windows-amd64.tgz", "1.2.3", "amd64", strings.Repeat("a", 40), append(append([]byte{}, a...), a...), b},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := build(test.filename, test.archive, test.sbom, "agent.spdx.json", test.version, test.arch, test.commit); err == nil {
+			if _, err := build(test.filename, test.archive, test.sbom, "agent.spdx.json", test.version, test.arch, test.commit, qualificationPolicy{}); err == nil {
 				t.Fatal("invalid candidate accepted")
 			}
 		})

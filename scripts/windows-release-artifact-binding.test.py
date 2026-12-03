@@ -54,6 +54,38 @@ class CandidateBindingTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.check(**changes)
 
+    def test_store_qualification_requires_the_reviewed_profile_and_capability_digest(self):
+        members = (
+            "package/src/capabilities/qualified-capabilities.json",
+            "package/src/capabilities/qualified-capabilities.generated.js",
+        )
+        for profile, other in (("acme-store", "adcs-proof-only"), ("adcs-proof-only", "acme-store")):
+            contents = (b"qualified-" + profile.encode(), b"generated-" + profile.encode())
+            archive = make_archive([(name, value, tarfile.REGTYPE) for name, value in zip(members, contents)])
+            name = self.params["archive_name"].replace(".tgz", f"-qualification-{profile}.tgz")
+            pin = sha(("\n".join(sha(value) for value in contents) + "\n").encode("ascii"))
+            doc = copy.deepcopy(self.doc)
+            doc["archive"] = {"name": name, "sha256": sha(archive)}
+            doc["files"] = [{"path": member, "size": len(value), "sha256": sha(value)}
+                            for member, value in zip(members, contents)]
+            params = {**self.params, "archive_name": name, "expected_profile": profile,
+                      "qualification_capabilities_sha256": pin}
+            self.check(archive=archive, doc=doc, params=params)
+            for changes in ({"qualification_capabilities_sha256": None}, {"expected_profile": None},
+                            {"expected_profile": other}, {"expected_profile": "adcs-iis"},
+                            {"source_commit": "b" * 40}, {"version": "1.2.4"}, {"architecture": "arm64"},
+                            {"archive_name": self.params["archive_name"]}, {"qualification_capabilities_sha256": "b" * 64}):
+                with self.subTest(profile=profile, changes=changes), self.assertRaises(ValueError):
+                    self.check(archive=archive, doc=doc, params={**params, **changes})
+            without_profile = {**self.params, "archive_name": name}
+            with self.assertRaises(ValueError):
+                self.check(archive=archive, doc=doc, params=without_profile)
+            missing = make_archive([(members[0], contents[0], tarfile.REGTYPE)])
+            doc["archive"]["sha256"] = sha(missing)
+            doc["files"].pop()
+            with self.assertRaisesRegex(ValueError, "qualification capability file is missing"):
+                self.check(archive=missing, doc=doc, params=params)
+
     def test_inventory_cannot_omit_or_alter_packaged_files(self):
         for mutation in (lambda x: x["files"].pop(), lambda x: x["files"][0].update(size=15),
                          lambda x: x["files"][1].update(sha256="0" * 64),
