@@ -41,6 +41,8 @@ concurrency:
 env:
   PILOT_SOURCE: '40a91d891bd0453b1dd2a26971f5a2039cb24940'
   PILOT_VERSION: '0.21.0-rc.2'
+  # Must match the reviewed source/profile pair of the successful package run.
+  PILOT_QUALIFICATION_PROFILE: 'adcs-iis'
   # This mode is set by review of the pinned pair, never by dispatch input.
   PILOT_LAUNCHER_MODE: 'store-calibration-publication'
   PACKAGE_WORKFLOW_SHA: ${{ inputs.package_workflow_sha }}

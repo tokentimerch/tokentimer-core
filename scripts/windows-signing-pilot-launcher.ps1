@@ -16,6 +16,9 @@ $ErrorActionPreference = 'Stop'
 $sourceCommit = '40a91d891bd0453b1dd2a26971f5a2039cb24940'
 $pilotVersion = if ($env:PILOT_VERSION) { $env:PILOT_VERSION } else { '0.20.0' }
 if ($pilotVersion -cnotin @('0.20.0','0.21.0-rc.2','0.21.0')) { throw 'Exact reviewed pilot version required' }
+. (Join-Path $PSScriptRoot 'windows-signing-pilot-package.ps1')
+$selection = Get-PilotPackageSelection $pilotVersion $env:PILOT_QUALIFICATION_PROFILE
+if ($selection.OptIn -and $env:PILOT_SOURCE -cne $sourceCommit) { throw 'Wrong reviewed opt-in launcher source' }
 $goVersion = 'go1.26.11'
 $goArchiveSha256 = '71ae086f0137e665f855a811cc119152b6a783e0bbc1b906e709f46d80141eb0'
 $modulePath = 'packages/agent/reference/verified-extraction'
@@ -41,6 +44,7 @@ function Read-Policy([string]$Path) {
     try {
         $keys = @('publisherLeafSha256','upstreamRuntimePublisherLeafSha256','installerSha256',
             'sourceCommit','version','architecture','publisherNotAfterUtc','firstPartyLeaves')
+        if ($selection.OptIn) { $keys += Get-PilotLauncherQualificationFields }
         $fields = @($document.RootElement.EnumerateObject())
         if ($fields.Count -ne $keys.Count -or (Compare-Object $keys @($fields.Name) -CaseSensitive)) {
             throw 'Unexpected launcher policy fields'
@@ -55,6 +59,13 @@ function Read-Policy([string]$Path) {
                 $policy[$_] -cnotmatch $hashPattern
             }).Count -ne 0) {
             throw 'Policy does not target the exact reviewed amd64 pilot'
+        }
+        if ($selection.OptIn -and ($policy.qualificationProfile -cne $selection.Profile -or
+            $policy.archive -cne $selection.Archive -or
+            @(@('qualificationCapabilitiesSha256','archiveSha256','inventorySha256','cmsSha256') | Where-Object {
+                $policy[$_] -cnotmatch $hashPattern
+            }).Count -ne 0)) {
+            throw 'Policy does not target the exact reviewed Store qualification archive and inventory'
         }
         $expectedPaths = @(
             'scripts/install-agent.ps1','src/acme/windows-command.ps1','src/windows-material/connector.ps1',
@@ -90,6 +101,10 @@ $trust = [ordered]@{
     qualifiedSourceCommit = $policy.sourceCommit
     qualifiedVersion = $policy.version
     qualifiedArchitecture = $policy.architecture
+}
+if ($selection.OptIn) {
+    $trust.qualifiedArchiveName = $policy.archive
+    $trust.qualifiedManifestSHA256 = $policy.cmsSha256
 }
 
 function Assert-LauncherImage([string]$Path) {
@@ -242,12 +257,16 @@ if ($build -cnotmatch "(?m)^.+: $([regex]::Escape($goVersion))\r?$" -or
     throw 'Offline build differs from the expected launcher module and target'
 }
 Assert-LauncherImage $output
-if ($LauncherMode -cne 'standard') {
+if ($LauncherMode -cne 'standard' -or $selection.OptIn) {
     # The Go linker ignores unknown -X names. Require its backing string for
     # the scoped launcher variable in this exact output, without execution.
     $symbols = Invoke-OfflineGo @('tool','nm',$output)
-    if ($symbols -cnotmatch '(?m)^\s*[a-f0-9]+\s+R main\.storePreparationLeaseBuild\.str\r?$') {
+    if ($LauncherMode -cne 'standard' -and $symbols -cnotmatch '(?m)^\s*[a-f0-9]+\s+R main\.storePreparationLeaseBuild\.str\r?$') {
         throw 'The offline launcher did not link the Store preparation build marker'
+    }
+    if ($selection.OptIn -and ($symbols -cnotmatch '(?m)^\s*[a-f0-9]+\s+R main\.qualifiedArchiveName\.str\r?$' -or
+        $symbols -cnotmatch '(?m)^\s*[a-f0-9]+\s+R main\.qualifiedManifestSHA256\.str\r?$')) {
+        throw 'The offline launcher did not link the exact qualification archive and CMS pins'
     }
 }
 
@@ -264,5 +283,8 @@ $receipt = [ordered]@{
     publisherNotAfterUtc = $policy.publisherNotAfterUtc
 }
 if ($LauncherMode -cne 'standard') { $receipt.launcherMode = $LauncherMode }
+if ($selection.OptIn) {
+    foreach ($field in (Get-PilotLauncherQualificationFields)) { $receipt[$field] = $policy[$field] }
+}
 $receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'unsigned-launcher-receipt.json') -Encoding utf8NoBOM
 $stage

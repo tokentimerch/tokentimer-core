@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"time"
 
 	verified "tokentimer-verified-extraction"
@@ -32,14 +34,20 @@ var (
 	qualifiedSourceCommit    string
 	qualifiedVersion         string
 	qualifiedArchitecture    string
+	qualifiedArchiveName     string
+	qualifiedManifestSHA256  string
 	// Set only for the separately reviewed and signed Store preparation build.
 	storePreparationLeaseBuild string
 )
 
-type trustPolicy struct{ publisher, runtimePublisher, installer, commit, version, architecture string }
+type trustPolicy struct {
+	publisher, runtimePublisher, installer, commit, version, architecture string
+	archiveName, manifestSHA256                                           string
+}
 
 func currentTrustPolicy() trustPolicy {
-	return trustPolicy{trustedPublisherSHA256, trustedRuntimeSHA256, qualifiedInstallerSHA256, qualifiedSourceCommit, qualifiedVersion, qualifiedArchitecture}
+	return trustPolicy{trustedPublisherSHA256, trustedRuntimeSHA256, qualifiedInstallerSHA256,
+		qualifiedSourceCommit, qualifiedVersion, qualifiedArchitecture, qualifiedArchiveName, qualifiedManifestSHA256}
 }
 func (p trustPolicy) validate() error {
 	hash := regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -47,6 +55,26 @@ func (p trustPolicy) validate() error {
 	version := regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$`)
 	if !hash.MatchString(p.publisher) || !hash.MatchString(p.runtimePublisher) || !hash.MatchString(p.installer) || !commit.MatchString(p.commit) || !version.MatchString(p.version) || (p.architecture != "amd64" && p.architecture != "arm64") || p.architecture != runtime.GOARCH {
 		return fmt.Errorf("launcher lacks a valid release-bound trust policy")
+	}
+	if p.archiveName != "" || p.manifestSHA256 != "" {
+		stem := "tokentimer-agent-" + p.version + "-windows-amd64-qualification-"
+		if p.architecture != "amd64" || !hash.MatchString(p.manifestSHA256) ||
+			(p.archiveName != stem+"adcs-proof-only.tgz" && p.archiveName != stem+"acme-store.tgz") {
+			return errors.New("launcher lacks the exact qualification archive and CMS pins")
+		}
+	}
+	return nil
+}
+
+func (p trustPolicy) verifyQualificationArchive(archiveName string, cms []byte) error {
+	if p.archiveName == "" {
+		if strings.Contains(archiveName, "-qualification-") {
+			return errors.New("qualification archives require a dedicated launcher")
+		}
+		return nil
+	}
+	if archiveName != p.archiveName || fmt.Sprintf("%x", sha256.Sum256(cms)) != p.manifestSHA256 {
+		return errors.New("qualification archive or CMS differs from this exact launcher")
 	}
 	return nil
 }
@@ -173,6 +201,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, "signed manifest, archive and SBOM are required")
 		os.Exit(2)
 	}
+	cms, err := bounded(*manifestPath, 8<<20)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "manifest read failed")
+		os.Exit(1)
+	}
+	archiveName := filepath.Base(*archivePath)
+	if err := policy.verifyQualificationArchive(archiveName, cms); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	bootstrapToken := os.Getenv("TOKENTIMER_AGENT_BOOTSTRAP_TOKEN")
@@ -207,11 +245,6 @@ func main() {
 		}
 		defer freshSlot.Close()
 	}
-	cms, err := bounded(*manifestPath, 8<<20)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "manifest read failed")
-		os.Exit(1)
-	}
 	sbom, err := bounded(*sbomPath, 16<<20)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "SBOM read failed")
@@ -223,7 +256,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer archive.Close()
-	candidate := verified.Candidate{CMS: cms, PublisherPin: policy.publisher, RuntimePublisherPin: policy.runtimePublisher, InstallerSHA256: policy.installer, SourceCommit: policy.commit, Version: policy.version, Architecture: policy.architecture, ArchiveName: filepath.Base(*archivePath), Archive: archive, SBOMName: filepath.Base(*sbomPath), SBOM: sbom}
+	candidate := verified.Candidate{CMS: cms, PublisherPin: policy.publisher, RuntimePublisherPin: policy.runtimePublisher, InstallerSHA256: policy.installer, SourceCommit: policy.commit, Version: policy.version, Architecture: policy.architecture, ArchiveName: archiveName, Archive: archive, SBOMName: filepath.Base(*sbomPath), SBOM: sbom}
 	// Installer flags follow --; the bootstrap token is read from a protected
 	// environment variable or prompted by the existing installer, never logged.
 	if leaseOpen != nil && (ctx.Err() != nil || !leaseOpen()) {
