@@ -54,8 +54,9 @@ called stable while they are open.
   CA-backed revocation, step-ca and webhook connectors remain open.
 - **Operational diagnostics**
   ([#232](https://github.com/tokentimerch/tokentimer-core/issues/232)).
-  Extend request correlation beyond certificate distribution to other worker
-  paths and give operators clearer next actions for more kinds of failure.
+  Certificate distribution has request correlation. Provider sync correlation is prepared for the following release.
+  Extend it to other worker paths and give operators clearer next actions
+  for more kinds of failure.
 
 ---
 
