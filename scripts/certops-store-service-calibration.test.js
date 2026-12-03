@@ -290,6 +290,31 @@ test("an invalid collector ready frame leaves the service disabled", { timeout: 
   assert.deepEqual(events, ["no issuance before"]);
 });
 
+test("the instrumented runtime measures drainage verification after the exact readback", { timeout: 10000 }, async t => {
+  const { options } = calibrationFixture(t);
+  const etwStartup = { receiptId: "1".repeat(64), contentSha256: "2".repeat(64) };
+  options.relayOptions.readers.etw.startupReceipt = etwStartup;
+  options.processTrace.lossSignalReceipt = { receiptId: "3".repeat(64), contentSha256: "4".repeat(64) };
+  let reopenedAt, retainStartedAt;
+  const reopen = options.retention.readBack;
+  options.retention.readBack = id => {
+    const proof = reopen(id);
+    reopenedAt = Date.now();
+    return proof;
+  };
+  options.collectorRuntime = {
+    async hold() { return { confirm() {}, release() {}, [Symbol.asyncDispose]() {} }; },
+    async retain() {
+      retainStartedAt = Date.now();
+      return { receiptId: "5".repeat(64), contentSha256: "6".repeat(64) };
+    },
+  };
+  const { nativeObservationReadback: observed } = await calibrateInstalledStoreService(options);
+  assert.deepEqual(observed.etwStartup, etwStartup);
+  assert.ok(observed.lossDetectedUnixMs < observed.drainageVerifiedUnixMs &&
+    reopenedAt <= observed.drainageVerifiedUnixMs && observed.drainageVerifiedUnixMs <= retainStartedAt);
+});
+
 test("a different original process, spontaneous loss or incomplete drainage fails calibration and invokes owned restoration", { timeout: 10000 }, async t => {
   for (const [overrides, expected] of [
     [{ otherHost: true }, /first verified client/],

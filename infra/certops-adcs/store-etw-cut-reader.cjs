@@ -162,15 +162,24 @@ function createStoreEtwCutReader({ post, startup, reviewerPublicKey, ...options 
   assert.equal(typeof post, "function");
   const contract = createEtwCutContract(options);
   const { nativeBinding, sessionGuid, readerPublicKey, baselineSha256 } = options;
+  const binding = normalizeBinding(options.binding);
   const { window, store, readStartupEvent, readOriginalHandles } = startup;
   assert.equal(window.sessionGuid, sessionGuid);
   assert.equal(window.controllerSha256, nativeBinding.ControllerIdentitySHA256);
   const keys = [contract.nativeKey, contract.readerKey, store.publicKey, readReviewKey(reviewerPublicKey)];
   assert.equal(new Set(keys.map(keyPin)).size, keys.length, "Native ETW, transport, retention and runtime reviewer roles must differ");
+  const storeId = keyPin(store.publicKey);
+  let startupReceipt;
   const verifyStartup = createOriginalStoreStartupVerifier({
     binding: { vmId: nativeBinding.VMID, captureId: nativeBinding.CaptureID, observationRunId: nativeBinding.RunID,
       candidateArchiveSha256: nativeBinding.CandidateSHA256 },
     window, signal: contract.lifetime, etwKey: contract.nativeKey, store, readStartupEvent, readOriginalHandles,
+    onVerified(receipt) {
+      const contentSha256 = receipt.contentSha256;
+      assert.equal(receipt.receiptId, hash(wire({ stream: "native", binding, storeId, contentSha256 })),
+        "Original ETW startup receipt ID differs from the retained native bytes");
+      startupReceipt = receipt;
+    },
   });
   let pending = false;
   let startedNonce;
@@ -230,7 +239,7 @@ function createStoreEtwCutReader({ post, startup, reviewerPublicKey, ...options 
   }
 
   return Object.freeze({ lifetimeId: contract.lifetimeId, signal: contract.lifetime, key: readerPublicKey,
-    baselineSha256, read, verifyEvidence });
+    baselineSha256, read, verifyEvidence, get startupReceipt() { return startupReceipt; } });
 }
 
 module.exports = { createStoreEtwCutSource, openProtectedStoreEtwCutSource, createStoreEtwCutReader };

@@ -120,9 +120,10 @@ async function main([metadataPath, roleRoot, stage], reportPhase) {
   assert.deepEqual(result.calibrationApproval, approval);
   reportPhase("drainage");
   assert.equal(result.calibration.scope, "store-service-loss-drainage");
-  const { evidenceSha256, receiptId: evidenceReceiptId, nativeReceiptRefs } = result.calibration;
+  const { evidenceSha256, receiptId: evidenceReceiptId, nativeReceiptRefs, nativeObservationReadback } = result.calibration;
   assert.ok(nativeReceiptRefs?.lossSignal && nativeReceiptRefs.runtime, "Original native receipt references required");
-  return { evidenceSha256, evidenceReceiptId, nativeReceiptRefs };
+  assert.ok(nativeObservationReadback, "Original native observation readback required");
+  return { evidenceSha256, evidenceReceiptId, nativeReceiptRefs, nativeObservationReadback };
 }
 
 if (require.main === module) {

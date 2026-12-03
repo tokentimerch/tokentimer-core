@@ -124,6 +124,7 @@ async function calibrateInstalledStoreService({ selection, relayOptions, launchC
     const retained = await beforeAbort(lifetime, () => retention.readBack(receiptId, { signal: lifetime }));
     assert.ok(Buffer.isBuffer(retained.bytes) && retained.bytes.equals(raw), "Original drainage bytes were not reopened");
     verifyOriginalStoreDrainage({ raw: retained.bytes, signature: retained.signature, evidenceSha256, ...proofBinding });
+    const drainageVerifiedAt = Date.now();
     let nativeReceiptRefs;
     if (collectorRuntime) {
       const lossSignal = processTrace.lossSignalReceipt;
@@ -132,11 +133,22 @@ async function calibrateInstalledStoreService({ selection, relayOptions, launchC
       assert.ok(runtime, "Original collector runtime receipt required");
       nativeReceiptRefs = Object.freeze({ lossSignal, runtime });
     }
+    let nativeObservationReadback;
+    const etwReader = relayOptions.readers.etw;
+    if (nativeReceiptRefs && Object.hasOwn(etwReader, "startupReceipt")) {
+      const etwStartup = etwReader.startupReceipt;
+      assert.ok(etwStartup, "Independently reopened original ETW startup is required");
+      const lossDetectedUnixMs = Number(BigInt("0x" + lossFileTime) / 10000n - EPOCH_FILETIME_MS);
+      assert.ok(lossDetectedUnixMs < drainageVerifiedAt && drainageVerifiedAt < binding.expiresUnixMs,
+        "Drainage verification must follow the original loss within its lease");
+      nativeObservationReadback = Object.freeze({ etwStartup, lossDetectedUnixMs,
+        drainageVerifiedUnixMs: drainageVerifiedAt });
+    }
     requireService(await beforeAbort(lifetime, () => control.readService(context)), expected);
     assert.equal(await beforeAbort(lifetime, () => control.verifyIssuanceDisabled({ ...context, phase: "after" })), true);
     await media.release();
     return Object.freeze({ scope: "store-service-loss-drainage", binding, sourceLost: lossSource, originalHost, receiptId, evidenceSha256,
-      ...(nativeReceiptRefs && { nativeReceiptRefs }) });
+      ...(nativeReceiptRefs && { nativeReceiptRefs }), ...(nativeObservationReadback && { nativeObservationReadback }) });
   } catch (failure) {
     relay?.close(failure);
     const cleanup = AbortSignal.timeout(30000);
