@@ -6,6 +6,7 @@
 const assert = require("node:assert/strict");
 const { createHash, X509Certificate } = require("node:crypto");
 const { verifyNamedStoreIdentity } = require("./certops-adcs-store-named-observation");
+const { bindOriginalStoreReadback } = require("./certops-adcs-store-process-drainage");
 const { buildEnrollmentContainerName } = require("../../../packages/agent/src/windows-cert-store");
 const { inspectStoreOnlyCertificate } = require("../../../packages/agent/src/windows-cert-store/store-only");
 const { readEnrollmentJournal } = require("../../../packages/agent/src/issuers/adcs-enrollment");
@@ -65,10 +66,23 @@ function validatePendingCaWindow(window, observation, requestId) {
   assert.equal(String(window.requestId), requestId, "Independent CA window contains a different pending RequestId");
 }
 
+async function readPendingStoreTrace(context, observationRunId) {
+  const trace = await context.readPreStartProcessTrace({ observationRunId });
+  return bindOriginalStoreReadback({ trace, observationRunId, publicKey: context.originalDrainageReadbackPublicKey });
+}
+
+function verifyPendingServiceDrainage({ originalReadback, observationRunId, ...options }) {
+  assert.ok(originalReadback, "Original pending service drainage readback is required");
+  assert.match(observationRunId, OBSERVATION_RUN_ID);
+  assert.equal(originalReadback.trace.observationRunId, observationRunId, "Pending drainage identifies another observation run");
+  return verifyOwnedServiceDrainage({ ...options, originalReadback });
+}
+
 async function drainPendingObservations({ capture, caObservation, issuedWindow, installedCounts,
-  stopAndVerifyOwnedService, candidateArchiveSha256, serviceProcess }) {
-  const serviceDrainageSha256 = await verifyOwnedServiceDrainage({
+  stopAndVerifyOwnedService, candidateArchiveSha256, serviceProcess, originalReadback, observationRunId }) {
+  const serviceDrainageSha256 = await verifyPendingServiceDrainage({
     stopAndVerifyOwnedService, candidateArchiveSha256, serviceProcess, captureId: capture?.captureId ?? null,
+    originalReadback, observationRunId,
   });
   // Keep both sources live until the owned service is quiescent, then keep the
   // CA source live until the native capture reports its final drained counts.
@@ -93,9 +107,11 @@ function serialIdentity(value) {
  * - readIndependentCaObservation reads that same observation window with
  *   the pending request ID before approval and the leaf fingerprint after it.
  * - stopAndVerifyOwnedService stops only the identified service and reads back
- *   independent, durable evidence of SCM stop and zero surviving descendants.
+ *   signed original bytes proving SCM stop and zero surviving descendants.
  * - startAndVerifyObservedService arms a fresh observation run before starting
  *   SCM and reads back proof that the same independent capture kept running.
+ * - readPreStartProcessTrace reopens the independently armed trace for each
+ *   run. originalDrainageReadbackPublicKey pins the off-host custody signer.
  * - approvePendingRequest({dnsName, requestId}) runs the scoped CA officer action.
  * - recordOwnedEnrollment({dnsName, enrollmentId, certificateId, jobId}) records
  *   cleanup ownership before a restart or approval. The harness retains the
@@ -113,7 +129,8 @@ async function qualifyPendingStoreRecovery(context) {
   } = context;
   for (const fn of [ps, until, preparePendingRun, createNativeOperationCapture, readNativeOperationCounts,
     createIndependentCaObservation, readIndependentCaObservation, caObserverExec, approvePendingRequest,
-    recordOwnedEnrollment, stopAndVerifyOwnedService, startAndVerifyObservedService]) assert.equal(typeof fn, "function");
+    recordOwnedEnrollment, stopAndVerifyOwnedService, startAndVerifyObservedService,
+    context.readPreStartProcessTrace]) assert.equal(typeof fn, "function");
   assert.match(fixture.workspaceId, UUID);
   assert.match(agentRowId, UUID);
   assert.equal(api, "/api/v1/workspaces/" + fixture.workspaceId + "/certops");
@@ -123,6 +140,7 @@ async function qualifyPendingStoreRecovery(context) {
   let { observationRunId, serviceProcess } = installedService;
   assert.match(observationRunId, OBSERVATION_RUN_ID);
   const initialObservationRunId = observationRunId;
+  let originalReadback = await readPendingStoreTrace(context, observationRunId);
   const bindingsBefore = await ps(BINDING_STATE);
   assert.ok(typeof bindingsBefore === "string" && bindingsBefore.trim(), "Missing HTTP.sys binding baseline");
 
@@ -222,13 +240,15 @@ async function qualifyPendingStoreRecovery(context) {
     const beforeRestart = requireStoreServiceProcess(await readStoreServiceProcess(ps));
     assert.equal(beforeRestart.pid, serviceProcess.pid, "Owned service changed before the planned restart");
     assert.equal(beforeRestart.created, serviceProcess.created, "Owned process identity changed before the planned restart");
-    const restartDrainageSha256 = await verifyOwnedServiceDrainage({
+    const restartDrainageSha256 = await verifyPendingServiceDrainage({
       stopAndVerifyOwnedService, candidateArchiveSha256: context.candidateArchiveSha256,
       captureId: capture.captureId, serviceProcess: beforeRestart,
+      originalReadback, observationRunId,
     });
     const restartedService = await startObservedStoreService(context, capture.captureId, observationRunId, beforeRestart);
     serviceProcess = restartedService.process;
     observationRunId = restartedService.observationRunId;
+    originalReadback = await readPendingStoreTrace(context, observationRunId);
     const restarted = readEnrollmentJournal(configDir, enrollmentId);
     assert.equal(restarted.kind, "valid");
     verifyPendingJournalIdentity(original.journal, restarted.journal);
@@ -331,7 +351,8 @@ async function qualifyPendingStoreRecovery(context) {
       // The caller retains observation if a submitted job may still have effects.
       if ((!failure || !submitted) && (capture || caObservation)) {
         drained = await drainPendingObservations({ capture, caObservation, issuedWindow, installedCounts,
-          stopAndVerifyOwnedService, candidateArchiveSha256: context.candidateArchiveSha256, serviceProcess });
+          stopAndVerifyOwnedService, candidateArchiveSha256: context.candidateArchiveSha256, serviceProcess,
+          originalReadback, observationRunId });
       }
     } catch (error) {
       if (failure) throw new AggregateError([failure, error], "Pending recovery or native observation drainage failed");

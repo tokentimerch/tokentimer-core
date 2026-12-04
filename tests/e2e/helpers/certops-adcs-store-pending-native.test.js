@@ -1,8 +1,10 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const { test } = require("node:test");
 const { CANDIDATE_SHA256, nativeCounts } = require("./certops-adcs-store-native-cng.fixture");
+const { bindOriginalStoreReadback, prepareOriginalStoreDrainage } = require("./certops-adcs-store-process-drainage");
 const {
   qualifyPendingStoreRecovery, verifyPendingJournalIdentity, verifyPendingOperationCounts, validatePendingCaWindow,
   drainPendingObservations,
@@ -70,6 +72,34 @@ test("pending observation teardown requires independent proof the exact service 
   const calls = [];
   const installedCounts = counts(1);
   const serviceProcess = { pid: 23, created: "2026-11-23T10:30:00.000Z" };
+  const observationRunId = "a".repeat(32);
+  const trace = { observationRunId, sessionGuid: "00000000-0000-0000-0000-000000000001",
+    afterOrdinal: "0", computer: "pending-fixture" };
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const originalReadback = bindOriginalStoreReadback({ trace, observationRunId,
+    publicKey: publicKey.export({ type: "spki", format: "pem" }) });
+  const filetime = delta => ((BigInt(Date.parse(serviceProcess.created)) + 11644473600000n) * 10000n + delta)
+    .toString(16).padStart(16, "0");
+  function signedDrainage(pid) {
+    const host = { pid, createdFileTime: filetime(0n), image: "C:\\fixture\\host.exe" };
+    const worker = { pid: 24, createdFileTime: filetime(1n), image: "C:\\fixture\\node.exe" };
+    const processEvent = (id, recordId, fields, processSequence, parentPid = 0, parentProcessSequence = "0") => ({
+      id, recordId, provider: "{22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716}", computer: trace.computer,
+      fields: { ...fields, processSequence, parentPid, parentProcessSequence },
+    });
+    const raw = prepareOriginalStoreDrainage({ ...originalReadback, candidateArchiveSha256: CANDIDATE_SHA256,
+      captureId: installedCounts.captureId, serviceProcess: { ...serviceProcess, pid },
+      witness: { type: "exits", candidateArchiveSha256: CANDIDATE_SHA256, captureId: installedCounts.captureId,
+        observationRunId, interruptionFileTime: filetime(2n), handles: {
+          host: { ...host, exitedFileTime: filetime(4n) }, worker: { ...worker, exitedFileTime: filetime(3n) },
+        } },
+      etw: { ...trace, throughOrdinal: "4", finalDrainProven: true, loss: { events: 0, logBuffers: 0, realtimeBuffers: 0 },
+        events: [processEvent(1, "1", host, "1"), processEvent(1, "2", worker, "2", pid, "1"),
+          processEvent(2, "3", worker, "2"), processEvent(2, "4", host, "1")] },
+    });
+    return { evidenceSha256: createHash("sha256").update(raw).digest("hex"),
+      originalReadback: { raw, signature: sign(null, raw, privateKey) } };
+  }
   const caIdentity = { observationId: "b".repeat(32), caPublicKeySha256: "c".repeat(64), baselineRequestId: 7 };
   const issuedWindow = {
     ...caIdentity, coverageComplete: true, lossFree: true, noPurgeProven: true, noRestoreProven: true,
@@ -77,7 +107,7 @@ test("pending observation teardown requires independent proof the exact service 
     requestId: "8", fingerprintSha256: "d".repeat(64),
   };
   const context = {
-    installedCounts, issuedWindow, candidateArchiveSha256: CANDIDATE_SHA256, serviceProcess,
+    installedCounts, issuedWindow, candidateArchiveSha256: CANDIDATE_SHA256, serviceProcess, observationRunId, originalReadback,
     capture: {
       captureId: installedCounts.captureId,
       async stop() {
@@ -96,7 +126,7 @@ test("pending observation teardown requires independent proof the exact service 
   const proof = {
     candidateArchiveSha256: CANDIDATE_SHA256, captureId: installedCounts.captureId, pid: serviceProcess.pid,
     created: serviceProcess.created, independentReader: true, serviceStopped: true, activeDescendants: [],
-    evidenceSha256: "e".repeat(64),
+    ...signedDrainage(serviceProcess.pid),
   };
   const withServiceProof = (change = {}) => ({
     ...context,
@@ -106,9 +136,14 @@ test("pending observation teardown requires independent proof the exact service 
       return { ...proof, ...change };
     },
   });
+  await assert.rejects(drainPendingObservations({ ...withServiceProof(), originalReadback: undefined }), /readback is required/);
+  await assert.rejects(drainPendingObservations({ ...withServiceProof(), observationRunId: "b".repeat(32) }),
+    /another observation run/);
+  assert.deepEqual(calls, []);
   for (const invalid of [
     { independentReader: false }, { serviceStopped: false }, { activeDescendants: [42] },
-    { created: "other process" }, { captureId: "f".repeat(32) }, { evidenceSha256: undefined },
+    { created: "other process" }, { captureId: "f".repeat(32) }, { evidenceSha256: undefined }, { originalReadback: undefined },
+    { originalReadback: { ...proof.originalReadback, signature: Buffer.alloc(64) } }, signedDrainage(25),
   ]) {
     await assert.rejects(drainPendingObservations(withServiceProof(invalid)));
     assert.deepEqual(calls.splice(0), ["service"]);
