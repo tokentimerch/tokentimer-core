@@ -179,6 +179,42 @@ function readStoreControlledCaIssuedCut({ raw, campaign, phase, expected }) {
   return { ca, audit, startedUnixMs, observedUnixMs };
 }
 
+function readStoreControlledCaPendingCut({ raw, campaign, phase, expected }) {
+  assert.ok(phase === "before" || phase === "after-restart" || phase === "after");
+  validateStoreControlledCaCampaign(campaign, "approve-pending");
+  const issued = phase === "after";
+  // The maintained CertView script calls every non-baseline raw cut "after".
+  // The source envelope authenticates the exact position in the pending run.
+  const snapshot = readSnapshot(raw, campaign, phase === "before" ? "before" : "after");
+  const row = verifyBaseline(snapshot, campaign.subject, issued ? 20 : 9);
+  assert.equal(row.requestId, expected.requestId, "The original pending RequestId was replaced");
+  readOwned(row, { ...expected, certificateSha256: expected.certificateSha256 ?? row.certificateSha256 }, snapshot.issuer);
+  assert.deepEqual(snapshot.requests, issued ? [{ eventId: 4887, requestId: row.requestId }] : [],
+    "Original CA request activity does not match the pending recovery phase");
+  return { ...snapshot.cut, row, byId: snapshot.byId };
+}
+
+function verifyStoreControlledCaPendingSequence({ campaign, expected, before, afterRestart, after }) {
+  assert.match(expected.certificateSha256, HASH, "The independently observed installed leaf is required");
+  const first = readStoreControlledCaPendingCut({ raw: before, campaign, phase: "before", expected });
+  const restarted = readStoreControlledCaPendingCut({ raw: afterRestart, campaign, phase: "after-restart", expected });
+  const final = readStoreControlledCaPendingCut({ raw: after, campaign, phase: "after", expected });
+  for (const [prior, next] of [[first, restarted], [restarted, final]]) {
+    assert.deepEqual(next.ca, prior.ca, "The original CertSvc process or CA identity changed");
+    assert.equal(next.audit.logCreatedFileTime, prior.audit.logCreatedFileTime, "Security log identity changed");
+    assert.equal(next.audit.afterRecordId, prior.audit.throughRecordId, "Pending CA sequence lost the original Security cursor");
+    assert.ok(prior.observedUnixMs < next.startedUnixMs, "Pending CA cuts were not ordered");
+  }
+  assert.deepEqual(restarted.byId, first.byId, "The CA request population changed across the pending restart");
+  assert.equal(final.byId.size, restarted.byId.size, "The CA request population changed during pending approval");
+  for (const [id, row] of restarted.byId) {
+    const expectedRow = id === expected.requestId ? { ...row, disposition: 20,
+      certificateDerB64: final.row.certificateDerB64, certificateSha256: final.row.certificateSha256 } : row;
+    assert.deepEqual(final.byId.get(id), expectedRow, "A CA request changed outside the original pending issuance");
+  }
+  return final.row.requestId;
+}
+
 // Called with the trusted workflow's campaign tuple and the two retained guest
 // exports. It verifies the bounded request and audit deltas in the controlled lab.
 function verifyStoreControlledCaEvidence({ campaign, scenario, expected, execution, before, after }) {
@@ -242,4 +278,4 @@ function verifyStoreControlledCaEvidence({ campaign, scenario, expected, executi
 }
 
 module.exports = { validateStoreControlledCaCampaign, readStoreControlledCaBaseline, readStoreControlledCaIssuedCut,
-  verifyStoreControlledCaEvidence };
+  readStoreControlledCaPendingCut, verifyStoreControlledCaPendingSequence, verifyStoreControlledCaEvidence };

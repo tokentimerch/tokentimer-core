@@ -17,7 +17,7 @@ const { verifyAcmeReceiverPreflight } = require("../infra/certops-adcs/store-acm
 const cpPython = require("../infra/certops-adcs/store-acme-python-runtime.json");
 const ageProfile = require("../infra/certops-adcs/store-acme-age-runtime.json");
 const { bindAcmeMemberRecipient } = require("../infra/certops-adcs/store-acme-receiver-recipient.cjs");
-const { retainAcmeStoreOriginalBootstrap, verifyAcmeStoreBootstrapPrivateReadback } =
+const { retainAcmeStoreOriginalBootstrap, retainAcmeStorePebbleStartup, verifyAcmeStoreBootstrapPrivateReadback } =
   require("../infra/certops-adcs/store-acme-receiver-private-readback.cjs");
 const { verifyAcmeRetentionAdmission } = require("../infra/certops-adcs/store-acme-retention-admission.cjs");
 const { createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention } = require("../infra/certops-adcs/store-calibration-retention.cjs");
@@ -781,6 +781,31 @@ test("ACME proves its scoped stock custody before writing original ARM bootstrap
   assert.equal(retained.originalFlush.contentSha256, hash(bootstrapBytes));
   assert.deepEqual(retained.projection, projectAcmeStoreBootstrap(bootstrapBytes, reviewed));
   await verifyAcmeStoreBootstrapPrivateReadback({ ...args, ...retained });
+
+  const startup = { ...args, manifestSha256: f.originalRecipient.manifestSha256,
+    ca: { pid: 101, createdFileTime: "01de000002000000", imageSha256: request.entries["pebble.exe"], image: "private local path" },
+    challenge: { pid: 102, createdFileTime: "01de000001000000", imageSha256: request.entries["pebble-challtestsrv.exe"] } };
+  await assert.rejects(retainAcmeStorePebbleStartup({ ...startup, ca: { ...startup.ca, imageSha256: "0".repeat(64) } }),
+    /startup image differs/);
+  await assert.rejects(retainAcmeStorePebbleStartup({ ...startup, ca: startup.challenge }), /startup image differs/);
+  await assert.rejects(retainAcmeStorePebbleStartup({ ...startup, ca: { ...startup.ca, pid: startup.challenge.pid } }),
+    /two original processes/);
+  const staleStartup = localStockPort({ staleNonce: true });
+  await assert.rejects(retainAcmeStorePebbleStartup({ ...startup, native: staleStartup.native }), { code: "ERR_ASSERTION" });
+  assert.equal(staleStartup.writes.length, 1);
+  const changedStartup = localStockPort({ replaceProbe: true });
+  await assert.rejects(retainAcmeStorePebbleStartup({ ...startup, native: changedStartup.native }),
+    /startup changed during private readback/);
+  assert.equal(changedStartup.writes.length, 1);
+  assert.equal(original.writes.length, 2);
+  const retainedStartup = await retainAcmeStorePebbleStartup(startup);
+  const startupBytes = original.writes[2];
+  const proof = JSON.parse(startupBytes);
+  assert.equal(retainedStartup.contentSha256, hash(startupBytes));
+  assert.equal(proof.manifestSha256, f.originalRecipient.manifestSha256);
+  assert.equal(proof.qualificationPassed, false);
+  assert.deepEqual(proof.identities["pebble.exe"], { pid: startup.ca.pid, createdFileTime: startup.ca.createdFileTime,
+    imageSha256: startup.ca.imageSha256 });
 });
 
 test("ACME continuation refuses replay, alternate authority, changed AGE or runtime, and incomplete transport", async () => {

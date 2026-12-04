@@ -13,7 +13,7 @@ const { openStoreCaLocalRecoveryProducer } = require("../infra/certops-adcs/stor
 const { createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention } =
   require("../infra/certops-adcs/store-calibration-retention.cjs");
 const { readNamedStorePhaseEvidence } = require("../tests/e2e/helpers/certops-adcs-store-phase-evidence");
-const { observeStoreControlledCaAction, openRetainedStoreCaRecoveryProof, readOriginalStoreCaRecoveryIdentity,
+const { observeStoreControlledCaAction, openRetainedStoreCaRecoveryProof, openRetainedStoreCaPendingProof, readOriginalStoreCaRecoveryIdentity,
   readRetainedStoreCaRecoveryExport } =
   require("../tests/e2e/helpers/certops-adcs-store-controlled-ca");
 
@@ -177,6 +177,8 @@ async function beforeExportReview(run) {
 
 async function localExportProducerFixture(run, edit = {}) {
   const calls = [];
+  const phases = run.phases ?? ["before", "after"];
+  let index = 0;
   const life = new AbortController();
   const holds = new AbortController();
   const { baselineSha256, publicKey, auditBinding } = run.options;
@@ -194,15 +196,17 @@ async function localExportProducerFixture(run, edit = {}) {
     },
     async executeFile(command, args, options) {
       options.signal.throwIfAborted();
-      const phase = args[args.indexOf("-Phase") + 1];
+      const phase = phases[index];
       const cut = run.data[phase];
+      assert.equal(args[args.indexOf("-Phase") + 1], cut.phase);
       assert.equal(command, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
       assert.deepEqual(args.slice(0, 3), ["-NoProfile", "-NonInteractive", "-File"]);
       assert.equal(args.at(-1), "-OutputUtf8");
       assert.equal(args[args.indexOf("-ManifestSha256") + 1], campaign.manifestSha256);
       assert.equal(args[args.indexOf("-ExpectedCaVmId") + 1], campaign.caVmId);
-      assert.equal(args[args.indexOf("-AfterRecordId") + 1], phase === "before" ? "0" : run.data.before.audit.throughRecordId);
+      assert.equal(args[args.indexOf("-AfterRecordId") + 1], index === 0 ? "0" : run.data[phases[index - 1]].audit.throughRecordId);
       assert.equal(options.maxBuffer, 400 << 10);
+      index++;
       calls.push(phase);
       run.setTime(cut.observedUnixMs + 1);
       return { stdout: Buffer.from(JSON.stringify(cut)), stderr: Buffer.alloc(0) };
@@ -498,6 +502,75 @@ test("recovery proof joins the signed source exports to two reread references on
     assert.deepEqual(retained.bytes, Buffer.from(JSON.stringify(run.data[phase])));
     assert.equal(typeof retained.envelope.signatureBase64, "string");
     assert.deepEqual(Object.keys(reference), ["receiptId", "contentSha256"]);
+  }
+});
+
+async function retainedPendingJoinFixture(t, modifyReadback) {
+  const run = exportReviewFixture();
+  run.phases = ["before", "after-restart", "after"];
+  run.data.before.rows = [inherited, pending];
+  run.data["after-restart"] = snapshot("after", [pending], [{ recordId: "41", eventId: 4688 }]);
+  run.data.after.startedUnixMs = 130000;
+  run.data.after.observedUnixMs = 130200;
+  Object.assign(run.data.after.audit, { afterRecordId: "41", throughRecordId: "42", records: [auditRequest(42, 4887)] });
+  run.options.expected = { requestId: expected.requestId, csrSha256: expected.csrSha256, spkiSha256: expected.spkiSha256 };
+  const local = await localExportProducerFixture(run, { scenario: "approve-pending" });
+  const custody = await fixtureRetention(t, modifyReadback);
+  const join = openRetainedStoreCaPendingProof({ ...run.options,
+    captureOriginal: (challenge, options) => local.producer.capture(challenge, options), nativeRetention: custody.options });
+  return { run, local, custody, join, async capture(phase) {
+    run.setTime(run.data[phase].startedUnixMs - 1);
+    return join.capture(phase);
+  } };
+}
+
+test("pending CA custody links the same request at dispositions 9, 9 and 20 through three original cuts", async t => {
+  const { local, custody, join, capture } = await retainedPendingJoinFixture(t);
+  const before = await capture("before");
+  assert.throws(() => join.complete({ certificateSha256: expected.certificateSha256 }), /Three original CA pending exports/);
+  await assert.rejects(join.capture("after"), /Unexpected CA recovery proof phase/);
+  const afterRestart = await capture("after-restart");
+  const after = await capture("after");
+  assert.deepEqual(join.complete({ certificateSha256: expected.certificateSha256 }), { requestId: expected.requestId, before, afterRestart, after });
+  assert.deepEqual(local.calls, ["hold", "before", "release", "hold", "after-restart", "release", "hold", "after", "release"]);
+  assert.deepEqual(custody.calls, ["write", "read", "write", "read", "write", "read"]);
+  const receipts = [];
+  for (const reference of [before, afterRestart, after]) {
+    const framed = await fs.readFile(custody.files.get(reference.receiptId));
+    assert.equal(sha256(framed), reference.contentSha256);
+    const cut = readRetainedStoreCaRecoveryExport(framed);
+    receipts.push(JSON.parse(Buffer.from(cut.envelope.receiptBase64, "base64")));
+  }
+  assert.deepEqual(receipts.map(value => value.scenario), ["approve-pending", "approve-pending", "approve-pending"]);
+  assert.deepEqual(receipts.map(value => value.previousExportSha256), [null, receipts[0].contentSha256, receipts[1].contentSha256]);
+});
+
+test("pending CA proof rejects a replacement, cursor gap, early issuance, and altered retained middle cut", async t => {
+  for (const mutation of [
+    cut => { cut.rows[1] = { ...pending, requestId: 3 }; },
+    cut => { cut.audit.afterRecordId = "39"; cut.audit.records.unshift({ recordId: "40", eventId: 4688 }); },
+    cut => { cut.rows[1] = owned; cut.audit.records[0] = auditRequest(41, 4887); },
+  ]) {
+    const { run, custody, capture } = await retainedPendingJoinFixture(t);
+    mutation(run.data["after-restart"]);
+    await capture("before");
+    await assert.rejects(capture("after-restart"), /could not be verified and retained/);
+    assert.deepEqual(custody.calls, ["write", "read"]);
+  }
+  const { capture, join } = await retainedPendingJoinFixture(t, (bytes, index) =>
+    index === 2 ? Buffer.concat([bytes, Buffer.from(" ")]) : bytes);
+  await capture("before");
+  await assert.rejects(capture("after-restart"), /could not be verified and retained/);
+  await assert.rejects(join.capture("after"));
+});
+
+test("the CA-only pending verdict still requires the independently observed installed leaf and exact request population", async t => {
+  for (const newRequest of [true, false]) {
+    const { run, join, capture } = await retainedPendingJoinFixture(t);
+    if (newRequest) run.data.after.rows.push({ ...inherited, requestId: 3 });
+    for (const phase of run.phases) await capture(phase);
+    const certificateSha256 = newRequest ? expected.certificateSha256 : "8".repeat(64);
+    assert.throws(() => join.complete({ certificateSha256 }), /did not verify the original pending request/);
   }
 });
 

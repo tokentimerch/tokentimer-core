@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const { execFile } = require("node:child_process");
-const { createHash, createPublicKey, X509Certificate } = require("node:crypto");
+const { createHash, createPublicKey, KeyObject, X509Certificate } = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { promisify } = require("node:util");
@@ -11,9 +11,10 @@ const {
   readStoreControlledCaBaseline,
   validateStoreControlledCaCampaign,
   verifyStoreControlledCaEvidence,
+  verifyStoreControlledCaPendingSequence,
 } = require("../../../infra/certops-adcs/store-controlled-ca-evidence.cjs");
 const { retainCaExportBytes } = require("./certops-adcs-store-ca-exports");
-const { openStoreCaRecoveryExportVerifier } = require("../../../infra/certops-adcs/store-controlled-ca-export-review.cjs");
+const { openStoreCaRecoveryExportVerifier, storeCaExportPhases } = require("../../../infra/certops-adcs/store-controlled-ca-export-review.cjs");
 const { extractSpkiFromCsr, pemToDer } = require("../../../packages/agent/src/issuers/der-extensions");
 
 const runFile = promisify(execFile);
@@ -169,26 +170,45 @@ function readOriginalStoreCaRecoveryIdentity({ fault, enrollment, observedReques
   return Object.freeze({ requestId: Number(requestId), csrSha256: sha256(csrDer), spkiSha256, certificateSha256 });
 }
 
-function openRetainedStoreCaRecoveryProof({ captureOriginal, nativeRetention, scenario = "recover-issued", ...review }) {
+function openRetainedStoreCaRecoveryProof({ scenario = "recover-issued", ...options }) {
+  assert.ok(scenario === "recover-issued" || scenario === "proof-only", "Expected an issued product CA export scenario");
+  return openRetainedStoreCaProof({ ...options, scenario });
+}
+
+function openRetainedStoreCaPendingProof(options) {
+  return openRetainedStoreCaProof({ ...options, scenario: "approve-pending" });
+}
+
+function openRetainedStoreCaProof({ captureOriginal, nativeRetention, scenario, ...review }) {
   assert.equal(typeof captureOriginal, "function");
   assert.equal(typeof nativeRetention?.retention?.writeAndFlush, "function");
   assert.equal(typeof nativeRetention?.retention?.readBack, "function");
   nativeRetention = Object.freeze({ ...nativeRetention });
   const campaign = Object.freeze({ ...review.campaign });
-  assert.ok(scenario === "recover-issued" || scenario === "proof-only", "Expected an issued product CA export scenario");
   validateStoreControlledCaCampaign(campaign, scenario);
+  const pendingApproval = scenario === "approve-pending";
+  const sourceScenario = pendingApproval ? scenario : "recover-issued";
+  const phases = storeCaExportPhases(sourceScenario);
+  if (pendingApproval) {
+    const supplied = nativeRetention.publicKey;
+    const custodyKey = supplied instanceof KeyObject ? supplied : createPublicKey(supplied);
+    assert.ok(custodyKey.type === "public" && custodyKey.asymmetricKeyType === "ed25519");
+    assert.equal(sha256(custodyKey.export({ type: "spki", format: "der" })), nativeRetention.storeId,
+      "Original pending export custody key differs");
+    assert.notEqual(nativeRetention.storeId, review.signerSpkiSha256, "CA source and custody must be independent");
+  }
   const expected = Object.freeze({ ...review.expected });
   const stop = new AbortController();
   const signal = AbortSignal.any([review.signal, stop.signal]);
-  const verifier = openStoreCaRecoveryExportVerifier({ ...review, signal, campaign, expected });
+  const verifier = openStoreCaRecoveryExportVerifier({ ...review, signal, campaign, expected, scenario: sourceScenario });
   const captures = [];
   let busy = false;
 
   return Object.freeze({
     async capture(phase) {
       signal.throwIfAborted();
-      assert.ok(!busy && captures.length < 2, "The original CA capture is unavailable");
-      assert.equal(phase, captures.length === 0 ? "before" : "after", "Unexpected CA recovery proof phase");
+      assert.ok(!busy && captures.length < phases.length, "The original CA capture is unavailable");
+      assert.equal(phase, phases[captures.length], "Unexpected CA recovery proof phase");
       busy = true;
       try {
         const challenge = verifier.nextChallenge();
@@ -212,17 +232,30 @@ function openRetainedStoreCaRecoveryProof({ captureOriginal, nativeRetention, sc
     },
     complete(execution, { includeVerifiedTime = false } = {}) {
       signal.throwIfAborted();
-      assert.ok(!busy && captures.length === 2, "Two original CA recovery exports are required");
+      assert.ok(!busy && captures.length === phases.length, pendingApproval
+        ? "Three original CA pending exports are required" : "Two original CA recovery exports are required");
       assert.ok((review.now ?? Date.now)() < campaign.expiresUnixMs, "Original CA recovery lease elapsed");
-      const [before, after] = captures;
+      const [before, second, third] = captures;
       try {
-        assert.notEqual(before.reference.receiptId, after.reference.receiptId, "Distinct CA recovery export references required");
+        assert.equal(new Set(captures.map(capture => capture.reference.receiptId)).size, captures.length,
+          "Distinct CA recovery export references required");
+        if (pendingApproval) {
+          // The product caller supplies the installed leaf from the independently
+          // inspected Store, after checking its original signed job and claim.
+          assert.ok(expected.certificateSha256 === undefined || expected.certificateSha256 === execution.certificateSha256);
+          const requestId = verifyStoreControlledCaPendingSequence({ campaign,
+            expected: { ...expected, certificateSha256: execution.certificateSha256 }, before: before.bytes,
+            afterRestart: second.bytes, after: third.bytes });
+          return Object.freeze({ requestId, before: before.reference, afterRestart: second.reference, after: third.reference });
+        }
+        const after = second;
         const observed = verifyStoreControlledCaEvidence({ campaign, scenario, expected, execution,
           before: before.bytes, after: after.bytes });
         return Object.freeze({ requestId: observed.requestId, before: before.reference, after: after.reference,
           ...(includeVerifiedTime && { afterObservedUnixMs: after.observedUnixMs }) });
       } catch {
-        throw new Error("The two retained CA exports did not verify the original issued recovery");
+        throw new Error(pendingApproval ? "The retained CA exports did not verify the original pending request"
+          : "The two retained CA exports did not verify the original issued recovery");
       } finally {
         captures.length = 0;
         stop.abort();
@@ -232,4 +265,4 @@ function openRetainedStoreCaRecoveryProof({ captureOriginal, nativeRetention, sc
 }
 
 module.exports = { observeStoreControlledCaAction, openRetainedStoreCaRecoveryProof, readOriginalStoreCaRecoveryIdentity,
-  readRetainedStoreCaRecoveryExport };
+  openRetainedStoreCaPendingProof, readRetainedStoreCaRecoveryExport };

@@ -4,23 +4,34 @@ const assert = require("node:assert/strict");
 const { createHash, randomBytes } = require("node:crypto");
 const { beforeAbort, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
-const { readStoreControlledCaIssuedCut, validateStoreControlledCaCampaign } = require("./store-controlled-ca-evidence.cjs");
+const { readStoreControlledCaIssuedCut, readStoreControlledCaPendingCut, validateStoreControlledCaCampaign } =
+  require("./store-controlled-ca-evidence.cjs");
 
 const SCHEMA = "certops-adcs-store-ca-recovery-export-v1";
 const HASH = /^[a-f0-9]{64}$/;
 const CA_LIFETIME = /^[a-f0-9]{32}$/;
 const FILE_TIME = /^[1-9][0-9]{0,18}$/;
 const CHALLENGE_MS = 60000;
+const ISSUED_PHASES = Object.freeze(["before", "after"]);
+const PENDING_PHASES = Object.freeze(["before", "after-restart", "after"]);
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 const wire = value => Buffer.from(JSON.stringify(value));
 
+function storeCaExportPhases(scenario) {
+  assert.ok(scenario === "recover-issued" || scenario === "approve-pending", "Unexpected original CA export scenario");
+  return scenario === "approve-pending" ? PENDING_PHASES : ISSUED_PHASES;
+}
+
 function openSession({ binding, campaign, auditBinding, baselineSha256, publicKey, signerSpkiSha256, expected, signal,
-  now = Date.now }) {
+  now = Date.now, scenario = "recover-issued" }) {
   binding = normalizeBinding(binding);
   campaign = Object.freeze({ ...campaign });
   auditBinding = Object.freeze({ ...auditBinding });
   expected = Object.freeze({ ...expected });
-  validateStoreControlledCaCampaign(campaign, "recover-issued");
+  const phases = storeCaExportPhases(scenario);
+  const pendingApproval = scenario === "approve-pending";
+  const readCut = pendingApproval ? readStoreControlledCaPendingCut : readStoreControlledCaIssuedCut;
+  validateStoreControlledCaCampaign(campaign, scenario);
   assert.equal(campaign.expiresUnixMs, binding.expiresUnixMs, "Expected the original CA export lease");
   assert.match(auditBinding.lifetimeId, CA_LIFETIME);
   assert.match(auditBinding.creationFileTime, FILE_TIME);
@@ -31,7 +42,8 @@ function openSession({ binding, campaign, auditBinding, baselineSha256, publicKe
   assert.equal(sha256(key.export({ type: "spki", format: "der" })), signerSpkiSha256, "Expected the approved CA role key");
   assert.ok(Number.isInteger(expected.requestId) && expected.requestId > 0 && expected.requestId <= 2147483647,
     "Expected the RequestId from the original product checkpoint");
-  for (const digest of [expected.csrSha256, expected.spkiSha256, expected.certificateSha256]) assert.match(digest, HASH);
+  for (const digest of [expected.csrSha256, expected.spkiSha256]) assert.match(digest, HASH);
+  if (!pendingApproval || expected.certificateSha256 !== undefined) assert.match(expected.certificateSha256, HASH);
   assert.ok(signal instanceof AbortSignal && typeof now === "function");
 
   function live() {
@@ -42,17 +54,21 @@ function openSession({ binding, campaign, auditBinding, baselineSha256, publicKe
     return current;
   }
 
+  function phaseAfter(previous) {
+    return previous ? phases[phases.indexOf(previous.phase) + 1] : phases[0];
+  }
+
   function claim(bytes, challenge, previous) {
     const current = live();
     assert.ok(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= (400 << 10), "Bounded CA recovery export required");
     assert.deepEqual(Object.keys(challenge).sort(), ["challenge", "issuedUnixMs", "phase"]);
-    const phase = previous ? "after" : "before";
+    const phase = phaseAfter(previous);
     assert.equal(challenge.phase, phase, "Unexpected CA recovery export phase");
     assert.match(challenge.challenge, HASH);
     assert.ok(Number.isSafeInteger(challenge.issuedUnixMs) && campaign.notBeforeUnixMs <= challenge.issuedUnixMs &&
       challenge.issuedUnixMs <= current && current - challenge.issuedUnixMs <= CHALLENGE_MS, "Expected a fresh CA recovery challenge");
     if (previous) assert.notEqual(challenge.challenge, previous.challenge, "CA recovery challenge was reused");
-    const cut = readStoreControlledCaIssuedCut({ raw: bytes, campaign, phase, expected });
+    const cut = readCut({ raw: bytes, campaign, phase, expected });
     assert.equal(cut.ca.pid, auditBinding.pid, "Original CertSvc PID changed");
     assert.equal(cut.ca.creationFileTime, auditBinding.creationFileTime, "Original CertSvc FILETIME changed");
     assert.ok(challenge.issuedUnixMs <= cut.startedUnixMs && cut.observedUnixMs <= current,
@@ -71,6 +87,7 @@ function openSession({ binding, campaign, auditBinding, baselineSha256, publicKe
       requestId: expected.requestId, contentSha256: sha256(bytes),
       logCreatedFileTime: cut.audit.logCreatedFileTime, throughRecordId: cut.audit.throughRecordId,
       previousExportSha256: previous?.contentSha256 ?? null,
+      ...(pendingApproval && { scenario }),
     };
   }
 
@@ -82,7 +99,7 @@ function openSession({ binding, campaign, auditBinding, baselineSha256, publicKe
   }
 
   live();
-  return { claim, live, verifyEnvelope };
+  return { claim, live, verifyEnvelope, phaseAfter };
 }
 
 // The owning CA role supplies its existing signer and the raw output of the
@@ -117,12 +134,12 @@ function openStoreCaRecoveryExportSigner({ signCut, ...options }) {
 }
 
 function openStoreCaRecoveryExportVerifier(options) {
-  const { claim, live, verifyEnvelope } = openSession(options);
+  const { claim, live, verifyEnvelope, phaseAfter } = openSession(options);
   let pending, previous, closed = false;
   return Object.freeze({
     nextChallenge() {
       assert.ok(!pending && !closed, "Expected one outstanding CA recovery challenge");
-      pending = Object.freeze({ phase: previous ? "after" : "before", challenge: randomBytes(32).toString("hex"), issuedUnixMs: live() });
+      pending = Object.freeze({ phase: phaseAfter(previous), challenge: randomBytes(32).toString("hex"), issuedUnixMs: live() });
       return pending;
     },
     verify({ bytes, envelope }) {
@@ -143,4 +160,4 @@ function openStoreCaRecoveryExportVerifier(options) {
   });
 }
 
-module.exports = { openStoreCaRecoveryExportSigner, openStoreCaRecoveryExportVerifier };
+module.exports = { openStoreCaRecoveryExportSigner, openStoreCaRecoveryExportVerifier, storeCaExportPhases };

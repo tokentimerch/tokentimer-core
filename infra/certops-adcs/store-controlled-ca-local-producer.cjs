@@ -6,8 +6,8 @@ const { addAbortListener } = require("node:events");
 const path = require("node:path");
 const { promisify } = require("node:util");
 const { beforeAbort } = require("./store-collector-checkpoint-relay.cjs");
-const { openStoreCaRecoveryExportSigner } = require("./store-controlled-ca-export-review.cjs");
-const { readStoreControlledCaIssuedCut } = require("./store-controlled-ca-evidence.cjs");
+const { openStoreCaRecoveryExportSigner, storeCaExportPhases } = require("./store-controlled-ca-export-review.cjs");
+const { readStoreControlledCaIssuedCut, readStoreControlledCaPendingCut } = require("./store-controlled-ca-evidence.cjs");
 const { holdStoreNativeReaderFiles } = require("./store-native-reader-process.cjs");
 
 const HASH = /^[a-f0-9]{64}$/;
@@ -18,7 +18,7 @@ const script = path.join(__dirname, "store-controlled-ca-snapshot.ps1");
 // In-process only. The owning CA role and trusted campaign supply these pins.
 // The raw exports stay private until the member authenticates and retains them.
 async function openStoreCaLocalRecoveryProducer({ reader, campaign, snapshotSha256, systemRoot = process.env.SystemRoot,
-  holdFiles = holdStoreNativeReaderFiles, executeFile = execute, signal, ...role }) {
+  holdFiles = holdStoreNativeReaderFiles, executeFile = execute, signal, scenario = "recover-issued", ...role }) {
   assert.match(snapshotSha256, HASH);
   assert.match(systemRoot, /^[a-z]:\\[^\r\n]+$/i);
   assert.equal(systemRoot, path.win32.normalize(systemRoot));
@@ -32,14 +32,17 @@ async function openStoreCaLocalRecoveryProducer({ reader, campaign, snapshotSha2
   lifetime.throwIfAborted();
   campaign = Object.freeze({ ...campaign });
   const expected = Object.freeze({ ...role.expected });
-  const signer = openStoreCaRecoveryExportSigner({ ...role, campaign, expected, signal: lifetime });
+  const phases = storeCaExportPhases(scenario);
+  const readCut = scenario === "approve-pending" ? readStoreControlledCaPendingCut : readStoreControlledCaIssuedCut;
+  const signer = openStoreCaRecoveryExportSigner({ ...role, campaign, expected, scenario, signal: lifetime });
   const command = path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  let phase = "before", cursor = "0", busy = false;
+  let index = 0, cursor = "0", busy = false;
 
   return Object.freeze({
     async capture(challenge, { signal: attempt } = {}) {
       const captureLifetime = attempt ? AbortSignal.any([lifetime, attempt]) : lifetime;
       captureLifetime.throwIfAborted();
+      const phase = phases[index];
       assert.ok(!busy && phase, "Original CA recovery capture is unavailable");
       assert.equal(challenge?.phase, phase, "Unexpected original CA capture phase");
       challenge = Object.freeze({ ...challenge });
@@ -59,17 +62,17 @@ async function openStoreCaLocalRecoveryProducer({ reader, campaign, snapshotSha2
         const remaining = campaign.expiresUnixMs - (role.now ?? Date.now)();
         assert.ok(remaining > 0, "Original CA export lease is inactive");
         const { stdout, stderr } = await executeFile(command, ["-NoProfile", "-NonInteractive", "-File", script,
-          "-Phase", phase, "-ManifestSha256", campaign.manifestSha256, "-ExpectedCaVmId", campaign.caVmId,
+          "-Phase", phase === "before" ? "before" : "after", "-ManifestSha256", campaign.manifestSha256, "-ExpectedCaVmId", campaign.caVmId,
           "-Subject", campaign.subject, "-ExpiresUnixMs", String(campaign.expiresUnixMs), "-AfterRecordId", cursor, "-OutputUtf8"],
         { encoding: "buffer", windowsHide: true, maxBuffer: MAX_EXPORT_BYTES, timeout: Math.min(35000, remaining), signal: active });
         active.throwIfAborted();
         assert.ok(Buffer.isBuffer(stdout) && stdout.length > 0 && stdout.length <= MAX_EXPORT_BYTES && stderr?.length === 0);
         const bytes = Buffer.from(stdout);
-        const cut = readStoreControlledCaIssuedCut({ raw: bytes, campaign, phase, expected });
+        const cut = readCut({ raw: bytes, campaign, phase, expected });
         const envelope = await beforeAbort(active, () => signer.sign({ bytes, challenge }));
         active.throwIfAborted();
         cursor = cut.audit.throughRecordId;
-        phase = phase === "before" ? "after" : null;
+        index++;
         return { bytes, envelope };
       } catch {
         stop.abort();

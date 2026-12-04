@@ -51,18 +51,20 @@ function pebbleEnvironment(source, deterministicNonces) {
   assert.equal(typeof deterministicNonces, "boolean");
   return { ...source, PEBBLE_VA_NOSLEEP: "1", PEBBLE_AUTHZREUSE: "0", PEBBLE_VA_ALWAYS_VALID: "0", ...(deterministicNonces ? { PEBBLE_WFE_NONCEREJECT: "0" } : {}) };
 }
-async function withPebble(run, { deterministicNonces = false } = {}) {
+async function withPebble(run, { deterministicNonces = false, protectedWindowsStartup } = {}) {
   assert.equal(typeof run, "function");
   assert.equal(typeof deterministicNonces, "boolean");
+  const original = protectedWindowsStartup === undefined ? undefined :
+    await require("../infra/certops-adcs/store-acme-pebble-startup.cjs").prepareAcmePebbleStartup(protectedWindowsStartup);
   for (const port of [14000, 15000, 8053, 8055]) await portAvailable(port);
   await udpAvailable(8053);
   assert.equal(spawnSync("openssl", ["version"]).status, 0, "Missing OpenSSL prerequisite");
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "certops-pebble-"));
   const children = [];
   const lifetime = new AbortController();
-  const { signal } = lifetime;
+  let signal = original ? AbortSignal.any([lifetime.signal, original.signal]) : lifetime.signal;
   const eabRequired = process.env.CERTOPS_REAL_ACME_EAB === "required";
-  let primaryError;
+  let primaryError, held;
   try {
     const cert = path.join(directory, "localhost.pem"); const key = path.join(directory, "localhost.key");
     assert.equal(spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"], { stdio: "ignore" }).status, 0);
@@ -71,12 +73,22 @@ async function withPebble(run, { deterministicNonces = false } = {}) {
     const eabFile = path.join(directory, "eab-account.json");
     if (eabRequired) fs.writeFileSync(eabFile, JSON.stringify(eab), { mode: 0o600 });
     fs.writeFileSync(config, JSON.stringify({ pebble: { listenAddress: "127.0.0.1:14000", managementListenAddress: "127.0.0.1:15000", certificate: cert, privateKey: key, httpPort: 5002, tlsPort: 5001, ocspResponderURL: "", externalAccountBindingRequired: eabRequired, ...(eabRequired ? { externalAccountMACKeys: { [eab.eabKid]: eab.eabHmacKey } } : {}), profiles: { default: { description: "Qualification short-lived certificate", validityPeriod: 518400 } } } }), { mode: 0o600 });
-    children.push(spawn("pebble-challtestsrv", ["-management", "127.0.0.1:8055", "-dns01", "127.0.0.1:8053", "-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", "", "-defaultIPv6", ""], { stdio: "ignore" }));
-    children.push(spawn("pebble", ["-config", config, "-strict", "-dnsserver", "127.0.0.1:8053"], { stdio: "ignore", env: pebbleEnvironment(process.env, deterministicNonces) }));
-    for (const [index, child] of children.entries()) {
-      const name = index === 0 ? "Pebble DNS-01 challenge server" : "Pebble CA";
+    function launch(command, args, options, name) {
+      original?.assertHeld();
+      const child = spawn(command, args, options);
+      children.push(child);
       child.on("error", () => lifetime.abort(new Error("Owned " + name + " process failed")));
       child.once("exit", () => lifetime.abort(new Error("Owned " + name + " process exited")));
+      return child;
+    }
+    const challenge = launch(original?.challengeImage ?? "pebble-challtestsrv",
+      ["-management", "127.0.0.1:8055", "-dns01", "127.0.0.1:8053", "-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", "", "-defaultIPv6", ""],
+      { stdio: "ignore" }, "Pebble DNS-01 challenge server");
+    const ca = launch(original?.caImage ?? "pebble", ["-config", config, "-strict", "-dnsserver", "127.0.0.1:8053"],
+      { stdio: "ignore", env: pebbleEnvironment(process.env, deterministicNonces) }, "Pebble CA");
+    if (original) {
+      held = await original.hold({ caPid: ca.pid, challengePid: challenge.pid, childLifetime: signal });
+      signal = held.signal;
     }
     await ready("https://127.0.0.1:14000/dir", fs.readFileSync(cert), signal);
     const actualDirectory = await new Promise((resolve, reject) => {
@@ -101,9 +113,13 @@ async function withPebble(run, { deterministicNonces = false } = {}) {
     });
     assert.equal(new (require("node:crypto").X509Certificate)(issuerRoot).ca, true);
     const rootPath = path.join(directory, "issuer-root.pem"); fs.writeFileSync(rootPath, issuerRoot);
-    // Consumers may bind their observations to both owned process lifetimes.
+    const startupReceipt = held && await held.verifyBeforeCallback();
+    // Consumers bind to the original child lifetimes and, on Windows, the readback actors.
     signal.throwIfAborted();
-    return await run({ CERTOPS_PEBBLE_DIRECTORY: "https://127.0.0.1:14000/dir", CERTOPS_PEBBLE_DNS_API: "http://127.0.0.1:8055", CERTOPS_PEBBLE_DNS_RESOLVER: "127.0.0.1:8053", CERTOPS_PEBBLE_ISSUER_ROOT: rootPath, CERTOPS_PEBBLE_HTTPS_CERT: cert, ...(eabRequired ? { CERTOPS_PEBBLE_EAB_FILE: eabFile } : {}) }, signal);
+    const fixture = { CERTOPS_PEBBLE_DIRECTORY: "https://127.0.0.1:14000/dir", CERTOPS_PEBBLE_DNS_API: "http://127.0.0.1:8055", CERTOPS_PEBBLE_DNS_RESOLVER: "127.0.0.1:8053", CERTOPS_PEBBLE_ISSUER_ROOT: rootPath, CERTOPS_PEBBLE_HTTPS_CERT: cert, ...(eabRequired ? { CERTOPS_PEBBLE_EAB_FILE: eabFile } : {}) };
+    const result = held ? await run(fixture, signal, Object.freeze({ startupReceipt })) : await run(fixture, signal);
+    if (held) signal.throwIfAborted();
+    return result;
   } catch(error) { primaryError=error;throw error; } finally {
     lifetime.abort(new Error("Owned Pebble fixture scope ended"));
     const exited=child=>child.exitCode !== null || child.signalCode !== null;
@@ -120,6 +136,7 @@ async function withPebble(run, { deterministicNonces = false } = {}) {
       assert.ok(exited(child),"Owned Pebble fixture process remains alive");
     }));
     const errors=stopped.filter(result=>result.status === "rejected").map(result=>result.reason);
+    try{await held?.release();}catch(error){errors.push(error);}
     try{fs.rmSync(directory,{recursive:true,force:true});}catch(error){errors.push(error);}
     if(errors.length)throw new AggregateError([...(primaryError?[primaryError]:[]),...errors],"Owned Pebble fixture or journey cleanup failed");
   }
