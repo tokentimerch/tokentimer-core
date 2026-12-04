@@ -30,7 +30,7 @@ concurrency:
 
 env:
   PILOT_SIGNING_ROUTE: ${{ inputs.signing_route }}
-  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || '8c3d67c11d145e80e6bf3de423acc79a2766c088' }}
+  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || 'da11f446a1df11e8ce7903f5041f056120bce6b7' }}
   PILOT_VERSION: '0.21.0-rc.2'
   # Each source/profile pair is fixed by the reviewed workflow commit.
   PILOT_QUALIFICATION_PROFILE: ${{ inputs.signing_route == 'product-adcs-proof-only' && 'adcs-proof-only' || inputs.signing_route == 'product-acme-store' && 'acme-store' || 'adcs-iis' }}
@@ -47,7 +47,7 @@ jobs:
       github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha &&
       ((inputs.signing_route == 'calibration' && inputs.reviewed_source_sha == '40a91d891bd0453b1dd2a26971f5a2039cb24940') ||
       ((inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis' || inputs.signing_route == 'product-acme-store') &&
-      inputs.reviewed_source_sha == '8c3d67c11d145e80e6bf3de423acc79a2766c088'))
+      inputs.reviewed_source_sha == 'da11f446a1df11e8ce7903f5041f056120bce6b7'))
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -195,7 +195,7 @@ jobs:
       github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha &&
       ((inputs.signing_route == 'calibration' && inputs.reviewed_source_sha == '40a91d891bd0453b1dd2a26971f5a2039cb24940') ||
       ((inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis' || inputs.signing_route == 'product-acme-store') &&
-      inputs.reviewed_source_sha == '8c3d67c11d145e80e6bf3de423acc79a2766c088'))
+      inputs.reviewed_source_sha == 'da11f446a1df11e8ce7903f5041f056120bce6b7'))
     needs: build
     environment: windows-agent-signing
     permissions:
