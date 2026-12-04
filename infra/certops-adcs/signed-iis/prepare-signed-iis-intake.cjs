@@ -6,19 +6,30 @@ const { requireApprovedDestination } = require("./run-signed-iis-private-send.cj
 const { prepareSignedIisPrivateMemberHandoff, verifySignedIisWriterAbsence } = require("./verify-signed-iis-member-handoff.cjs");
 
 const SHA = /^[a-f0-9]{64}$/;
+const ID = /^[1-9][0-9]{0,15}$/;
+const LEASE_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}\+00:00$/;
 const HASH_LIMIT = 8192;
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const wire = value => Buffer.from(JSON.stringify(value));
 const matchId = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
 
-function readRecord(record, scope) {
+function readRecord(record, scope, field = "scope") {
   assert.match(record.sha256, SHA);
   const bytes = record.bytes;
   assert.ok(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= HASH_LIMIT && sha(bytes) === record.sha256,
     "Exact approved IIS intake record required");
   const document = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-  assert.ok(document.scope === scope && wire(document).equals(bytes), "Unexpected IIS intake record");
+  assert.ok(document?.[field] === scope && wire(document).equals(bytes), "Unexpected IIS intake record");
   return document;
+}
+
+function verifySignedIisMediaFiles(files, version) {
+  assert.match(version, /^0\.21\.0(?:-rc\.[1-9][0-9]{0,3})?$/);
+  const stem = "tokentimer-agent-" + version + "-windows-amd64";
+  assert.deepEqual(Object.keys(files).sort(), [stem + ".tgz", stem + ".inventory.json", stem + ".inventory.json.p7",
+    stem + ".cdx.json", "launcher-policy.json", "tokentimer-agent-launcher.exe", "package-receipt.json", "launcher-receipt.json"].sort());
+  for (const pin of Object.values(files)) assert.match(pin, SHA);
+  return stem;
 }
 
 function joinSignedIisIntake({ originRecord, subscriptionId, descriptorSha256, recipientSha256, custodyReceiptSha256,
@@ -88,12 +99,8 @@ function joinSignedIisIntake({ originRecord, subscriptionId, descriptorSha256, r
     grant.directRoleCount === 1 && grant.inheritedRoleCount === 0 && Date.parse(reader.createdAt) <= Date.parse(grant.verifiedUtc) &&
     Date.parse(grant.verifiedUtc) <= Date.parse(absent.utc), "Original IIS member Reader grant was not verified before the Writer closure");
   assert.match(grant.memberPrincipalSha256, SHA);
-  assert.match(approvedSeal.version, /^0\.21\.0(?:-rc\.[1-9][0-9]{0,3})?$/);
   assert.equal(approvedSeal.version, media.standardIisVersion);
-  const stem = "tokentimer-agent-" + approvedSeal.version + "-windows-amd64";
-  assert.deepEqual(Object.keys(approvedSeal.files).sort(), [stem + ".tgz", stem + ".inventory.json", stem + ".inventory.json.p7",
-    stem + ".cdx.json", "launcher-policy.json", "tokentimer-agent-launcher.exe", "package-receipt.json", "launcher-receipt.json"].sort());
-  for (const hash of Object.values(approvedSeal.files)) assert.match(hash, SHA);
+  const stem = verifySignedIisMediaFiles(approvedSeal.files, approvedSeal.version);
   assert.ok(approvedSeal.files[stem + ".tgz"] === media.archiveSha256 && approvedSeal.files["tokentimer-agent-launcher.exe"] === media.launcherSha256 &&
     approvedSeal.files["launcher-policy.json"] === media.policySha256, "The eight admitted IIS media files differ");
   const withStagedReadback = hasStagedReadback && acceptanceRuntimeSha256 !== undefined;
@@ -141,4 +148,71 @@ async function prepareSignedIisMemberIntake({ handoff, ...inputs }, readers, clo
   return joinSignedIisIntake({ ...inputs, originRecord: origin, subscriptionId: handoff.subscriptionId,
     descriptorSha256, recipientSha256, custodyReceiptSha256, custodyReceipt, media, observerCollector, memberMachineSidSha256 }, clock());
 }
-module.exports = { joinSignedIisIntake, prepareSignedIisMemberIntake };
+
+// The protected worker obtains the record digests from the reviewed receiver,
+// its intake plan and the managed Run Command result. This check supplies only
+// the member side of CA admission. It does not open the endpoint.
+function verifySignedIisIntakeForCa({ manifestRecord, originRecord, intakePlan, memberIntake }, now = Date.now()) {
+  const manifest = readRecord(manifestRecord, "certops-adcs-signed-iis-transfer-v1", "schema");
+  const origin = readRecord(originRecord, "signed-iis-receiver-bootstrap-readback-v1");
+  const plan = readRecord(intakePlan, "signed-iis-private-intake-plan-v1");
+  const receipt = readRecord(memberIntake, "signed-iis-member-intake-readback-v1");
+  const { preparation, media, observerCollector } = manifest;
+  assert.ok(origin.reviewer === "tokentimerch" && ID.test(origin.runId) && origin.attempt === "1" &&
+    ID.test(origin.prepareRunId) && ID.test(origin.prepareAttempt) &&
+    origin.manifestSha256 === manifestRecord.sha256 && origin.workflowCommit === manifest.workflowCommit &&
+    origin.prepareWorkflowCommit === preparation.workflowCommit && origin.originReceiptSha256 === preparation.receiptSha256 &&
+    origin.memberVmIdSha256 === preparation.memberVmIdSha256 && origin.expiresAt === preparation.expiresAt &&
+    origin.custodyReceiptSha256 === media.custodyReceiptSha256 && origin.mediaSourceCommit === media.sourceCommit,
+  "The original signed IIS preparation and receiver must match their approved manifest");
+  for (const pin of [origin.memberVmIdSha256, origin.caVmIdSha256, origin.resourceGroupSha256, preparation.memberMachineSidSha256,
+    plan.acceptanceRuntimeSha256, plan.ciphertextSha256, media.archiveSha256, media.launcherSha256, media.policySha256]) assert.match(pin, SHA);
+  assert.ok(plan.manifestSha256 === manifestRecord.sha256 && plan.receiverReadbackSha256 === originRecord.sha256 &&
+    plan.receiverRunId === origin.runId && plan.receiverAttempt === origin.attempt && plan.receiverWorkflowCommit === origin.workflowCommit &&
+    plan.prepareWorkflowCommit === origin.prepareWorkflowCommit && plan.expiresAt === origin.expiresAt &&
+    plan.resourceGroupSha256 === origin.resourceGroupSha256 && sha(plan.resourceGroupId) === origin.resourceGroupSha256 &&
+    plan.memberVmIdSha256 === origin.memberVmIdSha256 && plan.memberMachineSidSha256 === preparation.memberMachineSidSha256 &&
+    plan.custodyReceiptSha256 === media.custodyReceiptSha256 && plan.version === media.standardIisVersion,
+  "The IIS intake does not belong to the original member and receiver");
+  const created = Date.parse(plan.leaseCreatedAt);
+  const expiry = Date.parse(plan.expiresAt);
+  assert.ok(LEASE_UTC.test(plan.leaseCreatedAt) && LEASE_UTC.test(plan.expiresAt) &&
+    Number.isSafeInteger(now) && created <= now && now < expiry && [4, 8].includes((expiry - created) / 3600000),
+  "The original IIS member lease is inactive");
+  assert.ok(observerCollector?.scope === "signed-iis-observer-collector-media-v1" && observerCollector.nativeAdmission === false &&
+    SHA.test(observerCollector.binarySha256) && observerCollector.archiveSha256 === media.archiveSha256 &&
+    observerCollector.mediaSourceCommit === media.sourceCommit && plan.observerCollectorSha256 === sha(wire(observerCollector)) &&
+    plan.observerCollectorPeSha256 === observerCollector.binarySha256 && plan.observerCollectorExpiresAt === observerCollector.expiresAt &&
+    now < Date.parse(observerCollector.expiresAt), "The member readback must reference the original live IIS collector");
+  assert.ok(receipt.status === "passed" && receipt.qualificationPassed === false && receipt.mediaVerified === true &&
+    receipt.cleanupVerified === true && receipt.serviceAbsentBefore === true && receipt.serviceAbsentAfter === true &&
+    receipt.planSha256 === intakePlan.sha256 && receipt.manifestSha256 === manifestRecord.sha256 &&
+    receipt.receiverRunId === origin.runId && receipt.ciphertextSha256 === plan.ciphertextSha256 &&
+    receipt.memberMachineSidSha256 === preparation.memberMachineSidSha256 &&
+    receipt.acceptanceRuntimeSha256 === plan.acceptanceRuntimeSha256 && !Object.hasOwn(receipt, "failurePhase"),
+  "Original completed IIS intake and cleanup readback required");
+
+  assert.match(receipt.liveStagedReadbackBase64, /^[A-Za-z0-9+/=]{4,1800}$/);
+  const stagedBytes = Buffer.from(receipt.liveStagedReadbackBase64, "base64");
+  assert.equal(stagedBytes.toString("base64"), receipt.liveStagedReadbackBase64);
+  const staged = readRecord({ bytes: stagedBytes, sha256: receipt.liveStagedReadbackSha256 },
+    "signed-iis-live-intake-staged-readback-v1");
+  const stem = verifySignedIisMediaFiles(plan.files, plan.version);
+  assert.match(staged.installedFilesSha256, SHA);
+  assert.match(staged.inventorySha256, SHA);
+  assert.ok(plan.files?.[stem + ".tgz"] === media.archiveSha256 && plan.files["tokentimer-agent-launcher.exe"] === media.launcherSha256 &&
+    plan.files["launcher-policy.json"] === media.policySha256, "The original signed IIS media differs");
+  assert.deepEqual(staged, { scope: "signed-iis-live-intake-staged-readback-v1", planSha256: intakePlan.sha256,
+    manifestSha256: manifestRecord.sha256, memberVmIdSha256: preparation.memberVmIdSha256, packageSha256: media.archiveSha256,
+    inventorySha256: plan.files[stem + ".inventory.json"], installedFilesSha256: staged.installedFilesSha256,
+    observerCollectorSha256: plan.observerCollectorSha256, observerCollectorPeSha256: plan.observerCollectorPeSha256,
+    qualificationPassed: false }, "The staged IIS readback does not match the original signed media and collector");
+  return Object.freeze({ manifestSha256: manifestRecord.sha256, receiverReadbackSha256: originRecord.sha256,
+    intakePlanSha256: intakePlan.sha256, memberIntakeSha256: memberIntake.sha256, liveStagedReadbackSha256: receipt.liveStagedReadbackSha256,
+    memberVmIdSha256: origin.memberVmIdSha256, memberMachineSidSha256: preparation.memberMachineSidSha256,
+    caVmIdSha256: origin.caVmIdSha256, prepareRunId: origin.prepareRunId, prepareAttempt: origin.prepareAttempt,
+    packageSha256: staged.packageSha256, observerCollectorPeSha256: staged.observerCollectorPeSha256,
+    expiresAt: origin.expiresAt, qualificationPassed: false });
+}
+
+module.exports = { joinSignedIisIntake, prepareSignedIisMemberIntake, verifySignedIisIntakeForCa };
