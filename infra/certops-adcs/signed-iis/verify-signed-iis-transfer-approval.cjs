@@ -42,6 +42,7 @@ function buildSignedIisTransferManifest({ provenance, workflowCommit }) {
       artifactId: origin.artifactId,
       receiptSha256: origin.receiptSha256,
       memberVmIdSha256: origin.memberVmIdSha256,
+      ...(origin.memberMachineSidSha256 === undefined ? {} : { memberMachineSidSha256: origin.memberMachineSidSha256 }),
       expiresAt: origin.expiresAt,
     },
     media: {

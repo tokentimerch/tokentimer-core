@@ -29,7 +29,7 @@ function Read-CertOpsIisOriginReceipt {
     [Parameter(Mandatory)][pscustomobject]$Result,
     [Parameter(Mandatory)][string]$Marker,
     [Parameter(Mandatory)][System.Collections.IDictionary]$Expected,
-    [Parameter(Mandatory)][string]$AdditionalField,
+    [Parameter(Mandatory)][string[]]$AdditionalField,
     [Parameter(Mandatory)][DateTimeOffset]$Created,
     [Parameter(Mandatory)][DateTimeOffset]$Expires
   )
@@ -63,7 +63,7 @@ function Read-CertOpsIisOriginReceipt {
     $document = [Text.Json.JsonDocument]::Parse($json)
   } catch { throw 'IIS origin receipt bytes could not be verified' }
 
-  $schema = @($Expected.Keys) + @('observedAt',$AdditionalField)
+  $schema = @($Expected.Keys) + @('observedAt') + $AdditionalField
   $receipt = [ordered]@{}
   try {
     if ([string]$document.RootElement.ValueKind -cne 'Object') { throw 'Unexpected IIS origin receipt schema' }
@@ -144,21 +144,28 @@ function Invoke-CertOpsSignedIisOrigin {
   $caResult = Invoke-CertOpsVmRunCommand @arm -Machine domain-ca -Script $caScript `
     -Parameters ($common + "CaVmId=$($CaVmId.ToString('D'))") -TimeoutSeconds (Get-CertOpsIisOriginTimeout $expires)
   $ca = Read-CertOpsIisOriginReceipt -Result $caResult -Marker CERTOPS_SIGNED_IIS_CA_ORIGIN -Expected $caExpected `
-    -AdditionalField rootCaCertificateSha256 -Created $created -Expires $expires
+    -AdditionalField @('rootCaCertificateSha256','memberMachineSidSha256') -Created $created -Expires $expires
   $rootSha = $ca.proof.rootCaCertificateSha256
   if ($rootSha -isnot [string] -or $rootSha -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid original IIS root CA digest' }
+
+  $memberMachineSidSha256 = $ca.proof.memberMachineSidSha256
+  if ($memberMachineSidSha256 -isnot [string] -or $memberMachineSidSha256 -cnotmatch '^[a-f0-9]{64}$') {
+    throw 'Invalid original IIS member AD account digest'
+  }
 
   $memberExpected = $shared + @{
     scope = 'signed-iis-member-origin-readback'
     memberVmIdSha256 = Get-CertOpsIisOriginSha256 ([Text.Encoding]::ASCII.GetBytes($MemberVmId.ToString('D')))
     observedRootCaCertificateSha256 = $rootSha
+    memberMachineSidSha256 = $memberMachineSidSha256
     localSystem = $true
     ownedDomain = $true
     webServerInstalled = $true
     agentServiceAbsent = $true
   }
   $memberResult = Invoke-CertOpsVmRunCommand @arm -Machine windows-agent -Script $memberScript `
-    -Parameters ($common + @("MemberVmId=$($MemberVmId.ToString('D'))","RootCaCertificateSha256=$rootSha")) `
+    -Parameters ($common + @("MemberVmId=$($MemberVmId.ToString('D'))","RootCaCertificateSha256=$rootSha",
+      "MemberMachineSidSha256=$memberMachineSidSha256")) `
     -TimeoutSeconds (Get-CertOpsIisOriginTimeout $expires)
   $member = Read-CertOpsIisOriginReceipt -Result $memberResult -Marker CERTOPS_SIGNED_IIS_ORIGIN -Expected $memberExpected `
     -AdditionalField windowsBuild -Created $created -Expires $expires

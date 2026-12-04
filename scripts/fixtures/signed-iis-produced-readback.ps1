@@ -34,6 +34,7 @@ $createdAt = $lease.ToString('o')
 $expiresAt = $lease.AddHours(4).ToString('o')
 $location = 'swedencentral'
 $rootSha = 'b' * 64
+$memberAccountSha = 'd' * 64
 $tags = @{purpose='certops-adcs-qualification';createdAt=$createdAt;expiresAt=$expiresAt;candidateSha=$env:GITHUB_SHA}
 $armGroup = @{id=$groupId;name=$group;location=$location;properties=@{provisioningState='Succeeded'};tags=$tags}
 
@@ -50,6 +51,8 @@ function Read-SignedIisActiveCaThumbprint { 'A' * 40 }
 function Read-SignedIisPublicCaCertificate($Thumbprint) { ,([byte[]](1,2,3)) }
 function Get-SignedIisPublicCaFingerprint($Der,$Thumbprint) { $rootSha }
 function Read-SignedIisRootCaSha256 { $rootSha }
+function Read-SignedIisCaMemberSidSha256 { $memberAccountSha }
+function Read-SignedIisMemberMachineSidSha256 { $memberAccountSha }
 function Read-SignedIisWindowsBuild { '20348' }
 function Get-CertOpsIisJanitorWorkflow { @{id='99'} }
 function Invoke-RestMethod($Uri, $Headers, $TimeoutSec, $MaximumRedirection) {
@@ -128,6 +131,7 @@ try {
     prepareSha=$env:GITHUB_SHA;runId=$env:GITHUB_RUN_ID;attempt=$env:GITHUB_RUN_ATTEMPT
     handoff=$handoff;workflowRef=$env:GITHUB_WORKFLOW_REF;subscriptionId=$env:AZURE_SUBSCRIPTION_ID
     provisionClientId=$provisionClient
+    memberMachineSidSha256=$memberAccountSha
     janitorProofBase64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($env:IIS_JANITOR_PROOF))
     arm=@{
       group=$armGroup

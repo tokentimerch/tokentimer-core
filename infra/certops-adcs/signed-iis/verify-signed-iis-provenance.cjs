@@ -112,16 +112,20 @@ function verifyOrigin(archiveBytes, expected, read, now) {
   const ca = guestReceipt(caReceiptBase64, caReceiptSha256);
   const { rootCaCertificateSha256 } = ca;
   assert.match(rootCaCertificateSha256, DIGEST);
-  assert.deepEqual(ca, { scope: "signed-iis-ca-origin-readback", ...shared,
+  const { memberMachineSidSha256 } = ca;
+  const hasMemberAccountBinding = Object.hasOwn(ca, "memberMachineSidSha256");
+  if (hasMemberAccountBinding) assert.match(memberMachineSidSha256, DIGEST);
+  const memberAccountBinding = hasMemberAccountBinding ? { memberMachineSidSha256 } : {};
+  assert.deepEqual(ca, { scope: "signed-iis-ca-origin-readback", ...shared, ...memberAccountBinding,
     caVmIdSha256, certSvcState: "Running", rootCaCertificateSha256, observedAt: ca.observedAt });
   const member = guestReceipt(memberReceiptBase64, memberReceiptSha256);
   assert.match(member.windowsBuild, /^\d{5}$/);
-  assert.deepEqual(member, { scope: "signed-iis-member-origin-readback", ...shared, memberVmIdSha256,
+  assert.deepEqual(member, { scope: "signed-iis-member-origin-readback", ...shared, ...memberAccountBinding, memberVmIdSha256,
     observedRootCaCertificateSha256: rootCaCertificateSha256, localSystem: true, ownedDomain: true,
     webServerInstalled: true, agentServiceAbsent: true, windowsBuild: member.windowsBuild, observedAt: member.observedAt });
   assert.ok([utc(ca.observedAt), utc(member.observedAt)].every(observed => start <= observed && observed <= now),
     "IIS origin observations are outside the lease");
-  return { receiptSha256, artifactId, memberVmIdSha256, caVmIdSha256, rootCaCertificateSha256, expiresAt };
+  return { receiptSha256, artifactId, memberVmIdSha256, caVmIdSha256, rootCaCertificateSha256, expiresAt, ...memberAccountBinding };
 }
 
 // Expected values come from independently reviewed inputs. The preparation

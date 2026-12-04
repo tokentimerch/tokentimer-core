@@ -26,6 +26,7 @@ $env:GITHUB_RUN_ATTEMPT = $inputOrigin.PrepareAttempt
 $env:AZURE_SUBSCRIPTION_ID = $inputOrigin.SubscriptionId.ToString('D')
 $groupId = "/subscriptions/$env:AZURE_SUBSCRIPTION_ID/resourceGroups/$($inputOrigin.ResourceGroup)"
 $rootDigest = 'b' * 64
+$memberAccountDigest = 'd' * 64
 $readerFiles = @{
   'domain-ca' = 'Read-SignedIisCaOrigin.ps1'
   'windows-agent' = 'Read-SignedIisMemberOrigin.ps1'
@@ -46,6 +47,7 @@ function Initialize-ArmFixture {
     leaseCreatedAt = $inputOrigin.LeaseCreatedAt
     leaseExpiresAt = $inputOrigin.LeaseExpiresAt
     observedAt = $now.ToString('o')
+    memberMachineSidSha256 = $memberAccountDigest
   }
   $script:receipts = @{
     'domain-ca' = $shared + @{
@@ -120,8 +122,8 @@ function Invoke-CertOpsArmRequest {
     if ($name -ceq 'domain-ca' -and ($bindings.Count -ne 7 -or $bindings.CaVmId -cne $inputOrigin.CaVmId.ToString('D'))) {
       throw 'The CA did not receive its original VM identity'
     }
-    if ($name -ceq 'windows-agent' -and ($bindings.Count -ne 8 -or $bindings.MemberVmId -cne $inputOrigin.MemberVmId.ToString('D') -or
-        $bindings.RootCaCertificateSha256 -cne $rootDigest)) { throw 'The member did not receive the validated CA pin' }
+    if ($name -ceq 'windows-agent' -and ($bindings.Count -ne 9 -or $bindings.MemberVmId -cne $inputOrigin.MemberVmId.ToString('D') -or
+        $bindings.RootCaCertificateSha256 -cne $rootDigest -or $bindings.MemberMachineSidSha256 -cne $memberAccountDigest)) { throw 'The member did not receive the validated CA pin' }
     if ($script:immediateNonterminal) {
       $value = @{status='Running';value=@(@{message=(New-GuestMessage $name)})} | ConvertTo-Json -Depth 5 -Compress
       return [pscustomobject]@{StatusCode=200;Headers=@{};Content=$value}
@@ -164,6 +166,7 @@ Initialize-ArmFixture
 $joined = Invoke-CertOpsSignedIisOrigin @inputOrigin
 if (($script:posts -join ',') -cne 'domain-ca,windows-agent' -or ($script:results -join ',') -cne 'domain-ca,windows-agent' -or
     $joined.caReceipt.rootCaCertificateSha256 -cne $rootDigest -or $joined.memberReceipt.observedRootCaCertificateSha256 -cne $rootDigest -or
+    $joined.caReceipt.memberMachineSidSha256 -cne $memberAccountDigest -or $joined.memberReceipt.memberMachineSidSha256 -cne $memberAccountDigest -or
     [Convert]::ToBase64String($joined.caReceiptBytes) -cne [Convert]::ToBase64String($script:receiptBytes['domain-ca']) -or
     [Convert]::ToBase64String($joined.memberReceiptBytes) -cne [Convert]::ToBase64String($script:receiptBytes['windows-agent']) -or
     $joined.caReceiptSha256 -cne (Test-Digest $script:receiptBytes['domain-ca']) -or
@@ -181,6 +184,9 @@ Assert-OriginRefused $inputOrigin 'Invalid original IIS root CA digest' 'domain-
 Initialize-ArmFixture
 $script:receipts['windows-agent'].memberVmIdSha256 = Test-Digest ([Text.Encoding]::ASCII.GetBytes('10000000-0000-4000-8000-000000000004'))
 Assert-OriginRefused $inputOrigin 'IIS origin receipt differs from the provisioner binding for memberVmIdSha256' 'domain-ca,windows-agent'
+Initialize-ArmFixture
+$script:receipts['windows-agent'].memberMachineSidSha256 = 'e' * 64
+Assert-OriginRefused $inputOrigin 'IIS origin receipt differs from the provisioner binding for memberMachineSidSha256' 'domain-ca,windows-agent'
 Initialize-ArmFixture
 $script:receipts['windows-agent'].observedRootCaCertificateSha256 = 'c' * 64
 Assert-OriginRefused $inputOrigin 'IIS origin receipt differs from the provisioner binding for observedRootCaCertificateSha256' 'domain-ca,windows-agent'
@@ -206,4 +212,4 @@ Initialize-ArmFixture
 $invalidIdentity = $inputOrigin.Clone()
 $invalidIdentity.CaVmId = [guid]::Empty
 Assert-OriginRefused $invalidIdentity 'Expected the original protected IIS provisioner and its two immutable VM IDs' ''
-Write-Output 'IIS origin caller: terminal CA/member receipts and 12 fail-closed cases'
+Write-Output 'IIS origin caller: terminal CA/member receipts and 13 fail-closed cases'

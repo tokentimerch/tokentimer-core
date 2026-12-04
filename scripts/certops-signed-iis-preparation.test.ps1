@@ -157,7 +157,9 @@ function Invoke-CertOpsVmRunCommand {
     throw 'Unexpected original IIS reader or lease'
   }
   $rootCa = 'c' * 64
+  $memberSidSha256 = 'a' * 64
   $common = @{
+    memberMachineSidSha256 = $memberSidSha256
     prepareRunId = $env:GITHUB_RUN_ID; prepareAttempt = $env:GITHUB_RUN_ATTEMPT; candidateSha = $candidateSha
     resourceGroupSha256 = Get-CertOpsIisTextSha256 $groupId
     leaseCreatedAt = $createdAt.ToString('o'); leaseExpiresAt = $expiresAt; observedAt = [DateTimeOffset]::UtcNow.AddSeconds(-1).ToString('o')
@@ -171,7 +173,8 @@ function Invoke-CertOpsVmRunCommand {
     }
     if ($script:includeCaNativeRole) { $receipt.nativeAdmission = $true }
   } else {
-    if ("MemberVmId=$memberId" -cnotin $Parameters -or "RootCaCertificateSha256=$rootCa" -cnotin $Parameters) {
+    if ("MemberVmId=$memberId" -cnotin $Parameters -or "RootCaCertificateSha256=$rootCa" -cnotin $Parameters -or
+        "MemberMachineSidSha256=$memberSidSha256" -cnotin $Parameters) {
       throw 'Member readback did not pin the original CA root and member'
     }
     $receipt = $common + @{

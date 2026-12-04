@@ -41,6 +41,9 @@ $rootFixture = New-PublicCertificateFixture $true
 $substitution = New-PublicCertificateFixture $true
 $notCa = New-PublicCertificateFixture $false
 if ($rootFixture.thumb -ceq $substitution.thumb) { throw 'Expected two distinct same-subject fixture certificates' }
+$domainSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-21-16384-32768-65536')
+$memberSid = [Security.Principal.SecurityIdentifier]::new($domainSid.Value + '-1002')
+$memberSidSha256 = Get-SignedIisCaSha256 ([Text.Encoding]::ASCII.GetBytes($memberSid.Value))
 $configuration = 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration'
 
 function Reset-CaFixture {
@@ -61,6 +64,7 @@ function Reset-CaFixture {
   $script:active = 'TTQualificationRoot'
   $script:hashes = @($rootFixture.thumb)
   $script:storedDer = $rootFixture.der
+  $script:adComputer = [pscustomobject]@{ Enabled = $true; DNSHostName = 'tt-agent.lab.certops.test'; SamAccountName = 'TT-AGENT$'; SID = $memberSid }
   $script:storeReads = 0
   $script:metadataReads = 0
   $script:afterRead = {}
@@ -76,6 +80,21 @@ function Invoke-RestMethod {
       -not $UseBasicParsing -or -not $script:metadata.ContainsKey($field)) { throw 'Unexpected IMDS read' }
   $script:metadataReads++
   if ($field -ceq 'tagsList') { ,$script:metadata[$field] } else { $script:metadata[$field] }
+}
+function Import-Module {
+  [CmdletBinding()]param([string]$Name)
+  if ($Name -cne 'ActiveDirectory') { throw 'Unexpected AD module' }
+}
+function Get-ADDomain {
+  [CmdletBinding()]param([string]$Server)
+  if ($Server -cne 'tt-ca.lab.certops.test') { throw 'Unexpected AD server' }
+  [pscustomobject]@{ DNSRoot = 'lab.certops.test'; DomainSID = $domainSid }
+}
+function Get-ADComputer {
+  [CmdletBinding()]param([string]$Identity,[string]$Server,[string[]]$Properties)
+  if ($Identity -cne 'TT-AGENT' -or $Server -cne 'tt-ca.lab.certops.test' -or
+      ($Properties -join ',') -cne 'DNSHostName,Enabled') { throw 'Unexpected AD account query' }
+  $script:adComputer
 }
 function Get-SignedIisCaLocalSid { $script:sid }
 function Get-CimInstance([string]$ClassName) {
@@ -114,14 +133,21 @@ $rawGroupId = '/subscriptions/' + $inputOrigin.SubscriptionId.ToString('D') + '/
 if ($proof.scope -cne 'signed-iis-ca-origin-readback' -or $proof.prepareRunId -cne '200' -or $proof.prepareAttempt -cne '1' -or
     $proof.candidateSha -cne $inputOrigin.CandidateSha -or $proof.leaseCreatedAt -cne $inputOrigin.LeaseCreatedAt -or
     $proof.leaseExpiresAt -cne $inputOrigin.LeaseExpiresAt -or $proof.certSvcState -cne 'Running' -or
-    $proof.rootCaCertificateSha256 -cne $expectedDigest -or
+    $proof.rootCaCertificateSha256 -cne $expectedDigest -or $proof.memberMachineSidSha256 -cne $memberSidSha256 -or
     $proof.resourceGroupSha256 -cne (Get-SignedIisCaSha256 ([Text.Encoding]::UTF8.GetBytes($rawGroupId))) -or
     $proof.caVmIdSha256 -cne (Get-SignedIisCaSha256 ([Text.Encoding]::ASCII.GetBytes($inputOrigin.CaVmId.ToString('D')))) -or
     $script:metadataReads -ne 10 -or $script:storeReads -ne 1) { throw 'Unexpected CA origin receipt scope' }
 $json = $proof | ConvertTo-Json -Compress
 if ($json.Contains($inputOrigin.SubscriptionId.ToString('D')) -or $json.Contains($inputOrigin.CaVmId.ToString('D')) -or
-    $json.Contains('tt-certops-200-1') -or $json.Contains($rootFixture.thumb) -or
+    $json.Contains('tt-certops-200-1') -or $json.Contains($rootFixture.thumb) -or $json.Contains($memberSid.Value) -or
     $json.Contains([Convert]::ToBase64String($rootFixture.der))) { throw 'CA origin receipt exposed raw identifiers or DER' }
+
+Reset-CaFixture
+$script:adComputer.Enabled = $false
+Assert-CaOriginRefused $inputOrigin 'Original IIS enabled member AD account differs' 1
+Reset-CaFixture
+$script:adComputer.SID = [Security.Principal.SecurityIdentifier]::new('S-1-5-21-1-2-3-1002')
+Assert-CaOriginRefused $inputOrigin 'Original IIS enabled member AD account differs' 1
 
 Reset-CaFixture
 $expired = $inputOrigin.Clone()
@@ -168,4 +194,4 @@ Reset-CaFixture
 $script:hashes = @($notCa.thumb)
 $script:storedDer = $notCa.der
 Assert-CaOriginRefused $inputOrigin 'IIS root CA certificate is inactive or lacks CA authority' 1
-Write-Output 'IIS CA origin fixture: public DER digest and 16 fail-closed cases'
+Write-Output 'IIS CA origin fixture: public DER and AD account digests and 18 fail-closed cases'

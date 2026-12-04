@@ -12,7 +12,8 @@ param(
   [Parameter(Mandatory)][guid]$MemberVmId,
   [Parameter(Mandatory)][string]$LeaseCreatedAt,
   [Parameter(Mandatory)][string]$LeaseExpiresAt,
-  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$', Options='None')][string]$RootCaCertificateSha256
+  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$', Options='None')][string]$RootCaCertificateSha256,
+  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$', Options='None')][string]$MemberMachineSidSha256
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -123,6 +124,16 @@ function Read-SignedIisWindowsBuild {
   [string]$os.BuildNumber
 }
 
+function Read-SignedIisMemberMachineSidSha256 {
+  if ($env:COMPUTERNAME -ine 'tt-agent') { throw 'Original IIS member computer name differs' }
+  $account = [Security.Principal.NTAccount]::new('TTQUAL','TT-AGENT$')
+  $sid = $account.Translate([Security.Principal.SecurityIdentifier])
+  if (!$sid.IsAccountSid() -or $sid.Value -cnotmatch '^S-1-5-21-(?:[0-9]+-){3}[0-9]+$') {
+    throw 'Original IIS member AD account SID is unavailable'
+  }
+  Get-SignedIisSha256 ([Text.Encoding]::ASCII.GetBytes($sid.Value))
+}
+
 function Read-SignedIisMemberOrigin([System.Collections.IDictionary]$Expected) {
   $created = Read-SignedIisLeaseTime $Expected.LeaseCreatedAt
   $expires = Read-SignedIisLeaseTime $Expected.LeaseExpiresAt
@@ -133,6 +144,8 @@ function Read-SignedIisMemberOrigin([System.Collections.IDictionary]$Expected) {
   $group = 'tt-certops-' + $Expected.PrepareRunId + '-' + $Expected.PrepareAttempt
   Assert-SignedIisOriginalVm $Expected $group
   $windowsBuild = Read-SignedIisWindowsBuild
+  $memberMachineSidSha256 = Read-SignedIisMemberMachineSidSha256
+  if ($memberMachineSidSha256 -cne $Expected.MemberMachineSidSha256) { throw 'IIS member AD account differs from the original CA readback' }
   $caDigest = Read-SignedIisRootCaSha256
   if ($caDigest -cne $Expected.RootCaCertificateSha256) { throw 'IIS member root CA differs from the independently pinned certificate' }
 
@@ -140,6 +153,7 @@ function Read-SignedIisMemberOrigin([System.Collections.IDictionary]$Expected) {
   if ((Read-SignedIisWindowsBuild) -cne $windowsBuild) {
     throw 'Windows build differs after the IIS origin readback'
   }
+  if ((Read-SignedIisMemberMachineSidSha256) -cne $memberMachineSidSha256) { throw 'IIS member AD account changed during readback' }
   $observed = Assert-SignedIisLease $created $expires
   $groupId = '/subscriptions/' + $Expected.SubscriptionId.ToString('D') + '/resourceGroups/' + $group
   [ordered]@{
@@ -158,6 +172,7 @@ function Read-SignedIisMemberOrigin([System.Collections.IDictionary]$Expected) {
     webServerInstalled = $true
     agentServiceAbsent = $true
     observedRootCaCertificateSha256 = $caDigest
+    memberMachineSidSha256 = $memberMachineSidSha256
   }
 }
 

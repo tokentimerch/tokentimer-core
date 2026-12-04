@@ -114,6 +114,7 @@ test("receiver accepts the real preparation writer's ZIP and binds its origin be
   const verified = buildSignedIisTransferManifest({ workflowCommit,
     provenance: { expectedOrigin: { ...prepared, repoId }, expectedMedia, custodyReceipt, originArchive: archive, read } });
   assert.equal(verified.document.preparation.receiptSha256, receiptSha);
+  assert.equal(verified.document.preparation.memberMachineSidSha256, produced.memberMachineSidSha256);
   assert.equal(verified.document.media.sourceCommit, product.expectedMedia.expectedSource);
   assert.notEqual(verified.document.preparation.workflowCommit, verified.document.media.sourceCommit);
   assert.notEqual(verified.document.preparation.receiptSha256, verified.document.media.custodyReceiptSha256);
