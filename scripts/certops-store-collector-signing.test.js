@@ -8,10 +8,12 @@ const { join } = require("node:path");
 
 const yaml = createRequire(require.resolve("../node_modules/mocha/package.json"))("js-yaml");
 const workflow = yaml.load(readFileSync(join(__dirname, "../.github/workflows/windows-store-collector-signing.yml"), "utf8"));
+const COLLECTORS = "inputs.component == 'collector' || inputs.component == 'iisCollector'";
+const HELPERS = "inputs.component == 'scmController' || inputs.component == 'processWitness'";
 
 test("the Store collector signer is confined to the exact independently reviewed main commit", () => {
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
-  assert.deepEqual(workflow.on.workflow_dispatch.inputs.component.options, ["collector", "scmController", "processWitness"]);
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.component.options, ["collector", "iisCollector", "scmController", "processWitness"]);
   assert.equal(workflow.on.workflow_dispatch.inputs.component.default, "collector");
   assert.equal(workflow.concurrency.group, "windows-store-collector-signing-${{ github.sha }}-${{ inputs.component }}");
   assert.deepEqual(workflow.permissions, {});
@@ -33,10 +35,11 @@ test("the Store collector signer is confined to the exact independently reviewed
     for (const step of job.steps.filter(step => step.uses)) assert.match(step.uses, /^[\w-]+\/[\w-]+@[a-f0-9]{40}$/);
   }
   const compiled = build.steps.find(step => step.name?.startsWith("Build and check"));
-  assert.equal(compiled.if, "inputs.component == 'collector'");
+  assert.equal(compiled.if, COLLECTORS);
   assert.equal(compiled.env.STORE_UNSIGNED_SHA256, "${{ inputs.unsigned_sha256 }}");
   assert.match(compiled.run, /\.commit\.verification\.verified/);
-  assert.match(compiled.run, /go build .* -tags reviewedrecoveryexperiment -o \$file \.\/cmd\/store-installed-observer/);
+  assert.match(compiled.run, /\$tags = 'reviewedrecoveryexperiment'/);
+  assert.match(compiled.run, /go build -trimpath -buildvcs=false -ldflags=-buildid= -tags \$tags -o \$file \.\/cmd\/store-installed-observer/);
   assert.match(compiled.run, /Get-FileHash.*-cne \$env:STORE_UNSIGNED_SHA256/);
 });
 
@@ -45,7 +48,7 @@ test("the signed archive is independently reconstructed from the single approved
   const upload = job => job.steps.filter(step => step.uses?.startsWith("actions/upload-artifact@"));
   assert.equal(upload(build).length, 1);
   assert.equal(upload(build)[0].with.path,
-    "${{ inputs.component == 'collector' && format('{0}/store-collector.exe', runner.temp) || format('{0}/store-helper-unsigned/', runner.temp) }}");
+    "${{ (" + COLLECTORS + ") && format('{0}/store-collector.exe', runner.temp) || format('{0}/store-helper-unsigned/', runner.temp) }}");
   assert.equal(upload(sign).length, 1);
   assert.equal(upload(sign)[0].with.path, "${{ steps.bind.outputs.artifact-path }}");
   for (const [job, previous] of [[sign, "build"], [verify, "sign"]]) {
@@ -64,10 +67,10 @@ test("the signed archive is independently reconstructed from the single approved
   assert.equal(sign.steps[signing].with["file-digest"], "SHA256");
   assert.equal(sign.steps[signing].with["timestamp-digest"], "SHA256");
   assert.match(verify.steps[2].run, /verify-windows-store-collector\.ps1/);
-  assert.equal(verify.steps[2].if, "inputs.component == 'collector'");
+  assert.equal(verify.steps[2].if, COLLECTORS);
   assert.equal(upload(verify)[0].with.name, "certops-store-${{ inputs.component }}-signed-attempt-${{ github.run_attempt }}");
   assert.equal(upload(verify)[0].with.path, "${{ runner.temp }}/store-collector-verified/");
-  assert.equal(upload(verify)[0].with["retention-days"], "${{ inputs.component == 'collector' && 1 || 3 }}");
+  assert.equal(upload(verify)[0].with["retention-days"], "${{ (" + COLLECTORS + ") && 1 || 3 }}");
 });
 
 test("the helper branch retains the original unsigned build receipt through independent verification", () => {
@@ -79,7 +82,9 @@ test("the helper branch retains the original unsigned build receipt through inde
   assert.match(builder.run, /\.commit\.verification\.verified/);
   assert.match(workflow.env.REVIEWED_STORE_HELPER_SOURCE, /^[a-f0-9]{40}$/);
   const checkout = build.steps.find(step => step.with?.path === "reviewed-store-helper");
-  assert.equal(checkout.if, "inputs.component != 'collector'");
+  assert.equal(checkout.if, HELPERS);
+  assert.equal(builder.if, HELPERS);
+  assert.equal(independent.if, HELPERS);
   assert.equal(checkout.with.ref, "${{ env.REVIEWED_STORE_HELPER_SOURCE }}");
   assert.equal(checkout.with["persist-credentials"], false);
   assert.match(builder.run, /build-store-calibration-helper\.ps1 -Role \$env:STORE_COMPONENT -SourceCommit \$env:REVIEWED_STORE_HELPER_SOURCE/);
@@ -92,4 +97,32 @@ test("the helper branch retains the original unsigned build receipt through inde
   assert.equal(independent.env.STORE_SIGNED_PE, "${{ needs.sign.outputs.sha256 }}");
   assert.match(independent.run, /-UnsignedBuildSha256 \$env:STORE_UNSIGNED_BUILD/);
   assert.match(independent.run, /-PublisherLeafSha256 \$env:STORE_PUBLISHER/);
+});
+
+test("IIS signing requires the pinned variant and same-attempt producer and preserves a separate build receipt", () => {
+  const { build, sign, verify } = workflow.jobs;
+  const compiled = build.steps.find(step => step.id === "collector-build");
+  const binder = sign.steps.find(step => step.id === "bind");
+  const independent = verify.steps.find(step => step.name?.includes("exact Authenticode archive"));
+  assert.equal(workflow.env.REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256,
+    "eaf91bf7b03d62f56a9a817584ca26330af6b507e17454892c5eb55cedf75136");
+  assert.equal(workflow.env.REVIEWED_IIS_PRODUCT_SOURCE, "da11f446a1df11e8ce7903f5041f056120bce6b7");
+  assert.equal(workflow.env.REVIEWED_IIS_PRODUCT_ARCHIVE_SHA256,
+    "5d52206372b09e083c393471e481ec9d2c5c9fb1d4a81d2ae9573d68fdb4c964");
+  assert.match(compiled.run, /\$env:STORE_COMPONENT -ceq 'iisCollector'/);
+  assert.match(compiled.run, /\$env:STORE_UNSIGNED_SHA256 -cne \$env:REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256/);
+  assert.match(compiled.run, /\$tags = 'reviewedrecoveryexperiment,reviewediisobservation'/);
+  assert.match(compiled.run, /iis-build-attempt=\$env:GITHUB_RUN_ATTEMPT/);
+  assert.equal(build.outputs["iis-build-attempt"], "${{ steps.collector-build.outputs.iis-build-attempt }}");
+  assert.equal(binder.env.IIS_BUILD_ATTEMPT, "${{ needs.build.outputs.iis-build-attempt }}");
+  assert.match(binder.run, /\$env:IIS_BUILD_ATTEMPT -cne \$env:GITHUB_RUN_ATTEMPT/);
+  assert.match(binder.run, /\$env:STORE_UNSIGNED_SHA256 -cne \$env:REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256/);
+  assert.equal(sign.outputs["iis-build-attempt"], "${{ steps.bind.outputs.iis-build-attempt }}");
+  assert.equal(independent.env.IIS_BUILD_ATTEMPT, "${{ needs.sign.outputs.iis-build-attempt }}");
+  assert.match(independent.run, /\$env:IIS_BUILD_ATTEMPT -cne \$env:GITHUB_RUN_ATTEMPT/);
+  assert.match(independent.run, /verify-windows-store-collector\.ps1[\s\S]*if \(\$env:STORE_COMPONENT -ceq 'iisCollector'\)/);
+  assert.match(independent.run, /\$env:STORE_UNSIGNED_BUILD -cne \$env:REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256/);
+  assert.match(independent.run, /sourceCommit = \$env:GITHUB_SHA[\s\S]*productArchiveSha256 = \$env:REVIEWED_IIS_PRODUCT_ARCHIVE_SHA256/);
+  assert.match(independent.run, /signedPeSha256 = \$env:STORE_COLLECTOR_SHA256/);
+  assert.match(independent.run, /iis-collector-build\.json/);
 });
