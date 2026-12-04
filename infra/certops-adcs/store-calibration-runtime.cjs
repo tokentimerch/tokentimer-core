@@ -99,7 +99,11 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
   const resources = [];
   const launchers = openStoreCalibrationLaunchers({ binding, programPaths, assertProgramsHeld, signal: memberLifetime });
   const installationPort = openStoreCalibrationInstallationPort({ binding, launchInstallation: launchers.launchInstallation, signal: memberLifetime });
-  let closing;
+  let closing, selectedReaderDiagnostic, readerEndedDuringBind = false;
+  const reportEtwStep = step => {
+    if (step === "bind-loss-reader-ended") readerEndedDuringBind = true;
+    reportPhase("etw", null, step);
+  };
   function release() {
     return closing ??= (async () => {
       const failures = [];
@@ -150,7 +154,6 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
       resources.push(audit[source].release);
     }
 
-    const reportEtwStep = step => reportPhase("etw", null, step);
     reportEtwStep("role-config");
     const etw = role.etw;
     assert.match(etw.lifetimeId, ID);
@@ -182,6 +185,7 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
     reportPhase("ca-reader");
     await beforeAbort(memberLifetime, () => caReader.ready);
     const selectedReader = audit[lossSource];
+    selectedReaderDiagnostic = selectedReader.bindFailureDiagnostic;
     reportEtwStep("process-trace-ready");
     await beforeAbort(memberLifetime, () => etwActor.processTrace.ready);
     reportEtwStep("bind-loss");
@@ -208,6 +212,12 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
   } catch (error) {
     try { await release(); }
     catch (releaseError) { throw new AggregateError([error, releaseError], "Original Store runtime setup and cleanup failed"); }
+    finally {
+      if (readerEndedDuringBind) {
+        const step = selectedReaderDiagnostic?.();
+        if (step) reportEtwStep("bind-loss-reader-" + step);
+      }
+    }
     throw error;
   }
 }

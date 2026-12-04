@@ -92,7 +92,8 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   originalChildren.add(child);
 
   const fail = new AbortController();
-  const lease = AbortSignal.any([leaseSignal, AbortSignal.timeout(remaining)]);
+  const deadline = AbortSignal.timeout(remaining);
+  const lease = AbortSignal.any([leaseSignal, deadline]);
   const signal = AbortSignal.any([lease, fail.signal]);
   const closed = new Promise((resolve) => child.once("close", (code, kill) => resolve({ code, kill })));
   const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -108,6 +109,10 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   let lastAckWritten = 0;
   let captureStartupPeer = false;
   let startupStderr = Buffer.alloc(0);
+  let captureBindPeer = false;
+  let bindStderr = Buffer.alloc(0);
+  let firstBindFailure;
+  let writingRetentionAck = false;
   let lastRecordId = BigInt(floor);
   let current = floor;
   let calibrationClosed = false;
@@ -116,31 +121,46 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   let idle;
   let drained = false;
 
-  function stop(error) {
+  function stop(error, step) {
     if (fail.signal.aborted) return;
+    if (startupEstablished) firstBindFailure = step;
     fail.abort(error);
     if (child.exitCode === null && child.signalCode === null) child.kill();
   }
-  const revoked = addAbortListener(lease, () => stop(lease.reason));
+  const revoked = addAbortListener(lease, () =>
+    stop(lease.reason, deadline.aborted && lease.reason === deadline.reason ? "deadline" : "owner-ended"));
   const duringStartup = (step, error) => startupEstablished || idle ? error : startupFailure(step, error);
   function markStartupPeerFailure() {
     if (!signal.aborted && armed && !startupEstablished && !idle && receivedDeliveries === 0) captureStartupPeer = true;
   }
-  const childError = error => stop(duringStartup("startup-child-error", error));
+  function markBindPeerFailure() {
+    if (!signal.aborted && startupEstablished && !idle) captureBindPeer = true;
+  }
+  const childError = error => stop(duringStartup("startup-child-error", error), "broker-error");
+  const pipeError = error => stop(duringStartup("startup-child-error", error), "pipe-error");
   child.on("error", childError);
   child.once("exit", () => {
     if (drained) return;
     markStartupPeerFailure();
-    stop(duringStartup("startup-child-exit", new Error("Original Security child exited early")));
+    markBindPeerFailure();
+    stop(duringStartup("startup-child-exit", new Error("Original Security child exited early")), "broker-exit");
   });
-  child.stdin.on("error", childError);
-  child.stdout.on("error", childError);
-  child.stderr.on("error", childError);
+  child.stdin.on("error", error => {
+    if (writingRetentionAck) stop(duringStartup("startup-child-error", error), "ack-write");
+    else pipeError(error);
+  });
+  child.stdout.on("error", pipeError);
+  child.stderr.on("error", pipeError);
   child.stderr.on("data", (chunk) => {
     markStartupPeerFailure();
+    markBindPeerFailure();
     if (captureStartupPeer && startupStderr) {
       startupStderr = Buffer.isBuffer(chunk) && startupStderr.length + chunk.length <= MAX_STARTUP_DIAGNOSTIC
         ? Buffer.concat([startupStderr, chunk]) : undefined;
+    }
+    if (captureBindPeer && bindStderr) {
+      bindStderr = Buffer.isBuffer(chunk) && bindStderr.length + chunk.length <= MAX_STARTUP_DIAGNOSTIC
+        ? Buffer.concat([bindStderr, chunk]) : undefined;
     }
     let step = "startup-child-stderr";
     if (armed) {
@@ -148,18 +168,22 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
       else if (lastAckWritten < receivedDeliveries) step = "startup-child-stderr-delivery-pending";
       else step = "startup-child-stderr-ack-written";
     }
-    stop(duringStartup(step, new Error("Original Security child fault")));
+    const bindStep = lastAckWritten < receivedDeliveries ? "stderr-ack-pending" : "stderr-ack-written";
+    stop(duringStartup(step, new Error("Original Security child fault")), bindStep);
   });
   child.once("close", () => {
     revoked[Symbol.dispose]();
-    if (!drained) stop(duringStartup("startup-child-close", new Error("Original Security child closed early")));
+    if (!drained) stop(duringStartup("startup-child-close", new Error("Original Security child closed early")), "broker-close");
   });
 
   function send(kind, values = {}, onWritten) {
     signal.throwIfAborted();
+    const isAck = kind === "retained";
+    if (isAck) writingRetentionAck = true;
     child.stdin.write(JSON.stringify({ scope: SCOPE, kind, lifetimeId, ...values }) + "\n",
       (error) => {
-        if (error) stop(error);
+        if (isAck) writingRetentionAck = false;
+        if (error) stop(error, isAck ? "ack-write" : "command-write");
         else onWritten?.();
       });
   }
@@ -279,7 +303,8 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
         assert.equal(observed, lifetimeId);
         if (kind === "retain") {
           receivedDeliveries++;
-          void retain(payload).catch(error => stop(duringStartup("startup-framing", error)));
+          void retain(payload).catch(error => stop(duringStartup("startup-framing", error),
+            error instanceof StoreAuditRetentionError ? error.step : "protocol"));
           continue;
         }
         assert.equal(kind, expected?.kind, "Unexpected reply from original Security process");
@@ -289,7 +314,7 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
         if (kind === "drained") drained = true;
         request.resolve(result);
       }
-    } catch (error) { stop(duringStartup("startup-framing", error)); }
+    } catch (error) { stop(duringStartup("startup-framing", error), "protocol"); }
   });
 
   const ready = expect("armed", AbortSignal.any([signal, AbortSignal.timeout(10000)]), (ack) => {
@@ -435,9 +460,20 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
     return STARTUP_PEER_STEPS.get(line.replace(/\r?\n$/, ""));
   }
 
+  function bindFailureDiagnostic() {
+    // The protected caller reads this after its existing cleanup so an exact
+    // peer line can finish draining without delaying the original abort.
+    if (captureBindPeer && bindStderr) {
+      const line = bindStderr.toString("latin1");
+      const known = line.endsWith("\n") && STARTUP_PEER_STEPS.get(line.replace(/\r?\n$/, ""));
+      if (known) return known.slice("startup-".length);
+    }
+    return firstBindFailure;
+  }
+
   const reader = Object.freeze({ signal, lifetimeId, logIdentitySha256, startingBookmarkSha256, requireCurrentCursor, readApprovedProbe,
     ...(cng && { cngStartupNonce: startupNonce }) });
-  return Object.freeze({ reader, arm, closeAndPublishWindow, stopAndDrain, startupPeerDiagnostic });
+  return Object.freeze({ reader, arm, closeAndPublishWindow, stopAndDrain, startupPeerDiagnostic, bindFailureDiagnostic });
 }
 
 function openStoreSecurityObserverProcess(options) {
