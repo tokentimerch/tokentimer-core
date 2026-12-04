@@ -10,8 +10,9 @@ const { verifyStoreControlledCaEvidence } = require("../infra/certops-adcs/store
 const { openStoreCaRecoveryExportSigner, openStoreCaRecoveryExportVerifier } =
   require("../infra/certops-adcs/store-controlled-ca-export-review.cjs");
 const { openStoreCaLocalRecoveryProducer } = require("../infra/certops-adcs/store-controlled-ca-local-producer.cjs");
-const { createStoreCaProductExportCommand, openStoreCaProductExportCapture } =
+const { createStoreCaProductExportCommand, openOriginalCaProductExportCommand, openStoreCaProductExportCapture } =
   require("../infra/certops-adcs/store-controlled-ca-recovery-port.cjs");
+const { openStoreCaRoleWire } = require("../infra/certops-adcs/run-store-calibration-ca-role.cjs");
 const { createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention } =
   require("../infra/certops-adcs/store-calibration-retention.cjs");
 const { readNamedStorePhaseEvidence } = require("../tests/e2e/helpers/certops-adcs-store-phase-evidence");
@@ -177,14 +178,14 @@ async function beforeExportReview(run) {
   return { verifier, signer, challenge, bytes, envelope };
 }
 
-async function localExportProducerFixture(run, edit = {}) {
+async function localExportProducerFixture(run, edit = {}, open = openStoreCaLocalRecoveryProducer) {
   const calls = [];
   const phases = run.phases ?? ["before", "after"];
   let index = 0;
   const life = new AbortController();
   const holds = new AbortController();
   const { baselineSha256, publicKey, auditBinding } = run.options;
-  const producer = await openStoreCaLocalRecoveryProducer({ ...run.options, signCut: run.signCut,
+  const producer = await open({ ...run.options, signCut: run.signCut,
     snapshotSha256: sha256("reviewed local script"), systemRoot: "C:\\Windows", reader: {
       baselineSha256, key: publicKey, lifetimeId: auditBinding.lifetimeId, signal: life.signal, ready: Promise.resolve(),
     },
@@ -215,6 +216,46 @@ async function localExportProducerFixture(run, edit = {}) {
     }, ...edit });
   return { producer, calls, life };
 }
+
+async function issuedRoleFixture(run, editProduct = () => {}) {
+  const { producer: exchange, calls } = await localExportProducerFixture(run, {}, options => {
+    const { reader, binding, signCut, signal, auditBinding, signerSpkiSha256, campaign, expected, snapshotSha256 } = options;
+    const productRecovery = { scope: "certops-adcs-store-ca-product-export-port-v1",
+      manifestSha256: campaign.manifestSha256, campaign: { ...campaign }, expected: { ...expected }, snapshotSha256 };
+    editProduct(productRecovery);
+    return openStoreCaRoleWire({ config: { auditBinding, signerSpkiSha256, productRecovery }, reader, binding, signCut, signal,
+      openProduct: selected => openOriginalCaProductExportCommand({ ...options, ...selected }),
+    });
+  });
+  return { exchange, calls };
+}
+
+test("the stock CA role keeps its audit wire and refuses unadmitted product traffic", async () => {
+  const run = exportReviewFixture();
+  const challenge = "c".repeat(64);
+  const bytes = Buffer.from("private audit fixture");
+  const review = { receiptBase64: "fixture", signatureBase64: "fixture" };
+  const wire = await openStoreCaRoleWire({ config: {}, signal: run.options.signal, reader: {
+    async read(request) { assert.equal(request.challenge, challenge); return { bytes, review }; },
+    verifyEvidence(actual) { assert.deepEqual(actual, bytes); return true; },
+  }, openProduct: () => assert.fail("The stock role has no product selection") });
+  assert.deepEqual(JSON.parse(await wire(JSON.stringify({ source: "ca", challenge }))),
+    { type: "cut", challenge, evidenceBase64: bytes.toString("base64"), review });
+  await assert.rejects(wire('{"scope":"certops-adcs-store-ca-product-export-port-v1"}'), /was not admitted/);
+});
+
+test("the protected CA role refuses changed selection and RequestId supplied over the wire", async () => {
+  const run = exportReviewFixture();
+  await assert.rejects(issuedRoleFixture(run, product => { product.manifestSha256 = "0".repeat(64); }));
+  await assert.rejects(issuedRoleFixture(run, product => { product.expected.requestId = null; }), /original product checkpoint/);
+  await assert.rejects(issuedRoleFixture(run, product => { product.command = "fixture"; }));
+  const { exchange, calls } = await issuedRoleFixture(run);
+  const challenge = openStoreCaRecoveryExportVerifier(run.options).nextChallenge();
+  const capture = openStoreCaProductExportCapture({ ...run.options, lifetimeId: run.options.auditBinding.lifetimeId,
+    exchange(frame) { return exchange(JSON.stringify({ ...JSON.parse(frame), requestId: expected.requestId })); } });
+  await assert.rejects(capture(challenge, { signal: run.options.signal }), /could not be transferred/);
+  assert.deepEqual(calls, []);
+});
 
 test("the local CA producer holds the reviewed reader and signs its exact two outputs", async () => {
   const run = exportReviewFixture();
@@ -472,11 +513,13 @@ async function fixtureRetention(t, modifyReadback = bytes => bytes) {
 
 async function retainedRecoveryJoinFixture(t, modifyReadback) {
   const run = exportReviewFixture();
-  const local = await localExportProducerFixture(run);
+  const role = await issuedRoleFixture(run);
+  const captureOriginal = openStoreCaProductExportCapture({ ...run.options,
+    lifetimeId: run.options.auditBinding.lifetimeId, exchange: role.exchange });
   const custody = await fixtureRetention(t, modifyReadback);
   const join = openRetainedStoreCaRecoveryProof({ ...run.options,
-    captureOriginal: challenge => local.producer.capture(challenge), nativeRetention: custody.options });
-  return { run, custody, join };
+    captureOriginal, nativeRetention: custody.options });
+  return { run, custody, join, role, captureOriginal };
 }
 
 test("the named phase readback uses the stock retention write and reopen protocol", async t => {
@@ -489,14 +532,15 @@ test("the named phase readback uses the stock retention write and reopen protoco
   assert.deepEqual(calls, ["write", "read"]);
 });
 
-test("recovery proof joins the signed source exports to two reread references on the original lease", async t => {
-  const { run, custody, join } = await retainedRecoveryJoinFixture(t);
+test("recovery proof joins protected role exports to two signed rereads on the original lease", async t => {
+  const { run, custody, join, role } = await retainedRecoveryJoinFixture(t);
   const before = await join.capture("before");
   assert.throws(() => join.complete(run.data.execution), /Two original CA recovery exports/);
   run.setTime(run.data.after.startedUnixMs - 1);
   const after = await join.capture("after");
   assert.deepEqual(join.complete(run.data.execution), { requestId: expected.requestId, before, after });
   assert.deepEqual(custody.calls, ["write", "read", "write", "read"]);
+  assert.deepEqual(role.calls, ["hold", "before", "release", "hold", "after", "release"]);
   for (const [phase, reference] of [["before", before], ["after", after]]) {
     const frame = await fs.readFile(custody.files.get(reference.receiptId));
     assert.equal(sha256(frame), reference.contentSha256);
@@ -505,6 +549,18 @@ test("recovery proof joins the signed source exports to two reread references on
     assert.equal(typeof retained.envelope.signatureBase64, "string");
     assert.deepEqual(Object.keys(reference), ["receiptId", "contentSha256"]);
   }
+});
+
+test("proof-only uses the same admitted issued role and still requires both cuts", async t => {
+  const { run, custody, captureOriginal } = await retainedRecoveryJoinFixture(t);
+  const proof = openRetainedStoreCaRecoveryProof({ ...run.options, scenario: "proof-only", captureOriginal,
+    nativeRetention: custody.options });
+  await proof.capture("before");
+  assert.throws(() => proof.complete(run.data.execution), /Two original CA recovery exports/);
+  run.setTime(run.data.after.startedUnixMs - 1);
+  await proof.capture("after");
+  assert.equal(proof.complete(run.data.execution).requestId, expected.requestId);
+  assert.deepEqual(custody.calls, ["write", "read", "write", "read"]);
 });
 
 async function retainedPendingJoinFixture(t, modifyReadback) {
