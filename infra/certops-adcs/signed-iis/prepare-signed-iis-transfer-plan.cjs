@@ -4,6 +4,8 @@ const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const { planSignedIisBlobReceiver } = require("./plan-signed-iis-blob-receiver.cjs");
 const { planSignedIisPrivateSend } = require("./plan-signed-iis-private-send.cjs");
+const { planSignedIisMemberReader } = require("./plan-signed-iis-member-reader.cjs");
+const { buildSignedIisPrivateCallerInput } = require("./run-signed-iis-private-send.cjs");
 const { prepareSignedIisPrivateMemberHandoff } = require("./verify-signed-iis-member-handoff.cjs");
 const { readSignedIisCleanupProof } = require("./verify-signed-iis-provenance.cjs");
 
@@ -16,7 +18,7 @@ const record = value => {
 // The protected receiver approval authorizes its own completed job. The
 // deployment and sender arguments below require their own live authorization.
 // This entry consumes authenticated readbacks and has no mutation ports.
-async function prepareSignedIisTransferPlan({ handoff, reviewedToolkitSha256, preparationBytes, provisionClientId, resources, sender },
+async function prepareSignedIisTransferPlan({ handoff, reviewedToolkitSha256, preparationBytes, provisionClientId, resources, reader, sender },
   readers, clock = Date.now) {
   assert.match(reviewedToolkitSha256, /^[a-f0-9]{64}$/);
   assert.equal(handoff.toolkit.sha256, reviewedToolkitSha256, "The IIS toolkit differs from the independent review");
@@ -44,6 +46,12 @@ async function prepareSignedIisTransferPlan({ handoff, reviewedToolkitSha256, pr
   });
   const result = { scope: "signed-iis-private-transfer-review-inputs-v1", authority: "plan-only", deployment,
     templatePath: preview.template };
+  const { fileGuardSha256 } = JSON.parse(handoff.toolkit.bytes);
+  if (reader !== undefined) {
+    const { deployment, storage, container, endpoint, adapter } = reader.arm;
+    result.memberReader = planSignedIisMemberReader({ registration, resources, deployment, storage, container, endpoint, adapter },
+      reader.assignmentId, fileGuardSha256, clock());
+  }
   if (sender === undefined) return result;
 
   const { arm: { deployment: armDeployment, storage, container, endpoint, adapter }, sealed, ciphertext,
@@ -55,7 +63,11 @@ async function prepareSignedIisTransferPlan({ handoff, reviewedToolkitSha256, pr
   const seal = JSON.parse(sealed.bytes);
   assert.ok(seal.receiverArtifactId === handoff.receiver.artifactId && seal.descriptorSha256 === member.descriptorSha256 &&
     seal.recipientSha256 === member.recipientSha256, "The IIS ciphertext is not bound to this receiver artifact and verified member");
-  return { ...result, send };
+  if (sender.caller === undefined) return { ...result, send };
+  const { route, memberReaderAssignmentId } = sender.caller;
+  const caller = buildSignedIisPrivateCallerInput({ approvedPlan: send, registration, sealed, reviewedSender, probe,
+    route, fileGuardSha256, memberReaderAssignmentId });
+  return { ...result, send, caller };
 }
 
 module.exports = { prepareSignedIisTransferPlan };

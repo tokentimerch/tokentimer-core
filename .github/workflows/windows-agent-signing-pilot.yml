@@ -20,6 +20,7 @@ on:
           - calibration
           - product-adcs-proof-only
           - product-adcs-iis
+          - product-acme-store
 
 permissions: {}
 
@@ -29,10 +30,11 @@ concurrency:
 
 env:
   PILOT_SIGNING_ROUTE: ${{ inputs.signing_route }}
-  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || '8c3d67c11d145e80e6bf3de423acc79a2766c088' }}
+  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || 'da11f446a1df11e8ce7903f5041f056120bce6b7' }}
   PILOT_VERSION: '0.21.0-rc.2'
-  # All three source/profile pairs are fixed by the reviewed workflow commit.
-  PILOT_QUALIFICATION_PROFILE: ${{ inputs.signing_route == 'product-adcs-proof-only' && 'adcs-proof-only' || 'adcs-iis' }}
+  # Each source/profile pair is fixed by the reviewed workflow commit.
+  PILOT_QUALIFICATION_PROFILE: ${{ inputs.signing_route == 'product-adcs-proof-only' && 'adcs-proof-only' || inputs.signing_route == 'product-acme-store' && 'acme-store' || 'adcs-iis' }}
+  PILOT_ACME_STORE_CAPABILITIES_SHA256: 'eb38f7e468647683886bd4e3b4dd1fe60e2b80231545760b6a0bcb24f5a947e0'
   PILOT_NODE_VERSION: '24.22.3'
   PILOT_GO_VERSION: '1.26.11'
   PILOT_NODE_ZIP_HASH: 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f'
@@ -44,8 +46,8 @@ jobs:
     if: >-
       github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha &&
       ((inputs.signing_route == 'calibration' && inputs.reviewed_source_sha == '40a91d891bd0453b1dd2a26971f5a2039cb24940') ||
-      ((inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis') &&
-      inputs.reviewed_source_sha == '8c3d67c11d145e80e6bf3de423acc79a2766c088'))
+      ((inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis' || inputs.signing_route == 'product-acme-store') &&
+      inputs.reviewed_source_sha == 'da11f446a1df11e8ce7903f5041f056120bce6b7'))
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -62,7 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$PILOT_SIGNING_ROUTE" in
-            calibration|product-adcs-proof-only|product-adcs-iis) ;;
+            calibration|product-adcs-proof-only|product-adcs-iis|product-acme-store) ;;
             *) echo "Unsupported reviewed signing route" >&2; exit 1 ;;
           esac
           gh api "repos/$GITHUB_REPOSITORY/commits/$PILOT_SOURCE" |
@@ -164,6 +166,10 @@ jobs:
               'select(.qualificationProfile == $profile and .archiveSha256 == $sha) |
                .qualificationCapabilitiesSha256 | select(test("^[a-f0-9]{64}$"))' "$output/native-provenance.json")
           fi
+          if [[ "$PILOT_SIGNING_ROUTE" == product-acme-store && "$capability_pin" != "$PILOT_ACME_STORE_CAPABILITIES_SHA256" ]]; then
+            echo 'ACME Store capabilities differ from the reviewed qualification profile' >&2
+            exit 1
+          fi
           jq -n --arg source "$PILOT_SOURCE" --arg workflow "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
             --arg attempt "$GITHUB_RUN_ATTEMPT" --arg name "$name" --arg sha "$digest" \
             --arg profile "$PILOT_QUALIFICATION_PROFILE" --arg capabilities "$capability_pin" \
@@ -188,8 +194,8 @@ jobs:
     if: >-
       github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha &&
       ((inputs.signing_route == 'calibration' && inputs.reviewed_source_sha == '40a91d891bd0453b1dd2a26971f5a2039cb24940') ||
-      ((inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis') &&
-      inputs.reviewed_source_sha == '8c3d67c11d145e80e6bf3de423acc79a2766c088'))
+      ((inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis' || inputs.signing_route == 'product-acme-store') &&
+      inputs.reviewed_source_sha == 'da11f446a1df11e8ce7903f5041f056120bce6b7'))
     needs: build
     environment: windows-agent-signing
     permissions:

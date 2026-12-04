@@ -18,19 +18,26 @@ $pilotVersion = if ($env:PILOT_VERSION) { $env:PILOT_VERSION } else { '0.20.0' }
 if ($pilotVersion -cnotin @('0.20.0','0.21.0-rc.2','0.21.0')) { throw 'Exact reviewed pilot version required' }
 . (Join-Path $PSScriptRoot 'windows-signing-pilot-package.ps1')
 $selection = Get-PilotPackageSelection $pilotVersion $env:PILOT_QUALIFICATION_PROFILE
+$routeCapabilitiesSha256 = $null
 if ($env:PILOT_SIGNING_ROUTE) {
     $expectedProfile = 'adcs-iis'
     $expectedMode = 'store-calibration-publication'
     switch -CaseSensitive ($env:PILOT_SIGNING_ROUTE) {
         'calibration' {}
         'product-adcs-proof-only' {
-            $sourceCommit = '8c3d67c11d145e80e6bf3de423acc79a2766c088'
+            $sourceCommit = 'da11f446a1df11e8ce7903f5041f056120bce6b7'
             $expectedProfile = 'adcs-proof-only'
             $expectedMode = 'standard'
         }
         'product-adcs-iis' {
-            $sourceCommit = '8c3d67c11d145e80e6bf3de423acc79a2766c088'
+            $sourceCommit = 'da11f446a1df11e8ce7903f5041f056120bce6b7'
             $expectedMode = 'standard'
+        }
+        'product-acme-store' {
+            $sourceCommit = 'da11f446a1df11e8ce7903f5041f056120bce6b7'
+            $expectedProfile = 'acme-store'
+            $expectedMode = 'standard'
+            $routeCapabilitiesSha256 = 'eb38f7e468647683886bd4e3b4dd1fe60e2b80231545760b6a0bcb24f5a947e0'
         }
         default { throw 'Unknown reviewed launcher signing route' }
     }
@@ -88,6 +95,9 @@ function Read-Policy([string]$Path) {
                 $policy[$_] -cnotmatch $hashPattern
             }).Count -ne 0)) {
             throw 'Policy does not target the exact reviewed Store qualification archive and inventory'
+        }
+        if ($routeCapabilitiesSha256 -and $policy.qualificationCapabilitiesSha256 -cne $routeCapabilitiesSha256) {
+            throw 'ACME Store capabilities differ from the reviewed launcher route'
         }
         $expectedPaths = @(
             'scripts/install-agent.ps1','src/acme/windows-command.ps1','src/windows-material/connector.ps1',
