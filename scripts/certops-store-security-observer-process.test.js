@@ -384,6 +384,30 @@ test("a stopped pre-marker prefix keeps child, framing and catch-up failures dis
   }
 });
 
+test("keeps a closed Security peer code after the startup prefix is acknowledged", async t => {
+  for (const [line, diagnostic] of [
+    ["protected Security observer terminated: evt-next-access-denied\n", "startup-peer-evt-next-access-denied"],
+    ["protected Security observer terminated: input-wire\r\n", "startup-peer-input-wire"],
+    ["protected Security observer terminated: fixture-private-detail\n"],
+    ["protected Security observer terminated: input-wire\nfixture-private-detail\n"],
+  ]) {
+    const { source, options, backlogRetained, startupRequests, published, peerStderr } =
+      await setup(t, false, { backlog: 1 });
+    await source.arm(protectedBinding, options);
+    const refused = assert.rejects(source.closeAndPublishWindow(protectedBinding, options),
+      error => error instanceof StoreAuditStartupError && error.step === "startup-child-stderr-ack-written" &&
+        error.message === "Original Security startup failed");
+    await backlogRetained;
+    peerStderr(line.slice(0, 10));
+    assert.equal(source.reader.signal.aborted, true);
+    peerStderr(line.slice(10));
+    await refused;
+    assert.equal(await source.startupPeerDiagnostic(), diagnostic);
+    assert.equal(startupRequests(), 0);
+    assert.equal(published(), undefined);
+  }
+});
+
 test("CNG stderr before any frame and during first retention closes startup with distinct bounded progress", async t => {
   for (const [failure, step] of [
     ["stderr-before-delivery", "startup-child-stderr-before-delivery"],

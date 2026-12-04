@@ -132,7 +132,7 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
     stop(lease.reason, deadline.aborted && lease.reason === deadline.reason ? "deadline" : "owner-ended"));
   const duringStartup = (step, error) => startupEstablished || idle ? error : startupFailure(step, error);
   function markStartupPeerFailure() {
-    if (!signal.aborted && armed && !startupEstablished && !idle && receivedDeliveries === 0) captureStartupPeer = true;
+    if (!signal.aborted && armed && !startupEstablished && !idle && receivedDeliveries === lastAckWritten) captureStartupPeer = true;
   }
   function markBindPeerFailure() {
     if (!signal.aborted && startupEstablished && !idle) captureBindPeer = true;
