@@ -73,6 +73,10 @@ func ArmStoreInstalledMedia(c Candidate, archiveSHA256, preparedOrigin, observat
 	if c.SourceCommit != "12f570fdc8fc617c821a422ae0e189f916ba46c2" || c.Architecture != "amd64" || !storeRunID.MatchString(observationRunID) {
 		return nil, fmt.Errorf("reviewed Store checkpoint candidate required")
 	}
+	return armStoreInstalledMedia(c, archiveSHA256, preparedOrigin, observationRunID)
+}
+
+func armStoreInstalledMedia(c Candidate, archiveSHA256, preparedOrigin, observationRunID string) (_ *StoreMediaWitness, err error) {
 	if err = verifyStoreArchive(c.Archive, archiveSHA256); err != nil {
 		return nil, err
 	}

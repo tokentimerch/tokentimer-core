@@ -116,13 +116,13 @@ func run(input io.Reader, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	witness, err := observer.ArmStoreInstalledMedia(observer.Candidate{
+	witness, err := armSelectedMedia(selected, observer.Candidate{
 		CMS: cms, SBOM: sbom, Archive: archive,
 		ArchiveName: filepath.Base(selected.Archive), SBOMName: filepath.Base(selected.SBOM),
 		PublisherPin: selected.PublisherPin, RuntimePublisherPin: selected.RuntimePublisherPin,
 		InstallerSHA256: selected.InstallerSHA256, SourceCommit: selected.SourceCommit,
 		Version: selected.Version, Architecture: "amd64",
-	}, selected.ArchiveSHA256, selected.PreparedOrigin, selected.ObservationRun)
+	})
 	if err != nil {
 		return err
 	}
