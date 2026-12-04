@@ -6,7 +6,7 @@ const { createHash, X509Certificate } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const oracle = require("../tests/e2e/helpers/certops-windows-installed-paths");
-const { joinInstalledReadback, selectSignedInstalledFiles } = require("./signed-iis-installed-lifetime.cjs");
+const { expectedObservedIisInstallation, joinInstalledReadback, selectSignedInstalledFiles } = require("./signed-iis-installed-lifetime.cjs");
 
 const certificatePem = fs.readFileSync(path.join(__dirname, "../packages/agent/src/verify/fixtures/san-only.crt.pem"), "utf8");
 const cert = new X509Certificate(certificatePem);
@@ -16,13 +16,15 @@ const thumbprint = cert.fingerprint.replaceAll(":", "");
 function fixture() {
   const original = { hostPid: 41, workerPid: 42, hostFileTime: "01dd000000000000", workerFileTime: "01dd000000000010" };
   const app = "C:\\Program Files\\TokenTimerAgent\\app";
-  const expected = { original, host: app + "\\bin\\tokentimer-agent-host-amd64.exe", node: app + "\\runtime\\amd64\\node.exe",
-    entry: app + "\\bin\\tokentimer-agent.js", config: "C:\\ProgramData\\TokenTimerAgent\\state" };
+  const plan = { installedApp: app, configDir: "C:\\Program Files\\TokenTimerAgent\\state", original,
+    preparedOrigin: "https://10.64.0.4:8443", caOptions: ["--use-system-ca", "--use-bundled-ca"] };
+  const expected = expectedObservedIisInstallation(plan);
+  const childArgs = [expected.node, ...expected.caOptions, expected.entry];
   const current = { scope: "windows-iis-admitted-media-readback-v1", hostFileTime: original.hostFileTime, workerFileTime: original.workerFileTime,
     pair: { hostId: original.hostPid, childId: original.workerPid, parentId: original.hostPid,
       hostSid: "S-1-5-18", childSid: "S-1-5-18", hostCreation: "original host start", childCreation: "original worker start",
-      hostExe: expected.host, childExe: expected.node, serviceArgs: [expected.host, expected.node, expected.entry],
-      childArgs: [expected.node, expected.entry], environment: ["TOKENTIMER_AGENT_CONFIG_DIR=" + expected.config] } };
+      hostExe: expected.host, childExe: expected.node, serviceArgs: [expected.host, "--prepared-server-url", expected.preparedOrigin, ...childArgs],
+      childArgs, environment: ["TOKENTIMER_AGENT_CONFIG_DIR=" + expected.config] } };
   const after = structuredClone(current);
   const events = [];
   const controller = new AbortController();
@@ -34,7 +36,7 @@ function fixture() {
       async readBinding() { events.push("binding"); return structuredClone(binding); },
       async readAfterTls() { events.push("after"); return after; } },
     async probe(input) { events.push("tls"); assert.equal(input.servername, "owned.example.test"); return { fixture: true }; } };
-  return { options, current, after, events, controller, binding };
+  return { options, current, after, events, controller, binding, plan };
 }
 
 test("joins the pinned LocalSystem host and worker to SNI within the same protected readback", async () => {
@@ -62,6 +64,38 @@ test("refuses missing, substituted or unprotected service evidence before probin
   options.evidence.read = async () => { throw new Error("original media file digest differs"); };
   await assert.rejects(joinInstalledReadback(options), /media file digest/);
   assert.deepEqual(events, []);
+});
+
+test("IIS plan requires the bundled app and state paths and the reviewed bare controller and CA options", () => {
+  const { plan } = fixture();
+  for (const [change, reason] of [
+    [{ installedApp: "C:\\ProgramData\\TokenTimerAgent\\app" }, /bundled IIS application/],
+    [{ configDir: "C:\\ProgramData\\TokenTimerAgent\\state" }, /bundled IIS state/],
+    [{ preparedOrigin: "https://10.64.0.4:8443/path" }, /controller origin/],
+    [{ preparedOrigin: "http://10.64.0.4:8443" }, /controller origin/],
+    [{ preparedOrigin: "https://officer@10.64.0.4:8443" }, /controller origin/],
+    [{ caOptions: ["--require", "example.js"] }, /service CA arguments/],
+    [{ caOptions: ["--use-system-ca", "--use-system-ca"] }, /service CA arguments/],
+    [{ caOptions: ["--use-bundled-ca", "--use-openssl-ca"] }, /Conflicting IIS service CA arguments/],
+  ]) assert.throws(() => expectedObservedIisInstallation({ ...plan, ...change }), reason);
+  assert.deepEqual(expectedObservedIisInstallation({ ...plan, caOptions: [] }).caOptions, []);
+});
+
+test("IIS rejects a missing or changed prepared controller and a different SCM or child CA vector before TLS", async () => {
+  for (const [name, change, reason] of [
+    ["missing prepared origin", p => p.serviceArgs.splice(1, 2), /SCM argv/],
+    ["changed prepared origin", p => { p.serviceArgs[2] = "https://10.64.0.5:8443"; }, /SCM argv/],
+    ["changed SCM CA", p => { p.serviceArgs[4] = "--no-use-system-ca"; }, /SCM argv/],
+    ["changed child CA", p => { p.childArgs[1] = "--no-use-system-ca"; }, /child argv/],
+    ["reordered child CA", p => { [p.childArgs[1], p.childArgs[2]] = [p.childArgs[2], p.childArgs[1]]; }, /child argv/],
+    ["path through another component", p => { p.childArgs[0] = p.childArgs[0].replace("\\runtime\\", "\\other\\..\\runtime\\"); }, /child argv/],
+    ["legacy state", p => { p.environment = ["TOKENTIMER_AGENT_CONFIG_DIR=C:\\ProgramData\\TokenTimerAgent\\state"]; }, /state environment/],
+  ]) {
+    const { current, options, events } = fixture();
+    change(current.pair);
+    await assert.rejects(joinInstalledReadback(options), reason, name);
+    assert.deepEqual(events, ["before"]);
+  }
 });
 
 test("refuses a restart, altered SCM state, failed TLS or loss of custody", async () => {

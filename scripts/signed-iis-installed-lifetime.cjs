@@ -23,13 +23,48 @@ const ORACLE = "tests/e2e/helpers/certops-windows-installed-paths.js";
 const GUARD = "infra/certops-adcs/store-calibration-file-guard.ps1";
 const MAX_FILE_BYTES = 128 * 1024 * 1024;
 const SCOPE = "windows-iis-admitted-media-readback-v1";
+const INSTALL_ROOT = "C:\\Program Files\\TokenTimerAgent";
+const CA_OPTIONS = new Set(["--use-system-ca", "--no-use-system-ca", "--use-bundled-ca", "--use-openssl-ca"]);
 
+function expectedObservedIisInstallation(plan) {
+  const { installedApp, configDir, original, preparedOrigin, caOptions } = plan;
+  assert.equal(installedApp, path.win32.join(INSTALL_ROOT, "app"), "Exact bundled IIS application root required");
+  assert.equal(configDir, path.win32.join(INSTALL_ROOT, "state"), "Exact bundled IIS state root required");
+  assert.match(preparedOrigin, /^https:\/\/[^/?#@"\\\s]+$/, "Exact prepared HTTPS controller origin required");
+  const controller = new URL(preparedOrigin);
+  assert.equal(controller.origin, preparedOrigin, "Exact prepared HTTPS controller origin required");
+  assert.ok(Array.isArray(caOptions) && caOptions.every(option => CA_OPTIONS.has(option)) &&
+    new Set(caOptions).size === caOptions.length, "Exact reviewed IIS service CA arguments required");
+  assert.ok(!(caOptions.includes("--use-bundled-ca") && caOptions.includes("--use-openssl-ca")),
+    "Conflicting IIS service CA arguments");
+  return Object.freeze({ host: path.win32.join(installedApp, IMAGE), node: path.win32.join(installedApp, RUNTIME),
+    entry: path.win32.join(installedApp, ENTRY), config: configDir, original, preparedOrigin, caOptions: Object.freeze([...caOptions]) });
+}
+
+function validateObservedIisPair(pair, expected, validateObservation) {
+  assert.ok(Array.isArray(pair.serviceArgs) && Array.isArray(pair.childArgs), "Original IIS argument vectors required");
+  const childArgs = [expected.node, ...expected.caOptions, expected.entry];
+  const serviceArgs = [expected.host, "--prepared-server-url", expected.preparedOrigin, ...childArgs];
+  function assertArgv(observed, approved, pathIndexes, error) {
+    assert.equal(observed.length, approved.length, error);
+    for (const [index, argument] of approved.entries()) {
+      const actual = observed[index];
+      assert.ok(typeof actual === "string" && (pathIndexes.includes(index)
+        ? path.win32.normalize(actual).toLowerCase() === actual.toLowerCase() && actual.toLowerCase() === argument.toLowerCase()
+        : actual === argument), error);
+    }
+  }
+  assertArgv(pair.serviceArgs, serviceArgs, [0, 3, serviceArgs.length - 1], "Exact observed IIS SCM argv required");
+  assertArgv(pair.childArgs, childArgs, [0, childArgs.length - 1], "Exact observed IIS child argv required");
+  validateObservation({ ...pair, serviceArgs: [pair.serviceArgs[0], pair.serviceArgs[3], pair.serviceArgs.at(-1)],
+    childArgs: [pair.childArgs[0], pair.childArgs.at(-1)] }, expected);
+}
 
 function verifyPair(frame, expected, validateObservation) {
   const { scope, pair, hostFileTime, workerFileTime } = frame;
   assert.deepEqual(Object.keys(frame).sort(), ["hostFileTime", "pair", "scope", "workerFileTime"]);
   assert.equal(scope, SCOPE);
-  validateObservation(pair, expected);
+  validateObservedIisPair(pair, expected, validateObservation);
   for (const time of [hostFileTime, workerFileTime]) {
     assert.match(time, FILETIME);
     assert.notEqual(time, "0000000000000000");
@@ -77,7 +112,9 @@ $leases = [Collections.Generic.List[IDisposable]]::new()
 $processes = [Collections.Generic.List[Diagnostics.Process]]::new()
 function Read-OriginalPair {
     $service = Get-CimInstance Win32_Service -Filter "Name='TokenTimerAgent'" -ErrorAction Stop
-    if ($service.StartName -ine 'LocalSystem' -or $service.ServiceType -cne 'Own Process') { throw 'Original own-process LocalSystem service is required' }
+    if ($service.StartName -ine 'LocalSystem' -or $service.ServiceType -cne 'Own Process' -or $service.StartMode -cne 'Manual') {
+        throw 'Original own-process LocalSystem demand-start service is required'
+    }
     $pair = & $original | ConvertFrom-Json -AsHashtable
     if ($pair.hostId -ne $service.ProcessId) { throw 'Original SCM identity changed' }
     if (@($pair.environment | Where-Object { $_ -match '^(?:TOKENTIMER_AGENT_BOOTSTRAP_TOKEN(?:_ID)?|NODE_OPTIONS|NODE_PATH)=' }).Count) {
@@ -154,7 +191,7 @@ if ($hashes.Count -ne 1) { throw 'The original HTTP.sys certificate hash is ambi
     Buffer.from(script, "utf16le").toString("base64")], { env }));
 }
 
-async function observeInstalledService({ plan, sourceRoot, files, pwsh, leaseSignal }) {
+async function observeInstalledService({ plan, expected, sourceRoot, files, pwsh, leaseSignal }) {
   const oracle = require(path.join(sourceRoot, ORACLE));
   const { beforeAbort, readStoreCollectorFrames, writeFrame } = require(path.join(sourceRoot, "infra/certops-adcs/store-collector-checkpoint-relay.cjs"));
   const timeout = AbortSignal.timeout(45000);
@@ -179,8 +216,6 @@ async function observeInstalledService({ plan, sourceRoot, files, pwsh, leaseSig
     assert.equal(next.done, false, "Original Windows service readback was refused");
     return next.value;
   }
-  const expected = { host: path.win32.join(plan.installedApp, IMAGE), node: path.win32.join(plan.installedApp, RUNTIME),
-    entry: path.win32.join(plan.installedApp, ENTRY), config: plan.configDir, original: plan.original };
   try {
     const installedFiles = files.map(({ relative, sha256 }) => ({ path: path.win32.join(plan.installedApp, relative), sha256 }));
     await beforeAbort(signal, () => writeFrame(child.stdin, Buffer.from(JSON.stringify(installedFiles))));
@@ -230,8 +265,7 @@ async function readSignedIisInstalledLifetime({ plan, mediaStage, approved, rece
   assert.match(mediaStage, /^C:\\ProgramData\\TokenTimer\\CertOpsSignedIis\\\.intake-[a-f0-9]{32}\\media$/);
   assert.match(pwsh, /^C:\\ProgramData\\TokenTimer\\CertOpsSignedIis\\\.intake-run-[a-f0-9]{32}\\pwsh\\pwsh\.exe$/);
   assert.equal(measureRegularFile(pwsh, 4 << 20).sha256, PWSH_SHA256);
-  assert.equal(plan.installedApp, "C:\\ProgramData\\TokenTimerAgent\\app");
-  assert.equal(plan.configDir, "C:\\ProgramData\\TokenTimerAgent\\state");
+  const expected = expectedObservedIisInstallation(plan);
   const site = /^TTADCS-([a-f0-9]{10})-rsa2048$/.exec(plan.tls.site);
   assert.ok(site && plan.tls.servername === "certops-adcs-" + site[1] + "-rsa2048.example.test");
   assert.ok(Number.isInteger(plan.tls.port) && plan.tls.port > 1024 && plan.tls.port <= 65535);
@@ -249,8 +283,9 @@ async function readSignedIisInstalledLifetime({ plan, mediaStage, approved, rece
   assert.equal(measured.sha256, staged.inventorySha256, "Exact signed IIS inventory changed");
   const inventory = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(measured.bytes));
   const files = selectSignedInstalledFiles(inventory, staged, version);
-  const native = await observeInstalledService({ plan, sourceRoot, files, pwsh, leaseSignal });
+  const native = await observeInstalledService({ plan, expected, sourceRoot, files, pwsh, leaseSignal });
   return { ...native, packageSha256: staged.packageSha256, custodyReceiptSha256: receiptSha256 };
 }
 
-module.exports = { inspectBinding, joinInstalledReadback, observationProgram, selectSignedInstalledFiles, readSignedIisInstalledLifetime };
+module.exports = { expectedObservedIisInstallation, inspectBinding, joinInstalledReadback, observationProgram,
+  selectSignedInstalledFiles, readSignedIisInstalledLifetime };
