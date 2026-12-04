@@ -9,6 +9,8 @@ const { projectAcmeStoreBootstrap, verifyAcmeStoreBootstrapProjection } = requir
 
 const HASH = /^[a-f0-9]{64}$/;
 const LIMIT = 16 << 10;
+const FILETIME = /^[0-7][a-f0-9]{15}$/;
+const WINDOWS_EPOCH_MS = 11644473600000n;
 const hash = input => createHash("sha256").update(input).digest("hex");
 const wire = object => Buffer.from(JSON.stringify(object));
 
@@ -73,7 +75,7 @@ function bindAcmePrivateRetention({ reviewed, retentionBinding, native, approved
     requireReceipt(receipt, contentSha256);
     return receipt;
   }
-  return { current, reopen, flush };
+  return { binding, current, reopen, flush };
 }
 
 // The stock mTLS client and pin already belong to the original admitted role.
@@ -114,32 +116,59 @@ async function verifyAcmeStoreBootstrapPrivateReadback({
   return verifyAcmeStoreBootstrapProjection(projection, bytes, { ...reviewed, now: retention.current() }, knownPublicRun);
 }
 
-// This retained record is startup identity only. Continuous isolation and CNG
-// must be supplied by their separately admitted original observers.
-async function retainAcmeStorePebbleStartup({ reviewed, manifestSha256, ca, challenge, clock = Date.now, ...custody }) {
-  const retention = bindAcmePrivateRetention({ ...custody, reviewed, clock });
+function pebbleStartupRecord({ reviewed, binding, manifestSha256, ca, challenge, observedUnixMs, now,
+  runtimeStartedUnixMs = binding.createdUnixMs }) {
   assert.match(manifestSha256, HASH);
+  assert.ok(Number.isSafeInteger(runtimeStartedUnixMs) && binding.createdUnixMs <= runtimeStartedUnixMs &&
+    Number.isSafeInteger(observedUnixMs) && runtimeStartedUnixMs <= observedUnixMs && observedUnixMs <= now &&
+    observedUnixMs < binding.expiresUnixMs, "Pebble startup observation is outside its live lease");
   const identities = Object.entries({ "pebble.exe": ca, "pebble-challtestsrv.exe": challenge });
   for (const [name, process] of identities) {
     assert.ok(Number.isSafeInteger(process?.pid) && process.pid > 0 && process.pid <= 0xffffffff);
-    assert.match(process.createdFileTime, /^[0-7][a-f0-9]{15}$/);
-    assert.notEqual(process.createdFileTime, "0000000000000000");
+    assert.match(process.createdFileTime, FILETIME);
+    const created = BigInt("0x" + process.createdFileTime) / 10000n - WINDOWS_EPOCH_MS;
+    assert.ok(created >= BigInt(runtimeStartedUnixMs) && created <= BigInt(observedUnixMs),
+      "Original Pebble process creation is outside its startup observation");
     assert.match(process.imageSha256, HASH);
     assert.equal(process.imageSha256, reviewed.request.entries[name], "Pebble startup image differs from the approved request");
   }
   assert.notEqual(ca.pid, challenge.pid, "Pebble startup requires two original processes");
-  const bytes = wire({
+  assert.ok(challenge.createdFileTime <= ca.createdFileTime, "Original Pebble challenge process must start first");
+  return {
     scope: "acme-store-original-pebble-startup-v1", requestSha256: reviewed.approval.manifestSha256, manifestSha256,
     memberVmId: reviewed.receiver.memberVmId, preparationSha256: reviewed.receiver.preparationSha256,
-    receiverRunId: reviewed.approval.runId, receiverAttempt: reviewed.approval.attempt, observedUnixMs: retention.current(),
-    identities: Object.fromEntries(identities.map(([name, { pid, createdFileTime, imageSha256 }]) =>
-      [name, { pid, createdFileTime, imageSha256 }])), qualificationPassed: false,
-  });
+    receiverRunId: reviewed.approval.runId, receiverAttempt: reviewed.approval.attempt, observedUnixMs,
+    identities: Object.freeze(Object.fromEntries(identities.map(([name, { pid, createdFileTime, imageSha256 }]) =>
+      [name, Object.freeze({ pid, createdFileTime, imageSha256 })]))), qualificationPassed: false,
+  };
+}
+
+// Startup identity only. Continuous isolation and CNG need their separately
+// admitted original observers.
+async function retainAcmeStorePebbleStartup({ reviewed, manifestSha256, ca, challenge, clock = Date.now, ...custody }) {
+  const retention = bindAcmePrivateRetention({ ...custody, reviewed, clock });
+  const now = retention.current();
+  const bytes = wire(pebbleStartupRecord({ reviewed, binding: retention.binding,
+    manifestSha256, ca, challenge, observedUnixMs: now, now }));
   const receipt = await retention.flush(bytes);
   const reopened = await retention.reopen(receipt, hash(bytes));
   assert.ok(reopened.equals(bytes), "Original Pebble startup changed during private readback");
   return receipt;
 }
 
+async function verifyAcmeStorePebbleStartupPrivateReadback({ reviewed, manifestSha256, startupReceipt, runtimeStartedUnixMs,
+  clock = Date.now, ...custody }) {
+  const retention = bindAcmePrivateRetention({ ...custody, reviewed, clock });
+  assert.ok(Number.isSafeInteger(runtimeStartedUnixMs), "Original protected Pebble runtime start is required");
+  const bytes = await retention.reopen(startupReceipt, startupReceipt?.contentSha256);
+  assert.equal(hash(bytes), startupReceipt.contentSha256, "Retained Pebble startup bytes differ from the original receipt");
+  const proof = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  const expected = pebbleStartupRecord({ reviewed, binding: retention.binding, manifestSha256,
+    ca: proof?.identities?.["pebble.exe"], challenge: proof?.identities?.["pebble-challtestsrv.exe"],
+    observedUnixMs: proof?.observedUnixMs, runtimeStartedUnixMs, now: retention.current() });
+  assert.ok(bytes.equals(wire(expected)), "Retained Pebble startup belongs to another scope, lease or inventory");
+  return Object.freeze(expected);
+}
+
 module.exports = { probeAcmeStorePrivateRetention, retainAcmeStoreOriginalBootstrap,
-  verifyAcmeStoreBootstrapPrivateReadback, retainAcmeStorePebbleStartup };
+  verifyAcmeStoreBootstrapPrivateReadback, retainAcmeStorePebbleStartup, verifyAcmeStorePebbleStartupPrivateReadback };

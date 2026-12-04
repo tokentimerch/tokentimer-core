@@ -17,7 +17,8 @@ const { verifyAcmeReceiverPreflight } = require("../infra/certops-adcs/store-acm
 const cpPython = require("../infra/certops-adcs/store-acme-python-runtime.json");
 const ageProfile = require("../infra/certops-adcs/store-acme-age-runtime.json");
 const { bindAcmeMemberRecipient } = require("../infra/certops-adcs/store-acme-receiver-recipient.cjs");
-const { retainAcmeStoreOriginalBootstrap, retainAcmeStorePebbleStartup, verifyAcmeStoreBootstrapPrivateReadback } =
+const { retainAcmeStoreOriginalBootstrap, retainAcmeStorePebbleStartup, verifyAcmeStoreBootstrapPrivateReadback,
+  verifyAcmeStorePebbleStartupPrivateReadback } =
   require("../infra/certops-adcs/store-acme-receiver-private-readback.cjs");
 const { readAcmeStagedPebblePlan, verifyHeldAcmeStagedReadback } =
   require("../infra/certops-adcs/store-acme-staged-pebble.cjs");
@@ -778,7 +779,7 @@ test("ACME proves its scoped stock custody before writing original ARM bootstrap
   const binding = acmeRetentionBinding(f, request);
   const signal = new AbortController().signal;
   function localStockPort({ staleNonce = false, replaceProbe = false } = {}) {
-    const entries = new Map(), writes = [];
+    const entries = new Map(), writes = [], reads = [];
     const stock = createStoreCalibrationRetentionRoutes({ binding, storage: { native: {
       async writeAndFlush({ bytes, contentSha256 }) {
         const receiptId = hash(JSON.stringify({ stream: "native", binding, storeId, contentSha256 }));
@@ -788,6 +789,7 @@ test("ACME proves its scoped stock custody before writing original ARM bootstrap
         return { receiptId, contentSha256, storeId, flushCompleted: true };
       },
       async readBack({ receiptId, nonce }) {
+        reads.push({ receiptId, nonce });
         const bytes = replaceProbe ? Buffer.from("foreign probe") : entries.get(receiptId);
         const message = { receiptId, storeId, nonce: staleNonce ? "d".repeat(64) : nonce, contentSha256: hash(bytes) };
         return { bytes, signature: sign(null, Buffer.from(JSON.stringify(message)), privateKey) };
@@ -800,7 +802,7 @@ test("ACME proves its scoped stock custody before writing original ARM bootstrap
         return (await stock[route](body, active)).reply;
       },
     });
-    return { native, writes };
+    return { native, writes, reads };
   }
   const original = localStockPort();
   const args = { bootstrapBytes, reviewed, retentionBinding: binding, native: original.native, approvedSignerSha256: storeId,
@@ -825,14 +827,21 @@ test("ACME proves its scoped stock custody before writing original ARM bootstrap
   assert.deepEqual(retained.projection, projectAcmeStoreBootstrap(bootstrapBytes, reviewed));
   await verifyAcmeStoreBootstrapPrivateReadback({ ...args, ...retained });
 
+  const filetime = ms => ((BigInt(ms) + 11644473600000n) * 10000n).toString(16).padStart(16, "0");
   const startup = { ...args, manifestSha256: f.originalRecipient.manifestSha256,
-    ca: { pid: 101, createdFileTime: "01de000002000000", imageSha256: request.entries["pebble.exe"], image: "private local path" },
-    challenge: { pid: 102, createdFileTime: "01de000001000000", imageSha256: request.entries["pebble-challtestsrv.exe"] } };
+    ca: { pid: 101, createdFileTime: filetime(now - 100), imageSha256: request.entries["pebble.exe"], image: "private local path" },
+    challenge: { pid: 102, createdFileTime: filetime(now - 200), imageSha256: request.entries["pebble-challtestsrv.exe"] } };
   await assert.rejects(retainAcmeStorePebbleStartup({ ...startup, ca: { ...startup.ca, imageSha256: "0".repeat(64) } }),
     /startup image differs/);
   await assert.rejects(retainAcmeStorePebbleStartup({ ...startup, ca: startup.challenge }), /startup image differs/);
   await assert.rejects(retainAcmeStorePebbleStartup({ ...startup, ca: { ...startup.ca, pid: startup.challenge.pid } }),
     /two original processes/);
+  await assert.rejects(retainAcmeStorePebbleStartup({ ...startup, ca: { ...startup.ca, createdFileTime: filetime(now + 1) } }),
+    /creation is outside/);
+  await assert.rejects(retainAcmeStorePebbleStartup({ ...startup,
+    challenge: { ...startup.challenge, createdFileTime: filetime(binding.createdUnixMs - 1) } }), /creation is outside/);
+  await assert.rejects(retainAcmeStorePebbleStartup({ ...startup,
+    challenge: { ...startup.challenge, createdFileTime: filetime(now - 10) } }), /challenge process must start first/);
   const staleStartup = localStockPort({ staleNonce: true });
   await assert.rejects(retainAcmeStorePebbleStartup({ ...startup, native: staleStartup.native }), { code: "ERR_ASSERTION" });
   assert.equal(staleStartup.writes.length, 1);
@@ -849,6 +858,27 @@ test("ACME proves its scoped stock custody before writing original ARM bootstrap
   assert.equal(proof.qualificationPassed, false);
   assert.deepEqual(proof.identities["pebble.exe"], { pid: startup.ca.pid, createdFileTime: startup.ca.createdFileTime,
     imageSha256: startup.ca.imageSha256 });
+  const read = { ...args, manifestSha256: startup.manifestSha256, startupReceipt: retainedStartup, runtimeStartedUnixMs: now - 300 };
+  const writtenReadback = original.reads.at(-1);
+  assert.deepEqual(await verifyAcmeStorePebbleStartupPrivateReadback(read), proof);
+  assert.equal(original.reads.at(-1).receiptId, writtenReadback.receiptId);
+  assert.notEqual(original.reads.at(-1).nonce, writtenReadback.nonce);
+  await assert.rejects(verifyAcmeStorePebbleStartupPrivateReadback({ ...read, runtimeStartedUnixMs: undefined }),
+    /runtime start is required/);
+  await assert.rejects(verifyAcmeStorePebbleStartupPrivateReadback({ ...read, runtimeStartedUnixMs: now - 150 }),
+    /creation is outside/);
+  await assert.rejects(verifyAcmeStorePebbleStartupPrivateReadback({ ...read, startupReceipt: undefined }));
+  await assert.rejects(verifyAcmeStorePebbleStartupPrivateReadback({ ...read,
+    startupReceipt: { ...retainedStartup, contentSha256: "0".repeat(64) } }), /retention receipt differs/);
+  await assert.rejects(verifyAcmeStorePebbleStartupPrivateReadback({ ...read, manifestSha256: "0".repeat(64) }),
+    /another scope, lease or inventory/);
+  await assert.rejects(verifyAcmeStorePebbleStartupPrivateReadback({ ...read,
+    clock: () => Date.parse(reviewed.receiver.expiresAt) }), /lease expired/);
+  await assert.rejects(verifyAcmeStorePebbleStartupPrivateReadback({ ...read, native: changedStartup.native }),
+    /bytes differ from the original receipt/);
+  await assert.rejects(verifyAcmeStorePebbleStartupPrivateReadback({ ...read, native: staleStartup.native }), { code: "ERR_ASSERTION" });
+  const lost = AbortSignal.abort(new Error("original Pebble lifetime ended"));
+  await assert.rejects(verifyAcmeStorePebbleStartupPrivateReadback({ ...read, signal: lost }), /original Pebble lifetime ended/);
 });
 
 test("ACME continuation refuses replay, alternate authority, changed AGE or runtime, and incomplete transport", async () => {

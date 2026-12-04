@@ -10,6 +10,7 @@ const { PWSH_SHA } = require("./store-acme-pebble-startup.cjs");
 const { beforeAbort, readStoreCollectorFrames } = require("./store-collector-checkpoint-relay.cjs");
 const { readOriginalMemberRetention, openOriginalMemberRetention } = require("./store-acme-retention-arm-readback.cjs");
 const { buildAcmeStoreReceiverManifest } = require("./store-acme-receiver-request.cjs");
+const { verifyAcmeStorePebbleStartupPrivateReadback } = require("./store-acme-receiver-private-readback.cjs");
 
 const HASH = /^[a-f0-9]{64}$/;
 const RUN = /^C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration\\run-[a-f0-9]{32}$/;
@@ -130,7 +131,13 @@ async function withAcmeStagedMemberPebble({ runDirectory, handoffPath, handoffSh
   await using held = await holdStage({ pwsh, stage, handoffPath, handoffSha256, ciphertext, nodePath, pythonPath, join, signal: lease });
   using custody = openOriginalMemberRetention(admission, held.signal);
   assert.deepEqual(custody.privateRetention.retentionBinding, join.binding, "Original ACME retention binding changed during staging");
-  return await withPebble(run, { protectedWindowsStartup: { stage, handoffBytes, handoffSha256,
+  const runtimeStartedUnixMs = Date.now();
+  return await withPebble(async (fixture, lifetime, { startupReceipt }) => {
+    const startup = await verifyAcmeStorePebbleStartupPrivateReadback({ ...custody.privateRetention, reviewed: custody.reviewed,
+      manifestSha256: join.plan.manifestSha256, startupReceipt, runtimeStartedUnixMs, signal: lifetime });
+    lifetime.throwIfAborted();
+    return run(fixture, lifetime, Object.freeze({ startupReceipt, startup }));
+  }, { protectedWindowsStartup: { stage, handoffBytes, handoffSha256,
     assertProgramsHeld: held.assertProgramsHeld, reviewed: custody.reviewed, privateRetention: custody.privateRetention,
     signal: custody.signal } });
 }
