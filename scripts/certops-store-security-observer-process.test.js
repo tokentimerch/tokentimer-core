@@ -207,8 +207,41 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
   });
   return { options, source, readBack, published: () => published, backlogRetained, flushStarted: flushStarted.promise,
     releaseStartup: () => child.send({ releaseStartup: true }), startupRequests: () => startupRequests,
+    peerStderr: value => child.stderr.emit("data", Buffer.from(value)),
+    peerExit: () => child.emit("exit", 1, null),
     failStartup: () => child.send({ failStartup: true }) };
 }
+
+test("separates only closed peer codes after immediate pre-delivery abort and both streams close", async t => {
+  for (const [line, diagnostic, exitFirst] of [
+    ["protected Security observer terminated\n", "startup-peer-reader"],
+    ["CERTOPS_STORE_AUDIT_ROLE_FAILED\r\n", "startup-peer-broker"],
+    ["protected Security observer terminated: input-unavailable\n", "startup-peer-input-unavailable"],
+    ["protected Security observer terminated: evt-next\n", "startup-peer-evt-next", true],
+    ["protected Security observer terminated: event-render\n", "startup-peer-event-render"],
+    ["protected Security observer terminated: event-validation\n", "startup-peer-event-validation"],
+    ["protected Security observer terminated: audit-transition\n", "startup-peer-audit-transition"],
+    ["protected Security observer terminated: cursor\n", "startup-peer-cursor"],
+    ["protected Security observer terminated: output-wire\n", "startup-peer-output-wire"],
+    ["protected Security observer terminated: output-wire"],
+    ["protected Security observer terminated: output-wire\nfixture-private-detail\n"],
+    ["protected Security observer terminated: fixture-private-detail\n"],
+    ["fixture-private-detail".repeat(20) + "\n"],
+  ]) {
+    const run = await setup(t, false, { cng: true, startupFailure: "stderr-before-delivery" });
+    await run.source.arm(protectedBinding, run.options);
+    if (exitFirst) run.peerExit();
+    run.peerStderr(line.slice(0, 10));
+    assert.equal(run.source.reader.signal.aborted, true);
+    run.peerStderr(line.slice(10));
+    const result = await run.source.startupPeerDiagnostic();
+    assert.equal(result, diagnostic);
+    await assert.rejects(run.source.closeAndPublishWindow(protectedBinding, run.options),
+      error => error instanceof StoreAuditStartupError && !error.stack.includes("fixture-private-detail"));
+    assert.equal(run.startupRequests(), 0);
+    assert.equal(run.published(), undefined);
+  }
+});
 
 test("original Security process supplies durable named startup and a fresh idle receipt before drainage", async (t) => {
   const { source, options, readBack, published } = await setup(t, false);

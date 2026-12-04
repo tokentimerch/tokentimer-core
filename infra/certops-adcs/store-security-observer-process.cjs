@@ -12,6 +12,14 @@ const RECORD = /^[1-9][0-9]{0,19}$/;
 const ID = /^[a-f0-9]{32}$/;
 const MAX_FRAME = 600 << 10;
 const MAX_DELIVERY_BYTES = 400 << 10;
+const MAX_STARTUP_DIAGNOSTIC = 96;
+const READER_TERMINATED = "protected Security observer terminated";
+const STARTUP_PEER_STEPS = new Map([
+  ["CERTOPS_STORE_AUDIT_ROLE_FAILED", "startup-peer-broker"],
+  [READER_TERMINATED, "startup-peer-reader"],
+  ...["input-unavailable", "input-wire", "event-signal", "evt-next", "event-render", "event-validation",
+    "audit-transition", "cursor", "output-wire", "deadline"].map(code => [READER_TERMINATED + ": " + code, "startup-peer-" + code]),
+]);
 const originalChildren = new WeakSet();
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const decimalTime = (hex) => { assert.match(hex, /^[a-f0-9]{16}$/); return BigInt("0x" + hex).toString(); };
@@ -98,6 +106,8 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   let armed = false;
   let receivedDeliveries = 0;
   let lastAckWritten = 0;
+  let captureStartupPeer = false;
+  let startupStderr = Buffer.alloc(0);
   let lastRecordId = BigInt(floor);
   let current = floor;
   let calibrationClosed = false;
@@ -113,13 +123,25 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   }
   const revoked = addAbortListener(lease, () => stop(lease.reason));
   const duringStartup = (step, error) => startupEstablished || idle ? error : startupFailure(step, error);
+  function markStartupPeerFailure() {
+    if (!signal.aborted && armed && !startupEstablished && !idle && receivedDeliveries === 0) captureStartupPeer = true;
+  }
   const childError = error => stop(duringStartup("startup-child-error", error));
   child.on("error", childError);
-  child.once("exit", () => { if (!drained) stop(duringStartup("startup-child-exit", new Error("Original Security child exited early"))); });
+  child.once("exit", () => {
+    if (drained) return;
+    markStartupPeerFailure();
+    stop(duringStartup("startup-child-exit", new Error("Original Security child exited early")));
+  });
   child.stdin.on("error", childError);
   child.stdout.on("error", childError);
   child.stderr.on("error", childError);
-  child.stderr.on("data", () => {
+  child.stderr.on("data", (chunk) => {
+    markStartupPeerFailure();
+    if (captureStartupPeer && startupStderr) {
+      startupStderr = Buffer.isBuffer(chunk) && startupStderr.length + chunk.length <= MAX_STARTUP_DIAGNOSTIC
+        ? Buffer.concat([startupStderr, chunk]) : undefined;
+    }
     let step = "startup-child-stderr";
     if (armed) {
       if (receivedDeliveries === 0) step = "startup-child-stderr-before-delivery";
@@ -405,9 +427,17 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
     } catch (error) { stop(error); throw error; }
   }
 
+  async function startupPeerDiagnostic() {
+    await closed;
+    if (!captureStartupPeer || !startupStderr) return undefined;
+    const line = startupStderr.toString("latin1");
+    if (!line.endsWith("\n")) return undefined;
+    return STARTUP_PEER_STEPS.get(line.replace(/\r?\n$/, ""));
+  }
+
   const reader = Object.freeze({ signal, lifetimeId, logIdentitySha256, startingBookmarkSha256, requireCurrentCursor, readApprovedProbe,
     ...(cng && { cngStartupNonce: startupNonce }) });
-  return Object.freeze({ reader, arm, closeAndPublishWindow, stopAndDrain });
+  return Object.freeze({ reader, arm, closeAndPublishWindow, stopAndDrain, startupPeerDiagnostic });
 }
 
 function openStoreSecurityObserverProcess(options) {

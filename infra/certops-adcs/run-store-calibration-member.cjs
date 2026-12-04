@@ -25,7 +25,11 @@ const AUDIT_FAILURE_STEPS = new Set([
   "role-key", "probe-ready", "role-launch", "reader-ready", "cng-stimulus",
   "marker-stimulus", "startup-evidence", "receipt-flush", "receipt-readback",
   "startup-child-error", "startup-child-exit", "startup-child-stderr", "startup-child-stderr-before-delivery",
-  "startup-child-stderr-delivery-pending", "startup-child-stderr-ack-written", "startup-child-close", "startup-framing",
+  "startup-child-stderr-delivery-pending", "startup-child-stderr-ack-written",
+  "startup-peer-broker", "startup-peer-reader", "startup-peer-input-unavailable", "startup-peer-input-wire",
+  "startup-peer-event-signal", "startup-peer-evt-next", "startup-peer-event-render", "startup-peer-event-validation",
+  "startup-peer-audit-transition", "startup-peer-cursor", "startup-peer-output-wire", "startup-peer-deadline",
+  "startup-child-close", "startup-framing",
   "startup-catchup-timeout", "startup-ending-ack", "startup-create", "startup-open", "startup-publication", "startup-cursor",
 ]);
 
