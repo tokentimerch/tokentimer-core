@@ -42,7 +42,7 @@ function preparationDigest(request, binding) {
 // The admitted native owner must acquire its transaction before invoking the
 // script and handle withdrawal independently of the PowerShell transport.
 // The separately admitted reader must verify native drainage and state.
-function createStoreCalibrationInstallationSupervisor({ binding, installation, rollbackReader, signal }) {
+function createStoreCalibrationInstallationSupervisor({ binding, installation, rollbackReader, signal, reportStep = () => {} }) {
   binding = normalizeBinding(binding);
   assert.ok(signal instanceof AbortSignal);
   signal.throwIfAborted();
@@ -94,15 +94,20 @@ function createStoreCalibrationInstallationSupervisor({ binding, installation, r
       if (!cancelAndDrain) return;
       const cleanup = new AbortController();
       const timer = setTimeout(() => cleanup.abort(new Error("Original Store rollback deadline elapsed")), 45000);
+      let rollbackStep = "drain";
       try {
         const drainageSha256 = await beforeAbort(cleanup.signal, () => cancelAndDrain({ signal: cleanup.signal }));
         assert.match(drainageSha256, HASH, "Verified original Store installation drainage required");
+        rollbackStep = "read-after";
         const expected = Object.freeze({ transactionSha256, requestSha256, stateSha256: beforeSha256, drainageSha256 });
         const observed = await beforeAbort(cleanup.signal, () => readVerifiedAfter(request, {
           expected, signal: cleanup.signal,
         }));
         cleanup.signal.throwIfAborted();
         assert.deepEqual(observed, expected, "Original Store transaction drainage and fresh state were not verified");
+      } catch (error) {
+        reportStep(rollbackStep, "rollback");
+        throw error;
       } finally {
         clearTimeout(timer);
       }
