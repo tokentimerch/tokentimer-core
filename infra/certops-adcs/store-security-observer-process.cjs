@@ -10,6 +10,7 @@ const SCOPE = "protected-security-observer-process-v1";
 const HASH = /^[a-f0-9]{64}$/;
 const RECORD = /^[1-9][0-9]{0,19}$/;
 const ID = /^[a-f0-9]{32}$/;
+const CONTAINER = /^tokentimer-enr-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const MAX_FRAME = 600 << 10;
 const MAX_DELIVERY_BYTES = 400 << 10;
 const MAX_STARTUP_DIAGNOSTIC = 96;
@@ -120,6 +121,7 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   let startupEstablished = false;
   let finalProbe;
   let idle;
+  let namedCreation;
   let drained = false;
 
   function stop(error, step) {
@@ -255,6 +257,7 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
         Buffer.isBuffer(recovered.signature) && recovered.signature.length === 64 && verify(null, proof, storeKey, recovered.signature),
       "Independent Security delivery readback differs");
       retentionStep = undefined;
+      let namedReference;
       if (record) {
         lastRecordId = BigInt(record.recordId);
         const dataHash = { recordId: record.recordId, eventId: record.id, bookmarkSha256: digest(data.Bookmark),
@@ -281,10 +284,17 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
           idle.retained = dataHash;
           idle.cng = cngProof;
         }
+        if (namedCreation && record.id === 5061 && record.fields.KeyName === namedCreation.containerName &&
+          record.fields.Operation === "%%2481") {
+          assert.equal(namedCreation.reference, undefined, "Original named CNG creation was delivered twice");
+          namedReference = namedCreation.reference = Object.freeze({ receiptId, contentSha256 });
+        }
       }
       sequence++;
-      send("retained", { sequence, deliverySha256: payload.deliverySha256, receiptId },
-        () => { lastAckWritten = payload.sequence; });
+      send("retained", { sequence, deliverySha256: payload.deliverySha256, receiptId }, () => {
+        lastAckWritten = payload.sequence;
+        if (namedReference) namedCreation.retained.resolve(namedReference);
+      });
       if (record && finalProbe?.recordId === record.recordId) startupRetained.resolve();
     } catch (error) {
       if (retentionStep && !signal.aborted) throw new StoreAuditRetentionError(retentionStep, error);
@@ -443,6 +453,24 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
     finally { idle = undefined; }
   }
 
+  // Watch one approved enrollment on the original CNG delivery pipe after
+  // startup. The result is only the audit side of the named CNG proof.
+  function armNamedCngCreation(containerName) {
+    signal.throwIfAborted();
+    assert.ok(cng && startupEstablished && !retaining && receivedDeliveries === lastAckWritten && !namedCreation,
+      "Original named CNG audit window is unavailable");
+    assert.match(containerName, CONTAINER);
+    const retained = Promise.withResolvers();
+    namedCreation = { containerName, retained };
+    return Object.freeze({
+      afterRecordId: lastRecordId.toString(),
+      async read({ signal: attempt }) {
+        assert.ok(attempt instanceof AbortSignal);
+        return beforeStop(AbortSignal.any([signal, attempt]), () => retained.promise);
+      },
+    });
+  }
+
   async function stopAndDrain(options) {
     try {
       if (!signal.aborted && !drained) await command("drained", "stop", {}, options, (ack) => assert.deepEqual(ack, { last: current }));
@@ -473,7 +501,7 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   }
 
   const reader = Object.freeze({ signal, lifetimeId, logIdentitySha256, startingBookmarkSha256, requireCurrentCursor, readApprovedProbe,
-    ...(cng && { cngStartupNonce: startupNonce }) });
+    ...(cng && { cngStartupNonce: startupNonce, armNamedCngCreation }) });
   return Object.freeze({ reader, arm, closeAndPublishWindow, stopAndDrain, startupPeerDiagnostic, bindFailureDiagnostic });
 }
 

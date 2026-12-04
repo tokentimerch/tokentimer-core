@@ -172,6 +172,7 @@ async function openStoreCalibrationAuditSource({ source, config, roleRoot, media
       return originalSource.handlers[route](body, request);
     } });
     return Object.freeze({ reader, identity, bindFailureDiagnostic: port.bindFailureDiagnostic,
+      ...(isCng && { armNamedCngCreation: port.reader.armNamedCngCreation }),
       async interrupt() {
         assert.equal(interrupted, false);
         interrupted = true;
