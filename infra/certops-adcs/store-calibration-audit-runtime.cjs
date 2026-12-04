@@ -171,7 +171,7 @@ async function openStoreCalibrationAuditSource({ source, config, roleRoot, media
       assert.ok(Object.hasOwn(originalSource.handlers, route));
       return originalSource.handlers[route](body, request);
     } });
-    return Object.freeze({ reader, identity,
+    return Object.freeze({ reader, identity, bindFailureDiagnostic: port.bindFailureDiagnostic,
       async interrupt() {
         assert.equal(interrupted, false);
         interrupted = true;
