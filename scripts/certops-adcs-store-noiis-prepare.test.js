@@ -483,7 +483,7 @@ test('protected workflow requires independent proof before any VM path and keeps
 function simulatePreparation(preexistingDeployment, replaceMember = false, {
   recoveryInfra = false, missingFinalReceipt = false, mediaSource = 'b'.repeat(40),
   controllerReceipt = 'valid', controllerFailure = '', controllerOverrides = {},
-  calibrationMode = '',
+  calibrationMode = '', acmeMode = '',
 } = {}) {
   const temp = fs.mkdtempSync(path.join(fixtureRoot, 'tt-store-prepare-test-'));
   const { receipt, group } = fixture({ receipt: { mediaSourceCommit: mediaSource } });
@@ -510,6 +510,12 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
       fs.writeFileSync(path.join(temp, 'store-noiis-controller-pins.json'), JSON.stringify(fixturePins));
     }
   }
+  if (acmeMode) {
+    const { apiTree, packagesTree } = controllerPins[checkpointSource];
+    fixturePins[mediaSource] = { schema: 'certops-adcs-store-controller-v2', apiTree, packagesTree,
+      preparationOnly: true, acmeMeasurement: { receiptSha256: receipt.mediaReceiptSha256 } };
+    fs.writeFileSync(path.join(temp, 'store-noiis-controller-pins.json'), JSON.stringify(fixturePins));
+  }
   for (const stub of ['assert-lab-capacity.ps1','report-error.ps1','login-oidc.ps1']) {
     fs.writeFileSync(path.join(temp, stub), '');
   }
@@ -524,7 +530,7 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
     fs.writeFileSync(path.join(temp, 'templates.ps1'), 'CERTOPS_STAGE=isolated-template-matrix-published');
     fs.writeFileSync(path.join(temp, 'safety-cases.json'), '{}');
     fs.writeFileSync(path.join(temp, 'control-plane.sh'), 'CERTOPS_STAGE=private-https-control-plane-running' +
-      (calibrationMode ? '\n__TT_PINNED_STORE_CALIBRATION_SOURCE__' : ''));
+      (calibrationMode || acmeMode ? '\n__TT_PINNED_STORE_CALIBRATION_SOURCE__' : ''));
   }
   fs.writeFileSync(path.join(temp, 'arm-operation.ps1'), String.raw`
     function Invoke-CertOpsArmOperation {
@@ -621,7 +627,10 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
       TT_DIGEST: sha256(bytes), TT_GROUP: JSON.stringify(group), GITHUB_OUTPUT: output,
       TT_VM: JSON.stringify(vm), TT_REPLACE_VM: String(replaceMember), TT_GUEST: Buffer.from(guest).toString('base64'),
       TT_INFRA: recoveryInfra ? '1' : '0', TT_PEM: controllerPem, TT_MISSING_FINAL: String(missingFinalReceipt),
-      TT_CALIBRATION: calibrationMode ? '1' : '0',
+      TT_CALIBRATION: calibrationMode || acmeMode ? '1' : '0',
+      STORE_ACME_CONTROLLER_MEASUREMENT: acmeMode && acmeMode !== 'disabled' ? '1' : '0',
+      STORE_ACME_VERIFIED_CUSTODY_SHA256: acmeMode === 'verified' ? receipt.mediaReceiptSha256 :
+        acmeMode === 'foreign' ? 'a'.repeat(64) : '',
       TT_CONTROLLER_REQUIRED: String(measured),
       TT_CONTROLLER_FAILURE: controllerFailure,
       TT_CONTROLLER_SOURCE: measured ? mediaSource : env.GITHUB_SHA,
@@ -769,6 +778,25 @@ test('calibration preparation materializes only the final pinned source and cust
     { recoveryInfra: true, mediaSource: source, calibrationMode: 'final' });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(report.controller.sourceCommit, source);
+  assert.equal(report.agentInstalledByPreparation, false);
+});
+
+test('ACME preparation measures the stock controller only after the same approved pair was verified', () => {
+  const source = '9'.repeat(40);
+  for (const acmeMode of ['disabled', 'missing', 'foreign']) {
+    const { result, trace } = simulatePreparation(false, false, { recoveryInfra: true, mediaSource: source, acmeMode });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /ACME measurement pin|approved pair from the protected registration/);
+    assert.ok(!trace.includes('deployment group create'));
+  }
+  const { result, report, trace, receipt } = simulatePreparation(false, false,
+    { recoveryInfra: true, mediaSource: source, acmeMode: 'verified' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(trace.includes('candidate=' + source + ',journal_phase=none,adcs_ttl24h=0,controller_measure=1'));
+  assert.equal(report.controller.sourceCommit, source);
+  assert.match(report.controller.apiContainerId, /^[a-f0-9]{64}$/);
+  assert.equal(report.mediaReceiptSha256, receipt.mediaReceiptSha256);
+  assert.equal(report.qualificationPassed, false);
   assert.equal(report.agentInstalledByPreparation, false);
 });
 
