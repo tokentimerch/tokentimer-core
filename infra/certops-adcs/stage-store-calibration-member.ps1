@@ -181,6 +181,10 @@ try {
       } elseif ($native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=etw:(role-config|file-guard|actor-spawn|actor-config|actor-ready|actor-pipes|bind-loss|bind-loss-wire|bind-loss-identity|bind-loss-pid|bind-loss-filetime|bind-loss-image|bind-loss-sid|bind-loss-broker|bind-loss-ancestry|bind-loss-trace|bind-loss-actor|bind-loss-timeout|bind-loss-ack|bind-loss-reader-ended|bind-loss-reader-deadline|bind-loss-reader-owner-ended|bind-loss-reader-broker-error|bind-loss-reader-broker-exit|bind-loss-reader-broker-close|bind-loss-reader-pipe-error|bind-loss-reader-protocol|bind-loss-reader-command-write|bind-loss-reader-ack-write|bind-loss-reader-receipt-flush|bind-loss-reader-receipt-readback|bind-loss-reader-stderr-ack-pending|bind-loss-reader-stderr-ack-written|bind-loss-reader-peer-broker|bind-loss-reader-peer-reader|bind-loss-reader-peer-input-unavailable|bind-loss-reader-peer-input-wire|bind-loss-reader-peer-event-signal|bind-loss-reader-peer-evt-next|bind-loss-reader-peer-evt-next-stale|bind-loss-reader-peer-evt-next-invalid-position|bind-loss-reader-peer-evt-next-access-denied|bind-loss-reader-peer-evt-next-invalid-handle|bind-loss-reader-peer-evt-next-invalid-parameter|bind-loss-reader-peer-evt-next-incomplete-result|bind-loss-reader-peer-event-render|bind-loss-reader-peer-event-validation|bind-loss-reader-peer-audit-transition|bind-loss-reader-peer-cursor|bind-loss-reader-peer-output-wire|bind-loss-reader-peer-deadline|process-trace-ready|process-trace-binding)\z') {
         $result.nativeFailurePhase = 'etw'
         $result.nativeEtwFailureStep = $Matches[1]
+      } elseif ($native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=installation:(guard-held|scm-before|invoke|prepared|publication)(?::(drain|read-after))?\z') {
+        $result.nativeFailurePhase = 'installation'
+        $result.nativeInstallationFailureStep = $Matches[1]
+        if ($Matches.ContainsKey(2)) { $result.nativeInstallationRollbackFailureStep = $Matches[2] }
       }
     }
     throw 'Original member execution failed'

@@ -46,7 +46,8 @@ function nativeSelection(request, requestSha256) {
     expiresUnixMs: storeOperationDeadline(request.binding.expiresUnixMs) };
 }
 
-function openStoreCalibrationInstallationPort({ binding, launchInstallation, signal, launchGuard = launchMediaGuard }) {
+function openStoreCalibrationInstallationPort({ binding, launchInstallation, signal, launchGuard = launchMediaGuard,
+  reportStep = () => {} }) {
   binding = normalizeBinding(binding);
   assert.ok(signal instanceof AbortSignal);
   assert.equal(typeof launchInstallation, "function");
@@ -64,11 +65,13 @@ function openStoreCalibrationInstallationPort({ binding, launchInstallation, sig
     assert.equal(original, undefined);
     original = request;
     requestSha256 = expected;
+    reportStep("guard-held");
     guard = ownPeer(launchGuard(request));
     try {
       assert.deepEqual(await beforeAbort(active, () => guard.next()), { type: "held" });
       guard.signal.throwIfAborted();
       active.throwIfAborted();
+      reportStep("scm-before");
       native = ownPeer(launchInstallation());
       await beforeAbort(active, () => native.send(nativeSelection(request, expected)));
       const frame = await beforeAbort(active, () => native.next());
@@ -92,14 +95,19 @@ function openStoreCalibrationInstallationPort({ binding, launchInstallation, sig
       return {
         transactionSha256,
         async invoke({ signal: attempt }) {
+          reportStep("invoke");
           const active = AbortSignal.any([attempt, guard.signal]);
           active.throwIfAborted();
-          terminal = action("invoke").then(() => native.next());
+          terminal = action("invoke").then(() => {
+            if (!active.aborted) reportStep("prepared");
+            return native.next();
+          });
           void terminal.catch(() => {});
           const cancel = addAbortListener(active, () => { void withdraw(); });
           try {
             const frame = await beforeAbort(active, () => terminal);
             checkFrame(frame, "prepared");
+            reportStep("publication");
             const { prepared, tree: published } = frame.publication;
             assert.equal(prepared.archiveSha256, binding.archiveSha256);
             assert.equal(prepared.observationRunId, binding.observationRunId);
@@ -147,7 +155,7 @@ function openStoreCalibrationInstallationPort({ binding, launchInstallation, sig
   };
 
   return Object.freeze({
-    installationSupervisor: createStoreCalibrationInstallationSupervisor({ binding, installation, rollbackReader, signal }),
+    installationSupervisor: createStoreCalibrationInstallationSupervisor({ binding, installation, rollbackReader, signal, reportStep }),
     readPublishedTree() {
       assert.ok(tree, "Original disabled Store publication was not verified");
       return tree;
