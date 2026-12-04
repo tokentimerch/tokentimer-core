@@ -5,6 +5,7 @@ const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const controllerPins = require("../infra/certops-adcs/store-noiis-controller-pins.json");
 
 const REPOSITORY = "tokentimerch/tokentimer-core";
 const RECEIPT_LIMIT = 16384;
@@ -42,6 +43,9 @@ function requireOfficialMedia(read, type, receipt, workflowCommit, now, reviewed
   assert.ok(workflow?.encoding === "base64" && typeof workflow.content === "string",
     "Exact signing workflow cannot be read");
   const workflowBytes = Buffer.from(workflow.content, "base64");
+  // A review of the complete workflow binds the closed calibration route to the
+  // controller source, including both the build and signing job guards.
+  const reviewedCalibration = controllerPins[receipt.sourceCommit]?.calibrationSigningWorkflows?.[type];
   if (reviewedAcmeRoute) {
     assert.equal(createHash("sha256").update(workflowBytes).digest("hex"), reviewedAcmeRoute[type + "WorkflowSha256"],
       "ACME Store signing workflow differs from the reviewed route");
@@ -63,6 +67,9 @@ function requireOfficialMedia(read, type, receipt, workflowCommit, now, reviewed
       assert.deepEqual(workflowText.match(/^  PILOT_ACME_STORE_CAPABILITIES_SHA256:.*$/gm),
         ["  PILOT_ACME_STORE_CAPABILITIES_SHA256: '" + reviewedAcmeRoute.qualificationCapabilitiesSha256 + "'"]);
     }
+  } else if (reviewedCalibration?.commit === workflowCommit) {
+    assert.equal(createHash("sha256").update(workflowBytes).digest("hex"), reviewedCalibration.sha256,
+      "Store calibration signing workflow differs from the reviewed route");
   } else {
     const pinned = workflowBytes.toString("utf8")
       .match(/^  PILOT_SOURCE: '([a-f0-9]{40})'$/gm);
