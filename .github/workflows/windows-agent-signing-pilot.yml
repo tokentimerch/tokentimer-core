@@ -11,6 +11,15 @@ on:
         description: Exact approved Windows agent source commit
         required: true
         type: string
+      signing_route:
+        description: Reviewed package source and qualification pair
+        required: true
+        type: choice
+        default: calibration
+        options:
+          - calibration
+          - product-adcs-proof-only
+          - product-adcs-iis
 
 permissions: {}
 
@@ -19,10 +28,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PILOT_SOURCE: '40a91d891bd0453b1dd2a26971f5a2039cb24940'
+  PILOT_SIGNING_ROUTE: ${{ inputs.signing_route }}
+  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || '8c3d67c11d145e80e6bf3de423acc79a2766c088' }}
   PILOT_VERSION: '0.21.0-rc.2'
-  # This source/profile pair is fixed by the reviewed workflow commit.
-  PILOT_QUALIFICATION_PROFILE: 'adcs-iis'
+  # All three source/profile pairs are fixed by the reviewed workflow commit.
+  PILOT_QUALIFICATION_PROFILE: ${{ inputs.signing_route == 'product-adcs-proof-only' && 'adcs-proof-only' || 'adcs-iis' }}
   PILOT_NODE_VERSION: '24.22.3'
   PILOT_GO_VERSION: '1.26.11'
   PILOT_NODE_ZIP_HASH: 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f'
@@ -31,7 +41,11 @@ env:
 
 jobs:
   build:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == '40a91d891bd0453b1dd2a26971f5a2039cb24940'
+    if: >-
+      github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha &&
+      ((inputs.signing_route == 'calibration' && inputs.reviewed_source_sha == '40a91d891bd0453b1dd2a26971f5a2039cb24940') ||
+      ((inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis') &&
+      inputs.reviewed_source_sha == '8c3d67c11d145e80e6bf3de423acc79a2766c088'))
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -47,6 +61,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          case "$PILOT_SIGNING_ROUTE" in
+            calibration|product-adcs-proof-only|product-adcs-iis) ;;
+            *) echo "Unsupported reviewed signing route" >&2; exit 1 ;;
+          esac
           gh api "repos/$GITHUB_REPOSITORY/commits/$PILOT_SOURCE" |
             jq -e --arg expected "$PILOT_SOURCE" '.sha == $expected and .commit.verification.verified == true' >/dev/null
 
@@ -167,7 +185,11 @@ jobs:
           retention-days: 1
 
   sign-amd64:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == '40a91d891bd0453b1dd2a26971f5a2039cb24940'
+    if: >-
+      github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha &&
+      ((inputs.signing_route == 'calibration' && inputs.reviewed_source_sha == '40a91d891bd0453b1dd2a26971f5a2039cb24940') ||
+      ((inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis') &&
+      inputs.reviewed_source_sha == '8c3d67c11d145e80e6bf3de423acc79a2766c088'))
     needs: build
     environment: windows-agent-signing
     permissions:
