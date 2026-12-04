@@ -134,6 +134,10 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
       approvedSignerSha256: role.custody.signerSpkiSha256, reviewerPublicKey: role.reviewerPublicKey,
       readerPublicKeys: SOURCES.map(source => role.readerPublicKeys[source]), calibration: true });
     resources.push(custody.close);
+    // Phase evidence can outlive the observation cut, within the original
+    // member session and the same authenticated custody lease.
+    const namedStorePhaseRetention = Object.freeze({ native: custody.native,
+      storeId: role.custody.signerSpkiSha256, signal: memberLifetime });
 
     reportPhase("audit-readers");
     const audit = {};
@@ -202,10 +206,10 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
         signCheckpoint: bytes => sign(null, bytes, runtimeReviewer), signal: memberLifetime },
       launchCollector: launchers.launchCollector, launchWitness: launchers.launchWitness,
       launchScmController: launchers.launchScmController, scmSignal: memberLifetime,
-      processTrace: etwActor.processTrace, retention: custody.retention,
+      processTrace: etwActor.processTrace, retention: custody.retention, namedStorePhaseRetention,
       collectorRuntime: createStoreCollectorRuntime({ binding, image: programPaths.collector,
         collectorSha256: verifiedPrograms.collector.binarySha256, publisherLeafSha256: verifiedPrograms.collector.publisherLeafSha256,
-        assertProgramsHeld, store: custody.native }),
+        assertProgramsHeld, store: namedStorePhaseRetention.native }),
       interruptOriginalReader: command => etwActor.interruptOriginalReader(command, audit[lossSource].interrupt),
       release,
     });

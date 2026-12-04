@@ -6,18 +6,19 @@ const { lstat, open, realpath } = require("node:fs/promises");
 const { createHash } = require("node:crypto");
 const path = require("node:path");
 const { normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
+const { normalizeAcmeRetentionBinding } = require("./store-acme-retention-admission.cjs");
 
 const HASH = /^[a-f0-9]{64}$/;
 const STREAMS = new Set(["cut", "native", "drainage"]);
 const digest = value => createHash("sha256").update(value).digest("hex");
 const wire = value => Buffer.from(JSON.stringify(value));
 
-async function openStoreCalibrationRetainedFiles({ directory, binding, storeId, signReadback }) {
+async function openRetainedFiles({ directory, binding, storeId, signReadback }, normalize) {
   assert.equal(process.platform, "linux");
   assert.match(storeId, HASH);
   assert.equal(path.resolve(directory), directory);
   assert.equal(await realpath(directory), directory);
-  binding = normalizeBinding(binding);
+  binding = normalize(binding);
   const here = await lstat(directory);
   assert.ok(here.isDirectory() && here.uid === process.getuid() && (here.mode & 0o777) === 0o700,
     "Original private calibration evidence directory required");
@@ -94,4 +95,13 @@ async function openStoreCalibrationRetainedFiles({ directory, binding, storeId, 
   });
 }
 
-module.exports = { openStoreCalibrationRetainedFiles };
+function openStoreCalibrationRetainedFiles(options) {
+  return openRetainedFiles(options, normalizeBinding);
+}
+
+async function openAcmeStoreRetainedFiles(options) {
+  const { native } = await openRetainedFiles(options, normalizeAcmeRetentionBinding);
+  return Object.freeze({ native });
+}
+
+module.exports = { openStoreCalibrationRetainedFiles, openAcmeStoreRetainedFiles };

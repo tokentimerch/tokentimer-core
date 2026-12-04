@@ -11,11 +11,128 @@ const assert = require("node:assert/strict");
 const { createHash, randomBytes } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { startResultOutageGateway } = require("./certops-acme-result-outage");
+const { verifyJobEnvelope, checkAgentIdBinding, checkJobTimeWindow } = require("../../../packages/agent/src/signing");
+const { decodeAcmeStoreDispatch, storeEnrollmentLockId } = require("../../../packages/agent/src/issuers/acme-store-journal");
+const { buildEnrollmentContainerName } = require("../../../packages/agent/src/windows-cert-store");
 
 const HASH = /^[a-f0-9]{64}$/;
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const CAPTURE = /^[a-f0-9]{32}$/;
 const CONTAINER = /^tokentimer-enr-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const PHASES = ["after-finalization-before-save", "after-save-upload-lost"];
+
+// The issued receipt follows the durable leaf and precedes native install.
+async function startAcmeStoreIssuedEvidenceOutage({ upstreamUrl, upstreamTls, phase, claimRoute }) {
+  assert.equal(phase, "after-save-upload-lost");
+  if (claimRoute) {
+    const { dnsName, caDirectory } = claimRoute;
+    assert.match(dnsName, /^tt-acme-[a-f0-9]{24}(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\.test$/);
+    assert.match(caDirectory, /^https:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/dir$/);
+    assert.equal(new URL(caDirectory).href, caDirectory);
+    claimRoute = Object.freeze({ dnsName, caDirectory });
+  }
+  let enrollment, expectedClaim, originalClaim, continuationJobId, continuationClaim;
+  function inspectClaim(bytes) {
+    const { jobs } = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    assert.ok(Array.isArray(jobs) && jobs.length <= 16, "Expected a bounded original claim response");
+    if (jobs.length === 0) return;
+    const continuing = originalClaim !== undefined;
+    const selectedJobId = continuing ? continuationJobId : expectedClaim?.jobId;
+    assert.ok(selectedJobId && !continuationClaim && jobs.length === 1,
+      "One owned ACME claim must be selected before each dispatch");
+    const verified = verifyJobEnvelope({ claimed: jobs[0], publicKeyPem: expectedClaim.publicKeyPem,
+      pinnedSigningKeyId: expectedClaim.signingKeyId });
+    assert.equal(verified.allowed, true, "The original ACME claim signature is invalid");
+    const { job } = verified;
+    assert.equal(checkAgentIdBinding({ job, boundAgentId: expectedClaim.agentId, requireSignedAgentId: true }).allowed, true);
+    const nowMs = Date.now();
+    assert.equal(checkJobTimeWindow({ job, nowMs, toleranceMs: 0 }).allowed, true);
+    assert.ok(nowMs < Date.parse(job.expiresAt) && nowMs < Date.parse(job.leaseExpiresAt), "Original signed claim expired");
+    assert.equal(job.mode, "real");
+    assert.equal(job.action, continuing ? "continue-enrollment" : "renew");
+    assert.equal(job.workspaceId, expectedClaim.workspaceId);
+    assert.equal(job.jobId, selectedJobId);
+    assert.match(job.claimId, UUID);
+    assert.equal(job.attemptId, job.claimId);
+    const { enrollmentId, originalJobId, requestSha256, snapshot } = decodeAcmeStoreDispatch(job);
+    assert.equal(originalJobId, expectedClaim.jobId);
+    assert.equal(enrollmentId, expectedClaim.enrollmentId);
+    assert.equal(requestSha256, expectedClaim.requestSha256);
+    assert.equal(snapshot.issuanceMode, "issue");
+    assert.deepEqual(snapshot.dnsNames, [claimRoute.dnsName]);
+    assert.equal(snapshot.caEndpoint, claimRoute.caDirectory);
+    const claimResponseSha256 = createHash("sha256").update(bytes).digest("hex");
+    if (continuing) {
+      assert.notEqual(job.claimId, originalClaim.claimId, "The continuation requires a fresh claim");
+      continuationClaim = Object.freeze({ jobId: job.jobId, claimId: job.claimId, originalJobId, ...enrollment, claimResponseSha256 });
+      return;
+    }
+    gateway.arm(job.jobId, job.claimId);
+    enrollment = { enrollmentId, requestSha256, containerName: buildEnrollmentContainerName(storeEnrollmentLockId(job.jobId)) };
+    originalClaim = Object.freeze({ jobId: job.jobId, claimId: job.claimId, ...enrollment, claimResponseSha256 });
+  }
+  const gateway = await startResultOutageGateway({
+    upstreamUrl,
+    upstreamTls,
+    messageType: "evidence",
+    inspectClaim: claimRoute ? inspectClaim : undefined,
+    selectEvidence(body) {
+      if (!enrollment || (body.attemptId !== undefined && body.attemptId !== body.claimId) ||
+          !Array.isArray(body.evidenceItems) || body.evidenceItems.length !== 1) return false;
+      const [item] = body.evidenceItems;
+      if (item?.eventType !== "validation.passed" || typeof item.fingerprintSha256 !== "string" ||
+          !HASH.test(item.fingerprintSha256) || !Array.isArray(item.metadata)) return false;
+      const fields = new Map();
+      for (const field of item.metadata) {
+        if (typeof field?.name !== "string" || fields.has(field.name)) return false;
+        fields.set(field.name, field.value);
+      }
+      return fields.get("step") === "acme-store-receipt" && fields.get("state") === "issued" &&
+        fields.get("enrollmentId") === enrollment.enrollmentId && fields.get("requestSha256") === enrollment.requestSha256 &&
+        (!claimRoute || fields.get("containerName") === enrollment.containerName);
+    },
+  });
+  return Object.freeze({
+    ...gateway,
+    expectClaim({ agentId, workspaceId, jobId, enrollmentId, requestSha256, publicKeyPem, signingKeyId }) {
+      assert.ok(claimRoute && !expectedClaim, "An original ACME claim route must be configured exactly once");
+      gateway.claimSignal.throwIfAborted();
+      for (const id of [workspaceId, jobId, enrollmentId]) assert.match(id, UUID);
+      assert.ok(typeof agentId === "string" && agentId.length > 0 && agentId.length <= 128);
+      assert.match(requestSha256, HASH);
+      assert.match(signingKeyId, /^[A-Za-z0-9_.:-]{1,128}$/);
+      assert.ok(typeof publicKeyPem === "string" && publicKeyPem.length <= 2048);
+      expectedClaim = Object.freeze({ agentId, workspaceId, jobId, enrollmentId, requestSha256, publicKeyPem, signingKeyId });
+    },
+    readOriginalClaim() {
+      gateway.claimSignal?.throwIfAborted();
+      assert.ok(originalClaim, "No signed original ACME claim has been observed");
+      return originalClaim;
+    },
+    expectContinuation({ jobId }) {
+      assert.ok(originalClaim && !continuationJobId && gateway.observation().refusedEvidence > 0,
+        "An observed issued refusal is required before selecting one ACME continuation");
+      gateway.claimSignal.throwIfAborted();
+      assert.match(jobId, UUID);
+      assert.notEqual(jobId, originalClaim.jobId, "The continuation requires a fresh job");
+      continuationJobId = jobId;
+    },
+    readContinuationClaim() {
+      gateway.claimSignal?.throwIfAborted();
+      assert.ok(continuationClaim, "No signed ACME continuation claim has been observed");
+      return continuationClaim;
+    },
+    arm({ jobId, claimId, enrollmentId, requestSha256 }) {
+      assert.equal(claimRoute, undefined, "The owned ACME route requires original signed claim readback");
+      assert.equal(enrollment, undefined, "The issued evidence outage is already bound");
+      assert.match(enrollmentId, UUID);
+      assert.match(requestSha256, HASH);
+      gateway.arm(jobId, claimId);
+      enrollment = { enrollmentId, requestSha256 };
+    },
+  });
+}
 
 function createRunDnsName(zone) {
   assert.match(zone, /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/);
@@ -177,7 +294,10 @@ async function runObservedAction(fixture, signal, action, options) {
     onAbort = () => resolve({ aborted: true });
     signal.addEventListener("abort", onAbort, { once: true });
   });
-  const settled = Promise.resolve().then(() => action({ ...options, signal })).then(
+  const settled = Promise.resolve().then(() => {
+    signal.throwIfAborted();
+    return action({ ...options, signal });
+  }).then(
     value => ({ value }),
     reason => ({ error: reason instanceof Error ? reason : new Error("Observed action rejected", { cause: reason }) }),
   );
@@ -418,4 +538,5 @@ async function qualifyCrashRecovery() {
   throw new Error("Native ACME qualification is unavailable: real observation and action drainage are not qualified");
 }
 
-module.exports = { PHASES, createRunDnsName, readCandidateArchive, validateCounter, verifyCrashRecovery, qualifyCrashRecovery };
+module.exports = { PHASES, createRunDnsName, readCandidateArchive, validateCounter, verifyCrashRecovery, qualifyCrashRecovery,
+  runObservedAction, startAcmeStoreIssuedEvidenceOutage };

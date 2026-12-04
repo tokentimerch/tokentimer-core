@@ -164,6 +164,17 @@ test("ETW failure details stay within the known startup steps at each boundary",
   assert.match(source("store-calibration-runtime.cjs"), /reportEtwStep\("bind-loss"\);\s+await etwActor.bindLossReader/);
 });
 
+test("Store phase retention remains on the original native custody port for the member lifetime", () => {
+  const runtime = source("store-calibration-runtime.cjs");
+  assert.match(runtime, /openStoreCutCustodyHttpsClient\(\{ binding, signal: memberLifetime,/);
+  assert.match(runtime, /const namedStorePhaseRetention = Object\.freeze\(\{ native: custody\.native,\s+storeId: role\.custody\.signerSpkiSha256, signal: memberLifetime \}\)/);
+  assert.match(runtime, /processTrace: etwActor\.processTrace, retention: custody\.retention, namedStorePhaseRetention,/);
+  assert.match(runtime, /assertProgramsHeld, store: namedStorePhaseRetention\.native \}\)/);
+  const member = source("run-store-calibration-member.cjs");
+  assert.match(member, /return \{\s+\.\.\.runtime, caReader,/);
+  assert.match(member, /return \{ evidenceSha256, evidenceReceiptId, nativeReceiptRefs, nativeObservationReadback \}/);
+});
+
 test("PowerShell forwards only an allowed ETW step on a failed native member result", { skip: process.platform !== "win32" }, () => {
   const guest = source("stage-store-calibration-member.ps1");
   const continuation = source("run-store-calibration-continuation.ps1");
