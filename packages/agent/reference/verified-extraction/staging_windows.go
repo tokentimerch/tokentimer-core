@@ -44,12 +44,16 @@ type directoryIdentity struct {
 }
 
 func getDirectoryIdentity(path string) (directoryIdentity, error) {
+	return getDirectoryIdentityShared(path, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+}
+
+func getDirectoryIdentityShared(path string, sharing uint32) (directoryIdentity, error) {
 	var result directoryIdentity
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return result, err
 	}
-	h, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	h, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, sharing, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if err != nil {
 		return result, err
 	}

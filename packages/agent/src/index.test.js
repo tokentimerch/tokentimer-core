@@ -2597,6 +2597,7 @@ describe("signed-job dispatch chain (handleClaimedJob with executionContext)", (
     assert.equal(pending.length, 1);
     assert.equal(pending[0].result.status, "succeeded");
     assert.equal(pending[0].result.jobId, "job-b8-tx-fail");
+    assert.equal(pending[0].outboxCorrelationScope, undefined);
 
     // Retry from the durable outbox without re-executing.
     const retryClient = createRecordingClient();

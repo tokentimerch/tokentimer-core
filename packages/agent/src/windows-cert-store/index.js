@@ -50,6 +50,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { Worker } = require("node:worker_threads");
+const { ADMISSION_DENIED } = require("../observation-admission");
 
 const {
   assertNoPrivateKeyMaterial,
@@ -670,7 +671,7 @@ const EXEC_ABORT_DRAIN_MS = 5_000;
 
 function execWithoutShell(execFileImpl, argv, timeoutMs, signal) {
   const [file, ...args] = argv;
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     if (signal && signal.aborted) {
       resolve({
         exitCode: null,
@@ -696,6 +697,10 @@ function execWithoutShell(execFileImpl, argv, timeoutMs, signal) {
       }
       if (signal && onAbort) {
         signal.removeEventListener("abort", onAbort);
+      }
+      if (result.execError?.code === ADMISSION_DENIED) {
+        reject(result.execError);
+        return;
       }
       // Prefer the abort shape so callers never see a kill() exit code as success.
       if (aborted) {
@@ -1013,6 +1018,7 @@ async function acceptCertificateViaCng({
   certutilPath = "certutil.exe",
   timeoutMs = DEFAULT_TIMEOUT_MS,
   signal = undefined,
+  collectCertreqEvidence = false,
 } = {}) {
   if (!isNonEmptyString(certificatePem)) {
     throw buildError("acceptCertificateViaCng requires a non-empty certificatePem string");
@@ -1038,8 +1044,10 @@ async function acceptCertificateViaCng({
   try {
     const argv = [certreqPath, "-q", "-machine", "-accept", certPath];
     assertSafeArgvElements("argv", argv);
+    let child;
+    const launch = collectCertreqEvidence ? (...args) => { child = execFileImpl(...args); return child; } : execFileImpl;
     const { exitCode, stdout, stderr, execError } = await execWithoutShell(
-      execFileImpl,
+      launch,
       argv,
       timeoutMs,
       signal,
@@ -1077,7 +1085,12 @@ async function acceptCertificateViaCng({
       if (!mirrored.ok) return mirrored;
     }
 
-    return guardReturnValue({ ok: true, thumbprint: expectedThumbprint, certPath, store });
+    const accepted = { ok: true, thumbprint: expectedThumbprint, certPath, store };
+    if (collectCertreqEvidence && !execError && store === CERTREQ_ACCEPT_DEFAULT_STORE && Number.isInteger(child?.pid) && child.pid > 0) {
+      accepted.certreqEvidence = { certreqPid: child.pid,
+        certreqArgvSha256: crypto.createHash("sha256").update(JSON.stringify(argv)).digest("hex") };
+    }
+    return guardReturnValue(accepted);
   } finally {
     try {
       fs.unlinkSync(certPath);

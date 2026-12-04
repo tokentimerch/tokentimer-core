@@ -2,6 +2,7 @@
 
 const { isIP } = require("node:net");
 const { createHash } = require("node:crypto");
+const { recordStoreOutboxReceipt } = require("./storeOutboxReceipts");
 
 /**
  * Agent certificate discovery, generalized beyond filesystem paths to Windows
@@ -1185,6 +1186,7 @@ async function persistAgentJobEvidenceBatch({
   jobId,
   claimId = null,
   evidenceItems,
+  outboxPassId = null,
   deps = {},
 } = {}) {
   if (!agent?.id || !agent?.workspaceId || !agent?.agentId) {
@@ -1217,7 +1219,16 @@ async function persistAgentJobEvidenceBatch({
       jobId,
       claimId,
       allowTerminalStoreReplay: true,
+      ...(outboxPassId ? { includeOutboxScope: true } : {}),
     });
+    const receipt = binding.adcsStoreOutboxEvidenceStep &&
+      evidenceItems.some(item => item?.eventType === "validation.passed" &&
+        metadataMapFromItem(item).step === binding.adcsStoreOutboxEvidenceStep) &&
+      evidenceItems.every(item => item &&
+        !["adcs.expected-identity", "acme-store-receipt"].includes(metadataMapFromItem(item).step))
+      ? { client, agent, jobId, claimId: binding.claimId, attemptCount: binding.attemptCount,
+          passId: outboxPassId, kind: "evidence", payload: evidenceItems }
+      : null;
 
     // A committed Store result can be retried after its response is lost.
     // Admit only a byte-identical match to evidence already committed.
@@ -1230,20 +1241,27 @@ async function persistAgentJobEvidenceBatch({
         if (ids.has(evidenceId)) throw observationError("Duplicate replay item");
         ids.add(evidenceId);
         if (item.metadata != null && !Array.isArray(item.metadata)) throw observationError("Invalid replay metadata");
+        const clientMeta = metadataMapFromItem(item);
         const names = new Set();
         for (const field of item.metadata || []) {
           if (!field || typeof field.name !== "string" || !field.name.trim()) throw observationError("Invalid replay metadata");
           const name = field.name.trim();
-          if (names.has(name) || ["__proto__", "redaction", "agentId", "created_by_agent_id", "createdByAgentId", "summary", "fingerprintSha256", "evidenceId"].includes(name)) {
+          // Proof-only agents repeat the inspected fingerprint in metadata.
+          // Require exact agreement with the envelope before restoring the server-owned field.
+          const redundantProofFingerprint = name === "fingerprintSha256" && binding.adcsProofOnly === true &&
+            clientMeta.step === "adcs-proof-only" && typeof item.fingerprintSha256 === "string" &&
+            /^[a-f0-9]{64}$/.test(item.fingerprintSha256) && item.fingerprintSha256 === field.value;
+          if (names.has(name) || (!redundantProofFingerprint &&
+              ["__proto__", "redaction", "agentId", "created_by_agent_id", "createdByAgentId", "summary", "fingerprintSha256", "evidenceId"].includes(name))) {
             throw observationError("Ambiguous replay metadata");
           }
           names.add(name);
         }
-        if (["adcs.expected-identity", "acme-store-receipt"].includes(metadataMapFromItem(item).step)) {
+        if (["adcs.expected-identity", "acme-store-receipt"].includes(clientMeta.step)) {
           throw observationError("Receipt evidence requires separate witness verification");
         }
         const metadata = normalizePublicObject({
-          ...metadataMapFromItem(item),
+          ...clientMeta,
           summary: item.summary ?? null,
           fingerprintSha256: item.fingerprintSha256 ?? null,
           agentId: agent.agentId,
@@ -1268,11 +1286,13 @@ async function persistAgentJobEvidenceBatch({
         );
         if (found.rows.length !== 1) throw observationError("Terminal evidence replay differs from committed evidence");
       }
+      if (receipt) await recordStoreOutboxReceipt({ ...receipt, duplicate: true });
       await client.query("COMMIT");
       return { ok: true, evidenceCount: evidenceItems.length, items: [], duplicate: true };
     }
 
     const created = [];
+    let inserted = 0;
     const expectedIdentityReceipts = [];
     for (const item of evidenceItems) {
       if (!item || typeof item !== "object" || Array.isArray(item)) {
@@ -1337,6 +1357,7 @@ async function persistAgentJobEvidenceBatch({
         // currently on, plus the server's own attempt counter.
         claimId: binding?.claimId || null,
         attemptCount: binding?.attemptCount ?? null,
+        ...(receipt ? { onInsert: () => { inserted++; } } : {}),
       });
       if (clientMeta.step === "adcs.expected-identity") {
         if (item.eventType !== "validation.passed" || !evidence?.id) throw observationError("AD CS expected identity requires persisted claim evidence");
@@ -1348,6 +1369,9 @@ async function persistAgentJobEvidenceBatch({
       if (evidence) created.push(evidence);
     }
 
+    if (receipt && inserted === evidenceItems.length) {
+      await recordStoreOutboxReceipt({ ...receipt, duplicate: false });
+    }
     await client.query("COMMIT");
     if (expectedIdentityReceipts.length) {
       await client.query("BEGIN");

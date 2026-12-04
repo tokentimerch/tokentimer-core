@@ -169,4 +169,5 @@ function openStoreCalibrationRetention({ binding, publicKey, key, storeId, post 
   };
 }
 
-module.exports = { FINAL_WRITE, FINAL_READ, FINAL_LIMIT, createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention };
+module.exports = { NATIVE_WRITE, NATIVE_READ, FINAL_WRITE, FINAL_READ, FINAL_LIMIT,
+  createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention };

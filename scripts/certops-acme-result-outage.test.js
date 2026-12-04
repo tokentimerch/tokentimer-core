@@ -3,8 +3,16 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
+const https = require("node:https");
 const crypto = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
 const helper = require("../tests/e2e/helpers/certops-acme-result-outage");
+const { qualifyCrashRecovery, startAcmeStoreIssuedEvidenceOutage } = require("../tests/e2e/helpers/certops-acme-store-native-qualification");
+const { buildAcmeStoreReceiptEvidence } = require("../packages/agent/src/issuers/acme-store-journal");
+const { buildEvidenceBody } = require("../packages/agent/src/evidence");
 function post(url, path, bytes) {
   return new Promise((resolve, reject) => {
     const request = http.request(
@@ -70,6 +78,7 @@ test("actual loopback result refusal never forwards until restored, then preserv
       409,
     );
     assert.equal(received.length, 0);
+    assert.equal(await post(gateway.agentUrl, "/api/v1/certops/agent/jobs/claim", "{}"), 503);
     // Evidence shares the results route in the ACTUAL protocol. It must
     // continue unchanged while the terminal result alone is unavailable.
     const evidence=Buffer.from(JSON.stringify({messageType:'evidence',body:{jobId,claimId,evidenceItems:[]}}));
@@ -113,6 +122,71 @@ test("actual loopback result refusal never forwards until restored, then preserv
     );
   }
 });
+test("evidence outage isolates the armed job and claim on loopback", async () => {
+  const received = [];
+  const upstream = http.createServer((request, response) => {
+    const chunks = [];
+    request.on("data", (chunk) => chunks.push(chunk));
+    request.on("end", () => {
+      received.push({ path: request.url, bytes: Buffer.concat(chunks) });
+      response.writeHead(204).end();
+    });
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const upstreamUrl = "http://127.0.0.1:" + upstream.address().port;
+  let gateway;
+  try {
+    gateway = await helper.startResultOutageGateway({ upstreamUrl, messageType: "evidence" });
+    const jobId = crypto.randomUUID();
+    const claimId = crypto.randomUUID();
+    const otherJob = crypto.randomUUID();
+    const otherClaim = crypto.randomUUID();
+    const endpoint = "/api/v1/certops/agent/jobs/results";
+    const envelope = (messageType, job, claim) =>
+      Buffer.from(JSON.stringify({ messageType, body: { jobId: job, claimId: claim, evidenceItems: [] } }) + "\n");
+    gateway.arm(jobId, claimId);
+    const held = envelope("evidence", jobId, claimId);
+    assert.throws(() => gateway.restoreDelivery());
+    assert.equal(await post(gateway.agentUrl, endpoint, held), 503);
+    assert.deepEqual(received, []);
+    const unaffected = [
+      { path: endpoint, bytes: envelope("evidence", otherJob, otherClaim) },
+      { path: endpoint, bytes: envelope("evidence", jobId, otherClaim) },
+      { path: endpoint, bytes: envelope("evidence", otherJob, claimId) },
+      { path: endpoint, bytes: envelope("result", jobId, claimId) },
+      { path: endpoint, bytes: envelope("result", otherJob, otherClaim) },
+      { path: "/api/v1/certops/agent/jobs/claim", bytes: Buffer.from("{}") },
+      { path: "/api/v1/certops/agent/heartbeat", bytes: Buffer.from("{}") },
+    ];
+    for (const { path, bytes } of unaffected) {
+      assert.equal(await post(gateway.agentUrl, path, bytes), 204);
+    }
+    assert.deepEqual(received, unaffected);
+    gateway.restoreDelivery();
+    assert.throws(() => gateway.disarm());
+    assert.equal(await post(gateway.agentUrl, endpoint, held), 204);
+    assert.deepEqual(received.at(-1), { path: endpoint, bytes: held });
+    gateway.disarm();
+    assert.deepEqual(gateway.observation(), {
+      refusedEvidence: 1,
+      forwardedEvidence: 1,
+      mismatchedResults: 0,
+      deliveryRestored: true,
+    });
+    await assert.rejects(async () => {
+      const invalid = await helper.startResultOutageGateway({ upstreamUrl, messageType: "other" });
+      await invalid.close();
+    });
+  } finally {
+    if (gateway) {
+      await gateway.close();
+      assert.equal(gateway.hasLiveResource(), false);
+    }
+    await new Promise((resolve, reject) =>
+      upstream.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
 test("gateway authority is one explicit loopback HTTP endpoint", () => {
   for (const value of [
     "https://127.0.0.1:4000",
@@ -127,4 +201,295 @@ test("gateway authority is one explicit loopback HTTP endpoint", () => {
     hostname: "127.0.0.1",
     port: 4000,
   });
+});
+
+test("ACME Store loses only the issued upload after the prerequisite receipts", async () => {
+  const received = [];
+  const upstream = http.createServer((request, response) => {
+    const chunks = [];
+    request.on("data", (chunk) => chunks.push(chunk));
+    request.on("end", () => {
+      received.push(Buffer.concat(chunks));
+      response.writeHead(204).end();
+    });
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  let gateway;
+  try {
+    const upstreamUrl = "http://127.0.0.1:" + upstream.address().port;
+    await assert.rejects(startAcmeStoreIssuedEvidenceOutage({ upstreamUrl, phase: "after-finalization-before-save" }));
+    gateway = await startAcmeStoreIssuedEvidenceOutage({ upstreamUrl, phase: "after-save-upload-lost" });
+    const jobId = crypto.randomUUID();
+    const claimId = crypto.randomUUID();
+    const enrollmentId = crypto.randomUUID();
+    const requestSha256 = "a".repeat(64);
+    gateway.arm({ jobId, claimId, enrollmentId, requestSha256 });
+    const endpoint = "/api/v1/certops/agent/jobs/results";
+    const envelope = (messageType, body) => Buffer.from(JSON.stringify({ messageType, body }) + "\n");
+    const evidence = (state, changes = {}, job = jobId, claim = claimId) => {
+      const item = buildAcmeStoreReceiptEvidence({
+        receiptId: crypto.randomUUID(), enrollmentId, requestSha256,
+        state, fingerprintSha256: state === "prepared" || state === "submitting" ? undefined : "b".repeat(64),
+        ...changes,
+      }, claim);
+      const body = buildEvidenceBody({ jobId: job, claimId: claim, evidenceItems: [item] });
+      body.evidenceItems[0].evidenceId = item.evidenceId;
+      return envelope("evidence", body);
+    };
+    const passed = [
+      evidence("prepared"),
+      evidence("submitting"),
+      evidence("issued", { enrollmentId: crypto.randomUUID() }),
+      evidence("issued", { requestSha256: "c".repeat(64) }),
+      evidence("issued", {}, crypto.randomUUID()),
+      evidence("issued", {}, jobId, crypto.randomUUID()),
+      evidence("installing"),
+      envelope("result", { jobId, claimId }),
+      envelope("iis-absence-proof", { proofs: [] }),
+    ];
+    for (const bytes of passed) {
+      assert.equal(await post(gateway.agentUrl, endpoint, bytes), 204);
+    }
+    assert.throws(() => gateway.restoreDelivery());
+    const issued = evidence("issued");
+    assert.equal(await post(gateway.agentUrl, endpoint, issued), 503);
+    assert.deepEqual(received, passed);
+    gateway.restoreDelivery();
+    assert.equal(await post(gateway.agentUrl, endpoint, issued), 204);
+    assert.deepEqual(received, [...passed, issued]);
+    gateway.disarm();
+    assert.deepEqual(gateway.observation(), {
+      refusedEvidence: 1, forwardedEvidence: 1, mismatchedResults: 0, deliveryRestored: true,
+    });
+    await assert.rejects(qualifyCrashRecovery({ gateway }), /not qualified/);
+  } finally {
+    if (gateway) {
+      await gateway.close();
+      assert.equal(gateway.hasLiveResource(), false);
+    }
+    await new Promise((resolve, reject) =>
+      upstream.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
+function originalAcmeClaimFixture() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const signingKeyId = "owned-claim-test", agentId = "owned-windows-agent";
+  const workspaceId = crypto.randomUUID(), jobId = crypto.randomUUID(), claimId = crypto.randomUUID();
+  const enrollmentId = crypto.randomUUID(), certificateId = crypto.randomUUID();
+  const dnsName = "tt-acme-" + "a".repeat(24) + ".example.test";
+  const caDirectory = "https://127.0.0.1:14443/dir";
+  const target = { type: "windows-cert-store", reference: dnsName, store: "My" };
+  const snapshot = { version: 1, workspaceId, certificateId, agentId: crypto.randomUUID(), agentPublicId: agentId, jobId,
+    target, dnsNames: [dnsName], caEndpoint: caDirectory, commandRef: "owned-certbot", dnsProvider: "acme-dns",
+    dnsZone: "example.test", keyAlgorithm: "rsa-2048", acmeKind: "certbot", preferredChain: null,
+    eabAccountRef: null, issuanceMode: "issue", predecessorFingerprintSha256: null };
+  const request = Buffer.from(JSON.stringify(snapshot));
+  const requestSha256 = crypto.createHash("sha256").update(request).digest("hex");
+  const job = { signingKeyId, workspaceId, certificateId, agentId, jobId, claimId, attemptId: claimId, mode: "real",
+    action: "renew", issuerKind: "acme", keyMode: "os-store-managed", keyAlgorithm: "rsa", keySize: 2048,
+    target, sans: [dnsName], caEndpoint: caDirectory, commandRef: snapshot.commandRef, dnsProvider: snapshot.dnsProvider,
+    dnsZone: snapshot.dnsZone, acmeKind: snapshot.acmeKind, issuedAt: new Date(Date.now() - 1000).toISOString(),
+    expiresAt: new Date(Date.now() + 60_000).toISOString(), leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    acmeStoreEnrollment: { originalJobId: jobId, enrollmentId, requestSha256, requestB64: request.toString("base64") } };
+  function signClaim(candidate) {
+    const payload = Buffer.from(JSON.stringify(candidate));
+    return { envelopeVersion: 2, signingKeyId, payloadB64: payload.toString("base64"),
+      signatureB64: crypto.sign(null, payload, privateKey).toString("base64") };
+  }
+  function continuation(jobId) {
+    const nextClaim = crypto.randomUUID();
+    return signClaim({ ...job, action: "continue-enrollment", jobId, claimId: nextClaim, attemptId: nextClaim });
+  }
+  return { job, signed: signClaim(job), continuation, expected: { agentId, workspaceId, jobId, enrollmentId, requestSha256, signingKeyId,
+    publicKeyPem: publicKey.export({ format: "pem", type: "spki" }) }, claimRoute: { dnsName, caDirectory } };
+}
+
+const claimBytes = jobs => Buffer.from(JSON.stringify({ jobs }) + "\n");
+
+async function withOriginalClaimGateway(fixture, claimBatches, exercise) {
+  const claimPath = "/api/v1/certops/agent/jobs/claim";
+  let next = 0;
+  const endpoint = http.createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      if (request.url === claimPath) response.writeHead(200, { "content-type": "application/json" }).end(claimBytes(claimBatches[next++] ?? []));
+      else response.writeHead(204).end();
+    });
+  });
+  await new Promise(resolve => endpoint.listen(0, "127.0.0.1", resolve));
+  let gateway;
+  try {
+    gateway = await startAcmeStoreIssuedEvidenceOutage({ upstreamUrl: "http://127.0.0.1:" + endpoint.address().port,
+      phase: "after-save-upload-lost", claimRoute: fixture.claimRoute });
+    gateway.expectClaim(fixture.expected);
+    async function claim() {
+      const response = await fetch(gateway.agentUrl + claimPath, { method: "POST", body: "{}" });
+      return { status: response.status, bytes: Buffer.from(await response.arrayBuffer()) };
+    }
+    await exercise(gateway, claim);
+  } finally {
+    if (gateway) await gateway.close();
+    await new Promise((resolve, reject) => endpoint.close(error => error ? reject(error) : resolve()));
+  }
+}
+
+function issuedFor(proof, containerName = proof.containerName) {
+  const { jobId, claimId, enrollmentId, requestSha256 } = proof;
+  const item = buildAcmeStoreReceiptEvidence({ receiptId: crypto.randomUUID(), enrollmentId, requestSha256,
+    state: "issued", fingerprintSha256: "a".repeat(64), containerName }, claimId);
+  return Buffer.from(JSON.stringify({ messageType: "evidence", body: buildEvidenceBody({ jobId, claimId, evidenceItems: [item] }) }));
+}
+
+const resultsPath = "/api/v1/certops/agent/jobs/results";
+
+test("original signed ACME claim arms its exact issued envelope before the original bytes reach the agent", async () => {
+  const fixture = originalAcmeClaimFixture();
+  const original = claimBytes([fixture.signed]);
+  await withOriginalClaimGateway(fixture, [[fixture.signed]], async (gateway, claim) => {
+    assert.throws(() => gateway.arm(fixture.expected), /original signed claim/);
+    assert.throws(() => gateway.readOriginalClaim(), /No signed original/);
+    assert.deepEqual(await claim(), { status: 200, bytes: original });
+    const proof = gateway.readOriginalClaim();
+    assert.equal(proof.jobId, fixture.job.jobId);
+    assert.equal(proof.claimId, fixture.job.claimId);
+    assert.equal(proof.claimResponseSha256, crypto.createHash("sha256").update(original).digest("hex"));
+    assert.match(proof.containerName, /^tokentimer-enr-/);
+    assert.equal(await post(gateway.agentUrl, resultsPath, issuedFor(proof, "another-container")), 204);
+    const matching = issuedFor(proof);
+    assert.equal(await post(gateway.agentUrl, resultsPath, matching), 503);
+    gateway.restoreDelivery();
+    assert.equal(await post(gateway.agentUrl, resultsPath, matching), 204);
+    assert.equal(gateway.observation().forwardedEvidence, 1);
+  });
+});
+
+test("changed claim signature or independently selected request fails closed before forwarding", async () => {
+  const fixture = originalAcmeClaimFixture();
+  const wrongSignature = { ...fixture.signed, signatureB64: Buffer.alloc(64).toString("base64") };
+  await withOriginalClaimGateway(fixture, [[wrongSignature]], async (gateway, claim) => {
+    assert.deepEqual(await claim(), { status: 502, bytes: Buffer.alloc(0) });
+    assert.equal(gateway.claimSignal.aborted, true);
+    assert.throws(() => gateway.readOriginalClaim(), /readback was refused/);
+  });
+  fixture.expected.requestSha256 = "f".repeat(64);
+  await withOriginalClaimGateway(fixture, [[fixture.signed]], async (gateway, claim) => {
+    assert.equal((await claim()).status, 502);
+    assert.equal(gateway.claimSignal.aborted, true);
+  });
+});
+
+test("a second signed claim outside the selected continuation is refused without forwarding its bytes", async () => {
+  const fixture = originalAcmeClaimFixture();
+  const outside = fixture.continuation(crypto.randomUUID());
+  await withOriginalClaimGateway(fixture, [[fixture.signed], [], [outside]], async (gateway, claim) => {
+    assert.equal((await claim()).status, 200);
+    assert.deepEqual(await claim(), { status: 200, bytes: claimBytes([]) });
+    assert.equal(await post(gateway.agentUrl, resultsPath, issuedFor(gateway.readOriginalClaim())), 503);
+    gateway.expectContinuation({ jobId: crypto.randomUUID() });
+    assert.deepEqual(await claim(), { status: 502, bytes: Buffer.alloc(0) });
+    assert.equal(gateway.claimSignal.aborted, true);
+    assert.throws(() => gateway.readContinuationClaim(), /readback was refused/);
+  });
+});
+
+test("the selected fresh continuation keeps the original container and passes empty claims at every stage", async () => {
+  const fixture = originalAcmeClaimFixture();
+  const jobId = crypto.randomUUID();
+  const continuation = fixture.continuation(jobId);
+  await withOriginalClaimGateway(fixture, [[], [fixture.signed], [], [continuation], [], [fixture.signed]], async (gateway, claim) => {
+    assert.deepEqual(await claim(), { status: 200, bytes: claimBytes([]) });
+    assert.deepEqual(await claim(), { status: 200, bytes: claimBytes([fixture.signed]) });
+    const original = gateway.readOriginalClaim();
+    assert.throws(() => gateway.expectContinuation({ jobId }), /observed issued refusal/);
+    assert.equal(await post(gateway.agentUrl, resultsPath, issuedFor(original)), 503);
+    assert.throws(() => gateway.expectContinuation({ jobId: original.jobId }), /fresh job/);
+    gateway.expectContinuation({ jobId });
+    gateway.restoreDelivery();
+    assert.deepEqual(await claim(), { status: 200, bytes: claimBytes([]) });
+    assert.deepEqual(await claim(), { status: 200, bytes: claimBytes([continuation]) });
+    const recovered = gateway.readContinuationClaim();
+    assert.equal(recovered.jobId, jobId);
+    assert.equal(recovered.originalJobId, original.jobId);
+    assert.notEqual(recovered.claimId, original.claimId);
+    assert.equal(recovered.containerName, original.containerName);
+    assert.equal(recovered.requestSha256, original.requestSha256);
+    assert.equal(await post(gateway.agentUrl, resultsPath, issuedFor(recovered)), 204);
+    assert.deepEqual(await claim(), { status: 200, bytes: claimBytes([]) });
+    assert.deepEqual(await claim(), { status: 502, bytes: Buffer.alloc(0) });
+    assert.equal(gateway.claimSignal.aborted, true);
+  });
+});
+
+test("controller TLS binds the original member and peer, and refuses redirects and restoration after scope loss", async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "owned-store-api-tls-"));
+  const files = [];
+  t.after(() => { for (const file of files) fs.rmSync(file, { force: true }); fs.rmdirSync(directory); });
+  function makeCertificate(name, san) {
+    const key = path.join(directory, name + ".key"), cert = path.join(directory, name + ".pem");
+    files.push(key, cert);
+    execFileSync(process.env.TT_STORE_TEST_OPENSSL || "openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes",
+      "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=" + san, "-keyout", key, "-out", cert],
+    { stdio: "ignore", windowsHide: true });
+    return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
+  }
+  const serverCertificate = makeCertificate("original", "IP:127.0.0.1,IP:10.64.0.6");
+  const replacedCertificate = makeCertificate("replaced", "DNS:localhost");
+  const memberVmId = crypto.randomUUID(), now = Date.now();
+  function scope(certificate, changes = {}) {
+    const hash = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
+    const controllerTlsCertificateSha256 = hash(new crypto.X509Certificate(certificate.cert).raw);
+    const preparedBytes = Buffer.from(JSON.stringify({ scope: "store-preparation-inputs-only", memberVmId,
+      preparationDigest: "a".repeat(64), prepareRunId: "1234567890", prepareAttempt: "1", resourceGroup: "tt-certops-1234567890-1",
+      leaseCreatedAt: new Date(now - 1000).toISOString(), expiresAt: new Date(now + 60_000).toISOString(),
+      controllerTlsCertificateSha256, ...changes }));
+    return { preparedBytes, preparedSha256: hash(preparedBytes), memberVmId, controllerCertificatePem: certificate.cert };
+  }
+  const fixture = originalAcmeClaimFixture(), original = claimBytes([fixture.signed]);
+  const calls = [];
+  let redirect = false;
+  const server = https.createServer(serverCertificate, (request, response) => {
+    request.resume();
+    request.on("end", () => {
+      calls.push(request.url);
+      if (redirect) response.writeHead(307, { location: "https://127.0.0.1:1/foreign" }).end();
+      else response.writeHead(200, { "content-type": "application/json" }).end(original);
+    });
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const target = `https://127.0.0.1:${server.address().port}`;
+  const upstreamTls = scope(serverCertificate);
+  function start(options = {}) {
+    return startAcmeStoreIssuedEvidenceOutage({ upstreamUrl: target, upstreamTls,
+      phase: "after-save-upload-lost", claimRoute: fixture.claimRoute, ...options });
+  }
+  await assert.rejects(start({ upstreamUrl: "https://example.test" }), /private controller HTTPS/);
+  await assert.rejects(start({ upstreamTls: { ...upstreamTls, memberVmId: crypto.randomUUID() } }), /admitted member/);
+  await assert.rejects(start({ upstreamTls: { ...upstreamTls, preparedSha256: "0".repeat(64) } }), /context bytes changed/);
+  await assert.rejects(start({ upstreamTls: { ...upstreamTls, controllerCertificatePem: replacedCertificate.cert } }), /TLS certificate changed/);
+  await assert.rejects(start({ upstreamTls: scope(replacedCertificate) }), /IP SAN is missing/);
+  await assert.rejects(start({ upstreamTls: scope(serverCertificate, { expiresAt: new Date(now - 1).toISOString() }) }), /lease is not active/);
+  const privateTarget = await start({ upstreamUrl: "https://10.64.0.6" });
+  await privateTarget.close();
+  const gateway = await start();
+  t.after(() => gateway.close());
+  gateway.expectClaim(fixture.expected);
+  const claimPath = "/api/v1/certops/agent/jobs/claim";
+  const accepted = await fetch(gateway.agentUrl + claimPath, { method: "POST", body: "{}" });
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(Buffer.from(await accepted.arrayBuffer()), original);
+  assert.equal(await post(gateway.agentUrl, resultsPath, issuedFor(gateway.readOriginalClaim())), 503);
+  redirect = true;
+  assert.equal(await post(gateway.agentUrl, "/api/v1/certops/agent/heartbeat", Buffer.from("{}")), 502);
+  assert.deepEqual(calls, [claimPath, "/api/v1/certops/agent/heartbeat"]);
+  assert.throws(() => gateway.restoreDelivery(), /controller redirect refused/);
+  server.setSecureContext(replacedCertificate);
+  const changed = await start();
+  t.after(() => changed.close());
+  changed.expectClaim(fixture.expected);
+  assert.equal(await post(changed.agentUrl, claimPath, Buffer.from("{}")), 502);
+  assert.equal(changed.claimSignal.aborted, true);
+  assert.deepEqual(calls, [claimPath, "/api/v1/certops/agent/heartbeat"]);
 });
