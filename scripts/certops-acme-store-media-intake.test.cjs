@@ -19,6 +19,8 @@ const ageProfile = require("../infra/certops-adcs/store-acme-age-runtime.json");
 const { bindAcmeMemberRecipient } = require("../infra/certops-adcs/store-acme-receiver-recipient.cjs");
 const { retainAcmeStoreOriginalBootstrap, retainAcmeStorePebbleStartup, verifyAcmeStoreBootstrapPrivateReadback } =
   require("../infra/certops-adcs/store-acme-receiver-private-readback.cjs");
+const { readAcmeStagedPebblePlan, verifyHeldAcmeStagedReadback } =
+  require("../infra/certops-adcs/store-acme-staged-pebble.cjs");
 const { verifyAcmeRetentionAdmission } = require("../infra/certops-adcs/store-acme-retention-admission.cjs");
 const { createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention } = require("../infra/certops-adcs/store-calibration-retention.cjs");
 const { OWNED } = require("./windows-signing-targets.cjs");
@@ -571,8 +573,7 @@ test("ACME approval precedes the receiver run and the manifest uses only observe
   await assert.rejects(f.preflight({ prepared: { memberVmId: "11111111-1111-4111-8111-111111111111" } }), /original preparation/);
 });
 
-test("ACME retention authority follows the exact protected request and fresh ARM peer pins", () => {
-  const f = continuationFixture();
+function retentionAdmissionFixture(f) {
   const request = readAcmeStoreReceiverRequest(f.requestBytes, f.requestSha256, f.prepared, now);
   const nonce = "9".repeat(64), origin = "https://10.64.0.6:3444";
   const common = { scope: "certops-acme-retention-peer-readback-v1", nonce, observedUnixMs: now, requestSha256: f.requestSha256 };
@@ -587,7 +588,14 @@ test("ACME retention authority follows the exact protected request and fresh ARM
     registration: { subscriptionSha256: hash(f.subscriptionId), resourceGroup: f.prepared.resourceGroup,
       runId: f.prepared.prepareRunId, runAttempt: f.prepared.prepareAttempt, expiresAt: f.expiry,
       mediaReceiptSha256: f.prepared.custodyDigest, createdAt: new Date(now - 3600000).toISOString() } };
-  const inputs = { preflight, subscriptionId: f.subscriptionId, controller, member, nonce, expectedOrigin: origin, now };
+  return { preflight, subscriptionId: f.subscriptionId, controller, member, nonce, expectedOrigin: origin, now };
+}
+
+test("ACME retention authority follows the exact protected request and fresh ARM peer pins", () => {
+  const f = continuationFixture();
+  const inputs = retentionAdmissionFixture(f);
+  const { controller, member, preflight } = inputs;
+  const request = JSON.parse(f.requestBytes);
   const verified = verifyAcmeRetentionAdmission(inputs);
   assert.equal(verified.binding.controllerVmId, controller.vmId);
   assert.equal(verified.signerSpkiSha256, controller.signerSpkiSha256);
@@ -602,6 +610,41 @@ test("ACME retention authority follows the exact protected request and fresh ARM
   const olderPreflight = { ...preflight, requestBase64: olderBytes.toString("base64"),
     approval: { ...preflight.approval, manifestSha256: hash(olderBytes) } };
   assert.throws(() => verifyAcmeRetentionAdmission({ ...inputs, preflight: olderPreflight }), /does not authorize retention-only/);
+});
+
+test("held ACME staging joins the original handoff and private retention to one lease and inventory", async () => {
+  const f = continuationFixture();
+  const admission = retentionAdmissionFixture(f);
+  const { handoff, handoffSha256 } = await f.act();
+  const input = { handoffBytes: handoff, handoffSha256, admission, now };
+  const joined = readAcmeStagedPebblePlan(input);
+  const { plan, binding } = joined;
+  const proof = {
+    scope: "acme-store-member-staged-readback-v1", memberVmId: binding.memberVmId,
+    preparationSha256: binding.preparationSha256, receiverRunId: binding.receiverRunId, receiverAttempt: binding.receiverAttempt,
+    manifestSha256: f.originalRecipient.manifestSha256, ciphertextSha256: plan.ciphertextSha256,
+    toolsReceiptSha256: plan.entries["pebble-build-receipt.json"], packageSha256: binding.archiveSha256,
+    launcherSha256: plan.entries["tokentimer-agent-launcher.exe"], publisherLeafSha256: "f".repeat(64), qualificationPassed: false,
+  };
+  verifyHeldAcmeStagedReadback(proof, joined);
+  for (const change of [
+    { memberVmId: binding.controllerVmId }, { receiverRunId: "901" }, { receiverAttempt: "2" },
+    { ciphertextSha256: "1".repeat(64) }, { toolsReceiptSha256: "1".repeat(64) }, { packageSha256: "1".repeat(64) },
+    { launcherSha256: "1".repeat(64) }, { qualificationPassed: true },
+  ]) assert.throws(() => verifyHeldAcmeStagedReadback({ ...proof, ...change }, joined), /readback differs/);
+  assert.throws(() => readAcmeStagedPebblePlan({ ...input, now: Date.parse(f.expiry) }), /lease expired/);
+  assert.throws(() => readAcmeStagedPebblePlan({ ...input, handoffSha256: "1".repeat(64) }), /handoff changed/);
+  const data = JSON.parse(handoff);
+  data.memberResourceId = data.memberResourceId.replace("tt-certops-123-1", "tt-certops-124-1");
+  const foreign = Buffer.from(JSON.stringify(data));
+  assert.throws(() => readAcmeStagedPebblePlan({ ...input, handoffBytes: foreign, handoffSha256: hash(foreign) }),
+    /another Windows member/);
+  const foreignPublisher = Buffer.from(JSON.stringify({ ...JSON.parse(handoff), publisherProfileEku: "1.3.6.1.4.1.311.97.999.999.999" }));
+  assert.throws(() => readAcmeStagedPebblePlan({ ...input, handoffBytes: foreignPublisher, handoffSha256: hash(foreignPublisher) }),
+    /another publisher profile/);
+  const wrongRun = { ...admission, preflight: { ...admission.preflight,
+    approval: { ...admission.preflight.approval, runId: "901" } } };
+  assert.throws(() => readAcmeStagedPebblePlan({ ...input, admission: wrongRun }), /another receiver or lease/);
 });
 
 test("ACME retention reads both stock ARM peers on one challenge and stops on a refused role", { skip: process.platform !== "win32" }, () => {

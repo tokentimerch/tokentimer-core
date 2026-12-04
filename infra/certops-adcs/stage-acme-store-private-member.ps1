@@ -5,12 +5,24 @@ param(
     [Parameter(Mandatory)][string]$NodePath,
     [Parameter(Mandatory)][string]$NodeSha256,
     [Parameter(Mandatory)][string]$PythonPath,
-    [Parameter(Mandatory)][string]$PythonSha256
+    [Parameter(Mandatory)][string]$PythonSha256,
+    [switch]$HoldForRuntime
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'store-acme-member-host.ps1')
 . (Join-Path $PSScriptRoot 'store-acme-member-python.ps1')
+
+function Wait-AcmeStoreStageRelease([DateTimeOffset]$Expiry) {
+    $releaseReader = [IO.StreamReader]::new([Console]::OpenStandardInput(),[Text.UTF8Encoding]::new($false,$true))
+    try {
+        $remaining = $Expiry - [DateTimeOffset]::UtcNow
+        if ($remaining -le [TimeSpan]::Zero) { throw 'ACME lease expired before runtime custody' }
+        $release = $releaseReader.ReadLineAsync()
+        if (-not $release.Wait($remaining)) { throw 'ACME lease expired while the runtime held the stage' }
+        if ($null -ne $release.GetAwaiter().GetResult()) { throw 'Unexpected input during ACME runtime custody' }
+    } finally { $releaseReader.Dispose() }
+}
 
 if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -cne 'S-1-5-18') {
     throw 'ACME staging requires the original LocalSystem member'
@@ -95,15 +107,32 @@ try {
     if ($proof.scope -cne 'acme-store-member-staged-readback-v1' -or $proof.qualificationPassed -cne $false) {
         throw 'Unexpected ACME staged evidence scope'
     }
+    if ($HoldForRuntime) {
+        $stockPwsh = Join-Path $run 'pwsh\pwsh.exe'
+        if ((Join-Path $PSHOME 'pwsh.exe') -ine $stockPwsh) { throw 'Original protected PowerShell runtime required' }
+        Confirm-AcmeStoreMemberDirectory (Split-Path -Parent $stockPwsh)
+        $guard.Add((Open-VerifiedStoreCalibrationFile $stockPwsh '2a6769a3330dc1084d0154bfde7d164ab750ca7f700f313f9d417c1be78b2233' 1MB))
+        foreach ($name in @('controller.pem','custody-relay.pem','custody-relay-key.pem')) {
+            $file = Join-Path (Split-Path -Parent $run) $name
+            Confirm-AcmeStoreMemberAcl $file
+            $digest = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            $guard.Add((Open-VerifiedStoreCalibrationFile $file $digest 16384))
+        }
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false,$true)
+        [Console]::Out.WriteLine($result[0])
+        [Console]::Out.Flush()
+        # The runtime keeps stdin open until its owned Pebble children have drained.
+        Wait-AcmeStoreStageRelease $expiry
+    }
     $verified = $true
 } finally {
     $env:CERTOPS_WINDOWS_DISPOSABLE_HOST = $oldHost
     $env:PYTHONNOUSERSITE = $oldPython
     for ($index = $guard.Count - 1; $index -ge 0; $index--) { $guard[$index].Dispose() }
     if (Test-Path -LiteralPath $zip) { [IO.File]::Delete($zip) }
-    if ($staged -and -not $verified) {
+    if ($staged -and (-not $verified -or $HoldForRuntime)) {
         foreach ($name in $plan.entries.Keys) { [IO.File]::Delete((Join-Path $stage $name)) }
         [IO.Directory]::Delete($stage,$false)
     }
 }
-if ($verified) { $result[0] }
+if ($verified -and -not $HoldForRuntime) { $result[0] }

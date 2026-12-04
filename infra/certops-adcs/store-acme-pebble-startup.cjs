@@ -86,4 +86,4 @@ async function prepareAcmePebbleStartup({ stage, handoffBytes, handoffSha256, as
   });
 }
 
-module.exports = { prepareAcmePebbleStartup };
+module.exports = { prepareAcmePebbleStartup, PWSH_SHA };

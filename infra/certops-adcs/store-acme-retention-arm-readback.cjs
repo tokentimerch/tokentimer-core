@@ -29,25 +29,33 @@ function readRoleFile(name) {
   return fs.readFileSync(pathname);
 }
 
-async function probeOriginalMember(admission) {
-  assert.equal(process.platform, "win32");
-  const approved = verifyAcmeRetentionAdmission(admission);
-  const tlsIdentity = { ca: readRoleFile("controller.pem"), cert: readRoleFile("custody-relay.pem"),
-    key: readRoleFile("custody-relay-key.pem") };
+function readOriginalMemberRetention(admission, now = Date.now()) {
+  const approved = verifyAcmeRetentionAdmission({ ...admission, now });
   const { preflight, subscriptionId } = admission;
   const request = readAcmeStoreReceiverRequest(Buffer.from(preflight.requestBase64, "base64"),
-    preflight.approval.manifestSha256, preflight.prepared, Date.now());
-  const signal = AbortSignal.timeout(15000);
-  const custody = openAcmeStoreRetentionHttpsClient({ admission, signal, tlsIdentity, publicKey: approved.signerPublicKey });
-  try {
-    const receiver = { expiresAt: preflight.prepared.expiresAt, preparationSha256: preflight.prepared.preparationDigest,
-      memberVmId: preflight.prepared.memberVmId, workflowCommit: preflight.workflowCommit, resourceGroup: preflight.prepared.resourceGroup };
-    const reviewed = { receiver, approval: preflight.approval, request, subscriptionId };
-    await probeAcmeStorePrivateRetention({ reviewed, retentionBinding: approved.binding, native: custody.native,
-      approvedSignerSha256: approved.signerSpkiSha256, signal });
-  } finally {
-    custody.close();
-  }
+    preflight.approval.manifestSha256, preflight.prepared, now);
+  const receiver = { expiresAt: preflight.prepared.expiresAt, preparationSha256: preflight.prepared.preparationDigest,
+    memberVmId: preflight.prepared.memberVmId, workflowCommit: preflight.workflowCommit, resourceGroup: preflight.prepared.resourceGroup };
+  return { approved, reviewed: { receiver, approval: preflight.approval, request, subscriptionId } };
+}
+
+function openOriginalMemberRetention(admission, signal) {
+  assert.equal(process.platform, "win32");
+  signal.throwIfAborted();
+  const now = Date.now();
+  const { approved, reviewed } = readOriginalMemberRetention(admission, now);
+  const tlsIdentity = { ca: readRoleFile("controller.pem"), cert: readRoleFile("custody-relay.pem"),
+    key: readRoleFile("custody-relay-key.pem") };
+  const custody = openAcmeStoreRetentionHttpsClient({ admission: { ...admission, now }, signal, tlsIdentity,
+    publicKey: approved.signerPublicKey });
+  return Object.freeze({ reviewed, signal: custody.signal, [Symbol.dispose]: custody.close,
+    privateRetention: Object.freeze({ retentionBinding: custody.binding, native: custody.native,
+      approvedSignerSha256: approved.signerSpkiSha256 }) });
+}
+
+async function probeOriginalMember(admission) {
+  using custody = openOriginalMemberRetention(admission, AbortSignal.timeout(15000));
+  await probeAcmeStorePrivateRetention({ ...custody.privateRetention, reviewed: custody.reviewed, signal: custody.signal });
 }
 
 async function main(mode) {
@@ -73,4 +81,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { planAcmeRetentionArmReads };
+module.exports = { planAcmeRetentionArmReads, readOriginalMemberRetention, openOriginalMemberRetention };
