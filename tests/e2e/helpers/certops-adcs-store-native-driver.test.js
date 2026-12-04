@@ -1,12 +1,28 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
 const { CANDIDATE_SHA256, nativeCounts } = require("./certops-adcs-store-native-cng.fixture");
 const { startNativeStoreObserver, verifyNativeFault } = require("./certops-adcs-store-native-observer");
 const { qualifyInstalledStoreRecovery, qualifyNativeStoreRecovery, validateNativeCounts, validateInitialNativeCounts, validateCaptureStart, stopNativeCapture, validateCaObservationStart, validateCaObservationWindow, stopCaObservation, drainQualificationResources, verifyRecoveryCheckpoint, validateCaBaselineWindow, verifyPreIssueCheckpoint, createPublicEvidenceRecorder, verifyCandidateHost, requireActiveObservationInterruption } = require("./certops-adcs-store-native-driver");
 const { validateObservedServiceStart, validateSeparateStoreRecoveryEvidence } = require("./certops-adcs-store-native-driver");
+
+function makeNamedPhaseRetention(controller = new AbortController()) {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const storeId = createHash("sha256").update(publicKey.export({ type: "spki", format: "der" })).digest("hex");
+  const bytes = Buffer.from("retained phase bytes");
+  return {
+    storeId, signal: controller.signal, native: { publicKey, async readBack({ receiptId, nonce, maxBytes, signal }) {
+      assert.ok(bytes.length <= maxBytes);
+      assert.equal(signal, controller.signal);
+      const contentSha256 = createHash("sha256").update(bytes).digest("hex");
+      const signature = sign(null, Buffer.from(JSON.stringify({ receiptId, storeId, nonce, contentSha256 })), privateKey);
+      return { bytes, signature };
+    } },
+  };
+}
 
 function makeEvidenceHooks() {
   const values = new Map();
@@ -47,7 +63,7 @@ test("named Store public receipts preserve approved launcher and independent pha
   const options = { ...hooks, expectedLauncherSha256: launcherSha256 };
   const fields = { candidateSha256: CANDIDATE_SHA256, launcherSha256, captureId: "a".repeat(32),
     observationScope: NAMED_STORE_SCOPE, ephemeralCng: "not-qualified", namedStoreEvidenceSha256: "c".repeat(64),
-    phaseEvidenceReceiptId: "d".repeat(32), phaseEvidenceSha256: "e".repeat(64) };
+    phaseEvidenceReceiptId: "d".repeat(64), phaseEvidenceSha256: "e".repeat(64) };
   const saved = await createPublicEvidenceRecorder(options)("post-accept", fields);
   const row = JSON.parse(await hooks.readEvidence(saved));
   assert.equal(row.launcherSha256, launcherSha256);
@@ -163,18 +179,21 @@ test("named Store interruption requires a bound external loss observer and an un
   const { NAMED_STORE_SCOPE } = require("./certops-adcs-store-named-observation");
   const { armStoreAcceptObserver, verifyNamedPostAcceptWindow } = require("./certops-adcs-store-native-driver");
   const context = { observationScope: NAMED_STORE_SCOPE, candidateArchiveSha256: CANDIDATE_SHA256,
-    expectedLauncherSha256: "b".repeat(64), async readNamedStorePhaseEvidence() {} };
+    expectedLauncherSha256: "b".repeat(64), namedStorePhaseRetention: makeNamedPhaseRetention() };
   const binding = { captureId: "c".repeat(32), observationRunId: "d".repeat(32),
     serviceProcess: { pid: 21, sid: "S-1-5-18", created: "2026-11-23T10:30:00.000Z" } };
   await assert.rejects(armStoreAcceptObserver(context, binding), /Independent Store loss observer is required/);
   const observer = { ready: Promise.resolve(), result: Promise.resolve(),
     bindTarget() {}, readDrainage() {}, stopAndDrain() {}, hasLiveChild() { return false; } };
+  await assert.rejects(armStoreAcceptObserver({ ...context, namedStorePhaseRetention: undefined,
+    async readNamedStorePhaseEvidence() {}, createNamedStoreAcceptObserver() { assert.fail("observer must not start"); } },
+  binding), /Independent phase readback is required/);
   assert.equal(await armStoreAcceptObserver({ ...context, createNamedStoreAcceptObserver(actual) {
     assert.deepEqual(actual, { ...binding, candidateArchiveSha256: CANDIDATE_SHA256, launcherSha256: context.expectedLauncherSha256 });
     return observer;
   } }, binding), observer);
 
-  const fault = { ...binding, phaseEvidenceSha256: "e".repeat(64), phaseEvidenceReceiptId: "f".repeat(32), jobId: "job-1", containerName: "owned" };
+  const fault = { ...binding, phaseEvidenceSha256: "e".repeat(64), phaseEvidenceReceiptId: "f".repeat(64), jobId: "job-1", containerName: "owned" };
   const receipt = { jobId: fault.jobId, containerName: fault.containerName, status: "generated",
     acceptedThumbprint: null, acceptedStore: null, acceptedAt: null };
   assert.equal(verifyNamedPostAcceptWindow(fault, binding, receipt), fault.phaseEvidenceSha256);
@@ -193,7 +212,7 @@ test("named Store arming drains a returned observer before reporting an invalid 
     hasLiveChild() { calls.push("verify"); return false; },
   };
   const context = { observationScope: NAMED_STORE_SCOPE,
-    createNamedStoreAcceptObserver: () => observer, async readNamedStorePhaseEvidence() {} };
+    createNamedStoreAcceptObserver: () => observer, namedStorePhaseRetention: makeNamedPhaseRetention() };
   await assert.rejects(armStoreAcceptObserver(context, {}), (error) => {
     assert.equal(error.code, "ERR_ASSERTION");
     assert.match(error.message, /Independent observer readiness is required/);
@@ -215,7 +234,7 @@ test("named Store arming retains validation and unproven startup drainage failur
   ];
   for (const [observer, expectedError] of cases) {
     const context = { observationScope: NAMED_STORE_SCOPE,
-      createNamedStoreAcceptObserver: () => observer, async readNamedStorePhaseEvidence() {} };
+      createNamedStoreAcceptObserver: () => observer, namedStorePhaseRetention: makeNamedPhaseRetention() };
     await assert.rejects(armStoreAcceptObserver(context, {}), (error) => {
       assert.ok(error instanceof AggregateError);
       assert.match(error.message, /preserve live capture and CA observation/);
@@ -232,8 +251,30 @@ test("named Store arming retains validation and unproven startup drainage failur
   assert.equal(drainWithoutLivenessCalls, 1);
 });
 
+test("Store phase readback requires the original retention key and a fresh challenge", async () => {
+  const { readNamedStorePhaseEvidence } = require("./certops-adcs-store-phase-evidence");
+  const controller = new AbortController();
+  const retention = makeNamedPhaseRetention(controller);
+  const receiptId = "b".repeat(64);
+  const raw = await readNamedStorePhaseEvidence(retention, receiptId);
+  assert.equal(raw.toString(), "retained phase bytes");
+
+  const stale = await retention.native.readBack({ receiptId, nonce: "a".repeat(64), maxBytes: 8192, signal: retention.signal });
+  await assert.rejects(readNamedStorePhaseEvidence({ ...retention,
+    native: { ...retention.native, readBack: async () => stale } }, receiptId), /could not be authenticated/);
+
+  const foreign = makeNamedPhaseRetention();
+  await assert.rejects(readNamedStorePhaseEvidence({ ...retention, native: foreign.native }, receiptId), /key pin differs/);
+
+  await assert.rejects(readNamedStorePhaseEvidence({ ...retention, native: { ...retention.native, async readBack(request) {
+    return retention.native.readBack({ ...request, receiptId: "c".repeat(64) });
+  } } }, receiptId), /could not be authenticated/);
+
+  controller.abort();
+  await assert.rejects(readNamedStorePhaseEvidence(retention, receiptId), { name: "AbortError" });
+});
+
 test("named Store phase readback binds the exact certreq lifetime, input and enrolled target", () => {
-  const { createHash } = require("node:crypto");
   const { MAX_PHASE_EVIDENCE_BYTES, verifyNamedStorePhaseEvidence } = require("./certops-adcs-store-phase-evidence");
   const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
   const launcherSha256 = "b".repeat(64);

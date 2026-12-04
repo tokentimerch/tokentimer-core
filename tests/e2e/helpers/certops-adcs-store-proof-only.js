@@ -364,7 +364,7 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
   if (!caCampaign) return performProofOnly();
   const observed = await observeStoreControlledCaAction({
     campaign: caCampaign, scenario: "proof-only", evidenceDirectory: controlledCa.evidenceDirectory,
-    signal: controlledCa.signal,
+    nativeRetention: controlledCa.nativeRetention, signal: controlledCa.signal,
     async perform(options) {
       return { result: await performProofOnly(options), expected: caExpected };
     },

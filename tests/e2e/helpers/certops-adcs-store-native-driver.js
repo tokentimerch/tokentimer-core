@@ -16,8 +16,11 @@ const { startNativeStoreObserver, verifyNativeFault } = require("./certops-adcs-
 const { inspectStoreOnlyCertificate } = require("../../../packages/agent/src/windows-cert-store/store-only");
 const { validateNativeCngEvidence, nativeCngEvidenceSha256 } = require("./certops-adcs-store-native-cng");
 const { NAMED_STORE_SCOPE, validateNamedStoreEvidence, verifyNamedStoreIdentity, namedStoreEvidenceDigest } = require("./certops-adcs-store-named-observation");
-const { MAX_PHASE_EVIDENCE_BYTES, PHASE_RECEIPT_ID, verifyNamedStorePhaseEvidence } = require("./certops-adcs-store-phase-evidence");
+const { PHASE_RECEIPT_ID, readNamedStorePhaseEvidence, requireNamedStorePhaseRetention,
+  verifyNamedStorePhaseEvidence } = require("./certops-adcs-store-phase-evidence");
 const { bindOriginalStoreReadback, verifyOriginalStoreDrainage } = require("./certops-adcs-store-process-drainage");
+const { openRetainedStoreCaRecoveryProof, readOriginalStoreCaRecoveryIdentity } = require("./certops-adcs-store-controlled-ca");
+const { validateStoreControlledCaCampaign } = require("../../../infra/certops-adcs/store-controlled-ca-evidence.cjs");
 
 const OBSERVATION_RUN_ID = /^[a-f0-9]{32}$/;
 const STORE_SERVICE_PROCESS = "$s=Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\" -ErrorAction Stop; " +
@@ -409,7 +412,7 @@ async function armStoreAcceptObserver(context, binding) {
     return startNativeStoreObserver({ workDir, configDir, root });
   }
   assert.equal(typeof context.createNamedStoreAcceptObserver, "function", "Independent Store loss observer is required");
-  assert.equal(typeof context.readNamedStorePhaseEvidence, "function", "Independent phase readback is required before issuance");
+  requireNamedStorePhaseRetention(context.namedStorePhaseRetention);
   const observer = await context.createNamedStoreAcceptObserver({
     candidateArchiveSha256: context.candidateArchiveSha256,
     launcherSha256: context.expectedLauncherSha256,
@@ -465,6 +468,19 @@ async function qualifyNativeStoreRecovery(context) {
     assert.equal(typeof fn, "function", "Independent native and CA observation hooks are required");
   }
   const recordEvidence = createPublicEvidenceRecorder(context);
+  const named = context.observationScope === NAMED_STORE_SCOPE;
+  const namedCa = context.namedStoreCaRecovery;
+  const phaseRetention = named ? requireNamedStorePhaseRetention(context.namedStorePhaseRetention) : null;
+  if (named) {
+    assert.equal(typeof namedCa?.captureOriginal, "function", "The original signed CA export source is required");
+    assert.equal(typeof phaseRetention.native.writeAndFlush, "function", "Original private CA export retention is required");
+    assert.ok(namedCa.signal instanceof AbortSignal, "The original CA export lifetime is required");
+    namedCa.signal.throwIfAborted();
+    validateStoreControlledCaCampaign(namedCa.campaign, "recover-issued");
+    assert.match(namedCa.campaign?.subject, /^certops-adcs-[a-f0-9]{16,32}-store\.example\.test$/);
+    assert.equal(namedCa.binding?.archiveSha256, context.candidateArchiveSha256);
+    assert.equal(namedCa.binding.expiresUnixMs, namedCa.campaign.expiresUnixMs);
+  }
   const installedService = await verifyCandidateHost(context);
   let { observationRunId, serviceProcess } = installedService;
   assert.match(observationRunId, OBSERVATION_RUN_ID);
@@ -475,10 +491,12 @@ async function qualifyNativeStoreRecovery(context) {
   const query = (sql, args = []) => fixture.pool.query(sql, args);
   let observer, jobId, certificateId, enrollmentId, initial, recoveryJobId, beforeCounts, capture, caObservation, lastCounts, lastWindow, primaryError;
   let observerStartupDrainageFailed = false;
-  let result, drained, serviceDrainageSha256;
+  let result, drained, serviceDrainageSha256, caRecovery, retainedCaProof;
+  const recoveryExecution = {};
   let stage = "initializing";
   try {
     result = await qualifyImmediateStoreRecovery({
+      dnsName: named ? namedCa.campaign.subject : undefined,
       async inspectAndInterrupt({ dnsName }) {
         // Observe before preparation too: the injectable setup hook must not
         // generate a key or submit a CA request before our baseline.
@@ -494,6 +512,10 @@ async function qualifyNativeStoreRecovery(context) {
         assert.equal(typeof capture.stop, "function", "Native capture stop is required");
         await capture.start();
         const baseline = validateCaptureStart(capture, context.candidateArchiveSha256, context.observationScope);
+        if (named) {
+          assert.equal(namedCa.binding.captureId, capture.captureId);
+          assert.equal(namedCa.binding.observationRunId, initialObservationRunId);
+        }
         await prepareRun({ dnsName, agentRowId, issuerId });
         lastCounts = await verifyPreIssueCheckpoint(capture, caObservation, baseline);
         stage = "baseline";
@@ -518,7 +540,6 @@ async function qualifyNativeStoreRecovery(context) {
         assert.equal(rows.length, 1); enrollmentId = rows[0].enrollment_id; certificateId = rows[0].subject_id;
         const target = { enrollmentId, jobId, snapshotSha256: rows[0].snapshot_sha256,
           containerName: buildEnrollmentContainerName(enrollmentId), domain: dnsName };
-        const named = context.observationScope === NAMED_STORE_SCOPE;
         if (named) await observer.bindTarget(target);
         else fs.writeFileSync(receipt, JSON.stringify(target), { flag: "wx" });
         const observed = await observer.result;
@@ -543,7 +564,7 @@ async function qualifyNativeStoreRecovery(context) {
         verifyNamedStoreIdentity(beforeCounts, { containerName: fault.containerName, requireSuccessfulAccept: true });
         if (named) {
           const receiptId = fault.phaseEvidenceReceiptId;
-          const raw = await context.readNamedStorePhaseEvidence({ receiptId, maxBytes: MAX_PHASE_EVIDENCE_BYTES });
+          const raw = await readNamedStorePhaseEvidence(context.namedStorePhaseRetention, receiptId);
           phaseEvidence.phaseEvidenceReceiptId = receiptId;
           phaseEvidence.phaseEvidenceSha256 = verifyNamedStorePhaseEvidence({ raw,
             expectedSha256: fault.phaseEvidenceSha256, counts: beforeCounts, target, observation: observerBinding, fault,
@@ -559,13 +580,23 @@ async function qualifyNativeStoreRecovery(context) {
           accepts: beforeCounts.accepts, ...captureEvidenceDetails(beforeCounts, context.expectedLauncherSha256), ...phaseEvidence });
         return fault;
       },
-      async caObserver({ dnsName, fingerprintSha256 }) {
+      async caObserver({ dnsName, fingerprintSha256, fault }) {
         const window = await readIndependentCaObservation({ dnsName, fingerprintSha256, observation: caObservation });
         validateCaObservationWindow(window, caObservation, fingerprintSha256);
         verifyNamedStoreIdentity(lastCounts, { requestId: window.requestId });
         if (lastWindow) assert.equal(String(window.requestId), String(lastWindow.requestId), "CA request identity changed");
         const phase = lastWindow ? "ca-after-recovery" : "ca-at-fault";
         stage = phase;
+        if (named) {
+          if (!lastWindow) {
+            const expected = readOriginalStoreCaRecoveryIdentity({ fault, enrollment: initial,
+              observedRequestId: window.requestId, subject: dnsName });
+            const { native: retention, storeId, key: publicKey, signal } = phaseRetention;
+            caRecovery = openRetainedStoreCaRecoveryProof({ ...namedCa, expected,
+              nativeRetention: { retention, storeId, publicKey }, signal: AbortSignal.any([namedCa.signal, signal]) });
+          }
+          await caRecovery.capture(lastWindow ? "after" : "before");
+        }
         await recordEvidence(phase, { candidateSha256: context.candidateArchiveSha256, dnsName,
           observationId: caObservation.observationId, caPublicKeySha256: caObservation.caPublicKeySha256,
           baselineRequestId: caObservation.baselineRequestId, requestId: String(window.requestId),
@@ -574,6 +605,7 @@ async function qualifyNativeStoreRecovery(context) {
         return window;
       },
       async restartAndRecover({ dnsName, fault }) {
+        recoveryExecution.startedUnixMs = Date.now();
         const row = (await query("SELECT lease_expires_at,lease_renewed_at,NOW() AS measured_at FROM certificate_jobs WHERE workspace_id=$1 AND id=$2", [fixture.workspaceId, jobId])).rows[0];
         assert.ok(row?.lease_renewed_at);
         const budget = recoveryWaitBudget(row.lease_expires_at, row.measured_at);
@@ -624,6 +656,7 @@ async function qualifyNativeStoreRecovery(context) {
           await readNativeOperationCounts({ enrollmentId, jobId, containerName: fault.containerName }), lastCounts);
         verifyNamedStoreIdentity(after, { containerName: fault.containerName, requestId: lastWindow.requestId });
         lastCounts = after;
+        recoveryExecution.completedUnixMs = Date.now();
         return { containerName: final.journal.containerName, fingerprintSha256: fault.fingerprintSha256,
           csrSpkiSha256: final.journal.csrSpkiSha256, newSubmissions: after.submissions - beforeCounts.submissions,
           newKeys: after.keygens - beforeCounts.keygens, repeatedAccepts: after.accepts - beforeCounts.accepts };
@@ -640,6 +673,7 @@ async function qualifyNativeStoreRecovery(context) {
         return { provisioningRegistrations: rows.length, promotions: issued.length, fingerprintSha256: rows[0].fingerprint_sha256, serviceVerified: service.length > 0 };
       },
     });
+    if (named) retainedCaProof = caRecovery.complete(recoveryExecution);
   } catch (error) {
     observerStartupDrainageFailed = error instanceof ObserverStartupDrainageError;
     primaryError = error;
@@ -686,6 +720,7 @@ async function qualifyNativeStoreRecovery(context) {
   });
   return { ...result, candidateArchiveSha256: context.candidateArchiveSha256, captureId, observationId,
     initialObservationRunId, observationRunId, ...observationDetails, serviceDrainageSha256,
+    ...(named ? { retainedCaProof } : {}),
     evidenceReceiptId: evidence.receiptId, evidenceReceiptSha256: evidence.sha256 };
 }
 

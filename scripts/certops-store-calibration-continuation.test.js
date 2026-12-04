@@ -201,6 +201,8 @@ test("PowerShell forwards only an allowed ETW step on a failed native member res
     testCase("etw"), testCase("etw:actor-ready\nfixture-private-detail"),
     testCase("etw:bind-loss-sid"), testCase("etw:bind-loss-ack"), testCase("etw:bind-loss-timeout"),
     testCase("etw:bind-loss-reader-ended"),
+    testCase("etw:bind-loss-reader-peer-evt-next"),
+    testCase("etw:bind-loss-reader-ack-write"),
     testCase("etw", { nativeEtwFailureStep: "unknown" }),
     testCase("etw", { nativeEtwFailureStep: ["actor-pipes"] }),
     testCase("etw", { nativeEtwFailureStep: "actor-pipes\nfixture-private-detail" }),
@@ -208,6 +210,7 @@ test("PowerShell forwards only an allowed ETW step on a failed native member res
     testCase("audit-readers:cng:role-key", { nativeEtwFailureStep: "actor-pipes" }),
     testCase("etw:actor-pipes", { stage: "staged-media" }),
     testCase("etw:actor-pipes", {}, "Succeeded"),
+    testCase("etw", { nativeEtwFailureStep: "bind-loss-reader-peer-private-detail" }),
   ];
   const result = spawnSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
     Buffer.from(script, "utf16le").toString("base64")], {
@@ -215,7 +218,7 @@ test("PowerShell forwards only an allowed ETW step on a failed native member res
   });
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   const observed = JSON.parse(result.stdout);
-  assert.deepEqual(observed.slice(0, 11), [
+  assert.deepEqual(observed.slice(0, 13), [
     { accepted: true, phase: "etw", step: "actor-spawn" },
     { accepted: true, phase: "etw", step: "actor-config" },
     { accepted: true, phase: "etw", step: "actor-pipes" },
@@ -227,8 +230,10 @@ test("PowerShell forwards only an allowed ETW step on a failed native member res
     { accepted: true, phase: "etw", step: "bind-loss-ack" },
     { accepted: true, phase: "etw", step: "bind-loss-timeout" },
     { accepted: true, phase: "etw", step: "bind-loss-reader-ended" },
+    { accepted: true, phase: "etw", step: "bind-loss-reader-peer-evt-next" },
+    { accepted: true, phase: "etw", step: "bind-loss-reader-ack-write" },
   ]);
-  assert.ok(observed.slice(11).every(row => !row.accepted && row.step === null));
+  assert.ok(observed.slice(13).every(row => !row.accepted && row.step === null));
   assert.doesNotMatch(result.stdout, /fixture-private-detail/);
 });
 

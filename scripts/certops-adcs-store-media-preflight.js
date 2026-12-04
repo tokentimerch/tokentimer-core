@@ -32,7 +32,7 @@ function requireVerifiedGitHubCommit(read, sha) {
     "GitHub did not verify an exact reviewed source or workflow commit");
 }
 
-function requireOfficialMedia(read, type, receipt, workflowCommit, now) {
+function requireOfficialMedia(read, type, receipt, workflowCommit, now, standardIisVersion) {
   const source = SOURCES[type];
   const runId = receipt[type + "Run"];
   const attempt = receipt[type + "Attempt"];
@@ -41,10 +41,18 @@ function requireOfficialMedia(read, type, receipt, workflowCommit, now) {
   const workflow = read("contents/" + workflowPath + "?ref=" + workflowCommit);
   assert.ok(workflow?.encoding === "base64" && typeof workflow.content === "string",
     "Exact signing workflow cannot be read");
-  const pinned = Buffer.from(workflow.content, "base64").toString("utf8")
-    .match(/^  PILOT_SOURCE: '([a-f0-9]{40})'$/gm);
+  const workflowText = Buffer.from(workflow.content, "base64").toString("utf8");
+  const pinned = workflowText.match(/^  PILOT_SOURCE: '([a-f0-9]{40})'$/gm);
   assert.deepEqual(pinned, ["  PILOT_SOURCE: '" + receipt.sourceCommit + "'"],
     "Signing workflow did not pin the exact reviewed package source");
+  if (standardIisVersion) {
+    const requireLiteral = (name, value) => assert.deepEqual(
+      workflowText.match(new RegExp("^  " + name + ":.*$", "gm")),
+      ["  " + name + ": '" + value + "'"], "Signing workflow did not pin the required " + name);
+    requireLiteral("PILOT_VERSION", standardIisVersion);
+    requireLiteral("PILOT_QUALIFICATION_PROFILE", "adcs-iis");
+    if (type === "launcher") requireLiteral("PILOT_LAUNCHER_MODE", "standard");
+  }
 
   const run = read("actions/runs/" + runId + "/attempts/" + attempt);
   assert.ok(String(run?.id) === runId && String(run?.run_attempt) === attempt &&
@@ -128,7 +136,7 @@ function publicCalibrationCustodyBase64(raw, receiptSha256, now = Date.now()) {
 
 function verifyMediaPreflight(raw, {
   receiptSha256, expectedSource, expectedWorkflow: expectedPackageWorkflow,
-  expectedLauncherWorkflow = expectedPackageWorkflow, read, now = Date.now(),
+  expectedLauncherWorkflow = expectedPackageWorkflow, read, now = Date.now(), standardIisVersion,
 }) {
   assert.match(expectedSource, SHA);
   assert.match(expectedPackageWorkflow, SHA);
@@ -149,8 +157,8 @@ function verifyMediaPreflight(raw, {
     ...(packageWorkflowCommit === launcherWorkflowCommit ? { workflowCommit: packageWorkflowCommit } : {}),
     packageWorkflowCommit,
     launcherWorkflowCommit,
-    package: requireOfficialMedia(read, "package", receipt, packageWorkflowCommit, now),
-    launcher: requireOfficialMedia(read, "launcher", receipt, launcherWorkflowCommit, now),
+    package: requireOfficialMedia(read, "package", receipt, packageWorkflowCommit, now, standardIisVersion),
+    launcher: requireOfficialMedia(read, "launcher", receipt, launcherWorkflowCommit, now, standardIisVersion),
     policySha256: receipt.policySha256,
     issuerSha256: receipt.issuerSha256,
     publisherLeafSha256: receipt.packagePublisherLeafSha256,
@@ -194,7 +202,11 @@ function readOfficialReceipt(file, expectedSha256, label) {
 }
 
 function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherReceiptPath, packageStage, launcherPath,
-  requireCalibrationPublication = false, now = Date.now() }) {
+  requireCalibrationPublication = false, standardIisVersion, now = Date.now() }) {
+  if (standardIisVersion !== undefined) {
+    assert.equal(requireCalibrationPublication, false, "IIS requires the standard installation launcher");
+    assert.match(standardIisVersion, /^0\.21\.0(?:-rc\.[1-9][0-9]{0,3})?$/);
+  }
   const approved = parseApprovedReceipt(raw, receiptSha256, now);
   const pkg = readOfficialReceipt(packageReceiptPath, approved.packageReceiptSha256, "Package");
   const launcher = readOfficialReceipt(launcherReceiptPath, approved.launcherReceiptSha256, "Launcher");
@@ -202,7 +214,9 @@ function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherRec
   const calibrationArchive = requireCalibrationPublication &&
     /^(tokentimer-agent-(0\.21\.0(?:-rc\.[1-9][0-9]{0,3})?)-windows-amd64(?:-qualification-adcs-proof-only)?)\.tgz$/.exec(pkg.archive);
   if (requireCalibrationPublication) assert.ok(calibrationArchive, "The calibration requires a signed 0.21 Windows amd64 archive");
-  const archiveStem = calibrationArchive ? calibrationArchive[1] : PROTECTED_PACKAGE;
+  const archiveStem = standardIisVersion
+    ? "tokentimer-agent-" + standardIisVersion + "-windows-amd64"
+    : calibrationArchive ? calibrationArchive[1] : PROTECTED_PACKAGE;
   const exactArchive = archiveStem + ".tgz";
   assert.ok(pkg.sourceCommit === approved.sourceCommit && pkg.workflowCommit === approved.packageWorkflowCommit &&
     pkg.runId === approved.packageRun && pkg.runAttempt === approved.packageAttempt &&
@@ -220,6 +234,13 @@ function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherRec
     assert.equal(launcher.launcherMode, "store-calibration-publication",
       "The calibration requires the signed launcher with the original publication transaction");
   }
+  if (standardIisVersion) {
+    // For the standard pilot, neither official outer receipt adds opt-in fields.
+    assert.ok(!Object.hasOwn(launcher, "launcherMode") &&
+      !Object.hasOwn(launcher, "qualificationProfile") && !Object.hasOwn(pkg, "qualificationProfile"),
+    "IIS requires the standard launcher and adcs-iis archive");
+    assert.match(pkg.inventorySha256, SHA256);
+  }
   assert.match(pkg.cmsSha256, SHA256);
   assert.match(pkg.sbomSha256, SHA256);
   assert.ok(fs.lstatSync(packageStage).isDirectory(), "Expected a regular package staging directory");
@@ -229,6 +250,7 @@ function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherRec
     [path.join(packageStage, exactArchive), 128 << 20, approved.packageSha256],
     [path.join(packageStage, archiveStem + ".inventory.json.p7"), 8 << 20, pkg.cmsSha256],
     [path.join(packageStage, archiveStem + ".cdx.json"), 16 << 20, pkg.sbomSha256],
+    ...(standardIisVersion ? [[path.join(packageStage, archiveStem + ".inventory.json"), 16 << 20, pkg.inventorySha256]] : []),
     [path.join(packageStage, "launcher-policy.json"), RECEIPT_LIMIT, approved.policySha256],
     [launcherPath, 32 << 20, approved.launcherSha256],
   ]) {
@@ -237,7 +259,8 @@ function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherRec
   return { scope: "adcs-named-store-staged-bytes", sourceCommit: approved.sourceCommit, custodyReceiptSha256: receiptSha256,
     packageSha256: approved.packageSha256, launcherSha256: approved.launcherSha256, policySha256: approved.policySha256,
     cmsSha256: pkg.cmsSha256, sbomSha256: pkg.sbomSha256,
-    ...(calibrationArchive && { archiveStem, packageVersion: calibrationArchive[2] }) };
+    ...(calibrationArchive && { archiveStem, packageVersion: calibrationArchive[2] }),
+    ...(standardIisVersion && { archiveStem, inventorySha256: pkg.inventorySha256 }) };
 }
 
 function readGitHubMetadata(apiPath, invoke = execFileSync) {
@@ -284,4 +307,5 @@ if (require.main === module) {
   try { main(process.argv.slice(2)); }
   catch (error) { process.stderr.write("Named Store media preflight refused: " + error.message.split("\n")[0] + "\n"); process.exitCode = 1; }
 }
-module.exports = { PROTECTED_PACKAGE, readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight, verifyStagedMedia };
+module.exports = { PROTECTED_PACKAGE, readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight, verifyStagedMedia,
+  measureRegularFile, parseApprovedReceipt, readOfficialReceipt };

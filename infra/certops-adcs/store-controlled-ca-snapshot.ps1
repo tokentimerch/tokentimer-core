@@ -9,7 +9,8 @@ param(
     [Parameter(Mandatory)][guid]$ExpectedCaVmId,
     [Parameter(Mandatory)][ValidatePattern('^certops-adcs-(?:[a-f0-9]{10}-[a-z0-9]+|[a-f0-9]{16,32}-store)\.example\.test$')][string]$Subject,
     [Parameter(Mandatory)][long]$ExpiresUnixMs,
-    [long]$AfterRecordId
+    [long]$AfterRecordId,
+    [switch]$OutputUtf8
 )
 $ErrorActionPreference = 'Stop'
 $caConfig = 'tt-ca.lab.certops.test\TTQualificationRoot'
@@ -278,4 +279,9 @@ $json = [ordered]@{
 } | ConvertTo-Json -Depth 7 -Compress
 if ($utf8.GetByteCount($json) -gt 2097152) { throw 'Controlled CA export exceeded its private retention bound' }
 Assert-ObservationWindow
-Write-Output $json
+if ($OutputUtf8) {
+    [Console]::OutputEncoding = $utf8
+    [Console]::Out.Write($json)
+} else {
+    Write-Output $json
+}

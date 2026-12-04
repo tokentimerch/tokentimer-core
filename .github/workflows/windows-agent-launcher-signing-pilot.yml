@@ -7,6 +7,15 @@ on:
         description: Exact reviewed Core main workflow commit
         required: true
         type: string
+      signing_route:
+        description: Reviewed launcher source, qualification and build mode
+        required: true
+        type: choice
+        default: calibration
+        options:
+          - calibration
+          - product-adcs-proof-only
+          - product-adcs-iis
       package_workflow_sha:
         description: Exact main commit from the verified package pilot
         required: true
@@ -39,12 +48,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PILOT_SOURCE: '40a91d891bd0453b1dd2a26971f5a2039cb24940'
+  PILOT_SIGNING_ROUTE: ${{ inputs.signing_route }}
+  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || '8c3d67c11d145e80e6bf3de423acc79a2766c088' }}
   PILOT_VERSION: '0.21.0-rc.2'
-  # Must match the reviewed source/profile pair of the successful package run.
-  PILOT_QUALIFICATION_PROFILE: 'adcs-iis'
-  # This mode is set by review of the pinned pair, never by dispatch input.
-  PILOT_LAUNCHER_MODE: 'store-calibration-publication'
+  PILOT_QUALIFICATION_PROFILE: ${{ inputs.signing_route == 'product-adcs-proof-only' && 'adcs-proof-only' || 'adcs-iis' }}
+  # Each reviewed route fixes the build mode.
+  PILOT_LAUNCHER_MODE: ${{ inputs.signing_route == 'calibration' && 'store-calibration-publication' || 'standard' }}
   PACKAGE_WORKFLOW_SHA: ${{ inputs.package_workflow_sha }}
   PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
   PACKAGE_RUN_ATTEMPT: ${{ inputs.package_run_attempt }}
@@ -54,7 +63,9 @@ env:
 
 jobs:
   build:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha
+    if: >-
+      github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha &&
+      (inputs.signing_route == 'calibration' || inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis')
     permissions:
       actions: read
       contents: read
@@ -78,6 +89,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ((git -C reviewed rev-parse HEAD) -cne $env:GITHUB_SHA -or
+              $env:PILOT_SIGNING_ROUTE -cnotin @('calibration','product-adcs-proof-only','product-adcs-iis') -or
               $env:PACKAGE_WORKFLOW_SHA -cnotmatch '^[a-f0-9]{40}$' -or
               $env:PACKAGE_RUN_ID -cnotmatch '^[1-9][0-9]{0,18}$' -or
               $env:PACKAGE_RUN_ATTEMPT -cnotmatch '^[1-9][0-9]{0,18}$' -or
@@ -160,7 +172,9 @@ jobs:
           retention-days: 1
 
   sign-launcher:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha
+    if: >-
+      github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha &&
+      (inputs.signing_route == 'calibration' || inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis')
     needs: build
     environment: windows-agent-signing
     permissions:

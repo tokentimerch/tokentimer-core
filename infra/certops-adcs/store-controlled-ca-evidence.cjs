@@ -18,6 +18,7 @@ const SCENARIOS = Object.freeze({
   issue: { baselineDisposition: null, requests: [4886, 4887] },
   "issue-pending": { baselineDisposition: null, requests: [4886, 4889, 4887] },
   "approve-pending": { baselineDisposition: 9, requests: [4887] },
+  "recover-issued": { baselineDisposition: 20, requests: [] },
   "proof-only": { baselineDisposition: 20, requests: [] },
 });
 const UNEXPECTED_AUDIT = new Set([
@@ -167,12 +168,23 @@ function readStoreControlledCaBaseline({ campaign, scenario, before }) {
   return snapshot.cut.audit.throughRecordId;
 }
 
+function readStoreControlledCaIssuedCut({ raw, campaign, phase, expected }) {
+  validateStoreControlledCaCampaign(campaign, "recover-issued");
+  assert.ok(phase === "before" || phase === "after");
+  const snapshot = readSnapshot(raw, campaign, phase);
+  const row = verifyBaseline(snapshot, campaign.subject, 20);
+  assert.equal(row.requestId, expected.requestId, "The original RequestId was replaced");
+  readOwned(row, expected, snapshot.issuer);
+  const { audit, ca, startedUnixMs, observedUnixMs } = snapshot.cut;
+  return { ca, audit, startedUnixMs, observedUnixMs };
+}
+
 // Called with the trusted workflow's campaign tuple and the two retained guest
 // exports. It verifies the bounded request and audit deltas in the controlled lab.
 function verifyStoreControlledCaEvidence({ campaign, scenario, expected, execution, before, after }) {
   const plan = validateStoreControlledCaCampaign(campaign, scenario);
   for (const hash of [expected.csrSha256, expected.spkiSha256, expected.certificateSha256]) assert.match(hash, HASH);
-  if (scenario === "approve-pending" || scenario === "issue-pending" || expected.requestId != null) {
+  if (["approve-pending", "issue-pending", "recover-issued"].includes(scenario) || expected.requestId != null) {
     assert.ok(Number.isInteger(expected.requestId) && expected.requestId > 0, "Original RequestId is required");
   }
 
@@ -229,4 +241,5 @@ function verifyStoreControlledCaEvidence({ campaign, scenario, expected, executi
   };
 }
 
-module.exports = { validateStoreControlledCaCampaign, readStoreControlledCaBaseline, verifyStoreControlledCaEvidence };
+module.exports = { validateStoreControlledCaCampaign, readStoreControlledCaBaseline, readStoreControlledCaIssuedCut,
+  verifyStoreControlledCaEvidence };

@@ -35,7 +35,8 @@ test("calibration frames the exact benign Windows marker for the original audit 
   }
 });
 
-async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false, backlog = 0, failedFlush, startupFailure } = {}) {
+async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false, backlog = 0, failedFlush, startupFailure,
+  leaseAgeMs = 60000, afterStartup = {}, memoryRetention = false } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-security-reader-proof-"));
   t.after(async () => {
     for (const name of await fs.readdir(dir)) {
@@ -47,23 +48,34 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
   const keys = generateKeyPairSync("ed25519");
   const storeId = sha(keys.publicKey.export({ type: "spki", format: "der" }));
   const flushStarted = Promise.withResolvers();
+  const retainedFixtureBytes = memoryRetention ? new Map() : undefined;
+  let startupComplete = false;
   const store = {
     publicKey: keys.publicKey,
     async writeAndFlush({ bytes, contentSha256, signal }) {
       signal.throwIfAborted();
+      if (startupComplete && afterStartup.delivery === "flush") throw new Error("fixture-private-detail");
       if (failedFlush) throw failedFlush;
       if (startupFailure === "stderr-pending") {
         flushStarted.resolve();
         await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
       }
       assert.equal(sha(bytes), contentSha256);
-      const file = await fs.open(path.join(dir, contentSha256 + ".bin"), "wx");
-      try { await file.writeFile(bytes); await file.sync(); }
-      finally { await file.close(); }
+      if (retainedFixtureBytes) {
+        assert.ok(!retainedFixtureBytes.has(contentSha256));
+        retainedFixtureBytes.set(contentSha256, Buffer.from(bytes));
+      } else {
+        const file = await fs.open(path.join(dir, contentSha256 + ".bin"), "wx");
+        try { await file.writeFile(bytes); await file.sync(); }
+        finally { await file.close(); }
+      }
       return { receiptId: contentSha256, contentSha256, storeId, flushCompleted: true };
     },
     async readBack({ receiptId, nonce, maxBytes, signal }) {
-      const bytes = await fs.readFile(path.join(dir, receiptId + ".bin"), { signal });
+      if (startupComplete && afterStartup.delivery === "readback") throw new Error("fixture-private-detail");
+      const bytes = retainedFixtureBytes
+        ? Buffer.from(retainedFixtureBytes.get(receiptId))
+        : await fs.readFile(path.join(dir, receiptId + ".bin"), { signal });
       assert.ok(bytes.length <= maxBytes);
       const proof = Buffer.from(JSON.stringify({ receiptId, storeId, nonce, contentSha256: sha(bytes) }));
       return { bytes, signature: sign(null, proof, keys.privateKey) };
@@ -159,6 +171,12 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
         const start=startPending;startPending=null;start();
         return;
       }
+      if(notice.ordinaryDelivery===true){
+        retain({Bookmark:'bookmark 96',RawXML:'',Record:null},()=>{});return;
+      }
+      if(notice.finishFixture===true){
+        rl.close();process.stdin.unref();process.disconnect();return;
+      }
       if(!probeWaiting||probeWaiting.nonce!==notice.nonce)process.exit(4);
       const nonce=probeWaiting.nonce;
       probeWaiting=null;
@@ -175,7 +193,12 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
   let startupRequests = 0;
   const writeFrame = child.stdin.write.bind(child.stdin);
   child.stdin.write = (frame, ...args) => {
-    if (JSON.parse(frame).kind === "await-startup") startupRequests++;
+    const { kind } = JSON.parse(frame);
+    if (kind === "await-startup") startupRequests++;
+    if (kind === "retained" && startupComplete && afterStartup.delivery === "ack") {
+      queueMicrotask(() => args.at(-1)(new Error("fixture-private-detail")));
+      return true;
+    }
     return writeFrame(frame, ...args);
   };
   let published;
@@ -186,7 +209,7 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
   const open = cng ? openStoreCngObserverProcess : openStoreSecurityObserverProcess;
   const source = open({ child, protectedBinding, startupProfile: cng ? { ...startupProfile, CNGCheckpointProbes: true } : startupProfile,
     binding, roleSid, baseline,
-    certreqImage: "C:\\Windows\\System32\\certreq.exe", leaseExpiryUtc: new Date(Date.now() + 60000).toISOString(),
+    certreqImage: "C:\\Windows\\System32\\certreq.exe", leaseExpiryUtc: new Date(Date.now() + leaseAgeMs).toISOString(),
     leaseSignal: owner.signal, approvedStoreKeySha256: storeId,
     store: corruptReadback ? { ...store, readBack: async args => {
       const result = await store.readBack(args);
@@ -208,6 +231,10 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
   return { options, source, readBack, published: () => published, backlogRetained, flushStarted: flushStarted.promise,
     releaseStartup: () => child.send({ releaseStartup: true }), startupRequests: () => startupRequests,
     peerStderr: value => child.stderr.emit("data", Buffer.from(value)),
+    peerStdout: value => child.stdout.emit("data", Buffer.from(value)),
+    ordinaryDelivery: () => child.send({ ordinaryDelivery: true }),
+    finishFixture: () => child.send({ finishFixture: true }),
+    markStartupComplete: () => { startupComplete = true; },
     peerExit: () => child.emit("exit", 1, null),
     failStartup: () => child.send({ failStartup: true }) };
 }
@@ -240,6 +267,44 @@ test("separates only closed peer codes after immediate pre-delivery abort and bo
       error => error instanceof StoreAuditStartupError && !error.stack.includes("fixture-private-detail"));
     assert.equal(run.startupRequests(), 0);
     assert.equal(run.published(), undefined);
+  }
+});
+
+test("reports only a bounded first post-startup cause of the original reader ending", async t => {
+  for (const [action, expected, settings] of [
+    ["finish", "broker-exit"],
+    ["framing", "protocol"],
+    ["deadline", "deadline", { leaseAgeMs: 1500 }],
+    ["peer", "peer-evt-next"],
+    ["foreign-stderr", "stderr-ack-written"],
+    ["delivery", "receipt-flush", { afterStartup: { delivery: "flush" } }],
+    ["delivery", "receipt-readback", { afterStartup: { delivery: "readback" } }],
+    ["delivery", "ack-write", { afterStartup: { delivery: "ack" } }],
+  ]) {
+    await t.test(action + " " + expected, async t => {
+      const run = await setup(t, false, { cng: true, memoryRetention: true, ...settings });
+      const { source, options } = run;
+      await source.arm(protectedBinding, options);
+      await source.closeAndPublishWindow(protectedBinding, options);
+      assert.equal(await source.reader.requireCurrentCursor({ recordId: "95", bookmarkSha256: sha("bookmark 95") }, options), true);
+      run.markStartupComplete();
+      assert.equal(source.bindFailureDiagnostic?.(), undefined);
+      const ended = once(source.reader.signal, "abort", options);
+      if (action === "finish") run.finishFixture();
+      if (action === "framing") run.peerStdout("{fixture-private-detail\n");
+      if (action === "peer") {
+        run.peerStderr("protected Security observer terminated: ");
+        assert.equal(source.reader.signal.aborted, true);
+        run.peerStderr("evt-next\n");
+      }
+      if (action === "foreign-stderr") run.peerStderr("protected Security observer terminated: fixture-private-detail\n");
+      if (action === "delivery") run.ordinaryDelivery();
+      await ended;
+      assert.equal(source.bindFailureDiagnostic(), expected);
+      await assert.rejects(source.reader.readApprovedProbe({ challenge: { nonce: "9".repeat(64) },
+        afterRecordId: "95", ...options }));
+      assert.equal(source.bindFailureDiagnostic(), expected);
+    });
   }
 });
 

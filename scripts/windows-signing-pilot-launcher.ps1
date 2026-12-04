@@ -18,6 +18,28 @@ $pilotVersion = if ($env:PILOT_VERSION) { $env:PILOT_VERSION } else { '0.20.0' }
 if ($pilotVersion -cnotin @('0.20.0','0.21.0-rc.2','0.21.0')) { throw 'Exact reviewed pilot version required' }
 . (Join-Path $PSScriptRoot 'windows-signing-pilot-package.ps1')
 $selection = Get-PilotPackageSelection $pilotVersion $env:PILOT_QUALIFICATION_PROFILE
+if ($env:PILOT_SIGNING_ROUTE) {
+    $expectedProfile = 'adcs-iis'
+    $expectedMode = 'store-calibration-publication'
+    switch -CaseSensitive ($env:PILOT_SIGNING_ROUTE) {
+        'calibration' {}
+        'product-adcs-proof-only' {
+            $sourceCommit = '8c3d67c11d145e80e6bf3de423acc79a2766c088'
+            $expectedProfile = 'adcs-proof-only'
+            $expectedMode = 'standard'
+        }
+        'product-adcs-iis' {
+            $sourceCommit = '8c3d67c11d145e80e6bf3de423acc79a2766c088'
+            $expectedMode = 'standard'
+        }
+        default { throw 'Unknown reviewed launcher signing route' }
+    }
+    if ($env:PILOT_SOURCE -cne $sourceCommit -or $pilotVersion -cne '0.21.0-rc.2' -or
+        $selection.Profile -cne $expectedProfile -or $env:PILOT_LAUNCHER_MODE -cne $expectedMode -or
+        ($PSCmdlet.ParameterSetName -eq 'Build' -and $LauncherMode -cne $expectedMode)) {
+        throw 'Source, profile, version or build mode differs from the reviewed launcher route'
+    }
+}
 if ($selection.OptIn -and $env:PILOT_SOURCE -cne $sourceCommit) { throw 'Wrong reviewed opt-in launcher source' }
 $goVersion = 'go1.26.11'
 $goArchiveSha256 = '71ae086f0137e665f855a811cc119152b6a783e0bbc1b906e709f46d80141eb0'

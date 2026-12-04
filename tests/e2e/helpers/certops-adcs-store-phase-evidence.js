@@ -2,16 +2,46 @@
 
 const assert = require("node:assert/strict");
 const path = require("node:path").win32;
-const { createHash } = require("node:crypto");
+const { createHash, KeyObject, randomBytes } = require("node:crypto");
+const { verifyRetainedNativeBytes } = require("./certops-adcs-store-ca-exports");
 
 const MAX_PHASE_EVIDENCE_BYTES = 8192;
-const PHASE_RECEIPT_ID = /^[a-f0-9]{32,64}$/;
+const PHASE_RECEIPT_ID = /^[a-f0-9]{64}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 const RECORD_ID = /^[1-9][0-9]{0,19}$/;
 const FILE_TIME = /^[a-f0-9]{16}$/;
 
 function digest(value) {
   return createHash("sha256").update(value).digest("hex");
+}
+
+function requireNamedStorePhaseRetention(retention) {
+  assert.equal(typeof retention?.native?.readBack, "function", "Independent phase readback is required before issuance");
+  assert.ok(retention.signal instanceof AbortSignal, "The original private retention lifetime is required");
+  retention.signal.throwIfAborted();
+  const { native, storeId } = retention;
+  assert.match(storeId, SHA256);
+  const key = native.publicKey;
+  assert.ok(key instanceof KeyObject && key.type === "public" && key.asymmetricKeyType === "ed25519",
+    "The original private retention public key is required");
+  assert.equal(digest(key.export({ type: "spki", format: "der" })), storeId, "The private retention key pin differs");
+  return { native, signal: retention.signal, storeId, key };
+}
+
+async function readNamedStorePhaseEvidence(retention, receiptId) {
+  const { native, signal, storeId, key } = requireNamedStorePhaseRetention(retention);
+  assert.match(receiptId, PHASE_RECEIPT_ID);
+  const nonce = randomBytes(32).toString("hex");
+  try {
+    const { bytes, signature } = await native.readBack({ receiptId, nonce, maxBytes: MAX_PHASE_EVIDENCE_BYTES, signal });
+    signal.throwIfAborted();
+    assert.ok(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= MAX_PHASE_EVIDENCE_BYTES);
+    const raw = Buffer.from(bytes);
+    verifyRetainedNativeBytes({ bytes: raw, signature, receiptId, nonce }, { storeId, publicKey: key });
+    return raw;
+  } catch {
+    throw new Error("The retained original Store phase could not be authenticated");
+  }
 }
 
 // The independent reader returns the canonical receipt bytes. The input hash
@@ -87,4 +117,5 @@ function verifyNamedStorePhaseEvidence({ raw, expectedSha256, counts, target, ob
   return actualSha256;
 }
 
-module.exports = { MAX_PHASE_EVIDENCE_BYTES, PHASE_RECEIPT_ID, verifyNamedStorePhaseEvidence };
+module.exports = { MAX_PHASE_EVIDENCE_BYTES, PHASE_RECEIPT_ID, readNamedStorePhaseEvidence,
+  requireNamedStorePhaseRetention, verifyNamedStorePhaseEvidence };
