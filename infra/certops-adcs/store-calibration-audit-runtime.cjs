@@ -190,6 +190,12 @@ async function openStoreCalibrationAuditSource({ source, config, roleRoot, media
     if (error instanceof StoreAuditRetentionError || error instanceof StoreAuditStartupError) reportStep(error.step);
     try { await launched.release(); }
     catch (releaseError) { throw new AggregateError([error, releaseError], "Original audit source setup and release failed"); }
+    if (error instanceof StoreAuditStartupError && port) {
+      // Keep abort immediate. The broker has drained both pipes before the
+      // diagnostic distinguishes a complete closed code from a generic fault.
+      const diagnostic = await port.startupPeerDiagnostic();
+      if (diagnostic) reportStep(diagnostic);
+    }
     throw error;
   }
 }
