@@ -88,6 +88,14 @@ func parseHostLaunch(args, env []string) ([]string, []string, error) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--check-native-amd64" {
+		if len(os.Args) != 2 || !probeNativeWindowsAMD64() {
+			os.Exit(1)
+		}
+		fmt.Println("windows-native-amd64-v1")
+		return
+	}
+
 	childArgs, env, err := parseHostLaunch(os.Args[1:], os.Environ())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tokentimer-agent-host: %v; usage: tokentimer-agent-host.exe [%s <origin>] <child-exe> [child-args...]\n", err, preparedServerFlag)

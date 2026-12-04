@@ -271,6 +271,8 @@ describe("store-only qualification boundary", () => {
 
   it("authorizes a Store renewal's IIS consumer through the live claim client", async (t) => {
     const capabilities = require("./capabilities");
+    let hasNativeAmd64Proof = false;
+    t.mock.method(require("./capabilities/store-platform"), "isNativeWindowsAmd64", () => hasNativeAmd64Proof);
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tt-store-consent-"));
     const manifestPath = path.join(directory, "qualified.cjs");
     fs.writeFileSync(manifestPath, 'module.exports = { qualified: ["windows-store-iis-consumers-v1"] };');
@@ -297,14 +299,14 @@ describe("store-only qualification boundary", () => {
       .fingerprint256.replaceAll(":", "").toLowerCase();
     t.mock.method(require("./windows-cert-store/store-only"), "installStoreOnlyCertificate",
       () => Promise.resolve({ status: "succeeded", storeProof: { fingerprintSha256 } }));
-    t.mock.method(require("./windows-iis/store-consumer-tail"), "runStoreConsumerTail",
+    const consumerTail = t.mock.method(require("./windows-iis/store-consumer-tail"), "runStoreConsumerTail",
       async ({ client, reportOutcome }) => {
         assert.equal(await client.authorizeIisConsumer(authorization), true);
         await reportOutcome({ id: consumerId, ok: true });
         return { allAttempted: true, outcomes: [{ ok: true }] };
       });
 
-    const result = await runWindowsIisDeployTail({
+    const options = {
       jobId,
       client: {
         reportEvidence(body) {
@@ -318,7 +320,14 @@ describe("store-only qualification boundary", () => {
       storeEnrollmentId: enrollmentId,
       storeDestinationSha256: "ab".repeat(32),
       storeConsumerSnapshot: { iisConsumers: [{ consumerId, authorizationRevision: 1 }] },
-    });
+    };
+    const blocked = await runWindowsIisDeployTail(options);
+    assert.equal(blocked.status, "orphaned_unknown_effect");
+    assert.equal(consumerTail.mock.callCount(), 0);
+    evidence.length = 0;
+
+    hasNativeAmd64Proof = true;
+    const result = await runWindowsIisDeployTail(options);
     assert.deepEqual(result, { status: "succeeded", keyRotated: null });
     assert.equal(evidence.length, 2);
     assert.ok(evidence.every((body) => body.claimId === claimId));

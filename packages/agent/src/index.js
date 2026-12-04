@@ -91,7 +91,7 @@ const {
 } = require("./config");
 const { loadPolicyConfig, createPolicyEngine } = require("./policy");
 const { isWindows, clearWindowsServiceBootstrapToken } = require("./platform");
-const { filterQualifiedCapabilities } = require("./capabilities");
+const { filterQualifiedCapabilities, filterRuntimeQualifiedCapabilities } = require("./capabilities");
 const {
   createProtocolClient,
   createCaAwareFetch,
@@ -363,7 +363,7 @@ function isAdcsWindowsTarget(job) {
   return job?.keyMode === "os-store-managed" && ["windows-iis", "windows-cert-store"].includes(job?.target?.type);
 }
 
-function isStoreOnlyQualified(job, { windows = isWindows(), filter = filterQualifiedCapabilities } = {}) {
+function isStoreOnlyQualified(job, { windows = isWindows(), filter = filterRuntimeQualifiedCapabilities } = {}) {
   if (!windows || !["adcs", "acme"].includes(job?.issuerKind)) return false;
   const capability = `windows-store-only-${job.issuerKind}-v1`;
   return filter([capability]).includes(capability);
@@ -459,7 +459,7 @@ const AGENT_CANDIDATE_CAPABILITIES = Object.freeze(
  * trust-anchor-deploy-v1 to the candidate list, they pass through this
  * same gate rather than a new one being invented at that point.
  */
-const AGENT_DECLARED_CAPABILITIES = filterQualifiedCapabilities(
+const AGENT_DECLARED_CAPABILITIES = filterRuntimeQualifiedCapabilities(
   [...AGENT_CANDIDATE_CAPABILITIES, ...(process.platform === "linux" ||
     process.platform === "win32" && filterQualifiedCapabilities(["windows-material-iis-v1"]).length === 1 ? [
     "material-store-vault-kv2-v1", "material-store-openbao-kv2-v1", "material-store-azure-key-vault-v1",
@@ -3695,7 +3695,7 @@ async function reportAcmeStoreReceipt(receiptClient, jobId, receipt, claimId) {
 async function runWindowsStoreConsumerTail({ snapshot, certificatePem, jobId, client, stateDir,
   leaseOpts, onBeforeMutation, signal, windowsExecFileImpl, windowsConnectImpl }) {
   if (!snapshot?.iisConsumers?.length) return { status: "succeeded", keyRotated: null };
-  if (!filterQualifiedCapabilities(["windows-store-iis-consumers-v1"]).length) {
+  if (!filterRuntimeQualifiedCapabilities(["windows-store-iis-consumers-v1"]).length) {
     return { status: "orphaned_unknown_effect", keyRotated: null, retryableInterrupt: true,
       errorMessage: "Store installation is verified; this build is not qualified for dependent IIS updates." };
   }
