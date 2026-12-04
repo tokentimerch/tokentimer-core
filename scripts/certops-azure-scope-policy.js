@@ -732,16 +732,16 @@ function storePreparePolicy(workflow, errors) {
   const { jobs, on, permissions, concurrency, env } = workflow;
   const inputs = on?.workflow_dispatch?.inputs;
   const inputNames = ["reviewed_workflow_sha", "media_source_sha", "media_receipt_sha256", "location"];
+  const modesWithOptIn = ["prepare_recovery_infrastructure", "prepare_acme_controller_measurement"];
   if (!keys(workflow, ["name", "on", "permissions", "concurrency", "env", "jobs"]) ||
       !keys(on, ["workflow_dispatch"]) || !keys(on.workflow_dispatch, ["inputs"]) ||
-      !keys(inputs, [...inputNames, "manual_janitor_run_id", "prepare_recovery_infrastructure"]) ||
+      !keys(inputs, [...inputNames, "manual_janitor_run_id", ...modesWithOptIn]) ||
       inputNames.some(input => !keys(inputs[input], ["description", "type", "required"]) ||
         inputs[input].type !== "string" || inputs[input].required !== true) ||
       !keys(inputs.manual_janitor_run_id, ["description", "type", "required"]) ||
       inputs.manual_janitor_run_id.type !== "string" || inputs.manual_janitor_run_id.required !== false ||
-      !keys(inputs.prepare_recovery_infrastructure, ["description", "type", "required", "default"]) ||
-      inputs.prepare_recovery_infrastructure.type !== "boolean" ||
-      inputs.prepare_recovery_infrastructure.required !== false || inputs.prepare_recovery_infrastructure.default !== false ||
+      modesWithOptIn.some(name => !keys(inputs[name], ["description", "type", "required", "default"]) ||
+        inputs[name].type !== "boolean" || inputs[name].required !== false || inputs[name].default !== false) ||
       !same(permissions, { contents: "read" }) ||
       !same(concurrency, { group: "certops-adcs-store-prepare-${{ github.run_id }}-${{ github.run_attempt }}", "cancel-in-progress": false }) ||
       !same(env, { STORE_GROUP }) || !keys(jobs, ["register", "verify", "prepare", "cleanup-failed"])) {
@@ -754,9 +754,12 @@ function storePreparePolicy(workflow, errors) {
   const receipt = "${{ needs.verify.outputs.receipt_sha256 }}";
   const location = "${{ inputs.location }}";
   const activation = "${{ needs.prepare.outputs.cleanup_activation }}";
+  const recovery = "${{ inputs.prepare_recovery_infrastructure && '1' || '0' }}";
+  const acmeMeasurement = "${{ inputs.prepare_acme_controller_measurement && '1' || '0' }}";
   const modes = {
     register: {
-      timeout: 15, actionsRead: true, output: { registration: "${{ steps.register.outputs.registration }}" },
+      timeout: 15, actionsRead: true, output: { registration: "${{ steps.register.outputs.registration }}",
+        acme_custody_sha256: "${{ steps.controller.outputs.acme_custody_sha256 }}" },
       env: { STORE_EXPECTED_SHA: "${{ inputs.reviewed_workflow_sha }}",
         STORE_MEDIA_SOURCE: "${{ inputs.media_source_sha }}", STORE_MEDIA_RECEIPT_SHA: "${{ inputs.media_receipt_sha256 }}",
         STORE_LOCATION: location },
@@ -777,7 +780,9 @@ function storePreparePolicy(workflow, errors) {
       timeout: 180, needs: ["register", "verify"],
       output: { cleanup_activation: "${{ steps.prepare.outputs.cleanup_activation }}" },
       env: { STORE_LOCATION: location, STORE_REGISTRATION_RECEIPT: "${{ needs.verify.outputs.receipt }}",
-        STORE_REGISTRATION_SHA256: receipt, STORE_RECOVERY_INFRASTRUCTURE: "${{ inputs.prepare_recovery_infrastructure && '1' || '0' }}" },
+        STORE_REGISTRATION_SHA256: receipt, STORE_RECOVERY_INFRASTRUCTURE: recovery,
+        STORE_ACME_CONTROLLER_MEASUREMENT: acmeMeasurement,
+        STORE_ACME_VERIFIED_CUSTODY_SHA256: "${{ needs.register.outputs.acme_custody_sha256 }}" },
       command: [
         "$path = Join-Path $env:RUNNER_TEMP 'store-registration.json'",
         "try {",
@@ -821,8 +826,11 @@ function storePreparePolicy(workflow, errors) {
     if (id === "register") commandFields.push("env");
     if (id === "register" && !same(admission, {
       name: "Verify the exact candidate controller source before Azure login",
+      id: "controller",
       shell: "bash",
-      env: { GH_TOKEN: "${{ github.token }}", STORE_RECOVERY_INFRASTRUCTURE: "${{ inputs.prepare_recovery_infrastructure && '1' || '0' }}" },
+      env: { GH_TOKEN: "${{ github.token }}", STORE_RECOVERY_INFRASTRUCTURE: recovery,
+        STORE_ACME_CONTROLLER_MEASUREMENT: acmeMeasurement,
+        STORE_ACME_CUSTODY_BASE64: "${{ inputs.prepare_acme_controller_measurement && secrets.CERTOPS_ADCS_ACME_CONTROLLER_CUSTODY_RECEIPT_BASE64 || '' }}" },
       run: 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"\nnode infra/certops-adcs/store-noiis-controller-source.cjs\n',
     })) errors.push("register must verify the reviewed controller before Azure login");
     if (!keys(checkout, ["uses", "with"]) || !/^actions\/checkout@[a-f0-9]{40}$/.test(checkout.uses) ||
