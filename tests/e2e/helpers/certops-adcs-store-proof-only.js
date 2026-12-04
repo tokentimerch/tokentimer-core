@@ -12,6 +12,7 @@ const { buildEnrollmentContainerName } = require("../../../packages/agent/src/wi
 const { readEnrollmentJournal } = require("../../../packages/agent/src/issuers/adcs-enrollment-journal");
 const { extractSpkiFromCsr, pemToDer } = require("../../../packages/agent/src/issuers/der-extensions");
 const { observeStoreControlledCaAction, openRetainedStoreCaRecoveryProof } = require("./certops-adcs-store-controlled-ca");
+const { verifyRetainedNativeBytes } = require("./certops-adcs-store-ca-exports");
 
 const OPERATION = "adcs-installation-proof";
 const SCHEMA = "certops-adcs-proof-only-observation-v1";
@@ -361,15 +362,20 @@ function openProtectedProofReplay({ resultGateway, readOnlyPool, nativeRetention
   assert.equal(typeof withOriginalObserver, "function", "An independent installed-agent witness is required");
   assert.equal(typeof nativeRetention?.readBack, "function", "Original protected native custody is required");
   assert.ok(signal instanceof AbortSignal);
+  const { publicKey } = nativeRetention;
+  assert.ok(publicKey?.type === "public" && publicKey.asymmetricKeyType === "ed25519",
+    "Original proof-only custody public key required");
+  const authority = { publicKey, storeId: hash(publicKey.export({ format: "der", type: "spki" })) };
 
   async function readOriginal(receiptId, maxBytes) {
     assert.match(receiptId, SHA256);
     signal.throwIfAborted();
-    const { bytes } = await nativeRetention.readBack({
-      receiptId, nonce: randomBytes(32).toString("hex"), maxBytes, signal,
-    });
+    const nonce = randomBytes(32).toString("hex");
+    const { bytes, signature } = await nativeRetention.readBack({ receiptId, nonce, maxBytes, signal });
     signal.throwIfAborted();
-    assert.ok(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= maxBytes);
+    assert.ok(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= maxBytes &&
+      Buffer.isBuffer(signature) && signature.length === 64, "Invalid proof-only custody readback response");
+    verifyRetainedNativeBytes({ bytes, signature, receiptId, nonce }, authority);
     return bytes;
   }
 

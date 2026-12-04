@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { createHash, X509Certificate } = require("node:crypto");
+const { createHash, generateKeyPairSync, sign, X509Certificate } = require("node:crypto");
 const test = require("node:test");
 const {
   openProtectedProofReplay, qualifyAdcsStoreProofOnly, verifyOriginalReceipt, verifyReplayObservation,
@@ -155,13 +155,23 @@ test("the replay adapter reopens the original distinct custody handles under fre
   const readOnlyPool = {};
   const binding = { challenge: "test custody binding" };
   const { signal } = new AbortController();
-  const nativeRetention = { async readBack(input) {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const alternateKey = generateKeyPairSync("ed25519").privateKey;
+  const storeId = sha256(publicKey.export({ format: "der", type: "spki" }));
+  let tamper;
+  const nativeRetention = { publicKey, async readBack(input) {
     assert.equal(input.signal, signal);
     assert.match(input.nonce, /^[a-f0-9]{64}$/);
     reads.push(input);
-    // Transport-only fixture. The stock qualification still verifies actual
-    // armed and complete envelopes using the original native signing key.
-    return { bytes: Buffer.from(JSON.stringify({ fixtureHandle: input.receiptId })) };
+    const bytes = Buffer.from(JSON.stringify({ fixtureHandle: input.receiptId }));
+    const message = Buffer.from(JSON.stringify({
+      receiptId: tamper === "receipt" ? digest("a") : input.receiptId,
+      storeId, nonce: tamper === "nonce" ? digest("9") : input.nonce, contentSha256: sha256(bytes),
+    }));
+    return {
+      bytes: tamper === "bytes" ? Buffer.from('{"changed":true}') : bytes,
+      signature: tamper === "unsigned" ? undefined : sign(null, message, tamper === "key" ? alternateKey : privateKey),
+    };
   } };
   assert.throws(() => openProtectedProofReplay({ nativeRetention, signal }), /independent installed-agent witness/);
   const withProtectedReplay = openProtectedProofReplay({ resultGateway, readOnlyPool, nativeRetention, signal,
@@ -190,6 +200,11 @@ test("the replay adapter reopens the original distinct custody handles under fre
   });
   assert.deepEqual(reads.map(input => input.receiptId), [armedReceiptId, completeReceiptId, ...["3", "4", "5", "6", "7", "8"].map(digest)]);
   assert.equal(new Set(reads.map(input => input.nonce)).size, 8);
+  sourceReceiptIds.cng = digest("4");
+  for (tamper of ["unsigned", "key", "receipt", "nonce", "bytes"]) {
+    await assert.rejects(withProtectedReplay(binding, () => assert.fail("Invalid readback entered qualification")),
+      /proof-only custody readback|Invalid retained export readback/);
+  }
 });
 
 test("controlled proof-only evidence must match exact approved manifest bytes and the current protected flow", () => {
