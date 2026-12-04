@@ -42,7 +42,17 @@
       "artifactId": 15629813812,
       "artifactZipSha256": "df6996428a6049f0521e7622873e9a7951388298678be8e77acd6ad8068545be"
     },
-    "calibrationMediaReceiptSha256": "64a310c5c6475098ae4e336c9cd83dfc5254e60cbda2287276f3a95a4df6eff1"
+    "calibrationMediaReceiptSha256": "1f51f678ae0b7ebb3f0a50991fcadaed135d205dd88a99c82936a3a6c97394d9",
+    "calibrationSigningWorkflows": {
+      "package": {
+        "commit": "01cd41f0247c85fffd06d092bff20f26ea850634",
+        "sha256": "700dbf35d9403f369bb8de30118d7bf06291ba33020061e1b200819ffd7dd2af"
+      },
+      "launcher": {
+        "commit": "908bb4fbed38243729cc7150f82fb7ccf4e991fc",
+        "sha256": "898a4bb9424cdc9a4fd437063d6f1cc07e8c4983cb110e2ca16f291c872bb5a7"
+      }
+    }
   },
   "da11f446a1df11e8ce7903f5041f056120bce6b7": {
     "pull": 947,
