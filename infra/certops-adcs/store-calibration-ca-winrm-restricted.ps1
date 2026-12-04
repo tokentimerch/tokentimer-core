@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory)][guid]$ExpectedCaVmId,
   [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedEntrySha256,
-  [ValidatePattern('(?-i:^[a-f0-9]{64}$)')][string]$ProductManifestSha256
+  [ValidatePattern('(?-i:^[a-f0-9]{64}$)')][string]$ProductManifestSha256,
+  [ValidateSet('recover-issued','approve-pending')][string]$ProductScenario = 'recover-issued'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -31,6 +32,8 @@ function Invoke-OriginalCaCommand([string]$Operation,[string]$Ready='',[string]$
 }
 
 try {
+  if ($ProductScenario -cnotin @('recover-issued','approve-pending') -or
+      ($ProductScenario -ceq 'approve-pending' -and !$ProductManifestSha256)) { throw 'Original pending CA manifest required' }
   if ($env:CERTOPS_ADCS_DISPOSABLE_LAB -cne '1' -or (Get-CimInstance Win32_ComputerSystem).Domain -ine 'lab.certops.test') {
     throw 'Original isolated qualification member required'
   }
@@ -59,7 +62,7 @@ try {
   while ($null -ne ($request = [Console]::ReadLine())) {
     if ($ProductManifestSha256 -and $request.StartsWith('{"scope":', [StringComparison]::Ordinal)) {
       $response = Invoke-StoreCaRecoveryExportFrame -OriginalSession $session -Binding $binding `
-        -ManifestSha256 $ProductManifestSha256 -Frame $request
+        -ManifestSha256 $ProductManifestSha256 -Frame $request -ProductScenario $ProductScenario
     } else {
       $response = Invoke-OriginalCaCommand 'Read' $ready $request
     }

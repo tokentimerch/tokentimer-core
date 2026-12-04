@@ -10,6 +10,8 @@ const { verifyStoreControlledCaEvidence } = require("../infra/certops-adcs/store
 const { openStoreCaRecoveryExportSigner, openStoreCaRecoveryExportVerifier } =
   require("../infra/certops-adcs/store-controlled-ca-export-review.cjs");
 const { openStoreCaLocalRecoveryProducer } = require("../infra/certops-adcs/store-controlled-ca-local-producer.cjs");
+const { createStoreCaProductExportCommand, openStoreCaProductExportCapture } =
+  require("../infra/certops-adcs/store-controlled-ca-recovery-port.cjs");
 const { createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention } =
   require("../infra/certops-adcs/store-calibration-retention.cjs");
 const { readNamedStorePhaseEvidence } = require("../tests/e2e/helpers/certops-adcs-store-phase-evidence");
@@ -516,8 +518,10 @@ async function retainedPendingJoinFixture(t, modifyReadback) {
   run.options.expected = { requestId: expected.requestId, csrSha256: expected.csrSha256, spkiSha256: expected.spkiSha256 };
   const local = await localExportProducerFixture(run, { scenario: "approve-pending" });
   const custody = await fixtureRetention(t, modifyReadback);
-  const join = openRetainedStoreCaPendingProof({ ...run.options,
-    captureOriginal: (challenge, options) => local.producer.capture(challenge, options), nativeRetention: custody.options });
+  const transport = { ...run.options, lifetimeId: run.options.auditBinding.lifetimeId, scenario: "approve-pending" };
+  const command = createStoreCaProductExportCommand({ ...transport, captureOriginal: local.producer.capture });
+  const captureOriginal = openStoreCaProductExportCapture({ ...transport, exchange: command });
+  const join = openRetainedStoreCaPendingProof({ ...run.options, captureOriginal, nativeRetention: custody.options });
   return { run, local, custody, join, async capture(phase) {
     run.setTime(run.data[phase].startedUnixMs - 1);
     return join.capture(phase);

@@ -5,6 +5,7 @@ const { createHash } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
 const { beforeAbort, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { validateStoreControlledCaCampaign } = require("./store-controlled-ca-evidence.cjs");
+const { storeCaExportPhases } = require("./store-controlled-ca-export-review.cjs");
 const { openStoreCaLocalRecoveryProducer } = require("./store-controlled-ca-local-producer.cjs");
 
 const SCOPE = "certops-adcs-store-ca-product-export-port-v1";
@@ -28,10 +29,11 @@ function readFrame(text, limit) {
   return frame;
 }
 
-function openPortLease({ binding, campaign, lifetimeId, signal, now = Date.now }) {
+function openPortLease({ binding, campaign, lifetimeId, signal, now = Date.now, scenario = "recover-issued" }) {
   binding = normalizeBinding(binding);
   campaign = Object.freeze({ ...campaign });
-  validateStoreControlledCaCampaign(campaign, "recover-issued");
+  const phases = storeCaExportPhases(scenario);
+  validateStoreControlledCaCampaign(campaign, scenario);
   assert.equal(campaign.expiresUnixMs, binding.expiresUnixMs);
   assert.match(lifetimeId, ROLE_ID);
   assert.ok(signal instanceof AbortSignal);
@@ -41,17 +43,18 @@ function openPortLease({ binding, campaign, lifetimeId, signal, now = Date.now }
     assert.ok(current >= campaign.notBeforeUnixMs && current < binding.expiresUnixMs, "Original CA product lease ended");
     return current;
   }
-  const fixed = { scope: SCOPE, lifetimeId, preparationSha256: binding.preparationSha256, manifestSha256: campaign.manifestSha256 };
+  const fixed = { scope: SCOPE, lifetimeId, preparationSha256: binding.preparationSha256, manifestSha256: campaign.manifestSha256,
+    ...(scenario === "approve-pending" && { scenario }) };
   function readChallenge({ challenge, issuedUnixMs, phase }, expectedPhase) {
     const current = live();
-    assert.equal(phase, expectedPhase, "Product CA phases must be consecutive");
+    assert.ok(expectedPhase && phase === expectedPhase, "Product CA phases must be consecutive");
     assert.match(challenge, HASH);
     assert.ok(Number.isSafeInteger(issuedUnixMs) && issuedUnixMs >= campaign.notBeforeUnixMs &&
       issuedUnixMs <= current && current - issuedUnixMs <= 60000, "Expected a fresh original CA product challenge");
     return { challenge, issuedUnixMs, phase };
   }
   live();
-  return { fixed, live, readChallenge };
+  return { fixed, live, readChallenge, phases };
 }
 
 function validateEnvelope(envelope) {
@@ -78,16 +81,18 @@ function createStoreCaProductExportCommand({ captureOriginal, ...options }) {
   const stop = new AbortController();
   const signal = AbortSignal.any([options.signal, stop.signal]);
   const lease = openPortLease({ ...options, signal });
-  let phase = "before", current, previousChallenge;
+  const challenges = new Set();
+  let phaseIndex = 0, current;
   return function handle(frame) {
     try {
       const input = readFrame(frame, 4095);
-      const challenge = lease.readChallenge(input, phase);
+      const challenge = lease.readChallenge(input, lease.phases[phaseIndex]);
       const request = { ...lease.fixed, ...challenge, operation: input.operation, index: input.index };
       assert.deepEqual(input, request, "Product CA request differs from the approved role and manifest");
       const reply = { ...lease.fixed, ...challenge, index: input.index };
       if (input.operation === "begin") {
-        assert.ok(input.index === -1 && !current && challenge.challenge !== previousChallenge, "Original CA export already requested");
+        assert.ok(input.index === -1 && !current && !challenges.has(challenge.challenge), "Original CA export already requested");
+        challenges.add(challenge.challenge);
         const run = current = { challenge, nextIndex: -1, bytes: undefined, failed: false };
         const active = AbortSignal.any([signal, AbortSignal.timeout(PRODUCT_TIMEOUT_MS)]);
         // Return a bounded acknowledgement to the role's existing pipe. Its
@@ -118,8 +123,7 @@ function createStoreCaProductExportCommand({ captureOriginal, ...options }) {
       const bytes = current.bytes.subarray(from, from + BLOCK_BYTES).toString("base64");
       current.nextIndex++;
       if (current.nextIndex === current.blocks) {
-        previousChallenge = challenge.challenge;
-        phase = phase === "before" ? "after" : null;
+        phaseIndex++;
         current = undefined;
       }
       return encodeFrame({ ...reply, type: "block", bytes });
@@ -146,13 +150,17 @@ function openStoreCaProductExportCapture({ exchange, ...options }) {
   const stop = new AbortController();
   const signal = AbortSignal.any([options.signal, stop.signal]);
   const lease = openPortLease({ ...options, signal });
-  let phase = "before", busy = false;
+  const challenges = new Set();
+  let phaseIndex = 0, busy = false;
   return async function captureOriginal(input, { signal: attempt }) {
+    const phase = lease.phases[phaseIndex];
     assert.ok(!busy && phase, "Original CA product capture is unavailable");
     busy = true;
     try {
       const challenge = lease.readChallenge(input, phase);
       assert.deepEqual(input, challenge);
+      assert.ok(!challenges.has(challenge.challenge), "Original CA challenge was reused");
+      challenges.add(challenge.challenge);
       const active = AbortSignal.any([signal, attempt, AbortSignal.timeout(PRODUCT_TIMEOUT_MS)]);
       async function send(operation, index) {
         lease.live();
@@ -188,7 +196,7 @@ function openStoreCaProductExportCapture({ exchange, ...options }) {
       }
       const bytes = Buffer.concat(blocks, header.length);
       assert.equal(sha256(bytes), header.contentSha256, "Original CA export digest differs after transport");
-      phase = phase === "before" ? "after" : null;
+      phaseIndex++;
       return { bytes, envelope: header.envelope };
     } catch {
       stop.abort();

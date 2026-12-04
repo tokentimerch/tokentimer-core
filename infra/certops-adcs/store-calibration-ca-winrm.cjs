@@ -13,7 +13,7 @@ const MAX_FRAME = 45000;
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 
 async function openStoreCalibrationCaWinRmReader({ binding, signal, lifetimeId, baselineSha256, publicKey, auditBinding,
-  caVmId, caEntrySha256, transport = "credential", productCampaign }) {
+  caVmId, caEntrySha256, transport = "credential", productCampaign, productScenario = "recover-issued" }) {
   assert.equal(process.platform, "win32");
   binding = normalizeBinding(binding);
   assert.match(lifetimeId, /^[a-f0-9]{32}$/);
@@ -24,17 +24,20 @@ async function openStoreCalibrationCaWinRmReader({ binding, signal, lifetimeId, 
   const signerSpkiSha256 = hash(readReviewKey(publicKey).export({ format: "der", type: "spki" }));
   signal.throwIfAborted();
   assert.ok(transport === "credential" || transport === "kerberos-member", "Unknown approved CA reader transport");
+  assert.ok(productScenario === "recover-issued" || productScenario === "approve-pending", "Unknown approved CA product scenario");
+  assert.ok(productScenario === "recover-issued" || productCampaign, "Original pending CA manifest required");
   const args = ["-ExpectedCaVmId", caVmId, "-ExpectedEntrySha256", caEntrySha256];
   if (productCampaign !== undefined) {
     assert.equal(transport, "kerberos-member", "Original CA product exports require the restricted Kerberos session");
     const { validateStoreControlledCaCampaign } = require("./store-controlled-ca-evidence.cjs");
     productCampaign = Object.freeze({ ...productCampaign });
-    validateStoreControlledCaCampaign(productCampaign, "recover-issued");
+    validateStoreControlledCaCampaign(productCampaign, productScenario);
     assert.equal(productCampaign.caVmId, caVmId, "Original CA product VM differs");
     assert.equal(productCampaign.expiresUnixMs, binding.expiresUnixMs, "Original CA product lease differs");
     const now = Date.now();
     assert.ok(productCampaign.notBeforeUnixMs <= now && now < binding.expiresUnixMs, "Original CA product lease is inactive");
     args.push("-ProductManifestSha256", productCampaign.manifestSha256);
+    if (productScenario === "approve-pending") args.push("-ProductScenario", productScenario);
   }
   const command = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const script = transport === "kerberos-member" ? "store-calibration-ca-winrm-restricted.ps1" : "store-calibration-ca-winrm.ps1";
@@ -103,6 +106,7 @@ async function openStoreCalibrationCaWinRmReader({ binding, signal, lifetimeId, 
     if (productCampaign !== undefined) {
       const { openStoreCaProductExportCapture } = require("./store-controlled-ca-recovery-port.cjs");
       captureOriginal = openStoreCaProductExportCapture({ binding, campaign: productCampaign, lifetimeId, signal: live,
+        scenario: productScenario,
         async exchange(frame, { signal: active }) {
           try {
             return await exchange(frame, active);
