@@ -11,6 +11,7 @@ const CA = "pebble.exe";
 const CHALLENGE = "pebble-challtestsrv.exe";
 // Entry read from the stock bootstrap's pinned PowerShell 7.6.9 archive.
 const PWSH_SHA = "2a6769a3330dc1084d0154bfde7d164ab750ca7f700f313f9d417c1be78b2233";
+const NODE_SHA = "86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6";
 
 // The owning LocalSystem entry point must hold the checked stage using the
 // stock file guard before this call and until the two children have exited.
@@ -32,8 +33,11 @@ async function prepareAcmePebbleStartup({ stage, handoffBytes, handoffSha256, as
   assert.ok(remaining > 0, "Original ACME lease expired");
   const lease = AbortSignal.any([signal, AbortSignal.timeout(remaining)]);
   const paths = Object.freeze({ [CA]: path.join(stage, CA), [CHALLENGE]: path.join(stage, CHALLENGE) });
-  const pwshPath = path.join(path.dirname(stage), "pwsh", "pwsh.exe");
-  const guarded = Object.freeze({ ...paths, "pwsh.exe": pwshPath });
+  const privateRunDirectory = path.dirname(stage);
+  const pwshPath = path.join(privateRunDirectory, "pwsh", "pwsh.exe");
+  const nodePath = path.join(privateRunDirectory, "tools", "node-v24.22.3-win-x64", "node.exe");
+  assert.equal(process.execPath.toLowerCase(), nodePath.toLowerCase(), "Original stock ACME Node must own the Pebble runtime");
+  const guarded = Object.freeze({ ...paths, "pwsh.exe": pwshPath, "node.exe": nodePath });
   function assertHeld() {
     lease.throwIfAborted();
     assertProgramsHeld(guarded);
@@ -43,12 +47,15 @@ async function prepareAcmePebbleStartup({ stage, handoffBytes, handoffSha256, as
     assert.equal(measureRegularFile(image, plan.limits[name]).sha256, plan.entries[name], "Original Pebble image bytes differ");
   }
   assert.equal(measureRegularFile(pwshPath, 1 << 20).sha256, PWSH_SHA, "Original stock PowerShell image differs");
+  assert.equal(reviewed.request.runtime.node.executableSha256, NODE_SHA, "Original stock ACME Node pin differs");
+  assert.equal(measureRegularFile(nodePath, 256 << 20).sha256, NODE_SHA, "Original stock ACME Node image differs");
   assertHeld();
   await probeAcmeStorePrivateRetention({ ...privateRetention, reviewed, signal: lease });
   assertHeld();
 
   return Object.freeze({
-    caImage: paths[CA], challengeImage: paths[CHALLENGE], signal: lease, assertHeld,
+    caImage: paths[CA], challengeImage: paths[CHALLENGE], privateRunDirectory,
+    expiresUnixMs: Date.parse(plan.receiver.expiresAt), signal: lease, assertHeld,
     async hold({ caPid, challengePid, childLifetime }) {
       assert.notEqual(caPid, challengePid, "Two original Pebble processes required");
       const scope = AbortSignal.any([lease, childLifetime]);

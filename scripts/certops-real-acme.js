@@ -51,6 +51,21 @@ function pebbleEnvironment(source, deterministicNonces) {
   assert.equal(typeof deterministicNonces, "boolean");
   return { ...source, PEBBLE_VA_NOSLEEP: "1", PEBBLE_AUTHZREUSE: "0", PEBBLE_VA_ALWAYS_VALID: "0", ...(deterministicNonces ? { PEBBLE_WFE_NONCEREJECT: "0" } : {}) };
 }
+function writeProtectedPebbleTls(cert, key, original) {
+  original.assertHeld();
+  const { generateSelfSignedCert } = require("./proxy-smoke/cert-gen");
+  const { certPem, keyPem } = generateSelfSignedCert({ expiresUnixMs: original.expiresUnixMs });
+  const leaf = new crypto.X509Certificate(certPem);
+  assert.equal(leaf.ca, false);
+  assert.equal(leaf.subjectAltName, "DNS:localhost, IP Address:127.0.0.1");
+  assert.ok(leaf.verify(leaf.publicKey) && leaf.checkPrivateKey(crypto.createPrivateKey(keyPem)),
+    "The owned Pebble TLS identity or key differs");
+  const expiry = Date.parse(leaf.validTo);
+  assert.ok(expiry > Date.now() && expiry <= original.expiresUnixMs, "Pebble TLS validity exceeds its original lease");
+  original.assertHeld();
+  fs.writeFileSync(cert, certPem, { flag: "wx", mode: 0o600 });
+  fs.writeFileSync(key, keyPem, { flag: "wx", mode: 0o600 });
+}
 async function withPebble(run, { deterministicNonces = false, protectedWindowsStartup } = {}) {
   assert.equal(typeof run, "function");
   assert.equal(typeof deterministicNonces, "boolean");
@@ -58,8 +73,9 @@ async function withPebble(run, { deterministicNonces = false, protectedWindowsSt
     await require("../infra/certops-adcs/store-acme-pebble-startup.cjs").prepareAcmePebbleStartup(protectedWindowsStartup);
   for (const port of [14000, 15000, 8053, 8055]) await portAvailable(port);
   await udpAvailable(8053);
-  assert.equal(spawnSync("openssl", ["version"]).status, 0, "Missing OpenSSL prerequisite");
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "certops-pebble-"));
+  if (original) original.assertHeld();
+  else assert.equal(spawnSync("openssl", ["version"]).status, 0, "Missing OpenSSL prerequisite");
+  const directory = fs.mkdtempSync(path.join(original?.privateRunDirectory ?? os.tmpdir(), "certops-pebble-"));
   const children = [];
   const lifetime = new AbortController();
   let signal = original ? AbortSignal.any([lifetime.signal, original.signal]) : lifetime.signal;
@@ -67,7 +83,8 @@ async function withPebble(run, { deterministicNonces = false, protectedWindowsSt
   let primaryError, held;
   try {
     const cert = path.join(directory, "localhost.pem"); const key = path.join(directory, "localhost.key");
-    assert.equal(spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"], { stdio: "ignore" }).status, 0);
+    if (original) writeProtectedPebbleTls(cert, key, original);
+    else assert.equal(spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"], { stdio: "ignore" }).status, 0);
     const config = path.join(directory, "pebble.json");
     const eab = { eabKid: `qualification-${crypto.randomBytes(12).toString("hex")}`, eabHmacKey: crypto.randomBytes(32).toString("base64url") };
     const eabFile = path.join(directory, "eab-account.json");

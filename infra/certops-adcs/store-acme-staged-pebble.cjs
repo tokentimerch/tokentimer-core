@@ -72,7 +72,7 @@ async function holdStage({ pwsh, stage, handoffPath, handoffSha256, ciphertext, 
 
   const lifetime = AbortSignal.any([signal, terminal.signal]);
   const paths = { "pebble.exe": path.join(stage, "pebble.exe"), "pebble-challtestsrv.exe": path.join(stage, "pebble-challtestsrv.exe"),
-    "pwsh.exe": pwsh };
+    "pwsh.exe": pwsh, "node.exe": nodePath };
   function assertProgramsHeld(requested) {
     lifetime.throwIfAborted();
     assert.deepEqual(requested, paths, "The original Windows stage guard must hold the exact Pebble runtime paths");
