@@ -408,7 +408,7 @@ try {
        @('tlsSha256','runtimeSha256','browserRuntimeSha256').Where({$runtimeReceipt[$_] -cnotmatch '^[a-f0-9]{64}$'}).Count){
       throw 'Public IIS runtime receipt differs from the original member, controller or lease'
     }
-    $controllerTls=[Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile((Join-Path $env:RUNNER_TEMP 'certops-api-public.pem'))
+    $controllerTls=[Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPem([IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP 'certops-api-public.pem')))
     try {
       if($runtimeReceipt.tlsSha256 -cne $controllerTls.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256).ToLowerInvariant()){
         throw 'Public IIS runtime receipt does not bind the prepared controller TLS certificate'
