@@ -281,6 +281,11 @@ function simulateRegistration(mode, options = {}) {
                 $status = $errors[$global:janitorReplyIndex]
                 $global:janitorReplyIndex++
                 Add-Content -LiteralPath $env:TT_TRACE -Value "janitor read $status"
+                if($status -ceq 'empty'){
+                  $projection = $env:TT_MANUAL_ATTEMPT | ConvertFrom-Json -AsHashtable
+                  $projection.jobs[0].steps = @()
+                  return $projection | ConvertTo-Json -Depth 8 -Compress
+                }
                 $global:LASTEXITCODE = 1
                 return "gh: Server Error (HTTP $status)"
               }
@@ -410,6 +415,10 @@ test('the exact manual janitor attempt retries transient GitHub failures with a 
     'janitor read success', 'group show']);
   assert.equal(JSON.parse(retry.output[0].slice('receipt='.length)).janitorRunId, '9876');
 
+  const delayedSteps = simulateRegistration('verify', { manualRunId: '9876', manualAttemptErrors: ['empty'] });
+  assert.equal(delayedSteps.result.status, 0, delayedSteps.result.stderr);
+  assert.deepEqual(delayedSteps.trace, ['account show', 'janitor read empty', 'wait 1', 'janitor read success', 'group show']);
+
   for (const [failed, expected] of [
     [[502, 502, 502, 502], ['janitor read 502', 'wait 1', 'janitor read 502', 'wait 2',
       'janitor read 502', 'wait 4', 'janitor read 502']],
@@ -440,7 +449,8 @@ test('manual janitor proof fails closed for foreign, stale, skipped or malformed
     const { result, trace, output } = simulateRegistration('verify', { manualRunId: '9876', ...options });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, expected);
-    assert.deepEqual(trace, ['account show']);
+    const waits = options.cleanupJob?.steps?.length === 0 ? ['wait 1', 'wait 2', 'wait 4'] : [];
+    assert.deepEqual(trace, ['account show', ...waits]);
     assert.deepEqual(output, []);
   }
 });
