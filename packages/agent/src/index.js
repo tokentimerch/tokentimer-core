@@ -121,6 +121,7 @@ const {
   hasReportableJobId,
 } = require("./claimed-job");
 const { defaultAgentLogger } = require("./logging");
+const { createStoreAcceptanceSource } = require("./store-acceptance-source");
 const { verifyJobEnvelope, checkJobTimeWindow, checkAgentIdBinding, AGENT_ID_BINDING_CAPABILITY, AGENT_ID_BINDING_REJECTION_REASONS } = require("./signing");
 const { createReplayCache } = require("./replay");
 const { createClockOffsetEstimator } = require("./clock");
@@ -3740,6 +3741,7 @@ async function runWindowsIisDeployTail({
   onBeforeMutation = null,
   onInstallStep = null,
   onStoreAcceptanceVerified,
+  storeAcceptanceContext,
   beforeStoreReceiptWrite,
   startAtStep = "accept",
   retainKeyOnAcceptFailure = false,
@@ -3772,11 +3774,15 @@ async function runWindowsIisDeployTail({
     if (leaseGate && leaseGate.ok === false) return { ...leaseGate.abort, status: "orphaned_unknown_effect", retryableInterrupt: true,
       errorMessage: "AD CS installation requires reconciliation after lease loss (needsOperatorReconciliation=true; reconciliationReason=store_installation_uncertain)" };
     const { installStoreOnlyCertificate } = require("./windows-cert-store/store-only");
+    const beforeReceiptWrite = beforeStoreReceiptWrite && storeAcceptanceContext
+      ? (checkpointSignal, evidence) => beforeStoreReceiptWrite(checkpointSignal, evidence && {
+        ...storeAcceptanceContext, ...evidence, jobId, claimId: leaseOpts?.claimId, enrollmentId: storeEnrollmentId, containerName,
+      }) : beforeStoreReceiptWrite;
     const installed = await installStoreOnlyCertificate({
       certificatePem, containerName, stateDir, workDir: cngWorkDir,
       mode: storeRecovery ? "recovery" : "initial", certificateValidated: storeValidated,
       onAcceptanceVerified: onStoreAcceptanceVerified,
-      beforeReceiptWriteImpl: beforeStoreReceiptWrite,
+      beforeReceiptWriteImpl: beforeReceiptWrite,
       onBeforeMutation, onInstallStep, execFileImpl: windowsExecFileImpl, signal,
     });
     if (installed.status !== "succeeded") {
@@ -7470,8 +7476,18 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
     const observedExec = guardNativeExec(admit, controller.signal);
     executionContext.windowsExecFileImpl = observedExec;
     executionContext.adcsExecFileImpl = observedExec;
-    executionContext.beforeStoreReceiptWrite = async signal => {
-      await admit("store-receipt", signal);
+    executionContext.beforeStoreReceiptWrite = async (signal, evidence) => {
+      let source;
+      if (evidence && !signal.aborted) {
+        try {
+          source = createStoreAcceptanceSource({ ...evidence, workerPid: process.pid });
+          defaultAgentLogger.info("adcs-store-acceptance-source-v1", { checkpointBase64: source.bytes.toString("base64") });
+        } catch {
+          // Keep the ownership admission mandatory when optional evidence is unavailable.
+          source = undefined;
+        }
+      }
+      await admit("store-receipt", signal, source?.nonce);
       return true;
     };
   }

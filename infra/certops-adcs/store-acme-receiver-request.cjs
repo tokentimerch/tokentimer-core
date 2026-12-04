@@ -23,7 +23,9 @@ function readAcmeStoreReceiverRequest(bytes, digest, prepared, now) {
   assert.ok(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= 32768, "Original bounded ACME receiver request required");
   assert.equal(sha256(bytes), digest, "Approved ACME receiver request bytes changed");
   const request = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-  exact(request, ["schema", "member", "entries", "approvedToolsReceiptSha256", "custody", "publisherProfileEku", "runtime", "ageSha256"]);
+  const fields = ["schema", "member", "entries", "approvedToolsReceiptSha256", "custody", "publisherProfileEku", "runtime", "ageSha256"];
+  if (Object.hasOwn(request, "retention")) fields.push("retention");
+  exact(request, fields);
   assert.equal(request.schema, "certops-acme-store-receiver-request-v1");
   assert.equal(prepared.scope, "store-preparation-inputs-only");
   exact(request.member, ["memberVmId", "preparationSha256", "expiresAt"]);
@@ -35,6 +37,12 @@ function readAcmeStoreReceiverRequest(bytes, digest, prepared, now) {
   assert.ok(now < Date.parse(request.member.expiresAt), "The original ACME receiver lease expired");
   assert.match(request.publisherProfileEku, /^1\.3\.6\.1\.4\.1\.311\.97\.(?:[0-9]+\.){2,}[0-9]+$/);
   assert.equal(request.ageSha256, age.ageSha256, "The approved AGE executable differs");
+  if (Object.hasOwn(request, "retention")) {
+    exact(request.retention, ["scope", "controllerVmId"]);
+    assert.equal(request.retention.scope, "certops-acme-native-retention-only-v1");
+    assert.match(request.retention.controllerVmId, UUID);
+    assert.notEqual(request.retention.controllerVmId, request.member.memberVmId);
+  }
   const { custody } = request;
   exact(custody, ["receiptSha256", "sourceCommit", "version", "packageWorkflowCommit", "launcherWorkflowCommit",
     "publisherIssuerSha256", "qualificationCapabilitiesSha256"]);

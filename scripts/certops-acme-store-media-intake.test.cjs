@@ -19,6 +19,7 @@ const ageProfile = require("../infra/certops-adcs/store-acme-age-runtime.json");
 const { bindAcmeMemberRecipient } = require("../infra/certops-adcs/store-acme-receiver-recipient.cjs");
 const { retainAcmeStoreOriginalBootstrap, verifyAcmeStoreBootstrapPrivateReadback } =
   require("../infra/certops-adcs/store-acme-receiver-private-readback.cjs");
+const { verifyAcmeRetentionAdmission } = require("../infra/certops-adcs/store-acme-retention-admission.cjs");
 const { createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention } = require("../infra/certops-adcs/store-calibration-retention.cjs");
 const { OWNED } = require("./windows-signing-targets.cjs");
 const { qualifyCrashRecovery } = require("../tests/e2e/helpers/certops-acme-store-native-qualification");
@@ -374,6 +375,7 @@ function continuationFixture() {
   const requestBytes = Buffer.from(JSON.stringify({ schema: "certops-acme-store-receiver-request-v1", custody,
     member: { memberVmId, preparationSha256: prepared.preparationDigest, expiresAt: prepared.expiresAt },
     entries, approvedToolsReceiptSha256, runtime, ageSha256,
+    retention: { scope: "certops-acme-native-retention-only-v1", controllerVmId: "79797979-7979-4779-8779-797979797979" },
     publisherProfileEku: "1.3.6.1.4.1.311.97.111.222.333" }));
   const requestSha256 = hash(requestBytes);
   const runDirectory = "C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration\\run-" + "c".repeat(32);
@@ -473,11 +475,7 @@ function continuationFixture() {
     const signal = change.signal ?? AbortSignal.timeout(60000);
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const storeId = hash(publicKey.export({ type: "spki", format: "der" }));
-    const retentionBinding = {
-      archiveSha256: Object.entries(entries).find(([name]) => name.endsWith(".tgz"))[1],
-      collectorSha256: "1".repeat(64), preparationSha256: prepared.preparationDigest,
-      observationRunId: "a".repeat(32), captureId: "b".repeat(32), expiresUnixMs: Date.parse(prepared.expiresAt),
-    };
+    const retentionBinding = acmeRetentionBinding({ prepared, receiver, subscriptionId }, { entries });
     const contentSha256 = hash(privateBytes);
     const receiptId = hash(JSON.stringify({ stream: "native", binding: retentionBinding, storeId, contentSha256 }));
     const originalFlush = { receiptId, contentSha256, storeId, flushCompleted: true };
@@ -518,8 +516,20 @@ function continuationFixture() {
     });
   }
 
-  return { act, preflight, approval: receiver.acmeApproval, bootstrap, receiver, runDirectory, memberResourceId, expiry: prepared.expiresAt,
+  return { act, preflight, approval: receiver.acmeApproval, bootstrap, receiver, runDirectory, memberResourceId, subscriptionId, expiry: prepared.expiresAt,
     originalRecipient, runtime: bootstrap.runtime, requestBytes, requestSha256, prepared, manifestBytes, expectedReceiver };
+}
+
+function acmeRetentionBinding({ prepared, receiver, subscriptionId }, request) {
+  return {
+    scope: "certops-acme-retention-binding-v1",
+    archiveSha256: Object.entries(request.entries).find(([name]) => name.endsWith(".tgz"))[1],
+    preparationSha256: prepared.preparationDigest, requestSha256: receiver.acmeApproval.manifestSha256,
+    workflowCommit: receiver.workflowCommit, receiverRunId: receiver.acmeApproval.runId, receiverAttempt: receiver.acmeApproval.attempt,
+    subscriptionId, resourceGroup: receiver.resourceGroup, memberVmId: receiver.memberVmId,
+    controllerVmId: "79797979-7979-4779-8779-797979797979", createdUnixMs: now - 3600000,
+    expiresUnixMs: Date.parse(prepared.expiresAt),
+  };
 }
 
 test("ACME approval precedes the receiver run and the manifest uses only observed attempt identities", async () => {
@@ -561,6 +571,68 @@ test("ACME approval precedes the receiver run and the manifest uses only observe
   await assert.rejects(f.preflight({ prepared: { memberVmId: "11111111-1111-4111-8111-111111111111" } }), /original preparation/);
 });
 
+test("ACME retention authority follows the exact protected request and fresh ARM peer pins", () => {
+  const f = continuationFixture();
+  const request = readAcmeStoreReceiverRequest(f.requestBytes, f.requestSha256, f.prepared, now);
+  const nonce = "9".repeat(64), origin = "https://10.64.0.6:3444";
+  const common = { scope: "certops-acme-retention-peer-readback-v1", nonce, observedUnixMs: now, requestSha256: f.requestSha256 };
+  const group = f.memberResourceId.slice(0, f.memberResourceId.lastIndexOf("/"));
+  const signerDer = Buffer.from("302a300506032b6570032100d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "hex");
+  const signerPublicKey = "-----BEGIN PUBLIC KEY-----\n" + signerDer.toString("base64") + "\n-----END PUBLIC KEY-----\n";
+  const controller = { ...common, resourceId: group + "/control-plane", vmId: request.retention.controllerVmId,
+    origin, serverLeafSha256: "1".repeat(64), signerSpkiSha256: hash(signerDer), signerPublicKey };
+  const member = { ...common, resourceId: f.memberResourceId, vmId: f.prepared.memberVmId, relayLeafSha256: "3".repeat(64) };
+  const preflight = { approval: f.approval, workflowCommit: f.receiver.workflowCommit,
+    prepared: f.prepared, requestBase64: f.requestBytes.toString("base64"),
+    registration: { subscriptionSha256: hash(f.subscriptionId), resourceGroup: f.prepared.resourceGroup,
+      runId: f.prepared.prepareRunId, runAttempt: f.prepared.prepareAttempt, expiresAt: f.expiry,
+      mediaReceiptSha256: f.prepared.custodyDigest, createdAt: new Date(now - 3600000).toISOString() } };
+  const inputs = { preflight, subscriptionId: f.subscriptionId, controller, member, nonce, expectedOrigin: origin, now };
+  const verified = verifyAcmeRetentionAdmission(inputs);
+  assert.equal(verified.binding.controllerVmId, controller.vmId);
+  assert.equal(verified.signerSpkiSha256, controller.signerSpkiSha256);
+  assert.throws(() => verifyAcmeRetentionAdmission({ ...inputs, controller: { ...controller, signerSpkiSha256: "0".repeat(64) } }),
+    /signing key differs from its ARM pin/);
+  assert.throws(() => verifyAcmeRetentionAdmission({ ...inputs, member: { ...member, nonce: "0".repeat(64) } }), /challenge differs/);
+  assert.throws(() => verifyAcmeRetentionAdmission({ ...inputs, controller: { ...controller, vmId: member.vmId } }), /controller VM readback differs/);
+  assert.throws(() => verifyAcmeRetentionAdmission({ ...inputs, controller: { ...controller, requestSha256: "0".repeat(64) } }),
+    /request differs/);
+  const { retention, ...withoutScope } = request;
+  const olderBytes = Buffer.from(JSON.stringify(withoutScope));
+  const olderPreflight = { ...preflight, requestBase64: olderBytes.toString("base64"),
+    approval: { ...preflight.approval, manifestSha256: hash(olderBytes) } };
+  assert.throws(() => verifyAcmeRetentionAdmission({ ...inputs, preflight: olderPreflight }), /does not authorize retention-only/);
+});
+
+test("ACME retention reads both stock ARM peers on one challenge and stops on a refused role", { skip: process.platform !== "win32" }, () => {
+  const f = continuationFixture();
+  const timestamp = Date.now();
+  const expiresAt = new Date(timestamp + 3600000).toISOString();
+  const request = JSON.parse(f.requestBytes);
+  request.member.expiresAt = expiresAt;
+  const bytes = Buffer.from(JSON.stringify(request));
+  const approval = { ...f.approval, manifestSha256: hash(bytes) };
+  const registeredAt = new Date(timestamp - 3600000).toISOString();
+  const binding = { request, requestBase64: bytes.toString("base64"), approval, workflowCommit: f.receiver.workflowCommit,
+    prepared: { ...f.prepared, expiresAt },
+    registration: { subscriptionSha256: hash(f.subscriptionId), resourceGroup: f.prepared.resourceGroup,
+      runId: f.prepared.prepareRunId, runAttempt: f.prepared.prepareAttempt, workflowCommit: f.receiver.workflowCommit,
+      expiresAt, createdAt: registeredAt, mediaReceiptSha256: f.prepared.custodyDigest } };
+  const common = { scope: "certops-acme-retention-peer-readback-v1", observedUnixMs: timestamp, requestSha256: approval.manifestSha256 };
+  const signer = Buffer.from("302a300506032b6570032100d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "hex");
+  const signerPublicKey = "-----BEGIN PUBLIC KEY-----\n" + signer.toString("base64") + "\n-----END PUBLIC KEY-----\n";
+  const prefix = f.memberResourceId.slice(0, f.memberResourceId.lastIndexOf("/"));
+  const controller = { ...common, resourceId: prefix + "/control-plane", vmId: request.retention.controllerVmId,
+    origin: "https://10.64.0.6:3444", serverLeafSha256: "1".repeat(64), signerSpkiSha256: hash(signer), signerPublicKey };
+  const member = { ...common, resourceId: f.memberResourceId, vmId: f.prepared.memberVmId, relayLeafSha256: "3".repeat(64) };
+  for (const scenario of ["pass", "stale", "denied"]) {
+    const result = execFileSync("pwsh", ["-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+      path.join(__dirname, "certops-acme-retention-arm-readback.test.ps1")], {
+      input: JSON.stringify({ binding, member, controller, subscriptionId: f.subscriptionId, scenario }), encoding: "utf8", timeout: 15000 });
+    assert.equal(result.trim(), "ACME_RETENTION_ARM_PEER_TEST_PASSED");
+  }
+});
+
 test("ACME bootstrap projection only exposes allowlisted public fingerprints from the original bytes", () => {
   const f = continuationFixture();
   const raw = Buffer.from(JSON.stringify(f.bootstrap));
@@ -595,16 +667,12 @@ test("ACME reopens only the matching original bootstrap with fresh stock custody
   const fixture = continuationFixture();
   const bytes = Buffer.from(JSON.stringify(fixture.bootstrap));
   const request = readAcmeStoreReceiverRequest(fixture.requestBytes, fixture.requestSha256, fixture.prepared, now);
-  const reviewed = { request, approval: fixture.approval, receiver: fixture.receiver, now };
+  const reviewed = { request, approval: fixture.approval, receiver: fixture.receiver, subscriptionId: fixture.subscriptionId, now };
   const knownPublicRun = { runId: fixture.approval.runId, attempt: fixture.approval.attempt };
   const projection = projectAcmeStoreBootstrap(bytes, reviewed, knownPublicRun);
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const storeId = hash(publicKey.export({ type: "spki", format: "der" }));
-  const retentionBinding = {
-    archiveSha256: Object.entries(request.entries).find(([name]) => name.endsWith(".tgz"))[1],
-    collectorSha256: "1".repeat(64), preparationSha256: fixture.prepared.preparationDigest,
-    observationRunId: "a".repeat(32), captureId: "b".repeat(32), expiresUnixMs: Date.parse(fixture.expiry),
-  };
+  const retentionBinding = acmeRetentionBinding(fixture, request);
   const contentSha256 = projection.bootstrapSha256;
   const receiptId = hash(JSON.stringify({ stream: "native", binding: retentionBinding, storeId, contentSha256 }));
   const originalFlush = { receiptId, contentSha256, storeId, flushCompleted: true };
@@ -660,15 +728,11 @@ test("the completed protected ACME receiver emits exact bytes the member parser 
 test("ACME proves its scoped stock custody before writing original ARM bootstrap bytes", async () => {
   const f = continuationFixture();
   const request = readAcmeStoreReceiverRequest(f.requestBytes, f.requestSha256, f.prepared, now);
-  const reviewed = { approval: f.approval, receiver: f.receiver, request, now };
+  const reviewed = { approval: f.approval, receiver: f.receiver, request, subscriptionId: f.subscriptionId, now };
   const bootstrapBytes = Buffer.from(JSON.stringify(f.bootstrap));
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const storeId = hash(publicKey.export({ type: "spki", format: "der" }));
-  const binding = {
-    archiveSha256: Object.entries(request.entries).find(([name]) => name.endsWith(".tgz"))[1],
-    collectorSha256: "1".repeat(64), preparationSha256: f.prepared.preparationDigest,
-    observationRunId: "a".repeat(32), captureId: "b".repeat(32), expiresUnixMs: Date.parse(f.expiry),
-  };
+  const binding = acmeRetentionBinding(f, request);
   const signal = new AbortController().signal;
   function localStockPort({ staleNonce = false, replaceProbe = false } = {}) {
     const entries = new Map(), writes = [];

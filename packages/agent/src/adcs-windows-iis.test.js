@@ -1322,6 +1322,8 @@ describe("continue-enrollment recovery executor", () => {
         },
         runWindowsIisDeployTail: options => {
           assert.strictEqual(options.beforeStoreReceiptWrite, beforeStoreReceiptWrite);
+          assert.deepEqual(options.storeAcceptanceContext, { attempt: 1, snapshotSha256: seed.journalBase.snapshotSha256,
+            csrSpkiSha256, requestId: requestId ?? undefined });
           options.onStoreAcceptanceVerified(fingerprintSha256);
           return { status: "succeeded" };
         },
@@ -1356,6 +1358,7 @@ describe("continue-enrollment recovery executor", () => {
           called++;
           assert.equal(options.storeRecovery, true);
           assert.equal(options.onStoreAcceptanceVerified, undefined);
+          assert.equal(options.storeAcceptanceContext, undefined);
           assert.strictEqual(options.beforeStoreReceiptWrite, beforeStoreReceiptWrite);
           assert.equal(options.storeEnrollmentId, enrollmentId);
           assert.equal(options.storeDestinationSha256, destinationSha256);

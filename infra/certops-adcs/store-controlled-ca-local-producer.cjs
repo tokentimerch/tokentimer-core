@@ -37,8 +37,9 @@ async function openStoreCaLocalRecoveryProducer({ reader, campaign, snapshotSha2
   let phase = "before", cursor = "0", busy = false;
 
   return Object.freeze({
-    async capture(challenge) {
-      lifetime.throwIfAborted();
+    async capture(challenge, { signal: attempt } = {}) {
+      const captureLifetime = attempt ? AbortSignal.any([lifetime, attempt]) : lifetime;
+      captureLifetime.throwIfAborted();
       assert.ok(!busy && phase, "Original CA recovery capture is unavailable");
       assert.equal(challenge?.phase, phase, "Unexpected original CA capture phase");
       challenge = Object.freeze({ ...challenge });
@@ -51,9 +52,9 @@ async function openStoreCaLocalRecoveryProducer({ reader, campaign, snapshotSha2
       busy = true;
       let held, holdListener;
       try {
-        held = await holdFiles({ files: [{ path: script, sha256: snapshotSha256, maximumBytes: 32 << 10 }], signal: lifetime });
+        held = await holdFiles({ files: [{ path: script, sha256: snapshotSha256, maximumBytes: 32 << 10 }], signal: captureLifetime });
         holdListener = addAbortListener(held.signal, () => stop.abort());
-        const active = AbortSignal.any([lifetime, held.signal]);
+        const active = AbortSignal.any([captureLifetime, held.signal]);
         active.throwIfAborted();
         const remaining = campaign.expiresUnixMs - (role.now ?? Date.now)();
         assert.ok(remaining > 0, "Original CA export lease is inactive");
@@ -65,7 +66,7 @@ async function openStoreCaLocalRecoveryProducer({ reader, campaign, snapshotSha2
         assert.ok(Buffer.isBuffer(stdout) && stdout.length > 0 && stdout.length <= MAX_EXPORT_BYTES && stderr?.length === 0);
         const bytes = Buffer.from(stdout);
         const cut = readStoreControlledCaIssuedCut({ raw: bytes, campaign, phase, expected });
-        const envelope = await signer.sign({ bytes, challenge });
+        const envelope = await beforeAbort(active, () => signer.sign({ bytes, challenge }));
         active.throwIfAborted();
         cursor = cut.audit.throughRecordId;
         phase = phase === "before" ? "after" : null;

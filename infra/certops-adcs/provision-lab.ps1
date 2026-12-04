@@ -7,7 +7,7 @@ param([Parameter(Mandatory)][ValidatePattern('^tt-certops-[0-9]+-[0-9]+$')][stri
   [ValidateSet(4,8)][int]$Hours = 4,
   [ValidateSet('2019','2022','2025')][string]$WindowsVersion = '2022',
   [ValidateSet('en-US','de-DE','fr-FR')][string]$Language = 'en-US',
-  [ValidateSet('comprehensive','operator-acceptance')][string]$QualificationScope = 'comprehensive',
+  [ValidateSet('comprehensive','operator-acceptance','signed-iis-prepare')][string]$QualificationScope = 'comprehensive',
   [ValidateSet('0','1')][string]$DebugMode = '0',
   [ValidateSet('0','1')][string]$ContinueOnFailure = '1',
   [ValidateSet('0','1')][string]$ResponseLossExperiment = '0',
@@ -33,6 +33,18 @@ $ErrorActionPreference = 'Stop'
 if($JournalPhaseExperiment -in @('accepted-before-bind','bound-before-complete')){throw 'Accepted-install experiment is disabled: active observation-loss interruption and atomic descendant containment are not qualified'}
 . (Join-Path $PSScriptRoot 'arm-operation.ps1')
 . (Join-Path $PSScriptRoot 'report-error.ps1')
+$prepareSignedIis = $QualificationScope -ceq 'signed-iis-prepare'
+if ($prepareSignedIis) {
+  if ($HierarchyRole -ne 'root' -or $Shard -ne 'all' -or $JournalPhaseExperiment -ne 'none' -or
+      '1' -in @($ResponseLossExperiment,$PendingElapsedQualification,$IssuerReassignment,$Retention24hPrepare,
+        $AdcsTtl24hPrepare,$RetentionCadencePrepare,$BundledWindowsRuntime,$StoreNoIisPrepare,$StoreRecoveryInfrastructure,$DebugMode)) {
+    throw 'Signed IIS preparation requires the isolated plain root CA and member'
+  }
+  . (Join-Path $PSScriptRoot 'signed-iis-preparation.ps1')
+  . (Join-Path $PSScriptRoot 'store-noiis-prepare-guard.ps1')
+  . (Join-Path $PSScriptRoot 'Invoke-SignedIisOrigin.ps1')
+  $null = Read-CertOpsIisJanitorProof $ResourceGroup
+}
 if($QualificationScope -eq 'operator-acceptance' -and ($ResponseLossExperiment -ne '0' -or $JournalPhaseExperiment -ne 'none')){throw 'Operator acceptance cannot include fault experiments'}
 # A diagnostic shard runs a subset of the plain comprehensive journeys in its own lab. It is never release evidence.
 if($Shard -ne 'all' -and ($QualificationScope -ne 'comprehensive' -or $HierarchyRole -ne 'root' -or $PendingElapsedQualification -ne '0' -or $IssuerReassignment -ne '0' -or $ResponseLossExperiment -ne '0' -or $JournalPhaseExperiment -ne 'none' -or $Retention24hPrepare -ne '0' -or $AdcsTtl24hPrepare -ne '0' -or $RetentionCadencePrepare -ne '0')){throw 'A diagnostic shard only applies to the plain comprehensive scope'}
@@ -311,6 +323,28 @@ try {
     if($storeRegistration -and $StoreRecoveryInfrastructure -eq '1'){$caParameters+='StoreAudit=1'}
     Invoke-Stage 'domain-ca' (Join-Path $PSScriptRoot 'domain-ca.ps1') 'CERTOPS_STAGE=enterprise-ca-service-running' $caParameters
   }
+  if ($prepareSignedIis) {
+    $created = $createdAt.ToString('o')
+    Assert-CertOpsIisPreparationGroup $ResourceGroup $Location $created $expiresAt
+    $caVmId = Read-CertOpsOwnedLabVmId -Machine domain-ca -ResourceGroup $ResourceGroup -CandidateSha $candidateSha -ExpiresAt $expiresAt
+    $memberVmId = Read-CertOpsOwnedLabVmId -Machine windows-agent -ResourceGroup $ResourceGroup -CandidateSha $candidateSha -ExpiresAt $expiresAt
+    if ([guid]$caVmId -eq [guid]::Empty -or [guid]$memberVmId -eq [guid]::Empty -or $caVmId -ceq $memberVmId) {
+      throw 'Signed IIS preparation requires the two distinct immutable VM identities'
+    }
+    Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'domain-member.ps1') 'CERTOPS_STAGE=member-joined-reboot-required' @("DomainPassword=$password",'IisMode=required')
+    Restart-LabMachine 'windows-agent'
+    Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'domain-verify.ps1') 'CERTOPS_STAGE=domain-member-ca-rpc-verified' @('HierarchyRole=root')
+    foreach ($node in @('domain-ca','windows-agent')) {
+      Invoke-Stage $node (Join-Path $PSScriptRoot 'language-verify.ps1') 'CERTOPS_STAGE=installed-language-verified' @("Language=$Language")
+    }
+    $origin = Invoke-CertOpsSignedIisOrigin -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup `
+      -PrepareRunId $env:GITHUB_RUN_ID -PrepareAttempt $env:GITHUB_RUN_ATTEMPT -CandidateSha $candidateSha `
+      -CaVmId $caVmId -MemberVmId $memberVmId -LeaseCreatedAt $created -LeaseExpiresAt $expiresAt `
+      -RefreshAuthentication ${function:Refresh-LabAuthentication}
+    Assert-CertOpsIisPreparationGroup $ResourceGroup $Location $created $expiresAt
+    Write-CertOpsIisPreparationReceipt $ResourceGroup $Location $created $expiresAt $origin
+    return
+  }
   if($storeRegistration){
     $originalVmId = Read-CertOpsStoreMemberVmId -Registration $storeRegistration
     Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'domain-member.ps1') 'CERTOPS_STAGE=member-joined-reboot-required' @("DomainPassword=$password",'IisMode=absent')
@@ -439,7 +473,7 @@ try {
       if($storeControllerTlsSha256){$storeReport.controllerTlsCertificateSha256 = $storeControllerTlsSha256}
       if($storeController){$storeReport.controller = $storeController}
       $storeReport | ConvertTo-Json -Depth 5 | Set-Content 'qualification-results/store-noiis-infrastructure.json'
-  } else {
+  } elseif (!$prepareSignedIis) {
     @{ candidateSha=$candidateSha; scope='disposable-enterprise-adcs-infrastructure'; qualificationScope=$QualificationScope; status=$reportStatus; resourceGroup=$ResourceGroup; expiresAt=$expiresAt; scenarioReport=$scenarioReport; hierarchyRole=$HierarchyRole; noncoverage=@('CMC renewal','Additional uncertainty fault variants','Retention and adoption'); stages=@($receipts) } | ConvertTo-Json -Depth 6 | Set-Content 'qualification-results/enterprise-adcs-infrastructure.json'
   }
   Remove-Item -LiteralPath $parameterPath -Force -ErrorAction SilentlyContinue

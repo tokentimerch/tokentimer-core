@@ -8,6 +8,9 @@ const KV_CLEANUP = "certops-azure-keyvault-janitor.yml";
 const OPERATOR = "certops-azure-operator-qualification.yml";
 const IMDS = "certops-azure-imds-qualification.yml";
 const IIS_ACCESS = "certops-iis-lab-access.yml";
+const IIS_RECEIVER = "certops-adcs-signed-iis-private-receiver.yml";
+const IIS_RECEIVER_UPLOAD_PATH = "qualification-results/signed-iis-receiver-origin.json";
+const ENTERPRISE_ADCS = "certops-enterprise-adcs-qualification.yml";
 const STORE_PREPARE = "certops-adcs-store-noiis-prepare.yml";
 const STORE_PREFLIGHT = "certops-adcs-store-qualification-preflight.yml";
 const STORE_RECEIVER = "certops-adcs-store-private-receiver.yml";
@@ -17,7 +20,7 @@ const PROVISION = Object.freeze([
   OPERATOR,
   IMDS,
   "certops-native-issuer-reassignment.yml",
-  "certops-enterprise-adcs-qualification.yml",
+  ENTERPRISE_ADCS,
   "certops-enterprise-adcs-hierarchy-qualification.yml",
   "certops-enterprise-adcs-pending-elapsed.yml",
   "certops-enterprise-adcs-journal-phase-experiment.yml",
@@ -39,6 +42,10 @@ const LIFECYCLE = Object.freeze([
 ]);
 const MAIN = "github.ref == 'refs/heads/main'";
 const PROVISION_IF = MAIN + " && vars.CERTOPS_ADCS_LAB_ENABLED == 'true'";
+const IIS_PREPARE = "inputs.qualification_scope == 'signed-iis-prepare'";
+const IIS_PREPARE_UPLOAD_IF = "success() && " + IIS_PREPARE;
+const IIS_JANITOR_IF = PROVISION_IF + " && github.repository == 'tokentimerch/tokentimer-core' && " + IIS_PREPARE;
+const IIS_PREPARE_LAB_IF = PROVISION_IF + " && !cancelled() && needs.plan.result == 'success' && (inputs.qualification_scope != 'signed-iis-prepare' || needs.iis-janitor.result == 'success')";
 const KEYVAULT_IF =
   MAIN + " && vars.CERTOPS_AZURE_KEYVAULT_LAB_ENABLED == 'true'";
 const EXPIRY_IF = KEYVAULT_IF + " && inputs.natural_expiry";
@@ -58,6 +65,7 @@ const IIS_CONDITIONS = {
 };
 const STORE_MAIN = "github.repository == 'tokentimerch/tokentimer-core' && " + MAIN;
 const STORE_PROVISION_IF = STORE_MAIN + " && vars.CERTOPS_ADCS_LAB_ENABLED == 'true'";
+const IIS_RECEIVER_IF = STORE_MAIN + " && github.sha == inputs.reviewed_workflow_sha && github.run_attempt == 1 && vars.CERTOPS_ADCS_LAB_ENABLED == 'true'";
 const STORE_CLEANUP_IF =
   "always() && needs.verify.result == 'success' && needs.prepare.result != 'success' && needs.prepare.outputs.cleanup_activation != '' && " +
   STORE_MAIN + " && needs.prepare.outputs.cleanup_activation == needs.verify.outputs.receipt_sha256";
@@ -67,16 +75,64 @@ const SELF_APPROVAL = "TT_AZURE_LAB_SELF_APPROVAL";
 const SELF_APPROVAL_REFERENCE = "${{ secrets.CERTOPS_AZURE_LAB_SELF_APPROVAL }}";
 const hasScopedApproval = step => step?.env?.[SELF_APPROVAL] === SELF_APPROVAL_REFERENCE;
 function allowedCondition(name, value) {
+  if (name === ENTERPRISE_ADCS) return [PROVISION_IF, IIS_JANITOR_IF, IIS_PREPARE_LAB_IF].includes(value);
   if (name === KV) return [PROVIDER_IF, EXPIRY_IF, KEYVAULT_IF + " && inputs.final_package"].includes(value);
   if (name === OPERATOR) return value === KEYVAULT_IF;
   if (name === IMDS) return value === IMDS_IF;
   if (name === IIS_ACCESS) return Object.values(IIS_CONDITIONS).includes(value);
+  if (name === IIS_RECEIVER) return value === IIS_RECEIVER_IF;
   if (name === STORE_PREPARE) return [STORE_PROVISION_IF, STORE_CLEANUP_IF].includes(value);
   if (name === STORE_PREFLIGHT) return value === STORE_PROVISION_IF;
   if (name === STORE_RECEIVER || name === STORE_CALIBRATION) return value === STORE_PROVISION_IF;
   return PROVISION.includes(name)
     ? value === PROVISION_IF
     : LIFECYCLE.includes(name) && value === LIFECYCLE_IF;
+}
+
+function enterpriseAdcsIisPolicy(workflow, errors) {
+  const { plan, lab, "iis-janitor": janitor } = workflow.jobs || {};
+  const scope = workflow.on?.workflow_dispatch?.inputs?.qualification_scope;
+  const permissions = { contents: "read", "id-token": "write" };
+  if (scope?.type !== "choice" || scope.default !== "comprehensive" ||
+      !same(scope.options, ["comprehensive", "operator-acceptance", "signed-iis-prepare"]) ||
+      Object.keys(workflow.jobs || {}).length !== 3 || plan?.if !== PROVISION_IF ||
+      janitor?.if !== IIS_JANITOR_IF || janitor?.needs !== "plan" || janitor.environment !== "certops-adcs-cleanup" ||
+      !same(janitor.outputs, { proof: "${{ steps.verify.outputs.proof }}", sha256: "${{ steps.verify.outputs.sha256 }}" }) ||
+      !same(janitor.permissions, permissions) || lab?.if !== IIS_PREPARE_LAB_IF ||
+      !same(lab.needs, ["plan", "iis-janitor"]) || lab.environment !== "certops-adcs-lab" || !same(lab.permissions, permissions) ||
+      lab.env?.IIS_JANITOR_PROOF !== "${{ needs.iis-janitor.outputs.proof }}" ||
+      lab.env?.IIS_JANITOR_PROOF_SHA256 !== "${{ needs.iis-janitor.outputs.sha256 }}") {
+    errors.push("Signed IIS preparation requires the existing distinct protected identities and exact cleanup proof dependency");
+  }
+  const janitorSteps = janitor?.steps || [];
+  if (janitorSteps.length !== 3 ||
+      !same(janitorSteps[0], { uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", with: { "persist-credentials": false } }) ||
+      janitorSteps[1]?.shell !== "pwsh" || janitorSteps[1]?.run !== "./infra/certops-adcs/login-oidc.ps1" ||
+      janitorSteps[2]?.id !== "verify" || janitorSteps[2]?.shell !== "pwsh" ||
+      janitorSteps[2]?.run?.trim() !== ". ./infra/certops-adcs/signed-iis-preparation.ps1\nWrite-CertOpsIisJanitorProof $env:LAB_GROUP") {
+    errors.push("Signed IIS janitor check must use the stock identity and read-only proof step");
+  }
+  const steps = lab?.steps || [];
+  const provision = steps.find(step => step.id === "provision");
+  const upload = steps.find(step => step.id === "iis-preparation");
+  const handoff = steps.find(step => step.id === "iis-handoff");
+  const teardown = steps.find(step => step.name === "Destroy owned temporary resources");
+  if (!provision || upload?.if !== IIS_PREPARE_UPLOAD_IF || !same(upload.with, {
+        name: "disposable-signed-iis-preparation-${{ github.run_id }}-${{ github.run_attempt }}",
+        path: "qualification-results/signed-iis-preparation.json", "if-no-files-found": "error", "retention-days": 1,
+      }) || handoff?.if !== IIS_PREPARE_UPLOAD_IF ||
+      !same(handoff?.env, { IIS_ORIGIN_RECEIPT_SHA256: "${{ steps.provision.outputs.receipt_sha256 }}",
+        IIS_ORIGIN_ARTIFACT_ID: "${{ steps.iis-preparation.outputs.artifact-id }}",
+        IIS_ORIGIN_ARTIFACT_DIGEST: "${{ steps.iis-preparation.outputs.artifact-digest }}" }) ||
+      handoff?.run?.trim() !== "./infra/certops-adcs/login-oidc.ps1\n. ./infra/certops-adcs/signed-iis-preparation.ps1\nWrite-CertOpsIisPreparationHandoff $env:LAB_GROUP" ||
+      teardown?.if !== "always()" || teardown?.env?.IIS_HANDOFF_OK !== "${{ job.status == 'success' && steps.iis-handoff.outcome == 'success' && '1' || '0' }}" ||
+      teardown?.env?.IIS_HANDOFF !== "${{ steps.iis-handoff.outputs.handoff }}" ||
+      teardown?.env?.IIS_EXPECTED_HANDOFF !== "${{ format('{0}:{1}:{2}', steps.provision.outputs.receipt_sha256, steps.iis-preparation.outputs.artifact-id, steps.iis-preparation.outputs.artifact-digest) }}" ||
+      !teardown?.run?.includes("$env:IIS_HANDOFF -ceq $env:IIS_EXPECTED_HANDOFF") ||
+      !teardown?.run?.includes("./infra/certops-adcs/remove-owned-lab.ps1") ||
+      !(steps.indexOf(provision) < steps.indexOf(upload) && steps.indexOf(upload) < steps.indexOf(handoff) && steps.indexOf(handoff) < steps.indexOf(teardown))) {
+    errors.push("Signed IIS preparation may retain its lease only after the exact receipt upload and verified handoff");
+  }
 }
 
 function operatorPolicy(workflow, errors) {
@@ -937,8 +993,53 @@ function storeCalibrationPolicy(workflow, errors) {
         } })) errors.push("Store calibration may only run the reviewed continuation and retain its sanitized result");
 }
 
+function iisReceiverPolicy(workflow, errors) {
+  const hasKeys = (value, fields) => Boolean(value) && same(Object.keys(value).sort(), [...fields].sort());
+  const receiver = workflow.jobs?.receiver;
+  const dispatch = workflow.on?.workflow_dispatch;
+  if (!hasKeys(workflow, ["name", "run-name", "on", "permissions", "concurrency", "jobs"]) ||
+      workflow.name !== "CertOps / Verify the private signed IIS receiver" ||
+      workflow["run-name"] !== "${{ format('Signed IIS receiver / {0}', inputs.manifest_sha256) }}" ||
+      !hasKeys(workflow.on, ["workflow_dispatch"]) || !hasKeys(dispatch, ["inputs"]) ||
+      !hasKeys(dispatch.inputs, ["reviewed_workflow_sha", "manifest_sha256", "request_base64"]) ||
+      !Object.values(dispatch.inputs).every(value => hasKeys(value, ["type", "description", "required"]) &&
+        value.type === "string" && typeof value.description === "string" && value.required === true) ||
+      !same(workflow.permissions, { contents: "read" }) ||
+      !same(workflow.concurrency, { group: "certops-adcs-signed-iis-receiver-${{ inputs.manifest_sha256 }}", "cancel-in-progress": false }) ||
+      !hasKeys(workflow.jobs, ["receiver"]) ||
+      !hasKeys(receiver, ["if", "runs-on", "environment", "timeout-minutes", "permissions", "env", "steps"]) ||
+      !allowedCondition(IIS_RECEIVER, receiver.if) || receiver.environment !== "certops-adcs-lab" ||
+      receiver["runs-on"] !== "ubuntu-24.04" || receiver["timeout-minutes"] !== 12 ||
+      !same(receiver.permissions, { actions: "read", contents: "read", "id-token": "write" })) {
+    errors.push("Signed IIS origin readback requires the exact first protected main attempt and manifest title");
+    return;
+  }
+  const [checkout, node, readback, upload] = receiver.steps || [];
+  if (!same(receiver.env, {
+      GH_TOKEN: "${{ github.token }}", IIS_REVIEWED_WORKFLOW_SHA: "${{ inputs.reviewed_workflow_sha }}",
+      IIS_MANIFEST_SHA256: "${{ inputs.manifest_sha256 }}", IIS_REQUEST_BASE64: "${{ inputs.request_base64 }}",
+      AZURE_CLIENT_ID: "${{ vars.AZURE_CLIENT_ID }}", AZURE_TENANT_ID: "${{ vars.AZURE_TENANT_ID }}",
+      AZURE_SUBSCRIPTION_ID: "${{ vars.AZURE_SUBSCRIPTION_ID }}",
+    }) || receiver.steps?.length !== 4 ||
+    !same(checkout, { uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+      with: { ref: "${{ github.sha }}", "persist-credentials": false } }) ||
+    !same(node, { uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1", with: { "node-version": "24.22.3" } }) ||
+    !same(readback, { name: "Verify the original IIS member and issue its bootstrap readback",
+      run: "node infra/certops-adcs/signed-iis/open-signed-iis-receiver.cjs" }) ||
+    !same(upload, { uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", if: "success()", with: {
+      name: "disposable-signed-iis-receiver-origin-${{ github.run_id }}-${{ github.run_attempt }}",
+      path: IIS_RECEIVER_UPLOAD_PATH, "if-no-files-found": "error", "retention-days": 1,
+    } })) {
+    errors.push("Signed IIS receiver may only run the original origin readback and retain its bounded success result");
+  }
+}
+
 function validate(name, workflow) {
   const errors = [];
+  if (name === IIS_RECEIVER) {
+    iisReceiverPolicy(workflow, errors);
+    return errors;
+  }
   if (name === IIS_ACCESS) {
     iisAccessPolicy(workflow, errors);
     return errors;
@@ -1055,6 +1156,7 @@ function validate(name, workflow) {
     imdsPolicy(workflow, errors);
     return errors;
   }
+  if (name === ENTERPRISE_ADCS) enterpriseAdcsIisPolicy(workflow, errors);
   for (const job of Object.values(workflow.jobs || {})) {
     if (!allowedCondition(name, job.if))
       errors.push(
@@ -1077,6 +1179,10 @@ module.exports = {
   EXPIRY_UPLOAD_IF,
   IMDS_UPLOAD_IF,
   IIS_ACCESS,
+  IIS_RECEIVER,
+  IIS_RECEIVER_UPLOAD_PATH,
+  ENTERPRISE_ADCS,
+  IIS_PREPARE_UPLOAD_IF,
   IIS_RECEIPT_PATH,
   STORE_PREPARE,
   LIFECYCLE_IF,

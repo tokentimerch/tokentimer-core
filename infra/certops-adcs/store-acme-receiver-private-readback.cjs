@@ -3,7 +3,8 @@
 const assert = require("node:assert/strict");
 const { createHash, randomBytes, verify } = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
-const { normalizeBinding, beforeAbort } = require("./store-collector-checkpoint-relay.cjs");
+const { beforeAbort } = require("./store-collector-checkpoint-relay.cjs");
+const { normalizeAcmeRetentionBinding } = require("./store-acme-retention-admission.cjs");
 const { projectAcmeStoreBootstrap, verifyAcmeStoreBootstrapProjection } = require("./store-acme-member-bootstrap.cjs");
 
 const HASH = /^[a-f0-9]{64}$/;
@@ -14,11 +15,21 @@ const wire = object => Buffer.from(JSON.stringify(object));
 function bindAcmePrivateRetention({ reviewed, retentionBinding, native, approvedSignerSha256, signal, clock }) {
   signal.throwIfAborted();
   assert.match(approvedSignerSha256, HASH);
-  const binding = normalizeBinding(retentionBinding);
+  const binding = normalizeAcmeRetentionBinding(retentionBinding);
+  assert.equal(reviewed.request.retention?.scope, "certops-acme-native-retention-only-v1",
+    "The approved ACME request does not authorize retention-only custody");
+  assert.equal(binding.controllerVmId, reviewed.request.retention.controllerVmId, "Private ACME retention belongs to another controller");
   const expiry = Date.parse(reviewed.receiver.expiresAt);
   assert.equal(binding.expiresUnixMs, expiry, "Private ACME retention belongs to another lease");
   assert.equal(binding.preparationSha256, reviewed.receiver.preparationSha256,
     "Private ACME retention belongs to another preparation");
+  assert.equal(binding.requestSha256, reviewed.approval.manifestSha256, "Private ACME retention belongs to another request");
+  assert.equal(binding.receiverRunId, reviewed.approval.runId, "Private ACME retention belongs to another receiver run");
+  assert.equal(binding.receiverAttempt, reviewed.approval.attempt, "Private ACME retention belongs to another receiver attempt");
+  assert.equal(binding.memberVmId, reviewed.receiver.memberVmId, "Private ACME retention belongs to another member");
+  assert.equal(binding.workflowCommit, reviewed.receiver.workflowCommit, "Private ACME retention belongs to another workflow");
+  assert.equal(binding.resourceGroup, reviewed.receiver.resourceGroup, "Private ACME retention belongs to another group");
+  assert.equal(binding.subscriptionId, reviewed.subscriptionId, "Private ACME retention belongs to another subscription");
   const archiveName = `tokentimer-agent-${reviewed.request.custody.version}-windows-amd64-qualification-acme-store.tgz`;
   assert.equal(binding.archiveSha256, reviewed.request.entries[archiveName],
     "Private ACME retention belongs to another archive");
@@ -72,13 +83,21 @@ async function retainAcmeStoreOriginalBootstrap({ bootstrapBytes, reviewed, know
   const retention = bindAcmePrivateRetention({ ...custody, reviewed, clock });
   const projection = projectAcmeStoreBootstrap(bootstrapBytes, { ...reviewed, now: retention.current() }, knownPublicRun);
   const original = Buffer.from(bootstrapBytes);
+  await probeRetention(retention, reviewed);
+  const originalFlush = await retention.flush(original);
+  return { projection, originalFlush };
+}
+
+async function probeRetention(retention, reviewed) {
   const probe = wire({ scope: "acme-store-bootstrap-custody-probe-v1", requestSha256: reviewed.approval.manifestSha256,
     nonce: randomBytes(32).toString("hex") });
   const probeReceipt = await retention.flush(probe);
   const reopened = await retention.reopen(probeReceipt, hash(probe));
   assert.ok(reopened.equals(probe), "Original ACME private custody probe differs");
-  const originalFlush = await retention.flush(original);
-  return { projection, originalFlush };
+}
+
+async function probeAcmeStorePrivateRetention({ reviewed, clock = Date.now, ...custody }) {
+  await probeRetention(bindAcmePrivateRetention({ ...custody, reviewed, clock }), reviewed);
 }
 
 async function verifyAcmeStoreBootstrapPrivateReadback({
@@ -95,4 +114,4 @@ async function verifyAcmeStoreBootstrapPrivateReadback({
   return verifyAcmeStoreBootstrapProjection(projection, bytes, { ...reviewed, now: retention.current() }, knownPublicRun);
 }
 
-module.exports = { retainAcmeStoreOriginalBootstrap, verifyAcmeStoreBootstrapPrivateReadback };
+module.exports = { probeAcmeStorePrivateRetention, retainAcmeStoreOriginalBootstrap, verifyAcmeStoreBootstrapPrivateReadback };

@@ -159,7 +159,7 @@ async function prepareAcmeStoreMemberContinuation({ requestBytes, requestSha256,
     "memberPrincipalSha256", "receiverReaderGranted", "mediaTransferred", "qualificationPassed", "acmeApproval"]);
   const knownPublicRun = Object.hasOwn(projection, "receiverRunId") ? { runId: approval.runId, attempt: approval.attempt } : undefined;
   const { retentionBinding, originalFlush, native, approvedSignerSha256 } = privateRetention;
-  const member = await verifyAcmeStoreBootstrapPrivateReadback({ projection, reviewed: { approval, receiver, request },
+  const member = await verifyAcmeStoreBootstrapPrivateReadback({ projection, reviewed: { approval, receiver, request, subscriptionId },
     knownPublicRun, retentionBinding, originalFlush, native, approvedSignerSha256, signal, clock });
   const { manifestBytes, manifestSha256, expectedReceiver } = member.manifest;
   const signedMedia = verifyAcmeStoreMetadata(custodyBytes, { ...request.custody, read: readMedia, now: clock() });

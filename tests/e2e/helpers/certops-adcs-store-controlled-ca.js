@@ -169,12 +169,14 @@ function readOriginalStoreCaRecoveryIdentity({ fault, enrollment, observedReques
   return Object.freeze({ requestId: Number(requestId), csrSha256: sha256(csrDer), spkiSha256, certificateSha256 });
 }
 
-function openRetainedStoreCaRecoveryProof({ captureOriginal, nativeRetention, ...review }) {
+function openRetainedStoreCaRecoveryProof({ captureOriginal, nativeRetention, scenario = "recover-issued", ...review }) {
   assert.equal(typeof captureOriginal, "function");
   assert.equal(typeof nativeRetention?.retention?.writeAndFlush, "function");
   assert.equal(typeof nativeRetention?.retention?.readBack, "function");
   nativeRetention = Object.freeze({ ...nativeRetention });
   const campaign = Object.freeze({ ...review.campaign });
+  assert.ok(scenario === "recover-issued" || scenario === "proof-only", "Expected an issued product CA export scenario");
+  validateStoreControlledCaCampaign(campaign, scenario);
   const expected = Object.freeze({ ...review.expected });
   const stop = new AbortController();
   const signal = AbortSignal.any([review.signal, stop.signal]);
@@ -215,7 +217,7 @@ function openRetainedStoreCaRecoveryProof({ captureOriginal, nativeRetention, ..
       const [before, after] = captures;
       try {
         assert.notEqual(before.reference.receiptId, after.reference.receiptId, "Distinct CA recovery export references required");
-        const observed = verifyStoreControlledCaEvidence({ campaign, scenario: "recover-issued", expected, execution,
+        const observed = verifyStoreControlledCaEvidence({ campaign, scenario, expected, execution,
           before: before.bytes, after: after.bytes });
         return Object.freeze({ requestId: observed.requestId, before: before.reference, after: after.reference });
       } catch {

@@ -10,12 +10,22 @@ param(
   [Parameter(Mandatory)][string]$MemberVmId,
   [Parameter(Mandatory)][string]$MemberResourceId,
   [Parameter(Mandatory)][string]$ExpiresAt,
-  [Parameter(Mandatory)][ValidatePattern('^run-[a-f0-9]{32}$')][string]$RunName
+  [Parameter(Mandatory)][ValidatePattern('^run-[a-f0-9]{32}$')][string]$RunName,
+  [ValidatePattern('^[A-Za-z0-9+/=]{0,131072}$')][string]$RetentionAdmissionBase64 = ''
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $expiry = [DateTimeOffset]::Parse($ExpiresAt,[Globalization.CultureInfo]::InvariantCulture)
+$requestBytes = [Convert]::FromBase64String($RequestBase64)
+$requestHash = [Security.Cryptography.SHA256]::Create()
+try { $requestDigest = [BitConverter]::ToString($requestHash.ComputeHash($requestBytes)).Replace('-','').ToLowerInvariant() }
+finally { $requestHash.Dispose() }
+if ($requestDigest -cne $RequestSha256) { throw 'Original approved ACME request bytes differ' }
+$request = [Text.Encoding]::UTF8.GetString($requestBytes) | ConvertFrom-Json
+if (($null -ne $request.PSObject.Properties['retention']) -ne (-not [string]::IsNullOrEmpty($RetentionAdmissionBase64))) {
+  throw 'Original approved ACME retention ARM readbacks required'
+}
 
 # CERTOPS_REVIEWED_STORE_BOOTSTRAP_FUNCTIONS
 
@@ -77,11 +87,19 @@ try {
   $node = Join-Path $tools 'node-v24.22.3-win-x64\node.exe'
   Assert-StoreHash $node $nodeExeSha
   $reviewed = Join-Path $sourceDir "tokentimer-core-$SourceCommit\infra\certops-adcs"
+  $pwsh = Join-Path $pwshDir 'pwsh.exe'
+  if ($RetentionAdmissionBase64) {
+    $probe = Join-Path $reviewed 'probe-store-acme-member-retention.ps1'
+    $probeReply = @($RetentionAdmissionBase64 | & $pwsh -NoProfile -NonInteractive -File $probe -RunDirectory $run `
+      -MemberVmId $MemberVmId -MemberResourceId $MemberResourceId -ExpiresAt $ExpiresAt 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $probeReply.Count -ne 1 -or $probeReply[0] -cne 'ACME_RETENTION_MTLS_PROBE_VERIFIED') {
+      throw 'Original ACME retention probe did not succeed'
+    }
+  }
   $profile = Get-Content -Raw -LiteralPath (Join-Path $reviewed 'store-acme-python-runtime.json') | ConvertFrom-Json
   $pythonZip = Join-Path $run "python-$($profile.version)-embed-amd64.zip"
   Get-StoreBootstrapArchive $profile.source $pythonZip $profile.archiveSha256 0
   if ((Get-Item -LiteralPath $pythonZip).Length -ne $profile.archiveBytes) { throw 'Approved CPython archive length differs' }
-  $pwsh = Join-Path $pwshDir 'pwsh.exe'
   $install = Join-Path $reviewed 'install-acme-member-python.ps1'
   $reply = @(& $pwsh -NoProfile -NonInteractive -File $install -RunDirectory $run -MemberVmId $MemberVmId `
     -MemberResourceId $MemberResourceId -ExpiresAt $ExpiresAt 2>$null)

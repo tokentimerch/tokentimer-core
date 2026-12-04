@@ -1018,6 +1018,7 @@ async function acceptCertificateViaCng({
   certutilPath = "certutil.exe",
   timeoutMs = DEFAULT_TIMEOUT_MS,
   signal = undefined,
+  collectCertreqEvidence = false,
 } = {}) {
   if (!isNonEmptyString(certificatePem)) {
     throw buildError("acceptCertificateViaCng requires a non-empty certificatePem string");
@@ -1043,8 +1044,10 @@ async function acceptCertificateViaCng({
   try {
     const argv = [certreqPath, "-q", "-machine", "-accept", certPath];
     assertSafeArgvElements("argv", argv);
+    let child;
+    const launch = collectCertreqEvidence ? (...args) => { child = execFileImpl(...args); return child; } : execFileImpl;
     const { exitCode, stdout, stderr, execError } = await execWithoutShell(
-      execFileImpl,
+      launch,
       argv,
       timeoutMs,
       signal,
@@ -1082,7 +1085,12 @@ async function acceptCertificateViaCng({
       if (!mirrored.ok) return mirrored;
     }
 
-    return guardReturnValue({ ok: true, thumbprint: expectedThumbprint, certPath, store });
+    const accepted = { ok: true, thumbprint: expectedThumbprint, certPath, store };
+    if (collectCertreqEvidence && !execError && store === CERTREQ_ACCEPT_DEFAULT_STORE && Number.isInteger(child?.pid) && child.pid > 0) {
+      accepted.certreqEvidence = { certreqPid: child.pid,
+        certreqArgvSha256: crypto.createHash("sha256").update(JSON.stringify(argv)).digest("hex") };
+    }
+    return guardReturnValue(accepted);
   } finally {
     try {
       fs.unlinkSync(certPath);

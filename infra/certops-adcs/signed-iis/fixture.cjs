@@ -27,7 +27,7 @@ function zip(document) {
   return result.stdout;
 }
 
-function fixture(changeMember = () => {}, { originPins, mediaPins, now = approvedNow } = {}) {
+function fixture(changeMember = () => {}, { originPins, mediaPins, cleanupPins, now = approvedNow } = {}) {
   const origin = { prepareSha: commit(1), runId: "100", attempt: "1", repoId: "99", location: "swedencentral",
     resourceGroupSha256: blob(1), caVmIdSha256: blob(3), memberVmIdSha256: blob(4),
     createdAt: "2026-12-04T00:00:00.0000000+00:00", expiresAt: "2026-12-04T04:00:00.0000000+00:00", ...originPins };
@@ -44,7 +44,8 @@ function fixture(changeMember = () => {}, { originPins, mediaPins, now = approve
   changeMember(member);
   const memberBytes = wire(member);
   const cleanup = wire({ resourceGroup: "tt-certops-100-1", candidateSha: origin.prepareSha, runId: origin.runId,
-    attempt: origin.attempt, subscriptionSha256: blob(2), cleanupClientSha256: blob(3), janitorWorkflowId: "98", janitorRunId: "99" });
+    attempt: origin.attempt, subscriptionSha256: blob(2), cleanupClientSha256: blob(3), janitorWorkflowId: "98", janitorRunId: "99",
+    ...cleanupPins });
   origin.cleanupProofSha256 = hash(cleanup);
   const outer = wire({ scope: "signed-iis-preparation", resourceGroup: "tt-certops-100-1", location: origin.location,
     candidateSha: origin.prepareSha, runId: origin.runId, attempt: origin.attempt, createdAt: origin.createdAt,

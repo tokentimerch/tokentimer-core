@@ -131,7 +131,7 @@ async function observeStoreOnlyPredecessor({ fingerprintSha256, execFileImpl = e
  * caller holds the enrollment lock, journals intent, and checks its job lease.
  * A recovery never runs bare accept when inspection cannot prove it safe.
  */
-async function awaitReceiptCheckpoint(beforeReceiptWrite, operationSignal) {
+async function awaitReceiptCheckpoint(beforeReceiptWrite, operationSignal, evidence) {
   const timeout = AbortSignal.timeout(10_000);
   const signal = operationSignal ? AbortSignal.any([operationSignal, timeout]) : timeout;
   if (signal.aborted) return false;
@@ -141,7 +141,7 @@ async function awaitReceiptCheckpoint(beforeReceiptWrite, operationSignal) {
     signal.addEventListener("abort", onAbort, { once: true });
   });
   try {
-    return (await Promise.race([beforeReceiptWrite(signal), aborted])) === true && !signal.aborted;
+    return (await Promise.race([beforeReceiptWrite(signal, evidence), aborted])) === true && !signal.aborted;
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
@@ -183,6 +183,7 @@ async function installStoreOnlyCertificate({ certificatePem, containerName, stat
       lock.assertHeld();
       if (operationSignal?.aborted) return { status: "failed", retryableInterrupt: true, errorMessage: "machine store inspection aborted" };
       const needsAcceptance = proof.status === "absent";
+      let acceptanceEvidence;
       if (needsAcceptance) {
         if (mode === "recovery" || receipt?.status === "enrolled_by_agent") return { status: "failed", retryableInterrupt: true,
           errorMessage: "accepted certificate is absent; reconcile before retrying acceptance" };
@@ -191,11 +192,13 @@ async function installStoreOnlyCertificate({ certificatePem, containerName, stat
         lock.assertHeld();
         if (operationSignal?.aborted) return { status: "failed", retryableInterrupt: true,
           errorMessage: "machine store acceptance aborted before mutation" };
-        const accepted = await acceptImpl({ certificatePem, workDir, store: "My", execFileImpl, signal: operationSignal });
+        const accepted = await acceptImpl({ certificatePem, workDir, store: "My", execFileImpl, signal: operationSignal,
+          collectCertreqEvidence: typeof beforeReceiptWriteImpl === "function" });
         lock.assertHeld();
         if (accepted.ok !== true || String(accepted.thumbprint || "").toUpperCase() !== expected) {
           return { status: "failed", retryableInterrupt: true, errorMessage: "certificate acceptance requires reconciliation" };
         }
+        if (accepted.certreqEvidence) acceptanceEvidence = { ...accepted.certreqEvidence, fingerprintSha256: expectedSha256 };
         proof = await inspectImpl(opts);
         lock.assertHeld();
       }
@@ -209,7 +212,7 @@ async function installStoreOnlyCertificate({ certificatePem, containerName, stat
       // The observed worker renews admission here before finalizing. It must
       // still hold the original lock and prove the same certificate and key.
       if (beforeReceiptWriteImpl) {
-        const proceed = await awaitReceiptCheckpoint(beforeReceiptWriteImpl, operationSignal);
+        const proceed = await awaitReceiptCheckpoint(beforeReceiptWriteImpl, operationSignal, acceptanceEvidence);
         lock.assertHeld();
         if (proceed !== true || operationSignal?.aborted) return { status: "failed", retryableInterrupt: true,
           errorMessage: "machine store ownership receipt requires reconciliation" };

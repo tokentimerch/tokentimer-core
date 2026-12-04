@@ -12,6 +12,8 @@ const { prepareSignedIisRecipientBinding } = require("./signed-iis-private-bindi
 const { readCompletedSignedIisReceiver, prepareSignedIisPrivateMemberHandoff, verifySignedIisWriterAbsence } =
   require("./verify-signed-iis-member-handoff.cjs");
 const { prepareSignedIisCustodySeal } = require("./prepare-signed-iis-custody-seal.cjs");
+const { prepareSignedIisTransferPlan } = require("./prepare-signed-iis-transfer-plan.cjs");
+const { readSignedIisPrivateBlobEndpoint } = require("./plan-signed-iis-private-send.cjs");
 const { read: readZip } = require("../../../scripts/certops-artifact-zip.cjs");
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -38,8 +40,8 @@ function zip(documents) {
   return result.stdout;
 }
 
-function prepare({ recipient: originalRecipient = recipient, lease, mediaPins, now = at } = {}) {
-  const { input: provenance } = fixture(undefined, { originPins: { resourceGroupSha256: hash(group), ...lease }, mediaPins, now });
+function prepare({ recipient: originalRecipient = recipient, lease, mediaPins, cleanupPins, now = at } = {}) {
+  const { input: provenance } = fixture(undefined, { originPins: { resourceGroupSha256: hash(group), ...lease }, mediaPins, cleanupPins, now });
   const { bytes: manifest, sha256: digest, document } = buildSignedIisTransferManifest({ provenance, workflowCommit });
   const binding = { manifest, digest, runId: receiverId, attempt: "1", workflowCommit, provenance };
   const repository = { id: 99, full_name: "tokentimerch/tokentimer-core" };
@@ -63,6 +65,9 @@ function prepare({ recipient: originalRecipient = recipient, lease, mediaPins, n
     ["/commits/" + workflowCommit, { sha: workflowCommit, commit: { verification: { verified: true } } }],
     ["/actions/artifacts/401", artifact],
     ["/actions/runs/400/attempts/1/jobs?per_page=100", { total_count: 1, jobs: [job] }],
+    ["/actions/workflows/98", { id: 98, path: ".github/workflows/certops-adcs-lab-janitor.yml", state: "active" }],
+    ["/actions/runs/99", { id: 99, workflow_id: 98, event: "schedule", head_branch: "main", repository,
+      status: "completed", conclusion: "success" }],
   ]);
   const readers = { read: route => routes.get(route), download: () => archive };
   const toolkit = record({ scope: "signed-iis-age-guest-toolkit-v1", receiverWorkflowCommit: workflowCommit,
@@ -92,6 +97,119 @@ function prepare({ recipient: originalRecipient = recipient, lease, mediaPins, n
     artifact.digest = "sha256:" + hash(archive);
   } };
 }
+
+function transferInputs(f) {
+  const handoff = f.request;
+  const preparationBytes = readZip(handoff.receiver.binding.provenance.originArchive).get("signed-iis-preparation.json");
+  const preparation = JSON.parse(preparationBytes);
+  const tags = { purpose: "certops-adcs-qualification", candidateSha: preparation.candidateSha, expiresAt: preparation.expiresAt };
+  const memberId = group + "/providers/Microsoft.Compute/virtualMachines/windows-agent";
+  const nicId = group + "/providers/Microsoft.Network/networkInterfaces/windows-agent-nic";
+  const networkId = group + "/providers/Microsoft.Network/virtualNetworks/qualification-private";
+  const resources = {
+    resourceGroup: { id: group, location: preparation.location, tags, properties: { provisioningState: "Succeeded" } },
+    member: { id: memberId, vmId: subscriptionId, tags, provisioningState: "Succeeded", networkProfile: { networkInterfaces: [{ id: nicId }] } },
+    nic: { id: nicId, virtualMachine: { id: memberId }, ipConfigurations: [{
+      subnet: { id: networkId + "/subnets/qualification" }, privateIPAddress: "10.64.0.5", privateIPAllocationMethod: "Static",
+    }] },
+    network: { id: networkId, virtualNetworkPeerings: [] },
+  };
+  return { handoff, reviewedToolkitSha256: handoff.toolkit.sha256, preparationBytes,
+    provisionClientId: "10000000-0000-4000-8000-000000000002", resources };
+}
+
+test("IIS transfer entry produces only the stock Bicep review inputs for the approved completed receiver", async () => {
+  const f = prepare({ lease: { memberVmIdSha256: hash(subscriptionId) }, cleanupPins: { subscriptionSha256: hash(subscriptionId) } });
+  const input = transferInputs(f);
+  const result = await prepareSignedIisTransferPlan(input, f.readers, clock);
+  const deployment = JSON.parse(result.deployment.bytes);
+  assert.equal(result.authority, "plan-only");
+  assert.equal(result.send, undefined);
+  assert.equal(result.deployment.sha256, hash(result.deployment.bytes));
+  assert.equal(deployment.resourceGroupId, group);
+  assert.equal(deployment.receiverArtifactId, f.request.receiver.artifactId);
+  assert.equal(deployment.manifestSha256, f.request.receiver.binding.digest);
+  assert.equal(deployment.toolkitSha256, f.request.toolkit.sha256);
+  assert.equal(deployment.deploymentName, "store-private-media-receiver");
+  assert.deepEqual(Object.keys(deployment.parameters).sort(), ["candidateSha", "expiry", "registrationNonce"]);
+  for (const [change, expected] of [
+    [{ reviewedToolkitSha256: hash("other kit") }, /toolkit differs/],
+    [{ preparationBytes: Buffer.from("{}") }, /preparation differs/],
+  ]) {
+    await assert.rejects(prepareSignedIisTransferPlan({ ...input, ...change }, f.readers, clock), expected);
+  }
+  f.routes.get("/actions/workflows/98").state = "disabled_manually";
+  await assert.rejects(prepareSignedIisTransferPlan(input, f.readers, clock), /janitor workflow or run differs/);
+  f.routes.set("/actions/runs/400/approvals", []);
+  await assert.rejects(prepareSignedIisTransferPlan(input, f.readers, clock), /explicit certops-adcs-lab IIS approval/);
+});
+
+test("IIS transfer entry derives the sender /32 and refuses ciphertext for another recipient descriptor", async () => {
+  const f = prepare({ lease: { memberVmIdSha256: hash(subscriptionId) }, cleanupPins: { subscriptionSha256: hash(subscriptionId) } });
+  const input = transferInputs(f);
+  const { deployment } = await prepareSignedIisTransferPlan(input, f.readers, clock);
+  const plan = JSON.parse(deployment.bytes);
+  const origin = await readCompletedSignedIisReceiver(input.handoff.receiver, f.readers, clock);
+  const receiver = JSON.parse(origin.bytes);
+  const registration = { receiverBytes: origin.bytes, receiverSha256: origin.sha256, preparationBytes: input.preparationBytes,
+    subscriptionId, provisionClientId: input.provisionClientId, janitorWorkflow: f.routes.get("/actions/workflows/98"),
+    janitorRun: f.routes.get("/actions/runs/99") };
+  const blobHostname = "ttstore0123456789abc.blob.core.windows.net";
+  const storageId = group + "/providers/Microsoft.Storage/storageAccounts/ttstore0123456789abc";
+  const containerResourceId = storageId + "/blobServices/default/containers/store-media";
+  const endpointBase = group + "/providers/Microsoft.Network/privateEndpoints/";
+  const endpointResourceId = endpointBase + "store-media-ingress";
+  const senderEndpointResourceId = endpointBase + "sender-blob";
+  const senderSubnet = group + "/providers/Microsoft.Network/virtualNetworks/sender/subnets/blob-intake";
+  const { tags, location } = input.resources.resourceGroup;
+  const link = (id, subnetId, name, address) => {
+    const nicId = group + "/providers/Microsoft.Network/networkInterfaces/" + name;
+    return { endpoint: { id, location, tags, provisioningState: "Succeeded", subnet: { id: subnetId },
+      privateLinkServiceConnections: [{ privateLinkServiceId: storageId, groupIds: ["blob"],
+        privateLinkServiceConnectionState: { status: "Approved" } }], networkInterfaces: [{ id: nicId }] },
+    adapter: { id: nicId, ipConfigurations: [{ privateIPAddress: address, subnet: { id: subnetId } }] } };
+  };
+  const arm = {
+    deployment: { id: group + "/providers/Microsoft.Resources/deployments/" + plan.deploymentName, properties: {
+      provisioningState: "Succeeded", mode: plan.mode,
+      parameters: Object.fromEntries(Object.entries(plan.parameters).map(([name, value]) => [name, { value }])),
+      outputs: { blobHostname: { value: blobHostname }, containerResourceId: { value: containerResourceId },
+        endpointResourceId: { value: endpointResourceId } },
+    } },
+    storage: { id: storageId, location, tags, provisioningState: "Succeeded", publicNetworkAccess: "Disabled",
+      allowBlobPublicAccess: false, allowSharedKeyAccess: false, minimumTlsVersion: "TLS1_2",
+      primaryEndpoints: { blob: "https://" + blobHostname + "/" } },
+    container: { id: containerResourceId, properties: { publicAccess: "None" } },
+    ...link(endpointResourceId, input.resources.network.id + "/subnets/qualification", "blob-member", "10.64.0.17"),
+  };
+  const endpoint = readSignedIisPrivateBlobEndpoint({ registration, resources: input.resources, ...arm }, at);
+  const principalId = "10000000-0000-4000-8000-000000000016";
+  const assignmentId = "10000000-0000-4000-8000-000000000017";
+  const reviewedSender = record({ scope: "signed-iis-private-sender-review-v1", receiverReadbackSha256: origin.sha256,
+    manifestSha256: receiver.manifestSha256, expiresAt: receiver.expiresAt, containerResourceId,
+    endpointResourceId: senderEndpointResourceId, subnetResourceId: senderSubnet, principalSha256: hash(principalId) });
+  const probe = record({ scope: "signed-iis-private-sender-probe-v1", senderReviewSha256: reviewedSender.sha256, blobHostname,
+    endpointResourceId: senderEndpointResourceId, privateAddress: "10.74.16.39", route: "10.74.16.39/32", status: 401,
+    tlsVerified: true, credentialsUsed: false, observedAt: new Date(at).toISOString() });
+  const ciphertext = { sha256: hash("synthetic ciphertext"), bytes: 100, canonical: true };
+  const seal = { ...JSON.parse(endpoint.bytes), scope: "signed-iis-local-sealed-handoff-v1", transferred: false,
+    receiverRunId: receiver.runId, receiverAttempt: receiver.attempt, receiverArtifactId: f.request.receiver.artifactId,
+    memberVmIdSha256: receiver.memberVmIdSha256, descriptorSha256: f.descriptor.sha256, recipientSha256: hash(recipient),
+    endpointReadbackSha256: endpoint.sha256, sourceCount: 8, ciphertextBytes: ciphertext.bytes,
+    ciphertextSha256: ciphertext.sha256, blobName: "store-calibration-" + ciphertext.sha256 + ".age" };
+  const sender = { arm, ciphertext, reviewedSender, probe, principalId, assignmentId, claimDirectory: path.join(__dirname, "claim"),
+    senderArm: link(senderEndpointResourceId, senderSubnet, "blob-sender", "10.74.16.39"), sealed: record(seal) };
+  const result = await prepareSignedIisTransferPlan({ ...input, sender }, f.readers, clock);
+  assert.equal(result.authority, "plan-only");
+  const send = JSON.parse(result.send.bytes);
+  assert.equal(send.senderRoute, "10.74.16.39/32");
+  assert.equal(send.writer.roleId, containerResourceId + "/providers/Microsoft.Authorization/roleAssignments/" + assignmentId);
+  assert.ok(send.writer.properties.condition.includes("StringEquals '" + seal.blobName + "'"));
+  for (const change of [{ receiverArtifactId: "402" }, { descriptorSha256: hash("other descriptor") }, { recipientSha256: hash("other recipient") }]) {
+    await assert.rejects(prepareSignedIisTransferPlan({ ...input, sender: { ...sender, sealed: record({ ...seal, ...change }) } },
+      f.readers, clock), /not bound to this receiver artifact and verified member/);
+  }
+});
 
 test("IIS admits the exact completed receiver ZIP and binds both private guest proofs to the reviewed toolkit", async () => {
   const fixture = prepare();

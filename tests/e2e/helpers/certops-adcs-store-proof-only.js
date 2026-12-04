@@ -9,7 +9,7 @@ const { readSignedReview } = require("../../../infra/certops-adcs/store-native-p
 const { buildEnrollmentContainerName } = require("../../../packages/agent/src/windows-cert-store");
 const { readEnrollmentJournal } = require("../../../packages/agent/src/issuers/adcs-enrollment-journal");
 const { extractSpkiFromCsr, pemToDer } = require("../../../packages/agent/src/issuers/der-extensions");
-const { observeStoreControlledCaAction } = require("./certops-adcs-store-controlled-ca");
+const { observeStoreControlledCaAction, openRetainedStoreCaRecoveryProof } = require("./certops-adcs-store-controlled-ca");
 
 const OPERATION = "adcs-installation-proof";
 const SCHEMA = "certops-adcs-proof-only-observation-v1";
@@ -362,6 +362,19 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
   }
 
   if (!caCampaign) return performProofOnly();
+  if (controlledCa.originalCaExport !== undefined) {
+    assert.equal(controlledCa.evidenceDirectory, undefined, "Original CA recovery exports require their approved private retention");
+    assert.ok(Number.isInteger(caExpected.requestId), "The original proof-only CA RequestId must be authenticated before replay");
+    const proof = openRetainedStoreCaRecoveryProof({ ...controlledCa.originalCaExport,
+      scenario: "proof-only", campaign: caCampaign, expected: caExpected,
+      nativeRetention: controlledCa.nativeRetention, signal: controlledCa.signal });
+    await proof.capture("before");
+    const startedUnixMs = Date.now();
+    const result = await performProofOnly({ signal: controlledCa.signal });
+    const completedUnixMs = Date.now();
+    await proof.capture("after");
+    return { ...result, ca: proof.complete({ startedUnixMs, completedUnixMs }) };
+  }
   const observed = await observeStoreControlledCaAction({
     campaign: caCampaign, scenario: "proof-only", evidenceDirectory: controlledCa.evidenceDirectory,
     nativeRetention: controlledCa.nativeRetention, signal: controlledCa.signal,

@@ -25,6 +25,44 @@ const SOURCES = Object.freeze({
     artifact: "windows-amd64-launcher-sealed-",
   },
 });
+// The original producer selects the standard IIS archive, and the reviewed
+// launcher dispatch selects product-adcs-iis with this package and policy.
+// Pin both signed outputs to those exact workflow bytes and original attempts.
+const IIS_RENEWAL = Object.freeze({
+  workflowCommit: "49e02c1a1ab96aa2a080e9126f79d7b172bfb0ff",
+  sourceCommit: "8c3d67c11d145e80e6bf3de423acc79a2766c088",
+  version: "0.21.0-rc.2",
+  policySha256: "41d2e8dbca9a070cb6682849fe3e1e7c2f3689b671476bcf82370ddda3f94734",
+  package: {
+    workflowSha256: "101e97dbb92f61c92489ce8ea00f74b7b5c4ffd0dfd77e818046c5ac6053bf87",
+    runId: "47304273760", attempt: "1", artifactId: "15826171507",
+    artifactDigest: "sha256:a20dcb6ec7074c9045bd7e867de48a077c192ff536fc0d1ca1332ae39fff1363",
+    sha256: "e5b721449372f6ccde05d28fb1de7a45ef814f1ac875e1dfb59e9367bce221f1",
+    receiptSha256: "06febb5970e65acd9b02f3fa4fb073d7413aa19fa4a4f420bcb371b56ad5cbc0",
+  },
+  launcher: {
+    workflowSha256: "d60987743241b2e5d2f4b0303841f34254172bf395b1f87e5819c1698a8ddc42",
+    runId: "47306060739", attempt: "1", artifactId: "15826748467",
+    artifactDigest: "sha256:b86600ffbe65000d5eb0d9b5e360e4bef980fa70fba714b6dc43453deff5e2d8",
+    sha256: "ca75ba126a205023177b81c197239df95dc73c163bce6fe29ba8456aae72fb86",
+    receiptSha256: "d805e1e5dcf1c4d3eca3091275c058e5a8324585614ef8d206d5541d5d4e7148",
+  },
+});
+
+function hasIisRenewalCoordinates(type, receipt) {
+  const pin = IIS_RENEWAL[type];
+  return receipt[type + "Run"] === pin.runId && receipt[type + "Attempt"] === pin.attempt &&
+    receipt[type + "ArtifactId"] === pin.artifactId && receipt[type + "ArtifactDigest"] === pin.artifactDigest &&
+    receipt[type + "Sha256"] === pin.sha256 && receipt[type + "ReceiptSha256"] === pin.receiptSha256;
+}
+
+function requireRenewedIisWorkflow(type, workflowBytes, receipt, version) {
+  assert.ok(version === IIS_RENEWAL.version && receipt.sourceCommit === IIS_RENEWAL.sourceCommit &&
+    receipt.policySha256 === IIS_RENEWAL.policySha256 && receipt.packageWorkflowCommit === IIS_RENEWAL.workflowCommit &&
+    hasIisRenewalCoordinates("package", receipt) && (type === "package" || hasIisRenewalCoordinates(type, receipt)) &&
+    createHash("sha256").update(workflowBytes).digest("hex") === IIS_RENEWAL[type].workflowSha256,
+  "IIS renewal differs from the exact reviewed product-adcs-iis " + type + " run");
+}
 
 function requireVerifiedGitHubCommit(read, sha) {
   const commit = read("commits/" + sha);
@@ -41,17 +79,22 @@ function requireOfficialMedia(read, type, receipt, workflowCommit, now, standard
   const workflow = read("contents/" + workflowPath + "?ref=" + workflowCommit);
   assert.ok(workflow?.encoding === "base64" && typeof workflow.content === "string",
     "Exact signing workflow cannot be read");
-  const workflowText = Buffer.from(workflow.content, "base64").toString("utf8");
-  const pinned = workflowText.match(/^  PILOT_SOURCE: '([a-f0-9]{40})'$/gm);
-  assert.deepEqual(pinned, ["  PILOT_SOURCE: '" + receipt.sourceCommit + "'"],
-    "Signing workflow did not pin the exact reviewed package source");
-  if (standardIisVersion) {
-    const requireLiteral = (name, value) => assert.deepEqual(
-      workflowText.match(new RegExp("^  " + name + ":.*$", "gm")),
-      ["  " + name + ": '" + value + "'"], "Signing workflow did not pin the required " + name);
-    requireLiteral("PILOT_VERSION", standardIisVersion);
-    requireLiteral("PILOT_QUALIFICATION_PROFILE", "adcs-iis");
-    if (type === "launcher") requireLiteral("PILOT_LAUNCHER_MODE", "standard");
+  const workflowBytes = Buffer.from(workflow.content, "base64");
+  if (workflowCommit === IIS_RENEWAL.workflowCommit) {
+    requireRenewedIisWorkflow(type, workflowBytes, receipt, standardIisVersion);
+  } else {
+    const workflowText = workflowBytes.toString("utf8");
+    const pinned = workflowText.match(/^  PILOT_SOURCE: '([a-f0-9]{40})'$/gm);
+    assert.deepEqual(pinned, ["  PILOT_SOURCE: '" + receipt.sourceCommit + "'"],
+      "Signing workflow did not pin the exact reviewed package source");
+    if (standardIisVersion) {
+      const requireLiteral = (name, value) => assert.deepEqual(
+        workflowText.match(new RegExp("^  " + name + ":.*$", "gm")),
+        ["  " + name + ": '" + value + "'"], "Signing workflow did not pin the required " + name);
+      requireLiteral("PILOT_VERSION", standardIisVersion);
+      requireLiteral("PILOT_QUALIFICATION_PROFILE", "adcs-iis");
+      if (type === "launcher") requireLiteral("PILOT_LAUNCHER_MODE", "standard");
+    }
   }
 
   const run = read("actions/runs/" + runId + "/attempts/" + attempt);

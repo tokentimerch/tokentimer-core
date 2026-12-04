@@ -1565,6 +1565,9 @@ function createAdcsWindowsIisExecutors(deps) {
           jobId, claimId: leaseOpts?.claimId, decoded, requestId: issuance.requestId,
           csrSpkiSha256, destinationSha256: snapshot.destinationSha256,
         }) : undefined,
+        storeAcceptanceContext: windowsTarget.type === "windows-cert-store" ? {
+          attempt: decoded.attempt, snapshotSha256: decoded.snapshotSha256, csrSpkiSha256, requestId: issuance.requestId,
+        } : undefined,
         beforeStoreReceiptWrite: windowsTarget.type === "windows-cert-store" ? executionContext.beforeStoreReceiptWrite : undefined,
         jobId,
         client,
@@ -1990,6 +1993,9 @@ function createAdcsWindowsIisExecutors(deps) {
         jobId, claimId: leaseOpts?.claimId, decoded, requestId: journal.requestId,
         csrSpkiSha256: journal.csrSpkiSha256, destinationSha256: snapshot.destinationSha256,
       }) : undefined,
+      storeAcceptanceContext: windowsTarget.type === "windows-cert-store" ? {
+        attempt: decoded.attempt, snapshotSha256: decoded.snapshotSha256, csrSpkiSha256: journal.csrSpkiSha256, requestId: journal.requestId,
+      } : undefined,
       beforeStoreReceiptWrite: windowsTarget.type === "windows-cert-store" ? executionContext.beforeStoreReceiptWrite : undefined,
       jobId,
       client,

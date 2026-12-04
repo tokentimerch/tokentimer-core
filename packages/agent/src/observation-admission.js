@@ -33,11 +33,14 @@ function mac(key, domain, request) {
   return createHmac("sha256", key).update(domain).update(request).digest();
 }
 
-function requestPermit({ port, key }, stage, signal) {
+function requestPermit({ port, key }, stage, signal, sourceNonce) {
   if (signal?.aborted) return Promise.reject(aborted());
   const code = operations[stage];
   if (!Number.isInteger(code)) return Promise.reject(admissionDenied());
-  const request = Buffer.concat([Buffer.from([code]), randomBytes(16)]);
+  if (sourceNonce !== undefined && (stage !== "store-receipt" || !Buffer.isBuffer(sourceNonce) || sourceNonce.length !== 16)) {
+    return Promise.reject(admissionDenied());
+  }
+  const request = Buffer.concat([Buffer.from([code]), sourceNonce ?? randomBytes(16)]);
   const frame = Buffer.concat([request, mac(key, "request", request)]);
   const expected = mac(key, "permit", request);
   return new Promise((resolve, reject) => {
@@ -72,11 +75,11 @@ function requestPermit({ port, key }, stage, signal) {
 
 function createOperationAdmission(binding, onLoss) {
   let denied = false;
-  return async function admit(stage, signal) {
+  return async function admit(stage, signal, sourceNonce) {
     if (signal?.aborted) throw aborted();
     if (denied) throw admissionDenied();
     try {
-      await requestPermit(binding, stage, signal);
+      await requestPermit(binding, stage, signal, sourceNonce);
     } catch (error) {
       if (error.code === "ABORT_ERR") throw error;
       if (!denied) {
@@ -134,6 +137,7 @@ function guardNativeExec(admit, workerSignal, launch = execFile) {
       }
     }, failed);
     return {
+      get pid() { return child?.pid; },
       once: events.once.bind(events),
       kill() {
         cancel.abort();

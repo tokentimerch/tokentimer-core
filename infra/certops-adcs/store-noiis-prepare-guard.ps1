@@ -125,7 +125,7 @@ function Assert-CertOpsStoreRegistrationScope {
 }
 
 function Read-CertOpsOwnedLabVmId {
-  param([ValidateSet('domain-ca','windows-agent')][string]$Machine,
+  param([ValidateSet('domain-ca','windows-agent','control-plane')][string]$Machine,
     [string]$ResourceGroup,[string]$CandidateSha,[string]$ExpiresAt)
   $expectedId = "/subscriptions/$env:AZURE_SUBSCRIPTION_ID/resourceGroups/$ResourceGroup/providers/Microsoft.Compute/virtualMachines/$Machine"
   $raw = az vm show --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $ResourceGroup --name $Machine --only-show-errors --query '{id:id,vmId:vmId,provisioningState:provisioningState,tags:tags}' -o json

@@ -4,8 +4,10 @@ const assert = require("node:assert/strict");
 const path = require("node:path").win32;
 const { createHash, KeyObject, randomBytes } = require("node:crypto");
 const { verifyRetainedNativeBytes } = require("./certops-adcs-store-ca-exports");
+const { readStoreAcceptanceSource } = require("../../../packages/agent/src/store-acceptance-source");
 
 const MAX_PHASE_EVIDENCE_BYTES = 8192;
+const MAX_ADMISSION_JOURNAL_BYTES = 400 * 1024;
 const PHASE_RECEIPT_ID = /^[a-f0-9]{64}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 const RECORD_ID = /^[1-9][0-9]{0,19}$/;
@@ -28,20 +30,89 @@ function requireNamedStorePhaseRetention(retention) {
   return { native, signal: retention.signal, storeId, key };
 }
 
-async function readNamedStorePhaseEvidence(retention, receiptId) {
+async function readOriginalRetainedBytes(retention, receiptId, maxBytes) {
   const { native, signal, storeId, key } = requireNamedStorePhaseRetention(retention);
   assert.match(receiptId, PHASE_RECEIPT_ID);
   const nonce = randomBytes(32).toString("hex");
   try {
-    const { bytes, signature } = await native.readBack({ receiptId, nonce, maxBytes: MAX_PHASE_EVIDENCE_BYTES, signal });
+    const { bytes, signature } = await native.readBack({ receiptId, nonce, maxBytes, signal });
     signal.throwIfAborted();
-    assert.ok(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= MAX_PHASE_EVIDENCE_BYTES);
+    assert.ok(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= maxBytes);
     const raw = Buffer.from(bytes);
     verifyRetainedNativeBytes({ bytes: raw, signature, receiptId, nonce }, { storeId, publicKey: key });
     return raw;
   } catch {
     throw new Error("The retained original Store phase could not be authenticated");
   }
+}
+
+function readNamedStorePhaseEvidence(retention, receiptId) {
+  return readOriginalRetainedBytes(retention, receiptId, MAX_PHASE_EVIDENCE_BYTES);
+}
+
+// These receipts must come from the independently acquired original host
+// journal and worker output. Custody readback alone establishes neither origin.
+async function readOriginalStoreAcceptanceCheckpoint({ retention, sourceReceiptId, originalAdmissionJournalReceiptId,
+  target, observation, namedEvidence }) {
+  assert.notEqual(sourceReceiptId, originalAdmissionJournalReceiptId, "Separate source and admission evidence are required");
+  const sourceBytes = await readNamedStorePhaseEvidence(retention, sourceReceiptId);
+  const journalBytes = await readOriginalRetainedBytes(retention, originalAdmissionJournalReceiptId, MAX_ADMISSION_JOURNAL_BYTES);
+  return verifyOriginalStoreAcceptanceCheckpoint({ sourceBytes, journalBytes, target, observation, namedEvidence });
+}
+
+function verifyOriginalStoreAcceptanceCheckpoint({ sourceBytes, journalBytes, target, observation, namedEvidence }) {
+  const { source, nonce } = readStoreAcceptanceSource(sourceBytes);
+  for (const field of ["jobId", "claimId", "enrollmentId", "attempt", "containerName", "snapshotSha256", "csrSpkiSha256", "fingerprintSha256"]) {
+    assert.equal(source[field], target[field], "Original Store acceptance target differs: " + field);
+  }
+  assert.equal(source.requestId, target.requestId ?? null, "Original Store acceptance RequestId differs");
+  const { originalHostPid, originalWorkerPid, originalWorkerCreatedFileTime, observationRunId, captureId, candidateSha256 } = observation;
+  assert.match(observationRunId, /^[a-f0-9]{32}$/);
+  assert.match(originalWorkerCreatedFileTime, FILE_TIME);
+  assert.notEqual(originalWorkerCreatedFileTime, "0000000000000000");
+  assert.ok(Number.isInteger(originalHostPid) && originalHostPid > 0 && originalHostPid <= 0xffffffff);
+  assert.notEqual(originalHostPid, originalWorkerPid);
+  assert.equal(source.workerPid, originalWorkerPid, "Original Store worker differs");
+
+  assert.ok(Buffer.isBuffer(journalBytes) && journalBytes.length > 0 && journalBytes.length <= MAX_ADMISSION_JOURNAL_BYTES);
+  const journal = new TextDecoder("utf-8", { fatal: true }).decode(journalBytes);
+  assert.ok(journal.endsWith("\n"), "Complete original admission journal required");
+  const request = nonce.toString("hex");
+  let eligible;
+  for (const [index, line] of journal.slice(0, -1).split("\n").entries()) {
+    assert.ok(line.length > 0 && line.length <= 1024);
+    const row = JSON.parse(line);
+    assert.deepEqual(Object.keys(row), ["run", "hostPid", "workerPid", "sequence", "operation", "decision", "request", "utc"]);
+    assert.equal(JSON.stringify(row), line, "Exact original admission journal row required");
+    assert.equal(row.run, observationRunId);
+    assert.equal(row.hostPid, originalHostPid);
+    assert.equal(row.workerPid, originalWorkerPid);
+    assert.equal(row.sequence, index + 1, "The original admission journal lost its sequence");
+    if (row.request !== request) continue;
+    assert.equal(eligible, undefined, "Original Store acceptance admission was replayed");
+    assert.equal(row.operation, "store-receipt");
+    assert.equal(row.decision, "eligible");
+    eligible = row;
+  }
+  assert.ok(eligible, "Expected the original Store receipt grant bound to these source bytes");
+
+  assert.equal(namedEvidence.captureId, captureId);
+  assert.equal(namedEvidence.candidateSha256, candidateSha256);
+  assert.deepEqual(namedEvidence.sourceLoss, { ca: 0, key: 0, process: 0 });
+  const starts = namedEvidence.events.filter(event => event.kind === "certreq-accept-start" && event.pid === source.certreqPid &&
+    event.parentPid === originalWorkerPid && event.parentCreatedFileTime === originalWorkerCreatedFileTime &&
+    event.argvSha256 === source.certreqArgvSha256 && event.certificateSha256 === source.fingerprintSha256);
+  assert.equal(starts.length, 1, "Original certreq launch does not match the retained Store acceptance source");
+  const [start] = starts;
+  assert.match(start.createdFileTime, FILE_TIME);
+  assert.ok(BigInt("0x" + start.createdFileTime) >= BigInt("0x" + originalWorkerCreatedFileTime));
+  const exits = namedEvidence.events.filter(event => event.kind === "certreq-accept-exit" &&
+    event.pid === source.certreqPid && event.createdFileTime === start.createdFileTime);
+  assert.equal(exits.length, 1, "Expected one exit from the original certreq lifetime");
+  const [exit] = exits;
+  assert.ok(exit.sequence > start.sequence && exit.exitCode === 0, "The original certreq process did not complete acceptance");
+  return Object.freeze({ sourceSha256: digest(sourceBytes), admissionJournalSha256: digest(journalBytes),
+    admissionSequence: eligible.sequence, certreqPid: source.certreqPid, certreqCreatedFileTime: start.createdFileTime });
 }
 
 // The independent reader returns the canonical receipt bytes. The input hash
@@ -117,5 +188,5 @@ function verifyNamedStorePhaseEvidence({ raw, expectedSha256, counts, target, ob
   return actualSha256;
 }
 
-module.exports = { MAX_PHASE_EVIDENCE_BYTES, PHASE_RECEIPT_ID, readNamedStorePhaseEvidence,
-  requireNamedStorePhaseRetention, verifyNamedStorePhaseEvidence };
+module.exports = { MAX_PHASE_EVIDENCE_BYTES, PHASE_RECEIPT_ID, readNamedStorePhaseEvidence, readOriginalStoreAcceptanceCheckpoint,
+  requireNamedStorePhaseRetention, verifyNamedStorePhaseEvidence, verifyOriginalStoreAcceptanceCheckpoint };
