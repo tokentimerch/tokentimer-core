@@ -52,6 +52,11 @@ $storeGuestReceipt = $null
 $storeControllerTlsSha256 = $null
 $storeController = $null
 $storeControllerPin = $null
+$storeAcmeControllerSource = $null
+$storeAcmeMeasurement = $env:STORE_ACME_CONTROLLER_MEASUREMENT -ceq '1'
+if($storeAcmeMeasurement -and ($StoreNoIisPrepare -ne '1' -or $StoreRecoveryInfrastructure -ne '1')){
+  throw 'ACME controller measurement requires the isolated Store recovery preparation'
+}
 $storeCalibrationControllerSource = $null
 $storeDeploymentScope = @()
 if($StoreNoIisPrepare -eq '1'){
@@ -73,6 +78,21 @@ if($StoreNoIisPrepare -eq '1'){
   $storeControllerPin = $controllerPins[$storeRegistration.mediaSourceCommit]
   if($storeControllerPin -and $storeControllerPin['preparationRejected']){
     throw 'Superseded checkpoint source is not admitted for Store preparation'
+  }
+  $acmePin = $storeControllerPin -and $storeControllerPin.Contains('acmeMeasurement')
+  if($storeAcmeMeasurement -ne $acmePin){throw 'Exact reviewed ACME measurement pin and explicit mode are required'}
+  if($storeAcmeMeasurement){
+    $approved = $storeControllerPin.acmeMeasurement.receiptSha256
+    if($storeControllerPin.schema -cne 'certops-adcs-store-controller-v2' -or
+      $storeControllerPin.preparationOnly -isnot [bool] -or !$storeControllerPin.preparationOnly -or
+      $storeControllerPin.Contains('calibrationMediaReceiptSha256') -or
+      $storeRegistration.mediaSourceCommit -cnotmatch '^[a-f0-9]{40}$' -or
+      $approved -cnotmatch '^[a-f0-9]{64}$' -or
+      $approved -cne $storeRegistration.mediaReceiptSha256 -or
+      $approved -cne $env:STORE_ACME_VERIFIED_CUSTODY_SHA256){
+      throw 'ACME controller measurement requires the approved pair from the protected registration'
+    }
+    $storeAcmeControllerSource = $storeRegistration.mediaSourceCommit
   }
   $sourcePolicy = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'store-controller-source-review-pins.json') -Raw | ConvertFrom-Json -AsHashtable
   $calibrationPin = $sourcePolicy.calibrationSources[$storeRegistration.mediaSourceCommit]
@@ -232,6 +252,13 @@ function Start-ControlPlane() {
       throw 'Approved calibration controller script binding is missing or ambiguous'
     }
     $controllerScript = $controllerScript.Replace($marker, $storeCalibrationControllerSource)
+  } elseif($storeAcmeControllerSource){
+    $marker = '__TT_PINNED_STORE_CALIBRATION_SOURCE__'
+    if(!$measureController -or $controllerSource -cne $storeAcmeControllerSource -or
+      [regex]::Matches($controllerScript, [regex]::Escape($marker)).Count -ne 1){
+      throw 'Approved ACME controller script binding is missing or ambiguous'
+    }
+    $controllerScript = $controllerScript.Replace($marker, $storeAcmeControllerSource)
   }
   $response=Invoke-CertOpsVmRunCommand -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup -Machine control-plane -Script $controllerScript -Parameters $parameters -TimeoutSeconds $timeout -RefreshAuthentication ${function:Refresh-LabAuthentication}
   $message = ($response.value | ForEach-Object message) -join "`n"
