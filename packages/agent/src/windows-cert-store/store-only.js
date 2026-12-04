@@ -1,5 +1,7 @@
 "use strict";
 
+const { ADMISSION_DENIED } = require("../observation-admission");
+
 // Read-only inspection for store-only enrollment. Callers must hold the store
 // lock when using this result to decide whether to accept or complete a job.
 const path = require("node:path");
@@ -129,11 +131,27 @@ async function observeStoreOnlyPredecessor({ fingerprintSha256, execFileImpl = e
  * caller holds the enrollment lock, journals intent, and checks its job lease.
  * A recovery never runs bare accept when inspection cannot prove it safe.
  */
+async function awaitReceiptCheckpoint(beforeReceiptWrite, operationSignal) {
+  const timeout = AbortSignal.timeout(10_000);
+  const signal = operationSignal ? AbortSignal.any([operationSignal, timeout]) : timeout;
+  if (signal.aborted) return false;
+  let onAbort;
+  const aborted = new Promise(resolve => {
+    onAbort = () => resolve(false);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return (await Promise.race([beforeReceiptWrite(signal), aborted])) === true && !signal.aborted;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 async function installStoreOnlyCertificate({ certificatePem, containerName, stateDir, workDir,
-  mode, certificateValidated, onBeforeMutation, onInstallStep, execFileImpl, signal,
+  mode, certificateValidated, onBeforeMutation, onInstallStep, onAcceptanceVerified, execFileImpl, signal,
   acquireLockImpl = acquireStoreLock, inspectImpl = inspectStoreOnlyCertificate,
   acceptImpl = acceptCertificateViaCng, readReceiptImpl = readIssuedContainerRecord,
-  markReceiptImpl = markIssuedContainerAccepted }) {
+  markReceiptImpl = markIssuedContainerAccepted, beforeReceiptWriteImpl }) {
   if (!isAgentOwnedContainerName(containerName) || typeof stateDir !== "string" || !stateDir ||
       typeof workDir !== "string" || !workDir || !["initial", "recovery"].includes(mode) ||
       certificateValidated !== true || typeof onBeforeMutation !== "function" || typeof onInstallStep !== "function") {
@@ -146,6 +164,8 @@ async function installStoreOnlyCertificate({ certificatePem, containerName, stat
     expectedSha256 = certificate.fingerprint256.replace(/:/g, "").toLowerCase();
   }
   catch { return { status: "failed", errorMessage: "issued certificate is invalid" }; }
+  const verified = proof =>
+    proof.status === "complete" && proof.thumbprint === expected && proof.fingerprintSha256 === expectedSha256;
   let lock;
   try { lock = acquireLockImpl(stateDir, "My"); }
   catch { return { status: "failed", retryableInterrupt: true, errorMessage: "machine store lock unavailable" }; }
@@ -162,7 +182,8 @@ async function installStoreOnlyCertificate({ certificatePem, containerName, stat
       let proof = await inspectImpl(opts);
       lock.assertHeld();
       if (operationSignal?.aborted) return { status: "failed", retryableInterrupt: true, errorMessage: "machine store inspection aborted" };
-      if (proof.status === "absent") {
+      const needsAcceptance = proof.status === "absent";
+      if (needsAcceptance) {
         if (mode === "recovery" || receipt?.status === "enrolled_by_agent") return { status: "failed", retryableInterrupt: true,
           errorMessage: "accepted certificate is absent; reconcile before retrying acceptance" };
         onBeforeMutation("store-accept");
@@ -178,13 +199,31 @@ async function installStoreOnlyCertificate({ certificatePem, containerName, stat
         proof = await inspectImpl(opts);
         lock.assertHeld();
       }
-      if (proof.status !== "complete" || proof.thumbprint !== expected || proof.fingerprintSha256 !== expectedSha256) return { status: "failed", retryableInterrupt: true,
+      if (!verified(proof)) return { status: "failed", retryableInterrupt: true,
         errorMessage: proof.error || "store certificate and protected key could not be verified" };
       if (operationSignal?.aborted) return { status: "failed", retryableInterrupt: true, errorMessage: "machine store verification aborted" };
+      if (needsAcceptance && typeof onAcceptanceVerified === "function") {
+        try { onAcceptanceVerified(expectedSha256); }
+        catch { /* The synchronous diagnostic cannot affect installation or ownership bookkeeping. */ }
+      }
+      // The observed worker renews admission here before finalizing. It must
+      // still hold the original lock and prove the same certificate and key.
+      if (beforeReceiptWriteImpl) {
+        const proceed = await awaitReceiptCheckpoint(beforeReceiptWriteImpl, operationSignal);
+        lock.assertHeld();
+        if (proceed !== true || operationSignal?.aborted) return { status: "failed", retryableInterrupt: true,
+          errorMessage: "machine store ownership receipt requires reconciliation" };
+        proof = await inspectImpl(opts);
+        lock.assertHeld();
+        if (!verified(proof) || operationSignal?.aborted) return { status: "failed", retryableInterrupt: true,
+          errorMessage: "machine store certificate and protected key could not be verified after the checkpoint" };
+      }
       // The ownership receipt is required for future lifecycle decisions.
       // If persistence fails, retain the key and reconcile the installed leaf.
       onBeforeMutation("store-acceptance-receipt");
       lock.assertHeld();
+      if (operationSignal?.aborted) return { status: "failed", retryableInterrupt: true,
+        errorMessage: "machine store ownership receipt requires reconciliation" };
       let receiptMarked;
       try { receiptMarked = markReceiptImpl({ stateDir, containerName, acceptedThumbprint: expected, store: "My" }); }
       catch { receiptMarked = false; }
@@ -194,6 +233,7 @@ async function installStoreOnlyCertificate({ certificatePem, containerName, stat
       return { status: "succeeded", keyRotated: null, storeProof: proof };
     });
   } catch (error) {
+    if (error?.code === ADMISSION_DENIED) return { status: "failed", retryableInterrupt: true, errorMessage: "machine store observation lost; reconcile before retrying" };
     if (error?.code === "STORE_LOCK_LOST" || signal?.aborted) return { status: "failed", retryableInterrupt: true, errorMessage: "machine store lock or lease lost" };
     throw error;
   } finally { lock.release(); }

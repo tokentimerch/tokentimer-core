@@ -126,6 +126,8 @@ const { createReplayCache } = require("./replay");
 const { createClockOffsetEstimator } = require("./clock");
 const { checkNtpSynced } = require("./ntp");
 const { generateKeyPairToFile, discardStagedKey, generateCsr } = require("./keys");
+const { ADMISSION_DENIED, createOperationAdmission, guardNativeExec, takeAdmissionBinding } = require("./observation-admission");
+const OBSERVED_STORE_ACTIONS = new Set(["noop", "adcs-preflight", "adcs-installation-proof", "renew", "continue-enrollment"]);
 const {
   resolveJobIssuerKind,
   assertIssuanceOutcome,
@@ -1491,6 +1493,7 @@ function resolveJobEabAccountRef(job) {
  * @param {object} params.client live protocol client (network)
  * @param {object} params.result reportResult payload
  * @param {object[]} [params.evidence] reportEvidence bodies, in order
+ * @param {"adcs-store"} [params.outboxCorrelationScope]
  * @param {(msg: string, details?: *) => void} [params.log]
  * @returns {Promise<{ status: string, rejectionReason: string|null }>}
  */
@@ -1499,11 +1502,12 @@ async function persistAndTransmitOutcome({
   client,
   result,
   evidence = [],
+  outboxCorrelationScope,
   log = null,
 }) {
-  const entry = enqueueOutboxEntry(outboxDir, { result, evidence });
+  const entry = enqueueOutboxEntry(outboxDir, { result, evidence, outboxCorrelationScope });
   try {
-    await transmitOutboxEntry(entry, client);
+    await transmitOutboxEntry(entry, client, { onTransmissionStart: logAdcsStoreOutboxPass });
     acknowledgeOutboxEntry(outboxDir, entry.id);
   } catch (err) {
     emitLog(
@@ -1517,6 +1521,12 @@ async function persistAndTransmitOutcome({
     status: result.status,
     rejectionReason: result.rejectionReason ?? null,
   };
+}
+
+function logAdcsStoreOutboxPass({ jobId, attemptId, outboxPassId }) {
+  defaultAgentLogger.info("adcs-store-outbox-pass-started-v1", {
+    jobId, attemptId, outboxPassId, workerPid: process.pid,
+  });
 }
 
 /**
@@ -2178,6 +2188,12 @@ async function handleSignedJob({
       leaseState,
     };
     const leaseHeartbeat = startExecutionLeaseRenewal(leaseOpts);
+    const observationInterrupted = () => ({
+      status: "orphaned_unknown_effect",
+      preserveObservedJournal: true,
+      retryableInterrupt: true,
+      errorMessage: "Required observation lost; reconcile the durable enrollment before retrying",
+    });
     let outcome;
     try {
       outcome = await withJobConsole(jobLogSession, () => executeJob({
@@ -2190,10 +2206,15 @@ async function handleSignedJob({
         leaseClient: client,
         leaseState,
         executionContext: materialRecoveryOnly ? { ...executionContext, materialRecoveryOnly: true } : executionContext,
-        signal: leaseHeartbeat.signal,
+        signal: executionContext.observedAdmission
+          ? AbortSignal.any([leaseHeartbeat.signal, executionContext.observedAdmission])
+          : leaseHeartbeat.signal,
         log,
         jobLog: jobLogSession?.logger,
       }));
+      if (executionContext.observedAdmission?.aborted && outcome?.status !== "awaiting_issuer") {
+        outcome = observationInterrupted();
+      }
       const heartbeatAbort = leaseHeartbeat.getAbort();
       // Lease loss after a "clean" terminal must not be reported as success.
       // awaiting_issuer is intentionally omitted: the CA request and RequestId
@@ -2213,10 +2234,10 @@ async function handleSignedJob({
         name: err?.name,
         code: err?.code,
       });
-      outcome = {
-        status: "failed",
-        errorMessage: boundErrorMessage(`job execution failed: ${err.message}`),
-      };
+      outcome = executionContext.observedAdmission &&
+        (err?.code === ADMISSION_DENIED || executionContext.observedAdmission.aborted)
+        ? observationInterrupted()
+        : { status: "failed", errorMessage: boundErrorMessage(`job execution failed: ${err.message}`) };
     } finally {
       stopPeriodicLeaseRenewal(leaseHeartbeat);
     }
@@ -2237,6 +2258,17 @@ async function handleSignedJob({
       assertEvidencePayloadSafe(body);
     }
 
+    const outboxCorrelationScope =
+      job.issuerKind === "adcs" &&
+      job.keyMode === "os-store-managed" &&
+      job.target?.type === "windows-cert-store" &&
+      job.target.store === "My" &&
+      outcome.status === "succeeded" &&
+      ((["renew", "continue-enrollment"].includes(job.action) && outcome.enrollmentResult?.state === "installed") ||
+        (job.action === "adcs-installation-proof" && outcome.enrollmentResult == null)) &&
+      evidenceBodies.length > 0
+        ? "adcs-store"
+        : undefined;
     const transmitted = await persistAndTransmitOutcome({
       outboxDir: resolvedOutboxDir,
       client,
@@ -2268,10 +2300,12 @@ async function handleSignedJob({
           : {}),
       },
       evidence: evidenceBodies,
+      outboxCorrelationScope,
       log,
     });
 
-    if (stateDir && outcome && typeof outcome.status === "string") {
+    if (stateDir && outcome && typeof outcome.status === "string" &&
+        !outcome.preserveObservedJournal && !executionContext.observedAdmission?.aborted) {
       try {
         clearJournalOnTerminal({
           stateDir,
@@ -2437,6 +2471,11 @@ async function executeJob({
 }) {
   const { execution } = executionContext;
   const action = job.action;
+  if (executionContext.observedAdmission &&
+      (!OBSERVED_STORE_ACTIONS.has(action) ||
+        (action !== "noop" && action !== "adcs-preflight" && job?.target?.type !== "windows-cert-store"))) {
+    return { status: "blocked", errorMessage: "Observed qualification accepts only AD CS Store jobs and read-only preflight" };
+  }
   const iisAddress = job?.target?.type === "windows-iis" ? job.target.binding?.address : null;
   if (iisAddress != null && iisAddress !== "*" && iisAddress !== "0.0.0.0") {
     if (typeof iisAddress !== "string" || iisAddress.includes("%") || require("node:net").isIP(iisAddress) === 0 || job.target.binding?.sniHost) {
@@ -2692,6 +2731,9 @@ async function executeJob({
   let resolvedIssuerKind = null;
   if (action === "renew" || action === "continue-enrollment" || action === "adcs-installation-proof") {
     resolvedIssuerKind = resolveJobIssuerKind(job);
+    if (executionContext.observedAdmission && resolvedIssuerKind.kind !== "adcs") {
+      return { status: "blocked", errorMessage: "Observed qualification requires an AD CS issuer" };
+    }
     if (resolvedIssuerKind.error) {
       return { status: "blocked", errorMessage: boundErrorMessage(resolvedIssuerKind.error) };
     }
@@ -3440,6 +3482,9 @@ function getAdcsWindowsIisExecutors() {
       reportIssuanceEvidence,
       reportStepEvidence,
       reportAdcsExpectedIdentity,
+      logStoreAcceptance: (observation) => defaultAgentLogger.info("adcs-store-acceptance-verified-v1", {
+        ...observation, workerPid: process.pid,
+      }),
       runWindowsIisDeployTail,
       finalizeWindowsIisDeployBookkeeping,
       emitInfo,
@@ -3694,6 +3739,8 @@ async function runWindowsIisDeployTail({
   leaseOpts = null,
   onBeforeMutation = null,
   onInstallStep = null,
+  onStoreAcceptanceVerified,
+  beforeStoreReceiptWrite,
   startAtStep = "accept",
   retainKeyOnAcceptFailure = false,
   requireStoreAbsenceBeforeKeyDelete = false,
@@ -3728,6 +3775,8 @@ async function runWindowsIisDeployTail({
     const installed = await installStoreOnlyCertificate({
       certificatePem, containerName, stateDir, workDir: cngWorkDir,
       mode: storeRecovery ? "recovery" : "initial", certificateValidated: storeValidated,
+      onAcceptanceVerified: onStoreAcceptanceVerified,
+      beforeReceiptWriteImpl: beforeStoreReceiptWrite,
       onBeforeMutation, onInstallStep, execFileImpl: windowsExecFileImpl, signal,
     });
     if (installed.status !== "succeeded") {
@@ -7369,6 +7418,7 @@ function buildExecutionContext({ config, acmeExecFileImpl, windowsExecFileImpl, 
  * @returns {Promise<void>}
  */
 async function runAgent(_argv, { signal: externalSignal } = {}) {
+  const admissionBinding = takeAdmissionBinding();
   const configDir = resolveConfigDir();
   const config = loadAgentConfig({ configDir });
 
@@ -7414,6 +7464,17 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
 
   const controller = new AbortController();
   const stop = () => controller.abort();
+  const admit = admissionBinding ? createOperationAdmission(admissionBinding, stop) : null;
+  if (admit && executionContext) {
+    executionContext.observedAdmission = controller.signal;
+    const observedExec = guardNativeExec(admit, controller.signal);
+    executionContext.windowsExecFileImpl = observedExec;
+    executionContext.adcsExecFileImpl = observedExec;
+    executionContext.beforeStoreReceiptWrite = async signal => {
+      await admit("store-receipt", signal);
+      return true;
+    };
+  }
   if (externalSignal) {
     if (externalSignal.aborted) return;
     externalSignal.addEventListener("abort", stop, { once: true });
@@ -7461,6 +7522,7 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
       allowInsecureLocalHttp: config.allowInsecureLocalHttp,
       onServerDate,
       sequenceAllocator,
+      ...(admit ? { beforeClaim: () => admit("claim", controller.signal) } : {}),
     });
 
   // For a not-yet-registered agent the envelope needs a client-generated
@@ -7514,6 +7576,7 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
   // before transmission cannot leave a success stranded or re-executed.
   if (executionContext) {
     await drainOutbox(executionContext.outboxDir, client, {
+      onTransmissionStart: logAdcsStoreOutboxPass,
       onError: (err, entry) =>
         defaultAgentLogger.error(
           `outbox drain failed for ${entry.id}; will retry`,
@@ -7616,6 +7679,7 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
           // Retry any outbox entries that failed to transmit before claiming
           // more work (idempotent; never re-executes).
           await drainOutbox(executionContext.outboxDir, client, {
+            onTransmissionStart: logAdcsStoreOutboxPass,
             onError: (err, entry) =>
               defaultAgentLogger.error(
                 `outbox drain failed for ${entry.id}; will retry`,
@@ -7638,9 +7702,10 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
               defaultAgentLogger.error("outbox retention pass failed; will retry", err);
             }
           }
+          const supportedActions = resolveClaimSupportedActions(executionContext);
           const jobs = await client.claim({
             maxJobs: 1,
-            supportedActions: resolveClaimSupportedActions(executionContext),
+            supportedActions: admit ? supportedActions.filter((action) => OBSERVED_STORE_ACTIONS.has(action)) : supportedActions,
             supportedDnsProviders,
           });
           for (const job of jobs) {
