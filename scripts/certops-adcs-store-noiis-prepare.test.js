@@ -254,6 +254,11 @@ function simulateRegistration(mode, options = {}) {
     const result = ps(String.raw`
       $ErrorActionPreference='Stop'
       $global:registered = $env:TT_GROUP | ConvertFrom-Json -DateKind String
+      $global:janitorReplyIndex = 0
+      function Start-Sleep {
+        param($Seconds)
+        Add-Content -LiteralPath $env:TT_TRACE -Value "wait $Seconds"
+      }
       function git {
         $global:LASTEXITCODE = 0
         if(($args -join ' ') -cne 'rev-parse HEAD'){throw 'Unexpected git operation'}
@@ -269,7 +274,20 @@ function simulateRegistration(mode, options = {}) {
             return @{id=46;state=$env:TT_JANITOR_STATE}|ConvertTo-Json -Compress
           }
           '/actions/runs/9876$' { return $env:TT_MANUAL_RUN }
-          '/actions/runs/9876/attempts/2/jobs$' { return $env:TT_MANUAL_ATTEMPT }
+          '/actions/runs/9876/attempts/2/jobs$' {
+            if($env:TT_MANUAL_ATTEMPT_ERRORS){
+              $errors = $env:TT_MANUAL_ATTEMPT_ERRORS -split ','
+              if($global:janitorReplyIndex -lt $errors.Count){
+                $status = $errors[$global:janitorReplyIndex]
+                $global:janitorReplyIndex++
+                Add-Content -LiteralPath $env:TT_TRACE -Value "janitor read $status"
+                $global:LASTEXITCODE = 1
+                return "gh: Server Error (HTTP $status)"
+              }
+              Add-Content -LiteralPath $env:TT_TRACE -Value 'janitor read success'
+            }
+            return $env:TT_MANUAL_ATTEMPT
+          }
           '/runs\?' {
             return @{id=6789;head_sha=('f'*40);event='schedule';status='completed';conclusion='success';head_branch='main';
               updated_at=[DateTimeOffset]::UtcNow.AddMinutes(-5).ToString('o')}|ConvertTo-Json -Compress
@@ -299,6 +317,7 @@ function simulateRegistration(mode, options = {}) {
       TT_JANITOR_STATE: options.janitor ?? 'active',
       TT_MANUAL_RUN: JSON.stringify(manualRun),
       TT_MANUAL_ATTEMPT: JSON.stringify({ total_count: 1, jobs: [cleanupJob] }),
+      TT_MANUAL_ATTEMPT_ERRORS: (options.manualAttemptErrors ?? []).join(','),
       STORE_MANUAL_JANITOR_RUN_ID: options.manualRunId ?? '',
       STORE_GROUP: receipt.resourceGroup, STORE_LOCATION: receipt.location,
       STORE_EXPECTED_SHA: env.GITHUB_SHA, STORE_MEDIA_SOURCE: receipt.mediaSourceCommit,
@@ -382,6 +401,26 @@ test('the exact fresh manual janitor attempt yields the same independently pinne
   assert.equal(receipt.janitorRunId, '9876');
   assert.equal(receipt.janitorCommit, env.GITHUB_SHA);
   assert.equal(receipt.cleanupClientSha256, sha256(cleanup));
+});
+
+test('the exact manual janitor attempt retries transient GitHub failures with a bounded delay', () => {
+  const retry = simulateRegistration('verify', { manualRunId: '9876', manualAttemptErrors: [502, 503] });
+  assert.equal(retry.result.status, 0, retry.result.stderr);
+  assert.deepEqual(retry.trace, ['account show', 'janitor read 502', 'wait 1', 'janitor read 503', 'wait 2',
+    'janitor read success', 'group show']);
+  assert.equal(JSON.parse(retry.output[0].slice('receipt='.length)).janitorRunId, '9876');
+
+  for (const [failed, expected] of [
+    [[502, 502, 502, 502], ['janitor read 502', 'wait 1', 'janitor read 502', 'wait 2',
+      'janitor read 502', 'wait 4', 'janitor read 502']],
+    [[403], ['janitor read 403']],
+  ]) {
+    const refused = simulateRegistration('verify', { manualRunId: '9876', manualAttemptErrors: failed });
+    assert.notEqual(refused.result.status, 0);
+    assert.match(refused.result.stderr, /Could not read the selected manual expiry janitor attempt/);
+    assert.deepEqual(refused.trace, ['account show', ...expected]);
+    assert.deepEqual(refused.output, []);
+  }
 });
 
 test('manual janitor proof fails closed for foreign, stale, skipped or malformed evidence', () => {

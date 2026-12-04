@@ -111,8 +111,20 @@ if($manualRunId){
     $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or [string]$run.run_attempt -cnotmatch '^[1-9][0-9]*$'){
     throw 'Manual expiry janitor run is not successful on the exact reviewed main commit'
   }
-  $raw = gh api "$runPath/attempts/$($run.run_attempt)/jobs" --jq '{total_count,jobs:[.jobs[]|{name,head_sha,status,conclusion,completed_at,steps:[.steps[]|{name,status,conclusion}]}]}'
-  if($LASTEXITCODE -or -not $raw){throw 'Could not read the selected manual expiry janitor attempt'}
+  $jobsPath = "$runPath/attempts/$($run.run_attempt)/jobs"
+  $jobsQuery = '{total_count,jobs:[.jobs[]|{name,head_sha,status,conclusion,completed_at,steps:[.steps[]|{name,status,conclusion}]}]}'
+  $raw = $null
+  for($read = 0; $read -lt 4; $read++){
+    $reply = @(gh api $jobsPath --jq $jobsQuery 2>&1)
+    if($LASTEXITCODE -eq 0){
+      $raw = ($reply | Where-Object { $_ -is [string] }) -join "`n"
+      break
+    }
+    $transient = $reply | Where-Object { "$_" -match '^gh: .* \(HTTP (429|500|502|503|504)\)$' } | Select-Object -First 1
+    if(!$transient -or $read -eq 3){break}
+    Start-Sleep -Seconds (1 -shl $read)
+  }
+  if(-not $raw){throw 'Could not read the selected manual expiry janitor attempt'}
   $attempt = $raw | ConvertFrom-Json -DateKind String
   $jobs = @($attempt.jobs)
   if($attempt.total_count -ne 1 -or $jobs.Count -ne 1 -or $jobs[0].name -cne 'cleanup' -or
