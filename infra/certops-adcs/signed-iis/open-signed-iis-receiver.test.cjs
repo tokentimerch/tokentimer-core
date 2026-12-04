@@ -83,6 +83,7 @@ test("request schema, manifest digest, and exact target workflow fail before dow
     env => { env.IIS_MANIFEST_SHA256 = "c".repeat(64); },
     env => { env.GITHUB_WORKFLOW_REF = repo + "/.github/workflows/certops-adcs-store-private-receiver.yml@refs/heads/main"; },
     env => { env.IIS_REQUEST_BASE64 = base64({ ...caseIis.request, unknown: "unreviewed" }); },
+    env => { env.IIS_REQUEST_BASE64 = base64({ ...caseIis.request, observerCollectorProofBase64: "not base64" }); },
   ]) {
     const env = { ...caseIis.env };
     edit(env);

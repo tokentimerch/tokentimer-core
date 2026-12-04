@@ -77,7 +77,7 @@ async function startResultOutageGateway({ upstreamUrl, upstreamTls, messageType 
     closing = null;
   let refusedMessages = 0,
     forwardedMessages = 0,
-    mismatchedResults = 0;
+    mismatchedResults = 0, firstIssuedRefusal;
   const server = http.createServer((request, response) => {
     if (upstreamTls && claimSignal.aborted) { response.writeHead(502).end(); return; }
     // Restrict the original relative request path before URL parsing, which
@@ -134,6 +134,15 @@ async function startResultOutageGateway({ upstreamUrl, upstreamTls, messageType 
           return;
         }
         if (matching && !available) {
+          const refusedLeaf = envelope.body?.evidenceItems?.[0]?.fingerprintSha256;
+          if (selectEvidence && !firstIssuedRefusal && typeof refusedLeaf === "string" && SHA256.test(refusedLeaf)) {
+            const receipt = { jobId: armed.jobId, claimId: armed.claimId,
+              fingerprintSha256: refusedLeaf,
+              evidenceSha256: createHash("sha256").update(bytes).digest("hex") };
+            response.once("finish", () => {
+              firstIssuedRefusal ??= Object.freeze({ ...receipt, refusedAtUnixMs: Date.now() });
+            });
+          }
           refusedMessages++;
           // A real transient HTTP refusal forces the production durable
           // outbox path; no upstream result or successful ACK is invented.
@@ -249,6 +258,11 @@ async function startResultOutageGateway({ upstreamUrl, upstreamTls, messageType 
         mismatchedResults,
         deliveryRestored: available,
       };
+    },
+    readFirstIssuedRefusal() {
+      claimSignal?.throwIfAborted();
+      assert.ok(firstIssuedRefusal && !closed, "Original rejected ACME evidence is unavailable");
+      return firstIssuedRefusal;
     },
     hasLiveResource: () => !closed || sockets.size > 0 || requests.size > 0,
     async close() {

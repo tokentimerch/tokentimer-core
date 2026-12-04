@@ -93,7 +93,7 @@ function openProtectedStoreProcessTrace({ input, output, binding, signal, native
       BigInt(window.throughOrdinal) === BigInt(window.events.length) &&
       window.events.every((event, index) => event.recordId === String(index + 1)),
     "Original ETW final delivery omitted or reordered native records");
-    return { window, signedReceipt: { receiptBase64, signatureBase64 } };
+    return { window, windowBytes, expectedNonce: request.nonce, signedReceipt: { receiptBase64, signatureBase64 } };
   }
 
   output.on("data", chunk => {
@@ -146,11 +146,11 @@ function openProtectedStoreProcessTrace({ input, output, binding, signal, native
       await beforeAbort(active, () => ready);
       assert.equal(state, "armed", "Original process trace was already finalized");
       state = "draining";
-      const { window, signedReceipt } = await request("final", { anchor, lossFileTime }, active);
+      const { window, windowBytes, expectedNonce, signedReceipt } = await request("final", { anchor, lossFileTime }, active);
       await beforeAbort(active, () => terminal.promise);
       active.throwIfAborted();
       state = "settled";
-      onAuthenticatedReceipt?.(signedReceipt);
+      onAuthenticatedReceipt?.(signedReceipt, Buffer.from(windowBytes), expectedNonce);
       return window;
     } catch (error) { stop(error); throw error; }
   }

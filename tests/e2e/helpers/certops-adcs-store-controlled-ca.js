@@ -203,14 +203,14 @@ function openRetainedStoreCaRecoveryProof({ captureOriginal, nativeRetention, sc
         const reference = Object.freeze({ receiptId: reopened.receiptId, contentSha256: sha256(reopened.bytes) });
         const retained = readRetainedStoreCaRecoveryExport(reopened.bytes);
         assert.equal(sha256(retained.bytes), receipt.contentSha256);
-        captures.push({ reference, bytes: retained.bytes });
+        captures.push({ reference, bytes: retained.bytes, observedUnixMs: receipt.observedUnixMs });
         return reference;
       } catch {
         stop.abort();
         throw new Error("The original CA recovery export could not be verified and retained (" + phase + ")");
       } finally { busy = false; }
     },
-    complete(execution) {
+    complete(execution, { includeVerifiedTime = false } = {}) {
       signal.throwIfAborted();
       assert.ok(!busy && captures.length === 2, "Two original CA recovery exports are required");
       assert.ok((review.now ?? Date.now)() < campaign.expiresUnixMs, "Original CA recovery lease elapsed");
@@ -219,7 +219,8 @@ function openRetainedStoreCaRecoveryProof({ captureOriginal, nativeRetention, sc
         assert.notEqual(before.reference.receiptId, after.reference.receiptId, "Distinct CA recovery export references required");
         const observed = verifyStoreControlledCaEvidence({ campaign, scenario, expected, execution,
           before: before.bytes, after: after.bytes });
-        return Object.freeze({ requestId: observed.requestId, before: before.reference, after: after.reference });
+        return Object.freeze({ requestId: observed.requestId, before: before.reference, after: after.reference,
+          ...(includeVerifiedTime && { afterObservedUnixMs: after.observedUnixMs }) });
       } catch {
         throw new Error("The two retained CA exports did not verify the original issued recovery");
       } finally {

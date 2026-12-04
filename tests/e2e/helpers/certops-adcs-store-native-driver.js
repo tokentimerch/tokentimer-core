@@ -18,9 +18,10 @@ const { validateNativeCngEvidence, nativeCngEvidenceSha256 } = require("./certop
 const { NAMED_STORE_SCOPE, validateNamedStoreEvidence, verifyNamedStoreIdentity, namedStoreEvidenceDigest } = require("./certops-adcs-store-named-observation");
 const { PHASE_RECEIPT_ID, readNamedStorePhaseEvidence, requireNamedStorePhaseRetention,
   verifyNamedStorePhaseEvidence } = require("./certops-adcs-store-phase-evidence");
-const { bindOriginalStoreReadback, verifyOriginalStoreDrainage } = require("./certops-adcs-store-process-drainage");
+const { bindOriginalStoreReadback, readVerifiedOriginalStoreDrainage } = require("./certops-adcs-store-process-drainage");
 const { openRetainedStoreCaRecoveryProof, readOriginalStoreCaRecoveryIdentity } = require("./certops-adcs-store-controlled-ca");
 const { validateStoreControlledCaCampaign } = require("../../../infra/certops-adcs/store-controlled-ca-evidence.cjs");
+const { retainStoreRecoveryCompletion } = require("../../../infra/certops-adcs/store-recovery-completion.cjs");
 
 const OBSERVATION_RUN_ID = /^[a-f0-9]{32}$/;
 const STORE_SERVICE_PROCESS = "$s=Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\" -ErrorAction Stop; " +
@@ -40,7 +41,7 @@ function requireStoreServiceProcess(process) {
   return process;
 }
 
-async function verifyOwnedServiceDrainage({ stopAndVerifyOwnedService, candidateArchiveSha256, captureId,
+async function readOwnedServiceDrainage({ stopAndVerifyOwnedService, candidateArchiveSha256, captureId,
   serviceProcess, originalReadback }) {
   const proof = await stopAndVerifyOwnedService({
     candidateArchiveSha256, captureId, pid: serviceProcess.pid, created: serviceProcess.created,
@@ -53,12 +54,15 @@ async function verifyOwnedServiceDrainage({ stopAndVerifyOwnedService, candidate
   assert.equal(proof.serviceStopped, true);
   assert.deepEqual(proof.activeDescendants, [], "Owned service descendants have not drained");
   assert.match(proof.evidenceSha256, /^[a-f0-9]{64}$/);
-  if (originalReadback) {
-    verifyOriginalStoreDrainage({ raw: proof.originalReadback?.raw, signature: proof.originalReadback?.signature,
-      ...originalReadback,
-      evidenceSha256: proof.evidenceSha256, candidateArchiveSha256, captureId, serviceProcess });
-  }
-  return proof.evidenceSha256;
+  const retained = originalReadback && readVerifiedOriginalStoreDrainage({
+    raw: proof.originalReadback?.raw, signature: proof.originalReadback?.signature,
+    ...originalReadback,
+    evidenceSha256: proof.evidenceSha256, candidateArchiveSha256, captureId, serviceProcess });
+  return { sha256: proof.evidenceSha256, retained };
+}
+
+async function verifyOwnedServiceDrainage(options) {
+  return (await readOwnedServiceDrainage(options)).sha256;
 }
 
 async function readOriginalStoreTrace(context, observationRunId) {
@@ -110,7 +114,7 @@ function createPublicEvidenceRecorder({ candidateArchiveSha256, expectedLauncher
   const seen = new Set();
   const identities = new Map();
   let storeId = null, failed = false, busy = false;
-  return async function recordEvidence(phase, fields) {
+  return async function recordEvidence(phase, fields, keepReadback = false) {
     assert.equal(failed, false, "Evidence recorder was permanently invalidated");
     if (busy) { failed = true; throw new Error("Concurrent evidence write invalidated the run"); }
     busy = true;
@@ -182,7 +186,7 @@ function createPublicEvidenceRecorder({ candidateArchiveSha256, expectedLauncher
     storeId = inspected.storeId;
     assert.equal(failed, false, "Evidence recorder was permanently invalidated");
     seen.add(receiptId);
-    return { receiptId, sha256 };
+    return { receiptId, sha256, ...(keepReadback && { bytes: Buffer.from(readback, "utf8") }) };
     } catch (error) { failed = true; throw error; } finally { busy = false; }
   };
 }
@@ -491,7 +495,8 @@ async function qualifyNativeStoreRecovery(context) {
   const query = (sql, args = []) => fixture.pool.query(sql, args);
   let observer, jobId, certificateId, enrollmentId, initial, recoveryJobId, beforeCounts, capture, caObservation, lastCounts, lastWindow, primaryError;
   let observerStartupDrainageFailed = false;
-  let result, drained, serviceDrainageSha256, caRecovery, retainedCaProof;
+  let result, drained, serviceDrainageSha256, caRecovery, retainedCaProof, caIdentity;
+  let originalDrainage, recoveryDrainage, inventoryReadback;
   const recoveryExecution = {};
   let stage = "initializing";
   try {
@@ -545,10 +550,12 @@ async function qualifyNativeStoreRecovery(context) {
         const observed = await observer.result;
         let serviceDrainageSha256;
         if (named) {
-          serviceDrainageSha256 = await verifyOwnedServiceDrainage({
+          const drainage = await readOwnedServiceDrainage({
             stopAndVerifyOwnedService: (identity) => observer.readDrainage(identity),
             candidateArchiveSha256: context.candidateArchiveSha256, captureId: capture.captureId, serviceProcess, originalReadback,
           });
+          serviceDrainageSha256 = drainage.sha256;
+          originalDrainage = drainage.retained;
         }
         await observer.stopAndDrain(); assert.equal(observer.hasLiveChild(), false);
         const fault = named ? verifyNativeFault(observed, { configDir }) : observed;
@@ -589,10 +596,10 @@ async function qualifyNativeStoreRecovery(context) {
         stage = phase;
         if (named) {
           if (!lastWindow) {
-            const expected = readOriginalStoreCaRecoveryIdentity({ fault, enrollment: initial,
+            caIdentity = readOriginalStoreCaRecoveryIdentity({ fault, enrollment: initial,
               observedRequestId: window.requestId, subject: dnsName });
             const { native: retention, storeId, key: publicKey, signal } = phaseRetention;
-            caRecovery = openRetainedStoreCaRecoveryProof({ ...namedCa, expected,
+            caRecovery = openRetainedStoreCaRecoveryProof({ ...namedCa, expected: caIdentity,
               nativeRetention: { retention, storeId, publicKey }, signal: AbortSignal.any([namedCa.signal, signal]) });
           }
           await caRecovery.capture(lastWindow ? "after" : "before");
@@ -668,12 +675,12 @@ async function qualifyNativeStoreRecovery(context) {
         assert.equal(rows.length, 1); assert.equal(rows[0].status, "active");
         assert.equal(rows[0].fingerprint_sha256, fault.fingerprintSha256);
         stage = "inventory";
-        await recordEvidence("inventory", { candidateSha256: context.candidateArchiveSha256, enrollmentId, jobId,
-          fingerprintSha256: fault.fingerprintSha256, promotions: issued.length });
+        inventoryReadback = await recordEvidence("inventory", { candidateSha256: context.candidateArchiveSha256, enrollmentId, jobId,
+          fingerprintSha256: fault.fingerprintSha256, promotions: issued.length }, named);
         return { provisioningRegistrations: rows.length, promotions: issued.length, fingerprintSha256: rows[0].fingerprint_sha256, serviceVerified: service.length > 0 };
       },
     });
-    if (named) retainedCaProof = caRecovery.complete(recoveryExecution);
+    if (named) retainedCaProof = caRecovery.complete(recoveryExecution, { includeVerifiedTime: true });
   } catch (error) {
     observerStartupDrainageFailed = error instanceof ObserverStartupDrainageError;
     primaryError = error;
@@ -686,10 +693,12 @@ async function qualifyNativeStoreRecovery(context) {
   } finally {
     try {
       if (capture || caObservation) {
-        serviceDrainageSha256 = await verifyOwnedServiceDrainage({
+        const drainage = await readOwnedServiceDrainage({
           stopAndVerifyOwnedService, candidateArchiveSha256: context.candidateArchiveSha256,
           captureId: capture?.captureId ?? null, serviceProcess, originalReadback,
         });
+        serviceDrainageSha256 = drainage.sha256;
+        recoveryDrainage = drainage.retained;
       }
       // Leave independent evidence sources live when the startup drain cannot be verified.
       if (!observerStartupDrainageFailed) {
@@ -717,10 +726,18 @@ async function qualifyNativeStoreRecovery(context) {
     submissions: drained.finalCounts.submissions, keygens: drained.finalCounts.keygens, accepts: drained.finalCounts.accepts,
     ...observationDetails, serviceDrainageSha256,
     requestId: String(drained.finalWindow.requestId), fingerprintSha256: drained.finalWindow.fingerprintSha256,
-  });
+  }, named);
+  let recoveryCompletion;
+  if (named) {
+    const { native: retention, storeId, key: publicKey, signal } = phaseRetention;
+    recoveryCompletion = await retainStoreRecoveryCompletion({ binding: namedCa.binding, verifiedCa: retainedCaProof, caIdentity,
+      caManifestSha256: namedCa.campaign.manifestSha256, result, recoveryJobId, inventoryReadback,
+      terminalReadback: evidence, original: originalDrainage, recovery: recoveryDrainage,
+      nativeRetention: { retention, storeId, publicKey, signal } });
+  }
   return { ...result, candidateArchiveSha256: context.candidateArchiveSha256, captureId, observationId,
     initialObservationRunId, observationRunId, ...observationDetails, serviceDrainageSha256,
-    ...(named ? { retainedCaProof } : {}),
+    ...(named ? { retainedCaProof, recoveryCompletion } : {}),
     evidenceReceiptId: evidence.receiptId, evidenceReceiptSha256: evidence.sha256 };
 }
 

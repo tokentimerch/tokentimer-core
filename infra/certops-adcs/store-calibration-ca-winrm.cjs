@@ -13,7 +13,7 @@ const MAX_FRAME = 45000;
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 
 async function openStoreCalibrationCaWinRmReader({ binding, signal, lifetimeId, baselineSha256, publicKey, auditBinding,
-  caVmId, caEntrySha256, transport = "credential" }) {
+  caVmId, caEntrySha256, transport = "credential", productCampaign }) {
   assert.equal(process.platform, "win32");
   binding = normalizeBinding(binding);
   assert.match(lifetimeId, /^[a-f0-9]{32}$/);
@@ -24,10 +24,21 @@ async function openStoreCalibrationCaWinRmReader({ binding, signal, lifetimeId, 
   const signerSpkiSha256 = hash(readReviewKey(publicKey).export({ format: "der", type: "spki" }));
   signal.throwIfAborted();
   assert.ok(transport === "credential" || transport === "kerberos-member", "Unknown approved CA reader transport");
+  const args = ["-ExpectedCaVmId", caVmId, "-ExpectedEntrySha256", caEntrySha256];
+  if (productCampaign !== undefined) {
+    assert.equal(transport, "kerberos-member", "Original CA product exports require the restricted Kerberos session");
+    const { validateStoreControlledCaCampaign } = require("./store-controlled-ca-evidence.cjs");
+    productCampaign = Object.freeze({ ...productCampaign });
+    validateStoreControlledCaCampaign(productCampaign, "recover-issued");
+    assert.equal(productCampaign.caVmId, caVmId, "Original CA product VM differs");
+    assert.equal(productCampaign.expiresUnixMs, binding.expiresUnixMs, "Original CA product lease differs");
+    const now = Date.now();
+    assert.ok(productCampaign.notBeforeUnixMs <= now && now < binding.expiresUnixMs, "Original CA product lease is inactive");
+    args.push("-ProductManifestSha256", productCampaign.manifestSha256);
+  }
   const command = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const script = transport === "kerberos-member" ? "store-calibration-ca-winrm-restricted.ps1" : "store-calibration-ca-winrm.ps1";
-  const child = spawn(command, ["-NoProfile", "-NonInteractive", "-File", path.join(__dirname, script),
-    "-ExpectedCaVmId", caVmId, "-ExpectedEntrySha256", caEntrySha256],
+  const child = spawn(command, ["-NoProfile", "-NonInteractive", "-File", path.join(__dirname, script), ...args],
     { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   const stop = new AbortController();
   const live = AbortSignal.any([signal, stop.signal]);
@@ -50,12 +61,14 @@ async function openStoreCalibrationCaWinRmReader({ binding, signal, lifetimeId, 
   child.stdout.on("error", () => fail("Original CA response stream was lost"));
   child.stdout.on("data", data => {
     try {
-      assert.ok(pending && received.length + data.length <= MAX_FRAME);
+      assert.ok(pending && received.length + data.length <= MAX_FRAME + 2);
       received = Buffer.concat([received, data]);
       const end = received.indexOf(10);
       if (end < 0) return;
       assert.equal(end, received.length - 1, "Unexpected CA frame after the original response");
-      const response = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(received.subarray(0, end)));
+      const payloadEnd = received[end - 1] === 13 ? end - 1 : end;
+      assert.ok(payloadEnd > 0 && payloadEnd <= MAX_FRAME);
+      const response = new TextDecoder("utf-8", { fatal: true }).decode(received.subarray(0, payloadEnd));
       const waiter = pending;
       pending = undefined;
       received = Buffer.alloc(0);
@@ -71,26 +84,43 @@ async function openStoreCalibrationCaWinRmReader({ binding, signal, lifetimeId, 
     })();
   }
   live.addEventListener("abort", () => void release().catch(() => {}), { once: true });
+  async function exchange(frame, active) {
+    active.throwIfAborted();
+    assert.equal(pending, undefined);
+    assert.equal(last, undefined);
+    assert.ok(typeof frame === "string" && Buffer.byteLength(frame) < 4096 && !/[\r\n]/.test(frame));
+    const response = Promise.withResolvers();
+    pending = response;
+    child.stdin.write(frame + "\n");
+    const reply = await beforeAbort(active, () => response.promise);
+    active.throwIfAborted();
+    return reply;
+  }
+  let captureOriginal;
   try {
-    const hello = await beforeAbort(AbortSignal.any([live, AbortSignal.timeout(18000)]), () => readiness.promise);
+    const hello = JSON.parse(await beforeAbort(AbortSignal.any([live, AbortSignal.timeout(18000)]), () => readiness.promise));
     assert.deepEqual(hello, { type: "ready", lifetimeId, baselineSha256, signerSpkiSha256 });
+    if (productCampaign !== undefined) {
+      const { openStoreCaProductExportCapture } = require("./store-controlled-ca-recovery-port.cjs");
+      captureOriginal = openStoreCaProductExportCapture({ binding, campaign: productCampaign, lifetimeId, signal: live,
+        async exchange(frame, { signal: active }) {
+          try {
+            return await exchange(frame, active);
+          } catch (error) { fail("Original CA export transport was lost"); throw error; }
+        } });
+    }
   } catch (error) { fail("Original CA did not arm"); await release().catch(() => {}); throw error; }
 
   return {
     lifetimeId, baselineSha256, key: publicKey, signal: live, ready: Promise.resolve(),
+    ...(captureOriginal && { captureOriginal }),
     async read(request, { signal: challengeSignal }) {
       const active = AbortSignal.any([live, challengeSignal]);
       try {
-        active.throwIfAborted();
-        assert.equal(pending, undefined);
-        assert.equal(last, undefined);
         assert.deepEqual(request.binding, binding);
         assert.equal(request.source, "ca");
         assert.equal(request.lifetimeId, lifetimeId);
-        const response = Promise.withResolvers();
-        pending = response;
-        child.stdin.write(JSON.stringify(request) + "\n");
-        const packet = await beforeAbort(active, () => response.promise);
+        const packet = JSON.parse(await exchange(JSON.stringify(request), active));
         assert.equal(packet.type, "cut");
         assert.equal(packet.challenge, request.challenge);
         assert.ok(typeof packet.evidenceBase64 === "string" && packet.evidenceBase64.length <= MAX_FRAME);

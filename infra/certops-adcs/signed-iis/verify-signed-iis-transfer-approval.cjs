@@ -30,7 +30,7 @@ function buildSignedIisTransferManifest({ provenance, workflowCommit }) {
   } catch {
     throw new Error("IIS preparation or signed media provenance rejected");
   }
-  const { origin, media, prepareWorkflowCommit, mediaSourceCommit } = proof;
+  const { origin, media, prepareWorkflowCommit, mediaSourceCommit, observerCollector } = proof;
   requireIis(origin.receiptSha256 !== media.custodyReceiptSha256, "Expected distinct IIS preparation and media receipts");
 
   // The title commits to these exact bytes, including field order and encoding.
@@ -54,6 +54,7 @@ function buildSignedIisTransferManifest({ provenance, workflowCommit }) {
       launcherSha256: media.launcher.sha256,
       policySha256: media.policySha256,
     },
+    ...(observerCollector === undefined ? {} : { observerCollector }),
   };
   const bytes = Buffer.from(JSON.stringify(document));
   return { bytes, sha256: hash(bytes), document };

@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { createHash, X509Certificate } = require("node:crypto");
 const test = require("node:test");
 const {
-  qualifyAdcsStoreProofOnly, verifyOriginalReceipt, verifyReplayObservation,
+  openProtectedProofReplay, qualifyAdcsStoreProofOnly, verifyOriginalReceipt, verifyReplayObservation,
   readControlledProofCaManifest, verifyControlledProofCaIdentity,
 } = require("../tests/e2e/helpers/certops-adcs-store-proof-only");
 const { buildEnrollmentContainerName } = require("../packages/agent/src/windows-cert-store");
@@ -143,6 +143,53 @@ test("native entry fails before any operator request without its protected servi
   const { owned } = receiptFixture();
   const missingIdentity = { ...owned, enrollmentId: id(9), originalJobId: id(10), originalClaimId: id(11) };
   await assert.rejects(qualifyAdcsStoreProofOnly({ fixture: { workspaceId: id(12) }, owned, missingIdentity }), /adapter required/);
+});
+
+test("the replay adapter reopens the original distinct custody handles under fresh nonces", async () => {
+  const armedReceiptId = digest("1");
+  const completeReceiptId = digest("2");
+  const sourceReceiptIds = Object.fromEntries(["ca", "cng", "etw", "security", "store", "transport"].map((name, index) => [name, digest(String(index + 3))]));
+  const transport = { jobId: id(1), claimId: id(2) };
+  const reads = [];
+  const resultGateway = {};
+  const readOnlyPool = {};
+  const binding = { challenge: "test custody binding" };
+  const { signal } = new AbortController();
+  const nativeRetention = { async readBack(input) {
+    assert.equal(input.signal, signal);
+    assert.match(input.nonce, /^[a-f0-9]{64}$/);
+    reads.push(input);
+    // Transport-only fixture. The stock qualification still verifies actual
+    // armed and complete envelopes using the original native signing key.
+    return { bytes: Buffer.from(JSON.stringify({ fixtureHandle: input.receiptId })) };
+  } };
+  assert.throws(() => openProtectedProofReplay({ nativeRetention, signal }), /independent installed-agent witness/);
+  const withProtectedReplay = openProtectedProofReplay({ resultGateway, readOnlyPool, nativeRetention, signal,
+    withOriginalObserver(observed, use) {
+      assert.equal(observed, binding);
+      return use({ armedReceiptId, async waitForCompleteReceipt(jobId, readback) {
+        assert.equal(jobId, transport.jobId);
+        assert.equal(readback, transport);
+        return { envelopeReceiptId: completeReceiptId, sourceReceiptIds };
+      } });
+    },
+  });
+  await withProtectedReplay(binding, async input => {
+    assert.deepEqual(input.readyEnvelope, { fixtureHandle: armedReceiptId });
+    assert.equal(input.resultGateway, resultGateway);
+    assert.equal(input.readOnlyPool, readOnlyPool);
+    assert.equal(input.signal, signal);
+    await assert.rejects(input.waitForSignedReplay(id(3), transport));
+    const expected = Object.fromEntries(Object.entries(sourceReceiptIds).map(([name, handle]) =>
+      [name, sha256(Buffer.from(JSON.stringify({ fixtureHandle: handle })))]));
+    assert.deepEqual(await input.waitForSignedReplay(transport.jobId, transport), {
+      envelope: { fixtureHandle: completeReceiptId }, readbackSha256: expected,
+    });
+    sourceReceiptIds.cng = sourceReceiptIds.ca;
+    await assert.rejects(input.waitForSignedReplay(transport.jobId, transport), /handles must be distinct/);
+  });
+  assert.deepEqual(reads.map(input => input.receiptId), [armedReceiptId, completeReceiptId, ...["3", "4", "5", "6", "7", "8"].map(digest)]);
+  assert.equal(new Set(reads.map(input => input.nonce)).size, 8);
 });
 
 test("controlled proof-only evidence must match exact approved manifest bytes and the current protected flow", () => {

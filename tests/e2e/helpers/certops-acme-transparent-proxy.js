@@ -295,7 +295,7 @@ async function startOwnedAcmeProxy({
     closed = false,
     failed = false,
     activeRequests = 0;
-  let issuedCertificate = null, certificateDeliveryRestored = false;
+  let issuedCertificate = null, certificateDeliveryRestored = false, refusedAtUnixMs;
   let refusedIssuedCertificate = 0, deliveredIssuedCertificate = 0;
   const server = https.createServer(
     { cert: certificatePem, key: privateKeyPem },
@@ -471,7 +471,10 @@ async function startOwnedAcmeProxy({
                 if (issuedCertificate) assert.deepEqual(identity, issuedCertificate, "Issued certificate identity changed");
                 else issuedCertificate = identity;
                 if (!certificateDeliveryRestored) {
-                  response.once("finish", () => { refusedIssuedCertificate++; });
+                  response.once("finish", () => {
+                    refusedIssuedCertificate++;
+                    refusedAtUnixMs ??= Date.now();
+                  });
                   response.writeHead(503, { "content-type": "application/problem+json", "retry-after": "0",
                     ...(reply.headers["replay-nonce"] ? { "replay-nonce": reply.headers["replay-nonce"] } : {}) });
                   response.end('{"type":"urn:ietf:params:acme:error:serverInternal","detail":"Owned certificate delivery unavailable"}');
@@ -550,7 +553,7 @@ async function startOwnedAcmeProxy({
     issuedCertificateDelivery() {
       assert.ok(issuedCertificateOutageFor && !closed && !failed, "Owned certificate delivery evidence is unavailable");
       fixtureSignal?.throwIfAborted();
-      return { ...issuedCertificate, refusedIssuedCertificate, deliveredIssuedCertificate, certificateDeliveryRestored };
+      return { ...issuedCertificate, refusedIssuedCertificate, deliveredIssuedCertificate, certificateDeliveryRestored, refusedAtUnixMs };
     },
     armBadNonceOnce() {
       assert.equal(closed, false);

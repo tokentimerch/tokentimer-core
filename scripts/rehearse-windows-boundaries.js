@@ -258,11 +258,12 @@ async function reservePort() {
   return port;
 }
 
-async function inspectTls({ port, certificatePem, expectedFingerprint, servername, owner }) {
+async function inspectTls({ port, certificatePem, expectedFingerprint, servername, owner, signal }) {
   return new Promise((resolve, reject) => {
     // Trust only the locally created fixture for this request. The connection
     // stays on loopback; servername retains normal certificate hostname checks.
-    const request = https.get({ host: "127.0.0.1", port, path: "/index.html", ca: certificatePem, servername, rejectUnauthorized: true, agent: false, timeout: 15000 }, (response) => {
+    const request = https.get({ host: "127.0.0.1", port, path: "/index.html", ca: certificatePem, servername, rejectUnauthorized: true,
+      agent: false, timeout: 15000, signal, headers: { Host: servername + ":" + port } }, (response) => {
       try {
         assert.equal(response.socket.authorized, true, "TLS fixture certificate was not verified");
         const peer = response.socket.getPeerCertificate();

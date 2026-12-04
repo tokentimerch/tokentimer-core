@@ -167,9 +167,16 @@ function Get-StoreBoundedStageTimeout([int]$TimeoutSeconds) {
   if($remaining -lt 1){throw 'The Store recovery preparation lease expired'}
   return [int][Math]::Min($TimeoutSeconds,$remaining)
 }
+function Get-SignedIisPreparationStageTimeout([int]$TimeoutSeconds) {
+  $expiry=[DateTimeOffset]::ParseExact($expiresAt,'o',[Globalization.CultureInfo]::InvariantCulture)
+  $remaining=[Math]::Floor(($expiry.AddMinutes(-30)-[DateTimeOffset]::UtcNow).TotalSeconds)
+  if($remaining -lt 60){throw 'No time in the original IIS preparation lease before its acceptance reserve'}
+  return [int][Math]::Min($TimeoutSeconds,$remaining)
+}
 function Invoke-Stage([string]$Machine, [string]$Script, [string]$Marker, [string[]]$Parameters = @()) {
   $stageTimeout=if([IO.Path]::GetFileName($Script) -ceq 'domain-ca.ps1'){900}else{3600}
   if($StoreRecoveryInfrastructure -eq '1'){$stageTimeout=Get-StoreBoundedStageTimeout $stageTimeout}
+  if($prepareSignedIis){$stageTimeout=Get-SignedIisPreparationStageTimeout $stageTimeout}
   if($Marker -eq 'CERTOPS_STAGE=real-enterprise-adcs-tests-passed' -and $Shard -eq 'all'){
     . (Join-Path $PSScriptRoot 'managed-campaign.ps1')
     $response=Invoke-CertOpsManagedCampaign -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup -Location $Location -Script ([IO.File]::ReadAllText($Script)) -Parameters $Parameters -RefreshAuthentication ${function:Refresh-LabAuthentication}
@@ -200,6 +207,11 @@ function Invoke-Stage([string]$Machine, [string]$Script, [string]$Marker, [strin
   foreach($field in @('CERTOPS_ROOT_CERT','CERTOPS_SUBORDINATE_REQUEST','CERTOPS_SUBORDINATE_CERT','CERTOPS_STORE_NOIIS_RECEIPT')){
     $match=[regex]::Match($message,"(?m)^$field=([A-Za-z0-9+/=]+)\s*$")
     if($match.Success){$publicStageData[$field]=$match.Groups[1].Value}
+  }
+  if($prepareSignedIis -and $Marker -ceq 'CERTOPS_STAGE=protected-signed-iis-acceptance-runtime'){
+    $runtimeReceipts=[regex]::Matches($message,'(?m)^CERTOPS_IIS_RUNTIME=([A-Za-z0-9+/=]{4,2048})[\t ]*\r?$')
+    if($runtimeReceipts.Count -ne 1){throw 'The bounded IIS runtime receipt is missing or ambiguous'}
+    $publicStageData.CERTOPS_IIS_RUNTIME=$runtimeReceipts[0].Groups[1].Value
   }
   # Only allowlisted stage receipts are emitted; raw guest output is excluded.
   Write-Output $Marker
@@ -252,6 +264,7 @@ function Start-ControlPlane() {
   Refresh-LabAuthentication
   $timeout=3600
   if($StoreRecoveryInfrastructure -eq '1'){$timeout=Get-StoreBoundedStageTimeout $timeout}
+  if($prepareSignedIis){$timeout=Get-SignedIisPreparationStageTimeout $timeout}
   $measureController=$storeRegistration -and $StoreRecoveryInfrastructure -eq '1' -and $storeControllerPin
   $controllerSource=if($measureController){$storeRegistration.mediaSourceCommit}else{$candidateSha}
   $parameters=@("candidate=$controllerSource","journal_phase=$JournalPhaseExperiment","adcs_ttl24h=$AdcsTtl24hPrepare")
@@ -364,12 +377,53 @@ try {
     foreach ($node in @('domain-ca','windows-agent')) {
       Invoke-Stage $node (Join-Path $PSScriptRoot 'language-verify.ps1') 'CERTOPS_STAGE=installed-language-verified' @("Language=$Language")
     }
+    $iisTemplatePath=Join-Path $env:RUNNER_TEMP ("certops-iis-templates-{0}.ps1" -f [Guid]::NewGuid().ToString('N'))
+    try {
+      New-TemplateStageScript (Join-Path $PSScriptRoot 'templates.ps1') (Join-Path $PSScriptRoot 'safety-cases.json') $iisTemplatePath
+      Invoke-Stage 'domain-ca' $iisTemplatePath 'CERTOPS_STAGE=isolated-template-matrix-published' @("DomainPassword=$password")
+    } finally { Remove-Item -LiteralPath $iisTemplatePath -Force -ErrorAction SilentlyContinue }
+    Start-ControlPlane
+    Refresh-LabAuthentication
+    $browserResponse=Invoke-CertOpsVmRunCommand -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup -Machine control-plane -Script ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'browser-control-plane.sh'))) -Parameters @("candidate=$candidateSha") -TimeoutSeconds (Get-SignedIisPreparationStageTimeout 3600) -RefreshAuthentication ${function:Refresh-LabAuthentication}
+    if(-not (($browserResponse.value | ForEach-Object message) -join [Environment]::NewLine).Contains('CERTOPS_STAGE=private-same-origin-dashboard-ready')){throw 'Private IIS browser dashboard bootstrap failed'}
+    $receipts.Add('CERTOPS_STAGE=private-same-origin-dashboard-ready')
+    $apiPublic=[Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:RUNNER_TEMP 'certops-api-public.pem')))
+    Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'windows-tools.ps1') 'CERTOPS_STAGE=isolated-candidate-windows-tools-built' @("CandidateSha=$candidateSha","ApiPublicPemBase64=$apiPublic","WindowsVersion=$WindowsVersion",'SignedIisRuntimeOnly=1')
+    Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'browser-windows-tools.ps1') 'CERTOPS_STAGE=locked-domain-browser-ready' @("CandidateSha=$candidateSha",'SignedIisRuntimeOnly=1')
+    $iisRuntimeParameters=@("DomainPassword=$password","ResourceGroup=$ResourceGroup","SubscriptionId=$env:AZURE_SUBSCRIPTION_ID",
+      "CandidateSha=$candidateSha","MemberVmId=$memberVmId","LeaseCreatedAt=$created","LeaseExpiresAt=$expiresAt")
+    Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'signed-iis/Protect-SignedIisAcceptanceRuntime.ps1') 'CERTOPS_STAGE=protected-signed-iis-acceptance-runtime' $iisRuntimeParameters
+    $runtimeProof=[Convert]::FromBase64String($publicStageData.CERTOPS_IIS_RUNTIME)
+    $runtimeReceipt=[Text.UTF8Encoding]::new($false,$true).GetString($runtimeProof) | ConvertFrom-Json -AsHashtable -DateKind String
+    $expectedGroup="/subscriptions/$env:AZURE_SUBSCRIPTION_ID/resourceGroups/$ResourceGroup"
+    $proofFields=@('scope','resourceGroupSha256','memberVmIdSha256','workflowCommit','expiresAt','tlsSha256',
+      'runtimeSha256','browserRuntimeSha256','serviceAbsent','officerProtected')
+    if($runtimeReceipt -isnot [System.Collections.IDictionary] -or $runtimeReceipt.Count -ne $proofFields.Count -or
+       @($runtimeReceipt.Keys | Where-Object { $_ -cnotin $proofFields }).Count -or
+       $runtimeReceipt.scope -cne 'signed-iis-acceptance-runtime-v1' -or $runtimeReceipt.workflowCommit -cne $candidateSha -or
+       $runtimeReceipt.expiresAt -cne $expiresAt -or $runtimeReceipt.serviceAbsent -isnot [bool] -or !$runtimeReceipt.serviceAbsent -or
+       $runtimeReceipt.officerProtected -isnot [bool] -or !$runtimeReceipt.officerProtected -or
+       $runtimeReceipt.resourceGroupSha256 -cne [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($expectedGroup))).ToLowerInvariant() -or
+       $runtimeReceipt.memberVmIdSha256 -cne [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($memberVmId))).ToLowerInvariant() -or
+       @('tlsSha256','runtimeSha256','browserRuntimeSha256').Where({$runtimeReceipt[$_] -cnotmatch '^[a-f0-9]{64}$'}).Count){
+      throw 'Public IIS runtime receipt differs from the original member, controller or lease'
+    }
+    $controllerTls=[Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile((Join-Path $env:RUNNER_TEMP 'certops-api-public.pem'))
+    try {
+      if($runtimeReceipt.tlsSha256 -cne $controllerTls.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256).ToLowerInvariant()){
+        throw 'Public IIS runtime receipt does not bind the prepared controller TLS certificate'
+      }
+    } finally { $controllerTls.Dispose() }
+    if((Read-CertOpsOwnedLabVmId -Machine windows-agent -ResourceGroup $ResourceGroup -CandidateSha $candidateSha -ExpiresAt $expiresAt) -cne $memberVmId){
+      throw 'The original IIS member was replaced during runtime preparation'
+    }
     $origin = Invoke-CertOpsSignedIisOrigin -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup `
       -PrepareRunId $env:GITHUB_RUN_ID -PrepareAttempt $env:GITHUB_RUN_ATTEMPT -CandidateSha $candidateSha `
       -CaVmId $caVmId -MemberVmId $memberVmId -LeaseCreatedAt $created -LeaseExpiresAt $expiresAt `
       -RefreshAuthentication ${function:Refresh-LabAuthentication}
     Assert-CertOpsIisPreparationGroup $ResourceGroup $Location $created $expiresAt
     Write-CertOpsIisPreparationReceipt $ResourceGroup $Location $created $expiresAt $origin
+    Write-Output ('CERTOPS_IIS_RUNTIME_SHA256=' + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($runtimeProof)).ToLowerInvariant())
     return
   }
   if($storeRegistration){

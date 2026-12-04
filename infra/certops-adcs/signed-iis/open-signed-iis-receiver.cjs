@@ -8,6 +8,7 @@ const path = require("node:path");
 const artifactZip = require("../../../scripts/certops-artifact-zip.cjs");
 const { publicCalibrationCustodyBase64, readGitHubMetadata } = require("../../../scripts/certops-adcs-store-media-preflight.js");
 const { WORKFLOW } = require("./verify-signed-iis-transfer-approval.cjs");
+const { IIS_OBSERVER_ARTIFACT_ID, IIS_OBSERVER_ARCHIVE_LIMIT } = require("./verify-signed-iis-observer-collector.cjs");
 const { readSignedIisReceiverOrigin, verifySignedIisReceiverAdmission } = require("./verify-signed-iis-receiver.cjs");
 
 const REPO = "tokentimerch/tokentimer-core";
@@ -45,7 +46,9 @@ function inputs(env, now) {
   const raw = decode(env.IIS_REQUEST_BASE64, 32768);
   const request = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
   assert.ok(raw.equals(Buffer.from(JSON.stringify(request))));
-  exact(request, ["manifestBase64", "custodyReceiptBase64", "origin", "media"]);
+  const includesObserver = Object.hasOwn(request, "observerCollectorProofBase64");
+  exact(request, ["manifestBase64", "custodyReceiptBase64", "origin", "media",
+    ...(includesObserver ? ["observerCollectorProofBase64"] : [])]);
   const { origin, media } = request;
   exact(origin, ["prepareSha", "runId", "attempt", "handoff", "resourceGroupSha256", "cleanupProofSha256",
     "caVmIdSha256", "memberVmIdSha256", "location", "createdAt", "expiresAt"]);
@@ -64,12 +67,13 @@ function inputs(env, now) {
   assert.equal(hash(manifest), digest);
   const custodyReceipt = decode(request.custodyReceiptBase64, 8192);
   publicCalibrationCustodyBase64(custodyReceipt, media.receiptSha256, now);
-  return { manifest, digest, runId, attempt, workflowCommit, subscriptionId, custodyReceipt,
+  const observerProof = includesObserver ? decode(request.observerCollectorProofBase64, 4096) : undefined;
+  return { manifest, digest, runId, attempt, workflowCommit, subscriptionId, custodyReceipt, observerProof,
     expectedOrigin: { ...origin, repoId }, expectedMedia: media, artifactId: handoff[2] };
 }
 
 async function openSignedIisReceiver(env, { read, download, readArm }, clock = Date.now) {
-  const { subscriptionId, custodyReceipt, expectedOrigin, expectedMedia, artifactId, ...run } = inputs(env, clock());
+  const { subscriptionId, custodyReceipt, expectedOrigin, expectedMedia, artifactId, observerProof, ...run } = inputs(env, clock());
   const reads = new Map();
   const github = route => {
     const id = route.replace(/^\//, "");
@@ -77,8 +81,13 @@ async function openSignedIisReceiver(env, { read, download, readArm }, clock = D
     return reads.get(id);
   };
   const artifact = github("actions/artifacts/" + artifactId);
-  const originArchive = await download(artifactId, artifact);
+  const originArchive = await download(artifactId, artifact, 64 << 10);
   const provenance = { originArchive, custodyReceipt, expectedOrigin, expectedMedia, read: github };
+  if (observerProof !== undefined) {
+    const collector = github("actions/artifacts/" + IIS_OBSERVER_ARTIFACT_ID);
+    const zip = await download(IIS_OBSERVER_ARTIFACT_ID, collector, IIS_OBSERVER_ARCHIVE_LIMIT);
+    provenance.observerCollector = { zip, windowsProof: observerProof };
+  }
   const { approval } = await verifySignedIisReceiverAdmission({
     binding: { ...run, provenance }, subscriptionId, armOrigin: origin => readArm(subscriptionId, origin),
   }, github, clock);
@@ -100,7 +109,7 @@ function readOriginalArm(subscription, origin) {
 if (require.main === module) {
   openSignedIisReceiver(process.env, {
     read: readGitHubMetadata,
-    download: (id, artifact) => artifactZip.download(REPO, id, artifact, process.env.GH_TOKEN, 64 << 10),
+    download: (id, artifact, limit) => artifactZip.download(REPO, id, artifact, process.env.GH_TOKEN, limit),
     readArm: readOriginalArm,
   }).then(receipt => {
     fs.mkdirSync("qualification-results", { recursive: true });

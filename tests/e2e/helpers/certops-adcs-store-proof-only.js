@@ -3,9 +3,11 @@
 const assert = require("node:assert/strict");
 const { createHash, createPublicKey, randomBytes, X509Certificate } = require("node:crypto");
 const { isAbsolute } = require("node:path");
-const { verifyCollectorSubmission } = require("../../../infra/certops-adcs/store-collector-review.cjs");
+const { setTimeout: delay } = require("node:timers/promises");
+const { verifyCalibrationCollectorSubmission } = require("../../../infra/certops-adcs/store-collector-review.cjs");
 const { verifyCollectorCalibration } = require("../../../infra/certops-adcs/store-collector-native-review.cjs");
 const { readSignedReview } = require("../../../infra/certops-adcs/store-native-proof-review.cjs");
+const { checkpointHost } = require("../../../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 const { buildEnrollmentContainerName } = require("../../../packages/agent/src/windows-cert-store");
 const { readEnrollmentJournal } = require("../../../packages/agent/src/issuers/adcs-enrollment-journal");
 const { extractSpkiFromCsr, pemToDer } = require("../../../packages/agent/src/issuers/der-extensions");
@@ -13,6 +15,7 @@ const { observeStoreControlledCaAction, openRetainedStoreCaRecoveryProof } = req
 
 const OPERATION = "adcs-installation-proof";
 const SCHEMA = "certops-adcs-proof-only-observation-v1";
+const RETAINED_SOURCES = Object.freeze(["ca", "cng", "etw", "security", "store", "transport"]);
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -203,10 +206,95 @@ function readObservation(envelope, publicKey, phase, binding) {
   return observed;
 }
 
+async function verifyCommittedProofClaim(pool, { workspaceId, expectedIdentity }, job) {
+  const { enrollmentId, agentId, originalClaimId, snapshotSha256 } = expectedIdentity;
+  assert.equal(job.workspaceId, workspaceId);
+  assert.equal(job.action, OPERATION);
+  assert.equal(job.mode, "real");
+  assert.match(job.jobId, UUID);
+  assert.notEqual(job.jobId, expectedIdentity.originalJobId);
+  assert.match(job.claimId, UUID);
+  assert.notEqual(job.claimId, originalClaimId);
+  assert.equal(job.attemptId, job.claimId);
+  assert.equal(job.attemptCount, 1);
+  assert.equal(job.enrollment?.enrollmentId, enrollmentId);
+  assert.equal(job.enrollment.snapshotSha256, snapshotSha256);
+  assert.deepEqual(job.adcsProof, expectedIdentity);
+
+  // A separate read must see the committed claim while the signed response
+  // is still held. The agent has not opened or renewed this lease yet.
+  const { rows } = await pool.query({
+    text: `SELECT j.claim_id, j.attempt_count, j.lease_expires_at, a.agent_id
+       FROM certificate_jobs j
+       JOIN certops_agents a ON a.workspace_id=j.workspace_id AND a.id=j.claimed_by_agent_id
+      WHERE j.workspace_id=$1 AND j.enrollment_id=$2 AND j.id=$3
+        AND j.assigned_agent_id=$4 AND j.claimed_by_agent_id=$4
+        AND j.operation='adcs-installation-proof' AND j.executor_kind='agent'
+        AND j.status='claimed' AND j.mode='real' AND j.lease_expires_at>statement_timestamp()`,
+    values: [workspaceId, enrollmentId, job.jobId, agentId],
+    query_timeout: 5_000,
+  });
+  assert.equal(rows.length, 1, "The owned proof claim is not committed and live");
+  const claim = rows[0];
+  assert.equal(claim.claim_id, job.claimId);
+  assert.equal(claim.attempt_count, job.attemptCount);
+  assert.equal(claim.agent_id, job.agentId);
+  assert.equal(new Date(time(claim.lease_expires_at)).toISOString(), job.leaseExpiresAt);
+}
+
+function openProofCheckpoint({ readOnlyPool, binding, expiresAt }) {
+  const { workspaceId, expectedIdentity } = binding;
+  const { agentId, enrollmentId, receiptId, originalJobId, originalClaimId } = expectedIdentity;
+  const { createAdcsStoreResultCheckpoint } = require("../../helpers/adcs-store-result-checkpoint");
+  return createAdcsStoreResultCheckpoint({ readOnlyPool, fixture: {
+    workspaceId, agentId, enrollmentId, proofOnly: { receiptId, originalJobId, originalClaimId, expiresAt },
+  } });
+}
+
+async function loseCommittedProofAcknowledgement({ resultGateway, readOnlyPool, binding, proofJobId, expiresAt, signal }) {
+  signal?.throwIfAborted();
+  assert.match(proofJobId, UUID);
+  const held = resultGateway.postCommitResponse();
+  assert.equal(held?.jobId, proofJobId);
+  assert.equal(held.upstreamStatus, 200);
+  assert.match(held.resultSha256, SHA256);
+  const checkpoint = openProofCheckpoint({ readOnlyPool, binding, expiresAt });
+  const committed = await checkpoint.readOriginalCommit(held);
+  signal?.throwIfAborted();
+  assert.ok(committed, "No committed evidence and result pair for the held proof acknowledgement");
+  resultGateway.losePostCommitAcknowledgement(held);
+  return committed;
+}
+
+async function verifyProtectedProofReplay({ resultGateway, readOnlyPool, binding, proofJobId, expiresAt, signal }) {
+  const remaining = time(expiresAt) - Date.now();
+  assert.ok(remaining > 0 && remaining <= 8 * 60 * 60 * 1000, "A live protected proof-only lease is required");
+  const deadline = AbortSignal.timeout(remaining);
+  const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  async function waitForReadback(read) {
+    for (;;) {
+      active.throwIfAborted();
+      const { gatewayHealthy, mismatchedResults } = resultGateway.observation();
+      assert.ok(gatewayHealthy && mismatchedResults === 0, "Original proof gateway failed or saw a different result");
+      const readback = await read();
+      active.throwIfAborted();
+      if (readback) return readback;
+      await delay(50, undefined, { signal: active });
+    }
+  }
+  const held = await waitForReadback(() => resultGateway.postCommitResponse());
+  const original = await loseCommittedProofAcknowledgement({ resultGateway, readOnlyPool, binding, proofJobId, expiresAt, signal: active });
+  active.throwIfAborted();
+  resultGateway.restoreDelivery();
+  const checkpoint = openProofCheckpoint({ readOnlyPool, binding, expiresAt });
+  const replay = await waitForReadback(() => checkpoint.readProofReplay(original));
+  return Object.freeze({ ...replay, originalResultBodySha256: held.resultSha256 });
+}
+
 function verifyReplayObservation({ ready, completed, proofJobId, state, expected, leaseExpiresAt }) {
   assert.equal(completed.observationRunId, ready.observationRunId);
   assert.equal(completed.continuous, true, "Protected native observation had a gap");
-  const readbacks = ["ca", "cng", "etw", "security", "store", "transport"].map(name => completed.readbackSha256?.[name]);
+  const readbacks = RETAINED_SOURCES.map(name => completed.readbackSha256?.[name]);
   for (const digest of readbacks) assert.match(digest, SHA256);
   assert.equal(new Set(readbacks).size, readbacks.length, "Each source requires its own independent persisted readback");
   for (const effect of ["caSubmissions", "caRetrievals", "keyCreations", "certificateAccepts", "storeMutations", "bindingMutations"]) {
@@ -267,6 +355,53 @@ function requestProof(fixture, owned) {
     "POST", { orphanedJobId: owned.originalJobId, reason: "Verify the uncertain machine Store installation" });
 }
 
+// Reopen the original receipts through the existing native custody channel.
+// The original witness owns the session and supplies the retained handles.
+function openProtectedProofReplay({ resultGateway, readOnlyPool, nativeRetention, withOriginalObserver, signal }) {
+  assert.equal(typeof withOriginalObserver, "function", "An independent installed-agent witness is required");
+  assert.equal(typeof nativeRetention?.readBack, "function", "Original protected native custody is required");
+  assert.ok(signal instanceof AbortSignal);
+
+  async function readOriginal(receiptId, maxBytes) {
+    assert.match(receiptId, SHA256);
+    signal.throwIfAborted();
+    const { bytes } = await nativeRetention.readBack({
+      receiptId, nonce: randomBytes(32).toString("hex"), maxBytes, signal,
+    });
+    signal.throwIfAborted();
+    assert.ok(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= maxBytes);
+    return bytes;
+  }
+
+  async function reopen(receiptId) {
+    const bytes = await readOriginal(receiptId, 12 * 1024);
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  }
+
+  return (binding, perform) => withOriginalObserver(binding, async ({ armedReceiptId, waitForCompleteReceipt }) => {
+    assert.equal(typeof waitForCompleteReceipt, "function", "Original native completion handle is required");
+    const readyEnvelope = await reopen(armedReceiptId);
+    return perform({
+      readyEnvelope, resultGateway, readOnlyPool, signal,
+      async waitForSignedReplay(proofJobId, replay) {
+        signal.throwIfAborted();
+        assert.equal(replay.jobId, proofJobId);
+        const { envelopeReceiptId, sourceReceiptIds } = await waitForCompleteReceipt(proofJobId, replay);
+        assert.deepEqual(Object.keys(sourceReceiptIds).sort(), RETAINED_SOURCES);
+        const handles = [armedReceiptId, envelopeReceiptId, ...Object.values(sourceReceiptIds)];
+        for (const handle of handles) assert.match(handle, SHA256);
+        assert.equal(new Set(handles).size, handles.length, "Original proof-only custody handles must be distinct");
+        const envelope = await reopen(envelopeReceiptId);
+        const readbackSha256 = {};
+        for (const source of RETAINED_SOURCES) {
+          readbackSha256[source] = hash(await readOriginal(sourceReceiptIds[source], 400 * 1024));
+        }
+        return { envelope, readbackSha256 };
+      },
+    });
+  });
+}
+
 // Entry for the protected runner. The caller owns the installed service,
 // obtains admission for its signed proof-capable package and the collector,
 // and wraps the callback in the reviewed observation and ACK-loss adapter.
@@ -281,7 +416,7 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
   for (const field of ["enrollmentId", "originalJobId", "originalClaimId"]) assert.notEqual(owned[field], missingIdentity[field]);
   assert.equal(typeof withProtectedReplay, "function", "Protected installed-agent observation and ACK-loss adapter required");
   assert.match(campaign.candidateArchiveSha256, SHA256);
-  const collector = verifyCollectorSubmission({ ...campaign.submission, prepared: campaign.prepared, publicKey: campaign.collectorPublicKey });
+  const collector = verifyCalibrationCollectorSubmission({ ...campaign.submission, prepared: campaign.prepared, publicKey: campaign.collectorPublicKey });
   const calibration = verifyCollectorCalibration({ envelope: campaign.calibration, submission: campaign.submission, collector,
     collectorPublicKey: campaign.collectorPublicKey, nativePublicKey: campaign.nativePublicKey,
     workflowCommit: campaign.workflowCommit, expiresAt: campaign.prepared.expiresAt });
@@ -302,7 +437,10 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
     caExpected = verifyControlledProofCaIdentity(readEnrollmentJournal(controlledCa.configDir, owned.enrollmentId),
       before.original, expected, caCampaign.subject);
   }
+  assert.match(campaign.prepared.memberVmId, UUID);
+  assert.match(campaign.installedMediaReceiptSha256, SHA256);
   const binding = Object.freeze({ workspaceId: fixture.workspaceId, expectedIdentity: expected, calibrationSha256: calibration.sha256,
+    memberVmId: campaign.prepared.memberVmId, installedMediaReceiptSha256: campaign.installedMediaReceiptSha256,
     collectorSha256: collector.binarySha256, candidateArchiveSha256: campaign.candidateArchiveSha256,
     ...(caCampaign && { controlledCaManifestSha256: caCampaign.manifestSha256 }),
     challenge: randomBytes(16).toString("hex") });
@@ -310,18 +448,29 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
   async function performProofOnly({ signal } = {}) {
     let entered = false, result;
     signal?.throwIfAborted();
-    await withProtectedReplay(binding, async ({ readyEnvelope, waitForSignedReplay }) => {
+    await withProtectedReplay(binding, async ({ readyEnvelope, resultGateway, readOnlyPool, waitForSignedReplay,
+      signal: nativeSignal }) => {
       assert.equal(entered, false, "The protected adapter attempted to replay the campaign entry point");
       entered = true;
+      assert.equal(typeof resultGateway?.selectPostCommitJob, "function", "Owned proof claim gateway is required before dispatch");
+      assert.ok(readOnlyPool !== fixture.pool && typeof readOnlyPool?.query === "function",
+        "Independent proof replay readback is required before dispatch");
       assert.equal(typeof waitForSignedReplay, "function", "Signed proof replay readback is required before dispatch");
+      assert.ok(nativeSignal instanceof AbortSignal, "Original proof observation lifetime is required");
+      const live = signal ? AbortSignal.any([signal, nativeSignal]) : nativeSignal;
       const ready = readObservation(readyEnvelope, campaign.nativePublicKey, "armed", binding);
       assert.equal(ready.principalSid, "S-1-5-18");
       assert.equal(ready.installedFilesMatchArchive, true);
       assert.equal(ready.protectedInstallation, true);
       assert.equal(ready.proofOnlyCapability, true);
+      const host = checkpointHost(ready.host);
+      const worker = checkpointHost(ready.worker);
+      assert.notEqual(host.pid, worker.pid, "The original Windows host and worker must be distinct");
       assert.ok(calibration.reviewed <= time(ready.armedAt) && time(ready.armedAt) <= Date.now() &&
         Date.now() < time(calibration.expiresAt), "A fresh observation must be armed before invoking the proof API");
-      signal?.throwIfAborted();
+      const { rows } = await readOnlyPool.query({ text: "SHOW transaction_read_only", query_timeout: 5_000 });
+      assert.deepEqual(rows, [{ transaction_read_only: "on" }], "The proof replay reader is not read-only");
+      live.throwIfAborted();
       const queued = await requestProof(fixture, owned);
       assert.equal(queued.status, 201);
       assert.equal(queued.body.state, "queued");
@@ -330,14 +479,27 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
       const proofJobId = queued.body.job.id;
       assert.match(proofJobId, UUID);
       assert.notEqual(proofJobId, owned.originalJobId);
-      signal?.throwIfAborted();
+      resultGateway.selectPostCommitJob(proofJobId, async job => {
+        live.throwIfAborted();
+        await verifyCommittedProofClaim(readOnlyPool, binding, job);
+        live.throwIfAborted();
+      });
+      live.throwIfAborted();
       const joined = await requestProof(fixture, owned);
       assert.equal(joined.status, 200);
       assert.ok(["queued", "completed"].includes(joined.body.state));
       assert.equal(joined.body.job.id, proofJobId);
-      const completedEnvelope = await waitForSignedReplay(proofJobId);
+      const replay = await verifyProtectedProofReplay({ resultGateway, readOnlyPool, binding, proofJobId,
+        expiresAt: calibration.expiresAt, signal: live });
+      const { envelope: completedEnvelope, readbackSha256 } = await waitForSignedReplay(proofJobId, replay);
       const completed = readObservation(completedEnvelope, campaign.nativePublicKey, "complete", binding);
-      signal?.throwIfAborted();
+      assert.deepEqual(checkpointHost(completed.host), host, "Native replay changed the original SCM host identity");
+      assert.deepEqual(checkpointHost(completed.worker), worker, "Native replay changed the original worker identity");
+      assert.deepEqual(completed.readbackSha256, readbackSha256, "Native proof-only source bytes differ from the signed readbacks");
+      assert.equal(completed.wire?.claimId, replay.claimId, "Native replay identifies another committed claim");
+      assert.equal(completed.transport?.committed?.attemptIdentitySha256, replay.attemptSha256,
+        "Native replay identifies another committed attempt");
+      live.throwIfAborted();
       const terminal = await requestProof(fixture, owned);
       assert.equal(terminal.status, 200);
       assert.equal(terminal.body.state, "completed");
@@ -386,6 +548,7 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
 }
 
 module.exports = {
+  openProtectedProofReplay, verifyProtectedProofReplay, verifyCommittedProofClaim, loseCommittedProofAcknowledgement,
   qualifyAdcsStoreProofOnly, verifyOriginalReceipt, verifyReplayObservation,
   readControlledProofCaManifest, verifyControlledProofCaIdentity,
 };

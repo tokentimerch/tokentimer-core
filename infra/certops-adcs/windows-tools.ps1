@@ -7,6 +7,7 @@ param([Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$Candidat
   [Parameter(Mandatory)][string]$ApiPublicPemBase64,
   [ValidateSet('2019','2022','2025')][string]$WindowsVersion = '2022',
   [ValidateSet('0','1')][string]$BundledWindowsRuntime = '0',
+  [ValidateSet('0','1')][string]$SignedIisRuntimeOnly = '0',
   [ValidateNotNullOrEmpty()][string]$QualificationRoot = 'C:\ttqualification')
 $ErrorActionPreference = 'Stop'
 # Keep transfer progress local to this noninteractive bootstrap.
@@ -18,18 +19,29 @@ Import-Module ([IO.Path]::Combine($PSHOME,'Modules','Microsoft.PowerShell.Utilit
 $toolsStage='membership'
 try{
 if ((Get-CimInstance Win32_ComputerSystem).Domain -ne 'lab.certops.test') { throw 'Tool bootstrap requires isolated qualification domain member' }
+if ($SignedIisRuntimeOnly -ceq '1' -and ($BundledWindowsRuntime -cne '0' -or $QualificationRoot -cne 'C:\ttqualification' -or
+    !(Get-WindowsFeature Web-Server).Installed -or (Get-Service TokenTimerAgent -ErrorAction SilentlyContinue) -or
+    [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -cne 'S-1-5-18')) {
+  throw 'The original pre-install IIS member is required for the signed-acceptance runtime'
+}
 $toolsStage='workspace'
 $root=$QualificationRoot
 if (Test-Path $root) { throw 'Refusing existing qualification workspace' }
 New-Item -ItemType Directory -Path "$root\tools" -Force | Out-Null
 # Enumerate REST arrays before filtering; Windows PowerShell otherwise pipes the whole array.
 $toolsStage='node-metadata'
-$nodeRelease=(Invoke-RestMethod -UseBasicParsing -TimeoutSec 60 'https://nodejs.org/dist/index.json') | Where-Object { $_.version -match '^v24\.' -and $_.files -contains 'win-x64-zip' } | Select-Object -First 1
+if ($SignedIisRuntimeOnly -ceq '1') { $nodeRelease=[pscustomobject]@{version='v24.22.3'} }
+else {
+  $nodeRelease=(Invoke-RestMethod -UseBasicParsing -TimeoutSec 60 'https://nodejs.org/dist/index.json') | Where-Object { $_.version -match '^v24\.' -and $_.files -contains 'win-x64-zip' } | Select-Object -First 1
+}
 if (-not $nodeRelease) { throw 'Supported Node 24 Windows archive unavailable' }
 $nodeName="node-$($nodeRelease.version)-win-x64.zip"
 $toolsStage='node-checksum-metadata'
-$sums=Invoke-RestMethod -UseBasicParsing -TimeoutSec 60 "https://nodejs.org/dist/$($nodeRelease.version)/SHASUMS256.txt"
-$nodeHash=[regex]::Match($sums,"(?m)^([a-f0-9]{64})\s+$([regex]::Escape($nodeName))\r?$").Groups[1].Value
+if ($SignedIisRuntimeOnly -ceq '1') { $nodeHash='e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f' }
+else {
+  $sums=Invoke-RestMethod -UseBasicParsing -TimeoutSec 60 "https://nodejs.org/dist/$($nodeRelease.version)/SHASUMS256.txt"
+  $nodeHash=[regex]::Match($sums,"(?m)^([a-f0-9]{64})\s+$([regex]::Escape($nodeName))\r?$").Groups[1].Value
+}
 if (-not $nodeHash) { throw 'Node archive checksum unavailable' }
 $toolsStage='node-download'
 Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 "https://nodejs.org/dist/$($nodeRelease.version)/$nodeName" -OutFile "$root\tools\node.zip"
@@ -38,6 +50,9 @@ if ((Get-FileHash "$root\tools\node.zip" -Algorithm SHA256).Hash.ToLowerInvarian
 $toolsStage='node-extract'
 Expand-Archive "$root\tools\node.zip" "$root\tools"
 $nodeDirectory="$root\tools\node-$($nodeRelease.version)-win-x64"
+if ($SignedIisRuntimeOnly -ceq '1' -and (Get-FileHash -LiteralPath "$nodeDirectory\node.exe").Hash.ToLowerInvariant() -cne
+    '86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6') { throw 'Pinned IIS Node image differs' }
+if ($SignedIisRuntimeOnly -cne '1') {
 $toolsStage='go-metadata'
 $goRelease=(Invoke-RestMethod -UseBasicParsing -TimeoutSec 60 'https://go.dev/dl/?mode=json') | Where-Object stable | Select-Object -First 1
 $goFile=$goRelease.files | Where-Object { $_.os -eq 'windows' -and $_.arch -eq 'amd64' -and $_.kind -eq 'archive' } | Select-Object -First 1
@@ -48,9 +63,11 @@ $toolsStage='go-verify'
 if ((Get-FileHash "$root\tools\go.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $goFile.sha256) { throw 'Go checksum mismatch' }
 $toolsStage='go-extract'
 Expand-Archive "$root\tools\go.zip" "$root\tools"
+}
 $env:PATH="$nodeDirectory;$root\tools\go\bin;$root\tools\pnpm;$env:PATH"
 $toolsStage='pnpm-install'
-& "$nodeDirectory\npm.cmd" install --global pnpm@11.13.0 --prefix "$root\tools\pnpm" | Out-Null
+$pnpmPackage=if($SignedIisRuntimeOnly -ceq '1'){'pnpm@11.28.8'}else{'pnpm@11.13.0'}
+& "$nodeDirectory\npm.cmd" install --global $pnpmPackage --prefix "$root\tools\pnpm" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Pinned pnpm installation failed' }
 $toolsStage='source-download'
 Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 "https://github.com/tokentimerch/tokentimer-core/archive/$CandidateSha.zip" -OutFile "$root\candidate.zip"
@@ -65,6 +82,16 @@ Set-Location $source
 $toolsStage='dependencies'
 & "$root\tools\pnpm\pnpm.cmd" install --frozen-lockfile --filter '@tokentimer/api...' --filter '@tokentimer/agent...' --filter '@tokentimer/worker...' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Locked candidate dependencies failed to install' }
+if ($SignedIisRuntimeOnly -ceq '1') {
+  $toolsStage='api-trust'
+  [IO.File]::WriteAllBytes("$root\api-public.pem",[Convert]::FromBase64String($ApiPublicPemBase64))
+  $toolsStage='runtime-receipt'
+  @{candidateSha=$CandidateSha;source=$source;windowsVersion=$WindowsVersion;node="$nodeDirectory\node.exe";
+    nodeVersion=$nodeRelease.version;nodeArchiveSha256=$nodeHash;sourceArchiveSha256=(Get-FileHash "$root\candidate.zip" -Algorithm SHA256).Hash.ToLowerInvariant();
+    path=$env:PATH;buildMode='signed-iis-harness-only'} | ConvertTo-Json | Set-Content "$root\runtime.json"
+  Write-Output 'CERTOPS_STAGE=isolated-candidate-windows-tools-built'
+  return
+}
 $toolsStage='service-host'
 & "$nodeDirectory\node.exe" packages/agent/scripts/build-windows-service-host.js | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Native Windows service host build failed' }

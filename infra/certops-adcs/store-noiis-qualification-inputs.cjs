@@ -255,7 +255,7 @@ function verifyReceipts(registration, readiness, context, now) {
     registrationDigest,
     preparationDigest: hash(readiness.get("store-noiis-infrastructure.json")),
     expiresAt: registered.expiresAt,
-    ...(calibrationLease && { leaseCreatedAt: registered.createdAt }),
+    ...((calibrationLease || pin?.acmeMeasurement) && { leaseCreatedAt: registered.createdAt }),
     prepareRunId: context.runId,
     prepareAttempt: context.attempt,
     prepareWorkflowSha: context.prepareSha,
@@ -419,7 +419,8 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "stan
       collectorPublicKey, nativePublicKey, workflowCommit: context.workflowSha, expiresAt: prepared.expiresAt });
     if (trials === undefined) return { ...prepared, collectorVerification: "calibration" };
 
-    verifyCollectorTrialReview({ envelope: trials, calibration: verifiedCalibration, nativePublicKey });
+    verifyCollectorTrialReview({ envelope: trials, calibration: verifiedCalibration, prepared,
+      collectorSha256: collector.binarySha256, nativePublicKey });
     return { ...prepared, collectorVerification: "trials" };
   }
   return workflow === RECEIVER_WORKFLOW

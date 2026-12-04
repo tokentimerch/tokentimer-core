@@ -40,6 +40,15 @@ const READ_PROOF_COMMIT = `${READ_COMMITTED_PAIR}
   )
   LIMIT 2`;
 
+const READ_PROOF_REPLAY = `
+  WITH committed AS (${READ_PROOF_COMMIT})
+  SELECT a.id::text, a.metadata, committed.completed_at, committed.attempt_sha256
+  FROM audit_events a CROSS JOIN committed
+  WHERE a.workspace_id = $1 AND a.action = $7 AND a.target_type = 'certificate_job'
+    AND a.metadata->>'jobId' = $4::text
+  ORDER BY a.id
+  LIMIT 5`;
+
 // Inject into the disposable controller's test router. The normal router and
 // result service still handle authentication, validation and persistence.
 function createAdcsStoreResultCheckpoint({
@@ -59,46 +68,105 @@ function createAdcsStoreResultCheckpoint({
   assert.equal(typeof ingestResult, "function");
   let observation = null;
 
+  async function readOriginalCommit({ jobId: reportedJobId, claimId: reportedClaimId, outboxPassId, completedAt }) {
+    if ((proofOnly
+      ? Date.now() >= deadline || !UUID.test(reportedJobId ?? "") || !UUID.test(reportedClaimId ?? "")
+      : reportedJobId !== jobId || reportedClaimId !== claimId) || !readOutboxPassId(outboxPassId)) {
+      return null;
+    }
+    const completed = Date.parse(completedAt);
+    if (!Number.isFinite(completed)) return null;
+
+    // The original evidence and result must be visible together to a
+    // reader independent of the transaction that acknowledged the result.
+    let rows;
+    try {
+      ({ rows } = await readOnlyPool.query({
+        text: proofOnly ? READ_PROOF_COMMIT : READ_COMMIT,
+        values: [workspaceId, agentId, enrollmentId, reportedJobId, reportedClaimId, outboxPassId, ACTION,
+          ...(proofOnly ? ownedIds : [])],
+        query_timeout: 5_000,
+      }));
+    } catch {
+      return null;
+    }
+    if ((proofOnly && Date.now() >= deadline) || !Array.isArray(rows) || rows.length !== 1 ||
+        !SHA256.test(rows[0]?.attempt_sha256 ?? "") || !rows[0]?.completed_at ||
+        new Date(rows[0].completed_at).getTime() !== completed) {
+      return null;
+    }
+    return Object.freeze({
+      completedAt,
+      outboxPassId,
+      attemptSha256: rows[0].attempt_sha256,
+      ...(proofOnly && { jobId: reportedJobId, claimId: reportedClaimId }),
+    });
+  }
+
+  async function readProofReplay(original) {
+    assert.ok(proofOnly && Date.now() < deadline, "A live protected proof-only lease is required");
+    const { jobId, claimId, outboxPassId, completedAt, attemptSha256 } = original;
+    assert.match(jobId, UUID);
+    assert.match(claimId, UUID);
+    assert.ok(readOutboxPassId(outboxPassId));
+    assert.match(attemptSha256, SHA256);
+    const completed = Date.parse(completedAt);
+    assert.ok(Number.isFinite(completed));
+    const { rows } = await readOnlyPool.query({
+      text: READ_PROOF_REPLAY,
+      values: [workspaceId, agentId, enrollmentId, jobId, claimId, outboxPassId, ACTION, ...ownedIds],
+      query_timeout: 5_000,
+    });
+    assert.ok(Date.now() < deadline, "Proof replay readback exceeded its original lease");
+    assert.ok(rows.length >= 2 && rows.length <= 4, "Original proof receipts are missing or ambiguous");
+
+    for (const [index, row] of rows.entries()) {
+      const { metadata } = row;
+      const duplicate = index >= 2;
+      assert.match(row.id, /^[1-9][0-9]*$/);
+      assert.equal(new Date(row.completed_at).getTime(), completed);
+      assert.equal(row.attempt_sha256, attemptSha256);
+      assert.equal(metadata.version, 1);
+      assert.equal(metadata.jobId, jobId);
+      assert.equal(metadata.attemptSha256, attemptSha256);
+      assert.equal(metadata.kind, index % 2 === 0 ? "evidence" : "result");
+      assert.equal(metadata.duplicate, duplicate);
+      assert.match(metadata.payloadSha256, SHA256);
+      if (duplicate) {
+        const prior = rows[index - 2];
+        assert.equal(metadata.samePayload, true);
+        assert.equal(metadata.originalAuditId, prior.id, "Replay refers to a different original audit row");
+        assert.equal(metadata.payloadSha256, prior.metadata.payloadSha256, "Replay payload differs from its original");
+        assert.ok(readOutboxPassId(metadata.passId) && metadata.passId !== outboxPassId, "A distinct replay pass is required");
+        assert.equal(metadata.passId, rows[2].metadata.passId, "Evidence and result belong to different replay passes");
+      } else {
+        assert.equal(metadata.passId, outboxPassId);
+      }
+    }
+    if (rows.length !== 4) return null;
+    return Object.freeze({
+      jobId, claimId, attemptSha256, completedAt, outboxPassId, replayPassId: rows[2].metadata.passId,
+      evidencePayloadSha256: rows[0].metadata.payloadSha256, resultPayloadSha256: rows[1].metadata.payloadSha256,
+    });
+  }
+
   return {
+    readOriginalCommit,
+    readProofReplay,
     async ingestResult(input) {
       const result = await ingestResult(input);
       const reportedJobId = input.body?.jobId;
       const reportedClaimId = input.body?.claimId;
       if (observation || input.agent?.workspaceId !== workspaceId || input.agent?.id !== agentId ||
-          (proofOnly
-            ? Date.now() >= deadline || !UUID.test(reportedJobId ?? "") || !UUID.test(reportedClaimId ?? "")
-            : reportedJobId !== jobId || reportedClaimId !== claimId) ||
           result?.ok !== true || result.jobId !== reportedJobId || result.status !== "succeeded" ||
-          result.duplicate !== undefined || !readOutboxPassId(input.outboxPassId)) {
+          result.duplicate !== undefined) {
         return result;
       }
-      const completedAt = Date.parse(result.completedAt);
-      if (!Number.isFinite(completedAt)) return result;
-
-      // Persistence returns after commit. Require independent readback of the
-      // original evidence and result for this exact owned attempt and pass.
-      let rows;
-      try {
-        ({ rows } = await readOnlyPool.query({
-          text: proofOnly ? READ_PROOF_COMMIT : READ_COMMIT,
-          values: [workspaceId, agentId, enrollmentId, reportedJobId, reportedClaimId, input.outboxPassId, ACTION,
-            ...(proofOnly ? ownedIds : [])],
-          query_timeout: 5_000,
-        }));
-      } catch {
-        return result;
-      }
-      if (observation || (proofOnly && Date.now() >= deadline) || !Array.isArray(rows) || rows.length !== 1 ||
-          !SHA256.test(rows[0]?.attempt_sha256 ?? "") || !rows[0]?.completed_at ||
-          new Date(rows[0].completed_at).getTime() !== completedAt) {
-        return result;
-      }
-      observation = Object.freeze({
-        completedAt: result.completedAt,
-        outboxPassId: input.outboxPassId,
-        attemptSha256: rows[0].attempt_sha256,
-        ...(proofOnly && { jobId: reportedJobId, claimId: reportedClaimId }),
+      const readback = await readOriginalCommit({
+        jobId: reportedJobId, claimId: reportedClaimId, outboxPassId: input.outboxPassId, completedAt: result.completedAt,
       });
+      if (observation || !readback) return result;
+      observation = readback;
       // The stock error handler emits a transient error for the one armed
       // result. The normal transaction and both receipts already committed.
       throw new Error("AD CS Store qualification result acknowledgement unavailable");

@@ -2,8 +2,11 @@
 
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
+const { createHash, generateKeyPairSync, sign } = require("node:crypto");
+const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const path = require("node:path");
+const { PassThrough } = require("node:stream");
 const { test } = require("node:test");
 const { createStoreCaProductExportCommand, openStoreCaProductExportCapture } =
   require("../infra/certops-adcs/store-controlled-ca-recovery-port.cjs");
@@ -80,12 +83,78 @@ test("a changed block, duplicate phase and oversized export cannot reach the ret
   await assert.rejects(oversized.capture(before, { signal: oversized.signal }), /could not be transferred/);
 });
 
-test("the review-only JEA adapter constructs only the fixed product command and leaves the N0 endpoint unchanged", {
+test("the member uses one restricted session for original CA audit and the approved product export", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const now = Date.now();
+  const scope = { ...binding, expiresUnixMs: now + 30000 };
+  const productCampaign = { ...campaign, notBeforeUnixMs: now - 10000, expiresUnixMs: scope.expiresUnixMs };
+  const signal = new AbortController().signal;
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pem = publicKey.export({ type: "spki", format: "pem" });
+  const signerSpkiSha256 = createHash("sha256").update(publicKey.export({ type: "spki", format: "der" })).digest("hex");
+  const baselineSha256 = "5".repeat(64);
+  const auditBinding = { lifetimeId, pid: 12, creationFileTime: "134000000000000000", logCreationUtcTicks: "1",
+    fileIdentitySha256: "6".repeat(64) };
+  const exportBytes = Buffer.alloc(48 * 1024, 5);
+  const trace = [];
+  const exportCommand = createStoreCaProductExportCommand({ binding: scope, campaign: productCampaign, lifetimeId, signal,
+    async captureOriginal({ phase }) { trace.push(phase); return { bytes: exportBytes, envelope }; } });
+  const child = new EventEmitter();
+  Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+  child.stdin.on("finish", () => child.emit("close", 0));
+  child.stdin.on("data", data => {
+    const frame = data.toString("utf8").slice(0, -1);
+    const request = JSON.parse(frame);
+    if (request.scope) return child.stdout.write(exportCommand(frame) + "\r\n");
+    trace.push("audit");
+    const bytes = Buffer.from(JSON.stringify({ scope: "native-ca-audit-cut-response-v1", nativeAdmission: false, lifetimeId,
+      nonce: request.challenge, sequence: request.sequence, originalPid: auditBinding.pid,
+      originalCreationFileTime: auditBinding.creationFileTime, logCreationUtcTicks: auditBinding.logCreationUtcTicks,
+      fileIdentitySha256: auditBinding.fileIdentitySha256 }));
+    const receipt = Buffer.from(JSON.stringify({ schema: "certops-adcs-store-source-cut-v1", ...request,
+      evidenceSha256: createHash("sha256").update(bytes).digest("hex"), lostRecords: 0 }));
+    const review = { receiptBase64: receipt.toString("base64"),
+      signatureBase64: sign(null, receipt, privateKey).toString("base64") };
+    child.stdout.write(JSON.stringify({ type: "cut", challenge: request.challenge,
+      evidenceBase64: bytes.toString("base64"), review }) + "\r\n");
+  });
+  const spawn = t.mock.method(require("node:child_process"), "spawn", (_command, args) => {
+    assert.match(args[3], /store-calibration-ca-winrm-restricted\.ps1$/);
+    assert.deepEqual(args.slice(-2), ["-ProductManifestSha256", productCampaign.manifestSha256]);
+    setImmediate(() => child.stdout.write(JSON.stringify({ type: "ready", lifetimeId, baselineSha256, signerSpkiSha256 }) + "\r\n"));
+    return child;
+  });
+  const { openStoreCalibrationCaWinRmReader } = require("../infra/certops-adcs/store-calibration-ca-winrm.cjs");
+  const options = { binding: scope, signal, lifetimeId, baselineSha256, publicKey: pem, auditBinding,
+    caVmId: productCampaign.caVmId, caEntrySha256: "3".repeat(64), productCampaign, transport: "kerberos-member" };
+  await assert.rejects(openStoreCalibrationCaWinRmReader({ ...options, transport: "credential" }), /restricted Kerberos/);
+  await assert.rejects(openStoreCalibrationCaWinRmReader({ ...options,
+    caVmId: "12345678-0000-2222-4444-000000000002" }), /product VM differs/);
+  await assert.rejects(openStoreCalibrationCaWinRmReader({ ...options,
+    productCampaign: { ...productCampaign, expiresUnixMs: scope.expiresUnixMs + 10 } }), /product lease differs/);
+  assert.equal(spawn.mock.callCount(), 0);
+  const reader = await openStoreCalibrationCaWinRmReader(options);
+  t.after(() => reader.release());
+  const request = { source: "ca", binding: scope, lifetimeId, challenge: "4".repeat(64), sequence: 1 };
+  const cut = await reader.read(request, { signal });
+  assert.equal(reader.verifyEvidence(cut.bytes, request, { signal }), true);
+  for (const [phase, nonce] of [["before", "7"], ["after", "8"]]) {
+    const capture = await reader.captureOriginal({ phase, challenge: nonce.repeat(64), issuedUnixMs: Date.now() }, { signal });
+    assert.deepEqual(capture, { bytes: exportBytes, envelope });
+  }
+  assert.equal(spawn.mock.callCount(), 1);
+  assert.deepEqual(trace, ["audit", "before", "after"]);
+});
+
+test("the JEA adapter uses only the fixed product command after the product manifest is selected", {
   skip: process.platform !== "win32",
 }, () => {
   const root = path.join(__dirname, "..", "infra", "certops-adcs");
   const stock = fs.readFileSync(path.join(root, "store-calibration-ca-winrm-restricted.ps1"), "utf8");
   assert.doesNotMatch(stock, /Read-StoreCaRecoveryExport|product-export-port/);
+  assert.match(stock, /if \(\$ProductManifestSha256 -and \$request\.StartsWith/);
+  assert.match(stock, /Invoke-StoreCaRecoveryExportFrame -OriginalSession \$session -Binding \$binding/);
   const client = fs.readFileSync(path.join(root, "store-controlled-ca-recovery-restricted-commands.ps1"), "utf8");
   assert.match(client, /\$pipeline\.Runspace = \$OriginalSession\.Runspace/);
   assert.doesNotMatch(client, /New-PSSession\b/);

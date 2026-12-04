@@ -8,6 +8,8 @@ const test = require("node:test");
 const { verifySignedIisBlobRegistration, prepareSignedIisRecipientBinding, verifySignedIisRecipientReadback } =
   require("./signed-iis-private-binding.cjs");
 const { planSignedIisBlobReceiver } = require("./plan-signed-iis-blob-receiver.cjs");
+const { planSignedIisMemberReader } = require("./plan-signed-iis-member-reader.cjs");
+const { joinSignedIisIntake } = require("./prepare-signed-iis-intake.cjs");
 const { readSignedIisPrivateBlobEndpoint, planSignedIisPrivateSend } = require("./plan-signed-iis-private-send.cjs");
 const { executeSignedIisPrivateSend } = require("./execute-signed-iis-private-send.cjs");
 
@@ -212,6 +214,98 @@ function transportReadbacks() {
   return { registered, sealed, ciphertext, reviewedSender, senderArm: link(senderEndpointId, senderSubnetId, "sender-blob", "10.74.16.39"),
     probe, principalId, assignmentId, memberEndpoint, claimDirectory: path.join(__dirname, "fixture-sender-claim") };
 }
+
+test("IIS Reader planning is tied to the original private endpoint, member and live lease", () => {
+  const { registered, assignmentId, memberEndpoint } = transportReadbacks();
+  const reader = planSignedIisMemberReader(registered, assignmentId, hash("stock guard"), clock);
+  const plan = JSON.parse(reader.bytes);
+  assert.equal(plan.scope, "signed-iis-member-reader-plan-v1");
+  assert.equal(plan.memberEndpointSha256, memberEndpoint.sha256);
+  assert.equal(plan.fileGuardSha256, hash("stock guard"));
+  assert.equal(plan.memberVmIdSha256, JSON.parse(registered.registration.receiverBytes).memberVmIdSha256);
+  assert.equal(plan.roleId, plan.containerResourceId + "/providers/Microsoft.Authorization/roleAssignments/" + assignmentId);
+  assert.throws(() => planSignedIisMemberReader(registered, assignmentId, hash("stock guard"), Date.parse("2026-12-04T03:32:00Z")), /29 minutes/);
+  assert.throws(() => planSignedIisMemberReader({ ...registered, storage: { ...registered.storage, publicNetworkAccess: "Enabled" } },
+    assignmentId, hash("stock guard"), clock), /not private/);
+});
+
+test("IIS intake joins one exact completed PUT, closed Writer, bound Reader and eight signed files", () => {
+  const transport = transportReadbacks();
+  const { registered, memberEndpoint, assignmentId } = transport;
+  const origin = JSON.parse(registered.registration.receiverBytes);
+  const originRecord = { bytes: registered.registration.receiverBytes, sha256: registered.registration.receiverSha256 };
+  const sealed = JSON.parse(transport.sealed.bytes);
+  const readerPlan = planSignedIisMemberReader(registered, assignmentId, hash("stock guard"), clock);
+  const reader = JSON.parse(readerPlan.bytes);
+  const readerReceipt = atomic({ scope: "signed-iis-member-reader-verified-v1", planSha256: readerPlan.sha256,
+    assignmentId, roleId: reader.roleId, receiverRunId: origin.runId, expiresAt: origin.expiresAt,
+    memberVmIdSha256: origin.memberVmIdSha256, memberPrincipalSha256: hash("the original principal"), directRoleCount: 1,
+    inheritedRoleCount: 0, verifiedUtc: "2026-12-04T00:52:00.000Z" });
+  const version = "0.21.0-rc.2";
+  const stem = "tokentimer-agent-" + version + "-windows-amd64";
+  const names = [stem + ".tgz", stem + ".inventory.json", stem + ".inventory.json.p7",
+    stem + ".cdx.json", "launcher-policy.json", "tokentimer-agent-launcher.exe", "package-receipt.json", "launcher-receipt.json"];
+  const files = Object.fromEntries(names.map(name => [name, hash(name)]));
+  const sealBody = { ...JSON.parse(memberEndpoint.bytes), scope: "signed-iis-custody-seal-inputs-v1",
+    receiverRunId: origin.runId, receiverAttempt: origin.attempt, memberVmIdSha256: origin.memberVmIdSha256, version,
+    descriptorSha256: sealed.descriptorSha256, recipientSha256: sealed.recipientSha256, endpointReadbackSha256: memberEndpoint.sha256, files };
+  const sealPlan = atomic(sealBody);
+  transport.sealed = atomic({ ...sealed, sealPlanSha256: sealPlan.sha256 });
+  const sendPlan = planSignedIisPrivateSend(transport, clock);
+  const sender = JSON.parse(sendPlan.bytes);
+  const put = { scope: "signed-iis-ciphertext-create-only-v1", httpStatus: 201, sendPlanSha256: sendPlan.sha256,
+    receiverRunId: origin.runId, manifestSha256: origin.manifestSha256, blobName: sender.blobName,
+    handoffCiphertextSha256: sender.ciphertextSha256, ciphertextBytes: sender.ciphertextBytes };
+  const absence = { scope: "store-calibration-writer-absence-independent-v1", absent: true, roleId: sender.writer.roleId,
+    sendPlanSha256: sendPlan.sha256, utc: "2026-12-04T00:59:00.000Z", armCode: "RoleAssignmentNotFound" };
+  const toolkit = atomic({ scope: "signed-iis-private-intake-toolkit-v1", receiverWorkflowCommit: origin.workflowCommit,
+    guestSha256: hash("guest"), transportSha256: hash("transport"),
+    payloadSha256: hash("payload"), stageSha256: hash("stage"), zipGuardSha256: hash("zip"), fileGuardSha256: hash("guard"),
+    pwshArchiveSha256: "ce7484804c0f0ad4dda10c958e71acdaf7eebfb22505c1b480f89e0e9f1da94d",
+    pwshExeSha256: "2a6769a3330dc1084d0154bfde7d164ab750ca7f700f313f9d417c1be78b2233" });
+  const input = { originRecord, subscriptionId, descriptorSha256: sealed.descriptorSha256, recipientSha256: sealed.recipientSha256,
+    custodyReceiptSha256: origin.custodyReceiptSha256, media: { sourceCommit: origin.mediaSourceCommit,
+      custodyReceiptSha256: origin.custodyReceiptSha256, standardIisVersion: version, archiveSha256: files[stem + ".tgz"],
+      launcherSha256: files["tokentimer-agent-launcher.exe"], policySha256: files["launcher-policy.json"] },
+    sealPlan, sealed: transport.sealed, sendPlan, putReceipt: atomic(put), writerReceipt: atomic(absence), readerPlan, readerReceipt,
+    intakeToolkit: toolkit };
+  const plan = JSON.parse(joinSignedIisIntake(input, clock).bytes);
+  assert.equal(plan.scope, "signed-iis-private-intake-plan-v1");
+  assert.equal(plan.endpointPrivateAddress, "10.64.0.17");
+  assert.equal(plan.blobName, sender.blobName);
+  assert.deepEqual(plan.files, files);
+  assert.equal(Object.hasOwn(plan, "acceptanceRuntimeSha256"), false);
+  const acceptanceRuntimeSha256 = hash("original member acceptance runtime");
+  const withRuntime = JSON.parse(joinSignedIisIntake({ ...input, acceptanceRuntimeSha256 }, clock).bytes);
+  assert.deepEqual(withRuntime, { ...plan, acceptanceRuntimeSha256 });
+  const intakeToolkit = atomic({ ...JSON.parse(toolkit.bytes), installedLifetimeSha256: hash("lifetime"),
+    rehearsalSha256: hash("rehearsal"), mediaPreflightSha256: hash("preflight"), controllerPinsSha256: hash("pins") });
+  const custodyReceipt = Buffer.from("custody");
+  const live = JSON.parse(joinSignedIisIntake({ ...input, acceptanceRuntimeSha256, intakeToolkit, custodyReceipt }, clock).bytes);
+  assert.deepEqual(live, { ...plan, intakeToolkitSha256: intakeToolkit.sha256, acceptanceRuntimeSha256,
+    custodyReceiptBase64: custodyReceipt.toString("base64") });
+  const observerCollector = { scope: "signed-iis-observer-collector-media-v1", mediaSourceCommit: input.media.sourceCommit,
+    archiveSha256: input.media.archiveSha256, binarySha256: hash("collector PE"), nativeAdmission: false, expiresAt: origin.expiresAt };
+  const observedInput = { ...input, acceptanceRuntimeSha256, intakeToolkit, custodyReceipt, observerCollector };
+  const observedPlan = JSON.parse(joinSignedIisIntake(observedInput, clock).bytes);
+  assert.deepEqual(observedPlan, { ...live, observerCollectorSha256: hash(bytes(observerCollector)),
+    observerCollectorPeSha256: observerCollector.binarySha256, observerCollectorExpiresAt: observerCollector.expiresAt });
+  for (const edited of [{ nativeAdmission: true }, { archiveSha256: hash("other") }, { expiresAt: new Date(clock).toISOString() }]) {
+    assert.throws(() => joinSignedIisIntake({ ...observedInput, observerCollector: { ...observerCollector, ...edited } }, clock),
+      /IIS intake observer requires/);
+  }
+  assert.throws(() => joinSignedIisIntake({ ...input, observerCollector }, clock), /IIS intake observer requires/);
+  assert.throws(() => joinSignedIisIntake({ ...input, acceptanceRuntimeSha256, intakeToolkit }, clock), /exact approved custody/);
+  assert.throws(() => joinSignedIisIntake({ ...input, acceptanceRuntimeSha256, intakeToolkit,
+    custodyReceipt: Buffer.from("wrong") }, clock), /exact approved custody/);
+  assert.throws(() => joinSignedIisIntake({ ...input, acceptanceRuntimeSha256: "latest" }, clock), /regular expression/);
+  assert.throws(() => joinSignedIisIntake({ ...input, putReceipt: atomic({ ...put, httpStatus: 202 }) }, clock), /create-only receipt/);
+  assert.throws(() => joinSignedIisIntake({ ...input, writerReceipt: atomic({ ...absence, armCode: "ResourceNotFound" }) }, clock), /independent absence/);
+  assert.throws(() => joinSignedIisIntake({ ...input, readerReceipt: atomic({ ...JSON.parse(readerReceipt.bytes), inheritedRoleCount: 1 }) },
+    clock), /Reader grant/);
+  assert.throws(() => joinSignedIisIntake({ ...input, descriptorSha256: hash("wrong recipient") }, clock));
+  assert.throws(() => joinSignedIisIntake(input, Date.parse("2026-12-04T03:57:00Z")), /lease is too short/);
+});
 
 test("IIS endpoint readback reconstructs the exact private member receipt from stock ARM results", () => {
   const { registered, memberEndpoint } = transportReadbacks();

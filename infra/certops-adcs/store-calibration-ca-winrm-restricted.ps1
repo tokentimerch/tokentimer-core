@@ -1,12 +1,17 @@
 param(
   [Parameter(Mandatory)][guid]$ExpectedCaVmId,
-  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedEntrySha256
+  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedEntrySha256,
+  [ValidatePattern('(?-i:^[a-f0-9]{64}$)')][string]$ProductManifestSha256
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false,$true)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false,$true)
-. (Join-Path $PSScriptRoot 'store-calibration-ca-restricted-commands.ps1')
+if ($ProductManifestSha256) {
+  . (Join-Path $PSScriptRoot 'store-controlled-ca-recovery-restricted-commands.ps1')
+} else {
+  . (Join-Path $PSScriptRoot 'store-calibration-ca-restricted-commands.ps1')
+}
 $root = 'C:\ProgramData\TokenTimer\CertOpsStoreCalibration'
 $session = $null
 $binding = $null
@@ -52,7 +57,12 @@ try {
   [Console]::WriteLine($native)
   [Console]::Out.Flush()
   while ($null -ne ($request = [Console]::ReadLine())) {
-    $response = Invoke-OriginalCaCommand 'Read' $ready $request
+    if ($ProductManifestSha256 -and $request.StartsWith('{"scope":', [StringComparison]::Ordinal)) {
+      $response = Invoke-StoreCaRecoveryExportFrame -OriginalSession $session -Binding $binding `
+        -ManifestSha256 $ProductManifestSha256 -Frame $request
+    } else {
+      $response = Invoke-OriginalCaCommand 'Read' $ready $request
+    }
     if ($response.Length -lt 2 -or $response.Length -gt 45000 -or $response[0] -cne '{' -or $response -match '[\r\n]') {
       throw 'Invalid original CA response frame'
     }
