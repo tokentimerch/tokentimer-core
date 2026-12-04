@@ -17,8 +17,9 @@ const READER_TERMINATED = "protected Security observer terminated";
 const STARTUP_PEER_STEPS = new Map([
   ["CERTOPS_STORE_AUDIT_ROLE_FAILED", "startup-peer-broker"],
   [READER_TERMINATED, "startup-peer-reader"],
-  ...["input-unavailable", "input-wire", "event-signal", "evt-next", "event-render", "event-validation",
-    "audit-transition", "cursor", "output-wire", "deadline"].map(code => [READER_TERMINATED + ": " + code, "startup-peer-" + code]),
+  ...["input-unavailable", "input-wire", "event-signal", "evt-next", "evt-next-stale", "evt-next-invalid-position",
+    "evt-next-access-denied", "evt-next-invalid-handle", "evt-next-invalid-parameter", "evt-next-incomplete-result",
+    "event-render", "event-validation", "audit-transition", "cursor", "output-wire", "deadline"].map(code => [READER_TERMINATED + ": " + code, "startup-peer-" + code]),
 ]);
 const originalChildren = new WeakSet();
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");

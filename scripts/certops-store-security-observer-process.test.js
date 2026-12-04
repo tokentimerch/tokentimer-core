@@ -245,6 +245,9 @@ test("separates only closed peer codes after immediate pre-delivery abort and bo
     ["CERTOPS_STORE_AUDIT_ROLE_FAILED\r\n", "startup-peer-broker"],
     ["protected Security observer terminated: input-unavailable\n", "startup-peer-input-unavailable"],
     ["protected Security observer terminated: evt-next\n", "startup-peer-evt-next", true],
+    ["protected Security observer terminated: evt-next-stale\n", "startup-peer-evt-next-stale"],
+    ["protected Security observer terminated: evt-next-invalid-position\r\n", "startup-peer-evt-next-invalid-position"],
+    ["protected Security observer terminated: evt-next-private-detail\n"],
     ["protected Security observer terminated: event-render\n", "startup-peer-event-render"],
     ["protected Security observer terminated: event-validation\n", "startup-peer-event-validation"],
     ["protected Security observer terminated: audit-transition\n", "startup-peer-audit-transition"],
@@ -276,6 +279,10 @@ test("reports only a bounded first post-startup cause of the original reader end
     ["framing", "protocol"],
     ["deadline", "deadline", { leaseAgeMs: 1500 }],
     ["peer", "peer-evt-next"],
+    ["peer", "peer-evt-next-access-denied", { peerCode: "evt-next-access-denied" }],
+    ["peer", "peer-evt-next-invalid-handle", { peerCode: "evt-next-invalid-handle" }],
+    ["peer", "peer-evt-next-invalid-parameter", { peerCode: "evt-next-invalid-parameter" }],
+    ["peer", "peer-evt-next-incomplete-result", { peerCode: "evt-next-incomplete-result" }],
     ["foreign-stderr", "stderr-ack-written"],
     ["delivery", "receipt-flush", { afterStartup: { delivery: "flush" } }],
     ["delivery", "receipt-readback", { afterStartup: { delivery: "readback" } }],
@@ -295,7 +302,7 @@ test("reports only a bounded first post-startup cause of the original reader end
       if (action === "peer") {
         run.peerStderr("protected Security observer terminated: ");
         assert.equal(source.reader.signal.aborted, true);
-        run.peerStderr("evt-next\n");
+        run.peerStderr((settings?.peerCode ?? "evt-next") + "\n");
       }
       if (action === "foreign-stderr") run.peerStderr("protected Security observer terminated: fixture-private-detail\n");
       if (action === "delivery") run.ordinaryDelivery();
