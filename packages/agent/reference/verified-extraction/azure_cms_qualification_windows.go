@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+
+	"golang.org/x/sys/windows"
 )
 
 // AzureCMSQualificationPolicy is an independently supplied experimental
@@ -29,7 +31,8 @@ func ValidateAzureCMSQualificationPolicy(p AzureCMSQualificationPolicy) error {
 }
 
 // QualifyAzureCMSExperimental compares authenticated CMS content with exact
-// independently pinned manifest bytes. It does not qualify an agent archive,
+// independently pinned manifest bytes and checks current revocation for both
+// timestamp-authenticated chains. It does not qualify an agent archive,
 // release, bootstrap, or installation, and is not called by the launcher.
 func QualifyAzureCMSExperimental(cms, expected []byte, p AzureCMSQualificationPolicy) error {
 	return qualifyAzureCMSWithContexts(cms, expected, p, experimentalChainContext{}, experimentalChainContext{})
@@ -49,6 +52,13 @@ func qualifyAzureCMSWithContexts(cms, expected []byte, p AzureCMSQualificationPo
 	if hex.EncodeToString(sum[:]) != p.ExpectedManifestSHA256 {
 		return fmt.Errorf("expected manifest does not match independent digest")
 	}
+	// The qualification worker already requires cached revocation evidence.
+	// Reuse that mode on the exact authenticated Windows chains while alive.
+	requireCurrentRevocation := func(chain *windows.CertChainContext, engine, store windows.Handle) error {
+		return verifyCurrentChainRevocation(chain, engine, store, currentRevocationCacheOnly)
+	}
+	publisherChain.afterAuthentication = requireCurrentRevocation
+	timestampChain.afterAuthentication = requireCurrentRevocation
 	content, err := verifyAzureCMSExperimentalWithContexts(cms, azureCMSExperimentalPolicy{
 		PublisherIssuerSHA256: p.PublisherIssuerSHA256, TimestampIssuerSHA256: p.TimestampIssuerSHA256, ProfileEKU: p.ProfileEKU,
 	}, publisherChain, timestampChain)

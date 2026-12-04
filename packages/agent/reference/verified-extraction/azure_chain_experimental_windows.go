@@ -17,13 +17,16 @@ var experimentalCertAddEncoded = experimentalCrypt32.NewProc("CertAddEncodedCert
 
 // Default zero values use the system chain engine and a private memory store.
 // A nonzero engine and store are supplied only by the isolated PKI tests.
-type experimentalChainContext struct{ engine, store windows.Handle }
+type experimentalChainContext struct {
+	engine, store       windows.Handle
+	afterAuthentication func(*windows.CertChainContext, windows.Handle, windows.Handle) error
+}
 
-func experimentalVerifyChain(leafDER []byte, extra [][]byte, usage, pin string, at time.Time, test experimentalChainContext) error {
+func experimentalVerifyChain(leafDER []byte, extra [][]byte, usage, pin string, at time.Time, context experimentalChainContext) error {
 	if len(leafDER) == 0 || len(leafDER) > 1<<20 || len(extra) > 100 || !digest.MatchString(pin) {
 		return fmt.Errorf("invalid chain input")
 	}
-	store := test.store
+	store := context.store
 	if store == 0 {
 		var err error
 		store, err = windows.CertOpenStore(windows.CERT_STORE_PROV_MEMORY, 0, 0, 0, 0)
@@ -59,7 +62,7 @@ func experimentalVerifyChain(leafDER []byte, extra [][]byte, usage, pin string, 
 	const cacheOnly = 0x00000004
 	const revocationExcludeRoot = 0x40000000
 	const revocationCacheOnly = 0x80000000
-	if err = windows.CertGetCertificateChain(test.engine, leaf, &ft, store, &para, cacheOnly|revocationExcludeRoot|revocationCacheOnly, 0, &chain); err != nil {
+	if err = windows.CertGetCertificateChain(context.engine, leaf, &ft, store, &para, cacheOnly|revocationExcludeRoot|revocationCacheOnly, 0, &chain); err != nil {
 		return err
 	}
 	defer windows.CertFreeCertificateChain(chain)
@@ -91,6 +94,9 @@ func experimentalVerifyChain(leafDER []byte, extra [][]byte, usage, pin string, 
 	}
 	if !found {
 		return fmt.Errorf("issuer pin mismatch")
+	}
+	if context.afterAuthentication != nil {
+		return context.afterAuthentication(chain, context.engine, store)
 	}
 	return nil
 }
