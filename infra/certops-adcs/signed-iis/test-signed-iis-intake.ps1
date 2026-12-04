@@ -26,7 +26,8 @@ try {
 
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'store-calibration-file-guard.ps1')
 . (Join-Path $PSScriptRoot 'Assert-SignedIisZipEntries.ps1')
-foreach ($name in 'Unseal-SignedIisCiphertext','Assert-SignedIisLiveIntake') {
+foreach ($name in 'Unseal-SignedIisCiphertext','Assert-SignedIisLiveIntake','Get-SignedIisIntakeSha',
+    'Read-SignedIisIntakeMemberSid','Get-VerifiedSignedIisIntakeSidSha256') {
   $body=$payload.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name},$true)
   . ([scriptblock]::Create($body.Extent.Text))
 }
@@ -42,6 +43,35 @@ function Expect-Refusal([scriptblock]$Try,[string]$Reason) {
   try { $null=& $Try } catch { $message=$_.Exception.Message }
   if (!$message -or $message -notmatch $Reason) { throw "Expected intake refusal $Reason; received $message" }
 }
+
+$localComputer=$env:COMPUTERNAME
+try {
+  $env:COMPUTERNAME='fixture-foreign-member'
+  Expect-Refusal { Read-SignedIisIntakeMemberSid } 'original IIS member secure channel'
+} finally { $env:COMPUTERNAME=$localComputer }
+
+$script:account = [Security.Principal.SecurityIdentifier]::new('S-1-5-21-1-2-3-1006')
+$script:accountReads = 0
+function Read-SignedIisIntakeMemberSid { $script:accountReads++; $script:account }
+$accountProof=Get-SignedIisIntakeSha ([Text.Encoding]::ASCII.GetBytes($script:account.Value))
+if ($null -ne (Get-VerifiedSignedIisIntakeSidSha256 @{}) -or $script:accountReads -ne 0) {
+  throw 'The historical intake plan should not need a supplemental member account read'
+}
+Expect-Refusal { Get-VerifiedSignedIisIntakeSidSha256 @{memberMachineSidSha256=@($accountProof)} } 'account digest'
+if ($script:accountReads -ne 0) { throw 'An invalid digest reached account resolution' }
+$accountPlan=@{memberMachineSidSha256=$accountProof}
+$created=[DateTimeOffset]::UtcNow.AddMinutes(-5)
+$expiry=[DateTimeOffset]::UtcNow.AddSeconds(-1)
+Expect-Refusal { Get-VerifiedSignedIisIntakeSidSha256 $accountPlan } 'lease expired'
+if ($script:accountReads -ne 0) { throw 'An expired identity proof reached account resolution' }
+$expiry=$created.AddHours(4)
+if ((Get-VerifiedSignedIisIntakeSidSha256 $accountPlan) -cne $accountProof) {
+  throw 'The original member account hash was not retained'
+}
+$script:account=[Security.Principal.SecurityIdentifier]::new('S-1-5-21-1-2-3-1007')
+Expect-Refusal { Get-VerifiedSignedIisIntakeSidSha256 $accountPlan } 'member AD account differs'
+$script:account=[Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+Expect-Refusal { Get-VerifiedSignedIisIntakeSidSha256 $accountPlan } 'member account SID is unavailable'
 
 $roleRoot=[IO.Directory]::CreateTempSubdirectory('signed-iis-intake-tests-').FullName
 try {
@@ -90,7 +120,7 @@ try {
   $expiry=[DateTimeOffset]::UtcNow.AddSeconds(-1)
   Expect-Refusal { Unseal-SignedIisCiphertext $cipher $badZip $recipient } 'lease expired'
   if (Test-Path -LiteralPath $badZip) { throw 'A refused intake left staged bytes' }
-  Write-Output 'IIS toolkit syntax, pinned Blob TLS handler, native file guard and AGE fixture passed.'
+  Write-Output 'IIS toolkit syntax, member account binding, pinned Blob TLS handler, native file guard and AGE fixture passed.'
 } finally {
   $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
   $absolute=[IO.Path]::GetFullPath($roleRoot)

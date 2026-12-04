@@ -23,7 +23,7 @@ function readRecord(record, scope) {
 
 function joinSignedIisIntake({ originRecord, subscriptionId, descriptorSha256, recipientSha256, custodyReceiptSha256,
   media, sealPlan, sealed, sendPlan, putReceipt, writerReceipt, readerPlan, readerReceipt, intakeToolkit, acceptanceRuntimeSha256,
-  custodyReceipt, observerCollector }, now) {
+  custodyReceipt, observerCollector, memberMachineSidSha256 }, now) {
   const origin = readRecord(originRecord, "signed-iis-receiver-bootstrap-readback-v1");
   const approvedSeal = readRecord(sealPlan, "signed-iis-custody-seal-inputs-v1");
   const envelope = readRecord(sealed, "signed-iis-local-sealed-handoff-v1");
@@ -34,6 +34,7 @@ function joinSignedIisIntake({ originRecord, subscriptionId, descriptorSha256, r
   const grant = readRecord(readerReceipt, "signed-iis-member-reader-verified-v1");
   const kit = readRecord(intakeToolkit, "signed-iis-private-intake-toolkit-v1");
   if (acceptanceRuntimeSha256 !== undefined) assert.match(acceptanceRuntimeSha256, SHA);
+  if (memberMachineSidSha256 !== undefined) assert.match(memberMachineSidSha256, SHA);
   const kitDigests = ["guestSha256", "transportSha256", "payloadSha256", "stageSha256", "zipGuardSha256", "fileGuardSha256"];
   const stagedReadbackDigests = ["installedLifetimeSha256", "rehearsalSha256", "mediaPreflightSha256", "controllerPinsSha256"];
   const hasStagedReadback = stagedReadbackDigests.some(field => Object.hasOwn(kit, field));
@@ -119,6 +120,7 @@ function joinSignedIisIntake({ originRecord, subscriptionId, descriptorSha256, r
     endpointPrivateAddress: reader.endpointPrivateAddress, blobName: sender.blobName, ciphertextBytes: sender.ciphertextBytes,
     ciphertextSha256: sender.ciphertextSha256, files: approvedSeal.files,
     ...(acceptanceRuntimeSha256 === undefined ? {} : { acceptanceRuntimeSha256 }),
+    ...(memberMachineSidSha256 === undefined ? {} : { memberMachineSidSha256 }),
     ...(withStagedReadback ? { custodyReceiptBase64: custodyReceipt.toString("base64") } : {}),
     ...(observerCollector === undefined ? {} : { observerCollectorSha256: sha(wire(observerCollector)),
       observerCollectorPeSha256: observerCollector.binarySha256, observerCollectorExpiresAt: observerCollector.expiresAt }),
@@ -129,10 +131,14 @@ function joinSignedIisIntake({ originRecord, subscriptionId, descriptorSha256, r
 
 async function prepareSignedIisMemberIntake({ handoff, ...inputs }, readers, clock = Date.now) {
   const { origin, descriptorSha256, recipientSha256 } = await prepareSignedIisPrivateMemberHandoff(handoff, readers, clock);
-  const { media, observerCollector } = JSON.parse(handoff.receiver.binding.manifest);
+  const manifest = Buffer.from(handoff.receiver.binding.manifest);
+  assert.equal(sha(manifest), readRecord(origin, "signed-iis-receiver-bootstrap-readback-v1").manifestSha256,
+    "The original IIS intake manifest changed after receiver verification");
+  const { media, observerCollector, preparation } = JSON.parse(manifest);
+  const { memberMachineSidSha256 } = preparation;
   const { custodyReceipt } = handoff.receiver.binding.provenance;
   const custodyReceiptSha256 = sha(custodyReceipt);
   return joinSignedIisIntake({ ...inputs, originRecord: origin, subscriptionId: handoff.subscriptionId,
-    descriptorSha256, recipientSha256, custodyReceiptSha256, custodyReceipt, media, observerCollector }, clock());
+    descriptorSha256, recipientSha256, custodyReceiptSha256, custodyReceipt, media, observerCollector, memberMachineSidSha256 }, clock());
 }
 module.exports = { joinSignedIisIntake, prepareSignedIisMemberIntake };

@@ -118,6 +118,9 @@ function Invoke-CertOpsSignedIisIntakeGuest {
       $receipt.status -cnotin @('passed','failed') -or
       ($receipt.status -ceq 'passed' -and ($receipt.mediaVerified -ne $true -or $receipt.cleanupVerified -ne $true -or
         $receipt.serviceAbsentBefore -ne $true -or $receipt.serviceAbsentAfter -ne $true -or [DateTimeOffset]::UtcNow -ge $expiry -or
+        $receipt.Contains('memberMachineSidSha256') -ne $plan.Contains('memberMachineSidSha256') -or
+        ($plan.Contains('memberMachineSidSha256') -and ($receipt['memberMachineSidSha256'] -isnot [string] -or
+          $receipt['memberMachineSidSha256'] -cne $plan['memberMachineSidSha256'])) -or
         ($plan.Contains('acceptanceRuntimeSha256') -and $receipt.acceptanceRuntimeSha256 -cne $plan.acceptanceRuntimeSha256)))) {
     throw 'The IIS intake receipt does not match the protected plan'
   }

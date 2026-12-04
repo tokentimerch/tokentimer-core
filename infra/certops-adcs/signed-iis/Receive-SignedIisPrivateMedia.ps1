@@ -35,6 +35,29 @@ function Assert-SignedIisPrivatePath([string]$Path,[switch]$Directory) {
         $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $sids
       }).Count) { throw 'Original IIS recipient ACL differs' }
 }
+function Read-SignedIisIntakeMemberSid {
+  if ($env:COMPUTERNAME -ine 'tt-agent' -or !(Test-ComputerSecureChannel)) {
+    throw 'Expected the original IIS member secure channel'
+  }
+  $account=[Security.Principal.NTAccount]::new('TTQUAL','TT-AGENT$')
+  $account.Translate([Security.Principal.SecurityIdentifier])
+}
+function Get-VerifiedSignedIisIntakeSidSha256([System.Collections.IDictionary]$IntakePlan) {
+  if (!$IntakePlan.Contains('memberMachineSidSha256')) { return }
+  $expected=$IntakePlan['memberMachineSidSha256']
+  if ($expected -isnot [string] -or $expected -cnotmatch '^[a-f0-9]{64}$') {
+    throw 'Invalid original IIS intake member account digest'
+  }
+  Assert-SignedIisLiveIntake
+  $sid=Read-SignedIisIntakeMemberSid
+  Assert-SignedIisLiveIntake
+  if (!$sid.IsAccountSid() -or $sid.Value -cnotmatch '^S-1-5-21-(?:[0-9]+-){3}[0-9]+$') {
+    throw 'Original IIS intake member account SID is unavailable'
+  }
+  $measured=Get-SignedIisIntakeSha ([Text.Encoding]::ASCII.GetBytes($sid.Value))
+  if ($measured -cne $expected) { throw 'Original IIS intake member AD account differs' }
+  $measured
+}
 function Assert-SignedIisLiveIntake {
   $now=[DateTimeOffset]::UtcNow
   if ($now -lt $created -or $now -ge $expiry) { throw 'Original IIS intake lease expired' }
@@ -351,6 +374,9 @@ try {
     $cipher=Join-Path $scratch 'handoff.age'
     $zip=Join-Path $scratch 'handoff.zip'
     $media=Join-Path $scratch 'media'
+    $phase='member-account'
+    $null=Get-VerifiedSignedIisIntakeSidSha256 $plan
+    $phase='private-blob'
     Receive-SignedIisCiphertext $cipher
     $phase='age-unseal'
     Unseal-SignedIisCiphertext $cipher $zip $recipient
@@ -393,6 +419,9 @@ try {
       } finally { $heldRuntime.Dispose() }
     }
     if (Get-Service TokenTimerAgent -ErrorAction SilentlyContinue) { throw 'Agent unexpectedly appeared during IIS intake' }
+    $phase='member-account'
+    $memberSidSha256=Get-VerifiedSignedIisIntakeSidSha256 $plan
+    if ($null -ne $memberSidSha256) { $receipt.memberMachineSidSha256=$memberSidSha256 }
     $receipt.serviceAbsentAfter=$true
     $receipt.mediaVerified=$true
     $receipt.status='passed'

@@ -284,6 +284,11 @@ test("IIS intake joins one exact completed PUT, closed Writer, bound Reader and 
   const live = JSON.parse(joinSignedIisIntake({ ...input, acceptanceRuntimeSha256, intakeToolkit, custodyReceipt }, clock).bytes);
   assert.deepEqual(live, { ...plan, intakeToolkitSha256: intakeToolkit.sha256, acceptanceRuntimeSha256,
     custodyReceiptBase64: custodyReceipt.toString("base64") });
+  const memberMachineSidSha256 = hash("original member machine account fixture");
+  assert.deepEqual(JSON.parse(joinSignedIisIntake({ ...input, acceptanceRuntimeSha256, intakeToolkit, custodyReceipt,
+    memberMachineSidSha256 }, clock).bytes), { ...live, memberMachineSidSha256 });
+  assert.throws(() => joinSignedIisIntake({ ...input, memberMachineSidSha256: "S-1-5-21-1-2-3-1006" }, clock),
+    /regular expression/);
   const observerCollector = { scope: "signed-iis-observer-collector-media-v1", mediaSourceCommit: input.media.sourceCommit,
     archiveSha256: input.media.archiveSha256, binarySha256: hash("collector PE"), nativeAdmission: false, expiresAt: origin.expiresAt };
   const observedInput = { ...input, acceptanceRuntimeSha256, intakeToolkit, custodyReceipt, observerCollector };
