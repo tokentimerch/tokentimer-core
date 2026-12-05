@@ -116,7 +116,8 @@ async function emitSecurityProbe({ nonce }, { signal }) {
 }
 
 async function openStoreCalibrationAuditSource({ source, config, roleRoot, mediaStage, roleSha256, binding, program, probe,
-  store, approvedStoreKeySha256, reviewerPublicKey, readerPublicKey, signCut, signal, reportStep = () => {} }) {
+  store, approvedStoreKeySha256, reviewerPublicKey, readerPublicKey, signCut, signal, trace, reportStep = () => {},
+  captureEarlyStartupPeer = false }) {
   const isCng = source === "cng";
   assert.ok(isCng || source === "security");
   reportStep("role-launch");
@@ -141,7 +142,8 @@ async function openStoreCalibrationAuditSource({ source, config, roleRoot, media
     reportStep("reader-ready");
     port = open({ child: original, protectedBinding, startupProfile, binding: { ...scope, calibrationSha256: config.calibrationSha256 },
       roleSid, baseline, certreqImage: program.certreqImage, leaseExpiryUtc: new Date(observerDeadlineUnixMs).toISOString(), leaseSignal: signal,
-      store, approvedStoreKeySha256, emitProbe: emitSecurityProbe, ...(isCng && { emitCngProbe: probe.emitCngProbe }),
+      store, approvedStoreKeySha256, trace, captureEarlyStartupPeer, emitProbe: emitSecurityProbe,
+      ...(isCng && { emitCngProbe: probe.emitCngProbe }),
       async publishCalibration(observed, { signal }) {
         const endingSecurityCursor = { recordId: observed.throughRecordId, bookmarkSha256: observed.endingProbe.bookmarkSha256 };
         assert.equal(observed.originalStrictSubscription, true);
@@ -188,7 +190,8 @@ async function openStoreCalibrationAuditSource({ source, config, roleRoot, media
       },
     });
   } catch (error) {
-    if (error instanceof StoreAuditRetentionError || error instanceof StoreAuditStartupError) reportStep(error.step);
+    if (error instanceof StoreAuditRetentionError) reportStep(error.startupStep);
+    else if (error instanceof StoreAuditStartupError) reportStep(error.step);
     try { await launched.release(); }
     catch (releaseError) { throw new AggregateError([error, releaseError], "Original audit source setup and release failed"); }
     if (error instanceof StoreAuditStartupError && port) {

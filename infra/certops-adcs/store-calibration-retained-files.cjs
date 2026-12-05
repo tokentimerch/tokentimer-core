@@ -13,7 +13,7 @@ const STREAMS = new Set(["cut", "native", "drainage"]);
 const digest = value => createHash("sha256").update(value).digest("hex");
 const wire = value => Buffer.from(JSON.stringify(value));
 
-async function openRetainedFiles({ directory, binding, storeId, signReadback }, normalize) {
+async function openRetainedFiles({ directory, binding, storeId, signReadback, trace }, normalize) {
   assert.equal(process.platform, "linux");
   assert.match(storeId, HASH);
   assert.equal(path.resolve(directory), directory);
@@ -35,24 +35,37 @@ async function openRetainedFiles({ directory, binding, storeId, signReadback }, 
     const role = auditSource === undefined ? {} : { auditSource };
     const identify = contentSha256 => digest(wire({ stream, binding, storeId, contentSha256, ...role }));
     const filename = receiptId => path.join(directory, stream + "-" + receiptId + ".bin");
+    function measure(step, receiptId, operation) {
+      if (!trace || !auditSource) return operation();
+      const start = performance.now();
+      return Promise.resolve().then(operation).then(result => {
+        trace({ event: "storage", step, auditSource, receiptId, elapsedMs: performance.now() - start });
+        return result;
+      }, error => {
+        trace({ event: "storage-failed", step, auditSource, receiptId, elapsedMs: performance.now() - start,
+          code: error.code, kind: error.name });
+        throw error;
+      });
+    }
     return Object.freeze({
       async writeAndFlush({ bytes, contentSha256, signal }) {
         requireCurrent(signal);
         assert.ok(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= 4 * 1024 * 1024);
         assert.equal(digest(bytes), contentSha256);
         const receiptId = identify(contentSha256);
-        const slot = await open(filename(receiptId),
-          constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+        const slot = await measure("file-open", receiptId, () => open(filename(receiptId),
+          constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600));
         try {
-          await slot.writeFile(bytes);
-          await slot.sync();
+          await measure("file-write", receiptId, () => slot.writeFile(bytes));
+          await measure("file-sync", receiptId, () => slot.sync());
         } finally { await slot.close(); }
-        const parent = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        const parent = await measure("directory-open", receiptId,
+          () => open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW));
         try {
           const identity = await parent.stat();
           assert.equal(identity.dev, here.dev);
           assert.equal(identity.ino, here.ino);
-          await parent.sync();
+          await measure("directory-sync", receiptId, () => parent.sync());
         } finally { await parent.close(); }
         requireCurrent(signal);
         return { receiptId, contentSha256, storeId, flushCompleted: true };
@@ -62,7 +75,8 @@ async function openRetainedFiles({ directory, binding, storeId, signReadback }, 
         assert.match(receiptId, HASH);
         assert.match(nonce, HASH);
         assert.ok(Number.isSafeInteger(maxBytes) && maxBytes > 0 && maxBytes <= 4 * 1024 * 1024);
-        const slot = await open(filename(receiptId), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        const slot = await measure("file-reopen", receiptId,
+          () => open(filename(receiptId), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK));
         let bytes;
         try {
           const item = await slot.stat();
@@ -80,7 +94,8 @@ async function openRetainedFiles({ directory, binding, storeId, signReadback }, 
         } finally { await slot.close(); }
         const contentSha256 = digest(bytes);
         assert.equal(identify(contentSha256), receiptId, "Original durable calibration bytes changed");
-        const signature = await signReadback(wire({ receiptId, storeId, nonce, contentSha256 }), { signal });
+        const signature = await measure("readback-sign", receiptId,
+          () => signReadback(wire({ receiptId, storeId, nonce, contentSha256 }), { signal }));
         requireCurrent(signal);
         return { bytes, signature };
       },

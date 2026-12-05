@@ -36,6 +36,8 @@ const ETW_FAILURE_STEPS = new Set([
 const AUDIT_FAILURE_STEPS = new Set([
   "role-key", "probe-ready", "role-launch", "reader-ready", "cng-stimulus",
   "marker-stimulus", "startup-evidence", "receipt-flush", "receipt-readback",
+  "receipt-flush-no-response", "receipt-flush-http-status", "receipt-flush-response-format",
+  "receipt-flush-response-proof", "receipt-flush-write-reply", "receipt-flush-window",
   "startup-child-error", "startup-child-exit", "startup-child-stderr", "startup-child-stderr-before-delivery",
   "startup-child-stderr-delivery-pending", "startup-child-stderr-ack-written",
   "startup-peer-broker", "startup-peer-reader", "startup-peer-input-unavailable", "startup-peer-input-wire",
