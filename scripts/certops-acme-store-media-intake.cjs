@@ -24,6 +24,38 @@ const FILES = [
   "src/capabilities/qualified-capabilities.json",
   "src/capabilities/qualified-capabilities.generated.js",
 ];
+const NODE_CA_FLAGS = new Set(["--use-system-ca", "--no-use-system-ca", "--use-bundled-ca", "--use-openssl-ca"]);
+
+function verifyPreparedAcmeStoreCommand(command, root, preparedOrigin) {
+  const origin = new URL(preparedOrigin);
+  assert.ok(origin.protocol === "https:" && origin.origin === preparedOrigin, "Exact prepared HTTPS controller required");
+  assert.ok(path.win32.isAbsolute(root) && !/["\0\r\n]/.test(root), "Original installed path required");
+  const [host, node, entry] = FILES.slice(0, 3).map(file => path.win32.join(root, file));
+  const prefix = `"${host}" --prepared-server-url "${preparedOrigin}" "${node}" `;
+  const suffix = `"${entry}"`;
+  assert.ok(command.startsWith(prefix) && command.endsWith(suffix) && command.length >= prefix.length + suffix.length,
+    "The held SCM command differs from the original ACME paths or controller");
+  const options = command.slice(prefix.length, -suffix.length);
+  assert.ok(options === "" || (options.endsWith(" ") && options.slice(0, -1).split(" ").every(flag => NODE_CA_FLAGS.has(flag))),
+    "Unreviewed ACME service runtime argument");
+}
+
+function validatePreparedAcmeStoreObservation(value, expected, { preparedOrigin, observationRunId }) {
+  const origin = new URL(preparedOrigin);
+  assert.ok(origin.protocol === "https:" && origin.origin === preparedOrigin, "Exact prepared HTTPS controller required");
+  assert.match(observationRunId, /^[a-f0-9]{32}$/);
+  const [host, flag, configuredOrigin, node, ...args] = value.serviceArgs;
+  assert.deepEqual([flag, configuredOrigin], ["--prepared-server-url", preparedOrigin],
+    "Original ACME service has a different prepared controller");
+  const entry = args.at(-1), nodeFlags = args.slice(0, -1);
+  assert.ok(nodeFlags.every(flag => NODE_CA_FLAGS.has(flag)), "Unreviewed ACME service runtime argument");
+  assert.equal(value.childArgs.length, 2 + nodeFlags.length);
+  assert.deepEqual(value.childArgs.slice(1, -1), nodeFlags, "Original ACME worker runtime flags differ");
+  assert.deepEqual(value.environment.filter(item => /^TOKENTIMER_AGENT_HOST_OBSERVATION_RUN=/i.test(item)),
+    [`TOKENTIMER_AGENT_HOST_OBSERVATION_RUN=${observationRunId}`], "Original ACME observation run changed");
+  return validateObservation({ ...value, serviceArgs: [host, node, entry],
+    childArgs: [value.childArgs[0], value.childArgs.at(-1)] }, expected);
+}
 
 function verifyAcmeStoreMetadata(raw, { receiptSha256, sourceCommit, version, packageWorkflowCommit,
   launcherWorkflowCommit, read, now = Date.now() }) {
@@ -226,7 +258,7 @@ try {
     $pair.hostLifetime = Read-AcmeProcessLifetime $processes[0] $pair.hostExe
     $pair.workerLifetime = Read-AcmeProcessLifetime $processes[1] $pair.childExe
     if (@($processes | Where-Object HasExited).Count) { throw 'Original installed ACME Store process exited during readback' }
-    $pair.environment = @($pair.environment | Where-Object { $_ -match '^TOKENTIMER_AGENT_CONFIG_DIR=' })
+    $pair.environment = @($pair.environment | Where-Object { $_ -match '^TOKENTIMER_AGENT_(?:CONFIG_DIR|HOST_OBSERVATION_RUN)=' })
     $service = $pair
   }
   @{launcher=$launcher; inventory=$inventory; cmsLeaf=$cmsLeaf; service=$service} | ConvertTo-Json -Depth 6 -Compress
@@ -252,7 +284,8 @@ try {
   assert.ok(Object.values(timestamps).every(value => Number.isFinite(Date.parse(value))), "Verified signature timestamps are required");
   if (expected) {
     const service = observed.service;
-    validateObservation(service, expected);
+    if (installed.prepared) validatePreparedAcmeStoreObservation(service, expected, installed.prepared);
+    else validateObservation(service, expected);
     for (const [lifetime, id, image] of [[service.hostLifetime, service.hostId, expected.host],
       [service.workerLifetime, service.childId, expected.node]]) {
       assert.equal(lifetime.pid, id, "The retained ACME process PID differs from the SCM observation");
@@ -270,4 +303,5 @@ try {
       hostLifetime: observed.service.hostLifetime, workerLifetime: observed.service.workerLifetime } : null };
 }
 
-module.exports = { verifyAcmeStoreMetadata, verifyAcmeStoreStaged, verifyAcmeStoreWindowsReadback };
+module.exports = { verifyAcmeStoreMetadata, verifyAcmeStoreStaged, verifyAcmeStoreWindowsReadback,
+  validatePreparedAcmeStoreObservation, verifyPreparedAcmeStoreCommand };

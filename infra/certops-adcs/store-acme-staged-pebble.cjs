@@ -5,6 +5,7 @@ const { spawn } = require("node:child_process");
 const path = require("node:path");
 const { withPebble } = require("../../scripts/certops-real-acme");
 const { measureRegularFile } = require("../../scripts/certops-adcs-store-media-preflight");
+const { verifyAcmeStoreWindowsReadback } = require("../../scripts/certops-acme-store-media-intake.cjs");
 const { readAcmeStoreMemberHandoff } = require("../../scripts/certops-acme-store-member-intake.cjs");
 const { PWSH_SHA } = require("./store-acme-pebble-startup.cjs");
 const { beforeAbort, readStoreCollectorFrames } = require("./store-collector-checkpoint-relay.cjs");
@@ -17,7 +18,7 @@ const RUN = /^C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration\\run-[a-f0-9]
 
 function readAcmeStagedPebblePlan({ handoffBytes, handoffSha256, admission, now = Date.now() }) {
   const { approved, reviewed } = readOriginalMemberRetention(admission, now);
-  const { plan, data } = readAcmeStoreMemberHandoff(handoffBytes, handoffSha256, now);
+  const { plan, data, input } = readAcmeStoreMemberHandoff(handoffBytes, handoffSha256, now);
   const { binding } = approved;
   const originalMember = "/subscriptions/" + binding.subscriptionId + "/resourceGroups/" + binding.resourceGroup +
     "/providers/Microsoft.Compute/virtualMachines/windows-agent";
@@ -29,7 +30,8 @@ function readAcmeStagedPebblePlan({ handoffBytes, handoffSha256, admission, now 
   }, now);
   assert.deepEqual(plan.receiver, manifest.expectedReceiver, "ACME stager belongs to another receiver or lease");
   assert.equal(plan.manifestSha256, manifest.manifestSha256, "ACME stager differs from the original approved inventory");
-  return { plan, binding, node: reviewed.request.runtime.node, python: reviewed.request.runtime.python };
+  return { plan, binding, input, publisherProfileEku: data.publisherProfileEku,
+    node: reviewed.request.runtime.node, python: reviewed.request.runtime.python };
 }
 
 function verifyHeldAcmeStagedReadback(proof, { plan, binding }) {
@@ -42,6 +44,15 @@ function verifyHeldAcmeStagedReadback(proof, { plan, binding }) {
     launcherSha256: plan.entries["tokentimer-agent-launcher.exe"], publisherLeafSha256: proof.publisherLeafSha256,
     qualificationPassed: false,
   }, "Held ACME stage readback differs from the exact member, lease or incoming media");
+}
+
+function bindHeldAcmeInstalledReadback(installed, held) {
+  assert.equal(installed.scope, "acme-store-signed-installed-readback");
+  for (const key of ["packageSha256", "launcherSha256", "publisherLeafSha256"]) {
+    assert.match(held[key], HASH);
+    assert.equal(installed[key], held[key], "Installed ACME readback differs from held " + key);
+  }
+  return { ...installed, memberVmId: held.memberVmId, archiveSha256: held.packageSha256 };
 }
 
 async function holdStage({ pwsh, stage, handoffPath, handoffSha256, ciphertext, nodePath, pythonPath, join, signal }) {
@@ -76,6 +87,7 @@ async function holdStage({ pwsh, stage, handoffPath, handoffSha256, ciphertext, 
     "pwsh.exe": pwsh, "node.exe": nodePath };
   function assertProgramsHeld(requested) {
     lifetime.throwIfAborted();
+    assert.ok(Date.now() < join.binding.expiresUnixMs, "Original ACME stage custody lease expired");
     assert.deepEqual(requested, paths, "The original Windows stage guard must hold the exact Pebble runtime paths");
     assert.ok(proof && !releasing && child.exitCode === null && child.signalCode === null,
       "The original Windows stage handles must still be held");
@@ -99,7 +111,16 @@ async function holdStage({ pwsh, stage, handoffPath, handoffSha256, ciphertext, 
   try {
     await beforeAbort(AbortSignal.any([lifetime, AbortSignal.timeout(180000)]), () => ready);
     assertProgramsHeld(paths);
-    return Object.freeze({ signal: lifetime, assertProgramsHeld, [Symbol.asyncDispose]: release });
+    return Object.freeze({ signal: lifetime, assertProgramsHeld, readInstalled(installed) {
+      assertProgramsHeld(paths);
+      assert.ok(installed?.prepared, "Original prepared ACME service identity required");
+      const { input, publisherProfileEku } = join;
+      const observed = verifyAcmeStoreWindowsReadback(input.custodyBytes, { ...input.custody, pythonPath, packageStage: stage,
+        packageReceiptPath: path.join(stage, "package-receipt.json"), launcherReceiptPath: path.join(stage, "launcher-receipt.json"),
+        launcherPath: path.join(stage, "tokentimer-agent-launcher.exe") }, { installed, publisherProfileEku, pwshPath: pwsh });
+      assertProgramsHeld(paths);
+      return bindHeldAcmeInstalledReadback(observed, proof);
+    }, [Symbol.asyncDispose]: release });
   } catch (error) {
     try { await release(); }
     catch (cleanupError) { throw new AggregateError([error, cleanupError], "ACME stage custody setup and cleanup failed"); }
@@ -137,10 +158,13 @@ async function withAcmeStagedMemberPebble({ runDirectory, handoffPath, handoffSh
       manifestSha256: join.plan.manifestSha256, startupReceipt, runtimeStartedUnixMs, signal: lifetime });
     lifetime.throwIfAborted();
     return run(fixture, lifetime, Object.freeze({ startupReceipt, startup }),
-      Object.freeze({ native: custody.privateRetention.native, signal: custody.signal }));
+      Object.freeze({ native: custody.privateRetention.native, signal: custody.signal }), installed => {
+        lifetime.throwIfAborted();
+        return held.readInstalled(installed);
+      });
   }, { protectedWindowsStartup: { stage, handoffBytes, handoffSha256,
     assertProgramsHeld: held.assertProgramsHeld, reviewed: custody.reviewed, privateRetention: custody.privateRetention,
     signal: custody.signal } });
 }
 
-module.exports = { readAcmeStagedPebblePlan, verifyHeldAcmeStagedReadback, withAcmeStagedMemberPebble };
+module.exports = { readAcmeStagedPebblePlan, verifyHeldAcmeStagedReadback, bindHeldAcmeInstalledReadback, withAcmeStagedMemberPebble };

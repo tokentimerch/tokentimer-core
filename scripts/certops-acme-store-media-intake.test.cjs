@@ -7,7 +7,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { verifyAcmeStoreMetadata, verifyAcmeStoreStaged, verifyAcmeStoreWindowsReadback } = require("./certops-acme-store-media-intake.cjs");
+const { verifyAcmeStoreMetadata, verifyAcmeStoreStaged, verifyAcmeStoreWindowsReadback,
+  validatePreparedAcmeStoreObservation, verifyPreparedAcmeStoreCommand } = require("./certops-acme-store-media-intake.cjs");
 const { acmeStorePrivateEntryLimits, readAcmeStorePrivateManifest, verifyAcmeStorePrivateStage } = require("./certops-acme-store-private-stage.cjs");
 const { readAcmeStoreMemberHandoff } = require("./certops-acme-store-member-intake.cjs");
 const { prepareAcmeStoreMemberContinuation, projectAcmeStoreBootstrap,
@@ -20,7 +21,7 @@ const { bindAcmeMemberRecipient } = require("../infra/certops-adcs/store-acme-re
 const { retainAcmeStoreOriginalBootstrap, retainAcmeStorePebbleStartup, verifyAcmeStoreBootstrapPrivateReadback,
   verifyAcmeStorePebbleStartupPrivateReadback } =
   require("../infra/certops-adcs/store-acme-receiver-private-readback.cjs");
-const { readAcmeStagedPebblePlan, verifyHeldAcmeStagedReadback } =
+const { readAcmeStagedPebblePlan, verifyHeldAcmeStagedReadback, bindHeldAcmeInstalledReadback } =
   require("../infra/certops-adcs/store-acme-staged-pebble.cjs");
 const { verifyAcmeRetentionAdmission } = require("../infra/certops-adcs/store-acme-retention-admission.cjs");
 const { createAcmeOriginalInterruption } = require("../infra/certops-adcs/store-acme-original-interruption.cjs");
@@ -711,6 +712,13 @@ test("held ACME staging joins the original handoff and private retention to one 
     launcherSha256: plan.entries["tokentimer-agent-launcher.exe"], publisherLeafSha256: "f".repeat(64), qualificationPassed: false,
   };
   verifyHeldAcmeStagedReadback(proof, joined);
+  const installed = { scope: "acme-store-signed-installed-readback", packageSha256: proof.packageSha256,
+    launcherSha256: proof.launcherSha256, publisherLeafSha256: proof.publisherLeafSha256 };
+  assert.deepEqual(bindHeldAcmeInstalledReadback(installed, proof),
+    { ...installed, memberVmId: binding.memberVmId, archiveSha256: binding.archiveSha256 });
+  for (const pin of ["packageSha256", "launcherSha256", "publisherLeafSha256"]) {
+    assert.throws(() => bindHeldAcmeInstalledReadback({ ...installed, [pin]: hash(pin) }, proof), /differs from held/);
+  }
   for (const change of [
     { memberVmId: binding.controllerVmId }, { receiverRunId: "901" }, { receiverAttempt: "2" },
     { ciphertextSha256: "1".repeat(64) }, { toolsReceiptSha256: "1".repeat(64) }, { packageSha256: "1".repeat(64) },
@@ -729,6 +737,35 @@ test("held ACME staging joins the original handoff and private retention to one 
   const wrongRun = { ...admission, preflight: { ...admission.preflight,
     approval: { ...admission.preflight.approval, runId: "901" } } };
   assert.throws(() => readAcmeStagedPebblePlan({ ...input, admission: wrongRun }), /another receiver or lease/);
+});
+
+test("prepared ACME native argv joins the exact HTTPS controller, worker and observation run", () => {
+  const root = "C:\\Program Files\\TokenTimerAgent\\app";
+  const expected = { host: root + "\\bin\\tokentimer-agent-host-amd64.exe", node: root + "\\runtime\\amd64\\node.exe",
+    entry: root + "\\bin\\tokentimer-agent.js", config: "C:\\state" };
+  const { host, node, entry, config } = expected;
+  const prepared = { preparedOrigin: "https://10.64.0.6", observationRunId: "a".repeat(32) };
+  const command = `"${host}" --prepared-server-url "${prepared.preparedOrigin}" "${node}" --use-system-ca "${entry}"`;
+  assert.doesNotThrow(() => verifyPreparedAcmeStoreCommand(command, root, prepared.preparedOrigin));
+  assert.doesNotThrow(() => verifyPreparedAcmeStoreCommand(command.replace("--use-system-ca ", ""), root, prepared.preparedOrigin));
+  assert.throws(() => verifyPreparedAcmeStoreCommand(command, root, "https://127.0.0.1"), /held SCM command differs/);
+  assert.throws(() => verifyPreparedAcmeStoreCommand(command.replace("--use-system-ca", "--require=other.js"), root,
+    prepared.preparedOrigin), /Unreviewed/);
+  const serviceArgs = [host, "--prepared-server-url", prepared.preparedOrigin, node, "--use-system-ca", entry];
+  const native = { serviceArgs, hostExe: host, childExe: node, childArgs: [node, "--use-system-ca", entry],
+    hostId: 100, childId: 101, parentId: 100, hostCreation: "earlier", childCreation: "later", hostSid: "S-1-5-18", childSid: "S-1-5-18",
+    environment: [`TOKENTIMER_AGENT_CONFIG_DIR=${config}`, `TOKENTIMER_AGENT_HOST_OBSERVATION_RUN=${prepared.observationRunId}`] };
+  assert.equal(validatePreparedAcmeStoreObservation(native, expected, prepared), true);
+  for (const [change, failure] of [
+    [{ serviceArgs: [host, node, entry] }, /prepared controller/],
+    [{ serviceArgs: serviceArgs.with(2, "https://127.0.0.1") }, /prepared controller/],
+    [{ serviceArgs: serviceArgs.with(4, "--require=other.js") }, /Unreviewed/],
+    [{ childArgs: native.childArgs.with(1, "--use-bundled-ca") }, /flags differ/],
+    [{ environment: [...native.environment, `TOKENTIMER_AGENT_HOST_OBSERVATION_RUN=${"b".repeat(32)}`] }, /run changed/],
+    [{ parentId: 102 }, /100/],
+  ]) assert.throws(() => validatePreparedAcmeStoreObservation({ ...native, ...change }, expected, prepared), failure);
+  assert.throws(() => validatePreparedAcmeStoreObservation(native, expected, { ...prepared, preparedOrigin: "http://127.0.0.1:81" }),
+    /prepared HTTPS controller/);
 });
 
 test("ACME retention reads both stock ARM peers on one challenge and stops on a refused role", { skip: process.platform !== "win32" }, () => {

@@ -11,6 +11,7 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const helper = require("../tests/e2e/helpers/certops-acme-result-outage");
 const { qualifyCrashRecovery, startAcmeStoreIssuedEvidenceOutage } = require("../tests/e2e/helpers/certops-acme-store-native-qualification");
+const { openAcmeStoreTransports, bindAcmeStorePhaseObservation } = require("../tests/e2e/helpers/certops-acme-store-transports");
 const { buildAcmeStoreReceiptEvidence } = require("../packages/agent/src/issuers/acme-store-journal");
 const { buildEvidenceBody } = require("../packages/agent/src/evidence");
 function post(url, path, bytes) {
@@ -461,6 +462,36 @@ test("controller TLS binds the original member and peer, and refuses redirects a
   t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
   const target = `https://127.0.0.1:${server.address().port}`;
   const upstreamTls = scope(serverCertificate);
+  const pebble = { CERTOPS_PEBBLE_DIRECTORY: "https://127.0.0.1:14000/dir", CERTOPS_PEBBLE_HTTPS_CERT: files[1] };
+  const proxyTls = { certificatePem: serverCertificate.cert, privateKeyPem: serverCertificate.key };
+  const scopeSignal = new AbortController().signal;
+  const isolationLoss = new AbortController();
+  const isolation = { signal: isolationLoss.signal, async inspect() {
+    return { coverageComplete: true, startedBeforeIssue: true, directCaAccessBlocked: true, proxyAccessAllowed: true,
+      coverageId: "c".repeat(32) };
+  } };
+  const preSave = "after-finalization-before-save", postSave = "after-save-upload-lost";
+  const options = { dnsName: fixture.claimRoute.dnsName, proxyTls, fixture: pebble, signal: scopeSignal };
+  const before = await openAcmeStoreTransports({ ...options, phase: preSave });
+  t.after(() => before.close());
+  const after = await openAcmeStoreTransports({ ...options, phase: postSave, apiUpstream: target, apiTls: upstreamTls });
+  t.after(() => after.close());
+  const observation = { phase: preSave, transports: before, fixture: pebble, isolation, preparedOrigin: target };
+  assert.throws(() => bindAcmeStorePhaseObservation({ ...observation, transports: { ...before } }), /original staged phase/);
+  assert.throws(() => bindAcmeStorePhaseObservation({ ...observation, phase: postSave }), /original staged phase/);
+  assert.throws(() => bindAcmeStorePhaseObservation({ ...observation, fixture: { ...pebble } }), /original staged phase/);
+  assert.throws(() => bindAcmeStorePhaseObservation({ ...observation, isolation: undefined }), /independent CA isolation/);
+  assert.throws(() => bindAcmeStorePhaseObservation({ ...observation, phase: postSave, transports: after }),
+    /no route through the original prepared service origin/);
+  const observer = bindAcmeStorePhaseObservation(observation);
+  assert.throws(() => bindAcmeStorePhaseObservation(observation), /already have an observation lifetime/);
+  await assert.rejects(observer.readRefusal(scopeSignal), /empty CA baseline/);
+  await observer.start(scopeSignal);
+  await assert.rejects(observer.start(scopeSignal), /single-use/);
+  await assert.rejects(observer.checkAfterCut(scopeSignal), /original held refusal/);
+  isolationLoss.abort(new Error("independent isolation ended"));
+  await assert.rejects(observer.readRefusal(scopeSignal), /independent isolation ended/);
+  assert.deepEqual(calls, [], "Proof-only admission must not contact the API");
   function start(options = {}) {
     return startAcmeStoreIssuedEvidenceOutage({ upstreamUrl: target, upstreamTls,
       phase: "after-save-upload-lost", claimRoute: fixture.claimRoute, ...options });

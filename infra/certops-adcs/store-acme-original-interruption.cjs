@@ -2,6 +2,8 @@
 
 const assert = require("node:assert/strict");
 const { createHash, randomBytes } = require("node:crypto");
+const path = require("node:path");
+const { verifyPreparedAcmeStoreCommand } = require("../../scripts/certops-acme-store-media-intake.cjs");
 const { beforeAbort, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { verifyAcmeRetentionAdmission } = require("./store-acme-retention-admission.cjs");
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
@@ -203,20 +205,43 @@ function createAcmeOriginalInterruption({ retentionAdmission, processBinding, re
   });
 }
 
-// One phase per admission. The protected member runner owns installation,
-// dispatch and failure cleanup, including keeping the refusal gate closed.
+// One phase per admission. The member runner owns the action, isolation and
+// cleanup. The stage and the original transports provide the readbacks.
 async function runStagedAcmeInterruptionPilot({ openOriginalPhase, ...staging }) {
   const { withAcmeStagedMemberPebble } = require("./store-acme-staged-pebble.cjs");
+  const { bindAcmeStorePhaseObservation } = require("../../tests/e2e/helpers/certops-acme-store-transports");
   assert.equal(typeof openOriginalPhase, "function");
-  return withAcmeStagedMemberPebble(staging, async (pebble, signal, startup, retention) => {
+  return withAcmeStagedMemberPebble(staging, async (pebble, signal, startup, retention, readInstalled) => {
     await using phase = await openOriginalPhase({ pebble, startup, signal });
     assert.equal(typeof phase?.[Symbol.asyncDispose], "function", "Original ACME phase needs owned failure cleanup");
-    const interruption = createAcmeOriginalInterruption({ ...phase.roles, retentionAdmission: staging.admission, retention, signal });
+    const { scm } = phase.roles;
+    const service = Object.freeze({ ...phase.roles.service });
+    const binding = normalizeBinding(phase.roles.processBinding);
+    const { preparedOrigin, root, config } = phase.installed;
+    verifyPreparedAcmeStoreCommand(service.command, root, preparedOrigin);
+    assert.ok(path.isAbsolute(config), "Original state path required");
+    assert.notEqual(phase.isolation?.signal, signal, "Original CA isolation needs a separate loss signal");
+    assert.equal(typeof scm.enableAndStart, "function", "Original SCM start actor required");
+    assert.equal(typeof phase.readRefusal, "function", "Original ACME action and held checkpoint provider required");
+    const observer = bindAcmeStorePhaseObservation({ transports: phase.transports, phase: phase.roles.phase,
+      fixture: pebble, isolation: phase.isolation, preparedOrigin });
+    const active = AbortSignal.any([signal, observer.signal]);
+    const interruption = createAcmeOriginalInterruption({ ...phase.roles, processBinding: binding, service,
+      retentionAdmission: staging.admission, retention, signal: active });
+    await beforeAbort(active, () => observer.start(active));
     const drainage = await interruption.run({
-      startOriginalService: attempt => phase.startOriginalService(attempt),
-      readRefusal: attempt => phase.readRefusal(attempt),
+      async startOriginalService(attempt) {
+        await scm.enableAndStart({ binding, service, signal: attempt });
+        attempt.throwIfAborted();
+        return readInstalled({ root, config, prepared: { preparedOrigin, observationRunId: binding.observationRunId } });
+      },
+      async readRefusal(attempt) {
+        const { expectedJobId, expectedRequestSha256, readHeldCheckpoint } = await phase.readRefusal(attempt);
+        return { expectedJobId, expectedRequestSha256, readHeldCheckpoint, ...await observer.readRefusal(attempt) };
+      },
     });
-    signal.throwIfAborted();
+    await beforeAbort(active, () => observer.checkAfterCut(active));
+    active.throwIfAborted();
     return { scope: "acme-store-original-interruption-pilot", drainage, qualificationPassed: false };
   });
 }
