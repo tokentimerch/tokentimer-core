@@ -35,35 +35,49 @@ async function openStoreCalibrationRetainedFiles({ directory, binding, storeId, 
     const identify = contentSha256 => digest(wire({ stream, binding, storeId, contentSha256, ...role }));
     const filename = receiptId => path.join(directory, stream + "-" + receiptId + ".bin");
     return Object.freeze({
-      async writeAndFlush({ bytes, contentSha256, signal }) {
+      async writeAndFlush({ bytes, contentSha256, signal, trace }) {
         requireCurrent(signal);
         assert.ok(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= 4 * 1024 * 1024);
         assert.equal(digest(bytes), contentSha256);
         const receiptId = identify(contentSha256);
+        trace?.("file-open");
         const slot = await open(filename(receiptId),
           constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
         try {
+          trace?.("file-opened");
           await slot.writeFile(bytes);
+          trace?.("file-written");
+          trace?.("file-sync-start");
           await slot.sync();
+          trace?.("file-synced");
         } finally { await slot.close(); }
+        trace?.("file-closed");
+        trace?.("directory-open");
         const parent = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
         try {
+          trace?.("directory-opened");
           const identity = await parent.stat();
           assert.equal(identity.dev, here.dev);
           assert.equal(identity.ino, here.ino);
+          trace?.("directory-sync-start");
           await parent.sync();
+          trace?.("directory-synced");
         } finally { await parent.close(); }
+        trace?.("directory-closed");
         requireCurrent(signal);
+        trace?.("durable");
         return { receiptId, contentSha256, storeId, flushCompleted: true };
       },
-      async readBack({ receiptId, nonce, maxBytes, signal }) {
+      async readBack({ receiptId, nonce, maxBytes, signal, trace }) {
         requireCurrent(signal);
         assert.match(receiptId, HASH);
         assert.match(nonce, HASH);
         assert.ok(Number.isSafeInteger(maxBytes) && maxBytes > 0 && maxBytes <= 4 * 1024 * 1024);
+        trace?.("reopen-file-open");
         const slot = await open(filename(receiptId), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
         let bytes;
         try {
+          trace?.("reopen-file-opened");
           const item = await slot.stat();
           assert.ok(item.isFile() && item.nlink === 1 && item.uid === process.getuid() && (item.mode & 0o777) === 0o600 &&
             item.size > 0 && item.size <= maxBytes, "Bounded regular private calibration evidence required");
@@ -76,10 +90,14 @@ async function openStoreCalibrationRetainedFiles({ directory, binding, storeId, 
           }
           assert.equal(seen, item.size);
           bytes = bytes.subarray(0, seen);
+          trace?.("reopen-file-read");
         } finally { await slot.close(); }
+        trace?.("reopen-file-closed");
         const contentSha256 = digest(bytes);
         assert.equal(identify(contentSha256), receiptId, "Original durable calibration bytes changed");
+        trace?.("reopen-sign-start");
         const signature = await signReadback(wire({ receiptId, storeId, nonce, contentSha256 }), { signal });
+        trace?.("reopen-signed");
         requireCurrent(signal);
         return { bytes, signature };
       },

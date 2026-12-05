@@ -11,6 +11,7 @@ const { ADDRESS, PORT, createStoreCalibrationIssuanceHttpsServer } = require("./
 const { normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { createStoreCutCustodyHttpsServer } = require("./store-cut-custody-https.cjs");
 const { openStoreCalibrationRetainedFiles } = require("./store-calibration-retained-files.cjs");
+const { FLAG, createCngReceiptDiagnostic, emitCngReceiptDiagnostic } = require("./store-cng-receipt-diagnostic.cjs");
 
 const CUSTODY_PORT = 3444;
 const hash = raw => createHash("sha256").update(raw).digest("hex");
@@ -23,12 +24,14 @@ function readRoleFile(filename, limit) {
   return fs.readFileSync(expected);
 }
 
-async function main([filename]) {
+async function main([filename, option, ...extra]) {
+  assert.ok((option === undefined || option === FLAG) && extra.length === 0);
   assert.equal(process.platform, "linux");
   assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
   assert.ok(path.isAbsolute(filename));
   const config = JSON.parse(readRoleFile(filename, 16384));
   const binding = normalizeBinding(config.binding);
+  const diagnostic = option === FLAG ? createCngReceiptDiagnostic("controller", binding.observationRunId) : undefined;
   const roleDirectory = path.dirname(filename);
   const nativeBytes = readRoleFile(path.join(roleDirectory, "native-role.json"), 65536);
   assert.equal(hash(nativeBytes), config.nativeRoleSha256);
@@ -63,6 +66,13 @@ async function main([filename]) {
   const stop = new AbortController();
   const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(remaining)]);
   for (const event of ["SIGTERM", "SIGINT"]) process.once(event, () => stop.abort());
+  const snapshot = () => emitCngReceiptDiagnostic(diagnostic, process.stderr);
+  let sampled = false;
+  const sample = () => {
+    if (!sampled) snapshot();
+    sampled = true;
+  };
+  if (diagnostic) process.on("SIGUSR2", sample);
   let durable;
   try {
     const issuance = { binding, workspaceId: config.workspaceId, databaseSha256: config.databaseSha256 };
@@ -80,7 +90,7 @@ async function main([filename]) {
       approvedRelayLeafSha256: custody.relayLeafSha256, publicKey: custody.publicKey,
       approvedSignerSha256: custody.signerSpkiSha256, reviewerPublicKey,
       readers: Object.fromEntries(Object.entries(readerPublicKeys).map(([source, key]) => [source, { key }])),
-      retainedStore: storage.cuts, calibrationStorage: storage, signReadback });
+      retainedStore: storage.cuts, calibrationStorage: storage, signReadback, diagnostic });
     signal.addEventListener("abort", () => { server.close(); server.closeAllConnections(); }, { once: true });
     const closed = [once(server, "close"), once(durable.server, "close")];
     for (const pending of closed) void pending.catch(() => {});
@@ -93,7 +103,8 @@ async function main([filename]) {
   } finally {
     stop.abort();
     durable?.close();
-    await pool.end();
+    if (diagnostic) process.removeListener("SIGUSR2", sample);
+    try { await pool.end(); } finally { snapshot(); }
   }
 }
 

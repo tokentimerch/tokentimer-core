@@ -64,7 +64,7 @@ function createSelection(role, binding, verifiedPrograms, readers, packageStage,
 
 async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms, programPaths, verifiedMedia, assertProgramsHeld,
   lossSource, signal, roleRoot, controllerBinding, controllerCertificatePem, memberVmId, packageStage, sourceCommit, caReader,
-  reportPhase = () => {} }) {
+  diagnostic, reportPhase = () => {} }) {
   reportPhase("media");
   assert.equal(process.platform, "win32");
   assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
@@ -135,7 +135,7 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
       tlsIdentity: { ca: controllerCertificatePem, cert, key: readRoleFile(roleRoot, "custody-relay-key.pem", 16384) },
       approvedCustodyLeafSha256: role.custody.serverLeafSha256, publicKey: role.custody.publicKey,
       approvedSignerSha256: role.custody.signerSpkiSha256, reviewerPublicKey: role.reviewerPublicKey,
-      readerPublicKeys: SOURCES.map(source => role.readerPublicKeys[source]), calibration: true });
+      readerPublicKeys: SOURCES.map(source => role.readerPublicKeys[source]), calibration: true, diagnostic });
     resources.push(custody.close);
 
     reportPhase("audit-readers");
@@ -153,7 +153,8 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
         roleSha256: controllerBinding.nativeRoleSha256,
         binding, program: { certreqImage: path.win32.join(process.env.SystemRoot, "System32", "certreq.exe") }, probe,
         store: custody.audit[source], approvedStoreKeySha256: role.custody.signerSpkiSha256, reviewerPublicKey: role.reviewerPublicKey,
-        readerPublicKey: role.readerPublicKeys[source], signCut: bytes => sign(null, bytes, signer), signal: memberLifetime, reportStep });
+        readerPublicKey: role.readerPublicKeys[source], signCut: bytes => sign(null, bytes, signer), signal: memberLifetime,
+        diagnostic, reportStep });
       resources.push(audit[source].release);
     }
 

@@ -97,7 +97,8 @@ import pathlib, sys, zipfile
 root, sha = pathlib.Path(sys.argv[1]), sys.argv[2]
 files = ('run-store-calibration-controller.cjs', 'store-calibration-issuance-https.cjs', 'store-calibration-issuance-check.cjs',
          'store-collector-checkpoint-relay.cjs', 'store-native-proof-review.cjs', 'store-cut-custody-https.cjs',
-         'store-collector-cut-custody.cjs', 'store-calibration-retained-files.cjs', 'store-calibration-retention.cjs')
+         'store-collector-cut-custody.cjs', 'store-calibration-retained-files.cjs', 'store-calibration-retention.cjs',
+         'store-cng-receipt-diagnostic.cjs')
 with zipfile.ZipFile(root/'source.zip') as archive:
     for name in files:
         prefix = f'tokentimer-core-{sha}/infra/certops-adcs/'
