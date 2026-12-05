@@ -399,14 +399,11 @@ async function verifyRecoveryCheckpoint({ readNativeOperationCounts, readIndepen
   verifyNamedStoreIdentity(counts, { containerName, requestId: window.requestId });
   return { counts, window };
 }
-// A passive checkpoint cannot stop an already dispatched CA operation when an
-// observer dies. The real loss-triggered service cancellation and drainage
-// fixture is not implemented; no environment variable may bypass this gate.
-// Before enabling it, independently prove the running service image and runtime
-// match the hashed archive, including protected ACLs and parent reparse points,
-// and prove the worker is quiescent before either observation is stopped.
+// The protected recovery loss cut verifies one service lifetime only. The
+// installed/pending driver still needs a product CA provider and fresh-run
+// handoff that preserve independent coverage across the cut and restart.
 function requireActiveObservationInterruption() {
-  throw new Error("Native AD CS qualification is blocked: active observation-loss interruption is not implemented");
+  throw new Error("Native AD CS qualification is blocked: active observation-loss interruption is not implemented end to end for installed/pending recovery");
 }
 class ObserverStartupDrainageError extends AggregateError {}
 
