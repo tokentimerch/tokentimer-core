@@ -153,6 +153,23 @@ try {
       }
       $receipt.nativeEtwFailureStep = $step
     }
+    if ($guestResult.ContainsKey('nativeInstallationFailureStep')) {
+      $step = $guestResult.nativeInstallationFailureStep
+      if ($receipt['nativeFailurePhase'] -cne 'installation' -or $step -isnot [string] -or
+          $terminal.state -ceq 'Succeeded' -or $guestResult.stage -cne 'native-runtime' -or
+          $step -cnotmatch '\A(?:guard-held|scm-before|invoke|prepared|publication)\z') {
+        throw 'Unexpected bounded native Store installation failure step'
+      }
+      $receipt.nativeInstallationFailureStep = $step
+    }
+    if ($guestResult.ContainsKey('nativeInstallationRollbackFailureStep')) {
+      $step = $guestResult.nativeInstallationRollbackFailureStep
+      if ($receipt['nativeInstallationFailureStep'] -cnotmatch '\A(?:invoke|prepared|publication)\z' -or
+          $step -isnot [string] -or $step -cnotmatch '\A(?:drain|read-after)\z') {
+        throw 'Unexpected bounded native Store installation rollback failure step'
+      }
+      $receipt.nativeInstallationRollbackFailureStep = $step
+    }
     if ($terminal.state -ceq 'Succeeded' -and $terminal.exitCode -eq 0 -and $guestResult.stage -ceq 'complete' -and
         $receipt.cleanupVerified -and $receipt.commandLineAuditRestored -ceq $true -and
         $guestResult.evidenceSha256 -cmatch '^[a-f0-9]{64}$' -and

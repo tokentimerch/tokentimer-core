@@ -98,7 +98,10 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
   const memberLifetime = AbortSignal.any([signal, own.signal]);
   const resources = [];
   const launchers = openStoreCalibrationLaunchers({ binding, programPaths, assertProgramsHeld, signal: memberLifetime });
-  const installationPort = openStoreCalibrationInstallationPort({ binding, launchInstallation: launchers.launchInstallation, signal: memberLifetime });
+  const installationPort = openStoreCalibrationInstallationPort({
+    binding, launchInstallation: launchers.launchInstallation, signal: memberLifetime,
+    reportStep: (step, source = null) => reportPhase("installation", source, step),
+  });
   let closing, selectedReaderDiagnostic, readerEndedDuringBind = false;
   const reportEtwStep = step => {
     if (step === "bind-loss-reader-ended") readerEndedDuringBind = true;

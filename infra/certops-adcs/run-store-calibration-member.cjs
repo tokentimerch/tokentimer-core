@@ -150,17 +150,29 @@ async function main([metadataPath, roleRoot, stage], reportPhase) {
   return { evidenceSha256, evidenceReceiptId, nativeReceiptRefs, nativeObservationReadback };
 }
 
+const INSTALLATION_FAILURE_STEPS = new Set(["guard-held", "scm-before", "invoke", "prepared", "publication"]);
+const INSTALLATION_ROLLBACK_FAILURE_STEPS = new Set(["drain", "read-after"]);
+
 if (require.main === module) {
   let failurePhase = "pre-admission";
   let failureDetail = "";
+  let rollbackFailureDetail = "";
   main(process.argv.slice(2), (phase, source, step) => {
     if (!FAILURE_PHASES.has(phase)) return;
+    if (phase === "installation" && source === "rollback") {
+      if (failurePhase === phase && failureDetail && INSTALLATION_ROLLBACK_FAILURE_STEPS.has(step)) {
+        rollbackFailureDetail = `:${step}`;
+      }
+      return;
+    }
     failurePhase = phase;
+    rollbackFailureDetail = "";
     failureDetail = phase === "audit-readers" && (source === "cng" || source === "security") &&
       AUDIT_FAILURE_STEPS.has(step) ? `:${source}:${step}` : "";
     if (phase === "etw" && source === null && ETW_FAILURE_STEPS.has(step)) failureDetail = `:${step}`;
+    if (phase === "installation" && source === null && INSTALLATION_FAILURE_STEPS.has(step)) failureDetail = `:${step}`;
   }).then(proof => process.stdout.write(JSON.stringify(proof) + "\n")).catch(() => {
-    process.stdout.write(`CERTOPS_STORE_MEMBER_EXECUTION_FAILED=${failurePhase}${failureDetail}\n`);
+    process.stdout.write(`CERTOPS_STORE_MEMBER_EXECUTION_FAILED=${failurePhase}${failureDetail}${rollbackFailureDetail}\n`);
     process.exitCode = 1;
   });
 }
