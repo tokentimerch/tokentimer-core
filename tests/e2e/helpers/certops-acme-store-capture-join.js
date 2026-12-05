@@ -1,11 +1,11 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { createHash, X509Certificate } = require("node:crypto");
+const { createHash, verify, X509Certificate } = require("node:crypto");
 const { normalizeBinding } = require("../../../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 const { normalizeAcmeRetentionBinding } = require("../../../infra/certops-adcs/store-acme-retention-admission.cjs");
 const { readReviewKey, readSignedReview } = require("../../../infra/certops-adcs/store-native-proof-review.cjs");
-const { bindOriginalStoreReadback, verifyOriginalStoreDrainage } = require("./certops-adcs-store-process-drainage");
+const { bindOriginalStoreReadback, prepareOriginalStoreDrainage } = require("./certops-adcs-store-process-drainage");
 const { validateNativeCngEvidence } = require("./certops-adcs-store-native-cng");
 const { PHASES, validateCounter } = require("./certops-acme-store-native-qualification");
 const { readStoreEnrollment } = require("../../../packages/agent/src/issuers/acme-store-journal");
@@ -65,6 +65,7 @@ function verifyAcmeOriginalCutDrainage({ acmeBinding, processBinding, installed,
   const { host, worker } = readAdmittedLifetimes(installed, binding);
   pinPublicKey(etwPublicKey, etwSpkiSha256);
   pinPublicKey(drainagePublicKey, drainageSpkiSha256);
+  assert.notEqual(etwSpkiSha256, drainageSpkiSha256, "ETW and drainage custody must have independent signers");
   const { key, trace } = bindOriginalStoreReadback({ trace: etwAnchor, observationRunId: native.observationRunId,
     publicKey: drainagePublicKey });
   assert.ok(Buffer.isBuffer(etwFinal?.windowBytes) && etwFinal.windowBytes.length > 0 &&
@@ -76,10 +77,21 @@ function verifyAcmeOriginalCutDrainage({ acmeBinding, processBinding, installed,
     anchor: trace, nonce: receipt.nonce, lossFileTime: receipt.lossFileTime, windowSha256: sha(etwFinal.windowBytes) });
   assert.equal(receipt.nonce, etwFinal.expectedNonce, "Original ETW cut challenge differs");
 
+  const { raw, receiptId, nonce, signature, evidenceSha256 } = drainage;
+  for (const digest of [receiptId, nonce, evidenceSha256]) assert.match(digest, HASH);
+  assert.ok(Buffer.isBuffer(raw) && raw.length > 0 && raw.length <= (16 << 10));
+  assert.equal(sha(raw), evidenceSha256);
+  const challenge = Buffer.from(JSON.stringify({ receiptId, storeId: drainageSpkiSha256, nonce, contentSha256: evidenceSha256 }));
+  assert.ok(Buffer.isBuffer(signature) && signature.length === 64 && verify(null, challenge, key, signature),
+    "Original process drainage readback signature is invalid");
+  const proof = JSON.parse(utf8.decode(raw));
+  const { schema, etw, ...facts } = proof;
+  assert.equal(schema, "certops-adcs-store-original-process-drainage-v1");
   const hostCreated = Number(BigInt("0x" + host.createdFileTime) / 10000n - epoch);
-  verifyOriginalStoreDrainage({ ...drainage, key, trace, candidateArchiveSha256: binding.archiveSha256, captureId: native.captureId,
+  const checked = prepareOriginalStoreDrainage({ witness: { type: "exits", ...facts }, etw, trace,
+    candidateArchiveSha256: binding.archiveSha256, captureId: native.captureId,
     serviceProcess: { pid: host.pid, created: new Date(hostCreated).toISOString() } });
-  const proof = JSON.parse(utf8.decode(drainage.raw));
+  assert.ok(raw.equals(checked), "Retained ACME process drainage bytes differ");
   assert.deepEqual(proof.etw, JSON.parse(utf8.decode(etwFinal.windowBytes)), "Retained drainage and original ETW window differ");
   assert.equal(proof.interruptionFileTime, receipt.lossFileTime, "The authenticated ETW interruption boundary differs");
   sameLifetime(host, proof.handles.host);
@@ -212,4 +224,5 @@ function verifyAcmeFaultBoundary({ acmeBinding, drained, phase, dnsName, order, 
   }
 }
 
-module.exports = { verifyAcmeOriginalCutDrainage, checkAcmeCapturedCounts, observeAcmeHeldStoreCheckpoint, verifyAcmeFaultBoundary };
+module.exports = { readAdmittedLifetimes, verifyAcmeOriginalCutDrainage, checkAcmeCapturedCounts,
+  observeAcmeHeldStoreCheckpoint, verifyAcmeFaultBoundary };

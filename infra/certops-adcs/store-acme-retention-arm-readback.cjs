@@ -6,7 +6,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { buildAcmeRetentionBinding, verifyAcmeRetentionAdmission } = require("./store-acme-retention-admission.cjs");
 const { openAcmeStoreRetentionHttpsClient } = require("./store-cut-custody-https.cjs");
-const { probeAcmeStorePrivateRetention } = require("./store-acme-receiver-private-readback.cjs");
+const { probeAcmeStorePrivateRetention, retainAcmeStoreOriginalBootstrap, verifyAcmeStoreBootstrapPrivateReadback } =
+  require("./store-acme-receiver-private-readback.cjs");
 const { readAcmeStoreReceiverRequest } = require("./store-acme-receiver-request.cjs");
 
 const ROLE_ROOT = "C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration";
@@ -68,6 +69,18 @@ async function main(mode) {
     return "ACME_RETENTION_MTLS_PROBE_VERIFIED";
   }
   const data = JSON.parse(input);
+  if (mode === "--retain-bootstrap") {
+    const { admission, bootstrap } = data;
+    using custody = openOriginalMemberRetention(admission, AbortSignal.timeout(30000));
+    const options = { ...custody.privateRetention, reviewed: custody.reviewed, signal: custody.signal };
+    const { projection, originalFlush } = await retainAcmeStoreOriginalBootstrap({
+      ...options, bootstrapBytes: Buffer.from(JSON.stringify(bootstrap)),
+    });
+    await verifyAcmeStoreBootstrapPrivateReadback({ ...options, projection, originalFlush });
+    const receiptPath = path.win32.join(bootstrap.runDirectory, "acme-store-original-bootstrap-receipt.json");
+    fs.writeFileSync(receiptPath, JSON.stringify(originalFlush), { flag: "wx", flush: true });
+    return projection.bootstrapSha256;
+  }
   if (mode === "--plan") return JSON.stringify(planAcmeRetentionArmReads(data));
   assert.equal(mode, "--verify");
   verifyAcmeRetentionAdmission(data);

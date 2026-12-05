@@ -221,6 +221,8 @@ function validateWorkflow(workflow,name="workflow"){
           step.if === require("./certops-azure-scope-policy").OPERATOR_UPLOAD_IF;
         const signedIisReceiverUpload = name === azurePolicy.IIS_RECEIVER && id === "receiver" && azureIssues.length === 0 &&
           step.if === "success()" && step.with?.path === azurePolicy.IIS_RECEIVER_UPLOAD_PATH;
+        const storeReceiverUpload = name === "certops-adcs-store-private-receiver.yml" && id === "receiver" &&
+          azureIssues.length === 0;
         const signedIisPreparationUpload = name === azurePolicy.ENTERPRISE_ADCS && id === "lab" && azureIssues.length === 0 &&
           step.id === "iis-preparation" && step.if === azurePolicy.IIS_PREPARE_UPLOAD_IF &&
           step.with?.path === "qualification-results/signed-iis-preparation.json";
@@ -229,7 +231,7 @@ function validateWorkflow(workflow,name="workflow"){
         const exactReleaseUpload=(producesRelease&&candidateUpload(step))||(releaseCase&&releaseReceiptUpload(step));
         const azureCandidateUpload=name==="certops-azure-keyvault-qualification.yml"&&id==="preflight"&&step.id==="package"&&step.if==="inputs.final_package"&&step.with?.name==="azure-release-candidate"&&step.with?.path==="qualification-results/azure-release-candidate/";
         if (step.if !== "always()" && !sanitizedKeyVaultUpload && !naturalExpiryUpload && !imdsUpload &&
-          !iisUpload && !operatorUpload && !signedIisReceiverUpload && !signedIisPreparationUpload && !earlyAdcsFailureUpload &&
+          !iisUpload && !operatorUpload && !signedIisReceiverUpload && !storeReceiverUpload && !signedIisPreparationUpload && !earlyAdcsFailureUpload &&
           !vaultFailureUpload && !exactReleaseUpload && !azureCandidateUpload) {
           fail(`${id} must preserve diagnostic reports after failure`);
         }

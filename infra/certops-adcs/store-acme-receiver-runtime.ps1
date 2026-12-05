@@ -93,7 +93,12 @@ function Read-StoreAcmeRuntimeReadback($Response, $Command, $Runtime, [DateTimeO
     sourceArchiveSha256 = $Command.SourceArchiveSha256; requestSha256 = $Command.RequestSha256
     receiverRunId = $Command.ReceiverRunId; memberVmId = $Command.MemberVmId; memberResourceId = $Command.MemberResourceId
     expiresAt = $Command.ExpiresAt; runDirectory = $run }
-  if ((Compare-Object @($expected.Keys) ($record.Keys | Where-Object { $_ -cnotin @('runtime','recipient') }) -CaseSensitive) -or
+  $detailNames = @('runtime','recipient')
+  if ($Command['RetentionAdmissionBase64']) {
+    $detailNames += 'bootstrapSha256'
+    if ($record['bootstrapSha256'] -cnotmatch '^[a-f0-9]{64}$') { throw 'Original retained ACME bootstrap digest required' }
+  }
+  if ((Compare-Object @($expected.Keys) ($record.Keys | Where-Object { $_ -cnotin $detailNames }) -CaseSensitive) -or
       $Now -ge [DateTimeOffset]::Parse($Command.ExpiresAt,[Globalization.CultureInfo]::InvariantCulture)) {
     throw 'ACME member runtime attestation scope or lease differs'
   }

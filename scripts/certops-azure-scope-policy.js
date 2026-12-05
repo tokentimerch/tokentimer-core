@@ -925,7 +925,8 @@ function storeReceiverPolicy(workflow, errors) {
   })) env[key] = "${{ vars." + variable + " }}";
   env.GH_TOKEN = "${{ github.token }}";
   const optionalInputs = new Set(["calibration_transfer_bundle", "calibration_manifest_sha256"]);
-  const title = "${{ inputs.calibration_manifest_sha256 && format('Store receiver / calibration {0}', inputs.calibration_manifest_sha256) || 'Store private receiver' }}";
+  const acme = "startsWith(inputs.calibration_transfer_bundle, 'acme-store:')";
+  const title = "${{ " + acme + " && format('Store receiver / ACME {0}', inputs.calibration_manifest_sha256) || inputs.calibration_manifest_sha256 && format('Store receiver / calibration {0}', inputs.calibration_manifest_sha256) || 'Store private receiver' }}";
   if (!same(Object.keys(workflow.on || {}), ["workflow_dispatch"]) ||
       !same(Object.keys(workflow.jobs || {}), ["receiver"]) ||
       !same(Object.keys(inputs || {}).sort(), Object.values(names).sort()) ||
@@ -939,11 +940,13 @@ function storeReceiverPolicy(workflow, errors) {
       receiver?.if !== STORE_PROVISION_IF || receiver?.["runs-on"] !== "ubuntu-24.04" ||
       receiver?.environment !== "certops-adcs-lab" || receiver?.["timeout-minutes"] !== 20 ||
       !same(receiver?.permissions, { contents: "read", actions: "read", "id-token": "write" }) ||
-      !same(receiver?.env, env) || receiver?.steps?.length !== 4) {
+      !same(receiver?.env, env) || receiver?.steps?.length !== 5) {
     errors.push("Private Store receiver requires its exact protected preparation, identity and lease guard");
     return;
   }
-  const [checkout, setup, deploy, upload] = receiver.steps;
+  const [checkout, setup, deploy, acmeUpload, upload] = receiver.steps;
+  const name = "disposable-store-private-receiver-${{ github.run_id }}-${{ github.run_attempt }}";
+  const path = "qualification-results/store-private-media-receiver.json";
   if (!same(Object.keys(checkout).sort(), ["uses", "with"]) ||
       !/^actions\/checkout@[a-f0-9]{40}$/.test(checkout.uses || "") ||
       !same(checkout.with, { "persist-credentials": false }) ||
@@ -952,11 +955,16 @@ function storeReceiverPolicy(workflow, errors) {
       !same(setup.with, { "node-version": "24.22.3" }) ||
       !same(Object.keys(deploy).sort(), ["name", "run", "shell"]) ||
       deploy.shell !== "pwsh" || deploy.run !== "./infra/certops-adcs/provision-store-media-receiver.ps1" ||
+      !same(Object.keys(acmeUpload).sort(), ["if", "name", "uses", "with"]) ||
+      !/^actions\/upload-artifact@[a-f0-9]{40}$/.test(acmeUpload.uses || "") ||
+      acmeUpload.if !== "success() && " + acme || !same(acmeUpload.with, {
+        name, path: path + "\nqualification-results/store-acme-member-bootstrap-public.json\n",
+        "if-no-files-found": "error", "retention-days": 1,
+      }) ||
       !same(Object.keys(upload).sort(), ["if", "name", "uses", "with"]) ||
       !/^actions\/upload-artifact@[a-f0-9]{40}$/.test(upload.uses || "") ||
-      upload.if !== "always()" || !same(upload.with, {
-        name: "disposable-store-private-receiver-${{ github.run_id }}-${{ github.run_attempt }}",
-        path: "qualification-results/store-private-media-receiver.json", "if-no-files-found": "ignore", "retention-days": 1,
+      upload.if !== "always() && !" + acme || !same(upload.with, {
+        name, path, "if-no-files-found": "ignore", "retention-days": 1,
       })) errors.push("Private Store receiver may only provision the owned receiver and publish the sanitized receipt");
 }
 

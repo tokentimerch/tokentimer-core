@@ -13,6 +13,7 @@ $binding = $proof[0] | ConvertFrom-Json -AsHashtable -DateKind String
 $registration = $binding.registration
 $prepared = $binding.prepared
 $useRetention = $null -ne $binding.request.retention
+if (!$useRetention) { throw 'The protected ACME campaign requires original private bootstrap retention' }
 if ($useRetention -and ($prepared.controller.sourceCommit -cne $prepared.mediaSource -or
     $prepared.controller.apiContainerId -cnotmatch '^[a-f0-9]{64}$' -or
     $prepared.controller.apiImageId -cnotmatch '^sha256:[a-f0-9]{64}$' -or
@@ -78,10 +79,9 @@ try {
     throw 'Original ACME AGE recipient and ACL evidence could not be reread'
   }
   $bootstrapCompleted = $true
-  [ordered]@{scope='acme-store-member-bootstrap-readback-v1';requestSha256=$command.RequestSha256
-    receiverRunId=$command.ReceiverRunId;receiverAttempt=$binding.approval.attempt;preparationSha256=$command.PreparationSha256
-    memberVmId=$command.MemberVmId;expiresAt=$command.ExpiresAt;windowsBuild='20348';architecture='x64'
-    runDirectory=$readback.runDirectory;recipient=$readback.recipient;runtime=$readback.runtime} | ConvertTo-Json -Depth 5 -Compress
+  [ordered]@{scope='acme-store-member-bootstrap-public-v1';verdict='bootstrap-readback-verified'
+    bootstrapSha256=$readback.bootstrapSha256;recipientSha256=$readback.recipient.recipientSha256
+    receiverRunId=$command.ReceiverRunId;receiverAttempt=$binding.approval.attempt} | ConvertTo-Json -Compress
 } finally {
   try {
     if ($null -ne $retentionStop -and -not $bootstrapCompleted) {

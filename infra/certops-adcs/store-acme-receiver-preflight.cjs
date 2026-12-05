@@ -6,11 +6,14 @@ const { verifyProtectedAcmeReceiverApproval } = require("./store-calibration-adm
 const { readAcmeStoreReceiverRequest } = require("./store-acme-receiver-request.cjs");
 const { readGitHubMetadata, publicCalibrationCustodyBase64 } = require("../../scripts/certops-adcs-store-media-preflight.js");
 const { verifyAcmeStoreMetadata } = require("../../scripts/certops-acme-store-media-intake.cjs");
+const { createHash } = require("node:crypto");
 
 const WORKFLOW = ".github/workflows/certops-adcs-store-private-receiver.yml";
 const CORE_API = "https://api.github.com/repos/tokentimerch/tokentimer-core";
 const PREFIX = "acme-store:";
 const SHA256 = /^[a-f0-9]{64}$/;
+const SHA = /^[a-f0-9]{40}$/;
+const ID = /^[1-9][0-9]{0,15}$/;
 
 function base64(value, maximum) {
   assert.ok(typeof value === "string" && value.length <= Math.ceil(maximum / 3) * 4);
@@ -32,6 +35,27 @@ function readAcmeDispatch(env) {
   const request = base64(bundle.requestBase64, 32768);
   const custody = base64(bundle.custodyReceiptBase64, 16384);
   return { context, stock, digest, request, custody };
+}
+
+function prepareAcmeReceiverDispatch({ requestBytes, custodyBytes, prepared, reviewedWorkflowSha, prepareWorkflowSha,
+  registrationArtifactId, preparationArtifactId, now = Date.now() }) {
+  for (const commit of [reviewedWorkflowSha, prepareWorkflowSha, prepared.mediaSource]) assert.match(commit, SHA);
+  for (const id of [registrationArtifactId, preparationArtifactId, prepared.prepareRunId]) assert.match(id, ID);
+  assert.notEqual(registrationArtifactId, preparationArtifactId);
+  assert.equal(prepared.prepareAttempt, "1");
+  const digest = createHash("sha256").update(requestBytes).digest("hex");
+  const request = readAcmeStoreReceiverRequest(requestBytes, digest, prepared, now);
+  assert.ok(request.retention, "The native ACME pilot needs original private bootstrap retention");
+  const custodyReceiptBase64 = publicCalibrationCustodyBase64(custodyBytes, prepared.custodyDigest, now);
+  const bundle = PREFIX + JSON.stringify({ requestBase64: requestBytes.toString("base64"), custodyReceiptBase64 });
+  assert.ok(bundle.length <= 48000);
+  return Object.freeze({ workflow: WORKFLOW.slice(WORKFLOW.lastIndexOf("/") + 1), ref: "main", inputs: Object.freeze({
+    reviewed_workflow_sha: reviewedWorkflowSha, prepare_workflow_sha: prepareWorkflowSha,
+    prepare_run_id: prepared.prepareRunId, prepare_attempt: prepared.prepareAttempt,
+    registration_artifact_id: registrationArtifactId, preparation_artifact_id: preparationArtifactId,
+    media_source_sha: prepared.mediaSource, media_receipt_sha256: prepared.custodyDigest,
+    calibration_transfer_bundle: bundle, calibration_manifest_sha256: digest,
+  }) });
 }
 
 async function verifyAcmeReceiverPreflight(env, { read, readMedia, verifyPreparation = verifyInputs, signal, clock = Date.now }) {
@@ -79,4 +103,4 @@ if (require.main === module) main(process.env, process.argv[2]).catch(() => {
   process.exitCode = 1;
 });
 
-module.exports = { verifyAcmeReceiverPreflight };
+module.exports = { prepareAcmeReceiverDispatch, verifyAcmeReceiverPreflight };

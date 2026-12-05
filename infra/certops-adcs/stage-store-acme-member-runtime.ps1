@@ -119,6 +119,20 @@ try {
     memberVmId = $MemberVmId; memberResourceId = $MemberResourceId; expiresAt = $ExpiresAt; runDirectory = $run; recipient = $recipient
     runtime = [ordered]@{ node = [ordered]@{ archiveSha256 = $nodeArchiveSha; executableSha256 = $nodeExeSha; path = $node }
       python = $python } }
+  if ($RetentionAdmissionBase64) {
+    $admission = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($RetentionAdmissionBase64))
+    $bootstrap = [ordered]@{scope='acme-store-member-bootstrap-readback-v1';requestSha256=$RequestSha256
+      receiverRunId=$ReceiverRunId;receiverAttempt='1';preparationSha256=$PreparationSha256
+      memberVmId=$MemberVmId;expiresAt=$ExpiresAt;windowsBuild='20348';architecture='x64'
+      runDirectory=$run;recipient=$recipient;runtime=$result.runtime} | ConvertTo-Json -Depth 8 -Compress
+    $retainer = Join-Path $reviewed 'store-acme-retention-arm-readback.cjs'
+    $retained = @('{"admission":' + $admission + ',"bootstrap":' + $bootstrap + '}' |
+      & $node $retainer --retain-bootstrap 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $retained.Count -ne 1 -or $retained[0] -cnotmatch '^[a-f0-9]{64}$') {
+      throw 'Original ACME bootstrap retention and signed reopen did not succeed'
+    }
+    $result['bootstrapSha256'] = $retained[0]
+  }
   $output = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($result | ConvertTo-Json -Depth 4 -Compress)))
   if ($output.Length -gt 3320) { throw 'Original runtime readback exceeds its output budget' }
   $success = $true

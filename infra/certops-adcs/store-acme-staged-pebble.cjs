@@ -136,7 +136,8 @@ async function withAcmeStagedMemberPebble({ runDirectory, handoffPath, handoffSh
     const startup = await verifyAcmeStorePebbleStartupPrivateReadback({ ...custody.privateRetention, reviewed: custody.reviewed,
       manifestSha256: join.plan.manifestSha256, startupReceipt, runtimeStartedUnixMs, signal: lifetime });
     lifetime.throwIfAborted();
-    return run(fixture, lifetime, Object.freeze({ startupReceipt, startup }));
+    return run(fixture, lifetime, Object.freeze({ startupReceipt, startup }),
+      Object.freeze({ native: custody.privateRetention.native, signal: custody.signal }));
   }, { protectedWindowsStartup: { stage, handoffBytes, handoffSha256,
     assertProgramsHeld: held.assertProgramsHeld, reviewed: custody.reviewed, privateRetention: custody.privateRetention,
     signal: custody.signal } });

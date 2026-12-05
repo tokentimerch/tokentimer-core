@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const { createHash, generateKeyPairSync, sign } = require("node:crypto");
+const { createHash, createPublicKey, generateKeyPairSync, sign } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -13,7 +13,7 @@ const { readAcmeStoreMemberHandoff } = require("./certops-acme-store-member-inta
 const { prepareAcmeStoreMemberContinuation, projectAcmeStoreBootstrap,
   verifyAcmeStoreBootstrapProjection } = require("../infra/certops-adcs/store-acme-member-continuation.cjs");
 const { readAcmeStoreReceiverRequest, buildAcmeStoreReceiverManifest } = require("../infra/certops-adcs/store-acme-receiver-request.cjs");
-const { verifyAcmeReceiverPreflight } = require("../infra/certops-adcs/store-acme-receiver-preflight.cjs");
+const { prepareAcmeReceiverDispatch, verifyAcmeReceiverPreflight } = require("../infra/certops-adcs/store-acme-receiver-preflight.cjs");
 const cpPython = require("../infra/certops-adcs/store-acme-python-runtime.json");
 const ageProfile = require("../infra/certops-adcs/store-acme-age-runtime.json");
 const { bindAcmeMemberRecipient } = require("../infra/certops-adcs/store-acme-receiver-recipient.cjs");
@@ -23,6 +23,7 @@ const { retainAcmeStoreOriginalBootstrap, retainAcmeStorePebbleStartup, verifyAc
 const { readAcmeStagedPebblePlan, verifyHeldAcmeStagedReadback } =
   require("../infra/certops-adcs/store-acme-staged-pebble.cjs");
 const { verifyAcmeRetentionAdmission } = require("../infra/certops-adcs/store-acme-retention-admission.cjs");
+const { createAcmeOriginalInterruption } = require("../infra/certops-adcs/store-acme-original-interruption.cjs");
 const { createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention } = require("../infra/certops-adcs/store-calibration-retention.cjs");
 const { OWNED } = require("./windows-signing-targets.cjs");
 const { qualifyCrashRecovery } = require("../tests/e2e/helpers/certops-acme-store-native-qualification");
@@ -520,7 +521,7 @@ function continuationFixture() {
   }
 
   return { act, preflight, approval: receiver.acmeApproval, bootstrap, receiver, runDirectory, memberResourceId, subscriptionId, expiry: prepared.expiresAt,
-    originalRecipient, runtime: bootstrap.runtime, requestBytes, requestSha256, prepared, manifestBytes, expectedReceiver };
+    originalRecipient, runtime: bootstrap.runtime, requestBytes, requestSha256, custodyBytes, prepared, manifestBytes, expectedReceiver };
 }
 
 function acmeRetentionBinding({ prepared, receiver, subscriptionId }, request) {
@@ -611,6 +612,88 @@ test("ACME retention authority follows the exact protected request and fresh ARM
   const olderPreflight = { ...preflight, requestBase64: olderBytes.toString("base64"),
     approval: { ...preflight.approval, manifestSha256: hash(olderBytes) } };
   assert.throws(() => verifyAcmeRetentionAdmission({ ...inputs, preflight: olderPreflight }), /does not authorize retention-only/);
+});
+
+test("the ACME interruption arms the original Security reader before startup and withdraws the live action", async t => {
+  if (process.platform !== "win32" || process.arch !== "x64") {
+    assert.throws(() => createAcmeOriginalInterruption({}), /Original disposable Windows member required/);
+    return;
+  }
+  const flag = "CERTOPS_WINDOWS_DISPOSABLE_HOST";
+  const previous = process.env[flag];
+  process.env[flag] = "1";
+  t.after(() => { if (previous === undefined) delete process.env[flag]; else process.env[flag] = previous; });
+  t.mock.method(Date, "now", () => now);
+  const admission = retentionAdmissionFixture(continuationFixture());
+  const { binding: acmeBinding, signerPublicKey, signerSpkiSha256 } = verifyAcmeRetentionAdmission(admission);
+  const { archiveSha256, preparationSha256, expiresUnixMs } = acmeBinding;
+  const processBinding = { archiveSha256, preparationSha256, expiresUnixMs, collectorSha256: hash("collector"),
+    captureId: "1".repeat(32), observationRunId: "2".repeat(32) };
+  const reviewer = generateKeyPairSync("ed25519"), etw = generateKeyPairSync("ed25519");
+  const pem = key => key.export({ type: "spki", format: "pem" });
+  const pin = key => hash(key.export({ type: "spki", format: "der" }));
+  const phase = "after-finalization-before-save", sourceLifetimeId = "3".repeat(32);
+  const receipt = Buffer.from(JSON.stringify({ scope: "certops-acme-store-original-interruption-v1",
+    acmeBinding, processBinding, phase, source: "security", sourceLifetimeId, etwSpkiSha256: pin(etw.publicKey),
+    drainageSpkiSha256: signerSpkiSha256 }));
+  const security = new AbortController(), lifetime = new AbortController(), calls = [];
+  const service = { name: "TokenTimerAgent", account: "LocalSystem" };
+  const options = {
+    retentionAdmission: admission, processBinding, phase, service, signal: lifetime.signal,
+    review: { receiptBase64: receipt.toString("base64"), signatureBase64: sign(null, receipt, reviewer.privateKey).toString("base64") },
+    reviewerPublicKey: pem(reviewer.publicKey), reviewerSpkiSha256: pin(reviewer.publicKey), etwPublicKey: pem(etw.publicKey),
+    retention: { signal: lifetime.signal, native: { publicKey: createPublicKey(signerPublicKey) } },
+    media: { signal: lifetime.signal, ready: Promise.resolve(), bind() { assert.fail("Media bound after Security withdrawal"); } },
+    etwActor: { processTrace: { signal: lifetime.signal, ready: Promise.resolve({}) },
+      async bindLossReader() { calls.push("security"); } },
+    securityReader: { lifetimeId: sourceLifetimeId, signal: security.signal, ready: Promise.resolve(), identity: {} },
+    scm: { async readService() {
+      calls.push("scm");
+      return { ...service, state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null };
+    }, async restoreAfterFailure({ signal, originalHost }) {
+      calls.push("restore");
+      assert.equal(signal.aborted, false, "Cleanup must not use the withdrawn action signal");
+      assert.equal(originalHost, undefined, "No original pair was admitted");
+    } },
+  };
+  assert.throws(() => createAcmeOriginalInterruption({ ...options,
+    retention: { signal: lifetime.signal, native: { publicKey: etw.publicKey } } }), /admitted controller key/);
+  const pilot = createAcmeOriginalInterruption(options);
+  const withdrawn = new Error("original Security source withdrew");
+  const actions = { async startOriginalService(signal) {
+    calls.push("start");
+    security.abort(withdrawn);
+    assert.equal(signal.reason, withdrawn);
+  }, readRefusal() { assert.fail("Refusal read after Security withdrawal"); } };
+  await assert.rejects(pilot.run(actions), error => error === withdrawn);
+  assert.deepEqual(calls, ["security", "scm", "start", "restore", "scm"]);
+  assert.equal(lifetime.signal.aborted, false);
+  await assert.rejects(pilot.run(actions), /single-use/);
+
+  const restoreFailure = new Error("owned SCM cleanup refused");
+  const withoutCleanup = createAcmeOriginalInterruption({ ...options,
+    securityReader: { ...options.securityReader, signal: new AbortController().signal },
+    scm: { ...options.scm, async restoreAfterFailure() { throw restoreFailure; } },
+  });
+  await assert.rejects(withoutCleanup.run({ ...actions, async startOriginalService() { throw withdrawn; } }),
+    error => error instanceof AggregateError && error.errors[0] === withdrawn && error.errors[1] === restoreFailure);
+});
+
+test("the ACME campaign prepares only the protected receiver inputs and binds the exact request digest", () => {
+  const f = continuationFixture();
+  const configuration = { requestBytes: f.requestBytes, custodyBytes: f.custodyBytes, prepared: f.prepared,
+    reviewedWorkflowSha: f.receiver.workflowCommit, prepareWorkflowSha: "a".repeat(40),
+    registrationArtifactId: "21", preparationArtifactId: "22", now };
+  const dispatch = prepareAcmeReceiverDispatch(configuration);
+  assert.equal(dispatch.workflow, "certops-adcs-store-private-receiver.yml");
+  assert.equal(dispatch.ref, "main");
+  assert.equal(dispatch.inputs.calibration_manifest_sha256, f.requestSha256);
+  assert.equal(dispatch.inputs.prepare_attempt, "1");
+  assert.deepEqual(JSON.parse(dispatch.inputs.calibration_transfer_bundle.slice("acme-store:".length)), {
+    requestBase64: f.requestBytes.toString("base64"), custodyReceiptBase64: f.custodyBytes.toString("base64"),
+  });
+  assert.throws(() => prepareAcmeReceiverDispatch({ ...configuration, now: Date.parse(f.expiry) }));
+  assert.throws(() => prepareAcmeReceiverDispatch({ ...configuration, registrationArtifactId: "22" }));
 });
 
 test("held ACME staging joins the original handoff and private retention to one lease and inventory", async () => {
