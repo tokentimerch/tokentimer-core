@@ -15,7 +15,7 @@ const CERTOPS_SETTINGS = '/certops/settings';
  * status is the ground truth.
  */
 export function useJobApprovalPolicy(workspaceId) {
-  const [required, setRequired] = useState(null);
+  const [policy, setPolicy] = useState(null);
   useEffect(() => {
     if (!workspaceId) return undefined;
     let cancelled = false;
@@ -24,14 +24,20 @@ export function useJobApprovalPolicy(workspaceId) {
       getWorkspaceCertOpsPauseState(workspaceId, { signal: controller.signal })
         .then(state => {
           if (cancelled) return;
-          setRequired(
-            typeof state?.certOpsRequireApprovalAlways === 'boolean'
-              ? state.certOpsRequireApprovalAlways
-              : null
-          );
+          const soloConfirmation =
+            state?.jobApprovalMode === 'solo_confirmation';
+          setPolicy({
+            workspaceId,
+            soloConfirmation,
+            required:
+              !soloConfirmation &&
+              typeof state?.certOpsRequireApprovalAlways === 'boolean'
+                ? state.certOpsRequireApprovalAlways
+                : null,
+          });
         })
         .catch(() => {
-          if (!cancelled) setRequired(null);
+          if (!cancelled) setPolicy(null);
         });
     load();
     // The setting is changed in another tab, so re-read it on return.
@@ -42,7 +48,9 @@ export function useJobApprovalPolicy(workspaceId) {
       window.removeEventListener('focus', load);
     };
   }, [workspaceId]);
-  return { required };
+  return policy && policy.workspaceId === workspaceId
+    ? policy
+    : { required: null, soloConfirmation: false };
 }
 
 /** In-app link when a router is present, a plain link otherwise. */
@@ -92,9 +100,8 @@ export function ApprovalWaitPanel({ job, title = 'Waiting for approval' }) {
   if (job?.status !== 'pending_approval') return null;
   return (
     <StatusPanel status='info' title={title} testId='approval-wait'>
-      A workspace manager other than the person who created this job must
-      approve it (Certificate Management, Jobs). You cannot approve your own
-      job. Nothing runs until then.
+      Review the exact request in Certificate Management, Jobs. The job waits
+      until an authorized operator completes its review.
     </StatusPanel>
   );
 }

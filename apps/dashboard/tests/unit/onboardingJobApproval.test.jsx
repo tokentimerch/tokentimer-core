@@ -179,7 +179,7 @@ describe('Vault publish job approval', () => {
       });
       await showVault(vaultCtx({ vaultPublishJobId: 'j1' }));
       expect(screen.getByTestId('approval-wait').textContent).toMatch(
-        /cannot approve your own job/
+        /until an authorized operator completes its review/
       );
       // The created publication has its waiting panel; the later rollout still
       // describes its own workspace policy.

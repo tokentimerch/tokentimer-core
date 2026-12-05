@@ -1,8 +1,7 @@
 # Configuration Reference
 
-Environment variables for TokenTimer Core, plus one CertOps workspace
-setting that is not an env var (`certOpsRequireApprovalAlways`; see
-[Job approval](#certops-job-approval)).
+Environment variables for TokenTimer Core and the CertOps
+[workspace Job approval setting](#job-approval).
 
 Start with [Configuration basics](CONFIGURATION_BASICS.md) for precedence, SMTP, restarts, and recovery keys. This page remains the exhaustive variable reference.
 
@@ -545,38 +544,41 @@ a published compatibility guarantee.
 | `TT_AGENT_LOG_STREAM` | Set to `off` on an agent to stop it streaming console lines even when the server offers a stream. Job execution and results are unaffected either way. | unset (stream when offered) | Agent |
 | `CERTOPS_AGENT_REQUIRE_SIGNED_AGENT_ID` | Agent-side flag governing only the compatibility decoder's tolerance for a signed job whose `agentId` is **missing** entirely (ADR-0012 decision 3). It has zero effect on a job whose `agentId` is present but does not match this agent's own id: a mismatch always fails closed, regardless of this flag's value, and is logged/counted as a distinct mismatch-observability event an operator can alert on (never conflated with the generic "signature verification failed" log line). It also has zero effect on the control-plane producer schema, which requires `agentId` unconditionally. By default (`true`), a signed job missing `agentId` fails closed with a distinct incompatibility error rather than a generic verification failure. Set to `false` (env var or config.json) as a **temporary rollback** only while this agent still talks to a control plane that has not finished emitting `agentId` on every signed dispatch; while overridden, the decoder tolerates absence and proceeds. The `agent-id-binding-v1` capability is advertised only from this flag's effective runtime value, never from its compiled-in default: overriding to `false` withdraws the capability on the agent's next heartbeat, and removing the override (or setting it back to `true`) restores it on the next heartbeat after that, with no agent restart required either way. **Sunset:** this flag and the absence-tolerant decoder branch it gates are a temporary rollout bridge, not a permanent option, and are expected to be removed entirely in a later release once no fleet still needs the override back to `false`. | `true` | Agent |
 
-### Job approval {#certops-job-approval}
+### Job approval
 
-Workspace admins can require approval before every new job runs, regardless
-of the per-job checkbox. This is a workspace setting, not an env var.
-Fail-closed: the server reads `workspaces.certops_require_approval_always`
-at job creation, so omitting `requiresApproval` or passing `false` cannot
-bypass it.
+Workspace admins manage **Job approval** in **Certificate Management →
+Settings**. It defaults to Off. In the default independent approval mode,
+turning it on holds new certificate jobs, including scheduled renewals, for
+another authorized operator. A job can also request its own review.
+Turning the workspace setting off leaves existing held jobs waiting for a
+decision. Diagnostic smoke checks run without approval.
 
 | Setting | Description | Default | Scope |
 | ------- | ----------- | ------- | ----- |
-| `certOpsRequireApprovalAlways` | When on, every new certificate job starts `pending_approval`, including dashboard, machine API tokens, bulk renew, scheduled renewal, and trust-anchor distribute/revoke. The per-job approval checkbox cannot override it. | `false` | Workspace |
+| `certOpsRequireApprovalAlways` | Stored workspace requirement. `requiresApproval: false` on an individual request cannot override it. | `false` | Workspace |
 
-Toggle it from **Certificate Management → Settings** under **Job approval** (badges
-**On** / **Off**; switch text **Require approval for every new job**), or via
-`GET`/`PUT /api/v1/workspaces/:id/certops/settings` (admin-only for the
-`PUT`). It shares that endpoint with the pause/resume kill switch: a
-request that sets both together applies them as one transaction, so a
-failure partway through leaves neither changed. Enabling or disabling it is
-audited (`CERTOPS_WORKSPACE_APPROVAL_POLICY_ENABLED` /
-`CERTOPS_WORKSPACE_APPROVAL_POLICY_DISABLED`).
+The settings API is `GET`/`PUT /api/v1/workspaces/:id/certops/settings`.
+An administrator can update approval and pause together in one transaction.
+Policy changes are audited as `CERTOPS_WORKSPACE_APPROVAL_POLICY_ENABLED` or
+`CERTOPS_WORKSPACE_APPROVAL_POLICY_DISABLED`.
 
-Leave **Job approval off** for unattended scheduled renewals. Enabling it also
-gates automation-created jobs: scheduling still happens, but execution waits
-for a different authorized user's approval. Vault rollout requests and their
-consumer deployment jobs follow the same workspace policy. A rollout can
-individually opt in with `requiresApproval: true`; `false` cannot override an
-enabled workspace policy. Turning the setting off affects new jobs and does
-not silently release existing jobs already waiting for approval.
+**Solo confirmation (self-hosted, off by default).** Set
+`CERTOPS_DISABLE_JOB_APPROVALS=true` in Compose `.env`, or
+`config.certopsDisableJobApprovals: true` in Helm. For direct installs, use
+the environment variable on the API and CertOps worker. Roll out both
+components, then check for **Solo confirmation** in Settings. Review guarded
+work and confirm it yourself. For eligible held jobs, choose **Confirm
+execution** in **Jobs**. Ordinary scheduled renewals can run unattended even
+with workspace approval on.
+Assistant, machine-token, and controller jobs keep their approval rules. Set
+**Workspace Job approval** to Off before enabling automatic distribution.
+Turning off solo confirmation requires a fresh decision before an unclaimed
+solo-confirmed job can run.
 
-**Operator guidance for upgrades from 0.18.0:** if a Vault rollout is already
-waiting for approval and you want to proceed alone, cancel that pending job,
-leave workspace Job approval off, and submit a new rollout with a new
+**Operator guidance for upgrades from 0.18.0:** for an ordinary latest-version
+Vault rollout still waiting for approval, confirm it in Jobs if solo
+confirmation is available. With independent approval and workspace Job
+approval off, you can instead cancel it and submit a new rollout with a new
 `Idempotency-Key`. Reusing the old key returns the original gated request.
 
 Vault publication and rollout are separate operations. A scheduled renewal can

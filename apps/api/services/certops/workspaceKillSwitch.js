@@ -459,6 +459,7 @@ async function createManualCertificateJob({
   auditWriter = writeAudit,
   certOpsEnabledResolver = isCertOpsEnabled,
   env = process.env,
+  soloConfirm = false,
   ...jobOptions
 } = {}) {
   if (!workspaceId) {
@@ -491,7 +492,7 @@ async function createManualCertificateJob({
         workspace.certops_require_approval_always === true,
       returnOutcome: true,
     });
-    const job = outcome?.job || outcome;
+    let job = outcome?.job || outcome;
     const created = outcome?.created === true;
     // A revoke-trust call can legitimately create no job (see
     // trustAnchors.js's runCreateTrustJob): releasing one owner's reference
@@ -517,6 +518,9 @@ async function createManualCertificateJob({
           source: job.source,
           ...windowsIisTargetAuditFields(job.payload?.target),
         },
+      });
+      job = await require("./jobApprovals").confirmNewJob({
+        client, job, soloConfirm, actorUserId, env,
       });
     }
 

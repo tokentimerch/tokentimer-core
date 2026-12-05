@@ -11,6 +11,7 @@ const {
   useCertOpsAgentsMock,
   useCertOpsControllerClustersMock,
   useCertOpsIsWorkspaceAdminMock,
+  useCertOpsWorkspaceKillSwitchMock,
   createJobMock,
   createControllerProvisionIntentMock,
   listAgentJobLogMock,
@@ -21,6 +22,7 @@ const {
   useCertOpsAgentsMock: vi.fn(),
   useCertOpsControllerClustersMock: vi.fn(),
   useCertOpsIsWorkspaceAdminMock: vi.fn(),
+  useCertOpsWorkspaceKillSwitchMock: vi.fn(),
   createJobMock: vi.fn(),
   createControllerProvisionIntentMock: vi.fn(),
   listAgentJobLogMock: vi.fn(),
@@ -42,9 +44,7 @@ vi.mock('../../src/components/certops/useCertOpsControllerClusters.js', () => ({
 
 vi.mock('../../src/components/certops/useCertOps.js', () => ({
   useCertOpsIsWorkspaceAdmin: useCertOpsIsWorkspaceAdminMock,
-  useCertOpsWorkspaceKillSwitch: () => ({
-    certOpsRequireApprovalAlways: false,
-  }),
+  useCertOpsWorkspaceKillSwitch: useCertOpsWorkspaceKillSwitchMock,
 }));
 
 vi.mock('../../src/components/certops/certopsJobsApi.js', async () => {
@@ -127,9 +127,32 @@ beforeEach(() => {
     refresh: vi.fn(),
   });
   useCertOpsIsWorkspaceAdminMock.mockReturnValue(true);
+  useCertOpsWorkspaceKillSwitchMock.mockReturnValue({
+    certOpsRequireApprovalAlways: false,
+  });
 });
 
 describe('no-op simulation', () => {
+  it('confirms a workspace-gated manual job with one explicit submission in solo mode', async () => {
+    useCertOpsWorkspaceKillSwitchMock.mockReturnValue({
+      certOpsRequireApprovalAlways: true,
+      jobApprovalMode: 'solo_confirmation',
+    });
+    createJobMock.mockResolvedValue({ job: { id: 'job-1', status: 'pending' } });
+    renderModal();
+    selectOperation('noop');
+
+    expect(createJobMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm and create job' }));
+
+    await waitFor(() =>
+      expect(createJobMock).toHaveBeenCalledWith(
+        'ws-1',
+        expect.objectContaining({ operation: 'noop', soloConfirm: true })
+      )
+    );
+  });
+
   it('submits the signed dry-run mode as a job field', async () => {
     createJobMock.mockResolvedValue({ job: { id: 'job-1' } });
     renderModal();

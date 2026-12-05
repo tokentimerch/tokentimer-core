@@ -1,4 +1,5 @@
 import { Switch } from '@chakra-ui/react';
+import { useOutletContext } from 'react-router';
 import { showError, showSuccess } from '../../utils/toast.js';
 import { DashboardPanel, DashboardPanelHeader } from '../DashboardPrimitives';
 import {
@@ -12,25 +13,25 @@ import {
   useCertOpsWorkspaceKillSwitch,
 } from './useCertOps.js';
 
-function JobApprovalPolicyRow() {
+function JobApprovalPolicyRow({ controller }) {
   const isAdmin = useCertOpsIsWorkspaceAdmin();
   const {
     certOpsRequireApprovalAlways,
+    jobApprovalMode,
     loading,
     error,
     saving,
     setRequireApprovalAlways,
-  } = useCertOpsWorkspaceKillSwitch();
+  } = controller;
   const resolved =
     !loading && !error && certOpsRequireApprovalAlways !== undefined;
+  const soloConfirmation = resolved && jobApprovalMode === 'solo_confirmation';
   const handleToggle = async event => {
     const next = event.target.checked;
     try {
       await setRequireApprovalAlways(next);
       showSuccess(
-        next
-          ? 'Every new job in this workspace now requires approval'
-          : 'Jobs in this workspace no longer require approval by default'
+        next ? 'Workspace Job approval is on' : 'Workspace Job approval is off'
       );
     } catch (failure) {
       showError(
@@ -42,26 +43,37 @@ function JobApprovalPolicyRow() {
   return (
     <SettingsActionRow
       label='Job approval'
-      description='Require a different approver before new jobs can run.'
+      description={
+        soloConfirmation
+          ? 'This installation lets an authorized operator confirm eligible jobs.'
+          : 'Require a different approver before new jobs can run.'
+      }
       note={
-        isAdmin
-          ? 'Applies to all job sources. Scheduled renewals also wait for approval when enabled.'
-          : 'Only workspace admins can enable or disable job approval.'
+        soloConfirmation
+          ? 'Workspace Job approval still governs assistant and machine-token requests. Turn it off before enabling automatic distribution.'
+          : isAdmin
+            ? 'Applies to all job sources. Scheduled renewals also wait for approval when enabled.'
+            : 'Only workspace admins can enable or disable job approval.'
       }
       status={
-        <CertOpsBadge
-          colorScheme={
-            resolved && certOpsRequireApprovalAlways ? 'blue' : 'gray'
-          }
-        >
-          {!resolved
-            ? error
-              ? 'Unavailable'
-              : 'Checking…'
-            : certOpsRequireApprovalAlways
-              ? 'On'
-              : 'Off'}
-        </CertOpsBadge>
+        <>
+          <CertOpsBadge
+            colorScheme={
+              resolved && certOpsRequireApprovalAlways ? 'blue' : 'gray'
+            }
+          >
+            {!resolved
+              ? error
+                ? 'Unavailable'
+                : 'Checking…'
+              : certOpsRequireApprovalAlways
+                ? 'On'
+                : 'Off'}
+          </CertOpsBadge>
+          {soloConfirmation ? (
+            <CertOpsBadge colorScheme='blue'>Solo confirmation</CertOpsBadge>
+          ) : null}
+        </>
       }
       showDivider
     >
@@ -71,14 +83,25 @@ function JobApprovalPolicyRow() {
           isChecked={certOpsRequireApprovalAlways === true}
           isDisabled={saving}
           onChange={handleToggle}
-          aria-label='Require approval for every new job'
+          aria-label={
+            soloConfirmation
+              ? 'Workspace Job approval'
+              : 'Require approval for every new job'
+          }
         />
       ) : null}
     </SettingsActionRow>
   );
 }
 
+function LocalJobApprovalPolicyRow() {
+  const controller = useCertOpsWorkspaceKillSwitch();
+  return <JobApprovalPolicyRow controller={controller} />;
+}
+
 export default function CertOpsWorkspaceControls({ children }) {
+  const controller = useOutletContext()?.killSwitch;
+
   return (
     <DashboardPanel id='workspace-controls'>
       <DashboardPanelHeader
@@ -87,7 +110,11 @@ export default function CertOpsWorkspaceControls({ children }) {
       />
       <SettingsActionList>
         {children}
-        <JobApprovalPolicyRow />
+        {controller ? (
+          <JobApprovalPolicyRow controller={controller} />
+        ) : (
+          <LocalJobApprovalPolicyRow />
+        )}
         <AssistantWorkspacePolicyRow />
       </SettingsActionList>
     </DashboardPanel>

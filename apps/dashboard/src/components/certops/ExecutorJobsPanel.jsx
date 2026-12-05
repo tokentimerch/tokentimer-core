@@ -124,6 +124,7 @@ function JobReasonChip({ advisory }) {
 export default function ExecutorJobsPanel({
   certOpsPaused = false,
   currentUserId = null,
+  jobApprovalMode,
 }) {
   const location = useLocation();
   const linkedJobId = new URLSearchParams(location.search).get('job');
@@ -131,6 +132,7 @@ export default function ExecutorJobsPanel({
   const rowHoverBg = dashboard.table.rowHover;
   const expandedBg = dashboard.bg.nested;
   const canManage = useCertOpsCanManage();
+  const soloConfirmation = jobApprovalMode === 'solo_confirmation';
   const { agents } = useCertOpsAgents();
   const agentsById = useMemo(() => indexAgentsByAnyId(agents), [agents]);
   const { workspaceId } = useWorkspace();
@@ -188,22 +190,34 @@ export default function ExecutorJobsPanel({
     pagination && pagination.total > 0 && offset >= pagination.total
   );
 
-  const handleDecision = async (reason, reviewHash) => {
+  const handleDecision = async (reason, reviewHash, soloReviewHash) => {
     if (!decisionTarget || !workspaceId) return;
     const { job, decision } = decisionTarget;
-    const decide = decision === 'approve' ? approveJob : rejectJob;
+    const rejecting = decision === 'reject';
+    const decide = rejecting ? rejectJob : approveJob;
     try {
       await decide(workspaceId, job.id, {
         reason,
         ...(reviewHash ? { reviewHash } : {}),
+        ...(soloReviewHash ? { soloReviewHash } : {}),
       });
-      showSuccess(decision === 'approve' ? 'Job approved' : 'Job rejected');
+      showSuccess(
+        rejecting
+          ? 'Job rejected'
+          : decision === 'confirm'
+            ? 'Execution confirmed'
+            : 'Job approved'
+      );
       setDecisionTarget(null);
       refreshAll();
       return true;
     } catch (err) {
       showError(
-        decision === 'approve' ? 'Approve failed' : 'Reject failed',
+        rejecting
+          ? 'Reject failed'
+          : decision === 'confirm'
+            ? 'Confirmation failed'
+            : 'Approve failed',
         approvalDecisionErrorMessage(err, decision)
       );
       if (
@@ -413,6 +427,12 @@ export default function ExecutorJobsPanel({
           {jobs.map(job => {
             const isOpen = expandedId === job.id;
             const awaitingApproval = job.status === 'pending_approval';
+            const approvalLabel =
+              job.approvalAuthority === 'solo_confirmation'
+                ? 'Confirmed'
+                : 'Approved';
+            const canReviewSolo =
+              soloConfirmation && job.soloConfirmationEligible === true;
             const stalledByPause =
               certOpsPaused && AWAITING_EXECUTION_STATUSES.has(job.status);
             const agentLabel = formatAgentLabel(
@@ -496,7 +516,7 @@ export default function ExecutorJobsPanel({
                     ) : null}
                     {job.approvedByUserId ? (
                       <Tooltip
-                        label={`Approved by ${userFacingName(
+                        label={`${approvalLabel} by ${userFacingName(
                           job.approvedByUserId,
                           job.approvedByDisplayName
                         )}${
@@ -506,7 +526,7 @@ export default function ExecutorJobsPanel({
                         }`}
                       >
                         <Text fontSize='xs' color={muted} flexShrink={0}>
-                          Approved
+                          {approvalLabel}
                         </Text>
                       </Tooltip>
                     ) : null}
@@ -523,12 +543,15 @@ export default function ExecutorJobsPanel({
                         <Button
                           size='xs'
                           colorScheme='green'
-                          isDisabled={selfRequested}
+                          isDisabled={selfRequested && !canReviewSolo}
                           onClick={() =>
-                            setDecisionTarget({ job, decision: 'approve' })
+                            setDecisionTarget({
+                              job,
+                              decision: canReviewSolo ? 'confirm' : 'approve',
+                            })
                           }
                         >
-                          Approve
+                          {canReviewSolo ? 'Confirm execution' : 'Approve'}
                         </Button>
                         <Button
                           size='xs'
@@ -562,7 +585,10 @@ export default function ExecutorJobsPanel({
                       {targetLine}
                     </Text>
                   ) : null}
-                  {canManage && awaitingApproval && selfRequested ? (
+                  {canManage &&
+                  awaitingApproval &&
+                  selfRequested &&
+                  !canReviewSolo ? (
                     <Text ml={6} mt={1} fontSize='xs' color={muted}>
                       A different workspace manager or admin must approve your
                       request.

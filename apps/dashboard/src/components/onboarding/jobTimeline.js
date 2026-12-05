@@ -103,7 +103,10 @@ export function buildJobTimeline({
     push({
       id: 'approved',
       at: job.approvedAt,
-      label: 'Approved',
+      label:
+        job.approvalAuthority === 'solo_confirmation'
+          ? 'Confirmed'
+          : 'Approved',
       detail: job.approvedByDisplayName
         ? `By ${job.approvedByDisplayName}`
         : '',

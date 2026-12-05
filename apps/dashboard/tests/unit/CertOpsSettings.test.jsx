@@ -10,17 +10,19 @@ const {
   useCertOpsCanManageMock,
   useCertOpsIsWorkspaceAdminMock,
   useCertOpsWorkspaceKillSwitchMock,
+  useOutletContextMock,
 } = vi.hoisted(() => ({
   useCertOpsCanManageMock: vi.fn(),
   useCertOpsIsWorkspaceAdminMock: vi.fn(),
   useCertOpsWorkspaceKillSwitchMock: vi.fn(),
+  useOutletContextMock: vi.fn(),
 }));
 
 vi.mock('react-router', async () => {
   const actual = await vi.importActual('react-router');
   return {
     ...actual,
-    useOutletContext: () => ({ certOpsPaused: false }),
+    useOutletContext: useOutletContextMock,
   };
 });
 
@@ -67,6 +69,8 @@ beforeEach(() => {
   useCertOpsCanManageMock.mockReset();
   useCertOpsIsWorkspaceAdminMock.mockReset();
   useCertOpsWorkspaceKillSwitchMock.mockReset();
+  useOutletContextMock.mockReset();
+  useOutletContextMock.mockReturnValue({ certOpsPaused: false });
   useCertOpsCanManageMock.mockReturnValue(true);
   useCertOpsIsWorkspaceAdminMock.mockReturnValue(true);
   useCertOpsWorkspaceKillSwitchMock.mockReturnValue({
@@ -114,6 +118,37 @@ describe('CertOpsSettings job approval policy', () => {
     expect(
       screen.queryByLabelText('Require approval for every new job')
     ).not.toBeInTheDocument();
+  });
+
+  it('uses the layout policy controller for the admin switch in solo mode', async () => {
+    const setRequireApprovalAlways = vi.fn().mockResolvedValue({});
+    useOutletContextMock.mockReturnValue({
+      certOpsPaused: false,
+      killSwitch: {
+        certOpsPaused: false,
+        certOpsRequireApprovalAlways: true,
+        jobApprovalMode: 'solo_confirmation',
+        loading: false,
+        error: '',
+        saving: false,
+        setRequireApprovalAlways,
+      },
+    });
+
+    renderPage();
+
+    expect(screen.getByText('Solo confirmation')).toBeInTheDocument();
+    expect(screen.getByText('On')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Turn it off before enabling automatic distribution/)
+    ).toBeInTheDocument();
+    const workspaceSwitch = screen.getByLabelText('Workspace Job approval');
+    expect(workspaceSwitch).toBeChecked();
+    fireEvent.click(workspaceSwitch);
+    await waitFor(() =>
+      expect(setRequireApprovalAlways).toHaveBeenCalledWith(false)
+    );
+    expect(useCertOpsWorkspaceKillSwitchMock).not.toHaveBeenCalled();
   });
 
   it('lets an admin turn the policy on', async () => {

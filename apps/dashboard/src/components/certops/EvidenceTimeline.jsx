@@ -196,7 +196,15 @@ function TimelineItem({
     entry.metadata?.jobStatusTransitionIgnoredReason === 'terminal_regression';
   const IconCmp = isLateReport ? AlertTriangle : timelineIcon(item.kind, type);
   const scheme = isLateReport ? 'gray' : timelineIconColor(item.kind, type);
-  const title = isEvidence ? evidenceTypeLabel(type) : eventTypeLabel(type);
+  const soloConfirmation =
+    !isEvidence &&
+    type === 'approval.granted' &&
+    entry.metadata?.approvalAuthority === 'solo_confirmation';
+  const title = isEvidence
+    ? evidenceTypeLabel(type)
+    : soloConfirmation
+      ? 'Execution confirmed'
+      : eventTypeLabel(type);
   const timestamp = formatDateTime(
     isEvidence ? entry.observedAt || entry.createdAt : entry.createdAt
   );
@@ -287,7 +295,11 @@ function TimelineItem({
         ) : null}
         {decidedByName ? (
           <Text fontSize='xs' color={muted}>
-            {type === 'job.cancelled' ? 'Cancelled by' : 'Decided by'}{' '}
+            {type === 'job.cancelled'
+              ? 'Cancelled by'
+              : soloConfirmation
+                ? 'Confirmed by'
+                : 'Decided by'}{' '}
             {decidedByName}
           </Text>
         ) : null}

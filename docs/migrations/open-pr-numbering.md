@@ -59,6 +59,7 @@ are reservations, not no-op migrations. They do not install another feature.
 | 127 | auto_sync_creation_expiration | Auto-sync creation metric expiration (#780) |
 | 128 | shared_sso_schema | Shared OIDC and SAML sign-in (#779) |
 | 129 | certops_acme_store_cancelled | Release unused ACME Store enrollment reservations |
+| 134 | certops_solo_approval_authority | Record self-hosted solo confirmation; retains 130–133 for #834 |
 
 A ledger based on the released numbering that records `agent_credential_rotations` or `agent_credential_rotation_ack` at version 109 or 110 is ambiguous and is rejected before migration SQL. Preserve the database and arrange a separately reviewed recovery; do not edit or relabel its ledger.
 
