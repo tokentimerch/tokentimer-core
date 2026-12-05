@@ -454,7 +454,7 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
   async function performProofOnly({ signal } = {}) {
     let entered = false, result;
     signal?.throwIfAborted();
-    await withProtectedReplay(binding, async ({ readyEnvelope, resultGateway, readOnlyPool, waitForSignedReplay,
+    await withProtectedReplay(binding, async ({ readyEnvelope, resultGateway, readOnlyPool, waitForSignedReplay, verifyOriginalService,
       signal: nativeSignal }) => {
       assert.equal(entered, false, "The protected adapter attempted to replay the campaign entry point");
       entered = true;
@@ -472,6 +472,7 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
       const host = checkpointHost(ready.host);
       const worker = checkpointHost(ready.worker);
       assert.notEqual(host.pid, worker.pid, "The original Windows host and worker must be distinct");
+      verifyOriginalService?.(ready);
       assert.ok(calibration.reviewed <= time(ready.armedAt) && time(ready.armedAt) <= Date.now() &&
         Date.now() < time(calibration.expiresAt), "A fresh observation must be armed before invoking the proof API");
       const { rows } = await readOnlyPool.query({ text: "SHOW transaction_read_only", query_timeout: 5_000 });

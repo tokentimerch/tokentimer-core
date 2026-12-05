@@ -147,10 +147,14 @@ function verifyProofOnlyQuiescence(proof, { nativePublicKey, approvalSha256, pre
     claimFenceVerified: true, originalServiceAndDescendantsDrained: true,
     outstandingProtectedOperations: 0, claimFenceSha256: quiesced.claimFenceSha256,
     processDrainageSha256: quiesced.processDrainageSha256,
+    ...(Object.hasOwn(quiesced, "processDrainageReceiptId") &&
+      { processDrainageReceiptId: quiesced.processDrainageReceiptId }),
   }, "Proof-only ingress cannot be restored until the original claim fence and service drainage are verified");
   assert.match(quiesced.claimFenceSha256, SHA);
   assert.match(quiesced.processDrainageSha256, SHA);
   assert.notEqual(quiesced.claimFenceSha256, quiesced.processDrainageSha256);
+  if (Object.hasOwn(quiesced, "processDrainageReceiptId")) assert.match(quiesced.processDrainageReceiptId, SHA);
+  return quiesced;
 }
 
 function requireAuthorizedOperation(signal, deadline, restoring) {

@@ -9,6 +9,7 @@ const { startOwnedResultGateway } = require("./certops-adcs-result-gateway");
 const { openOriginalProofOnlyNginx, renderProofOnlyIngress, requirePort, verifyProofOnlyQuiescence } =
   require("./certops-adcs-proof-only-nginx-controller");
 const { openProtectedProofReplay, qualifyAdcsStoreProofOnly } = require("./certops-adcs-store-proof-only");
+const { openOriginalProofDrainage } = require("./certops-adcs-proof-only-drainage");
 
 const CONTROLLER_IP = "10.64.0.6";
 const ORIGIN = "https://" + CONTROLLER_IP;
@@ -22,7 +23,7 @@ const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 // This approval is separate from the no-issuance calibration. The protected
 // product caller supplies the independently approved binding and original
 // controller preparation, never a request from a member or a transport peer.
-function validateApproval(approval, publicKey, prepared, replay, certificateBytes) {
+function validateApproval(approval, publicKey, prepared, replay, certificateBytes, originalDrainage) {
   for (const field of ["prepareRunId", "prepareAttempt"]) assert.match(prepared[field], ID);
   assert.equal(prepared.resourceGroup, "tt-certops-" + prepared.prepareRunId + "-" + prepared.prepareAttempt);
   assert.equal(prepared.scope, "store-preparation-inputs-only");
@@ -53,6 +54,7 @@ function validateApproval(approval, publicKey, prepared, replay, certificateByte
     apiOrigin: ORIGIN,
     controllerTlsCertificateSha256: prepared.controllerTlsCertificateSha256,
     replay,
+    ...(originalDrainage && { originalDrainage: originalDrainage.approvalBinding }),
     stockConfigurationSha256: approved.stockConfigurationSha256,
     upstreamPort: approved.upstreamPort,
   }, "Proof-only ingress approval identifies another live campaign");
@@ -66,17 +68,20 @@ function validateApproval(approval, publicKey, prepared, replay, certificateByte
 // atomically compares the original bytes before exchanging the config;
 // verifyActive and verifyStock read back the running ingress and TLS identity.
 async function withProofOnlyIngress({ enabled, approval, approvalPublicKey, prepared,
-  replay, controllerCertificate, controllerConfig, quiesceOriginal, nativePublicKey, signal }, perform) {
+  replay, controllerCertificate, controllerConfig, quiesceOriginal, nativePublicKey, signal,
+  originalDrainage }, perform) {
   assert.equal(enabled, true, "Proof-only ingress is disabled");
   assert.ok(signal instanceof AbortSignal);
   signal.throwIfAborted();
   assert.equal(typeof perform, "function");
-  const { approved, approvalSha256, deadline } = validateApproval(approval, approvalPublicKey, prepared, replay, controllerCertificate);
+  const ownsController = controllerConfig === undefined;
+  if (ownsController) assert.ok(originalDrainage, "Native ingress requires signed original process drainage");
+  const { approved, approvalSha256, deadline } = validateApproval(approval, approvalPublicKey, prepared, replay,
+    controllerCertificate, originalDrainage);
   assert.equal(readReviewKey(nativePublicKey).equals(readReviewKey(approvalPublicKey)), false,
     "The original native drainage reviewer must be independent of ingress approval");
   const stop = new AbortController();
   const active = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]);
-  const ownsController = controllerConfig === undefined;
   if (ownsController) {
     controllerConfig = await openOriginalProofOnlyNginx({
       approved, approvalSha256, deadline, controllerCertificate, quiesceOriginal, nativePublicKey, signal: active,
@@ -126,7 +131,10 @@ async function withProofOnlyIngress({ enabled, approval, approvalPublicKey, prep
         if (current.equals(rendered)) {
           const nonce = randomBytes(32).toString("hex");
           const proof = await controllerConfig.quiesce({ approvalSha256, prepared, replay, nonce }, cleanup);
-          verifyProofOnlyQuiescence(proof, { nativePublicKey, approvalSha256, preparation: prepared, replay, nonce });
+          const quiesced = verifyProofOnlyQuiescence(proof, { nativePublicKey, approvalSha256, preparation: prepared, replay, nonce });
+          if (originalDrainage) {
+            await originalDrainage.readQuiesced(quiesced, replay.candidateArchiveSha256, cleanup);
+          }
           await controllerConfig.replace(rendered, original, cleanup);
         }
         await controllerConfig.validateAndReload(cleanup);
@@ -145,8 +153,9 @@ async function withProofOnlyIngress({ enabled, approval, approvalPublicKey, prep
 
 // The stock proof entry does its own calibration, original receipt, and CA
 // checks before it calls this protected replay adapter.
-function runProtectedAdcsStoreProofOnly({ ingress, readOnlyPool, nativeRetention, withOriginalObserver, ...qualification }) {
-  assert.equal(ingress.enabled, true, "Protected proof-only ingress must be explicitly enabled");
+function runProtectedAdcsStoreProofOnly({ ingress, readOnlyPool, nativeRetention, withOriginalObserver,
+  originalDrainage, ...qualification }) {
+  assert.equal(ingress?.enabled, true, "Protected proof-only ingress must be explicitly enabled");
   assert.equal(typeof withOriginalObserver, "function", "Original signed proof-only observer required");
   assert.equal(typeof nativeRetention?.readBack, "function", "Original protected native custody required");
   assert.equal(typeof qualification.controlledCa?.originalCaExport?.captureOriginal, "function",
@@ -154,6 +163,13 @@ function runProtectedAdcsStoreProofOnly({ ingress, readOnlyPool, nativeRetention
   assert.ok(readOnlyPool !== qualification.fixture.pool && typeof readOnlyPool?.query === "function",
     "Independent proof-only database reader required");
   assert.deepEqual(ingress.prepared, qualification.campaign.prepared, "Proof-only entry mixed controller preparations");
+  assert.ok(originalDrainage, "Original signed proof-only process drainage required");
+  const drainage = openOriginalProofDrainage(originalDrainage, ingress);
+  if (ingress.controllerConfig === undefined) {
+    assert.equal(typeof ingress.quiesceOriginal, "function", "Original signed claim fence and drainage reader required");
+  }
+  validateApproval(ingress.approval, ingress.approvalPublicKey, ingress.prepared, ingress.replay,
+    ingress.controllerCertificate, drainage);
   return qualifyAdcsStoreProofOnly({
     ...qualification,
     async withProtectedReplay(binding, perform) {
@@ -170,8 +186,9 @@ function runProtectedAdcsStoreProofOnly({ ingress, readOnlyPool, nativeRetention
         values: [workspaceId, agentId], query_timeout: 5_000,
       });
       assert.deepEqual(rows, [{ agent_id: ingress.replay.wireAgentId }], "Original agent wire identity changed");
-      return withProofOnlyIngress(ingress, ({ resultGateway, signal }) =>
-        openProtectedProofReplay({ resultGateway, readOnlyPool, nativeRetention, withOriginalObserver, signal })(binding, perform));
+      return withProofOnlyIngress({ ...ingress, originalDrainage: drainage }, ({ resultGateway, signal }) =>
+        openProtectedProofReplay({ resultGateway, readOnlyPool, nativeRetention, withOriginalObserver, signal })(binding,
+          replayInput => perform({ ...replayInput, verifyOriginalService: drainage.verifyArmed })));
     },
   });
 }

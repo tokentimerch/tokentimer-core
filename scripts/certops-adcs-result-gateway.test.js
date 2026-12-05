@@ -480,6 +480,8 @@ test("an upstream refusal cannot become a post-commit acknowledgement loss check
 
 test("proof-only ingress preserves controller TLS and refuses unapproved routes before forwarding", async () => {
   const { renderProofOnlyIngress, withProofOnlyIngress, runProtectedAdcsStoreProofOnly } = require("../tests/e2e/helpers/certops-adcs-proof-only-ingress");
+  const { openOriginalProofDrainage } = require("../tests/e2e/helpers/certops-adcs-proof-only-drainage");
+  const { prepareOriginalStoreDrainage } = require("../tests/e2e/helpers/certops-adcs-store-process-drainage");
   assert.throws(() => runProtectedAdcsStoreProofOnly({ ingress: { enabled: true } }), /signed proof-only observer required/);
   assert.throws(() => runProtectedAdcsStoreProofOnly({ ingress: { enabled: true }, withOriginalObserver() {} }), /native custody required/);
   const role = softwareTls([10, 64, 0, 6]);
@@ -511,7 +513,7 @@ test("proof-only ingress preserves controller TLS and refuses unapproved routes 
       return { receiptBase64: bytes.toString("base64"), signatureBase64: crypto.sign(null, bytes, key).toString("base64") };
     };
     const calls = [];
-    let current = original, validQuiescence = true;
+    let current = original, validQuiescence = true, retainedDrainage;
     const controllerConfig = {
       async read() { return current; },
       async replace(before, after) {
@@ -532,7 +534,9 @@ test("proof-only ingress preserves controller TLS and refuses unapproved routes 
           schema: "certops-adcs-store-proof-only-ingress-quiescence-v1", approvalSha256, nonce,
           workspaceId: replay.workspaceId, memberVmId: prepared.memberVmId,
           claimFenceVerified: validQuiescence, originalServiceAndDescendantsDrained: true,
-          outstandingProtectedOperations: 0, claimFenceSha256: "d".repeat(64), processDrainageSha256: "e".repeat(64),
+          outstandingProtectedOperations: 0, claimFenceSha256: "d".repeat(64),
+          processDrainageSha256: retainedDrainage ? digest(retainedDrainage) : "e".repeat(64),
+          ...(retainedDrainage && { processDrainageReceiptId: "f".repeat(64) }),
         }, nativeKey.privateKey);
       },
       async verifyStock(details) {
@@ -576,13 +580,121 @@ test("proof-only ingress preserves controller TLS and refuses unapproved routes 
     }), /exercises restoration/);
     assert.deepEqual(calls, ["replace", "reload", "verify-active", "quiesce", "replace", "reload", "verify-stock"]);
     assert.ok(current.equals(original));
-    validQuiescence = false;
-    let gateway;
-    await assert.rejects(withProofOnlyIngress(params, ({ resultGateway }) => { gateway = resultGateway; }),
-      /cannot be restored/);
-    assert.ok(!current.equals(original), "A claim fence failure must keep the protected routes in place");
-    assert.equal(gateway.hasLiveResource(), false, "The protected routes must now be closed");
-    assert.equal(calls.at(-1), "quiesce");
+
+    const at = new Date(Date.now() - 10_000).toISOString();
+    const ticks = (BigInt(Date.parse(at)) + 11644473600000n) * 10000n;
+    const ft = offset => (ticks + BigInt(offset)).toString(16).padStart(16, "0");
+    const host = { pid: 300, createdFileTime: ft(0) };
+    const worker = { pid: 400, createdFileTime: ft(1) };
+    const hostImage = { ...host, image: "C:\\fixture\\host.exe" };
+    const workerImage = { ...worker, image: "C:\\fixture\\node.exe" };
+    const trace = { observationRunId: "a".repeat(32), sessionGuid: prepared.memberVmId,
+      computer: "owned-member", afterOrdinal: "10" };
+    const captureId = "b".repeat(32);
+    const candidateArchiveSha256 = replay.candidateArchiveSha256;
+    const event = (id, ordinal, process, sequence, parentPid = 0, parentProcessSequence = "0") => ({
+      provider: "{22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716}", computer: trace.computer, id, recordId: String(ordinal),
+      fields: { ...process, processSequence: sequence, parentPid, parentProcessSequence },
+    });
+    retainedDrainage = prepareOriginalStoreDrainage({ trace, captureId, candidateArchiveSha256,
+      serviceProcess: { ...host, created: at },
+      witness: { type: "exits", captureId, observationRunId: trace.observationRunId, candidateArchiveSha256,
+        interruptionFileTime: ft(2), handles: { host: { ...hostImage, exitedFileTime: ft(5) },
+          worker: { ...workerImage, exitedFileTime: ft(4) } } },
+      etw: { ...trace, throughOrdinal: "14", loss: { events: 0, realtimeBuffers: 0, logBuffers: 0 }, finalDrainProven: true,
+        events: [event(1, 11, hostImage, "1"), event(1, 12, workerImage, "2", host.pid, "1"),
+          event(2, 13, workerImage, "2"), event(2, 14, hostImage, "1")] },
+    });
+    const custody = crypto.generateKeyPairSync("ed25519");
+    let custodySigner = custody.privateKey;
+    const originalDrainage = { trace, captureId, host, worker, retention: {
+      publicKey: custody.publicKey.export({ format: "pem", type: "spki" }),
+      async readBack(receiptId, { signal }) {
+        signal.throwIfAborted();
+        assert.equal(receiptId, "f".repeat(64));
+        calls.push("signed-readback");
+        return { bytes: retainedDrainage, signature: crypto.sign(null, retainedDrainage, custodySigner) };
+      },
+    } };
+    const drainage = openOriginalProofDrainage(originalDrainage, params);
+    const approved = { ...params, approval: sign({ ...manifest, originalDrainage: drainage.approvalBinding }) };
+    const campaignInput = { fixture: { workspaceId: replay.workspaceId, pool: {} }, withOriginalObserver() {},
+      nativeRetention: { readBack() {} }, readOnlyPool: { query() { assert.fail("Unexpected database access"); } },
+      controlledCa: { originalCaExport: { captureOriginal() {} } }, campaign: { prepared } };
+    assert.throws(() => runProtectedAdcsStoreProofOnly({ ...campaignInput, ingress: params }), /process drainage required/);
+    assert.throws(() => runProtectedAdcsStoreProofOnly({ ...campaignInput, ingress: params, originalDrainage }),
+      /another live campaign/);
+    assert.throws(() => runProtectedAdcsStoreProofOnly({ ...campaignInput, ingress: approved,
+      originalDrainage: { ...originalDrainage, trace: { ...trace, afterOrdinal: "9" } } }), /another live campaign/);
+    const { HISTORICAL_COLLECTOR_SOURCE: source } = require("../infra/certops-adcs/store-noiis-controller-source.cjs");
+    const preparedCampaign = { ...prepared, mediaSource: source, custodyDigest: "1".repeat(64),
+      controller: { sourceCommit: source, apiImageId: "sha256:" + "2".repeat(64), apiContainerId: "3".repeat(64) } };
+    const collectorKey = crypto.generateKeyPairSync("ed25519");
+    const workflowCommit = "4".repeat(40);
+    const when = delta => new Date(Date.now() - 60000 + delta).toISOString();
+    const submission = sign({ schema: "certops-adcs-store-collector-submission-v1", observedAt: when(0),
+      preparation: { sourceCommit: source, workflowCommit: prepared.prepareWorkflowSha, runId: prepared.prepareRunId,
+        attempt: prepared.prepareAttempt, expiresAt: prepared.expiresAt, memberVmIdSha256: digest(prepared.memberVmId),
+        registrationSha256: prepared.registrationDigest, preparationSha256: prepared.preparationDigest,
+        mediaReceiptSha256: preparedCampaign.custodyDigest, apiImageId: preparedCampaign.controller.apiImageId,
+        apiContainerId: preparedCampaign.controller.apiContainerId },
+      collector: { sourceCommit: workflowCommit, signingWorkflowCommit: workflowCommit, runId: "101", runAttempt: "1",
+        artifactId: "102", principalSid: "S-1-5-18", artifactZipSha256: "1".repeat(64), binarySha256: "2".repeat(64),
+        publisherLeafSha256: "3".repeat(64), authenticodeReadbackSha256: "4".repeat(64), procedureSha256: "5".repeat(64) },
+    }, collectorKey.privateKey);
+    const calibration = sign({ schema: "certops-adcs-store-collector-calibration-v1", reviewedAt: when(5000),
+      binding: { workflowCommit, principalSid: "S-1-5-18", runningCollectorSha256: "2".repeat(64),
+        collectorSubmissionSha256: digest(Buffer.from(submission.receiptBase64, "base64")) },
+      observation: { armedAt: when(1000), lossDetectedAt: when(2000), drainedAt: when(3000), readBackAt: when(4000),
+        continuousUntilLoss: true, originalProcessesDrained: true,
+        records: Object.fromEntries(["ca", "security", "etw", "runtime", "lossSignal", "processDrainage"]
+          .map((name, index) => [name, String(index + 1).repeat(64)])) },
+    }, nativeKey.privateKey);
+    const owned = { enrollmentId: replay.enrollmentId, originalJobId: replay.originalJobId,
+      originalClaimId: claimId, originalAttempt: replay.originalAttempt, agentId: prepared.memberVmId };
+    const missingIdentity = { ...owned, enrollmentId: "4" + owned.agentId.slice(1),
+      originalJobId: "5" + owned.agentId.slice(1), originalClaimId: "6" + owned.agentId.slice(1) };
+    let snapshots = 0;
+    await assert.rejects(runProtectedAdcsStoreProofOnly({ ...campaignInput, originalDrainage, owned, missingIdentity,
+      ingress: { ...approved, prepared: preparedCampaign },
+      campaign: { prepared: preparedCampaign, candidateArchiveSha256, workflowCommit, submission, calibration,
+        collectorPublicKey: collectorKey.publicKey.export({ format: "pem", type: "spki" }), nativePublicKey: params.nativePublicKey },
+      fixture: { workspaceId: replay.workspaceId, request: assert.fail, pool: {
+        async connect() {
+          snapshots++;
+          return { async query(sql) {
+            if (sql.startsWith("BEGIN")) assert.equal(sql, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+            if (sql.startsWith("SELECT")) return { rows: [] };
+          }, release() {} };
+        },
+      } },
+    }), /Expected one original enrollment/);
+    assert.equal(snapshots, 1, "The protected entry must reach the admitted, read-only campaign check");
+
+    assert.doesNotThrow(() => drainage.verifyArmed({ observationRunId: trace.observationRunId, host, worker }));
+    assert.throws(() => drainage.verifyArmed({ observationRunId: trace.observationRunId, host, worker: { ...worker, pid: 401 } }));
+    calls.length = 0;
+    await assert.rejects(withProofOnlyIngress({ ...approved, originalDrainage: drainage }, async () => {
+      throw new Error("interrupted after protected ingress replacement");
+    }), /interrupted after protected ingress replacement/);
+    assert.deepEqual(calls, ["replace", "reload", "verify-active", "quiesce", "signed-readback", "replace", "reload", "verify-stock"]);
+    assert.ok(current.equals(original));
+
+    for (const [claimFence, signer, error, lastCall] of [
+      [false, custody.privateKey, /cannot be restored/, "quiesce"],
+      [true, nativeKey.privateKey, /signature is invalid/, "signed-readback"],
+    ]) {
+      current = original;
+      validQuiescence = claimFence;
+      custodySigner = signer;
+      let gateway;
+      await assert.rejects(withProofOnlyIngress({ ...approved, originalDrainage: drainage }, ({ resultGateway }) => {
+        gateway = resultGateway;
+      }), error);
+      assert.ok(!current.equals(original), "Unproven quiescence must keep the protected routes in place");
+      assert.equal(gateway.hasLiveResource(), false, "The protected routes must now be closed");
+      assert.equal(calls.at(-1), lastCall);
+    }
   } finally { await remote.close(); }
 });
 
