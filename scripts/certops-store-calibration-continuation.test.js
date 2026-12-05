@@ -97,11 +97,14 @@ test("audit failure detail stays restricted to a known reader and startup step",
   const cases = [
     [[["audit-readers", "cng", "reader-ready"]], "audit-readers:cng:reader-ready"],
     [[["audit-readers", "security", "receipt-readback"]], "audit-readers:security:receipt-readback"],
+    ...steps.filter(step => step.startsWith("receipt-flush-")).map(step =>
+      [[["audit-readers", "cng", step]], "audit-readers:cng:" + step]),
     ...steps.filter(step => step.startsWith("startup-")).map(step =>
       [[["audit-readers", "security", step]], "audit-readers:security:" + step]),
     [[["audit-readers", "other", "reader-ready"]], "audit-readers"],
     [[["audit-readers", "cng", "reader-ready\nfixture-private-detail"]], "audit-readers"],
     [[["audit-readers", "security", "startup-child-stderr\nfixture-private-detail"]], "audit-readers"],
+    [[["audit-readers", "cng", "receipt-flush-http-status\nfixture-private-detail"]], "audit-readers"],
     [[["audit-readers", "cng", "reader-ready"], ["etw"]], "etw"],
   ];
   for (const [phases, expected] of cases) {
@@ -164,7 +167,7 @@ test("ETW failure details stay within the known startup steps at each boundary",
   assert.match(source("store-calibration-runtime.cjs"), /reportEtwStep\("bind-loss"\);\s+await etwActor.bindLossReader/);
 });
 
-test("PowerShell forwards only allowed ETW and installation steps on a failed native member result", { skip: process.platform !== "win32" }, () => {
+test("PowerShell forwards only allowed audit, ETW and installation steps on a failed native member result", { skip: process.platform !== "win32" }, () => {
   const guest = source("stage-store-calibration-member.ps1");
   const continuation = source("run-store-calibration-continuation.ps1");
   const guestValidation = guest.slice(guest.indexOf("  if ($nativeExitCode -ne 0"), guest.indexOf("  $result.Remove('nativeFailurePhase')"));
@@ -190,6 +193,7 @@ test("PowerShell forwards only allowed ETW and installation steps on a failed na
     receiptValidation,
     "  } catch { $accepted = $false }",
     "  $summary = @{accepted=$accepted; phase=$receipt['nativeFailurePhase']; step=$receipt['nativeEtwFailureStep']}",
+    "  if ($fixture.audit) { $summary.step = $receipt['nativeAuditFailureStep'] }",
     "  if ($fixture.installation) {",
     "    $summary.step = $receipt['nativeInstallationFailureStep']",
     "    $summary.rollback = $receipt['nativeInstallationRollbackFailureStep']",
@@ -238,9 +242,17 @@ test("PowerShell forwards only allowed ETW and installation steps on a failed na
     testCase("installation:prepared", {}, "Succeeded"),
     testCase("installation:publication", { stage: "staged-media" }),
   ].map(fixture => ({ ...fixture, installation: true }));
+  const auditCases = [
+    testCase("audit-readers:cng:receipt-flush-http-status"),
+    testCase("audit-readers:security:receipt-flush-no-response"),
+    testCase("audit-readers:cng:receipt-flush-http-status\nfixture-private-detail"),
+    testCase("audit-readers", { nativeAuditFailureStep: "cng:receipt-flush-file-sync" }),
+    testCase("audit-readers", { nativeAuditFailureStep: ["cng:receipt-flush-window"] }),
+    testCase("audit-readers:cng:receipt-flush-window", {}, "Succeeded"),
+  ].map(fixture => ({ ...fixture, audit: true }));
   const result = spawnSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
     Buffer.from(script, "utf16le").toString("base64")], {
-    input: JSON.stringify([...cases, ...installationCases]) + "\n", encoding: "utf8", timeout: 15000,
+    input: JSON.stringify([...cases, ...installationCases, ...auditCases]) + "\n", encoding: "utf8", timeout: 15000,
   });
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   const observed = JSON.parse(result.stdout);
@@ -262,7 +274,8 @@ test("PowerShell forwards only allowed ETW and installation steps on a failed na
     { accepted: true, phase: "etw", step: "bind-loss-reader-ack-write" },
   ]);
   assert.ok(observed.slice(15, cases.length).every(row => !row.accepted && row.step === null));
-  const installation = observed.slice(cases.length);
+  const auditStart = cases.length + installationCases.length;
+  const installation = observed.slice(cases.length, auditStart);
   assert.deepEqual(installation.slice(0, 5), [
     { accepted: true, phase: "installation", step: "guard-held", rollback: null },
     { accepted: true, phase: "installation", step: "scm-before", rollback: null },
@@ -272,6 +285,13 @@ test("PowerShell forwards only allowed ETW and installation steps on a failed na
   ]);
   assert.ok(installation.slice(5, 8).every(row => row.accepted && row.phase === "unavailable" && row.step === null && row.rollback === null));
   assert.ok(installation.slice(8).every(row => !row.accepted && row.rollback === null));
+  const audit = observed.slice(auditStart);
+  assert.deepEqual(audit.slice(0, 3), [
+    { accepted: true, phase: "audit-readers", step: "cng:receipt-flush-http-status" },
+    { accepted: true, phase: "audit-readers", step: "security:receipt-flush-no-response" },
+    { accepted: true, phase: "unavailable", step: null },
+  ]);
+  assert.ok(audit.slice(3).every(row => !row.accepted && row.step === null));
   assert.doesNotMatch(result.stdout, /fixture-private-detail/);
 });
 
@@ -470,7 +490,7 @@ ${stop}`;
 
 const controllerFile = path.join(__dirname, "../infra/certops-adcs/run-store-calibration-controller.cjs");
 
-function startControllerFixture(queryDatabase) {
+function startControllerFixture(queryDatabase, optIn = false) {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const custody = generateKeyPairSync("ed25519");
   const spki = key => digest(key.export({ format: "der", type: "spki" }));
@@ -496,6 +516,8 @@ function startControllerFixture(queryDatabase) {
   ]);
 
   const events = [];
+  const diagnostics = [];
+  const stderr = Object.assign(new EventEmitter(), { write(line, done) { diagnostics.push(JSON.parse(line)); done(); } });
   class Pool {
     async query(sql, ids) {
       events.push("sql");
@@ -520,24 +542,27 @@ function startControllerFixture(queryDatabase) {
     "node:path": path.posix,
     "node:module": { createRequire: () => name => { assert.equal(name, "pg"); return { Pool }; } },
     "./store-calibration-issuance-https.cjs": { createStoreCalibrationIssuanceHttpsServer: () => new Server() },
-    "./store-cut-custody-https.cjs": { createStoreCutCustodyHttpsServer() {
+    "./store-cut-custody-https.cjs": { createStoreCutCustodyHttpsServer({ diagnostic }) {
+      assert.equal(Boolean(diagnostic), optIn);
+      diagnostic?.track("write", "a".repeat(64))("durable");
       const server = new Server();
       return { server, close: () => server.close() };
     } },
     "./store-calibration-retained-files.cjs": { openStoreCalibrationRetainedFiles: async () => ({ cuts: {} }) },
   };
   const load = createRequire(controllerFile);
-  const result = runInNewContext(fs.readFileSync(controllerFile, "utf8") + "\nmain([configPath]);", {
-    require: name => stubs[name] ?? load(name), __dirname: "/app/infra/certops-adcs", module: {}, configPath,
+  const result = runInNewContext(fs.readFileSync(controllerFile, "utf8") + "\nmain(cli);", {
+    require: name => stubs[name] ?? load(name), __dirname: "/app/infra/certops-adcs", module: {},
+    cli: [configPath, ...(optIn ? ["--cng-receipt-diagnostic"] : [])],
     JSON, Buffer, AbortSignal, AbortController,
-    process: {
+    process: Object.assign(new EventEmitter(), {
       platform: "linux", env: { CERTOPS_ADCS_DISPOSABLE_LAB: "1", DB_HOST: "127.0.0.1", DB_PORT: "5432",
         DB_NAME: "tokentimer", DB_USER: "fixture", DB_PASSWORD: "fixture" },
-      once() {},
+      stderr,
       stdout: { write(marker) { events.push(marker.trim()); } },
-    },
+    }),
   });
-  return { events, result };
+  return { events, diagnostics, result };
 }
 
 test("controller requires the original pre-install SQL proof before opening ports and declaring readiness", async () => {
@@ -552,4 +577,11 @@ test("controller requires the original pre-install SQL proof before opening port
   const ready = startControllerFixture(row => ({ rows: [row] }));
   await ready.result;
   assert.deepEqual(ready.events, ["sql", "listening", "listening", "CERTOPS_STORE_ISSUANCE_SOURCE_READY", "pool closed"]);
+  assert.deepEqual(ready.diagnostics, []);
+  const diagnostic = startControllerFixture(row => ({ rows: [row] }), true);
+  await diagnostic.result;
+  assert.deepEqual(diagnostic.events, ready.events);
+  assert.equal(diagnostic.diagnostics.length, 1);
+  assert.equal(diagnostic.diagnostics[0].side, "controller");
+  assert.equal(diagnostic.diagnostics[0].events[0].step, "durable");
 });

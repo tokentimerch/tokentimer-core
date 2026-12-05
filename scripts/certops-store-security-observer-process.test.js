@@ -10,6 +10,8 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { openStoreSecurityObserverProcess, openStoreCngObserverProcess, StoreAuditRetentionError, StoreAuditStartupError } =
   require("../infra/certops-adcs/store-security-observer-process.cjs");
+const { StoreAuditWriteError } = require("../infra/certops-adcs/store-calibration-retention.cjs");
+const { createCngReceiptDiagnostic } = require("../infra/certops-adcs/store-cng-receipt-diagnostic.cjs");
 const { formatSecurityProbe } = require("../infra/certops-adcs/store-calibration-audit-runtime.cjs");
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -36,7 +38,7 @@ test("calibration frames the exact benign Windows marker for the original audit 
 });
 
 async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false, backlog = 0, failedFlush, startupFailure,
-  leaseAgeMs = 60000, afterStartup = {}, memoryRetention = false } = {}) {
+  leaseAgeMs = 60000, afterStartup = {}, memoryRetention = false, diagnostic } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-security-reader-proof-"));
   t.after(async () => {
     for (const name of await fs.readdir(dir)) {
@@ -208,7 +210,7 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
   };
   const open = cng ? openStoreCngObserverProcess : openStoreSecurityObserverProcess;
   const source = open({ child, protectedBinding, startupProfile: cng ? { ...startupProfile, CNGCheckpointProbes: true } : startupProfile,
-    binding, roleSid, baseline,
+    binding, roleSid, baseline, diagnostic,
     certreqImage: "C:\\Windows\\System32\\certreq.exe", leaseExpiryUtc: new Date(Date.now() + leaseAgeMs).toISOString(),
     leaseSignal: owner.signal, approvedStoreKeySha256: storeId,
     store: corruptReadback ? { ...store, readBack: async args => {
@@ -478,10 +480,43 @@ test("a failed first write is distinguished from readback and never publishes a 
   const { source, options, published, startupRequests } = await setup(t, false, { cng: true, failedFlush });
   await source.arm(protectedBinding, options);
   await assert.rejects(source.closeAndPublishWindow(protectedBinding, options), error =>
-    error instanceof StoreAuditRetentionError && error.step === "receipt-flush" && error.cause === failedFlush);
+    error instanceof StoreAuditRetentionError && error.step === "receipt-flush" &&
+    error.startupStep === "receipt-flush" && error.cause === failedFlush);
   assert.equal(startupRequests(), 0);
   assert.equal(published(), undefined);
   assert.equal(source.reader.signal.aborted, true);
+});
+
+test("the CNG startup diagnostic preserves the original reader failure category and never acknowledges a failed flush", async t => {
+  const failedFlush = new StoreAuditWriteError("http-status", new Error("fixture private response"));
+  const diagnostic = createCngReceiptDiagnostic("member", binding.runId);
+  const { source, options, published, startupRequests } = await setup(t, false, { cng: true, failedFlush, diagnostic });
+  await source.arm(protectedBinding, options);
+  await assert.rejects(source.closeAndPublishWindow(protectedBinding, options), error =>
+    error instanceof StoreAuditRetentionError && error.step === "receipt-flush" &&
+    error.startupStep === "receipt-flush-http-status" && error.cause === failedFlush);
+  assert.equal(startupRequests(), 0);
+  assert.equal(published(), undefined);
+  assert.equal(source.reader.signal.aborted, true);
+  assert.deepEqual(diagnostic.snapshot().events.map(event => event.step), ["delivery-validated", "write-start", "flush-failed"]);
+  assert.doesNotMatch(JSON.stringify(diagnostic.snapshot()), /fixture private response/);
+});
+
+test("CNG traces ACK pipe completion independently of validated reader progression", async t => {
+  const diagnostic = createCngReceiptDiagnostic("member", binding.runId);
+  const { source, options } = await setup(t, false, { cng: true, diagnostic });
+  await source.arm(protectedBinding, options);
+  await source.closeAndPublishWindow(protectedBinding, options);
+  const { events } = diagnostic.snapshot();
+  const steps = seq => events.filter(event => event.sequence === seq).map(event => event.step);
+  for (const [seq, progression] of [[1, "reader-next-delivery"], [2, "reader-next-delivery"], [3, "reader-startup-reply"]]) {
+    const sequence = steps(seq);
+    for (const step of ["ack-pipe-written", progression]) assert.ok(sequence.includes(step));
+    assert.ok(sequence.indexOf("reopen-verified") < sequence.indexOf("ack-issued"));
+    assert.ok(sequence.indexOf("ack-issued") < sequence.indexOf(progression));
+  }
+  assert.equal(events.find(event => event.step === "reader-startup-reply").recordId, "95");
+  assert.doesNotMatch(JSON.stringify(events), /fixture|S-1-5|bookmark|C:\\\\Windows/i);
 });
 
 test("independent CNG child advances only on its armed absent machine-key Open", async t => {

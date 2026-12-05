@@ -1,5 +1,7 @@
 "use strict";
 
+const { FLAG, createCngReceiptDiagnostic, emitCngReceiptDiagnostic } = require("./store-cng-receipt-diagnostic.cjs");
+
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
@@ -36,6 +38,8 @@ const ETW_FAILURE_STEPS = new Set([
 const AUDIT_FAILURE_STEPS = new Set([
   "role-key", "probe-ready", "role-launch", "reader-ready", "cng-stimulus",
   "marker-stimulus", "startup-evidence", "receipt-flush", "receipt-readback",
+  "receipt-flush-no-response", "receipt-flush-http-status", "receipt-flush-response-format",
+  "receipt-flush-response-proof", "receipt-flush-write-reply", "receipt-flush-window",
   "startup-child-error", "startup-child-exit", "startup-child-stderr", "startup-child-stderr-before-delivery",
   "startup-child-stderr-delivery-pending", "startup-child-stderr-ack-written",
   "startup-peer-broker", "startup-peer-reader", "startup-peer-input-unavailable", "startup-peer-input-wire",
@@ -66,7 +70,8 @@ function readPublicMediaMetadata(route) {
   }));
 }
 
-async function main([metadataPath, roleRoot, stage], reportPhase) {
+async function main([metadataPath, roleRoot, stage, option, ...extra], reportPhase, startDiagnostic) {
+  assert.ok((option === undefined || option === FLAG) && extra.length === 0);
   assert.equal(process.platform, "win32");
   assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
   assert.equal(roleRoot, ROLE_ROOT);
@@ -112,6 +117,7 @@ async function main([metadataPath, roleRoot, stage], reportPhase) {
     controllerBinding, controllerCertificatePem, readIssuanceEvidence, issuancePublicKey, readMediaMetadata: readPublicMediaMetadata,
     reportPhase,
     async openNative(options) {
+      const diagnostic = option === FLAG ? startDiagnostic(options.binding.observationRunId) : undefined;
       reportPhase("ca-reader");
       const caReader = await openStoreCalibrationCaWinRmReader({
         ...ca.reader, caVmId: metadata.caVmId, caEntrySha256: ca.entrySha256,
@@ -120,7 +126,7 @@ async function main([metadataPath, roleRoot, stage], reportPhase) {
       let runtime;
       try {
         runtime = await openStoreCalibrationRuntime({ ...options, roleRoot, controllerBinding, controllerCertificatePem, caReader,
-          memberVmId: prepared.memberVmId, packageStage: stage, sourceCommit: prepared.mediaSource, reportPhase });
+          memberVmId: prepared.memberVmId, packageStage: stage, sourceCommit: prepared.mediaSource, diagnostic, reportPhase });
         assert.equal(typeof runtime.release, "function");
         return {
           ...runtime, caReader,
@@ -157,6 +163,7 @@ if (require.main === module) {
   let failurePhase = "pre-admission";
   let failureDetail = "";
   let rollbackFailureDetail = "";
+  let diagnostic;
   main(process.argv.slice(2), (phase, source, step) => {
     if (!FAILURE_PHASES.has(phase)) return;
     if (phase === "installation" && source === "rollback") {
@@ -171,8 +178,9 @@ if (require.main === module) {
       AUDIT_FAILURE_STEPS.has(step) ? `:${source}:${step}` : "";
     if (phase === "etw" && source === null && ETW_FAILURE_STEPS.has(step)) failureDetail = `:${step}`;
     if (phase === "installation" && source === null && INSTALLATION_FAILURE_STEPS.has(step)) failureDetail = `:${step}`;
-  }).then(proof => process.stdout.write(JSON.stringify(proof) + "\n")).catch(() => {
-    process.stdout.write(`CERTOPS_STORE_MEMBER_EXECUTION_FAILED=${failurePhase}${failureDetail}${rollbackFailureDetail}\n`);
-    process.exitCode = 1;
-  });
+  }, runId => diagnostic ??= createCngReceiptDiagnostic("member", runId))
+    .then(proof => process.stdout.write(JSON.stringify(proof) + "\n")).catch(() => {
+      process.stdout.write(`CERTOPS_STORE_MEMBER_EXECUTION_FAILED=${failurePhase}${failureDetail}${rollbackFailureDetail}\n`);
+      process.exitCode = 1;
+    }).finally(() => { if (diagnostic) emitCngReceiptDiagnostic(diagnostic); });
 }
