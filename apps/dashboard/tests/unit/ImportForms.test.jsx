@@ -198,6 +198,76 @@ describe('Dashboard import forms', () => {
     });
   });
 
+  it('runs GitLab cleanup alone only for an opted-in eligible current scan', async () => {
+    const ref = React.createRef();
+    const onCleanupOnlyChange = vi.fn();
+    gitlabScanMock.mockResolvedValue({
+      items: [],
+      summary: [
+        {
+          type: 'personal_access_tokens',
+          cleanupExcludedByUserPatFilter: true,
+        },
+      ],
+      scan_id: 'empty-gitlab-scan',
+      cleanupEligible: true,
+    });
+    renderWithProviders(
+      <ImportGitLabForm
+        ref={ref}
+        workspaceId='workspace'
+        onCleanupOnlyChange={onCleanupOnlyChange}
+      />
+    );
+    fireEvent.change(document.querySelector('input[type="password"]'), {
+      target: { value: 'synthetic-token' },
+    });
+    const scan = () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
+    scan();
+    await screen.findByText(/this scan excluded regular-user PATs/i);
+    expect(onCleanupOnlyChange).toHaveBeenLastCalledWith(false);
+    await act(async () => ref.current.importSelected());
+    expect(integrationImportMock).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole('checkbox', {
+        name: /remove previously imported items/i,
+      })
+    );
+    expect(onCleanupOnlyChange).toHaveBeenLastCalledWith(true);
+    await act(async () => ref.current.importSelected());
+    expect(integrationImportMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        items: [],
+        scanId: 'empty-gitlab-scan',
+        cleanup: {
+          enabled: true,
+          provider: 'gitlab',
+          scanId: 'empty-gitlab-scan',
+        },
+      })
+    );
+
+    integrationImportMock.mockClear();
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: /exclude regular-user PATs/i })
+    );
+    expect(onCleanupOnlyChange).toHaveBeenLastCalledWith(false);
+    await act(async () => ref.current.importSelected());
+    expect(integrationImportMock).not.toHaveBeenCalled();
+
+    gitlabScanMock.mockResolvedValue({
+      items: [],
+      scan_id: 'ineligible-scan',
+      cleanupEligible: false,
+    });
+    scan();
+    await waitFor(() => expect(gitlabScanMock).toHaveBeenCalledTimes(2));
+    await act(async () => ref.current.importSelected());
+    expect(integrationImportMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['AWS', ImportAWSForm, 'Secret Access Key'],
     ['Azure Key Vault', ImportAzureForm, 'Key Vault URL'],

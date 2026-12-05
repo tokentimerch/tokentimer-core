@@ -21,6 +21,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **GitLab inventory cleanup.** When the built-in filter excludes personal access tokens, cleanup preserves PAT inventory and can still clean up other eligible item types. Turn off the filter and run a fresh scan with the required GitLab permissions to clean up PATs.
+
 - **Weekly digest delivery.** A Monday run in the scheduler's timezone can deliver or retry a digest during the workspace's configured delivery window. See [worker schedules](apps/worker/queue-architecture.md#default-schedules).
 
 ### Security
