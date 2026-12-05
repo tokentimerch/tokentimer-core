@@ -50,6 +50,35 @@ test("joins the pinned LocalSystem host and worker to SNI within the same protec
     binding, tls: { fixture: true }, nativeQualificationPassed: false });
 });
 
+test("reads the unchanged IIS control and consented binding within the same service lifetime", async () => {
+  const { options, events, binding } = fixture();
+  options.controlTls = { ...options.tls, port: 42443, servername: "control.example.test", owner: "control-content" };
+  const controlBinding = { ...binding, selector: "*:42443:control.example.test" };
+  options.evidence.readBinding = async endpoint => {
+    events.push(`binding:${endpoint.port}`);
+    return structuredClone(endpoint === options.controlTls ? controlBinding : binding);
+  };
+  let changeControl = false;
+  options.probe = async endpoint => {
+    events.push(`tls:${endpoint.port}`);
+    if (endpoint.port === 42443) {
+      assert.equal(endpoint.owner, "control-content");
+      assert.equal(endpoint.expectedFingerprint, options.controlTls.expectedFingerprint);
+      if (changeControl) controlBinding.httpSysThumbprint = "A".repeat(40);
+    }
+    return { peer: endpoint.servername };
+  };
+  const observed = await joinInstalledReadback(options);
+  assert.deepEqual(events, ["before", "binding:41443", "binding:42443", "tls:41443", "tls:42443",
+    "binding:41443", "binding:42443", "after"]);
+  assert.deepEqual(observed.control, { binding: controlBinding, tls: { peer: "control.example.test" } });
+  assert.equal(observed.nativeQualificationPassed, false);
+  changeControl = true;
+  await assert.rejects(joinInstalledReadback(options), /consented IIS.SNI binding/);
+  options.controlTls.port = options.tls.port;
+  await assert.rejects(joinInstalledReadback(options), /distinct SNI name and port/);
+});
+
 test("refuses missing, substituted or unprotected service evidence before probing TLS", async () => {
   for (const [change, reason] of [
     [(frame) => { frame.pair.childSid = "S-1-5-19"; }, /S-1-5-18/],

@@ -84,21 +84,30 @@ function inspectBinding(snapshot, tls) {
   return snapshot;
 }
 
-async function joinInstalledReadback({ evidence, expected, oracle, tls, signal, probe = inspectTls }) {
+async function joinInstalledReadback({ evidence, expected, oracle, tls, controlTls, signal, probe = inspectTls }) {
   signal.throwIfAborted();
+  if (controlTls) {
+    assert.ok(controlTls.port !== tls.port && controlTls.servername !== tls.servername,
+      "The IIS control must use a distinct SNI name and port");
+  }
   const first = await evidence.read();
   const original = verifyPair(first, expected, oracle.validateObservation);
   assert.deepEqual(original, expected.original, "Readback does not identify the original installed service");
-  const binding = inspectBinding(await evidence.readBinding(), tls);
+  const binding = inspectBinding(await evidence.readBinding(tls), tls);
+  const controlBinding = controlTls && inspectBinding(await evidence.readBinding(controlTls), controlTls);
   signal.throwIfAborted();
   const observedTls = await probe({ ...tls, signal });
   signal.throwIfAborted();
-  assert.deepEqual(inspectBinding(await evidence.readBinding(), tls), binding);
+  const observedControl = controlTls && await probe({ ...controlTls, signal });
+  signal.throwIfAborted();
+  assert.deepEqual(inspectBinding(await evidence.readBinding(tls), tls), binding);
+  if (controlTls) assert.deepEqual(inspectBinding(await evidence.readBinding(controlTls), controlTls), controlBinding);
   const second = await evidence.readAfterTls();
   assert.deepEqual(verifyPair(second, expected, oracle.validateObservation), original, "Installed process lifetime changed during SNI readback");
   assert.deepEqual(second.pair, first.pair, "Installed command line or image changed during SNI readback");
   signal.throwIfAborted();
-  return { scope: SCOPE, ...original, binding, tls: observedTls, nativeQualificationPassed: false };
+  return { scope: SCOPE, ...original, binding, tls: observedTls,
+    ...(controlTls && { control: { binding: controlBinding, tls: observedControl } }), nativeQualificationPassed: false };
 }
 
 function observationProgram(oracleScript) {
@@ -219,11 +228,11 @@ async function observeInstalledService({ plan, expected, sourceRoot, files, pwsh
   try {
     const installedFiles = files.map(({ relative, sha256 }) => ({ path: path.win32.join(plan.installedApp, relative), sha256 }));
     await beforeAbort(signal, () => writeFrame(child.stdin, Buffer.from(JSON.stringify(installedFiles))));
-    const evidence = { read, readBinding: () => readNativeBinding(plan.tls), async readAfterTls() {
+    const evidence = { read, readBinding: readNativeBinding, async readAfterTls() {
       await beforeAbort(signal, () => writeFrame(child.stdin, Buffer.from("after-tls")));
       return read();
     } };
-    const result = await joinInstalledReadback({ evidence, expected, oracle, tls: plan.tls, signal });
+    const result = await joinInstalledReadback({ evidence, expected, oracle, tls: plan.tls, controlTls: plan.controlTls, signal });
     releasing = true;
     child.stdin.end();
     assert.equal((await beforeAbort(signal, () => frames.next())).done, true, "Unexpected IIS readback frame");
@@ -320,11 +329,13 @@ async function readSignedIisInstalledLifetime({ plan, mediaStage, approved, rece
   assert.match(pwsh, /^C:\\ProgramData\\TokenTimer\\CertOpsSignedIis\\\.intake-run-[a-f0-9]{32}\\pwsh\\pwsh\.exe$/);
   assert.equal(measureRegularFile(pwsh, 4 << 20).sha256, PWSH_SHA256);
   const expected = expectedObservedIisInstallation(plan);
-  const site = /^TTADCS-([a-f0-9]{10})-rsa2048$/.exec(plan.tls.site);
-  assert.ok(site && plan.tls.servername === "certops-adcs-" + site[1] + "-rsa2048.example.test");
-  assert.ok(Number.isInteger(plan.tls.port) && plan.tls.port > 1024 && plan.tls.port <= 65535);
-  assert.match(plan.tls.owner, /^[a-f0-9]{32}$/);
-  assert.match(plan.tls.expectedFingerprint, SHA256);
+  for (const endpoint of plan.controlTls === undefined ? [plan.tls] : [plan.tls, plan.controlTls]) {
+    const site = /^TTADCS-([a-f0-9]{10})-rsa2048$/.exec(endpoint.site);
+    assert.ok(site && endpoint.servername === "certops-adcs-" + site[1] + "-rsa2048.example.test");
+    assert.ok(Number.isInteger(endpoint.port) && endpoint.port > 1024 && endpoint.port <= 65535);
+    assert.match(endpoint.owner, /^[a-f0-9]{32}$/);
+    assert.match(endpoint.expectedFingerprint, SHA256);
+  }
   const { packageSha256, files } = measureSignedIisInstalledMedia({ mediaStage, approved, receiptSha256, version });
   const native = await observeInstalledService({ plan, expected, sourceRoot, files, pwsh, leaseSignal });
   return { ...native, packageSha256, custodyReceiptSha256: receiptSha256 };
