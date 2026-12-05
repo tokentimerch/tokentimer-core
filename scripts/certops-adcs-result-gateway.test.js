@@ -514,6 +514,7 @@ test("proof-only ingress preserves controller TLS and refuses unapproved routes 
     };
     const calls = [];
     let current = original, validQuiescence = true, retainedDrainage;
+    let interruptedGateway;
     const controllerConfig = {
       async read() { return current; },
       async replace(before, after) {
@@ -528,7 +529,9 @@ test("proof-only ingress preserves controller TLS and refuses unapproved routes 
         assert.equal(details.controllerTlsCertificateSha256, prepared.controllerTlsCertificateSha256);
         assert.equal(details.apiOrigin, "https://10.64.0.6");
       },
-      async quiesce({ approvalSha256, nonce }) {
+      async quiesce({ approvalSha256, nonce }, signal) {
+        signal.throwIfAborted();
+        if (interruptedGateway) assert.equal(interruptedGateway.hasLiveResource(), false);
         calls.push("quiesce");
         return sign({
           schema: "certops-adcs-store-proof-only-ingress-quiescence-v1", approvalSha256, nonce,
@@ -680,6 +683,24 @@ test("proof-only ingress preserves controller TLS and refuses unapproved routes 
     assert.deepEqual(calls, ["replace", "reload", "verify-active", "quiesce", "signed-readback", "replace", "reload", "verify-stock"]);
     assert.ok(current.equals(original));
 
+    calls.length = 0;
+    const stop = new AbortController();
+    const interrupted = new Error("original observation cancelled");
+    const abandoned = Promise.withResolvers();
+    try {
+      await assert.rejects(withProofOnlyIngress({ ...approved, signal: stop.signal, originalDrainage: drainage },
+        ({ resultGateway, signal }) => {
+          interruptedGateway = resultGateway;
+          stop.abort(interrupted);
+          assert.equal(signal.reason, interrupted);
+          return abandoned.promise;
+        }), error => error === interrupted);
+    } finally {
+      abandoned.resolve();
+    }
+    assert.deepEqual(calls, ["replace", "reload", "verify-active", "quiesce", "signed-readback", "replace", "reload", "verify-stock"]);
+    assert.ok(current.equals(original));
+
     for (const [claimFence, signer, error, lastCall] of [
       [false, custody.privateKey, /cannot be restored/, "quiesce"],
       [true, nativeKey.privateKey, /signature is invalid/, "signed-readback"],
@@ -709,14 +730,17 @@ test("nginx transaction refuses stale proof and revalidates the running controll
   const rendering = { gatewayPort: 43202, upstreamPort: 43203, approvalSha256 };
   const active = renderProofOnlyIngress(stock, rendering);
   const prepared = { memberVmId: "33333333-3333-4333-8333-333333333333", preparationDigest: "a".repeat(64) };
-  const replay = { workspaceId: "44444444-4444-4444-8444-444444444444" };
+  const replay = { workspaceId: "44444444-4444-4444-8444-444444444444", candidateArchiveSha256: "3".repeat(64) };
+  const drainageBinding = { captureId: "4".repeat(32) };
   const approved = {
     apiOrigin: "https://10.64.0.6", controllerTlsCertificateSha256: hash(expectedCert.raw),
     stockConfigurationSha256: hash(stock), upstreamPort: 43203,
     memberVmId: prepared.memberVmId, preparationSha256: prepared.preparationDigest, replay,
+    originalDrainage: drainageBinding,
   };
   const events = [];
-  let disk = stock, live = stock, failTest = true, stale = true, wrongRouteMarker = false;
+  let disk = stock, live = stock, failTest = true, stale = true, wrongRouteMarker = false, failReadback = true;
+  let includeReceipt = false;
   const operations = {
     async read() { return disk; },
     async replace(before, after) {
@@ -740,17 +764,29 @@ test("nginx transaction refuses stale proof and revalidates the running controll
   const args = {
     approved, approvalSha256, deadline: Date.now() + 10_000, expectedCert, stock, operations,
     nativePublicKey: native.publicKey.export({ format: "pem", type: "spki" }),
+    originalDrainage: {
+      approvalBinding: drainageBinding,
+      async readQuiesced(proof, archive, signal) {
+        signal.throwIfAborted();
+        assert.equal(proof.processDrainageReceiptId, "5".repeat(64));
+        assert.equal(archive, replay.candidateArchiveSha256);
+        events.push("readback");
+        if (failReadback) throw new Error("independent drainage not proven");
+      },
+    },
     async quiesceOriginal({ nonce }) {
       const bytes = Buffer.from(JSON.stringify({
         schema: "certops-adcs-store-proof-only-ingress-quiescence-v1", approvalSha256,
         nonce: stale ? "f".repeat(64) : nonce, workspaceId: replay.workspaceId, memberVmId: prepared.memberVmId,
         claimFenceVerified: true, originalServiceAndDescendantsDrained: true, outstandingProtectedOperations: 0,
         claimFenceSha256: "1".repeat(64), processDrainageSha256: "2".repeat(64),
+        ...(includeReceipt && { processDrainageReceiptId: "5".repeat(64) }),
       }));
       return { receiptBase64: bytes.toString("base64"), signatureBase64: crypto.sign(null, bytes, native.privateKey).toString("base64") };
     },
   };
   const signal = new AbortController().signal;
+  assert.throws(() => openConfigurationTransaction({ ...args, originalDrainage: undefined }), /Independent original drainage/);
   const expired = openConfigurationTransaction({ ...args, deadline: Date.now() - 1 });
   await assert.rejects(expired.replace(stock, active, signal, rendering), /lease expired/);
   assert.deepEqual(events, []);
@@ -773,11 +809,19 @@ test("nginx transaction refuses stale proof and revalidates the running controll
   await assert.rejects(tx.quiesce(binding, signal), /cannot be restored/);
   await assert.rejects(tx.replace(active, stock, signal), /quiescence/);
   stale = false;
+  await assert.rejects(tx.quiesce(binding, signal), /custody handle required/);
+  await assert.rejects(tx.replace(active, stock, signal), /quiescence/);
+  includeReceipt = true;
+  await assert.rejects(tx.quiesce(binding, signal), /independent drainage not proven/);
+  await assert.rejects(tx.replace(active, stock, signal), /quiescence/);
+  await tx.close();
+  assert.ok(!events.includes("release"), "An unproven drain must retain the controller recovery lock");
+  failReadback = false;
   await tx.quiesce(binding, signal);
   await tx.replace(active, stock, signal);
   await tx.validateAndReload(signal);
   await tx.verifyStock({ ...approved, configurationSha256: hash(stock) }, signal);
   await tx.close();
   assert.equal(live, stock);
-  assert.deepEqual(events, ["replace", "test", "test", "reload", "replace", "test", "reload", "release"]);
+  assert.deepEqual(events, ["replace", "test", "test", "reload", "readback", "readback", "replace", "test", "reload", "release"]);
 });

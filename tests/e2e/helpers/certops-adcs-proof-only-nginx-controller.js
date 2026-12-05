@@ -10,6 +10,7 @@ const { checkServerIdentity } = require("node:tls");
 const { setTimeout: delay } = require("node:timers/promises");
 const { promisify } = require("node:util");
 const { readSignedReview } = require("../../../infra/certops-adcs/store-native-proof-review.cjs");
+const { beforeAbort } = require("../../../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 
 const CONFIG = "/etc/nginx/conf.d/ttqualification.conf";
 const CERTIFICATE = "/etc/ttqualification/api.pem";
@@ -165,13 +166,17 @@ function requireAuthorizedOperation(signal, deadline, restoring) {
 // These transaction operations are supplied by the restricted original
 // controller role. The native binding below uses only the stock nginx file.
 function openConfigurationTransaction({ approved, approvalSha256, deadline, expectedCert,
-  stock, operations, quiesceOriginal, nativePublicKey }) {
+  stock, operations, quiesceOriginal, nativePublicKey, originalDrainage }) {
   assert.equal(approved.apiOrigin, ORIGIN);
   assert.match(approvalSha256, SHA);
   assert.equal(hash(stock), approved.stockConfigurationSha256);
   assert.equal(hash(expectedCert.raw), approved.controllerTlsCertificateSha256);
   assert.equal(expectedCert.checkIP(IP), IP);
   assert.equal(typeof quiesceOriginal, "function", "Original signed claim fence and drainage reader required");
+  assert.equal(typeof originalDrainage?.readQuiesced, "function", "Independent original drainage readback required");
+  assert.ok(approved.originalDrainage, "The ingress approval must bind the original drainage");
+  assert.deepEqual(originalDrainage.approvalBinding, approved.originalDrainage,
+    "Original drainage does not match the approved ingress");
   let expected = stock, active, wrote = false, quiesced = false, restored = false;
   const probe = (port, route, signal) => operations.probe({ port, route, expectedCert, signal });
   async function read(signal) {
@@ -227,11 +232,13 @@ function openConfigurationTransaction({ approved, approvalSha256, deadline, expe
       assert.equal(prepared.memberVmId, approved.memberVmId);
       assert.equal(prepared.preparationDigest, approved.preparationSha256);
       assert.deepEqual(replay, approved.replay);
-      const proof = await quiesceOriginal({ approvalSha256, prepared, replay, nonce }, signal);
+      quiesced = false;
+      const proof = await beforeAbort(signal, () => quiesceOriginal({ approvalSha256, prepared, replay, nonce }, signal));
+      const quiescence = verifyProofOnlyQuiescence(proof, { nativePublicKey, approvalSha256, preparation: prepared, replay, nonce });
+      assert.match(quiescence.processDrainageReceiptId, SHA, "Original drainage custody handle required");
+      await beforeAbort(signal, () => originalDrainage.readQuiesced(quiescence, replay.candidateArchiveSha256, signal));
       signal.throwIfAborted();
-      verifyProofOnlyQuiescence(proof, { nativePublicKey, approvalSha256, preparation: prepared, replay, nonce });
       quiesced = true;
-      return proof;
     },
     async verifyStock({ apiOrigin, controllerTlsCertificateSha256, configurationSha256 }, signal) {
       assert.equal(apiOrigin, ORIGIN);
@@ -259,7 +266,7 @@ function openConfigurationTransaction({ approved, approvalSha256, deadline, expe
 }
 
 async function openOriginalProofOnlyNginx({ approved, approvalSha256, deadline,
-  controllerCertificate, quiesceOriginal, nativePublicKey, signal }) {
+  controllerCertificate, quiesceOriginal, nativePublicKey, originalDrainage, signal }) {
   assert.equal(process.platform, "linux");
   assert.equal(process.geteuid(), 0, "Original nginx owner is required");
   assert.ok(process.env.CERTOPS_ADCS_DISPOSABLE_LAB === "1", "Disposable controller required");
@@ -293,7 +300,8 @@ async function openOriginalProofOnlyNginx({ approved, approvalSha256, deadline,
     await assert.rejects(tlsProbe({ port: approved.upstreamPort, route: "/", expectedCert: cert, signal }),
       error => error.code === "ECONNREFUSED", "The protected loopback port is already bound");
     await fs.writeFile(backup, stock, { flag: "wx", mode: 0o600 });
-    return openConfigurationTransaction({ approved, approvalSha256, deadline, expectedCert: cert, stock, quiesceOriginal, nativePublicKey,
+    return openConfigurationTransaction({ approved, approvalSha256, deadline, expectedCert: cert, stock,
+      quiesceOriginal, nativePublicKey, originalDrainage,
       operations: {
         async read() { return (await readRootFile(CONFIG)).bytes; },
         replace: replaceOwnedConfig,

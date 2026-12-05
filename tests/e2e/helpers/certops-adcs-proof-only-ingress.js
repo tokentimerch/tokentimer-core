@@ -84,7 +84,8 @@ async function withProofOnlyIngress({ enabled, approval, approvalPublicKey, prep
   const active = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]);
   if (ownsController) {
     controllerConfig = await openOriginalProofOnlyNginx({
-      approved, approvalSha256, deadline, controllerCertificate, quiesceOriginal, nativePublicKey, signal: active,
+      approved, approvalSha256, deadline, controllerCertificate, quiesceOriginal, nativePublicKey,
+      originalDrainage, signal: active,
     });
   }
   let original, gateway, rendered, changeAttempted = false;
@@ -130,10 +131,12 @@ async function withProofOnlyIngress({ enabled, approval, approvalPublicKey, prep
         assert.ok(current.equals(rendered) || current.equals(original), "Controller configuration changed outside the approved ingress");
         if (current.equals(rendered)) {
           const nonce = randomBytes(32).toString("hex");
-          const proof = await controllerConfig.quiesce({ approvalSha256, prepared, replay, nonce }, cleanup);
-          const quiesced = verifyProofOnlyQuiescence(proof, { nativePublicKey, approvalSha256, preparation: prepared, replay, nonce });
-          if (originalDrainage) {
-            await originalDrainage.readQuiesced(quiesced, replay.candidateArchiveSha256, cleanup);
+          const proof = await beforeAbort(cleanup, () => controllerConfig.quiesce({ approvalSha256, prepared, replay, nonce }, cleanup));
+          if (!ownsController) {
+            const quiesced = verifyProofOnlyQuiescence(proof, { nativePublicKey, approvalSha256, preparation: prepared, replay, nonce });
+            if (originalDrainage) {
+              await originalDrainage.readQuiesced(quiesced, replay.candidateArchiveSha256, cleanup);
+            }
           }
           await controllerConfig.replace(rendered, original, cleanup);
         }
@@ -186,7 +189,9 @@ function runProtectedAdcsStoreProofOnly({ ingress, readOnlyPool, nativeRetention
         values: [workspaceId, agentId], query_timeout: 5_000,
       });
       assert.deepEqual(rows, [{ agent_id: ingress.replay.wireAgentId }], "Original agent wire identity changed");
-      return withProofOnlyIngress({ ...ingress, originalDrainage: drainage }, ({ resultGateway, signal }) =>
+      const caSignal = qualification.controlledCa.signal;
+      const signal = caSignal ? AbortSignal.any([caSignal, ingress.signal]) : ingress.signal;
+      return withProofOnlyIngress({ ...ingress, signal, originalDrainage: drainage }, ({ resultGateway, signal }) =>
         openProtectedProofReplay({ resultGateway, readOnlyPool, nativeRetention, withOriginalObserver, signal })(binding,
           replayInput => perform({ ...replayInput, verifyOriginalService: drainage.verifyArmed })));
     },
