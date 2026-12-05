@@ -42,8 +42,12 @@ function inputs(env, now) {
   assert.match(runId, ID);
   assert.match(digest, SHA);
   assert.match(subscriptionId, GUID);
+  return { ...readPublicRequest(decode(env.IIS_REQUEST_BASE64, 32768), digest, now),
+    expectedOriginRepoId: repoId, runId, attempt, workflowCommit, subscriptionId };
+}
 
-  const raw = decode(env.IIS_REQUEST_BASE64, 32768);
+function readPublicRequest(raw, digest, now) {
+  assert.ok(Buffer.isBuffer(raw) && raw.length > 0 && raw.length <= 32768);
   const request = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
   assert.ok(raw.equals(Buffer.from(JSON.stringify(request))));
   const includesObserver = Object.hasOwn(request, "observerCollectorProofBase64");
@@ -68,12 +72,30 @@ function inputs(env, now) {
   const custodyReceipt = decode(request.custodyReceiptBase64, 8192);
   publicCalibrationCustodyBase64(custodyReceipt, media.receiptSha256, now);
   const observerProof = includesObserver ? decode(request.observerCollectorProofBase64, 4096) : undefined;
-  return { manifest, digest, runId, attempt, workflowCommit, subscriptionId, custodyReceipt, observerProof,
-    expectedOrigin: { ...origin, repoId }, expectedMedia: media, artifactId: handoff[2] };
+  return { manifest, digest, custodyReceipt, observerProof, expectedOrigin: origin, expectedMedia: media, artifactId: handoff[2] };
+}
+
+function prepareSignedIisReceiverDispatch({ provenance, reviewedWorkflowSha, now = Date.now() }) {
+  const { buildSignedIisTransferManifest } = require("./verify-signed-iis-transfer-approval.cjs");
+  assert.match(reviewedWorkflowSha, COMMIT);
+  const manifest = buildSignedIisTransferManifest({ provenance: { ...provenance, now }, workflowCommit: reviewedWorkflowSha });
+  assert.ok(manifest.document.observerCollector && manifest.document.preparation.memberMachineSidSha256,
+    "The native IIS pilot needs the original collector and domain member identity");
+  const { repoId, ...origin } = provenance.expectedOrigin;
+  assert.match(repoId, ID);
+  const requestBytes = Buffer.from(JSON.stringify({ origin, media: provenance.expectedMedia,
+    manifestBase64: manifest.bytes.toString("base64"),
+    custodyReceiptBase64: provenance.custodyReceipt.toString("base64"),
+    observerCollectorProofBase64: provenance.observerCollector.windowsProof.toString("base64") }));
+  readPublicRequest(requestBytes, manifest.sha256, now);
+  return Object.freeze({ workflow: path.posix.basename(WORKFLOW), ref: "main", inputs: Object.freeze({
+    reviewed_workflow_sha: reviewedWorkflowSha, manifest_sha256: manifest.sha256,
+    request_base64: requestBytes.toString("base64"),
+  }) });
 }
 
 async function openSignedIisReceiver(env, { read, download, readArm }, clock = Date.now) {
-  const { subscriptionId, custodyReceipt, expectedOrigin, expectedMedia, artifactId, observerProof, ...run } = inputs(env, clock());
+  const { subscriptionId, custodyReceipt, expectedOrigin, expectedOriginRepoId, expectedMedia, artifactId, observerProof, ...run } = inputs(env, clock());
   const reads = new Map();
   const github = route => {
     const id = route.replace(/^\//, "");
@@ -82,7 +104,8 @@ async function openSignedIisReceiver(env, { read, download, readArm }, clock = D
   };
   const artifact = github("actions/artifacts/" + artifactId);
   const originArchive = await download(artifactId, artifact, 64 << 10);
-  const provenance = { originArchive, custodyReceipt, expectedOrigin, expectedMedia, read: github };
+  const provenance = { originArchive, custodyReceipt,
+    expectedOrigin: { ...expectedOrigin, repoId: expectedOriginRepoId }, expectedMedia, read: github };
   if (observerProof !== undefined) {
     const collector = github("actions/artifacts/" + IIS_OBSERVER_ARTIFACT_ID);
     const zip = await download(IIS_OBSERVER_ARTIFACT_ID, collector, IIS_OBSERVER_ARCHIVE_LIMIT);
@@ -120,4 +143,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { openSignedIisReceiver };
+module.exports = { openSignedIisReceiver, prepareSignedIisReceiverDispatch };
