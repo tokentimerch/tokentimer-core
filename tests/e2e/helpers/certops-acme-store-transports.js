@@ -7,40 +7,47 @@ const { startOwnedAcmeProxy } = require("./certops-acme-transparent-proxy");
 const { upstream } = require("./certops-acme-result-outage");
 const { PHASES, startAcmeStoreIssuedEvidenceOutage } = require("./certops-acme-store-native-qualification");
 const { createPebbleCaObserver } = require("./certops-acme-store-pebble-observer");
+const { createAcmeResultMemberRole, isAcmeResultMemberHandle } = require("../../../infra/certops-adcs/store-acme-result-role.cjs");
 const owned = new WeakMap();
 
 // The caller owns Pebble and keeps these handles until independent native
 // quiescence is proved. Starting the transports cannot establish quiescence.
 async function openAcmeStoreTransports({ phase, dnsName, proxyTls, apiUpstream, apiTls, ingress, faultMode,
-  readIssuedCommit, openProtectedResults, fixture, signal }) {
+  readIssuedCommit, openProtectedResults, resultRole, fixture, signal }) {
   assert.ok(PHASES.includes(phase), "Expected one exact ACME Store recovery phase");
   assert.match(dnsName, /^tt-acme-[a-f0-9]{24}(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\.test$/);
   const beforeSave = phase === "after-finalization-before-save";
-  if (beforeSave) assert.ok([apiUpstream, apiTls, ingress, faultMode, readIssuedCommit, openProtectedResults].every(value => value === undefined),
+  if (beforeSave) assert.ok([apiUpstream, apiTls, ingress, faultMode, readIssuedCommit, openProtectedResults, resultRole].every(value => value === undefined),
     "The pre-save phase only interrupts certificate delivery");
-  else if (openProtectedResults) {
-    assert.equal(typeof openProtectedResults, "function");
+  else if (resultRole !== undefined || openProtectedResults !== undefined) {
+    if (resultRole !== undefined) assert.equal(openProtectedResults, undefined, "Use exactly one ACME result role");
+    else assert.equal(typeof openProtectedResults, "function");
     assert.ok([apiUpstream, apiTls, ingress, readIssuedCommit].every(value => value === undefined),
       "The controller role owns the protected listener and backend");
   } else if (!apiTls) upstream(apiUpstream);
   assert.ok(signal instanceof AbortSignal, "The original Pebble lifetime is required");
   signal.throwIfAborted();
+  const member = resultRole === undefined ? undefined : createAcmeResultMemberRole(resultRole, { phase, faultMode, dnsName });
   const ca = await startOwnedAcmeProxy({
     certificatePem: proxyTls.certificatePem, privateKeyPem: proxyTls.privateKeyPem,
     upstreamDirectory: fixture.CERTOPS_PEBBLE_DIRECTORY,
     upstreamCaPem: fs.readFileSync(fixture.CERTOPS_PEBBLE_HTTPS_CERT), fixtureSignal: signal,
     issuedCertificateOutageFor: beforeSave ? dnsName : undefined,
+    port: member?.port,
   });
-  let results;
-  async function close() {
-    const drained = await Promise.allSettled([ca.close(), results?.close()]);
-    const errors = drained.filter(item => item.status === "rejected").map(item => item.reason);
-    if (errors.length) throw new AggregateError(errors, "Owned ACME transport drainage failed");
+  let results, closing;
+  function close() {
+    return closing ??= (async () => {
+      const drained = await Promise.allSettled([Promise.resolve().then(() => ca.close()), Promise.resolve().then(() => results?.close())]);
+      const errors = drained.filter(item => item.status === "rejected").map(item => item.reason);
+      if (errors.length) throw new AggregateError(errors, "Owned ACME transport drainage failed");
+    })();
   }
   try {
     if (!beforeSave) {
       const claimRoute = Object.freeze({ dnsName, caDirectory: ca.directory });
-      results = openProtectedResults ? await openProtectedResults({ phase, faultMode, claimRoute, signal }) :
+      results = member ? await member.open({ claimRoute, signal }) :
+        openProtectedResults ? await openProtectedResults({ phase, faultMode, claimRoute, signal }) :
         await startAcmeStoreIssuedEvidenceOutage({ upstreamUrl: apiUpstream, upstreamTls: apiTls, ingress, faultMode,
           readIssuedCommit, phase, claimRoute });
       assert.ok(results?.claimSignal instanceof AbortSignal && typeof results.close === "function",
@@ -50,8 +57,7 @@ async function openAcmeStoreTransports({ phase, dnsName, proxyTls, apiUpstream, 
     const active = results ? AbortSignal.any([signal, results.claimSignal]) : signal;
     active.throwIfAborted();
     const transports = Object.freeze({ ca, results, signal: active, fixture, close });
-    owned.set(transports, { phase, dnsName, fixture, protectedController: Boolean(ingress || openProtectedResults),
-      controllerRole: Boolean(openProtectedResults) });
+    owned.set(transports, { phase, dnsName, fixture, protectedController: Boolean(ingress || openProtectedResults || member) });
     return transports;
   } catch (error) {
     try { await close(); }
@@ -67,7 +73,8 @@ function bindAcmeStorePhaseObservation({ transports, phase, fixture, isolation, 
   if (phase === "after-save-upload-lost") {
     assert.ok(route.protectedController && transports.results.agentUrl === preparedOrigin,
       "The issued-evidence outage has no route through the original prepared service origin");
-    assert.ok(!requireControllerRole || route.controllerRole, "Protected ACME restart needs the original controller role");
+    assert.ok(!requireControllerRole || isAcmeResultMemberHandle(transports.results),
+      "Protected ACME restart needs the reviewed Windows-to-Linux result role");
   }
   assert.ok(isolation?.signal instanceof AbortSignal && isolation.signal !== transports.signal &&
     typeof isolation.inspect === "function", "A live independent CA isolation provider is required");
@@ -75,12 +82,13 @@ function bindAcmeStorePhaseObservation({ transports, phase, fixture, isolation, 
   route.observationBound = true;
   const active = AbortSignal.any([transports.signal, isolation.signal]);
   const { dnsName } = route;
-  const readTransport = () => {
+  const readFault = async () => {
     const { ca, results } = transports;
-    if (!results) return ca.issuedCertificateDelivery();
+    if (!results) return { transport: ca.issuedCertificateDelivery() };
+    if (isAcmeResultMemberHandle(results)) return results.readFault();
     const committed = results.faultMode === "committed-ack-loss";
-    return { ...results.observation(), faultMode: results.faultMode,
-      ...(committed ? results.readFirstAcknowledgementLoss() : results.readFirstIssuedRefusal()) };
+    return { originalClaim: results.readOriginalClaim(), transport: { ...results.observation(), faultMode: results.faultMode,
+      ...(committed ? results.readFirstAcknowledgementLoss() : results.readFirstIssuedRefusal()) } };
   };
   const observeCa = createPebbleCaObserver({ proxy: transports.ca, inspectIsolation: () => isolation.inspect() });
   let baseline, refusal, started = false;
@@ -105,15 +113,20 @@ function bindAcmeStorePhaseObservation({ transports, phase, fixture, isolation, 
       assert.ok(baseline?.ordersForDns === 0 && !refusal, "The original empty CA baseline is required");
       const order = await read(signal);
       assert.equal(order.coverageId, baseline.coverageId, "The original CA observation lifetime changed");
-      const { results } = transports;
-      const observed = { transport: readTransport(), ...(results && { originalClaim: results.readOriginalClaim() }) };
+      const observed = await readFault();
+      signal.throwIfAborted();
+      active.throwIfAborted();
       refusal = structuredClone({ dnsName, order, ...observed });
       return structuredClone(refusal);
     },
     async checkAfterCut(signal) {
       assert.ok(refusal, "The original held refusal is required");
       assert.deepEqual(await read(signal), refusal.order, "ACME CA observation changed during the original cut");
-      assert.deepEqual(readTransport(), refusal.transport, "The original ACME refusal changed during the cut");
+      const { transport, originalClaim } = await readFault();
+      signal.throwIfAborted();
+      active.throwIfAborted();
+      assert.deepEqual(transport, refusal.transport, "The original ACME refusal changed during the cut");
+      assert.deepEqual(originalClaim, refusal.originalClaim, "The original ACME claim changed during the cut");
     },
     async checkAfterRestart(signal) {
       assert.ok(refusal, "The original ACME cut is required before restart readback");

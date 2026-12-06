@@ -433,7 +433,7 @@ test("controller TLS binds the original member and peer, and refuses redirects a
     const key = path.join(directory, name + ".key"), cert = path.join(directory, name + ".pem");
     files.push(key, cert);
     execFileSync(process.env.TT_STORE_TEST_OPENSSL || "openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes",
-      "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=" + san, "-keyout", key, "-out", cert],
+      "-days", "1", "-subj", "/CN=" + name, "-addext", "subjectAltName=" + san, "-keyout", key, "-out", cert],
     { stdio: "ignore", windowsHide: true });
     return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
   }
@@ -485,6 +485,11 @@ test("controller TLS binds the original member and peer, and refuses redirects a
   assert.throws(() => bindAcmeStorePhaseObservation({ ...observation, isolation: undefined }), /independent CA isolation/);
   assert.throws(() => bindAcmeStorePhaseObservation({ ...observation, phase: postSave, transports: after }),
     /no route through the original prepared service origin/);
+  const injected = await openAcmeStoreTransports({ ...options, phase: postSave, faultMode: "pre-send",
+    openProtectedResults: async () => ({ agentUrl: "https://10.64.0.6", claimSignal: scopeSignal, faultMode: "pre-send", close() {} }) });
+  t.after(() => injected.close());
+  assert.throws(() => bindAcmeStorePhaseObservation({ ...observation, phase: postSave, transports: injected,
+    preparedOrigin: "https://10.64.0.6", requireControllerRole: true }), /reviewed Windows-to-Linux result role/);
   const observer = bindAcmeStorePhaseObservation(observation);
   assert.throws(() => bindAcmeStorePhaseObservation(observation), /already have an observation lifetime/);
   await assert.rejects(observer.readRefusal(scopeSignal), /empty CA baseline/);
@@ -494,6 +499,15 @@ test("controller TLS binds the original member and peer, and refuses redirects a
   isolationLoss.abort(new Error("independent isolation ended"));
   await assert.rejects(observer.readRefusal(scopeSignal), /independent isolation ended/);
   assert.deepEqual(calls, [], "Proof-only admission must not contact the API");
+  const { startOwnedAcmeProxy } = require("../tests/e2e/helpers/certops-acme-transparent-proxy");
+  const directoryPort = Number(new URL(before.ca.directory).port);
+  const proxyOptions = { ...proxyTls, port: directoryPort, upstreamDirectory: pebble.CERTOPS_PEBBLE_DIRECTORY,
+    upstreamCaPem: serverCertificate.cert, fixtureSignal: scopeSignal };
+  await assert.rejects(startOwnedAcmeProxy(proxyOptions), { code: "EADDRINUSE" });
+  await Promise.all([before.close(), before.close()]);
+  const fixedProxy = await startOwnedAcmeProxy(proxyOptions);
+  t.after(() => fixedProxy.close());
+  assert.equal(fixedProxy.directory, before.ca.directory);
   function start(options = {}) {
     return startAcmeStoreIssuedEvidenceOutage({ upstreamUrl: target, upstreamTls,
       phase: "after-save-upload-lost", claimRoute: fixture.claimRoute, ...options });
@@ -527,12 +541,13 @@ test("controller TLS binds the original member and peer, and refuses redirects a
   assert.deepEqual(calls, [claimPath, "/api/v1/certops/agent/heartbeat"]);
 
   const readbacks = [];
+  let backendClaim = original;
   const backend = https.createServer(serverCertificate, async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const raw = Buffer.concat(chunks);
     readbacks.push({ route: request.url, raw });
-    if (request.url === claimPath) response.writeHead(200).end(original);
+    if (request.url === claimPath) response.writeHead(200).end(backendClaim);
     else response.writeHead(200).end('{"ok":true,"evidenceCount":1}');
   });
   await new Promise(resolve => backend.listen(0, "127.0.0.1", resolve));
@@ -650,6 +665,34 @@ test("controller TLS binds the original member and peer, and refuses redirects a
     faultMode: "committed-ack-loss", claimRoute: fixture.claimRoute,
   };
   const { approved, approvalSha256 } = readAcmeResultApproval(approvalInput);
+  const { bindAcmeResultRole, readAcmeResultRoleReview, verifyAcmeResultRoleControllerBinding } =
+    require("../infra/certops-adcs/store-acme-result-role.cjs");
+  const { connectAcmeResultRole, listenAcmeResultRole } = require("../infra/certops-adcs/store-acme-result-role-wire.cjs");
+  const member = makeCertificate("member", "IP:127.0.0.1");
+  const memberLeafSha256 = hash(new crypto.X509Certificate(member.cert).raw);
+  const transportReviewer = crypto.generateKeyPairSync("ed25519");
+  const document = { schema: "certops-acme-store-result-role-v1", endpoint: "tls://10.64.0.6:3445",
+    memberAddress: approved.acmeMemberAddress, memberLeafSha256, ingressApprovalSha256: approvalSha256,
+    phase: postSave, faultMode: "committed-ack-loss", claimRoute: fixture.claimRoute, preparedIdentity: {
+      origin: "https://10.64.0.6", memberVmId, preparationSha256: preparedFacts.preparationDigest,
+      controllerTlsCertificateSha256: preparedFacts.controllerTlsCertificateSha256, expiresUnixMs: Date.parse(preparedFacts.expiresAt),
+    } };
+  const reviewerPublicKey = pem(transportReviewer.publicKey);
+  const reviewerSpkiSha256 = hash(transportReviewer.publicKey.export({ format: "der", type: "spki" }));
+  function roleReview(changes = {}) {
+    const receipt = Buffer.from(JSON.stringify({ ...document, ...changes }));
+    return { reviewerPublicKey, reviewerSpkiSha256, identity: serverCertificate, review: { receiptBase64: receipt.toString("base64"),
+      signatureBase64: crypto.sign(null, receipt, transportReviewer.privateKey).toString("base64") } };
+  }
+  const reviewInput = roleReview();
+  const reviewed = verifyAcmeResultRoleControllerBinding(reviewInput, approvalInput);
+  assert.throws(() => readAcmeResultRoleReview({ ...reviewInput, reviewerSpkiSha256: marker }), /reviewer pin changed/);
+  for (const change of [{ faultMode: "pre-send" }, { claimRoute: { ...document.claimRoute, caDirectory: "https://127.0.0.1:14444/dir" } },
+    { ingressApprovalSha256: marker }]) {
+    assert.throws(() => readAcmeResultRoleReview({ ...reviewInput, review: { ...reviewInput.review,
+      receiptBase64: Buffer.from(JSON.stringify({ ...document, ...change })).toString("base64") } }), /Untrusted Store review/);
+    assert.throws(() => verifyAcmeResultRoleControllerBinding(roleReview(change), approvalInput), /original run|another ingress approval/);
+  }
   assert.throws(() => readAcmeResultApproval({ ...approvalInput, faultMode: "pre-send" }), /original run/);
   assert.throws(() => readAcmeResultApproval({ ...approvalInput, controllerCertificate: replacedCertificate.cert }));
   assert.throws(() => readAcmeResultApproval({ ...approvalInput, nativePublicKey: approvalInput.approvalPublicKey }), /independent/);
@@ -683,15 +726,119 @@ test("controller TLS binds the original member and peer, and refuses redirects a
   assert.equal(managed.agentUrl, "https://10.64.0.6");
   assert.equal(await local(claimPath, wire("claim", {})), 404);
   assert.equal(await local(claimPath, wire("claim", {}), provenProxy), 409);
-  managed.expectClaim(fixture.expected);
+  let opens = 0;
+  const roleListener = await listenAcmeResultRole({ host: "127.0.0.1", port: 0, memberAddress: "127.0.0.1",
+    memberPin: memberLeafSha256, identity: { ...serverCertificate, ca: [member.cert, replacedCertificate.cert] },
+    binding: reviewed.binding, signal: scopeSignal, open() { opens++; return bindAcmeResultRole(managed, reviewed); } });
+  t.after(() => roleListener.close());
+  const connectOptions = { host: "127.0.0.1", port: roleListener.port, localAddress: "127.0.0.1",
+    controllerPin: document.preparedIdentity.controllerTlsCertificateSha256, binding: reviewed.binding, signal: scopeSignal };
+  await assert.rejects(connectAcmeResultRole({ ...connectOptions, identity: { ...replacedCertificate, ca: serverCertificate.cert } }));
+  assert.equal(opens, 0, "Even a trusted but unpinned member must not open the controller");
+  const role = await connectAcmeResultRole({ ...connectOptions, identity: { ...member, ca: serverCertificate.cert } });
+  t.after(() => role.close());
+  assert.deepEqual(role.info, { agentUrl: managed.agentUrl, faultMode: reviewed.faultMode, preparedIdentity: managed.preparedIdentity });
+  await role.invoke("expectClaim", fixture.expected);
   assert.equal(await local(claimPath + "?alias=true", wire("claim", {}), provenProxy), 404);
   assert.equal(await local("/api/v1/certops/agent/heartbeat", wire("heartbeat", {}), provenProxy), 404);
   assert.equal(await local(claimPath, wire("claim", {}), { ...provenProxy, host: "wrong.test" }), 404);
   assert.equal(await local(claimPath, wire("claim", {}), provenProxy), 200);
-  const issued = wire("evidence", JSON.parse(issuedFor(managed.readOriginalClaim())).body);
+  const originalClaim = await role.invoke("readOriginalClaim");
+  const issued = wire("evidence", JSON.parse(issuedFor(originalClaim)).body);
   await assert.rejects(local(resultsPath, issued, provenProxy), { code: "ECONNRESET" });
-  assert.equal(managed.readFirstAcknowledgementLoss().claimId, managed.readOriginalClaim().claimId);
+  const fault = await role.invoke("readFault");
+  assert.deepEqual(fault.originalClaim, originalClaim);
+  assert.equal(fault.transport.claimId, originalClaim.claimId);
+  assert.equal(fault.transport.faultMode, "committed-ack-loss");
+  assert.ok(fault.transport.acknowledgementLostAtUnixMs >= fault.transport.commitObservedAtUnixMs);
   assert.equal(await local(resultsPath, issued, provenProxy), 503);
-  await managed.close();
+  const jobId = crypto.randomUUID();
+  await role.invoke("expectContinuation", { jobId });
+  await role.invoke("restoreDelivery");
+  backendClaim = claimBytes([fixture.continuation(jobId)]);
+  assert.equal(await local(claimPath, wire("claim", {}), provenProxy), 200);
+  const continuation = await role.invoke("readContinuationClaim");
+  assert.equal(continuation.jobId, jobId);
+  assert.equal(continuation.originalJobId, originalClaim.jobId);
+  assert.equal(continuation.enrollmentId, originalClaim.enrollmentId);
+  assert.notEqual(continuation.claimId, originalClaim.claimId);
+  await role.close();
+  await roleListener.done;
   assert.equal(managed.hasLiveResource(), false);
+
+  const controllerIdentity = { ...serverCertificate, ca: member.cert };
+  const memberIdentity = { ...member, ca: serverCertificate.cert };
+  async function openLocal(open, signal = scopeSignal) {
+    const listener = await listenAcmeResultRole({ host: "127.0.0.1", port: 0, memberAddress: "127.0.0.1",
+      memberPin: memberLeafSha256, identity: controllerIdentity, binding: reviewed.binding, signal, open });
+    t.after(() => listener.close().catch(() => {}));
+    return { listener, connect: (options = {}) => connectAcmeResultRole({ ...connectOptions, port: listener.port,
+      identity: memberIdentity, ...options }) };
+  }
+
+  await t.test("another controller or review cannot open ingress", async () => {
+    const wrongPin = await openLocal(() => assert.fail("Unpinned controller must not receive an open"));
+    await assert.rejects(wrongPin.connect({ controllerPin: marker }), /TLS pin changed/);
+    await wrongPin.listener.close().catch(error => {
+      assert.ok(error.errors.every(item => item.message === "Original ACME member channel closed"));
+    });
+    const wrongReview = await openLocal(() => assert.fail("Another review must not open ingress"));
+    await assert.rejects(wrongReview.connect({ binding: marker }));
+    await assert.rejects(wrongReview.listener.done, error => error.errors.some(item => /review binding changed/.test(item.message)));
+  });
+
+  await t.test("member cancellation during open cancels and drains controller startup", async () => {
+    const memberStop = new AbortController();
+    const starting = Promise.withResolvers();
+    let drained = false;
+    const fixtureRole = await openLocal(async signal => {
+      starting.resolve();
+      await require("node:events").once(signal, "abort");
+      drained = true;
+      signal.throwIfAborted();
+    });
+    const connected = fixtureRole.connect({ signal: memberStop.signal });
+    await starting.promise;
+    memberStop.abort();
+    await assert.rejects(connected);
+    await assert.rejects(fixtureRole.listener.done);
+    assert.equal(drained, true);
+  });
+
+  await t.test("an unlisted role operation drains without executing another capability", async () => {
+    let cleaned = false;
+    const fixtureRole = await openLocal(() => bindAcmeResultRole({ ...role.info, claimSignal: scopeSignal,
+      close() { cleaned = true; },
+    }, reviewed));
+    const client = await fixtureRole.connect();
+    await assert.rejects(client.invoke("request", { route: "/arbitrary" }));
+    await assert.rejects(fixtureRole.listener.done, error => error.errors.some(item => /outside the ACME result role/.test(item.message)));
+    assert.equal(cleaned, true);
+    assert.equal(client.signal.aborted, true);
+  });
+
+  await t.test("controller loss withdraws the member signal before restoration completes", async () => {
+    const stop = new AbortController();
+    const restoration = Promise.withResolvers();
+    const cleanupStarted = Promise.withResolvers();
+    const fixtureRole = await openLocal(signal => ({ info: role.info, signal, async close() {
+      cleanupStarted.resolve();
+      await restoration.promise;
+    } }), stop.signal);
+    const client = await fixtureRole.connect();
+    try {
+      stop.abort();
+      await cleanupStarted.promise;
+      if (!client.signal.aborted) await require("node:events").once(client.signal, "abort", { signal: AbortSignal.timeout(3000) });
+      await assert.rejects(client.close(), /channel closed/);
+    } finally { restoration.resolve(); }
+    await assert.rejects(fixtureRole.listener.done, error => error.errors.some(item => /lease ended/.test(item.message)));
+  });
+
+  await t.test("a failed native restoration never acknowledges close", async () => {
+    const fixtureRole = await openLocal(signal => ({ info: role.info, signal, close() { throw new Error("restoration witness missing"); } }));
+    const client = await fixtureRole.connect();
+    await assert.rejects(client.close(), /channel closed/);
+    await assert.rejects(fixtureRole.listener.done, error => error.errors.some(item => /restoration witness missing/.test(item.message)));
+  });
 });

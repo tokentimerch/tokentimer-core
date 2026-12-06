@@ -97,8 +97,8 @@ async function readAcmeRestart({ recovery, signal, readInstalled, scm, service, 
   assert.match(selection?.jobId, UUID);
   assert.notEqual(selection.jobId, original.expectedJobId, "Recovery must use a fresh continuation");
   if (results) {
-    results.expectContinuation({ jobId: selection.jobId });
-    results.restoreDelivery();
+    await read(() => results.expectContinuation({ jobId: selection.jobId }));
+    await read(() => results.restoreDelivery());
   }
   await read(() => scm.enableAndStart(context));
   const recovered = await read(readInstalled);
@@ -108,7 +108,7 @@ async function readAcmeRestart({ recovery, signal, readInstalled, scm, service, 
   const running = await read(() => scm.readService(context));
   assert.deepEqual(running, { ...service, state: "Running", startType: "Manual", pid: host.pid, createdFileTime: host.createdFileTime });
   const held = await read(() => recovery.readHeldCheckpoint({ ...context, selection, recovered }));
-  const selected = results ? results.readContinuationClaim() :
+  const selected = results ? await read(() => results.readContinuationClaim()) :
     await read(() => recovery.readContinuationClaim({ ...context, selection }));
   assert.equal(selected?.jobId, selection.jobId);
   assert.equal(selected.originalJobId, original.expectedJobId);

@@ -258,8 +258,10 @@ async function startOwnedAcmeProxy({
   upstreamCaPem,
   fixtureSignal,
   issuedCertificateOutageFor,
+  port = 0,
 }) {
   fixtureSignal?.throwIfAborted();
+  assert.ok(Number.isInteger(port) && port >= 0 && port <= 65535);
   if (issuedCertificateOutageFor !== undefined) {
     assert.match(issuedCertificateOutageFor, /^tt-acme-[a-f0-9]{24}(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\.test$/);
   }
@@ -535,7 +537,7 @@ async function startOwnedAcmeProxy({
   }
   await new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
+    server.listen({ port, host: "127.0.0.1", exclusive: true }, () => {
       server.removeListener("error", reject);
       authority = `127.0.0.1:${server.address().port}`;
       orderObserver = createOrderObserver({ authority, upstreamDirectory });
