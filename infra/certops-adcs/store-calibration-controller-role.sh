@@ -33,9 +33,11 @@ if [[ "$operation" == stop ]]; then
     [[ "$existing" == "$id" ]]
     [[ "$(docker inspect -f '{{.Name}}' "$id")" == "/$owned_name" ]]
     [[ "$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-campaign"}}' "$id")" == "$manifest" ]]
+    stop_signal=SIGTERM
+    if [[ "$retained" == 0 ]]; then stop_signal=SIGUSR2; fi
     # An auto-removed container can disappear before docker stop returns.
     # Always verify exact absence below, including after a stop error.
-    if docker stop --time 8 "$id" >/dev/null 2>&1; then
+    if docker stop --signal "$stop_signal" --time 8 "$id" >/dev/null 2>&1; then
       stop_succeeded=1
     fi
   fi

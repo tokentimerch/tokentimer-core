@@ -6,9 +6,10 @@ const { lstat, open, realpath } = require("node:fs/promises");
 const { createHash } = require("node:crypto");
 const path = require("node:path");
 const { normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
+const { MAX_DIAGNOSTIC_BYTES, validateFailureDiagnostic } = require("./store-cng-receipt-diagnostic.cjs");
 
 const HASH = /^[a-f0-9]{64}$/;
-const STREAMS = new Set(["cut", "native", "drainage"]);
+const STREAMS = new Set(["cut", "native", "drainage", "cng-diagnostic"]);
 const digest = value => createHash("sha256").update(value).digest("hex");
 const wire = value => Buffer.from(JSON.stringify(value));
 
@@ -27,13 +28,14 @@ async function openStoreCalibrationRetainedFiles({ directory, binding, storeId, 
     assert.ok(Date.now() < binding.expiresUnixMs, "Original evidence lease elapsed");
   }
 
-  function streamStore(stream, auditSource) {
+  function streamStore(stream, auditSource, diagnosticSide) {
     assert.ok(STREAMS.has(stream));
     // Both Security readers can retain the same original bookmark bytes.
     // Keep those bytes unchanged and bind the audit role to its durable ID.
     const role = auditSource === undefined ? {} : { auditSource };
     const identify = contentSha256 => digest(wire({ stream, binding, storeId, contentSha256, ...role }));
-    const filename = receiptId => path.join(directory, stream + "-" + receiptId + ".bin");
+    const filename = receiptId => path.join(directory, diagnosticSide ?
+      `${stream}-${diagnosticSide}.json` : `${stream}-${receiptId}.bin`);
     return Object.freeze({
       async writeAndFlush({ bytes, contentSha256, signal, trace }) {
         requireCurrent(signal);
@@ -109,6 +111,14 @@ async function openStoreCalibrationRetainedFiles({ directory, binding, storeId, 
     native: streamStore("native"),
     audit: Object.freeze({ cng: streamStore("native", "cng"), security: streamStore("native", "security") }),
     drainage: streamStore("drainage"),
+    async retainCngDiagnostic(side, value, signal) {
+      assert.ok(side === "member" || side === "controller");
+      validateFailureDiagnostic(value, side);
+      const bytes = wire(value);
+      assert.ok(bytes.length <= MAX_DIAGNOSTIC_BYTES);
+      await streamStore("cng-diagnostic", undefined, side)
+        .writeAndFlush({ bytes, contentSha256: digest(bytes), signal });
+    },
   });
 }
 

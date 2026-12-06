@@ -1,6 +1,6 @@
 "use strict";
 
-const { FLAG, createCngReceiptDiagnostic, emitCngReceiptDiagnostic } = require("./store-cng-receipt-diagnostic.cjs");
+const { createCngReceiptDiagnostic, isFailurePhase } = require("./store-cng-receipt-diagnostic.cjs");
 
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
@@ -12,10 +12,6 @@ const { openStoreCalibrationIssuanceHttpsClient } = require("./store-calibration
 const { openStoreCalibrationCaWinRmReader } = require("./store-calibration-ca-winrm.cjs");
 
 const ROLE_ROOT = "C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration";
-const FAILURE_PHASES = new Set([
-  "pre-admission", "github-receiver", "controller-tls", "media", "issuance", "ca-reader",
-  "audit-readers", "etw", "checkpoint-relay", "installation", "drainage", "cleanup",
-]);
 const ETW_FAILURE_STEPS = new Set([
   "role-config", "file-guard", "actor-spawn", "actor-config", "actor-ready", "actor-pipes", "bind-loss",
   "bind-loss-wire", "bind-loss-identity", "bind-loss-pid", "bind-loss-filetime", "bind-loss-image", "bind-loss-sid",
@@ -70,8 +66,8 @@ function readPublicMediaMetadata(route) {
   }));
 }
 
-async function main([metadataPath, roleRoot, stage, option, ...extra], reportPhase, startDiagnostic) {
-  assert.ok((option === undefined || option === FLAG) && extra.length === 0);
+async function main([metadataPath, roleRoot, stage, ...extra], reportPhase, startDiagnostic, registerDiagnosticRetention) {
+  assert.equal(extra.length, 0);
   assert.equal(process.platform, "win32");
   assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
   assert.equal(roleRoot, ROLE_ROOT);
@@ -117,7 +113,7 @@ async function main([metadataPath, roleRoot, stage, option, ...extra], reportPha
     controllerBinding, controllerCertificatePem, readIssuanceEvidence, issuancePublicKey, readMediaMetadata: readPublicMediaMetadata,
     reportPhase,
     async openNative(options) {
-      const diagnostic = option === FLAG ? startDiagnostic(options.binding.observationRunId) : undefined;
+      const diagnostic = startDiagnostic(options.binding.observationRunId);
       reportPhase("ca-reader");
       const caReader = await openStoreCalibrationCaWinRmReader({
         ...ca.reader, caVmId: metadata.caVmId, caEntrySha256: ca.entrySha256,
@@ -126,7 +122,8 @@ async function main([metadataPath, roleRoot, stage, option, ...extra], reportPha
       let runtime;
       try {
         runtime = await openStoreCalibrationRuntime({ ...options, roleRoot, controllerBinding, controllerCertificatePem, caReader,
-          memberVmId: prepared.memberVmId, packageStage: stage, sourceCommit: prepared.mediaSource, diagnostic, reportPhase });
+          memberVmId: prepared.memberVmId, packageStage: stage, sourceCommit: prepared.mediaSource,
+          diagnostic, registerDiagnosticRetention, reportPhase });
         assert.equal(typeof runtime.release, "function");
         return {
           ...runtime, caReader,
@@ -159,13 +156,14 @@ async function main([metadataPath, roleRoot, stage, option, ...extra], reportPha
 const INSTALLATION_FAILURE_STEPS = new Set(["guard-held", "scm-before", "invoke", "prepared", "publication"]);
 const INSTALLATION_ROLLBACK_FAILURE_STEPS = new Set(["drain", "read-after"]);
 
-if (require.main === module) {
+function run(args) {
   let failurePhase = "pre-admission";
   let failureDetail = "";
   let rollbackFailureDetail = "";
   let diagnostic;
-  main(process.argv.slice(2), (phase, source, step) => {
-    if (!FAILURE_PHASES.has(phase)) return;
+  let retainDiagnostic;
+  return main(args, (phase, source, step) => {
+    if (!isFailurePhase(phase)) return;
     if (phase === "installation" && source === "rollback") {
       if (failurePhase === phase && failureDetail && INSTALLATION_ROLLBACK_FAILURE_STEPS.has(step)) {
         rollbackFailureDetail = `:${step}`;
@@ -178,9 +176,15 @@ if (require.main === module) {
       AUDIT_FAILURE_STEPS.has(step) ? `:${source}:${step}` : "";
     if (phase === "etw" && source === null && ETW_FAILURE_STEPS.has(step)) failureDetail = `:${step}`;
     if (phase === "installation" && source === null && INSTALLATION_FAILURE_STEPS.has(step)) failureDetail = `:${step}`;
-  }, runId => diagnostic ??= createCngReceiptDiagnostic("member", runId))
-    .then(proof => process.stdout.write(JSON.stringify(proof) + "\n")).catch(() => {
+  }, runId => diagnostic ??= createCngReceiptDiagnostic("member", runId), retain => { retainDiagnostic = retain; })
+    .then(proof => process.stdout.write(JSON.stringify(proof) + "\n")).catch(async () => {
+      if (diagnostic && retainDiagnostic) {
+        try { await retainDiagnostic({ ...diagnostic.snapshot(), phase: failurePhase }); }
+        catch { /* A diagnostic must not replace the original failure. */ }
+      }
       process.stdout.write(`CERTOPS_STORE_MEMBER_EXECUTION_FAILED=${failurePhase}${failureDetail}${rollbackFailureDetail}\n`);
       process.exitCode = 1;
-    }).finally(() => { if (diagnostic) emitCngReceiptDiagnostic(diagnostic); });
+    });
 }
+
+if (require.main === module) void run(process.argv.slice(2));

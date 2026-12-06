@@ -1,9 +1,8 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { PassThrough, Writable } = require("node:stream");
 const test = require("node:test");
-const { createCngReceiptDiagnostic, emitCngReceiptDiagnostic } =
+const { createCngReceiptDiagnostic, validateFailureDiagnostic, MAX_DIAGNOSTIC_BYTES } =
   require("../infra/certops-adcs/store-cng-receipt-diagnostic.cjs");
 
 test("the diagnostic retains a bounded, monotonic and redacted tail", () => {
@@ -37,14 +36,21 @@ test("the diagnostic retains a bounded, monotonic and redacted tail", () => {
   assert.ok(!output.includes(owner) && !output.includes(digest));
 });
 
-test("only opt-in emission writes to the diagnostic stream; a closed sink is best effort", async () => {
-  const output = new PassThrough();
-  emitCngReceiptDiagnostic(undefined, output);
-  assert.equal(output.read(), null);
+test("private custody accepts only an exact bounded failure snapshot", () => {
   const diagnostic = createCngReceiptDiagnostic("member", "1".repeat(32));
-  emitCngReceiptDiagnostic(diagnostic, output);
-  assert.deepEqual(JSON.parse(output.read()), diagnostic.snapshot());
-  const rejected = new Writable({ write(_chunk, _encoding, callback) { callback(new Error("closed fixture")); } });
-  emitCngReceiptDiagnostic(diagnostic, rejected);
-  await new Promise(resolve => setImmediate(resolve));
+  for (let index = 0; index < 700; index++) {
+    diagnostic.track("write", "a".repeat(64), Number.MAX_SAFE_INTEGER, "9".repeat(20))("request-envelope-validated");
+  }
+  const snapshot = { ...diagnostic.snapshot(), phase: "audit-readers" };
+  validateFailureDiagnostic(snapshot, "member");
+  assert.ok(Buffer.byteLength(JSON.stringify({ body: snapshot, nonce: "a".repeat(64) })) <= MAX_DIAGNOSTIC_BYTES);
+  for (const changed of [
+    { phase: "audit-readers\n" }, { phase: "Unavailable" }, { side: "controller" }, { secret: "token" },
+    { events: [...snapshot.events, snapshot.events[0]] },
+    { events: snapshot.events.map(event => ({ ...event, RawXML: "<secret/>" })) },
+    { events: snapshot.events.map(event => ({ ...event, id: "b".repeat(64) })) },
+    { events: snapshot.events.map(event => ({ ...event, step: "untrusted error" })) },
+  ]) {
+    assert.throws(() => validateFailureDiagnostic({ ...snapshot, ...changed }, "member"));
+  }
 });

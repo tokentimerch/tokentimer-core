@@ -64,7 +64,7 @@ function createSelection(role, binding, verifiedPrograms, readers, packageStage,
 
 async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms, programPaths, verifiedMedia, assertProgramsHeld,
   lossSource, signal, roleRoot, controllerBinding, controllerCertificatePem, memberVmId, packageStage, sourceCommit, caReader,
-  diagnostic, reportPhase = () => {} }) {
+  diagnostic, registerDiagnosticRetention = () => {}, reportPhase = () => {} }) {
   reportPhase("media");
   assert.equal(process.platform, "win32");
   assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
@@ -131,12 +131,20 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
     const cert = readRoleFile(roleRoot, "custody-relay.pem", 16384);
     assert.equal(hash(new X509Certificate(cert).raw), role.custody.relayLeafSha256);
     assert.equal(hash(new X509Certificate(controllerCertificatePem).raw), role.custody.serverLeafSha256);
-    const custody = openStoreCutCustodyHttpsClient({ binding, signal: memberLifetime, origin: custodyOrigin.origin,
+    const custodyOptions = { binding, origin: custodyOrigin.origin,
       tlsIdentity: { ca: controllerCertificatePem, cert, key: readRoleFile(roleRoot, "custody-relay-key.pem", 16384) },
       approvedCustodyLeafSha256: role.custody.serverLeafSha256, publicKey: role.custody.publicKey,
       approvedSignerSha256: role.custody.signerSpkiSha256, reviewerPublicKey: role.reviewerPublicKey,
-      readerPublicKeys: SOURCES.map(source => role.readerPublicKeys[source]), calibration: true, diagnostic });
+      readerPublicKeys: SOURCES.map(source => role.readerPublicKeys[source]), calibration: true };
+    const custody = openStoreCutCustodyHttpsClient({ ...custodyOptions, signal: memberLifetime, diagnostic });
     resources.push(custody.close);
+    registerDiagnosticRetention(async snapshot => {
+      // The original runtime is already released when its caller reports failure.
+      const deadline = AbortSignal.timeout(1500);
+      const reporter = openStoreCutCustodyHttpsClient({ ...custodyOptions, signal: deadline });
+      try { await reporter.retainCngFailure(snapshot, deadline); }
+      finally { reporter.close(); }
+    });
 
     reportPhase("audit-readers");
     const audit = {};

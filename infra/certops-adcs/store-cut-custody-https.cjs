@@ -11,6 +11,7 @@ const { createStoreCutCustodyClient, createStoreCutCustodyRoutes } = require("./
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
 const { NATIVE_WRITE, NATIVE_READ, FINAL_WRITE, FINAL_READ, FINAL_LIMIT, StoreAuditWriteError,
   createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention } = require("./store-calibration-retention.cjs");
+const { DIAGNOSTIC_ROUTE, MAX_DIAGNOSTIC_BYTES, validateFailureDiagnostic } = require("./store-cng-receipt-diagnostic.cjs");
 
 const WRITE = "/v1/store-cut/write";
 const REOPEN = "/v1/store-cut/reopen";
@@ -110,7 +111,8 @@ async function readJson(message, limit = MAX_WIRE) {
 // The custody process holds its private signer and the original append/reopen
 // store. The caller owns the listener and selects its protected bind address.
 function createStoreCutCustodyHttpsServer({ binding, signal, tlsIdentity, approvedRelayLeafSha256, publicKey,
-  approvedSignerSha256, reviewerPublicKey, readers, retainedStore, signReadback, calibrationStorage, diagnostic }) {
+  approvedSignerSha256, reviewerPublicKey, readers, retainedStore, signReadback, calibrationStorage, diagnostic,
+  retainControllerDiagnostic }) {
   const lease = openLease(binding, signal);
   binding = lease.binding;
   assert.match(approvedRelayLeafSha256, SHA);
@@ -138,6 +140,7 @@ function createStoreCutCustodyHttpsServer({ binding, signal, tlsIdentity, approv
   const pending = new Map();
   let originalHost;
   let cutFailed = false;
+  let failureSubmitted = false;
   const auxiliary = calibrationStorage && createStoreCalibrationRetentionRoutes({ binding, storage: calibrationStorage,
     key, storeId: approvedSignerSha256, signReadback, readOriginalHost() {
       assert.ok(states && Object.values(states).every(state => state.sequence > 0),
@@ -146,6 +149,19 @@ function createStoreCutCustodyHttpsServer({ binding, signal, tlsIdentity, approv
     } });
 
   async function move(route, body, active, trace) {
+    if (route === DIAGNOSTIC_ROUTE) {
+      fields(body, ["binding", "snapshot"]);
+      assert.deepEqual(body.binding, binding);
+      const { snapshot } = body;
+      validateFailureDiagnostic(snapshot, "member");
+      assert.equal(failureSubmitted, false);
+      failureSubmitted = true;
+      await Promise.all([
+        calibrationStorage.retainCngDiagnostic("member", snapshot, active),
+        retainControllerDiagnostic(snapshot.phase, active),
+      ]);
+      return { reply: {}, host: null };
+    }
     if (auxiliary && Object.hasOwn(auxiliary, route)) return auxiliary[route](body, active, trace);
     assert.equal(cutFailed, false, "Original checkpoint custody failed");
     if (route === ARM) {
@@ -201,7 +217,9 @@ function createStoreCutCustodyHttpsServer({ binding, signal, tlsIdentity, approv
 
   const server = https.createServer({ ...tlsOptions(tlsIdentity), requestCert: true }, async (request, response) => {
     const peer = request.socket.getPeerCertificate().raw;
-    const extraRoute = auxiliary && Object.hasOwn(auxiliary, request.url);
+    const diagnosticRoute = request.url === DIAGNOSTIC_ROUTE;
+    const extraRoute = auxiliary && (Object.hasOwn(auxiliary, request.url) ||
+      (diagnosticRoute && typeof calibrationStorage.retainCngDiagnostic === "function" && typeof retainControllerDiagnostic === "function"));
     const arm = Boolean(auxiliary && request.url === ARM);
     if (!request.socket.authorized || !Buffer.isBuffer(peer) || hash(peer) !== approvedRelayLeafSha256 ||
         request.method !== "POST" || (!Object.hasOwn(routes, request.url) && !extraRoute && !arm) || lease.lifetime.aborted) {
@@ -213,8 +231,8 @@ function createStoreCutCustodyHttpsServer({ binding, signal, tlsIdentity, approv
       if (!response.writableFinished) connection.abort(new Error("Original custody connection closed"));
     });
     const final = request.url === FINAL_WRITE || request.url === FINAL_READ;
-    const { active, current } = lease.deadline(connection.signal, final ? 10000 : BUDGET_MS);
-    const limit = extraRoute ? MAX_CALIBRATION_WIRE : MAX_WIRE;
+    const { active, current } = lease.deadline(connection.signal, diagnosticRoute ? 1500 : final ? 10000 : BUDGET_MS);
+    const limit = diagnosticRoute ? MAX_DIAGNOSTIC_BYTES : extraRoute ? MAX_CALIBRATION_WIRE : MAX_WIRE;
     let trace;
     try {
       const packet = await beforeAbort(active, () => readJson(request, limit));
@@ -316,7 +334,8 @@ function openStoreCutCustodyHttpsClient({ binding, signal, origin, tlsIdentity, 
   addAbortListener(cutLifetime, () => pending.clear());
   async function postRequest(route, body, host, attempt, isExtra = false) {
     const final = route === FINAL_WRITE || route === FINAL_READ;
-    const { active, current } = lease.deadline(attempt, final ? 10000 : BUDGET_MS);
+    const diagnosticRoute = route === DIAGNOSTIC_ROUTE;
+    const { active, current } = lease.deadline(attempt, diagnosticRoute ? 1500 : final ? 10000 : BUDGET_MS);
     const trace = cngTrace(diagnostic, route, body);
     const auditWrite = trace && route === NATIVE_WRITE;
     let step = "window";
@@ -326,7 +345,8 @@ function openStoreCutCustodyHttpsClient({ binding, signal, origin, tlsIdentity, 
       const nonce = randomBytes(32).toString("hex");
       trace?.("post-start");
       const envelope = await beforeAbort(active, () => send(endpoint, route, { nonce, body }, options, active,
-        isExtra ? MAX_CALIBRATION_WIRE : MAX_WIRE, auditWrite ? observed => { step = observed; } : undefined, trace));
+        diagnosticRoute ? MAX_DIAGNOSTIC_BYTES : isExtra ? MAX_CALIBRATION_WIRE : MAX_WIRE,
+        auditWrite ? observed => { step = observed; } : undefined, trace));
       step = "window";
       current();
       step = "response-format";
@@ -379,7 +399,10 @@ function openStoreCutCustodyHttpsClient({ binding, signal, origin, tlsIdentity, 
   if (!calibration) return Object.freeze(base);
   const extra = openStoreCalibrationRetention({ binding, publicKey, key, storeId: approvedSignerSha256, diagnostic,
     post: (route, body, host, signal) => postRequest(route, body, host, signal, true) });
-  return Object.freeze({ ...base, ...extra, async armReaders(readers, { signal: attempt }) {
+  return Object.freeze({ ...base, ...extra, async retainCngFailure(value, attempt) {
+    validateFailureDiagnostic(value, "member");
+    assert.deepEqual(await postRequest(DIAGNOSTIC_ROUTE, { binding, snapshot: value }, null, attempt, true), {});
+  }, async armReaders(readers, { signal: attempt }) {
     try {
       fields(readers, SOURCES);
       const cursors = Object.fromEntries(SOURCES.map((source, index) => {

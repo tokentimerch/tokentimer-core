@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { createHash, generateKeyPairSync, sign, X509Certificate } = require("node:crypto");
 const { once } = require("node:events");
-const { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = require("node:fs");
+const { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } = require("node:fs");
 const https = require("node:https");
 const { tmpdir } = require("node:os");
 const { dirname, join } = require("node:path");
@@ -192,7 +192,9 @@ test("durable calibration custody reopens separate native and terminal bytes aft
     const storage = await openStoreCalibrationRetainedFiles({ directory, binding, storeId: spki(authority), signReadback });
     const hosted = createStoreCutCustodyHttpsServer({ binding, signal: owner.signal, tlsIdentity: certificates.server,
       approvedRelayLeafSha256: leaf(certificates.relay.cert), ...common(), readers, retainedStore: storage.cuts,
-      calibrationStorage: storage, signReadback, diagnostic: controller });
+      calibrationStorage: storage, signReadback, diagnostic: controller,
+      retainControllerDiagnostic: (phase, signal) =>
+        storage.retainCngDiagnostic("controller", { ...controller.snapshot(), phase }, signal) });
     const origin = await listen(t, hosted.server);
     const custody = openStoreCutCustodyHttpsClient({ binding, signal: owner.signal, origin, tlsIdentity: certificates.relay,
       approvedCustodyLeafSha256: leaf(certificates.server.cert), ...common(), calibration: true, diagnostic: member });
@@ -257,6 +259,36 @@ test("durable calibration custody reopens separate native and terminal bytes aft
     assert.deepEqual(readFileSync(join(directory, "drainage-" + id + ".bin")), proof);
     assert.deepEqual(await custody.retention.readBack(id, options), { bytes: proof, signature: signReadback(proof) });
     await assert.rejects(custody.retention.readBack(id, options));
+
+    custody.close();
+    const reporterOptions = { binding, signal: owner.signal, origin, ...common(), calibration: true,
+      approvedCustodyLeafSha256: leaf(certificates.server.cert) };
+    const reporter = openStoreCutCustodyHttpsClient({ ...reporterOptions, tlsIdentity: certificates.relay });
+    const foreign = openStoreCutCustodyHttpsClient({ ...reporterOptions, tlsIdentity: certificates.other });
+    const wrongRun = openStoreCutCustodyHttpsClient({ ...reporterOptions, tlsIdentity: certificates.relay,
+      binding: { ...binding, observationRunId: "3".repeat(32) } });
+    t.after(() => { reporter.close(); foreign.close(); wrongRun.close(); });
+    const failure = { ...member.snapshot(), phase: "audit-readers" };
+    const memberFile = join(directory, "cng-diagnostic-member.json");
+    const controllerFile = join(directory, "cng-diagnostic-controller.json");
+    await assert.rejects(foreign.retainCngFailure(failure, owner.signal));
+    await assert.rejects(wrongRun.retainCngFailure(failure, owner.signal));
+    assert.throws(() => statSync(memberFile), { code: "ENOENT" });
+    assert.throws(() => statSync(controllerFile), { code: "ENOENT" });
+    await reporter.retainCngFailure(failure, owner.signal);
+    await assert.rejects(reporter.retainCngFailure({ ...failure, phase: "cleanup" }, owner.signal));
+    const controllerFailure = { ...controller.snapshot(), phase: "audit-readers" };
+    for (const [file, expected] of [[memberFile, failure], [controllerFile, controllerFailure]]) {
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      const kept = readFileSync(file, "utf8");
+      assert.deepEqual(JSON.parse(kept), expected);
+      assert.ok(!kept.includes("RawXML") && !kept.includes(hash(bookmark)));
+    }
+    assert.ok(failure.events.some(event => event.step === "post-failed"));
+    assert.ok(controllerFailure.events.some(event => event.step === "server-failed"));
+    const expired = await openStoreCalibrationRetainedFiles({ directory, binding: { ...binding, expiresUnixMs: Date.now() - 1 },
+      storeId: spki(authority), signReadback });
+    await assert.rejects(expired.retainCngDiagnostic("member", failure, owner.signal), /lease elapsed/);
   });
 
 test("rejects foreign role, evidence, sequence and original process lifetime on the actual socket", async t => {

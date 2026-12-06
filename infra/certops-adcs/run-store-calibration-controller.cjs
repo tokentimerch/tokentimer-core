@@ -11,7 +11,7 @@ const { ADDRESS, PORT, createStoreCalibrationIssuanceHttpsServer } = require("./
 const { normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { createStoreCutCustodyHttpsServer } = require("./store-cut-custody-https.cjs");
 const { openStoreCalibrationRetainedFiles } = require("./store-calibration-retained-files.cjs");
-const { FLAG, createCngReceiptDiagnostic, emitCngReceiptDiagnostic } = require("./store-cng-receipt-diagnostic.cjs");
+const { createCngReceiptDiagnostic } = require("./store-cng-receipt-diagnostic.cjs");
 
 const CUSTODY_PORT = 3444;
 const hash = raw => createHash("sha256").update(raw).digest("hex");
@@ -24,14 +24,14 @@ function readRoleFile(filename, limit) {
   return fs.readFileSync(expected);
 }
 
-async function main([filename, option, ...extra]) {
-  assert.ok((option === undefined || option === FLAG) && extra.length === 0);
+async function main([filename, ...extra]) {
+  assert.equal(extra.length, 0);
   assert.equal(process.platform, "linux");
   assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
   assert.ok(path.isAbsolute(filename));
   const config = JSON.parse(readRoleFile(filename, 16384));
   const binding = normalizeBinding(config.binding);
-  const diagnostic = option === FLAG ? createCngReceiptDiagnostic("controller", binding.observationRunId) : undefined;
+  const diagnostic = createCngReceiptDiagnostic("controller", binding.observationRunId);
   const roleDirectory = path.dirname(filename);
   const nativeBytes = readRoleFile(path.join(roleDirectory, "native-role.json"), 65536);
   assert.equal(hash(nativeBytes), config.nativeRoleSha256);
@@ -66,13 +66,15 @@ async function main([filename, option, ...extra]) {
   const stop = new AbortController();
   const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(remaining)]);
   for (const event of ["SIGTERM", "SIGINT"]) process.once(event, () => stop.abort());
-  const snapshot = () => emitCngReceiptDiagnostic(diagnostic, process.stderr);
-  let sampled = false;
-  const sample = () => {
-    if (!sampled) snapshot();
-    sampled = true;
+  let failed = false;
+  const stopAfterFailure = () => {
+    failed = true;
+    stop.abort();
   };
-  if (diagnostic) process.on("SIGUSR2", sample);
+  process.once("SIGUSR2", stopAfterFailure);
+  let retainedDiagnostic;
+  const retainControllerDiagnostic = (phase, attempt) => retainedDiagnostic ??=
+    storage.retainCngDiagnostic("controller", { ...diagnostic.snapshot(), phase }, attempt);
   let durable;
   try {
     const issuance = { binding, workspaceId: config.workspaceId, databaseSha256: config.databaseSha256 };
@@ -90,7 +92,7 @@ async function main([filename, option, ...extra]) {
       approvedRelayLeafSha256: custody.relayLeafSha256, publicKey: custody.publicKey,
       approvedSignerSha256: custody.signerSpkiSha256, reviewerPublicKey,
       readers: Object.fromEntries(Object.entries(readerPublicKeys).map(([source, key]) => [source, { key }])),
-      retainedStore: storage.cuts, calibrationStorage: storage, signReadback, diagnostic });
+      retainedStore: storage.cuts, calibrationStorage: storage, signReadback, diagnostic, retainControllerDiagnostic });
     signal.addEventListener("abort", () => { server.close(); server.closeAllConnections(); }, { once: true });
     const closed = [once(server, "close"), once(durable.server, "close")];
     for (const pending of closed) void pending.catch(() => {});
@@ -100,11 +102,17 @@ async function main([filename, option, ...extra]) {
     await Promise.all(listening);
     process.stdout.write("CERTOPS_STORE_ISSUANCE_SOURCE_READY\n");
     await Promise.race(closed);
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
     stop.abort();
     durable?.close();
-    if (diagnostic) process.removeListener("SIGUSR2", sample);
-    try { await pool.end(); } finally { snapshot(); }
+    process.removeListener("SIGUSR2", stopAfterFailure);
+    try {
+      if (failed) await retainControllerDiagnostic("unavailable", AbortSignal.timeout(1500));
+    } catch { /* A diagnostic must not replace the original failure. */ }
+    await pool.end();
   }
 }
 
