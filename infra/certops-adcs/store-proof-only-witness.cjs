@@ -96,9 +96,10 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
   const observationKey = observationRetention.publicKey;
   assert.ok(observationKey?.type === "public" && observationKey.asymmetricKeyType === "ed25519");
   const storeId = spki(observationKey);
-  exact(sourceReaders, SOURCES);
+  const ranges = original.replayRanges;
+  if (!ranges) exact(sourceReaders, SOURCES);
   const namedKeys = [nativeKey, readReviewKey(approvalPublicKey), observationKey, readReviewKey(drainageRetention.publicKey),
-    ...SOURCES.map(name => readReviewKey(sourceReaders[name].publicKey))].map(spki);
+    ...(ranges ? [] : SOURCES.map(name => readReviewKey(sourceReaders[name].publicKey)))].map(spki);
   assert.equal(new Set(namedKeys).size, namedKeys.length, "Original witness, custody and source signers must be independent");
   assert.equal(claimFence.observationCustodySpkiSha256, storeId);
   const drainage = openOriginalProofDrainage({ ...original, captureId, retention: drainageRetention },
@@ -122,12 +123,12 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
   const scope = Object.freeze({ approvalSha256, preparationSha256, candidateArchiveSha256: archiveSha256, observationRunId, captureId });
   const lease = AbortSignal.any([signal, AbortSignal.timeout(expiresUnixMs - Date.now())]);
   const cancel = new AbortController();
-  const live = AbortSignal.any([lease, cancel.signal, original.signal, ...SOURCES.map(name => {
+  const live = AbortSignal.any([lease, cancel.signal, original.signal, ...(ranges ? [] : SOURCES.map(name => {
     const reader = sourceReaders[name];
     assert.equal(typeof reader.read, "function");
     assert.ok(reader.signal instanceof AbortSignal);
     return reader.signal;
-  })]);
+  }))]);
   const handles = new Set();
   let state = "idle", armed, pending;
   const signed = payload => {
@@ -156,6 +157,7 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
     assert.deepEqual(binding, { ...expectedArm, challenge, expectedIdentity, collectorSha256,
       workspaceId: approvedReplay.workspaceId, memberVmId: prepared.memberVmId, candidateArchiveSha256: archiveSha256 });
     await original.check(signal);
+    if (ranges) await ranges.arm(original.host, signal);
     signal.throwIfAborted();
     armed = { schema: OBSERVATION, phase: "armed", binding, observationRunId, host: checkpointHost(original.host),
       worker: checkpointHost(original.worker), principalSid: SID, installedFilesMatchArchive: true,
@@ -176,6 +178,26 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
     const committed = Date.parse(replay.completedAt);
     assert.ok(iso(armed.armedAt) < committed && committed <= Date.now());
     const challenges = { scope, armed, replay };
+    if (ranges) {
+      const rangeReceiptIds = {}, rangeSha256 = {};
+      const incomplete = code => ({ incomplete: signed({ schema: "certops-adcs-proof-only-native-coverage-v1", scope,
+        observationSha256: sha(json(armed)), replaySha256: sha(json(replay)), rangeReceiptIds, rangeSha256, code }) });
+      let measured;
+      try { measured = await ranges.close(challenges, signal); }
+      catch {
+        signal.throwIfAborted();
+        return incomplete("CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE");
+      }
+      for (const [source, range] of Object.entries(measured)) {
+        const bytes = json(range);
+        rangeReceiptIds[source] = await retain(bytes, signal);
+        rangeSha256[source] = sha(bytes);
+      }
+      await original.check(signal);
+      // These readers establish capture continuity, not all operation coverage.
+      return incomplete(measured.ca.coverage.requestEvents ? "CERTOPS_PROOF_ONLY_CA_ACTIVITY_OBSERVED" :
+        "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE");
+    }
     const results = await Promise.allSettled(SOURCES.map(async source => {
       signal.throwIfAborted();
       return [source, readOriginalCut(await sourceReaders[source].read(structuredClone(challenges), signal), {
@@ -253,7 +275,7 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
     try {
       const result = await pending;
       active.throwIfAborted();
-      state = route === "/arm" ? "armed" : "completed";
+      state = route === "/arm" ? "armed" : result.incomplete ? "incomplete" : "completed";
       return result;
     } catch (error) {
       if (!["draining", "drained"].includes(state)) state = "failed";

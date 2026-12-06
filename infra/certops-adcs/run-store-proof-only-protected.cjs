@@ -8,7 +8,7 @@ const { createRequire } = require("node:module");
 const { checkServerIdentity } = require("node:tls");
 const path = require("node:path");
 const { runStoreProofOnlyController } = require("./run-store-proof-only-controller.cjs");
-const { jsonRequest, openProofOnlyRunnerPorts } = require("./store-proof-only-runner-ports.cjs");
+const { jsonRequest, openProofOnlyRunnerPorts, ProofOnlyCoverageError } = require("./store-proof-only-runner-ports.cjs");
 const { openProofOnlyWitnessRelay } = require("./store-proof-only-witness-transport.cjs");
 const { storeOperationDeadline } = require("./store-lease.cjs");
 
@@ -144,8 +144,11 @@ async function main() {
 }
 
 if (require.main === module) {
-  main().then(result => process.stdout.write(JSON.stringify(result) + "\n"), () => {
-    process.stderr.write("CERTOPS_STORE_PROOF_ONLY_PROTECTED_FAILED\n");
+  main().then(result => process.stdout.write(JSON.stringify(result) + "\n"), error => {
+    const coverage = error instanceof ProofOnlyCoverageError ? error :
+      (error instanceof AggregateError && error.errors.find(cause => cause instanceof ProofOnlyCoverageError));
+    if (coverage) process.stderr.write(JSON.stringify({ code: coverage.code, rangeReceiptIds: coverage.rangeReceiptIds }) + "\n");
+    if (coverage !== error) process.stderr.write("CERTOPS_STORE_PROOF_ONLY_PROTECTED_FAILED\n");
     process.exitCode = 1;
   });
 }

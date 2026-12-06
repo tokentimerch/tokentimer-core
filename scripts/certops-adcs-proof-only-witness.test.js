@@ -98,6 +98,16 @@ function setup(mode) {
   async check() { events.push("scm-check"); },
   async inspect() { return mode === "store-changed" ? { ...inspection, machineKey: false } : inspection; },
   async drain() { events.push("stop"); return { bytes, evidenceSha256: hash(bytes) }; } };
+  if (mode?.startsWith("range-")) original.replayRanges = {
+    async arm() { events.push("range-arm"); },
+    async close() {
+      events.push("range-close");
+      if (mode === "range-missing") throw new Error("No closing native cut");
+      return Object.fromEntries(["ca", "cng", "etw", "security"].map(source => [source, {
+        source, coverage: { requestEvents: mode === "range-ca" && source === "ca" ? 1 : 0 },
+      }]));
+    },
+  };
   const claimFence = { databaseSha256: hex("5"), actorUserId: 42, observationCustodySpkiSha256: storeId,
     installedMediaReceiptSha256: expectedArm.installedMediaReceiptSha256,
     controlledCaManifestSha256: expectedArm.controlledCaManifestSha256 };
@@ -141,7 +151,8 @@ function setup(mode) {
     },
   }]));
   const role = bindProofOnlyWitness({ original, prepared, replay, claimFence, approval, approvalPublicKey, nativePublicKey,
-    signer: keys.native.privateKey, sourceReaders, observationRetention, drainageRetention, expectedArm, signal });
+    signer: keys.native.privateKey, sourceReaders: original.replayRanges ? undefined : sourceReaders,
+    observationRetention, drainageRetention, expectedArm, signal });
   const { approvalSha256 } = role.scope;
   const nonce = hex("0");
   const fenceReceipt = { schema: "certops-adcs-store-proof-only-admission-fence-v1",
@@ -182,6 +193,30 @@ test("publishes distinct independently reopened receipt bytes and gates drainage
   assert.equal(f.events.at(-1), "drain-reopen");
   await assert.rejects(f.dispatch("/drain", f.cut));
 });
+
+for (const [mode, code] of [
+  ["range-partial", "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE"],
+  ["range-ca", "CERTOPS_PROOF_ONLY_CA_ACTIVITY_OBSERVED"],
+  ["range-missing", "CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE"],
+]) {
+  test(`retains measured ranges without issuing a qualifying completion: ${mode}`, async () => {
+    const f = setup(mode);
+    const input = await f.completionInput(await f.arm());
+    const reply = await f.dispatch("/complete", input);
+    assert.deepEqual(Object.keys(reply), ["incomplete"]);
+    const partial = readSignedReview({ ...reply.incomplete, publicKey: f.nativePublicKey });
+    assert.equal(partial.code, code);
+    assert.equal(partial.replaySha256, hash(json(input.replay)));
+    const expected = mode === "range-missing" ? [] : ["ca", "cng", "etw", "security"];
+    assert.deepEqual(Object.keys(partial.rangeReceiptIds), expected);
+    for (const source of expected) {
+      assert.equal(hash(f.records.get(partial.rangeReceiptIds[source])), partial.rangeSha256[source]);
+    }
+    assert.deepEqual(f.events.slice(0, 3), ["scm-check", "range-arm", "range-close"]);
+    await f.dispatch("/drain", f.cut);
+    assert.ok(f.events.includes("drain-flush"));
+  });
+}
 
 for (const mode of ["wrong-source-key", "ca-effect", "etw-gap", "store-changed"]) {
   test(`refuses completion without original continuous zero-effect evidence: ${mode}`, async () => {

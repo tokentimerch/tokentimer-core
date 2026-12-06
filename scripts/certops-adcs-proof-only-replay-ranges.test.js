@@ -1,0 +1,129 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { createHash, generateKeyPairSync, sign } = require("node:crypto");
+const test = require("node:test");
+const { setTimeout: delay } = require("node:timers/promises");
+const { createStoreCollectorCheckpointRelay } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
+const { openProofOnlyReplayRanges, PROOF_ONLY_RANGE_SOURCES: sources } =
+  require("../infra/certops-adcs/store-proof-only-replay-ranges.cjs");
+
+const json = value => Buffer.from(JSON.stringify(value));
+const hash = value => createHash("sha256").update(value).digest("hex");
+const hex = (n, size = 64) => n.toString(16).padStart(size, "0");
+const pem = key => key.publicKey.export({ type: "spki", format: "pem" });
+function signed(value, key) {
+  const bytes = json(value);
+  return { receiptBase64: bytes.toString("base64"), signatureBase64: sign(null, bytes, key.privateKey).toString("base64") };
+}
+
+function setup({ changedCursor, badReadback, caEvent } = {}) {
+  const signal = AbortSignal.timeout(5000);
+  const binding = { archiveSha256: hex(1), collectorSha256: hex(2), preparationSha256: hex(3),
+    observationRunId: hex(4, 32), captureId: hex(5, 32), expiresUnixMs: Date.now() + 10000 };
+  const host = { pid: 1, createdFileTime: hex(2, 16) };
+  const custodyKey = generateKeyPairSync("ed25519");
+  const reviewerKey = generateKeyPairSync("ed25519");
+  const retained = new Map();
+  const readers = Object.fromEntries(sources.map((source, index) => {
+    const key = generateKeyPairSync("ed25519");
+    return [source, { lifetimeId: hex(index + 1, 32), baselineSha256: hex(index + 1),
+      signal: AbortSignal.any([signal]), key: pem(key), verifyEvidence: () => true,
+      async read(request) {
+        const { sequence, lifetimeId, challenge: nonce } = request;
+        const afterRecordId = String(10 + sequence - (changedCursor && sequence === 2 && source === "security" ? 2 : 0));
+        const recordId = String(11 + sequence);
+        const bytes = json(source === "ca" ? {
+          scope: "native-ca-audit-cut-response-v1", lifetimeId, nonce, sequence, auditMask: 3, filter: 127,
+          afterRecordId, throughRecordId: recordId, oldestRecordId: "1", originalPid: 37, originalCreationFileTime: "1234",
+          fileIdentitySha256: hex(9), logCreationUtcTicks: "1234", records: [{ recordId, eventId: caEvent && sequence === 2 ? 4886 : 4688 }],
+        } : source === "etw" ? {
+          nativeBytes: json({ Sample: { RunID: binding.observationRunId, SessionGUID: "session",
+            EventsLost: 0, LogBuffersLost: 0, RealTimeBuffersLost: 0 }, sequence }).toString("base64"),
+        } : {
+          scope: source === "cng" ? "cng-positive-machine-open-v1" : "security-positive-idle-v1",
+          eventId: source === "cng" ? 5061 : 4688, lifetimeId, nonce, afterRecordId, recordId,
+          logIdentitySha256: hex(9), bookmarkSha256: hex(sequence), receiptId: hash(json(request)),
+        });
+        const review = signed({ schema: "certops-adcs-store-source-cut-v1", ...request, evidenceSha256: hash(bytes), lostRecords: 0 }, key);
+        return { bytes, review };
+      } }];
+  }));
+  const ranges = openProofOnlyReplayRanges({ signal, binding, readers,
+    reviewerPublicKey: pem(reviewerKey), signCheckpoint: bytes => sign(null, bytes, reviewerKey.privateKey),
+    custody: {
+      publicKey: pem(custodyKey),
+      async writeAndFlush(bytes) {
+        const id = hash(bytes);
+        retained.set(id, bytes);
+        return id;
+      },
+      async readBack(receiptId) {
+        const bytes = retained.get(receiptId);
+        const { claim: { source, sequence, challenge } } = JSON.parse(bytes);
+        const review = signed({ schema: "certops-adcs-store-cut-readback-v1", receiptId, retainedSha256: hash(bytes),
+          binding, source, sequence, challenge }, badReadback && source === "cng" ? reviewerKey : custodyKey);
+        return { bytes, review };
+      },
+    },
+  });
+  const relay = createStoreCollectorCheckpointRelay(ranges.relayOptions);
+  const heartbeat = sequence => relay.respond({ type: "checkpoint", binding, host, challenge: hex(100 + sequence) });
+  async function arm() {
+    const opening = ranges.arm(host, signal);
+    await heartbeat(1);
+    await opening;
+    return { scope: { captureId: binding.captureId }, armed: { host, armedAt: new Date().toISOString() },
+      replay: { completedAt: new Date().toISOString() } };
+  }
+  return { ranges, retained, heartbeat, arm, host, signal };
+}
+
+for (const caEvent of [false, true]) test(`reopens four source chains without inferring operation absence (CA event: ${caEvent})`, async () => {
+  const { ranges, retained, heartbeat, arm, signal } = setup({ caEvent });
+  const request = await arm();
+  await heartbeat(2);
+  const closing = ranges.close(request, signal);
+  await delay(5);
+  await heartbeat(3);
+  const result = await closing;
+  assert.deepEqual(Object.keys(result), sources);
+  for (const range of Object.values(result)) {
+    assert.deepEqual(range.checkpoints.map(cut => cut.sequence), [1, 2, 3]);
+    assert.equal(range.replaySha256, hash(json(request.replay)));
+    for (const cut of range.checkpoints) assert.equal(hash(retained.get(cut.receiptId)), cut.retainedSha256);
+  }
+  assert.equal(result.ca.coverage.requestEvents, Number(caEvent));
+  assert.equal(result.ca.coverage.retrievalActivity, "not-captured");
+  assert.equal(result.cng.coverage.keyCreations, "not-captured-by-probe-reader");
+  assert.equal(result.security.coverage.processRecords, "not-captured-by-probe-reader");
+  assert.equal(result.etw.coverage.processRecords, "not-captured-by-health-reader");
+});
+
+test("rejects a signed but discontinuous native cursor", async () => {
+  const { ranges, heartbeat, arm, signal } = setup({ changedCursor: true });
+  const request = await arm();
+  const outcome = assert.rejects(ranges.close(request, signal), /cursor has a gap/);
+  await delay(5);
+  await heartbeat(2);
+  await outcome;
+});
+
+test("cannot arm from a custody reply signed by the wrong authority", async () => {
+  const { ranges, heartbeat, host } = setup({ badReadback: true });
+  const attempt = new AbortController();
+  const opening = assert.rejects(ranges.arm(host, attempt.signal));
+  await assert.rejects(heartbeat(1), /Untrusted Store review receipt/);
+  attempt.abort();
+  await opening;
+});
+
+test("does not close from an opening cut and a pre-completion heartbeat", async () => {
+  const { ranges, heartbeat, arm } = setup();
+  const request = await arm();
+  await heartbeat(2);
+  const attempt = new AbortController();
+  const outcome = assert.rejects(ranges.close(request, attempt.signal), /missing closing cut/);
+  attempt.abort(new Error("missing closing cut"));
+  await outcome;
+});

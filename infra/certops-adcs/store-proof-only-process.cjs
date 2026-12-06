@@ -9,6 +9,7 @@ const { armStoreCollectorCheckpointRelay, beforeAbort, checkpointHost, normalize
 const { armStoreInstalledMediaWitness } = require("./store-installed-media-witness.cjs");
 const { armStoreScmController } = require("./store-scm-controller.cjs");
 const { openProofOnlyStagingFence } = require("./store-proof-only-admission-fence.cjs");
+const { openProofOnlyReplayRanges } = require("./store-proof-only-replay-ranges.cjs");
 const { buildEnrollmentContainerName } = require("../../packages/agent/src/windows-cert-store");
 const { inspectStoreOnlyCertificate } = require("../../packages/agent/src/windows-cert-store/store-only");
 const { bindOriginalStoreReadback, prepareOriginalStoreDrainage } =
@@ -53,7 +54,8 @@ async function stageOriginalProofOnlyProcess({ runtime, installedApp, expectedSe
   }
   try {
     media = armStoreInstalledMediaWitness({ launchWitness, selection, signal: owner });
-    relay = armStoreCollectorCheckpointRelay({ launchCollector, selection, relayOptions });
+    const ranges = openProofOnlyReplayRanges(relayOptions);
+    relay = armStoreCollectorCheckpointRelay({ launchCollector, selection, relayOptions: ranges.relayOptions });
     const ids = [scm.processId, media.processId, relay.processId];
     assert.ok(ids.every(id => Number.isInteger(id) && id > 0) && new Set(ids).size === ids.length);
     const live = AbortSignal.any([owner, relay.signal, media.signal, processTrace.signal]);
@@ -86,6 +88,7 @@ async function stageOriginalProofOnlyProcess({ runtime, installedApp, expectedSe
     let terminal;
     const original = Object.freeze({
       binding, trace, host, worker, signal: live, workspaceId: admission.workspaceId, databaseSha256: admission.databaseSha256,
+      replayRanges: Object.freeze({ arm: ranges.arm, close: ranges.close }),
       check: signal => checkService(AbortSignal.any([signal, live]), host),
       async inspect({ enrollmentId, fingerprintSha256, csrSpkiSha256 }, signal) {
         const active = AbortSignal.any([signal, live]);

@@ -1,20 +1,30 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { createHash } = require("node:crypto");
+const { createHash, randomBytes } = require("node:crypto");
 const { request } = require("node:http");
-const { readReviewKey } = require("./store-native-proof-review.cjs");
+const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
 const { normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { openStoreCaProductExportCapture } = require("./store-controlled-ca-recovery-port.cjs");
 const { proofOnlyFenceSha256 } = require("./store-proof-only-admission-fence.cjs");
+const { PROOF_ONLY_RANGE_SOURCES } = require("./store-proof-only-replay-ranges.cjs");
+const { verifyRetainedNativeBytes } = require("../../tests/e2e/helpers/certops-adcs-store-ca-exports");
 
 const SHA = /^[a-f0-9]{64}$/;
 const NATIVE_LIMIT = 400 * 1024;
 const DRAIN_LIMIT = 4 * 1024 * 1024;
-const SOURCES = ["ca", "cng", "etw", "security", "store", "transport"];
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const spki = key => sha(key.export({ type: "spki", format: "der" }));
 const wireLimit = size => Math.ceil(size / 3) * 4 + 2048;
+const parse = bytes => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+
+class ProofOnlyCoverageError extends Error {
+  constructor(code, rangeReceiptIds) {
+    super(code);
+    this.code = code;
+    this.rangeReceiptIds = rangeReceiptIds;
+  }
+}
 
 function fields(value, names) {
   assert.deepEqual(Object.keys(value).sort(), names);
@@ -115,6 +125,40 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
     },
   });
 
+  async function rejectIncomplete(packet, armedReceiptId, replay, signal) {
+    fields(packet, ["incomplete"]);
+    const partial = readSignedReview({ ...packet.incomplete, publicKey: ingress.nativePublicKey });
+    const { code, observationSha256, rangeReceiptIds, rangeSha256 } = partial;
+    assert.ok(["CERTOPS_PROOF_ONLY_CA_ACTIVITY_OBSERVED", "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE",
+      "CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE"].includes(code));
+    assert.deepEqual(partial, { schema: "certops-adcs-proof-only-native-coverage-v1", scope, observationSha256,
+      replaySha256: sha(JSON.stringify(replay)), rangeReceiptIds, rangeSha256, code });
+    const sources = code === "CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE" ? [] : PROOF_ONLY_RANGE_SOURCES;
+    fields(rangeReceiptIds, sources);
+    fields(rangeSha256, sources);
+    assert.equal(new Set([armedReceiptId, ...Object.values(rangeReceiptIds)]).size, sources.length + 1);
+    async function reopen(receiptId, maxBytes) {
+      const nonce = randomBytes(32).toString("hex");
+      const record = await nativeRetention.readBack({ receiptId, nonce, maxBytes, signal });
+      verifyRetainedNativeBytes({ ...record, receiptId, nonce }, { storeId, publicKey: observationKey });
+      return record.bytes;
+    }
+    const armed = readSignedReview({ ...parse(await reopen(armedReceiptId, 8192)), publicKey: ingress.nativePublicKey });
+    assert.equal(sha(JSON.stringify(armed)), observationSha256);
+    await Promise.all(sources.map(async source => {
+      const bytes = await reopen(rangeReceiptIds[source], NATIVE_LIMIT);
+      assert.equal(sha(bytes), rangeSha256[source], "Off-host proof-only range manifest changed");
+      const range = parse(bytes);
+      assert.equal(range.schema, "certops-adcs-proof-only-native-range-v1");
+      assert.equal(range.source, source);
+      assert.deepEqual(range.scope, scope);
+      assert.deepEqual(range.host, armed.host);
+      assert.equal(range.observationSha256, observationSha256);
+      assert.equal(range.replaySha256, partial.replaySha256);
+    }));
+    throw new ProofOnlyCoverageError(code, rangeReceiptIds);
+  }
+
   let observerStarted = false, completionStarted = false, drainStarted = false;
   return Object.freeze({
     nativeRetention,
@@ -149,10 +193,7 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
         completionStarted = true;
         assert.equal(replay.jobId, jobId);
         const completed = await witness("/complete", { challenge: binding.challenge, jobId, replay }, signal);
-        fields(completed, ["envelopeReceiptId", "sourceReceiptIds"]);
-        fields(completed.sourceReceiptIds, SOURCES);
-        for (const id of [completed.envelopeReceiptId, ...Object.values(completed.sourceReceiptIds)]) assert.match(id, SHA);
-        return completed;
+        return rejectIncomplete(completed, armed.armedReceiptId, replay, signal);
       } });
     },
     async drainOriginal(challenge, signal) {
@@ -170,4 +211,4 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
   });
 }
 
-module.exports = { jsonRequest, openProofOnlyRunnerPorts };
+module.exports = { jsonRequest, openProofOnlyRunnerPorts, ProofOnlyCoverageError };

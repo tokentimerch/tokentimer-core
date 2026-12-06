@@ -94,6 +94,7 @@ async function openOriginalWindowsProofOnlyWitness({ original, witness, address,
   assert.match(controllerLeafSha256, SHA);
   assert.ok(tlsIdentity.ca && tlsIdentity.key && tlsIdentity.cert);
   requireStagedProofOnlyProcess(original);
+  assert.ok(original.replayRanges, "Original proof-only native range capture required");
   let closeServer;
   try {
     const role = bindProofOnlyWitness({ ...witness, original });
