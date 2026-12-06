@@ -102,7 +102,9 @@ async function startObservedStoreService(context, captureId, previousObservation
   const restarted = validateObservedServiceStart(await context.startAndVerifyObservedService(target), target);
   const installed = await verifyCandidateHost(context);
   assert.equal(installed.observationRunId, restarted.observationRunId, "Installed service uses a different observation run");
-  assert.deepEqual(installed.serviceProcess, restarted.process, "Restart evidence identifies another service process");
+  assert.deepEqual([installed.serviceProcess.pid, installed.serviceProcess.sid, Date.parse(installed.serviceProcess.created)],
+    [restarted.process.pid, restarted.process.sid, Date.parse(restarted.process.created)],
+    "Restart evidence identifies another service process");
   return restarted;
 }
 

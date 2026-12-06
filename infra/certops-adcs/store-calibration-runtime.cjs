@@ -64,13 +64,14 @@ function createSelection(role, binding, verifiedPrograms, readers, packageStage,
 
 async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms, programPaths, verifiedMedia, assertProgramsHeld,
   lossSource, signal, roleRoot, controllerBinding, controllerCertificatePem, memberVmId, packageStage, sourceCommit, caReader,
-  diagnostic, registerDiagnosticRetention = () => {}, reportPhase = () => {} }) {
+  custodyPort = 3444, diagnostic, registerDiagnosticRetention = () => {}, reportPhase = () => {} }) {
   reportPhase("media");
   assert.equal(process.platform, "win32");
   assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
   assert.equal(roleRoot, ROLE_ROOT);
   binding = normalizeBinding(binding);
   signal.throwIfAborted();
+  assert.ok(Number.isInteger(custodyPort) && custodyPort >= 1024 && custodyPort <= 65535);
   assert.ok(lossSource === "cng" || lossSource === "security");
   assert.match(controllerBinding.nativeRoleSha256, SHA);
   const raw = readRoleFile(packageStage, "native-role.json", 65536);
@@ -127,7 +128,7 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
     reportPhase("controller-tls");
     const runtimeReviewer = roleSigner(roleRoot, "reviewer-ed25519.pem", role.reviewerPublicKey);
     const custodyOrigin = new URL(controllerBinding.apiOrigin);
-    custodyOrigin.port = "3444";
+    custodyOrigin.port = String(custodyPort);
     const cert = readRoleFile(roleRoot, "custody-relay.pem", 16384);
     assert.equal(hash(new X509Certificate(cert).raw), role.custody.relayLeafSha256);
     assert.equal(hash(new X509Certificate(controllerCertificatePem).raw), role.custody.serverLeafSha256);

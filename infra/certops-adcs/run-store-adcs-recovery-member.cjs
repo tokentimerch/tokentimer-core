@@ -15,6 +15,8 @@ const { readNamedStorePhaseEvidence, requireNamedStorePhaseRetention } =
   require("../../tests/e2e/helpers/certops-adcs-store-phase-evidence");
 const { qualifyInstalledStoreRecovery, requireActiveObservationInterruption } =
   require("../../tests/e2e/helpers/certops-adcs-store-native-driver");
+const { checkRestartBinding, createAdcsStoreRestartPorts, rebindStoppedAdcsStoreService } =
+  require("./store-adcs-recovery-restart.cjs");
 
 const ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -27,12 +29,14 @@ function fields(value, expected) {
 function readRecoveryAdmission({ admission, approvalPublicKey, now = Date.now() }) {
   const permit = readSignedReview({ ...admission, publicKey: approvalPublicKey });
   fields(permit, "schema memberVmId workspaceId agentRowId launcherSha256 runtimeSha256 runs");
-  assert.equal(permit.schema, "certops-adcs-store-product-recovery-admission-v1");
+  const restartAdmitted = permit.schema === "certops-adcs-store-product-recovery-admission-v2";
+  assert.ok(restartAdmitted || permit.schema === "certops-adcs-store-product-recovery-admission-v1");
   for (const id of [permit.memberVmId, permit.workspaceId, permit.agentRowId]) assert.match(id, ID);
   for (const digest of [permit.launcherSha256, permit.runtimeSha256]) assert.match(digest, HASH);
   assert.ok(Array.isArray(permit.runs) && permit.runs.length === 2);
   for (const [i, run] of permit.runs.entries()) {
-    fields(run, "scenario binding controllerBindingSha256 serviceSha256 caEntrySha256 campaign originalIssue originalCaIdentity");
+    fields(run, "scenario binding controllerBindingSha256 serviceSha256 caEntrySha256 campaign originalIssue originalCaIdentity" +
+      (restartAdmitted ? " custodyPort restart" : ""));
     assert.equal(run.scenario, SCENARIOS[i]);
     const { expiresUnixMs } = normalizeBinding(run.binding);
     validateStoreControlledCaCampaign(run.campaign, run.scenario);
@@ -45,13 +49,29 @@ function readRecoveryAdmission({ admission, approvalPublicKey, now = Date.now() 
     const { requestId, ...digests } = run.originalCaIdentity;
     assert.ok(Number.isSafeInteger(requestId) && requestId > 0 && requestId <= 0x7fffffff);
     for (const digest of Object.values(digests)) assert.match(digest, HASH);
+    if (restartAdmitted) {
+      fields(run.restart, "binding controllerBindingSha256 custodyPort runtimeManifestSha256");
+      checkRestartBinding(run.binding, run.restart.binding);
+      assert.match(run.restart.controllerBindingSha256, HASH);
+      assert.match(run.restart.runtimeManifestSha256, HASH);
+      for (const port of [run.custodyPort, run.restart.custodyPort]) {
+        assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535 && port !== 443);
+      }
+    }
   }
   const [issued, pending] = permit.runs;
   for (const field of ["caVmId", "caCertificateSha256"]) assert.equal(issued.campaign[field], pending.campaign[field]);
   assert.equal(issued.binding.archiveSha256, pending.binding.archiveSha256);
   for (const field of ["subject", "manifestSha256"]) assert.notEqual(issued.campaign[field], pending.campaign[field]);
-  assert.equal(new Set(permit.runs.flatMap(({ binding }) => [binding.captureId, binding.observationRunId])).size, 4,
+  const identities = permit.runs.flatMap(({ binding, restart }) =>
+    [binding.captureId, binding.observationRunId, ...(restart ? [restart.binding.observationRunId] : [])]);
+  assert.equal(new Set(identities).size, identities.length,
     "Original recovery roles must have distinct capture and observation identities");
+  if (restartAdmitted) {
+    assert.equal(issued.serviceSha256, pending.serviceSha256, "Both recovery runs must use the same installed service");
+    assert.equal(new Set(permit.runs.flatMap(run => [run.custodyPort, run.restart.custodyPort])).size, 4,
+      "Each original and restart observation requires separate custody routing");
+  }
   for (const field of Object.keys(issued.originalIssue)) assert.notEqual(issued.originalIssue[field], pending.originalIssue[field]);
   for (const field of ["requestId", "csrSha256", "spkiSha256"]) {
     assert.notEqual(issued.originalCaIdentity[field], pending.originalCaIdentity[field], `Original recovery reused ${field}`);
@@ -59,7 +79,7 @@ function readRecoveryAdmission({ admission, approvalPublicKey, now = Date.now() 
   return permit;
 }
 
-function checkRole(permit, approved, { native, ca, ports }, approvalPublicKey) {
+function checkRole(permit, approved, { native, ca, ports, restart }, approvalPublicKey) {
   assert.deepEqual(native.binding, approved.binding);
   assert.equal(native.memberVmId, permit.memberVmId);
   assert.equal(native.controllerBinding.workspaceId, permit.workspaceId);
@@ -75,9 +95,19 @@ function checkRole(permit, approved, { native, ca, ports }, approvalPublicKey) {
   assert.equal(ports.fixture.workspaceId, permit.workspaceId);
   assert.equal(ports.api, `/api/v1/workspaces/${permit.workspaceId}/certops`);
   assert.equal(ports.agentRowId, permit.agentRowId);
+  const fresh = restart?.native;
+  assert.deepEqual(fresh?.binding, approved.restart.binding);
+  assert.equal(fresh.memberVmId, permit.memberVmId);
+  assert.equal(fresh.lossSource, "security");
+  assert.equal(fresh.controllerBinding.workspaceId, permit.workspaceId);
+  assert.equal(fresh.controllerBinding.apiOrigin, native.controllerBinding.apiOrigin);
+  assert.equal(fresh.controllerBinding.nativeRoleSha256, approved.restart.runtimeManifestSha256);
+  assert.equal(storeCalibrationControllerBindingSha256(fresh.controllerBinding), approved.restart.controllerBindingSha256);
+  assert.deepEqual(fresh.verifiedMedia, native.verifiedMedia, "Fresh observation must use the same reviewed product media");
+  assert.equal(fresh.sourceCommit, native.sourceCommit);
+  assert.equal(typeof restart.openCaReader, "function", "A separate protected restart CA audit role is required");
   const common = ["createNativeOperationCapture", "readNativeOperationCounts", "createIndependentCaObservation",
-    "readIndependentCaObservation", "startAndVerifyObservedService", "stopAndVerifyOwnedService",
-    "readPreStartProcessTrace", "inspectCandidateHost", "recordOwnedEnrollment", "ps", "until"];
+    "readIndependentCaObservation", "inspectCandidateHost", "recordOwnedEnrollment", "ps", "until"];
   const specific = approved.scenario === "recover-issued"
     ? ["readHeldStoreAcceptance", "confirmHeldStoreAcceptance", "jobFinished"] : ["caObserverExec", "approvePendingRequest"];
   for (const port of [...common, ...specific]) assert.equal(typeof ports[port], "function", `Protected recovery port missing: ${port}`);
@@ -112,19 +142,21 @@ function bindPublicRecoveryEvidence(retention) {
 }
 
 // In-process entry for the protected member. Calibration's install permit
-// cannot authorize either recovery. The caller owns the native witness ports.
+// cannot authorize either recovery. The caller owns the continuous capture and held witness.
 async function runStoreAdcsRecoveryMember({ admission, approvalPublicKey, roles, signal }) {
   assert.ok(process.platform === "win32" && process.arch === "x64" &&
     process.env.CERTOPS_ADCS_DISPOSABLE_LAB === "1", "Original protected disposable Windows member required");
   signal.throwIfAborted();
   const permit = readRecoveryAdmission({ admission, approvalPublicKey });
+  assert.equal(permit.schema, "certops-adcs-store-product-recovery-admission-v2", "Signed fresh restart roles required");
   assert.equal(roles.length, 2);
   for (const [i, approved] of permit.runs.entries()) checkRole(permit, approved, roles[i], approvalPublicKey);
   assert.equal(await readMemberVmId(signal), permit.memberVmId, "Recovery requires the original admitted VM");
   let active;
+  let activeRestart;
   async function open(i) {
     const approved = permit.runs[i];
-    const { native, ca, ports } = roles[i];
+    const { native, ca, ports, restart: companion } = roles[i];
     checkRole(permit, approved, roles[i], approvalPublicKey);
     const lease = AbortSignal.any([signal, native.signal, AbortSignal.timeout(Math.max(1, approved.binding.expiresUnixMs - Date.now()))]);
     const caReader = await openStoreCalibrationCaWinRmReader({ ...ca, binding: approved.binding, signal: lease,
@@ -136,8 +168,57 @@ async function runStoreAdcsRecoveryMember({ admission, approvalPublicKey, roles,
       if (errors.length) throw new AggregateError(errors, "Protected recovery role drainage was not proven");
     };
     try {
-      runtime = await openStoreCalibrationRuntime({ ...native, binding: approved.binding, caReader, signal: lease });
+      runtime = await openStoreCalibrationRuntime({ ...native, binding: approved.binding,
+        custodyPort: approved.custodyPort, caReader, signal: lease });
       const { namedStorePhaseRetention } = runtime;
+      const makeLossCut = (selected, productCa) => ({
+        scenario: approved.scenario,
+        runtime: { ...selected, productCaReader: productCa },
+        originalCaIdentity: Object.freeze(approved.originalCaIdentity),
+        caExport: { ...productCa.productRecovery, nativeRetention: { retention: selected.namedStorePhaseRetention.native,
+          publicKey: selected.namedStorePhaseRetention.native.publicKey, storeId: selected.namedStorePhaseRetention.storeId } },
+        expectedServiceCommand: ports.expectedServiceCommand, installedApp: ports.installedApp,
+      });
+      const restart = createAdcsStoreRestartPorts({
+        originalBinding: approved.binding, restartBinding: approved.restart.binding, originalRetentionKey: runtime.retention.publicKey,
+        expectedServiceCommand: ports.expectedServiceCommand, createNativeOperationCapture: target => ports.createNativeOperationCapture(target),
+        async openRestartRuntime() {
+          // A companion runtime has separate ETW, SCM, audit and relay lifetimes.
+          // It cannot take over the original product CA session or continuous capture.
+          const freshCa = await companion.openCaReader({ binding: normalizeBinding(approved.restart.binding),
+            campaign: Object.freeze({ ...approved.campaign }), scenario: approved.scenario, signal: lease });
+          assert.equal(typeof freshCa.release, "function");
+          assert.notEqual(freshCa, caReader, "Restart cannot reuse the original CA transport");
+          let freshRuntime;
+          async function releaseFresh() {
+            const results = await Promise.allSettled([
+              Promise.resolve().then(() => freshRuntime?.release()),
+              Promise.resolve().then(() => freshCa.release()),
+            ]);
+            const errors = results.filter(result => result.status === "rejected").map(result => result.reason);
+            if (errors.length) throw new AggregateError(errors, "Fresh AD CS roles did not release");
+          }
+          try {
+            assert.notEqual(freshCa.signal, caReader.signal);
+            assert.notEqual(freshCa.lifetimeId, caReader.lifetimeId);
+            const freshLease = AbortSignal.any([lease, companion.native.signal]);
+            freshRuntime = await openStoreCalibrationRuntime({ ...companion.native, binding: approved.restart.binding,
+              custodyPort: approved.restart.custodyPort, caReader: freshCa, signal: freshLease });
+            assert.notEqual(freshRuntime.processTrace.signal, runtime.processTrace.signal);
+            for (const [source, reader] of Object.entries(runtime.relayOptions.readers)) {
+              const fresh = freshRuntime.relayOptions.readers[source];
+              assert.notEqual(fresh.signal, reader.signal);
+              assert.notEqual(fresh.lifetimeId, reader.lifetimeId);
+            }
+            return { scenario: approved.scenario, runtime: freshRuntime, expectedServiceCommand: ports.expectedServiceCommand,
+              installedApp: ports.installedApp, release: releaseFresh };
+          } catch (error) {
+            try { await releaseFresh(); }
+            catch (releaseError) { throw new AggregateError([error, releaseError], "Fresh AD CS roles did not release"); }
+            throw error;
+          }
+        }, signal: lease,
+      });
       const context = {
         ...ports, serviceOwned: true, observationScope: NAMED_STORE_SCOPE,
         originalIssue: Object.freeze(approved.originalIssue),
@@ -146,16 +227,15 @@ async function runStoreAdcsRecoveryMember({ admission, approvalPublicKey, roles,
         launcherPath: path.join(native.packageStage, "tokentimer-agent-launcher.exe"),
         namedStorePhaseRetention, originalDrainageReadbackPublicKey: runtime.retention.publicKey,
         ...bindPublicRecoveryEvidence(namedStorePhaseRetention),
-        recoveryLossCut: {
-          runtime: { ...runtime, productCaReader: caReader },
-          originalCaIdentity: Object.freeze(approved.originalCaIdentity),
-          caExport: { ...caReader.productRecovery, nativeRetention: { retention: namedStorePhaseRetention.native,
-            publicKey: namedStorePhaseRetention.native.publicKey, storeId: namedStorePhaseRetention.storeId } },
-          expectedServiceCommand: ports.expectedServiceCommand, installedApp: ports.installedApp,
-        },
+        createNativeOperationCapture: restart.createNativeOperationCapture,
+        startAndVerifyObservedService: restart.startAndVerifyObservedService,
+        readPreStartProcessTrace: restart.readPreStartProcessTrace,
+        stopAndVerifyOwnedService: restart.stopAndVerifyOwnedService,
+        recoveryLossCut: { ...makeLossCut(runtime, caReader), onOriginalDrained: restart.onOriginalDrained },
       };
       requireActiveObservationInterruption(context, approved.scenario);
       active = release;
+      activeRestart = restart;
       return context;
     } catch (error) {
       try { await release(); }
@@ -167,9 +247,13 @@ async function runStoreAdcsRecoveryMember({ admission, approvalPublicKey, roles,
   // Do not release an active role after an unproven cut or restart. Its
   // original lease remains bounded and the operator retains the witnesses.
   const result = await qualifyInstalledStoreRecovery({ ...issued, async createPendingRecoveryContext() {
+    activeRestart.assertDrained();
     await active();
+    await rebindStoppedAdcsStoreService({ previousRunId: permit.runs[0].restart.binding.observationRunId,
+      nextRunId: permit.runs[1].binding.observationRunId, expectedServiceCommand: issued.expectedServiceCommand, signal });
     return open(1);
   } });
+  activeRestart.assertDrained();
   await active();
   return result;
 }

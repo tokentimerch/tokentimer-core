@@ -54,3 +54,28 @@ test("expired, calibration and swapped product roles do not grant recovery admis
   permit.schema = "certops-adcs-store-calibration-admission-v1";
   assert.throws(() => admit(permit));
 });
+
+test("fresh restart admissions preserve candidate, capture, lease and the one service registration", () => {
+  const permit = fixture();
+  permit.schema = "certops-adcs-store-product-recovery-admission-v2";
+  for (const [i, run] of permit.runs.entries()) {
+    run.custodyPort = 3444 + i * 2;
+    run.restart = { binding: { ...run.binding, observationRunId: String(8 + i).repeat(32) },
+      runtimeManifestSha256: digest(String(1 + i)), controllerBindingSha256: digest(String(3 + i)),
+      custodyPort: run.custodyPort + 1 };
+  }
+  assert.deepEqual(admit(permit), permit);
+  const [issued, pending] = permit.runs;
+  const freshRun = pending.restart.binding.observationRunId;
+  pending.restart.binding.observationRunId = issued.restart.binding.observationRunId;
+  assert.throws(() => admit(permit), /distinct capture and observation identities/);
+  pending.restart.binding.observationRunId = freshRun;
+  pending.restart.binding.captureId = issued.binding.captureId;
+  assert.throws(() => admit(permit), /changed the approved candidate, capture, or lease/);
+  pending.restart.binding.captureId = pending.binding.captureId;
+  pending.serviceSha256 = digest("0");
+  assert.throws(() => admit(permit), /same installed service/);
+  pending.serviceSha256 = issued.serviceSha256;
+  pending.restart.custodyPort = issued.custodyPort;
+  assert.throws(() => admit(permit), /separate custody routing/);
+});
