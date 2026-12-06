@@ -188,12 +188,22 @@ async function prepareIssuedCheckpoint(t, { onIssued, windowMs = 5_000, wrongCov
     getCredential: () => credential.plaintextCredential, allowInsecureLocalHttp: true, requestTimeoutMs: 4_000,
   }));
   const body = { jobId, claimId, evidenceItems: [item] };
+  const { storeCalibrationDatabaseSha256 } = require("../../infra/certops-adcs/store-calibration-issuance-check.cjs");
+  const { openAcmeIssuedCommitReader } = require("../../infra/certops-adcs/store-acme-restart-readbacks.cjs");
+  const { rows: [backend] } = await readOnlyPool.query(`SELECT current_database() AS backend_database,
+    inet_server_addr()::text AS backend_address, inet_server_port() AS backend_port,
+    (EXTRACT(EPOCH FROM pg_postmaster_start_time()) * 1000000)::bigint::text AS backend_started`);
+  const readCommit = openAcmeIssuedCommitReader(readOnlyPool, storeCalibrationDatabaseSha256(backend));
+  const commitIdentity = { workspaceId, agentRowId: agentId, jobId, claimId, enrollmentId, receiptId, requestSha256,
+    containerName, clientEvidenceId: item.evidenceId, fingerprintSha256 };
+  const readIssuedCommit = (changes = {}) => readCommit({ ...commitIdentity,
+    evidenceSha256: "a".repeat(64), ...changes }, AbortSignal.timeout(5000));
   const readState = async () => (await readOnlyPool.query(`
     SELECT e.state, count(r.receipt_id)::int AS receipts
     FROM certops_acme_store_enrollments e
     LEFT JOIN certops_acme_store_receipts r ON r.enrollment_id=e.id AND r.receipt_id=$2
     WHERE e.id=$1 GROUP BY e.state`, [enrollmentId, receiptId])).rows[0];
-  return { clients, body, fixture, orderId, fingerprintSha256, receiptId, csrSpkiSha256, readState };
+  return { clients, body, fixture, orderId, fingerprintSha256, receiptId, csrSpkiSha256, readState, readIssuedCommit, commitIdentity };
 }
 
 test("the real ACME evidence route holds its issued acknowledgement after an exact independent commit read", async t => {
@@ -219,6 +229,7 @@ test("the real ACME evidence route holds its issued acknowledgement after an exa
   };
   await assert.rejects(owner.reportEvidence({ ...run.body, evidenceItems: [invalidContainer] }));
   assert.deepEqual(await run.readState(), { state: "submitting", receipts: 0 });
+  await assert.rejects(run.readIssuedCommit(), /independently committed/);
   let acknowledged = false;
   const response = owner.reportEvidence(run.body).then(value => {
     acknowledged = true;
@@ -235,6 +246,10 @@ test("the real ACME evidence route holds its issued acknowledgement after an exa
       fingerprintSha256: run.fingerprintSha256, csrSpkiSha256: run.csrSpkiSha256,
     });
     assert.deepEqual(await run.readState(), { state: "issued", receipts: 1 });
+    const { commitObservedAtUnixMs, ...committed } = await run.readIssuedCommit();
+    assert.ok(commitObservedAtUnixMs <= Date.now());
+    assert.deepEqual(committed, { ...run.commitIdentity, state: "issued" });
+    await assert.rejects(run.readIssuedCommit({ claimId: randomUUID() }), /independently committed/);
     assert.equal(acknowledged, false);
   } finally {
     release.resolve();

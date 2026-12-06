@@ -27,7 +27,7 @@ const SQL = `
   ) pause ON true
   WHERE w.id = $1`;
 
-function openProofOnlyAdmissionFence({ binding, workspaceId, readOnlyPool, request }) {
+function openProofOnlyAdmissionFence({ binding, workspaceId, readOnlyPool, request, acme = false }) {
   assert.match(workspaceId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
   assert.match(binding?.databaseSha256, SHA256);
   assert.ok(Number.isSafeInteger(binding?.actorUserId) && binding.actorUserId > 0);
@@ -77,7 +77,7 @@ function openProofOnlyAdmissionFence({ binding, workspaceId, readOnlyPool, reque
       closing = true;
       assert.match(approvalSha256, SHA256);
       assert.match(nonce, SHA256);
-      const reason = "Close proof-only lab admission " + nonce;
+      const reason = (acme ? "Close ACME Store lab admission " : "Close proof-only lab admission ") + nonce;
       const response = await beforeAbort(signal, () => request(`/api/v1/workspaces/${workspaceId}/certops/settings`,
         "PUT", { certOpsPaused: true, reason }, { signal }));
       assert.equal(response.status, 200, "Proof-only admission pause request failed");
@@ -88,7 +88,7 @@ function openProofOnlyAdmissionFence({ binding, workspaceId, readOnlyPool, reque
       const transition = requireCommitted(await read(signal), reason);
       committed = { reason, transition };
       return Object.freeze({
-        schema: "certops-adcs-store-proof-only-admission-fence-v1",
+        schema: acme ? "certops-acme-store-admission-fence-v1" : "certops-adcs-store-proof-only-admission-fence-v1",
         approvalSha256, nonce, workspaceId, databaseSha256, actorUserId, ...transition,
       });
     },

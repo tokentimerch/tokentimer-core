@@ -7,14 +7,16 @@ const { checkAcmeCapturedCounts, readAdmittedLifetimes } =
   require("../../tests/e2e/helpers/certops-acme-store-capture-join");
 const { validateCounter } = require("../../tests/e2e/helpers/certops-acme-store-native-qualification");
 const { validateNativeCngEvidence } = require("../../tests/e2e/helpers/certops-adcs-store-native-cng");
+const { storeCalibrationDatabaseSha256 } = require("./store-calibration-issuance-check.cjs");
 
 const HASH = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 
 // Use an independent, read-only Postgres pool on the original controller.
-function openAcmeIssuedCommitReader(pool) {
+function openAcmeIssuedCommitReader(pool, databaseSha256) {
   assert.equal(typeof pool?.query, "function");
+  assert.match(databaseSha256, HASH);
   return async ({ evidenceSha256: _wireDigest, ...identity }, signal) => {
     const { workspaceId, agentRowId, jobId, claimId, enrollmentId, receiptId, requestSha256, containerName,
       clientEvidenceId, fingerprintSha256 } = identity;
@@ -23,8 +25,11 @@ function openAcmeIssuedCommitReader(pool) {
     assert.match(containerName, /^tokentimer-enr-[a-f0-9-]{36}$/);
     const metadata = { step: "acme-store-receipt", state: "issued", enrollmentId, receiptId,
       requestSha256, containerName, fingerprintSha256, evidenceId: clientEvidenceId };
-    const { rows } = await beforeAbort(signal, () => pool.query(`
-      SELECT true AS matched
+    const { rows } = await beforeAbort(signal, () => pool.query({ text: `
+      SELECT current_setting('transaction_read_only')::boolean AS read_only,
+        current_database() AS backend_database, inet_server_addr()::text AS backend_address,
+        inet_server_port() AS backend_port,
+        (EXTRACT(EPOCH FROM pg_postmaster_start_time()) * 1000000)::bigint::text AS backend_started
         FROM certops_acme_store_enrollments e
         JOIN certops_acme_store_receipts r ON (r.workspace_id, r.enrollment_id) = (e.workspace_id, e.id)
         JOIN certificate_evidence ev ON (ev.workspace_id, ev.job_id) = (e.workspace_id, e.current_job_id)
@@ -33,9 +38,11 @@ function openAcmeIssuedCommitReader(pool) {
          AND e.container_name = $8 AND ev.client_evidence_id = $9 AND e.fingerprint_sha256 = $10
          AND ev.created_by_agent_id = e.agent_id AND ev.evidence_type = 'validation.passed'
          AND e.state = 'issued' AND r.resulting_state = 'issued' AND ev.metadata @> $11::jsonb
-       LIMIT 2`, [workspaceId, agentRowId, jobId, claimId, enrollmentId, receiptId,
-      requestSha256, containerName, clientEvidenceId, fingerprintSha256, JSON.stringify(metadata)]));
-    assert.deepEqual(rows, [{ matched: true }], "One independently committed ACME issued receipt is required");
+       LIMIT 2`, values: [workspaceId, agentRowId, jobId, claimId, enrollmentId, receiptId,
+      requestSha256, containerName, clientEvidenceId, fingerprintSha256, JSON.stringify(metadata)], query_timeout: 5000 }));
+    assert.equal(rows.length, 1, "One independently committed ACME issued receipt is required");
+    assert.equal(rows[0].read_only, true, "ACME commit readback must be read-only");
+    assert.equal(storeCalibrationDatabaseSha256(rows[0]), databaseSha256, "Original ACME PostgreSQL backend changed");
     signal.throwIfAborted();
     return { ...identity, state: "issued", commitObservedAtUnixMs: Date.now() };
   };

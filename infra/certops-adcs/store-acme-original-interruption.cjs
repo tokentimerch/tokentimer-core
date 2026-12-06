@@ -232,7 +232,7 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
     assert.equal(typeof scm.enableAndStart, "function", "Original SCM start actor required");
     assert.equal(typeof phase.readRefusal, "function", "Original ACME action and held checkpoint provider required");
     const observer = bindAcmeStorePhaseObservation({ transports: phase.transports, phase: phase.roles.phase,
-      fixture: pebble, isolation: phase.isolation, preparedOrigin });
+      fixture: pebble, isolation: phase.isolation, preparedOrigin, requireControllerRole: requireRestart });
     const observationSignal = AbortSignal.any([signal, observer.signal]);
     const recovery = requireRestart ? phase.recovery : null;
     const active = requireRestart ? verifyAcmeRestartRoles(recovery, observationSignal, !phase.transports.results) : observationSignal;

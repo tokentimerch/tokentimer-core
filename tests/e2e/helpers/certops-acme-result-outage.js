@@ -28,7 +28,8 @@ function pinnedControllerUpstream(value, { preparedBytes, preparedSha256, member
   const origin = new URL(value);
   assert.ok(origin.protocol === "https:" && origin.pathname === "/" && !origin.username && !origin.password && !origin.search && !origin.hash);
   const { hostname } = origin;
-  assert.ok((hostname === "10.64.0.6" && !origin.port) || (hostname === "127.0.0.1" && origin.port),
+  const managed = ingress?.nginx === true;
+  assert.ok((hostname === "10.64.0.6" && (managed ? origin.port : !origin.port)) || (!managed && hostname === "127.0.0.1" && origin.port),
     "Expected the original private controller HTTPS endpoint or the owned loopback test endpoint");
   assert.match(preparedSha256, SHA256);
   assert.match(memberVmId, UUID);
@@ -51,11 +52,12 @@ function pinnedControllerUpstream(value, { preparedBytes, preparedSha256, member
   assert.equal(certificate.checkIP(hostname), hostname, "Original controller IP SAN is missing");
   let listener;
   if (ingress) {
+    if (managed) assert.match(ingress.approvalSha256, SHA256);
     const endpoint = new URL(ingress.origin);
     assert.equal(endpoint.origin, ingress.origin, "Exact prepared HTTPS origin required");
     assert.equal(endpoint.protocol, "https:");
     assert.equal(endpoint.hostname, hostname, "Prepared HTTPS origin changed controller address");
-    assert.ok(hostname === "127.0.0.1" ? endpoint.port && endpoint.port !== origin.port : ingress.origin === origin.origin,
+    assert.ok(managed ? ingress.origin === "https://10.64.0.6" : hostname === "127.0.0.1" ? endpoint.port && endpoint.port !== origin.port : ingress.origin === origin.origin,
       "Prepared ingress and controller backend must use distinct sockets");
     assert.ok(hostname === "127.0.0.1" ? ingress.memberAddress === hostname :
       typeof ingress.memberAddress === "string" && /^10\.64\.0\.(?:[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-4])$/.test(ingress.memberAddress) &&
@@ -64,7 +66,7 @@ function pinnedControllerUpstream(value, { preparedBytes, preparedSha256, member
     assert.equal(sha256(leaf.raw), leafSha256, "Prepared ingress TLS certificate changed");
     assert.ok(ingress.signal instanceof AbortSignal, "Prepared ingress lifetime required");
     ingress.signal.throwIfAborted();
-    listener = { host: hostname, port: Number(endpoint.port || 443), key: ingress.privateKeyPem,
+    if (!managed) listener = { host: hostname, port: Number(endpoint.port || 443), key: ingress.privateKeyPem,
       cert: leaf.toString(), minVersion: "TLSv1.2", maxHeaderSize: 16384 };
   }
   const signal = AbortSignal.timeout(expires - now);
@@ -108,6 +110,7 @@ async function startResultOutageGateway({ upstreamUrl, upstreamTls, ingress, mes
     { target: upstream(upstreamUrl) };
   const requestUpstream = upstreamTls ? https.request : http.request;
   const authority = new URL(upstreamUrl).host;
+  const managed = ingress?.nginx === true;
   const memberAuthority = ingress && new URL(ingress.origin).host;
   const claimFailure = inspectClaim && new AbortController();
   const claimSignal = target.signal ? AbortSignal.any([claimFailure.signal, target.signal, ...(ingress ? [ingress.signal] : [])]) : claimFailure?.signal;
@@ -127,7 +130,10 @@ async function startResultOutageGateway({ upstreamUrl, upstreamTls, ingress, mes
     // Restrict the original relative request path before URL parsing, which
     // otherwise normalizes dot segments and could widen the proxy authority.
     if (request.method !== "POST" || !PATH.test(request.url) ||
-      (ingress && (request.headers.host !== memberAuthority || request.socket.remoteAddress !== ingress.memberAddress))) {
+      (managed && ![CLAIM_PATH, "/api/v1/certops/agent/jobs/results"].includes(request.url)) ||
+      (ingress && (request.headers.host !== memberAuthority || (managed ?
+        request.socket.remoteAddress !== "127.0.0.1" || request.headers["x-tokentimer-acme-ingress"] !== ingress.approvalSha256 :
+        request.socket.remoteAddress !== ingress.memberAddress)))) {
       response.writeHead(404).end();
       return;
     }
@@ -218,6 +224,7 @@ async function startResultOutageGateway({ upstreamUrl, upstreamTls, ingress, mes
       const headers = { ...request.headers, host: authority };
       delete headers.connection;
       delete headers["transfer-encoding"];
+      delete headers["x-tokentimer-acme-ingress"];
       headers["content-length"] = String(bytes.length);
       const inspectOriginalClaim = inspectClaim && request.url === CLAIM_PATH;
       if (ingress && inspectOriginalClaim && claimInFlight) { response.writeHead(503).end(); return; }
@@ -321,6 +328,7 @@ async function startResultOutageGateway({ upstreamUrl, upstreamTls, ingress, mes
   if (ingress) claimSignal.addEventListener("abort", closeOnLoss, { once: true });
   return {
     agentUrl: ingress?.origin ?? `http://127.0.0.1:${server.address().port}`,
+    ...(managed && { gatewayPort: server.address().port }),
     ...(ingress && { preparedIdentity: Object.freeze({ ...identity }) }),
     ...(claimSignal && { claimSignal }),
     arm(jobId, claimId) {

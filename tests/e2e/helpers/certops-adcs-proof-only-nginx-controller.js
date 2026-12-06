@@ -23,12 +23,18 @@ const SHA = /^[a-f0-9]{64}$/;
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const execute = promisify(execFile);
 
-function route(path, destination, approvalSha256) {
+function route(path, destination, approvalSha256, acmeMemberAddress) {
   return [
     "  location = " + path + " {",
     "    add_header X-TokenTimer-Proof-Only-Ingress " + approvalSha256 + " always;",
     "    if ($request_method != POST) { return 405; }",
     "    if ($request_uri != " + path + ") { return 400; }",
+    ...(acmeMemberAddress ? [
+      "    if ($remote_addr != " + acmeMemberAddress + ") { return 403; }",
+      "    if ($http_host != " + IP + ") { return 400; }",
+      "    proxy_set_header X-TokenTimer-Acme-Ingress " + approvalSha256 + ";",
+      "    proxy_next_upstream off;",
+    ] : []),
     "    proxy_pass " + destination + ";",
     "    proxy_set_header Host $host;",
     "    proxy_set_header X-Forwarded-Proto https;",
@@ -42,11 +48,15 @@ function requirePort(port) {
   assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535 && port !== 4000, "A dedicated loopback port is required");
 }
 
-function renderProofOnlyIngress(stock, { gatewayPort, upstreamPort, approvalSha256 }) {
+function renderProofOnlyIngress(stock, { gatewayPort, upstreamPort, approvalSha256, acmeMemberAddress }) {
   assert.match(approvalSha256, SHA);
   requirePort(gatewayPort);
   requirePort(upstreamPort);
   assert.notEqual(gatewayPort, upstreamPort);
+  if (acmeMemberAddress !== undefined) {
+    assert.match(acmeMemberAddress, /^10\.64\.0\.(?:[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-4])$/);
+    assert.notEqual(acmeMemberAddress, IP);
+  }
   assert.ok(Buffer.isBuffer(stock) && stock.length > 0 && stock.length <= 16384);
   const text = new TextDecoder("utf-8", { fatal: true }).decode(stock);
   const marker = "  location / {\n";
@@ -58,7 +68,7 @@ function renderProofOnlyIngress(stock, { gatewayPort, upstreamPort, approvalSha2
   assert.equal(text.includes("/api/v1/certops/agent/jobs/"), false, "A proof-only route is already present");
   assert.equal((text.match(/^server \{$/gm) ?? []).length, 1);
   const destination = "http://127.0.0.1:" + gatewayPort;
-  const scoped = [route(ROUTES[0], destination, approvalSha256), route(ROUTES[1], destination, approvalSha256)].join("\n");
+  const scoped = ROUTES.map(item => route(item, destination, approvalSha256, acmeMemberAddress)).join("\n");
   const privateListener = [
     "",
     "server {",
@@ -138,12 +148,13 @@ function tlsProbe({ port, route, expectedCert, signal }) {
   });
 }
 
-function verifyProofOnlyQuiescence(proof, { nativePublicKey, approvalSha256, preparation, replay, nonce }) {
+function verifyProofOnlyQuiescence(proof, { nativePublicKey, approvalSha256, preparation, replay, nonce, acmeMemberAddress }) {
   assert.match(nonce, SHA);
   const quiesced = readSignedReview({ receiptBase64: proof?.receiptBase64,
     signatureBase64: proof?.signatureBase64, publicKey: nativePublicKey });
   assert.deepEqual(quiesced, {
-    schema: "certops-adcs-store-proof-only-ingress-quiescence-v1", approvalSha256, nonce,
+    schema: acmeMemberAddress ? "certops-acme-store-ingress-quiescence-v1" : "certops-adcs-store-proof-only-ingress-quiescence-v1",
+    approvalSha256, nonce,
     workspaceId: replay.workspaceId, memberVmId: preparation.memberVmId,
     claimFenceVerified: true, originalServiceAndDescendantsDrained: true,
     outstandingProtectedOperations: 0, claimFenceSha256: quiesced.claimFenceSha256,
@@ -197,7 +208,7 @@ function openConfigurationTransaction({ approved, approvalSha256, deadline, expe
       assert.ok(before.equals(expected) || (isRestoring && (await read(signal)).equals(before)),
         "Controller config transition does not match the original transaction");
       if (!isRestoring) {
-        assert.ok(after.equals(renderProofOnlyIngress(stock, { gatewayPort,
+        assert.ok(after.equals(renderProofOnlyIngress(stock, { gatewayPort, acmeMemberAddress: approved.acmeMemberAddress,
           upstreamPort: approved.upstreamPort, approvalSha256 })), "Controller replacement differs from the approved route");
         active = after;
       } else if (approved.claimFence) {
@@ -237,7 +248,8 @@ function openConfigurationTransaction({ approved, approvalSha256, deadline, expe
       assert.deepEqual(replay, approved.replay);
       quiesced = false;
       const proof = await beforeAbort(signal, () => quiesceOriginal({ approvalSha256, prepared, replay, nonce }, signal));
-      const quiescence = verifyProofOnlyQuiescence(proof, { nativePublicKey, approvalSha256, preparation: prepared, replay, nonce });
+      const quiescence = verifyProofOnlyQuiescence(proof, { nativePublicKey, approvalSha256, preparation: prepared, replay, nonce,
+        acmeMemberAddress: approved.acmeMemberAddress });
       assert.match(quiescence.processDrainageReceiptId, SHA, "Original drainage custody handle required");
       await beforeAbort(signal, () => originalDrainage.readQuiesced(quiescence, replay.candidateArchiveSha256, signal));
       if (approved.claimFence) await verifyClaimFence(signal);

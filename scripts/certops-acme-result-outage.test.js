@@ -615,4 +615,83 @@ test("controller TLS binds the original member and peer, and refuses redirects a
       }
     } finally { await protectedGateway.close(); }
   }
+
+  const marker = "a".repeat(64);
+  const { readAcmeResultApproval } = require("../infra/certops-adcs/store-acme-result-controller.cjs");
+  const { renderProofOnlyIngress } = require("../tests/e2e/helpers/certops-adcs-proof-only-nginx-controller");
+  const stock = Buffer.from([
+    "server {", "  listen 10.64.0.6:443 ssl;", "  ssl_certificate /etc/ttqualification/api.pem;",
+    "  ssl_certificate_key /etc/ttqualification/api.key;", "  location / {",
+    "    proxy_pass http://127.0.0.1:4000;", "  }", "}", "",
+  ].join("\n"));
+  const hash = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
+  const pem = key => key.export({ type: "spki", format: "pem" });
+  const approver = crypto.generateKeyPairSync("ed25519"), native = crypto.generateKeyPairSync("ed25519");
+  const preparedReview = scope(serverCertificate, { registrationDigest: marker, prepareWorkflowSha: "1".repeat(40) });
+  const preparedFacts = JSON.parse(preparedReview.preparedBytes);
+  const expectedReplay = { workspaceId: fixture.expected.workspaceId, agentRowId: fixture.expected.agentRowId,
+    wireAgentId: fixture.expected.agentId, candidateArchiveSha256: marker };
+  const originalDrainage = { approvalBinding: { retentionSha256: marker }, readQuiesced() {} };
+  const approvalRecord = Buffer.from(JSON.stringify({
+    schema: "certops-acme-store-result-ingress-v1", apiOrigin: "https://10.64.0.6", phase: postSave,
+    faultMode: "committed-ack-loss", claimRoute: fixture.claimRoute, memberVmId,
+    preparationSha256: preparedFacts.preparationDigest, preparedBytesSha256: preparedReview.preparedSha256,
+    controllerTlsCertificateSha256: preparedFacts.controllerTlsCertificateSha256, expiresAt: preparedFacts.expiresAt,
+    replay: expectedReplay, claimFence: { databaseSha256: marker, actorUserId: 1 },
+    nativeDrainageSpkiSha256: hash(native.publicKey.export({ format: "der", type: "spki" })),
+    originalDrainage: originalDrainage.approvalBinding, acmeMemberAddress: "10.64.0.7", signingKeySpkiSha256,
+    stockConfigurationSha256: hash(stock), upstreamPort: backend.address().port,
+  }));
+  const approvalInput = {
+    approval: { receiptBase64: approvalRecord.toString("base64"),
+      signatureBase64: crypto.sign(null, approvalRecord, approver.privateKey).toString("base64") },
+    ...preparedReview, controllerCertificate: serverCertificate.cert, approvalPublicKey: pem(approver.publicKey),
+    nativePublicKey: pem(native.publicKey), originalDrainage, expectedReplay, phase: postSave,
+    faultMode: "committed-ack-loss", claimRoute: fixture.claimRoute,
+  };
+  const { approved, approvalSha256 } = readAcmeResultApproval(approvalInput);
+  assert.throws(() => readAcmeResultApproval({ ...approvalInput, faultMode: "pre-send" }), /original run/);
+  assert.throws(() => readAcmeResultApproval({ ...approvalInput, controllerCertificate: replacedCertificate.cert }));
+  assert.throws(() => readAcmeResultApproval({ ...approvalInput, nativePublicKey: approvalInput.approvalPublicKey }), /independent/);
+  const rendered = renderProofOnlyIngress(stock, { gatewayPort: 42001, upstreamPort: approved.upstreamPort,
+    approvalSha256, acmeMemberAddress: approved.acmeMemberAddress }).toString();
+  assert.deepEqual([...rendered.matchAll(/location = ([^ ]+) /g)].map(match => match[1]),
+    [claimPath, resultsPath, claimPath, resultsPath]);
+  assert.equal(rendered.match(/proxy_next_upstream off;/g).length, 2);
+  assert.equal(rendered.match(/\$remote_addr != 10\.64\.0\.7/g).length, 2);
+  assert.equal(rendered.match(/listen 10\.64\.0\.6:443/g).length, 1);
+  const managed = await startAcmeStoreIssuedEvidenceOutage({
+    ...optionsProtected, upstreamUrl: `https://10.64.0.6:${backend.address().port}`, faultMode: "committed-ack-loss",
+    ingress: { nginx: true, origin: "https://10.64.0.6", memberAddress: "10.64.0.7", approvalSha256: marker,
+      certificatePem: serverCertificate.cert, signingKeySpkiSha256, signal: scopeSignal },
+    async readIssuedCommit({ evidenceSha256, ...identity }) {
+      assert.equal(evidenceSha256, crypto.createHash("sha256").update(readbacks.at(-1).raw).digest("hex"));
+      return { ...identity, state: "issued", commitObservedAtUnixMs: Date.now() };
+    },
+  });
+  t.after(() => managed.close());
+  const local = (route, bytes, headers = {}) => new Promise((resolve, reject) => {
+    const req = http.request({ hostname: "127.0.0.1", port: managed.gatewayPort, path: route, method: "POST", agent: false,
+      headers: { host: "10.64.0.6", "content-length": bytes.length, ...headers } }, res => {
+      res.resume();
+      res.once("end", () => resolve(res.statusCode));
+    });
+    req.once("error", reject);
+    req.end(bytes);
+  });
+  const provenProxy = { "x-tokentimer-acme-ingress": marker };
+  assert.equal(managed.agentUrl, "https://10.64.0.6");
+  assert.equal(await local(claimPath, wire("claim", {})), 404);
+  assert.equal(await local(claimPath, wire("claim", {}), provenProxy), 409);
+  managed.expectClaim(fixture.expected);
+  assert.equal(await local(claimPath + "?alias=true", wire("claim", {}), provenProxy), 404);
+  assert.equal(await local("/api/v1/certops/agent/heartbeat", wire("heartbeat", {}), provenProxy), 404);
+  assert.equal(await local(claimPath, wire("claim", {}), { ...provenProxy, host: "wrong.test" }), 404);
+  assert.equal(await local(claimPath, wire("claim", {}), provenProxy), 200);
+  const issued = wire("evidence", JSON.parse(issuedFor(managed.readOriginalClaim())).body);
+  await assert.rejects(local(resultsPath, issued, provenProxy), { code: "ECONNRESET" });
+  assert.equal(managed.readFirstAcknowledgementLoss().claimId, managed.readOriginalClaim().claimId);
+  assert.equal(await local(resultsPath, issued, provenProxy), 503);
+  await managed.close();
+  assert.equal(managed.hasLiveResource(), false);
 });

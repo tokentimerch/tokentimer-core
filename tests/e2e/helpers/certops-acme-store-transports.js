@@ -50,7 +50,8 @@ async function openAcmeStoreTransports({ phase, dnsName, proxyTls, apiUpstream, 
     const active = results ? AbortSignal.any([signal, results.claimSignal]) : signal;
     active.throwIfAborted();
     const transports = Object.freeze({ ca, results, signal: active, fixture, close });
-    owned.set(transports, { phase, dnsName, fixture, protectedController: Boolean(ingress || openProtectedResults) });
+    owned.set(transports, { phase, dnsName, fixture, protectedController: Boolean(ingress || openProtectedResults),
+      controllerRole: Boolean(openProtectedResults) });
     return transports;
   } catch (error) {
     try { await close(); }
@@ -59,13 +60,14 @@ async function openAcmeStoreTransports({ phase, dnsName, proxyTls, apiUpstream, 
   }
 }
 
-function bindAcmeStorePhaseObservation({ transports, phase, fixture, isolation, preparedOrigin }) {
+function bindAcmeStorePhaseObservation({ transports, phase, fixture, isolation, preparedOrigin, requireControllerRole = false }) {
   const route = owned.get(transports);
   assert.ok(route && route.phase === phase && route.fixture === fixture,
     "The ACME observation must use the original staged phase transports");
   if (phase === "after-save-upload-lost") {
     assert.ok(route.protectedController && transports.results.agentUrl === preparedOrigin,
       "The issued-evidence outage has no route through the original prepared service origin");
+    assert.ok(!requireControllerRole || route.controllerRole, "Protected ACME restart needs the original controller role");
   }
   assert.ok(isolation?.signal instanceof AbortSignal && isolation.signal !== transports.signal &&
     typeof isolation.inspect === "function", "A live independent CA isolation provider is required");

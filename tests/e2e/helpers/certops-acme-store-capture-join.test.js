@@ -196,19 +196,30 @@ test("issued commit readback requires one independently persisted receipt for th
     fingerprintSha256: sha("leaf"), evidenceSha256: sha("wire") };
   const { evidenceSha256: _wireDigest, ...persisted } = identity;
   const signal = new AbortController().signal;
-  let rows = [{ matched: true }];
-  const read = openAcmeIssuedCommitReader({ async query(sql, values) {
-    assert.match(sql, /ev\.claim_id = \$4/);
-    assert.match(sql, /r\.resulting_state = 'issued'/);
+  const { storeCalibrationDatabaseSha256 } = require("../../../infra/certops-adcs/store-calibration-issuance-check.cjs");
+  const backend = { read_only: true, backend_database: "tokentimer", backend_address: "127.0.0.1",
+    backend_port: 5432, backend_started: "123456" };
+  let rows = [backend];
+  const read = openAcmeIssuedCommitReader({ async query({ text, values, query_timeout }) {
+    assert.match(text, /current_setting\('transaction_read_only'\)/);
+    assert.equal(query_timeout, 5000);
+    assert.match(text, /ev\.claim_id = \$4/);
+    assert.match(text, /r\.resulting_state = 'issued'/);
     assert.equal(values[3], identity.claimId);
     assert.equal(JSON.parse(values[10]).receiptId, identity.receiptId);
     return { rows };
-  } });
+  } }, storeCalibrationDatabaseSha256(backend));
   const { commitObservedAtUnixMs, ...proof } = await read(identity, signal);
   assert.deepEqual(proof, { ...persisted, state: "issued" });
   assert.ok(commitObservedAtUnixMs <= Date.now());
   rows = [];
   await assert.rejects(read(identity, signal), /independently committed/);
+  rows = [backend, backend];
+  await assert.rejects(read(identity, signal), /independently committed/);
+  rows = [{ ...backend, read_only: false }];
+  await assert.rejects(read(identity, signal), /must be read-only/);
+  rows = [{ ...backend, backend_started: "123457" }];
+  await assert.rejects(read(identity, signal), /backend changed/);
   await assert.rejects(read(identity, AbortSignal.abort(new Error("lease lost"))), /lease lost/);
 });
 
