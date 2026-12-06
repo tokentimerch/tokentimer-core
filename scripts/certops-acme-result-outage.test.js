@@ -303,7 +303,7 @@ function originalAcmeClaimFixture() {
     const nextClaim = crypto.randomUUID();
     return signClaim({ ...job, action: "continue-enrollment", jobId, claimId: nextClaim, attemptId: nextClaim });
   }
-  return { job, signed: signClaim(job), continuation, expected: { agentId, workspaceId, jobId, enrollmentId, requestSha256, signingKeyId,
+  return { job, signed: signClaim(job), continuation, expected: { agentId, agentRowId: snapshot.agentId, workspaceId, jobId, enrollmentId, requestSha256, signingKeyId,
     publicKeyPem: publicKey.export({ format: "pem", type: "spki" }) }, claimRoute: { dnsName, caDirectory } };
 }
 
@@ -340,7 +340,9 @@ function issuedFor(proof, containerName = proof.containerName) {
   const { jobId, claimId, enrollmentId, requestSha256 } = proof;
   const item = buildAcmeStoreReceiptEvidence({ receiptId: crypto.randomUUID(), enrollmentId, requestSha256,
     state: "issued", fingerprintSha256: "a".repeat(64), containerName }, claimId);
-  return Buffer.from(JSON.stringify({ messageType: "evidence", body: buildEvidenceBody({ jobId, claimId, evidenceItems: [item] }) }));
+  const body = buildEvidenceBody({ jobId, claimId, evidenceItems: [item] });
+  body.evidenceItems[0].evidenceId = item.evidenceId;
+  return Buffer.from(JSON.stringify({ messageType: "evidence", body }));
 }
 
 const resultsPath = "/api/v1/certops/agent/jobs/results";
@@ -523,4 +525,94 @@ test("controller TLS binds the original member and peer, and refuses redirects a
   assert.equal(await post(changed.agentUrl, claimPath, Buffer.from("{}")), 502);
   assert.equal(changed.claimSignal.aborted, true);
   assert.deepEqual(calls, [claimPath, "/api/v1/certops/agent/heartbeat"]);
+
+  const readbacks = [];
+  const backend = https.createServer(serverCertificate, async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const raw = Buffer.concat(chunks);
+    readbacks.push({ route: request.url, raw });
+    if (request.url === claimPath) response.writeHead(200).end(original);
+    else response.writeHead(200).end('{"ok":true,"evidenceCount":1}');
+  });
+  await new Promise(resolve => backend.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => backend.close(resolve)));
+  const reserve = http.createServer();
+  await new Promise(resolve => reserve.listen(0, "127.0.0.1", resolve));
+  const origin = `https://127.0.0.1:${reserve.address().port}`;
+  await new Promise(resolve => reserve.close(resolve));
+  const signingKeySpkiSha256 = crypto.createHash("sha256").update(crypto.createPublicKey(fixture.expected.publicKeyPem)
+    .export({ type: "spki", format: "der" })).digest("hex");
+  const ingress = { origin, memberAddress: "127.0.0.1", certificatePem: serverCertificate.cert,
+    privateKeyPem: serverCertificate.key, signingKeySpkiSha256, signal: scopeSignal };
+  const optionsProtected = { upstreamUrl: `https://127.0.0.1:${backend.address().port}`, upstreamTls,
+    ingress, phase: postSave, claimRoute: fixture.claimRoute };
+  const request = (route, bytes, headers = {}) => new Promise((resolve, reject) => {
+    const req = https.request(origin + route, { method: "POST", ca: serverCertificate.cert, agent: false,
+      checkServerIdentity: (_, peer) => require("node:tls").checkServerIdentity("127.0.0.1", peer),
+      headers: { "content-length": bytes.length, ...headers } }, res => {
+      res.resume();
+      res.once("end", () => resolve(res.statusCode));
+    });
+    req.once("error", reject);
+    req.end(bytes);
+  });
+  const wire = (messageType, body) => Buffer.from(JSON.stringify({
+    workspaceId: null, agentId: fixture.expected.agentId, messageType, body,
+  }));
+  await assert.rejects(startAcmeStoreIssuedEvidenceOutage({ ...optionsProtected, faultMode: "committed-ack-loss" }),
+    /independent ACME commit reader/);
+  await assert.rejects(startAcmeStoreIssuedEvidenceOutage({ ...optionsProtected,
+    ingress: { ...ingress, certificatePem: replacedCertificate.cert } }), /ingress TLS certificate changed/);
+  for (const faultMode of ["pre-send", "committed-ack-loss", "unproved-commit"]) {
+    readbacks.length = 0;
+    let commitReads = 0;
+    const protectedGateway = await startAcmeStoreIssuedEvidenceOutage({ ...optionsProtected,
+      faultMode: faultMode === "pre-send" ? "pre-send" : "committed-ack-loss",
+      ...(faultMode !== "pre-send" && { async readIssuedCommit(attempt, signal) {
+        commitReads++;
+        signal.throwIfAborted();
+        assert.equal(attempt.evidenceSha256, crypto.createHash("sha256").update(readbacks[1].raw).digest("hex"));
+        assert.equal(attempt.agentRowId, fixture.expected.agentRowId);
+        const { evidenceSha256: _wireDigest, ...identity } = attempt;
+        return { ...identity, ...(faultMode === "unproved-commit" && { claimId: crypto.randomUUID() }),
+          state: "issued", commitObservedAtUnixMs: Date.now() };
+      } }),
+    });
+    try {
+      assert.equal(protectedGateway.agentUrl, origin);
+      assert.equal(await request(claimPath, wire("claim", {}), { host: "foreign.test" }), 404);
+      assert.throws(() => protectedGateway.expectClaim({ ...fixture.expected, publicKeyPem: crypto.generateKeyPairSync("ed25519")
+        .publicKey.export({ type: "spki", format: "pem" }) }), /job signing key changed/);
+      assert.equal(await request(claimPath, wire("claim", {})), 409, "No claim may reach the backend before selection");
+      protectedGateway.expectClaim(fixture.expected);
+      assert.equal(await request(claimPath, wire("claim", { maxJobs: 2 })), 409);
+      assert.equal(await request(claimPath, wire("claim", { maxJobs: 1 })), 200);
+      const proof = protectedGateway.readOriginalClaim();
+      assert.equal(await request(resultsPath, wire("result", { jobId: proof.jobId, claimId: proof.claimId })), 503);
+      const issued = wire("evidence", JSON.parse(issuedFor(proof)).body);
+      if (faultMode === "pre-send") {
+        assert.equal(await request(resultsPath, issued), 503);
+        assert.equal(readbacks.length, 1);
+        assert.equal(commitReads, 0);
+        assert.equal(protectedGateway.readFirstIssuedRefusal().claimId, proof.claimId);
+        assert.throws(() => protectedGateway.readFirstAcknowledgementLoss(), /unavailable/);
+      } else {
+        await assert.rejects(request(resultsPath, issued), { code: "ECONNRESET" });
+        assert.deepEqual(readbacks[1], { route: resultsPath, raw: issued });
+        assert.equal(commitReads, 1);
+        if (faultMode === "unproved-commit") {
+          assert.equal(protectedGateway.claimSignal.aborted, true);
+          assert.throws(() => protectedGateway.restoreDelivery(), /not proved/);
+        } else {
+          const loss = protectedGateway.readFirstAcknowledgementLoss();
+          assert.equal(loss.claimId, proof.claimId);
+          assert.ok(loss.acknowledgementLostAtUnixMs >= loss.commitObservedAtUnixMs);
+          assert.throws(() => protectedGateway.readFirstIssuedRefusal(), /unavailable/);
+          assert.equal(await request(resultsPath, issued), 503);
+          assert.equal(readbacks.length, 2, "Retries must stay parked until restoration");
+        }
+      }
+    } finally { await protectedGateway.close(); }
+  }
 });

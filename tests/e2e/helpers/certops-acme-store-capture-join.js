@@ -165,7 +165,8 @@ async function observeAcmeHeldStoreCheckpoint({ acmeBinding, installed, jobId, a
   assert.deepEqual(read(), journal, "The original durable ACME checkpoint changed during Store inspection");
   held();
   return {
-    journal: { jobId, requestSha256, state: journal.state, ...(journal.certificatePem && { certificatePem: journal.certificatePem }) },
+    journal: { jobId, requestSha256, state: journal.state, containerName: journal.containerName,
+      csrSpkiSha256: journal.csrSpkiSha256, ...(journal.certificatePem && { certificatePem: journal.certificatePem }) },
     store,
   };
 }
@@ -183,8 +184,10 @@ function verifyAcmeFaultBoundary({ acmeBinding, drained, phase, dnsName, order, 
   assert.equal(drained.expiresUnixMs, binding.expiresUnixMs);
   assert.match(drained.interruptionFileTime, FILETIME);
   const interrupted = Number(BigInt("0x" + drained.interruptionFileTime) / 10000n - epoch);
-  assert.ok(Number.isSafeInteger(transport.refusedAtUnixMs) && binding.createdUnixMs <= transport.refusedAtUnixMs &&
-    transport.refusedAtUnixMs <= interrupted && interrupted < binding.expiresUnixMs,
+  const committed = phase === "after-save-upload-lost" && transport.faultMode === "committed-ack-loss";
+  const faultAt = committed ? transport.acknowledgementLostAtUnixMs : transport.refusedAtUnixMs;
+  assert.ok(Number.isSafeInteger(faultAt) && binding.createdUnixMs <= faultAt &&
+    faultAt <= interrupted && interrupted < binding.expiresUnixMs,
   "Original refusal must be observed in this lease before its native interruption");
   assert.equal(order.dnsName, dnsName);
   assert.equal(order.coverageComplete, true);
@@ -207,6 +210,7 @@ function verifyAcmeFaultBoundary({ acmeBinding, drained, phase, dnsName, order, 
     assert.ok(Number.isSafeInteger(transport.refusedIssuedCertificate) && transport.refusedIssuedCertificate > 0);
     assert.equal(transport.deliveredIssuedCertificate, 0);
   } else {
+    assert.ok([undefined, "pre-send", "committed-ack-loss"].includes(transport.faultMode));
     assert.equal(transport.deliveryRestored, false);
     assert.equal(originalClaim.jobId, expectedJobId);
     assert.equal(originalClaim.requestSha256, expectedRequestSha256);
@@ -217,9 +221,23 @@ function verifyAcmeFaultBoundary({ acmeBinding, drained, phase, dnsName, order, 
     const certificate = new X509Certificate(journal.certificatePem);
     assert.equal(sha(certificate.raw), order.fingerprintSha256, "Durable ACME leaf differs from original Pebble issuance");
     assert.equal(transport.fingerprintSha256, order.fingerprintSha256);
-    assert.match(transport.evidenceSha256, HASH, "The original rejected evidence bytes are required");
-    assert.ok(Number.isSafeInteger(transport.refusedEvidence) && transport.refusedEvidence > 0);
-    assert.equal(transport.forwardedEvidence, 0);
+    assert.match(transport.evidenceSha256, HASH, "The original interrupted evidence digest is required");
+    if (committed) {
+      assert.equal(transport.refusedEvidence, 0);
+      assert.equal(transport.refusedAtUnixMs, undefined);
+      assert.equal(transport.enrollmentId, originalClaim.enrollmentId);
+      assert.equal(transport.requestSha256, expectedRequestSha256);
+      assert.equal(transport.containerName, originalClaim.containerName);
+      assert.match(transport.receiptId, UUID);
+      assert.match(transport.clientEvidenceId, HASH);
+      assert.ok(Number.isSafeInteger(transport.commitObservedAtUnixMs) && binding.createdUnixMs <= transport.commitObservedAtUnixMs &&
+        transport.commitObservedAtUnixMs <= faultAt, "ACME acceptance must be committed before the owned ACK cut");
+    } else {
+      assert.equal(transport.commitObservedAtUnixMs, undefined);
+      assert.equal(transport.acknowledgementLostAtUnixMs, undefined);
+      assert.ok(Number.isSafeInteger(transport.refusedEvidence) && transport.refusedEvidence > 0);
+    }
+    assert.equal(transport.forwardedEvidence, committed ? 1 : 0);
     assert.equal(transport.mismatchedResults, 0);
   }
 }

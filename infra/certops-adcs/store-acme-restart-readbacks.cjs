@@ -1,0 +1,128 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { createHash, X509Certificate } = require("node:crypto");
+const { beforeAbort } = require("./store-collector-checkpoint-relay.cjs");
+const { checkAcmeCapturedCounts, readAdmittedLifetimes } =
+  require("../../tests/e2e/helpers/certops-acme-store-capture-join");
+const { validateCounter } = require("../../tests/e2e/helpers/certops-acme-store-native-qualification");
+const { validateNativeCngEvidence } = require("../../tests/e2e/helpers/certops-adcs-store-native-cng");
+
+const HASH = /^[a-f0-9]{64}$/;
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+
+// Use an independent, read-only Postgres pool on the original controller.
+function openAcmeIssuedCommitReader(pool) {
+  assert.equal(typeof pool?.query, "function");
+  return async ({ evidenceSha256: _wireDigest, ...identity }, signal) => {
+    const { workspaceId, agentRowId, jobId, claimId, enrollmentId, receiptId, requestSha256, containerName,
+      clientEvidenceId, fingerprintSha256 } = identity;
+    for (const value of [workspaceId, agentRowId, jobId, claimId, enrollmentId, receiptId]) assert.match(value, UUID);
+    for (const value of [requestSha256, clientEvidenceId, fingerprintSha256, _wireDigest]) assert.match(value, HASH);
+    assert.match(containerName, /^tokentimer-enr-[a-f0-9-]{36}$/);
+    const metadata = { step: "acme-store-receipt", state: "issued", enrollmentId, receiptId,
+      requestSha256, containerName, fingerprintSha256, evidenceId: clientEvidenceId };
+    const { rows } = await beforeAbort(signal, () => pool.query(`
+      SELECT true AS matched
+        FROM certops_acme_store_enrollments e
+        JOIN certops_acme_store_receipts r ON (r.workspace_id, r.enrollment_id) = (e.workspace_id, e.id)
+        JOIN certificate_evidence ev ON (ev.workspace_id, ev.job_id) = (e.workspace_id, e.current_job_id)
+       WHERE e.workspace_id = $1 AND e.agent_id = $2 AND e.original_job_id = $3 AND e.current_job_id = $3
+         AND ev.claim_id = $4 AND e.id = $5 AND r.receipt_id = $6 AND e.request_sha256 = $7
+         AND e.container_name = $8 AND ev.client_evidence_id = $9 AND e.fingerprint_sha256 = $10
+         AND ev.created_by_agent_id = e.agent_id AND ev.evidence_type = 'validation.passed'
+         AND e.state = 'issued' AND r.resulting_state = 'issued' AND ev.metadata @> $11::jsonb
+       LIMIT 2`, [workspaceId, agentRowId, jobId, claimId, enrollmentId, receiptId,
+      requestSha256, containerName, clientEvidenceId, fingerprintSha256, JSON.stringify(metadata)]));
+    assert.deepEqual(rows, [{ matched: true }], "One independently committed ACME issued receipt is required");
+    signal.throwIfAborted();
+    return { ...identity, state: "issued", commitObservedAtUnixMs: Date.now() };
+  };
+}
+
+function checkAcmeRestartedCheckpoint({ phase, original, drained, selected, ca, held, controller, acmeBinding }) {
+  const { expectedJobId, expectedRequestSha256, journal: initial } = original;
+  const { journal, store } = held;
+  assert.equal(journal.jobId, expectedJobId);
+  assert.equal(journal.requestSha256, expectedRequestSha256);
+  assert.match(initial.csrSpkiSha256, HASH);
+  assert.equal(journal.csrSpkiSha256, initial.csrSpkiSha256);
+  assert.match(initial.containerName, /^tokentimer-enr-[a-f0-9-]{36}$/);
+  assert.equal(journal.containerName, initial.containerName);
+  assert.equal(store.fingerprintSha256, ca.fingerprintSha256);
+  const installed = phase === "after-save-upload-lost";
+  assert.equal(journal.state, installed ? "installed" : "submitting");
+  assert.equal(store.status, installed ? "complete" : "absent");
+  if (installed) {
+    const leaf = new X509Certificate(journal.certificatePem);
+    assert.equal(sha(leaf.raw), ca.fingerprintSha256);
+    assert.equal(sha(leaf.publicKey.export({ type: "spki", format: "der" })), initial.csrSpkiSha256);
+  } else assert.equal(journal.certificatePem, undefined);
+  assert.deepEqual(controller, { memberVmId: acmeBinding.memberVmId, captureId: drained.captureId,
+    originalJobId: expectedJobId, jobId: selected.jobId, claimId: selected.claimId, enrollmentId: selected.enrollmentId,
+    requestSha256: expectedRequestSha256, containerName: initial.containerName, state: installed ? "installed" : "uncertain",
+    provisioningRegistrations: 1, promotions: installed ? 1 : 0, fingerprintSha256: installed ? ca.fingerprintSha256 : null,
+    serviceVerified: false }, "Independent controller recovery readback differs");
+}
+
+function verifyAcmeRestartRoles(recovery, signal, needsIndependentClaim = false) {
+  assert.ok(recovery?.capture?.signal instanceof AbortSignal && recovery.capture.signal !== signal,
+    "A continuous independent native ACME capture is required");
+  assert.equal(typeof recovery.capture.read, "function");
+  for (const key of ["selectContinuation", "readHeldCheckpoint", "readController", "quiesceAndReadFinalCapture",
+    ...(needsIndependentClaim ? ["readContinuationClaim"] : [])])
+    assert.equal(typeof recovery[key], "function", "Missing protected ACME recovery role: " + key);
+  return AbortSignal.any([signal, recovery.capture.signal]);
+}
+
+async function readAcmeRestart({ recovery, signal, readInstalled, scm, service, binding, acmeBinding, observer,
+  results, phase, original, originalInstalled, drained, before, atFault }) {
+  const read = action => beforeAbort(signal, action);
+  const context = Object.freeze({ binding, service, signal });
+  validateCounter(before, atFault, atFault);
+  assert.equal(atFault.captureId, drained.captureId);
+  assert.equal(validateNativeCngEvidence(atFault, validateNativeCngEvidence(before)).candidateSha256, acmeBinding.archiveSha256);
+  const stopped = await read(() => scm.readService(context));
+  assert.deepEqual(stopped, { ...service, state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null });
+  const selection = await read(() => recovery.selectContinuation({ ...context, drainage: drained,
+    originalJobId: original.expectedJobId, requestSha256: original.expectedRequestSha256 }));
+  assert.match(selection?.jobId, UUID);
+  assert.notEqual(selection.jobId, original.expectedJobId, "Recovery must use a fresh continuation");
+  if (results) {
+    results.expectContinuation({ jobId: selection.jobId });
+    results.restoreDelivery();
+  }
+  await read(() => scm.enableAndStart(context));
+  const recovered = await read(readInstalled);
+  const { host } = readAdmittedLifetimes(recovered, acmeBinding);
+  assert.ok(BigInt("0x" + host.createdFileTime) > BigInt("0x" + drained.latestExitFileTime),
+    "Recovery must use a new service lifetime after original drainage");
+  const running = await read(() => scm.readService(context));
+  assert.deepEqual(running, { ...service, state: "Running", startType: "Manual", pid: host.pid, createdFileTime: host.createdFileTime });
+  const held = await read(() => recovery.readHeldCheckpoint({ ...context, selection, recovered }));
+  const selected = results ? results.readContinuationClaim() :
+    await read(() => recovery.readContinuationClaim({ ...context, selection }));
+  assert.equal(selected?.jobId, selection.jobId);
+  assert.equal(selected.originalJobId, original.expectedJobId);
+  assert.equal(selected.requestSha256, original.expectedRequestSha256);
+  assert.equal(selected.containerName, original.journal.containerName);
+  assert.match(selected.claimId, UUID);
+  assert.match(selected.enrollmentId, UUID);
+  if (original.originalClaim) {
+    assert.notEqual(selected.claimId, original.originalClaim.claimId);
+    assert.equal(selected.enrollmentId, original.originalClaim.enrollmentId);
+  }
+  const ca = await observer.checkAfterRestart(signal);
+  const controller = await read(() => recovery.readController({ ...context, selected, drainage: drained }));
+  checkAcmeRestartedCheckpoint({ phase, original, drained, selected, ca, held, controller, acmeBinding });
+  const after = await read(() => recovery.quiesceAndReadFinalCapture({ ...context, recovered }));
+  assert.deepEqual(await read(() => scm.readService(context)), stopped, "Restarted service is not quiescent");
+  checkAcmeCapturedCounts({ acmeBinding, original: originalInstalled, recovered, before, atFault, after, drained });
+  assert.equal(after.accepts - atFault.accepts, phase === "after-save-upload-lost" ? 1 : 0);
+  await observer.checkAfterRestart(signal);
+  signal.throwIfAborted();
+  return { jobId: selected.jobId, claimId: selected.claimId, state: controller.state, captureId: drained.captureId };
+}
+
+module.exports = { openAcmeIssuedCommitReader, checkAcmeRestartedCheckpoint, verifyAcmeRestartRoles, readAcmeRestart };

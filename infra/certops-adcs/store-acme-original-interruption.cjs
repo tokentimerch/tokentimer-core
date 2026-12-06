@@ -12,6 +12,7 @@ const { bindOriginalStoreReadback, prepareOriginalStoreDrainage } =
 const { readAdmittedLifetimes, verifyAcmeOriginalCutDrainage, verifyAcmeFaultBoundary } =
   require("../../tests/e2e/helpers/certops-acme-store-capture-join");
 const { PHASES } = require("../../tests/e2e/helpers/certops-acme-store-native-qualification");
+const { readAcmeRestart, verifyAcmeRestartRoles } = require("./store-acme-restart-readbacks.cjs");
 
 const HASH = /^[a-f0-9]{64}$/;
 const FILETIME = /^[0-7][a-f0-9]{15}$/;
@@ -24,7 +25,7 @@ const filetime = value => {
 };
 
 function verifyAcmeInterruptionAdmission({ review, reviewerPublicKey, reviewerSpkiSha256, acmeBinding,
-  processBinding, etwPublicKey, drainagePublicKey, sourceLifetimeId, phase, now = Date.now() }) {
+  processBinding, etwPublicKey, drainagePublicKey, sourceLifetimeId, phase, faultMode, now = Date.now() }) {
   assert.match(reviewerSpkiSha256, HASH);
   assert.equal(spki(reviewerPublicKey), reviewerSpkiSha256);
   const etwSpkiSha256 = spki(etwPublicKey);
@@ -36,10 +37,12 @@ function verifyAcmeInterruptionAdmission({ review, reviewerPublicKey, reviewerSp
   }
   assert.ok(acmeBinding.createdUnixMs <= now && now < acmeBinding.expiresUnixMs);
   assert.ok(PHASES.includes(phase));
+  assert.ok(faultMode === undefined || (phase === "after-save-upload-lost" && ["pre-send", "committed-ack-loss"].includes(faultMode)));
   assert.match(sourceLifetimeId, ID);
   assert.deepEqual(readSignedReview({ ...review, publicKey: reviewerPublicKey }), {
     scope: "certops-acme-store-original-interruption-v1",
-    acmeBinding, processBinding, phase, source: "security", sourceLifetimeId, etwSpkiSha256, drainageSpkiSha256,
+    acmeBinding, processBinding, phase, ...(faultMode && { faultMode }),
+    source: "security", sourceLifetimeId, etwSpkiSha256, drainageSpkiSha256,
   }, "The exact ACME interruption and custody roles must be separately admitted");
   return { etwSpkiSha256, drainageSpkiSha256 };
 }
@@ -47,7 +50,7 @@ function verifyAcmeInterruptionAdmission({ review, reviewerPublicKey, reviewerSp
 // The original reader loss drives shutdown. The lease/ETW signal remains live
 // after that loss so the original process handles and cut can still be read.
 function createAcmeOriginalInterruption({ retentionAdmission, processBinding, review, reviewerPublicKey,
-  reviewerSpkiSha256, etwPublicKey, phase, scm, service, media, etwActor, securityReader, retention, signal }) {
+  reviewerSpkiSha256, etwPublicKey, phase, faultMode, scm, service, media, etwActor, securityReader, retention, signal }) {
   assert.ok(process.platform === "win32" && process.arch === "x64" &&
     process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST === "1", "Original disposable Windows member required");
   signal.throwIfAborted();
@@ -56,7 +59,7 @@ function createAcmeOriginalInterruption({ retentionAdmission, processBinding, re
   const { processTrace } = etwActor;
   const sourceLifetimeId = securityReader.lifetimeId;
   const pins = verifyAcmeInterruptionAdmission({ review, reviewerPublicKey, reviewerSpkiSha256,
-    acmeBinding, processBinding, etwPublicKey, drainagePublicKey, sourceLifetimeId, phase });
+    acmeBinding, processBinding, etwPublicKey, drainagePublicKey, sourceLifetimeId, phase, faultMode });
   assert.ok(readReviewKey(drainagePublicKey).equals(retention.native.publicKey),
     "Original ACME drainage custody must use the admitted controller key");
   assert.ok(securityReader.signal instanceof AbortSignal && securityReader.signal !== signal &&
@@ -113,6 +116,8 @@ function createAcmeOriginalInterruption({ retentionAdmission, processBinding, re
       attempted = true;
       const context = { binding: processBinding, service: expectedService, signal: lease };
       const { host, worker, installed } = pair;
+      if (faultMode) assert.equal(transport.faultMode, faultMode, "Observed ACME fault differs from its signed admission");
+      else assert.notEqual(transport.faultMode, "committed-ack-loss", "Committed loss requires explicit signed admission");
       const originalHost = { pid: host.pid, createdFileTime: host.createdFileTime };
       // Validate the refusal and held checkpoint before touching the reader.
       const { journal, store } = await beforeAbort(live, () => readHeldCheckpoint(live));
@@ -207,7 +212,7 @@ function createAcmeOriginalInterruption({ retentionAdmission, processBinding, re
 
 // One phase per admission. The member runner owns the action, isolation and
 // cleanup. The stage and the original transports provide the readbacks.
-async function runStagedAcmeInterruptionPilot({ openOriginalPhase, ...staging }) {
+async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestart = false, ...staging }) {
   const { withAcmeStagedMemberPebble } = require("./store-acme-staged-pebble.cjs");
   const { bindAcmeStorePhaseObservation } = require("../../tests/e2e/helpers/certops-acme-store-transports");
   assert.equal(typeof openOriginalPhase, "function");
@@ -218,6 +223,9 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, ...staging })
     const service = Object.freeze({ ...phase.roles.service });
     const binding = normalizeBinding(phase.roles.processBinding);
     const { preparedOrigin, root, config } = phase.installed;
+    if (requireRestart) assert.equal(preparedOrigin, "https://10.64.0.6", "Exact private prepared ACME service origin required");
+    if (requireRestart && phase.roles.phase === "after-save-upload-lost")
+      assert.ok(["pre-send", "committed-ack-loss"].includes(phase.roles.faultMode), "Explicit signed ACME issued fault mode required");
     verifyPreparedAcmeStoreCommand(service.command, root, preparedOrigin);
     assert.ok(path.isAbsolute(config), "Original state path required");
     assert.notEqual(phase.isolation?.signal, signal, "Original CA isolation needs a separate loss signal");
@@ -225,25 +233,75 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, ...staging })
     assert.equal(typeof phase.readRefusal, "function", "Original ACME action and held checkpoint provider required");
     const observer = bindAcmeStorePhaseObservation({ transports: phase.transports, phase: phase.roles.phase,
       fixture: pebble, isolation: phase.isolation, preparedOrigin });
-    const active = AbortSignal.any([signal, observer.signal]);
+    const observationSignal = AbortSignal.any([signal, observer.signal]);
+    const recovery = requireRestart ? phase.recovery : null;
+    const active = requireRestart ? verifyAcmeRestartRoles(recovery, observationSignal, !phase.transports.results) : observationSignal;
+    const installed = () => readInstalled({ root, config, prepared: { preparedOrigin, observationRunId: binding.observationRunId } });
+    let originalInstalled, original;
+    const { binding: acmeBinding } = verifyAcmeRetentionAdmission(staging.admission);
+    if (phase.roles.phase === "after-save-upload-lost") {
+      assert.deepEqual(phase.transports.results.preparedIdentity, {
+        origin: preparedOrigin, memberVmId: acmeBinding.memberVmId, preparationSha256: acmeBinding.preparationSha256,
+        controllerTlsCertificateSha256: staging.admission.preflight.prepared.controllerTlsCertificateSha256,
+        expiresUnixMs: acmeBinding.expiresUnixMs,
+      }, "The protected ACME result ingress differs from the admitted preparation");
+      assert.equal(phase.transports.results.faultMode, phase.roles.faultMode ?? "pre-send");
+    }
     const interruption = createAcmeOriginalInterruption({ ...phase.roles, processBinding: binding, service,
       retentionAdmission: staging.admission, retention, signal: active });
     await beforeAbort(active, () => observer.start(active));
+    const before = recovery && structuredClone(await beforeAbort(active, () => recovery.capture.read(active)));
+    if (recovery) {
+      assert.equal(before.captureId, binding.captureId);
+      assert.equal(before.coverageComplete, true);
+      for (const field of ["orders", "keygens", "accepts"]) assert.equal(before[field], 0, "The ACME capture baseline must be empty");
+    }
     const drainage = await interruption.run({
       async startOriginalService(attempt) {
         await scm.enableAndStart({ binding, service, signal: attempt });
         attempt.throwIfAborted();
-        return readInstalled({ root, config, prepared: { preparedOrigin, observationRunId: binding.observationRunId } });
+        originalInstalled = installed();
+        return originalInstalled;
       },
       async readRefusal(attempt) {
         const { expectedJobId, expectedRequestSha256, readHeldCheckpoint } = await phase.readRefusal(attempt);
-        return { expectedJobId, expectedRequestSha256, readHeldCheckpoint, ...await observer.readRefusal(attempt) };
+        const observed = await observer.readRefusal(attempt);
+        return { expectedJobId, expectedRequestSha256, ...observed, async readHeldCheckpoint(heldSignal) {
+          const held = await readHeldCheckpoint(heldSignal);
+          original = structuredClone({ expectedJobId, expectedRequestSha256, ...observed, ...held });
+          return held;
+        } };
       },
     });
     await beforeAbort(active, () => observer.checkAfterCut(active));
+    let restart;
+    if (recovery) {
+      const atFault = structuredClone(await beforeAbort(active, () => recovery.capture.read(active)));
+      try {
+        restart = await readAcmeRestart({ recovery, signal: active, readInstalled: installed, scm, service, binding, acmeBinding,
+          observer, results: phase.transports.results, phase: phase.roles.phase, original, originalInstalled, drained: drainage,
+          before, atFault });
+      } catch (failure) {
+        const cleanup = AbortSignal.timeout(30000);
+        try {
+          await beforeAbort(cleanup, () => scm.restoreAfterFailure({ binding, service, signal: cleanup }));
+          const stopped = await beforeAbort(cleanup, () => scm.readService({ binding, service, signal: cleanup }));
+          assert.deepEqual(stopped, { ...service, state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null });
+        } catch (restoreFailure) {
+          throw new AggregateError([failure, restoreFailure], "ACME restart failed and service cleanup is unproven");
+        }
+        throw failure;
+      }
+    }
     active.throwIfAborted();
-    return { scope: "acme-store-original-interruption-pilot", drainage, qualificationPassed: false };
+    return { scope: recovery ? "acme-store-protected-readiness" : "acme-store-original-interruption-pilot",
+      drainage, ...(restart && { restart }), qualificationPassed: false };
   });
 }
 
-module.exports = { createAcmeOriginalInterruption, runStagedAcmeInterruptionPilot, verifyAcmeInterruptionAdmission };
+function runStagedAcmeProtectedReadiness(staging) {
+  return runStagedAcmeInterruptionPilot({ ...staging, requireRestart: true });
+}
+
+module.exports = { createAcmeOriginalInterruption, runStagedAcmeInterruptionPilot, runStagedAcmeProtectedReadiness,
+  verifyAcmeInterruptionAdmission };

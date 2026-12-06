@@ -10,6 +10,8 @@ const { verifyAcmeOriginalCutDrainage, checkAcmeCapturedCounts, verifyAcmeFaultB
   require("./certops-acme-store-capture-join");
 const { qualifyCrashRecovery } = require("./certops-acme-store-native-qualification");
 const { verifyAcmeInterruptionAdmission } = require("../../../infra/certops-adcs/store-acme-original-interruption.cjs");
+const { openAcmeIssuedCommitReader, readAcmeRestart, verifyAcmeRestartRoles } =
+  require("../../../infra/certops-adcs/store-acme-restart-readbacks.cjs");
 
 const sha = value => createHash("sha256").update(value).digest("hex");
 const vm = "11111111-1111-4111-8111-111111111111";
@@ -173,8 +175,82 @@ test("the two fault boundaries distinguish refused delivery from durable-leaf ev
   assert.doesNotThrow(() => verifyAcmeFaultBoundary(after));
   assert.throws(() => verifyAcmeFaultBoundary({ ...before, journal: after.journal }));
   assert.throws(() => verifyAcmeFaultBoundary({ ...after, store: { ...after.store, status: "complete" } }), /be absent before acceptance/);
-  assert.throws(() => verifyAcmeFaultBoundary({ ...after, transport: { ...after.transport, evidenceSha256: undefined } }), /original rejected evidence bytes/);
+  assert.throws(() => verifyAcmeFaultBoundary({ ...after, transport: { ...after.transport, evidenceSha256: undefined } }), /interrupted evidence digest/);
   assert.throws(() => verifyAcmeFaultBoundary({ ...after, transport: { ...after.transport, claimId: vm } }));
   assert.throws(() => verifyAcmeFaultBoundary({ ...after, transport: { ...after.transport, refusedAtUnixMs: now + 1001 } }),
     /before its native interruption/);
+  const containerName = "tokentimer-enr-" + vm;
+  const committed = { ...after, originalClaim: { ...after.originalClaim, enrollmentId: caVm, containerName },
+    transport: { ...after.transport, faultMode: "committed-ack-loss", refusedAtUnixMs: undefined, refusedEvidence: 0,
+      forwardedEvidence: 1, enrollmentId: caVm, requestSha256: expectedRequestSha256, containerName, receiptId: vm,
+      clientEvidenceId: sha("client evidence"), acknowledgementLostAtUnixMs: now + 100, commitObservedAtUnixMs: now } };
+  assert.doesNotThrow(() => verifyAcmeFaultBoundary(committed));
+  assert.throws(() => verifyAcmeFaultBoundary({ ...committed,
+    transport: { ...committed.transport, commitObservedAtUnixMs: now + 101 } }), /before the owned ACK cut/);
+  assert.throws(() => verifyAcmeFaultBoundary({ ...committed, transport: { ...committed.transport, forwardedEvidence: 0 } }));
+});
+
+test("issued commit readback requires one independently persisted receipt for the exact claim", async () => {
+  const identity = { workspaceId: vm, agentRowId: caVm, jobId: vm, claimId: caVm, enrollmentId: vm, receiptId: caVm,
+    requestSha256: sha("request"), containerName: "tokentimer-enr-" + vm, clientEvidenceId: sha("client"),
+    fingerprintSha256: sha("leaf"), evidenceSha256: sha("wire") };
+  const { evidenceSha256: _wireDigest, ...persisted } = identity;
+  const signal = new AbortController().signal;
+  let rows = [{ matched: true }];
+  const read = openAcmeIssuedCommitReader({ async query(sql, values) {
+    assert.match(sql, /ev\.claim_id = \$4/);
+    assert.match(sql, /r\.resulting_state = 'issued'/);
+    assert.equal(values[3], identity.claimId);
+    assert.equal(JSON.parse(values[10]).receiptId, identity.receiptId);
+    return { rows };
+  } });
+  const { commitObservedAtUnixMs, ...proof } = await read(identity, signal);
+  assert.deepEqual(proof, { ...persisted, state: "issued" });
+  assert.ok(commitObservedAtUnixMs <= Date.now());
+  rows = [];
+  await assert.rejects(read(identity, signal), /independently committed/);
+  await assert.rejects(read(identity, AbortSignal.abort(new Error("lease lost"))), /lease lost/);
+});
+
+test("protected restart joins a fresh SCM lifetime to the held Store, controller, CA and cumulative capture", async () => {
+  const signal = new AbortController().signal;
+  const phase = "after-save-upload-lost";
+  const publicLeaf = fs.readFileSync(path.join(__dirname, "../../../packages/agent/src/verify/fixtures/leaf.crt.pem"), "utf8");
+  const leaf = new X509Certificate(publicLeaf);
+  const fingerprintSha256 = sha(leaf.raw);
+  const journal = { jobId: vm, requestSha256: sha("frozen"), state: "issued", containerName: "tokentimer-enr-" + vm,
+    csrSpkiSha256: sha(leaf.publicKey.export({ type: "spki", format: "der" })), certificatePem: publicLeaf };
+  const selected = { jobId: caVm, claimId: caVm, originalJobId: vm, enrollmentId: vm,
+    requestSha256: journal.requestSha256, containerName: journal.containerName };
+  const service = { command: "prepared" };
+  const stopped = { ...service, state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null };
+  const restartedHost = recovered.service.hostLifetime;
+  let current = stopped, selectedClaim = false, restored = false, finish;
+  const scm = { async readService() { return current; }, async enableAndStart() {
+    assert.equal(restored, true);
+    current = { ...service, state: "Running", startType: "Manual", pid: restartedHost.pid, createdFileTime: restartedHost.createdFileTime };
+  } };
+  const results = { expectContinuation({ jobId }) { assert.equal(jobId, selected.jobId); selectedClaim = true; },
+    restoreDelivery() { assert.equal(selectedClaim, true); restored = true; }, readContinuationClaim: () => selected };
+  const capture = { signal: new AbortController().signal, async read() { throw new Error("unexpected"); } };
+  const recovery = { capture, async selectContinuation() { return { jobId: selected.jobId }; },
+    async readHeldCheckpoint() { return { journal: { ...journal, state: "installed" },
+      store: { fingerprintSha256, status: "complete" } }; },
+    async readController() { return { memberVmId: vm, captureId, originalJobId: vm, jobId: selected.jobId,
+      claimId: selected.claimId, enrollmentId: selected.enrollmentId, requestSha256: journal.requestSha256,
+      containerName: journal.containerName, state: "installed", provisioningRegistrations: 1, promotions: 1,
+      fingerprintSha256, serviceVerified: false }; },
+    async quiesceAndReadFinalCapture() { current = stopped; finish = true; return checkpoint(1, 1, 1); } };
+  const observer = { async checkAfterRestart() { return { fingerprintSha256 }; } };
+  const drained = { captureId, memberVmId: vm, archiveSha256: CANDIDATE_SHA256,
+    expiresUnixMs: acmeBinding.expiresUnixMs, latestExitFileTime: "01dc000000000004" };
+  const input = { recovery, signal: verifyAcmeRestartRoles(recovery, signal), readInstalled: () => recovered, scm,
+    service, binding: processBinding, acmeBinding, observer, results, phase, originalInstalled: original,
+    original: { expectedJobId: vm, expectedRequestSha256: journal.requestSha256, journal,
+      originalClaim: { claimId: vm, enrollmentId: vm } },
+    before: checkpoint(0, 0, 0), atFault: checkpoint(1, 1, 0), drained };
+  assert.deepEqual(await readAcmeRestart(input), { jobId: caVm, claimId: caVm, state: "installed", captureId });
+  assert.equal(finish, true);
+  await assert.rejects(readAcmeRestart({ ...input, readInstalled: () => original }), /new service lifetime/);
+  assert.throws(() => verifyAcmeRestartRoles({ ...recovery, readController: undefined }, signal), /readController/);
 });

@@ -8,7 +8,7 @@
 // without side effects; its start hook owns resource creation. Both the CA
 // observation and native capture expose stop hooks with drainage receipts.
 const assert = require("node:assert/strict");
-const { createHash, randomBytes } = require("node:crypto");
+const { createHash, createPublicKey, randomBytes } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { startResultOutageGateway } = require("./certops-acme-result-outage");
@@ -23,8 +23,17 @@ const CONTAINER = /^tokentimer-enr-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const PHASES = ["after-finalization-before-save", "after-save-upload-lost"];
 
 // The issued receipt follows the durable leaf and precedes native install.
-async function startAcmeStoreIssuedEvidenceOutage({ upstreamUrl, upstreamTls, phase, claimRoute }) {
+async function startAcmeStoreIssuedEvidenceOutage({ upstreamUrl, upstreamTls, ingress, phase, claimRoute,
+  faultMode = "pre-send", readIssuedCommit }) {
   assert.equal(phase, "after-save-upload-lost");
+  assert.ok(["pre-send", "committed-ack-loss"].includes(faultMode), "Unknown ACME issued transport fault");
+  assert.ok(faultMode === "pre-send" ? readIssuedCommit === undefined : ingress && typeof readIssuedCommit === "function",
+    "Committed ACK loss needs prepared ingress and an independent ACME commit reader");
+  if (ingress) {
+    assert.ok(claimRoute, "Prepared ingress needs the original ACME claim route");
+    assert.match(ingress.signingKeySpkiSha256, HASH);
+    ingress = Object.freeze({ ...ingress });
+  }
   if (claimRoute) {
     const { dnsName, caDirectory } = claimRoute;
     assert.match(dnsName, /^tt-acme-[a-f0-9]{24}(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\.test$/);
@@ -60,8 +69,10 @@ async function startAcmeStoreIssuedEvidenceOutage({ upstreamUrl, upstreamTls, ph
     assert.equal(enrollmentId, expectedClaim.enrollmentId);
     assert.equal(requestSha256, expectedClaim.requestSha256);
     assert.equal(snapshot.issuanceMode, "issue");
+    assert.deepEqual(snapshot.iisConsumers ?? [], [], "The ACME qualification claim must be Store-only");
     assert.deepEqual(snapshot.dnsNames, [claimRoute.dnsName]);
     assert.equal(snapshot.caEndpoint, claimRoute.caDirectory);
+    if (ingress) assert.equal(snapshot.agentId, expectedClaim.agentRowId, "Original controller agent record changed");
     const claimResponseSha256 = createHash("sha256").update(bytes).digest("hex");
     if (continuing) {
       assert.notEqual(job.claimId, originalClaim.claimId, "The continuation requires a fresh claim");
@@ -75,10 +86,40 @@ async function startAcmeStoreIssuedEvidenceOutage({ upstreamUrl, upstreamTls, ph
   const gateway = await startResultOutageGateway({
     upstreamUrl,
     upstreamTls,
+    ingress,
     messageType: "evidence",
     inspectClaim: claimRoute ? inspectClaim : undefined,
+    admitRequest(route, bytes) {
+      if (!expectedClaim) return false;
+      const { workspaceId, agentId } = expectedClaim;
+      const envelope = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      const owns = (jobId, claimId) => [originalClaim, continuationClaim].some(
+        claim => claim && claim.jobId === jobId && claim.claimId === claimId,
+      );
+      if (route.endsWith("/lease")) return owns(route.split("/").at(-2), envelope.claimId);
+      if ((envelope.workspaceId != null && envelope.workspaceId !== workspaceId) || envelope.agentId !== agentId) return false;
+      const { messageType, body } = envelope;
+      if (route.endsWith("/claim")) return messageType === "claim" && (body?.maxJobs ?? 1) === 1;
+      if (route.endsWith("/heartbeat")) return messageType === "heartbeat";
+      if (route.endsWith("/logs")) return messageType === "log" && owns(route.split("/").at(-2), body?.claimId);
+      return route.endsWith("/results") && ["evidence", "result"].includes(messageType) &&
+        owns(body?.jobId, body?.claimId ?? body?.attemptId);
+    },
+    readCommittedEvidence: readIssuedCommit && (async (attempt, signal) => {
+      const { workspaceId, agentRowId } = expectedClaim;
+      const identity = { ...attempt, workspaceId, agentRowId };
+      const readback = await readIssuedCommit(Object.freeze(identity), signal);
+      const { commitObservedAtUnixMs, ...committed } = readback ?? {};
+      const now = Date.now();
+      assert.ok(Number.isSafeInteger(commitObservedAtUnixMs) && commitObservedAtUnixMs > 0 && commitObservedAtUnixMs <= now,
+        "Independent ACME commit time required");
+      const { evidenceSha256: _wireDigest, ...persisted } = identity;
+      assert.deepEqual(committed, { ...persisted, state: "issued" }, "Independent ACME commit differs from the held evidence");
+      return { commitObservedAtUnixMs };
+    }),
     selectEvidence(body) {
-      if (!enrollment || (body.attemptId !== undefined && body.attemptId !== body.claimId) ||
+      const claimId = body.claimId ?? body.attemptId;
+      if (!enrollment || (body.attemptId !== undefined && body.claimId !== undefined && body.attemptId !== body.claimId) ||
           !Array.isArray(body.evidenceItems) || body.evidenceItems.length !== 1) return false;
       const [item] = body.evidenceItems;
       if (item?.eventType !== "validation.passed" || typeof item.fingerprintSha256 !== "string" ||
@@ -88,14 +129,20 @@ async function startAcmeStoreIssuedEvidenceOutage({ upstreamUrl, upstreamTls, ph
         if (typeof field?.name !== "string" || fields.has(field.name)) return false;
         fields.set(field.name, field.value);
       }
-      return fields.get("step") === "acme-store-receipt" && fields.get("state") === "issued" &&
+      const matches = fields.get("step") === "acme-store-receipt" && fields.get("state") === "issued" &&
         fields.get("enrollmentId") === enrollment.enrollmentId && fields.get("requestSha256") === enrollment.requestSha256 &&
         (!claimRoute || fields.get("containerName") === enrollment.containerName);
+      if (!matches || faultMode === "pre-send") return matches;
+      assert.match(fields.get("receiptId"), UUID);
+      assert.equal(item.evidenceId, createHash("sha256").update(`acme-store-evidence:${fields.get("receiptId")}:${claimId}`).digest("hex"));
+      return { ...enrollment, receiptId: fields.get("receiptId"), clientEvidenceId: item.evidenceId,
+        fingerprintSha256: item.fingerprintSha256 };
     },
   });
   return Object.freeze({
     ...gateway,
-    expectClaim({ agentId, workspaceId, jobId, enrollmentId, requestSha256, publicKeyPem, signingKeyId }) {
+    faultMode,
+    expectClaim({ agentId, agentRowId, workspaceId, jobId, enrollmentId, requestSha256, publicKeyPem, signingKeyId }) {
       assert.ok(claimRoute && !expectedClaim, "An original ACME claim route must be configured exactly once");
       gateway.claimSignal.throwIfAborted();
       for (const id of [workspaceId, jobId, enrollmentId]) assert.match(id, UUID);
@@ -103,7 +150,14 @@ async function startAcmeStoreIssuedEvidenceOutage({ upstreamUrl, upstreamTls, ph
       assert.match(requestSha256, HASH);
       assert.match(signingKeyId, /^[A-Za-z0-9_.:-]{1,128}$/);
       assert.ok(typeof publicKeyPem === "string" && publicKeyPem.length <= 2048);
-      expectedClaim = Object.freeze({ agentId, workspaceId, jobId, enrollmentId, requestSha256, publicKeyPem, signingKeyId });
+      if (ingress) {
+        assert.match(agentRowId, UUID);
+        const key = createPublicKey(publicKeyPem);
+        assert.equal(key.asymmetricKeyType, "ed25519");
+        assert.equal(createHash("sha256").update(key.export({ type: "spki", format: "der" })).digest("hex"),
+          ingress.signingKeySpkiSha256, "Original ACME job signing key changed");
+      }
+      expectedClaim = Object.freeze({ agentId, agentRowId, workspaceId, jobId, enrollmentId, requestSha256, publicKeyPem, signingKeyId });
     },
     readOriginalClaim() {
       gateway.claimSignal?.throwIfAborted();
@@ -111,7 +165,8 @@ async function startAcmeStoreIssuedEvidenceOutage({ upstreamUrl, upstreamTls, ph
       return originalClaim;
     },
     expectContinuation({ jobId }) {
-      assert.ok(originalClaim && !continuationJobId && gateway.observation().refusedEvidence > 0,
+      assert.ok(originalClaim && !continuationJobId &&
+        (faultMode === "pre-send" ? gateway.observation().refusedEvidence > 0 : gateway.readFirstAcknowledgementLoss()),
         "An observed issued refusal is required before selecting one ACME continuation");
       gateway.claimSignal.throwIfAborted();
       assert.match(jobId, UUID);
