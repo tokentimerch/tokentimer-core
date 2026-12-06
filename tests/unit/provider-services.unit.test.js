@@ -1,3 +1,4 @@
+const { describe, it } = require("node:test");
 const { expect } = require("chai");
 const { readFileSync } = require("node:fs");
 const Module = require("module");

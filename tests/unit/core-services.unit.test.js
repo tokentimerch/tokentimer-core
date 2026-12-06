@@ -1,5 +1,6 @@
 const { expect } = require("chai");
 const Module = require("module");
+const { after, beforeEach, describe, it } = require("node:test");
 
 function withPatchedLoad(stubs, fn) {
   const originalLoad = Module._load;

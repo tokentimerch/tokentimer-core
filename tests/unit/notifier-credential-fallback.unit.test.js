@@ -1,3 +1,4 @@
+const { afterEach, before, beforeEach, describe, it } = require("node:test");
 const { expect } = require("chai");
 const path = require("node:path");
 const crypto = require("node:crypto");
