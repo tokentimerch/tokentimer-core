@@ -35,6 +35,29 @@ function Assert-SignedIisPrivatePath([string]$Path,[switch]$Directory) {
         $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $sids
       }).Count) { throw 'Original IIS recipient ACL differs' }
 }
+function Read-SignedIisIntakeMemberSid {
+  if ($env:COMPUTERNAME -ine 'tt-agent' -or !(Test-ComputerSecureChannel)) {
+    throw 'Expected the original IIS member secure channel'
+  }
+  $account=[Security.Principal.NTAccount]::new('TTQUAL','TT-AGENT$')
+  $account.Translate([Security.Principal.SecurityIdentifier])
+}
+function Get-VerifiedSignedIisIntakeSidSha256([System.Collections.IDictionary]$IntakePlan) {
+  if (!$IntakePlan.Contains('memberMachineSidSha256')) { return }
+  $expected=$IntakePlan['memberMachineSidSha256']
+  if ($expected -isnot [string] -or $expected -cnotmatch '^[a-f0-9]{64}$') {
+    throw 'Invalid original IIS intake member account digest'
+  }
+  Assert-SignedIisLiveIntake
+  $sid=Read-SignedIisIntakeMemberSid
+  Assert-SignedIisLiveIntake
+  if (!$sid.IsAccountSid() -or $sid.Value -cnotmatch '^S-1-5-21-(?:[0-9]+-){3}[0-9]+$') {
+    throw 'Original IIS intake member account SID is unavailable'
+  }
+  $measured=Get-SignedIisIntakeSha ([Text.Encoding]::ASCII.GetBytes($sid.Value))
+  if ($measured -cne $expected) { throw 'Original IIS intake member AD account differs' }
+  $measured
+}
 function Assert-SignedIisLiveIntake {
   $now=[DateTimeOffset]::UtcNow
   if ($now -lt $created -or $now -ge $expiry) { throw 'Original IIS intake lease expired' }
@@ -57,6 +80,11 @@ if ($kit.scope -cne 'signed-iis-private-intake-toolkit-v1' -or $plan.scope -cne 
 }
 if ($plan.Contains('acceptanceRuntimeSha256') -and $plan.acceptanceRuntimeSha256 -cnotmatch $shaPattern) {
   throw 'Original IIS acceptance runtime digest is invalid'
+}
+$liveStaged=$plan.Contains('acceptanceRuntimeSha256') -and $kit.Contains('installedLifetimeSha256')
+if ($plan.Contains('custodyReceiptBase64') -ne $liveStaged -or
+    ($liveStaged -and $plan['custodyReceiptBase64'] -cnotmatch '^[a-zA-Z0-9+/=]{4,5464}$')) {
+  throw 'The live IIS staged readback requires the exact custody receipt'
 }
 foreach ($name in @('resourceGroupSha256','receiverReadbackSha256','manifestSha256','memberVmIdSha256','memberPrincipalSha256',
     'readerReceiptSha256','descriptorSha256','recipientSha256','custodyReceiptSha256','putReceiptSha256','writerReceiptSha256')) {
@@ -258,6 +286,68 @@ function Unseal-SignedIisCiphertext([string]$Cipher,[string]$Zip,$Recipient) {
   }
 }
 
+function Invoke-SignedIisLiveStagedReadback([string]$Media, $RuntimeReceipt) {
+  Assert-SignedIisLiveIntake
+  $source='C:\ttqualification\source\tokentimer-core-' + $plan.prepareWorkflowCommit
+  $node='C:\ttqualification\tools\node-v24.22.3-win-x64\node.exe'
+  $program=Join-Path $source 'scripts\signed-iis-installed-lifetime.cjs'
+  $inputs=@{
+    $node='86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6'
+    'C:\ttqualification\runtime.json'=$RuntimeReceipt.runtimeSha256
+    $program=$kit.installedLifetimeSha256
+    (Join-Path $source 'scripts\rehearse-windows-boundaries.js')=$kit.rehearsalSha256
+    (Join-Path $source 'scripts\certops-adcs-store-media-preflight.js')=$kit.mediaPreflightSha256
+    (Join-Path $source 'infra\certops-adcs\store-noiis-controller-pins.json')=$kit.controllerPinsSha256
+    $PlanPath=$PlanSha256
+  }
+  $holds=[Collections.Generic.List[IDisposable]]::new()
+  try {
+    foreach ($file in $inputs.Keys) {
+      Assert-SignedIisLiveIntake
+      $bound=65536
+      if ($file -ceq $node) { $bound=128MB }
+      $holds.Add((Open-VerifiedStoreCalibrationFile $file $inputs[$file] $bound))
+    }
+    foreach ($name in $limits.Keys) {
+      Assert-SignedIisLiveIntake
+      $holds.Add((Open-VerifiedStoreCalibrationFile (Join-Path $Media $name) $plan.files[$name] $limits[$name]))
+    }
+    $launch=[Diagnostics.ProcessStartInfo]::new($node)
+    $launch.UseShellExecute=$false
+    $launch.CreateNoWindow=$true
+    $launch.RedirectStandardOutput=$true
+    $launch.RedirectStandardError=$true
+    $launch.WorkingDirectory=$source
+    $launch.Environment.Clear()
+    $launch.Environment['SystemRoot']=$env:SystemRoot
+    foreach ($arg in @($program,'--verify-live-intake',$PlanPath,$PlanSha256,$Media)) { $launch.ArgumentList.Add($arg) }
+    $child=[Diagnostics.Process]::Start($launch)
+    try {
+      $output=$child.StandardOutput.ReadToEndAsync()
+      $errorOutput=$child.StandardError.ReadToEndAsync()
+      $child.WaitForExit()
+      Assert-SignedIisLiveIntake
+      $reply=$output.GetAwaiter().GetResult().TrimEnd([char]10,[char]13)
+      if ($child.ExitCode -ne 0 -or $errorOutput.GetAwaiter().GetResult().Length -or $utf8.GetByteCount($reply) -gt 2048) {
+        throw 'The original IIS live staged readback failed'
+      }
+      $readback=$reply | ConvertFrom-Json -AsHashtable
+      $stem='tokentimer-agent-' + $plan.version + '-windows-amd64'
+      if ($readback.scope -cne 'signed-iis-live-intake-staged-readback-v1' -or $readback.planSha256 -cne $PlanSha256 -or
+          $readback.manifestSha256 -cne $plan.manifestSha256 -or $readback.memberVmIdSha256 -cne $plan.memberVmIdSha256 -or
+          $readback.packageSha256 -cne $plan.files[$stem+'.tgz'] -or
+          $readback.inventorySha256 -cne $plan.files[$stem+'.inventory.json'] -or
+          $readback.installedFilesSha256 -cnotmatch $shaPattern -or $readback.qualificationPassed -cne $false) {
+        throw 'The live IIS staged readback is outside the approved intake'
+      }
+      $bytes=$utf8.GetBytes($reply)
+      return @{sha256=(Get-SignedIisIntakeSha $bytes);base64=[Convert]::ToBase64String($bytes)}
+    } finally { $child.Dispose() }
+  } finally {
+    for ($i=$holds.Count-1;$i -ge 0;$i--) { $holds[$i].Dispose() }
+  }
+}
+
 $roleRoot='C:\ProgramData\TokenTimer\CertOpsSignedIis'
 Assert-SignedIisPrivatePath $roleRoot -Directory
 $descriptorPath=Join-Path $roleRoot 'recipient.json'
@@ -284,6 +374,9 @@ try {
     $cipher=Join-Path $scratch 'handoff.age'
     $zip=Join-Path $scratch 'handoff.zip'
     $media=Join-Path $scratch 'media'
+    $phase='member-account'
+    $null=Get-VerifiedSignedIisIntakeSidSha256 $plan
+    $phase='private-blob'
     Receive-SignedIisCiphertext $cipher
     $phase='age-unseal'
     Unseal-SignedIisCiphertext $cipher $zip $recipient
@@ -317,8 +410,18 @@ try {
         }
         Assert-SignedIisPrivatePath (Join-Path $roleRoot 'acceptance-officer.dpapi')
         $receipt.acceptanceRuntimeSha256=$plan.acceptanceRuntimeSha256
+        if ($liveStaged) {
+          $phase='live-staged-readback'
+          $readback=Invoke-SignedIisLiveStagedReadback $media $runtimeReceipt
+          $receipt.liveStagedReadbackSha256=$readback.sha256
+          $receipt.liveStagedReadbackBase64=$readback.base64
+        }
       } finally { $heldRuntime.Dispose() }
     }
+    if (Get-Service TokenTimerAgent -ErrorAction SilentlyContinue) { throw 'Agent unexpectedly appeared during IIS intake' }
+    $phase='member-account'
+    $memberSidSha256=Get-VerifiedSignedIisIntakeSidSha256 $plan
+    if ($null -ne $memberSidSha256) { $receipt.memberMachineSidSha256=$memberSidSha256 }
     $receipt.serviceAbsentAfter=$true
     $receipt.mediaVerified=$true
     $receipt.status='passed'

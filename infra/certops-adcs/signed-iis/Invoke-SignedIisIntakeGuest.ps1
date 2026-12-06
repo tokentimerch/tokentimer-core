@@ -2,7 +2,8 @@
 . (Join-Path $PSScriptRoot 'Invoke-SignedIisAgeGuest.ps1')
 
 function Get-CertOpsSignedIisIntakeFiles([string]$CoreRoot) {
-  $infra=Join-Path (Resolve-Path -LiteralPath $CoreRoot).Path 'infra/certops-adcs'
+  $root=(Resolve-Path -LiteralPath $CoreRoot).Path
+  $infra=Join-Path $root 'infra/certops-adcs'
   return [ordered]@{
     guest=(Join-Path $infra 'signed-iis/Run-SignedIisIntakeOnOriginalMember.ps1')
     transport=(Join-Path $infra 'arm-operation.ps1')
@@ -10,6 +11,10 @@ function Get-CertOpsSignedIisIntakeFiles([string]$CoreRoot) {
     stage=(Join-Path $infra 'signed-iis/Stage-SignedIisZip.ps1')
     zipGuard=(Join-Path $infra 'signed-iis/Assert-SignedIisZipEntries.ps1')
     fileGuard=(Join-Path $infra 'store-calibration-file-guard.ps1')
+    installedLifetime=(Join-Path $root 'scripts/signed-iis-installed-lifetime.cjs')
+    rehearsal=(Join-Path $root 'scripts/rehearse-windows-boundaries.js')
+    mediaPreflight=(Join-Path $root 'scripts/certops-adcs-store-media-preflight.js')
+    controllerPins=(Join-Path $infra 'store-noiis-controller-pins.json')
   }
 }
 
@@ -113,8 +118,26 @@ function Invoke-CertOpsSignedIisIntakeGuest {
       $receipt.status -cnotin @('passed','failed') -or
       ($receipt.status -ceq 'passed' -and ($receipt.mediaVerified -ne $true -or $receipt.cleanupVerified -ne $true -or
         $receipt.serviceAbsentBefore -ne $true -or $receipt.serviceAbsentAfter -ne $true -or [DateTimeOffset]::UtcNow -ge $expiry -or
+        $receipt.Contains('memberMachineSidSha256') -ne $plan.Contains('memberMachineSidSha256') -or
+        ($plan.Contains('memberMachineSidSha256') -and ($receipt['memberMachineSidSha256'] -isnot [string] -or
+          $receipt['memberMachineSidSha256'] -cne $plan['memberMachineSidSha256'])) -or
         ($plan.Contains('acceptanceRuntimeSha256') -and $receipt.acceptanceRuntimeSha256 -cne $plan.acceptanceRuntimeSha256)))) {
     throw 'The IIS intake receipt does not match the protected plan'
+  }
+  if ($plan.Contains('custodyReceiptBase64') -and $receipt.status -ceq 'passed') {
+    $encoded=$receipt.liveStagedReadbackBase64
+    if ($encoded -cnotmatch '^[A-Za-z0-9+/=]{4,1800}$' -or $receipt.liveStagedReadbackSha256 -cnotmatch '^[a-f0-9]{64}$') {
+      throw 'Expected one bounded live IIS staged readback'
+    }
+    $readback=[Convert]::FromBase64String($encoded)
+    if ([Convert]::ToBase64String($readback) -cne $encoded -or
+        (Get-CertOpsIisAgeDigest $readback) -cne $receipt.liveStagedReadbackSha256) { throw 'Live IIS staged readback bytes differ' }
+    $proof=$utf8.GetString($readback)|ConvertFrom-Json -AsHashtable
+    if ($proof.scope -cne 'signed-iis-live-intake-staged-readback-v1' -or $proof.planSha256 -cne $PlanSha256 -or
+        $proof.manifestSha256 -cne $plan.manifestSha256 -or $proof.memberVmIdSha256 -cne $plan.memberVmIdSha256 -or
+        $proof['observerCollectorSha256'] -cne $plan['observerCollectorSha256'] -or
+        $proof['observerCollectorPeSha256'] -cne $plan['observerCollectorPeSha256'] -or
+        $proof.qualificationPassed -cne $false) { throw 'Live IIS staged readback binding differs' }
   }
   [pscustomobject]@{bytes=$bytes;sha256=(Get-CertOpsIisAgeDigest $bytes);status=$receipt.status}
 }

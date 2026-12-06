@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const artifactZip = require("../../../scripts/certops-artifact-zip.cjs");
 const { verifyMediaPreflight } = require("../../../scripts/certops-adcs-store-media-preflight.js");
+const { verifySignedIisObserverCollector } = require("./verify-signed-iis-observer-collector.cjs");
 
 const WORKFLOW = ".github/workflows/certops-enterprise-adcs-qualification.yml";
 const FILE = "signed-iis-preparation.json";
@@ -111,28 +112,35 @@ function verifyOrigin(archiveBytes, expected, read, now) {
   const ca = guestReceipt(caReceiptBase64, caReceiptSha256);
   const { rootCaCertificateSha256 } = ca;
   assert.match(rootCaCertificateSha256, DIGEST);
-  assert.deepEqual(ca, { scope: "signed-iis-ca-origin-readback", ...shared,
+  const { memberMachineSidSha256 } = ca;
+  const hasMemberAccountBinding = Object.hasOwn(ca, "memberMachineSidSha256");
+  if (hasMemberAccountBinding) assert.match(memberMachineSidSha256, DIGEST);
+  const memberAccountBinding = hasMemberAccountBinding ? { memberMachineSidSha256 } : {};
+  assert.deepEqual(ca, { scope: "signed-iis-ca-origin-readback", ...shared, ...memberAccountBinding,
     caVmIdSha256, certSvcState: "Running", rootCaCertificateSha256, observedAt: ca.observedAt });
   const member = guestReceipt(memberReceiptBase64, memberReceiptSha256);
   assert.match(member.windowsBuild, /^\d{5}$/);
-  assert.deepEqual(member, { scope: "signed-iis-member-origin-readback", ...shared, memberVmIdSha256,
+  assert.deepEqual(member, { scope: "signed-iis-member-origin-readback", ...shared, ...memberAccountBinding, memberVmIdSha256,
     observedRootCaCertificateSha256: rootCaCertificateSha256, localSystem: true, ownedDomain: true,
     webServerInstalled: true, agentServiceAbsent: true, windowsBuild: member.windowsBuild, observedAt: member.observedAt });
   assert.ok([utc(ca.observedAt), utc(member.observedAt)].every(observed => start <= observed && observed <= now),
     "IIS origin observations are outside the lease");
-  return { receiptSha256, artifactId, memberVmIdSha256, caVmIdSha256, rootCaCertificateSha256, expiresAt };
+  return { receiptSha256, artifactId, memberVmIdSha256, caVmIdSha256, rootCaCertificateSha256, expiresAt, ...memberAccountBinding };
 }
 
 // Expected values come from independently reviewed inputs. The preparation
 // handoff and media custody receipt each authenticate their own provenance.
-function verifySignedIisProvenance({ originArchive, custodyReceipt, expectedOrigin, expectedMedia, read, now = Date.now() }) {
+function verifySignedIisProvenance({ originArchive, custodyReceipt, expectedOrigin, expectedMedia, observerCollector, read, now = Date.now() }) {
   assert.ok(Number.isSafeInteger(now));
   assert.match(expectedMedia.standardIisVersion, /^0\.21\.0(?:-rc\.[1-9][0-9]{0,3})?$/);
   assert.match(expectedMedia.expectedLauncherWorkflow, COMMIT);
   const origin = verifyOrigin(originArchive, expectedOrigin, read, now);
   const media = verifyMediaPreflight(custodyReceipt, { ...expectedMedia, now, read });
+  const collector = observerCollector === undefined ? undefined :
+    verifySignedIisObserverCollector(observerCollector, { media, read, repoId: expectedOrigin.repoId, now });
   return { scope: "signed-iis-provenance", prepareWorkflowCommit: expectedOrigin.prepareSha,
-    mediaSourceCommit: media.sourceCommit, origin, media, mediaTransferApproved: false };
+    mediaSourceCommit: media.sourceCommit, origin, media, mediaTransferApproved: false,
+    ...(collector === undefined ? {} : { observerCollector: collector }) };
 }
 
 module.exports = { verifySignedIisProvenance, readSignedIisCleanupProof };

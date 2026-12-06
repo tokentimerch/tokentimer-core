@@ -29,14 +29,14 @@ function zip(document) {
   return result.stdout;
 }
 
-function fixture(changeMember = () => {}) {
+function fixture(changeMember = () => {}, caBinding = {}) {
   const origin = { prepareSha: commit(1), runId: "100", attempt: "1", repoId: "99", location: "swedencentral",
     resourceGroupSha256: blob(1), caVmIdSha256: blob(3), memberVmIdSha256: blob(4),
     createdAt: "2026-12-04T00:00:00.0000000+00:00", expiresAt: "2026-12-04T04:00:00.0000000+00:00" };
   const common = { prepareRunId: origin.runId, prepareAttempt: origin.attempt, candidateSha: origin.prepareSha,
     resourceGroupSha256: origin.resourceGroupSha256, leaseCreatedAt: origin.createdAt, leaseExpiresAt: origin.expiresAt };
   const rootCa = blob(5);
-  const ca = wire({ scope: "signed-iis-ca-origin-readback", ...common, caVmIdSha256: origin.caVmIdSha256,
+  const ca = wire({ scope: "signed-iis-ca-origin-readback", ...common, ...caBinding, caVmIdSha256: origin.caVmIdSha256,
     certSvcState: "Running", rootCaCertificateSha256: rootCa, observedAt: "2026-12-04T00:11:00.0000000+00:00" });
   const member = { scope: "signed-iis-member-origin-readback", ...common, memberVmIdSha256: origin.memberVmIdSha256,
     observedRootCaCertificateSha256: rootCa, localSystem: true, ownedDomain: true, webServerInstalled: true,
@@ -99,6 +99,21 @@ function fixture(changeMember = () => {}) {
       return metadata.get(route);
     } } };
 }
+
+test("requires the same member SID digest in both protected origin receipts when present", () => {
+  const memberMachineSidSha256 = "d".repeat(64);
+  const change = member => { member.memberMachineSidSha256 = memberMachineSidSha256; };
+  const both = fixture(change, { memberMachineSidSha256 });
+  assert.equal(verifySignedIisProvenance(both.input).origin.memberMachineSidSha256, memberMachineSidSha256);
+  const { buildSignedIisTransferManifest } = require("./verify-signed-iis-transfer-approval.cjs");
+  const { document } = buildSignedIisTransferManifest({ provenance: both.input, workflowCommit: "5".repeat(40) });
+  assert.equal(document.preparation.memberMachineSidSha256, memberMachineSidSha256);
+  assert.equal(verifySignedIisProvenance(fixture().input).origin.memberMachineSidSha256, undefined);
+  for (const swapped of [fixture(change), fixture(undefined, { memberMachineSidSha256 }),
+    fixture(change, { memberMachineSidSha256: "e".repeat(64) }), fixture(change, { memberMachineSidSha256: "S-1-5-21-1-2-3-4" })]) {
+    assert.throws(() => verifySignedIisProvenance(swapped.input));
+  }
+});
 
 test("valid exact origin and IIS media provenance leave both SHA values distinct", () => {
   const { input } = fixture();

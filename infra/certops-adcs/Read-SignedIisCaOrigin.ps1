@@ -96,6 +96,19 @@ function Get-SignedIisPublicCaFingerprint([byte[]]$Der, [string]$Thumbprint) {
   } finally { $certificate.Dispose() }
 }
 
+function Read-SignedIisCaMemberSidSha256 {
+  Import-Module ActiveDirectory -ErrorAction Stop
+  $server = 'tt-ca.lab.certops.test'
+  $domain = Get-ADDomain -Server $server -ErrorAction Stop
+  if ($domain.DNSRoot -ine 'lab.certops.test') { throw 'Original IIS laboratory AD domain differs' }
+  $member = Get-ADComputer -Identity 'TT-AGENT' -Server $server -Properties DNSHostName,Enabled -ErrorAction Stop
+  if (!$member.Enabled -or $member.SamAccountName -ine 'TT-AGENT$' -or $member.DNSHostName -ine 'tt-agent.lab.certops.test' -or
+      !$member.SID.IsAccountSid() -or $member.SID.AccountDomainSid.Value -cne $domain.DomainSID.Value) {
+    throw 'Original IIS enabled member AD account differs'
+  }
+  Get-SignedIisCaSha256 ([Text.Encoding]::ASCII.GetBytes($member.SID.Value))
+}
+
 function Read-SignedIisCaOrigin([System.Collections.IDictionary]$Expected) {
   $invariant = [Globalization.CultureInfo]::InvariantCulture
   $created = [DateTimeOffset]::ParseExact($Expected.LeaseCreatedAt,'o',$invariant)
@@ -116,6 +129,7 @@ function Read-SignedIisCaOrigin([System.Collections.IDictionary]$Expected) {
   $before = Read-SignedIisActiveCaThumbprint
   $der = Read-SignedIisPublicCaCertificate $before
   $publicSha256 = Get-SignedIisPublicCaFingerprint $der $before
+  $memberMachineSidSha256 = Read-SignedIisCaMemberSidSha256
   if ((Read-SignedIisActiveCaThumbprint) -cne $before) { throw 'Active IIS root CA certificate generation changed during readback' }
   Assert-SignedIisOriginalCaVm $Expected $group
   $observed = [DateTimeOffset]::UtcNow
@@ -134,6 +148,7 @@ function Read-SignedIisCaOrigin([System.Collections.IDictionary]$Expected) {
     observedAt = $observed.ToString('o')
     certSvcState = 'Running'
     rootCaCertificateSha256 = $publicSha256
+    memberMachineSidSha256 = $memberMachineSidSha256
   }
 }
 

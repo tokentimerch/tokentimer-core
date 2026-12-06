@@ -5,7 +5,7 @@ const { createHash } = require("node:crypto");
 const test = require("node:test");
 const { fixture } = require("./fixture.cjs");
 const { WORKFLOW, buildSignedIisTransferManifest } = require("./verify-signed-iis-transfer-approval.cjs");
-const { openSignedIisReceiver } = require("./open-signed-iis-receiver.cjs");
+const { openSignedIisReceiver, prepareSignedIisReceiverDispatch } = require("./open-signed-iis-receiver.cjs");
 
 const repo = "tokentimerch/tokentimer-core";
 const subscription = "01234567-89ab-cdef-0123-456789abcdef";
@@ -83,6 +83,7 @@ test("request schema, manifest digest, and exact target workflow fail before dow
     env => { env.IIS_MANIFEST_SHA256 = "c".repeat(64); },
     env => { env.GITHUB_WORKFLOW_REF = repo + "/.github/workflows/certops-adcs-store-private-receiver.yml@refs/heads/main"; },
     env => { env.IIS_REQUEST_BASE64 = base64({ ...caseIis.request, unknown: "unreviewed" }); },
+    env => { env.IIS_REQUEST_BASE64 = base64({ ...caseIis.request, observerCollectorProofBase64: "not base64" }); },
   ]) {
     const env = { ...caseIis.env };
     edit(env);
@@ -90,6 +91,13 @@ test("request schema, manifest digest, and exact target workflow fail before dow
   }
   assert.equal(caseIis.download(), 0);
   assert.equal(caseIis.arm(), 0);
+});
+
+test("native IIS dispatch preparation cannot reuse an ordinary receiver bootstrap", () => {
+  const { input } = fixture();
+  assert.throws(() => prepareSignedIisReceiverDispatch({
+    provenance: input, reviewedWorkflowSha: workflowCommit, now: input.now,
+  }), /original collector and domain member identity/);
 });
 
 test("missing approval forbids ARM access and an altered original member forbids the readback", async () => {

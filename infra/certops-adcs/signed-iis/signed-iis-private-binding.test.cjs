@@ -278,6 +278,31 @@ test("IIS intake joins one exact completed PUT, closed Writer, bound Reader and 
   const acceptanceRuntimeSha256 = hash("original member acceptance runtime");
   const withRuntime = JSON.parse(joinSignedIisIntake({ ...input, acceptanceRuntimeSha256 }, clock).bytes);
   assert.deepEqual(withRuntime, { ...plan, acceptanceRuntimeSha256 });
+  const intakeToolkit = atomic({ ...JSON.parse(toolkit.bytes), installedLifetimeSha256: hash("lifetime"),
+    rehearsalSha256: hash("rehearsal"), mediaPreflightSha256: hash("preflight"), controllerPinsSha256: hash("pins") });
+  const custodyReceipt = Buffer.from("custody");
+  const live = JSON.parse(joinSignedIisIntake({ ...input, acceptanceRuntimeSha256, intakeToolkit, custodyReceipt }, clock).bytes);
+  assert.deepEqual(live, { ...plan, intakeToolkitSha256: intakeToolkit.sha256, acceptanceRuntimeSha256,
+    custodyReceiptBase64: custodyReceipt.toString("base64") });
+  const memberMachineSidSha256 = hash("original member machine account fixture");
+  assert.deepEqual(JSON.parse(joinSignedIisIntake({ ...input, acceptanceRuntimeSha256, intakeToolkit, custodyReceipt,
+    memberMachineSidSha256 }, clock).bytes), { ...live, memberMachineSidSha256 });
+  assert.throws(() => joinSignedIisIntake({ ...input, memberMachineSidSha256: "S-1-5-21-1-2-3-1006" }, clock),
+    /regular expression/);
+  const observerCollector = { scope: "signed-iis-observer-collector-media-v1", mediaSourceCommit: input.media.sourceCommit,
+    archiveSha256: input.media.archiveSha256, binarySha256: hash("collector PE"), nativeAdmission: false, expiresAt: origin.expiresAt };
+  const observedInput = { ...input, acceptanceRuntimeSha256, intakeToolkit, custodyReceipt, observerCollector };
+  const observedPlan = JSON.parse(joinSignedIisIntake(observedInput, clock).bytes);
+  assert.deepEqual(observedPlan, { ...live, observerCollectorSha256: hash(bytes(observerCollector)),
+    observerCollectorPeSha256: observerCollector.binarySha256, observerCollectorExpiresAt: observerCollector.expiresAt });
+  for (const edited of [{ nativeAdmission: true }, { archiveSha256: hash("other") }, { expiresAt: new Date(clock).toISOString() }]) {
+    assert.throws(() => joinSignedIisIntake({ ...observedInput, observerCollector: { ...observerCollector, ...edited } }, clock),
+      /IIS intake observer requires/);
+  }
+  assert.throws(() => joinSignedIisIntake({ ...input, observerCollector }, clock), /IIS intake observer requires/);
+  assert.throws(() => joinSignedIisIntake({ ...input, acceptanceRuntimeSha256, intakeToolkit }, clock), /exact approved custody/);
+  assert.throws(() => joinSignedIisIntake({ ...input, acceptanceRuntimeSha256, intakeToolkit,
+    custodyReceipt: Buffer.from("wrong") }, clock), /exact approved custody/);
   assert.throws(() => joinSignedIisIntake({ ...input, acceptanceRuntimeSha256: "latest" }, clock), /regular expression/);
   assert.throws(() => joinSignedIisIntake({ ...input, putReceipt: atomic({ ...put, httpStatus: 202 }) }, clock), /create-only receipt/);
   assert.throws(() => joinSignedIisIntake({ ...input, writerReceipt: atomic({ ...absence, armCode: "ResourceNotFound" }) }, clock), /independent absence/);

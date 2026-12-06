@@ -22,6 +22,7 @@ $inputOrigin = @{
   LeaseCreatedAt = $now.AddHours(-1).ToString('o')
   LeaseExpiresAt = $now.AddHours(3).ToString('o')
   RootCaCertificateSha256 = 'b' * 64
+  MemberMachineSidSha256 = 'd' * 64
 }
 
 function Reset-OriginFixture {
@@ -43,6 +44,7 @@ function Reset-OriginFixture {
   $script:secureChannel = $true
   $script:feature = [pscustomobject]@{ Installed = $true }
   $script:agent = $null
+  $script:memberAccountSha256 = $inputOrigin.MemberMachineSidSha256
   $script:caDigest = $inputOrigin.RootCaCertificateSha256
   $script:caReads = 0
   $script:afterCa = {}
@@ -81,6 +83,7 @@ function Get-WindowsFeature {
   if ($Name -cne 'Web-Server') { throw 'Unexpected feature lookup' }
   $script:feature
 }
+function Read-SignedIisMemberMachineSidSha256 { $script:memberAccountSha256 }
 function Read-SignedIisRootCaSha256 {
   $script:caReads++
   . $script:afterCa
@@ -108,6 +111,7 @@ if ($proof.scope -cne 'signed-iis-member-origin-readback' -or $proof.prepareRunI
     $proof.windowsBuild -cne '20348' -or -not $proof.localSystem -or -not $proof.ownedDomain -or
     -not $proof.webServerInstalled -or -not $proof.agentServiceAbsent -or
     $proof.observedRootCaCertificateSha256 -cne $inputOrigin.RootCaCertificateSha256 -or
+    $proof.memberMachineSidSha256 -cne $inputOrigin.MemberMachineSidSha256 -or
     $proof.resourceGroupSha256 -cne (Get-SignedIisSha256 ([Text.Encoding]::UTF8.GetBytes($rawGroupId))) -or
     $proof.memberVmIdSha256 -cne (Get-SignedIisSha256 ([Text.Encoding]::ASCII.GetBytes($inputOrigin.MemberVmId.ToString('D')))) -or
     ($script:requests -join ',') -cne 'subscriptionId,resourceGroupName,name,vmId,tagsList,subscriptionId,resourceGroupName,name,vmId,tagsList' -or
@@ -117,6 +121,13 @@ if ($proof.scope -cne 'signed-iis-member-origin-readback' -or $proof.prepareRunI
 $json = $proof | ConvertTo-Json -Compress
 if ($json.Contains($inputOrigin.SubscriptionId.ToString('D')) -or $json.Contains($inputOrigin.MemberVmId.ToString('D')) -or
     $json.Contains('tt-certops-100-2')) { throw 'Receipt exposed raw Azure resource identifiers' }
+
+Reset-OriginFixture
+$script:memberAccountSha256 = 'f' * 64
+Assert-OriginRefused $inputOrigin 'IIS member AD account differs from the original CA readback' 0
+Reset-OriginFixture
+$script:afterCa = { $script:memberAccountSha256 = 'f' * 64 }
+Assert-OriginRefused $inputOrigin 'IIS member AD account changed during readback' 1
 
 Reset-OriginFixture
 $expired = $inputOrigin.Clone()
@@ -175,4 +186,4 @@ Assert-OriginRefused $inputOrigin 'Windows build differs after the IIS origin re
 Reset-OriginFixture
 $script:caDigest = 'c' * 64
 Assert-OriginRefused $inputOrigin 'IIS member root CA differs from the independently pinned certificate' 1
-Write-Output 'IIS origin fixture: exact receipt and 17 fail-closed cases'
+Write-Output 'IIS origin fixture: exact receipt and 19 fail-closed cases'
