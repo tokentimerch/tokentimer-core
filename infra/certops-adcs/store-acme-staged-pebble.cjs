@@ -12,6 +12,7 @@ const { beforeAbort, readStoreCollectorFrames } = require("./store-collector-che
 const { readOriginalMemberRetention, openOriginalMemberRetention } = require("./store-acme-retention-arm-readback.cjs");
 const { buildAcmeStoreReceiverManifest } = require("./store-acme-receiver-request.cjs");
 const { verifyAcmeStorePebbleStartupPrivateReadback } = require("./store-acme-receiver-private-readback.cjs");
+const { createAcmeNativeHeldCheckpoint } = require("./store-acme-held-checkpoint.cjs");
 
 const HASH = /^[a-f0-9]{64}$/;
 const RUN = /^C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration\\run-[a-f0-9]{32}$/;
@@ -111,16 +112,22 @@ async function holdStage({ pwsh, stage, handoffPath, handoffSha256, ciphertext, 
   try {
     await beforeAbort(AbortSignal.any([lifetime, AbortSignal.timeout(180000)]), () => ready);
     assertProgramsHeld(paths);
-    return Object.freeze({ signal: lifetime, assertProgramsHeld, readInstalled(installed) {
-      assertProgramsHeld(paths);
-      assert.ok(installed?.prepared, "Original prepared ACME service identity required");
-      const { input, publisherProfileEku } = join;
-      const observed = verifyAcmeStoreWindowsReadback(input.custodyBytes, { ...input.custody, pythonPath, packageStage: stage,
-        packageReceiptPath: path.join(stage, "package-receipt.json"), launcherReceiptPath: path.join(stage, "launcher-receipt.json"),
-        launcherPath: path.join(stage, "tokentimer-agent-launcher.exe") }, { installed, publisherProfileEku, pwshPath: pwsh });
-      assertProgramsHeld(paths);
-      return bindHeldAcmeInstalledReadback(observed, proof);
-    }, [Symbol.asyncDispose]: release });
+    return Object.freeze({
+      signal: lifetime, assertProgramsHeld,
+      readHeldCheckpoint: createAcmeNativeHeldCheckpoint({ acmeBinding: join.binding, pwsh,
+        assertProgramsHeld: () => assertProgramsHeld(paths) }),
+      readInstalled(installed) {
+        assertProgramsHeld(paths);
+        assert.ok(installed?.prepared, "Original prepared ACME service identity required");
+        const { input, publisherProfileEku } = join;
+        const observed = verifyAcmeStoreWindowsReadback(input.custodyBytes, { ...input.custody, pythonPath, packageStage: stage,
+          packageReceiptPath: path.join(stage, "package-receipt.json"), launcherReceiptPath: path.join(stage, "launcher-receipt.json"),
+          launcherPath: path.join(stage, "tokentimer-agent-launcher.exe") }, { installed, publisherProfileEku, pwshPath: pwsh });
+        assertProgramsHeld(paths);
+        return bindHeldAcmeInstalledReadback(observed, proof);
+      },
+      [Symbol.asyncDispose]: release,
+    });
   } catch (error) {
     try { await release(); }
     catch (cleanupError) { throw new AggregateError([error, cleanupError], "ACME stage custody setup and cleanup failed"); }
@@ -161,7 +168,7 @@ async function withAcmeStagedMemberPebble({ runDirectory, handoffPath, handoffSh
       Object.freeze({ native: custody.privateRetention.native, signal: custody.signal }), installed => {
         lifetime.throwIfAborted();
         return held.readInstalled(installed);
-      });
+      }, held.readHeldCheckpoint);
   }, { protectedWindowsStartup: { stage, handoffBytes, handoffSha256,
     assertProgramsHeld: held.assertProgramsHeld, reviewed: custody.reviewed, privateRetention: custody.privateRetention,
     signal: custody.signal } });

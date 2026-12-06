@@ -119,6 +119,12 @@ function bindAcmeStorePhaseObservation({ transports, phase, fixture, isolation, 
       refusal = structuredClone({ dnsName, order, ...observed });
       return structuredClone(refusal);
     },
+    readIssuedLeaf(signal) {
+      signal.throwIfAborted();
+      active.throwIfAborted();
+      assert.ok(refusal);
+      return transports.ca.readIssuedLeaf(refusal.order);
+    },
     async checkAfterCut(signal) {
       assert.ok(refusal, "The original held refusal is required");
       assert.deepEqual(await read(signal), refusal.order, "ACME CA observation changed during the original cut");

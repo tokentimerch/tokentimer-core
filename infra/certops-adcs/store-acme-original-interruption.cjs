@@ -12,6 +12,7 @@ const { bindOriginalStoreReadback, prepareOriginalStoreDrainage } =
 const { readAdmittedLifetimes, verifyAcmeOriginalCutDrainage, verifyAcmeFaultBoundary } =
   require("../../tests/e2e/helpers/certops-acme-store-capture-join");
 const { PHASES } = require("../../tests/e2e/helpers/certops-acme-store-native-qualification");
+const { validateNativeCngEvidence } = require("../../tests/e2e/helpers/certops-adcs-store-native-cng");
 const { readAcmeRestart, verifyAcmeRestartRoles } = require("./store-acme-restart-readbacks.cjs");
 
 const HASH = /^[a-f0-9]{64}$/;
@@ -24,8 +25,16 @@ const filetime = value => {
   return BigInt("0x" + value);
 };
 
+function requireFreshAcmeRestartRoles(original, fresh, capture) {
+  const lifetimes = [original.securityReader.signal, original.etwActor.processTrace.signal, original.media.signal,
+    fresh?.securityReader?.signal, fresh?.etwActor?.processTrace?.signal, fresh?.media?.signal, capture.signal];
+  assert.ok(lifetimes.every(signal => signal instanceof AbortSignal) && new Set(lifetimes).size === lifetimes.length,
+    "Restart needs fresh Security, ETW and media witnesses independent of continuous capture");
+  assert.notEqual(fresh.securityReader.lifetimeId, original.securityReader.lifetimeId);
+}
+
 function verifyAcmeInterruptionAdmission({ review, reviewerPublicKey, reviewerSpkiSha256, acmeBinding,
-  processBinding, etwPublicKey, drainagePublicKey, sourceLifetimeId, phase, faultMode, now = Date.now() }) {
+  processBinding, etwPublicKey, drainagePublicKey, sourceLifetimeId, phase, faultMode, restartQuiescence = false, now = Date.now() }) {
   assert.match(reviewerSpkiSha256, HASH);
   assert.equal(spki(reviewerPublicKey), reviewerSpkiSha256);
   const etwSpkiSha256 = spki(etwPublicKey);
@@ -40,7 +49,7 @@ function verifyAcmeInterruptionAdmission({ review, reviewerPublicKey, reviewerSp
   assert.ok(faultMode === undefined || (phase === "after-save-upload-lost" && ["pre-send", "committed-ack-loss"].includes(faultMode)));
   assert.match(sourceLifetimeId, ID);
   assert.deepEqual(readSignedReview({ ...review, publicKey: reviewerPublicKey }), {
-    scope: "certops-acme-store-original-interruption-v1",
+    scope: restartQuiescence ? "certops-acme-store-restart-quiescence-v1" : "certops-acme-store-original-interruption-v1",
     acmeBinding, processBinding, phase, ...(faultMode && { faultMode }),
     source: "security", sourceLifetimeId, etwSpkiSha256, drainageSpkiSha256,
   }, "The exact ACME interruption and custody roles must be separately admitted");
@@ -50,7 +59,8 @@ function verifyAcmeInterruptionAdmission({ review, reviewerPublicKey, reviewerSp
 // The original reader loss drives shutdown. The lease/ETW signal remains live
 // after that loss so the original process handles and cut can still be read.
 function createAcmeOriginalInterruption({ retentionAdmission, processBinding, review, reviewerPublicKey,
-  reviewerSpkiSha256, etwPublicKey, phase, faultMode, scm, service, media, etwActor, securityReader, retention, signal }) {
+  reviewerSpkiSha256, etwPublicKey, phase, faultMode, scm, service, media, etwActor, securityReader, retention,
+  restartQuiescence = false, signal }) {
   assert.ok(process.platform === "win32" && process.arch === "x64" &&
     process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST === "1", "Original disposable Windows member required");
   signal.throwIfAborted();
@@ -59,7 +69,7 @@ function createAcmeOriginalInterruption({ retentionAdmission, processBinding, re
   const { processTrace } = etwActor;
   const sourceLifetimeId = securityReader.lifetimeId;
   const pins = verifyAcmeInterruptionAdmission({ review, reviewerPublicKey, reviewerSpkiSha256,
-    acmeBinding, processBinding, etwPublicKey, drainagePublicKey, sourceLifetimeId, phase, faultMode });
+    acmeBinding, processBinding, etwPublicKey, drainagePublicKey, sourceLifetimeId, phase, faultMode, restartQuiescence });
   assert.ok(readReviewKey(drainagePublicKey).equals(retention.native.publicKey),
     "Original ACME drainage custody must use the admitted controller key");
   assert.ok(securityReader.signal instanceof AbortSignal && securityReader.signal !== signal &&
@@ -110,24 +120,26 @@ function createAcmeOriginalInterruption({ retentionAdmission, processBinding, re
         worker: Object.freeze({ ...worker }) });
       await checkService(live, { pid: host.pid, createdFileTime: host.createdFileTime });
     },
-    async interrupt({ dnsName, order, transport, expectedJobId, expectedRequestSha256, originalClaim, readHeldCheckpoint }) {
+    async interrupt(checkpoint) {
       live.throwIfAborted();
       assert.ok(pair && !attempted);
       attempted = true;
       const context = { binding: processBinding, service: expectedService, signal: lease };
       const { host, worker, installed } = pair;
-      if (faultMode) assert.equal(transport.faultMode, faultMode, "Observed ACME fault differs from its signed admission");
-      else assert.notEqual(transport.faultMode, "committed-ack-loss", "Committed loss requires explicit signed admission");
       const originalHost = { pid: host.pid, createdFileTime: host.createdFileTime };
-      // Validate the refusal and held checkpoint before touching the reader.
-      const { journal, store } = await beforeAbort(live, () => readHeldCheckpoint(live));
-      const pending = structuredClone({ acmeBinding, phase, dnsName, order, transport, expectedJobId,
-        expectedRequestSha256, originalClaim, journal, store });
+      let pending;
+      if (!restartQuiescence) {
+        const { transport, readHeldCheckpoint, ...identity } = checkpoint;
+        if (faultMode) assert.equal(transport.faultMode, faultMode, "Observed ACME fault differs from its signed admission");
+        else assert.notEqual(transport.faultMode, "committed-ack-loss", "Committed loss requires explicit signed admission");
+        const { journal, store } = await beforeAbort(live, () => readHeldCheckpoint(live));
+        pending = structuredClone({ acmeBinding, phase, ...identity, transport, journal, store });
+      }
       const faultStartedFileTime = await beforeAbort(live, () => scm.readNativeFileTime({ ...context, signal: live }));
       assert.ok(filetime(faultStartedFileTime) > filetime(worker.createdFileTime));
       const faultBinding = { memberVmId: acmeBinding.memberVmId, archiveSha256: acmeBinding.archiveSha256,
         expiresUnixMs: acmeBinding.expiresUnixMs };
-      verifyAcmeFaultBoundary({ ...pending, drained: { ...faultBinding, interruptionFileTime: faultStartedFileTime } });
+      if (pending) verifyAcmeFaultBoundary({ ...pending, drained: { ...faultBinding, interruptionFileTime: faultStartedFileTime } });
       live.throwIfAborted();
       const fault = { source: "security", lifetimeId: sourceLifetimeId, faultStartedFileTime };
       const { lossFileTime, ...interrupted } = await beforeAbort(lease, () =>
@@ -174,11 +186,11 @@ function createAcmeOriginalInterruption({ retentionAdmission, processBinding, re
       const drained = verifyAcmeOriginalCutDrainage({ ...pins, acmeBinding, processBinding, installed,
         etwAnchor: anchor, etwFinal, etwPublicKey, drainagePublicKey, signal: lease,
         drainage: { raw: reopened.bytes, signature: reopened.signature, evidenceSha256: contentSha256, receiptId, nonce } });
-      verifyAcmeFaultBoundary({ ...pending, drained });
+      if (pending) verifyAcmeFaultBoundary({ ...pending, drained });
       await checkService(lease);
       await media.release();
       signal.throwIfAborted();
-      return Object.freeze({ ...drained, receiptId, lossSignalReceipt: processTrace.lossSignalReceipt });
+      return Object.freeze({ ...drained, receiptId, sessionGuid: anchor.sessionGuid, lossSignalReceipt: processTrace.lossSignalReceipt });
     },
   };
   return Object.freeze({
@@ -216,7 +228,7 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
   const { withAcmeStagedMemberPebble } = require("./store-acme-staged-pebble.cjs");
   const { bindAcmeStorePhaseObservation } = require("../../tests/e2e/helpers/certops-acme-store-transports");
   assert.equal(typeof openOriginalPhase, "function");
-  return withAcmeStagedMemberPebble(staging, async (pebble, signal, startup, retention, readInstalled) => {
+  return withAcmeStagedMemberPebble(staging, async (pebble, signal, startup, retention, readInstalled, readNativeHeld) => {
     await using phase = await openOriginalPhase({ pebble, startup, signal });
     assert.equal(typeof phase?.[Symbol.asyncDispose], "function", "Original ACME phase needs owned failure cleanup");
     const { scm } = phase.roles;
@@ -235,9 +247,9 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
       fixture: pebble, isolation: phase.isolation, preparedOrigin, requireControllerRole: requireRestart });
     const observationSignal = AbortSignal.any([signal, observer.signal]);
     const recovery = requireRestart ? phase.recovery : null;
-    const active = requireRestart ? verifyAcmeRestartRoles(recovery, observationSignal, !phase.transports.results) : observationSignal;
+    const active = requireRestart ? verifyAcmeRestartRoles(recovery, observationSignal, !phase.transports.results, readNativeHeld) : observationSignal;
     const installed = () => readInstalled({ root, config, prepared: { preparedOrigin, observationRunId: binding.observationRunId } });
-    let originalInstalled, original;
+    let originalInstalled, original, heldIdentity;
     const { binding: acmeBinding } = verifyAcmeRetentionAdmission(staging.admission);
     if (phase.roles.phase === "after-save-upload-lost") {
       assert.deepEqual(phase.transports.results.preparedIdentity, {
@@ -247,14 +259,23 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
       }, "The protected ACME result ingress differs from the admitted preparation");
       assert.equal(phase.transports.results.faultMode, phase.roles.faultMode ?? "pre-send");
     }
-    const interruption = createAcmeOriginalInterruption({ ...phase.roles, processBinding: binding, service,
-      retentionAdmission: staging.admission, retention, signal: active });
+    const admitted = { processBinding: binding, service, scm, retentionAdmission: staging.admission, retention, signal: active };
+    const interruption = createAcmeOriginalInterruption({ ...phase.roles, ...admitted, restartQuiescence: false });
+    let restartWitness;
+    if (recovery) {
+      requireFreshAcmeRestartRoles(phase.roles, phase.restartWitness, recovery.capture);
+      restartWitness = createAcmeOriginalInterruption({ ...phase.restartWitness, ...admitted,
+        phase: phase.roles.phase, faultMode: phase.roles.faultMode, restartQuiescence: true });
+    }
     await beforeAbort(active, () => observer.start(active));
     const before = recovery && structuredClone(await beforeAbort(active, () => recovery.capture.read(active)));
     if (recovery) {
       assert.equal(before.captureId, binding.captureId);
       assert.equal(before.coverageComplete, true);
       for (const field of ["orders", "keygens", "accepts"]) assert.equal(before[field], 0, "The ACME capture baseline must be empty");
+      const raw = validateNativeCngEvidence(before);
+      assert.equal(raw.candidateSha256, acmeBinding.archiveSha256);
+      assert.equal(raw.events.at(-1).kind, "baseline", "Enrollment calls must not precede the ACME service start");
     }
     const drainage = await interruption.run({
       async startOriginalService(attempt) {
@@ -264,10 +285,18 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
         return originalInstalled;
       },
       async readRefusal(attempt) {
-        const { expectedJobId, expectedRequestSha256, readHeldCheckpoint } = await phase.readRefusal(attempt);
+        const { expectedJobId, expectedRequestSha256, expectedAgentId, readHeldCheckpoint } = await phase.readRefusal(attempt);
         const observed = await observer.readRefusal(attempt);
+        if (requireRestart) {
+          assert.ok(typeof expectedAgentId === "string" && expectedAgentId.length > 0 && expectedAgentId.length <= 128);
+          heldIdentity = { configDir: config, jobId: expectedJobId, agentId: expectedAgentId,
+            requestSha256: expectedRequestSha256, dnsName: observed.dnsName, order: observed.order,
+            certificatePem: observer.readIssuedLeaf(attempt) };
+        }
         return { expectedJobId, expectedRequestSha256, ...observed, async readHeldCheckpoint(heldSignal) {
-          const held = await readHeldCheckpoint(heldSignal);
+          const held = requireRestart ? await readNativeHeld({ ...heldIdentity, installed: originalInstalled,
+            state: phase.roles.phase === "after-save-upload-lost" ? "issued" : "submitting" }, heldSignal) :
+            await readHeldCheckpoint(heldSignal);
           original = structuredClone({ expectedJobId, expectedRequestSha256, ...observed, ...held });
           return held;
         } };
@@ -280,7 +309,8 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
       try {
         restart = await readAcmeRestart({ recovery, signal: active, readInstalled: installed, scm, service, binding, acmeBinding,
           observer, results: phase.transports.results, phase: phase.roles.phase, original, originalInstalled, drained: drainage,
-          before, atFault });
+          before, atFault, restartWitness, readHeldCheckpoint: ({ recovered, signal }) => readNativeHeld({ ...heldIdentity,
+            installed: recovered, state: phase.roles.phase === "after-save-upload-lost" ? "installed" : "submitting" }, signal) });
       } catch (failure) {
         const cleanup = AbortSignal.timeout(30000);
         try {
