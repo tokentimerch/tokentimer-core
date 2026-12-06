@@ -60,20 +60,7 @@ async function readOriginalStoreAcceptanceCheckpoint({ retention, sourceReceiptI
   return verifyOriginalStoreAcceptanceCheckpoint({ sourceBytes, journalBytes, target, observation, namedEvidence });
 }
 
-function verifyOriginalStoreAcceptanceCheckpoint({ sourceBytes, journalBytes, target, observation, namedEvidence }) {
-  const { source, nonce } = readStoreAcceptanceSource(sourceBytes);
-  for (const field of ["jobId", "claimId", "enrollmentId", "attempt", "containerName", "snapshotSha256", "csrSpkiSha256", "fingerprintSha256"]) {
-    assert.equal(source[field], target[field], "Original Store acceptance target differs: " + field);
-  }
-  assert.equal(source.requestId, target.requestId ?? null, "Original Store acceptance RequestId differs");
-  const { originalHostPid, originalWorkerPid, originalWorkerCreatedFileTime, observationRunId, captureId, candidateSha256 } = observation;
-  assert.match(observationRunId, /^[a-f0-9]{32}$/);
-  assert.match(originalWorkerCreatedFileTime, FILE_TIME);
-  assert.notEqual(originalWorkerCreatedFileTime, "0000000000000000");
-  assert.ok(Number.isInteger(originalHostPid) && originalHostPid > 0 && originalHostPid <= 0xffffffff);
-  assert.notEqual(originalHostPid, originalWorkerPid);
-  assert.equal(source.workerPid, originalWorkerPid, "Original Store worker differs");
-
+function readStoreReceiptGrant(journalBytes, { observationRunId, originalHostPid, originalWorkerPid }, nonce) {
   assert.ok(Buffer.isBuffer(journalBytes) && journalBytes.length > 0 && journalBytes.length <= MAX_ADMISSION_JOURNAL_BYTES);
   const journal = new TextDecoder("utf-8", { fatal: true }).decode(journalBytes);
   assert.ok(journal.endsWith("\n"), "Complete original admission journal required");
@@ -94,6 +81,23 @@ function verifyOriginalStoreAcceptanceCheckpoint({ sourceBytes, journalBytes, ta
     assert.equal(row.decision, "eligible");
     eligible = row;
   }
+  return eligible;
+}
+
+function verifyOriginalStoreAcceptanceCheckpoint({ sourceBytes, journalBytes, target, observation, namedEvidence }) {
+  const { source, nonce } = readStoreAcceptanceSource(sourceBytes);
+  for (const field of ["jobId", "claimId", "enrollmentId", "attempt", "containerName", "snapshotSha256", "csrSpkiSha256", "fingerprintSha256"]) {
+    assert.equal(source[field], target[field], "Original Store acceptance target differs: " + field);
+  }
+  assert.equal(source.requestId, target.requestId ?? null, "Original Store acceptance RequestId differs");
+  const { originalHostPid, originalWorkerPid, originalWorkerCreatedFileTime, observationRunId, captureId, candidateSha256 } = observation;
+  assert.match(observationRunId, /^[a-f0-9]{32}$/);
+  assert.match(originalWorkerCreatedFileTime, FILE_TIME);
+  assert.notEqual(originalWorkerCreatedFileTime, "0000000000000000");
+  assert.ok(Number.isInteger(originalHostPid) && originalHostPid > 0 && originalHostPid <= 0xffffffff);
+  assert.notEqual(originalHostPid, originalWorkerPid);
+  assert.equal(source.workerPid, originalWorkerPid, "Original Store worker differs");
+  const eligible = readStoreReceiptGrant(journalBytes, observation, nonce);
   assert.ok(eligible, "Expected the original Store receipt grant bound to these source bytes");
 
   assert.equal(namedEvidence.captureId, captureId);
@@ -188,5 +192,5 @@ function verifyNamedStorePhaseEvidence({ raw, expectedSha256, counts, target, ob
   return actualSha256;
 }
 
-module.exports = { MAX_PHASE_EVIDENCE_BYTES, PHASE_RECEIPT_ID, readNamedStorePhaseEvidence, readOriginalStoreAcceptanceCheckpoint,
+module.exports = { MAX_PHASE_EVIDENCE_BYTES, MAX_ADMISSION_JOURNAL_BYTES, PHASE_RECEIPT_ID, readNamedStorePhaseEvidence, readOriginalStoreAcceptanceCheckpoint, readStoreReceiptGrant,
   requireNamedStorePhaseRetention, verifyNamedStorePhaseEvidence, verifyOriginalStoreAcceptanceCheckpoint };

@@ -46,14 +46,15 @@ function openStoreCalibrationLaunchers({ binding, programPaths, assertProgramsHe
     assert.ok(Date.now() < binding.expiresUnixMs, "The Store calibration lease elapsed");
   }
 
-  function launch(role) {
+  function launch(role, receiptHold = false) {
     checkActive();
     assert.equal(children.has(role), false, "The original Store process was already launched");
     const exe = paths[LAUNCHES[role]];
     const wire = SCOPED_WIRES[role];
-    if (wire) assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
+    if (receiptHold) assert.equal(role, "installedMediaWitness");
+    if (wire || receiptHold) assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
     const child = spawn(exe, wire ? [wire] : [], {
-      cwd: path.win32.dirname(exe), env: wire ? { ...env, CERTOPS_ADCS_DISPOSABLE_LAB: "1" } : env,
+      cwd: path.win32.dirname(exe), env: wire || receiptHold ? { ...env, CERTOPS_ADCS_DISPOSABLE_LAB: "1" } : env,
       shell: false, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
     });
     const closed = Promise.withResolvers();
@@ -88,7 +89,7 @@ function openStoreCalibrationLaunchers({ binding, programPaths, assertProgramsHe
   checkActive();
   return Object.freeze({
     launchCollector: () => launch("collector"),
-    launchWitness: () => launch("installedMediaWitness"),
+    launchWitness: receiptHold => launch("installedMediaWitness", receiptHold),
     launchProcessWitness: () => launch("processWitness"),
     launchScmController: () => launch("scmController"),
     launchCngProbe(source = "cng") {

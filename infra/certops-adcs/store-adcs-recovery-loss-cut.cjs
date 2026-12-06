@@ -216,7 +216,7 @@ async function withAdcsObservedService(options, perform) {
   assertDisposableMember();
   assert.equal(typeof perform, "function");
   const binding = requireAdcsObservedRuntime(options);
-  const { scenario, runtime, expectedServiceCommand, installedApp } = options;
+  const { scenario, runtime, expectedServiceCommand, installedApp, receiptHold } = options;
   const { selection, relayOptions, processTrace, retention, interruptOriginalReader, launchCollector,
     launchWitness, launchScmController, scmSignal, collectorRuntime } = runtime;
   const { readers, signal } = relayOptions;
@@ -227,8 +227,14 @@ async function withAdcsObservedService(options, perform) {
     command: expectedServiceCommand, observationRunId: binding.observationRunId, automaticRecovery: false };
   let relay, media, started, cutAttempted = false, cutVerified = false, released = false;
   try {
-    media = armStoreInstalledMediaWitness({ launchWitness, selection, signal });
-    relay = armStoreCollectorCheckpointRelay({ launchCollector, selection, relayOptions });
+    media = armStoreInstalledMediaWitness({ launchWitness, selection, signal, receiptHold: Boolean(receiptHold) });
+    assert.equal(relayOptions.beforeStoreReceiptReply, undefined, "Unexpected Store receipt relay override");
+    const boundPair = Promise.withResolvers();
+    void boundPair.promise.catch(() => {});
+    relay = armStoreCollectorCheckpointRelay({ launchCollector, selection, relayOptions: {
+      ...relayOptions,
+      ...(receiptHold && { beforeStoreReceiptReply: checkpoint => receiptHold.hold(checkpoint, media, boundPair.promise) }),
+    } });
     const pids = [scm.processId, media.processId, relay.processId];
     assert.ok(pids.every(pid => Number.isInteger(pid) && pid > 0) && new Set(pids).size === 3,
       "Distinct native member roles required");
@@ -239,7 +245,16 @@ async function withAdcsObservedService(options, perform) {
       await using collector = await collectorRuntime.hold(relay.processId, active);
       started = true;
       await scm.enableAndStart({ binding, service, signal: active });
-      cut = await bindAdcsRecoveryLossCut({ scenario, binding, relay, readers, processTrace, media, scm,
+      cut = await bindAdcsRecoveryLossCut({ scenario, binding, relay, readers, processTrace, media: { ...media, async bind() {
+        try {
+          const pair = await media.bind();
+          boundPair.resolve(pair);
+          return pair;
+        } catch (error) {
+          boundPair.reject(error);
+          throw error;
+        }
+      } }, scm,
         expectedServiceCommand, installedApp, retention, interruptOriginalReader, signal });
       await collector.confirm();
       await collector.release();

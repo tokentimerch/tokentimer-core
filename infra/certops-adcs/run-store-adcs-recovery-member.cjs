@@ -9,6 +9,7 @@ const { validateStoreControlledCaCampaign } = require("./store-controlled-ca-evi
 const { storeCalibrationControllerBindingSha256 } = require("./store-calibration-admission.cjs");
 const { openStoreCalibrationCaWinRmReader } = require("./store-calibration-ca-winrm.cjs");
 const { openStoreCalibrationRuntime } = require("./store-calibration-runtime.cjs");
+const { armHeldStoreAcceptance } = require("./store-adcs-held-acceptance.cjs");
 const { readMemberVmId } = require("./store-calibration-member.cjs");
 const { NAMED_STORE_SCOPE } = require("../../tests/e2e/helpers/certops-adcs-store-named-observation");
 const { readNamedStorePhaseEvidence, requireNamedStorePhaseRetention } =
@@ -20,6 +21,7 @@ const { checkRestartBinding, createAdcsStoreRestartPorts, rebindStoppedAdcsStore
 
 const ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
+const RECOVERY_PRODUCT_SOURCE = "4d73f8d5459ce76fa7a3611d403b0a223ca8d3ac";
 const SCENARIOS = ["recover-issued", "approve-pending"];
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 function fields(value, expected) {
@@ -86,6 +88,7 @@ function checkRole(permit, approved, { native, ca, ports, restart }, approvalPub
   assert.match(native.controllerBinding.nativeRoleSha256, HASH);
   assert.equal(storeCalibrationControllerBindingSha256(native.controllerBinding), approved.controllerBindingSha256);
   assert.equal(native.lossSource, "security");
+  assert.equal(native.sourceCommit, RECOVERY_PRODUCT_SOURCE, "AD CS recovery requires media from the exact combined product base");
   assert.match(native.verifiedMedia.archiveStem, /^tokentimer-agent-0\.21\.0(?:-rc\.[1-9][0-9]{0,3})?-windows-amd64$/);
   assert.equal(sha256(JSON.stringify([ports.expectedServiceCommand, ports.installedApp, ports.configDir])), approved.serviceSha256,
     "Original service configuration differs from recovery admission");
@@ -109,7 +112,7 @@ function checkRole(permit, approved, { native, ca, ports, restart }, approvalPub
   const common = ["createNativeOperationCapture", "readNativeOperationCounts", "createIndependentCaObservation",
     "readIndependentCaObservation", "inspectCandidateHost", "recordOwnedEnrollment", "ps", "until"];
   const specific = approved.scenario === "recover-issued"
-    ? ["readHeldStoreAcceptance", "confirmHeldStoreAcceptance", "jobFinished"] : ["caObserverExec", "approvePendingRequest"];
+    ? ["jobFinished"] : ["caObserverExec", "approvePendingRequest"];
   for (const port of [...common, ...specific]) assert.equal(typeof ports[port], "function", `Protected recovery port missing: ${port}`);
 }
 
@@ -142,7 +145,7 @@ function bindPublicRecoveryEvidence(retention) {
 }
 
 // In-process entry for the protected member. Calibration's install permit
-// cannot authorize either recovery. The caller owns the continuous capture and held witness.
+// cannot authorize either recovery. The caller owns the continuous capture.
 async function runStoreAdcsRecoveryMember({ admission, approvalPublicKey, roles, signal }) {
   assert.ok(process.platform === "win32" && process.arch === "x64" &&
     process.env.CERTOPS_ADCS_DISPOSABLE_LAB === "1", "Original protected disposable Windows member required");
@@ -171,6 +174,10 @@ async function runStoreAdcsRecoveryMember({ admission, approvalPublicKey, roles,
       runtime = await openStoreCalibrationRuntime({ ...native, binding: approved.binding,
         custodyPort: approved.custodyPort, caReader, signal: lease });
       const { namedStorePhaseRetention } = runtime;
+      const receiptHold = approved.scenario === "recover-issued" ? armHeldStoreAcceptance({
+        binding: approved.binding, configDir: ports.configDir, originalIssue: approved.originalIssue,
+        originalCaIdentity: approved.originalCaIdentity, retention: namedStorePhaseRetention,
+      }) : undefined;
       const makeLossCut = (selected, productCa) => ({
         scenario: approved.scenario,
         runtime: { ...selected, productCaReader: productCa },
@@ -227,11 +234,15 @@ async function runStoreAdcsRecoveryMember({ admission, approvalPublicKey, roles,
         launcherPath: path.join(native.packageStage, "tokentimer-agent-launcher.exe"),
         namedStorePhaseRetention, originalDrainageReadbackPublicKey: runtime.retention.publicKey,
         ...bindPublicRecoveryEvidence(namedStorePhaseRetention),
+        ...(receiptHold && {
+          readHeldStoreAcceptance: receiptHold.readHeldStoreAcceptance,
+          confirmHeldStoreAcceptance: receiptHold.confirmHeldStoreAcceptance,
+        }),
         createNativeOperationCapture: restart.createNativeOperationCapture,
         startAndVerifyObservedService: restart.startAndVerifyObservedService,
         readPreStartProcessTrace: restart.readPreStartProcessTrace,
         stopAndVerifyOwnedService: restart.stopAndVerifyOwnedService,
-        recoveryLossCut: { ...makeLossCut(runtime, caReader), onOriginalDrained: restart.onOriginalDrained },
+        recoveryLossCut: { ...makeLossCut(runtime, caReader), receiptHold, onOriginalDrained: restart.onOriginalDrained },
       };
       requireActiveObservationInterruption(context, approved.scenario);
       active = release;
