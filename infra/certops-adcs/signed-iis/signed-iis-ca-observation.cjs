@@ -149,4 +149,4 @@ function createSignedIisCaObservation({ memberRecords, sourceReview, trust, audi
   });
 }
 
-module.exports = { createSignedIisCaObservation };
+module.exports = { createSignedIisCaObservation, readOriginalIisCaRole };

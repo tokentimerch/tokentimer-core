@@ -9,7 +9,8 @@ const path = require("node:path");
 const { tmpdir } = require("node:os");
 const { spawnSync } = require("node:child_process");
 const oracle = require("../tests/e2e/helpers/certops-windows-installed-paths");
-const { expectedObservedIisInstallation, inspectTls, joinInstalledReadback, selectSignedInstalledFiles, measureSignedIisInstalledMedia } =
+const { expectedObservedIisInstallation, inspectTls, joinInstalledReadback, selectSignedInstalledFiles, measureSignedIisInstalledMedia,
+  measureAdmittedIisMedia } =
   require("./signed-iis-installed-lifetime.cjs");
 
 const pem = name => fs.readFileSync(path.join(__dirname, "../packages/agent/src/verify/fixtures", name), "utf8");
@@ -263,7 +264,7 @@ function stagedFixture(t) {
     const approved = Buffer.from(JSON.stringify(receipt));
     return measureSignedIisInstalledMedia({ mediaStage, approved, receiptSha256: hash(approved), version });
   };
-  return { put, read, receipt, launcher, stem, archiveSha256, inventorySha256, selected };
+  return { put, read, receipt, launcher, stem, archiveSha256, inventorySha256, selected, mediaStage, version };
 }
 
 test("the live intake verifier measures the eight standard IIS media and exact installed readback files", t => {
@@ -279,6 +280,20 @@ test("the live intake verifier rejects a calibration-publication launcher even w
   input.receipt.launcherReceiptSha256 = input.put("launcher-receipt.json",
     { ...input.launcher, launcherMode: "store-calibration-publication" });
   assert.throws(input.read, /requires the standard launcher/);
+});
+
+test("protected readback refuses a different installed-file selection even with the same package and inventory", t => {
+  const { read, mediaStage, version, receipt, stem, archiveSha256, inventorySha256 } = stagedFixture(t);
+  const approved = Buffer.from(JSON.stringify(receipt));
+  const media = read();
+  const staged = installedFilesSha256 => ({ memberIntake: { bytes: Buffer.from(JSON.stringify({
+    liveStagedReadbackBase64: Buffer.from(JSON.stringify({ installedFilesSha256 })).toString("base64"),
+  })) } });
+  const inputs = { mediaStage, approved, admitted: { packageSha256: archiveSha256 },
+    intake: { version, custodyReceiptSha256: hash(approved), files: { [stem + ".inventory.json"]: inventorySha256 } } };
+  assert.deepEqual(measureAdmittedIisMedia({ ...inputs, memberRecords: staged(hash(JSON.stringify(media.files))) }), media);
+  assert.throws(() => measureAdmittedIisMedia({ ...inputs, memberRecords: staged(hash("different installed file selection")) }),
+    /differs from the original staged readback/);
 });
 
 test("the live intake entry point rejects a path outside the protected role before returning evidence", () => {

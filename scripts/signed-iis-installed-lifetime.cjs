@@ -148,21 +148,14 @@ async function joinInstalledReadback({ evidence, expected, oracle, tls, controlT
     control: { binding: controlBinding, tls: observedControl }, nativeQualificationPassed: false };
 }
 
-function observationProgram(oracleScript) {
-  return `
-$ErrorActionPreference = 'Stop'
-[Console]::InputEncoding = [Text.UTF8Encoding]::new($false, $true)
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-. $env:TT_IIS_READBACK_FILE_GUARD
-$original = { ${oracleScript} }
-$leases = [Collections.Generic.List[IDisposable]]::new()
-$processes = [Collections.Generic.List[Diagnostics.Process]]::new()
+const MEMBER_CHECK = `
 function Assert-OriginalMember($member) {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     try {
         if ($identity.User.Value -cne 'S-1-5-18') { throw 'Original IIS member LocalSystem reader required' }
     } finally { $identity.Dispose() }
-    $vm = Invoke-RestMethod -NoProxy -TimeoutSec 5 -MaximumRedirection 0 -Headers @{Metadata='true'} -Uri 'http://169.254.169.254/metadata/instance/compute?api-version=2021-02-01'
+    $vmResponse = Invoke-WebRequest -NoProxy -TimeoutSec 5 -MaximumRedirection 0 -Headers @{Metadata='true'} -Uri 'http://169.254.169.254/metadata/instance/compute?api-version=2021-02-01'
+    $vm = $vmResponse.Content | ConvertFrom-Json -AsHashtable -DateKind String
     $vmDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
         [Text.Encoding]::ASCII.GetBytes(([guid]$vm.vmId).ToString('D')))).ToLowerInvariant()
     if ($vmDigest -cne $member.vmIdSha256 -or $vm.name -cne 'windows-agent' -or
@@ -174,6 +167,18 @@ function Assert-OriginalMember($member) {
         if ($tag.Count -ne 1 -or $tag[0].value -cne $expected.Value) { throw 'Original IIS readback VM tags differ' }
     }
 }
+`;
+
+function observationProgram(oracleScript) {
+  return `
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [Text.UTF8Encoding]::new($false, $true)
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+. $env:TT_IIS_READBACK_FILE_GUARD
+$original = { ${oracleScript} }
+$leases = [Collections.Generic.List[IDisposable]]::new()
+$processes = [Collections.Generic.List[Diagnostics.Process]]::new()
+${MEMBER_CHECK}
 function Read-OriginalPair {
     $service = Get-CimInstance Win32_Service -Filter "Name='TokenTimerAgent'" -ErrorAction Stop
     if ($service.StartName -ine 'LocalSystem' -or $service.ServiceType -cne 'Own Process' -or $service.StartMode -cne 'Manual') {
@@ -194,7 +199,7 @@ function Read-OriginalPair {
 try {
     $request = [Console]::ReadLine()
     if (!$request -or $request.Length -gt 12000) { throw 'Bounded IIS file selection is required' }
-    $selection = $request | ConvertFrom-Json -AsHashtable
+    $selection = $request | ConvertFrom-Json -AsHashtable -DateKind String
     Assert-OriginalMember $selection.member
     $files = $selection.files
     if ($files -isnot [array] -or $files.Count -ne ${FILES.length + 1}) { throw 'Original IIS media and collector files are required' }
@@ -392,6 +397,17 @@ function bindInstalledReadbackToIntake(memberRecords, now) {
     expiresAt: Math.min(Date.parse(admitted.expiresAt), Date.parse(observerCollector.expiresAt)) };
 }
 
+function measureAdmittedIisMedia({ memberRecords, mediaStage, admitted, intake, approved }) {
+  const media = measureSignedIisInstalledMedia({ mediaStage, approved, receiptSha256: intake.custodyReceiptSha256,
+    version: intake.version });
+  assert.equal(media.packageSha256, admitted.packageSha256);
+  assert.equal(media.inventorySha256, intake.files[`tokentimer-agent-${intake.version}-windows-amd64.inventory.json`]);
+  const staged = JSON.parse(Buffer.from(JSON.parse(memberRecords.memberIntake.bytes).liveStagedReadbackBase64, "base64"));
+  assert.equal(createHash("sha256").update(JSON.stringify(media.files)).digest("hex"), staged.installedFilesSha256,
+    "The installed IIS selection differs from the original staged readback");
+  return media;
+}
+
 function validateReadbackEndpoints(tls, controlTls, rootCaCertificateSha256) {
   assert.ok(tls && controlTls, "Both protected IIS bindings are required");
   for (const endpoint of [tls, controlTls]) {
@@ -430,10 +446,7 @@ async function readSignedIisInstalledLifetime({ plan, mediaStage, memberRecords,
   assert.equal(measureRegularFile(pwsh, 4 << 20).sha256, PWSH_SHA256);
   const expected = expectedObservedIisInstallation(plan);
   validateReadbackEndpoints(plan.tls, plan.controlTls, rootCaCertificateSha256);
-  const { packageSha256, inventorySha256, files } = measureSignedIisInstalledMedia({ mediaStage, approved,
-    receiptSha256: intake.custodyReceiptSha256, version: intake.version });
-  assert.equal(packageSha256, admitted.packageSha256);
-  assert.equal(inventorySha256, intake.files[`tokentimer-agent-${intake.version}-windows-amd64.inventory.json`]);
+  const { packageSha256, files } = measureAdmittedIisMedia({ memberRecords, mediaStage, admitted, intake, approved });
   const collector = { path: path.win32.join(path.win32.dirname(path.win32.dirname(pwsh)), "store-collector.exe"),
     sha256: admitted.observerCollectorPeSha256, publisherLeafSha256: observerCollector.publisherLeafSha256 };
   const member = { vmIdSha256: admitted.memberVmIdSha256, resourceGroupId: intake.resourceGroupId,
@@ -448,7 +461,8 @@ async function beginSignedIisRecoveryReadback(input) {
   const before = await readSignedIisInstalledLifetime({ ...input, plan: baselinePlan });
   let consumed = false;
   return Object.freeze({
-    async readRecovered({ original, tls }) {
+    before: structuredClone(before),
+    async readRecovered({ original, tls, observationRunId = baselinePlan.observationRunId, leaseSignal = input.leaseSignal }) {
       assert.equal(consumed, false, "The IIS recovery readback was already requested");
       consumed = true;
       for (const field of ["site", "port", "servername", "owner"]) {
@@ -456,7 +470,8 @@ async function beginSignedIisRecoveryReadback(input) {
       }
       assert.notEqual(tls.expectedFingerprint, baselinePlan.tls.expectedFingerprint, "The consented IIS leaf did not change");
       assert.equal(typeof tls.trustPem, "string", "The recovered IIS leaf must chain to the original CA");
-      const after = await readSignedIisInstalledLifetime({ ...input, plan: { ...baselinePlan, original, tls } });
+      const after = await readSignedIisInstalledLifetime({ ...input, leaseSignal,
+        plan: { ...baselinePlan, original, tls, observationRunId } });
       for (const field of ["packageSha256", "custodyReceiptSha256", "intakePlanSha256", "observerCollectorPeSha256"]) {
         assert.equal(after[field], before[field], "Original signed IIS media or admission changed during recovery");
       }
@@ -468,4 +483,5 @@ async function beginSignedIisRecoveryReadback(input) {
 }
 
 module.exports = { expectedObservedIisInstallation, inspectBinding, inspectTls, joinInstalledReadback, observationProgram,
-  selectSignedInstalledFiles, measureSignedIisInstalledMedia, readSignedIisInstalledLifetime, beginSignedIisRecoveryReadback };
+  selectSignedInstalledFiles, measureSignedIisInstalledMedia, readSignedIisInstalledLifetime, beginSignedIisRecoveryReadback,
+  bindInstalledReadbackToIntake, measureAdmittedIisMedia, validateReadbackEndpoints, MEMBER_CHECK, PWSH_SHA256 };
