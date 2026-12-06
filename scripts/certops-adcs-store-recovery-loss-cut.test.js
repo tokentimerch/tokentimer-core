@@ -80,6 +80,8 @@ for (const scenario of ["recover-issued", "approve-pending"]) {
     const result = await cut.interruptAtCheckpoint(checkpoint => {
       assert.equal(checkpoint.scenario, scenario);
       assert.deepEqual(checkpoint.binding, input.binding);
+      assert.equal(checkpoint.host.pid, 100);
+      assert.equal(checkpoint.worker.pid, 200);
       checkpoint.signal.throwIfAborted();
       seen.push("checkpoint");
     });
@@ -138,6 +140,7 @@ test("the protected entry refuses a missing product CA provider before launching
     const { input } = fixture();
     const launchScmController = () => assert.fail("Must refuse before launching SCM");
     await assert.rejects(runAdcsRecoveryLossCut({ scenario: input.scenario, readHeldCheckpoint() {},
+      expectedServiceCommand: input.expectedServiceCommand, installedApp: input.installedApp,
       runtime: { relayOptions: { binding: input.binding, readers: input.readers, signal: input.signal }, launchScmController },
     }), /Original AD CS product CA reader required/);
   });

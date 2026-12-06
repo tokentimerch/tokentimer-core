@@ -685,13 +685,32 @@ test("candidate inspection is bound to the running SCM service lifetime", async 
   }), /service process/i);
 });
 
-test("both native recovery entries fail before inspecting the host or starting either scenario", async () => {
+test("both native recovery entries refuse an unapproved member before reading fixture inputs", async (t) => {
+  const flag = process.env.CERTOPS_ADCS_DISPOSABLE_LAB;
+  delete process.env.CERTOPS_ADCS_DISPOSABLE_LAB;
+  t.after(() => { if (flag !== undefined) process.env.CERTOPS_ADCS_DISPOSABLE_LAB = flag; });
   const context = new Proxy({}, { get() { assert.fail("The closed native gate accessed the lab context"); } });
-  const reason = /active observation-loss interruption is not implemented/;
+  const reason = /Original disposable Windows member required/;
   assert.throws(requireActiveObservationInterruption, reason);
   for (const qualify of [qualifyNativeStoreRecovery, qualifyInstalledStoreRecovery]) {
     await assert.rejects(qualify(context), reason);
   }
+});
+
+test("recovery must start after both original handles exited", () => {
+  const { verifyRecoveryStartAfterCut, verifyRecoveryLossCut } = require("./certops-adcs-store-native-driver");
+  const created = "2026-12-04T10:00:00.000Z";
+  const ticks = value => ((BigInt(Date.parse(value)) + 11644473600000n) * 10000n).toString(16).padStart(16, "0");
+  const binding = { observationRunId: "d".repeat(32) };
+  const process = { pid: 40, created };
+  const observed = { binding, drained: { observationRunId: binding.observationRunId,
+    host: { pid: 40, createdFileTime: ticks(created), exitedFileTime: ticks("2026-12-04T10:00:01.000Z") },
+    worker: { exitedFileTime: ticks("2026-12-04T10:00:01.003Z") } } };
+  assert.throws(() => verifyRecoveryLossCut(observed, { binding, serviceProcess: { ...process, pid: 41 } }));
+  assert.throws(() => verifyRecoveryLossCut(observed, { binding: { observationRunId: "e".repeat(32) }, serviceProcess: process }));
+  const drained = verifyRecoveryLossCut(observed, { binding, serviceProcess: process });
+  assert.throws(() => verifyRecoveryStartAfterCut({ process: { created: "2026-12-04T10:00:01.002Z" } }, drained), /before the original lifetime drained/);
+  verifyRecoveryStartAfterCut({ process: { created: "2026-12-04T10:00:01.004Z" } }, drained);
 });
 
 test("CA drainage detects a submission during native capture drainage", async () => {

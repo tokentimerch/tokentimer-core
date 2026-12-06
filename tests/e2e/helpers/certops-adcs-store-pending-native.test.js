@@ -12,13 +12,16 @@ const {
 
 const counts = (accepts) => nativeCounts({ accepts });
 
-test("native pending Store recovery refuses before opening a fixture when interruption is unavailable", async () => {
+test("native pending Store recovery refuses an unapproved member before opening a fixture", async (t) => {
+  const flag = process.env.CERTOPS_ADCS_DISPOSABLE_LAB;
+  delete process.env.CERTOPS_ADCS_DISPOSABLE_LAB;
+  t.after(() => { if (flag !== undefined) process.env.CERTOPS_ADCS_DISPOSABLE_LAB = flag; });
   const context = new Proxy({}, {
     get() {
       assert.fail("Native admission read fixture context");
     },
   });
-  await assert.rejects(qualifyPendingStoreRecovery(context), /active observation-loss interruption is not implemented/);
+  await assert.rejects(qualifyPendingStoreRecovery(context), /Original disposable Windows member required/);
 });
 
 test("pending approval preserves RequestId, CSR, snapshot and protected key through restart", () => {

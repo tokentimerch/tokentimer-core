@@ -8,6 +8,7 @@ const { armStoreCollectorCheckpointRelay, beforeAbort, checkpointHost, normalize
 const { armStoreInstalledMediaWitness } = require("./store-installed-media-witness.cjs");
 const { armStoreScmController } = require("./store-scm-controller.cjs");
 const { validateStoreControlledCaCampaign } = require("./store-controlled-ca-evidence.cjs");
+const { openStoreCaProductExportCapture } = require("./store-controlled-ca-recovery-port.cjs");
 const { readReviewKey } = require("./store-native-proof-review.cjs");
 const { openRetainedStoreCaRecoveryProof, openRetainedStoreCaPendingProof } =
   require("../../tests/e2e/helpers/certops-adcs-store-controlled-ca");
@@ -90,12 +91,14 @@ async function bindAdcsRecoveryLossCut({ scenario, binding: expectedBinding, rel
   let used = false;
   return Object.freeze({
     signal: live,
+    originalHost: host,
     async interruptAtCheckpoint(readHeldCheckpoint) {
       assert.equal(used, false, "Original AD CS Store cut is single-use");
       used = true;
       try {
         assert.equal(typeof readHeldCheckpoint, "function");
-        await beforeAbort(live, () => readHeldCheckpoint({ scenario, binding, signal: live }));
+        await beforeAbort(live, () => readHeldCheckpoint({ scenario, binding, signal: live,
+          host, worker: { pid: pair.workerPid, createdFileTime: pair.workerCreatedFileTime } }));
         await checkService(live, host);
         const faultStartedFileTime = await beforeAbort(live, () => scm.readNativeFileTime({ ...scope, signal: live }));
         assert.ok(ticks(faultStartedFileTime) > ticks(pair.workerCreatedFileTime), "Fault must follow original worker startup");
@@ -150,37 +153,60 @@ async function bindAdcsRecoveryLossCut({ scenario, binding: expectedBinding, rel
 
 // The protected runtime supplies verified launchers, the pre-start ETW actor
 // already bound to the Security reader, and the issuance-aware CA role.
-async function runAdcsRecoveryLossCut({ scenario, runtime, caExport, expectedServiceCommand, installedApp, readHeldCheckpoint }) {
+function requireAdcsRecoveryRuntime({ scenario, runtime, caExport, expectedServiceCommand, installedApp }) {
   assert.ok(scenario === "recover-issued" || scenario === "approve-pending");
-  assert.ok(process.platform === "win32" && process.arch === "x64" &&
-    process.env.CERTOPS_ADCS_DISPOSABLE_LAB === "1", "Original disposable Windows member required");
-  assert.equal(typeof readHeldCheckpoint, "function");
   assert.ok(runtime?.relayOptions, "Protected AD CS recovery runtime required");
-  const { selection, relayOptions, processTrace, retention, interruptOriginalReader, launchCollector,
+  assert.ok(typeof expectedServiceCommand === "string" && expectedServiceCommand.length > 0);
+  assert.match(installedApp, /^[A-Za-z]:\\/);
+  assert.equal(path.normalize(installedApp), installedApp);
+  const { relayOptions, processTrace, retention, interruptOriginalReader, launchCollector,
     launchWitness, launchScmController, scmSignal, collectorRuntime } = runtime;
   const { binding, readers, signal } = relayOptions;
+  normalizeBinding(binding);
   signal.throwIfAborted();
   // Calibration deliberately revokes on any request; it is not a product CA
   // provider. The dedicated runtime must keep the CA role alive across the cut.
   assert.equal(runtime.productCaReader, readers.ca, "Original AD CS product CA reader required");
   assert.ok(readers.ca?.signal instanceof AbortSignal);
+  readers.ca.signal.throwIfAborted();
   validateStoreControlledCaCampaign(caExport?.campaign ?? {}, scenario);
   assert.deepEqual(caExport.binding, binding, "Original CA export is bound to another AD CS run");
   assert.equal(caExport.campaign.expiresUnixMs, binding.expiresUnixMs, "Original CA export lease differs");
   assert.equal(caExport.auditBinding?.lifetimeId, readers.ca.lifetimeId, "Original CA export and live CA role differ");
   assert.equal(caExport.baselineSha256, readers.ca.baselineSha256, "Original CA audit cursor differs");
-  assert.equal(typeof caExport.captureOriginal, "function");
+  assert.equal(typeof caExport.exchange, "function", "Original restricted CA product exchange required");
+  assert.ok(readReviewKey(readers.ca.key).equals(readReviewKey(caExport.publicKey)),
+    "Original CA export signer differs from the live CA reader");
   const storeId = sha(readReviewKey(retention.publicKey).export({ type: "spki", format: "der" }));
   assert.equal(caExport.nativeRetention?.storeId, storeId, "AD CS recovery custody differs from original process custody");
   assert.notEqual(caExport.signerSpkiSha256, storeId, "CA export and custody signers must be independent");
+  assert.equal(caExport.signerSpkiSha256, sha(readReviewKey(caExport.publicKey).export({ type: "spki", format: "der" })));
   assert.equal(typeof processTrace.readFinalCut, "function");
   assert.equal(typeof interruptOriginalReader, "function");
   assert.equal(typeof collectorRuntime?.hold, "function", "Original collector image witness required");
+  for (const launch of [launchCollector, launchWitness, launchScmController]) assert.equal(typeof launch, "function");
+  assert.ok(scmSignal instanceof AbortSignal);
+  scmSignal.throwIfAborted();
+  return binding;
+}
+
+async function withAdcsRecoveryLossCut(options, perform) {
+  assert.ok(process.platform === "win32" && process.arch === "x64" &&
+    process.env.CERTOPS_ADCS_DISPOSABLE_LAB === "1", "Original disposable Windows member required");
+  assert.equal(typeof perform, "function");
+  const binding = requireAdcsRecoveryRuntime(options);
+  const { scenario, runtime, caExport, expectedServiceCommand, installedApp } = options;
+  const { selection, relayOptions, processTrace, retention, interruptOriginalReader, launchCollector,
+    launchWitness, launchScmController, scmSignal, collectorRuntime } = runtime;
+  const { readers, signal } = relayOptions;
+  const caLifetime = AbortSignal.any([signal, readers.ca.signal, AbortSignal.timeout(binding.expiresUnixMs - Date.now())]);
+  const captureOriginal = openStoreCaProductExportCapture({ ...caExport, lifetimeId: readers.ca.lifetimeId,
+    scenario, signal: caLifetime });
   const scm = armStoreScmController({ binding, expectedServiceCommand, preparedOrigin: selection.preparedOrigin,
     launchController: launchScmController, signal: scmSignal });
   const service = { name: "TokenTimerAgent", account: "LocalSystem", serviceType: "OwnProcess",
     command: expectedServiceCommand, observationRunId: binding.observationRunId, automaticRecovery: false };
-  let relay, media, bound, started, result, caProof, caBefore;
+  let relay, media, started, cutAttempted = false, cutVerified = false, released = false;
   try {
     media = armStoreInstalledMediaWitness({ launchWitness, selection, signal });
     relay = armStoreCollectorCheckpointRelay({ launchCollector, selection, relayOptions });
@@ -189,31 +215,46 @@ async function runAdcsRecoveryLossCut({ scenario, runtime, caExport, expectedSer
       "Distinct native member roles required");
     const active = AbortSignal.any([signal, scmSignal, relay.signal, media.signal, processTrace.signal]);
     await beforeAbort(active, () => Promise.all([media.ready, relay.ready, scm.ready, processTrace.ready]));
-    await using collector = await collectorRuntime.hold(relay.processId, active);
-    started = true;
-    await scm.enableAndStart({ binding, service, signal: active });
-    const cut = await bindAdcsRecoveryLossCut({ scenario, binding, relay, readers, processTrace, media, scm,
-      expectedServiceCommand, installedApp, retention, interruptOriginalReader, signal });
-    await collector.confirm();
-    await collector.release();
-    // The cut owns SCM compensation after this handoff.
-    bound = true;
-    result = await cut.interruptAtCheckpoint(async checkpoint => {
-      const expected = await readHeldCheckpoint(checkpoint);
-      checkpoint.signal.throwIfAborted();
-      const openProof = scenario === "approve-pending" ? openRetainedStoreCaPendingProof : openRetainedStoreCaRecoveryProof;
-      // Keep the original CA proof usable after the deliberate member
-      // Security loss, while requiring a live relay for the initial cut.
-      const caLifetime = AbortSignal.any([signal, readers.ca.signal]);
-      caProof = openProof({ ...caExport, expected, signal: caLifetime });
-      caBefore = await caProof.capture("before");
-    });
+    let cut;
+    {
+      await using collector = await collectorRuntime.hold(relay.processId, active);
+      started = true;
+      await scm.enableAndStart({ binding, service, signal: active });
+      cut = await bindAdcsRecoveryLossCut({ scenario, binding, relay, readers, processTrace, media, scm,
+        expectedServiceCommand, installedApp, retention, interruptOriginalReader, signal });
+      await collector.confirm();
+      await collector.release();
+    }
+    const result = await perform(Object.freeze({ binding, originalHost: cut.originalHost, beforeCut: cut.signal, signal: caLifetime,
+      async interruptAtCheckpoint(readHeldCheckpoint, confirmHeldCheckpoint) {
+        assert.equal(cutAttempted, false, "Original AD CS Store cut is single-use");
+        assert.equal(typeof readHeldCheckpoint, "function");
+        assert.equal(typeof confirmHeldCheckpoint, "function");
+        cutAttempted = true;
+        let caProof, caBefore;
+        const drained = await cut.interruptAtCheckpoint(async checkpoint => {
+          const expected = await readHeldCheckpoint(checkpoint);
+          checkpoint.signal.throwIfAborted();
+          const openProof = scenario === "approve-pending" ? openRetainedStoreCaPendingProof : openRetainedStoreCaRecoveryProof;
+          caProof = openProof({ ...caExport, captureOriginal, expected, signal: caLifetime });
+          caBefore = await beforeAbort(checkpoint.signal, () => caProof.capture("before"));
+          await confirmHeldCheckpoint(checkpoint);
+        });
+        cutVerified = true;
+        await scm.release();
+        released = true;
+        caLifetime.throwIfAborted();
+        return Object.freeze({ cut: drained, caBefore, caProof });
+      },
+    }));
+    assert.ok(cutVerified && released, "Original AD CS recovery returned before verified interruption");
+    return result;
   } catch (error) {
-    if (!bound) {
+    if (!released) {
       relay?.close(error);
       try {
         const cleanup = AbortSignal.timeout(30000);
-        if (started) await scm.restoreAfterFailure({ binding, service, signal: cleanup });
+        if (started && !cutAttempted) await scm.restoreAfterFailure({ binding, service, signal: cleanup });
         await scm.release();
         await beforeAbort(cleanup, () => relay?.exited);
         if (!started) {
@@ -226,12 +267,10 @@ async function runAdcsRecoveryLossCut({ scenario, runtime, caExport, expectedSer
     }
     throw error;
   }
-  // Release control without deleting the installed registration. The next
-  // service lifetime must be armed independently by the recovery runner.
-  await scm.release();
-  signal.throwIfAborted();
-  readers.ca.signal.throwIfAborted();
-  return { cut: result, caBefore, caProof };
 }
 
-module.exports = { bindAdcsRecoveryLossCut, runAdcsRecoveryLossCut };
+async function runAdcsRecoveryLossCut({ readHeldCheckpoint, confirmHeldCheckpoint, ...options }) {
+  return withAdcsRecoveryLossCut(options, cut => cut.interruptAtCheckpoint(readHeldCheckpoint, confirmHeldCheckpoint));
+}
+
+module.exports = { bindAdcsRecoveryLossCut, runAdcsRecoveryLossCut, requireAdcsRecoveryRuntime, withAdcsRecoveryLossCut };

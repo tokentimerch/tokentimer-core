@@ -142,11 +142,30 @@ function readRetainedStoreCaRecoveryExport(frame) {
   return { bytes: frame.subarray(end), envelope };
 }
 
-function readOriginalStoreCaRecoveryIdentity({ fault, enrollment, observedRequestId, subject }) {
-  const requestId = String(observedRequestId);
+function readOriginalStoreCaCsr(enrollment, requestId) {
+  assert.equal(enrollment.kind, "valid", "The original enrollment journal is required");
+  const { journal, artifacts } = enrollment;
   assert.match(requestId, /^[1-9][0-9]{0,9}$/);
   assert.ok(Number(requestId) <= 2147483647);
-  assert.equal(enrollment.kind, "valid", "The original enrollment journal is required");
+  assert.equal(sha256(artifacts.csrPem), journal.csrSha256, "The original CSR bytes changed");
+  const der = pemToDer(artifacts.csrPem);
+  const key = createPublicKey({ key: extractSpkiFromCsr(der), type: "spki", format: "der" });
+  const spki = key.export({ type: "spki", format: "der" });
+  const spkiSha256 = sha256(spki);
+  assert.equal(spkiSha256, journal.csrSpkiSha256, "The original CSR key differs from the journal");
+  return { spki, identity: { requestId: Number(requestId), csrSha256: sha256(der), spkiSha256 } };
+}
+
+function readOriginalStoreCaPendingIdentity({ enrollment, requestId }) {
+  const { identity } = readOriginalStoreCaCsr(enrollment, requestId);
+  assert.equal(enrollment.journal.state, "pending", "The original RequestId must still be pending");
+  assert.equal(String(enrollment.journal.requestId), requestId, "The original pending RequestId differs");
+  return Object.freeze(identity);
+}
+
+function readOriginalStoreCaRecoveryIdentity({ fault, enrollment, observedRequestId, subject }) {
+  const requestId = String(observedRequestId);
+  const { spki, identity } = readOriginalStoreCaCsr(enrollment, requestId);
   const { journal, artifacts } = enrollment;
   assert.equal(journal.state, "installing");
   assert.match(fault.snapshotSha256, /^[a-f0-9]{64}$/);
@@ -156,18 +175,12 @@ function readOriginalStoreCaRecoveryIdentity({ fault, enrollment, observedReques
   for (const id of [fault.requestId, journal.requestId]) {
     if (id != null) assert.equal(String(id), requestId, "The observed CA RequestId differs from the original enrollment");
   }
-  assert.equal(sha256(artifacts.csrPem), journal.csrSha256, "The original CSR bytes changed");
-  const csrDer = pemToDer(artifacts.csrPem);
-  const key = createPublicKey({ key: extractSpkiFromCsr(csrDer), type: "spki", format: "der" });
-  const spki = key.export({ type: "spki", format: "der" });
-  const spkiSha256 = sha256(spki);
-  assert.equal(spkiSha256, fault.csrSpkiSha256, "The original CSR key differs from the observed key");
   const leaf = new X509Certificate(artifacts.leafPem);
   const certificateSha256 = sha256(leaf.raw);
   assert.equal(certificateSha256, fault.fingerprintSha256, "The original leaf bytes changed");
   assert.ok(leaf.publicKey.export({ type: "spki", format: "der" }).equals(spki), "The original leaf key differs");
   assert.equal(leaf.checkHost(subject), subject, "The original leaf is outside the reviewed CA campaign");
-  return Object.freeze({ requestId: Number(requestId), csrSha256: sha256(csrDer), spkiSha256, certificateSha256 });
+  return Object.freeze({ ...identity, certificateSha256 });
 }
 
 function openRetainedStoreCaRecoveryProof({ scenario = "recover-issued", ...options }) {
@@ -265,4 +278,4 @@ function openRetainedStoreCaProof({ captureOriginal, nativeRetention, scenario, 
 }
 
 module.exports = { observeStoreControlledCaAction, openRetainedStoreCaRecoveryProof, readOriginalStoreCaRecoveryIdentity,
-  openRetainedStoreCaPendingProof, readRetainedStoreCaRecoveryExport };
+  openRetainedStoreCaPendingProof, readOriginalStoreCaPendingIdentity, readRetainedStoreCaRecoveryExport };
