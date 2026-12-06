@@ -116,6 +116,7 @@ files = [
     *(infra + name for name in (
         "run-store-acme-retention-controller.cjs", "store-acme-age-runtime.json", "store-acme-python-runtime.json",
         "store-acme-receiver-request.cjs", "store-acme-retention-admission.cjs", "store-calibration-retained-files.cjs",
+        "store-cng-receipt-diagnostic.cjs",
         "store-calibration-retention.cjs", "store-collector-checkpoint-relay.cjs", "store-collector-cut-custody.cjs",
         "store-cut-custody-https.cjs", "store-native-proof-review.cjs")),
     "scripts/certops-acme-store-media-intake.cjs", "scripts/certops-acme-store-private-stage.cjs",
@@ -180,9 +181,11 @@ if [[ "$operation" == stop ]]; then
     [[ "$existing" == "$id" ]]
     [[ "$(docker inspect -f '{{.Name}}' "$id")" == "/$owned_name" ]]
     [[ "$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-campaign"}}' "$id")" == "$manifest" ]]
+    stop_signal=SIGTERM
+    if [[ "$retained" == 0 ]]; then stop_signal=SIGUSR2; fi
     # An auto-removed container can disappear before docker stop returns.
     # Always verify exact absence below, including after a stop error.
-    if docker stop --time 8 "$id" >/dev/null 2>&1; then
+    if docker stop --signal "$stop_signal" --time 8 "$id" >/dev/null 2>&1; then
       stop_succeeded=1
     fi
   fi
@@ -244,7 +247,8 @@ import pathlib, sys, zipfile
 root, sha = pathlib.Path(sys.argv[1]), sys.argv[2]
 files = ('run-store-calibration-controller.cjs', 'store-calibration-issuance-https.cjs', 'store-calibration-issuance-check.cjs',
          'store-collector-checkpoint-relay.cjs', 'store-native-proof-review.cjs', 'store-cut-custody-https.cjs',
-         'store-collector-cut-custody.cjs', 'store-calibration-retained-files.cjs', 'store-calibration-retention.cjs')
+         'store-collector-cut-custody.cjs', 'store-calibration-retained-files.cjs', 'store-calibration-retention.cjs',
+         'store-cng-receipt-diagnostic.cjs')
 with zipfile.ZipFile(root/'source.zip') as archive:
     for name in files:
         prefix = f'tokentimer-core-{sha}/infra/certops-adcs/'
