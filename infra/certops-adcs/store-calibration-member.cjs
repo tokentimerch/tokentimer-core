@@ -255,4 +255,4 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
     : { calibration, admissionSha256: sha256(Buffer.from(admission.receiptBase64, "base64")) };
 }
 
-module.exports = { prepareStoreCalibrationInstallation, prepareStoreCalibrationWithOriginalSources, runAdmittedStoreCalibration };
+module.exports = { readMemberVmId, prepareStoreCalibrationInstallation, prepareStoreCalibrationWithOriginalSources, runAdmittedStoreCalibration };

@@ -87,40 +87,53 @@ async function openStoreCalibrationCaWinRmReader({ binding, signal, lifetimeId, 
     })();
   }
   live.addEventListener("abort", () => void release().catch(() => {}), { once: true });
-  async function exchange(frame, active) {
-    active.throwIfAborted();
-    assert.equal(pending, undefined);
-    assert.equal(last, undefined);
+  let channel = Promise.resolve();
+  function exchange(frame, active) {
     assert.ok(typeof frame === "string" && Buffer.byteLength(frame) < 4096 && !/[\r\n]/.test(frame));
-    const response = Promise.withResolvers();
-    pending = response;
-    child.stdin.write(frame + "\n");
-    const reply = await beforeAbort(active, () => response.promise);
-    active.throwIfAborted();
-    return reply;
+    // Audit challenges and CertView export blocks share the original pipe.
+    const exchangeFrame = channel.then(async () => {
+      active.throwIfAborted();
+      assert.equal(pending, undefined);
+      const response = Promise.withResolvers();
+      pending = response;
+      child.stdin.write(frame + "\n");
+      const reply = await beforeAbort(active, () => response.promise);
+      active.throwIfAborted();
+      return reply;
+    });
+    channel = exchangeFrame.catch(() => {});
+    return beforeAbort(active, () => exchangeFrame);
   }
-  let captureOriginal;
+  let productRecovery;
   try {
     const hello = JSON.parse(await beforeAbort(AbortSignal.any([live, AbortSignal.timeout(18000)]), () => readiness.promise));
     assert.deepEqual(hello, { type: "ready", lifetimeId, baselineSha256, signerSpkiSha256 });
     if (productCampaign !== undefined) {
       const { openStoreCaProductExportCapture } = require("./store-controlled-ca-recovery-port.cjs");
-      captureOriginal = openStoreCaProductExportCapture({ binding, campaign: productCampaign, lifetimeId, signal: live,
+      const captureOriginal = openStoreCaProductExportCapture({ binding, campaign: productCampaign, lifetimeId, signal: live,
         scenario: productScenario,
         async exchange(frame, { signal: active }) {
           try {
             return await exchange(frame, active);
           } catch (error) { fail("Original CA export transport was lost"); throw error; }
         } });
+      productRecovery = Object.freeze({ binding, campaign: productCampaign, scenario: productScenario,
+        auditBinding: Object.freeze({ ...auditBinding }), baselineSha256, publicKey, signerSpkiSha256, captureOriginal });
     }
-  } catch (error) { fail("Original CA did not arm"); await release().catch(() => {}); throw error; }
+  } catch (error) {
+    fail("Original CA did not arm");
+    try { await release(); }
+    catch (releaseError) { throw new AggregateError([error, releaseError], "Original CA startup and drainage failed"); }
+    throw error;
+  }
 
-  return {
+  return Object.freeze({
     lifetimeId, baselineSha256, key: publicKey, signal: live, ready: Promise.resolve(),
-    ...(captureOriginal && { captureOriginal }),
+    ...(productRecovery && { productRecovery, captureOriginal: productRecovery.captureOriginal }),
     async read(request, { signal: challengeSignal }) {
       const active = AbortSignal.any([live, challengeSignal]);
       try {
+        assert.equal(last, undefined, "Previous original CA cut was not verified");
         assert.deepEqual(request.binding, binding);
         assert.equal(request.source, "ca");
         assert.equal(request.lifetimeId, lifetimeId);
@@ -156,7 +169,7 @@ async function openStoreCalibrationCaWinRmReader({ binding, signal, lifetimeId, 
       } catch (error) { fail("Original CA audit cut binding changed"); throw error; }
     },
     release,
-  };
+  });
 }
 
 module.exports = { openStoreCalibrationCaWinRmReader };

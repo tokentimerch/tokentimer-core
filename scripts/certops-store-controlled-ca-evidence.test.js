@@ -587,11 +587,17 @@ async function retainedPendingJoinFixture(t, modifyReadback) {
   run.data.after.observedUnixMs = 130200;
   Object.assign(run.data.after.audit, { afterRecordId: "41", throughRecordId: "42", records: [auditRequest(42, 4887)] });
   run.options.expected = { requestId: expected.requestId, csrSha256: expected.csrSha256, spkiSha256: expected.spkiSha256 };
-  const local = await localExportProducerFixture(run, { scenario: "approve-pending" });
+  const local = await localExportProducerFixture(run, { scenario: "approve-pending" }, options => {
+    const { reader, binding, signCut, signal, auditBinding, signerSpkiSha256, campaign, expected, snapshotSha256 } = options;
+    const productRecovery = { scope: "certops-adcs-store-ca-product-export-port-v1", scenario: "approve-pending",
+      manifestSha256: campaign.manifestSha256, campaign, expected, snapshotSha256 };
+    return openStoreCaRoleWire({ config: { auditBinding, signerSpkiSha256, productRecovery }, reader, binding, signCut, signal,
+      openProduct: selected => openOriginalCaProductExportCommand({ ...options, ...selected }),
+    });
+  });
   const custody = await fixtureRetention(t, modifyReadback);
   const transport = { ...run.options, lifetimeId: run.options.auditBinding.lifetimeId, scenario: "approve-pending" };
-  const command = createStoreCaProductExportCommand({ ...transport, captureOriginal: local.producer.capture });
-  const captureOriginal = openStoreCaProductExportCapture({ ...transport, exchange: command });
+  const captureOriginal = openStoreCaProductExportCapture({ ...transport, exchange: local.producer });
   const join = openRetainedStoreCaPendingProof({ ...run.options, captureOriginal, nativeRetention: custody.options });
   return { run, local, custody, join, async capture(phase) {
     run.setTime(run.data[phase].startedUnixMs - 1);

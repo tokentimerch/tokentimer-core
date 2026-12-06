@@ -27,18 +27,24 @@ async function openStoreCaRoleWire({ config, reader, binding, signCut, signal, o
   let productCommand;
   if (Object.hasOwn(config, "productRecovery")) {
     const { productRecovery: product } = config;
-    assert.deepEqual(Object.keys(product).sort(), ["campaign", "expected", "manifestSha256", "scope", "snapshotSha256"]);
+    const scenario = product.scenario ?? "recover-issued";
+    assert.ok(scenario === "recover-issued" || scenario === "approve-pending", "Unknown original CA product scenario");
+    assert.deepEqual(Object.keys(product).sort(), ["campaign", "expected", "manifestSha256",
+      ...(Object.hasOwn(product, "scenario") ? ["scenario"] : []), "scope", "snapshotSha256"]);
     assert.equal(product.scope, PRODUCT_SCOPE);
     assert.equal(product.manifestSha256, product.campaign.manifestSha256);
     assert.deepEqual(Object.keys(product.campaign).sort(), [
       "caCertificateSha256", "caVmId", "expiresUnixMs", "manifestSha256", "notBeforeUnixMs", "subject",
     ]);
-    assert.deepEqual(Object.keys(product.expected).sort(), ["certificateSha256", "csrSha256", "requestId", "spkiSha256"]);
+    assert.deepEqual(Object.keys(product.expected).sort(), [
+      ...(scenario === "recover-issued" || Object.hasOwn(product.expected, "certificateSha256") ? ["certificateSha256"] : []),
+      "csrSha256", "requestId", "spkiSha256",
+    ]);
     const open = openProduct ?? require("./store-controlled-ca-recovery-port.cjs").openOriginalCaProductExportCommand;
     productCommand = await open({ binding, reader, signal, signCut,
       auditBinding: config.auditBinding, baselineSha256: reader.baselineSha256,
       publicKey: reader.key, signerSpkiSha256: config.signerSpkiSha256,
-      campaign: product.campaign, expected: product.expected, snapshotSha256: product.snapshotSha256,
+      campaign: product.campaign, expected: product.expected, snapshotSha256: product.snapshotSha256, scenario,
     });
   }
   return async function respond(line) {

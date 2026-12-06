@@ -414,6 +414,10 @@ function requireActiveObservationInterruption(context, scenario) {
   const phaseRetention = requireNamedStorePhaseRetention(context.namedStorePhaseRetention);
   const options = { ...context.recoveryLossCut, scenario };
   const binding = requireAdcsRecoveryRuntime(options);
+  for (const field of ["jobId", "enrollmentId", "certificateId"]) {
+    assert.match(context.originalIssue?.[field], /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,
+      `Admitted original Store ${field} required`);
+  }
   assert.equal(binding.archiveSha256, context.candidateArchiveSha256, "Recovery runtime identifies another candidate");
   assert.match(options.caExport.campaign.subject, /^certops-adcs-[a-f0-9]{16,32}-store\.example\.test$/);
   assert.equal(options.caExport.nativeRetention.storeId, phaseRetention.storeId, "CA and phase custody must use the original store");
@@ -500,7 +504,7 @@ function verifyNamedPostAcceptWindow(fault, binding, issuedContainer) {
 async function qualifyNativeStoreRecovery(context) {
   const options = requireActiveObservationInterruption(context, "recover-issued");
   for (const name of ["readHeldStoreAcceptance", "confirmHeldStoreAcceptance", "recordOwnedEnrollment",
-    "readPreStartProcessTrace", "inspectCandidateHost", "ps", "until", "jobFinished", "prepareRun",
+    "readPreStartProcessTrace", "inspectCandidateHost", "ps", "until", "jobFinished",
     "createNativeOperationCapture", "readNativeOperationCounts", "createIndependentCaObservation",
     "readIndependentCaObservation", "stopAndVerifyOwnedService", "startAndVerifyObservedService"]) {
     assert.equal(typeof context[name], "function", `Required recovery port: ${name}`);
@@ -509,8 +513,8 @@ async function qualifyNativeStoreRecovery(context) {
 }
 
 async function qualifyNativeStoreRecoveryRun(context, original) {
-  const { fixture, api, agentRowId, issuerId, configDir, until, jobFinished,
-    prepareRun, createNativeOperationCapture, readNativeOperationCounts, createIndependentCaObservation,
+  const { fixture, api, agentRowId, configDir, until, jobFinished,
+    createNativeOperationCapture, readNativeOperationCounts, createIndependentCaObservation,
     readIndependentCaObservation, expectedCaKeySha256, stopAndVerifyOwnedService,
     readHeldStoreAcceptance, confirmHeldStoreAcceptance, recordOwnedEnrollment } = context;
   const recordEvidence = createPublicEvidenceRecorder(context);
@@ -534,10 +538,7 @@ async function qualifyNativeStoreRecoveryRun(context, original) {
     result = await qualifyImmediateStoreRecovery({
       dnsName: namedCa.campaign.subject,
       async inspectAndInterrupt({ dnsName }) {
-        // Observe before preparation too: the injectable setup hook must not
-        // generate a key or submit a CA request before our baseline.
-        // Factories must not start processes or mutate the CA. Resources are
-        // acquired by start only after their stop hooks are available.
+        // Open the original continuous readers, including their pre-issue baselines.
         caObservation = await createIndependentCaObservation({ dnsName });
         assert.equal(typeof caObservation?.start, "function", "CA observation start is required");
         assert.equal(typeof caObservation.stop, "function", "CA observation stop is required");
@@ -549,8 +550,8 @@ async function qualifyNativeStoreRecoveryRun(context, original) {
         await capture.start();
         const baseline = validateCaptureStart(capture, context.candidateArchiveSha256, context.observationScope);
         assert.equal(original.binding.captureId, capture.captureId);
-        await prepareRun({ dnsName, agentRowId, issuerId });
-        lastCounts = await verifyPreIssueCheckpoint(capture, caObservation, baseline);
+        validateCaBaselineWindow(await caObservation.readBaseline(), caObservation);
+        lastCounts = baseline;
         stage = "baseline";
         await recordEvidence("baseline", { candidateSha256: context.candidateArchiveSha256, dnsName,
           captureId: capture.captureId, observationId: caObservation.observationId, observationRunId,
@@ -559,17 +560,14 @@ async function qualifyNativeStoreRecoveryRun(context, original) {
         const observerBinding = { captureId: capture.captureId, observationRunId, serviceProcess };
         stage = "issuing";
         original.beforeCut.throwIfAborted();
-        const created = await fixture.request(`${api}/jobs`, "POST", {
-          operation: "issue", mode: "real", idempotencyKey: `native-store-${dnsName}`,
-          assignedAgentId: agentRowId,
-          payload: { issuerId, target: { type: "windows-cert-store", reference: dnsName, store: "My" }, automationEnabled: false },
-        });
-        assert.equal(created.status, 201);
-        jobId = created.body.job.id;
-        const rows = (await query(`SELECT j.enrollment_id,j.subject_id,e.snapshot_sha256 FROM certificate_jobs j
+        ({ jobId, enrollmentId, certificateId } = context.originalIssue);
+        const rows = (await query(`SELECT j.enrollment_id,j.subject_id,e.snapshot_sha256,e.deploy_target FROM certificate_jobs j
           JOIN certificate_enrollments e ON e.workspace_id=j.workspace_id AND e.id=j.enrollment_id
-          WHERE j.workspace_id=$1 AND j.id=$2`, [fixture.workspaceId, jobId])).rows;
-        assert.equal(rows.length, 1); enrollmentId = rows[0].enrollment_id; certificateId = rows[0].subject_id;
+          WHERE j.workspace_id=$1 AND j.id=$2 AND j.operation='issue' AND j.assigned_agent_id=$3`, [fixture.workspaceId, jobId, agentRowId])).rows;
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].enrollment_id, enrollmentId);
+        assert.equal(rows[0].subject_id, certificateId);
+        assert.deepEqual(rows[0].deploy_target, { type: "windows-cert-store", reference: dnsName, store: "My" });
         const target = { enrollmentId, jobId, snapshotSha256: rows[0].snapshot_sha256,
           containerName: buildEnrollmentContainerName(enrollmentId), domain: dnsName };
         await recordOwnedEnrollment({ dnsName, enrollmentId, certificateId, jobId });
@@ -718,7 +716,11 @@ async function qualifyNativeStoreRecoveryRun(context, original) {
       async readInventory({ fault }) {
         const rows = (await query("SELECT status,fingerprint_sha256 FROM managed_certificates WHERE workspace_id=$1 AND id=$2", [fixture.workspaceId, certificateId])).rows;
         const issued = (await query("SELECT id FROM audit_events WHERE workspace_id=$1 AND action='CERTOPS_CERTIFICATE_ISSUED' AND metadata->>'managedCertificateId'=$2", [fixture.workspaceId, certificateId])).rows;
-        const service = (await query("SELECT id FROM certificate_evidence WHERE workspace_id=$1 AND job_id=$2 AND evidence_type='validation.passed' AND metadata->>'step'='verify'", [fixture.workspaceId, recoveryJobId])).rows;
+        const service = (await query(`SELECT ev.id FROM certificate_evidence ev JOIN certificate_jobs j
+          ON j.workspace_id=ev.workspace_id AND j.id=ev.job_id AND j.claim_id=ev.claim_id
+          WHERE ev.workspace_id=$1 AND ev.job_id=$2 AND ev.created_by_agent_id=$3 AND j.status='succeeded'
+          AND ev.evidence_type='validation.passed' AND ev.metadata->>'step'='store-verify'`,
+        [fixture.workspaceId, recoveryJobId, agentRowId])).rows;
         assert.equal(rows.length, 1); assert.equal(rows[0].status, "active");
         assert.equal(rows[0].fingerprint_sha256, fault.fingerprintSha256);
         stage = "inventory";
@@ -797,6 +799,8 @@ function validateSeparateStoreRecoveryEvidence(postAccept, pending, candidateArc
   for (const field of ["dnsName", "captureId", "observationId", "evidenceReceiptId", "evidenceReceiptSha256"]) {
     assert.notEqual(postAccept[field], pending[field], `Recovery scenarios reused ${field}`);
   }
+  assert.notEqual(String(postAccept.retainedCaProof.requestId), String(pending.retainedCaProof.requestId),
+    "Recovery scenarios reused the original CA RequestId");
   const runIds = new Set([postAccept.initialObservationRunId, postAccept.observationRunId,
     pending.initialObservationRunId, pending.observationRunId]);
   assert.equal(runIds.size, 4, "Each recovery stage requires a fresh observation run");

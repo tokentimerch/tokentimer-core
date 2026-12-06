@@ -114,11 +114,13 @@ test("paired Store recovery evidence requires separate capture and receipt ident
     dnsName: "certops-adcs-0000000000000011-store.example.test", candidateArchiveSha256: CANDIDATE_SHA256,
     captureId: "1".repeat(32), observationId: "2".repeat(32), initialObservationRunId: "3".repeat(32),
     observationRunId: "4".repeat(32), evidenceReceiptId: "5".repeat(32), evidenceReceiptSha256: "6".repeat(64),
+    retainedCaProof: { requestId: 21 },
   };
   const pending = {
     dnsName: "certops-adcs-0000000000000022-store.example.test", candidateArchiveSha256: CANDIDATE_SHA256,
     captureId: "7".repeat(32), observationId: "8".repeat(32), initialObservationRunId: "9".repeat(32),
     observationRunId: "a".repeat(32), evidenceReceiptId: "b".repeat(32), evidenceReceiptSha256: "c".repeat(64),
+    retainedCaProof: { requestId: 22 },
   };
   const verify = (evidence) => validateSeparateStoreRecoveryEvidence(postAccept, evidence, CANDIDATE_SHA256);
   assert.doesNotThrow(() => verify(pending));
@@ -127,6 +129,7 @@ test("paired Store recovery evidence requires separate capture and receipt ident
   }
   assert.throws(() => verify({ ...pending, initialObservationRunId: postAccept.observationRunId }), /fresh observation run/);
   assert.throws(() => verify({ ...pending, observationRunId: pending.initialObservationRunId }), /fresh observation run/);
+  assert.throws(() => verify({ ...pending, retainedCaProof: { requestId: 21 } }), /reused the original CA RequestId/);
   assert.throws(() => verify({ ...pending, evidenceReceiptId: undefined }));
   assert.throws(() => verify({ ...pending, candidateArchiveSha256: "0".repeat(64) }), /different signed package/);
 });

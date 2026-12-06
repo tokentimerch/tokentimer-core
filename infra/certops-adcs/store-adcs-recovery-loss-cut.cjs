@@ -8,7 +8,6 @@ const { armStoreCollectorCheckpointRelay, beforeAbort, checkpointHost, normalize
 const { armStoreInstalledMediaWitness } = require("./store-installed-media-witness.cjs");
 const { armStoreScmController } = require("./store-scm-controller.cjs");
 const { validateStoreControlledCaCampaign } = require("./store-controlled-ca-evidence.cjs");
-const { openStoreCaProductExportCapture } = require("./store-controlled-ca-recovery-port.cjs");
 const { readReviewKey } = require("./store-native-proof-review.cjs");
 const { openRetainedStoreCaRecoveryProof, openRetainedStoreCaPendingProof } =
   require("../../tests/e2e/helpers/certops-adcs-store-controlled-ca");
@@ -153,7 +152,7 @@ async function bindAdcsRecoveryLossCut({ scenario, binding: expectedBinding, rel
 
 // The protected runtime supplies verified launchers, the pre-start ETW actor
 // already bound to the Security reader, and the issuance-aware CA role.
-function requireAdcsRecoveryRuntime({ scenario, runtime, caExport, expectedServiceCommand, installedApp }) {
+function requireAdcsRecoveryRuntime({ scenario, runtime, caExport, originalCaIdentity, expectedServiceCommand, installedApp }) {
   assert.ok(scenario === "recover-issued" || scenario === "approve-pending");
   assert.ok(runtime?.relayOptions, "Protected AD CS recovery runtime required");
   assert.ok(typeof expectedServiceCommand === "string" && expectedServiceCommand.length > 0);
@@ -174,7 +173,18 @@ function requireAdcsRecoveryRuntime({ scenario, runtime, caExport, expectedServi
   assert.equal(caExport.campaign.expiresUnixMs, binding.expiresUnixMs, "Original CA export lease differs");
   assert.equal(caExport.auditBinding?.lifetimeId, readers.ca.lifetimeId, "Original CA export and live CA role differ");
   assert.equal(caExport.baselineSha256, readers.ca.baselineSha256, "Original CA audit cursor differs");
-  assert.equal(typeof caExport.exchange, "function", "Original restricted CA product exchange required");
+  const product = readers.ca.productRecovery;
+  assert.equal(product?.scenario, scenario, "Original restricted CA product scenario required");
+  assert.equal(typeof product.captureOriginal, "function", "Original restricted CA product exchange required");
+  assert.equal(caExport.captureOriginal, product.captureOriginal, "CA export must use the original restricted session");
+  for (const field of ["binding", "campaign", "auditBinding", "baselineSha256", "publicKey", "signerSpkiSha256"]) {
+    assert.deepEqual(caExport[field], product[field], `Original CA product ${field} changed`);
+  }
+  const { requestId, csrSha256, spkiSha256, certificateSha256 } = originalCaIdentity ?? {};
+  assert.ok(Number.isInteger(requestId) && requestId > 0 && requestId <= 0x7fffffff, "Admitted original RequestId required");
+  for (const digest of [csrSha256, spkiSha256]) assert.match(digest, SHA);
+  if (scenario === "recover-issued") assert.match(certificateSha256, SHA);
+  else assert.equal(certificateSha256, undefined, "The admitted pending request cannot already have a leaf");
   assert.ok(readReviewKey(readers.ca.key).equals(readReviewKey(caExport.publicKey)),
     "Original CA export signer differs from the live CA reader");
   const storeId = sha(readReviewKey(retention.publicKey).export({ type: "spki", format: "der" }));
@@ -200,8 +210,7 @@ async function withAdcsRecoveryLossCut(options, perform) {
     launchWitness, launchScmController, scmSignal, collectorRuntime } = runtime;
   const { readers, signal } = relayOptions;
   const caLifetime = AbortSignal.any([signal, readers.ca.signal, AbortSignal.timeout(binding.expiresUnixMs - Date.now())]);
-  const captureOriginal = openStoreCaProductExportCapture({ ...caExport, lifetimeId: readers.ca.lifetimeId,
-    scenario, signal: caLifetime });
+  const { captureOriginal } = caExport;
   const scm = armStoreScmController({ binding, expectedServiceCommand, preparedOrigin: selection.preparedOrigin,
     launchController: launchScmController, signal: scmSignal });
   const service = { name: "TokenTimerAgent", account: "LocalSystem", serviceType: "OwnProcess",
@@ -235,6 +244,7 @@ async function withAdcsRecoveryLossCut(options, perform) {
         const drained = await cut.interruptAtCheckpoint(async checkpoint => {
           const expected = await readHeldCheckpoint(checkpoint);
           checkpoint.signal.throwIfAborted();
+          assert.deepEqual(expected, options.originalCaIdentity, "Original CA checkpoint differs from recovery admission");
           const openProof = scenario === "approve-pending" ? openRetainedStoreCaPendingProof : openRetainedStoreCaRecoveryProof;
           caProof = openProof({ ...caExport, captureOriginal, expected, signal: caLifetime });
           caBefore = await beforeAbort(checkpoint.signal, () => caProof.capture("before"));

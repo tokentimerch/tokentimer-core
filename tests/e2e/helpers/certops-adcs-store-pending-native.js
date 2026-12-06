@@ -17,8 +17,8 @@ const {
 } = require("./certops-adcs-store-recovery-proof");
 const {
   requireActiveObservationInterruption, verifyCandidateHost, validateCaptureStart, validateNativeCounts,
-  validateCaObservationStart, validateCaObservationWindow, verifyPreIssueCheckpoint,
-  stopNativeCapture, stopCaObservation, createPublicEvidenceRecorder,
+  validateCaObservationStart, validateCaObservationWindow, validateCaBaselineWindow,
+  stopNativeCapture, stopCaObservation, createPublicEvidenceRecorder, drainQualificationResources,
   verifyOwnedServiceDrainage, verifyRecoveryLossCut, verifyRecoveryStartAfterCut, verifyRecoveryOriginalHost, readStoreBindings,
   startObservedStoreService, captureEvidenceDetails, OBSERVATION_RUN_ID,
 } = require("./certops-adcs-store-native-driver");
@@ -26,7 +26,6 @@ const {
 const SHA256 = /^[a-f0-9]{64}$/;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const JOURNAL_IDENTITY = ["requestId", "containerName", "snapshotSha256", "csrSha256", "csrSpkiSha256"];
-const PENDING_TEMPLATE = "TTQualificationPending";
 
 function verifyPendingJournalIdentity(original, observed) {
   for (const field of JOURNAL_IDENTITY) {
@@ -99,11 +98,10 @@ function serialIdentity(value) {
 /**
  * Reuses the Store driver context for the pinned package, capture, fixture,
  * Windows PowerShell and bounded until(predicate, timeoutMs).
- * - preparePendingRun({dnsName, agentRowId, template}) confirms a dedicated
- *   manager-pending issuer and refreshes that member's exact selector/check.
- *   Returns {issuerId}. It must not submit a request.
+ * - originalIssue identifies the admitted manager-pending enrollment and job.
  * - caObserverExec runs the canonical CA read command as the independent reader.
- * - createIndependentCaObservation creates a stopped complete CA observer.
+ * - createIndependentCaObservation opens the complete original CA observation
+ *   with its pre-issue baseline.
  * - readIndependentCaObservation reads that same observation window with
  *   the pending request ID before approval and the leaf fingerprint after it.
  * - stopAndVerifyOwnedService stops only the identified service and reads back
@@ -119,7 +117,7 @@ function serialIdentity(value) {
  */
 async function qualifyPendingStoreRecovery(context) {
   const options = requireActiveObservationInterruption(context, "approve-pending");
-  for (const name of ["ps", "until", "preparePendingRun", "createNativeOperationCapture", "readNativeOperationCounts",
+  for (const name of ["ps", "until", "createNativeOperationCapture", "readNativeOperationCounts",
     "createIndependentCaObservation", "readIndependentCaObservation", "caObserverExec", "approvePendingRequest",
     "recordOwnedEnrollment", "stopAndVerifyOwnedService", "startAndVerifyObservedService",
     "readPreStartProcessTrace", "inspectCandidateHost"]) {
@@ -130,7 +128,7 @@ async function qualifyPendingStoreRecovery(context) {
 
 async function qualifyPendingStoreRecoveryRun(context, originalService) {
   const {
-    fixture, api, agentRowId, configDir, ps, until, preparePendingRun, createNativeOperationCapture,
+    fixture, api, agentRowId, configDir, ps, until, createNativeOperationCapture,
     readNativeOperationCounts, createIndependentCaObservation, readIndependentCaObservation, expectedCaKeySha256,
     caObserverExec, approvePendingRequest, recordOwnedEnrollment, stopAndVerifyOwnedService,
   } = context;
@@ -148,7 +146,7 @@ async function qualifyPendingStoreRecoveryRun(context, originalService) {
   const bindingsBefore = await readStoreBindings(ps);
 
   const dnsName = context.recoveryLossCut.caExport.campaign.subject;
-  let capture, caObservation, failure, installedCounts, issuedWindow, drained, receipt, restartedVerified;
+  let capture, caObservation, failure, pendingCounts, installedCounts, issuedWindow, drained, receipt, restartAttempted, restartedVerified;
   let retainedCaProof, originalDrainage, lossSignalReceipt;
   try {
     caObservation = await createIndependentCaObservation({ dnsName });
@@ -162,32 +160,22 @@ async function qualifyPendingStoreRecoveryRun(context, originalService) {
     await capture.start();
     const baseline = validateCaptureStart(capture, context.candidateArchiveSha256, context.observationScope);
     assert.equal(capture.captureId, originalService.binding.captureId);
-    const { issuerId } = await preparePendingRun({ dnsName, agentRowId, template: PENDING_TEMPLATE });
-    assert.match(issuerId, UUID);
-    const ready = await verifyPreIssueCheckpoint(capture, caObservation, baseline);
+    validateCaBaselineWindow(await caObservation.readBaseline(), caObservation);
     await recordEvidence("baseline", {
       candidateSha256: context.candidateArchiveSha256, dnsName, captureId: capture.captureId,
       observationId: caObservation.observationId, observationRunId, caPublicKeySha256: caObservation.caPublicKeySha256,
       baselineRequestId: caObservation.baselineRequestId, submissions: 0, keygens: 0, accepts: 0,
-      ...captureEvidenceDetails(ready, context.expectedLauncherSha256),
+      ...captureEvidenceDetails(baseline, context.expectedLauncherSha256),
     });
 
     const target = { type: "windows-cert-store", reference: dnsName, store: "My" };
     originalService.beforeCut.throwIfAborted();
-    const created = await fixture.request(api + "/jobs", "POST", {
-      operation: "issue", mode: "real", idempotencyKey: "native-store-pending-" + dnsName,
-      assignedAgentId: agentRowId, payload: { issuerId, target, automationEnabled: false },
-    });
-    assert.equal(created.status, 201);
-    const jobId = created.body.job.id;
-    assert.match(jobId, UUID);
-    const initial = (await query(
-      "SELECT enrollment_id, subject_id FROM certificate_jobs WHERE workspace_id=$1 AND id=$2",
-      [fixture.workspaceId, jobId],
-    )).rows[0];
-    const enrollmentId = initial.enrollment_id;
-    const certificateId = initial.subject_id;
-    for (const id of [enrollmentId, certificateId]) assert.match(id, UUID);
+    const { jobId, enrollmentId, certificateId } = context.originalIssue;
+    const { rows: issues } = await query(
+      "SELECT enrollment_id, subject_id FROM certificate_jobs WHERE workspace_id=$1 AND id=$2 AND operation='issue' AND assigned_agent_id=$3",
+      [fixture.workspaceId, jobId, agentRowId],
+    );
+    assert.deepEqual(issues, [{ enrollment_id: enrollmentId, subject_id: certificateId }]);
     await recordOwnedEnrollment({ dnsName, enrollmentId, certificateId, jobId });
     const readEnrollment = async () => {
       const { rows } = await query(
@@ -237,7 +225,7 @@ async function qualifyPendingStoreRecoveryRun(context, originalService) {
     const caPending = await observeRequest();
     assert.equal(caPending.disposition, 9);
     await checkPendingWindow();
-    const pendingCounts = validateNativeCounts(await readCounts(), ready);
+    pendingCounts = validateNativeCounts(await readCounts(), baseline);
     assert.equal(pendingCounts.submissions, 1);
     assert.equal(pendingCounts.keygens, 1);
     assert.equal(pendingCounts.accepts, 0);
@@ -257,6 +245,7 @@ async function qualifyPendingStoreRecoveryRun(context, originalService) {
     lossSignalReceipt = interrupted.cut.lossSignalReceipt;
     await verifyStillPending();
     originalService.signal.throwIfAborted();
+    restartAttempted = true;
     const restartedService = await startObservedStoreService(context, capture.captureId, observationRunId, serviceProcess);
     serviceProcess = restartedService.process;
     observationRunId = restartedService.observationRunId;
@@ -374,6 +363,8 @@ async function qualifyPendingStoreRecoveryRun(context, originalService) {
         drained = await drainPendingObservations({ capture, caObservation, issuedWindow, installedCounts,
           stopAndVerifyOwnedService, candidateArchiveSha256: context.candidateArchiveSha256, serviceProcess,
           originalReadback, observationRunId });
+      } else if (originalDrainage && !restartAttempted) {
+        await drainQualificationResources({ capture, caObservation, lastCounts: pendingCounts });
       }
     } catch (error) {
       if (failure) throw new AggregateError([failure, error], "Pending recovery or native observation drainage failed");
