@@ -5,7 +5,8 @@ const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const test = require("node:test");
 const { setTimeout: delay } = require("node:timers/promises");
 const { createStoreCollectorCheckpointRelay } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
-const { openProofOnlyReplayRanges, PROOF_ONLY_RANGE_SOURCES: sources } =
+const { openProofOnlyReplayRanges, PROOF_ONLY_RANGE_SOURCES: sources, summarizeProofOnlyHostRequests,
+  proofOnlyCoverageCode } =
   require("../infra/certops-adcs/store-proof-only-replay-ranges.cjs");
 
 const json = value => Buffer.from(JSON.stringify(value));
@@ -68,7 +69,8 @@ function setup({ changedCursor, badReadback, caEvent } = {}) {
     },
   });
   const relay = createStoreCollectorCheckpointRelay(ranges.relayOptions);
-  const heartbeat = sequence => relay.respond({ type: "checkpoint", binding, host, challenge: hex(100 + sequence) });
+  const heartbeat = (sequence, operation = 0) => relay.respond({ type: "checkpoint", binding, host,
+    challenge: hex(operation, 2) + hex(100 + sequence, 62) });
   async function arm() {
     const opening = ranges.arm(host, signal);
     await heartbeat(1);
@@ -107,6 +109,35 @@ test("rejects a signed but discontinuous native cursor", async () => {
   await delay(5);
   await heartbeat(2);
   await outcome;
+});
+
+test("derives product requests from common signed host challenges, never native effect counts", async () => {
+  const { ranges, heartbeat, arm, signal } = setup();
+  const request = await arm();
+  await heartbeat(2, 5);
+  await heartbeat(3, 6);
+  await heartbeat(4, 7);
+  await heartbeat(5, 2);
+  const closing = ranges.close(request, signal);
+  await delay(5);
+  await heartbeat(6);
+  const measured = await closing;
+  const summary = summarizeProofOnlyHostRequests(measured);
+  assert.deepEqual(summary, { kind: "windows-host-admission-requests", requests: {
+    health: 2, claim: 0, native: 1, "cng-create": 0, "ca-submit": 0, "ca-retrieve": 1,
+    "store-accept": 1, "store-cleanup": 1, "store-receipt": 0,
+  }, operationCoverage: "incomplete" });
+  assert.equal(proofOnlyCoverageCode(measured, summary), "CERTOPS_PROOF_ONLY_GUARDED_ACTIVITY_OBSERVED");
+
+  const disagree = structuredClone(measured);
+  disagree.cng.checkpoints[1].challenge = hex(1);
+  assert.throws(() => summarizeProofOnlyHostRequests(disagree), /different host challenges/);
+  const unsupported = structuredClone(measured);
+  for (const source of sources) unsupported[source].checkpoints[1].challenge = "09" + "0".repeat(62);
+  assert.throws(() => summarizeProofOnlyHostRequests(unsupported), /Unsupported proof-only Windows host operation/);
+  const gap = structuredClone(measured);
+  for (const source of sources) gap[source].checkpoints.splice(1, 1);
+  assert.throws(() => summarizeProofOnlyHostRequests(gap));
 });
 
 test("cannot arm from a custody reply signed by the wrong authority", async () => {

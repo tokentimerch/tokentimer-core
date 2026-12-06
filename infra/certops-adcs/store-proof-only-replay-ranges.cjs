@@ -10,9 +10,47 @@ const MAX_CHECKPOINTS = 240;
 const CA_REQUESTS = new Set([4868, 4869, 4886, 4887, 4888, 4889]);
 const SHA = /^[a-f0-9]{64}$/;
 const RECORD = /^[1-9][0-9]{0,19}$/;
+// Operation byte from the installed Windows observation host. Zero is not a permit request.
+const HOST_OPERATIONS = Object.freeze(["health", "claim", "native", "cng-create", "ca-submit",
+  "ca-retrieve", "store-accept", "store-cleanup", "store-receipt"]);
 const json = value => Buffer.from(JSON.stringify(value));
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const parse = bytes => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+
+function summarizeProofOnlyHostRequests(ranges) {
+  assert.deepEqual(Object.keys(ranges).sort(), [...SOURCES].sort());
+  const checkpoints = ranges.ca.checkpoints;
+  assert.ok(Array.isArray(checkpoints) && checkpoints.length >= 2 && checkpoints.length <= MAX_CHECKPOINTS);
+  for (const source of SOURCES) assert.equal(ranges[source].checkpoints.length, checkpoints.length);
+  const requests = Object.fromEntries(HOST_OPERATIONS.map(operation => [operation, 0]));
+  const seen = new Set();
+  for (const [index, { sequence, challenge }] of checkpoints.entries()) {
+    assert.ok(Number.isSafeInteger(sequence) && sequence > 0);
+    if (index) assert.equal(sequence, checkpoints[index - 1].sequence + 1);
+    assert.match(challenge, SHA);
+    assert.ok(!seen.has(challenge), "Proof-only host challenge repeated");
+    seen.add(challenge);
+    for (const source of SOURCES) {
+      const peer = ranges[source].checkpoints[index];
+      assert.equal(peer.sequence, sequence);
+      assert.equal(peer.challenge, challenge, "Proof-only sources observed different host challenges");
+    }
+    const operation = HOST_OPERATIONS[Number.parseInt(challenge.slice(0, 2), 16)];
+    assert.ok(operation, "Unsupported proof-only Windows host operation");
+    requests[operation]++;
+  }
+  // A challenge precedes the host's decision and cannot prove a native effect.
+  return { kind: "windows-host-admission-requests", requests, operationCoverage: "incomplete" };
+}
+
+function proofOnlyCoverageCode(ranges, hostAdmission) {
+  if (ranges.ca.coverage.requestEvents) return "CERTOPS_PROOF_ONLY_CA_ACTIVITY_OBSERVED";
+  const { requests } = hostAdmission;
+  if (HOST_OPERATIONS.slice(3).some(operation => requests[operation] > 0)) {
+    return "CERTOPS_PROOF_ONLY_GUARDED_ACTIVITY_OBSERVED";
+  }
+  return "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE";
+}
 
 function originalEvidence(source, raw, claim) {
   const value = parse(raw);
@@ -221,4 +259,5 @@ function openProofOnlyReplayRanges(relayOptions) {
   });
 }
 
-module.exports = { openProofOnlyReplayRanges, PROOF_ONLY_RANGE_SOURCES: SOURCES };
+module.exports = { openProofOnlyReplayRanges, PROOF_ONLY_RANGE_SOURCES: Object.freeze(SOURCES),
+  summarizeProofOnlyHostRequests, proofOnlyCoverageCode };

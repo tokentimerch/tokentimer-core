@@ -147,7 +147,9 @@ if (require.main === module) {
   main().then(result => process.stdout.write(JSON.stringify(result) + "\n"), error => {
     const coverage = error instanceof ProofOnlyCoverageError ? error :
       (error instanceof AggregateError && error.errors.find(cause => cause instanceof ProofOnlyCoverageError));
-    if (coverage) process.stderr.write(JSON.stringify({ code: coverage.code, rangeReceiptIds: coverage.rangeReceiptIds }) + "\n");
+    if (coverage) process.stderr.write(JSON.stringify({
+      code: coverage.code, rangeReceiptIds: coverage.rangeReceiptIds, hostAdmission: coverage.hostAdmission,
+    }) + "\n");
     if (coverage !== error) process.stderr.write("CERTOPS_STORE_PROOF_ONLY_PROTECTED_FAILED\n");
     process.exitCode = 1;
   });

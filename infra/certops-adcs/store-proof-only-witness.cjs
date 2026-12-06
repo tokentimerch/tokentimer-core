@@ -5,34 +5,20 @@ const { createHash, createPublicKey, sign } = require("node:crypto");
 const { beforeAbort, checkpointHost } = require("./store-collector-checkpoint-relay.cjs");
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
 const { proofOnlyFenceSha256 } = require("./store-proof-only-admission-fence.cjs");
+const { summarizeProofOnlyHostRequests, proofOnlyCoverageCode } = require("./store-proof-only-replay-ranges.cjs");
 const { retainCaExportBytes } = require("../../tests/e2e/helpers/certops-adcs-store-ca-exports");
 const { openOriginalProofDrainage } = require("../../tests/e2e/helpers/certops-adcs-proof-only-drainage");
-const { buildEnrollmentContainerName } = require("../../packages/agent/src/windows-cert-store");
 
-const SOURCES = Object.freeze(["ca", "cng", "etw", "security", "store", "transport"]);
-const EFFECTS = Object.freeze({
-  ca: ["caSubmissions", "caRetrievals"], cng: ["keyCreations"], etw: [], security: [],
-  store: ["certificateAccepts", "storeMutations", "bindingMutations"], transport: [],
-});
 const SHA = /^[a-f0-9]{64}$/;
 const HEX_ID = /^[a-f0-9]{32}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const DECIMAL = /^[1-9][0-9]*$/;
-const LIMIT = 400 * 1024;
 const SID = "S-1-5-18";
-const ACTION = "adcs-installation-proof";
 const OBSERVATION = "certops-adcs-proof-only-observation-v1";
 const json = value => Buffer.from(JSON.stringify(value));
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const spki = key => sha(key.export({ type: "spki", format: "der" }));
 const exact = (value, names) => assert.deepEqual(Object.keys(value).sort(), [...names].sort());
-
-function decode(value) {
-  assert.ok(typeof value === "string" && value.length <= Math.ceil(LIMIT / 3) * 4);
-  const bytes = Buffer.from(value, "base64");
-  assert.ok(bytes.length > 0 && bytes.length <= LIMIT && bytes.toString("base64") === value);
-  return bytes;
-}
 
 function iso(value) {
   const millis = Date.parse(value);
@@ -40,53 +26,8 @@ function iso(value) {
   return millis;
 }
 
-function validateTransport(facts, replay, binding) {
-  const { wire, transport } = facts;
-  assert.deepEqual(wire, { action: ACTION, jobId: replay.jobId, claimId: replay.claimId, attempt: 1,
-    agentId: binding.expectedIdentity.agentId, principalSid: SID, expectedIdentity: binding.expectedIdentity });
-  const { committed, replayed, acknowledgementLostAt, evidenceDuplicate, resultDuplicate } = transport;
-  assert.ok(evidenceDuplicate === true && resultDuplicate === true);
-  const identity = { attemptIdentitySha256: replay.attemptSha256,
-    evidenceBatchSha256: replay.evidencePayloadSha256, resultSha256: replay.resultPayloadSha256 };
-  for (const time of [committed, replayed]) {
-    assert.deepEqual(time, { ...identity, observedAt: time.observedAt });
-    iso(time.observedAt);
-  }
-  assert.ok(iso(committed.observedAt) <= iso(acknowledgementLostAt) && iso(acknowledgementLostAt) < iso(replayed.observedAt));
-  exact(facts, ["wire", "transport"]);
-  return { wire, transport };
-}
-
-// The custodied bytes are the original reader evidence and its attestation,
-// not a counter supplied by the agent or inferred from a successful job.
-function readOriginalCut(result, { source, publicKey, scope, armed, replay, through }) {
-  exact(result, ["receiptBase64", "signatureBase64", "evidenceBase64"]);
-  const evidence = decode(result.evidenceBase64);
-  const claim = readSignedReview({ ...result, publicKey });
-  const { from, to, facts, mutations } = claim;
-  assert.deepEqual(claim, {
-    schema: "certops-adcs-proof-only-source-v1", source, scope,
-    observationSha256: sha(json(armed)), replaySha256: sha(json(replay)),
-    evidenceSha256: sha(evidence), from, to, lostRecords: 0, continuous: true, facts, mutations,
-  }, "Original cut changed its proof-only run or evidence");
-  assert.ok(iso(from) <= iso(armed.armedAt) && iso(to) >= through && iso(to) <= Date.now(),
-    "Original source did not cover the replay");
-  assert.deepEqual(mutations, Object.fromEntries(EFFECTS[source].map(name => [name, 0])),
-    "Original source detected a proof-only mutation");
-  if (source === "store") {
-    const { fingerprintSha256, csrSpkiSha256, enrollmentId } = armed.binding.expectedIdentity;
-    assert.deepEqual(facts, { inspection: { store: "LocalMachine\\My", fingerprintSha256, csrSpkiSha256,
-      containerName: buildEnrollmentContainerName(enrollmentId), machineKey: true, nonExportable: true,
-      keyPossessionVerified: true } });
-  } else if (source === "transport") validateTransport(facts, replay, armed.binding);
-  else assert.deepEqual(facts, {});
-  const bytes = json(result);
-  assert.ok(bytes.length <= LIMIT, "Signed source cut exceeds original custody bound");
-  return { facts, mutations, bytes, through: iso(to), evidenceSha256: sha(evidence) };
-}
-
 function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, claimFence, approval, approvalPublicKey,
-  nativePublicKey, signer, sourceReaders, observationRetention, drainageRetention, expectedArm, signal }) {
+  nativePublicKey, signer, observationRetention, drainageRetention, expectedArm, signal }) {
   assert.ok(signal instanceof AbortSignal && original.signal instanceof AbortSignal);
   const nativeKey = readReviewKey(nativePublicKey);
   assert.ok(createPublicKey(signer).equals(nativeKey));
@@ -97,10 +38,10 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
   assert.ok(observationKey?.type === "public" && observationKey.asymmetricKeyType === "ed25519");
   const storeId = spki(observationKey);
   const ranges = original.replayRanges;
-  if (!ranges) exact(sourceReaders, SOURCES);
-  const namedKeys = [nativeKey, readReviewKey(approvalPublicKey), observationKey, readReviewKey(drainageRetention.publicKey),
-    ...(ranges ? [] : SOURCES.map(name => readReviewKey(sourceReaders[name].publicKey)))].map(spki);
-  assert.equal(new Set(namedKeys).size, namedKeys.length, "Original witness, custody and source signers must be independent");
+  assert.ok(typeof ranges?.arm === "function" && typeof ranges?.close === "function",
+    "Original proof-only native range capture required");
+  const namedKeys = [nativeKey, readReviewKey(approvalPublicKey), observationKey, readReviewKey(drainageRetention.publicKey)].map(spki);
+  assert.equal(new Set(namedKeys).size, namedKeys.length, "Original witness and custody signers must be independent");
   assert.equal(claimFence.observationCustodySpkiSha256, storeId);
   const drainage = openOriginalProofDrainage({ ...original, captureId, retention: drainageRetention },
     { approvalPublicKey, nativePublicKey });
@@ -123,12 +64,7 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
   const scope = Object.freeze({ approvalSha256, preparationSha256, candidateArchiveSha256: archiveSha256, observationRunId, captureId });
   const lease = AbortSignal.any([signal, AbortSignal.timeout(expiresUnixMs - Date.now())]);
   const cancel = new AbortController();
-  const live = AbortSignal.any([lease, cancel.signal, original.signal, ...(ranges ? [] : SOURCES.map(name => {
-    const reader = sourceReaders[name];
-    assert.equal(typeof reader.read, "function");
-    assert.ok(reader.signal instanceof AbortSignal);
-    return reader.signal;
-  }))]);
+  const live = AbortSignal.any([lease, cancel.signal, original.signal]);
   const handles = new Set();
   let state = "idle", armed, pending;
   const signed = payload => {
@@ -157,7 +93,7 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
     assert.deepEqual(binding, { ...expectedArm, challenge, expectedIdentity, collectorSha256,
       workspaceId: approvedReplay.workspaceId, memberVmId: prepared.memberVmId, candidateArchiveSha256: archiveSha256 });
     await original.check(signal);
-    if (ranges) await ranges.arm(original.host, signal);
+    await ranges.arm(original.host, signal);
     signal.throwIfAborted();
     armed = { schema: OBSERVATION, phase: "armed", binding, observationRunId, host: checkpointHost(original.host),
       worker: checkpointHost(original.worker), principalSid: SID, installedFilesMatchArchive: true,
@@ -178,54 +114,26 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
     const committed = Date.parse(replay.completedAt);
     assert.ok(iso(armed.armedAt) < committed && committed <= Date.now());
     const challenges = { scope, armed, replay };
-    if (ranges) {
-      const rangeReceiptIds = {}, rangeSha256 = {};
-      const incomplete = code => ({ incomplete: signed({ schema: "certops-adcs-proof-only-native-coverage-v1", scope,
-        observationSha256: sha(json(armed)), replaySha256: sha(json(replay)), rangeReceiptIds, rangeSha256, code }) });
-      let measured;
-      try { measured = await ranges.close(challenges, signal); }
-      catch {
-        signal.throwIfAborted();
-        return incomplete("CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE");
-      }
-      for (const [source, range] of Object.entries(measured)) {
-        const bytes = json(range);
-        rangeReceiptIds[source] = await retain(bytes, signal);
-        rangeSha256[source] = sha(bytes);
-      }
-      await original.check(signal);
-      // These readers establish capture continuity, not all operation coverage.
-      return incomplete(measured.ca.coverage.requestEvents ? "CERTOPS_PROOF_ONLY_CA_ACTIVITY_OBSERVED" :
-        "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE");
-    }
-    const results = await Promise.allSettled(SOURCES.map(async source => {
+    const rangeReceiptIds = {}, rangeSha256 = {};
+    const incomplete = (code, hostAdmission = null) => ({ incomplete: signed({
+      schema: "certops-adcs-proof-only-native-coverage-v2", scope, observationSha256: sha(json(armed)),
+      replaySha256: sha(json(replay)), rangeReceiptIds, rangeSha256, code, hostAdmission,
+    }) });
+    let measured, hostAdmission;
+    try {
+      measured = await ranges.close(challenges, signal);
+      hostAdmission = summarizeProofOnlyHostRequests(measured);
+    } catch {
       signal.throwIfAborted();
-      return [source, readOriginalCut(await sourceReaders[source].read(structuredClone(challenges), signal), {
-        source, publicKey: sourceReaders[source].publicKey, scope, armed, replay, through: committed,
-      })];
-    }));
-    const failed = results.find(result => result.status === "rejected");
-    if (failed) throw failed.reason;
-    const cuts = Object.fromEntries(results.map(result => result.value));
-    assert.equal(new Set(Object.values(cuts).map(cut => cut.evidenceSha256)).size, SOURCES.length);
-    const { transport, wire } = cuts.transport.facts;
-    assert.ok(iso(armed.armedAt) < iso(transport.committed.observedAt));
-    assert.ok(Object.values(cuts).every(cut => cut.through >= iso(transport.replayed.observedAt)));
-    const drainedAt = new Date(Math.max(...Object.values(cuts).map(cut => cut.through))).toISOString();
-    const sourceReceiptIds = {}, readbackSha256 = {}, mutations = {};
-    for (const source of SOURCES) {
-      const { bytes, mutations: counts } = cuts[source];
-      sourceReceiptIds[source] = await retain(bytes, signal);
-      readbackSha256[source] = sha(bytes);
-      Object.assign(mutations, counts);
+      return incomplete("CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE");
     }
-    assert.deepEqual(await original.inspect(armed.binding.expectedIdentity, signal), cuts.store.facts.inspection,
-      "Native machine Store inspection differs from the original cut");
+    for (const [source, range] of Object.entries(measured)) {
+      const bytes = json(range);
+      rangeReceiptIds[source] = await retain(bytes, signal);
+      rangeSha256[source] = sha(bytes);
+    }
     await original.check(signal);
-    const completed = { schema: OBSERVATION, phase: "complete", binding: armed.binding, observationRunId,
-      host: armed.host, worker: armed.worker, continuous: true, drainedAt, readBackAt: new Date().toISOString(),
-      readbackSha256, mutations, inspection: cuts.store.facts.inspection, wire, transport };
-    return { sourceReceiptIds, envelopeReceiptId: await retain(json(signed(completed)), signal) };
+    return incomplete(proofOnlyCoverageCode(measured, hostAdmission), hostAdmission);
   }
 
   async function drain(input, signal) {
@@ -275,7 +183,7 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
     try {
       const result = await pending;
       active.throwIfAborted();
-      state = route === "/arm" ? "armed" : result.incomplete ? "incomplete" : "completed";
+      state = route === "/arm" ? "armed" : "incomplete";
       return result;
     } catch (error) {
       if (!["draining", "drained"].includes(state)) state = "failed";
@@ -284,4 +192,4 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
   } });
 }
 
-module.exports = { bindProofOnlyWitness, readOriginalCut };
+module.exports = { bindProofOnlyWitness };

@@ -19,14 +19,13 @@ const hex = digit => digit.repeat(64);
 const id = digit => `${digit.repeat(8)}-${digit.repeat(4)}-${digit.repeat(4)}-${digit.repeat(4)}-${digit.repeat(12)}`;
 const json = value => Buffer.from(JSON.stringify(value));
 const pem = key => key.publicKey.export({ type: "spki", format: "pem" });
-const now = () => new Date().toISOString();
 function envelope(value, key) {
   const raw = json(value);
   return { receiptBase64: raw.toString("base64"), signatureBase64: sign(null, raw, key.privateKey).toString("base64") };
 }
 
 function setup(mode) {
-  const keys = Object.fromEntries(["approval", "native", "observation", "drainage", ...sources]
+  const keys = Object.fromEntries(["approval", "native", "observation", "drainage"]
     .map(name => [name, generateKeyPairSync("ed25519")]));
   const nativePublicKey = pem(keys.native), approvalPublicKey = pem(keys.approval);
   const signal = AbortSignal.timeout(10000);
@@ -88,23 +87,25 @@ function setup(mode) {
     events.push("drain-reopen");
     return { bytes: stored, signature: sign(null, stored, keys[mode === "wrong-drain-key" ? "native" : "drainage"].privateKey) };
   } };
-  const inspection = { store: "LocalMachine\\My", fingerprintSha256: expectedIdentity.fingerprintSha256,
-    csrSpkiSha256: expectedIdentity.csrSpkiSha256, containerName: "tokentimer-enr-" + expectedIdentity.enrollmentId,
-    machineKey: true, nonExportable: true, keyPossessionVerified: true };
   const original = { host, worker, trace, signal, workspaceId: replay.workspaceId, databaseSha256: hex("5"),
     binding: { archiveSha256: replay.candidateArchiveSha256,
     preparationSha256: prepared.preparationDigest, captureId, observationRunId: trace.observationRunId,
     collectorSha256: binding.collectorSha256, expiresUnixMs },
   async check() { events.push("scm-check"); },
-  async inspect() { return mode === "store-changed" ? { ...inspection, machineKey: false } : inspection; },
   async drain() { events.push("stop"); return { bytes, evidenceSha256: hash(bytes) }; } };
-  if (mode?.startsWith("range-")) original.replayRanges = {
+  if (mode !== "opaque-source") original.replayRanges = {
     async arm() { events.push("range-arm"); },
-    async close() {
+    async close(_request, signal) {
       events.push("range-close");
+      if (mode === "cancel-completion") {
+        try { await delay(5000, undefined, { signal }); }
+        finally { events.push("source-settled"); }
+      }
       if (mode === "range-missing") throw new Error("No closing native cut");
       return Object.fromEntries(["ca", "cng", "etw", "security"].map(source => [source, {
         source, coverage: { requestEvents: mode === "range-ca" && source === "ca" ? 1 : 0 },
+        checkpoints: [{ sequence: 1, challenge: hex("0") },
+          { sequence: 2, challenge: (mode === "range-guarded" ? "05" : "02") + "1".repeat(62) }],
       }]));
     },
   };
@@ -121,37 +122,10 @@ function setup(mode) {
     replay, originalDrainage: drainage.approvalBinding, claimFence, stockConfigurationSha256: hex("6"), upstreamPort: 43211,
   }, keys.approval);
   const sourceReaders = Object.fromEntries(sources.map(source => [source, {
-    publicKey: pem(keys[source]), signal,
-    async read({ scope, armed, replay }, active) {
-      if (mode === "cancel-completion") {
-        try { await delay(5000, undefined, { signal: active }); }
-        finally { events.push("source-settled"); }
-      }
-      const effects = {
-        ca: { caSubmissions: mode === "ca-effect" ? 1 : 0, caRetrievals: 0 }, cng: { keyCreations: 0 },
-        store: { certificateAccepts: 0, storeMutations: 0, bindingMutations: 0 },
-      };
-      const digest = { attemptIdentitySha256: replay.attemptSha256,
-        evidenceBatchSha256: replay.evidencePayloadSha256, resultSha256: replay.resultPayloadSha256 };
-      const facts = source === "store" ? { inspection } : source === "transport" ? {
-        wire: { action: "adcs-installation-proof", jobId: replay.jobId, claimId: replay.claimId, attempt: 1,
-          agentId: expectedIdentity.agentId, principalSid: "S-1-5-18", expectedIdentity },
-        transport: { committed: { ...digest, observedAt: replay.completedAt },
-          acknowledgementLostAt: new Date(Date.parse(replay.completedAt) + 1).toISOString(),
-          replayed: { ...digest, observedAt: new Date(Date.parse(replay.completedAt) + 2).toISOString() },
-          evidenceDuplicate: true, resultDuplicate: true },
-      } : {};
-      const evidence = json({ source, rawEvents: [] });
-      const receipt = envelope({ schema: "certops-adcs-proof-only-source-v1", source, scope,
-        observationSha256: hash(json(armed)), replaySha256: hash(json(replay)), evidenceSha256: hash(evidence),
-        lostRecords: mode === "etw-gap" && source === "etw" ? 1 : 0, continuous: true,
-        from: armed.armedAt, to: now(), facts, mutations: effects[source] ?? {},
-      }, keys[mode === "wrong-source-key" && source === "security" ? "etw" : source]);
-      return { ...receipt, evidenceBase64: evidence.toString("base64") };
-    },
+    read: () => assert.fail("Opaque source port must never be called"),
   }]));
   const role = bindProofOnlyWitness({ original, prepared, replay, claimFence, approval, approvalPublicKey, nativePublicKey,
-    signer: keys.native.privateKey, sourceReaders: original.replayRanges ? undefined : sourceReaders,
+    signer: keys.native.privateKey, sourceReaders,
     observationRetention, drainageRetention, expectedArm, signal });
   const { approvalSha256 } = role.scope;
   const nonce = hex("0");
@@ -174,15 +148,13 @@ function setup(mode) {
   return { arm, completionInput, dispatch, cut, records, events, nativePublicKey, drainage, scope: role.scope };
 }
 
-test("publishes distinct independently reopened receipt bytes and gates drainage on the bound fence", async () => {
+test("gates drainage on the bound fence even when qualification is incomplete", async () => {
   const f = setup();
   const armed = await f.arm();
   assert.equal(armed.phase, "armed");
   await assert.rejects(f.arm());
-  const { envelopeReceiptId, sourceReceiptIds } = await f.dispatch("/complete", await f.completionInput(armed));
-  const complete = readSignedReview({ ...JSON.parse(f.records.get(envelopeReceiptId)), publicKey: f.nativePublicKey });
-  assert.equal(complete.phase, "complete");
-  assert.deepEqual(complete.readbackSha256, Object.fromEntries(sources.map(name => [name, hash(f.records.get(sourceReceiptIds[name]))])));
+  const reply = await f.dispatch("/complete", await f.completionInput(armed));
+  assert.deepEqual(Object.keys(reply), ["incomplete"]);
   await assert.rejects(f.dispatch("/drain", { ...f.cut, claimFenceSha256: hex("a") }));
   assert.ok(!f.events.includes("stop"));
   const quiescence = verifyProofOnlyQuiescence(await f.dispatch("/drain", f.cut), {
@@ -197,6 +169,7 @@ test("publishes distinct independently reopened receipt bytes and gates drainage
 for (const [mode, code] of [
   ["range-partial", "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE"],
   ["range-ca", "CERTOPS_PROOF_ONLY_CA_ACTIVITY_OBSERVED"],
+  ["range-guarded", "CERTOPS_PROOF_ONLY_GUARDED_ACTIVITY_OBSERVED"],
   ["range-missing", "CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE"],
 ]) {
   test(`retains measured ranges without issuing a qualifying completion: ${mode}`, async () => {
@@ -208,6 +181,11 @@ for (const [mode, code] of [
     assert.equal(partial.code, code);
     assert.equal(partial.replaySha256, hash(json(input.replay)));
     const expected = mode === "range-missing" ? [] : ["ca", "cng", "etw", "security"];
+    if (!expected.length) assert.equal(partial.hostAdmission, null);
+    else {
+      assert.equal(partial.hostAdmission.requests["ca-retrieve"], Number(mode === "range-guarded"));
+      assert.equal(partial.hostAdmission.operationCoverage, "incomplete");
+    }
     assert.deepEqual(Object.keys(partial.rangeReceiptIds), expected);
     for (const source of expected) {
       assert.equal(hash(f.records.get(partial.rangeReceiptIds[source])), partial.rangeSha256[source]);
@@ -218,16 +196,9 @@ for (const [mode, code] of [
   });
 }
 
-for (const mode of ["wrong-source-key", "ca-effect", "etw-gap", "store-changed"]) {
-  test(`refuses completion without original continuous zero-effect evidence: ${mode}`, async () => {
-    const f = setup(mode);
-    const input = await f.completionInput(await f.arm());
-    await assert.rejects(f.dispatch("/complete", input));
-    await assert.rejects(f.dispatch("/complete", input));
-    await f.dispatch("/drain", f.cut);
-    assert.ok(f.events.includes("drain-flush"));
-  });
-}
+test("cannot use opaque source ports in place of native ranges", () => {
+  assert.throws(() => setup("opaque-source"), /Original proof-only native range capture required/);
+});
 
 test("drains without arm or after cancellation, but never signs untrusted process custody", async () => {
   const idle = setup("wrong-drain-key");
@@ -241,10 +212,10 @@ test("drains without arm or after cancellation, but never signs untrusted proces
   const busy = setup("cancel-completion");
   const input = await busy.completionInput(await busy.arm());
   const pending = assert.rejects(busy.dispatch("/complete", input));
+  assert.ok(busy.events.includes("range-close"));
   await busy.dispatch("/drain", busy.cut);
   await pending;
-  assert.deepEqual(busy.events.slice(1, 7), Array(6).fill("source-settled"));
-  assert.deepEqual(busy.events.slice(-2), ["stop", "drain-flush"]);
+  assert.deepEqual(busy.events.slice(-3), ["source-settled", "stop", "drain-flush"]);
 });
 
 test("process pair staging requires a paused original backend with a stable revision and no live jobs", async () => {
