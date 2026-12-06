@@ -1,17 +1,20 @@
 "use strict";
 
-// Independent native IIS/TLS readback from the installed-package acceptance port.
-// The protected caller must already hold the signed-media and live observer admissions.
+// The protected caller supplies independently pinned intake records and owns the recovery.
+// These snapshots do not attest to recovery or live collector and CA continuity.
 
 const assert = require("node:assert/strict");
-const { spawn, spawnSync } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const { createHash, X509Certificate } = require("node:crypto");
 const { once } = require("node:events");
 
 const path = require("node:path");
-const { inspectTls } = require("./rehearse-windows-boundaries");
+const https = require("node:https");
+const { promisify } = require("node:util");
 
 const { measureRegularFile, verifyStagedMedia } = require("./certops-adcs-store-media-preflight");
+const { verifySignedIisIntakeForCa } = require("../infra/certops-adcs/signed-iis/prepare-signed-iis-intake.cjs");
+const { beforeAbort, readStoreCollectorFrames, writeFrame } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 
 const FILETIME = /^[0-7][a-f0-9]{15}$/;
 const IMAGE = "bin/tokentimer-agent-host-amd64.exe";
@@ -25,6 +28,7 @@ const MAX_FILE_BYTES = 128 * 1024 * 1024;
 const SCOPE = "windows-iis-admitted-media-readback-v1";
 const INSTALL_ROOT = "C:\\Program Files\\TokenTimerAgent";
 const CA_OPTIONS = new Set(["--use-system-ca", "--no-use-system-ca", "--use-bundled-ca", "--use-openssl-ca"]);
+const exec = promisify(execFile);
 
 function expectedObservedIisInstallation(plan) {
   const { installedApp, configDir, original, preparedOrigin, caOptions } = plan;
@@ -80,34 +84,68 @@ function inspectBinding(snapshot, tls) {
   assert.deepEqual(snapshot, { countAtPort: 1, siteBindingCount: 1,
     selector: "*:" + tls.port + ":" + tls.servername, sslFlags: 1,
     store: "My", iisThumbprint: thumbprint, httpSysThumbprint: thumbprint },
-  "The original consented IIS/SNI binding differs");
+  "The selected IIS/SNI binding differs");
   return snapshot;
+}
+
+async function inspectTls({ port, servername, certificatePem, trustPem = certificatePem, expectedFingerprint, owner, signal }) {
+  return new Promise((resolve, reject) => {
+    const request = https.get({ host: "127.0.0.1", port, servername, ca: trustPem, path: "/index.html",
+      headers: { Host: `${servername}:${port}`, "Cache-Control": "no-cache" },
+      agent: false, rejectUnauthorized: true, signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) }, response => {
+      let fingerprint;
+      try {
+        assert.equal(response.statusCode, 200, "Owned IIS application did not return HTTP 200");
+        assert.equal(response.socket.authorized, true, "Owned IIS TLS identity was not verified");
+        const peer = response.socket.getPeerCertificate();
+        assert.ok(peer.raw, "Owned IIS TLS peer sent no certificate");
+        fingerprint = createHash("sha256").update(peer.raw).digest("hex");
+        assert.equal(fingerprint, expectedFingerprint, "IIS served a different TLS certificate");
+      } catch (error) { response.destroy(); reject(error); return; }
+      const chunks = [];
+      let length = 0;
+      response.on("data", chunk => {
+        length += chunk.length;
+        if (length > 4096) response.destroy(new Error("Unexpected IIS application response size"));
+        else chunks.push(chunk);
+      });
+      response.on("error", reject);
+      response.on("end", () => {
+        try {
+          const body = Buffer.concat(chunks);
+          assert.ok(body.equals(Buffer.from(owner)), "IIS served unexpected application content");
+          resolve({ peerFingerprintSha256: fingerprint, ownedIisContent: true,
+            applicationSha256: createHash("sha256").update(body).digest("hex"), verifiedServername: servername });
+        } catch (error) { reject(error); }
+      });
+    });
+    request.on("error", reject);
+  });
 }
 
 async function joinInstalledReadback({ evidence, expected, oracle, tls, controlTls, signal, probe = inspectTls }) {
   signal.throwIfAborted();
-  if (controlTls) {
-    assert.ok(controlTls.port !== tls.port && controlTls.servername !== tls.servername,
-      "The IIS control must use a distinct SNI name and port");
-  }
+  assert.ok(controlTls && controlTls.port !== tls.port && controlTls.servername !== tls.servername &&
+    controlTls.expectedFingerprint !== tls.expectedFingerprint && controlTls.owner !== tls.owner,
+  "The IIS control must use a distinct SNI name and port, certificate and application content");
   const first = await evidence.read();
   const original = verifyPair(first, expected, oracle.validateObservation);
   assert.deepEqual(original, expected.original, "Readback does not identify the original installed service");
   const binding = inspectBinding(await evidence.readBinding(tls), tls);
-  const controlBinding = controlTls && inspectBinding(await evidence.readBinding(controlTls), controlTls);
+  const controlBinding = inspectBinding(await evidence.readBinding(controlTls), controlTls);
   signal.throwIfAborted();
   const observedTls = await probe({ ...tls, signal });
   signal.throwIfAborted();
-  const observedControl = controlTls && await probe({ ...controlTls, signal });
+  const observedControl = await probe({ ...controlTls, signal });
   signal.throwIfAborted();
   assert.deepEqual(inspectBinding(await evidence.readBinding(tls), tls), binding);
-  if (controlTls) assert.deepEqual(inspectBinding(await evidence.readBinding(controlTls), controlTls), controlBinding);
+  assert.deepEqual(inspectBinding(await evidence.readBinding(controlTls), controlTls), controlBinding);
   const second = await evidence.readAfterTls();
   assert.deepEqual(verifyPair(second, expected, oracle.validateObservation), original, "Installed process lifetime changed during SNI readback");
   assert.deepEqual(second.pair, first.pair, "Installed command line or image changed during SNI readback");
   signal.throwIfAborted();
   return { scope: SCOPE, ...original, binding, tls: observedTls,
-    ...(controlTls && { control: { binding: controlBinding, tls: observedControl } }), nativeQualificationPassed: false };
+    control: { binding: controlBinding, tls: observedControl }, nativeQualificationPassed: false };
 }
 
 function observationProgram(oracleScript) {
@@ -119,6 +157,23 @@ $ErrorActionPreference = 'Stop'
 $original = { ${oracleScript} }
 $leases = [Collections.Generic.List[IDisposable]]::new()
 $processes = [Collections.Generic.List[Diagnostics.Process]]::new()
+function Assert-OriginalMember($member) {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        if ($identity.User.Value -cne 'S-1-5-18') { throw 'Original IIS member LocalSystem reader required' }
+    } finally { $identity.Dispose() }
+    $vm = Invoke-RestMethod -NoProxy -TimeoutSec 5 -MaximumRedirection 0 -Headers @{Metadata='true'} -Uri 'http://169.254.169.254/metadata/instance/compute?api-version=2021-02-01'
+    $vmDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+        [Text.Encoding]::ASCII.GetBytes(([guid]$vm.vmId).ToString('D')))).ToLowerInvariant()
+    if ($vmDigest -cne $member.vmIdSha256 -or $vm.name -cne 'windows-agent' -or
+        $vm.resourceId -ine ($member.resourceGroupId + '/providers/Microsoft.Compute/virtualMachines/windows-agent')) {
+        throw 'Original IIS readback VM differs'
+    }
+    foreach ($expected in @{purpose='certops-adcs-qualification';candidateSha=$member.candidateSha;expiresAt=$member.expiresAt}.GetEnumerator()) {
+        $tag = @($vm.tagsList | Where-Object name -CEQ $expected.Key)
+        if ($tag.Count -ne 1 -or $tag[0].value -cne $expected.Value) { throw 'Original IIS readback VM tags differ' }
+    }
+}
 function Read-OriginalPair {
     $service = Get-CimInstance Win32_Service -Filter "Name='TokenTimerAgent'" -ErrorAction Stop
     if ($service.StartName -ine 'LocalSystem' -or $service.ServiceType -cne 'Own Process' -or $service.StartMode -cne 'Manual') {
@@ -139,9 +194,13 @@ function Read-OriginalPair {
 try {
     $request = [Console]::ReadLine()
     if (!$request -or $request.Length -gt 12000) { throw 'Bounded IIS file selection is required' }
-    $files = $request | ConvertFrom-Json -AsHashtable -NoEnumerate
-    if ($files -isnot [array] -or $files.Count -ne ${FILES.length}) { throw 'Original IIS media files are required' }
+    $selection = $request | ConvertFrom-Json -AsHashtable
+    Assert-OriginalMember $selection.member
+    $files = $selection.files
+    if ($files -isnot [array] -or $files.Count -ne ${FILES.length + 1}) { throw 'Original IIS media and collector files are required' }
     foreach ($file in $files) { $leases.Add((Open-VerifiedStoreCalibrationFile $file.path $file.sha256 ${MAX_FILE_BYTES})) }
+    Confirm-StoreCalibrationAmd64Program $leases[$leases.Count - 1].Stream
+    Confirm-StoreCalibrationPublisher $files[-1].path $files[-1].publisherLeafSha256
     $before = Read-OriginalPair
     foreach ($id in $before.hostId, $before.childId) {
         $process = [Diagnostics.Process]::GetProcessById($id)
@@ -158,6 +217,7 @@ try {
     }
     Write-Pair (Read-OriginalPair)
     if ([Console]::ReadLine() -cne 'after-tls') { throw 'Expected bounded TLS readback request' }
+    Assert-OriginalMember $selection.member
     Write-Pair (Read-OriginalPair)
     if ($null -ne [Console]::ReadLine()) { throw 'Unexpected original IIS readback command' }
 } finally {
@@ -167,14 +227,7 @@ try {
 `;
 }
 
-function command(file, args, { cwd, env = process.env } = {}) {
-  const result = spawnSync(file, args, { cwd, env, windowsHide: true, encoding: "utf8", timeout: 45000, maxBuffer: 4 * 1024 * 1024 });
-  assert.ok(!result.error && result.status === 0, "Reviewed media tool failed");
-  return result.stdout.trim();
-}
-
-
-function readNativeBinding(tls) {
+async function readNativeBinding(tls, signal) {
   const script = String.raw`
 $ErrorActionPreference = 'Stop'
 Import-Module WebAdministration
@@ -196,13 +249,19 @@ if ($hashes.Count -ne 1) { throw 'The original HTTP.sys certificate hash is ambi
   const env = { SystemRoot: process.env.SystemRoot, WINDIR: process.env.SystemRoot,
     TT_IIS_PORT: String(tls.port), TT_IIS_SNI: tls.servername, TT_IIS_SITE: tls.site };
   const powershell = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  return JSON.parse(command(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand",
-    Buffer.from(script, "utf16le").toString("base64")], { env }));
+  try {
+    const { stdout, stderr } = await exec(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+      Buffer.from(script, "utf16le").toString("base64")], { env, signal, windowsHide: true, maxBuffer: 32768 });
+    assert.equal(stderr, "", "Original IIS binding reader reported a fault");
+    return JSON.parse(stdout);
+  } catch {
+    signal.throwIfAborted();
+    throw new Error("Original IIS and HTTP.sys binding readback failed");
+  }
 }
 
-async function observeInstalledService({ plan, expected, sourceRoot, files, pwsh, leaseSignal }) {
+async function observeInstalledService({ plan, expected, sourceRoot, files, collector, member, pwsh, leaseSignal }) {
   const oracle = require(path.join(sourceRoot, ORACLE));
-  const { beforeAbort, readStoreCollectorFrames, writeFrame } = require(path.join(sourceRoot, "infra/certops-adcs/store-collector-checkpoint-relay.cjs"));
   const timeout = AbortSignal.timeout(45000);
   const custody = new AbortController();
   const signal = AbortSignal.any([timeout, custody.signal, leaseSignal]);
@@ -214,6 +273,7 @@ async function observeInstalledService({ plan, expected, sourceRoot, files, pwsh
     windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
   });
   const closed = once(child, "close");
+  void closed.catch(() => {});
   let releasing = false;
   const endCustody = () => { if (!releasing) custody.abort(new Error("Original IIS observation ended")); };
   void closed.then(endCustody, endCustody);
@@ -227,8 +287,8 @@ async function observeInstalledService({ plan, expected, sourceRoot, files, pwsh
   }
   try {
     const installedFiles = files.map(({ relative, sha256 }) => ({ path: path.win32.join(plan.installedApp, relative), sha256 }));
-    await beforeAbort(signal, () => writeFrame(child.stdin, Buffer.from(JSON.stringify(installedFiles))));
-    const evidence = { read, readBinding: readNativeBinding, async readAfterTls() {
+    await beforeAbort(signal, () => writeFrame(child.stdin, Buffer.from(JSON.stringify({ files: [...installedFiles, collector], member }))));
+    const evidence = { read, readBinding: endpoint => readNativeBinding(endpoint, signal), async readAfterTls() {
       await beforeAbort(signal, () => writeFrame(child.stdin, Buffer.from("after-tls")));
       return read();
     } };
@@ -319,27 +379,93 @@ if (require.main === module) {
   catch { process.exitCode = 1; }
 }
 
-async function readSignedIisInstalledLifetime({ plan, mediaStage, approved, receiptSha256, version, pwsh, leaseSignal }) {
-  assert.equal(process.platform, "win32");
-  assert.match(plan.observationRunId, /^[a-f0-9]{32}$/);
-  assert.ok(leaseSignal instanceof AbortSignal);
-  leaseSignal.throwIfAborted();
-  const sourceRoot = path.resolve(__dirname, "..");
-  assert.match(mediaStage, /^C:\\ProgramData\\TokenTimer\\CertOpsSignedIis\\\.intake-[a-f0-9]{32}\\media$/);
-  assert.match(pwsh, /^C:\\ProgramData\\TokenTimer\\CertOpsSignedIis\\\.intake-run-[a-f0-9]{32}\\pwsh\\pwsh\.exe$/);
-  assert.equal(measureRegularFile(pwsh, 4 << 20).sha256, PWSH_SHA256);
-  const expected = expectedObservedIisInstallation(plan);
-  for (const endpoint of plan.controlTls === undefined ? [plan.tls] : [plan.tls, plan.controlTls]) {
+function bindInstalledReadbackToIntake(memberRecords, now) {
+  const admitted = verifySignedIisIntakeForCa(memberRecords, now);
+  const { observerCollector, preparation } = JSON.parse(memberRecords.manifestRecord.bytes);
+  const intake = JSON.parse(memberRecords.intakePlan.bytes);
+  assert.match(observerCollector.publisherLeafSha256, SHA256);
+  assert.match(preparation.rootCaCertificateSha256, SHA256);
+  const approved = Buffer.from(intake.custodyReceiptBase64, "base64");
+  assert.equal(approved.toString("base64"), intake.custodyReceiptBase64);
+  assert.equal(createHash("sha256").update(approved).digest("hex"), intake.custodyReceiptSha256);
+  return { admitted, observerCollector, intake, approved, rootCaCertificateSha256: preparation.rootCaCertificateSha256,
+    expiresAt: Math.min(Date.parse(admitted.expiresAt), Date.parse(observerCollector.expiresAt)) };
+}
+
+function validateReadbackEndpoints(tls, controlTls, rootCaCertificateSha256) {
+  assert.ok(tls && controlTls, "Both protected IIS bindings are required");
+  for (const endpoint of [tls, controlTls]) {
     const site = /^TTADCS-([a-f0-9]{10})-rsa2048$/.exec(endpoint.site);
     assert.ok(site && endpoint.servername === "certops-adcs-" + site[1] + "-rsa2048.example.test");
     assert.ok(Number.isInteger(endpoint.port) && endpoint.port > 1024 && endpoint.port <= 65535);
     assert.match(endpoint.owner, /^[a-f0-9]{32}$/);
     assert.match(endpoint.expectedFingerprint, SHA256);
+    if (endpoint.trustPem !== undefined) {
+      assert.equal(typeof endpoint.trustPem, "string");
+      const root = new X509Certificate(endpoint.trustPem);
+      assert.ok(root.ca && root.checkIssued(root) && root.verify(root.publicKey), "Original IIS CA trust anchor required");
+      assert.equal(endpoint.trustPem.replaceAll("\r\n", "\n").trim(), root.toString().trim(), "Expected exactly one IIS CA trust anchor");
+      assert.equal(createHash("sha256").update(root.raw).digest("hex"), rootCaCertificateSha256, "Original IIS CA certificate differs");
+    } else {
+      const leaf = new X509Certificate(endpoint.certificatePem);
+      assert.ok(leaf.checkIssued(leaf) && leaf.verify(leaf.publicKey), "An issued IIS leaf requires the original CA trust anchor");
+      assert.equal(endpoint.certificatePem.replaceAll("\r\n", "\n").trim(), leaf.toString().trim(), "Expected exactly one IIS predecessor certificate");
+    }
   }
-  const { packageSha256, files } = measureSignedIisInstalledMedia({ mediaStage, approved, receiptSha256, version });
-  const native = await observeInstalledService({ plan, expected, sourceRoot, files, pwsh, leaseSignal });
-  return { ...native, packageSha256, custodyReceiptSha256: receiptSha256 };
 }
 
-module.exports = { expectedObservedIisInstallation, inspectBinding, joinInstalledReadback, observationProgram,
-  selectSignedInstalledFiles, measureSignedIisInstalledMedia, readSignedIisInstalledLifetime };
+async function readSignedIisInstalledLifetime({ plan, mediaStage, memberRecords, pwsh, leaseSignal }) {
+  assert.equal(process.platform, "win32");
+  assert.match(plan.observationRunId, /^[a-f0-9]{32}$/);
+  assert.equal(plan.preparedOrigin, "https://10.64.0.6", "The signed IIS collector requires the original private controller");
+  assert.ok(leaseSignal instanceof AbortSignal);
+  leaseSignal.throwIfAborted();
+  const now = Date.now();
+  const { admitted, observerCollector, intake, approved, rootCaCertificateSha256, expiresAt } =
+    bindInstalledReadbackToIntake(memberRecords, now);
+  const originalLease = AbortSignal.any([leaseSignal, AbortSignal.timeout(expiresAt - now)]);
+  const sourceRoot = path.resolve(__dirname, "..");
+  assert.match(mediaStage, /^C:\\ProgramData\\TokenTimer\\CertOpsSignedIis\\\.intake-[a-f0-9]{32}\\media$/);
+  assert.match(pwsh, /^C:\\ProgramData\\TokenTimer\\CertOpsSignedIis\\\.intake-run-[a-f0-9]{32}\\pwsh\\pwsh\.exe$/);
+  assert.equal(measureRegularFile(pwsh, 4 << 20).sha256, PWSH_SHA256);
+  const expected = expectedObservedIisInstallation(plan);
+  validateReadbackEndpoints(plan.tls, plan.controlTls, rootCaCertificateSha256);
+  const { packageSha256, inventorySha256, files } = measureSignedIisInstalledMedia({ mediaStage, approved,
+    receiptSha256: intake.custodyReceiptSha256, version: intake.version });
+  assert.equal(packageSha256, admitted.packageSha256);
+  assert.equal(inventorySha256, intake.files[`tokentimer-agent-${intake.version}-windows-amd64.inventory.json`]);
+  const collector = { path: path.win32.join(path.win32.dirname(path.win32.dirname(pwsh)), "store-collector.exe"),
+    sha256: admitted.observerCollectorPeSha256, publisherLeafSha256: observerCollector.publisherLeafSha256 };
+  const member = { vmIdSha256: admitted.memberVmIdSha256, resourceGroupId: intake.resourceGroupId,
+    candidateSha: intake.prepareWorkflowCommit, expiresAt: admitted.expiresAt };
+  const native = await observeInstalledService({ plan, expected, sourceRoot, files, collector, member, pwsh, leaseSignal: originalLease });
+  return { ...native, packageSha256, custodyReceiptSha256: intake.custodyReceiptSha256,
+    intakePlanSha256: admitted.intakePlanSha256, observerCollectorPeSha256: collector.sha256 };
+}
+
+async function beginSignedIisRecoveryReadback(input) {
+  const baselinePlan = structuredClone(input.plan);
+  const before = await readSignedIisInstalledLifetime({ ...input, plan: baselinePlan });
+  let consumed = false;
+  return Object.freeze({
+    async readRecovered({ original, tls }) {
+      assert.equal(consumed, false, "The IIS recovery readback was already requested");
+      consumed = true;
+      for (const field of ["site", "port", "servername", "owner"]) {
+        assert.equal(tls[field], baselinePlan.tls[field], "The recovered IIS application selector differs");
+      }
+      assert.notEqual(tls.expectedFingerprint, baselinePlan.tls.expectedFingerprint, "The consented IIS leaf did not change");
+      assert.equal(typeof tls.trustPem, "string", "The recovered IIS leaf must chain to the original CA");
+      const after = await readSignedIisInstalledLifetime({ ...input, plan: { ...baselinePlan, original, tls } });
+      for (const field of ["packageSha256", "custodyReceiptSha256", "intakePlanSha256", "observerCollectorPeSha256"]) {
+        assert.equal(after[field], before[field], "Original signed IIS media or admission changed during recovery");
+      }
+      assert.deepEqual(after.control, before.control, "The control IIS binding or application changed during recovery");
+      assert.equal(after.tls.applicationSha256, before.tls.applicationSha256, "The consented IIS application changed during recovery");
+      return { scope: "signed-iis-recovery-snapshots-v1", before, after, nativeQualificationPassed: false };
+    },
+  });
+}
+
+module.exports = { expectedObservedIisInstallation, inspectBinding, inspectTls, joinInstalledReadback, observationProgram,
+  selectSignedInstalledFiles, measureSignedIisInstalledMedia, readSignedIisInstalledLifetime, beginSignedIisRecoveryReadback };

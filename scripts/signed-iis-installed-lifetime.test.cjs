@@ -4,14 +4,16 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { createHash, X509Certificate } = require("node:crypto");
 const fs = require("node:fs");
+const https = require("node:https");
 const path = require("node:path");
 const { tmpdir } = require("node:os");
 const { spawnSync } = require("node:child_process");
 const oracle = require("../tests/e2e/helpers/certops-windows-installed-paths");
-const { expectedObservedIisInstallation, joinInstalledReadback, selectSignedInstalledFiles, measureSignedIisInstalledMedia } =
+const { expectedObservedIisInstallation, inspectTls, joinInstalledReadback, selectSignedInstalledFiles, measureSignedIisInstalledMedia } =
   require("./signed-iis-installed-lifetime.cjs");
 
-const certificatePem = fs.readFileSync(path.join(__dirname, "../packages/agent/src/verify/fixtures/san-only.crt.pem"), "utf8");
+const pem = name => fs.readFileSync(path.join(__dirname, "../packages/agent/src/verify/fixtures", name), "utf8");
+const certificatePem = pem("san-only.crt.pem");
 const cert = new X509Certificate(certificatePem);
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const thumbprint = cert.fingerprint.replaceAll(":", "");
@@ -33,27 +35,32 @@ function fixture() {
   const controller = new AbortController();
   const binding = { countAtPort: 1, siteBindingCount: 1, selector: "*:41443:owned.example.test", sslFlags: 1,
     store: "My", iisThumbprint: thumbprint, httpSysThumbprint: thumbprint };
+  const controlPem = pem("leaf.crt.pem");
+  const controlCertificate = new X509Certificate(controlPem);
+  const controlThumbprint = controlCertificate.fingerprint.replaceAll(":", "");
+  const controlBinding = { ...binding, selector: "*:42443:control.example.test",
+    iisThumbprint: controlThumbprint, httpSysThumbprint: controlThumbprint };
   const options = { expected, oracle, signal: controller.signal, tls: { port: 41443, servername: "owned.example.test",
-    certificatePem, expectedFingerprint: hash(cert.raw) },
+    certificatePem, expectedFingerprint: hash(cert.raw), owner: "owned-content" },
+    controlTls: { port: 42443, servername: "control.example.test", certificatePem: controlPem,
+      expectedFingerprint: hash(controlCertificate.raw), owner: "control-content" },
     evidence: { async read() { events.push("before"); return current; },
-      async readBinding() { events.push("binding"); return structuredClone(binding); },
+      async readBinding(endpoint) { events.push("binding"); return structuredClone(endpoint.port === 42443 ? controlBinding : binding); },
       async readAfterTls() { events.push("after"); return after; } },
-    async probe(input) { events.push("tls"); assert.equal(input.servername, "owned.example.test"); return { fixture: true }; } };
-  return { options, current, after, events, controller, binding, plan };
+    async probe() { events.push("tls"); return { fixture: true }; } };
+  return { options, current, after, events, controller, binding, controlBinding, plan };
 }
 
 test("joins the pinned LocalSystem host and worker to SNI within the same protected readback", async () => {
-  const { options, events, binding } = fixture();
+  const { options, events, binding, controlBinding } = fixture();
   const result = await joinInstalledReadback(options);
-  assert.deepEqual(events, ["before", "binding", "tls", "binding", "after"]);
+  assert.deepEqual(events, ["before", "binding", "binding", "tls", "tls", "binding", "binding", "after"]);
   assert.deepEqual(result, { scope: "windows-iis-admitted-media-readback-v1", ...options.expected.original,
-    binding, tls: { fixture: true }, nativeQualificationPassed: false });
+    binding, tls: { fixture: true }, control: { binding: controlBinding, tls: { fixture: true } }, nativeQualificationPassed: false });
 });
 
 test("reads the unchanged IIS control and consented binding within the same service lifetime", async () => {
-  const { options, events, binding } = fixture();
-  options.controlTls = { ...options.tls, port: 42443, servername: "control.example.test", owner: "control-content" };
-  const controlBinding = { ...binding, selector: "*:42443:control.example.test" };
+  const { options, events, binding, controlBinding } = fixture();
   options.evidence.readBinding = async endpoint => {
     events.push(`binding:${endpoint.port}`);
     return structuredClone(endpoint === options.controlTls ? controlBinding : binding);
@@ -74,9 +81,45 @@ test("reads the unchanged IIS control and consented binding within the same serv
   assert.deepEqual(observed.control, { binding: controlBinding, tls: { peer: "control.example.test" } });
   assert.equal(observed.nativeQualificationPassed, false);
   changeControl = true;
-  await assert.rejects(joinInstalledReadback(options), /consented IIS.SNI binding/);
+  await assert.rejects(joinInstalledReadback(options), /selected IIS.SNI binding/);
   options.controlTls.port = options.tls.port;
   await assert.rejects(joinInstalledReadback(options), /distinct SNI name and port/);
+});
+
+test("refuses a missing or non-independent control before reading the process", async () => {
+  for (const change of [opts => { delete opts.controlTls; },
+    opts => { opts.controlTls.owner = opts.tls.owner; },
+    opts => { opts.controlTls.expectedFingerprint = opts.tls.expectedFingerprint; }]) {
+    const { options, events } = fixture();
+    change(options);
+    await assert.rejects(joinInstalledReadback(options), /IIS control must use a distinct/);
+    assert.deepEqual(events, []);
+  }
+});
+
+test("real loopback TLS verifies the pinned root, SNI, served DER and application bytes", async t => {
+  for (const [prefix, servername, owner] of [
+    ["leaf", "valid.example.com", "consented-application"],
+    ["chain-leaf", "chain.example.com", "unchanged-control"],
+  ]) {
+    const certificatePem = pem(`${prefix}.crt.pem`);
+    const expectedFingerprint = hash(new X509Certificate(certificatePem).raw);
+    const server = https.createServer({ key: pem(`${prefix}.key.pem`),
+      cert: prefix === "chain-leaf" ? pem("chain-leaf-fullchain.crt.pem") : certificatePem }, (request, response) => {
+      if (request.url !== "/index.html" || request.socket.servername !== servername ||
+          request.headers.host !== `${servername}:${server.address().port}`) response.writeHead(404).end();
+      else response.end(owner);
+    });
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    const input = { port: server.address().port, servername, owner, expectedFingerprint, certificatePem,
+      trustPem: pem("ca.crt.pem"), signal: AbortSignal.timeout(5000) };
+    assert.deepEqual(await inspectTls(input), { peerFingerprintSha256: expectedFingerprint, ownedIisContent: true,
+      applicationSha256: hash(owner), verifiedServername: servername });
+    await assert.rejects(inspectTls({ ...input, expectedFingerprint: hash("another leaf") }), /different TLS certificate/);
+    await assert.rejects(inspectTls({ ...input, owner: "other site" }), /unexpected application content/);
+    await assert.rejects(inspectTls({ ...input, servername: "another.example.com" }), { code: "ERR_TLS_CERT_ALTNAME_INVALID" });
+  }
 });
 
 test("refuses missing, substituted or unprotected service evidence before probing TLS", async () => {
@@ -139,7 +182,7 @@ test("refuses a restart, altered SCM state, failed TLS or loss of custody", asyn
     const { after, options, events } = fixture();
     change(after);
     await assert.rejects(joinInstalledReadback(options), reason);
-    assert.deepEqual(events, ["before", "binding", "tls", "binding", "after"]);
+    assert.deepEqual(events, ["before", "binding", "binding", "tls", "tls", "binding", "binding", "after"]);
   }
   const { options, controller } = fixture();
   options.probe = async () => { throw new Error("different TLS identity"); };
@@ -153,12 +196,12 @@ test("refuses duplicate or changed IIS bindings, disabled SNI and mismatched HTT
     ["httpSysThumbprint", "A".repeat(40)], ["selector", "*:41443:other.example.test"]]) {
     const { options, binding, events } = fixture();
     binding[name] = value;
-    await assert.rejects(joinInstalledReadback(options), /consented IIS.SNI binding/);
+    await assert.rejects(joinInstalledReadback(options), /selected IIS.SNI binding/);
     assert.deepEqual(events, ["before", "binding"]);
   }
   const { options, binding } = fixture();
   options.probe = async () => { binding.iisThumbprint = "A".repeat(40); };
-  await assert.rejects(joinInstalledReadback(options), /consented IIS.SNI binding/);
+  await assert.rejects(joinInstalledReadback(options), /selected IIS.SNI binding/);
 });
 
 test("only the exact installed files in the authenticated package are eligible for native readback", () => {
