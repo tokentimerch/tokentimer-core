@@ -5,6 +5,7 @@ const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const controllerPins = require("../infra/certops-adcs/store-noiis-controller-pins.json");
 
 const REPOSITORY = "tokentimerch/tokentimer-core";
 const RECEIPT_LIMIT = 16384;
@@ -95,7 +96,7 @@ function requireVerifiedGitHubCommit(read, sha) {
     "GitHub did not verify an exact reviewed source or workflow commit");
 }
 
-function requireOfficialMedia(read, type, receipt, workflowCommit, now, standardIisVersion) {
+function requireOfficialMedia(read, type, receipt, workflowCommit, now, { standardIisVersion, reviewedAcmeRoute }) {
   const source = SOURCES[type];
   const runId = receipt[type + "Run"];
   const attempt = receipt[type + "Attempt"];
@@ -106,7 +107,32 @@ function requireOfficialMedia(read, type, receipt, workflowCommit, now, standard
     "Exact signing workflow cannot be read");
   const workflowBytes = Buffer.from(workflow.content, "base64");
   const iisRenewal = [IIS_RENEWAL, IIS_PRODUCT_RENEWAL].find(renewal => workflowCommit === renewal.workflowCommit);
-  if (iisRenewal) {
+  const reviewedCalibration = controllerPins[receipt.sourceCommit]?.calibrationSigningWorkflows?.[type];
+  if (reviewedAcmeRoute) {
+    assert.equal(createHash("sha256").update(workflowBytes).digest("hex"), reviewedAcmeRoute[type + "WorkflowSha256"],
+      "ACME Store signing workflow differs from the reviewed route");
+    const workflowText = new TextDecoder("utf-8", { fatal: true }).decode(workflowBytes);
+    assert.match(workflowText, /^          - product-acme-store$/m);
+    assert.deepEqual(workflowText.match(/^  PILOT_VERSION:.*$/gm),
+      ["  PILOT_VERSION: '" + reviewedAcmeRoute.version + "'"]);
+    assert.deepEqual(workflowText.match(/^  PILOT_SOURCE:.*$/gm),
+      ["  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || '" +
+        receipt.sourceCommit + "' }}"]);
+    assert.deepEqual(workflowText.match(/^  PILOT_QUALIFICATION_PROFILE:.*$/gm),
+      ["  PILOT_QUALIFICATION_PROFILE: ${{ inputs.signing_route == 'product-adcs-proof-only' && 'adcs-proof-only' || " +
+        "inputs.signing_route == 'product-acme-store' && 'acme-store' || 'adcs-iis' }}"]);
+    if (type === "launcher") {
+      assert.deepEqual(workflowText.match(/^  PILOT_LAUNCHER_MODE:.*$/gm), [
+        "  PILOT_LAUNCHER_MODE: ${{ inputs.signing_route == 'calibration' && 'store-calibration-publication' || 'standard' }}",
+      ]);
+    } else {
+      assert.deepEqual(workflowText.match(/^  PILOT_ACME_STORE_CAPABILITIES_SHA256:.*$/gm),
+        ["  PILOT_ACME_STORE_CAPABILITIES_SHA256: '" + reviewedAcmeRoute.qualificationCapabilitiesSha256 + "'"]);
+    }
+  } else if (standardIisVersion === undefined && reviewedCalibration?.commit === workflowCommit) {
+    assert.equal(createHash("sha256").update(workflowBytes).digest("hex"), reviewedCalibration.sha256,
+      "Store calibration signing workflow differs from the reviewed route");
+  } else if (iisRenewal) {
     requireRenewedIisWorkflow(type, workflowBytes, receipt, standardIisVersion, iisRenewal);
   } else {
     const workflowText = workflowBytes.toString("utf8");
@@ -205,11 +231,18 @@ function publicCalibrationCustodyBase64(raw, receiptSha256, now = Date.now()) {
 
 function verifyMediaPreflight(raw, {
   receiptSha256, expectedSource, expectedWorkflow: expectedPackageWorkflow,
-  expectedLauncherWorkflow = expectedPackageWorkflow, read, now = Date.now(), standardIisVersion,
+  expectedLauncherWorkflow = expectedPackageWorkflow, read, now = Date.now(), standardIisVersion, reviewedAcmeRoute,
 }) {
   assert.match(expectedSource, SHA);
   assert.match(expectedPackageWorkflow, SHA);
   assert.match(expectedLauncherWorkflow, SHA);
+  assert.ok(!reviewedAcmeRoute || standardIisVersion === undefined, "Expected one reviewed signed-media profile");
+  if (reviewedAcmeRoute) {
+    assert.match(reviewedAcmeRoute.version, /^0\.21\.0(?:-rc\.[1-9][0-9]{0,3})?$/);
+    for (const field of ["packageWorkflowSha256", "launcherWorkflowSha256", "qualificationCapabilitiesSha256"]) {
+      assert.match(reviewedAcmeRoute[field], SHA256);
+    }
+  }
   const receipt = parseApprovedReceipt(raw, receiptSha256, now);
   const { packageWorkflowCommit, launcherWorkflowCommit } = receipt;
   assert.equal(receipt.sourceCommit, expectedSource, "Signed media source differs from the reviewed candidate");
@@ -226,8 +259,8 @@ function verifyMediaPreflight(raw, {
     ...(packageWorkflowCommit === launcherWorkflowCommit ? { workflowCommit: packageWorkflowCommit } : {}),
     packageWorkflowCommit,
     launcherWorkflowCommit,
-    package: requireOfficialMedia(read, "package", receipt, packageWorkflowCommit, now, standardIisVersion),
-    launcher: requireOfficialMedia(read, "launcher", receipt, launcherWorkflowCommit, now, standardIisVersion),
+    package: requireOfficialMedia(read, "package", receipt, packageWorkflowCommit, now, { standardIisVersion, reviewedAcmeRoute }),
+    launcher: requireOfficialMedia(read, "launcher", receipt, launcherWorkflowCommit, now, { standardIisVersion, reviewedAcmeRoute }),
     policySha256: receipt.policySha256,
     issuerSha256: receipt.issuerSha256,
     publisherLeafSha256: receipt.packagePublisherLeafSha256,

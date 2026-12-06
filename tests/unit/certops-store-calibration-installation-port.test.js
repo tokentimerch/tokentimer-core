@@ -19,6 +19,7 @@ const fixtureSource = `
   const drainageSha256 = "3".repeat(64);
   let selected;
   let phase = "initial";
+  lines.on("close", () => { if (process.connected) process.disconnect(); });
   const write = (type, rest) => process.stdout.write(JSON.stringify({
     type, requestSha256: selected.requestSha256, transactionSha256, ...rest
   }) + "\\n");
@@ -37,7 +38,7 @@ const fixtureSource = `
         "11111111-1111-4111-8111-111111111111", "--prepare-for-observation", "d".repeat(32)]);
       selected = action;
       phase = "opened";
-      write("before", { stateSha256 });
+      write("before", { stateSha256: scenario === "bad-before" ? "fixture private detail" : stateSha256 });
       return;
     }
     assert.equal(action.transactionSha256, transactionSha256);
@@ -46,8 +47,9 @@ const fixtureSource = `
       assert.equal(phase, "opened");
       phase = "invoked";
       process.send("invoked");
-      if (scenario === "prepared") write("prepared", { publication: {
-        launcherPid: 42, prepared: { type: "prepared", ...scope, rootIdentity: "1:2" },
+      if (scenario === "prepared" || scenario === "bad-publication") write("prepared", { publication: {
+        launcherPid: 42, prepared: { type: "prepared", ...scope,
+          archiveSha256: scenario === "bad-publication" ? "6".repeat(64) : scope.archiveSha256, rootIdentity: "1:2" },
         tree: { activePath: "C:\\\\Program Files\\\\TokenTimerAgent",
           serviceCommand: "admitted service fixture", rootIdentity: "1:2", appIdentity: "1:3",
           markers: [{ stageName: "owned payload" }, { stageName: "owned scratch" }] }
@@ -60,14 +62,19 @@ const fixtureSource = `
       write("cleaned", { stateSha256 });
       lines.close();
       process.stdin.destroy();
-      process.disconnect();
       return;
     }
     if (action.type === "cancel") {
       assert.notEqual(scenario, "prepared");
       assert.equal(phase, "invoked");
+      if (scenario === "bad-publication") {
+        lines.close();
+        process.stdin.destroy();
+        return;
+      }
       phase = "drained";
-      write("drained", { drainageSha256, publication: { launcherPid: 42, restored: { type: "restored", ...scope } } });
+      write("drained", { drainageSha256: scenario === "bad-drain" ? "fixture private detail" : drainageSha256,
+        publication: { launcherPid: 42, restored: { type: "restored", ...scope } } });
       return;
     }
     assert.equal(action.type, "read-after");
@@ -75,7 +82,6 @@ const fixtureSource = `
     write("after", { stateSha256: scenario === "altered" ? "4".repeat(64) : stateSha256, drainageSha256 });
     lines.close();
     process.stdin.destroy();
-    process.disconnect();
   });
 `;
 
@@ -86,15 +92,18 @@ function fixture(t, scenario, leaseMs = 30000) {
   });
   const controller = new AbortController();
   const invoked = Promise.withResolvers();
+  const steps = [];
+  const guardFrame = scenario === "bad-guard" ? { type: "fixture private detail" } : { type: "held" };
   const launchGuard = () => spawn(process.execPath, ["-e",
-    'console.log(JSON.stringify({type:"held"}));process.stdin.resume();'], { stdio: ["pipe", "pipe", "ignore"] });
+    'console.log(process.argv[1]);process.stdin.resume();', JSON.stringify(guardFrame)], { stdio: ["pipe", "pipe", "ignore"] });
   const launchInstallation = () => {
     const child = spawn(process.execPath, ["-e", fixtureSource, scenario, String(binding.expiresUnixMs)],
       { stdio: ["pipe", "pipe", "ignore", "ipc"] });
     child.once("message", message => { assert.equal(message, "invoked"); invoked.resolve(); });
     return child;
   };
-  const port = openStoreCalibrationInstallationPort({ binding, launchGuard, launchInstallation, signal: controller.signal });
+  const port = openStoreCalibrationInstallationPort({ binding, launchGuard, launchInstallation, signal: controller.signal,
+    reportStep: (step, kind = "primary") => steps.push([kind, step]) });
   t.after(() => port.release());
   const script = path.resolve(__dirname, "../../infra/certops-adcs/install-store-calibration-agent.ps1");
   const request = { command: "pwsh.exe", binding, signal: controller.signal, args: [
@@ -106,26 +115,44 @@ function fixture(t, scenario, leaseMs = 30000) {
     "-ApiOrigin", "https://10.64.0.6", "-WorkspaceId", "11111111-1111-4111-8111-111111111111",
     "-ObservationRunId", binding.observationRunId, "-ExpiresAt", new Date(binding.expiresUnixMs).toISOString(),
   ] };
-  return { port, request, controller, invoked: invoked.promise };
+  return { port, request, controller, invoked: invoked.promise, steps };
 }
 
 test("installation port returns the observed tree and verifies the fresh state after cleanup", async t => {
-  const { port, request } = fixture(t, "prepared", 8 * 60 * 60 * 1000);
+  const { port, request, steps } = fixture(t, "prepared", 8 * 60 * 60 * 1000);
   await prepareStoreCalibrationInstallation(port.installationSupervisor, request);
   assert.equal(port.readPublishedTree().appIdentity, "1:3");
   assert.ok(Object.isFrozen(port.readPublishedTree().markers));
   await port.cleanupPublished({ signal: request.signal });
+  assert.deepEqual(steps.map(([, step]) => step), ["guard-held", "scm-before", "invoke", "prepared", "publication"]);
 });
 
 test("installation cancellation waits for terminal drainage and an independent fresh state frame", async t => {
-  for (const scenario of ["restored", "altered"]) await t.test(scenario, async t => {
-    const { port, request, controller, invoked } = fixture(t, scenario);
+  for (const scenario of ["restored", "altered", "bad-drain"]) await t.test(scenario, async t => {
+    const { port, request, controller, invoked, steps } = fixture(t, scenario);
     const finished = prepareStoreCalibrationInstallation(port.installationSupervisor, request);
     const failure = assert.rejects(finished, scenario === "restored" ?
       /supervisor verified rollback/ : /original member rollback could not be verified/);
     await invoked;
     controller.abort();
     await failure;
+    assert.throws(() => port.readPublishedTree(), /publication was not verified/);
+    assert.equal(steps.filter(([kind]) => kind === "primary").at(-1)[1], "prepared");
+    assert.deepEqual(steps.filter(([kind]) => kind === "rollback"), scenario === "restored" ? [] :
+      [["rollback", scenario === "altered" ? "read-after" : "drain"]]);
+  });
+});
+
+test("the first incomplete installation stage survives independent cleanup failure", async t => {
+  for (const [scenario, primary, rollback] of [
+    ["bad-guard", "guard-held", undefined],
+    ["bad-before", "scm-before", undefined],
+    ["bad-publication", "publication", "drain"],
+  ]) await t.test(scenario, async t => {
+    const { port, request, steps } = fixture(t, scenario);
+    await assert.rejects(prepareStoreCalibrationInstallation(port.installationSupervisor, request), /preparation failed|rollback could not be verified/);
+    assert.equal(steps.filter(([kind]) => kind === "primary").at(-1)[1], primary);
+    assert.equal(steps.find(([kind]) => kind === "rollback")?.[1], rollback);
     assert.throws(() => port.readPublishedTree(), /publication was not verified/);
   });
 });

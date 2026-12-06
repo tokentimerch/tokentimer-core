@@ -5,8 +5,11 @@ const test = require("node:test");
 const { createHash, X509Certificate } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { tmpdir } = require("node:os");
+const { spawnSync } = require("node:child_process");
 const oracle = require("../tests/e2e/helpers/certops-windows-installed-paths");
-const { expectedObservedIisInstallation, joinInstalledReadback, selectSignedInstalledFiles } = require("./signed-iis-installed-lifetime.cjs");
+const { expectedObservedIisInstallation, joinInstalledReadback, selectSignedInstalledFiles, measureSignedIisInstalledMedia } =
+  require("./signed-iis-installed-lifetime.cjs");
 
 const certificatePem = fs.readFileSync(path.join(__dirname, "../packages/agent/src/verify/fixtures/san-only.crt.pem"), "utf8");
 const cert = new X509Certificate(certificatePem);
@@ -45,6 +48,35 @@ test("joins the pinned LocalSystem host and worker to SNI within the same protec
   assert.deepEqual(events, ["before", "binding", "tls", "binding", "after"]);
   assert.deepEqual(result, { scope: "windows-iis-admitted-media-readback-v1", ...options.expected.original,
     binding, tls: { fixture: true }, nativeQualificationPassed: false });
+});
+
+test("reads the unchanged IIS control and consented binding within the same service lifetime", async () => {
+  const { options, events, binding } = fixture();
+  options.controlTls = { ...options.tls, port: 42443, servername: "control.example.test", owner: "control-content" };
+  const controlBinding = { ...binding, selector: "*:42443:control.example.test" };
+  options.evidence.readBinding = async endpoint => {
+    events.push(`binding:${endpoint.port}`);
+    return structuredClone(endpoint === options.controlTls ? controlBinding : binding);
+  };
+  let changeControl = false;
+  options.probe = async endpoint => {
+    events.push(`tls:${endpoint.port}`);
+    if (endpoint.port === 42443) {
+      assert.equal(endpoint.owner, "control-content");
+      assert.equal(endpoint.expectedFingerprint, options.controlTls.expectedFingerprint);
+      if (changeControl) controlBinding.httpSysThumbprint = "A".repeat(40);
+    }
+    return { peer: endpoint.servername };
+  };
+  const observed = await joinInstalledReadback(options);
+  assert.deepEqual(events, ["before", "binding:41443", "binding:42443", "tls:41443", "tls:42443",
+    "binding:41443", "binding:42443", "after"]);
+  assert.deepEqual(observed.control, { binding: controlBinding, tls: { peer: "control.example.test" } });
+  assert.equal(observed.nativeQualificationPassed, false);
+  changeControl = true;
+  await assert.rejects(joinInstalledReadback(options), /consented IIS.SNI binding/);
+  options.controlTls.port = options.tls.port;
+  await assert.rejects(joinInstalledReadback(options), /distinct SNI name and port/);
 });
 
 test("refuses missing, substituted or unprotected service evidence before probing TLS", async () => {
@@ -146,4 +178,71 @@ test("only the exact installed files in the authenticated package are eligible f
   assert.throws(() => selectSignedInstalledFiles(inventory, { ...staged, packageSha256: "d".repeat(64) }, version));
   assert.throws(() => selectSignedInstalledFiles({ ...inventory, files: inventory.files.slice(1) }, staged, version), /entry is unavailable/);
   assert.throws(() => selectSignedInstalledFiles({ ...inventory, files: [...inventory.files, inventory.files[0]] }, staged, version), /entry is unavailable/);
+});
+
+function stagedFixture(t) {
+  const mediaStage = fs.mkdtempSync(path.join(tmpdir(), "tt-iis-staged-"));
+  t.after(() => {
+    for (const name of fs.readdirSync(mediaStage)) fs.unlinkSync(path.join(mediaStage, name));
+    fs.rmdirSync(mediaStage);
+  });
+  const put = (name, value) => {
+    const content = Buffer.from(typeof value === "string" ? value : JSON.stringify(value));
+    fs.writeFileSync(path.join(mediaStage, name), content);
+    return hash(content);
+  };
+  const source = "a".repeat(40), workflow = "b".repeat(40);
+  const version = "0.21.0-rc.2";
+  const stem = "tokentimer-agent-" + version + "-windows-amd64";
+  const archiveSha256 = put(stem + ".tgz", "fixture archive");
+  const policySha256 = put("launcher-policy.json", { version });
+  const launcherSha256 = put("tokentimer-agent-launcher.exe", "fixture launcher");
+  const selected = ["bin/tokentimer-agent-host-amd64.exe", "runtime/amd64/node.exe", "bin/tokentimer-agent.js",
+    "src/index.js", "package.json", "src/capabilities/qualified-capabilities.json"];
+  const inventory = { schemaVersion: 1, architecture: "amd64", sourceCommit: source, version, archive: { sha256: archiveSha256 },
+    files: selected.map(name => ({ path: "package/" + name, sha256: hash(name), size: name.length })) };
+  const inventorySha256 = put(stem + ".inventory.json", inventory);
+  const pkg = { encryptedHandoffSha256: "5".repeat(64), sourceCommit: source, workflowCommit: workflow, runId: "10", runAttempt: "1", architecture: "amd64",
+    disposition: "lab-only", launcherRequiredBeforeInstallation: true, archive: stem + ".tgz", archiveSha256,
+    launcherPolicySha256: policySha256, inventorySha256, cmsSha256: put(stem + ".inventory.json.p7", "fixture CMS"),
+    sbomSha256: put(stem + ".cdx.json", "fixture SBOM") };
+  const launcher = { encryptedHandoffSha256: "6".repeat(64), sourceCommit: source, workflowCommit: workflow, runId: "20", runAttempt: "1", architecture: "amd64",
+    disposition: "lab-only", launcher: "tokentimer-agent-launcher.exe", signedLauncherSha256: launcherSha256,
+    packageWorkflowCommit: workflow, packageRunId: "10", packageRunAttempt: "1", packageArtifactId: "11", launcherPolicySha256: policySha256 };
+  const receipt = { channel: "windows-amd64-fresh-install-lab-only", sourceCommit: source, workflowCommit: workflow,
+    packageRun: "10", packageAttempt: "1", packageArtifactId: "11", packageArtifactDigest: "sha256:" + "1".repeat(64),
+    packageSha256: archiveSha256, packageReceiptSha256: put("package-receipt.json", pkg),
+    launcherRun: "20", launcherAttempt: "1", launcherArtifactId: "21", launcherArtifactDigest: "sha256:" + "2".repeat(64),
+    launcherSha256, launcherReceiptSha256: put("launcher-receipt.json", launcher), policySha256, issuerSha256: "3".repeat(64),
+    packagePublisherLeafSha256: "4".repeat(64), launcherPublisherLeafSha256: "4".repeat(64),
+    packageOfflinePublisherNotAfterUtc: "2099-01-01T00:00:00Z" };
+  const read = () => {
+    const approved = Buffer.from(JSON.stringify(receipt));
+    return measureSignedIisInstalledMedia({ mediaStage, approved, receiptSha256: hash(approved), version });
+  };
+  return { put, read, receipt, launcher, stem, archiveSha256, inventorySha256, selected };
+}
+
+test("the live intake verifier measures the eight standard IIS media and exact installed readback files", t => {
+  const input = stagedFixture(t);
+  assert.deepEqual(input.read(), { packageSha256: input.archiveSha256, inventorySha256: input.inventorySha256,
+    files: input.selected.map(relative => ({ relative, sha256: hash(relative) })) });
+  input.put(input.stem + ".inventory.json", { changed: true });
+  assert.throws(input.read, /Staged digest mismatch/);
+});
+
+test("the live intake verifier rejects a calibration-publication launcher even with repinned outer bytes", t => {
+  const input = stagedFixture(t);
+  input.receipt.launcherReceiptSha256 = input.put("launcher-receipt.json",
+    { ...input.launcher, launcherMode: "store-calibration-publication" });
+  assert.throws(input.read, /requires the standard launcher/);
+});
+
+test("the live intake entry point rejects a path outside the protected role before returning evidence", () => {
+  const result = spawnSync(process.execPath, [path.join(__dirname, "signed-iis-installed-lifetime.cjs"), "--verify-live-intake",
+    "plan.json", "a".repeat(64), "media"], { encoding: "utf8" });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "");
 });

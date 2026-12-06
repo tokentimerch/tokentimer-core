@@ -78,6 +78,12 @@ function readContext(env, workflow = WORKFLOW, mode = "standard") {
   assert.notEqual(context.runId, env.GITHUB_RUN_ID);
   assert.notEqual(context.registrationId, context.preparationId);
   const pin = controllerPin(context.mediaSource);
+  if (pin?.acmeMeasurement) {
+    assert.ok(workflow === WORKFLOW && !calibration && !continuation && !env.STORE_COLLECTOR_REVIEW &&
+      !env.STORE_NATIVE_REVIEW_RECEIPT && !env.STORE_NATIVE_REVIEW_SIGNATURE,
+    "ACME controller measurement is only available for read-only preparation verification");
+    assert.equal(context.custodyDigest, pin.acmeMeasurement.receiptSha256, "ACME preparation custody digest changed");
+  }
   const pinnedCalibration = pin?.calibrationMediaReceiptSha256 !== undefined;
   if (continuation || pinnedCalibration || (calibration && context.mediaSource !== HISTORICAL_COLLECTOR_SOURCE)) {
     requireCalibrationMediaPin(context.mediaSource, context.custodyDigest);
