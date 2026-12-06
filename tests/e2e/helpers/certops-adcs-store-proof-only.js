@@ -393,7 +393,7 @@ function openProtectedProofReplay({ resultGateway, readOnlyPool, nativeRetention
       async waitForSignedReplay(proofJobId, replay) {
         signal.throwIfAborted();
         assert.equal(replay.jobId, proofJobId);
-        const { envelopeReceiptId, sourceReceiptIds } = await waitForCompleteReceipt(proofJobId, replay);
+        const { envelopeReceiptId, sourceReceiptIds } = await beforeAbort(signal, () => waitForCompleteReceipt(proofJobId, replay));
         assert.deepEqual(Object.keys(sourceReceiptIds).sort(), RETAINED_SOURCES);
         const handles = [armedReceiptId, envelopeReceiptId, ...Object.values(sourceReceiptIds)];
         for (const handle of handles) assert.match(handle, SHA256);
@@ -406,7 +406,7 @@ function openProtectedProofReplay({ resultGateway, readOnlyPool, nativeRetention
         return { envelope, readbackSha256 };
       },
     });
-  });
+  }, signal);
 }
 
 // Entry for the protected runner. The caller owns the installed service,
