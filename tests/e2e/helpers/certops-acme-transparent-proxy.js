@@ -190,6 +190,7 @@ function createOrderObserver({ authority, upstreamDirectory }) {
         const order = orders.get(finalize);
         assert.ok(!order.fingerprintSha256 || order.fingerprintSha256 === fingerprintSha256);
         order.fingerprintSha256 = fingerprintSha256;
+        order.leaf = leaf;
         return { orderId: crypto.createHash("sha256").update(finalize).digest("hex"),
           identifiers: [...order.identifiers], fingerprintSha256 };
       }
@@ -204,6 +205,16 @@ function createOrderObserver({ authority, upstreamDirectory }) {
         finalized: Boolean(order.certificatePath && order.fingerprintSha256),
         fingerprintSha256: order.fingerprintSha256,
       }));
+    },
+    readIssuedLeaf({ dnsName, orderId, fingerprintSha256 }) {
+      const matches = [...orders.entries()].filter(([, order]) => order.identifiers.has(dnsName));
+      assert.equal(matches.length, 1, "Expected one original ACME order");
+      const [[finalize, order]] = matches;
+      assert.equal(order.identifiers.size, 1, "Expected one owned ACME DNS identifier");
+      assert.equal(orderId, crypto.createHash("sha256").update(finalize).digest("hex"));
+      assert.equal(fingerprintSha256, order.fingerprintSha256);
+      assert.equal(order.leaf?.checkHost(dnsName, { subject: "never", wildcards: false }), dnsName);
+      return order.leaf.toString();
     },
     refusal(finalizePath) {
       const order = orders.get(finalizePath);
@@ -594,6 +605,10 @@ async function startOwnedAcmeProxy({
       assert.equal(closed, false);
       assert.ok(!failed && !fixtureSignal?.aborted, "ACME proxy transport failed");
       return orderObserver.ordersForDns(dnsName);
+    },
+    readIssuedLeaf(identity) {
+      assert.ok(!closed && !failed && !fixtureSignal?.aborted, "Original ACME leaf observation ended");
+      return orderObserver.readIssuedLeaf(identity);
     },
     async close() {
       assert.equal(closed, false);

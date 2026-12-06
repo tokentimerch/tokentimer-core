@@ -73,18 +73,32 @@ function checkAcmeRestartedCheckpoint({ phase, original, drained, selected, ca, 
     serviceVerified: false }, "Independent controller recovery readback differs");
 }
 
-function verifyAcmeRestartRoles(recovery, signal, needsIndependentClaim = false) {
+function verifyAcmeRestartRoles(recovery, signal, needsIndependentClaim = false, nativeHeldCheckpoint) {
   assert.ok(recovery?.capture?.signal instanceof AbortSignal && recovery.capture.signal !== signal,
     "A continuous independent native ACME capture is required");
   assert.equal(typeof recovery.capture.read, "function");
-  for (const key of ["selectContinuation", "readHeldCheckpoint", "readController", "quiesceAndReadFinalCapture",
+  assert.equal(typeof (nativeHeldCheckpoint ?? recovery.readHeldCheckpoint), "function", "Missing protected ACME recovery role: readHeldCheckpoint");
+  for (const key of ["selectContinuation", "readController", ...(!nativeHeldCheckpoint ? ["quiesceAndReadFinalCapture"] : []),
     ...(needsIndependentClaim ? ["readContinuationClaim"] : [])])
     assert.equal(typeof recovery[key], "function", "Missing protected ACME recovery role: " + key);
   return AbortSignal.any([signal, recovery.capture.signal]);
 }
 
+function checkAcmeRestartQuiescence(drained, fresh, host) {
+  for (const field of ["captureId", "archiveSha256", "memberVmId", "expiresUnixMs"]) assert.equal(fresh[field], drained[field]);
+  for (const field of ["sessionGuid", "receiptId", "etwSha256", "processDrainSha256"]) {
+    assert.match(fresh[field], field === "sessionGuid" ? UUID : HASH);
+    assert.notEqual(fresh[field], drained[field], "Restart cannot reuse original process drainage");
+  }
+  assert.ok(BigInt("0x" + drained.latestExitFileTime) < BigInt("0x" + host.createdFileTime) &&
+    BigInt("0x" + host.createdFileTime) < BigInt("0x" + fresh.interruptionFileTime) &&
+    BigInt("0x" + fresh.interruptionFileTime) <= BigInt("0x" + fresh.latestExitFileTime),
+  "Restart drainage must follow the original cut and new SCM lifetime");
+}
+
 async function readAcmeRestart({ recovery, signal, readInstalled, scm, service, binding, acmeBinding, observer,
-  results, phase, original, originalInstalled, drained, before, atFault }) {
+  results, phase, original, originalInstalled, drained, before, atFault,
+  readHeldCheckpoint = recovery.readHeldCheckpoint, restartWitness }) {
   const read = action => beforeAbort(signal, action);
   const context = Object.freeze({ binding, service, signal });
   validateCounter(before, atFault, atFault);
@@ -100,36 +114,52 @@ async function readAcmeRestart({ recovery, signal, readInstalled, scm, service, 
     await read(() => results.expectContinuation({ jobId: selection.jobId }));
     await read(() => results.restoreDelivery());
   }
-  await read(() => scm.enableAndStart(context));
-  const recovered = await read(readInstalled);
-  const { host } = readAdmittedLifetimes(recovered, acmeBinding);
-  assert.ok(BigInt("0x" + host.createdFileTime) > BigInt("0x" + drained.latestExitFileTime),
-    "Recovery must use a new service lifetime after original drainage");
-  const running = await read(() => scm.readService(context));
-  assert.deepEqual(running, { ...service, state: "Running", startType: "Manual", pid: host.pid, createdFileTime: host.createdFileTime });
-  const held = await read(() => recovery.readHeldCheckpoint({ ...context, selection, recovered }));
-  const selected = results ? await read(() => results.readContinuationClaim()) :
-    await read(() => recovery.readContinuationClaim({ ...context, selection }));
-  assert.equal(selected?.jobId, selection.jobId);
-  assert.equal(selected.originalJobId, original.expectedJobId);
-  assert.equal(selected.requestSha256, original.expectedRequestSha256);
-  assert.equal(selected.containerName, original.journal.containerName);
-  assert.match(selected.claimId, UUID);
-  assert.match(selected.enrollmentId, UUID);
-  if (original.originalClaim) {
-    assert.notEqual(selected.claimId, original.originalClaim.claimId);
-    assert.equal(selected.enrollmentId, original.originalClaim.enrollmentId);
+  let recovered, host, selected, controller;
+  async function startOriginalService(attempt) {
+    await beforeAbort(attempt, () => scm.enableAndStart({ ...context, signal: attempt }));
+    recovered = await beforeAbort(attempt, readInstalled);
+    ({ host } = readAdmittedLifetimes(recovered, acmeBinding));
+    assert.ok(BigInt("0x" + host.createdFileTime) > BigInt("0x" + drained.latestExitFileTime),
+      "Recovery must use a new service lifetime after original drainage");
+    const running = await beforeAbort(attempt, () => scm.readService({ ...context, signal: attempt }));
+    assert.deepEqual(running, { ...service, state: "Running", startType: "Manual", pid: host.pid, createdFileTime: host.createdFileTime });
+    return recovered;
   }
-  const ca = await observer.checkAfterRestart(signal);
-  const controller = await read(() => recovery.readController({ ...context, selected, drainage: drained }));
-  checkAcmeRestartedCheckpoint({ phase, original, drained, selected, ca, held, controller, acmeBinding });
-  const after = await read(() => recovery.quiesceAndReadFinalCapture({ ...context, recovered }));
+  async function readRefusal(attempt) {
+    const runtime = { ...context, signal: attempt };
+    const held = await beforeAbort(attempt, () => readHeldCheckpoint({ ...runtime, selection, recovered }));
+    selected = results ? await beforeAbort(attempt, () => results.readContinuationClaim()) :
+      await beforeAbort(attempt, () => recovery.readContinuationClaim({ ...runtime, selection }));
+    assert.equal(selected?.jobId, selection.jobId);
+    assert.equal(selected.originalJobId, original.expectedJobId);
+    assert.equal(selected.requestSha256, original.expectedRequestSha256);
+    assert.equal(selected.containerName, original.journal.containerName);
+    assert.match(selected.claimId, UUID);
+    assert.match(selected.enrollmentId, UUID);
+    if (original.originalClaim) {
+      assert.notEqual(selected.claimId, original.originalClaim.claimId);
+      assert.equal(selected.enrollmentId, original.originalClaim.enrollmentId);
+    }
+    const ca = await observer.checkAfterRestart(attempt);
+    controller = await beforeAbort(attempt, () => recovery.readController({ ...runtime, selected, drainage: drained }));
+    checkAcmeRestartedCheckpoint({ phase, original, drained, selected, ca, held, controller, acmeBinding });
+  }
+  let quiescence, after;
+  if (restartWitness) {
+    quiescence = await restartWitness.run({ startOriginalService, readRefusal });
+    checkAcmeRestartQuiescence(drained, quiescence, host);
+    after = await read(() => recovery.capture.read(signal));
+  } else {
+    await startOriginalService(signal);
+    await readRefusal(signal);
+    after = await read(() => recovery.quiesceAndReadFinalCapture({ ...context, recovered }));
+  }
   assert.deepEqual(await read(() => scm.readService(context)), stopped, "Restarted service is not quiescent");
   checkAcmeCapturedCounts({ acmeBinding, original: originalInstalled, recovered, before, atFault, after, drained });
   assert.equal(after.accepts - atFault.accepts, phase === "after-save-upload-lost" ? 1 : 0);
   await observer.checkAfterRestart(signal);
   signal.throwIfAborted();
-  return { jobId: selected.jobId, claimId: selected.claimId, state: controller.state, captureId: drained.captureId };
+  return { jobId: selected.jobId, claimId: selected.claimId, state: controller.state, captureId: drained.captureId, ...(quiescence && { quiescence }) };
 }
 
-module.exports = { openAcmeIssuedCommitReader, checkAcmeRestartedCheckpoint, verifyAcmeRestartRoles, readAcmeRestart };
+module.exports = { openAcmeIssuedCommitReader, checkAcmeRestartedCheckpoint, checkAcmeRestartQuiescence, verifyAcmeRestartRoles, readAcmeRestart };

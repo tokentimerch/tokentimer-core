@@ -103,6 +103,13 @@ test("a protected interruption review binds one ACME cut, independent signers an
   assert.throws(() => verifyAcmeInterruptionAdmission({ ...input, drainagePublicKey: etw.pem }), /must be independent/);
   assert.throws(() => verifyAcmeInterruptionAdmission({ ...input, sourceLifetimeId: runId }), /separately admitted/);
   assert.throws(() => verifyAcmeInterruptionAdmission({ ...input, now: acmeBinding.expiresUnixMs }));
+  assert.throws(() => verifyAcmeInterruptionAdmission({ ...input, restartQuiescence: true }), /separately admitted/);
+  const fresh = Buffer.from(JSON.stringify({ ...JSON.parse(receipt),
+    scope: "certops-acme-store-restart-quiescence-v1", sourceLifetimeId: runId }));
+  const restart = { ...input, sourceLifetimeId: runId, restartQuiescence: true,
+    review: { receiptBase64: fresh.toString("base64"), signatureBase64: sign(null, fresh, reviewer.privateKey).toString("base64") } };
+  assert.deepEqual(verifyAcmeInterruptionAdmission(restart), { etwSpkiSha256: etw.pin, drainageSpkiSha256: drainage.pin });
+  assert.throws(() => verifyAcmeInterruptionAdmission({ ...restart, restartQuiescence: false }), /separately admitted/);
 });
 
 test("the original signed ETW window and separately reopened process bytes prove the same interruption", () => {
@@ -264,4 +271,30 @@ test("protected restart joins a fresh SCM lifetime to the held Store, controller
   assert.equal(finish, true);
   await assert.rejects(readAcmeRestart({ ...input, readInstalled: () => original }), /new service lifetime/);
   assert.throws(() => verifyAcmeRestartRoles({ ...recovery, readController: undefined }, signal), /readController/);
+
+  const originalCut = { ...drained, sessionGuid: vm, receiptId: sha("first receipt"), etwSha256: sha("first ETW"),
+    processDrainSha256: sha("first drainage") };
+  const freshCut = { ...originalCut, sessionGuid: caVm, receiptId: sha("second receipt"), etwSha256: sha("second ETW"),
+    processDrainSha256: sha("second drainage"), interruptionFileTime: "01dc000000000008", latestExitFileTime: "01dc000000000009" };
+  const sequence = [];
+  const nativeRead = recovery.readHeldCheckpoint;
+  const protectedRecovery = { ...recovery, readHeldCheckpoint: undefined, quiesceAndReadFinalCapture: undefined,
+    capture: { ...capture, read() { sequence.push("final capture"); return checkpoint(1, 1, 1); } } };
+  const restartWitness = cut => ({ async run({ startOriginalService, readRefusal }) {
+    sequence.push("arm");
+    await startOriginalService(signal);
+    await readRefusal(signal);
+    current = stopped;
+    sequence.push("reopened drainage");
+    return cut;
+  } });
+  const nativeInput = { ...input, recovery: protectedRecovery, drained: originalCut,
+    signal: verifyAcmeRestartRoles(protectedRecovery, signal, false, nativeRead), readHeldCheckpoint: nativeRead };
+  current = stopped;
+  assert.deepEqual((await readAcmeRestart({ ...nativeInput, restartWitness: restartWitness(freshCut) })).quiescence, freshCut);
+  assert.deepEqual(sequence, ["arm", "reopened drainage", "final capture"]);
+  sequence.length = 0;
+  await assert.rejects(readAcmeRestart({ ...nativeInput, restartWitness: restartWitness({ ...freshCut, sessionGuid: vm }) }),
+    /cannot reuse original process drainage/);
+  assert.deepEqual(sequence, ["arm", "reopened drainage"]);
 });
