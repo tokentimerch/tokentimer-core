@@ -13,7 +13,8 @@ const MAX_FRAME = 45000;
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 
 async function openStoreCalibrationCaWinRmReader({ binding, signal, lifetimeId, baselineSha256, publicKey, auditBinding,
-  caVmId, caEntrySha256, transport = "credential", productCampaign, productScenario = "recover-issued" }) {
+  caVmId, caEntrySha256, transport = "credential", productCampaign, productScenario = "recover-issued",
+  restartMemberMachineSid }) {
   assert.equal(process.platform, "win32");
   binding = normalizeBinding(binding);
   assert.match(lifetimeId, /^[a-f0-9]{32}$/);
@@ -27,6 +28,16 @@ async function openStoreCalibrationCaWinRmReader({ binding, signal, lifetimeId, 
   assert.ok(productScenario === "recover-issued" || productScenario === "approve-pending", "Unknown approved CA product scenario");
   assert.ok(productScenario === "recover-issued" || productCampaign, "Original pending CA manifest required");
   const args = ["-ExpectedCaVmId", caVmId, "-ExpectedEntrySha256", caEntrySha256];
+  if (restartMemberMachineSid !== undefined) {
+    assert.equal(transport, "kerberos-member");
+    assert.equal(productCampaign, undefined, "Fresh CA transport is audit-only");
+    assert.match(restartMemberMachineSid, /^S-1-5-21-(?:[0-9]{1,10}-){3}[0-9]{1,10}$/);
+    const descriptor = {
+      caVmId, entrySha256: caEntrySha256, preparationSha256: binding.preparationSha256,
+      memberMachineSid: restartMemberMachineSid, lifetimeId, baselineSha256, signerSpkiSha256,
+    };
+    args.push("-RestartBindingBase64", Buffer.from(JSON.stringify(descriptor)).toString("base64"));
+  }
   if (productCampaign !== undefined) {
     assert.equal(transport, "kerberos-member", "Original CA product exports require the restricted Kerberos session");
     const { validateStoreControlledCaCampaign } = require("./store-controlled-ca-evidence.cjs");

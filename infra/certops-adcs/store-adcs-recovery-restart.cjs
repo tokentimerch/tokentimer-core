@@ -48,16 +48,23 @@ function createAdcsStoreRestartPorts({ originalBinding, restartBinding, original
   validateRuntime = requireAdcsObservedRuntime, rebind = rebindStoppedAdcsStoreService }) {
   originalBinding = normalizeBinding(originalBinding);
   const binding = checkRestartBinding(originalBinding, restartBinding);
-  let capture, original, restarted, draining, finished;
+  let capture, lastEvidence, reading, original, restarted, draining, finished;
 
-  async function readCapture(previous) {
+  async function readCounts() {
     assert.equal(capture?.started, true, "Original native capture is not running");
-    const counts = await beforeAbort(signal, () => capture.read());
-    assert.equal(counts.captureId, binding.captureId);
-    assert.equal(counts.scope, NAMED_STORE_SCOPE);
-    const evidence = validateNamedStoreEvidence(counts, previous);
-    assert.equal(evidence.candidateSha256, binding.archiveSha256);
-    return evidence;
+    assert.ok(!reading, "Native capture checkpoint already in flight");
+    reading = true;
+    try {
+      const counts = await beforeAbort(signal, () => capture.read());
+      assert.equal(counts.captureId, binding.captureId);
+      assert.equal(counts.scope, NAMED_STORE_SCOPE);
+      const evidence = validateNamedStoreEvidence(counts, lastEvidence);
+      assert.equal(evidence.candidateSha256, binding.archiveSha256);
+      lastEvidence = evidence;
+      return structuredClone(counts);
+    } finally {
+      reading = false;
+    }
   }
 
   return Object.freeze({
@@ -66,6 +73,7 @@ function createAdcsStoreRestartPorts({ originalBinding, restartBinding, original
       capture = await beforeAbort(signal, () => createNativeOperationCapture(target));
       return capture;
     },
+    readNativeOperationCounts: readCounts,
     onOriginalDrained(cut) {
       assert.equal(original, undefined, "Original drainage was already recorded");
       assert.deepEqual(cut.binding, originalBinding);
@@ -93,38 +101,40 @@ function createAdcsStoreRestartPorts({ originalBinding, restartBinding, original
             "Restart drainage custody differs from original custody");
           trace = (bindOriginalStoreReadback({ trace: await beforeAbort(signal, () => options.runtime.processTrace.ready),
             observationRunId: binding.observationRunId, publicKey: originalRetentionKey })).trace;
-          before = await readCapture();
+          await readCounts();
+          before = lastEvidence;
+          await rebind({ previousRunId: original.observationRunId, nextRunId: binding.observationRunId,
+            expectedServiceCommand, signal });
         } catch (error) {
           try { await options.release(); }
           catch (releaseError) { throw new AggregateError([error, releaseError], "Restart setup and witness release failed"); }
           throw error;
         }
-        await rebind({ previousRunId: original.observationRunId, nextRunId: binding.observationRunId,
-          expectedServiceCommand, signal });
         const cut = await runObservedService(options, async service => {
           assert.deepEqual(service.binding, binding);
           const host = service.originalHost;
           assert.ok(host.createdFileTime > original.host.exitedFileTime && host.createdFileTime > original.worker.exitedFileTime,
             "Restart host predates original drainage");
-          const after = await readCapture(before);
+          await readCounts();
+          const after = lastEvidence;
           const process = Object.freeze({ pid: host.pid, sid: "S-1-5-18", created: new Date(runKey(host.createdFileTime)).toISOString() });
           const evidenceSha256 = sha(JSON.stringify({ binding, trace, host, originalDrainageSha256: original.sha256,
             before: sha(JSON.stringify(before)), after: sha(JSON.stringify(after)) }));
           const proof = Object.freeze({ candidateArchiveSha256: binding.archiveSha256, captureId: binding.captureId,
             observationRunId: binding.observationRunId, process, evidenceSha256, independentReader: true,
             captureContinued: true, runArmedBeforeStart: true });
-          Object.assign(restarted, { proof, trace, after });
+          Object.assign(restarted, { proof, trace });
           ready.resolve(proof);
           await beforeAbort(service.beforeCut, () => stop.promise);
           return service.interruptAtCheckpoint(checkpoint => {
             assert.deepEqual(checkpoint.host, host);
-            return readCapture(after);
+            return readCounts();
           });
         });
         assert.deepEqual(cut.binding, binding);
         assert.equal(cut.drained.observationRunId, binding.observationRunId);
-        const { proof, after } = restarted;
-        await readCapture(after);
+        const { proof } = restarted;
+        await readCounts();
         await options.release();
         finished = true;
         return { candidateArchiveSha256: proof.candidateArchiveSha256, captureId: proof.captureId,

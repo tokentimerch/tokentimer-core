@@ -31,7 +31,8 @@ function fields(value, expected) {
 function readRecoveryAdmission({ admission, approvalPublicKey, now = Date.now() }) {
   const permit = readSignedReview({ ...admission, publicKey: approvalPublicKey });
   fields(permit, "schema memberVmId workspaceId agentRowId launcherSha256 runtimeSha256 runs");
-  const restartAdmitted = permit.schema === "certops-adcs-store-product-recovery-admission-v2";
+  const freshCaAdmitted = permit.schema === "certops-adcs-store-product-recovery-admission-v3";
+  const restartAdmitted = freshCaAdmitted || permit.schema === "certops-adcs-store-product-recovery-admission-v2";
   assert.ok(restartAdmitted || permit.schema === "certops-adcs-store-product-recovery-admission-v1");
   for (const id of [permit.memberVmId, permit.workspaceId, permit.agentRowId]) assert.match(id, ID);
   for (const digest of [permit.launcherSha256, permit.runtimeSha256]) assert.match(digest, HASH);
@@ -52,10 +53,12 @@ function readRecoveryAdmission({ admission, approvalPublicKey, now = Date.now() 
     assert.ok(Number.isSafeInteger(requestId) && requestId > 0 && requestId <= 0x7fffffff);
     for (const digest of Object.values(digests)) assert.match(digest, HASH);
     if (restartAdmitted) {
-      fields(run.restart, "binding controllerBindingSha256 custodyPort runtimeManifestSha256");
+      fields(run.restart, "binding controllerBindingSha256 custodyPort runtimeManifestSha256" +
+        (freshCaAdmitted ? " caRoleSha256" : ""));
       checkRestartBinding(run.binding, run.restart.binding);
       assert.match(run.restart.controllerBindingSha256, HASH);
       assert.match(run.restart.runtimeManifestSha256, HASH);
+      if (freshCaAdmitted) assert.match(run.restart.caRoleSha256, HASH);
       for (const port of [run.custodyPort, run.restart.custodyPort]) {
         assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535 && port !== 443);
       }
@@ -79,6 +82,37 @@ function readRecoveryAdmission({ admission, approvalPublicKey, now = Date.now() 
     assert.notEqual(issued.originalCaIdentity[field], pending.originalCaIdentity[field], `Original recovery reused ${field}`);
   }
   return permit;
+}
+
+function readRestartCaRole(bytes, approved, originalCa, approvalPublicKey) {
+  assert.ok(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= 4096, "Bounded fresh CA role required");
+  assert.equal(sha256(bytes), approved.restart.caRoleSha256, "Fresh CA role differs from recovery admission");
+  const role = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  fields(role, "schema binding caVmId caEntrySha256 memberMachineSid lifetimeId baselineSha256 publicKey auditBinding");
+  assert.equal(role.schema, "certops-adcs-store-restart-ca-role-v1");
+  assert.deepEqual(role.binding, approved.restart.binding);
+  assert.equal(role.caVmId, approved.campaign.caVmId);
+  assert.match(role.caEntrySha256, HASH);
+  assert.match(role.memberMachineSid, /^S-1-5-21-(?:[0-9]{1,10}-){3}[0-9]{1,10}$/);
+  assert.match(role.lifetimeId, /^[a-f0-9]{32}$/);
+  assert.notEqual(role.lifetimeId, originalCa.lifetimeId, "Restart CA lifetime must differ from original");
+  assert.match(role.baselineSha256, HASH);
+  const key = readReviewKey(role.publicKey);
+  assert.ok(!key.equals(readReviewKey(approvalPublicKey)), "CA and recovery admission signers must differ");
+  fields(role.auditBinding, "lifetimeId pid creationFileTime logCreationUtcTicks fileIdentitySha256");
+  assert.equal(role.auditBinding.lifetimeId, role.lifetimeId);
+  const { pid, creationFileTime, logCreationUtcTicks, fileIdentitySha256 } = role.auditBinding;
+  assert.ok(Number.isInteger(pid) && pid > 0 && pid <= 0xffffffff);
+  for (const value of [creationFileTime, logCreationUtcTicks]) {
+    assert.match(value, /^[1-9][0-9]{0,18}$/);
+    assert.ok(BigInt(value) <= 0x7fffffffffffffffn);
+  }
+  assert.match(fileIdentitySha256, HASH);
+  return {
+    binding: normalizeBinding(role.binding), caVmId: role.caVmId, caEntrySha256: role.caEntrySha256,
+    lifetimeId: role.lifetimeId, baselineSha256: role.baselineSha256, publicKey: role.publicKey,
+    auditBinding: Object.freeze(role.auditBinding), restartMemberMachineSid: role.memberMachineSid,
+  };
 }
 
 function checkRole(permit, approved, { native, ca, ports, restart }, approvalPublicKey) {
@@ -108,12 +142,12 @@ function checkRole(permit, approved, { native, ca, ports, restart }, approvalPub
   assert.equal(storeCalibrationControllerBindingSha256(fresh.controllerBinding), approved.restart.controllerBindingSha256);
   assert.deepEqual(fresh.verifiedMedia, native.verifiedMedia, "Fresh observation must use the same reviewed product media");
   assert.equal(fresh.sourceCommit, native.sourceCommit);
-  assert.equal(typeof restart.openCaReader, "function", "A separate protected restart CA audit role is required");
-  const common = ["createNativeOperationCapture", "readNativeOperationCounts", "createIndependentCaObservation",
+  const common = ["createNativeOperationCapture", "createIndependentCaObservation",
     "readIndependentCaObservation", "inspectCandidateHost", "recordOwnedEnrollment", "ps", "until"];
   const specific = approved.scenario === "recover-issued"
     ? ["jobFinished"] : ["caObserverExec", "approvePendingRequest"];
   for (const port of [...common, ...specific]) assert.equal(typeof ports[port], "function", `Protected recovery port missing: ${port}`);
+  return readRestartCaRole(restart.caRoleBytes, approved, ca, approvalPublicKey);
 }
 
 function bindPublicRecoveryEvidence(retention) {
@@ -151,16 +185,22 @@ async function runStoreAdcsRecoveryMember({ admission, approvalPublicKey, roles,
     process.env.CERTOPS_ADCS_DISPOSABLE_LAB === "1", "Original protected disposable Windows member required");
   signal.throwIfAborted();
   const permit = readRecoveryAdmission({ admission, approvalPublicKey });
-  assert.equal(permit.schema, "certops-adcs-store-product-recovery-admission-v2", "Signed fresh restart roles required");
+  assert.equal(permit.schema, "certops-adcs-store-product-recovery-admission-v3", "Signed fresh restart CA roles required");
   assert.equal(roles.length, 2);
-  for (const [i, approved] of permit.runs.entries()) checkRole(permit, approved, roles[i], approvalPublicKey);
+  const freshCaRoles = permit.runs.map((approved, i) => checkRole(permit, approved, roles[i], approvalPublicKey));
+  const freshCaLifetimes = new Set(freshCaRoles.map(role => role.lifetimeId));
+  assert.equal(freshCaLifetimes.size, roles.length, "Fresh CA roles share a lifetime");
+  for (const { ca } of roles) {
+    assert.ok(!freshCaLifetimes.has(ca.lifetimeId), "Fresh CA role aliases an original CA lifetime");
+  }
   assert.equal(await readMemberVmId(signal), permit.memberVmId, "Recovery requires the original admitted VM");
   let active;
   let activeRestart;
   async function open(i) {
     const approved = permit.runs[i];
     const { native, ca, ports, restart: companion } = roles[i];
-    checkRole(permit, approved, roles[i], approvalPublicKey);
+    const freshCaRole = checkRole(permit, approved, roles[i], approvalPublicKey);
+    assert.deepEqual(freshCaRole, freshCaRoles[i], "Fresh CA role changed after preflight");
     const lease = AbortSignal.any([signal, native.signal, AbortSignal.timeout(Math.max(1, approved.binding.expiresUnixMs - Date.now()))]);
     const caReader = await openStoreCalibrationCaWinRmReader({ ...ca, binding: approved.binding, signal: lease,
       transport: "kerberos-member", productCampaign: approved.campaign, productScenario: approved.scenario });
@@ -192,10 +232,9 @@ async function runStoreAdcsRecoveryMember({ admission, approvalPublicKey, roles,
         async openRestartRuntime() {
           // A companion runtime has separate ETW, SCM, audit and relay lifetimes.
           // It cannot take over the original product CA session or continuous capture.
-          const freshCa = await companion.openCaReader({ binding: normalizeBinding(approved.restart.binding),
-            campaign: Object.freeze({ ...approved.campaign }), scenario: approved.scenario, signal: lease });
-          assert.equal(typeof freshCa.release, "function");
-          assert.notEqual(freshCa, caReader, "Restart cannot reuse the original CA transport");
+          const freshLease = AbortSignal.any([lease, companion.native.signal]);
+          const freshCa = await openStoreCalibrationCaWinRmReader({ ...freshCaRole,
+            transport: "kerberos-member", signal: freshLease });
           let freshRuntime;
           async function releaseFresh() {
             const results = await Promise.allSettled([
@@ -208,7 +247,6 @@ async function runStoreAdcsRecoveryMember({ admission, approvalPublicKey, roles,
           try {
             assert.notEqual(freshCa.signal, caReader.signal);
             assert.notEqual(freshCa.lifetimeId, caReader.lifetimeId);
-            const freshLease = AbortSignal.any([lease, companion.native.signal]);
             freshRuntime = await openStoreCalibrationRuntime({ ...companion.native, binding: approved.restart.binding,
               custodyPort: approved.restart.custodyPort, caReader: freshCa, signal: freshLease });
             assert.notEqual(freshRuntime.processTrace.signal, runtime.processTrace.signal);
@@ -239,6 +277,7 @@ async function runStoreAdcsRecoveryMember({ admission, approvalPublicKey, roles,
           confirmHeldStoreAcceptance: receiptHold.confirmHeldStoreAcceptance,
         }),
         createNativeOperationCapture: restart.createNativeOperationCapture,
+        readNativeOperationCounts: restart.readNativeOperationCounts,
         startAndVerifyObservedService: restart.startAndVerifyObservedService,
         readPreStartProcessTrace: restart.readPreStartProcessTrace,
         stopAndVerifyOwnedService: restart.stopAndVerifyOwnedService,
@@ -269,4 +308,4 @@ async function runStoreAdcsRecoveryMember({ admission, approvalPublicKey, roles,
   return result;
 }
 
-module.exports = { readRecoveryAdmission, runStoreAdcsRecoveryMember };
+module.exports = { readRecoveryAdmission, readRestartCaRole, runStoreAdcsRecoveryMember };

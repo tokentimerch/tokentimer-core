@@ -182,6 +182,42 @@ for (const scenario of ["recover-issued", "approve-pending"]) test(`the member u
   assert.deepEqual(trace, ["audit", ...phases.map(([phase]) => phase)]);
 });
 
+test("fresh CA transport passes its exact role to the restricted reader without enabling exports", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const { publicKey } = generateKeyPairSync("ed25519");
+  const signerSpkiSha256 = createHash("sha256").update(publicKey.export({ type: "spki", format: "der" })).digest("hex");
+  const scope = { ...binding, expiresUnixMs: Date.now() + 30000 };
+  const options = { binding: scope, signal: AbortSignal.timeout(10000), lifetimeId, baselineSha256: "5".repeat(64),
+    publicKey: publicKey.export({ type: "spki", format: "pem" }), auditBinding: { lifetimeId },
+    caVmId: campaign.caVmId, caEntrySha256: "3".repeat(64), restartMemberMachineSid: "S-1-5-21-1-2-3-4",
+    transport: "kerberos-member" };
+  const spawn = t.mock.method(require("node:child_process"), "spawn", (_command, args) => {
+    assert.match(args[3], /store-calibration-ca-winrm-restricted\.ps1$/);
+    assert.deepEqual(args.slice(4, -1), ["-ExpectedCaVmId", options.caVmId, "-ExpectedEntrySha256", options.caEntrySha256,
+      "-RestartBindingBase64"]);
+    assert.deepEqual(JSON.parse(Buffer.from(args.at(-1), "base64")), { caVmId: options.caVmId, entrySha256: options.caEntrySha256,
+      preparationSha256: scope.preparationSha256, memberMachineSid: options.restartMemberMachineSid, lifetimeId,
+      baselineSha256: options.baselineSha256, signerSpkiSha256 });
+    const child = new EventEmitter();
+    Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    child.stdin.on("finish", () => child.emit("close", 0));
+    setImmediate(() => child.stdout.write(JSON.stringify({ type: "ready", lifetimeId,
+      baselineSha256: options.baselineSha256, signerSpkiSha256 }) + "\r\n"));
+    return child;
+  });
+  const readerPath = require.resolve("../infra/certops-adcs/store-calibration-ca-winrm.cjs");
+  delete require.cache[readerPath];
+  const { openStoreCalibrationCaWinRmReader } = require(readerPath);
+  await assert.rejects(openStoreCalibrationCaWinRmReader({ ...options, productCampaign: campaign }), /audit-only/);
+  assert.equal(spawn.mock.callCount(), 0);
+  const reader = await openStoreCalibrationCaWinRmReader(options);
+  t.after(() => reader.release());
+  assert.equal(reader.lifetimeId, lifetimeId);
+  assert.equal(reader.productRecovery, undefined);
+  assert.equal(reader.captureOriginal, undefined);
+});
+
 test("the JEA adapter uses only the fixed product command after the product manifest is selected", {
   skip: process.platform !== "win32",
 }, () => {
@@ -196,6 +232,9 @@ test("the JEA adapter uses only the fixed product command after the product mani
   const script = String.raw`
 $ErrorActionPreference = 'Stop'
 . ./infra/certops-adcs/store-controlled-ca-recovery-restricted-commands.ps1
+$parseErrors = $null
+$null = [Management.Automation.Language.Parser]::ParseFile((Join-Path $pwd 'infra/certops-adcs/store-calibration-ca-winrm-restricted.ps1'), [ref]$null, [ref]$parseErrors)
+if ($parseErrors.Count) { throw 'Restricted CA transport did not parse' }
 $module = [Management.Automation.Language.Parser]::ParseFile((Join-Path $pwd 'infra/certops-adcs/store-controlled-ca-recovery-endpoint.psm1'), [ref]$null, [ref]$null)
 if (!$module.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Read-StoreCaRecoveryExport' }, $true).Count) { throw 'Product endpoint function missing' }
 $binding = @{ caVmId='12345678-0000-2222-4444-000000000001'; entrySha256='a' * 64; preparationSha256='c' * 64;

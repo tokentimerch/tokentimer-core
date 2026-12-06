@@ -2,7 +2,8 @@ param(
   [Parameter(Mandatory)][guid]$ExpectedCaVmId,
   [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedEntrySha256,
   [ValidatePattern('(?-i:^[a-f0-9]{64}$)')][string]$ProductManifestSha256,
-  [ValidateSet('recover-issued','approve-pending')][string]$ProductScenario = 'recover-issued'
+  [ValidateSet('recover-issued','approve-pending')][string]$ProductScenario = 'recover-issued',
+  [ValidatePattern('^[A-Za-z0-9+/]{1,2048}={0,2}$')][string]$RestartBindingBase64
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -37,11 +38,17 @@ try {
   if ($env:CERTOPS_ADCS_DISPOSABLE_LAB -cne '1' -or (Get-CimInstance Win32_ComputerSystem).Domain -ine 'lab.certops.test') {
     throw 'Original isolated qualification member required'
   }
-  $descriptorPath = Join-Path $root 'ca-endpoint-binding.json'
-  $descriptor = Get-Item -LiteralPath $descriptorPath -Force
-  if ($descriptor.PSIsContainer -or ($descriptor.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-      $descriptor.Length -gt 8192 -or $descriptor.Length -lt 10) { throw 'Original restricted CA descriptor required' }
-  $data = Get-Content -LiteralPath $descriptorPath -Raw | ConvertFrom-Json
+  if ($RestartBindingBase64) {
+    if ($ProductManifestSha256) { throw 'Fresh restricted CA role is audit-only' }
+    $data = [Text.UTF8Encoding]::new($false,$true).GetString(
+      [Convert]::FromBase64String($RestartBindingBase64)) | ConvertFrom-Json
+  } else {
+    $descriptorPath = Join-Path $root 'ca-endpoint-binding.json'
+    $descriptor = Get-Item -LiteralPath $descriptorPath -Force
+    if ($descriptor.PSIsContainer -or ($descriptor.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $descriptor.Length -gt 8192 -or $descriptor.Length -lt 10) { throw 'Original restricted CA descriptor required' }
+    $data = Get-Content -LiteralPath $descriptorPath -Raw | ConvertFrom-Json
+  }
   $binding = @{
     caVmId = [string]$data.caVmId; entrySha256 = [string]$data.entrySha256; preparationSha256 = [string]$data.preparationSha256
     memberMachineSid = [string]$data.memberMachineSid; lifetimeId = [string]$data.lifetimeId

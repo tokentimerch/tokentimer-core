@@ -12,7 +12,7 @@ const iso = "2026-12-06T18:00:00.000Z";
 const time = ms => ((BigInt(Date.parse(iso) + ms) + 11644473600000n) * 10000n).toString(16).padStart(16, "0");
 const key = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" });
 
-function fixture({ changeCapture, earlyHost, failDrain } = {}) {
+function fixture({ changeCapture, earlyHost, failDrain, failRebind, rewriteCapture } = {}) {
   const originalBinding = { archiveSha256: sha("a"), collectorSha256: sha("b"), preparationSha256: sha("c"),
     captureId: id("d"), observationRunId: id("e"), expiresUnixMs: Date.now() + 10000 };
   const restartBinding = { ...originalBinding, observationRunId: id("f") };
@@ -28,11 +28,13 @@ function fixture({ changeCapture, earlyHost, failDrain } = {}) {
   let countReads = 0;
   const capture = { started: true, async read() {
     calls.push("capture");
-    const replacement = changeCapture && ++countReads > 1;
+    countReads++;
+    const replacement = changeCapture && countReads > 1;
+    const requestId = rewriteCapture && countReads > 1 ? "2" : "1";
     const captureId = replacement ? id("0") : originalBinding.captureId;
     return { captureId, scope: NAMED_STORE_SCOPE, submissions: 1, keygens: 0, accepts: 0,
       namedEvidence: { captureId, candidateSha256: originalBinding.archiveSha256, calibrationSha256: sha("1"),
-        events: [{ kind: "ca-submission", sequence: 1, recordId: "9", requestId: "1" }], sourceLoss: { ca: 0, key: 0, process: 0 } } };
+        events: [{ kind: "ca-submission", sequence: 1, recordId: "9", requestId }], sourceLoss: { ca: 0, key: 0, process: 0 } } };
   } };
   const originalReadback = { raw: Buffer.from("original bytes"), signature: Buffer.alloc(64) };
   const ports = createAdcsStoreRestartPorts({
@@ -49,6 +51,7 @@ function fixture({ changeCapture, earlyHost, failDrain } = {}) {
       calls.push("rebind");
       assert.equal(previousRunId, originalBinding.observationRunId);
       assert.equal(nextRunId, restartBinding.observationRunId);
+      if (failRebind) throw new Error("Stopped service rebind failed");
     },
     async runObservedService(options, perform) {
       calls.push("start");
@@ -107,5 +110,23 @@ test("unverified final native drainage does not release protected witnesses", as
   const proof = await ports.startAndVerifyObservedService(target);
   await assert.rejects(ports.stopAndVerifyOwnedService(drainTarget(proof)), /final ETW readback failed/);
   assert.ok(!calls.includes("release"));
+  assert.throws(() => ports.assertDrained());
+});
+
+test("restart refuses to rewrite a checkpoint already returned to the recovery driver", async () => {
+  const { ports, target, original, calls } = fixture({ rewriteCapture: true });
+  await ports.createNativeOperationCapture({});
+  assert.equal((await ports.readNativeOperationCounts()).namedEvidence.events[0].requestId, "1");
+  ports.onOriginalDrained(original);
+  await assert.rejects(ports.startAndVerifyObservedService(target), /rewrote a previous checkpoint/);
+  assert.deepEqual(calls, ["capture", "open", "arm", "capture", "release"]);
+});
+
+test("fresh witnesses release when stopped service rebinding fails before startup", async () => {
+  const { ports, target, original, calls } = fixture({ failRebind: true });
+  await ports.createNativeOperationCapture({});
+  ports.onOriginalDrained(original);
+  await assert.rejects(ports.startAndVerifyObservedService(target), /Stopped service rebind failed/);
+  assert.deepEqual(calls, ["open", "arm", "capture", "rebind", "release"]);
   assert.throws(() => ports.assertDrained());
 });

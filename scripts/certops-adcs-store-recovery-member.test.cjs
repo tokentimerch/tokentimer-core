@@ -1,9 +1,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { generateKeyPairSync, sign } = require("node:crypto");
+const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const { test } = require("node:test");
-const { readRecoveryAdmission } = require("../infra/certops-adcs/run-store-adcs-recovery-member.cjs");
+const { readRecoveryAdmission, readRestartCaRole } = require("../infra/certops-adcs/run-store-adcs-recovery-member.cjs");
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const approvalPublicKey = publicKey.export({ type: "spki", format: "pem" });
@@ -78,4 +78,44 @@ test("fresh restart admissions preserve candidate, capture, lease and the one se
   pending.serviceSha256 = issued.serviceSha256;
   pending.restart.custodyPort = issued.custodyPort;
   assert.throws(() => admit(permit), /separate custody routing/);
+});
+
+test("restart CA admission pins the exact audit role bytes and a distinct lifetime", () => {
+  const permit = fixture();
+  permit.schema = "certops-adcs-store-product-recovery-admission-v3";
+  for (const [i, run] of permit.runs.entries()) {
+    run.custodyPort = 3444 + i * 2;
+    run.restart = { binding: { ...run.binding, observationRunId: String(8 + i).repeat(32) },
+      runtimeManifestSha256: digest(String(1 + i)), controllerBindingSha256: digest(String(3 + i)),
+      custodyPort: run.custodyPort + 1, caRoleSha256: digest("0") };
+  }
+  const run = permit.runs[0];
+  const lifetimeId = "1".repeat(32);
+  const ca = { lifetimeId: "2".repeat(32) };
+  const role = { schema: "certops-adcs-store-restart-ca-role-v1", binding: run.restart.binding,
+    caVmId: run.campaign.caVmId, caEntrySha256: digest("3"), memberMachineSid: "S-1-5-21-1-2-3-4",
+    lifetimeId, baselineSha256: digest("4"),
+    publicKey: generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }),
+    auditBinding: { lifetimeId, pid: 12, creationFileTime: "134000000000000000", logCreationUtcTicks: "1",
+      fileIdentitySha256: digest("5") } };
+  const pin = value => {
+    const bytes = Buffer.from(JSON.stringify(value));
+    run.restart.caRoleSha256 = createHash("sha256").update(bytes).digest("hex");
+    return bytes;
+  };
+  const bytes = pin(role);
+  const approved = admit(permit).runs[0];
+  const opened = readRestartCaRole(bytes, approved, ca, approvalPublicKey);
+  assert.deepEqual(opened.binding, run.restart.binding);
+  assert.deepEqual(opened.auditBinding, role.auditBinding);
+  assert.equal(opened.restartMemberMachineSid, role.memberMachineSid);
+  assert.throws(() => readRestartCaRole(Buffer.concat([bytes, Buffer.from(" ")]), approved, ca, approvalPublicKey),
+    /differs from recovery admission/);
+  assert.throws(() => readRestartCaRole(bytes, approved, { lifetimeId }, approvalPublicKey), /differ from original/);
+  const wrongBinding = pin({ ...role, binding: run.binding });
+  assert.throws(() => readRestartCaRole(wrongBinding, admit(permit).runs[0], ca, approvalPublicKey));
+  const sameSigner = pin({ ...role, publicKey: approvalPublicKey });
+  assert.throws(() => readRestartCaRole(sameSigner, admit(permit).runs[0], ca, approvalPublicKey), /signers must differ/);
+  delete run.restart.caRoleSha256;
+  assert.throws(() => admit(permit));
 });
