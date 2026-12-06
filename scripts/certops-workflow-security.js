@@ -231,8 +231,9 @@ function validateWorkflow(workflow,name="workflow"){
         const exactReleaseUpload=(producesRelease&&candidateUpload(step))||(releaseCase&&releaseReceiptUpload(step));
         const azureCandidateUpload=name==="certops-azure-keyvault-qualification.yml"&&id==="preflight"&&step.id==="package"&&step.if==="inputs.final_package"&&step.with?.name==="azure-release-candidate"&&step.with?.path==="qualification-results/azure-release-candidate/";
         if (step.if !== "always()" && !sanitizedKeyVaultUpload && !naturalExpiryUpload && !imdsUpload &&
-          !iisUpload && !operatorUpload && !signedIisReceiverUpload && !storeReceiverUpload && !signedIisPreparationUpload && !earlyAdcsFailureUpload &&
-          !vaultFailureUpload && !exactReleaseUpload && !azureCandidateUpload) {
+          !iisUpload && !operatorUpload && !storeReceiverUpload && !signedIisReceiverUpload &&
+          !signedIisPreparationUpload && !earlyAdcsFailureUpload && !vaultFailureUpload && !exactReleaseUpload &&
+          !azureCandidateUpload) {
           fail(`${id} must preserve diagnostic reports after failure`);
         }
         const artifact=String(step.with?.path||"");if(!artifact||artifact.split(/\r?\n/).some(line=>line&&(!/^((candidate\/)?qualification-results\/)/.test(line)||line.replace(/\\/g,"/").split("/").includes(".."))))fail(`${id} artifacts must stay in the sanitized report directory`);
