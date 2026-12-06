@@ -17,7 +17,7 @@ const { createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention } =
   require("../infra/certops-adcs/store-calibration-retention.cjs");
 const { readNamedStorePhaseEvidence } = require("../tests/e2e/helpers/certops-adcs-store-phase-evidence");
 const { observeStoreControlledCaAction, openRetainedStoreCaRecoveryProof, openRetainedStoreCaPendingProof, readOriginalStoreCaRecoveryIdentity,
-  readRetainedStoreCaRecoveryExport } =
+  readOriginalStoreCaPendingIdentity, readRetainedStoreCaRecoveryExport } =
   require("../tests/e2e/helpers/certops-adcs-store-controlled-ca");
 
 // Public-only fixtures from a disposable local issuer. These exercise the
@@ -56,6 +56,21 @@ test("the CA export identity comes from the original post-accept enrollment and 
     artifacts: { ...input.enrollment.artifacts, csrPem: csrPem + "\n" } } }), /CSR bytes changed/);
   assert.throws(() => readOriginalStoreCaRecoveryIdentity({ ...input, subject: "foreign.example.test" }), /outside the reviewed/);
 });
+
+test("the pending CA selector is bound to the original RequestId and CSR, without a leaf", () => {
+  const csrPem = "-----BEGIN CERTIFICATE REQUEST-----\n" + csrB64 + "\n-----END CERTIFICATE REQUEST-----\n";
+  const journal = { state: "pending", requestId: 2, csrSha256: sha256(csrPem), csrSpkiSha256: expected.spkiSha256 };
+  const enrollment = { kind: "valid", journal, artifacts: { csrPem } };
+  assert.deepEqual(readOriginalStoreCaPendingIdentity({ enrollment, requestId: "2" }), {
+    requestId: 2, csrSha256: expected.csrSha256, spkiSha256: expected.spkiSha256,
+  });
+  assert.throws(() => readOriginalStoreCaPendingIdentity({ enrollment, requestId: "3" }), /RequestId differs/);
+  for (const [change, reason] of [[{ state: "issued" }, /must still be pending/], [{ csrSpkiSha256: "0".repeat(64) }, /CSR key differs/]]) {
+    assert.throws(() => readOriginalStoreCaPendingIdentity({ enrollment: { ...enrollment, journal: { ...journal, ...change } },
+      requestId: "2" }), reason);
+  }
+});
+
 const inherited = {
   requestId: 1, commonName: "previous.example.test", requester: "previous", disposition: 20,
   requestSha256: "b".repeat(64), certificateSha256: "c".repeat(64),
