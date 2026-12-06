@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { X509Certificate } = require("node:crypto");
+const { createHash, X509Certificate } = require("node:crypto");
 const fs = require("node:fs");
 const { request } = require("node:https");
 const { createRequire } = require("node:module");
@@ -9,6 +9,7 @@ const { checkServerIdentity } = require("node:tls");
 const path = require("node:path");
 const { runStoreProofOnlyController } = require("./run-store-proof-only-controller.cjs");
 const { jsonRequest, openProofOnlyRunnerPorts } = require("./store-proof-only-runner-ports.cjs");
+const { openProofOnlyWitnessRelay } = require("./store-proof-only-witness-transport.cjs");
 const { storeOperationDeadline } = require("./store-lease.cjs");
 
 const ROLE = "/run/store-proof-only";
@@ -72,13 +73,14 @@ async function main() {
   assert.equal(process.argv.length, 2, "Proof-only role takes no command line inputs");
   requireOwnedPath(ROLE, stat => stat.isDirectory());
   requireOwnedPath(ROLE + "/journal", stat => stat.isDirectory());
-  for (const name of ["witness", "observation", "drainage", "ca"]) {
+  for (const name of ["observation", "drainage", "ca"]) {
     requireOwnedPath(`${ROLE}/${name}.sock`, stat => stat.isSocket());
   }
   const read = (file, limit) => readRoleFile(`${ROLE}/${file}`, limit);
   const config = JSON.parse(read("runner.json", 192 * 1024));
   assert.equal(config.schema, "certops-adcs-store-proof-only-protected-runner-v1");
   const { ingress: approvedIngress, campaign, ca, drainage, database, operator, owned, missingIdentity } = config;
+  if (!config.witnessRelay) requireOwnedPath(ROLE + "/witness.sock", stat => stat.isSocket());
   assert.ok(approvedIngress.enabled === true, "Original proof-only runner must be explicitly enabled");
   assert.deepEqual(approvedIngress.prepared, campaign.prepared);
   assert.equal(approvedIngress.replay.candidateArchiveSha256, campaign.candidateArchiveSha256);
@@ -94,10 +96,11 @@ async function main() {
   const stop = new AbortController();
   const cancel = () => stop.abort(new Error("Original proof-only runner cancelled"));
   const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(remaining - CLEANUP_RESERVE_MS)]);
+  const lifetime = AbortSignal.timeout(remaining);
   const ingress = { ...approvedIngress, controllerCertificate, signal };
   const ports = openProofOnlyRunnerPorts({ roleDirectory: ROLE, ingress, drainage,
     observationCustodyPublicKey: config.observationCustodyPublicKey, caExport: ca.export,
-    lifetime: AbortSignal.timeout(remaining) });
+    lifetime });
 
   assert.equal(database.name, "tokentimer");
   assert.match(database.user, /^[a-z][a-z0-9_]{0,62}$/);
@@ -111,8 +114,22 @@ async function main() {
     connectionTimeoutMillis: 3000, statement_timeout: 3000, query_timeout: 5000 });
   const pool = newPool();
   const readOnlyPool = newPool();
+  let closeWitnessRelay;
   for (const event of ["SIGTERM", "SIGINT"]) process.on(event, cancel);
   try {
+    if (config.witnessRelay) {
+      const { origin, memberLeafSha256 } = config.witnessRelay;
+      assert.deepEqual(config.witnessRelay, { origin, memberLeafSha256 });
+      closeWitnessRelay = await openProofOnlyWitnessRelay({ origin, memberLeafSha256, lifetime,
+        tlsIdentity: { ca: read("witness-member-ca.pem", 16384), cert: read("witness-controller.pem", 16384),
+          key: read("witness-controller-key.pem", 16384) },
+        scope: {
+          approvalSha256: createHash("sha256").update(Buffer.from(ingress.approval.receiptBase64, "base64")).digest("hex"),
+          preparationSha256: ingress.prepared.preparationDigest, candidateArchiveSha256: ingress.replay.candidateArchiveSha256,
+          observationRunId: drainage.trace.observationRunId, captureId: drainage.captureId,
+        } });
+      requireOwnedPath(ROLE + "/witness.sock", stat => stat.isSocket());
+    }
     return await runStoreProofOnlyController({
       ingress, campaign, controlledCa: { approvedManifestSha256: ca.approvedManifestSha256, manifest, signal,
         configDir: ROLE + "/journal", originalCaExport: { ...ca.export, captureOriginal: ports.captureOriginal },
@@ -122,7 +139,7 @@ async function main() {
     });
   } finally {
     for (const event of ["SIGTERM", "SIGINT"]) process.removeListener(event, cancel);
-    await Promise.all([pool.end(), readOnlyPool.end()]);
+    await Promise.all([pool.end(), readOnlyPool.end(), closeWitnessRelay?.()]);
   }
 }
 

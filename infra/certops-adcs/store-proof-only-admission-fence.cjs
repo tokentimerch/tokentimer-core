@@ -1,8 +1,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { createHash } = require("node:crypto");
-const { beforeAbort } = require("./store-collector-checkpoint-relay.cjs");
+const { createHash, randomBytes, sign } = require("node:crypto");
+const { beforeAbort, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
+const { readSignedReview } = require("./store-native-proof-review.cjs");
 const { storeCalibrationDatabaseSha256 } = require("./store-calibration-issuance-check.cjs");
 
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -103,4 +104,48 @@ function proofOnlyFenceSha256(receipt) {
   return createHash("sha256").update(JSON.stringify(receipt)).digest("hex");
 }
 
-module.exports = { openProofOnlyAdmissionFence, proofOnlyFenceSha256 };
+function stagingRequest(binding, workspaceId, databaseSha256, nonce) {
+  return { schema: "certops-adcs-store-proof-only-staging-fence-v1", binding, workspaceId, databaseSha256, nonce };
+}
+
+// Allows the member to measure the process pair before ingress is approved,
+// while the original workspace still cannot dispatch work.
+function openProofOnlyStagingFenceSource({ binding, workspaceId, databaseSha256, readOnlyPool, signer }) {
+  binding = normalizeBinding(binding);
+  return async function readStagingFence(request, { signal }) {
+    assert.match(request.nonce, SHA256);
+    assert.deepEqual(request, stagingRequest(binding, workspaceId, databaseSha256, request.nonce));
+    const { rows } = await beforeAbort(signal, () => readOnlyPool.query({
+      text: SQL, values: [workspaceId], query_timeout: 5000,
+    }));
+    assert.equal(rows.length, 1);
+    const row = rows[0];
+    assert.equal(storeCalibrationDatabaseSha256(row), databaseSha256);
+    assert.ok(row.read_only === true && row.certops_paused === true && row.no_live_jobs === true);
+    assert.match(row.revision, DECIMAL);
+    assert.ok(Date.now() < binding.expiresUnixMs);
+    signal.throwIfAborted();
+    const bytes = Buffer.from(JSON.stringify({ ...request, revision: row.revision }));
+    return { receiptBase64: bytes.toString("base64"), signatureBase64: sign(null, bytes, signer).toString("base64") };
+  };
+}
+
+function openProofOnlyStagingFence({ binding, workspaceId, databaseSha256, publicKey, readEvidence }) {
+  binding = normalizeBinding(binding);
+  assert.match(workspaceId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+  assert.match(databaseSha256, SHA256);
+  assert.equal(typeof readEvidence, "function");
+  let originalRevision;
+  return Object.freeze({ workspaceId, databaseSha256, async check(signal) {
+    const request = stagingRequest(binding, workspaceId, databaseSha256, randomBytes(32).toString("hex"));
+    const envelope = await beforeAbort(signal, () => readEvidence(request, { signal }));
+    const { revision, ...echo } = readSignedReview({ ...envelope, publicKey });
+    assert.deepEqual(echo, request);
+    assert.match(revision, DECIMAL);
+    assert.ok(Date.now() < binding.expiresUnixMs);
+    originalRevision ??= revision;
+    assert.equal(revision, originalRevision, "Proof-only staging admission changed");
+  } });
+}
+
+module.exports = { openProofOnlyAdmissionFence, proofOnlyFenceSha256, openProofOnlyStagingFence, openProofOnlyStagingFenceSource };
