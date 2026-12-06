@@ -7,7 +7,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { verifyCalibrationCollectorSubmission } = require("../../../infra/certops-adcs/store-collector-review.cjs");
 const { verifyCollectorCalibration } = require("../../../infra/certops-adcs/store-collector-native-review.cjs");
 const { readSignedReview } = require("../../../infra/certops-adcs/store-native-proof-review.cjs");
-const { checkpointHost } = require("../../../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
+const { beforeAbort, checkpointHost } = require("../../../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 const { buildEnrollmentContainerName } = require("../../../packages/agent/src/windows-cert-store");
 const { readEnrollmentJournal } = require("../../../packages/agent/src/issuers/adcs-enrollment-journal");
 const { extractSpkiFromCsr, pemToDer } = require("../../../packages/agent/src/issuers/der-extensions");
@@ -351,9 +351,10 @@ function verifyReplayObservation({ ready, completed, proofJobId, state, expected
   assert.equal(state.original.original_reason, "installation_verified_by_proof");
 }
 
-function requestProof(fixture, owned) {
-  return fixture.request(`/api/v1/workspaces/${fixture.workspaceId}/certops/enrollments/${owned.enrollmentId}/recover-installation-proof`,
-    "POST", { orphanedJobId: owned.originalJobId, reason: "Verify the uncertain machine Store installation" });
+function requestProof(fixture, owned, signal) {
+  return beforeAbort(signal, () =>
+    fixture.request(`/api/v1/workspaces/${fixture.workspaceId}/certops/enrollments/${owned.enrollmentId}/recover-installation-proof`,
+      "POST", { orphanedJobId: owned.originalJobId, reason: "Verify the uncertain machine Store installation" }, { signal }));
 }
 
 // Reopen the original receipts through the existing native custody channel.
@@ -478,7 +479,7 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
       const { rows } = await readOnlyPool.query({ text: "SHOW transaction_read_only", query_timeout: 5_000 });
       assert.deepEqual(rows, [{ transaction_read_only: "on" }], "The proof replay reader is not read-only");
       live.throwIfAborted();
-      const queued = await requestProof(fixture, owned);
+      const queued = await requestProof(fixture, owned, live);
       assert.equal(queued.status, 201);
       assert.equal(queued.body.state, "queued");
       assert.equal(queued.body.job.operation, OPERATION);
@@ -492,7 +493,7 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
         live.throwIfAborted();
       });
       live.throwIfAborted();
-      const joined = await requestProof(fixture, owned);
+      const joined = await requestProof(fixture, owned, live);
       assert.equal(joined.status, 200);
       assert.ok(["queued", "completed"].includes(joined.body.state));
       assert.equal(joined.body.job.id, proofJobId);
@@ -507,27 +508,30 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
       assert.equal(completed.transport?.committed?.attemptIdentitySha256, replay.attemptSha256,
         "Native replay identifies another committed attempt");
       live.throwIfAborted();
-      const terminal = await requestProof(fixture, owned);
+      const terminal = await requestProof(fixture, owned, live);
       assert.equal(terminal.status, 200);
       assert.equal(terminal.body.state, "completed");
       assert.equal(terminal.body.job.id, proofJobId);
       verifyReplayObservation({ ready, completed, proofJobId, state: await read(owned), expected, leaseExpiresAt: calibration.expiresAt });
+
+      // This endpoint also requires open admission, even when it creates no job.
+      verifyReapedOriginal(await read(missingIdentity), missingIdentity);
+      const missing = await requestProof(fixture, missingIdentity, live);
+      assert.equal(missing.status, 200);
+      assert.deepEqual(missing.body, { state: "expected_identity_unavailable", created: false });
+      const after = await read(missingIdentity);
+      verifyReapedOriginal(after, missingIdentity);
+      assert.equal(after.original.reconciliation_reason, "expected_identity_unavailable");
+      assert.equal(after.original.fingerprint_sha256, unresolved.original.fingerprint_sha256);
+      assert.equal(after.original.certificate_status, unresolved.original.certificate_status);
+      live.throwIfAborted();
       result = { proofJobId, receiptId: expected.receiptId, observationRunId: completed.observationRunId,
-        observationSha256: hash(Buffer.from(completedEnvelope.receiptBase64, "base64")) };
+        observationSha256: hash(Buffer.from(completedEnvelope.receiptBase64, "base64")),
+        unavailableEnrollmentId: missingIdentity.enrollmentId };
     });
     assert.ok(result, "The protected adapter did not execute the qualification");
 
-    verifyReapedOriginal(await read(missingIdentity), missingIdentity);
-    signal?.throwIfAborted();
-    const missing = await requestProof(fixture, missingIdentity);
-    assert.equal(missing.status, 200);
-    assert.deepEqual(missing.body, { state: "expected_identity_unavailable", created: false });
-    const after = await read(missingIdentity);
-    verifyReapedOriginal(after, missingIdentity);
-    assert.equal(after.original.reconciliation_reason, "expected_identity_unavailable");
-    assert.equal(after.original.fingerprint_sha256, unresolved.original.fingerprint_sha256);
-    assert.equal(after.original.certificate_status, unresolved.original.certificate_status);
-    return { ...result, unavailableEnrollmentId: missingIdentity.enrollmentId };
+    return result;
   }
 
   if (!caCampaign) return performProofOnly();

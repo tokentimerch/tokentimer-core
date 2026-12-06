@@ -166,7 +166,7 @@ function requireAuthorizedOperation(signal, deadline, restoring) {
 // These transaction operations are supplied by the restricted original
 // controller role. The native binding below uses only the stock nginx file.
 function openConfigurationTransaction({ approved, approvalSha256, deadline, expectedCert,
-  stock, operations, quiesceOriginal, nativePublicKey, originalDrainage }) {
+  stock, operations, quiesceOriginal, nativePublicKey, originalDrainage, verifyClaimFence }) {
   assert.equal(approved.apiOrigin, ORIGIN);
   assert.match(approvalSha256, SHA);
   assert.equal(hash(stock), approved.stockConfigurationSha256);
@@ -177,6 +177,7 @@ function openConfigurationTransaction({ approved, approvalSha256, deadline, expe
   assert.ok(approved.originalDrainage, "The ingress approval must bind the original drainage");
   assert.deepEqual(originalDrainage.approvalBinding, approved.originalDrainage,
     "Original drainage does not match the approved ingress");
+  if (approved.claimFence) assert.equal(typeof verifyClaimFence, "function", "Committed admission fence readback required");
   let expected = stock, active, wrote = false, quiesced = false, restored = false;
   const probe = (port, route, signal) => operations.probe({ port, route, expectedCert, signal });
   async function read(signal) {
@@ -199,6 +200,8 @@ function openConfigurationTransaction({ approved, approvalSha256, deadline, expe
         assert.ok(after.equals(renderProofOnlyIngress(stock, { gatewayPort,
           upstreamPort: approved.upstreamPort, approvalSha256 })), "Controller replacement differs from the approved route");
         active = after;
+      } else if (approved.claimFence) {
+        await verifyClaimFence(signal);
       }
       wrote = true;
       await operations.replace(before, after, signal);
@@ -237,6 +240,7 @@ function openConfigurationTransaction({ approved, approvalSha256, deadline, expe
       const quiescence = verifyProofOnlyQuiescence(proof, { nativePublicKey, approvalSha256, preparation: prepared, replay, nonce });
       assert.match(quiescence.processDrainageReceiptId, SHA, "Original drainage custody handle required");
       await beforeAbort(signal, () => originalDrainage.readQuiesced(quiescence, replay.candidateArchiveSha256, signal));
+      if (approved.claimFence) await verifyClaimFence(signal);
       signal.throwIfAborted();
       quiesced = true;
     },
@@ -255,6 +259,7 @@ function openConfigurationTransaction({ approved, approvalSha256, deadline, expe
         catch (error) { if (error.code === "ECONNREFUSED") break; throw error; }
         await delay(100, undefined, { signal });
       }
+      if (approved.claimFence) await verifyClaimFence(signal);
       restored = true;
     },
     async close() {
@@ -266,10 +271,11 @@ function openConfigurationTransaction({ approved, approvalSha256, deadline, expe
 }
 
 async function openOriginalProofOnlyNginx({ approved, approvalSha256, deadline,
-  controllerCertificate, quiesceOriginal, nativePublicKey, originalDrainage, signal }) {
+  controllerCertificate, quiesceOriginal, nativePublicKey, originalDrainage, verifyClaimFence, signal }) {
   assert.equal(process.platform, "linux");
   assert.equal(process.geteuid(), 0, "Original nginx owner is required");
   assert.ok(process.env.CERTOPS_ADCS_DISPOSABLE_LAB === "1", "Disposable controller required");
+  assert.ok(approved.claimFence, "The original controller requires the approved workspace admission fence");
   assert.equal(typeof quiesceOriginal, "function", "Original signed claim fence and drainage reader required");
   requireAuthorizedOperation(signal, deadline, false);
   const cert = new X509Certificate(controllerCertificate);
@@ -301,7 +307,7 @@ async function openOriginalProofOnlyNginx({ approved, approvalSha256, deadline,
       error => error.code === "ECONNREFUSED", "The protected loopback port is already bound");
     await fs.writeFile(backup, stock, { flag: "wx", mode: 0o600 });
     return openConfigurationTransaction({ approved, approvalSha256, deadline, expectedCert: cert, stock,
-      quiesceOriginal, nativePublicKey, originalDrainage,
+      quiesceOriginal, nativePublicKey, originalDrainage, verifyClaimFence,
       operations: {
         async read() { return (await readRootFile(CONFIG)).bytes; },
         replace: replaceOwnedConfig,
