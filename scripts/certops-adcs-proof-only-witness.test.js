@@ -169,8 +169,8 @@ test("gates drainage on the bound fence even when qualification is incomplete", 
 
 for (const [mode, code] of [
   ["range-partial", "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE"],
-  ["range-ca", "CERTOPS_PROOF_ONLY_CA_ACTIVITY_OBSERVED"],
-  ["range-guarded", "CERTOPS_PROOF_ONLY_GUARDED_ACTIVITY_OBSERVED"],
+  ["range-ca", "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE"],
+  ["range-guarded", "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE"],
   ["range-missing", "CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE"],
 ]) {
   test(`retains measured ranges without issuing a qualifying completion: ${mode}`, async () => {
