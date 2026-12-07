@@ -92,7 +92,10 @@ test("CA admission can read the exact scoped IIS member intake and its nested me
 
 test("synthetic staged files pass the full guest CLI into CA admission and reject altered measurements", t => {
   const directory = fs.mkdtempSync(path.join(tmpdir(), "tt-iis-guest-fixture-"));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  t.after(() => {
+    fs.rmSync(directory, { recursive: true });
+    assert.equal(fs.existsSync(directory), false);
+  });
   const files = {};
   const put = (name, value) => {
     const bytes = Buffer.from(typeof value === "string" ? value : JSON.stringify(value));
@@ -109,7 +112,8 @@ test("synthetic staged files pass the full guest CLI into CA admission and rejec
   const inventory = { schemaVersion: 1, architecture: "amd64", sourceCommit: source, version, archive: { sha256: archiveSha256 },
     files: selected.map(relative => ({ path: "package/" + relative, sha256: hash(relative), size: relative.length })) };
   put(stem + ".inventory.json", inventory);
-  const inventoryRecord = record(inventory);
+  const inventoryRecord = require("../../../scripts/certops-adcs-store-media-preflight")
+    .measureRegularFile(path.join(directory, stem + ".inventory.json"), 16 << 20, true);
   const cmsSha256 = put(stem + ".inventory.json.p7", "synthetic CMS");
   const sbomSha256 = put(stem + ".cdx.json", "synthetic SBOM");
   const pkg = { encryptedHandoffSha256: "5".repeat(64), sourceCommit: source, workflowCommit: workflow, runId: "10",
@@ -171,6 +175,45 @@ test("synthetic staged files pass the full guest CLI into CA admission and rejec
   receipt.liveStagedReadbackSha256 = hash(produced);
   records.memberIntake = record(receipt);
   assert.equal(verifySignedIisIntakeForCa(records, now).qualificationPassed, false);
+  const { input } = continuationFixture(caFixture({ memberRecords: records }).options);
+  const { prepareSignedIisRoleProvisioning } = require("./prepare-signed-iis-role-provisioning.cjs");
+  const { inventoryRecord: admittedInventory, ...rest } = records;
+  const approvalInputs = { ...input };
+  delete approvalInputs.now;
+  const provision = { ...approvalInputs, clock: () => now, memberRecords: rest, inventoryRecord: admittedInventory };
+  const bundle = prepareSignedIisRoleProvisioning(provision);
+  assert.equal(bundle.inventorySha256, inventoryRecord.sha256);
+  assert.equal(bundle.qualificationPassed, false);
+  const stage = (name, files) => {
+    const root = path.join(directory, name);
+    fs.mkdirSync(root);
+    for (const [file, bytes] of Object.entries(files)) fs.writeFileSync(path.join(root, file), bytes, { flag: "wx" });
+    return (file, limit) => preflight.measureRegularFile(path.join(root, file), limit, true);
+  };
+  const { readIisContinuationFiles, readIisContinuationPermit } = require("./prepare-signed-iis-continuation.cjs");
+  const memberRead = stage("member-role", bundle.memberFiles);
+  const loaded = readIisContinuationFiles(memberRead);
+  assert.equal(readIisContinuationPermit({ ...loaded, approvalPublicKey: input.approvalPublicKey,
+    approvalSpkiSha256: input.approvalSpkiSha256, now }).admitted.memberIntakeSha256, records.memberIntake.sha256);
+  const caRead = stage("ca-role", bundle.caFiles);
+  const ca = require("./run-signed-iis-ca-bridge.cjs").loadSignedIisCaBridgeInputs(caRead);
+  assert.equal(ca.role.records.inventoryRecord, inventoryRecord.sha256);
+  assert.equal(Object.hasOwn(ca.role, "trust"), false);
+  const independentlyApprovedTrust = JSON.parse(input.caTrustBytes);
+  const caResult = require("./signed-iis-ca-observation.cjs").readOriginalIisCaRole({ ...ca, trust: independentlyApprovedTrust }, now);
+  assert.equal(caResult.source.receiverManifestSha256, records.manifestRecord.sha256);
+  assert.throws(() => prepareSignedIisRoleProvisioning({ ...provision, inventoryRecord: record({ foreign: true }) }));
+  assert.throws(() => prepareSignedIisRoleProvisioning({ ...provision, approvalSpkiSha256: hash("foreign key") }));
+  const foreignInventory = Buffer.from("foreign inventory");
+  fs.writeFileSync(path.join(directory, "ca-role", "admitted-inventory.json"), foreignInventory);
+  assert.throws(() => require("./run-signed-iis-ca-bridge.cjs").loadSignedIisCaBridgeInputs(caRead));
+  const forgedRole = { ...ca.role, records: { ...ca.role.records, inventoryRecord: hash(foreignInventory) } };
+  fs.writeFileSync(path.join(directory, "ca-role", "bridge-role.json"), JSON.stringify(forgedRole));
+  const forged = require("./run-signed-iis-ca-bridge.cjs").loadSignedIisCaBridgeInputs(caRead);
+  assert.throws(() => require("./signed-iis-ca-observation.cjs").readOriginalIisCaRole({ ...forged, trust: independentlyApprovedTrust }, now));
+  fs.writeFileSync(path.join(directory, "member-role", "admitted-inventory.json"), "foreign inventory");
+  assert.throws(() => readIisContinuationPermit({ ...readIisContinuationFiles(memberRead),
+    approvalPublicKey: input.approvalPublicKey, approvalSpkiSha256: input.approvalSpkiSha256, now }));
   assert.deepEqual(runGuest("0".repeat(64)), { output: "", exitCode: 1 });
   assert.deepEqual(runGuest(records.intakePlan.sha256, "C:\\unprotected\\plan.json"), { output: "", exitCode: 1 });
   assert.deepEqual(runGuest(records.intakePlan.sha256, guestPlan, Date.parse("2026-12-04T04:00:00Z")),
@@ -202,8 +245,7 @@ test("installed readback takes the CA pin from the receiver origin, not the tran
 
 // Ephemeral review key and in-memory streams. No live endpoint, CA audit
 // events, or qualification verdict are produced by these protocol tests.
-function caFixture({ editSource, editAudit, eventId = 4886 } = {}) {
-  const memberRecords = fixture();
+function caFixture({ editSource, editAudit, eventId = 4886, memberRecords = fixture() } = {}) {
   const member = verifySignedIisIntakeForCa(memberRecords, now);
   const plan = JSON.parse(memberRecords.intakePlan.bytes);
   const origin = JSON.parse(memberRecords.originRecord.bytes);
@@ -275,9 +317,7 @@ function caFixture({ editSource, editAudit, eventId = 4886 } = {}) {
   return { options, child, state, request, create: module.exports.createSignedIisCaObservation };
 }
 
-test("continuation binds independently signed configuration and CA roles to the original intake", async () => {
-  const { readIisContinuationPermit, runSignedIisContinuation } = require("./prepare-signed-iis-continuation.cjs");
-  const { options } = caFixture();
+function continuationFixture(options) {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const approvalPublicKey = publicKey.export({ type: "spki", format: "pem" });
   const approvalSpkiSha256 = hash(publicKey.export({ type: "spki", format: "der" }));
@@ -306,6 +346,171 @@ test("continuation binds independently signed configuration and CA roles to the 
   };
   const input = { admission: signed(permit), approvalPublicKey, approvalSpkiSha256, memberRecords, configBytes,
     caSourceReviewBytes, caTrustBytes, caAuditManifest, nativeRoleBytes, now };
+  return { input, permit, signed, config, encode, approvalSpkiSha256 };
+}
+
+function roleFixture(memberRecords = fixture()) {
+  const continuation = continuationFixture(caFixture({ memberRecords }).options);
+  const { inventoryRecord, ...rest } = memberRecords;
+  const inputs = { ...continuation.input };
+  delete inputs.now;
+  return { ...continuation, provision: { ...inputs, inventoryRecord, memberRecords: rest, clock: () => now } };
+}
+
+test("role preparation copies inputs and detects changes through separate digest maps", () => {
+  const { prepareSignedIisRoleProvisioning } = require("./prepare-signed-iis-role-provisioning.cjs");
+  const { provision } = roleFixture();
+  const result = prepareSignedIisRoleProvisioning(provision);
+  for (const [files, digests] of [[result.caFiles, result.caDigests], [result.memberFiles, result.memberDigests]]) {
+    for (const [name, bytes] of Object.entries(files)) assert.equal(hash(bytes), digests[name]);
+  }
+  const caInventory = Buffer.from(result.caFiles["admitted-inventory.json"]);
+  const memberInventory = Buffer.from(result.memberFiles["admitted-inventory.json"]);
+  provision.inventoryRecord.bytes.fill(0);
+  provision.caSourceReviewBytes.fill(0);
+  assert.deepEqual(result.caFiles["admitted-inventory.json"], caInventory);
+  assert.deepEqual(result.memberFiles["admitted-inventory.json"], memberInventory);
+  assert.equal(hash(result.caFiles["source-review.json"]), result.caDigests["source-review.json"]);
+  result.caFiles["admitted-inventory.json"][0] ^= 1;
+  assert.notEqual(hash(result.caFiles["admitted-inventory.json"]), result.caDigests["admitted-inventory.json"]);
+  assert.deepEqual(result.memberFiles["admitted-inventory.json"], memberInventory);
+  assert.equal(hash(result.memberFiles["admitted-inventory.json"]), result.memberDigests["admitted-inventory.json"]);
+});
+
+test("role preparation enforces live clocks and admission bounds", () => {
+  const { prepareSignedIisRoleProvisioning } = require("./prepare-signed-iis-role-provisioning.cjs");
+  const { provision, permit, signed, encode } = roleFixture();
+  const expiry = Date.parse("2026-12-04T03:00:00Z");
+  let calls = 0;
+  assert.throws(() => prepareSignedIisRoleProvisioning({ ...provision, clock: () => ++calls === 1 ? now : expiry }),
+    /expired during preparation/);
+  assert.equal(calls, 2);
+  for (const clock of [null, () => expiry, () => { throw new Error("clock unavailable"); }]) {
+    assert.throws(() => prepareSignedIisRoleProvisioning({ ...provision, clock }));
+  }
+  assert.throws(() => prepareSignedIisRoleProvisioning({ ...provision, now }), /live clock/);
+  assert.throws(() => prepareSignedIisRoleProvisioning({ ...provision,
+    admission: { ...provision.admission, extra: true } }));
+  const trust = JSON.parse(provision.caTrustBytes);
+  trust.padding = "";
+  trust.padding = "x".repeat(16384 - encode(trust).length);
+  const caTrustBytes = encode(trust);
+  assert.equal(caTrustBytes.length, 16384);
+  assert.ok(prepareSignedIisRoleProvisioning({ ...provision, caTrustBytes,
+    admission: signed({ ...permit, caTrustSha256: hash(caTrustBytes) }) }));
+  trust.padding += "x";
+  const oversizedTrust = encode(trust);
+  assert.throws(() => prepareSignedIisRoleProvisioning({ ...provision,
+    caTrustBytes: oversizedTrust, admission: signed({ ...permit, caTrustSha256: hash(oversizedTrust) }) }),
+  /Bounded original IIS role bytes required/);
+});
+
+test("role preparation accepts only a bounded admitted inventory", () => {
+  const { prepareSignedIisRoleProvisioning } = require("./prepare-signed-iis-role-provisioning.cjs");
+  const inventory = JSON.parse(fixture().inventoryRecord.bytes);
+  inventory.padding = "";
+  inventory.padding = "x".repeat((16 << 20) - Buffer.byteLength(JSON.stringify(inventory)));
+  const inventoryRecord = record(inventory);
+  assert.equal(inventoryRecord.bytes.length, 16 << 20);
+  const { provision } = roleFixture(fixture({ stagedMedia: { inventoryRecord } }));
+  const result = prepareSignedIisRoleProvisioning(provision);
+  assert.equal(result.memberFiles["admitted-inventory.json"].length, 16 << 20);
+  const extra = Buffer.concat([inventoryRecord.bytes, Buffer.from(" ")]);
+  assert.throws(() => prepareSignedIisRoleProvisioning({ ...provision, inventoryRecord: { bytes: extra, sha256: hash(extra) } }),
+    /Exact admitted IIS inventory/);
+});
+
+test("the CA entry blocks before any role read or observation callback without independent trust", async () => {
+  const filename = require.resolve("./run-signed-iis-ca-bridge.cjs");
+  const actual = createRequire(filename);
+  let reads = 0, observations = 0;
+  const module = { exports: {} };
+  const read = name => {
+    if (name === "../../../scripts/certops-adcs-store-media-preflight") {
+      return { measureRegularFile() { reads++; throw new Error("unexpected read"); } };
+    }
+    if (name === "./signed-iis-ca-observation.cjs") {
+      return { createSignedIisCaObservation() { observations++; throw new Error("unexpected observation"); } };
+    }
+    return actual(name);
+  };
+  const run = compileFunction(readFileSync(filename, "utf8") + "\nreturn run;",
+    ["require", "module", "exports", "process"], { filename })(read, module, module.exports, { platform: "win32", argv: ["node", filename] });
+  await assert.rejects(run(), /Independent IIS CA trust source is not provisioned/);
+  assert.equal(reads, 0);
+  assert.equal(observations, 0);
+});
+
+test("role file readers stop on the first failed read callback", () => {
+  const { readIisContinuationFiles } = require("./prepare-signed-iis-continuation.cjs");
+  const { loadSignedIisCaBridgeInputs } = require("./run-signed-iis-ca-bridge.cjs");
+  for (const load of [readIisContinuationFiles, loadSignedIisCaBridgeInputs]) {
+    let calls = 0;
+    assert.throws(() => load(() => { calls++; throw new Error("synthetic role read failed"); }), /synthetic role read failed/);
+    assert.equal(calls, 1);
+  }
+});
+
+test("real local role readers reject hard links, changed roots and missing files", t => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), "tt-iis-role-reader-"));
+  t.after(() => {
+    fs.rmSync(root, { recursive: true });
+    assert.equal(fs.existsSync(root), false);
+  });
+  const directory = path.join(fs.realpathSync(root), "role");
+  fs.mkdirSync(directory);
+  const { prepareSignedIisRoleProvisioning } = require("./prepare-signed-iis-role-provisioning.cjs");
+  const { memberFiles } = prepareSignedIisRoleProvisioning(roleFixture().provision);
+  for (const [name, bytes] of Object.entries(memberFiles)) fs.writeFileSync(path.join(directory, name), bytes, { flag: "wx" });
+  function reader(script, constant, expression, target) {
+    const filename = require.resolve(script);
+    const source = readFileSync(filename, "utf8").replace(new RegExp("^const " + constant + " = .+;$", "m"),
+      "const " + constant + " = " + JSON.stringify(target) + ";");
+    const module = { exports: {} };
+    return compileFunction(source + "\nreturn " + expression + ";", ["require", "module", "exports"], { filename })
+      (createRequire(filename), module, module.exports);
+  }
+  const memberRead = reader("./prepare-signed-iis-continuation.cjs", "ROLE_ROOT", "loadIisContinuationFiles", directory);
+  const caRead = reader("./run-signed-iis-ca-bridge.cjs", "ROOT", "read", directory);
+  assert.equal(memberRead().memberRecords.inventoryRecord.sha256, hash(memberFiles["admitted-inventory.json"]));
+  assert.equal(caRead("admitted-inventory.json", 16 << 20).sha256, hash(memberFiles["admitted-inventory.json"]));
+  const inventoryPath = path.join(directory, "admitted-inventory.json");
+  const extraLink = path.join(directory, "extra-link");
+  fs.linkSync(inventoryPath, extraLink);
+  assert.throws(memberRead, /Original IIS continuation role file required/);
+  assert.throws(() => caRead("admitted-inventory.json", 16 << 20), /Original IIS CA role file required/);
+  fs.unlinkSync(extraLink);
+  const alias = path.join(root, "role-alias");
+  fs.symlinkSync(directory, alias, process.platform === "win32" ? "junction" : "dir");
+  const aliasMemberRead = reader("./prepare-signed-iis-continuation.cjs", "ROLE_ROOT", "loadIisContinuationFiles", alias);
+  const aliasCaRead = reader("./run-signed-iis-ca-bridge.cjs", "ROOT", "read", alias);
+  assert.throws(aliasMemberRead, /Original IIS continuation directory required/);
+  assert.throws(() => aliasCaRead("admitted-inventory.json", 16 << 20), /Original IIS CA directory required/);
+  const target = path.join(directory, "inventory-target");
+  fs.renameSync(inventoryPath, target);
+  try {
+    try {
+      fs.symlinkSync(target, inventoryPath, "file");
+      assert.throws(memberRead, /Original IIS continuation role file required/);
+      assert.throws(() => caRead("admitted-inventory.json", 16 << 20), /Original IIS CA role file required/);
+      fs.unlinkSync(inventoryPath);
+    } catch (error) {
+      if (error.code !== "EPERM" && error.code !== "EACCES") throw error;
+      t.diagnostic("File symlink test unavailable on this Windows account");
+    }
+  } finally {
+    fs.renameSync(target, inventoryPath);
+  }
+  fs.unlinkSync(inventoryPath);
+  assert.throws(memberRead, /ENOENT/);
+  assert.throws(() => caRead("admitted-inventory.json", 16 << 20), /ENOENT/);
+});
+
+test("continuation binds independently signed configuration and CA roles to the original intake", async () => {
+  const { readIisContinuationPermit, runSignedIisContinuation } = require("./prepare-signed-iis-continuation.cjs");
+  const { options } = caFixture();
+  const { input, permit, signed, config, encode, approvalSpkiSha256 } = continuationFixture(options);
+  const { memberRecords, caAuditManifest } = input;
   const result = readIisContinuationPermit(input);
   assert.equal(result.admitted.qualificationPassed, false);
   assert.equal(result.caRole.source.receiverManifestSha256, memberRecords.manifestRecord.sha256);

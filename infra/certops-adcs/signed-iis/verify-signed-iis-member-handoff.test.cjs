@@ -4,14 +4,16 @@ const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
+const { createRequire } = require("node:module");
 const path = require("node:path");
 const test = require("node:test");
+const { compileFunction } = require("node:vm");
 const { fixture } = require("./fixture.cjs");
 const { buildSignedIisTransferManifest, WORKFLOW } = require("./verify-signed-iis-transfer-approval.cjs");
 const { prepareSignedIisRecipientBinding } = require("./signed-iis-private-binding.cjs");
 const { readCompletedSignedIisReceiver, prepareSignedIisPrivateMemberHandoff, verifySignedIisWriterAbsence } =
   require("./verify-signed-iis-member-handoff.cjs");
-const { prepareSignedIisCustodySeal } = require("./prepare-signed-iis-custody-seal.cjs");
+const { prepareSignedIisCustodySeal, prepareSignedIisCustodySealWithInventory } = require("./prepare-signed-iis-custody-seal.cjs");
 const { prepareSignedIisTransferPlan } = require("./prepare-signed-iis-transfer-plan.cjs");
 const { readSignedIisPrivateBlobEndpoint } = require("./plan-signed-iis-private-send.cjs");
 const { read: readZip } = require("../../../scripts/certops-artifact-zip.cjs");
@@ -287,6 +289,67 @@ function fixtureSignedMedia(root) {
 
 const age = process.env.TT_TEST_IIS_AGE_EXE;
 const keygen = process.env.TT_TEST_IIS_AGE_KEYGEN_EXE;
+test("custody preparation retains the exact measured inventory for protected role provisioning", async () => {
+  const root = fs.mkdtempSync(path.join(__dirname, "iis-inventory-fixture-"));
+  try {
+    const mediaRoot = path.join(root, "media");
+    fs.mkdirSync(mediaRoot);
+    const { payloads, pins } = fixtureSignedMedia(mediaRoot);
+    const f = prepare({ mediaPins: pins });
+    const host = "ttstore0123456789abc.blob.core.windows.net";
+    const endpoint = { scope: "signed-iis-private-blob-endpoint-v1",
+      receiverReadbackSha256: f.request.receiver.receiverReadbackSha256,
+      manifestSha256: f.request.receiver.binding.digest, expiresAt: "2026-12-04T04:00:00.0000000+00:00",
+      blobHostname: host,
+      containerResourceId: group + "/providers/Microsoft.Storage/storageAccounts/" + host.split(".")[0] + "/blobServices/default/containers/store-media",
+      endpointResourceId: group + "/providers/Microsoft.Network/privateEndpoints/store-media-ingress", endpointPrivateAddress: "10.64.0.8" };
+    const input = { member: f.request, approvedEndpoint: record(endpoint), privateMediaStage: mediaRoot };
+    const original = await prepareSignedIisCustodySeal(input, f.readers, clock);
+    assert.deepEqual(Object.keys(original).sort(), ["bytes", "sha256"]);
+    const result = await prepareSignedIisCustodySealWithInventory(input, f.readers, clock);
+    const plan = JSON.parse(result.bytes);
+    const name = "tokentimer-agent-" + plan.version + "-windows-amd64.inventory.json";
+    assert.deepEqual(result.inventoryRecord.bytes, payloads.get(name));
+    assert.equal(result.inventoryRecord.sha256, plan.files[name]);
+    assert.deepEqual(result.bytes, original.bytes);
+    assert.equal(result.sha256, original.sha256);
+    const filename = require.resolve("./prepare-signed-iis-custody-seal.cjs");
+    const actual = createRequire(filename);
+    const preflight = actual("../../../scripts/certops-adcs-store-media-preflight.js");
+    let reads = 0;
+    const module = { exports: {} };
+    compileFunction(fs.readFileSync(filename, "utf8"), ["require", "module", "exports"], { filename })(name => {
+      if (name !== "../../../scripts/certops-adcs-store-media-preflight.js") return actual(name);
+      return { ...preflight, verifyStagedMedia(...args) {
+        const measured = preflight.verifyStagedMedia(...args);
+        fs.writeFileSync(path.join(mediaRoot, "tokentimer-agent-0.21.0-rc.2-windows-amd64.inventory.json"), "foreign inventory");
+        return measured;
+      }, measureRegularFile(...args) { reads++; return preflight.measureRegularFile(...args); } };
+    }, module, module.exports);
+    const unchanged = await module.exports.prepareSignedIisCustodySeal(input, f.readers, clock);
+    assert.equal(reads, 0);
+    assert.deepEqual(unchanged.bytes, original.bytes);
+    fs.writeFileSync(path.join(mediaRoot, name), payloads.get(name));
+    await assert.rejects(module.exports.prepareSignedIisCustodySealWithInventory(input, f.readers, clock),
+      /inventory changed after measurement/);
+    assert.equal(reads, 1);
+    fs.writeFileSync(path.join(mediaRoot, name), payloads.get(name));
+    await assert.rejects(prepareSignedIisCustodySealWithInventory(input, { ...f.readers, read() { throw new Error("reader unavailable"); } },
+      clock));
+    const manifest = f.request.receiver.binding.manifest;
+    await assert.rejects(prepareSignedIisCustodySealWithInventory(input, { ...f.readers, download(...args) {
+      f.request.receiver.binding.manifest = Buffer.from("{}");
+      return f.readers.download(...args);
+    } }, clock), /manifest changed during handoff verification/);
+    f.request.receiver.binding.manifest = manifest;
+    fs.writeFileSync(path.join(mediaRoot, name), "foreign inventory");
+    await assert.rejects(prepareSignedIisCustodySealWithInventory(input, f.readers, clock), /digest mismatch/);
+    assert.deepEqual(result.inventoryRecord.bytes, payloads.get(name));
+  } finally {
+    fs.rmSync(root, { recursive: true });
+  }
+});
+
 test("the pinned AGE seals and reopens only the exact eight approved IIS fixture files", { skip: !age || !keygen }, async () => {
   const root = fs.mkdtempSync(path.join(__dirname, "iis-seal-fixture-"));
   assert.equal(path.dirname(root), __dirname);

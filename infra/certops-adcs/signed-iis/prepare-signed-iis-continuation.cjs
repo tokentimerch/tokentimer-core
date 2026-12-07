@@ -73,15 +73,7 @@ function readIisContinuationPermit({ admission, approvalPublicKey, approvalSpkiS
   return Object.freeze({ admitted, config, caRole, expiresAt, nativeRole });
 }
 
-function loadIisContinuationFiles() {
-  assert.equal(fs.realpathSync(ROLE_ROOT).toLowerCase(), ROLE_ROOT.toLowerCase(), "Original IIS continuation directory required");
-  const read = (name, limit) => {
-    const file = path.join(ROLE_ROOT, name);
-    const stat = fs.lstatSync(file);
-    assert.ok(stat.isFile() && stat.nlink === 1 && fs.realpathSync(file).toLowerCase() === file.toLowerCase(),
-      "Original IIS continuation role file required");
-    return measureRegularFile(file, limit, true);
-  };
+function readIisContinuationFiles(read) {
   const names = { manifestRecord: "receiver-manifest.json", originRecord: "receiver-readback.json",
     intakePlan: "intake-plan.json", memberIntake: "member-intake.json" };
   const memberRecords = Object.fromEntries(Object.entries(names).map(([field, file]) => [field, read(file, 16384)]));
@@ -91,6 +83,17 @@ function loadIisContinuationFiles() {
   return { memberRecords, admission, configBytes: read("continuation-config.json", 65536).bytes,
     caSourceReviewBytes: read("ca-source-review.json", 16384).bytes, caTrustBytes: read("ca-trust.json", 16384).bytes,
     caAuditManifest: read("ca-audit-manifest.json", 16384).bytes, nativeRoleBytes: read("native-role.json", 65536).bytes };
+}
+
+function loadIisContinuationFiles() {
+  assert.equal(fs.realpathSync(ROLE_ROOT).toLowerCase(), ROLE_ROOT.toLowerCase(), "Original IIS continuation directory required");
+  return readIisContinuationFiles((name, limit) => {
+    const file = path.join(ROLE_ROOT, name);
+    const stat = fs.lstatSync(file);
+    assert.ok(stat.isFile() && stat.nlink === 1 && fs.realpathSync(file).toLowerCase() === file.toLowerCase(),
+      "Original IIS continuation role file required");
+    return measureRegularFile(file, limit, true);
+  });
 }
 
 async function runSignedIisContinuation(inputs) {
@@ -104,4 +107,4 @@ async function runSignedIisContinuation(inputs) {
   throw new Error("Original IIS phase-native readers, custody and owned recovery driver are not provisioned");
 }
 
-module.exports = { readIisContinuationPermit, runSignedIisContinuation };
+module.exports = { readIisContinuationFiles, readIisContinuationPermit, runSignedIisContinuation };

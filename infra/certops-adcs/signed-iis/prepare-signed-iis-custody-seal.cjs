@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const path = require("node:path");
-const { verifyStagedMedia } = require("../../../scripts/certops-adcs-store-media-preflight.js");
+const { measureRegularFile, verifyStagedMedia } = require("../../../scripts/certops-adcs-store-media-preflight.js");
 const { prepareSignedIisPrivateMemberHandoff } = require("./verify-signed-iis-member-handoff.cjs");
 
 const SHA = /^[a-f0-9]{64}$/;
@@ -35,12 +35,15 @@ function readAdmittedEndpoint({ bytes, sha256 }, receiver, subscriptionId) {
 
 // All source and endpoint readbacks are provided by the already protected
 // callers. This function opens no network path and writes no custody bytes.
-async function prepareSignedIisCustodySeal({ member, approvedEndpoint, privateMediaStage }, readers, clock = Date.now) {
+async function prepareCustodySeal({ member, approvedEndpoint, privateMediaStage }, readers, clock, retainInventory) {
   const reviewed = await prepareSignedIisPrivateMemberHandoff(member, readers, clock);
   const origin = JSON.parse(reviewed.origin.bytes);
   const endpoint = readAdmittedEndpoint(approvedEndpoint, { origin, sha256: reviewed.origin.sha256 }, member.subscriptionId);
-  const { media } = JSON.parse(member.receiver.binding.manifest);
-  const custody = member.receiver.binding.provenance.custodyReceipt;
+  const manifest = Buffer.from(member.receiver.binding.manifest);
+  assert.equal(sha(manifest), origin.manifestSha256, "The original IIS manifest changed during handoff verification");
+  const { media } = JSON.parse(manifest);
+  const custody = Buffer.from(member.receiver.binding.provenance.custodyReceipt);
+  assert.equal(sha(custody), media.custodyReceiptSha256, "The original IIS custody receipt changed during handoff verification");
   const packageReceipt = "package-receipt.json";
   const launcherReceipt = "launcher-receipt.json";
   const launcher = "tokentimer-agent-launcher.exe";
@@ -53,6 +56,11 @@ async function prepareSignedIisCustodySeal({ member, approvedEndpoint, privateMe
   assert.ok(measured.sourceCommit === media.sourceCommit && measured.packageSha256 === media.archiveSha256 &&
     measured.launcherSha256 === media.launcherSha256 && measured.policySha256 === media.policySha256,
   "The staged IIS media differs from the receiver's original approval");
+  let inventoryRecord;
+  if (retainInventory) {
+    inventoryRecord = measureRegularFile(path.join(privateMediaStage, measured.archiveStem + ".inventory.json"), 16 << 20, true);
+    assert.equal(inventoryRecord.sha256, measured.inventorySha256, "The admitted IIS inventory changed after measurement");
+  }
   const pins = JSON.parse(custody);
   const files = { [measured.archiveStem + ".tgz"]: measured.packageSha256,
     [measured.archiveStem + ".inventory.json"]: measured.inventorySha256,
@@ -74,7 +82,16 @@ async function prepareSignedIisCustodySeal({ member, approvedEndpoint, privateMe
     blobHostname: endpoint.blobHostname, containerResourceId: endpoint.containerResourceId,
     endpointResourceId: endpoint.endpointResourceId, endpointPrivateAddress: endpoint.endpointPrivateAddress, files };
   const bytes = wire(plan);
-  return { bytes, sha256: sha(bytes) };
+  const result = { bytes, sha256: sha(bytes) };
+  return retainInventory ? { ...result, inventoryRecord: { bytes: inventoryRecord.bytes, sha256: inventoryRecord.sha256 } } : result;
 }
 
-module.exports = { prepareSignedIisCustodySeal };
+function prepareSignedIisCustodySeal(inputs, readers, clock = Date.now) {
+  return prepareCustodySeal(inputs, readers, clock, false);
+}
+
+function prepareSignedIisCustodySealWithInventory(inputs, readers, clock = Date.now) {
+  return prepareCustodySeal(inputs, readers, clock, true);
+}
+
+module.exports = { prepareSignedIisCustodySeal, prepareSignedIisCustodySealWithInventory };

@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const path = require("node:path");
 const { measureRegularFile } = require("../../../scripts/certops-adcs-store-media-preflight");
 const { createSignedIisCaObservation } = require("./signed-iis-ca-observation.cjs");
@@ -8,11 +9,16 @@ const { readStoreCollectorFrames } = require("../store-collector-checkpoint-rela
 
 const ROOT = "C:\\ProgramData\\TokenTimer\\CertOpsSignedIis\\ca";
 const parse = bytes => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-const read = (name, limit) => measureRegularFile(path.join(ROOT, name), limit, true);
+const read = (name, limit) => {
+  assert.equal(fs.realpathSync(ROOT).toLowerCase(), ROOT.toLowerCase(), "Original IIS CA directory required");
+  const file = path.join(ROOT, name);
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && stat.nlink === 1 && fs.realpathSync(file).toLowerCase() === file.toLowerCase(),
+    "Original IIS CA role file required");
+  return measureRegularFile(file, limit, true);
+};
 
-async function run() {
-  assert.equal(process.platform, "win32");
-  assert.equal(process.argv.length, 2);
+function loadSignedIisCaBridgeInputs(read) {
   const role = parse(read("bridge-role.json", 16384).bytes);
   assert.equal(role.scope, "signed-iis-ca-bridge-role-v1");
   const names = { manifestRecord: "receiver-manifest.json", originRecord: "receiver-readback.json",
@@ -26,6 +32,18 @@ async function run() {
   assert.equal(memberRecords.inventoryRecord.sha256, role.records.inventoryRecord);
   const sourceReview = parse(read("source-review.json", 16384).bytes);
   const auditManifest = read("audit-role.json", 16384).bytes;
+  return { role, memberRecords, sourceReview, auditManifest };
+}
+
+function loadIndependentCaTrust() {
+  throw new Error("Independent IIS CA trust source is not provisioned");
+}
+
+async function run() {
+  assert.equal(process.platform, "win32");
+  assert.equal(process.argv.length, 2);
+  const trust = loadIndependentCaTrust();
+  const { memberRecords, sourceReview, auditManifest } = loadSignedIisCaBridgeInputs(read);
   const stop = new AbortController();
   let state, identity;
   const write = value => new Promise((resolve, reject) =>
@@ -34,7 +52,7 @@ async function run() {
     for await (const { action, endpoint, request } of readStoreCollectorFrames(process.stdin)) {
       identity = endpoint;
       if (action === "start" && !state && request === null) {
-        state = createSignedIisCaObservation({ memberRecords, sourceReview, trust: role.trust, auditManifest,
+        state = createSignedIisCaObservation({ memberRecords, sourceReview, trust, auditManifest,
           readEndpointIdentity: () => identity, signal: stop.signal });
         await write(await state.start());
       } else if (action === "read" && state) {
@@ -50,3 +68,4 @@ async function run() {
 }
 
 if (require.main === module) run().catch(() => { process.exitCode = 1; });
+module.exports = { loadSignedIisCaBridgeInputs };
