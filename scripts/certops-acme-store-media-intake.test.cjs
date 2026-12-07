@@ -110,6 +110,13 @@ test("rejects a different profile, source, or launcher mode even with matching a
   assert.throws(f.verify, /PILOT_LAUNCHER_MODE/);
 });
 
+function archiveTar() {
+  if (process.platform !== "win32") return "tar";
+  const candidate = path.join(process.env.SystemRoot, "System32", "tar.exe");
+  assert.equal(fs.existsSync(candidate), true, "Windows bsdtar is required for drive-letter archive paths");
+  return candidate;
+}
+
 function stagedFixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "acme-intake-fixture-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -125,7 +132,7 @@ function stagedFixture(t) {
   const launcherPath = path.join(root, "tokentimer-agent-launcher.exe");
   const packageReceiptPath = path.join(root, "package-receipt.json");
   const launcherReceiptPath = path.join(root, "launcher-receipt.json");
-  const pack = () => execFileSync("tar", ["-czf", archive, "-C", work, "package"], { stdio: "pipe", timeout: 15000 });
+  const pack = () => execFileSync(archiveTar(), ["-czf", archive, "-C", work, "package"], { stdio: "pipe", timeout: 15000 });
   const files = ["bin/tokentimer-agent-host-amd64.exe", "runtime/amd64/node.exe", "bin/tokentimer-agent.js", "src/index.js",
     "package.json", "scripts/install-agent.ps1", "src/capabilities/qualified-capabilities.json", "src/capabilities/qualified-capabilities.generated.js"];
   const entries = files.map((file) => {
