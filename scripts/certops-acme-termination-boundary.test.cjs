@@ -3,10 +3,21 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { preserveAcmeContinuationOutcome } = require("../infra/certops-adcs/store-acme-outcome.cjs");
+const { requireAcmeTerminationContract } = require("../infra/certops-adcs/store-acme-termination-contract.cjs");
 const { runStagedAcmeInterruptionPilot, runStagedAcmeProtectedReadiness } =
   require("../infra/certops-adcs/store-acme-original-interruption.cjs");
 const { withAcmeStagedMemberPebble } = require("../infra/certops-adcs/store-acme-staged-pebble.cjs");
 const { readAcmeRestart } = require("../infra/certops-adcs/store-acme-restart-readbacks.cjs");
+
+function validWitness({ lease = new AbortController().signal, scope = "acme-restart" } = {}) {
+  const reader = new AbortController();
+  const observedAt = Date.now() - 1000;
+  reader.abort(new Error("reader exited"));
+  return { scope, lease,
+    reader: { signal: reader.signal, terminationKind: "observed-exit", exitedAtUnixMs: observedAt },
+    handles: [{ pid: 101, exitedAtUnixMs: observedAt + 5 }],
+    scm: { stoppedAtUnixMs: observedAt + 10, compensationAtUnixMs: observedAt + 20 } };
+}
 
 test("standalone staging and pilot refuse before opening any resource", async () => {
   let opened = false;
@@ -33,6 +44,37 @@ test("restart refuses before selection, SCM, readers or cleanup", async () => {
     scm: { readService: action, enableAndStart: action, restoreAfterFailure: action },
   }), /termination and isolation are not proven/);
   assert.equal(calls, 0);
+});
+
+test("the termination contract accepts a complete witness and returns a frozen receipt", () => {
+  const witness = validWitness();
+  const receipt = requireAcmeTerminationContract(witness);
+  assert.equal(receipt.scope, "acme-restart");
+  assert.equal(receipt.reader.terminationKind, "observed-exit");
+  assert.equal(receipt.handles.length, 1);
+  assert.throws(() => { receipt.handles[0].pid = 999; }, /read only|Cannot assign|not extensible/i);
+});
+
+test("the termination contract refuses bare aborts, lost leases and incomplete barriers", () => {
+  const unproven = pattern => error => error.code === "ACME_TERMINATION_UNPROVEN" && pattern.test(error.message);
+  // Missing witness entirely.
+  assert.throws(() => requireAcmeTerminationContract(), unproven(/native termination and isolation are not proven$/));
+  // A bare AbortSignal without an observed-exit kind is not termination.
+  const live = new AbortController();
+  live.abort();
+  assert.throws(() => requireAcmeTerminationContract({ ...validWitness(),
+    reader: { signal: live.signal, terminationKind: "aborted", exitedAtUnixMs: Date.now() } }),
+  unproven(/must be observed, not timed out/));
+  // Lost lease: successor identity is uncertain.
+  const lostLease = new AbortController();
+  lostLease.abort();
+  assert.throws(() => requireAcmeTerminationContract(validWitness({ lease: lostLease.signal })), unproven(/lease lost/));
+  // SCM compensation cannot precede the stop.
+  const w = validWitness();
+  w.scm.compensationAtUnixMs = w.scm.stoppedAtUnixMs - 1;
+  assert.throws(() => requireAcmeTerminationContract(w), unproven(/compensation cannot precede stop/));
+  // An unknown scope is not admitted.
+  assert.throws(() => requireAcmeTerminationContract({ ...validWitness(), scope: "acme-unknown" }), unproven(/unknown scope/));
 });
 
 test("unknown continuation survives nested disposal and aggregate cleanup errors", () => {

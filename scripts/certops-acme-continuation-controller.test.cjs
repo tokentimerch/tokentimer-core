@@ -13,6 +13,20 @@ const backend = { read_only: true, backend_database: "tokentimer", backend_addre
 const databaseSha256 = storeCalibrationDatabaseSha256(backend);
 const context = { signal: new AbortController().signal, originalJobId, requestSha256 };
 
+// Build a termination witness representing observed end of the reaped agent and its
+// SCM lease reaper. The reader signal is aborted with an observed exit; the lease
+// signal is still live so the successor identity is valid.
+function buildWitness(lease = new AbortController().signal) {
+  const readerAbort = new AbortController();
+  const observedAt = Date.now() - 1000;
+  readerAbort.abort(new Error("original agent lease reaped"));
+  return { scope: "acme-continuation", lease,
+    reader: { signal: readerAbort.signal, terminationKind: "observed-exit", exitedAtUnixMs: observedAt },
+    handles: [],
+    scm: { stoppedAtUnixMs: observedAt, compensationAtUnixMs: observedAt + 10 } };
+}
+const witness = buildWitness();
+
 function fixture({ original = {}, committed = [backend], response = { status: 201, body: { jobId: continuationJobId, created: true } } } = {}) {
   let queries = 0, writes = 0;
   return {
@@ -54,28 +68,48 @@ test("continuation refuses reads and POST without termination proof", async () =
   assert.equal(f.writes(), 0);
 });
 
-test("ACME continuation selects a fresh owner job after committed lease reaping and confirms its audit", { skip: "native termination contract unavailable" }, async () => {
+test("ACME continuation selects a fresh owner job after committed lease reaping and confirms its audit", async () => {
   const f = fixture();
-  assert.deepEqual(await f.select(context), { jobId: continuationJobId });
+  const admitted = { ...context, terminationWitness: witness };
+  assert.deepEqual(await f.select(admitted), { jobId: continuationJobId });
   assert.equal(f.reads(), 2);
   assert.equal(f.writes(), 1);
-  await assert.rejects(f.select(context), /single-use/);
+  await assert.rejects(f.select(admitted), /single-use/);
   assert.equal(f.writes(), 1);
 });
 
-test("ACME continuation never submits for the wrong job or an unproved reaper decision", { skip: "native termination contract unavailable" }, async () => {
+test("ACME continuation never submits for the wrong job or an unproved reaper decision", async () => {
   const f = fixture({ original: { reaped: false } });
-  await assert.rejects(f.select({ ...context, originalJobId: continuationJobId }));
+  const admitted = { ...context, terminationWitness: witness };
+  await assert.rejects(f.select({ ...admitted, originalJobId: continuationJobId }));
   assert.equal(f.reads(), 0);
-  await assert.rejects(f.select(context), /committed lease-reaper decision/);
+  await assert.rejects(f.select(admitted), /committed lease-reaper decision/);
   assert.equal(f.writes(), 0);
   const writable = fixture({ original: { read_only: false } });
-  await assert.rejects(writable.select(context), /read-only/);
+  await assert.rejects(writable.select(admitted), /read-only/);
   assert.equal(writable.writes(), 0);
 });
 
-test("An API result alone is not evidence of a fresh ACME continuation", { skip: "native termination contract unavailable" }, async () => {
-  await assert.rejects(fixture({ response: { status: 200 } }).select(context), /fresh original/);
-  await assert.rejects(fixture({ committed: [] }).select(context), /independent ACME continuation/);
-  await assert.rejects(fixture({ committed: [{ ...backend, backend_started: "123457" }] }).select(context), /backend changed/);
+test("An API result alone is not evidence of a fresh ACME continuation", async () => {
+  const admitted = { ...context, terminationWitness: witness };
+  // Any post-submission failure is preserved under ACME_CONTINUATION_OUTCOME_UNKNOWN,
+  // since a remote POST may commit after the client gives up. The diagnostic message
+  // is preserved in the cause chain.
+  const unknownWith = pattern => error => error.code === "ACME_CONTINUATION_OUTCOME_UNKNOWN" && pattern.test(error.cause?.message);
+  await assert.rejects(fixture({ response: { status: 200 } }).select(admitted), unknownWith(/fresh original/));
+  await assert.rejects(fixture({ committed: [] }).select(admitted), unknownWith(/independent ACME continuation/));
+  await assert.rejects(fixture({ committed: [{ ...backend, backend_started: "123457" }] }).select(admitted), unknownWith(/backend changed/));
+});
+
+test("an invalid termination witness keeps the continuation blocked with diagnostic detail", async () => {
+  const f = fixture();
+  await assert.rejects(f.select({ ...context, terminationWitness: { scope: "acme-continuation" } }),
+    error => error.code === "ACME_TERMINATION_UNPROVEN" && /lease/.test(error.message));
+  assert.equal(f.reads(), 0);
+  assert.equal(f.writes(), 0);
+  const live = new AbortController();
+  const wrong = { ...witness, reader: { signal: live.signal, terminationKind: "observed-exit", exitedAtUnixMs: Date.now() } };
+  await assert.rejects(f.select({ ...context, terminationWitness: wrong }), /reader is still live/);
+  const timeoutOnly = { ...witness, reader: { ...witness.reader, terminationKind: "timeout" } };
+  await assert.rejects(f.select({ ...context, terminationWitness: timeoutOnly }), /must be observed, not timed out/);
 });

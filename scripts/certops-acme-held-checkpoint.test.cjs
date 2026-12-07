@@ -89,18 +89,24 @@ test("held readback refuses before acquiring a lock or starting work", async () 
   assert.equal(started, false);
 });
 
-test("held readback retains the journal cleanup failure", { skip: "native termination contract unavailable", timeout: 15000 }, async t => {
+test("held readback retains the journal cleanup failure", { timeout: 15000 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-acme-lock-cleanup-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const cleanup = new Error("journal release failed");
   const lock = acquireStoreLock(root, "My");
+  const readerAbort = new AbortController();
+  const observedAt = Date.now() - 1000;
+  readerAbort.abort(new Error("predecessor reader exited"));
+  const terminationWitness = { scope: "acme-held-readback", lease: new AbortController().signal,
+    reader: { signal: readerAbort.signal, terminationKind: "observed-exit", exitedAtUnixMs: observedAt },
+    handles: [], scm: { stoppedAtUnixMs: observedAt, compensationAtUnixMs: observedAt + 10 } };
   try {
     await assert.rejects(runAcmeHeldReadback(lock, async signal => {
       const withdrawn = new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
       await lock._workerForTests.terminate();
       await withdrawn;
       throw new AggregateError([signal.reason, cleanup], "readback cleanup failed");
-    }), error => error instanceof AggregateError && error.errors[0].code === "STORE_LOCK_LOST" &&
+    }, { terminationWitness }), error => error instanceof AggregateError && error.errors[0].code === "STORE_LOCK_LOST" &&
       error.errors[1] instanceof AggregateError && error.errors[1].errors.includes(cleanup));
   } finally { lock.release(); }
 });

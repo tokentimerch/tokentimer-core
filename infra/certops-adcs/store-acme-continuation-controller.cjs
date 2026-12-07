@@ -57,7 +57,10 @@ function openAcmeContinuationController({ readOnlyPool, request, databaseSha256,
     return row;
   }
   return async function selectContinuation(input) {
-    requireAcmeTerminationContract();
+    // Resume barrier: a continuation only reuses the ACME enrollment identity after a
+    // predecessor-termination witness is admitted. SQL reaping is confirmed later via
+    // the independent read-only readback; neither alone authorises resume.
+    requireAcmeTerminationContract(input?.terminationWitness);
     assert.equal(input.originalJobId, originalJobId);
     assert.equal(input.requestSha256, requestSha256);
     const { signal } = input;

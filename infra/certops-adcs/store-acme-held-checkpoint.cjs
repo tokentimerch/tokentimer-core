@@ -94,8 +94,12 @@ async function holdJournal(pwsh, configDir, jobId, signal) {
   }
 }
 
-async function runAcmeHeldReadback(storeLock, work) {
-  requireAcmeTerminationContract();
+async function runAcmeHeldReadback(storeLock, work, { terminationWitness } = {}) {
+  // Barrier before successor readback admission. The Store lock itself denies a
+  // successor while a predecessor reader can still act; the contract additionally
+  // requires an observed exit of the predecessor's reader, native handles and SCM
+  // compensation so the lock is not released to a reader whose caller is still live.
+  requireAcmeTerminationContract(terminationWitness);
   let operation;
   try {
     return await storeLock.run(signal => {
@@ -119,8 +123,8 @@ function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld 
   assert.ok(process.platform === "win32" && process.arch === "x64" &&
     process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST === "1", "Original disposable Windows member required");
   const binding = normalizeAcmeRetentionBinding(acmeBinding);
-  return async function readHeld({ installed, configDir, state, jobId, ...input }, signal) {
-    requireAcmeTerminationContract();
+  return async function readHeld({ installed, configDir, state, jobId, terminationWitness, ...input }, signal) {
+    requireAcmeTerminationContract(terminationWitness);
     readAdmittedLifetimes(installed, binding);
     assert.ok(path.isAbsolute(configDir) && path.normalize(configDir) === configDir);
     assert.equal(fs.realpathSync.native(configDir).toLowerCase(), configDir.toLowerCase(), "Original ACME state path is redirected");
@@ -146,6 +150,7 @@ function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld 
         try { storeLock = acquireStoreLock(configDir, "My"); }
         catch (error) { if (error.code !== "STORE_LOCKED") throw error; }
         if (storeLock) result = await runAcmeHeldReadback(storeLock, async lockSignal => {
+          /* the outer witness is re-asserted below via storeLock.assertHeld */
           const readSignal = AbortSignal.any([active, lockSignal]);
           const held = await holdJournal(pwsh, configDir, jobId, readSignal);
           if (!held) return null;
@@ -174,7 +179,7 @@ function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld 
               throw cleanup;
             }
           }
-        });
+        }, { terminationWitness });
       } finally { storeLock?.release(); }
       alive();
       if (result) return result;

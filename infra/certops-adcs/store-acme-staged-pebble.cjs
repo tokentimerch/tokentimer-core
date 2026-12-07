@@ -139,8 +139,8 @@ async function holdStage({ pwsh, stage, handoffPath, handoffSha256, ciphertext, 
 
 // The protected product caller owns the independent continuous observers and
 // must finish their original drainage within this single local runtime scope.
-async function runAcmeStagedMemberPebble({ runDirectory, handoffPath, handoffSha256, admission, signal }, run) {
-  requireAcmeTerminationContract();
+async function runAcmeStagedMemberPebble({ runDirectory, handoffPath, handoffSha256, admission, signal, terminationWitness }, run) {
+  requireAcmeTerminationContract(terminationWitness);
   assert.ok(process.platform === "win32" && process.arch === "x64" &&
     process.env.CERTOPS_ADCS_DISPOSABLE_LAB === "1", "Original disposable Windows ACME member required");
   assert.equal(typeof run, "function");

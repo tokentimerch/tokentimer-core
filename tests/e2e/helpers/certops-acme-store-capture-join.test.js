@@ -262,11 +262,25 @@ async function historicalProtectedRestartTest() {
   const observer = { async checkAfterRestart() { return { fingerprintSha256 }; } };
   const drained = { captureId, memberVmId: vm, archiveSha256: CANDIDATE_SHA256,
     expiresUnixMs: acmeBinding.expiresUnixMs, latestExitFileTime: "01dc000000000004" };
+  // Termination witness synthesised from the original interruption drainage: the
+  // original Security reader exited, both native host and worker handles exited,
+  // the SCM actor stopped and its compensation ran. Preserved here as a frozen
+  // record so the restart barrier can observe the full chain.
+  const terminationWitness = (() => {
+    const readerAbort = new AbortController();
+    const observedAt = now - 2000;
+    readerAbort.abort(new Error("original Security reader withdrawn"));
+    return { scope: "acme-restart", lease: signal,
+      reader: { signal: readerAbort.signal, terminationKind: "observed-exit", exitedAtUnixMs: observedAt },
+      handles: [{ pid: host.pid, exitedAtUnixMs: observedAt + 10 },
+        { pid: worker.pid, exitedAtUnixMs: observedAt + 20 }],
+      scm: { stoppedAtUnixMs: observedAt + 30, compensationAtUnixMs: observedAt + 40 } };
+  })();
   const input = { recovery, signal: verifyAcmeRestartRoles(recovery, signal), readInstalled: () => recovered, scm,
     service, binding: processBinding, acmeBinding, observer, results, phase, originalInstalled: original,
     original: { expectedJobId: vm, expectedRequestSha256: journal.requestSha256, journal,
       originalClaim: { claimId: vm, enrollmentId: vm } },
-    before: checkpoint(0, 0, 0), atFault: checkpoint(1, 1, 0), drained };
+    before: checkpoint(0, 0, 0), atFault: checkpoint(1, 1, 0), drained, terminationWitness };
   assert.deepEqual(await readAcmeRestart(input), { jobId: caVm, claimId: caVm, state: "installed", captureId });
   assert.equal(finish, true);
   await assert.rejects(readAcmeRestart({ ...input, readInstalled: () => original }), /new service lifetime/);

@@ -232,10 +232,13 @@ function createAcmeOriginalInterruption({ retentionAdmission, processBinding, re
     },
   };
   return Object.freeze({
-    async run({ startOriginalService, readRefusal }) {
+    async run({ startOriginalService, readRefusal, terminationWitness }) {
       assert.equal(typeof startOriginalService, "function");
       assert.equal(typeof readRefusal, "function");
-      requireAcmeTerminationContract();
+      // Barrier: a fresh interruption may only start once any prior native
+      // interruption has been observed to end. The inner drainage is what
+      // produces the witness this caller forwards downstream.
+      requireAcmeTerminationContract(terminationWitness);
       assert.equal(running, false, "Each ACME interruption is single-use");
       running = true;
       await cut.arm();
@@ -266,7 +269,8 @@ function createAcmeOriginalInterruption({ retentionAdmission, processBinding, re
 
 // One phase per admission. The member runner owns the action, isolation and
 // cleanup. The stage and the original transports provide the readbacks.
-async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestart = false, scenario, memberReview, ...staging }) {
+async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestart = false, scenario, memberReview,
+  terminationWitness, ...staging }) {
   const { withAcmeStagedMemberPebble } = require("./store-acme-staged-pebble.cjs");
   const { bindAcmeStorePhaseObservation } = require("../../tests/e2e/helpers/certops-acme-store-transports");
   assert.equal(typeof openOriginalPhase, "function");
@@ -279,7 +283,7 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
     reviewed = structuredClone(memberReview);
     assert.ok(staging.signal instanceof AbortSignal, "Original ACME member lease signal required");
     staging.signal.throwIfAborted();
-    requireAcmeTerminationContract();
+    requireAcmeTerminationContract(terminationWitness);
     assert.match(staging.runDirectory, /^C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration\\run-[a-f0-9]{32}$/);
     assert.equal(staging.handoffPath, path.join(staging.runDirectory, path.basename(staging.handoffPath)));
     const { measureRegularFile } = require("../../scripts/certops-adcs-store-media-preflight");
@@ -290,9 +294,9 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
   } else {
     assert.equal(scenario, undefined, "Scenario selection requires protected readiness");
     assert.equal(memberReview, undefined, "Signed member roles require protected readiness");
-    requireAcmeTerminationContract();
+    requireAcmeTerminationContract(terminationWitness);
   }
-  return withAcmeStagedMemberPebble(staging, async (pebble, signal, startup, retention, readInstalled, readNativeHeld) => {
+  return withAcmeStagedMemberPebble({ ...staging, terminationWitness }, async (pebble, signal, startup, retention, readInstalled, readNativeHeld) => {
     await using phase = await openOriginalPhase({ pebble, startup, signal });
     assert.equal(typeof phase?.[Symbol.asyncDispose], "function", "Original ACME phase needs owned failure cleanup");
     if (expected) {
@@ -329,6 +333,9 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
     }
     const admitted = { processBinding: binding, service, scm, retentionAdmission: staging.admission, retention, signal: active };
     const interruption = createAcmeOriginalInterruption({ ...phase.roles, ...admitted, restartQuiescence: false });
+    // The staged pilot forwards the admitted termination witness to every successor
+    // barrier it opens: original interruption, restart quiescence and restart readback.
+    const stagedWitness = terminationWitness;
     let restartWitness;
     if (recovery) {
       requireFreshAcmeRestartRoles(phase.roles, phase.restartWitness, recovery.capture);
@@ -346,6 +353,7 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
       assert.equal(raw.events.at(-1).kind, "baseline", "Enrollment calls must not precede the ACME service start");
     }
     const drainage = await interruption.run({
+      terminationWitness: stagedWitness,
       async startOriginalService(attempt) {
         await scm.enableAndStart({ binding, service, signal: attempt });
         attempt.throwIfAborted();
@@ -363,7 +371,8 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
         }
         return { expectedJobId, expectedRequestSha256, ...observed, async readHeldCheckpoint(heldSignal) {
           const held = requireRestart ? await readNativeHeld({ ...heldIdentity, installed: originalInstalled,
-            state: phase.roles.phase === "after-save-upload-lost" ? "issued" : "submitting" }, heldSignal) :
+            state: phase.roles.phase === "after-save-upload-lost" ? "issued" : "submitting",
+            terminationWitness: stagedWitness }, heldSignal) :
             await readHeldCheckpoint(heldSignal);
           original = structuredClone({ expectedJobId, expectedRequestSha256, ...observed, ...held });
           return held;
@@ -377,8 +386,10 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
       try {
         restart = await readAcmeRestart({ recovery, signal: active, readInstalled: installed, scm, service, binding, acmeBinding,
           observer, results: phase.transports.results, phase: phase.roles.phase, original, originalInstalled, drained: drainage,
-          before, atFault, restartWitness, readHeldCheckpoint: ({ recovered, signal }) => readNativeHeld({ ...heldIdentity,
-            installed: recovered, state: phase.roles.phase === "after-save-upload-lost" ? "installed" : "submitting" }, signal) });
+          before, atFault, restartWitness, terminationWitness: stagedWitness,
+          readHeldCheckpoint: ({ recovered, signal }) => readNativeHeld({ ...heldIdentity,
+            installed: recovered, state: phase.roles.phase === "after-save-upload-lost" ? "installed" : "submitting",
+            terminationWitness: stagedWitness }, signal) });
       } catch (failure) {
         failure = preserveAcmeContinuationOutcome(failure);
         if (failure?.code === "ACME_CONTINUATION_OUTCOME_UNKNOWN") throw failure;

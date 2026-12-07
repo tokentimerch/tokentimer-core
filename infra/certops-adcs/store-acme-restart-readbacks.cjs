@@ -114,8 +114,11 @@ async function selectAcmeContinuation(signal, action) {
 
 async function readAcmeRestart({ recovery, signal, readInstalled, scm, service, binding, acmeBinding, observer,
   results, phase, original, originalInstalled, drained, before, atFault,
-  readHeldCheckpoint = recovery.readHeldCheckpoint, restartWitness }) {
-  requireAcmeTerminationContract();
+  readHeldCheckpoint = recovery.readHeldCheckpoint, restartWitness, terminationWitness }) {
+  // Barrier before reusing the enrollment identity: the drained cut and SCM stop must
+  // already have been observed. Without that witness, the readback is blocked with the
+  // evidence shape required for diagnosis.
+  requireAcmeTerminationContract(terminationWitness);
   const read = action => beforeAbort(signal, action);
   const context = Object.freeze({ binding, service, signal });
   validateCounter(before, atFault, atFault);
@@ -163,7 +166,7 @@ async function readAcmeRestart({ recovery, signal, readInstalled, scm, service, 
   }
   let quiescence, after;
   if (restartWitness) {
-    quiescence = await restartWitness.run({ startOriginalService, readRefusal });
+    quiescence = await restartWitness.run({ startOriginalService, readRefusal, terminationWitness });
     checkAcmeRestartQuiescence(drained, quiescence, host);
     after = await read(() => recovery.capture.read(signal));
   } else {
