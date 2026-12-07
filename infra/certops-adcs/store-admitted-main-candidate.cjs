@@ -3,8 +3,8 @@
 // The integrated main commit can be checked without an open pull request.
 // The product package source is the main descendant whose agent tree matches
 // the candidate. Calibration, helper, and collector pins stay on their
-// historical commits and keep their own guards. This record stays inactive
-// until a real media receipt is added. Those five identities stay separate
+// historical commits and keep their own guards. The receipt is the verified
+// product custody digest for that same agent tree. Those five identities stay separate
 // fields: product source, calibration source, helper source, collector source,
 // and the workflow commit. The recorded workflow commit matches the candidate
 // because the reviewed push ran ci.yml there. A later workflow checkout is a
