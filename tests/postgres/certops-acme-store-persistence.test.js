@@ -415,6 +415,196 @@ async function createRecoveryFixture() {
   return { workspaceId, agentId, otherAgentId, user, first, enrollment, tx, recover };
 }
 
+test("ACME continuation diagnostic reads committed migrated state without authorizing resumption", { timeout: 120000 }, async t => {
+  const { Pool } = require("pg");
+  const { readAcmeContinuationCommit } = require("../../infra/certops-adcs/store-acme-continuation-readback.cjs");
+  const { storeCalibrationDatabaseSha256 } = require("../../infra/certops-adcs/store-calibration-issuance-check.cjs");
+  const { workspaceId, agentId, user, first, enrollment } = await createRecoveryFixture();
+  const reason = "Continue the original ACME Store enrollment after protected native interruption";
+  const reconciliationReason = "lease_expired_after_side_effect_window_agent_unresponsive";
+  await pool.query("UPDATE workspaces SET certops_require_approval_always=true WHERE id=$1", [workspaceId]);
+  await pool.query(`UPDATE certificate_jobs SET status='orphaned_unknown_effect',needs_operator_reconciliation=true,
+    claim_id=NULL,claimed_by_agent_id=NULL,lease_expires_at=NULL,completed_at=NOW(),
+    error_code='effects_unknown',reconciliation_reason=$2 WHERE id=$1`, [first.job.id, reconciliationReason]);
+  await pool.query(`INSERT INTO certificate_job_log(workspace_id,job_id,event_type,status,metadata)
+    VALUES($1,$2,'job.failed','orphaned_unknown_effect',$3::jsonb)`, [workspaceId, first.job.id,
+    JSON.stringify({ sweep: "lease-reaper", outcome: "orphaned_unknown_effect", errorCode: "effects_unknown", reconciliationReason })]);
+  await pool.query("CREATE ROLE acme_diagnostic_reader LOGIN PASSWORD 'isolated-reader-only'");
+  await pool.query("GRANT SELECT ON certops_acme_store_enrollments,certops_agents,certificate_jobs,certificate_job_log,audit_events TO acme_diagnostic_reader");
+  const readOnlyPool = new Pool({ host: "127.0.0.1", port: Number(process.env.DB_PORT),
+    database: process.env.DB_NAME, user: "acme_diagnostic_reader", password: "isolated-reader-only" });
+  t.after(() => readOnlyPool.end());
+  await assert.rejects(readOnlyPool.query("UPDATE certificate_jobs SET status='pending'"), { code: "42501" });
+  const source = (await readOnlyPool.query(`SELECT current_database() AS backend_database,
+    inet_server_addr()::text AS backend_address, inet_server_port() AS backend_port,
+    (EXTRACT(EPOCH FROM pg_postmaster_start_time()) * 1000000)::bigint::text AS backend_started`)).rows[0];
+  const input = { readOnlyPool, workspaceId, enrollmentId: enrollment.id, originalJobId: first.job.id,
+    agentRowId: agentId, requestSha256: enrollment.request_sha256, actorUserId: user,
+    databaseSha256: storeCalibrationDatabaseSha256(source), signal: new AbortController().signal };
+  const unknown = changes => assert.rejects(readAcmeContinuationCommit({ ...input, ...changes }),
+    { code: "ACME_CONTINUATION_OUTCOME_UNKNOWN" });
+  const writer = await pool.connect();
+  let jobId;
+  try {
+    for (const finish of ["ROLLBACK", "COMMIT"]) {
+      await writer.query("BEGIN");
+      const result = await persistence.continueAcmeStoreEnrollmentTx({ client: writer, workspaceId,
+        enrollmentId: enrollment.id, orphanedJobId: first.job.id, actorUserId: user,
+        reason, acknowledgeUnknownEffect: true });
+      jobId = result.jobId;
+      await unknown();
+      await writer.query(finish);
+      if (finish === "ROLLBACK") await unknown();
+    }
+  } finally {
+    await writer.query("ROLLBACK").catch(() => {});
+    writer.release();
+  }
+  const expected = status => ({ state: "diagnostic-observation", jobId, jobStatus: status,
+    resumeAuthorized: false, qualificationPassed: false });
+  assert.deepEqual(await readAcmeContinuationCommit(input), expected("pending_approval"));
+  for (const status of ["pending", "claimed", "running", "failed"]) {
+    await pool.query(`UPDATE certificate_jobs SET status=$2,claim_id=$3,claimed_by_agent_id=$4,
+      lease_expires_at=CASE WHEN $3::uuid IS NULL THEN NULL ELSE NOW()+interval '5 minutes' END WHERE id=$1`,
+    [jobId, status, ["claimed", "running"].includes(status) ? randomUUID() : null,
+      ["claimed", "running"].includes(status) ? agentId : null]);
+    assert.deepEqual(await readAcmeContinuationCommit(input), expected(status));
+  }
+  await unknown({ actorUserId: user + 100000 });
+  await unknown({ requestSha256: "b".repeat(64) });
+  await unknown({ databaseSha256: "c".repeat(64) });
+  await pool.query("UPDATE certificate_jobs SET requested_by_user_id=NULL WHERE id=$1", [jobId]);
+  await unknown();
+  await pool.query("UPDATE certificate_jobs SET requested_by_user_id=$2 WHERE id=$1", [jobId, user]);
+  await pool.query("UPDATE certificate_jobs SET payload=jsonb_set(payload,'{dnsZone}','\"other.example\"') WHERE id=$1", [jobId]);
+  await unknown();
+  await pool.query("UPDATE certificate_jobs SET payload=(SELECT payload FROM certificate_jobs WHERE id=$2) WHERE id=$1",
+    [jobId, first.job.id]);
+  assert.deepEqual(await readAcmeContinuationCommit(input), expected("failed"));
+  const originalPayload = (await pool.query("SELECT payload FROM certificate_jobs WHERE id=$1", [first.job.id])).rows[0].payload;
+  for (const [field, value] of [
+    ["dnsZone", "other.example"], ["caEndpoint", "https://other.example/directory"],
+    ["commandRef", "other-command"], ["dnsProvider", "other-provider"], ["sans", ["other.example"]],
+    ["target", { type: "windows-cert-store", store: "My", reference: "other.example.com" }],
+    ["keyAlgorithm", "ecdsa"], ["keySize", 3072], ["keyMode", "other"], ["acmeKind", "acme.sh"], ["preferredChain", "other"],
+    ["eabRef", "other"], ["accountRef", "other"], ["keyRotation", false],
+  ]) {
+    await pool.query("UPDATE certificate_jobs SET payload=jsonb_set(payload,ARRAY[$3],$4::jsonb) WHERE id IN ($1,$2)",
+      [first.job.id, jobId, field, JSON.stringify(value)]);
+    await unknown();
+    await pool.query("UPDATE certificate_jobs SET payload=$3::jsonb WHERE id IN ($1,$2)",
+      [first.job.id, jobId, JSON.stringify(originalPayload)]);
+  }
+
+  const claimId = randomUUID();
+  await pool.query(`UPDATE certificate_jobs SET status='running',claim_id=$2,claimed_by_agent_id=$3,
+    lease_expires_at=NOW()+interval '5 minutes' WHERE id=$1`, [jobId, claimId, agentId]);
+  const evidence = { agentId, jobId, enrollmentId: enrollment.id, claimId, containerName: enrollment.container_name,
+    requestSha256: enrollment.request_sha256, csrSha256: "a".repeat(64), csrSpkiSha256: "b".repeat(64) };
+  for (const [state, extra] of [
+    ["prepared", {}], ["submitting", {}],
+    ["issued", { leafSpkiSha256: evidence.csrSpkiSha256, fingerprintSha256: "c".repeat(64) }],
+    ["installing", { fingerprintSha256: "c".repeat(64) }],
+    ["installed", { fingerprintSha256: "c".repeat(64), store: "LocalMachine\\My",
+      keyPossessionVerified: true, machineKey: true, nonExportable: true }],
+  ]) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await persistence.applyAcmeStoreReceiptTx({ client, workspaceId, enrollmentId: enrollment.id,
+        authenticatedAgentRowId: agentId, claimId, receiptId: randomUUID(), evidence: { ...evidence, state, ...extra } });
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  }
+  await pool.query("UPDATE certificate_jobs SET status='succeeded' WHERE id=$1", [jobId]);
+  await pool.query(`UPDATE certificate_jobs SET needs_operator_reconciliation=false,
+    reconciliation_reason='installation_verified_by_acme_continuation',
+    result_metadata=jsonb_build_object('reconciliationJobId',$2::text) WHERE id=$1`, [first.job.id, jobId]);
+  await unknown();
+  await pool.query(`UPDATE certificate_jobs SET needs_operator_reconciliation=true,
+    reconciliation_reason=$2,result_metadata='{}'::jsonb WHERE id=$1`, [first.job.id, reconciliationReason]);
+  const reconciliation = await pool.connect();
+  try {
+    await reconciliation.query("BEGIN");
+    await persistence.reconcileAcmeStoreRecoveryTx({ client: reconciliation, workspaceId, jobId, agentId });
+    await reconciliation.query("COMMIT");
+  } catch (error) {
+    await reconciliation.query("ROLLBACK");
+    throw error;
+  } finally { reconciliation.release(); }
+  const original = (await pool.query(`SELECT needs_operator_reconciliation,reconciliation_reason,result_metadata
+    FROM certificate_jobs WHERE id=$1`, [first.job.id])).rows[0];
+  assert.equal(original.needs_operator_reconciliation, false);
+  assert.equal(original.reconciliation_reason, "installation_verified_by_acme_continuation");
+  assert.equal(original.result_metadata.reconciliationJobId, jobId);
+  assert.equal((await pool.query(`SELECT 1 FROM audit_events WHERE workspace_id=$1
+    AND action='CERTOPS_ACME_STORE_RECOVERY_RECONCILED'`, [workspaceId])).rowCount, 1);
+  assert.deepEqual(await readAcmeContinuationCommit(input), expected("succeeded"));
+
+  const waitingPool = new Pool({ host: "127.0.0.1", port: Number(process.env.DB_PORT),
+    database: process.env.DB_NAME, user: "acme_diagnostic_reader", password: "isolated-reader-only", max: 1 });
+  const held = await waitingPool.connect();
+  let heldReleased = false;
+  t.after(() => { if (!heldReleased) held.release(true); return waitingPool.end(); });
+  const heldPid = (await held.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+  const waitingController = new AbortController();
+  const waitingRead = readAcmeContinuationCommit({ ...input, readOnlyPool: waitingPool, signal: waitingController.signal });
+  waitingRead.catch(() => {});
+  for (let i = 0; i < 50 && waitingPool.waitingCount === 0; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(waitingPool.waitingCount, 1);
+  waitingController.abort();
+  await assert.rejects(waitingRead, { code: "ACME_CONTINUATION_OUTCOME_UNKNOWN" });
+  assert.equal(waitingPool.waitingCount, 1);
+  held.release();
+  heldReleased = true;
+  for (let i = 0; i < 100 && waitingPool.totalCount !== 0; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(waitingPool.totalCount, 0, "late acquisition must be destroyed");
+  const replacement = await waitingPool.connect();
+  assert.notEqual((await replacement.query("SELECT pg_backend_pid() AS pid")).rows[0].pid, heldPid);
+  replacement.release();
+
+  const controller = new AbortController(), started = Promise.withResolvers();
+  let backendPid;
+  const delayedPool = { async connect() {
+    const client = await readOnlyPool.connect();
+    backendPid = (await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    return {
+      query(query) {
+        if (typeof query === "string") return client.query(query);
+        started.resolve();
+        return client.query("SELECT pg_sleep(30)");
+      },
+      release: destroy => client.release(destroy),
+    };
+  } };
+  const interrupted = readAcmeContinuationCommit({ ...input, readOnlyPool: delayedPool, signal: controller.signal });
+  await started.promise;
+  let sleeping = false;
+  for (let i = 0; i < 50 && !sleeping; i++) {
+    sleeping = (await pool.query("SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND wait_event='PgSleep'", [backendPid])).rowCount > 0;
+    if (!sleeping) await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(sleeping, true);
+  const abortAt = performance.now();
+  controller.abort();
+  await assert.rejects(interrupted, { code: "ACME_CONTINUATION_OUTCOME_UNKNOWN" });
+  const returnedMs = performance.now() - abortAt;
+  let active = true;
+  for (let i = 0; i < 70 && active; i++) {
+    active = (await pool.query("SELECT 1 FROM pg_stat_activity WHERE pid=$1", [backendPid])).rowCount > 0;
+    if (active) await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.equal(active, false, "aborted backend must terminate within the server timeout");
+  t.diagnostic(`abort: caller returned in ${Math.round(returnedMs)} ms; backend exited in ${Math.round(performance.now() - abortAt)} ms`);
+  await pool.query(`INSERT INTO audit_events(actor_user_id,workspace_id,action,target_type,metadata)
+    SELECT actor_user_id,workspace_id,action,target_type,metadata FROM audit_events
+    WHERE workspace_id=$1 AND action='CERTOPS_ACME_STORE_RECOVERY_REQUESTED'`, [workspaceId]);
+  await unknown();
+});
+
 test("orphan continuation is acknowledged, atomic and pinned to the original owner", async () => {
   const { workspaceId, agentId, otherAgentId, first, enrollment, tx, recover } = await createRecoveryFixture();
   const originalClaim = randomUUID(), receiptId = randomUUID();

@@ -416,6 +416,9 @@ jobs:
       - name: Prove concurrent enrollment admission on isolated PostgreSQL
         run: node --test --test-force-exit --test-concurrency=1 tests/postgres/certops-enrollment-admission.test.js tests/postgres/certops-adcs-preflight-incidents.test.js tests/postgres/certops-store-terminal-evidence-replay.test.js
 
+      - name: Check ACME continuation diagnostic on migrated PostgreSQL
+        run: node --test --test-name-pattern="ACME continuation diagnostic" tests/postgres/certops-acme-store-persistence.test.js
+
       - name: Verify Core and preview migration upgrades on isolated PostgreSQL
         run: node --test --test-force-exit --test-concurrency=1 tests/postgres/certops-store-migration-upgrade.test.js tests/postgres/certops-observed-preview-migration-upgrade.test.js
 
