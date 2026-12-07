@@ -13,7 +13,8 @@ const https = require("node:https");
 const { promisify } = require("node:util");
 
 const { measureRegularFile, verifyStagedMedia } = require("./certops-adcs-store-media-preflight");
-const { verifySignedIisIntakeForCa } = require("../infra/certops-adcs/signed-iis/prepare-signed-iis-intake.cjs");
+const { verifySignedIisIntakeForCa, selectSignedInstalledFiles: selectConsumerInstalledFiles } =
+  require("../infra/certops-adcs/signed-iis/prepare-signed-iis-intake.cjs");
 const { beforeAbort, readStoreCollectorFrames, writeFrame } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 
 const FILETIME = /^[0-7][a-f0-9]{15}$/;
@@ -315,19 +316,7 @@ const SHA256 = /^[a-f0-9]{64}$/;
 const PWSH_SHA256 = "2a6769a3330dc1084d0154bfde7d164ab750ca7f700f313f9d417c1be78b2233";
 
 function selectSignedInstalledFiles(inventory, staged, version) {
-  assert.equal(inventory.schemaVersion, 1);
-  assert.equal(inventory.architecture, "amd64");
-  assert.equal(inventory.version, version);
-  assert.equal(inventory.sourceCommit, staged.sourceCommit);
-  assert.equal(inventory.archive.sha256, staged.packageSha256);
-  assert.ok(Array.isArray(inventory.files) && inventory.files.length <= 12000);
-  return FILES.map(relative => {
-    const rows = inventory.files.filter(entry => entry.path === "package/" + relative);
-    assert.equal(rows.length, 1, "Exact installed IIS file entry is unavailable");
-    assert.match(rows[0].sha256, SHA256);
-    assert.ok(Number.isSafeInteger(rows[0].size) && rows[0].size > 0 && rows[0].size <= MAX_FILE_BYTES);
-    return { relative, sha256: rows[0].sha256 };
-  });
+  return selectConsumerInstalledFiles(inventory, staged, version);
 }
 
 function measureSignedIisInstalledMedia({ mediaStage, approved, receiptSha256, version }) {
@@ -406,6 +395,19 @@ function measureAdmittedIisMedia({ memberRecords, mediaStage, admitted, intake, 
   const staged = JSON.parse(Buffer.from(JSON.parse(memberRecords.memberIntake.bytes).liveStagedReadbackBase64, "base64"));
   assert.equal(createHash("sha256").update(JSON.stringify(media.files)).digest("hex"), staged.installedFilesSha256,
     "The installed IIS selection differs from the original staged readback");
+  const admittedInventory = memberRecords.inventoryRecord;
+  if (admittedInventory) {
+    assert.ok(Buffer.isBuffer(admittedInventory.bytes) && admittedInventory.bytes.length > 0 &&
+      admittedInventory.bytes.length <= 16 << 20, "Bounded admitted IIS inventory required");
+    const inventorySha256 = createHash("sha256").update(admittedInventory.bytes).digest("hex");
+    assert.equal(inventorySha256, media.inventorySha256, "Admitted IIS inventory differs from the package receipt");
+    assert.equal(admittedInventory.sha256, media.inventorySha256, "Admitted IIS inventory differs from the package receipt");
+    const inventory = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(admittedInventory.bytes));
+    const consumerFiles = selectSignedInstalledFiles(inventory, {
+      sourceCommit: inventory.sourceCommit, packageSha256: media.packageSha256,
+    }, intake.version);
+    assert.deepEqual(consumerFiles, media.files, "IIS consumer selection differs from the admitted inventory");
+  }
   return media;
 }
 

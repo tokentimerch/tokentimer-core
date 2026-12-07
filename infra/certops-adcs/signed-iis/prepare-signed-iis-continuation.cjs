@@ -10,6 +10,8 @@ const { measureRegularFile } = require("../../../scripts/certops-adcs-store-medi
 const { bindInstalledReadbackToIntake, expectedObservedIisInstallation, validateReadbackEndpoints } =
   require("../../../scripts/signed-iis-installed-lifetime.cjs");
 const { runSignedIisNativeBridge } = require("./run-signed-iis-native-bridge.cjs");
+const { openIisContinuationPhaseReaders } = require("./open-signed-iis-phase-readers.cjs");
+const { publishSignedIisAcceptance } = require("./signed-iis-acceptance-driver.cjs");
 
 const SHA = /^[a-f0-9]{64}$/;
 const ROLE_ROOT = "C:\\ProgramData\\TokenTimer\\CertOpsSignedIis\\continuation";
@@ -98,12 +100,14 @@ function loadIisContinuationFiles() {
 }
 
 // Verifies the caller-supplied native pieces. These cannot be provisioned from
-// files alone: the member runtime brings its own CNG/ETW/security readers,
-// phase custody, checkpoint signer, CA cut signer, and owned recovery driver,
-// and the native bridge enforces their pins and lifetimes.
+// files alone: the member runtime brings phase readers, phase custody, the
+// checkpoint signer, the CA cut signer, and the owned recovery driver.
+// startPhaseReader is opened here and its release observes the process exit.
+// The native bridge enforces the pins and lifetimes. Qualification is
+// recomputed from the recovery snapshots.
 function assertContinuationNativeInputs({ checkpoint, owned }) {
   assert.ok(checkpoint && typeof checkpoint === "object", "Original IIS checkpoint driver required");
-  assert.equal(typeof checkpoint.openPhaseReaders, "function", "Original IIS phase reader opener required");
+  assert.equal(typeof openIisContinuationPhaseReaders(checkpoint), "function", "Original IIS phase reader opener required");
   assert.equal(typeof checkpoint.signCheckpoint, "function", "Original IIS checkpoint signer required");
   assert.equal(typeof checkpoint.reviewerPublicKey, "string", "Original IIS collector reviewer key required");
   assert.ok(checkpoint.caCutSigner && typeof checkpoint.caCutSigner === "object" &&
@@ -126,13 +130,18 @@ async function runSignedIisContinuation(inputs) {
   assertContinuationNativeInputs(inputs);
   const native = await runSignedIisNativeBridge({ memberRecords: files.memberRecords,
     plan: config.plan, mediaStage: config.mediaStage, pwsh: config.pwsh,
-    signal: inputs.signal, caRole, checkpoint: inputs.checkpoint, owned: inputs.owned,
-    approvalSpkiSha256: inputs.approvalSpkiSha256 });
+    signal: inputs.signal, caRole,
+    checkpoint: { ...inputs.checkpoint, openPhaseReaders: openIisContinuationPhaseReaders(inputs.checkpoint) },
+    owned: inputs.owned, approvalSpkiSha256: inputs.approvalSpkiSha256 });
   assert.equal(native.scope, "signed-iis-protected-native-bridge-v1");
-  assert.ok(native.qualificationStatus === "qualified" || native.qualificationStatus === "not-qualified",
+  const published = publishSignedIisAcceptance(native);
+  assert.equal(published.qualificationStatus, native.qualificationStatus,
     "IIS continuation can only propagate the observation verdict");
+  assert.equal(published.administrativeSuccess, published.qualificationStatus === "qualified");
+  assert.ok(published.status === "qualified" || published.status === "not-qualified");
   return Object.freeze({ scope: "signed-iis-protected-continuation-v1",
-    qualificationStatus: native.qualificationStatus,
+    qualificationStatus: published.qualificationStatus, status: published.status,
+    administrativeSuccess: published.administrativeSuccess,
     admittedMemberIntakeSha256: admitted.memberIntakeSha256,
     nativeRoleScope: nativeRole.scope, expiresAt, nativeBridge: native });
 }

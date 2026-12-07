@@ -296,6 +296,29 @@ test("protected readback refuses a different installed-file selection even with 
     /differs from the original staged readback/);
 });
 
+test("admitted inventory bytes must match the package receipt and the installed-file consumer", t => {
+  const input = stagedFixture(t);
+  const media = input.read();
+  const inventoryBytes = fs.readFileSync(path.join(input.mediaStage, input.stem + ".inventory.json"));
+  const approved = Buffer.from(JSON.stringify(input.receipt));
+  const memberRecords = {
+    memberIntake: { bytes: Buffer.from(JSON.stringify({
+      liveStagedReadbackBase64: Buffer.from(JSON.stringify({
+        installedFilesSha256: hash(JSON.stringify(media.files)),
+      })).toString("base64"),
+    })) },
+    inventoryRecord: { bytes: inventoryBytes, sha256: input.inventorySha256 },
+  };
+  const inputs = { mediaStage: input.mediaStage, approved, admitted: { packageSha256: input.archiveSha256 },
+    intake: { version: input.version, custodyReceiptSha256: hash(approved),
+      files: { [input.stem + ".inventory.json"]: input.inventorySha256 } }, memberRecords };
+  assert.deepEqual(measureAdmittedIisMedia(inputs), media);
+  const changed = Buffer.from(inventoryBytes);
+  changed[changed.length - 1] ^= 1;
+  assert.throws(() => measureAdmittedIisMedia({ ...inputs, memberRecords: { ...memberRecords,
+    inventoryRecord: { bytes: changed, sha256: hash(changed) } } }), /differs from the package receipt/);
+});
+
 test("the live intake entry point rejects a path outside the protected role before returning evidence", () => {
   const result = spawnSync(process.execPath, [path.join(__dirname, "signed-iis-installed-lifetime.cjs"), "--verify-live-intake",
     "plan.json", "a".repeat(64), "media"], { encoding: "utf8" });

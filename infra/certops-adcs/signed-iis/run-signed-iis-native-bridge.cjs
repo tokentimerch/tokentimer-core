@@ -274,6 +274,7 @@ async function runSignedIisNativeBridge({ memberRecords, plan, mediaStage, pwsh,
   assert.equal(process.platform, "win32");
   assert.equal(process.arch, "x64");
   signal.throwIfAborted();
+  ({ checkpoint, owned } = require("./signed-iis-acceptance-driver.cjs").connectSignedIisAcceptance({ checkpoint, owned }));
   for (const method of ["prepareBaseline", "startBaseline", "prepareRecovery", "recover", "cleanup"]) {
     assert.equal(typeof owned[method], "function", "Original owned IIS recovery driver required");
   }
@@ -364,7 +365,7 @@ async function runSignedIisNativeBridge({ memberRecords, plan, mediaStage, pwsh,
     await recovered.checkpointAfter(lastAfter.count);
     verifyIisSnapshotContinuity(joined, firstBefore, lastBefore, firstAfter, lastAfter);
     observed = joined;
-    result = { ...joined, scope: "signed-iis-protected-native-bridge-v1", qualificationStatus: "not-qualified",
+    result = { ...joined, recovery: joined, scope: "signed-iis-protected-native-bridge-v1", qualificationStatus: "not-qualified",
       cleanupVerified: false,
       collector: { before: { observationRunId: baselineRun, first: firstBefore, last: lastBefore },
         after: { observationRunId: recoveredRun, first: firstAfter, last: lastAfter } },
