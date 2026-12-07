@@ -65,6 +65,8 @@ function readIisContinuationPermit({ admission, approvalPublicKey, approvalSpkiS
     trust.retentionSpkiSha256, trust.priorStoreCutSignerSpkiSha256].includes(approvalSpkiSha256),
   "Continuation approval must remain independent of native roles");
   const originalCa = readOriginalIisCaRole({ memberRecords, sourceReview, trust, auditManifest: caAuditManifest }, now);
+  assert.notEqual(originalCa.source.cutSignerSpkiSha256, approvalSpkiSha256,
+    "Continuation approval must remain independent of the CA cut signer");
   const caRole = Object.freeze({ ...originalCa, sourceReview, trust, auditManifest: Buffer.from(caAuditManifest) });
   const nativeRole = json(nativeRoleBytes, 65536);
   assert.equal(nativeRole.scope, "signed-iis-native-member-role-v1");

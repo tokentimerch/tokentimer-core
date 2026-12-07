@@ -216,6 +216,12 @@ test("continuation binds independently signed configuration and CA roles to the 
   const duplicate = encode({ ...config, plan: { ...config.plan, controlTls: config.plan.tls } });
   assert.throws(() => readIisContinuationPermit({ ...input, configBytes: duplicate,
     admission: signed({ ...permit, configSha256: hash(duplicate) }) }), /independent control binding/);
+  const shared = caFixture({ editSource: { cutSignerSpkiSha256: approvalSpkiSha256 } }).options;
+  readOriginalIisCaRole(shared, now);
+  const sharedReview = encode(shared.sourceReview), sharedTrust = encode(shared.trust);
+  assert.throws(() => readIisContinuationPermit({ ...input, caSourceReviewBytes: sharedReview, caTrustBytes: sharedTrust,
+    admission: signed({ ...permit, caSourceReviewSha256: hash(sharedReview), caTrustSha256: hash(sharedTrust) }) }),
+  /independent of the CA cut signer/);
   await assert.rejects(runSignedIisContinuation({ ...input, signal: AbortSignal.abort() }));
 });
 
