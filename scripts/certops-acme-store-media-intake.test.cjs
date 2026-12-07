@@ -696,8 +696,7 @@ test("protected ACME member preflight rejects self-signed reviewer roles without
   assert.throws(() => preflightProtectedAcmeMember({ ...input, signal: abort.signal }), /withdrawn lease/);
 });
 
-test("the ACME interruption arms the original Security reader before startup and withdraws the live action",
-  { skip: "native termination contract unavailable" }, async t => {
+test("the ACME interruption arms the original Security reader before startup and withdraws the live action", async t => {
   if (process.platform !== "win32" || process.arch !== "x64") {
     assert.throws(() => createAcmeOriginalInterruption({}), /Original disposable Windows member required/);
     return;
@@ -827,11 +826,13 @@ test("the ACME interruption arms the original Security reader before startup and
         service: { hostLifetime: host, workerLifetime: worker } };
     },
     async readRefusal() {
-      delayedSecurity.abort(withdrawn);
-      readStarted.resolve();
-      await delayed.promise;
-      readFinished = true;
-      throw withdrawn;
+      return { transport: {}, async readHeldCheckpoint(signal) {
+        delayedSecurity.abort(withdrawn);
+        assert.equal(signal.reason, withdrawn);
+        readStarted.resolve();
+        await delayed.promise;
+        readFinished = true;
+      } };
     },
   });
   await readStarted.promise;
