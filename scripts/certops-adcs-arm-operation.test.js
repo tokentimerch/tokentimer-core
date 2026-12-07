@@ -30,7 +30,11 @@ function az {
 function Start-Sleep {
  param($Seconds)
  $global:certopsSleepSeconds += $Seconds
- if($env:CERTOPS_ARM_MODE -eq 'poll-sleep-late'){[Threading.Thread]::Sleep(2200)}
+ if($env:CERTOPS_ARM_MODE -eq 'poll-sleep-late'){
+  $waitMs=[int][Math]::Ceiling(($global:certopsObservationDeadline-[DateTimeOffset]::UtcNow).TotalMilliseconds)+750
+  if($waitMs -lt 750){$waitMs=750}
+  [Threading.Thread]::Sleep($waitMs)
+ }
 }
 function Invoke-WebRequest {
  param($Uri,$Method,$Headers,$Body,$TimeoutSec,$MaximumRedirection,$ErrorAction,[switch]$UseBasicParsing)
@@ -39,7 +43,10 @@ function Invoke-WebRequest {
  $global:certopsRequests.Add($Method)
  if($Method -eq 'POST'){
    $global:certopsPosts++
-   if($env:CERTOPS_ARM_MODE -eq 'post-late'){[Threading.Thread]::Sleep(2200)}
+   if($env:CERTOPS_ARM_MODE -eq 'post-late'){
+     if($TimeoutSec -lt 1 -or $TimeoutSec -ge 60){throw 'Submission request timeout was not clipped'}
+     [Threading.Thread]::Sleep(($TimeoutSec + 1) * 1000)
+   }
    if($env:CERTOPS_ARM_MODE -eq 'submission-401'){throw [QualificationHttpFailure]::new(401)}
    if($env:CERTOPS_ARM_MODE -eq 'submission-500'){throw [QualificationHttpFailure]::new(500)}
    if($env:CERTOPS_ARM_MODE -eq 'submission-timeout'){throw 'fixture-private-value'}
@@ -65,8 +72,8 @@ function Invoke-WebRequest {
  }
  $global:certopsPolls++
  if($env:CERTOPS_ARM_MODE -eq 'poll-late'){
-   if($TimeoutSec -gt 2 -or $TimeoutSec -lt 1){throw 'Polling request timeout was not clipped'}
-   [Threading.Thread]::Sleep(2200)
+   if($TimeoutSec -lt 1 -or $TimeoutSec -ge 60){throw 'Polling request timeout was not clipped'}
+   [Threading.Thread]::Sleep(($TimeoutSec + 1) * 1000)
    return [pscustomobject]@{StatusCode=200;Headers=@{};Content='{"value":[{"message":"CERTOPS_STAGE=probe-passed"}]}'}
  }
  if($env:CERTOPS_ARM_MODE -eq 'poll-retry-deadline'){
@@ -104,11 +111,21 @@ try {
      $params.RefreshAuthentication={$global:certopsEpoch++;[Threading.Thread]::Sleep(1100)}
    }
    if($env:CERTOPS_ARM_MODE -in 'poll-late','poll-retry-deadline','poll-auth-late','poll-sleep-late','post-late'){
-     $observationSeconds=if($env:CERTOPS_ARM_MODE -eq 'poll-retry-deadline'){12}else{2}
-     $params.ObservationDeadline=[DateTimeOffset]::UtcNow.AddSeconds($observationSeconds)
+     # Guest preparation runs before the first POST. The window has to survive
+     # that work; the lateness belongs to the request the mode is exercising.
+     $observationSeconds=if($env:CERTOPS_ARM_MODE -eq 'poll-retry-deadline'){12}else{20}
+     $global:certopsObservationDeadline=[DateTimeOffset]::UtcNow.AddSeconds($observationSeconds)
+     $params.ObservationDeadline=$global:certopsObservationDeadline
      $params.PollSeconds=1
      if($env:CERTOPS_ARM_MODE -eq 'poll-auth-late'){
-       $params.RefreshAuthentication={$global:certopsEpoch++;if($global:certopsEpoch -eq 2){[Threading.Thread]::Sleep(2200)}}
+       $params.RefreshAuthentication={
+         $global:certopsEpoch++
+         if($global:certopsEpoch -eq 2){
+           $waitMs=[int][Math]::Ceiling(($global:certopsObservationDeadline-[DateTimeOffset]::UtcNow).TotalMilliseconds)+750
+           if($waitMs -lt 750){$waitMs=750}
+           [Threading.Thread]::Sleep($waitMs)
+         }
+       }
      }
    }
    $result=Invoke-CertOpsVmRunCommand @params
@@ -140,6 +157,8 @@ if($env:CERTOPS_ARM_MODE -in 'success','auth-retry','submission-busy','acme-busy
  if($env:CERTOPS_ARM_MODE -eq 'foreign' -and $global:certopsRequests.Count -ne 1){throw 'Credential sent to foreign poll host'}
  if($env:CERTOPS_ARM_MODE -in 'poll-late','poll-retry-deadline' -and $global:certopsPolls -ne 1){throw 'Polling was retried beyond its deadline'}
  if($env:CERTOPS_ARM_MODE -in 'poll-auth-late','poll-sleep-late','post-late' -and $global:certopsPolls -ne 0){throw 'Polling started after its deadline'}
+ if($env:CERTOPS_ARM_MODE -eq 'poll-auth-late' -and $global:certopsEpoch -lt 2){throw 'Poll authentication was not reached before the observation deadline'}
+ if($env:CERTOPS_ARM_MODE -eq 'poll-sleep-late' -and $global:certopsSleepSeconds -le 0){throw 'Polling sleep was not reached before the observation deadline'}
 }
 Write-Output 'ARM_BOUNDARY_PROBE_PASSED'
 `);

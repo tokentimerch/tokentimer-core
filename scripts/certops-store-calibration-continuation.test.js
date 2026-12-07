@@ -460,11 +460,42 @@ with zipfile.ZipFile(work / "source.zip", "w") as archive:
 test("controller prepares missing evidence parent and refuses an existing attempt", () => {
   const bash = platformBash();
   const role = source("store-calibration-controller-role.sh");
-  const setup = role.slice(role.indexOf('evidence="$role/evidence"'), role.indexOf("# The DB role file"));
+  let setup = role.slice(role.indexOf('evidence="$role/evidence"'), role.indexOf("# The DB role file"));
   const createAttempt = role.match(/^mkdir -m 700 -- "\$mount"$/m)[0];
-  // Git Bash cannot apply Linux modes to an NTFS fixture.
+  // Git Bash cannot apply Linux modes to an NTFS fixture. An external awk | sort
+  // pipeline can also block until spawnSync times out, and status null is not
+  // the directory-mode refusal.
   const mkdir = process.platform === "win32"
     ? 'mkdir() { [[ "$1" == -m && "$2" == 700 && "$3" == -- ]] && command mkdir -- "$4"; }' : "";
+  const windowsEnvNames = process.platform === "win32" ? [
+    "fixture_sorted_env_names() {",
+    "  local line name i j tmp",
+    "  local -a names=()",
+    "  while IFS= read -r line || [[ -n \"$line\" ]]; do",
+    "    [[ \"$line\" == *=* ]] || return 1",
+    "    name=\"${line%%=*}\"",
+    "    [[ \"$name\" =~ ^DB_(HOST|PORT|NAME|USER|PASSWORD)$ ]] || return 1",
+    "    names+=(\"$name\")",
+    "  done < \"$1\"",
+    "  for ((i = 1; i < ${#names[@]}; i++)); do",
+    "    tmp=\"${names[i]}\"",
+    "    j=$i",
+    "    while (( j > 0 )) && [[ \"${names[j-1]}\" > \"$tmp\" ]]; do",
+    "      names[j]=\"${names[j-1]}\"",
+    "      j=$((j - 1))",
+    "    done",
+    "    names[j]=\"$tmp\"",
+    "  done",
+    "  ((${#names[@]})) || return 1",
+    "  printf '%s\\n' \"${names[@]}\"",
+    "}",
+  ].join("\n") : "";
+  if (process.platform === "win32") {
+    const replaced = setup.replace(/^env_names="\$\(awk .* \| sort\)"$/m, () =>
+      'env_names="$(fixture_sorted_env_names "$role/issuance-db.env")"');
+    assert.notEqual(replaced, setup);
+    setup = replaced;
+  }
   // Use the stock creation logic with synthetic ownership for the local user.
   const script = `set -euo pipefail
 role="$(pwd -P)"
@@ -472,23 +503,38 @@ manifest=fixture
 stat() { printf '%s\\n' "$FIXTURE_MODE_OWNER"; }
 realpath() { (cd -- "$3" && pwd -P); }
 ${mkdir}
+${windowsEnvNames}
 ${setup}
 ${createAttempt}
 `;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "store-evidence-parent-"));
   try {
     fs.writeFileSync(path.join(dir, "issuance-db.env"), "DB_HOST=a\nDB_NAME=b\nDB_PASSWORD=c\nDB_PORT=d\nDB_USER=e\n");
-    const run = (modeOwner) => spawnSync(bash, ["-s"], {
-      cwd: dir, input: script, encoding: "utf8", timeout: 10000, env: { ...process.env, FIXTURE_MODE_OWNER: modeOwner },
-    });
-    assert.equal(run("755:0").status, 1);
+    const run = (modeOwner) => {
+      const env = { ...process.env, FIXTURE_MODE_OWNER: modeOwner };
+      delete env.BASH_ENV;
+      delete env.ENV;
+      const started = process.hrtime.bigint();
+      const result = spawnSync(bash, ["--noprofile", "--norc", "-s"], {
+        cwd: dir, input: script, encoding: "utf8", timeout: 10000, env,
+      });
+      result.durationMs = Number(process.hrtime.bigint() - started) / 1e6;
+      return result;
+    };
+    const assertObservedStatus = (result, expected) => {
+      const detail = `status=${String(result.status)} error.code=${result.error?.code ?? ""} signal=${result.signal ?? ""} durationMs=${result.durationMs.toFixed(1)} stderr=${result.stderr ?? ""}`;
+      assert.equal(result.error ?? null, null, detail);
+      assert.equal(result.signal ?? null, null, detail);
+      assert.equal(result.status, expected, detail);
+    };
+    assertObservedStatus(run("755:0"), 1);
     assert.equal(fs.existsSync(path.join(dir, "evidence")), false);
     const first = run("700:0");
-    assert.equal(first.status, 0, first.stderr);
+    assertObservedStatus(first, 0);
     if (process.platform !== "win32") assert.equal(fs.statSync(path.join(dir, "evidence")).mode & 0o777, 0o700);
     const attempt = path.join(dir, "evidence", "fixture");
     fs.writeFileSync(path.join(attempt, "kept"), "original");
-    assert.equal(run("700:0").status, 1);
+    assertObservedStatus(run("700:0"), 1);
     assert.equal(fs.readFileSync(path.join(attempt, "kept"), "utf8"), "original");
   } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); }
 });
