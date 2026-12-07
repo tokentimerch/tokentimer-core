@@ -9,6 +9,7 @@ const { readOriginalIisCaRole } = require("./signed-iis-ca-observation.cjs");
 const { measureRegularFile } = require("../../../scripts/certops-adcs-store-media-preflight");
 const { bindInstalledReadbackToIntake, expectedObservedIisInstallation, validateReadbackEndpoints } =
   require("../../../scripts/signed-iis-installed-lifetime.cjs");
+const { runSignedIisNativeBridge } = require("./run-signed-iis-native-bridge.cjs");
 
 const SHA = /^[a-f0-9]{64}$/;
 const ROLE_ROOT = "C:\\ProgramData\\TokenTimer\\CertOpsSignedIis\\continuation";
@@ -96,15 +97,44 @@ function loadIisContinuationFiles() {
   });
 }
 
+// Verifies the caller-supplied native pieces. These cannot be provisioned from
+// files alone: the member runtime brings its own CNG/ETW/security readers,
+// phase custody, checkpoint signer, CA cut signer, and owned recovery driver,
+// and the native bridge enforces their pins and lifetimes.
+function assertContinuationNativeInputs({ checkpoint, owned }) {
+  assert.ok(checkpoint && typeof checkpoint === "object", "Original IIS checkpoint driver required");
+  assert.equal(typeof checkpoint.openPhaseReaders, "function", "Original IIS phase reader opener required");
+  assert.equal(typeof checkpoint.signCheckpoint, "function", "Original IIS checkpoint signer required");
+  assert.equal(typeof checkpoint.reviewerPublicKey, "string", "Original IIS collector reviewer key required");
+  assert.ok(checkpoint.caCutSigner && typeof checkpoint.caCutSigner === "object" &&
+    typeof checkpoint.caCutSigner.publicKey === "string" && typeof checkpoint.caCutSigner.signCut === "function",
+  "Original IIS CA cut signer required");
+  assert.ok(owned && typeof owned === "object", "Original owned IIS recovery driver required");
+  for (const method of ["prepareBaseline", "startBaseline", "prepareRecovery", "recover", "cleanup"]) {
+    assert.equal(typeof owned[method], "function", "Original owned IIS recovery driver method " + method + " required");
+  }
+}
+
 async function runSignedIisContinuation(inputs) {
   assert.ok(process.platform === "win32" && process.arch === "x64" &&
     process.env.CERTOPS_ADCS_DISPOSABLE_LAB === "1", "Original protected disposable Windows member required");
   assert.ok(inputs.signal instanceof AbortSignal);
   inputs.signal.throwIfAborted();
   const files = loadIisContinuationFiles();
-  readIisContinuationPermit({ ...files, approvalPublicKey: inputs.approvalPublicKey,
-    approvalSpkiSha256: inputs.approvalSpkiSha256, now: Date.now() });
-  throw new Error("Original IIS phase-native readers, custody and owned recovery driver are not provisioned");
+  const { admitted, config, caRole, expiresAt, nativeRole } = readIisContinuationPermit({ ...files,
+    approvalPublicKey: inputs.approvalPublicKey, approvalSpkiSha256: inputs.approvalSpkiSha256, now: Date.now() });
+  assertContinuationNativeInputs(inputs);
+  const native = await runSignedIisNativeBridge({ memberRecords: files.memberRecords,
+    plan: config.plan, mediaStage: config.mediaStage, pwsh: config.pwsh,
+    signal: inputs.signal, caRole, checkpoint: inputs.checkpoint, owned: inputs.owned,
+    approvalSpkiSha256: inputs.approvalSpkiSha256 });
+  assert.equal(native.scope, "signed-iis-protected-native-bridge-v1");
+  assert.ok(native.qualificationStatus === "qualified" || native.qualificationStatus === "not-qualified",
+    "IIS continuation can only propagate the observation verdict");
+  return Object.freeze({ scope: "signed-iis-protected-continuation-v1",
+    qualificationStatus: native.qualificationStatus,
+    admittedMemberIntakeSha256: admitted.memberIntakeSha256,
+    nativeRoleScope: nativeRole.scope, expiresAt, nativeBridge: native });
 }
 
 module.exports = { readIisContinuationFiles, readIisContinuationPermit, runSignedIisContinuation };

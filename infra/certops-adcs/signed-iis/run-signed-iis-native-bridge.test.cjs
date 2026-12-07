@@ -7,7 +7,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { validateIisCaCut, validateIisCaEndpoint } = require("./signed-iis-ca-bridge.cjs");
 const { buildSignedIisCollectorSelection, verifyIisSnapshotContinuity, verifyIisPhaseResources, runSignedIisNativeBridge,
-  releaseIisPhase } =
+  releaseIisPhase, iisNativeQualificationStatus } =
   require("./run-signed-iis-native-bridge.cjs");
 
 const digest = n => n.repeat(64);
@@ -121,6 +121,46 @@ test("phase cleanup retains both failures and always releases native resources",
     error instanceof AggregateError && error.errors[0] === collectorError && error.errors[1] === nativeError);
   assert.deepEqual(calls, ["collector", "native"]);
   await assert.rejects(releaseIisPhase({ async close() {} }, phase), error => error === nativeError);
+});
+
+function qualifiedSnapshots() {
+  const binding = (selector, thumb) => ({ countAtPort: 1, siteBindingCount: 1, selector, sslFlags: 1,
+    store: "My", iisThumbprint: thumb, httpSysThumbprint: thumb });
+  const tls = (fingerprint, name, applicationSha256 = digest("9")) => ({ peerFingerprintSha256: fingerprint,
+    ownedIisContent: true, applicationSha256, verifiedServername: name });
+  const consented = "certops-adcs-aaaaaaaaaa-rsa2048.example.test";
+  const witness = "certops-adcs-bbbbbbbbbb-rsa2048.example.test";
+  const snap = (fingerprint, thumb) => ({ scope: "windows-iis-admitted-media-readback-v1", hostPid: 31, workerPid: 32,
+    hostFileTime: "0000000000000010", workerFileTime: "0000000000000011", packageSha256: digest("a"),
+    binding: binding("*:41443:" + consented, thumb), tls: tls(fingerprint, consented),
+    control: { binding: binding("*:42443:" + witness, "B".repeat(40)), tls: tls(digest("2"), witness, digest("8")) } });
+  const before = snap(digest("1"), "A".repeat(40));
+  const after = snap(digest("3"), "C".repeat(40));
+  after.control = structuredClone(before.control);
+  return { scope: "signed-iis-recovery-snapshots-v1", before, after };
+}
+
+test("qualification status is the observation verdict and a failure stays not-qualified", () => {
+  const joined = qualifiedSnapshots();
+  assert.equal(iisNativeQualificationStatus(joined, true), "qualified");
+  assert.equal(iisNativeQualificationStatus(joined, false), "not-qualified");
+  assert.equal(iisNativeQualificationStatus(joined, undefined), "not-qualified");
+  const missing = qualifiedSnapshots();
+  delete missing.after.tls;
+  assert.equal(iisNativeQualificationStatus(missing, true), "not-qualified");
+  const unserved = qualifiedSnapshots();
+  unserved.after.tls = { ...unserved.after.tls, ownedIisContent: false };
+  assert.equal(iisNativeQualificationStatus(unserved, true), "not-qualified");
+  const sameLeaf = qualifiedSnapshots();
+  sameLeaf.after.tls = { ...sameLeaf.before.tls };
+  sameLeaf.after.binding = structuredClone(sameLeaf.before.binding);
+  assert.equal(iisNativeQualificationStatus(sameLeaf, true), "not-qualified");
+  const movedWitness = qualifiedSnapshots();
+  movedWitness.after.control = { ...movedWitness.after.control, binding: { ...movedWitness.after.control.binding, selector: "*:42444:other.example.test" } };
+  assert.equal(iisNativeQualificationStatus(movedWitness, true), "not-qualified");
+  const unsigned = qualifiedSnapshots();
+  unsigned.after.packageSha256 = digest("f");
+  assert.equal(iisNativeQualificationStatus(unsigned, true), "not-qualified");
 });
 
 test("the protected entry refuses an aborted lease without invoking any owner action", async () => {

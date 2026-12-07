@@ -44,7 +44,8 @@ function Send-IisCaBridge([string]$Action, [string]$LifetimeId, $Request) {
 }
 
 function Start-SignedIisCaObservation {
-    param([Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$LifetimeId)
+    param([Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$LifetimeId,
+        [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ApprovalSpkiSha256)
     $ErrorActionPreference = 'Stop'
     if ($script:Observation -or ![Environment]::Is64BitProcess) { throw 'Original IIS CA observation cannot start' }
     $descriptor = Get-Item -LiteralPath (Join-Path $script:RoleRoot 'bridge-role.json') -Force
@@ -53,6 +54,17 @@ function Start-SignedIisCaObservation {
     $role = [IO.File]::ReadAllText($descriptor.FullName) | ConvertFrom-Json
     if ($role.scope -cne 'signed-iis-ca-bridge-role-v1' -or $role.lifetimeId -cne $LifetimeId) {
         throw 'Original IIS CA bridge role differs'
+    }
+    $anchorPath = 'C:\ProgramData\TokenTimer\CertOpsSignedIis\ca-trust\ca-trust.json'
+    $anchor = Get-Item -LiteralPath $anchorPath -Force
+    if ($anchor -isnot [IO.FileInfo] -or $anchor.FullName -cne $anchorPath -or $anchor.Length -lt 1 -or $anchor.Length -gt 65536 -or
+        ($anchor.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $anchor.LinkType) {
+        throw 'Independent IIS CA trust anchor required before observation'
+    }
+    $anchorDir = Get-Item -LiteralPath 'C:\ProgramData\TokenTimer\CertOpsSignedIis\ca-trust' -Force
+    if ($anchorDir.FullName -cne 'C:\ProgramData\TokenTimer\CertOpsSignedIis\ca-trust' -or
+        ($anchorDir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Independent IIS CA trust directory required before observation'
     }
     $identity = Open-SignedIisCaEndpointIdentity $role.endpoint
     $script:Observation = @{ Identity=$identity; LifetimeId=$LifetimeId; Process=$null; RuntimeFile=$null }
@@ -69,7 +81,7 @@ function Start-SignedIisCaObservation {
         } finally { $runtimeSha.Dispose() }
         $info = New-Object Diagnostics.ProcessStartInfo
         $info.FileName = $node
-        $info.Arguments = '"' + $program + '"'
+        $info.Arguments = '"' + $program + '" "' + $ApprovalSpkiSha256 + '"'
         $info.UseShellExecute = $false
         $info.CreateNoWindow = $true
         $info.RedirectStandardInput = $true

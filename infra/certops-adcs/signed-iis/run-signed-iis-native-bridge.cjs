@@ -221,9 +221,56 @@ async function releaseIisPhase(running, native) {
   if (failures.length) throw failures[0];
 }
 
+const READBACK_SCOPE = "windows-iis-admitted-media-readback-v1";
+const THUMB = /^[A-Fa-f0-9]{40}$/;
+
+function servedBinding(snapshot, binding, tls) {
+  assert.equal(snapshot.scope, READBACK_SCOPE);
+  assert.ok(Number.isInteger(snapshot.hostPid) && snapshot.hostPid > 0 && Number.isInteger(snapshot.workerPid) && snapshot.workerPid > 0);
+  assert.match(snapshot.packageSha256, SHA);
+  assert.equal(binding.countAtPort, 1);
+  assert.equal(binding.siteBindingCount, 1);
+  assert.equal(binding.sslFlags, 1);
+  assert.equal(binding.store, "My");
+  assert.match(binding.selector, /^\*:\d+:\S+$/);
+  assert.match(binding.iisThumbprint, THUMB);
+  assert.equal(binding.iisThumbprint.toLowerCase(), binding.httpSysThumbprint.toLowerCase());
+  assert.equal(tls.ownedIisContent, true);
+  assert.match(tls.peerFingerprintSha256, SHA);
+  assert.match(tls.applicationSha256, SHA);
+  assert.equal(typeof tls.verifiedServername, "string");
+  assert.ok(tls.verifiedServername.length > 0 && binding.selector.endsWith(":" + tls.verifiedServername));
+}
+
+// Qualified only when the required observations all hold. A missing or failed
+// observation stays not-qualified; continuity alone is not a pass.
+function iisNativeQualificationStatus(joined, cleanupVerified) {
+  try {
+    if (cleanupVerified !== true) return "not-qualified";
+    assert.equal(joined?.scope, "signed-iis-recovery-snapshots-v1");
+    const { before, after } = joined;
+    servedBinding(before, before.binding, before.tls);
+    servedBinding(after, after.binding, after.tls);
+    assert.equal(before.packageSha256, after.packageSha256, "signed install");
+    assert.equal(before.tls.applicationSha256, after.tls.applicationSha256, "application response");
+    assert.equal(before.binding.selector, after.binding.selector, "consented SNI");
+    assert.equal(before.tls.verifiedServername, after.tls.verifiedServername);
+    assert.notEqual(before.binding.iisThumbprint.toLowerCase(), after.binding.iisThumbprint.toLowerCase(), "consented SNI");
+    assert.notEqual(before.tls.peerFingerprintSha256, after.tls.peerFingerprintSha256, "served certificate");
+    assert.deepEqual(after.control, before.control, "witness binding");
+    servedBinding(before, before.control.binding, before.control.tls);
+    assert.notEqual(before.control.binding.selector, before.binding.selector, "witness binding");
+    assert.notEqual(before.control.tls.peerFingerprintSha256, before.tls.peerFingerprintSha256, "witness binding");
+    return "qualified";
+  } catch {
+    return "not-qualified";
+  }
+}
+
 // Only the approved owner performs installation, SCM and enrollment mutations.
 // The collector has one SCM client per run; never restart on the same pipe/run ID.
-async function runSignedIisNativeBridge({ memberRecords, plan, mediaStage, pwsh, signal, caRole, checkpoint, owned }) {
+async function runSignedIisNativeBridge({ memberRecords, plan, mediaStage, pwsh, signal, caRole, checkpoint, owned,
+  approvalSpkiSha256 }) {
   assert.equal(process.platform, "win32");
   assert.equal(process.arch, "x64");
   signal.throwIfAborted();
@@ -255,9 +302,9 @@ async function runSignedIisNativeBridge({ memberRecords, plan, mediaStage, pwsh,
     candidateSha: intake.prepareWorkflowCommit, expiresAt: admitted.expiresAt }, pwsh, publisher: observerCollector.publisherLeafSha256,
     files: [{ path: executable, sha256: admitted.observerCollectorPeSha256, limit: 8 << 20 },
       item(".tgz", 128 << 20), item(".inventory.json.p7", 8 << 20), item(".cdx.json", 16 << 20)], signal: lease });
-  let ca, collector, previousCustody, ownerEntered = false, failure, result;
+  let ca, collector, previousCustody, ownerEntered = false, failure, result, observed;
   try {
-    ca = await openSignedIisCaBridge({ ...caRole, memberRecords, pwsh, signal: media.signal });
+    ca = await openSignedIisCaBridge({ ...caRole, memberRecords, pwsh, signal: media.signal, approvalSpkiSha256 });
     const live = ca.signal;
     assert.equal(spki(checkpoint.reviewerPublicKey), caRole.trust.collectorReviewerSpkiSha256);
     ca.assertCutKey(checkpoint.caCutSigner.publicKey);
@@ -316,7 +363,9 @@ async function runSignedIisNativeBridge({ memberRecords, plan, mediaStage, pwsh,
     const lastAfter = await recovered.checkpointAfter(recovered.count);
     await recovered.checkpointAfter(lastAfter.count);
     verifyIisSnapshotContinuity(joined, firstBefore, lastBefore, firstAfter, lastAfter);
+    observed = joined;
     result = { ...joined, scope: "signed-iis-protected-native-bridge-v1", qualificationStatus: "not-qualified",
+      cleanupVerified: false,
       collector: { before: { observationRunId: baselineRun, first: firstBefore, last: lastBefore },
         after: { observationRunId: recoveredRun, first: firstAfter, last: lastAfter } },
       ca: { lifetimeId: ca.ready.lifetimeId, baselineSha256: ca.ready.baselineSha256 } };
@@ -329,8 +378,9 @@ async function runSignedIisNativeBridge({ memberRecords, plan, mediaStage, pwsh,
   }
   if (errors.length > 1) throw new AggregateError(errors, "Protected IIS bridge and/or cleanup failed");
   if (errors.length) throw errors[0];
-  return result;
+  const qualificationStatus = iisNativeQualificationStatus(observed, true);
+  return { ...result, cleanupVerified: true, qualificationStatus };
 }
 
 module.exports = { runSignedIisNativeBridge, buildSignedIisCollectorSelection, verifyIisSnapshotContinuity, verifyIisPhaseResources,
-  releaseIisPhase };
+  releaseIisPhase, iisNativeQualificationStatus };

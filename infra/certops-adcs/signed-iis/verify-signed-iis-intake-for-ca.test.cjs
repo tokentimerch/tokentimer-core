@@ -361,9 +361,23 @@ test("role preparation copies inputs and detects changes through separate digest
   const { prepareSignedIisRoleProvisioning } = require("./prepare-signed-iis-role-provisioning.cjs");
   const { provision } = roleFixture();
   const result = prepareSignedIisRoleProvisioning(provision);
-  for (const [files, digests] of [[result.caFiles, result.caDigests], [result.memberFiles, result.memberDigests]]) {
+  for (const [files, digests] of [[result.caFiles, result.caDigests], [result.memberFiles, result.memberDigests],
+    [result.caAnchorFiles, result.caAnchorDigests]]) {
     for (const [name, bytes] of Object.entries(files)) assert.equal(hash(bytes), digests[name]);
   }
+  // The anchor is the signed continuation admission bound to the trust bytes.
+  // It is not a schema wrap of the member trust file.
+  const anchor = JSON.parse(result.caAnchorFiles["ca-trust.json"]);
+  const memberTrust = JSON.parse(provision.caTrustBytes);
+  assert.equal(anchor.schema, "signed-iis-ca-trust-anchor-v1");
+  assert.equal(anchor.approvalPublicKey, provision.approvalPublicKey);
+  assert.deepEqual(anchor.admission, { receiptBase64: provision.admission.receiptBase64,
+    signatureBase64: provision.admission.signatureBase64 });
+  assert.equal(anchor.caTrustSha256, hash(provision.caTrustBytes));
+  assert.deepEqual(JSON.parse(Buffer.from(anchor.caTrustBase64, "base64")), memberTrust);
+  assert.equal(Object.hasOwn(anchor, "sourceReviewerPublicKey"), false);
+  assert.notEqual(result.caAnchorDigests["ca-trust.json"], result.memberDigests["ca-trust.json"],
+    "The anchor must differ from the member trust file so a co-located copy cannot forge independence");
   const caInventory = Buffer.from(result.caFiles["admitted-inventory.json"]);
   const memberInventory = Buffer.from(result.memberFiles["admitted-inventory.json"]);
   provision.inventoryRecord.bytes.fill(0);
@@ -420,7 +434,7 @@ test("role preparation accepts only a bounded admitted inventory", () => {
     /Exact admitted IIS inventory/);
 });
 
-test("the CA entry blocks before any role read or observation callback without independent trust", async () => {
+test("the CA entry blocks before any role read or observation callback without the independent trust anchor", async () => {
   const filename = require.resolve("./run-signed-iis-ca-bridge.cjs");
   const actual = createRequire(filename);
   let reads = 0, observations = 0;
@@ -434,11 +448,98 @@ test("the CA entry blocks before any role read or observation callback without i
     }
     return actual(name);
   };
-  const run = compileFunction(readFileSync(filename, "utf8") + "\nreturn run;",
-    ["require", "module", "exports", "process"], { filename })(read, module, module.exports, { platform: "win32", argv: ["node", filename] });
-  await assert.rejects(run(), /Independent IIS CA trust source is not provisioned/);
+  const run = argv => compileFunction(readFileSync(filename, "utf8") + "\nreturn run;",
+    ["require", "module", "exports", "process"], { filename })(read, module, module.exports, { platform: "win32", argv });
+  await assert.rejects(run(["node", filename]), /IIS continuation approval pin required/);
   assert.equal(reads, 0);
   assert.equal(observations, 0);
+  // A supplied pin still stops before any role read when the anchor directory is absent.
+  await assert.rejects(run(["node", filename, "a".repeat(64)]), { code: "ENOENT" });
+  assert.equal(reads, 0);
+  assert.equal(observations, 0);
+});
+
+test("the independent CA trust anchor is the continuation admission and is delivered outside the CA role", t => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), "tt-iis-ca-trust-anchor-"));
+  t.after(() => {
+    fs.rmSync(root, { recursive: true });
+    assert.equal(fs.existsSync(root), false);
+  });
+  const real = fs.realpathSync(root);
+  const trustDir = path.join(real, "ca-trust");
+  const caDir = path.join(real, "ca");
+  const memberDir = path.join(real, "continuation");
+  const { prepareSignedIisRoleProvisioning, deliverSignedIisPreparedRoles } = require("./prepare-signed-iis-role-provisioning.cjs");
+  const { provision } = roleFixture();
+  const prepared = prepareSignedIisRoleProvisioning(provision);
+  const placed = deliverSignedIisPreparedRoles(prepared, { member: memberDir, ca: caDir, trust: trustDir });
+  assert.equal(placed.trust.toLowerCase(), trustDir.toLowerCase());
+  assert.ok(fs.existsSync(path.join(trustDir, "ca-trust.json")));
+  assert.equal(fs.existsSync(path.join(caDir, "ca-trust.json")), false);
+  function loader(trustTarget, caTarget) {
+    const filename = require.resolve("./run-signed-iis-ca-bridge.cjs");
+    const source = readFileSync(filename, "utf8")
+      .replace(/^const TRUST_ROOT = .+;$/m, "const TRUST_ROOT = " + JSON.stringify(trustTarget) + ";")
+      .replace(/^const ROOT = .+;$/m, "const ROOT = " + JSON.stringify(caTarget) + ";");
+    const module = { exports: {} };
+    return compileFunction(source + "\nreturn loadIndependentCaTrust;", ["require", "module", "exports"], { filename })
+      (createRequire(filename), module, module.exports);
+  }
+  const memberPin = provision.approvalSpkiSha256;
+  const load = pin => loader(trustDir, caDir)(pin);
+  const loaded = load(memberPin);
+  assert.throws(() => load(), /IIS continuation approval pin required/);
+  assert.throws(() => load("b".repeat(64)), /IIS approval key differs from its trusted pin/);
+  assert.deepEqual(loaded, JSON.parse(provision.caTrustBytes));
+  assert.throws(() => loader(caDir, caDir)(memberPin),
+    /Independent IIS CA trust directory must differ from the CA role directory/);
+  assert.throws(() => deliverSignedIisPreparedRoles(prepared, { member: memberDir, ca: caDir, trust: caDir }),
+    /outside the CA role directory/);
+  assert.throws(() => deliverSignedIisPreparedRoles(prepared, { member: memberDir, ca: caDir, trust: path.join(caDir, "nested-trust") }),
+    /outside the CA role directory/);
+  const anchorFile = path.join(trustDir, "ca-trust.json");
+  const anchor = JSON.parse(fs.readFileSync(anchorFile, "utf8"));
+  const write = value => fs.writeFileSync(anchorFile, JSON.stringify(value));
+  write({ ...anchor, schema: "other" });
+  assert.throws(() => load(memberPin), /scope differs/);
+  write(anchor);
+  const planted = path.join(caDir, "bridge-role.json");
+  const originalRole = fs.readFileSync(planted);
+  fs.writeFileSync(planted, Buffer.concat([originalRole, Buffer.from(loaded.sourceReviewerSpkiSha256)]));
+  assert.throws(() => load(memberPin), /cannot supply the IIS trust pins/);
+  fs.writeFileSync(planted, originalRole);
+  const nested = path.join(caDir, "source");
+  fs.mkdirSync(nested);
+  fs.writeFileSync(path.join(nested, "note.json"), loaded.sourceReviewerSpkiSha256);
+  assert.throws(() => load(memberPin), /cannot supply the IIS trust pins/);
+  fs.rmSync(nested, { recursive: true });
+  const trust = JSON.parse(Buffer.from(anchor.caTrustBase64, "base64"));
+  trust.retentionSpkiSha256 = hash("substituted retention pin");
+  const substituted = Buffer.from(JSON.stringify(trust));
+  write({ ...anchor, caTrustSha256: hash(substituted), caTrustBase64: substituted.toString("base64") });
+  assert.throws(() => load(memberPin), /differs from the continuation admission|Untrusted Store review/);
+  write({ ...anchor, admission: { ...anchor.admission, signatureBase64: Buffer.alloc(64, 3).toString("base64") } });
+  assert.throws(() => load(memberPin), /Untrusted Store review/);
+  write(anchor);
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pem = publicKey.export({ type: "spki", format: "pem" });
+  const spki = hash(publicKey.export({ type: "spki", format: "der" }));
+  const receiptBytes = Buffer.from(anchor.admission.receiptBase64, "base64");
+  write({ ...anchor, approvalPublicKey: pem, admission: { receiptBase64: anchor.admission.receiptBase64,
+    signatureBase64: sign(null, receiptBytes, privateKey).toString("base64") } });
+  assert.throws(() => load(memberPin), /IIS approval key differs from its trusted pin/);
+  const collided = { ...JSON.parse(provision.caTrustBytes), sourceReviewerPublicKey: pem, sourceReviewerSpkiSha256: spki };
+  const collidedBytes = Buffer.from(JSON.stringify(collided));
+  const permit = JSON.parse(receiptBytes);
+  permit.caTrustSha256 = hash(collidedBytes);
+  const receipt = Buffer.from(JSON.stringify(permit));
+  write({ ...anchor, approvalPublicKey: pem, caTrustSha256: hash(collidedBytes), caTrustBase64: collidedBytes.toString("base64"),
+    admission: { receiptBase64: receipt.toString("base64"), signatureBase64: sign(null, receipt, privateKey).toString("base64") } });
+  assert.throws(() => load(spki), /independent of native roles/);
+  write(anchor);
+  assert.deepEqual(load(memberPin), JSON.parse(provision.caTrustBytes));
+  fs.unlinkSync(anchorFile);
+  assert.throws(() => load(memberPin), { code: "ENOENT" });
 });
 
 test("role file readers stop on the first failed read callback", () => {

@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^TokenTimerSignedIisCa-[1-9][0-9]{0,15}-[1-9][0-9]{0,15}$')][string]$EndpointName,
-    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$LifetimeId
+    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$LifetimeId,
+    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ApprovalSpkiSha256
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -15,6 +16,7 @@ function Invoke-IisCaCommand([ValidateSet('Start','Read','Stop')][string]$Action
     try {
         $pipeline.Runspace = $session.Runspace
         [void]$pipeline.AddCommand("$Action-SignedIisCaObservation").AddParameter('LifetimeId', $LifetimeId)
+        if ($Action -ceq 'Start') { [void]$pipeline.AddParameter('ApprovalSpkiSha256', $ApprovalSpkiSha256) }
         if ($Action -ceq 'Read') { [void]$pipeline.AddParameter('Frame', $Frame) }
         $result = @($pipeline.Invoke())
         if ($pipeline.HadErrors -or $result.Count -ne 1 -or $result[0].PSObject.BaseObject -isnot [string]) {

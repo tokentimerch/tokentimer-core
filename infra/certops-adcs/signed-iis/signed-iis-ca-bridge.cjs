@@ -53,11 +53,13 @@ function validateIisCaEndpoint({ endpoint, payload }, role, originalRunspace) {
   return payload;
 }
 
-async function openSignedIisCaBridge({ memberRecords, sourceReview, trust, auditManifest, pwsh, signal }) {
+async function openSignedIisCaBridge({ memberRecords, sourceReview, trust, auditManifest, pwsh, signal, approvalSpkiSha256 }) {
   signal.throwIfAborted();
+  assert.match(approvalSpkiSha256, SHA, "IIS continuation approval pin required");
   const role = readOriginalIisCaRole({ memberRecords, sourceReview, trust, auditManifest }, Date.now());
   const child = spawn(pwsh, ["-NoProfile", "-NonInteractive", "-File", path.join(__dirname, "Invoke-SignedIisCaBridge.ps1"),
-    "-EndpointName", role.endpointName, "-LifetimeId", role.auditBinding.lifetimeId], {
+    "-EndpointName", role.endpointName, "-LifetimeId", role.auditBinding.lifetimeId,
+    "-ApprovalSpkiSha256", approvalSpkiSha256], {
     env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP },
     windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
   });
