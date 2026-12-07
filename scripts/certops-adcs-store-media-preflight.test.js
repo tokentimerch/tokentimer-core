@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
-const { spawnSync } = require("node:child_process");
+const { execFileSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -105,10 +105,10 @@ test("verifies the reviewed calibration workflow bytes and refuses changes on ei
   });
   const workflows = [[packagePath, reviewed.package], [launcherPath, reviewed.launcher]];
   for (const [workflowPath, pin] of workflows) {
-    const bytes = fs.readFileSync(path.join(__dirname, "..", workflowPath));
+    const bytes = execFileSync("git", ["show", pin.commit + ":" + workflowPath], { cwd: path.join(__dirname, "..") });
     const endpoint = "contents/" + workflowPath + "?ref=" + pin.commit;
     responses.set(endpoint, { encoding: "base64", content: bytes.toString("base64") });
-    assert.match(bytes.toString("utf8"), /PILOT_SOURCE: \$\{\{ inputs\.signing_route/);
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), pin.sha256);
   }
   const verifyReviewed = () => verify({ expectedLauncherWorkflow: reviewed.launcher.commit });
   assert.equal(verifyReviewed().launcherWorkflowCommit, reviewed.launcher.commit);
@@ -160,6 +160,24 @@ test("refuses a sealed package or launcher outside GitHub retention", () => {
       assert.throws(() => verify(), /no valid retention deadline/);
     }
   }
+});
+
+test("accepts the product expression and the candidate's matching agent source", () => {
+  const product = "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21";
+  const candidateCommit = "79febee43b605785aea76bdaa16ec203bbd9d19b";
+  const { verify, responses } = fixture({ source: product, packageWorkflow: workflow, launcherWorkflow: newerWorkflow });
+  const expression = "env:\n  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && " +
+    "'40a91d891bd0453b1dd2a26971f5a2039cb24940' || '" + product + "' }}\n";
+  for (const [file, sha] of [[packagePath, workflow], [launcherPath, newerWorkflow]]) {
+    responses.set("contents/" + file + "?ref=" + sha,
+      { encoding: "base64", content: Buffer.from(expression).toString("base64") });
+  }
+  responses.set("commits/" + candidateCommit, { sha: candidateCommit, commit: { verification: { verified: true } } });
+  assert.equal(verify({ expectedSource: candidateCommit, expectedLauncherWorkflow: newerWorkflow }).sourceCommit, product);
+  const forged = expression.replace(product, "0".repeat(40));
+  responses.set("contents/" + packagePath + "?ref=" + workflow,
+    { encoding: "base64", content: Buffer.from(forged).toString("base64") });
+  assert.throws(() => verify({ expectedSource: candidateCommit, expectedLauncherWorkflow: newerWorkflow }), /did not pin/);
 });
 
 test("refuses a wrong source pin, plausible alternate run and mismatching artifact", () => {

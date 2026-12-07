@@ -6,6 +6,7 @@ const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const controllerPins = require("../infra/certops-adcs/store-noiis-controller-pins.json");
+const { isAdmittedMainCandidate, admittedMainCandidate } = require("../infra/certops-adcs/store-admitted-main-candidate.cjs");
 
 const REPOSITORY = "tokentimerch/tokentimer-core";
 const RECEIPT_LIMIT = 16384;
@@ -136,9 +137,13 @@ function requireOfficialMedia(read, type, receipt, workflowCommit, now, { standa
     requireRenewedIisWorkflow(type, workflowBytes, receipt, standardIisVersion, iisRenewal);
   } else {
     const workflowText = workflowBytes.toString("utf8");
-    const pinned = workflowText.match(/^  PILOT_SOURCE: '([a-f0-9]{40})'$/gm);
-    assert.deepEqual(pinned, ["  PILOT_SOURCE: '" + receipt.sourceCommit + "'"],
-      "Signing workflow did not pin the exact reviewed package source");
+    const literal = workflowText.match(/^  PILOT_SOURCE: '([a-f0-9]{40})'$/gm);
+    const expressed = workflowText.match(/^  PILOT_SOURCE:.*$/gm);
+    const productExpression = "  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && " +
+      "'40a91d891bd0453b1dd2a26971f5a2039cb24940' || '" + receipt.sourceCommit + "' }}";
+    const pinnedLiteral = literal?.length === 1 && literal[0] === "  PILOT_SOURCE: '" + receipt.sourceCommit + "'";
+    const pinnedExpression = expressed?.length === 1 && expressed[0] === productExpression;
+    assert.ok(pinnedLiteral || pinnedExpression, "Signing workflow did not pin the exact reviewed package source");
     if (standardIisVersion) {
       const requireLiteral = (name, value) => assert.deepEqual(
         workflowText.match(new RegExp("^  " + name + ":.*$", "gm")),
@@ -245,12 +250,15 @@ function verifyMediaPreflight(raw, {
   }
   const receipt = parseApprovedReceipt(raw, receiptSha256, now);
   const { packageWorkflowCommit, launcherWorkflowCommit } = receipt;
-  assert.equal(receipt.sourceCommit, expectedSource, "Signed media source differs from the reviewed candidate");
+  const signedSource = isAdmittedMainCandidate(expectedSource)
+    ? admittedMainCandidate().identities.productSource : expectedSource;
+  assert.equal(receipt.sourceCommit, signedSource, "Signed media source differs from the reviewed candidate");
   assert.equal(packageWorkflowCommit, expectedPackageWorkflow,
     "Custody package signing workflow differs from the reviewed main commit");
   assert.equal(launcherWorkflowCommit, expectedLauncherWorkflow,
     "Custody launcher signing workflow differs from the reviewed main commit");
   requireVerifiedGitHubCommit(read, expectedSource);
+  if (signedSource !== expectedSource) requireVerifiedGitHubCommit(read, signedSource);
   requireVerifiedGitHubCommit(read, packageWorkflowCommit);
   if (launcherWorkflowCommit !== packageWorkflowCommit) requireVerifiedGitHubCommit(read, launcherWorkflowCommit);
   return {
