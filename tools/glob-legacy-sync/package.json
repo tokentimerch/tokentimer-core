@@ -1,0 +1,10 @@
+{
+  "name": "glob-legacy-sync",
+  "version": "1.0.0",
+  "private": true,
+  "description": "glob 7 sync and callback surface over the patched glob 14 release",
+  "main": "index.js",
+  "dependencies": {
+    "glob14": "npm:glob@14.0.6"
+  }
+}
