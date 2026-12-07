@@ -206,7 +206,7 @@ test("historical source identities stay authoritative and the candidate has no r
   assert.equal(collector.env.REVIEWED_STORE_HELPER_SOURCE, batch.helperSource);
   assert.equal(collector.env.REVIEWED_IIS_PRODUCT_SOURCE, batch.productSource);
   assert.equal(collector.env.REVIEWED_IIS_PRODUCT_ARCHIVE_SHA256,
-    "c9e95213572b373de3254f37e52640a2f7b8037cc7c92b4adfa01df2b2db180a");
+    "18a68d35793b7f689c3304597a51c166998af5c127b42240804297a4e130ad9b");
   assert.equal(collector.env.REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256, batch.collectorUnsignedSha256);
   const launcher = readFileSync(join(repo, "scripts", "windows-signing-pilot-launcher.ps1"), "utf8");
   assert.match(launcher, new RegExp("\\$sourceCommit = '" + batch.calibrationSource + "'"));
