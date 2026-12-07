@@ -209,12 +209,20 @@ test("historical source identities stay authoritative and the candidate has no r
   assert.match(launcher, new RegExp("\\$sourceCommit = '" + batch.calibrationSource + "'"));
   assert.match(launcher, new RegExp("\\$sourceCommit = '" + batch.productSource + "'"));
   assert.equal(launcher.includes(batch.candidateCommit), false);
-  assert.equal(execFileSync("git", ["rev-parse", batch.candidateCommit + "^{tree}"], { cwd: repo, encoding: "utf8" }).trim(),
-    record.sourceTree);
-  assert.equal(execFileSync("git", ["rev-parse", batch.candidateCommit + ":apps/api"], { cwd: repo, encoding: "utf8" }).trim(),
-    record.apiTree);
-  assert.equal(execFileSync("git", ["rev-parse", batch.candidateCommit + ":packages"], { cwd: repo, encoding: "utf8" }).trim(),
-    record.packagesTree);
+  const readCommitObject = (rev) => {
+    try {
+      return execFileSync("git", ["rev-parse", "--verify", rev], {
+        cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+      }).trim();
+    } catch (error) {
+      if (error.status !== 128) throw error;
+      execFileSync("git", ["fetch", "--depth", "1", "origin", batch.candidateCommit], { cwd: repo, stdio: "inherit" });
+      return execFileSync("git", ["rev-parse", "--verify", rev], { cwd: repo, encoding: "utf8" }).trim();
+    }
+  };
+  assert.equal(readCommitObject(batch.candidateCommit + "^{tree}"), record.sourceTree);
+  assert.equal(readCommitObject(batch.candidateCommit + ":apps/api"), record.apiTree);
+  assert.equal(readCommitObject(batch.candidateCommit + ":packages"), record.packagesTree);
 });
 
 test("the inactive candidate is refused before metadata or native evidence is read", async () => {
