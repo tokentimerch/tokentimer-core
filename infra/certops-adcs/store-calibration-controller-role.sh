@@ -17,16 +17,33 @@ if [[ "$operation" == acme-retention-start || "$operation" == acme-retention-sto
   [[ "$nonce" =~ ^[a-f0-9]{64}$ ]]
 
   stop_acme_worker() {
-    local current
+    local current worker expected_launch="${1:-}" expected_id="${2:-}"
     current="$(docker ps --all --quiet --no-trunc --filter "name=^/?${owned_name}$")" || return 1
-    [[ -z "$current" ]] && return 0
+    if [[ -z "$current" ]]; then
+      if [[ -n "$expected_launch" ]]; then
+        [[ "$expected_id" =~ ^[a-f0-9]{64}$ ]] || return 1
+        current="$(docker ps --all --quiet --no-trunc --filter "id=$expected_id")" || return 1
+        [[ -z "$current" ]] || return 1
+      fi
+      return 0
+    fi
     [[ "$current" =~ ^[a-f0-9]{64}$ ]] || return 1
+    [[ -z "$expected_id" || "$current" == "$expected_id" ]] || return 1
     [[ "$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-campaign"}}' "$current")" == "$manifest" ]] || return 1
     [[ "$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-acme-retention"}}' "$current")" == "$nonce" ]] || return 1
+    if [[ -n "$expected_launch" ]]; then
+      [[ "$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-launch"}}' "$current")" == "$expected_launch" ]] || return 1
+    fi
+    worker="$current"
     docker stop --time 8 "$current" >/dev/null 2>&1 || true
     for attempt in 1 2 3 4 5; do
       current="$(docker ps --all --quiet --no-trunc --filter "name=^/?${owned_name}$")" || return 1
-      [[ -z "$current" ]] && return 0
+      if [[ -z "$current" ]]; then
+        current="$(docker ps --all --quiet --no-trunc --filter "id=$worker")" || return 1
+        [[ -z "$current" ]] && return 0
+        return 1
+      fi
+      [[ "$current" == "$worker" ]] || return 1
       sleep 1
     done
     return 1
@@ -58,14 +75,17 @@ if [[ "$operation" == acme-retention-start || "$operation" == acme-retention-sto
   done
   [[ -s /etc/ttqualification/api.pem && -f /etc/ttqualification/api.pem && ! -L /etc/ttqualification/api.pem ]]
   work="$(mktemp -d /var/tmp/tt-store-acme-retention.XXXXXXXX)"
+  launch="${work##*.}"
   mount="$role/evidence/$manifest"
   mount_created=0
   start_invoked=0
+  id=''
   armed=0
   finish_acme_worker() {
     local status=$?
-    if [[ "$armed" == 0 && "$start_invoked" == 1 ]]; then
-      stop_acme_worker || status=1
+    if [[ "$armed" == 0 && "$start_invoked" == 1 ]] && ! stop_acme_worker "$launch" "$id"; then
+      printf '%s\n' CERTOPS_ACME_RETENTION_START_CLEANUP_UNVERIFIED >&2
+      return 1
     fi
     if [[ "$armed" == 0 && "$mount_created" == 1 ]]; then
       rmdir -- "$mount" 2>/dev/null || true
@@ -116,7 +136,7 @@ files = [
     *(infra + name for name in (
         "run-store-acme-retention-controller.cjs", "store-acme-age-runtime.json", "store-acme-python-runtime.json",
         "store-acme-receiver-request.cjs", "store-acme-retention-admission.cjs", "store-calibration-retained-files.cjs",
-        "store-cng-receipt-diagnostic.cjs",
+        "store-cng-receipt-diagnostic.cjs", "store-noiis-controller-pins.json",
         "store-calibration-retention.cjs", "store-collector-checkpoint-relay.cjs", "store-collector-cut-custody.cjs",
         "store-cut-custody-https.cjs", "store-native-proof-review.cjs")),
     "scripts/certops-acme-store-media-intake.cjs", "scripts/certops-acme-store-private-stage.cjs",
@@ -139,6 +159,7 @@ PY
   start_invoked=1
   id="$(docker run --rm -d --pull=never --network host --name "$owned_name" \
     --label "org.tokentimer.store-campaign=$manifest" --label "org.tokentimer.store-acme-retention=$nonce" \
+    --label "org.tokentimer.store-launch=$launch" \
     --read-only --cap-drop ALL --security-opt no-new-privileges --user 0:0 --no-healthcheck --entrypoint node \
     --env CERTOPS_ADCS_DISPOSABLE_LAB=1 \
     -v /etc/ttqualification/api.key:/etc/ttqualification/api.key:ro -v /etc/ttqualification/api.pem:/etc/ttqualification/api.pem:ro \
@@ -232,43 +253,85 @@ fi
 # The DB role file belongs to the existing controller. The endpoint verifies
 # the original backend fingerprint and also requires transaction_read_only.
 work="$(mktemp -d /var/tmp/tt-store-controller.XXXXXXXX)"
+launch="${work##*.}"
 id=''
 armed=0
+start_invoked=0
+stop_failed_controller() {
+  local current remaining
+  current="$(docker ps --all --quiet --no-trunc --filter "name=^/?${owned_name}$")" || return 1
+  if [[ -z "$current" ]]; then
+    [[ "$id" =~ ^[a-f0-9]{64}$ ]] || return 1
+    remaining="$(docker ps --all --quiet --no-trunc --filter "id=$id")" || return 1
+    [[ -z "$remaining" ]]
+    return
+  fi
+  [[ "$current" =~ ^[a-f0-9]{64}$ ]] || return 1
+  [[ -z "$id" || "$current" == "$id" ]] || return 1
+  [[ "$(docker inspect -f '{{.Name}}' "$current")" == "/$owned_name" ]] || return 1
+  [[ "$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-campaign"}}' "$current")" == "$manifest" ]] || return 1
+  [[ "$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-launch"}}' "$current")" == "$launch" ]] || return 1
+  docker stop --time 8 "$current" >/dev/null 2>&1 || true
+  for attempt in 1 2 3 4 5; do
+    remaining="$(docker ps --all --quiet --no-trunc --filter "id=$current")" || return 1
+    if [[ -z "$remaining" ]]; then break; fi
+    [[ "$remaining" == "$current" && "$attempt" != 5 ]] || return 1
+    sleep 1
+  done
+  remaining="$(docker ps --all --quiet --no-trunc --filter "name=^/?${owned_name}$")" || return 1
+  [[ -z "$remaining" ]]
+}
 teardown() {
-  if [[ "$armed" == 0 && "$id" =~ ^[a-f0-9]{64}$ ]]; then docker stop --time 8 "$id" >/dev/null 2>&1 || true; fi
-  for file in "$work"/*.cjs "$work"/source.zip; do if [[ -f "$file" ]]; then rm -- "$file"; fi; done
-  rmdir -- "$work" || true
+  local status=$?
+  if [[ "$armed" == 0 && "$start_invoked" == 1 ]] && ! stop_failed_controller; then
+    printf '%s\n' CERTOPS_STORE_ISSUANCE_START_CLEANUP_UNVERIFIED >&2
+    return 1
+  fi
+  if [[ "$work" =~ ^/var/tmp/tt-store-controller\.[A-Za-z0-9]{8}$ ]]; then rm -rf -- "$work" || status=1; fi
+  return "$status"
 }
 trap teardown EXIT
+trap 'exit 1' INT TERM
 curl -fsS --proto '=https' --max-time 90 "https://codeload.github.com/tokentimerch/tokentimer-core/zip/$source_sha" -o "$work/source.zip"
 printf '%s  %s\n' "$archive_sha" "$work/source.zip" | sha256sum --check --status
 python3 - "$work" "$source_sha" <<'PY'
 import pathlib, sys, zipfile
 root, sha = pathlib.Path(sys.argv[1]), sys.argv[2]
-files = ('run-store-calibration-controller.cjs', 'store-calibration-issuance-https.cjs', 'store-calibration-issuance-check.cjs',
+infra = 'infra/certops-adcs/'
+files = [*(infra + name for name in ('run-store-calibration-controller.cjs', 'store-calibration-issuance-https.cjs', 'store-calibration-issuance-check.cjs',
          'store-collector-checkpoint-relay.cjs', 'store-native-proof-review.cjs', 'store-cut-custody-https.cjs',
          'store-collector-cut-custody.cjs', 'store-calibration-retained-files.cjs', 'store-calibration-retention.cjs',
-         'store-cng-receipt-diagnostic.cjs')
+         'store-cng-receipt-diagnostic.cjs', 'store-acme-retention-admission.cjs', 'store-acme-receiver-request.cjs',
+         'store-acme-python-runtime.json', 'store-acme-age-runtime.json', 'store-noiis-controller-pins.json')),
+         'scripts/certops-acme-store-private-stage.cjs', 'scripts/certops-acme-store-media-intake.cjs',
+         'scripts/certops-adcs-store-media-preflight.js', 'scripts/windows-signing-targets.cjs',
+         'tests/e2e/helpers/certops-windows-installed-paths.js']
 with zipfile.ZipFile(root/'source.zip') as archive:
     for name in files:
-        prefix = f'tokentimer-core-{sha}/infra/certops-adcs/'
-        record = archive.getinfo(prefix + name)
+        record = archive.getinfo(f'tokentimer-core-{sha}/{name}')
         if not 0 < record.file_size < 131072:
             raise ValueError('Unbounded controller role source')
-        (root/name).write_bytes(archive.read(record))
+        target = root/'source'/name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(archive.read(record))
 PY
 
 # A protected dispatch never overwrites evidence from another attempt.
 mkdir -m 700 -- "$mount"
+start_invoked=1
 id="$(docker run --rm -d --pull=never --network host --name "$owned_name" --label "org.tokentimer.store-campaign=$manifest" \
+  --label "org.tokentimer.store-launch=$launch" \
   --read-only --cap-drop ALL --security-opt no-new-privileges --user 0:0 --no-healthcheck --entrypoint node \
   --env CERTOPS_ADCS_DISPOSABLE_LAB=1 --env-file "$role/issuance-db.env" \
   -v /etc/ttqualification/api.key:/etc/ttqualification/api.key:ro -v /etc/ttqualification/api.pem:/etc/ttqualification/api.pem:ro \
-  -v "$role:/run/store-role:ro" -v "$mount:/run/store-evidence:rw" -v "$work:/app/infra/certops-adcs:ro" \
+  -v "$role:/run/store-role:ro" -v "$mount:/run/store-evidence:rw" \
+  -v "$work/source/infra/certops-adcs:/app/infra/certops-adcs:ro" \
+  -v "$work/source/scripts:/app/scripts:ro" -v "$work/source/tests:/app/tests:ro" \
   "$api_image" /app/infra/certops-adcs/run-store-calibration-controller.cjs /run/store-role/controller.json)"
 [[ "$id" =~ ^[a-f0-9]{64}$ ]]
 for attempt in $(seq 1 20); do
   if docker logs "$id" 2>/dev/null | grep -Fxq CERTOPS_STORE_ISSUANCE_SOURCE_READY; then
+    [[ "$(docker inspect -f '{{.State.Running}}' "$id")" == true ]]
     armed=1
     printf 'CERTOPS_STORE_ISSUANCE_SOURCE=%s\n' "$id"
     exit 0
