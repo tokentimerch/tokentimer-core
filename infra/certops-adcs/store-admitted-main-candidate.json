@@ -1,6 +1,7 @@
 {
   "schema": "certops-adcs-admitted-main-candidate-v1",
-  "admission": "inactive",
+  "admission": "ready",
+  "calibrationMediaReceiptSha256": "5c7ae3eda2aab29aed891bc44a6c163ca142401e1b767c149d0641c23a274e05",
   "candidateCommit": "79febee43b605785aea76bdaa16ec203bbd9d19b",
   "controllerSchema": "certops-adcs-store-controller-v2",
   "sourceTree": "06d4585e3f440fa55053231c8f193b4fe80f827a",

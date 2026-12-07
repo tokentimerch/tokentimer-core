@@ -167,9 +167,9 @@ function powershell(script) {
     Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", timeout: 60000 });
 }
 
-test("historical source identities stay authoritative and the candidate has no receipt", () => {
-  assert.equal(record.admission, "inactive");
-  assert.equal(Object.hasOwn(record, "calibrationMediaReceiptSha256"), false);
+test("historical source identities stay authoritative and the candidate records the verified product custody receipt", () => {
+  assert.equal(record.admission, "ready");
+  assert.equal(record.calibrationMediaReceiptSha256, "5c7ae3eda2aab29aed891bc44a6c163ca142401e1b767c149d0641c23a274e05");
   assert.deepEqual(batch, {
     candidateCommit: "79febee43b605785aea76bdaa16ec203bbd9d19b",
     productSource: "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21",
@@ -230,26 +230,27 @@ test("historical source identities stay authoritative and the candidate has no r
   assert.equal(readCommitObject(batch.candidateCommit + ":packages"), record.packagesTree);
 });
 
-test("the inactive candidate is refused before metadata or native evidence is read", async () => {
+test("a different receipt is refused before metadata or native evidence is read", async () => {
+  assert.equal(requireAdmittedMainMedia(batch.candidateCommit, record.calibrationMediaReceiptSha256).admission, "ready");
   const env = {
     STORE_MEDIA_SOURCE: batch.candidateCommit, STORE_MEDIA_RECEIPT_SHA: fixtureReceipt,
     GITHUB_SHA: batch.workflowCommit, STORE_EXPECTED_SHA: batch.workflowCommit, STORE_RECOVERY_INFRASTRUCTURE: "1",
   };
-  await assert.rejects(verifyControllerSource(env, () => assert.fail("Inactive candidate requested metadata")),
-    new RegExp(INACTIVE));
-  assert.throws(() => requireAdmittedMainMedia(batch.candidateCommit, fixtureReceipt), new RegExp(INACTIVE));
+  await assert.rejects(verifyControllerSource(env, () => assert.fail("Wrong receipt requested metadata")),
+    /differs from its repository record/);
+  assert.throws(() => requireAdmittedMainMedia(batch.candidateCommit, fixtureReceipt), /differs from its repository record/);
   const refused = admittedEnv(record, receiver, { STORE_MEDIA_RECEIPT_SHA: fixtureReceipt });
-  assert.throws(() => readContext(refused, receiver, "calibration-transfer"), new RegExp(INACTIVE));
+  assert.throws(() => readContext(refused, receiver, "calibration-transfer"), /differs from its repository record/);
   assert.throws(() => readContext({
     ...refused, GITHUB_WORKFLOW_REF: repository + "/" + continuation + "@refs/heads/main",
-  }, continuation, "calibration-continuation"), new RegExp(INACTIVE));
+  }, continuation, "calibration-continuation"), /differs from its repository record/);
   const { context, maps } = registrationFixture(record, fixtureReceipt);
-  assert.throws(() => verifyReceipts(...maps, context, Date.parse("2026-10-01T11:00:00Z")), new RegExp(INACTIVE));
+  assert.throws(() => verifyReceipts(...maps, context, Date.parse("2026-10-01T11:00:00Z")), /differs from its repository record/);
   let fetched = false;
   const original = globalThis.fetch;
   globalThis.fetch = () => { fetched = true; throw new Error("Inactive candidate requested metadata"); };
   try {
-    await assert.rejects(verifyInputs(refused, receiver, "calibration-transfer"), new RegExp(INACTIVE));
+    await assert.rejects(verifyInputs(refused, receiver, "calibration-transfer"), /differs from its repository record/);
   } finally {
     globalThis.fetch = original;
   }
