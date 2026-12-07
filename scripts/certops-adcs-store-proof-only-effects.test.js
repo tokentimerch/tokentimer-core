@@ -49,7 +49,7 @@ function httpSysSnapshot(bindings) {
 const sameBindings = [{ ipPort: "127.0.0.1:443", keyedBy: "ipport", thumbprint: "AB".repeat(20),
   storeName: "My", settings: { sslFlags: 1 } }];
 
-async function reopenSnapshots(armedRead, completeRead, completed, code = "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE") {
+async function reopenSnapshots(armedRead, completeRead, completed, code = "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE", scope = campaign) {
   const retained = await retainProofOnlyHttpSysReads(armedRead, completeRead);
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const pem = publicKey.export({ type: "spki", format: "pem" });
@@ -57,14 +57,14 @@ async function reopenSnapshots(armedRead, completeRead, completed, code = "CERTO
     const bytes = Buffer.from(JSON.stringify(payload));
     return { receiptBase64: bytes.toString("base64"), signatureBase64: sign(null, bytes, privateKey).toString("base64") };
   };
-  const armedLink = httpSysRetentionLink(retained.armed, campaign);
-  const completeLink = httpSysRetentionLink(retained.complete, campaign);
+  const armedLink = httpSysRetentionLink(retained.armed, scope);
+  const completeLink = httpSysRetentionLink(retained.complete, scope);
   return readReopenedHttpSysBindings({
     armedReceipt: seal({ schema: "certops-adcs-proof-only-observation-v1", phase: "armed", armedAt: ARMED_AT,
       host: completed.host, worker: completed.worker, principalSid: completed.principalSid,
       observationRunId: completed.observationRunId, protectedInstallation: true, proofOnlyCapability: true,
       binding: completed.binding, httpSysBindings: armedLink }),
-    coverage: { incomplete: seal({ schema: "certops-adcs-proof-only-native-coverage-v2", code, scope: campaign,
+    coverage: { incomplete: seal({ schema: "certops-adcs-proof-only-native-coverage-v2", code, scope,
       httpSysBindings: { armed: armedLink, complete: completeLink } }) },
     publicKey: pem, readbacks: retained,
   });
@@ -94,6 +94,18 @@ test("absence of event 4887 is not proof of no retrieval", async () => {
     assert.equal(error.message.includes("controlledIssuances"), false);
     return true;
   });
+});
+
+test("a different armed certificate or HTTP.sys campaign does not return the six-effect receipt", async () => {
+  const inputs = baseline();
+  const otherIdentity = { ...inputs.expected, enrollmentId: id(9) };
+  const armedCompleted = { ...inputs.completed, binding: { expectedIdentity: otherIdentity } };
+  inputs.httpSysBindings = await reopenSnapshots(httpSysSnapshot(sameBindings), httpSysSnapshot(sameBindings), armedCompleted);
+  assert.throws(() => buildProofOnlyEffectCorrespondence(inputs), /Proof-only correspondence is not proven/);
+  const foreignRun = { ...campaign, observationRunId: "f".repeat(32) };
+  await assert.rejects(reopenSnapshots(httpSysSnapshot(sameBindings), httpSysSnapshot(sameBindings), inputs.completed,
+    "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE", foreignRun),
+    /Retained HTTP\.sys campaign is outside the armed replay window/);
 });
 
 test("identical reopened http.sys reads and the bound restriction return the six-effect receipt", async () => {

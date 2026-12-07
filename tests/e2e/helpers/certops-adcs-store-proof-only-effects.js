@@ -107,7 +107,12 @@ function verifiedRestriction(completed, expected, armedMeta) {
   if (!identity || identity.enrollmentId !== expected.enrollmentId ||
       identity.fingerprintSha256 !== expected.fingerprintSha256 ||
       identity.csrSpkiSha256 !== expected.csrSpkiSha256) return null;
-  if (completed.observationRunId !== armedMeta.observationRunId) return null;
+  const armedCertificate = armedMeta.certificate;
+  if (!armedCertificate || armedCertificate.enrollmentId !== expected.enrollmentId ||
+      armedCertificate.fingerprintSha256 !== expected.fingerprintSha256 ||
+      armedCertificate.csrSpkiSha256 !== expected.csrSpkiSha256) return null;
+  if (completed.observationRunId !== armedMeta.observationRunId ||
+      armedMeta.campaignObservationRunId !== armedMeta.observationRunId) return null;
   if (completed.principalSid !== "S-1-5-18" || armedMeta.principalSid !== "S-1-5-18") return null;
   if (armedMeta.protectedInstallation !== true || armedMeta.proofOnlyCapability !== true) return null;
   if (!isDeepStrictEqual(completed.host, armedMeta.host) || !isDeepStrictEqual(completed.worker, armedMeta.worker)) return null;
@@ -221,6 +226,10 @@ function readReopenedHttpSysBindings({ armedReceipt, coverage, publicKey, readba
     "Coverage packet does not carry the armed HTTP.sys link");
   assert.deepEqual(armedLink.campaign, packet.scope, "Armed HTTP.sys snapshot is from another campaign");
   assert.deepEqual(completeLink.campaign, packet.scope, "Complete HTTP.sys snapshot is from another campaign");
+  assert.equal(armedLink.campaign.observationRunId, armed.observationRunId,
+    "Retained HTTP.sys campaign is outside the armed replay window");
+  assert.equal(completeLink.campaign.observationRunId, armed.observationRunId,
+    "Retained HTTP.sys campaign is outside the armed replay window");
   for (const [phase, link, readback] of [["armed", armedLink, readbacks.armed], ["complete", completeLink, readbacks.complete]]) {
     assert.equal(readback?.receiptId, link.receiptId, "HTTP.sys readback does not match the signed link");
     verifyRetainedReadback(readback, readbacks);
@@ -240,6 +249,7 @@ function readReopenedHttpSysBindings({ armedReceipt, coverage, publicKey, readba
       observationRunId: armed.observationRunId,
       protectedInstallation: armed.protectedInstallation,
       proofOnlyCapability: armed.proofOnlyCapability,
+      campaignObservationRunId: armedLink.campaign.observationRunId,
       certificate: Object.freeze({
         enrollmentId: identity.enrollmentId,
         fingerprintSha256: identity.fingerprintSha256,
