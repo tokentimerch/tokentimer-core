@@ -1,0 +1,104 @@
+name: Measure unsigned Windows Store collectors
+
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_main_sha:
+        description: Exact reviewed Core main commit containing the collector and this workflow
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-store-collector-measure-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  measure:
+    name: Measure ${{ matrix.component }}
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.reviewed_main_sha
+    runs-on: windows-2025
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: collector
+          - component: iisCollector
+    outputs:
+      sha256: ${{ steps.measure.outputs.sha256 }}
+      component: ${{ steps.measure.outputs.component }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Measure the unsigned Store collector
+        id: measure
+        working-directory: packages/agent/reference/verified-extraction
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_COMPONENT: ${{ matrix.component }}
+          GOTOOLCHAIN: local
+          GOOS: windows
+          GOARCH: amd64
+          GOAMD64: v1
+          CGO_ENABLED: '0'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) {
+            throw 'Exact reviewed main commit required'
+          }
+          if ($env:STORE_COMPONENT -cnotin @('collector','iisCollector')) { throw 'Exact collector component required' }
+          $verified = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA" --jq '.commit.verification.verified'
+          if ($LASTEXITCODE -ne 0 -or $verified -cne 'true') { throw 'Verified collector commit required' }
+          Remove-Item Env:GH_TOKEN
+          $goVersion = (go env GOVERSION).Trim()
+          if ($LASTEXITCODE -ne 0 -or $goVersion -cne 'go1.26.11' -or (go env GOTOOLCHAIN).Trim() -cne 'local' -or
+              (go env GOOS).Trim() -cne 'windows' -or (go env GOARCH).Trim() -cne 'amd64' -or
+              (go env GOAMD64).Trim() -cne 'v1' -or (go env CGO_ENABLED).Trim() -cne '0') {
+            throw 'Exact collector toolchain required'
+          }
+          $tags = 'reviewedrecoveryexperiment'
+          $tests = '^Test(StoreCheckpointVerifier|StoreObservationPipe|StoreWitness)'
+          if ($env:STORE_COMPONENT -ceq 'iisCollector') {
+            $tags = 'reviewedrecoveryexperiment,reviewediisobservation'
+            $tests = '^Test(SignedIIS|StoreCheckpointVerifier|StoreObservationPipe|StoreMediaWitness)'
+          }
+          go test -tags $tags -run $tests . ./cmd/store-installed-observer
+          if ($LASTEXITCODE -ne 0) { throw 'Collector controls failed' }
+          $root = Join-Path $env:RUNNER_TEMP 'store-collector-measure'
+          if (Test-Path -LiteralPath $root) { throw 'Collector measurement output already exists' }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $file = Join-Path $root 'store-collector.exe'
+          go build -trimpath -buildvcs=false -ldflags=-buildid= -tags $tags -o $file ./cmd/store-installed-observer
+          if ($LASTEXITCODE -ne 0) { throw 'Collector measurement build failed' }
+          $sha256 = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          $flags = '-trimpath -buildvcs=false -ldflags=-buildid='
+          if ($env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$' -or $tags -cnotmatch '^[A-Za-z0-9,]+$' -or
+              $goVersion -cne 'go1.26.11' -or $sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+              $env:STORE_COMPONENT -cnotmatch '^[A-Za-z]+$') {
+            throw 'Refusing an unexpected measurement field'
+          }
+          $provenance = '{"sourceSha":"' + $env:GITHUB_SHA + '","tags":"' + $tags + '","goVersion":"' + $goVersion + '","flags":"' + $flags + '","sha256":"' + $sha256 + '","component":"' + $env:STORE_COMPONENT + '"}'
+          [IO.File]::WriteAllText((Join-Path $root 'provenance.json'), $provenance, [Text.UTF8Encoding]::new($false))
+          "sha256=$sha256" >> $env:GITHUB_OUTPUT
+          "component=$env:STORE_COMPONENT" >> $env:GITHUB_OUTPUT
+          "component=$env:STORE_COMPONENT sha256=$sha256" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-collector-measure-${{ matrix.component }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/store-collector-measure/
+          if-no-files-found: error
+          retention-days: 1
