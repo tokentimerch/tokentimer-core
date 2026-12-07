@@ -1,11 +1,12 @@
 "use strict";
 
 // The integrated main commit can be checked without an open pull request.
-// Historical product, calibration, helper, and collector pins stay authoritative
-// and keep their own open-pull-request guards. This record stays inactive until
-// a real media receipt is added. Those five identities stay separate fields:
-// product source, calibration source, helper source, collector source, and the
-// workflow commit. The recorded workflow commit matches the candidate only
+// The product package source is the main descendant whose agent tree matches
+// the candidate. Calibration, helper, and collector pins stay on their
+// historical commits and keep their own guards. This record stays inactive
+// until a real media receipt is added. Those five identities stay separate
+// fields: product source, calibration source, helper source, collector source,
+// and the workflow commit. The recorded workflow commit matches the candidate
 // because the reviewed push ran ci.yml there. A later workflow checkout is a
 // separate input and cannot replace any of the other four sources.
 
@@ -18,7 +19,7 @@ const REPOSITORY = "tokentimerch/tokentimer-core";
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const CANDIDATE = "79febee43b605785aea76bdaa16ec203bbd9d19b";
-const PRODUCT_SOURCE = "da11f446a1df11e8ce7903f5041f056120bce6b7";
+const PRODUCT_SOURCE = "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21";
 const CALIBRATION_SOURCE = "40a91d891bd0453b1dd2a26971f5a2039cb24940";
 const HELPER_SOURCE = "eedcd34b70aab65f0e32284fd3ec72daa728f482";
 const COLLECTOR_SOURCE = "da11f446a1df11e8ce7903f5041f056120bce6b7";

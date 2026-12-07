@@ -25,16 +25,16 @@ if ($env:PILOT_SIGNING_ROUTE) {
     switch -CaseSensitive ($env:PILOT_SIGNING_ROUTE) {
         'calibration' {}
         'product-adcs-proof-only' {
-            $sourceCommit = 'da11f446a1df11e8ce7903f5041f056120bce6b7'
+            $sourceCommit = 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'
             $expectedProfile = 'adcs-proof-only'
             $expectedMode = 'standard'
         }
         'product-adcs-iis' {
-            $sourceCommit = 'da11f446a1df11e8ce7903f5041f056120bce6b7'
+            $sourceCommit = 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'
             $expectedMode = 'standard'
         }
         'product-acme-store' {
-            $sourceCommit = 'da11f446a1df11e8ce7903f5041f056120bce6b7'
+            $sourceCommit = 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'
             $expectedProfile = 'acme-store'
             $expectedMode = 'standard'
             $routeCapabilitiesSha256 = 'eb38f7e468647683886bd4e3b4dd1fe60e2b80231545760b6a0bcb24f5a947e0'

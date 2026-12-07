@@ -172,24 +172,25 @@ test("historical source identities stay authoritative and the candidate has no r
   assert.equal(Object.hasOwn(record, "calibrationMediaReceiptSha256"), false);
   assert.deepEqual(batch, {
     candidateCommit: "79febee43b605785aea76bdaa16ec203bbd9d19b",
-    productSource: "da11f446a1df11e8ce7903f5041f056120bce6b7",
+    productSource: "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21",
     calibrationSource: "40a91d891bd0453b1dd2a26971f5a2039cb24940",
     helperSource: "eedcd34b70aab65f0e32284fd3ec72daa728f482",
     collectorSource: "da11f446a1df11e8ce7903f5041f056120bce6b7",
     workflowCommit: "79febee43b605785aea76bdaa16ec203bbd9d19b",
     collectorUnsignedSha256: "eaf91bf7b03d62f56a9a817584ca26330af6b507e17454892c5eb55cedf75136",
   });
-  assert.equal(batch.productSource, batch.collectorSource);
+  assert.notEqual(batch.productSource, batch.collectorSource);
   assert.notEqual(Object.keys(record.identities).indexOf("productSource"),
     Object.keys(record.identities).indexOf("collectorSource"));
   assert.equal(batch.workflowCommit, batch.candidateCommit);
   for (const field of ["productSource", "calibrationSource", "helperSource", "collectorSource"]) {
     assert.notEqual(batch[field], batch.candidateCommit);
   }
-  assert.equal(controllerPins[batch.productSource].pull, 947);
+  assert.equal(controllerPins[batch.collectorSource].pull, 947);
   assert.equal(controllerPins[batch.calibrationSource].pull, 920);
   assert.equal(controllerPins[batch.calibrationSource].baseCommit, batch.helperSource);
-  assert.equal(Object.hasOwn(controllerPins[batch.productSource], "calibrationMediaReceiptSha256"), false);
+  assert.equal(Object.hasOwn(controllerPins, batch.productSource), false);
+  assert.equal(Object.hasOwn(controllerPins[batch.collectorSource], "calibrationMediaReceiptSha256"), false);
   assert.equal(reviewPins.selectedCalibrationSource, batch.calibrationSource);
   assert.equal(reviewPins.calibrationSources[batch.calibrationSource].pull, 920);
   assert.equal(Object.hasOwn(controllerPins, batch.candidateCommit), false);
@@ -216,10 +217,12 @@ test("historical source identities stay authoritative and the candidate has no r
       }).trim();
     } catch (error) {
       if (error.status !== 128) throw error;
-      execFileSync("git", ["fetch", "--depth", "1", "origin", batch.candidateCommit], { cwd: repo, stdio: "inherit" });
+      execFileSync("git", ["fetch", "--depth", "1", "origin", rev.split(/[\^:]/)[0]], { cwd: repo, stdio: "inherit" });
       return execFileSync("git", ["rev-parse", "--verify", rev], { cwd: repo, encoding: "utf8" }).trim();
     }
   };
+  assert.equal(readCommitObject(batch.productSource + ":packages/agent"),
+    readCommitObject(batch.candidateCommit + ":packages/agent"));
   assert.equal(readCommitObject(batch.candidateCommit + "^{tree}"), record.sourceTree);
   assert.equal(readCommitObject(batch.candidateCommit + ":apps/api"), record.apiTree);
   assert.equal(readCommitObject(batch.candidateCommit + ":packages"), record.packagesTree);
