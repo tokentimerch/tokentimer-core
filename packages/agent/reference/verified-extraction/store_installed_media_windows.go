@@ -33,6 +33,8 @@ type StoreMediaWitness struct {
 	runID         string
 	armed         uint64
 	host, worker  windows.Handle
+	receiptHold   bool
+	receiptHeld   bool
 	bound         StoreMediaProcessPair
 }
 
@@ -47,6 +49,8 @@ type StoreMediaProcessPair struct {
 }
 
 var storeRunID = regexp.MustCompile(`^[a-f0-9]{32}$`)
+
+const adcsReceiptRecoverySource = "4d73f8d5459ce76fa7a3611d403b0a223ca8d3ac"
 
 type StoreMediaProcessExits struct {
 	StoreMediaProcessPair
@@ -70,10 +74,16 @@ func verifyStoreArchive(r io.Reader, expected string) error {
 // measure the complete installed payload before the exact SCM service starts.
 // It opens SCM for query access and never changes or starts the service.
 func ArmStoreInstalledMedia(c Candidate, archiveSHA256, preparedOrigin, observationRunID string) (_ *StoreMediaWitness, err error) {
-	if c.SourceCommit != "12f570fdc8fc617c821a422ae0e189f916ba46c2" || c.Architecture != "amd64" || !storeRunID.MatchString(observationRunID) {
+	receiptHold := c.SourceCommit == adcsReceiptRecoverySource
+	if (!receiptHold && c.SourceCommit != "12f570fdc8fc617c821a422ae0e189f916ba46c2") ||
+		c.Architecture != "amd64" || !storeRunID.MatchString(observationRunID) {
 		return nil, fmt.Errorf("reviewed Store checkpoint candidate required")
 	}
-	return armStoreInstalledMedia(c, archiveSHA256, preparedOrigin, observationRunID)
+	witness, err := armStoreInstalledMedia(c, archiveSHA256, preparedOrigin, observationRunID)
+	if err == nil {
+		witness.receiptHold = receiptHold
+	}
+	return witness, err
 }
 
 func armStoreInstalledMedia(c Candidate, archiveSHA256, preparedOrigin, observationRunID string) (_ *StoreMediaWitness, err error) {
@@ -269,6 +279,66 @@ func (w *StoreMediaWitness) Bind() (StoreMediaProcessPair, error) {
 
 func storeCreationMatches(armed, host, worker uint64) bool {
 	return armed != 0 && host > armed && worker >= host
+}
+
+var suspendStoreWorker = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtSuspendProcess")
+
+// Hold only the original measured worker. The SCM host stays live to record
+// admission and to terminate its job on observation loss. Never resume it.
+func (w *StoreMediaWitness) HoldOriginalStoreReceipt() error {
+	if !w.receiptHold || w.receiptHeld {
+		return fmt.Errorf("unused original AD CS receipt hold required")
+	}
+	if err := w.checkOriginalReceiptPair(); err != nil {
+		return err
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_SUSPEND_RESUME|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, w.bound.WorkerPID)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	created, err := processCreationTime(h)
+	if err != nil || fmt.Sprintf("%016x", created) != w.bound.WorkerFileTime {
+		return fmt.Errorf("receipt hold found another worker lifetime")
+	}
+	if err := suspendStoreProcessHandle(h); err != nil {
+		return err
+	}
+	w.receiptHeld = true
+	return w.ConfirmOriginalStoreReceiptHold()
+}
+
+func suspendStoreProcessHandle(h windows.Handle) error {
+	if err := suspendStoreWorker.Find(); err != nil {
+		return err
+	}
+	if status, _, _ := suspendStoreWorker.Call(uintptr(h)); status != 0 {
+		return fmt.Errorf("native Store receipt hold refused: NTSTATUS %#x", uint32(status))
+	}
+	return nil
+}
+
+func (w *StoreMediaWitness) ConfirmOriginalStoreReceiptHold() error {
+	if !w.receiptHeld {
+		return fmt.Errorf("original Store receipt is not held")
+	}
+	return w.checkOriginalReceiptPair()
+}
+
+func (w *StoreMediaWitness) checkOriginalReceiptPair() error {
+	if w.service == nil || w.host == 0 || w.worker == 0 {
+		return fmt.Errorf("original bound Store pair required")
+	}
+	status, err := w.service.Query()
+	if err != nil || status.State != svc.Running || status.ProcessId != w.bound.HostPID {
+		return fmt.Errorf("original Store host is not running")
+	}
+	for _, h := range []windows.Handle{w.host, w.worker} {
+		if state, err := windows.WaitForSingleObject(h, 0); err != nil || state != uint32(windows.WAIT_TIMEOUT) {
+			return fmt.Errorf("original Store process lifetime ended")
+		}
+	}
+	return checkStoreRunBinding(w.runID)
 }
 
 // ReadStopped waits for the original process handles while the controller owns

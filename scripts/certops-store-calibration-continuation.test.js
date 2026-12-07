@@ -12,6 +12,7 @@ const { test } = require("node:test");
 const { runInNewContext } = require("node:vm");
 const { verifyCompletedReceiverReceipt } = require("../infra/certops-adcs/store-noiis-qualification-inputs.cjs");
 const { storeCalibrationDatabaseSha256 } = require("../infra/certops-adcs/store-calibration-issuance-check.cjs");
+const { isFailurePhase } = require("../infra/certops-adcs/store-cng-receipt-diagnostic.cjs");
 const { validateWorkflow } = require("./certops-workflow-security.js");
 
 const digest = value => createHash("sha256").update(value).digest("hex");
@@ -74,7 +75,7 @@ test("member refusal exposes only a known phase through the guest and continuati
   assert.equal(child.stdout, "CERTOPS_STORE_MEMBER_EXECUTION_FAILED=pre-admission\n");
   assert.equal(child.stderr, "");
 
-  const table = source(entry).match(/const FAILURE_PHASES = new Set\(\[([\s\S]+?)\]\);/)[1];
+  const table = source("store-cng-receipt-diagnostic.cjs").match(/const FAILURE_PHASES = new Set\(\[([\s\S]+?)\]\);/)[1];
   const phases = Array.from(table.matchAll(/"([a-z-]+)"/g), match => match[1]);
   const guest = source("stage-store-calibration-member.ps1");
   const continuation = source("run-store-calibration-continuation.ps1");
@@ -82,10 +83,68 @@ test("member refusal exposes only a known phase through the guest and continuati
   assert.deepEqual(continuation.match(/\$phase -cnotmatch '\\A\(\?:([a-z-|]+)\)\\z'/)[1].split("|"), [...phases, "unavailable"]);
 });
 
+test("the default member entry retains a private CNG tail and prints only the allowlisted failure", async () => {
+  const entry = "run-store-calibration-member.cjs";
+  const root = "C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration";
+  const run = path.win32.join(root, "run-" + "1".repeat(32));
+  const cli = [path.win32.join(run, "continuation.json"), root, path.win32.join(run, "media")];
+  const privateDetail = "fixture private credential and raw audit XML";
+  const rawDigest = digest(privateDetail);
+  const vmId = prepared.memberVmId;
+  const files = new Map([
+    [cli[0], JSON.stringify({ prepared: { ...prepared, expiresAt: new Date(Date.now() + 60_000).toISOString() },
+      approval, caVmId: vmId })],
+    [path.win32.join(root, "controller.json"), '{"controllerBinding":{}}'],
+    [path.win32.join(root, "controller.pem"), "certificate fixture"],
+    [path.win32.join(root, "ca-channel.json"), JSON.stringify({ caVmId: vmId })],
+  ]);
+  for (const custodyAvailable of [true, false]) {
+    let stdout = "";
+    let retained;
+    let released = false;
+    const process = { platform: "win32", env: { CERTOPS_ADCS_DISPOSABLE_LAB: "1" },
+      stdout: { write(line) { stdout += line; } }, stderr: { write() { assert.fail("Private member output"); } } };
+    const stubs = {
+      "node:path": path.win32,
+      "node:fs": { existsSync: () => true, realpathSync: name => name, readFileSync: name => files.get(name),
+        lstatSync: name => ({ isFile: () => files.has(name), nlink: 1, size: files.get(name).length }) },
+      "./store-calibration-admission.cjs": { readCalibrationTransfer: () => ({}) },
+      "./store-calibration-issuance-https.cjs": { openStoreCalibrationIssuanceHttpsClient: () => {} },
+      "./store-calibration-ca-winrm.cjs": { openStoreCalibrationCaWinRmReader: async () => ({
+        async release() { released = true; },
+      }) },
+      "./store-calibration-member.cjs": { runAdmittedStoreCalibration: options =>
+        options.openNative({ binding: { observationRunId: "2".repeat(32) } }) },
+      [path.win32.join(root, "store-calibration-runtime.cjs")]: { async openStoreCalibrationRuntime(options) {
+        options.registerDiagnosticRetention(async snapshot => {
+          assert.ok(released);
+          assert.equal(stdout, "");
+          if (!custodyAvailable) throw new Error(privateDetail);
+          retained = snapshot;
+        });
+        options.diagnostic.track("write", rawDigest)("flush-failed");
+        options.reportPhase("audit-readers", "cng", "receipt-flush-no-response");
+        options.reportPhase(privateDetail);
+        throw new Error(privateDetail);
+      } },
+    };
+    const load = createRequire(path.join(infra, entry));
+    await runInNewContext(source(entry) + "\nrun(cli);", { cli, process, __dirname: root, module: {}, AbortSignal,
+      require: name => stubs[name] ?? load(name) });
+    assert.equal(process.exitCode, 1);
+    assert.equal(stdout, "CERTOPS_STORE_MEMBER_EXECUTION_FAILED=audit-readers:cng:receipt-flush-no-response\n");
+    if (custodyAvailable) {
+      assert.equal(retained.phase, "audit-readers");
+      assert.equal(retained.events[0].step, "flush-failed");
+      assert.ok(!JSON.stringify(retained).includes(rawDigest) && !JSON.stringify(retained).includes(privateDetail));
+    } else assert.equal(retained, undefined);
+  }
+});
+
 test("audit failure detail stays restricted to a known reader and startup step", async () => {
   const entry = source("run-store-calibration-member.cjs");
-  const phaseTables = entry.slice(entry.indexOf("const FAILURE_PHASES"), entry.indexOf("function readRegular"));
-  const reporter = entry.slice(entry.indexOf("if (require.main === module) {"));
+  const phaseTables = entry.slice(entry.indexOf("const ETW_FAILURE_STEPS"), entry.indexOf("function readRegular"));
+  const reporter = entry.slice(entry.indexOf("function run(args)"), entry.indexOf("if (require.main === module)"));
   const steps = Array.from(phaseTables.split("const AUDIT_FAILURE_STEPS =")[1].matchAll(/"([a-z-]+)"/g), match => match[1]);
   const guest = source("stage-store-calibration-member.ps1");
   const continuation = source("run-store-calibration-continuation.ps1");
@@ -97,19 +156,21 @@ test("audit failure detail stays restricted to a known reader and startup step",
   const cases = [
     [[["audit-readers", "cng", "reader-ready"]], "audit-readers:cng:reader-ready"],
     [[["audit-readers", "security", "receipt-readback"]], "audit-readers:security:receipt-readback"],
+    ...steps.filter(step => step.startsWith("receipt-flush-")).map(step =>
+      [[["audit-readers", "cng", step]], "audit-readers:cng:" + step]),
     ...steps.filter(step => step.startsWith("startup-")).map(step =>
       [[["audit-readers", "security", step]], "audit-readers:security:" + step]),
     [[["audit-readers", "other", "reader-ready"]], "audit-readers"],
     [[["audit-readers", "cng", "reader-ready\nfixture-private-detail"]], "audit-readers"],
     [[["audit-readers", "security", "startup-child-stderr\nfixture-private-detail"]], "audit-readers"],
+    [[["audit-readers", "cng", "receipt-flush-http-status\nfixture-private-detail"]], "audit-readers"],
     [[["audit-readers", "cng", "reader-ready"], ["etw"]], "etw"],
   ];
   for (const [phases, expected] of cases) {
-    const module = {};
     let stdout = "";
     const process = { argv: [], stdout: { write(chunk) { stdout += chunk; } } };
-    await runInNewContext(phaseTables + reporter, {
-      module, require: { main: module }, process,
+    await runInNewContext(phaseTables + reporter + "run([]);", {
+      isFailurePhase, process,
       async main(_, report) {
         for (const phase of phases) report(...phase);
         throw new Error("fixture-private-detail");
@@ -122,8 +183,8 @@ test("audit failure detail stays restricted to a known reader and startup step",
 
 test("ETW failure details stay within the known startup steps at each boundary", async () => {
   const entry = source("run-store-calibration-member.cjs");
-  const phaseTables = entry.slice(entry.indexOf("const FAILURE_PHASES"), entry.indexOf("function readRegular"));
-  const reporter = entry.slice(entry.indexOf("if (require.main === module) {"));
+  const phaseTables = entry.slice(entry.indexOf("const ETW_FAILURE_STEPS"), entry.indexOf("function readRegular"));
+  const reporter = entry.slice(entry.indexOf("function run(args)"), entry.indexOf("if (require.main === module)"));
   const steps = Array.from(phaseTables.match(/const ETW_FAILURE_STEPS = new Set\(\[([\s\S]+?)\]\);/)[1]
     .matchAll(/"([a-z-]+)"/g), match => match[1]);
   const guest = source("stage-store-calibration-member.ps1");
@@ -141,11 +202,10 @@ test("ETW failure details stay within the known startup steps at each boundary",
     [[["etw", null, "actor-pipes"], ["etw"]], "etw"],
   ];
   for (const [phases, expected] of cases) {
-    const module = {};
     let stdout = "";
     const process = { argv: [], stdout: { write(chunk) { stdout += chunk; } } };
-    await runInNewContext(phaseTables + reporter, {
-      module, require: { main: module }, process,
+    await runInNewContext(phaseTables + reporter + "run([]);", {
+      isFailurePhase, process,
       async main(_, report) {
         for (const phase of phases) report(...phase);
         throw new Error("fixture-private-detail");
@@ -164,7 +224,7 @@ test("ETW failure details stay within the known startup steps at each boundary",
   assert.match(source("store-calibration-runtime.cjs"), /reportEtwStep\("bind-loss"\);\s+await etwActor.bindLossReader/);
 });
 
-test("PowerShell forwards only allowed ETW and installation steps on a failed native member result", { skip: process.platform !== "win32" }, () => {
+test("PowerShell forwards only allowed audit, ETW and installation steps on a failed native member result", { skip: process.platform !== "win32" }, () => {
   const guest = source("stage-store-calibration-member.ps1");
   const continuation = source("run-store-calibration-continuation.ps1");
   const guestValidation = guest.slice(guest.indexOf("  if ($nativeExitCode -ne 0"), guest.indexOf("  $result.Remove('nativeFailurePhase')"));
@@ -190,6 +250,7 @@ test("PowerShell forwards only allowed ETW and installation steps on a failed na
     receiptValidation,
     "  } catch { $accepted = $false }",
     "  $summary = @{accepted=$accepted; phase=$receipt['nativeFailurePhase']; step=$receipt['nativeEtwFailureStep']}",
+    "  if ($fixture.audit) { $summary.step = $receipt['nativeAuditFailureStep'] }",
     "  if ($fixture.installation) {",
     "    $summary.step = $receipt['nativeInstallationFailureStep']",
     "    $summary.rollback = $receipt['nativeInstallationRollbackFailureStep']",
@@ -238,9 +299,17 @@ test("PowerShell forwards only allowed ETW and installation steps on a failed na
     testCase("installation:prepared", {}, "Succeeded"),
     testCase("installation:publication", { stage: "staged-media" }),
   ].map(fixture => ({ ...fixture, installation: true }));
+  const auditCases = [
+    testCase("audit-readers:cng:receipt-flush-http-status"),
+    testCase("audit-readers:security:receipt-flush-no-response"),
+    testCase("audit-readers:cng:receipt-flush-http-status\nfixture-private-detail"),
+    testCase("audit-readers", { nativeAuditFailureStep: "cng:receipt-flush-file-sync" }),
+    testCase("audit-readers", { nativeAuditFailureStep: ["cng:receipt-flush-window"] }),
+    testCase("audit-readers:cng:receipt-flush-window", {}, "Succeeded"),
+  ].map(fixture => ({ ...fixture, audit: true }));
   const result = spawnSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
     Buffer.from(script, "utf16le").toString("base64")], {
-    input: JSON.stringify([...cases, ...installationCases]) + "\n", encoding: "utf8", timeout: 15000,
+    input: JSON.stringify([...cases, ...installationCases, ...auditCases]) + "\n", encoding: "utf8", timeout: 15000,
   });
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   const observed = JSON.parse(result.stdout);
@@ -262,7 +331,8 @@ test("PowerShell forwards only allowed ETW and installation steps on a failed na
     { accepted: true, phase: "etw", step: "bind-loss-reader-ack-write" },
   ]);
   assert.ok(observed.slice(15, cases.length).every(row => !row.accepted && row.step === null));
-  const installation = observed.slice(cases.length);
+  const auditStart = cases.length + installationCases.length;
+  const installation = observed.slice(cases.length, auditStart);
   assert.deepEqual(installation.slice(0, 5), [
     { accepted: true, phase: "installation", step: "guard-held", rollback: null },
     { accepted: true, phase: "installation", step: "scm-before", rollback: null },
@@ -272,6 +342,13 @@ test("PowerShell forwards only allowed ETW and installation steps on a failed na
   ]);
   assert.ok(installation.slice(5, 8).every(row => row.accepted && row.phase === "unavailable" && row.step === null && row.rollback === null));
   assert.ok(installation.slice(8).every(row => !row.accepted && row.rollback === null));
+  const audit = observed.slice(auditStart);
+  assert.deepEqual(audit.slice(0, 3), [
+    { accepted: true, phase: "audit-readers", step: "cng:receipt-flush-http-status" },
+    { accepted: true, phase: "audit-readers", step: "security:receipt-flush-no-response" },
+    { accepted: true, phase: "unavailable", step: null },
+  ]);
+  assert.ok(audit.slice(3).every(row => !row.accepted && row.step === null));
   assert.doesNotMatch(result.stdout, /fixture-private-detail/);
 });
 
@@ -346,6 +423,40 @@ function platformBash() {
   return path.resolve(git.stdout.trim(), "../../../bin/bash.exe");
 }
 
+test("both controller archives load their complete isolated source trees", () => {
+  const root = path.resolve(infra, "../..");
+  const work = fs.mkdtempSync(path.join(root, ".store-controller-test-"));
+  const sha = "a".repeat(40);
+  const python = process.platform === "win32" ? "python" : "python3";
+  const create = `
+import pathlib, sys, zipfile
+root, work, sha = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+with zipfile.ZipFile(work / "source.zip", "w") as archive:
+    for directory in ("infra/certops-adcs", "scripts"):
+        for file in (root / directory).iterdir():
+            if file.is_file() and file.suffix in (".cjs", ".js", ".json"):
+                archive.write(file, f"tokentimer-core-{sha}/{directory}/{file.name}")
+    name = "tests/e2e/helpers/certops-windows-installed-paths.js"
+    archive.write(root / name, f"tokentimer-core-{sha}/{name}")
+`;
+  try {
+    const built = spawnSync(python, ["-c", create, root, work, sha], { encoding: "utf8", timeout: 30000 });
+    assert.equal(built.status, 0, built.stderr || built.error?.message);
+    const role = source("store-calibration-controller-role.sh");
+    const blocks = [...role.matchAll(/python3 - "\$work" "\$source_sha" <<'PY'\r?\n([\s\S]*?)\r?\nPY/g)];
+    assert.equal(blocks.length, 2);
+    for (const [index, block] of blocks.entries()) {
+      const extracted = spawnSync(python, ["-c", block[1], work, sha], { encoding: "utf8", timeout: 30000 });
+      assert.equal(extracted.status, 0, extracted.stderr || extracted.error?.message);
+      const entry = index === 0 ? "run-store-acme-retention-controller.cjs" : "run-store-calibration-controller.cjs";
+      const loaded = spawnSync(process.execPath, ["-e", "require(process.argv[1])",
+        path.join(work, "source", "infra", "certops-adcs", entry)], { encoding: "utf8", timeout: 10000 });
+      assert.equal(loaded.status, 0, loaded.stderr || loaded.error?.message);
+      fs.rmSync(path.join(work, "source"), { recursive: true, force: true });
+    }
+  } finally { fs.rmSync(work, { recursive: true, force: true, maxRetries: 4 }); }
+});
+
 test("controller prepares missing evidence parent and refuses an existing attempt", () => {
   const bash = platformBash();
   const role = source("store-calibration-controller-role.sh");
@@ -379,6 +490,122 @@ ${createAttempt}
     fs.writeFileSync(path.join(attempt, "kept"), "original");
     assert.equal(run("700:0").status, 1);
     assert.equal(fs.readFileSync(path.join(attempt, "kept"), "utf8"), "original");
+  } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); }
+});
+
+test("failed controller startup stops only its own launch before removing source", () => {
+  const role = source("store-calibration-controller-role.sh");
+  const cleanup = role.slice(role.indexOf("stop_failed_controller() {"), role.indexOf("trap teardown EXIT"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "store-start-cleanup-"));
+  const script = `set -euo pipefail
+owned_name=tt-store-calibration-issuance
+manifest=${"a".repeat(64)}
+launch=Abcd1234
+work=/var/tmp/tt-store-controller.Abcd1234
+id=''
+armed=0
+start_invoked=1
+docker() {
+  case "$1" in
+    ps)
+      if [[ "$*" == *"filter name="* ]]; then
+        if [[ "$SCENARIO" != uncertain && "$SCENARIO" != renamed && ! -e stopped ]]; then printf '%s\\n' ${"b".repeat(64)}; fi
+        if [[ "$SCENARIO" == replacement && -e stopped ]]; then printf '%s\\n' ${"c".repeat(64)}; fi
+      elif [[ "$SCENARIO" == renamed || "$SCENARIO" == stop-failed ]]; then
+        printf '%s\\n' ${"b".repeat(64)}
+      fi
+      ;;
+    inspect)
+      if [[ "$3" == '{{.Name}}' ]]; then printf '/%s\\n' "$owned_name"
+      elif [[ "$3" == *store-campaign* ]]; then printf '%s\\n' "$manifest"
+      elif [[ "$SCENARIO" == foreign ]]; then printf '%s\\n' Other123
+      else printf '%s\\n' "$launch"; fi
+      ;;
+    stop) if [[ "$SCENARIO" == stop-failed ]]; then return 1; fi; : > stopped ;;
+    *) return 2 ;;
+  esac
+}
+sleep() { :; }
+rm() { printf '%s\\n' removed; }
+${cleanup}
+if [[ "$SCENARIO" == renamed ]]; then id=${"b".repeat(64)}; fi
+trap teardown EXIT
+exit 1
+`;
+  try {
+    for (const scenario of ["owned", "foreign", "uncertain", "renamed", "replacement", "stop-failed"]) {
+      const result = spawnSync(platformBash(), ["-s"], { cwd: dir, input: script, encoding: "utf8", timeout: 10000,
+        env: { ...process.env, SCENARIO: scenario } });
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.stdout.includes("removed"), scenario === "owned", scenario);
+      assert.equal(result.stderr.includes("CLEANUP_UNVERIFIED"), scenario !== "owned", scenario);
+      fs.rmSync(path.join(dir, "stopped"), { force: true });
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); }
+});
+
+test("failed ACME controller startup preserves source unless its exact worker stops", () => {
+  const role = source("store-calibration-controller-role.sh");
+  const stop = role.slice(role.indexOf("  stop_acme_worker() {"), role.indexOf("  if [[ \"$operation\" == acme-retention-stop ]]"));
+  const cleanup = role.slice(role.indexOf("  finish_acme_worker() {"), role.indexOf("  trap finish_acme_worker EXIT"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acme-start-cleanup-"));
+  const script = `set -euo pipefail
+owned_name=tt-store-calibration-issuance
+manifest=${"a".repeat(64)}
+nonce=${"d".repeat(64)}
+launch=${"e".repeat(32)}
+work=/var/tmp/tt-store-acme-retention.Abcd1234
+mount=/unused
+id=''
+armed=0
+start_invoked=1
+mount_created=1
+docker() {
+  case "$1" in
+    ps)
+      if [[ "$*" == *"filter name="* ]]; then
+        if [[ "$SCENARIO" != uncertain && "$SCENARIO" != renamed && ! -e stopped ]]; then printf '%s\\n' ${"b".repeat(64)}; fi
+        if [[ "$SCENARIO" == replacement && -e stopped ]]; then printf '%s\\n' ${"c".repeat(64)}; fi
+      elif [[ "$*" == *"filter label="* ]]; then
+        if [[ "$SCENARIO" != uncertain && ! -e stopped ]]; then printf '%s\\n' ${"b".repeat(64)}; fi
+      elif [[ "$SCENARIO" == renamed || "$SCENARIO" == stop-failed || ( "$SCENARIO" == normal-stop && ! -e stopped ) ]]; then
+        if [[ ! -e stopped ]]; then printf '%s\\n' ${"b".repeat(64)}; fi
+      fi
+      ;;
+    inspect)
+      if [[ "$3" == *store-campaign* ]]; then printf '%s\\n' "$manifest"
+      elif [[ "$3" == *store-acme-retention* ]]; then printf '%s\\n' "$nonce"
+      elif [[ "$SCENARIO" == foreign ]]; then printf '%s\\n' Other123
+      else printf '%s\\n' "$launch"; fi
+      ;;
+    stop) if [[ "$SCENARIO" == stop-failed ]]; then return 1; fi; : > stopped ;;
+    *) return 2 ;;
+  esac
+}
+sleep() { :; }
+rm() { printf '%s\\n' removed-work; }
+rmdir() { printf '%s\\n' removed-mount; }
+${stop}
+${cleanup}
+if [[ "$SCENARIO" == normal-stop ]]; then stop_acme_worker "$launch" ${"b".repeat(64)}; exit 0; fi
+if [[ "$SCENARIO" == renamed ]]; then id=${"b".repeat(64)}; fi
+trap finish_acme_worker EXIT
+exit 1
+`;
+  try {
+    for (const scenario of ["owned", "foreign", "uncertain", "renamed", "replacement", "stop-failed"]) {
+      const result = spawnSync(platformBash(), ["-s"], { cwd: dir, input: script, encoding: "utf8", timeout: 10000,
+        env: { ...process.env, SCENARIO: scenario } });
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.stdout.includes("removed-work"), scenario === "owned" || scenario === "renamed", scenario);
+      assert.equal(result.stdout.includes("removed-mount"), scenario === "owned" || scenario === "renamed", scenario);
+      assert.equal(result.stderr.includes("CLEANUP_UNVERIFIED"), scenario !== "owned" && scenario !== "renamed", scenario);
+      fs.rmSync(path.join(dir, "stopped"), { force: true });
+    }
+    const normal = spawnSync(platformBash(), ["-s"], { cwd: dir, input: script, encoding: "utf8", timeout: 10000,
+      env: { ...process.env, SCENARIO: "normal-stop" } });
+    assert.equal(normal.status, 0, normal.stderr);
+    assert.ok(fs.existsSync(path.join(dir, "stopped")));
   } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); }
 });
 
@@ -431,7 +658,7 @@ docker() {
       fi
       ;;
     stop)
-      [[ "$*" == "stop --time 8 $reader" && "$stopping" == 0 ]] || return 2
+      [[ "$*" == "stop --signal SIGUSR2 --time 8 $reader" && "$stopping" == 0 ]] || return 2
       stopping=1
       [[ "$FIXTURE_SCENARIO" != removed && "$FIXTURE_SCENARIO" != stop-failed-present ]]
       ;;
@@ -470,7 +697,18 @@ ${stop}`;
 
 const controllerFile = path.join(__dirname, "../infra/certops-adcs/run-store-calibration-controller.cjs");
 
-function startControllerFixture(queryDatabase) {
+test("Store phase retention keeps its native port for the member lifetime", () => {
+  const runtime = source("store-calibration-runtime.cjs");
+  assert.match(runtime, /openStoreCutCustodyHttpsClient\(\{ \.\.\.custodyOptions, signal: memberLifetime,/);
+  assert.match(runtime, /const namedStorePhaseRetention = Object\.freeze\(\{ native: custody\.native,\s+storeId: role\.custody\.signerSpkiSha256, signal: memberLifetime \}\)/);
+  assert.match(runtime, /processTrace: etwActor\.processTrace, retention: custody\.retention, namedStorePhaseRetention,/);
+  assert.match(runtime, /assertProgramsHeld, store: namedStorePhaseRetention\.native \}\)/);
+  const member = source("run-store-calibration-member.cjs");
+  assert.match(member, /return \{\s+\.\.\.runtime, caReader,/);
+  assert.match(member, /return \{ evidenceSha256, evidenceReceiptId, nativeReceiptRefs, nativeObservationReadback \}/);
+});
+
+function startControllerFixture(queryDatabase, failure) {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const custody = generateKeyPairSync("ed25519");
   const spki = key => digest(key.export({ format: "der", type: "spki" }));
@@ -496,6 +734,7 @@ function startControllerFixture(queryDatabase) {
   ]);
 
   const events = [];
+  const diagnostics = [];
   class Pool {
     async query(sql, ids) {
       events.push("sql");
@@ -520,30 +759,46 @@ function startControllerFixture(queryDatabase) {
     "node:path": path.posix,
     "node:module": { createRequire: () => name => { assert.equal(name, "pg"); return { Pool }; } },
     "./store-calibration-issuance-https.cjs": { createStoreCalibrationIssuanceHttpsServer: () => new Server() },
-    "./store-cut-custody-https.cjs": { createStoreCutCustodyHttpsServer() {
+    "./store-cut-custody-https.cjs": { createStoreCutCustodyHttpsServer({ diagnostic, retainControllerDiagnostic }) {
+      diagnostic.track("write", "a".repeat(64))("durable");
       const server = new Server();
+      if (failure === "member-report") server.once("listening", () => {
+        void retainControllerDiagnostic("audit-readers", AbortSignal.timeout(1000));
+      });
       return { server, close: () => server.close() };
     } },
-    "./store-calibration-retained-files.cjs": { openStoreCalibrationRetainedFiles: async () => ({ cuts: {} }) },
+    "./store-calibration-retained-files.cjs": { openStoreCalibrationRetainedFiles: async () => ({
+      cuts: {},
+      async retainCngDiagnostic(side, snapshot, signal) {
+        signal.throwIfAborted();
+        assert.equal(side, "controller");
+        diagnostics.push(snapshot);
+      },
+    }) },
   };
   const load = createRequire(controllerFile);
-  const result = runInNewContext(fs.readFileSync(controllerFile, "utf8") + "\nmain([configPath]);", {
-    require: name => stubs[name] ?? load(name), __dirname: "/app/infra/certops-adcs", module: {}, configPath,
-    JSON, Buffer, AbortSignal, AbortController,
-    process: {
-      platform: "linux", env: { CERTOPS_ADCS_DISPOSABLE_LAB: "1", DB_HOST: "127.0.0.1", DB_PORT: "5432",
-        DB_NAME: "tokentimer", DB_USER: "fixture", DB_PASSWORD: "fixture" },
-      once() {},
-      stdout: { write(marker) { events.push(marker.trim()); } },
-    },
+  const fixtureProcess = Object.assign(new EventEmitter(), {
+    platform: "linux", env: { CERTOPS_ADCS_DISPOSABLE_LAB: "1", DB_HOST: "127.0.0.1", DB_PORT: "5432",
+      DB_NAME: "tokentimer", DB_USER: "fixture", DB_PASSWORD: "fixture" },
+    stderr: { write() { assert.fail("Controller diagnostics must not reach stderr"); } },
+    stdout: { write(marker) {
+      events.push(marker.trim());
+      if (failure === "missing-member-report") fixtureProcess.emit("SIGUSR2");
+    } },
   });
-  return { events, result };
+  const result = runInNewContext(fs.readFileSync(controllerFile, "utf8") + "\nmain(cli);", {
+    require: name => stubs[name] ?? load(name), __dirname: "/app/infra/certops-adcs", module: {},
+    cli: [configPath],
+    JSON, Buffer, AbortSignal, AbortController, process: fixtureProcess,
+  });
+  return { events, diagnostics, result };
 }
 
 test("controller requires the original pre-install SQL proof before opening ports and declaring readiness", async () => {
   const unavailable = startControllerFixture(() => { throw new Error("fixture database unavailable"); });
   await assert.rejects(unavailable.result, /fixture database unavailable/);
   assert.deepEqual(unavailable.events, ["sql", "pool closed"]);
+  assert.equal(unavailable.diagnostics[0].phase, "unavailable");
 
   const active = startControllerFixture(row => ({ rows: [{ ...row, certops_paused: false }] }));
   await assert.rejects(active.result, /paused, empty workspace/);
@@ -552,4 +807,18 @@ test("controller requires the original pre-install SQL proof before opening port
   const ready = startControllerFixture(row => ({ rows: [row] }));
   await ready.result;
   assert.deepEqual(ready.events, ["sql", "listening", "listening", "CERTOPS_STORE_ISSUANCE_SOURCE_READY", "pool closed"]);
+  assert.deepEqual(ready.diagnostics, []);
+  const diagnostic = startControllerFixture(row => ({ rows: [row] }), "member-report");
+  await diagnostic.result;
+  assert.deepEqual(diagnostic.events, ready.events);
+  assert.equal(diagnostic.diagnostics.length, 1);
+  assert.equal(diagnostic.diagnostics[0].side, "controller");
+  assert.equal(diagnostic.diagnostics[0].phase, "audit-readers");
+  assert.equal(diagnostic.diagnostics[0].events[0].step, "durable");
+  const fallback = startControllerFixture(row => ({ rows: [row] }), "missing-member-report");
+  await fallback.result;
+  assert.deepEqual(fallback.events, ready.events);
+  assert.equal(fallback.diagnostics.length, 1);
+  assert.equal(fallback.diagnostics[0].phase, "unavailable");
+  assert.equal(fallback.diagnostics[0].events[0].step, "durable");
 });

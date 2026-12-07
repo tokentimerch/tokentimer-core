@@ -3,15 +3,23 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'store-noiis-prepare-guard.ps1')
 
-$calibrationTransfer = -not [string]::IsNullOrEmpty($env:STORE_CALIBRATION_TRANSFER_BUNDLE)
-$receiverMode = if ($calibrationTransfer) { '--calibration-receiver' } else { '--receiver' }
-$proof = node (Join-Path $PSScriptRoot 'store-noiis-qualification-inputs.cjs') $receiverMode
+$bundle = [string]$env:STORE_CALIBRATION_TRANSFER_BUNDLE
+$acme = $bundle.StartsWith('acme-store:', [StringComparison]::OrdinalIgnoreCase)
+$calibrationTransfer = !$acme -and $bundle.Length -gt 0
+if ($acme) {
+  $proof = node (Join-Path $PSScriptRoot 'store-acme-receiver-preflight.cjs') --runtime-binding
+} else {
+  $receiverMode = if ($calibrationTransfer) { '--calibration-receiver' } else { '--receiver' }
+  $proof = node (Join-Path $PSScriptRoot 'store-noiis-qualification-inputs.cjs') $receiverMode
+}
 if ($LASTEXITCODE -or -not $proof) { throw 'Verified Store preparation inputs required' }
 $binding = $proof | ConvertFrom-Json -AsHashtable -DateKind String
 $registration = $binding.registration
 $prepared = $binding.prepared
 $controlled = -not [string]::IsNullOrEmpty($env:STORE_CALIBRATION_MANIFEST_SHA256)
-if ($controlled) {
+if ($acme) {
+  if ($null -eq $binding.request.retention) { throw 'Original private ACME bootstrap retention required' }
+} elseif ($controlled) {
   $approval = $binding.calibrationApproval
   if ($approval.manifestSha256 -cne $env:STORE_CALIBRATION_MANIFEST_SHA256 -or
       $approval.runId -cne $env:GITHUB_RUN_ID -or $approval.attempt -cne $env:GITHUB_RUN_ATTEMPT -or
@@ -157,7 +165,13 @@ $receipt = [ordered]@{
   mediaTransferred = $false
   qualificationPassed = $false
 }
-if ($controlled) { $receipt.calibrationApproval = $binding.calibrationApproval }
+if ($acme) {
+  $receipt.acmeApproval = $binding.approval
+  $projection = @(& (Join-Path $PSScriptRoot 'provision-store-acme-member-runtime.ps1'))
+  if ($projection.Count -ne 1) { throw 'Expected only the original ACME bootstrap public projection' }
+  New-Item -ItemType Directory -Force qualification-results | Out-Null
+  $projection[0] | Set-Content -LiteralPath 'qualification-results/store-acme-member-bootstrap-public.json' -NoNewline
+} elseif ($controlled) { $receipt.calibrationApproval = $binding.calibrationApproval }
 elseif ($calibrationTransfer) { $receipt.calibrationAdmissionSha256 = $binding.calibrationAdmissionSha256 }
 New-Item -ItemType Directory -Force qualification-results | Out-Null
 $receipt | ConvertTo-Json -Compress | Set-Content -LiteralPath 'qualification-results/store-private-media-receiver.json'

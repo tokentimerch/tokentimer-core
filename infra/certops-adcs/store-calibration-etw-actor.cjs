@@ -336,11 +336,12 @@ async function openStoreCalibrationEtwActor({ config, program, signerSeed, nativ
       get lossSignalReceipt() { return lossSignalReceipt; },
       async readFinalCut(options) {
         finalRequested = true;
-        let finalReceipt;
-        const final = await trace.readFinalCut({ ...options, onAuthenticatedReceipt: receipt => { finalReceipt = receipt; } });
+        let authenticated;
+        const final = await trace.readFinalCut({ ...options, onAuthenticatedReceipt: (...record) => { authenticated = record; } });
         const completed = AbortSignal.any([options.signal, active, AbortSignal.timeout(9000)]);
         assert.deepEqual(await beforeAbort(completed, () => exited), [0, null], "Original ETW actor did not drain after its final cut");
-        lossSignalReceipt = await loss.retain({ finalReceipt, lossFileTime: options.lossFileTime, signal: options.signal });
+        lossSignalReceipt = await loss.retain({ finalReceipt: authenticated[0], lossFileTime: options.lossFileTime, signal: options.signal });
+        options.onAuthenticatedReceipt?.(...authenticated);
         return final;
       },
     }), bindLossReader: (identity, { signal, readerSignal }) =>

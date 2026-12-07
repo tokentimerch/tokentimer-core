@@ -19,6 +19,8 @@ ENV NODE_ENV=production
 
 # Copy workspace config, root package.json, and lockfile from repo root
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
+# The lockfile replaces glob 7 with this workspace shim.
+COPY tools/glob-legacy-sync ./tools/glob-legacy-sync
 
 # Copy workspace packages and the worker app. --chown instead of a later
 # `RUN chown -R /app`, which duplicated source + node_modules into a second

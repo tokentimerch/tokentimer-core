@@ -45,6 +45,12 @@ const WINDOWS_STORE_QUALIFICATION_PROFILES = Object.freeze({
   "adcs-iis": Object.freeze(["windows-store-only-adcs-v1", "windows-store-iis-consumers-v1"]),
   "adcs-proof-only": Object.freeze(["windows-store-only-adcs-v1", "adcs-store-proof-only-v1"]),
   "acme-store": Object.freeze(["windows-store-only-acme-v1"]),
+  "store-release-candidate": Object.freeze([
+    "windows-store-only-adcs-v1",
+    "adcs-store-proof-only-v1",
+    "windows-store-only-acme-v1",
+    "windows-store-iis-consumers-v1",
+  ]),
 });
 const storeQualificationCapabilities = new Set(Object.values(WINDOWS_STORE_QUALIFICATION_PROFILES).flat());
 

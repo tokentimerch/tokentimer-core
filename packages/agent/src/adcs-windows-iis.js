@@ -644,6 +644,7 @@ function createAdcsWindowsIisExecutors(deps) {
     reportIssuanceEvidence,
     reportStepEvidence,
     reportAdcsExpectedIdentity,
+    logStoreAcceptance,
     runWindowsIisDeployTail,
     finalizeWindowsIisDeployBookkeeping,
     emitInfo,
@@ -684,6 +685,21 @@ function createAdcsWindowsIisExecutors(deps) {
     const text = String(message || "").replace(/\s+/g, " ").trim();
     if (!text) return;
     emitInfo(`job ${jobId}: ${text}`);
+  }
+
+  function observeStoreAcceptance({ jobId, claimId, decoded, requestId, csrSpkiSha256, destinationSha256 }) {
+    const validId = /^[A-Za-z0-9_.:-]{1,128}$/;
+    const validRequestId = requestId == null || (Number.isInteger(requestId) && requestId >= 1 && requestId <= 0x7fffffff);
+    // The enrollment ID came from decodeEnrollmentSnapshot, which requires a UUID.
+    if (typeof logStoreAcceptance !== "function" ||
+        typeof jobId !== "string" || !validId.test(jobId) ||
+        typeof claimId !== "string" || !validId.test(claimId) ||
+        !Number.isSafeInteger(decoded.attempt) || !validRequestId ||
+        !/^[a-f0-9]{64}$/.test(csrSpkiSha256) || !/^[a-f0-9]{64}$/.test(destinationSha256)) return undefined;
+    return (fingerprintSha256) => {
+      logStoreAcceptance({ jobId, claimId, enrollmentId: decoded.enrollmentId, attempt: decoded.attempt,
+        ...(requestId == null ? {} : { requestId }), csrSpkiSha256, destinationSha256, fingerprintSha256 });
+    };
   }
 
   function logValidation(jobId, validation) {
@@ -1545,6 +1561,14 @@ function createAdcsWindowsIisExecutors(deps) {
         storeValidated: true,
         storeEnrollmentId: decoded.enrollmentId,
         storeConsumerSnapshot: snapshot, storeDestinationSha256: snapshot.destinationSha256,
+        onStoreAcceptanceVerified: windowsTarget.type === "windows-cert-store" ? observeStoreAcceptance({
+          jobId, claimId: leaseOpts?.claimId, decoded, requestId: issuance.requestId,
+          csrSpkiSha256, destinationSha256: snapshot.destinationSha256,
+        }) : undefined,
+        storeAcceptanceContext: windowsTarget.type === "windows-cert-store" ? {
+          attempt: decoded.attempt, snapshotSha256: decoded.snapshotSha256, csrSpkiSha256, requestId: issuance.requestId,
+        } : undefined,
+        beforeStoreReceiptWrite: windowsTarget.type === "windows-cert-store" ? executionContext.beforeStoreReceiptWrite : undefined,
         jobId,
         client,
         certificatePem,
@@ -1826,6 +1850,7 @@ function createAdcsWindowsIisExecutors(deps) {
         onBeforeMutation,
         startAtStep: progress.startAtStep,
         storeRecovery: windowsTarget.type === "windows-cert-store",
+        beforeStoreReceiptWrite: windowsTarget.type === "windows-cert-store" ? executionContext.beforeStoreReceiptWrite : undefined,
         retainKeyOnAcceptFailure: true,
         journaledPredecessorThumbprint:
           typeof journal.predecessorThumbprint === "string" &&
@@ -1964,6 +1989,14 @@ function createAdcsWindowsIisExecutors(deps) {
       storeValidated: true,
       storeEnrollmentId: decoded.enrollmentId,
       storeConsumerSnapshot: snapshot, storeDestinationSha256: snapshot.destinationSha256,
+      onStoreAcceptanceVerified: windowsTarget.type === "windows-cert-store" ? observeStoreAcceptance({
+        jobId, claimId: leaseOpts?.claimId, decoded, requestId: journal.requestId,
+        csrSpkiSha256: journal.csrSpkiSha256, destinationSha256: snapshot.destinationSha256,
+      }) : undefined,
+      storeAcceptanceContext: windowsTarget.type === "windows-cert-store" ? {
+        attempt: decoded.attempt, snapshotSha256: decoded.snapshotSha256, csrSpkiSha256: journal.csrSpkiSha256, requestId: journal.requestId,
+      } : undefined,
+      beforeStoreReceiptWrite: windowsTarget.type === "windows-cert-store" ? executionContext.beforeStoreReceiptWrite : undefined,
       jobId,
       client,
       certificatePem,
@@ -2220,6 +2253,7 @@ function createAdcsWindowsIisExecutors(deps) {
           const replay = await runWindowsIisDeployTail({
             signal,
             storeValidated: true, storeRecovery: true, storeEnrollmentId: decoded.enrollmentId,
+            beforeStoreReceiptWrite: executionContext.beforeStoreReceiptWrite,
             storeConsumerSnapshot: snapshot, storeDestinationSha256: snapshot.destinationSha256, jobId, client,
             certificatePem: artifacts.leafPem, target: windowsTarget, stateDir, cngWorkDir,
             log, containerName, leaseOpts, windowsExecFileImpl,

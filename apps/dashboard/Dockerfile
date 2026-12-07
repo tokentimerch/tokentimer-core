@@ -17,6 +17,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN corepack enable && corepack prepare pnpm@11.28.8 --activate
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
+# The lockfile replaces glob 7 with this workspace shim.
+COPY tools/glob-legacy-sync ./tools/glob-legacy-sync
 COPY apps/dashboard/package.json ./apps/dashboard/
 
 RUN pnpm install --frozen-lockfile --filter @tokentimer/dashboard... && \

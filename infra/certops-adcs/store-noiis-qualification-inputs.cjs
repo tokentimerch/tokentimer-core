@@ -255,7 +255,7 @@ function verifyReceipts(registration, readiness, context, now) {
     registrationDigest,
     preparationDigest: hash(readiness.get("store-noiis-infrastructure.json")),
     expiresAt: registered.expiresAt,
-    ...(calibrationLease && { leaseCreatedAt: registered.createdAt }),
+    ...((calibrationLease || pin?.acmeMeasurement) && { leaseCreatedAt: registered.createdAt }),
     prepareRunId: context.runId,
     prepareAttempt: context.attempt,
     prepareWorkflowSha: context.prepareSha,
@@ -279,13 +279,16 @@ function readCollectorReview(env, transfer, calibrationReadback) {
   return { calibration, trials, submission };
 }
 
-function verifyCompletedReceiverReceipt(raw, digest, prepared, approval, workflowCommit, now = Date.now()) {
+function verifyCompletedReceiverReceipt(raw, digest, prepared, approval, workflowCommit, now = Date.now(), profile = "calibration") {
+  assert.ok(profile === "calibration" || profile === "acme-store");
   assert.match(digest, DIGEST);
   assert.equal(hash(raw), digest, "Original receiver receipt bytes changed");
   const receipt = parse(raw);
   assert.equal(receipt.scope, "store-private-media-receiver-infrastructure");
   assert.equal(receipt.workflowCommit, workflowCommit);
-  assert.deepEqual(receipt.calibrationApproval, approval, "Receiver approval differs from the exact completed run");
+  const approvalField = profile === "calibration" ? "calibrationApproval" : "acmeApproval";
+  if (profile === "acme-store") assert.equal(receipt.calibrationApproval, undefined, "Calibration approval cannot admit ACME");
+  assert.deepEqual(receipt[approvalField], approval, "Receiver approval differs from the exact completed run");
   for (const [key, expected] of Object.entries({
     prepareRunId: prepared.prepareRunId, prepareAttempt: prepared.prepareAttempt, registrationSha256: prepared.registrationDigest,
     preparationSha256: prepared.preparationDigest, mediaReceiptSha256: prepared.custodyDigest,
@@ -416,7 +419,8 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "stan
       collectorPublicKey, nativePublicKey, workflowCommit: context.workflowSha, expiresAt: prepared.expiresAt });
     if (trials === undefined) return { ...prepared, collectorVerification: "calibration" };
 
-    verifyCollectorTrialReview({ envelope: trials, calibration: verifiedCalibration, nativePublicKey });
+    verifyCollectorTrialReview({ envelope: trials, calibration: verifiedCalibration, prepared,
+      collectorSha256: collector.binarySha256, nativePublicKey });
     return { ...prepared, collectorVerification: "trials" };
   }
   return workflow === RECEIVER_WORKFLOW

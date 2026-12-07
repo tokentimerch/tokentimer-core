@@ -381,6 +381,24 @@ function zipFixture(files) {
   return execFileSync(process.platform === "win32" ? "python" : "python3", ["-c", script], { input, timeout: 10000 });
 }
 
+test("ACME controller intake exposes the registered lease origin without extending it", () => {
+  const source = "da11f446a1df11e8ce7903f5041f056120bce6b7";
+  const pin = controllerPins[source];
+  const origin = { ...context, mediaSource: source, custodyDigest: pin.acmeMeasurement.receiptSha256 };
+  const controller = { schema: pin.schema, sourceCommit: source, apiTree: pin.apiTree,
+    packagesTree: pin.packagesTree, apiContainerId: "8".repeat(64), apiImageId: "sha256:" + "9".repeat(64) };
+  const readiness = { status: "store-noiis-recovery-infrastructure-prepared",
+    controllerTlsCertificateSha256: "7".repeat(64), stages: recoverySteps, controller };
+  const [registration, result] = preparation({ readiness }, origin);
+  const record = JSON.parse(registration.get("store-noiis-registration.json"));
+  const proof = verifyReceipts(registration, result, origin, now);
+  assert.equal(proof.leaseCreatedAt, record.createdAt);
+  assert.equal(proof.expiresAt, record.expiresAt);
+  const [longer, longerResult] = preparation({ readiness,
+    registration: { createdAt: "2026-10-01T06:00:00.1234567+00:00" } }, origin);
+  assert.throws(() => verifyReceipts(longer, longerResult, origin, now), /Unapproved Store registration duration/);
+});
+
 test("collector custodian can prepare, fingerprint and package the exact signed bytes without exposing private inputs", async t => {
   const directory = mkdtempSync(join(tmpdir(), "store-collector-submission-"));
   const paths = [];

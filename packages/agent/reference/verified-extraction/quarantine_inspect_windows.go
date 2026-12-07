@@ -109,6 +109,14 @@ func inspectQuarantineHandle(stage *PrivateStaging, h windows.Handle) (Execution
 // inspectQuarantinePairWithPolicy is read-only and does not infer that a
 // missing record, an OS restart, a PID, or a stopped service is safe to clean.
 func inspectQuarantinePairWithPolicy(parent string, parentPolicy, stagePolicy bootstraplock.Policy) ([]QuarantineRecord, error) {
+	raw, err := readQuarantinePairWithPolicy(parent, parentPolicy, stagePolicy)
+	if err != nil {
+		return nil, err
+	}
+	return summarizeQuarantinePair(raw)
+}
+
+func readQuarantinePairWithPolicy(parent string, parentPolicy, stagePolicy bootstraplock.Policy) ([]ExecutionIntent, error) {
 	if !filepath.IsAbs(parent) {
 		return nil, fmt.Errorf("invalid quarantine parent")
 	}
@@ -158,7 +166,7 @@ func inspectQuarantinePairWithPolicy(parent string, parentPolicy, stagePolicy bo
 		}
 		raw = append(raw, item)
 	}
-	return summarizeQuarantinePair(raw)
+	return raw, nil
 }
 
 func quarantineMarkerNames(entries []os.DirEntry) ([]string, error) {

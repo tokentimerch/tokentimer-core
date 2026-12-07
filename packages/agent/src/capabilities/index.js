@@ -43,8 +43,15 @@
 const path = require("node:path");
 
 const { GATED_CAPABILITIES } = require("./gated-capabilities.js");
+const storePlatform = require("./store-platform.js");
 
 const GATED_CAPABILITY_SET = new Set(GATED_CAPABILITIES);
+const AMD64_WINDOWS_STORE_CAPABILITIES = new Set([
+  "windows-store-only-adcs-v1",
+  "windows-store-only-acme-v1",
+  "windows-store-iis-consumers-v1",
+  "adcs-store-proof-only-v1",
+]);
 
 const DEFAULT_MANIFEST_MODULE_PATH = path.join(
   __dirname,
@@ -143,6 +150,15 @@ function filterQualifiedCapabilities(candidateCapabilities) {
   );
 }
 
+function filterRuntimeQualifiedCapabilities(candidateCapabilities) {
+  const qualified = filterQualifiedCapabilities(candidateCapabilities);
+  if (!qualified.some((capability) => AMD64_WINDOWS_STORE_CAPABILITIES.has(capability)) ||
+      storePlatform.isNativeWindowsAmd64()) {
+    return qualified;
+  }
+  return Object.freeze(qualified.filter((capability) => !AMD64_WINDOWS_STORE_CAPABILITIES.has(capability)));
+}
+
 /**
  * Test-only: points the loader at a different manifest module (a fixture
  * simulating a missing/malformed/unrecognized-entry manifest) and clears the
@@ -181,6 +197,7 @@ module.exports = {
   DEFAULT_MANIFEST_MODULE_PATH,
   loadQualifiedCapabilitiesManifest,
   filterQualifiedCapabilities,
+  filterRuntimeQualifiedCapabilities,
   _setManifestModulePathForTests,
   _resetQualifiedCapabilitiesCacheForTests,
 };

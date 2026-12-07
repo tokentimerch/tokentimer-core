@@ -16,6 +16,8 @@ WORKDIR /app
 # Root package.json is required so pnpm can read workspace-level overrides
 # that must match pnpm-lock.yaml when using --frozen-lockfile.
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
+# The lockfile replaces glob 7 with this workspace shim.
+COPY tools/glob-legacy-sync ./tools/glob-legacy-sync
 
 # Copy dashboard package files
 COPY apps/dashboard/package.json ./apps/dashboard/

@@ -362,6 +362,7 @@ async function createCertificateEvidence(options) {
     ],
   );
 
+  if (result.rows[0] && typeof options.onInsert === "function") options.onInsert();
   if (!result.rows[0] && options.createdByAgentId && clientEvidenceId) {
     const existing = await db.query(
       `SELECT ${SAFE_EVIDENCE_SELECT_FIELDS}

@@ -22,16 +22,20 @@ function validateIdentity(identity, pid, image) {
   assert.equal(identity.image.toLowerCase(), image.toLowerCase());
 }
 
-async function holdCollectorProcess({ pid, image, signal, assertProgramsHeld }) {
+async function holdStoreLocalSystemProcess({ pid, image, signal, assertProgramsHeld, pwshPath }) {
   assert.equal(process.platform, "win32");
   assert.equal(process.arch, "x64");
   assert.ok(Number.isInteger(pid) && pid > 0 && pid <= 0xffffffff);
   assert.match(image, /^[A-Za-z]:\\/);
   assert.equal(path.win32.normalize(image), image);
+  if (pwshPath !== undefined) {
+    assert.match(pwshPath, /^[A-Za-z]:\\/);
+    assert.equal(path.win32.normalize(pwshPath), pwshPath);
+  }
   signal.throwIfAborted();
   assertProgramsHeld();
 
-  const child = spawn("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File",
+  const child = spawn(pwshPath ?? "pwsh.exe", ["-NoProfile", "-NonInteractive", "-File",
     path.join(__dirname, "hold-store-collector-process.ps1"), "-ProcessId", String(pid), "-Image", image],
   { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   const closed = once(child, "close");
@@ -66,6 +70,7 @@ async function holdCollectorProcess({ pid, image, signal, assertProgramsHeld }) 
     const original = await read(AbortSignal.any([active, AbortSignal.timeout(15000)]));
     assertProgramsHeld();
     return Object.freeze({
+      signal: active,
       async confirm() {
         const attempt = AbortSignal.any([active, AbortSignal.timeout(5000)]);
         assertProgramsHeld();
@@ -93,7 +98,7 @@ function createStoreCollectorRuntime({ binding, image, collectorSha256, publishe
     async hold(pid, signal) {
       assert.equal(observing, undefined, "Original collector can only be opened once");
       observing = true;
-      const held = await holdCollectorProcess({ pid, image, signal, assertProgramsHeld });
+      const held = await holdStoreLocalSystemProcess({ pid, image, signal, assertProgramsHeld });
       return Object.freeze({ ...held, async confirm() {
         assert.equal(identity, undefined);
         identity = await held.confirm();
@@ -121,4 +126,4 @@ function createStoreCollectorRuntime({ binding, image, collectorSha256, publishe
   });
 }
 
-module.exports = { createStoreCollectorRuntime };
+module.exports = { createStoreCollectorRuntime, holdStoreLocalSystemProcess };

@@ -2,7 +2,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
-const { executeAdcsProofOnly } = require("./adcs-proof-only");
+const { executeAdcsProofOnly, proofOnlyPreventedOperations } = require("./adcs-proof-only");
 const pem = fs.readFileSync(path.join(__dirname, "verify/fixtures/leaf.crt.pem"), "utf8"), leaf = new crypto.X509Certificate(pem);
 const hex = value => crypto.createHash("sha256").update(value).digest("hex");
 const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", target = { type: "windows-cert-store", reference: "app.example.com", store: "My" };
@@ -49,4 +49,26 @@ test("proof-only serializes its current claim through the real evidence builder"
   assert.equal(body.body.claimId, "claim-1");
   assert.ok(body.body.evidenceItems[0].evidenceId);
   assert.doesNotThrow(() => require("../../../apps/api/routes/certops-agent")._test.validateEnvelope(body, "evidence"));
+});
+
+test("proof-only reads the store and does not retrieve, create, accept, or bind", async () => {
+  assert.deepEqual([...proofOnlyPreventedOperations()],
+    ["caRetrievals", "keyCreations", "certificateAccepts", "storeMutations", "bindingMutations"]);
+  const f = fixture();
+  const commands = [];
+  delete f.args.inspect;
+  f.args.execFileImpl = (file, args, _options, callback) => {
+    commands.push(String(args.at(-1)));
+    const body = JSON.stringify({
+      present: true, fingerprintSha256: fingerprint, thumbprint: leaf.fingerprint.replace(/:/g, "").toUpperCase(),
+      hasPrivateKey: true, machineKey: true, nonExportable: true, containerMatches: true, keyPossessionVerified: true,
+      notBefore: leaf.validFrom, notAfter: leaf.validTo, serialNumber: leaf.serialNumber,
+    });
+    callback(null, body, "");
+    return { kill() {}, once() {}, on() { return this; } };
+  };
+  assert.equal((await executeAdcsProofOnly(f.args)).status, "succeeded");
+  assert.equal(commands.length, 1);
+  assert.match(commands[0], new RegExp(`tokentimer-enr-${id}`));
+  assert.doesNotMatch(commands[0], /certreq|Submit|SslBindingInfo|netsh/i);
 });

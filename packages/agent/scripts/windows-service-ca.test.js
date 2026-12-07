@@ -278,7 +278,7 @@ describe("Windows service CA arguments", { skip: process.platform !== "win32" },
   });
 
   test("service and environment drift refuse the captured trust settings without printing them", () => {
-    assert.equal(run(`$ServiceName='SyntheticAgent'
+    assert.equal(run(`$ServiceName='SyntheticAgent'; $script:StoreObservationStageOnly=$false
     $script:currentCommand='"C:\\host.exe" "C:\\node.exe" "C:\\agent.js"'; $script:currentEnv=@('NODE_USE_SYSTEM_CA=0','OTHER=kept'); $script:machineOptions=''; $script:present=$true
     function Get-CimInstance { [CmdletBinding()] param($ClassName,$Filter) if ($script:present) { return [pscustomobject]@{PathName=$script:currentCommand} } }
     function Get-ExistingServiceEnvironment { param($ServiceKey) return $script:currentEnv }

@@ -20,17 +20,17 @@ function pid(value) {
 }
 
 // Launch a second instance of the independently verified, signed Store
-// executable in its read-only media witness mode. The protected launcher
+// executable in its media witness mode. The protected launcher
 // supplies the owned LocalSystem child and keeps this lifetime independent of
 // the collector pipe's lifetime. The witness never controls the SCM service.
-function armStoreInstalledMediaWitness({ launchWitness, selection, signal }) {
+function armStoreInstalledMediaWitness({ launchWitness, selection, signal, receiptHold = false }) {
   const { collector, ...media } = selection;
   const { archiveSha256, observationRunId } = media;
   assert.match(archiveSha256, /^[a-f0-9]{64}$/);
   assert.match(observationRunId, /^[a-f0-9]{32}$/);
   assert.ok(signal instanceof AbortSignal);
   signal.throwIfAborted();
-  const child = launchWitness();
+  const child = receiptHold ? launchWitness(true) : launchWitness();
   assert.ok(child instanceof ChildProcess, "Owned Store media witness process required");
   const terminal = new AbortController();
   const lifetime = AbortSignal.any([terminal.signal, signal]);
@@ -92,10 +92,18 @@ function armStoreInstalledMediaWitness({ launchWitness, selection, signal }) {
     });
   }
 
+  function receiptHoldCommand(type, expected) {
+    assert.equal(receiptHold, true, "Original AD CS receipt hold is not enabled");
+    return exchange({ type }, expected, "held", frame => {
+      assert.deepEqual(frame, { type: "receipt-held", ...original });
+      return original;
+    });
+  }
+
   async function readStopped(lossFileTime) {
     const loss = fileTime(lossFileTime);
     assert.ok(original && fileTime(original.workerCreatedFileTime) < loss, "Observation loss must follow original startup");
-    return exchange({ type: "await-exits", lossFileTime }, "bound", "exited", frame => {
+    return exchange({ type: "await-exits", lossFileTime }, receiptHold ? "held" : "bound", "exited", frame => {
       const { type, hostExitFileTime, workerExitFileTime, ...bound } = frame;
       assert.equal(type, "original-pair-exited");
       assert.deepEqual(bound, original, "Exit evidence identifies different original processes");
@@ -119,6 +127,8 @@ function armStoreInstalledMediaWitness({ launchWitness, selection, signal }) {
   }
 
   return { processId: child.pid, ready, bind, readStopped, release, signal: lifetime, exited: exited.promise,
+    holdReceipt: () => receiptHoldCommand("hold-receipt", "bound"),
+    confirmReceiptHold: () => receiptHoldCommand("confirm-receipt-hold", "held"),
     close: reason => terminal.abort(reason) };
 }
 

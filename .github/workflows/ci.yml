@@ -416,6 +416,9 @@ jobs:
       - name: Prove concurrent enrollment admission on isolated PostgreSQL
         run: node --test --test-force-exit --test-concurrency=1 tests/postgres/certops-enrollment-admission.test.js tests/postgres/certops-adcs-preflight-incidents.test.js tests/postgres/certops-store-terminal-evidence-replay.test.js
 
+      - name: Check ACME continuation diagnostic on migrated PostgreSQL
+        run: node --test --test-name-pattern="ACME continuation diagnostic" tests/postgres/certops-acme-store-persistence.test.js
+
       - name: Verify Core and preview migration upgrades on isolated PostgreSQL
         run: node --test --test-force-exit --test-concurrency=1 tests/postgres/certops-store-migration-upgrade.test.js tests/postgres/certops-observed-preview-migration-upgrade.test.js
 
@@ -1003,7 +1006,7 @@ jobs:
           # Read durable pod logs; --attach can miss output from a short-lived
           # successful curl process and incorrectly report an empty response.
           kubectl wait --for=jsonpath='{.status.phase}'=Succeeded \
-            pod/smoke-test -n tokentimer --timeout=60s
+            pod/smoke-test -n tokentimer --timeout=120s
           response=$(kubectl logs smoke-test -n tokentimer)
 
           http_code=$(printf '%s\n' "$response" | tail -n 1)
@@ -1190,7 +1193,13 @@ jobs:
         run: pnpm run test:certops:qualification
       - name: Test Windows store qualification safeguards
         if: runner.os == 'Windows'
-        run: node --test tests/e2e/helpers/certops-acme-ca-watch.test.js tests/e2e/helpers/certops-acme-store-native-qualification.test.js
+        run: >-
+          node --test
+          tests/e2e/helpers/certops-acme-ca-watch.test.js
+          tests/e2e/helpers/certops-acme-store-native-qualification.test.js
+          tests/e2e/helpers/certops-adcs-store-native-driver.test.js
+          tests/e2e/helpers/certops-adcs-store-recovery-proof.test.js
+          tests/e2e/helpers/certops-adcs-store-pending-native.test.js
       - name: Run complete release collector inventory
         if: runner.os == 'Linux'
         run: pnpm run test:certops:release-collector
