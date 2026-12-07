@@ -17,41 +17,54 @@ if [[ "$operation" == acme-retention-start || "$operation" == acme-retention-sto
   [[ "$nonce" =~ ^[a-f0-9]{64}$ ]]
 
   stop_acme_worker() {
-    local current worker expected_launch="${1:-}" expected_id="${2:-}"
+    local current existing worker campaign retention launch_label expected_launch="${1:-}" expected_id="${2:-}"
+    [[ -z "$expected_id" || "$expected_id" =~ ^[a-f0-9]{64}$ ]] || return 1
     current="$(docker ps --all --quiet --no-trunc --filter "name=^/?${owned_name}$")" || return 1
-    if [[ -z "$current" ]]; then
-      if [[ -n "$expected_launch" ]]; then
-        [[ "$expected_id" =~ ^[a-f0-9]{64}$ ]] || return 1
-        current="$(docker ps --all --quiet --no-trunc --filter "id=$expected_id")" || return 1
-        [[ -z "$current" ]] || return 1
-      fi
-      return 0
-    fi
-    [[ "$current" =~ ^[a-f0-9]{64}$ ]] || return 1
-    [[ -z "$expected_id" || "$current" == "$expected_id" ]] || return 1
-    [[ "$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-campaign"}}' "$current")" == "$manifest" ]] || return 1
-    [[ "$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-acme-retention"}}' "$current")" == "$nonce" ]] || return 1
     if [[ -n "$expected_launch" ]]; then
-      [[ "$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-launch"}}' "$current")" == "$expected_launch" ]] || return 1
-    fi
-    worker="$current"
-    docker stop --time 8 "$current" >/dev/null 2>&1 || true
-    for attempt in 1 2 3 4 5; do
-      current="$(docker ps --all --quiet --no-trunc --filter "name=^/?${owned_name}$")" || return 1
       if [[ -z "$current" ]]; then
-        current="$(docker ps --all --quiet --no-trunc --filter "id=$worker")" || return 1
-        [[ -z "$current" ]] && return 0
-        return 1
+        [[ "$expected_id" =~ ^[a-f0-9]{64}$ ]] || return 1
+        existing="$(docker ps --all --quiet --no-trunc --filter "id=$expected_id")" || return 1
+        [[ -z "$existing" ]] || return 1
+        return 0
       fi
-      [[ "$current" == "$worker" ]] || return 1
+      [[ "$current" =~ ^[a-f0-9]{64}$ ]] || return 1
+      [[ -z "$expected_id" || "$current" == "$expected_id" ]] || return 1
+      worker="$current"
+    else
+      [[ "$expected_id" =~ ^[a-f0-9]{64}$ ]] || return 1
+      [[ -z "$current" || "$current" == "$expected_id" ]] || return 1
+      worker="$expected_id"
+      existing="$(docker ps --all --quiet --no-trunc --filter "id=$worker")" || return 1
+      if [[ -z "$existing" ]]; then
+        [[ -z "$current" ]] || return 1
+        current="$(docker ps --all --quiet --no-trunc --filter "name=^/?${owned_name}$")" || return 1
+        [[ -z "$current" ]]
+        return
+      fi
+      [[ "$existing" == "$worker" ]] || return 1
+    fi
+    campaign="$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-campaign"}}' "$worker")" || return 1
+    retention="$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-acme-retention"}}' "$worker")" || return 1
+    [[ "$campaign" == "$manifest" && "$retention" == "$nonce" ]] || return 1
+    if [[ -n "$expected_launch" ]]; then
+      launch_label="$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-launch"}}' "$worker")" || return 1
+      [[ "$launch_label" == "$expected_launch" ]] || return 1
+    fi
+    docker stop --time 8 "$worker" >/dev/null 2>&1 || true
+    for attempt in 1 2 3 4 5; do
+      existing="$(docker ps --all --quiet --no-trunc --filter "id=$worker")" || return 1
+      current="$(docker ps --all --quiet --no-trunc --filter "name=^/?${owned_name}$")" || return 1
+      [[ -z "$current" || "$current" == "$worker" ]] || return 1
+      [[ -z "$existing" && -z "$current" ]] && return 0
+      [[ "$existing" == "$worker" ]] || return 1
       sleep 1
     done
     return 1
   }
 
   if [[ "$operation" == acme-retention-stop ]]; then
-    [[ "$#" -eq 4 ]]
-    stop_acme_worker
+    [[ "$#" -eq 5 && "$5" == id=* ]]
+    stop_acme_worker "" "${5#*=}"
     printf '%s\n' CERTOPS_ACME_RETENTION_SOURCE_RELEASED
     exit 0
   fi
