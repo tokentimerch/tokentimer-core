@@ -20,14 +20,13 @@ const STORE_TESTS = "$tests = '^Test(StoreCheckpointVerifier|StoreObservationPip
 const IIS_TAGS = "$tags = 'reviewedrecoveryexperiment,reviewediisobservation'";
 const IIS_TESTS = "$tests = '^Test(SignedIIS|StoreCheckpointVerifier|StoreObservationPipe|StoreMediaWitness)'";
 
-// Local comparison values for verified-extraction tree
-// 975f1084fe3e6253538da0ef277c5e1e20b49099, previously measured from source
-// ab51605894e314bb7796157cb1d816023c0456b8. They are not workflow inputs.
+// Measured values for verified-extraction tree
+// 975f1084fe3e6253538da0ef277c5e1e20b49099. The IIS hash is the signer pin.
+// Neither value is a measurement-workflow input.
 const LOCAL_STORE_SHA256 = "dfa489a2e3debe52edad44d464663ced744a671e8760e4d234d9634d08525de5";
 const LOCAL_IIS_SHA256 = "110fa59daee4878fb16c98b67d8f6a27421f267108b02ede19e3d5219679e690";
-const REVIEWED_IIS_PIN = "eaf91bf7b03d62f56a9a817584ca26330af6b507e17454892c5eb55cedf75136";
 const PRODUCT_SOURCE = "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21";
-const IIS_PRODUCT_SOURCE = "da11f446a1df11e8ce7903f5041f056120bce6b7";
+const IIS_PRODUCT_ARCHIVE = "c9e95213572b373de3254f37e52640a2f7b8037cc7c92b4adfa01df2b2db180a";
 const CALIBRATION_SOURCE = "40a91d891bd0453b1dd2a26971f5a2039cb24940";
 const HELPER_SOURCE = "eedcd34b70aab65f0e32284fd3ec72daa728f482";
 
@@ -123,12 +122,12 @@ test("package and launcher pins stay recorded and are not reused as measurement 
     CALIBRATION_SOURCE, PRODUCT_SOURCE, PRODUCT_SOURCE, PRODUCT_SOURCE,
   ]);
   assert.equal(signer.env.REVIEWED_STORE_HELPER_SOURCE, HELPER_SOURCE);
-  assert.equal(signer.env.REVIEWED_IIS_PRODUCT_SOURCE, IIS_PRODUCT_SOURCE);
-  assert.equal(signer.env.REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256, REVIEWED_IIS_PIN);
-  assert.notEqual(LOCAL_IIS_SHA256, REVIEWED_IIS_PIN);
-  assert.notEqual(LOCAL_STORE_SHA256, REVIEWED_IIS_PIN);
-  for (const value of [LOCAL_STORE_SHA256, LOCAL_IIS_SHA256, REVIEWED_IIS_PIN, PRODUCT_SOURCE,
-    IIS_PRODUCT_SOURCE, CALIBRATION_SOURCE, HELPER_SOURCE, "ab51605894e314bb7796157cb1d816023c0456b8"]) {
+  assert.equal(signer.env.REVIEWED_IIS_PRODUCT_SOURCE, PRODUCT_SOURCE);
+  assert.equal(signer.env.REVIEWED_IIS_PRODUCT_ARCHIVE_SHA256, IIS_PRODUCT_ARCHIVE);
+  assert.equal(signer.env.REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256, LOCAL_IIS_SHA256);
+  assert.notEqual(LOCAL_STORE_SHA256, LOCAL_IIS_SHA256);
+  for (const value of [LOCAL_STORE_SHA256, LOCAL_IIS_SHA256, IIS_PRODUCT_ARCHIVE, PRODUCT_SOURCE,
+    CALIBRATION_SOURCE, HELPER_SOURCE, "ab51605894e314bb7796157cb1d816023c0456b8"]) {
     assert.equal(measureText.includes(value), false, value);
   }
 });

@@ -177,7 +177,7 @@ test("historical source identities stay authoritative and the candidate has no r
     helperSource: "eedcd34b70aab65f0e32284fd3ec72daa728f482",
     collectorSource: "da11f446a1df11e8ce7903f5041f056120bce6b7",
     workflowCommit: "79febee43b605785aea76bdaa16ec203bbd9d19b",
-    collectorUnsignedSha256: "eaf91bf7b03d62f56a9a817584ca26330af6b507e17454892c5eb55cedf75136",
+    collectorUnsignedSha256: "110fa59daee4878fb16c98b67d8f6a27421f267108b02ede19e3d5219679e690",
   });
   assert.notEqual(batch.productSource, batch.collectorSource);
   assert.notEqual(Object.keys(record.identities).indexOf("productSource"),
@@ -204,7 +204,9 @@ test("historical source identities stay authoritative and the candidate has no r
   }
   const collector = yaml.load(workflowText("windows-store-collector-signing.yml"));
   assert.equal(collector.env.REVIEWED_STORE_HELPER_SOURCE, batch.helperSource);
-  assert.equal(collector.env.REVIEWED_IIS_PRODUCT_SOURCE, batch.collectorSource);
+  assert.equal(collector.env.REVIEWED_IIS_PRODUCT_SOURCE, batch.productSource);
+  assert.equal(collector.env.REVIEWED_IIS_PRODUCT_ARCHIVE_SHA256,
+    "c9e95213572b373de3254f37e52640a2f7b8037cc7c92b4adfa01df2b2db180a");
   assert.equal(collector.env.REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256, batch.collectorUnsignedSha256);
   const launcher = readFileSync(join(repo, "scripts", "windows-signing-pilot-launcher.ps1"), "utf8");
   assert.match(launcher, new RegExp("\\$sourceCommit = '" + batch.calibrationSource + "'"));
