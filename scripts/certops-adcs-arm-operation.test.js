@@ -64,12 +64,14 @@ function Invoke-WebRequest {
    return [pscustomobject]@{StatusCode=202;Headers=@{'Azure-AsyncOperation'=$poll;Location="$base/result?api-version=2024-07-01"};Content=''}
  }
  $global:certopsPolls++
- if($env:CERTOPS_ARM_MODE -in 'poll-late','poll-retry-deadline'){
+ if($env:CERTOPS_ARM_MODE -eq 'poll-late'){
    if($TimeoutSec -gt 2 -or $TimeoutSec -lt 1){throw 'Polling request timeout was not clipped'}
-   if($env:CERTOPS_ARM_MODE -eq 'poll-late'){
-     [Threading.Thread]::Sleep(2200)
-     return [pscustomobject]@{StatusCode=200;Headers=@{};Content='{"value":[{"message":"CERTOPS_STAGE=probe-passed"}]}'}
-   }
+   [Threading.Thread]::Sleep(2200)
+   return [pscustomobject]@{StatusCode=200;Headers=@{};Content='{"value":[{"message":"CERTOPS_STAGE=probe-passed"}]}'}
+ }
+ if($env:CERTOPS_ARM_MODE -eq 'poll-retry-deadline'){
+   if($TimeoutSec -lt 1 -or $TimeoutSec -ge 60){throw 'Polling request timeout was not clipped'}
+   if($TimeoutSec -ge 5){[Threading.Thread]::Sleep(($TimeoutSec - 3) * 1000)}
    throw [QualificationHttpFailure]::new(500)
  }
  if($env:CERTOPS_ARM_MODE -in 'poll-409','acme-poll-409'){throw [QualificationHttpFailure]::new(409)}
@@ -102,7 +104,8 @@ try {
      $params.RefreshAuthentication={$global:certopsEpoch++;[Threading.Thread]::Sleep(1100)}
    }
    if($env:CERTOPS_ARM_MODE -in 'poll-late','poll-retry-deadline','poll-auth-late','poll-sleep-late','post-late'){
-     $params.ObservationDeadline=[DateTimeOffset]::UtcNow.AddSeconds(2)
+     $observationSeconds=if($env:CERTOPS_ARM_MODE -eq 'poll-retry-deadline'){12}else{2}
+     $params.ObservationDeadline=[DateTimeOffset]::UtcNow.AddSeconds($observationSeconds)
      $params.PollSeconds=1
      if($env:CERTOPS_ARM_MODE -eq 'poll-auth-late'){
        $params.RefreshAuthentication={$global:certopsEpoch++;if($global:certopsEpoch -eq 2){[Threading.Thread]::Sleep(2200)}}
