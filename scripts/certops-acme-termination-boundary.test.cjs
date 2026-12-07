@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { ChildProcess, spawn } = require("node:child_process");
 const { once } = require("node:events");
 const { test } = require("node:test");
 const { preserveAcmeContinuationOutcome } = require("../infra/certops-adcs/store-acme-outcome.cjs");
@@ -67,6 +67,24 @@ test("a timeout leaves the reader running and does not resume", async t => {
   assert.equal(live.exitCode, null);
   live.kill();
   await once(live, "close");
+});
+
+test("an unspawned ChildProcess prototype does not resume", async () => {
+  const fake = Object.create(ChildProcess.prototype);
+  const blank = new ChildProcess();
+  const stopped = { state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null };
+  let resumed = false;
+  let reads = 0;
+  const campaign = child => observeAcmeCampaignTermination({
+    scope: "acme-restart", lease: new AbortController().signal, readers: [child], handles: [child],
+    compensation: Promise.resolve(),
+    scm: { exited: new Promise(() => {}), async readService() { reads++; return { ...stopped }; } },
+  }).then(() => { resumed = true; });
+  await assert.rejects(campaign(fake), error => error.code === "ACME_TERMINATION_UNPROVEN" &&
+    error.evidence?.exitCode === undefined);
+  await assert.rejects(campaign(blank), error => error.code === "ACME_TERMINATION_UNPROVEN");
+  assert.equal(resumed, false);
+  assert.equal(reads, 0);
 });
 
 test("caller-built labels, empty handles and a lost lease are not termination", async () => {

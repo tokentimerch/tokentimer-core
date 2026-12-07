@@ -35,17 +35,30 @@ function watch(lease, promise, detail, evidence) {
   return Promise.race([promise, aborted]).finally(() => listener[Symbol.dispose]());
 }
 
+function spawnedChild(child) {
+  return !!child && Number.isInteger(child.pid) && child.pid > 0 &&
+    typeof child.spawnfile === "string" && child.spawnfile.length > 0;
+}
+
+// undefined is not an exit. A close counts only with an integer code or a signal name.
+function exitObservation(code, signal) {
+  if (Number.isInteger(code)) return { code, signal: typeof signal === "string" && signal.length > 0 ? signal : null };
+  if (typeof signal === "string" && signal.length > 0) return { code: null, signal };
+  return null;
+}
+
 function observeProcessExit(child, label) {
-  if (!(child instanceof ChildProcess)) throw acmeTerminationUnproven(label);
+  if (!(child instanceof ChildProcess) || !spawnedChild(child)) throw acmeTerminationUnproven(label);
   return new Promise(resolve => {
     let settled = false;
     const finish = (code, signal) => {
-      if (settled) return;
+      const observed = exitObservation(code, signal);
+      if (settled || !observed) return;
       settled = true;
-      resolve(Object.freeze({ pid: child.pid, code, signal }));
+      resolve(Object.freeze({ pid: child.pid, code: observed.code, signal: observed.signal }));
     };
     child.once("close", finish);
-    if (child.exitCode !== null || child.signalCode !== null) finish(child.exitCode, child.signalCode);
+    finish(child.exitCode, child.signalCode);
   });
 }
 
@@ -83,11 +96,15 @@ function readActors(campaign) {
 async function collectExits(lease, children, label) {
   const exits = [];
   for (const child of children) {
-    const pending = child.exitCode === null && child.signalCode === null;
+    if (!(child instanceof ChildProcess) || !spawnedChild(child)) {
+      throw acmeTerminationUnproven(label, { pid: child?.pid, exitCode: child?.exitCode, signal: child?.signalCode });
+    }
     const evidence = { pid: child.pid, exitCode: child.exitCode, signal: child.signalCode };
-    const exit = pending ? await watch(lease, observeProcessExit(child, label), label, evidence) :
-      await observeProcessExit(child, label);
-    if (exit.code === null && exit.signal === null) throw acmeTerminationUnproven(label, { ...evidence, exit });
+    // Null or undefined means the process has not closed. Wait for close.
+    const exit = exitObservation(child.exitCode, child.signalCode) ?
+      await observeProcessExit(child, label) :
+      await watch(lease, observeProcessExit(child, label), label, evidence);
+    if (!exitObservation(exit.code, exit.signal)) throw acmeTerminationUnproven(label, { ...evidence, exit });
     exits.push(exit);
   }
   return exits;
@@ -186,8 +203,10 @@ async function releaseAcmeStoreLock({ storeLock, readers, lease }) {
   if (!storeLock || typeof storeLock.release !== "function") throw acmeTerminationUnproven("store lock required");
   await collectExits(lease, requireProcesses(readers, "store reader exit was not observed"), "store reader still live");
   for (const reader of readers) {
-    if (reader.exitCode === null && reader.signalCode === null) {
-      throw acmeTerminationUnproven("store reader still live", { pid: reader.pid, exitCode: null });
+    if (!spawnedChild(reader) || !exitObservation(reader.exitCode, reader.signalCode)) {
+      throw acmeTerminationUnproven("store reader still live", {
+        pid: reader?.pid, exitCode: reader?.exitCode, signal: reader?.signalCode,
+      });
     }
   }
   storeLock.release();
