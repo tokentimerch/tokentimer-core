@@ -41,6 +41,14 @@ foreach ($file in $paths) {
                 if ($hash -ceq $issuerPin) { $matched = $true }
             }
         } finally { $sha.Dispose() }
-        if (-not $matched) { throw 'Publisher issuer does not match the independent pin' }
+        if (-not $matched) {
+            $observed = @(
+                for ($i = 0; $i -lt $chain.ChainElements.Count; $i++) {
+                    $element = $chain.ChainElements[$i].Certificate
+                    '{0}:{1}:{2}' -f $i, $element.GetCertHashString('SHA256').ToLowerInvariant(), $element.Subject
+                }
+            ) -join ' | '
+            throw "Publisher issuer does not match the independent pin ($observed)"
+        }
     } finally { $chain.Dispose() }
 }
