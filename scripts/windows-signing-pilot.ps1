@@ -353,6 +353,7 @@ switch ($Operation) {
             inventorySha256 = $proof.InventorySha256
             cmsSha256 = Get-Sha $signature
             launcherPolicySha256 = Get-Sha $launcherPolicy
+            launcherPolicyBase64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($launcherPolicy))
             encryptedHandoffSha256 = Get-Sha $ciphertext
             verifiedTimestampUtc = $proof.Timestamp
             architecture = 'amd64'
@@ -363,6 +364,8 @@ switch ($Operation) {
             $receipt.qualificationProfile = $selection.Profile
             $receipt.qualificationCapabilitiesSha256 = $capabilitiesSha
         }
-        $receipt | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $sealed 'receipt.json') -Encoding utf8NoBOM
+        $receiptPath = Join-Path $sealed 'receipt.json'
+        $receipt | ConvertTo-Json -Compress | Set-Content -LiteralPath $receiptPath -Encoding utf8NoBOM
+        if ((Get-Item -LiteralPath $receiptPath).Length -gt 16KB) { throw 'Package receipt exceeds the launcher custody limit' }
     }
 }

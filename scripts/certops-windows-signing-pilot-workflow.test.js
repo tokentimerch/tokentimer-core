@@ -140,6 +140,9 @@ test("signed output leaves the Windows worker only as the encrypted handoff", ()
   assert.equal(uploads[0].with["if-no-files-found"], "error");
   assert.equal(uploads[0].if, undefined);
   assert.match(sign.steps.at(-2).run, /-Operation Seal/);
+  const sealedReceipt = fs.readFileSync(path.join(__dirname, "windows-signing-pilot.ps1"), "utf8");
+  assert.match(sealedReceipt, /launcherPolicySha256 = Get-Sha \$launcherPolicy[\s\S]*launcherPolicyBase64 = \[Convert\]::ToBase64String\(\[IO\.File\]::ReadAllBytes\(\$launcherPolicy\)\)/);
+  assert.match(sealedReceipt, /Package receipt exceeds the launcher custody limit/);
 });
 
 
