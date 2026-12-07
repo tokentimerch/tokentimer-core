@@ -46,7 +46,13 @@ function Assert-AuthenticodeChain($Certificate, $SupportingCertificates, $Time, 
         Assert-WindowsSigningChain -Chain $chain -Certificate $Certificate
         if ($IssuerPin -and ($chain.ChainElements.Count -lt 2 -or
             $chain.ChainElements[1].Certificate.GetCertHashString('SHA256').ToLowerInvariant() -cne $IssuerPin)) {
-            throw 'Publisher issuer does not match the independent pin'
+            $observed = @(
+                for ($i = 0; $i -lt $chain.ChainElements.Count; $i++) {
+                    $element = $chain.ChainElements[$i].Certificate
+                    '{0}:{1}:{2}' -f $i, $element.GetCertHashString('SHA256').ToLowerInvariant(), $element.Subject
+                }
+            ) -join ' | '
+            throw "Publisher issuer does not match the independent pin ($observed)"
         }
     } finally {
         $chain.Dispose()
