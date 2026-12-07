@@ -124,6 +124,7 @@ async function reviewControllerSource(env, read, mode = "legacy") {
   ]);
 
   assert.equal(pull.number, source.pull);
+  // Historical calibration and legacy reviews stay bound to an open pull request.
   assert.equal(pull.state, "open", "Candidate review is closed");
   assert.equal(pull.base?.repo?.full_name, REPOSITORY);
   assert.equal(pull.base?.ref, source.baseRef);

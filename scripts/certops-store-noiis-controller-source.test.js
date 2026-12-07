@@ -132,6 +132,7 @@ test("refuses when the protected workflow differs from the reviewed revision", a
 
 test("refuses a changed PR head, unverified signature or unrelated CI evidence", async () => {
   const mutations = [
+    [(data) => { data["/pulls/873"].state = "closed"; }, /must still be open/],
     [(data) => { data["/pulls/873"].head.sha = "b".repeat(40); }, /head changed/],
     [(data) => { data["/pulls/873"].head.repo = { full_name: "example/tokentimer-core" }; }, /candidate repository/],
     [(data) => { data[`/commits/${sha}`].commit.verification.verified = false; }, /signature was not verified/],

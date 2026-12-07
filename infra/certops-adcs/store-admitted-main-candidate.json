@@ -1,0 +1,30 @@
+{
+  "schema": "certops-adcs-admitted-main-candidate-v1",
+  "admission": "inactive",
+  "candidateCommit": "79febee43b605785aea76bdaa16ec203bbd9d19b",
+  "controllerSchema": "certops-adcs-store-controller-v2",
+  "sourceTree": "06d4585e3f440fa55053231c8f193b4fe80f827a",
+  "apiTree": "caabf29cc57bff21482e9ca23957264944f92a11",
+  "packagesTree": "a1ff32c40b2c99eaf2ef0a4fddee55a1839d0df1",
+  "collectorUnsignedSha256": "eaf91bf7b03d62f56a9a817584ca26330af6b507e17454892c5eb55cedf75136",
+  "identities": {
+    "productSource": "da11f446a1df11e8ce7903f5041f056120bce6b7",
+    "calibrationSource": "40a91d891bd0453b1dd2a26971f5a2039cb24940",
+    "helperSource": "eedcd34b70aab65f0e32284fd3ec72daa728f482",
+    "collectorSource": "da11f446a1df11e8ce7903f5041f056120bce6b7",
+    "workflowCommit": "79febee43b605785aea76bdaa16ec203bbd9d19b"
+  },
+  "pushCi": {
+    "run": 47879418899,
+    "attempt": 1,
+    "event": "push",
+    "workflow": ".github/workflows/ci.yml",
+    "headBranch": "main",
+    "passedJobs": 25,
+    "nativeQualification": "not-success",
+    "skippedNativeJobs": [
+      "Windows IIS Material (${{ matrix.os }} / ${{ matrix.store }} / ${{ matrix.key }})",
+      "Windows native observed revocation"
+    ]
+  }
+}

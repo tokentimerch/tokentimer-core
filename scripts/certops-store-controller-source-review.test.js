@@ -228,6 +228,7 @@ test("rejects foreign, mutable or unreviewed workflow contexts before reading an
 
 test("rejects changed provenance, an incomplete build or a different tree", async () => {
   for (const [change, expected] of [
+    [data => { data["/pulls/882"].state = "closed"; }, /Candidate review is closed/],
     [data => { data["/pulls/882"].base.sha = "b".repeat(40); }, /Candidate base changed/],
     [data => { data["/pulls/882"].head.sha = "b".repeat(40); }, /Candidate head changed/],
     [data => { data[`/commits/${source}`].commit.verification.verified = false; }, /Candidate signature/],
