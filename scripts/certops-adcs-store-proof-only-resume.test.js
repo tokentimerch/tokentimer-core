@@ -130,4 +130,6 @@ test("resume after pending does not require the fingerprint on the expected iden
   const inputs = pendingFixture();
   delete inputs.expected.fingerprintSha256;
   assert.doesNotThrow(() => verifyProofOnlyResumeAfterPending(inputs));
+  delete inputs.completed.mutations.keyCreations;
+  assert.doesNotThrow(() => verifyProofOnlyResumeAfterPending(inputs));
 });

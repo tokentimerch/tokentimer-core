@@ -142,21 +142,41 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
     const sources = code === "CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE" ? [] : PROOF_ONLY_RANGE_SOURCES;
     fields(rangeReceiptIds, sources);
     fields(rangeSha256, sources);
-    assert.equal(new Set([armedReceiptId, ...Object.values(rangeReceiptIds)]).size, sources.length + 1);
+    function httpSysLink(link) {
+      fields(link, ["campaign", "contentSha256", "receiptId"]);
+      assert.match(link.receiptId, SHA);
+      assert.match(link.contentSha256, SHA);
+      assert.deepEqual(link.campaign, scope);
+    }
+    httpSysLink(httpSysBindings?.armed);
+    httpSysLink(httpSysBindings?.complete);
+    assert.equal(new Set([armedReceiptId, ...Object.values(rangeReceiptIds),
+      httpSysBindings.armed.receiptId, httpSysBindings.complete.receiptId]).size, sources.length + 3);
     async function reopen(receiptId, maxBytes) {
       const nonce = randomBytes(32).toString("hex");
       const record = await nativeRetention.readBack({ receiptId, nonce, maxBytes, signal });
-      verifyRetainedNativeBytes({ ...record, receiptId, nonce }, { storeId, publicKey: observationKey });
-      return record.bytes;
+      const readback = { ...record, receiptId, nonce };
+      verifyRetainedNativeBytes(readback, { storeId, publicKey: observationKey });
+      return readback;
     }
-    const armed = readSignedReview({ ...parse(await reopen(armedReceiptId, 8192)), publicKey: ingress.nativePublicKey });
+    const armedReadback = await reopen(armedReceiptId, 8192);
+    const armed = readSignedReview({ ...parse(armedReadback.bytes), publicKey: ingress.nativePublicKey });
     assert.equal(sha(JSON.stringify(armed)), observationSha256);
-    assert.equal(typeof httpSysBindings?.complete?.ok, "boolean");
     assert.deepEqual(partial, { schema: "certops-adcs-proof-only-native-coverage-v2", scope, observationSha256,
       replaySha256: sha(JSON.stringify(replay)), rangeReceiptIds, rangeSha256, code, hostAdmission,
       httpSysBindings: { armed: armed.httpSysBindings, complete: httpSysBindings.complete } });
+    const httpSysReadbacks = { storeId, publicKey: observationKey };
+    for (const phase of ["armed", "complete"]) {
+      const link = phase === "armed" ? armed.httpSysBindings : httpSysBindings.complete;
+      const readback = await reopen(link.receiptId, NATIVE_LIMIT);
+      assert.equal(sha(readback.bytes), link.contentSha256, "Retained HTTP.sys bytes do not match the signed link");
+      const retained = parse(readback.bytes);
+      assert.equal(retained.phase, phase, "Retained HTTP.sys snapshot is from another phase");
+      httpSysReadbacks[phase] = readback;
+    }
     const ranges = Object.fromEntries(await Promise.all(sources.map(async source => {
-      const bytes = await reopen(rangeReceiptIds[source], NATIVE_LIMIT);
+      const readback = await reopen(rangeReceiptIds[source], NATIVE_LIMIT);
+      const bytes = readback.bytes;
       assert.equal(sha(bytes), rangeSha256[source], "Off-host proof-only range manifest changed");
       const range = parse(bytes);
       verifyProofOnlyRangeMetadata(range, source);
@@ -182,6 +202,7 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
     // The coverage code is not a qualified range capture.
     const failure = new ProofOnlyCoverageError(code, rangeReceiptIds, hostAdmission);
     failure.coverage = packet.incomplete;
+    failure.httpSysReadbacks = httpSysReadbacks;
     if (packet.completed) {
       const observed = readSignedReview({ ...packet.completed, publicKey: ingress.nativePublicKey });
       assert.equal(observed.schema, "certops-adcs-proof-only-observation-v1");

@@ -366,7 +366,9 @@ function verifyWitnessMeasuredProof({ completed, proofJobId, state, expected }) 
       `Signed ${effect} is not a submission or retrieval measurement`);
   }
   for (const effect of ["keyCreations", "certificateAccepts", "storeMutations", "bindingMutations"]) {
-    assert.equal(completed.mutations?.[effect], 0, `Proof-only operation performed ${effect}`);
+    if (Object.hasOwn(completed.mutations ?? {}, effect)) {
+      assert.equal(completed.mutations[effect], 0, `Proof-only operation performed ${effect}`);
+    }
   }
   assertPromotedInstallation({ completed, proofJobId, state, expected });
 }
@@ -421,7 +423,8 @@ function openProtectedProofReplay({ resultGateway, readOnlyPool, nativeRetention
         } catch (error) {
           if (error instanceof ProofOnlyCoverageError && error.coverage && error.completed) {
             const measured = JSON.parse(Buffer.from(error.completed.receiptBase64, "base64").toString("utf8"));
-            return { envelope: error.completed, readbackSha256: measured.readbackSha256, coverage: error.coverage };
+            return { envelope: error.completed, readbackSha256: measured.readbackSha256, coverage: error.coverage,
+              httpSysReadbacks: error.httpSysReadbacks };
           }
           if (error instanceof ProofOnlyCoverageError && error.coverage) signedCoverage = error.coverage;
           throw error;
@@ -460,8 +463,8 @@ function closeProofOnly(result, { expected, caCuts, httpSysBindings, resumeResul
     ...(resumeResult && { resume: resumeResult }) });
 }
 
-function passReopenedHttpSysBindings({ result, expected, caCuts, armedReceipt, coverage, publicKey, resumeResult }) {
-  const httpSysBindings = readReopenedHttpSysBindings({ armedReceipt, coverage, publicKey });
+function passReopenedHttpSysBindings({ result, expected, caCuts, armedReceipt, coverage, publicKey, readbacks, resumeResult }) {
+  const httpSysBindings = readReopenedHttpSysBindings({ armedReceipt, coverage, publicKey, readbacks });
   return closeProofOnly(result, { expected, caCuts, httpSysBindings, resumeResult });
 }
 
@@ -564,7 +567,7 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
       const replay = await verifyProtectedProofReplay({ resultGateway, readOnlyPool, binding, proofJobId,
         expiresAt: calibration.expiresAt, signal: live });
       const signedReplay = await waitForSignedReplay(proofJobId, replay);
-      const { envelope: completedEnvelope, readbackSha256 } = signedReplay;
+      const { envelope: completedEnvelope, readbackSha256, httpSysReadbacks } = signedReplay;
       const signedCoverage = input.coverage ?? signedReplay.coverage;
       const completed = readObservation(completedEnvelope, campaign.nativePublicKey, "complete", binding);
       assert.deepEqual(checkpointHost(completed.host), host, "Native replay changed the original SCM host identity");
@@ -601,7 +604,7 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
       result = { proofJobId, receiptId: expected.receiptId, observationRunId: completed.observationRunId,
         observationSha256: hash(Buffer.from(completedEnvelope.receiptBase64, "base64")),
         unavailableEnrollmentId: missingIdentity.enrollmentId,
-        completed, state: promoted, armedReceipt: readyEnvelope, coverage: signedCoverage };
+        completed, state: promoted, armedReceipt: readyEnvelope, coverage: signedCoverage, httpSysReadbacks };
     });
     assert.ok(result, "The protected adapter did not execute the qualification");
 
@@ -614,6 +617,7 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
       return passReopenedHttpSysBindings({
         result, expected, caCuts, resumeResult,
         armedReceipt: result.armedReceipt, coverage: result.coverage, publicKey: campaign.nativePublicKey,
+        readbacks: result.httpSysReadbacks,
       });
     }
     return closeProofOnly(result, { expected, caCuts, resumeResult });

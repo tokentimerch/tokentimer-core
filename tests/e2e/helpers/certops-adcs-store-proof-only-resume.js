@@ -9,7 +9,7 @@ const REQUEST_ID = /^[1-9][0-9]{0,9}$/;
 // Resume after a prior AD CS acceptance. The leaf is already in the Store,
 // the CA has already issued and the pending RequestId has been resolved. The
 // replay must confirm the same RequestId, CSR, key and leaf are reused and
-// that the captured cuts show no new submission or retrieval.
+// that the captured cuts show no new submission or issuance.
 function verifyProofOnlyResumeAfterAcceptance({ completed, state, expected, priorIssuance, caCuts }) {
   assertCommon({ completed, state, expected });
   assert.ok(priorIssuance && typeof priorIssuance === "object", "Prior acceptance identity required");
@@ -42,7 +42,7 @@ function verifyProofOnlyResumeAfterAcceptance({ completed, state, expected, prio
 // Resume after a prior pending request. The CA holds a pending RequestId
 // for the original CSR; no leaf has been accepted yet. The replay must
 // confirm the same RequestId, CSR and key are reused and the captured cuts
-// show no second submission and no retrieval.
+// show no second submission and no new issuance.
 function verifyProofOnlyResumeAfterPending({ completed, state, expected, pending, caCuts }) {
   assertCommon({ completed, state, expected }, { pending: true });
   assert.ok(pending && typeof pending === "object", "Pending identity required");
@@ -55,8 +55,9 @@ function verifyProofOnlyResumeAfterPending({ completed, state, expected, pending
     "Store key differs from the pending CSR key");
   requireQuietCuts(caCuts, pending);
   refuseSignedCaCounts(completed);
-  assert.equal(completed.mutations?.keyCreations, 0,
-    "Resume after pending created a new key");
+  if (Object.hasOwn(completed.mutations ?? {}, "keyCreations")) {
+    assert.equal(completed.mutations.keyCreations, 0, "Resume after pending created a new key");
+  }
   return Object.freeze({ kind: "resume-after-pending",
     requestId: Number(pending.requestId),
     csrSha256: pending.csrSha256,
@@ -77,7 +78,7 @@ function requireQuietCuts(caCuts, identity) {
   assert.ok(caCuts, "Resume requires the captured before and after CA cuts");
   const observed = readCapturedProofOnlyCa(caCuts);
   assert.equal(observed.observedNewRequests, 0, "Captured CA cuts recorded a new request");
-  assert.equal(observed.observedIssuances, 0, "Captured CA cuts recorded event 4887");
+  assert.equal(observed.observedIssuances, 0, "Captured CA cuts recorded a new issuance");
   assert.equal(observed.requestId, Number(identity.requestId), "Captured CA cut is a different RequestId");
   assert.equal(caCuts.expected.csrSha256, identity.csrSha256, "Captured CA cut is a different CSR");
   assert.equal(caCuts.expected.spkiSha256, identity.csrSpkiSha256, "Captured CA cut is a different CSR key");

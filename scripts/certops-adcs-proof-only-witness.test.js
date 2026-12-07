@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
 const test = require("node:test");
-const { bindProofOnlyWitness } = require("../infra/certops-adcs/store-proof-only-witness.cjs");
+const { bindProofOnlyWitness, sealProofOnlyReceipt } = require("../infra/certops-adcs/store-proof-only-witness.cjs");
 const { readSignedReview } = require("../infra/certops-adcs/store-native-proof-review.cjs");
 const { openProofOnlyStagingFence, openProofOnlyStagingFenceSource, proofOnlyFenceSha256 } =
   require("../infra/certops-adcs/store-proof-only-admission-fence.cjs");
@@ -24,7 +24,12 @@ function envelope(value, key) {
   return { receiptBase64: raw.toString("base64"), signatureBase64: sign(null, raw, key.privateKey).toString("base64") };
 }
 
-function setup(mode) {
+const portableBinding = {
+  ipPort: "127.0.0.1:443", keyedBy: "ipport", thumbprint: "AB".repeat(20),
+  storeName: "My", appId: "{11111111-1111-1111-1111-111111111111}", settings: { sslFlags: 1, note: "kept" },
+};
+
+function setup(mode, { platform = "win32", readHttpSysBindings } = {}) {
   const keys = Object.fromEntries(["approval", "native", "observation", "drainage"]
     .map(name => [name, generateKeyPairSync("ed25519")]));
   const nativePublicKey = pem(keys.native), approvalPublicKey = pem(keys.approval);
@@ -127,7 +132,9 @@ function setup(mode) {
   }]));
   const role = bindProofOnlyWitness({ original, prepared, replay, claimFence, approval, approvalPublicKey, nativePublicKey,
     signer: keys.native.privateKey, sourceReaders,
-    observationRetention, drainageRetention, expectedArm, signal });
+    observationRetention, drainageRetention, expectedArm, signal, platform,
+    readHttpSysBindings: readHttpSysBindings ?? (async () => ({ ok: true, bindings: [{ ...portableBinding }] })),
+  });
   const { approvalSha256 } = role.scope;
   const nonce = hex("0");
   const fenceReceipt = { schema: "certops-adcs-store-proof-only-admission-fence-v1",
@@ -153,7 +160,11 @@ test("gates drainage on the bound fence even when qualification is incomplete", 
   const f = setup();
   const armed = await f.arm();
   assert.equal(armed.phase, "armed");
-  assert.equal(armed.httpSysBindings.ok, true);
+  const armedRead = JSON.parse(f.records.get(armed.httpSysBindings.receiptId).toString("utf8"));
+  assert.equal(armedRead.phase, "armed");
+  assert.equal(armedRead.read.ok, true);
+  assert.equal(armedRead.read.bindings[0].settings.note, "kept");
+  assert.deepEqual(armed.httpSysBindings.campaign, f.scope);
   await assert.rejects(f.arm());
   const reply = await f.dispatch("/complete", await f.completionInput(armed));
   assert.deepEqual(Object.keys(reply).sort(), ["completed", "incomplete"]);
@@ -164,14 +175,18 @@ test("gates drainage on the bound fence even when qualification is incomplete", 
   assert.deepEqual(completed.host, armed.host);
   assert.deepEqual(completed.worker, armed.worker);
   assert.deepEqual(completed.httpSysBindings, partial.httpSysBindings);
-  assert.equal(completed.mutations.bindingMutations, 0);
-  assert.equal(Object.hasOwn(completed.mutations, "caSubmissions"), false);
-  assert.equal(Object.hasOwn(completed.mutations, "caRetrievals"), false);
+  assert.equal(completed.mutations, undefined);
   assert.equal(completed.inspection, undefined);
-  assert.equal(Object.hasOwn(completed.mutations, "keyCreations"), false);
-  assert.equal(partial.httpSysBindings.complete.ok, true);
+  assert.equal(Object.hasOwn(completed, "operationRestriction"), true);
+  const completeRead = JSON.parse(f.records.get(partial.httpSysBindings.complete.receiptId).toString("utf8"));
+  assert.equal(completeRead.phase, "complete");
+  assert.deepEqual(completeRead.read, armedRead.read);
   assert.deepEqual(partial.httpSysBindings.armed, armed.httpSysBindings);
-  assert.deepEqual(partial.httpSysBindings.complete, armed.httpSysBindings);
+  assert.notEqual(partial.httpSysBindings.complete.receiptId, armed.httpSysBindings.receiptId);
+  for (const bytes of f.records.values()) {
+    const parsed = JSON.parse(bytes.toString("utf8"));
+    if (parsed.receiptBase64) assert.ok(bytes.length <= 8192);
+  }
   await assert.rejects(f.dispatch("/drain", { ...f.cut, claimFenceSha256: hex("a") }));
   assert.ok(!f.events.includes("stop"));
   const quiescence = verifyProofOnlyQuiescence(await f.dispatch("/drain", f.cut), {
@@ -200,10 +215,8 @@ for (const [mode, code] of [
     assert.equal(partial.code, code);
     assert.equal(completed.phase, "complete");
     assert.deepEqual(completed.httpSysBindings, partial.httpSysBindings);
-    assert.equal(completed.mutations.bindingMutations, 0);
+    assert.equal(completed.mutations, undefined);
     assert.equal(completed.inspection, undefined);
-    assert.equal(Object.hasOwn(completed.mutations, "caSubmissions"), false);
-    assert.equal(Object.hasOwn(completed.mutations, "caRetrievals"), false);
     assert.equal(partial.replaySha256, hash(json(input.replay)));
     const expected = mode === "range-missing" ? [] : ["ca", "cng", "etw", "security"];
     if (!expected.length) assert.equal(partial.hostAdmission, null);
@@ -211,10 +224,13 @@ for (const [mode, code] of [
       assert.equal(partial.hostAdmission.requests["ca-retrieve"], Number(mode === "range-guarded"));
       assert.equal(partial.hostAdmission.operationCoverage, "incomplete");
     }
-    assert.equal(armed.httpSysBindings.ok, true);
-    assert.equal(partial.httpSysBindings.complete.ok, true);
+    const retainedArmed = JSON.parse(f.records.get(armed.httpSysBindings.receiptId).toString("utf8"));
+    const retainedComplete = JSON.parse(f.records.get(partial.httpSysBindings.complete.receiptId).toString("utf8"));
+    assert.equal(retainedArmed.read.ok, true);
+    assert.equal(retainedComplete.read.ok, true);
+    assert.deepEqual(retainedComplete.read.bindings, retainedArmed.read.bindings);
     assert.deepEqual(partial.httpSysBindings.armed, armed.httpSysBindings);
-    assert.deepEqual(partial.httpSysBindings.complete, armed.httpSysBindings);
+    assert.equal(Object.hasOwn(partial.httpSysBindings.complete, "bindings"), false);
     assert.deepEqual(Object.keys(partial.rangeReceiptIds), expected);
     for (const source of expected) {
       assert.equal(hash(f.records.get(partial.rangeReceiptIds[source])), partial.rangeSha256[source]);
@@ -246,6 +262,71 @@ test("drains without arm or after cancellation, but never signs untrusted proces
   await busy.dispatch("/drain", busy.cut);
   await pending;
   assert.deepEqual(busy.events.slice(-3), ["source-settled", "stop", "drain-flush"]);
+});
+
+test("a non-windows http.sys read stays unavailable and is not zero mutations", async () => {
+  let called = false;
+  const f = setup("range-partial", {
+    platform: "linux",
+    readHttpSysBindings: async () => {
+      called = true;
+      throw new Error("Windows reader must not be called");
+    },
+  });
+  const armed = await f.arm();
+  const retained = JSON.parse(f.records.get(armed.httpSysBindings.receiptId).toString("utf8"));
+  assert.equal(called, false);
+  assert.equal(retained.read.ok, false);
+  assert.equal(retained.read.reason, "non-windows");
+  assert.equal(retained.read.platform, "linux");
+  assert.equal(Object.hasOwn(retained.read, "bindings"), false);
+  const reply = await f.dispatch("/complete", await f.completionInput(armed));
+  const completed = readSignedReview({ ...reply.completed, publicKey: f.nativePublicKey });
+  assert.equal(completed.mutations, undefined);
+  const completeRetained = JSON.parse(f.records.get(completed.httpSysBindings.complete.receiptId).toString("utf8"));
+  assert.equal(completeRetained.read.reason, "non-windows");
+  assert.equal(Object.hasOwn(completeRetained.read, "bindings"), false);
+  assert.notEqual(completeRetained.read.ok === true && completeRetained.read.bindings?.length === 0, true);
+});
+
+test("an oversized http.sys snapshot stays in retention and the signed receipt still arms", async () => {
+  const bindings = Array.from({ length: 180 }, (_, index) => ({
+    ipPort: `10.${index % 200}.${Math.floor(index / 200)}.${index % 250}:443`,
+    keyedBy: "ipport", thumbprint: "AB".repeat(20), storeName: "My",
+    settings: { sslFlags: index, note: "x".repeat(40) },
+  }));
+  const f = setup("range-partial", { readHttpSysBindings: async () => ({ ok: true, bindings }) });
+  const armed = await f.arm();
+  const snapshot = f.records.get(armed.httpSysBindings.receiptId);
+  assert.ok(snapshot.length > 8192);
+  const retained = JSON.parse(snapshot.toString("utf8"));
+  assert.equal(retained.read.bindings.length, 180);
+  assert.equal(retained.read.bindings[0].settings.note.length, 40);
+  const reply = await f.dispatch("/complete", await f.completionInput(armed));
+  const completed = readSignedReview({ ...reply.completed, publicKey: f.nativePublicKey });
+  assert.equal(completed.mutations, undefined);
+  for (const bytes of f.records.values()) {
+    const parsed = JSON.parse(bytes.toString("utf8"));
+    if (parsed.receiptBase64) {
+      const payload = Buffer.from(parsed.receiptBase64, "base64");
+      assert.ok(payload.length <= 8192);
+      assert.ok(Buffer.byteLength(parsed.receiptBase64) <= 8192);
+      assert.ok(bytes.length <= 8192);
+    }
+  }
+});
+
+test("sealProofOnlyReceipt checks the payload, its base64 form, and the signed envelope", () => {
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const sealed = sealProofOnlyReceipt({ ok: true }, privateKey);
+  const payload = Buffer.from(sealed.receiptBase64, "base64");
+  const envelope = Buffer.from(JSON.stringify(sealed));
+  assert.ok(payload.length <= 8192);
+  assert.ok(Buffer.byteLength(sealed.receiptBase64) <= 8192);
+  assert.ok(envelope.length <= 8192);
+  assert.throws(() => sealProofOnlyReceipt({ pad: "x".repeat(9000) }, privateKey), /payload exceeds 8192/);
+  assert.throws(() => sealProofOnlyReceipt({ pad: "x".repeat(7000) }, privateKey), /base64 exceeds 8192/);
+  assert.throws(() => sealProofOnlyReceipt({ pad: "x".repeat(6100) }, privateKey), /envelope exceeds 8192/);
 });
 
 test("process pair staging requires a paused original backend with a stable revision and no live jobs", async () => {

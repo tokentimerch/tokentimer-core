@@ -21,6 +21,8 @@ const {
 const { buildEnrollmentContainerName } = require("../packages/agent/src/windows-cert-store");
 const { inspectStoreOnlyCertificate } = require("../packages/agent/src/windows-cert-store/store-only");
 const { proofOnlyCaCuts, caIdentity } = require("./certops-adcs-store-proof-only-ca-fixture.cjs");
+const { retainProofOnlyHttpSysReads, httpSysRetentionLink } = require("../tests/e2e/helpers/certops-adcs-store-proof-only-effects");
+const { proofOnlyOperationRestriction } = require("../packages/agent/src/adcs-proof-only");
 
 const id = suffix => `6e7fb01f-fabd-460f-b19d-${suffix.toString(16).padStart(12, "0")}`;
 const digest = character => character.repeat(64);
@@ -273,7 +275,7 @@ test("controlled proof-only uses the original reread CSR DER and supports an unr
     /disagree about the CA RequestId/);
 });
 
-test("proof-only authenticated bounds and identical reopened http.sys reads return one receipt", () => {
+test("proof-only authenticated bounds and identical reopened http.sys reads return one receipt", async () => {
   const { ready, completed, expected, proofJobId, state, leaseExpiresAt } = replayFixture();
   verifyReplayObservation({ ready, completed, proofJobId, state, expected, leaseExpiresAt });
   const caCuts = proofOnlyCaCuts();
@@ -293,20 +295,46 @@ test("proof-only authenticated bounds and identical reopened http.sys reads retu
   assert.throws(() => buildProofOnlyEffectCorrespondence({
     completed: { ...bound, httpSysBindings: { armed: snapshot, complete: { ...snapshot, bindings: bindings.map(binding => ({ ...binding })) } } },
     expected: identity, caCuts,
-  }), /not proven: bindingMutations: Signed proof-only observation has no binding-surface reader/);
+  }), /bindingMutations: Signed proof-only observation has no binding-surface reader/);
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const pem = publicKey.export({ type: "spki", format: "pem" });
   const seal = payload => {
     const bytes = Buffer.from(JSON.stringify(payload));
     return { receiptBase64: bytes.toString("base64"), signatureBase64: sign(null, bytes, privateKey).toString("base64") };
   };
+  const campaign = { approvalSha256: digest("a"), preparationSha256: digest("b"), candidateArchiveSha256: digest("c"),
+    observationRunId: "d".repeat(32), captureId: "e".repeat(32) };
+  const host = { pid: 30, createdFileTime: "01" };
+  const worker = { pid: 40, createdFileTime: "02" };
+  const armedAt = "2026-12-07T16:00:00.000Z";
+  const completedAt = "2026-12-07T16:00:01.000Z";
+  bound.host = host;
+  bound.worker = worker;
+  bound.principalSid = "S-1-5-18";
+  bound.observationRunId = campaign.observationRunId;
+  bound.completedAt = completedAt;
+  bound.binding = { expectedIdentity: { enrollmentId: identity.enrollmentId,
+    fingerprintSha256: identity.fingerprintSha256, csrSpkiSha256: identity.csrSpkiSha256 } };
+  bound.inspection.containerName = buildEnrollmentContainerName(identity.enrollmentId);
+  bound.operationRestriction = proofOnlyOperationRestriction({
+    service: { host, worker, principalSid: "S-1-5-18" },
+    certificate: bound.binding.expectedIdentity,
+    window: { observationRunId: campaign.observationRunId, armedAt, completedAt },
+  });
+  const retained = await retainProofOnlyHttpSysReads(
+    { ok: true, platform: "win32", bindings },
+    { ok: true, platform: "win32", bindings: bindings.map(binding => ({ ...binding })) });
+  const armedLink = httpSysRetentionLink(retained.armed, campaign);
+  const completeLink = httpSysRetentionLink(retained.complete, campaign);
   const receipt = passReopenedHttpSysBindings({
     result: { completed: bound, proofJobId },
-    expected: identity, caCuts, publicKey: pem,
-    armedReceipt: seal({ schema: "certops-adcs-proof-only-observation-v1", phase: "armed", httpSysBindings: snapshot }),
+    expected: identity, caCuts, publicKey: pem, readbacks: retained,
+    armedReceipt: seal({ schema: "certops-adcs-proof-only-observation-v1", phase: "armed", armedAt, host, worker,
+      principalSid: "S-1-5-18", observationRunId: campaign.observationRunId, protectedInstallation: true,
+      proofOnlyCapability: true, binding: bound.binding, httpSysBindings: armedLink }),
     coverage: { incomplete: seal({ schema: "certops-adcs-proof-only-native-coverage-v2",
-      code: "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE",
-      httpSysBindings: { armed: snapshot, complete: { ok: true, bindings: bindings.map(binding => ({ ...binding })) } } }) },
+      code: "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE", scope: campaign,
+      httpSysBindings: { armed: armedLink, complete: completeLink } }) },
   });
   const correspondence = receipt.effectCorrespondence;
   for (const effect of ["caSubmissions", "caRetrievals", "keyCreations", "certificateAccepts", "storeMutations", "bindingMutations"]) {
@@ -317,8 +345,11 @@ test("proof-only authenticated bounds and identical reopened http.sys reads retu
   for (const effect of ["keyCreations", "certificateAccepts", "storeMutations", "bindingMutations"]) {
     assert.equal(bound.mutations[effect], 0);
   }
-  assert.equal(correspondence.caRetrievals.observed.controlledIssuances, 0);
+  assert.equal(correspondence.caRetrievals.observed.prevented, true);
+  assert.equal(correspondence.caRetrievals.observed.controlledIssuances, undefined);
   assert.equal(correspondence.caSubmissions.observed.controlledNewRequests, 0);
+  assert.deepEqual(correspondence.bindingMutations.coveredBy,
+    ["listHttpSysBindings", "adcs-installation-proof", "service", "certificate", "replay-window"]);
   assert.deepEqual(correspondence.bindingMutations.observed.bindings, bindings);
   // One promotion despite replay, same receipt bound to same expected identity.
   assert.equal(state.original.promotions, 1);
@@ -703,17 +734,18 @@ test("protected qualification reopens witness http.sys snapshots into the six-ef
       assert.equal(effects[effect].refused, undefined);
     }
     assert.equal(effects.caSubmissions.observed.controlledNewRequests, 0);
-    assert.equal(effects.caRetrievals.observed.controlledIssuances, 0);
-    assert.deepEqual(effects.bindingMutations.coveredBy, ["listHttpSysBindings"]);
+    assert.equal(effects.caRetrievals.observed.prevented, true);
+    assert.equal(effects.caRetrievals.observed.controlledIssuances, undefined);
+    assert.deepEqual(effects.bindingMutations.coveredBy,
+      ["listHttpSysBindings", "adcs-installation-proof", "service", "certificate", "replay-window"]);
+    assert.equal(effects.bindingMutations.observed.bindings[0].settings.sslFlags, 1);
     assert.equal(receipt.proofJobId, proofJobId);
     assert.equal(Object.hasOwn(receipt, "coverage"), false);
     const partial = readSignedReview({ ...qualificationWitness.completeReply.incomplete, publicKey: nativePublicKey });
     const measured = readSignedReview({ ...qualificationWitness.completeReply.completed, publicKey: nativePublicKey });
     assert.equal(partial.code, "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE");
     assert.equal(measured.phase, "complete");
-    assert.equal(Object.hasOwn(measured.mutations, "caSubmissions"), false);
-    assert.equal(Object.hasOwn(measured.mutations, "caRetrievals"), false);
-    assert.equal(measured.mutations.bindingMutations, 0);
+    assert.equal(measured.mutations, undefined);
     assert.equal(measured.inspection.fingerprintSha256, caIdentity.certificateSha256);
     assert.equal(Object.hasOwn(measured, "transport"), false);
   } finally {
@@ -819,7 +851,13 @@ function openQualificationWitness({ binding, prepared, native, approvalKey, obse
   const role = bindProofOnlyWitness({ original, prepared, replay, claimFence, approval, approvalPublicKey: pem(approvalKey),
     nativePublicKey: pem(native), signer: native.privateKey, observationRetention, drainageRetention,
     expectedArm: { calibrationSha256: binding.calibrationSha256, installedMediaReceiptSha256: binding.installedMediaReceiptSha256,
-      controlledCaManifestSha256: binding.controlledCaManifestSha256 }, signal });
+      controlledCaManifestSha256: binding.controlledCaManifestSha256 }, signal,
+    platform: "win32",
+    readHttpSysBindings: async () => ({ ok: true, bindings: [{
+      ipPort: "127.0.0.1:443", keyedBy: "ipport", thumbprint: "AB".repeat(20),
+      storeName: "My", settings: { sslFlags: 1 },
+    }] }),
+  });
   const roleDirectory = "proof-only-role";
   const opened = {
     records, completeReply: null, roleDirectory,
