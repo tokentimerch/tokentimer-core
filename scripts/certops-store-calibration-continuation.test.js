@@ -566,7 +566,7 @@ docker() {
       if [[ "$*" == *"filter name="* ]]; then
         if [[ "$SCENARIO" != uncertain && "$SCENARIO" != renamed && ! -e stopped ]]; then printf '%s\\n' ${"b".repeat(64)}; fi
         if [[ "$SCENARIO" == replacement && -e stopped ]]; then printf '%s\\n' ${"c".repeat(64)}; fi
-      elif [[ "$SCENARIO" == renamed ]]; then printf '%s\\n' ${"b".repeat(64)}; fi
+      elif [[ "$SCENARIO" == renamed || ( "$SCENARIO" == normal-stop && ! -e stopped ) ]]; then printf '%s\\n' ${"b".repeat(64)}; fi
       ;;
     inspect)
       if [[ "$3" == *store-campaign* ]]; then printf '%s\\n' "$manifest"
@@ -583,7 +583,7 @@ rm() { printf '%s\\n' removed-work; }
 rmdir() { printf '%s\\n' removed-mount; }
 ${stop}
 ${cleanup}
-if [[ "$SCENARIO" == normal-stop ]]; then stop_acme_worker; exit 0; fi
+if [[ "$SCENARIO" == normal-stop ]]; then stop_acme_worker "" ${"b".repeat(64)}; exit 0; fi
 if [[ "$SCENARIO" == renamed ]]; then id=${"b".repeat(64)}; fi
 trap finish_acme_worker EXIT
 exit 1

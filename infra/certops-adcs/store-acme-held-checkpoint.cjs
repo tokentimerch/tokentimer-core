@@ -93,6 +93,26 @@ async function holdJournal(pwsh, configDir, jobId, signal) {
   }
 }
 
+async function runAcmeHeldReadback(storeLock, work) {
+  let operation;
+  try {
+    return await storeLock.run(signal => {
+      operation = Promise.resolve().then(() => work(signal));
+      return operation;
+    });
+  } catch (failure) {
+    if (operation) {
+      try { await beforeAbort(AbortSignal.timeout(12000), () => operation); }
+      catch (cleanup) {
+        if (cleanup !== failure) {
+          throw new AggregateError([failure, cleanup], "ACME Store lock loss and readback cleanup failed");
+        }
+      }
+    }
+    throw failure;
+  }
+}
+
 function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld }) {
   assert.ok(process.platform === "win32" && process.arch === "x64" &&
     process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST === "1", "Original disposable Windows member required");
@@ -122,10 +142,11 @@ function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld 
       try {
         try { storeLock = acquireStoreLock(configDir, "My"); }
         catch (error) { if (error.code !== "STORE_LOCKED") throw error; }
-        if (storeLock) result = await storeLock.run(async lockSignal => {
+        if (storeLock) result = await runAcmeHeldReadback(storeLock, async lockSignal => {
           const readSignal = AbortSignal.any([active, lockSignal]);
           const held = await holdJournal(pwsh, configDir, jobId, readSignal);
           if (!held) return null;
+          let failure;
           try {
             alive();
             held.signal.throwIfAborted();
@@ -140,7 +161,16 @@ function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld 
             assert.equal(store.status, state === "installed" ? "complete" : "absent", "Unexpected held LocalMachine My state");
             assert.equal(store.fingerprintSha256, input.order.fingerprintSha256);
             return { journal, store };
-          } finally { await held.release(); }
+          } catch (error) {
+            failure = error;
+            throw error;
+          } finally {
+            try { await held.release(); }
+            catch (cleanup) {
+              if (failure) throw new AggregateError([failure, cleanup], "ACME readback and journal release failed");
+              throw cleanup;
+            }
+          }
         });
       } finally { storeLock?.release(); }
       alive();
@@ -150,4 +180,4 @@ function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld 
   };
 }
 
-module.exports = { checkAcmeHeldJournal, createAcmeNativeHeldCheckpoint };
+module.exports = { checkAcmeHeldJournal, createAcmeNativeHeldCheckpoint, runAcmeHeldReadback };

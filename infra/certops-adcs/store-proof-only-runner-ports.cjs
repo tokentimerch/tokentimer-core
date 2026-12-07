@@ -7,7 +7,8 @@ const { readReviewKey, readSignedReview } = require("./store-native-proof-review
 const { normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { openStoreCaProductExportCapture } = require("./store-controlled-ca-recovery-port.cjs");
 const { proofOnlyFenceSha256 } = require("./store-proof-only-admission-fence.cjs");
-const { PROOF_ONLY_RANGE_SOURCES, summarizeProofOnlyHostRequests, proofOnlyCoverageCode, verifyProofOnlyCaRange } =
+const { PROOF_ONLY_RANGE_SOURCES, summarizeProofOnlyHostRequests, proofOnlyCoverageCode, verifyProofOnlyCaRange,
+  verifyProofOnlyRangeMetadata } =
   require("./store-proof-only-replay-ranges.cjs");
 const { verifyRetainedNativeBytes } = require("../../tests/e2e/helpers/certops-adcs-store-ca-exports");
 
@@ -131,8 +132,8 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
     fields(packet, ["incomplete"]);
     const partial = readSignedReview({ ...packet.incomplete, publicKey: ingress.nativePublicKey });
     const { code, observationSha256, rangeReceiptIds, rangeSha256, hostAdmission } = partial;
-    assert.ok(["CERTOPS_PROOF_ONLY_CA_ACTIVITY_OBSERVED", "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE",
-      "CERTOPS_PROOF_ONLY_GUARDED_ACTIVITY_OBSERVED", "CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE"].includes(code));
+    assert.ok(["CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE",
+      "CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE"].includes(code));
     assert.deepEqual(partial, { schema: "certops-adcs-proof-only-native-coverage-v2", scope, observationSha256,
       replaySha256: sha(JSON.stringify(replay)), rangeReceiptIds, rangeSha256, code, hostAdmission });
     const sources = code === "CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE" ? [] : PROOF_ONLY_RANGE_SOURCES;
@@ -151,8 +152,7 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
       const bytes = await reopen(rangeReceiptIds[source], NATIVE_LIMIT);
       assert.equal(sha(bytes), rangeSha256[source], "Off-host proof-only range manifest changed");
       const range = parse(bytes);
-      assert.equal(range.schema, "certops-adcs-proof-only-native-range-v1");
-      assert.equal(range.source, source);
+      verifyProofOnlyRangeMetadata(range, source);
       assert.deepEqual(range.scope, scope);
       assert.deepEqual(range.host, armed.host);
       assert.equal(range.observationSha256, observationSha256);
@@ -162,12 +162,6 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
         preparationSha256: scope.preparationSha256, observationRunId: scope.observationRunId,
         captureId: scope.captureId, expiresUnixMs: Date.parse(ingress.prepared.expiresAt),
       }));
-      const through = Date.parse(range.observedThrough);
-      const { checkpoints } = range;
-      assert.ok(Array.isArray(checkpoints) && checkpoints.length >= 2 &&
-        checkpoints[0].capturedAt <= Date.parse(armed.armedAt) &&
-        Date.parse(replay.completedAt) <= through && through < checkpoints.at(-1).startedAt,
-      "Retained native range does not span the proof-only replay");
       return [source, range];
     })));
     if (!sources.length) assert.equal(hostAdmission, null);

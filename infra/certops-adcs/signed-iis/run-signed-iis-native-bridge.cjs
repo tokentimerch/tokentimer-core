@@ -213,6 +213,14 @@ function verifyIisPhaseResources(native, retentionSpkiSha256, previousCustody) {
     "IIS recovery requires a fresh phase custody lifetime");
 }
 
+async function releaseIisPhase(running, native) {
+  const failures = [];
+  try { await running.close(); } catch (error) { failures.push(error); }
+  try { await native.release(); } catch (error) { failures.push(error); }
+  if (failures.length > 1) throw new AggregateError(failures, "IIS collector and phase cleanup failed");
+  if (failures.length) throw failures[0];
+}
+
 // Only the approved owner performs installation, SCM and enrollment mutations.
 // The collector has one SCM client per run; never restart on the same pipe/run ID.
 async function runSignedIisNativeBridge({ memberRecords, plan, mediaStage, pwsh, signal, caRole, checkpoint, owned }) {
@@ -272,14 +280,15 @@ async function runSignedIisNativeBridge({ memberRecords, plan, mediaStage, pwsh,
             signCheckpoint: checkpoint.signCheckpoint, signal: live } });
         let closing;
         collector = Object.assign(running, { release() {
-          return closing ??= (async () => {
-            try { await running.close(); } finally { await native.release(); }
-          })();
+          return closing ??= releaseIisPhase(running, native);
         } });
         await beforeAbort(AbortSignal.any([running.signal, AbortSignal.timeout(45000)]), () => running.ready);
         return running;
       } catch (error) {
-        if (!collector && typeof native?.release === "function") await native.release();
+        if (!collector && typeof native?.release === "function") {
+          try { await native.release(); }
+          catch (cleanup) { throw new AggregateError([error, cleanup], "IIS phase startup and cleanup failed"); }
+        }
         throw error;
       }
     }
@@ -323,4 +332,5 @@ async function runSignedIisNativeBridge({ memberRecords, plan, mediaStage, pwsh,
   return result;
 }
 
-module.exports = { runSignedIisNativeBridge, buildSignedIisCollectorSelection, verifyIisSnapshotContinuity, verifyIisPhaseResources };
+module.exports = { runSignedIisNativeBridge, buildSignedIisCollectorSelection, verifyIisSnapshotContinuity, verifyIisPhaseResources,
+  releaseIisPhase };
