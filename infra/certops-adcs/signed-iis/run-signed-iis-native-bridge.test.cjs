@@ -6,7 +6,7 @@ const { createHash, generateKeyPairSync } = require("node:crypto");
 const path = require("node:path");
 const test = require("node:test");
 const { validateIisCaCut, validateIisCaEndpoint } = require("./signed-iis-ca-bridge.cjs");
-const { buildSignedIisCollectorSelection, verifyIisSnapshotContinuity, runSignedIisNativeBridge } =
+const { buildSignedIisCollectorSelection, verifyIisSnapshotContinuity, verifyIisPhaseResources, runSignedIisNativeBridge } =
   require("./run-signed-iis-native-bridge.cjs");
 
 const digest = n => n.repeat(64);
@@ -93,6 +93,21 @@ test("both IIS snapshots must match bracketed checkpoints across fresh SCM lifet
   ]) assert.throws(() => verifyIisSnapshotContinuity(pair, ...cuts.with(index, change)));
   assert.throws(() => verifyIisSnapshotContinuity({ before, after: before }, ...cuts.slice(0, 2),
     checkpoint(before, 5, "101"), checkpoint(before, 6, "106")), /fresh SCM lifetime/);
+});
+
+test("each IIS phase requires a fresh live custody role with the independently pinned key", () => {
+  const { publicKey } = generateKeyPairSync("ed25519");
+  const pem = publicKey.export({ format: "pem", type: "spki" });
+  const pin = hash(publicKey.export({ format: "der", type: "spki" }));
+  const custody = { publicKey: pem, signal: new AbortController().signal, writeAndFlush() {}, readBack() {} };
+  const native = { readers: { cng: {}, etw: {}, security: {} }, custody, release() {} };
+  verifyIisPhaseResources(native, pin);
+  assert.throws(() => verifyIisPhaseResources(native, digest("f")), /custody signer differs/);
+  assert.throws(() => verifyIisPhaseResources(native, pin, custody), /fresh phase custody/);
+  assert.throws(() => verifyIisPhaseResources({ ...native, custody: { ...custody } }, pin, custody), /fresh phase custody/);
+  assert.throws(() => verifyIisPhaseResources({ ...native, custody: { ...custody, signal: AbortSignal.abort() } }, pin));
+  assert.throws(() => verifyIisPhaseResources({ ...native, readers: { cng: {}, etw: {} } }, pin));
+  verifyIisPhaseResources({ ...native, custody: { ...custody, signal: new AbortController().signal } }, pin, custody);
 });
 
 test("the protected entry refuses an aborted lease without invoking any owner action", async () => {

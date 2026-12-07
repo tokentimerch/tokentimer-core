@@ -386,14 +386,15 @@ if (require.main === module) {
 
 function bindInstalledReadbackToIntake(memberRecords, now) {
   const admitted = verifySignedIisIntakeForCa(memberRecords, now);
-  const { observerCollector, preparation } = JSON.parse(memberRecords.manifestRecord.bytes);
+  const { observerCollector } = JSON.parse(memberRecords.manifestRecord.bytes);
+  const { rootCaCertificateSha256 } = JSON.parse(memberRecords.originRecord.bytes);
   const intake = JSON.parse(memberRecords.intakePlan.bytes);
   assert.match(observerCollector.publisherLeafSha256, SHA256);
-  assert.match(preparation.rootCaCertificateSha256, SHA256);
+  assert.match(rootCaCertificateSha256, SHA256);
   const approved = Buffer.from(intake.custodyReceiptBase64, "base64");
   assert.equal(approved.toString("base64"), intake.custodyReceiptBase64);
   assert.equal(createHash("sha256").update(approved).digest("hex"), intake.custodyReceiptSha256);
-  return { admitted, observerCollector, intake, approved, rootCaCertificateSha256: preparation.rootCaCertificateSha256,
+  return { admitted, observerCollector, intake, approved, rootCaCertificateSha256,
     expiresAt: Math.min(Date.parse(admitted.expiresAt), Date.parse(observerCollector.expiresAt)) };
 }
 

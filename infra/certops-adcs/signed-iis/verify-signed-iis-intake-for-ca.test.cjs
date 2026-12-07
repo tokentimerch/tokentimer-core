@@ -30,20 +30,22 @@ function fixture({ editPlan, editReceipt, editStaged } = {}) {
   const preparation = { workflowCommit: "c".repeat(40), receiptSha256: hash("preparation"),
     memberVmIdSha256: hash("member UUID"), memberMachineSidSha256: hash(memberSid), expiresAt };
   const observerCollector = { scope: "signed-iis-observer-collector-media-v1", mediaSourceCommit: media.sourceCommit,
-    archiveSha256: media.archiveSha256, binarySha256: hash("collector"), nativeAdmission: false,
+    archiveSha256: media.archiveSha256, binarySha256: hash("collector"), publisherLeafSha256: hash("publisher"), nativeAdmission: false,
     expiresAt: "2026-12-04T03:00:00Z" };
   const manifestRecord = record({ schema: "certops-adcs-signed-iis-transfer-v1", workflowCommit, media, preparation, observerCollector });
   const originRecord = record({ scope: "signed-iis-receiver-bootstrap-readback-v1", reviewer: "tokentimerch", runId: "431", attempt: "1",
     prepareRunId: "420", prepareAttempt: "1", prepareWorkflowCommit: preparation.workflowCommit, workflowCommit,
     originReceiptSha256: preparation.receiptSha256, manifestSha256: manifestRecord.sha256, expiresAt,
-    memberVmIdSha256: preparation.memberVmIdSha256, caVmIdSha256: hash(caVmId), resourceGroupSha256: hash(resourceGroupId),
+    memberVmIdSha256: preparation.memberVmIdSha256, caVmIdSha256: hash(caVmId), rootCaCertificateSha256: hash("root"),
+    resourceGroupSha256: hash(resourceGroupId),
     custodyReceiptSha256: media.custodyReceiptSha256, mediaSourceCommit: media.sourceCommit });
   const stem = "tokentimer-agent-" + media.standardIisVersion + "-windows-amd64";
   const plan = { scope: "signed-iis-private-intake-plan-v1", resourceGroupId, resourceGroupSha256: hash(resourceGroupId),
     receiverRunId: "431", receiverAttempt: "1", receiverWorkflowCommit: workflowCommit, prepareWorkflowCommit: preparation.workflowCommit,
     receiverReadbackSha256: originRecord.sha256, manifestSha256: manifestRecord.sha256, leaseCreatedAt, expiresAt,
     memberVmIdSha256: preparation.memberVmIdSha256, memberMachineSidSha256: preparation.memberMachineSidSha256,
-    custodyReceiptSha256: media.custodyReceiptSha256, version: media.standardIisVersion,
+    custodyReceiptSha256: media.custodyReceiptSha256, custodyReceiptBase64: Buffer.from("custody").toString("base64"),
+    version: media.standardIisVersion,
     acceptanceRuntimeSha256: hash("member runtime"), ciphertextSha256: hash("ciphertext"),
     observerCollectorSha256: record(observerCollector).sha256, observerCollectorPeSha256: observerCollector.binarySha256,
     observerCollectorExpiresAt: observerCollector.expiresAt,
@@ -76,6 +78,19 @@ test("CA admission can read the exact scoped IIS member intake and its nested me
   assert.equal(joined.caVmIdSha256, hash(caVmId));
   assert.equal(joined.memberMachineSidSha256, hash(memberSid));
   assert.equal(joined.qualificationPassed, false);
+});
+
+test("installed readback takes the CA pin from the receiver origin, not the transfer manifest", () => {
+  const { bindInstalledReadbackToIntake } = require("../../../scripts/signed-iis-installed-lifetime.cjs");
+  const records = fixture();
+  assert.equal(bindInstalledReadbackToIntake(records, now).rootCaCertificateSha256, hash("root"));
+  const origin = JSON.parse(records.originRecord.bytes);
+  delete origin.rootCaCertificateSha256;
+  records.originRecord = record(origin);
+  const plan = JSON.parse(records.intakePlan.bytes);
+  plan.receiverReadbackSha256 = records.originRecord.sha256;
+  records.intakePlan = record(plan);
+  assert.throws(() => bindInstalledReadbackToIntake(records, now));
 });
 
 // Ephemeral review key and in-memory streams. No live endpoint, CA audit
@@ -152,6 +167,51 @@ function caFixture({ editSource, editAudit, eventId = 4886 } = {}) {
   const request = (sequence, nonce = "3".repeat(64)) => ({ sequence, nonce, lifetimeId: "a".repeat(32) });
   return { options, child, state, request, create: module.exports.createSignedIisCaObservation };
 }
+
+test("continuation binds independently signed configuration and CA roles to the original intake", async () => {
+  const { readIisContinuationPermit, runSignedIisContinuation } = require("./prepare-signed-iis-continuation.cjs");
+  const { options } = caFixture();
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const approvalPublicKey = publicKey.export({ type: "spki", format: "pem" });
+  const approvalSpkiSha256 = hash(publicKey.export({ type: "spki", format: "der" }));
+  const certificatePem = readFileSync(require("node:path").join(__dirname,
+    "../../../packages/agent/src/verify/fixtures/selfsigned.crt.pem"), "utf8");
+  const endpoint = (suffix, port) => ({ site: `TTADCS-${suffix}-rsa2048`,
+    servername: `certops-adcs-${suffix}-rsa2048.example.test`,
+    port, owner: suffix[0].repeat(32), expectedFingerprint: hash(suffix), certificatePem });
+  const config = { mediaStage: `C:\\ProgramData\\TokenTimer\\CertOpsSignedIis\\.intake-${"a".repeat(32)}\\media`,
+    pwsh: `C:\\ProgramData\\TokenTimer\\CertOpsSignedIis\\.intake-run-${"b".repeat(32)}\\pwsh\\pwsh.exe`,
+    plan: { installedApp: "C:\\Program Files\\TokenTimerAgent\\app", configDir: "C:\\Program Files\\TokenTimerAgent\\state",
+      preparedOrigin: "https://10.64.0.6", caOptions: [], tls: endpoint("aaaaaaaaaa", 41443), controlTls: endpoint("bbbbbbbbbb", 42443) } };
+  const encode = value => Buffer.from(JSON.stringify(value));
+  const configBytes = encode(config), caSourceReviewBytes = encode(options.sourceReview), caTrustBytes = encode(options.trust);
+  const nativeRoleBytes = encode({ scope: "signed-iis-native-member-role-v1" });
+  const { memberRecords, auditManifest: caAuditManifest } = options;
+  const permit = { schema: "signed-iis-native-continuation-admission-v1",
+    manifestSha256: memberRecords.manifestRecord.sha256, originSha256: memberRecords.originRecord.sha256,
+    intakePlanSha256: memberRecords.intakePlan.sha256, memberIntakeSha256: memberRecords.memberIntake.sha256,
+    configSha256: hash(configBytes), caSourceReviewSha256: hash(caSourceReviewBytes), caTrustSha256: hash(caTrustBytes),
+    caAuditManifestSha256: hash(caAuditManifest), nativeRoleSha256: hash(nativeRoleBytes),
+    expiresAt: JSON.parse(memberRecords.originRecord.bytes).expiresAt };
+  const signed = value => {
+    const bytes = encode(value);
+    return { receiptBase64: bytes.toString("base64"), signatureBase64: sign(null, bytes, privateKey).toString("base64") };
+  };
+  const input = { admission: signed(permit), approvalPublicKey, approvalSpkiSha256, memberRecords, configBytes,
+    caSourceReviewBytes, caTrustBytes, caAuditManifest, nativeRoleBytes, now };
+  const result = readIisContinuationPermit(input);
+  assert.equal(result.admitted.qualificationPassed, false);
+  assert.equal(result.caRole.source.receiverManifestSha256, memberRecords.manifestRecord.sha256);
+  for (const changed of [
+    { approvalSpkiSha256: hash("different key") }, { configBytes: encode({ ...config, mediaStage: "C:\\other" }) },
+    { admission: signed({ ...permit, memberIntakeSha256: hash("other intake") }) },
+    { admission: signed({ ...permit, nativeRoleSha256: hash("other role") }) }, { now: Date.parse(permit.expiresAt) },
+  ]) assert.throws(() => readIisContinuationPermit({ ...input, ...changed }));
+  const duplicate = encode({ ...config, plan: { ...config.plan, controlTls: config.plan.tls } });
+  assert.throws(() => readIisContinuationPermit({ ...input, configBytes: duplicate,
+    admission: signed({ ...permit, configSha256: hash(duplicate) }) }), /independent control binding/);
+  await assert.rejects(runSignedIisContinuation({ ...input, signal: AbortSignal.abort() }));
+});
 
 test("the IIS role uses the stock audit protocol with one session and original request events", async () => {
   const { options, child, state, request, create } = caFixture();

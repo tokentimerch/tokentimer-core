@@ -165,7 +165,8 @@ function verifySignedIisIntakeForCa({ manifestRecord, originRecord, intakePlan, 
     origin.memberVmIdSha256 === preparation.memberVmIdSha256 && origin.expiresAt === preparation.expiresAt &&
     origin.custodyReceiptSha256 === media.custodyReceiptSha256 && origin.mediaSourceCommit === media.sourceCommit,
   "The original signed IIS preparation and receiver must match their approved manifest");
-  for (const pin of [origin.memberVmIdSha256, origin.caVmIdSha256, origin.resourceGroupSha256, preparation.memberMachineSidSha256,
+  for (const pin of [origin.memberVmIdSha256, origin.caVmIdSha256, origin.rootCaCertificateSha256,
+    origin.resourceGroupSha256, preparation.memberMachineSidSha256,
     plan.acceptanceRuntimeSha256, plan.ciphertextSha256, media.archiveSha256, media.launcherSha256, media.policySha256]) assert.match(pin, SHA);
   assert.ok(plan.manifestSha256 === manifestRecord.sha256 && plan.receiverReadbackSha256 === originRecord.sha256 &&
     plan.receiverRunId === origin.runId && plan.receiverAttempt === origin.attempt && plan.receiverWorkflowCommit === origin.workflowCommit &&
