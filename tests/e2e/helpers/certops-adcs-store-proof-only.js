@@ -12,7 +12,10 @@ const { buildEnrollmentContainerName } = require("../../../packages/agent/src/wi
 const { readEnrollmentJournal } = require("../../../packages/agent/src/issuers/adcs-enrollment-journal");
 const { extractSpkiFromCsr, pemToDer } = require("../../../packages/agent/src/issuers/der-extensions");
 const { observeStoreControlledCaAction, openRetainedStoreCaRecoveryProof } = require("./certops-adcs-store-controlled-ca");
+const { ProofOnlyCoverageError } = require("../../../infra/certops-adcs/store-proof-only-runner-ports.cjs");
 const { verifyRetainedNativeBytes } = require("./certops-adcs-store-ca-exports");
+const { buildProofOnlyEffectCorrespondence, readReopenedHttpSysBindings, EFFECTS } = require("./certops-adcs-store-proof-only-effects");
+const { verifyProofOnlyResumeAfterAcceptance, verifyProofOnlyResumeAfterPending } = require("./certops-adcs-store-proof-only-resume");
 
 const OPERATION = "adcs-installation-proof";
 const SCHEMA = "certops-adcs-proof-only-observation-v1";
@@ -292,15 +295,7 @@ async function verifyProtectedProofReplay({ resultGateway, readOnlyPool, binding
   return Object.freeze({ ...replay, originalResultBodySha256: held.resultSha256 });
 }
 
-function verifyReplayObservation({ ready, completed, proofJobId, state, expected, leaseExpiresAt }) {
-  assert.equal(completed.observationRunId, ready.observationRunId);
-  assert.equal(completed.continuous, true, "Protected native observation had a gap");
-  const readbacks = RETAINED_SOURCES.map(name => completed.readbackSha256?.[name]);
-  for (const digest of readbacks) assert.match(digest, SHA256);
-  assert.equal(new Set(readbacks).size, readbacks.length, "Each source requires its own independent persisted readback");
-  for (const effect of ["caSubmissions", "caRetrievals", "keyCreations", "certificateAccepts", "storeMutations", "bindingMutations"]) {
-    assert.equal(completed.mutations?.[effect], 0, `Proof-only operation performed ${effect}`);
-  }
+function assertPromotedInstallation({ completed, proofJobId, state, expected }) {
   const inspection = completed.inspection;
   assert.deepEqual(inspection, {
     store: "LocalMachine\\My", fingerprintSha256: expected.fingerprintSha256, csrSpkiSha256: expected.csrSpkiSha256,
@@ -326,8 +321,27 @@ function verifyReplayObservation({ ready, completed, proofJobId, state, expected
   assert.equal(evidence.evidence_type, "validation.passed");
   for (const [key, value] of Object.entries(expected)) assert.equal(evidence.metadata[key === "agentId" ? "ownerAgentId" : key], value);
   for (const key of ["store", "machineKey", "nonExportable", "keyPossessionVerified"]) assert.equal(evidence.metadata[key], inspection[key]);
+  assert.equal(state.original.promotions, 1);
+  assert.equal(state.original.reconciliations, 1);
+  assert.equal(state.original.certificate_status, "active");
+  assert.equal(state.original.fingerprint_sha256, expected.fingerprintSha256);
+  assert.equal(state.original.enrollment_state, "installed");
+  assert.equal(state.original.needs_operator_reconciliation, false);
+  assert.equal(state.original.original_reason, "installation_verified_by_proof");
+}
 
+function verifyReplayObservation({ ready, completed, proofJobId, state, expected, leaseExpiresAt }) {
+  assert.equal(completed.observationRunId, ready.observationRunId);
+  assert.equal(completed.continuous, true, "Protected native observation had a gap");
+  const readbacks = RETAINED_SOURCES.map(name => completed.readbackSha256?.[name]);
+  for (const digest of readbacks) assert.match(digest, SHA256);
+  assert.equal(new Set(readbacks).size, readbacks.length, "Each source requires its own independent persisted readback");
+  for (const effect of ["caSubmissions", "caRetrievals", "keyCreations", "certificateAccepts", "storeMutations", "bindingMutations"]) {
+    assert.equal(completed.mutations?.[effect], 0, `Proof-only operation performed ${effect}`);
+  }
+  assertPromotedInstallation({ completed, proofJobId, state, expected });
   const { wire, transport } = completed;
+  const evidence = state.evidence[0];
   assert.deepEqual(wire, { action: OPERATION, jobId: proofJobId, claimId: evidence.claim_id, attempt: evidence.attempt_count,
     agentId: expected.agentId, principalSid: "S-1-5-18", expectedIdentity: expected });
   assert.equal(transport.evidenceDuplicate, true);
@@ -342,13 +356,19 @@ function verifyReplayObservation({ ready, completed, proofJobId, state, expected
   assert.ok(time(ready.armedAt) < first && first <= ackLoss && ackLoss < resent && resent <= time(completed.drainedAt) &&
     time(completed.drainedAt) <= time(completed.readBackAt) && time(completed.readBackAt) <= Date.now() &&
     Date.now() < time(leaseExpiresAt), "Replay, drainage and independent readback must occur in the protected observation window");
-  assert.equal(state.original.promotions, 1);
-  assert.equal(state.original.reconciliations, 1);
-  assert.equal(state.original.certificate_status, "active");
-  assert.equal(state.original.fingerprint_sha256, expected.fingerprintSha256);
-  assert.equal(state.original.enrollment_state, "installed");
-  assert.equal(state.original.needs_operator_reconciliation, false);
-  assert.equal(state.original.original_reason, "installation_verified_by_proof");
+}
+
+// The witness-measured observation has no transport record. The promotion and
+// the measured mutation counts still have to agree before a receipt is returned.
+function verifyWitnessMeasuredProof({ completed, proofJobId, state, expected }) {
+  for (const effect of ["caSubmissions", "caRetrievals"]) {
+    assert.equal(Object.hasOwn(completed.mutations ?? {}, effect), false,
+      `Signed ${effect} is not a submission or retrieval measurement`);
+  }
+  for (const effect of ["keyCreations", "certificateAccepts", "storeMutations", "bindingMutations"]) {
+    assert.equal(completed.mutations?.[effect], 0, `Proof-only operation performed ${effect}`);
+  }
+  assertPromotedInstallation({ completed, proofJobId, state, expected });
 }
 
 function requestProof(fixture, owned, signal) {
@@ -388,12 +408,25 @@ function openProtectedProofReplay({ resultGateway, readOnlyPool, nativeRetention
   return (binding, perform) => withOriginalObserver(binding, async ({ armedReceiptId, waitForCompleteReceipt }) => {
     assert.equal(typeof waitForCompleteReceipt, "function", "Original native completion handle is required");
     const readyEnvelope = await reopen(armedReceiptId);
+    let signedCoverage;
     return perform({
       readyEnvelope, resultGateway, readOnlyPool, signal,
+      get coverage() { return signedCoverage; },
       async waitForSignedReplay(proofJobId, replay) {
         signal.throwIfAborted();
         assert.equal(replay.jobId, proofJobId);
-        const { envelopeReceiptId, sourceReceiptIds } = await beforeAbort(signal, () => waitForCompleteReceipt(proofJobId, replay));
+        let completed;
+        try {
+          completed = await beforeAbort(signal, () => waitForCompleteReceipt(proofJobId, replay));
+        } catch (error) {
+          if (error instanceof ProofOnlyCoverageError && error.coverage && error.completed) {
+            const measured = JSON.parse(Buffer.from(error.completed.receiptBase64, "base64").toString("utf8"));
+            return { envelope: error.completed, readbackSha256: measured.readbackSha256, coverage: error.coverage };
+          }
+          if (error instanceof ProofOnlyCoverageError && error.coverage) signedCoverage = error.coverage;
+          throw error;
+        }
+        const { envelopeReceiptId, sourceReceiptIds } = completed;
         assert.deepEqual(Object.keys(sourceReceiptIds).sort(), RETAINED_SOURCES);
         const handles = [armedReceiptId, envelopeReceiptId, ...Object.values(sourceReceiptIds)];
         for (const handle of handles) assert.match(handle, SHA256);
@@ -403,10 +436,33 @@ function openProtectedProofReplay({ resultGateway, readOnlyPool, nativeRetention
         for (const source of RETAINED_SOURCES) {
           readbackSha256[source] = hash(await readOriginal(sourceReceiptIds[source], 400 * 1024));
         }
-        return { envelope, readbackSha256 };
+        return { envelope, readbackSha256, ...(signedCoverage && { coverage: signedCoverage }) };
       },
     });
   }, signal);
+}
+
+// Compare the HTTP.sys snapshots reopened from the signed armed receipt and the
+// signed coverage packet. The coverage code stays incomplete; this only reads
+// the retained binding pair into the receipt.
+function closeProofOnly(result, { expected, caCuts, httpSysBindings, resumeResult } = {}) {
+  const effectCorrespondence = buildProofOnlyEffectCorrespondence({
+    completed: result.completed, expected, caCuts, httpSysBindings,
+  });
+  for (const effect of EFFECTS) {
+    const entry = effectCorrespondence[effect];
+    if (!entry || entry.refused !== undefined || entry.coveredBy.length === 0) {
+      throw new Error(`Proof-only effect ${effect} is not proven${entry?.refused ? `: ${entry.refused}` : ""}`);
+    }
+  }
+  const { completed: _completed, state: _state, armedReceipt: _armedReceipt, coverage: _coverage, ...publicResult } = result;
+  return Object.freeze({ ...publicResult, effectCorrespondence,
+    ...(resumeResult && { resume: resumeResult }) });
+}
+
+function passReopenedHttpSysBindings({ result, expected, caCuts, armedReceipt, coverage, publicKey, resumeResult }) {
+  const httpSysBindings = readReopenedHttpSysBindings({ armedReceipt, coverage, publicKey });
+  return closeProofOnly(result, { expected, caCuts, httpSysBindings, resumeResult });
 }
 
 // Entry for the protected runner. The caller owns the installed service,
@@ -414,7 +470,14 @@ function openProtectedProofReplay({ resultGateway, readOnlyPool, nativeRetention
 // and wraps the callback in the reviewed observation and ACK-loss adapter.
 // The callback receives the signed armed observation and a function that
 // waits for independent retained replay and drainage evidence for the job.
-async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, campaign, withProtectedReplay, controlledCa }) {
+//
+// resume, when present, selects an executable scenario proof that the
+// current proof-only replay reused the original acceptance or pending
+// identities without a second CA submission. The scenarios are independent;
+// the caller passes exactly one.
+async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, campaign,
+  withProtectedReplay, controlledCa, resume, caCoverage }) {
+  assert.equal(caCoverage, undefined, "Handwritten CA coverage is not a submission or retrieval probe");
   for (const scenario of [owned, missingIdentity]) {
     for (const field of ["enrollmentId", "originalJobId", "originalClaimId", "agentId"]) assert.match(scenario[field], UUID);
     assert.ok(Number.isSafeInteger(scenario.originalAttempt) && scenario.originalAttempt > 0);
@@ -455,8 +518,9 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
   async function performProofOnly({ signal } = {}) {
     let entered = false, result;
     signal?.throwIfAborted();
-    await withProtectedReplay(binding, async ({ readyEnvelope, resultGateway, readOnlyPool, waitForSignedReplay, verifyOriginalService,
-      signal: nativeSignal }) => {
+    await withProtectedReplay(binding, async input => {
+      const { readyEnvelope, resultGateway, readOnlyPool, waitForSignedReplay, verifyOriginalService,
+        signal: nativeSignal } = input;
       assert.equal(entered, false, "The protected adapter attempted to replay the campaign entry point");
       entered = true;
       assert.equal(typeof resultGateway?.selectPostCommitJob, "function", "Owned proof claim gateway is required before dispatch");
@@ -499,20 +563,29 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
       assert.equal(joined.body.job.id, proofJobId);
       const replay = await verifyProtectedProofReplay({ resultGateway, readOnlyPool, binding, proofJobId,
         expiresAt: calibration.expiresAt, signal: live });
-      const { envelope: completedEnvelope, readbackSha256 } = await waitForSignedReplay(proofJobId, replay);
+      const signedReplay = await waitForSignedReplay(proofJobId, replay);
+      const { envelope: completedEnvelope, readbackSha256 } = signedReplay;
+      const signedCoverage = input.coverage ?? signedReplay.coverage;
       const completed = readObservation(completedEnvelope, campaign.nativePublicKey, "complete", binding);
       assert.deepEqual(checkpointHost(completed.host), host, "Native replay changed the original SCM host identity");
       assert.deepEqual(checkpointHost(completed.worker), worker, "Native replay changed the original worker identity");
       assert.deepEqual(completed.readbackSha256, readbackSha256, "Native proof-only source bytes differ from the signed readbacks");
-      assert.equal(completed.wire?.claimId, replay.claimId, "Native replay identifies another committed claim");
-      assert.equal(completed.transport?.committed?.attemptIdentitySha256, replay.attemptSha256,
-        "Native replay identifies another committed attempt");
+      if (completed.transport) {
+        assert.equal(completed.wire?.claimId, replay.claimId, "Native replay identifies another committed claim");
+        assert.equal(completed.transport?.committed?.attemptIdentitySha256, replay.attemptSha256,
+          "Native replay identifies another committed attempt");
+      }
       live.throwIfAborted();
       const terminal = await requestProof(fixture, owned, live);
       assert.equal(terminal.status, 200);
       assert.equal(terminal.body.state, "completed");
       assert.equal(terminal.body.job.id, proofJobId);
-      verifyReplayObservation({ ready, completed, proofJobId, state: await read(owned), expected, leaseExpiresAt: calibration.expiresAt });
+      const promoted = await read(owned);
+      if (completed.transport) {
+        verifyReplayObservation({ ready, completed, proofJobId, state: promoted, expected, leaseExpiresAt: calibration.expiresAt });
+      } else {
+        verifyWitnessMeasuredProof({ completed, proofJobId, state: promoted, expected });
+      }
 
       // This endpoint also requires open admission, even when it creates no job.
       verifyReapedOriginal(await read(missingIdentity), missingIdentity);
@@ -527,14 +600,41 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
       live.throwIfAborted();
       result = { proofJobId, receiptId: expected.receiptId, observationRunId: completed.observationRunId,
         observationSha256: hash(Buffer.from(completedEnvelope.receiptBase64, "base64")),
-        unavailableEnrollmentId: missingIdentity.enrollmentId };
+        unavailableEnrollmentId: missingIdentity.enrollmentId,
+        completed, state: promoted, armedReceipt: readyEnvelope, coverage: signedCoverage };
     });
     assert.ok(result, "The protected adapter did not execute the qualification");
 
     return result;
   }
 
-  if (!caCampaign) return performProofOnly();
+  function finishProofOnly(result, caCuts) {
+    const resumeResult = resume === undefined ? undefined : verifyResume(result, resume, caCuts);
+    if (result.armedReceipt && result.coverage) {
+      return passReopenedHttpSysBindings({
+        result, expected, caCuts, resumeResult,
+        armedReceipt: result.armedReceipt, coverage: result.coverage, publicKey: campaign.nativePublicKey,
+      });
+    }
+    return closeProofOnly(result, { expected, caCuts, resumeResult });
+  }
+
+  function verifyResume(result, config, caCuts) {
+    assert.ok(config && typeof config === "object", "Resume scenario descriptor required");
+    const common = { completed: result.completed, state: result.state, expected, caCuts };
+    if (config.kind === "after-acceptance") {
+      return verifyProofOnlyResumeAfterAcceptance({ ...common, priorIssuance: config.priorIssuance });
+    }
+    if (config.kind === "after-pending") {
+      return verifyProofOnlyResumeAfterPending({ ...common, pending: config.pending });
+    }
+    throw new Error("Unsupported proof-only resume scenario");
+  }
+
+  if (!caCampaign) {
+    const result = await performProofOnly();
+    return finishProofOnly(result);
+  }
   if (controlledCa.originalCaExport !== undefined) {
     assert.equal(controlledCa.evidenceDirectory, undefined, "Original CA recovery exports require their approved private retention");
     assert.ok(Number.isInteger(caExpected.requestId), "The original proof-only CA RequestId must be authenticated before replay");
@@ -546,20 +646,27 @@ async function qualifyAdcsStoreProofOnly({ fixture, owned, missingIdentity, camp
     const result = await performProofOnly({ signal: controlledCa.signal });
     const completedUnixMs = Date.now();
     await proof.capture("after");
-    return { ...result, ca: proof.complete({ startedUnixMs, completedUnixMs }) };
+    let caCuts;
+    const ca = proof.complete({ startedUnixMs, completedUnixMs }, {
+      readCapturedCuts(cuts) { caCuts = cuts; },
+    });
+    return { ...finishProofOnly(result, caCuts), ca };
   }
   const observed = await observeStoreControlledCaAction({
     campaign: caCampaign, scenario: "proof-only", evidenceDirectory: controlledCa.evidenceDirectory,
     nativeRetention: controlledCa.nativeRetention, signal: controlledCa.signal,
+    ...(typeof controlledCa.execFileImpl === "function" && { execFileImpl: controlledCa.execFileImpl }),
     async perform(options) {
       return { result: await performProofOnly(options), expected: caExpected };
     },
   });
-  return { ...observed.result, ca: observed.ca };
+  return { ...finishProofOnly(observed.result, observed.capturedCuts), ca: observed.ca };
 }
 
 module.exports = {
   openProtectedProofReplay, verifyProtectedProofReplay, verifyCommittedProofClaim, loseCommittedProofAcknowledgement,
   qualifyAdcsStoreProofOnly, verifyOriginalReceipt, verifyReplayObservation,
   readControlledProofCaManifest, verifyControlledProofCaIdentity,
+  buildProofOnlyEffectCorrespondence, passReopenedHttpSysBindings,
+  verifyProofOnlyResumeAfterAcceptance, verifyProofOnlyResumeAfterPending,
 };

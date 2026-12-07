@@ -153,9 +153,25 @@ test("gates drainage on the bound fence even when qualification is incomplete", 
   const f = setup();
   const armed = await f.arm();
   assert.equal(armed.phase, "armed");
+  assert.equal(armed.httpSysBindings.ok, true);
   await assert.rejects(f.arm());
   const reply = await f.dispatch("/complete", await f.completionInput(armed));
-  assert.deepEqual(Object.keys(reply), ["incomplete"]);
+  assert.deepEqual(Object.keys(reply).sort(), ["completed", "incomplete"]);
+  const partial = readSignedReview({ ...reply.incomplete, publicKey: f.nativePublicKey });
+  const completed = readSignedReview({ ...reply.completed, publicKey: f.nativePublicKey });
+  assert.equal(partial.code, "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE");
+  assert.equal(completed.phase, "complete");
+  assert.deepEqual(completed.host, armed.host);
+  assert.deepEqual(completed.worker, armed.worker);
+  assert.deepEqual(completed.httpSysBindings, partial.httpSysBindings);
+  assert.equal(completed.mutations.bindingMutations, 0);
+  assert.equal(Object.hasOwn(completed.mutations, "caSubmissions"), false);
+  assert.equal(Object.hasOwn(completed.mutations, "caRetrievals"), false);
+  assert.equal(completed.inspection, undefined);
+  assert.equal(Object.hasOwn(completed.mutations, "keyCreations"), false);
+  assert.equal(partial.httpSysBindings.complete.ok, true);
+  assert.deepEqual(partial.httpSysBindings.armed, armed.httpSysBindings);
+  assert.deepEqual(partial.httpSysBindings.complete, armed.httpSysBindings);
   await assert.rejects(f.dispatch("/drain", { ...f.cut, claimFenceSha256: hex("a") }));
   assert.ok(!f.events.includes("stop"));
   const quiescence = verifyProofOnlyQuiescence(await f.dispatch("/drain", f.cut), {
@@ -175,11 +191,19 @@ for (const [mode, code] of [
 ]) {
   test(`retains measured ranges without issuing a qualifying completion: ${mode}`, async () => {
     const f = setup(mode);
-    const input = await f.completionInput(await f.arm());
+    const armed = await f.arm();
+    const input = await f.completionInput(armed);
     const reply = await f.dispatch("/complete", input);
-    assert.deepEqual(Object.keys(reply), ["incomplete"]);
+    assert.deepEqual(Object.keys(reply).sort(), ["completed", "incomplete"]);
     const partial = readSignedReview({ ...reply.incomplete, publicKey: f.nativePublicKey });
+    const completed = readSignedReview({ ...reply.completed, publicKey: f.nativePublicKey });
     assert.equal(partial.code, code);
+    assert.equal(completed.phase, "complete");
+    assert.deepEqual(completed.httpSysBindings, partial.httpSysBindings);
+    assert.equal(completed.mutations.bindingMutations, 0);
+    assert.equal(completed.inspection, undefined);
+    assert.equal(Object.hasOwn(completed.mutations, "caSubmissions"), false);
+    assert.equal(Object.hasOwn(completed.mutations, "caRetrievals"), false);
     assert.equal(partial.replaySha256, hash(json(input.replay)));
     const expected = mode === "range-missing" ? [] : ["ca", "cng", "etw", "security"];
     if (!expected.length) assert.equal(partial.hostAdmission, null);
@@ -187,6 +211,10 @@ for (const [mode, code] of [
       assert.equal(partial.hostAdmission.requests["ca-retrieve"], Number(mode === "range-guarded"));
       assert.equal(partial.hostAdmission.operationCoverage, "incomplete");
     }
+    assert.equal(armed.httpSysBindings.ok, true);
+    assert.equal(partial.httpSysBindings.complete.ok, true);
+    assert.deepEqual(partial.httpSysBindings.armed, armed.httpSysBindings);
+    assert.deepEqual(partial.httpSysBindings.complete, armed.httpSysBindings);
     assert.deepEqual(Object.keys(partial.rangeReceiptIds), expected);
     for (const source of expected) {
       assert.equal(hash(f.records.get(partial.rangeReceiptIds[source])), partial.rangeSha256[source]);

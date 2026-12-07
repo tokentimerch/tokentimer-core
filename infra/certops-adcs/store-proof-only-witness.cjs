@@ -2,12 +2,15 @@
 
 const assert = require("node:assert/strict");
 const { createHash, createPublicKey, sign } = require("node:crypto");
+const { isDeepStrictEqual } = require("node:util");
 const { beforeAbort, checkpointHost } = require("./store-collector-checkpoint-relay.cjs");
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
 const { proofOnlyFenceSha256 } = require("./store-proof-only-admission-fence.cjs");
 const { summarizeProofOnlyHostRequests, proofOnlyCoverageCode } = require("./store-proof-only-replay-ranges.cjs");
 const { retainCaExportBytes } = require("../../tests/e2e/helpers/certops-adcs-store-ca-exports");
 const { openOriginalProofDrainage } = require("../../tests/e2e/helpers/certops-adcs-proof-only-drainage");
+const { listHttpSysBindings } = require("../../packages/agent/src/windows-discovery");
+const { buildEnrollmentContainerName } = require("../../packages/agent/src/windows-cert-store");
 
 const SHA = /^[a-f0-9]{64}$/;
 const HEX_ID = /^[a-f0-9]{32}$/;
@@ -24,6 +27,51 @@ function iso(value) {
   const millis = Date.parse(value);
   assert.ok(Number.isFinite(millis) && new Date(millis).toISOString() === value);
   return millis;
+}
+
+// Compact listHttpSysBindings to the selector, key form, and thumbprint.
+// A failed or aborted query stays a failed snapshot, not an empty binding set.
+function httpSysSnapshot(result) {
+  if (!result || result.ok !== true || !Array.isArray(result.bindings)) {
+    return { ok: false, aborted: result?.reason === "aborted" };
+  }
+  const bindings = result.bindings.map(binding => ({
+    ipPort: typeof binding?.ipPort === "string" ? binding.ipPort : null,
+    keyedBy: binding?.keyedBy === "ipport" || binding?.keyedBy === "hostnameport" ? binding.keyedBy : null,
+    thumbprint: typeof binding?.thumbprint === "string" ? binding.thumbprint : null,
+  }));
+  bindings.sort((left, right) => `${left.keyedBy}\0${left.ipPort}\0${left.thumbprint}`
+    .localeCompare(`${right.keyedBy}\0${right.ipPort}\0${right.thumbprint}`));
+  return { ok: true, bindings };
+}
+
+async function readMemberHttpSysBindings(signal) {
+  signal.throwIfAborted();
+  const result = await listHttpSysBindings({ signal });
+  signal.throwIfAborted();
+  return httpSysSnapshot(result);
+}
+
+// Key, certificate, store, and binding counts are written only when that probe
+// agreed. A host challenge tally is not a submission or retrieval measurement.
+function measuredMutations({ expected, inspection, httpSysBindings }) {
+  const mutations = {};
+  if (httpSysBindings?.armed?.ok === true && httpSysBindings?.complete?.ok === true) {
+    mutations.bindingMutations = isDeepStrictEqual(httpSysBindings.armed, httpSysBindings.complete) ? 0 : 1;
+  }
+  if (inspection && expected) {
+    const containerName = buildEnrollmentContainerName(expected.enrollmentId);
+    const sameKey = inspection.csrSpkiSha256 === expected.csrSpkiSha256
+      && inspection.containerName === containerName
+      && inspection.machineKey === true && inspection.nonExportable === true
+      && inspection.keyPossessionVerified === true;
+    const sameCertificate = inspection.fingerprintSha256 === expected.fingerprintSha256
+      && inspection.store === "LocalMachine\\My";
+    if (sameKey) mutations.keyCreations = 0;
+    if (sameCertificate) mutations.certificateAccepts = 0;
+    if (sameKey && sameCertificate) mutations.storeMutations = 0;
+  }
+  return mutations;
 }
 
 function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, claimFence, approval, approvalPublicKey,
@@ -97,9 +145,10 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
     await original.check(signal);
     await ranges.arm(original.host, signal);
     signal.throwIfAborted();
+    const httpSysBindings = await readMemberHttpSysBindings(signal);
     armed = { schema: OBSERVATION, phase: "armed", binding, observationRunId, host: checkpointHost(original.host),
       worker: checkpointHost(original.worker), principalSid: SID, installedFilesMatchArchive: true,
-      protectedInstallation: true, proofOnlyCapability: true, armedAt: new Date().toISOString() };
+      protectedInstallation: true, proofOnlyCapability: true, armedAt: new Date().toISOString(), httpSysBindings };
     return { armedReceiptId: await retain(json(signed(armed)), signal) };
   }
 
@@ -117,17 +166,48 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
     assert.ok(iso(armed.armedAt) < committed && committed <= Date.now());
     const challenges = { scope, armed, replay };
     const rangeReceiptIds = {}, rangeSha256 = {};
-    const incomplete = (code, hostAdmission = null) => ({ incomplete: signed({
+    const coveragePacket = (code, hostAdmission, httpSysBindings) => signed({
       schema: "certops-adcs-proof-only-native-coverage-v2", scope, observationSha256: sha(json(armed)),
-      replaySha256: sha(json(replay)), rangeReceiptIds, rangeSha256, code, hostAdmission,
-    }) });
+      replaySha256: sha(json(replay)), rangeReceiptIds, rangeSha256, code, hostAdmission, httpSysBindings,
+    });
+    // The second read is the complete end of the same trial window. The pair is
+    // what the reopened proof-only observation compares for bindingMutations.
+    async function httpSysBindingsAtComplete() {
+      return { armed: armed.httpSysBindings, complete: await readMemberHttpSysBindings(signal) };
+    }
+    // The staged process owns the Store inspection. Keep the object it returns.
+    async function inspectOriginal(active) {
+      if (typeof original.inspect !== "function") return undefined;
+      const { enrollmentId, fingerprintSha256, csrSpkiSha256 } = armed.binding.expectedIdentity;
+      return original.inspect({ enrollmentId, fingerprintSha256, csrSpkiSha256 }, active);
+    }
+    function signedComplete({ httpSysBindings, inspection }) {
+      const mutations = measuredMutations({
+        expected: armed.binding.expectedIdentity, inspection, httpSysBindings,
+      });
+      return signed({
+        schema: OBSERVATION, phase: "complete", binding: armed.binding,
+        observationRunId: armed.observationRunId, host: armed.host, worker: armed.worker, httpSysBindings,
+        ...(Object.keys(rangeSha256).length ? { readbackSha256: { ...rangeSha256 } } : {}),
+        ...(inspection ? { inspection } : {}),
+        ...(Object.keys(mutations).length ? { mutations } : {}),
+      });
+    }
+    async function finish(code, hostAdmission) {
+      const httpSysBindings = await httpSysBindingsAtComplete();
+      const inspection = await inspectOriginal(signal);
+      return {
+        incomplete: coveragePacket(code, hostAdmission, httpSysBindings),
+        completed: signedComplete({ httpSysBindings, inspection }),
+      };
+    }
     let measured, hostAdmission;
     try {
       measured = await ranges.close(challenges, signal);
       hostAdmission = summarizeProofOnlyHostRequests(measured);
     } catch {
       signal.throwIfAborted();
-      return incomplete("CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE");
+      return finish("CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE", null);
     }
     for (const [source, range] of Object.entries(measured)) {
       const bytes = json(range);
@@ -135,7 +215,7 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
       rangeSha256[source] = sha(bytes);
     }
     await original.check(signal);
-    return incomplete(proofOnlyCoverageCode(measured, hostAdmission), hostAdmission);
+    return finish(proofOnlyCoverageCode(measured, hostAdmission), hostAdmission);
   }
 
   async function drain(input, signal) {

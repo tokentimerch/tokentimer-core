@@ -1,8 +1,10 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { ingestResult: persistResult } = require("../../apps/api/services/certops/agentDispatch");
-const { readOutboxPassId } = require("../../apps/api/services/certops/storeOutboxReceipts");
+
+function readOutboxPassId(value) {
+  return typeof value === "string" && value.length === 32 && /^[a-f0-9]{32}$/.test(value) ? value : null;
+}
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -52,7 +54,7 @@ const READ_PROOF_REPLAY = `
 // Inject into the disposable controller's test router. The normal router and
 // result service still handle authentication, validation and persistence.
 function createAdcsStoreResultCheckpoint({
-  fixture, readOnlyPool, ingestResult = persistResult,
+  fixture, readOnlyPool, ingestResult,
 }) {
   const { workspaceId, agentId, enrollmentId, jobId, claimId, proofOnly } = fixture;
   const ownedIds = proofOnly
@@ -65,7 +67,7 @@ function createAdcsStoreResultCheckpoint({
     assert.ok(Number.isFinite(deadline) && Date.now() < deadline, "A live protected proof-only lease is required");
   }
   assert.equal(typeof readOnlyPool?.query, "function");
-  assert.equal(typeof ingestResult, "function");
+  if (ingestResult !== undefined) assert.equal(typeof ingestResult, "function");
   let observation = null;
 
   async function readOriginalCommit({ jobId: reportedJobId, claimId: reportedClaimId, outboxPassId, completedAt }) {
@@ -154,7 +156,8 @@ function createAdcsStoreResultCheckpoint({
     readOriginalCommit,
     readProofReplay,
     async ingestResult(input) {
-      const result = await ingestResult(input);
+      const persist = ingestResult ?? require("../../apps/api/services/certops/agentDispatch").ingestResult;
+      const result = await persist(input);
       const reportedJobId = input.body?.jobId;
       const reportedClaimId = input.body?.claimId;
       if (observation || input.agent?.workspaceId !== workspaceId || input.agent?.id !== agentId ||

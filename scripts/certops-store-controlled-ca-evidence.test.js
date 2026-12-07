@@ -574,7 +574,13 @@ test("proof-only uses the same admitted issued role and still requires both cuts
   assert.throws(() => proof.complete(run.data.execution), /Two original CA recovery exports/);
   run.setTime(run.data.after.startedUnixMs - 1);
   await proof.capture("after");
-  assert.equal(proof.complete(run.data.execution).requestId, expected.requestId);
+  let captured;
+  const completed = proof.complete(run.data.execution, { readCapturedCuts(cuts) { captured = cuts; } });
+  assert.equal(completed.requestId, expected.requestId);
+  const observed = verifyStoreControlledCaEvidence({ campaign: captured.campaign, scenario: "proof-only",
+    expected: captured.expected, execution: captured.execution, before: captured.before, after: captured.after });
+  assert.equal(observed.observedNewRequests, 0);
+  assert.equal(observed.observedIssuances, 0);
   assert.deepEqual(custody.calls, ["write", "read", "write", "read"]);
 });
 

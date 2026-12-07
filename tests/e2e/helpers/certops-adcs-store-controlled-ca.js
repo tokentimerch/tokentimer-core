@@ -124,7 +124,8 @@ async function observeStoreControlledCaAction({
     ca.afterReceiptId = after.receiptId;
   }
   requireLive(campaign, active);
-  return { result, ca };
+  return { result, ca, capturedCuts: { campaign, scenario, expected, execution: { startedUnixMs, completedUnixMs },
+    before: before.bytes, after: after.bytes } };
 }
 
 // The protected recovery driver supplies the admitted CA capture call and the
@@ -243,12 +244,13 @@ function openRetainedStoreCaProof({ captureOriginal, nativeRetention, scenario, 
         throw new Error("The original CA recovery export could not be verified and retained (" + phase + ")");
       } finally { busy = false; }
     },
-    complete(execution, { includeVerifiedTime = false } = {}) {
+    complete(execution, { includeVerifiedTime = false, readCapturedCuts } = {}) {
       signal.throwIfAborted();
       assert.ok(!busy && captures.length === phases.length, pendingApproval
         ? "Three original CA pending exports are required" : "Two original CA recovery exports are required");
       assert.ok((review.now ?? Date.now)() < campaign.expiresUnixMs, "Original CA recovery lease elapsed");
       const [before, second, third] = captures;
+      let issued;
       try {
         assert.equal(new Set(captures.map(capture => capture.reference.receiptId)).size, captures.length,
           "Distinct CA recovery export references required");
@@ -264,8 +266,11 @@ function openRetainedStoreCaProof({ captureOriginal, nativeRetention, scenario, 
         const after = second;
         const observed = verifyStoreControlledCaEvidence({ campaign, scenario, expected, execution,
           before: before.bytes, after: after.bytes });
-        return Object.freeze({ requestId: observed.requestId, before: before.reference, after: after.reference,
-          ...(includeVerifiedTime && { afterObservedUnixMs: after.observedUnixMs }) });
+        issued = {
+          publicResult: { requestId: observed.requestId, before: before.reference, after: after.reference,
+            ...(includeVerifiedTime && { afterObservedUnixMs: after.observedUnixMs }) },
+          cuts: { campaign, scenario, expected, execution, before: before.bytes, after: after.bytes },
+        };
       } catch {
         throw new Error(pendingApproval ? "The retained CA exports did not verify the original pending request"
           : "The two retained CA exports did not verify the original issued recovery");
@@ -273,6 +278,8 @@ function openRetainedStoreCaProof({ captureOriginal, nativeRetention, scenario, 
         captures.length = 0;
         stop.abort();
       }
+      if (typeof readCapturedCuts === "function") readCapturedCuts(issued.cuts);
+      return Object.freeze(issued.publicResult);
     },
   });
 }

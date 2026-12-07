@@ -80,7 +80,7 @@ function rolePort(socketPath, scope, lifetime) {
 }
 
 function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observationCustodyPublicKey,
-  caExport, lifetime }) {
+  caExport, lifetime, roleRequest }) {
   const nativeKey = readReviewKey(ingress.nativePublicKey);
   const approvalKey = readReviewKey(ingress.approvalPublicKey);
   const observationKey = readReviewKey(observationCustodyPublicKey);
@@ -101,10 +101,15 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
   assert.deepEqual([caBinding.preparationSha256, caBinding.archiveSha256, caBinding.observationRunId, caBinding.captureId],
     [scope.preparationSha256, scope.candidateArchiveSha256, scope.observationRunId, scope.captureId],
     "Original CA and proof-only witness bind different runs");
-  const witness = rolePort(roleDirectory + "/witness.sock", scope, lifetime);
-  const custody = rolePort(roleDirectory + "/observation.sock", scope, lifetime);
-  const drainageCustody = rolePort(roleDirectory + "/drainage.sock", scope, lifetime);
-  const ca = rolePort(roleDirectory + "/ca.sock", scope, lifetime);
+  const post = roleRequest
+    ? (socketPath, boundScope) => (path, input, signal) => roleRequest({
+      socketPath, path, scope: boundScope, input, signal,
+    })
+    : (socketPath, boundScope, boundLifetime) => rolePort(socketPath, boundScope, boundLifetime);
+  const witness = post(roleDirectory + "/witness.sock", scope, lifetime);
+  const custody = post(roleDirectory + "/observation.sock", scope, lifetime);
+  const drainageCustody = post(roleDirectory + "/drainage.sock", scope, lifetime);
+  const ca = post(roleDirectory + "/ca.sock", scope, lifetime);
   function readBack(post, path, input, maxBytes, signal) {
     assert.match(input.receiptId, SHA);
     return post(path, input, signal, wireLimit(maxBytes)).then(reply => {
@@ -129,13 +134,11 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
   });
 
   async function rejectIncomplete(packet, armedReceiptId, replay, signal) {
-    fields(packet, ["incomplete"]);
+    assert.deepEqual(Object.keys(packet).sort(), packet.completed ? ["completed", "incomplete"] : ["incomplete"]);
     const partial = readSignedReview({ ...packet.incomplete, publicKey: ingress.nativePublicKey });
-    const { code, observationSha256, rangeReceiptIds, rangeSha256, hostAdmission } = partial;
+    const { code, observationSha256, rangeReceiptIds, rangeSha256, hostAdmission, httpSysBindings } = partial;
     assert.ok(["CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE",
       "CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE"].includes(code));
-    assert.deepEqual(partial, { schema: "certops-adcs-proof-only-native-coverage-v2", scope, observationSha256,
-      replaySha256: sha(JSON.stringify(replay)), rangeReceiptIds, rangeSha256, code, hostAdmission });
     const sources = code === "CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE" ? [] : PROOF_ONLY_RANGE_SOURCES;
     fields(rangeReceiptIds, sources);
     fields(rangeSha256, sources);
@@ -148,6 +151,10 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
     }
     const armed = readSignedReview({ ...parse(await reopen(armedReceiptId, 8192)), publicKey: ingress.nativePublicKey });
     assert.equal(sha(JSON.stringify(armed)), observationSha256);
+    assert.equal(typeof httpSysBindings?.complete?.ok, "boolean");
+    assert.deepEqual(partial, { schema: "certops-adcs-proof-only-native-coverage-v2", scope, observationSha256,
+      replaySha256: sha(JSON.stringify(replay)), rangeReceiptIds, rangeSha256, code, hostAdmission,
+      httpSysBindings: { armed: armed.httpSysBindings, complete: httpSysBindings.complete } });
     const ranges = Object.fromEntries(await Promise.all(sources.map(async source => {
       const bytes = await reopen(rangeReceiptIds[source], NATIVE_LIMIT);
       assert.equal(sha(bytes), rangeSha256[source], "Off-host proof-only range manifest changed");
@@ -171,7 +178,20 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
       assert.deepEqual(hostAdmission, observed, "Retained host admission coverage differs from the signed summary");
       assert.equal(code, proofOnlyCoverageCode(ranges, observed));
     }
-    throw new ProofOnlyCoverageError(code, rangeReceiptIds, hostAdmission);
+    // The range code stays incomplete. Keep both signed envelopes reachable.
+    // The coverage code is not a qualified range capture.
+    const failure = new ProofOnlyCoverageError(code, rangeReceiptIds, hostAdmission);
+    failure.coverage = packet.incomplete;
+    if (packet.completed) {
+      const observed = readSignedReview({ ...packet.completed, publicKey: ingress.nativePublicKey });
+      assert.equal(observed.schema, "certops-adcs-proof-only-observation-v1");
+      assert.equal(observed.phase, "complete");
+      assert.deepEqual(observed.httpSysBindings, {
+        armed: armed.httpSysBindings, complete: httpSysBindings.complete,
+      });
+      failure.completed = packet.completed;
+    }
+    throw failure;
   }
 
   let observerStarted = false, completionStarted = false, drainStarted = false;
