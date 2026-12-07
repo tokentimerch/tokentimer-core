@@ -6,7 +6,8 @@ const { createHash, generateKeyPairSync } = require("node:crypto");
 const path = require("node:path");
 const test = require("node:test");
 const { validateIisCaCut, validateIisCaEndpoint } = require("./signed-iis-ca-bridge.cjs");
-const { buildSignedIisCollectorSelection, verifyIisSnapshotContinuity, verifyIisPhaseResources, runSignedIisNativeBridge } =
+const { buildSignedIisCollectorSelection, verifyIisSnapshotContinuity, verifyIisPhaseResources, runSignedIisNativeBridge,
+  releaseIisPhase } =
   require("./run-signed-iis-native-bridge.cjs");
 
 const digest = n => n.repeat(64);
@@ -108,6 +109,18 @@ test("each IIS phase requires a fresh live custody role with the independently p
   assert.throws(() => verifyIisPhaseResources({ ...native, custody: { ...custody, signal: AbortSignal.abort() } }, pin));
   assert.throws(() => verifyIisPhaseResources({ ...native, readers: { cng: {}, etw: {} } }, pin));
   verifyIisPhaseResources({ ...native, custody: { ...custody, signal: new AbortController().signal } }, pin, custody);
+});
+
+test("phase cleanup retains both failures and always releases native resources", async () => {
+  const calls = [];
+  const collectorError = new Error("collector did not close");
+  const nativeError = new Error("native roles did not release");
+  const running = { async close() { calls.push("collector"); throw collectorError; } };
+  const phase = { async release() { calls.push("native"); throw nativeError; } };
+  await assert.rejects(releaseIisPhase(running, phase), error =>
+    error instanceof AggregateError && error.errors[0] === collectorError && error.errors[1] === nativeError);
+  assert.deepEqual(calls, ["collector", "native"]);
+  await assert.rejects(releaseIisPhase({ async close() {} }, phase), error => error === nativeError);
 });
 
 test("the protected entry refuses an aborted lease without invoking any owner action", async () => {

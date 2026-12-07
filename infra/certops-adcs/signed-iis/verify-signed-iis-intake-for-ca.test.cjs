@@ -202,6 +202,12 @@ test("continuation binds independently signed configuration and CA roles to the 
   const result = readIisContinuationPermit(input);
   assert.equal(result.admitted.qualificationPassed, false);
   assert.equal(result.caRole.source.receiverManifestSha256, memberRecords.manifestRecord.sha256);
+  const { readOriginalIisCaRole } = require("./signed-iis-ca-observation.cjs");
+  const reopened = readOriginalIisCaRole({ memberRecords, ...result.caRole }, now);
+  assert.deepEqual(reopened, readOriginalIisCaRole(options, now));
+  assert.notStrictEqual(result.caRole.auditManifest, caAuditManifest);
+  assert.throws(() => readOriginalIisCaRole({ memberRecords, ...result.caRole,
+    auditManifest: Buffer.from("substituted audit") }, now));
   for (const changed of [
     { approvalSpkiSha256: hash("different key") }, { configBytes: encode({ ...config, mediaStage: "C:\\other" }) },
     { admission: signed({ ...permit, memberIntakeSha256: hash("other intake") }) },
