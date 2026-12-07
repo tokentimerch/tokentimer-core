@@ -171,32 +171,72 @@ test("native held checkpoint refuses before opening handles", { skip: process.pl
   assert.equal(checked, false);
 });
 
-test("reproduction: a successor can acquire the Store lock while a reader survives worker loss", { timeout: 15000 }, async t => {
+test("resume stays forbidden while a reader survives worker loss", { timeout: 20000 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-acme-lock-reader-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, "journal");
   fs.writeFileSync(file, "fixture");
-  const child = spawn(process.execPath, ["-e",
+  const reader = spawn(process.execPath, ["-e",
     "require('node:fs').openSync(process.argv[1], 'r'); console.log('held'); setInterval(() => {}, 1000)", file],
   { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
-  const closed = once(child, "close");
-  const finish = Promise.withResolvers();
+  const handle = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+  const controller = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+  const stop = child => { if (child.exitCode === null && child.signalCode === null) child.kill(); };
+  t.after(() => { stop(reader); stop(handle); stop(controller); });
+  const closed = Promise.all([once(reader, "close"), once(handle, "close"), once(controller, "close")]);
+  let finishEffect, finishCompensation;
+  const scmEffect = new Promise(resolve => { finishEffect = resolve; });
+  const compensation = new Promise(resolve => { finishCompensation = resolve; });
+  let serviceReads = 0;
+  const stopped = { state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null };
+  const scm = {
+    exited: new Promise(() => {}),
+    async readService() { serviceReads += 1; return { ...stopped }; },
+  };
+  const predecessors = await finishedActors();
+  let resumed = false;
   let lock, successor;
+  const refuse = (pattern) => assert.rejects(runAcmeHeldReadback(successor, () => { resumed = true; }, predecessors),
+    error => error.code === "ACME_TERMINATION_UNPROVEN" && pattern.test(error.message) && resumed === false);
   try {
-    await once(child.stdout, "data");
+    await once(reader.stdout, "data");
     lock = acquireStoreLock(root, "My");
     const started = Promise.withResolvers();
-    const pending = lock.run(async () => { started.resolve(); await finish.promise; });
+    const pending = runAcmeHeldReadback(lock, async signal => {
+      started.resolve();
+      await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+    }, predecessors, { readers: [reader], handles: [handle], scm, compensation, scmEffect });
     await started.promise;
     await lock._workerForTests.terminate();
     await assert.rejects(pending, { code: "STORE_LOCK_LOST" });
+    assert.equal(reader.exitCode, null);
+    // The worker's death released the IPC listen. Resume is still forbidden.
     successor = acquireStoreLock(root, "My");
-    assert.equal(child.exitCode, null);
+    await refuse(/reader still live/);
+    assert.equal(reader.exitCode, null);
+    assert.equal(serviceReads, 0);
+    reader.kill();
+    await once(reader, "close");
+    await refuse(/native handle still live/);
+    handle.kill();
+    await once(handle, "close");
+    await refuse(/scm actor effect still running/);
+    finishEffect();
+    await Promise.resolve();
+    await refuse(/scm compensation still running/);
+    finishCompensation();
+    await Promise.resolve();
+    assert.equal(controller.exitCode, null);
+    await runAcmeHeldReadback(successor, async () => { resumed = true; }, predecessors);
+    assert.equal(resumed, true);
+    assert.equal(serviceReads, 1);
+    assert.equal(controller.exitCode, null);
   } finally {
-    finish.resolve();
     successor?.release();
     lock?.release();
-    if (child.exitCode === null && child.signalCode === null) child.kill();
+    for (const child of [reader, handle, controller]) {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    }
     await closed;
   }
 });

@@ -111,10 +111,90 @@ async function holdJournal(pwsh, configDir, jobId, signal, track) {
   }
 }
 
-async function runAcmeHeldReadback(storeLock, work, actors) {
+// Worker death drops the IPC listen. The next protected readback on that lock
+// path stays blocked until the operation's own actors are observed finished.
+const blockedReadbacks = new Map();
+
+function processStillLive(child) {
+  return !!child && child.exitCode == null && child.signalCode == null;
+}
+
+function rememberSettlement(promise) {
+  const state = { settled: false };
+  const guarded = Promise.resolve(promise).then(value => {
+    state.settled = true;
+    state.value = value;
+    return value;
+  }, error => {
+    state.settled = true;
+    state.error = error;
+    throw error;
+  });
+  guarded.catch(() => {});
+  state.promise = guarded;
+  return state;
+}
+
+function blockedActor(campaign) {
+  for (const reader of campaign.readers) {
+    if (processStillLive(reader)) {
+      return acmeTerminationUnproven("acme-held-readback: reader still live", {
+        pid: reader.pid, exitCode: reader.exitCode, signal: reader.signalCode,
+      });
+    }
+  }
+  for (const handle of campaign.handles) {
+    if (processStillLive(handle)) {
+      return acmeTerminationUnproven("acme-held-readback: native handle still live", {
+        pid: handle.pid, exitCode: handle.exitCode, signal: handle.signalCode,
+      });
+    }
+  }
+  if (!campaign.scmEffect.settled) return acmeTerminationUnproven("acme-held-readback: scm actor effect still running");
+  if (!campaign.compensation.settled) return acmeTerminationUnproven("acme-held-readback: scm compensation still running");
+  return null;
+}
+
+async function admitSuccessor(storeLock, lease) {
+  const key = storeLock?.lockPath;
+  const blocked = key && blockedReadbacks.get(key);
+  if (!blocked) return;
+  const refusal = blockedActor(blocked);
+  if (refusal) throw refusal;
+  // Processes and promises are the ones recorded at the loss. The successor
+  // lease only bounds this wait; an abort here does not clear the block.
+  await observeAcmePredecessorExit({
+    scope: "acme-held-readback", lease, readers: blocked.readers, handles: blocked.handles, scm: blocked.scm,
+    compensation: Promise.all([blocked.scmEffect.promise, blocked.compensation.promise]),
+  });
+  if (blockedReadbacks.get(key) === blocked) blockedReadbacks.delete(key);
+}
+
+function rememberBlockedReadback(storeLock, campaign) {
+  const key = storeLock?.lockPath;
+  // An empty process list cannot be observed later, so it must not stick as a block.
+  if (!key || !campaign.readers?.length || !campaign.handles?.length || !blockedActor(campaign)) return;
+  blockedReadbacks.set(key, {
+    readers: campaign.readers.slice(), handles: campaign.handles.slice(), scm: campaign.scm,
+    scmEffect: campaign.scmEffect, compensation: campaign.compensation,
+  });
+}
+
+function lockFailureReleasesIpc(storeLock, failure) {
+  if (failure?.code === "STORE_LOCK_LOST") return true;
+  if (failure instanceof AggregateError && failure.errors.some(error => error?.code === "STORE_LOCK_LOST")) return true;
+  return storeLock?.lost === true;
+}
+
+async function runAcmeHeldReadback(storeLock, work, actors, active) {
   // Predecessor readers, handles and compensation must already have ended.
   // readService is part of that observation. It does not by itself allow resume.
+  await admitSuccessor(storeLock, actors?.lease);
   await observeAcmePredecessorExit({ ...actors, scope: "acme-held-readback" });
+  const campaign = active?.readers && active.handles && active.compensation && active.scmEffect && active.scm && {
+    readers: active.readers, handles: active.handles, scm: active.scm,
+    scmEffect: rememberSettlement(active.scmEffect), compensation: rememberSettlement(active.compensation),
+  };
   let operation;
   try {
     return await storeLock.run(signal => {
@@ -122,6 +202,13 @@ async function runAcmeHeldReadback(storeLock, work, actors) {
       return operation;
     });
   } catch (failure) {
+    // Record a live process before yielding. Already-resolved promises settle on
+    // the next turn; a deferred effect or compensation stays blocked.
+    if (campaign && lockFailureReleasesIpc(storeLock, failure)) {
+      if ([...campaign.readers, ...campaign.handles].some(processStillLive)) rememberBlockedReadback(storeLock, campaign);
+      await Promise.resolve();
+      rememberBlockedReadback(storeLock, campaign);
+    }
     if (operation) {
       try { await operation; }
       catch (cleanup) {
@@ -138,7 +225,8 @@ function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld 
   assert.ok(process.platform === "win32" && process.arch === "x64" &&
     process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST === "1", "Original disposable Windows member required");
   const binding = normalizeAcmeRetentionBinding(acmeBinding);
-  // Kept reachable so a live reader cannot lose the lock to worker garbage collection.
+  // A live worker still owns the IPC listen. Worker death drops it; the readback
+  // block above is what refuses the next protected call.
   const retainedLocks = new Set();
   return async function readHeld({ installed, configDir, state, jobId, readers, handles, scm, compensation,
     readContext, terminationKind, reader, terminationWitness, ...input }, signal) {
@@ -172,6 +260,8 @@ function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld 
       try {
         try { storeLock = acquireStoreLock(configDir, "My"); }
         catch (error) { if (error.code !== "STORE_LOCKED") throw error; }
+        // tracked children outlive a dead lock worker. The readback keeps the
+        // next call blocked until those processes are observed finished.
         if (storeLock) result = await runAcmeHeldReadback(storeLock, async lockSignal => {
           const readSignal = AbortSignal.any([active, lockSignal]);
           const held = await holdJournal(pwsh, configDir, jobId, readSignal, child => tracked.push(child));
@@ -206,7 +296,10 @@ function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld 
               throw cleanup;
             }
           }
-        }, actors);
+        }, actors, {
+          readers: tracked, handles: tracked, scm,
+          compensation: Promise.resolve(), scmEffect: Promise.resolve(),
+        });
       } finally {
         if (storeLock) {
           const live = tracked.some(child => child.exitCode === null && child.signalCode === null);

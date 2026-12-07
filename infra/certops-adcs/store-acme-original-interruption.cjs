@@ -273,6 +273,16 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
   const { withAcmeStagedMemberPebble } = require("./store-acme-staged-pebble.cjs");
   const { bindAcmeStorePhaseObservation } = require("../../tests/e2e/helpers/certops-acme-store-transports");
   assert.equal(typeof openOriginalPhase, "function");
+  // Scenario, signed roles, and the caller lease identify this admission.
+  // They are checked before the termination barrier so a missing admission is
+  // not reported as an unproven predecessor. None of them proves termination.
+  let expected;
+  if (requireRestart) {
+    expected = readProtectedAcmeScenario(scenario);
+    assert.ok(memberReview && typeof memberReview === "object", "Signed ACME member role preflight required");
+    assert.ok(staging.signal instanceof AbortSignal, "Original ACME member lease signal required");
+    staging.signal.throwIfAborted();
+  }
   const predecessor = {
     readers: staging.readers, handles: staging.handles, scm: staging.scm,
     compensation: staging.compensation, readContext: staging.readContext,
@@ -282,15 +292,11 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
     scope: "acme-staged-pebble", lease: staging.signal, ...predecessor,
     terminationKind: staging.terminationKind, reader: staging.reader, terminationWitness: staging.terminationWitness,
   });
-  const expected = requireRestart ? readProtectedAcmeScenario(scenario) : undefined;
   let reviewed;
   if (requireRestart) {
-    assert.ok(memberReview && typeof memberReview === "object", "Signed ACME member role preflight required");
     assert.deepEqual(Object.keys(memberReview).sort(),
       ["original", "processBinding", "restart", "reviewerPublicKey", "reviewerSpkiSha256"]);
     reviewed = structuredClone(memberReview);
-    assert.ok(staging.signal instanceof AbortSignal, "Original ACME member lease signal required");
-    staging.signal.throwIfAborted();
     assert.match(staging.runDirectory, /^C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration\\run-[a-f0-9]{32}$/);
     assert.equal(staging.handoffPath, path.join(staging.runDirectory, path.basename(staging.handoffPath)));
     const { measureRegularFile } = require("../../scripts/certops-adcs-store-media-preflight");
