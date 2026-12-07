@@ -206,6 +206,7 @@ test("resume stays forbidden while a reader survives worker loss", { timeout: 20
       started.resolve();
       await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
     }, predecessors, { readers: [reader], handles: [handle], scm, compensation, scmEffect });
+    const lost = pending.then(() => null, error => error);
     await started.promise;
     await lock._workerForTests.terminate();
     assert.equal(reader.exitCode, null);
@@ -213,7 +214,7 @@ test("resume stays forbidden while a reader survives worker loss", { timeout: 20
     // rejected yet. Resume is still forbidden.
     successor = acquireStoreLock(root, "My");
     await refuse(/reader still live/);
-    await assert.rejects(pending, { code: "STORE_LOCK_LOST" });
+    assert.equal((await lost)?.code, "STORE_LOCK_LOST");
     assert.equal(reader.exitCode, null);
     assert.equal(serviceReads, 0);
     reader.kill();
@@ -273,6 +274,7 @@ test("an empty actor list is not observed termination", { timeout: 20000 }, asyn
     }, predecessors, {
       readers, handles, scm, compensation: Promise.resolve(), scmEffect: Promise.resolve(),
     });
+    const lost = pending.then(() => null, error => error);
     await started.promise;
     await lock._workerForTests.terminate();
     successor = acquireStoreLock(root, "My");
@@ -286,7 +288,7 @@ test("an empty actor list is not observed termination", { timeout: 20000 }, asyn
     stop(reader);
     stop(handle);
     await closed;
-    await assert.rejects(pending, { code: "STORE_LOCK_LOST" });
+    assert.equal((await lost)?.code, "STORE_LOCK_LOST");
     await runAcmeHeldReadback(successor, async () => { resumed = true; }, predecessors);
     assert.equal(resumed, true);
   } finally {
