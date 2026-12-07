@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const { createHash, X509Certificate } = require("node:crypto");
 const { beforeAbort } = require("./store-collector-checkpoint-relay.cjs");
-const { requireAcmeTerminationContract } = require("./store-acme-termination-contract.cjs");
+const { observeAcmeCampaignTermination } = require("./store-acme-termination-contract.cjs");
 const { checkAcmeCapturedCounts, readAdmittedLifetimes } =
   require("../../tests/e2e/helpers/certops-acme-store-capture-join");
 const { validateCounter } = require("../../tests/e2e/helpers/certops-acme-store-native-qualification");
@@ -114,20 +114,24 @@ async function selectAcmeContinuation(signal, action) {
 
 async function readAcmeRestart({ recovery, signal, readInstalled, scm, service, binding, acmeBinding, observer,
   results, phase, original, originalInstalled, drained, before, atFault,
-  readHeldCheckpoint = recovery.readHeldCheckpoint, restartWitness, terminationWitness }) {
-  // Barrier before reusing the enrollment identity: the drained cut and SCM stop must
-  // already have been observed. Without that witness, the readback is blocked with the
-  // evidence shape required for diagnosis.
-  requireAcmeTerminationContract(terminationWitness);
-  const read = action => beforeAbort(signal, action);
+  readHeldCheckpoint = recovery.readHeldCheckpoint, restartWitness, readers, handles, compensation,
+  terminationKind, reader, terminationWitness }) {
   const context = Object.freeze({ binding, service, signal });
+  // Resume observes the same SCM actor the campaign already holds. A stopped
+  // snapshot is read here; it is not accepted from the caller as a timestamp.
+  await observeAcmeCampaignTermination({
+    scope: "acme-restart", lease: signal, readers, handles, scm, compensation, readContext: context,
+    terminationKind, reader, terminationWitness,
+  });
+  const read = action => beforeAbort(signal, action);
   validateCounter(before, atFault, atFault);
   assert.equal(atFault.captureId, drained.captureId);
   assert.equal(validateNativeCngEvidence(atFault, validateNativeCngEvidence(before)).candidateSha256, acmeBinding.archiveSha256);
   const stopped = await read(() => scm.readService(context));
   assert.deepEqual(stopped, { ...service, state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null });
   const selection = await selectAcmeContinuation(signal, () => recovery.selectContinuation({ ...context, drainage: drained,
-    originalJobId: original.expectedJobId, requestSha256: original.expectedRequestSha256 }));
+    originalJobId: original.expectedJobId, requestSha256: original.expectedRequestSha256,
+    readers, handles, scm, compensation, scmContext: context }));
   assert.match(selection?.jobId, UUID);
   assert.notEqual(selection.jobId, original.expectedJobId, "Recovery must use a fresh continuation");
   if (results) {
@@ -166,7 +170,7 @@ async function readAcmeRestart({ recovery, signal, readInstalled, scm, service, 
   }
   let quiescence, after;
   if (restartWitness) {
-    quiescence = await restartWitness.run({ startOriginalService, readRefusal, terminationWitness });
+    quiescence = await restartWitness.run({ startOriginalService, readRefusal });
     checkAcmeRestartQuiescence(drained, quiescence, host);
     after = await read(() => recovery.capture.read(signal));
   } else {

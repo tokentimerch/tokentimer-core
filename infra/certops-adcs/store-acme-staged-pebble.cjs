@@ -9,7 +9,7 @@ const { verifyAcmeStoreWindowsReadback } = require("../../scripts/certops-acme-s
 const { readAcmeStoreMemberHandoff } = require("../../scripts/certops-acme-store-member-intake.cjs");
 const { PWSH_SHA } = require("./store-acme-pebble-startup.cjs");
 const { beforeAbort, readStoreCollectorFrames } = require("./store-collector-checkpoint-relay.cjs");
-const { requireAcmeTerminationContract } = require("./store-acme-termination-contract.cjs");
+const { observeAcmeCampaignTermination } = require("./store-acme-termination-contract.cjs");
 const { preserveAcmeContinuationOutcome } = require("./store-acme-outcome.cjs");
 const { readOriginalMemberRetention, openOriginalMemberRetention } = require("./store-acme-retention-arm-readback.cjs");
 const { buildAcmeStoreReceiverManifest } = require("./store-acme-receiver-request.cjs");
@@ -139,8 +139,12 @@ async function holdStage({ pwsh, stage, handoffPath, handoffSha256, ciphertext, 
 
 // The protected product caller owns the independent continuous observers and
 // must finish their original drainage within this single local runtime scope.
-async function runAcmeStagedMemberPebble({ runDirectory, handoffPath, handoffSha256, admission, signal, terminationWitness }, run) {
-  requireAcmeTerminationContract(terminationWitness);
+async function runAcmeStagedMemberPebble({ runDirectory, handoffPath, handoffSha256, admission, signal, readers, handles,
+  scm, compensation, readContext, terminationKind, reader, terminationWitness }, run) {
+  await observeAcmeCampaignTermination({
+    scope: "acme-staged-pebble", lease: signal, readers, handles, scm, compensation, readContext,
+    terminationKind, reader, terminationWitness,
+  });
   assert.ok(process.platform === "win32" && process.arch === "x64" &&
     process.env.CERTOPS_ADCS_DISPOSABLE_LAB === "1", "Original disposable Windows ACME member required");
   assert.equal(typeof run, "function");

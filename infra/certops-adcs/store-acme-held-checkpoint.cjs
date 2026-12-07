@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const { createHash, X509Certificate } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -13,7 +13,7 @@ const { readStoreEnrollment } = require("../../packages/agent/src/issuers/acme-s
 const { readAdmittedLifetimes } = require("../../tests/e2e/helpers/certops-acme-store-capture-join");
 const { beforeAbort, readStoreCollectorFrames } = require("./store-collector-checkpoint-relay.cjs");
 const { normalizeAcmeRetentionBinding } = require("./store-acme-retention-admission.cjs");
-const { requireAcmeTerminationContract } = require("./store-acme-termination-contract.cjs");
+const { acmeTerminationUnproven, observeAcmePredecessorExit } = require("./store-acme-termination-contract.cjs");
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -43,31 +43,48 @@ function checkAcmeHeldJournal(bytes, { stateDir, jobId, agentId, requestSha256, 
     csrSpkiSha256: journal.csrSpkiSha256, ...(journal.certificatePem && { certificatePem: journal.certificatePem }) };
 }
 
-async function holdJournal(pwsh, configDir, jobId, signal) {
+async function holdJournal(pwsh, configDir, jobId, signal, track) {
   signal.throwIfAborted();
   const child = spawn(pwsh, ["-NoProfile", "-NonInteractive", "-File", path.join(__dirname, "store-acme-hold-journal.ps1"),
     "-ConfigDir", configDir, "-JournalName", `${sha(jobId)}.json`], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  track?.(child);
   const terminal = new AbortController();
   const active = AbortSignal.any([signal, terminal.signal]);
-  const closed = new Promise(resolve => child.once("close", (code, signal) => resolve({ code, signal })));
+  const closed = new Promise(resolve => child.once("close", (code, killSignal) => resolve({ code, signal: killSignal })));
   for (const peer of [child, child.stdin, child.stdout, child.stderr]) peer.on("error", error => terminal.abort(error));
   child.stderr.on("data", () => terminal.abort(new Error("Native ACME journal hold failed")));
   let releasing = false;
   child.once("exit", () => { if (!releasing) terminal.abort(new Error("Native ACME journal hold ended early")); });
   const cancellation = addAbortListener(active, () => child.stdin.destroy());
   const frames = readStoreCollectorFrames(child.stdout, Math.ceil(MAX_JOURNAL_BYTES / 3) * 4 + 128)[Symbol.asyncIterator]();
+  // A deadline is not an exit. Kill requests the end; only the close event shows it.
   async function release() {
     releasing = true;
-    child.stdin.end();
-    try {
-      const outcome = await beforeAbort(AbortSignal.timeout(5000), () => closed);
-      assert.deepEqual(outcome, { code: 0, signal: null }, "Native ACME journal hold did not release");
-    } finally {
+    try { child.stdin.end(); } catch { /* already closed */ }
+    const stillLive = () => child.exitCode === null && child.signalCode === null;
+    const unproven = () => acmeTerminationUnproven("journal reader still live", { pid: child.pid, exitCode: child.exitCode });
+    if (active.aborted) {
+      if (stillLive()) child.kill();
       cancellation[Symbol.dispose]();
-      if (child.pid && child.exitCode === null && child.signalCode === null) {
-        child.kill();
-        await beforeAbort(AbortSignal.timeout(5000), () => closed);
+      throw unproven();
+    }
+    let listener;
+    const aborted = new Promise((_, reject) => {
+      listener = addAbortListener(active, () => {
+        if (stillLive()) child.kill();
+        reject(unproven());
+      });
+    });
+    try {
+      const outcome = await Promise.race([closed, aborted]);
+      if (outcome.code !== 0 || outcome.signal !== null) {
+        throw acmeTerminationUnproven("journal reader exit was not observed", {
+          pid: child.pid, code: outcome.code, signal: outcome.signal,
+        });
       }
+    } finally {
+      listener?.[Symbol.dispose]();
+      cancellation[Symbol.dispose]();
     }
   }
   try {
@@ -84,7 +101,7 @@ async function holdJournal(pwsh, configDir, jobId, signal) {
     const bytes = Buffer.from(value.journalBase64, "base64");
     assert.equal(bytes.toString("base64"), value.journalBase64);
     active.throwIfAborted();
-    return { bytes, signal: active, release };
+    return { bytes, signal: active, release, process: child };
   } catch (failure) {
     if (!releasing) {
       try { await release(); }
@@ -94,12 +111,10 @@ async function holdJournal(pwsh, configDir, jobId, signal) {
   }
 }
 
-async function runAcmeHeldReadback(storeLock, work, { terminationWitness } = {}) {
-  // Barrier before successor readback admission. The Store lock itself denies a
-  // successor while a predecessor reader can still act; the contract additionally
-  // requires an observed exit of the predecessor's reader, native handles and SCM
-  // compensation so the lock is not released to a reader whose caller is still live.
-  requireAcmeTerminationContract(terminationWitness);
+async function runAcmeHeldReadback(storeLock, work, actors) {
+  // Predecessor readers, handles and compensation must already have ended.
+  // readService is part of that observation. It does not by itself allow resume.
+  await observeAcmePredecessorExit({ ...actors, scope: "acme-held-readback" });
   let operation;
   try {
     return await storeLock.run(signal => {
@@ -108,7 +123,7 @@ async function runAcmeHeldReadback(storeLock, work, { terminationWitness } = {})
     });
   } catch (failure) {
     if (operation) {
-      try { await beforeAbort(AbortSignal.timeout(12000), () => operation); }
+      try { await operation; }
       catch (cleanup) {
         if (cleanup !== failure) {
           throw new AggregateError([failure, cleanup], "ACME Store lock loss and readback cleanup failed");
@@ -123,8 +138,14 @@ function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld 
   assert.ok(process.platform === "win32" && process.arch === "x64" &&
     process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST === "1", "Original disposable Windows member required");
   const binding = normalizeAcmeRetentionBinding(acmeBinding);
-  return async function readHeld({ installed, configDir, state, jobId, terminationWitness, ...input }, signal) {
-    requireAcmeTerminationContract(terminationWitness);
+  // Kept reachable so a live reader cannot lose the lock to worker garbage collection.
+  const retainedLocks = new Set();
+  return async function readHeld({ installed, configDir, state, jobId, readers, handles, scm, compensation,
+    readContext, terminationKind, reader, terminationWitness, ...input }, signal) {
+    await observeAcmePredecessorExit({
+      scope: "acme-held-checkpoint", lease: signal, readers, handles, scm, compensation, readContext,
+      terminationKind, reader, terminationWitness,
+    });
     readAdmittedLifetimes(installed, binding);
     assert.ok(path.isAbsolute(configDir) && path.normalize(configDir) === configDir);
     assert.equal(fs.realpathSync.native(configDir).toLowerCase(), configDir.toLowerCase(), "Original ACME state path is redirected");
@@ -142,6 +163,8 @@ function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld 
     };
     // The worker can own its enrollment mutex at refusal. The native file
     // handle denies journal writes/replacement without waiting for that mutex.
+    const actors = { lease: signal, readers, handles, scm, compensation, readContext };
+    const tracked = [];
     for (;;) {
       alive();
       let storeLock;
@@ -150,9 +173,8 @@ function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld 
         try { storeLock = acquireStoreLock(configDir, "My"); }
         catch (error) { if (error.code !== "STORE_LOCKED") throw error; }
         if (storeLock) result = await runAcmeHeldReadback(storeLock, async lockSignal => {
-          /* the outer witness is re-asserted below via storeLock.assertHeld */
           const readSignal = AbortSignal.any([active, lockSignal]);
-          const held = await holdJournal(pwsh, configDir, jobId, readSignal);
+          const held = await holdJournal(pwsh, configDir, jobId, readSignal, child => tracked.push(child));
           if (!held) return null;
           let failure;
           try {
@@ -162,7 +184,12 @@ function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld 
             const journal = checkAcmeHeldJournal(held.bytes, { ...input, stateDir: configDir, state, jobId });
             if (!journal) return null;
             const store = await inspectStoreOnlyCertificate({ certificatePem: input.certificatePem,
-              containerName: journal.containerName, signal: held.signal });
+              containerName: journal.containerName, signal: held.signal,
+              execFileImpl(file, args, opts, callback) {
+                const child = execFile(file, args, opts, callback);
+                if (child && typeof child.once === "function") tracked.push(child);
+                return child;
+              } });
             held.signal.throwIfAborted();
             alive();
             storeLock.assertHeld();
@@ -179,8 +206,17 @@ function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld 
               throw cleanup;
             }
           }
-        }, { terminationWitness });
-      } finally { storeLock?.release(); }
+        }, actors);
+      } finally {
+        if (storeLock) {
+          const live = tracked.some(child => child.exitCode === null && child.signalCode === null);
+          if (live) retainedLocks.add(storeLock);
+          else {
+            retainedLocks.delete(storeLock);
+            storeLock.release();
+          }
+        }
+      }
       alive();
       if (result) return result;
       await delay(100, undefined, { signal: active });

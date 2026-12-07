@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { setTimeout: delay } = require("node:timers/promises");
 const { beforeAbort } = require("./store-collector-checkpoint-relay.cjs");
 const { storeCalibrationDatabaseSha256 } = require("./store-calibration-issuance-check.cjs");
-const { requireAcmeTerminationContract } = require("./store-acme-termination-contract.cjs");
+const { observeAcmeCampaignTermination } = require("./store-acme-termination-contract.cjs");
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -57,10 +57,15 @@ function openAcmeContinuationController({ readOnlyPool, request, databaseSha256,
     return row;
   }
   return async function selectContinuation(input) {
-    // Resume barrier: a continuation only reuses the ACME enrollment identity after a
-    // predecessor-termination witness is admitted. SQL reaping is confirmed later via
-    // the independent read-only readback; neither alone authorises resume.
-    requireAcmeTerminationContract(input?.terminationWitness);
+    // Identity reuse waits until this campaign's readers, handles, SCM compensation
+    // and a stopped readService have been observed. A reaped SQL row is not that
+    // observation and is checked only after it. The POST below stays single-use:
+    // a withdrawal after submit is ACME_CONTINUATION_OUTCOME_UNKNOWN, not a retry.
+    await observeAcmeCampaignTermination({
+      scope: "acme-continuation", lease: input?.signal, readers: input?.readers, handles: input?.handles,
+      scm: input?.scm, compensation: input?.compensation, readContext: input?.scmContext,
+      terminationKind: input?.terminationKind, reader: input?.reader, terminationWitness: input?.terminationWitness,
+    });
     assert.equal(input.originalJobId, originalJobId);
     assert.equal(input.requestSha256, requestSha256);
     const { signal } = input;

@@ -1,7 +1,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
 const { createHash, generateKeyPairSync, sign, X509Certificate } = require("node:crypto");
+const { once } = require("node:events");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
@@ -244,7 +246,26 @@ async function historicalProtectedRestartTest() {
   const stopped = { ...service, state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null };
   const restartedHost = recovered.service.hostLifetime;
   let current = stopped, selectedClaim = false, restored = false, finish;
-  const scm = { async readService() { return current; }, async enableAndStart() {
+  const closeOf = child => new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code, signal) => resolve({ code, signal, pid: child.pid }));
+  });
+  const openExit = () => {
+    const child = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore", windowsHide: true });
+    return { child, exited: closeOf(child) };
+  };
+  const reader = openExit();
+  const nativeHandle = openExit();
+  const compensationProcess = openExit();
+  const controller = openExit();
+  const [readerExit, handleExit, compensation, controllerExit] = await Promise.all([
+    reader.exited, nativeHandle.exited, compensationProcess.exited, controller.exited,
+  ]);
+  assert.equal(readerExit.code, 0);
+  assert.equal(handleExit.code, 0);
+  assert.equal(compensation.code, 0);
+  assert.equal(controllerExit.code, 0);
+  const scm = { exited: controller.exited, async readService() { return current; }, async enableAndStart() {
     assert.equal(restored, true);
     current = { ...service, state: "Running", startType: "Manual", pid: restartedHost.pid, createdFileTime: restartedHost.createdFileTime };
   } };
@@ -262,25 +283,25 @@ async function historicalProtectedRestartTest() {
   const observer = { async checkAfterRestart() { return { fingerprintSha256 }; } };
   const drained = { captureId, memberVmId: vm, archiveSha256: CANDIDATE_SHA256,
     expiresUnixMs: acmeBinding.expiresUnixMs, latestExitFileTime: "01dc000000000004" };
-  // Termination witness synthesised from the original interruption drainage: the
-  // original Security reader exited, both native host and worker handles exited,
-  // the SCM actor stopped and its compensation ran. Preserved here as a frozen
-  // record so the restart barrier can observe the full chain.
-  const terminationWitness = (() => {
-    const readerAbort = new AbortController();
-    const observedAt = now - 2000;
-    readerAbort.abort(new Error("original Security reader withdrawn"));
-    return { scope: "acme-restart", lease: signal,
-      reader: { signal: readerAbort.signal, terminationKind: "observed-exit", exitedAtUnixMs: observedAt },
-      handles: [{ pid: host.pid, exitedAtUnixMs: observedAt + 10 },
-        { pid: worker.pid, exitedAtUnixMs: observedAt + 20 }],
-      scm: { stoppedAtUnixMs: observedAt + 30, compensationAtUnixMs: observedAt + 40 } };
-  })();
+  const actors = { readers: [reader.child], handles: [nativeHandle.child], compensation: compensationProcess.exited };
   const input = { recovery, signal: verifyAcmeRestartRoles(recovery, signal), readInstalled: () => recovered, scm,
     service, binding: processBinding, acmeBinding, observer, results, phase, originalInstalled: original,
     original: { expectedJobId: vm, expectedRequestSha256: journal.requestSha256, journal,
       originalClaim: { claimId: vm, enrollmentId: vm } },
-    before: checkpoint(0, 0, 0), atFault: checkpoint(1, 1, 0), drained, terminationWitness };
+    before: checkpoint(0, 0, 0), atFault: checkpoint(1, 1, 0), drained, ...actors };
+  const live = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+  const earlyLease = new AbortController();
+  let selectedEarly = false;
+  const early = readAcmeRestart({ ...input, signal: earlyLease.signal, readers: [live], handles: [live],
+    compensation: new Promise(() => {}), scm: { ...scm, exited: new Promise(() => {}) },
+    recovery: { ...recovery, selectContinuation() { selectedEarly = true; return { jobId: selected.jobId }; } } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(live.exitCode, null);
+  earlyLease.abort();
+  await assert.rejects(early, error => error.code === "ACME_TERMINATION_UNPROVEN" && selectedEarly === false);
+  assert.equal(live.exitCode, null);
+  live.kill();
+  await once(live, "close");
   assert.deepEqual(await readAcmeRestart(input), { jobId: caVm, claimId: caVm, state: "installed", captureId });
   assert.equal(finish, true);
   await assert.rejects(readAcmeRestart({ ...input, readInstalled: () => original }), /new service lifetime/);

@@ -14,6 +14,7 @@ const { inspectStoreOnlyCertificate } = require("../packages/agent/src/windows-c
 const { storeEnrollmentLockId } = require("../packages/agent/src/issuers/acme-store-journal");
 const { checkAcmeHeldJournal, createAcmeNativeHeldCheckpoint, runAcmeHeldReadback } =
   require("../infra/certops-adcs/store-acme-held-checkpoint.cjs");
+const { releaseAcmeStoreLock } = require("../infra/certops-adcs/store-acme-termination-contract.cjs");
 const { readStoreCollectorFrames } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -89,26 +90,65 @@ test("held readback refuses before acquiring a lock or starting work", async () 
   assert.equal(started, false);
 });
 
+function openExit() {
+  const child = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore", windowsHide: true });
+  const exited = new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code, signal) => resolve({ code, signal, pid: child.pid }));
+  });
+  return { child, exited };
+}
+
+async function finishedActors() {
+  const reader = openExit();
+  const handle = openExit();
+  const compensation = openExit();
+  const controller = openExit();
+  await Promise.all([reader.exited, handle.exited, compensation.exited, controller.exited]);
+  const stopped = { state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null };
+  return {
+    lease: new AbortController().signal,
+    readers: [reader.child], handles: [handle.child], compensation: compensation.exited,
+    scm: { exited: controller.exited, async readService() { return stopped; } },
+  };
+}
+
 test("held readback retains the journal cleanup failure", { timeout: 15000 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-acme-lock-cleanup-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const cleanup = new Error("journal release failed");
   const lock = acquireStoreLock(root, "My");
-  const readerAbort = new AbortController();
-  const observedAt = Date.now() - 1000;
-  readerAbort.abort(new Error("predecessor reader exited"));
-  const terminationWitness = { scope: "acme-held-readback", lease: new AbortController().signal,
-    reader: { signal: readerAbort.signal, terminationKind: "observed-exit", exitedAtUnixMs: observedAt },
-    handles: [], scm: { stoppedAtUnixMs: observedAt, compensationAtUnixMs: observedAt + 10 } };
+  const actors = await finishedActors();
   try {
     await assert.rejects(runAcmeHeldReadback(lock, async signal => {
       const withdrawn = new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
       await lock._workerForTests.terminate();
       await withdrawn;
       throw new AggregateError([signal.reason, cleanup], "readback cleanup failed");
-    }, { terminationWitness }), error => error instanceof AggregateError && error.errors[0].code === "STORE_LOCK_LOST" &&
+    }, actors), error => error instanceof AggregateError && error.errors[0].code === "STORE_LOCK_LOST" &&
       error.errors[1] instanceof AggregateError && error.errors[1].errors.includes(cleanup));
   } finally { lock.release(); }
+});
+
+test("the store lock stays held while the reader process can still act", { timeout: 15000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-acme-reader-lock-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const lock = acquireStoreLock(root, "My");
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  const lease = new AbortController();
+  const pending = releaseAcmeStoreLock({ storeLock: lock, readers: [child], lease: lease.signal });
+  await new Promise(resolve => setImmediate(resolve));
+  lease.abort();
+  await assert.rejects(pending, error => error.code === "ACME_TERMINATION_UNPROVEN" && error.evidence?.pid === child.pid &&
+    error.evidence.exitCode === null);
+  assert.equal(child.exitCode, null);
+  assert.throws(() => acquireStoreLock(root, "My"), error => error.code === "STORE_LOCKED");
+  child.kill();
+  await once(child, "close");
+  await releaseAcmeStoreLock({ storeLock: lock, readers: [child], lease: new AbortController().signal });
+  const next = acquireStoreLock(root, "My");
+  next.release();
 });
 
 test("native held checkpoint refuses before opening handles", { skip: process.platform !== "win32" || process.arch !== "x64" }, async t => {
