@@ -129,13 +129,23 @@ test("scope changes, lost continuity, incomplete sources and any mutation invali
     ({ completed }) => { delete completed.readbackSha256.security; },
     ({ completed }) => { completed.continuous = false; },
     ({ completed }) => { completed.mutations.caSubmissions = 1; },
+    ({ completed }) => { completed.mutations.caRetrievals = 1; },
     ({ completed }) => { completed.mutations.keyCreations = 1; },
     ({ completed }) => { completed.mutations.certificateAccepts = 1; },
     ({ completed }) => { completed.mutations.storeMutations = 1; },
+    ({ completed }) => { completed.mutations.bindingMutations = 1; },
   ]) {
     const evidence = replayFixture();
     change(evidence);
     assert.throws(() => verifyReplayObservation(evidence));
+  }
+});
+
+test("the replay verifier refuses every missing effect count", () => {
+  for (const effect of ["caSubmissions", "caRetrievals", "keyCreations", "certificateAccepts", "storeMutations", "bindingMutations"]) {
+    const evidence = replayFixture();
+    delete evidence.completed.mutations[effect];
+    assert.throws(() => verifyReplayObservation(evidence), new RegExp(effect));
   }
 });
 
