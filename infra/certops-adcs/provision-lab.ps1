@@ -123,6 +123,16 @@ if($StoreNoIisPrepare -eq '1'){
   if($storeControllerPin -and $StoreRecoveryInfrastructure -ne '1'){
     throw 'Exact candidate requires recovery infrastructure for controller measurement'
   }
+  $admittedController = $null
+  $admittedFile = Join-Path $PSScriptRoot 'store-admitted-main-candidate.json'
+  if(Test-Path -LiteralPath $admittedFile){
+    $admitted = Get-Content -LiteralPath $admittedFile -Raw | ConvertFrom-Json
+    if($admitted.admission -ceq 'ready' -and $admitted.candidateCommit -ceq $storeRegistration.mediaSourceCommit -and
+      $admitted.calibrationMediaReceiptSha256 -ceq $storeRegistration.mediaReceiptSha256){
+      if($storeControllerPin){throw 'Admitted main candidate cannot replace a historical controller pin'}
+      $admittedController = $admitted
+    }
+  }
   $storeDeploymentScope = @('--subscription',$env:AZURE_SUBSCRIPTION_ID)
 } elseif($StoreRecoveryInfrastructure -eq '1' -or $PSBoundParameters.ContainsKey('StoreRegistrationReceipt') -or $PSBoundParameters.ContainsKey('StoreRegistrationSha256')){
   throw 'Store registration is only accepted for explicit no-IIS preparation'
@@ -265,7 +275,7 @@ function Start-ControlPlane() {
   $timeout=3600
   if($StoreRecoveryInfrastructure -eq '1'){$timeout=Get-StoreBoundedStageTimeout $timeout}
   if($prepareSignedIis){$timeout=Get-SignedIisPreparationStageTimeout $timeout}
-  $measureController=$storeRegistration -and $StoreRecoveryInfrastructure -eq '1' -and $storeControllerPin
+  $measureController=$storeRegistration -and $StoreRecoveryInfrastructure -eq '1' -and ($storeControllerPin -or $admittedController)
   $controllerSource=if($measureController){$storeRegistration.mediaSourceCommit}else{$candidateSha}
   $parameters=@("candidate=$controllerSource","journal_phase=$JournalPhaseExperiment","adcs_ttl24h=$AdcsTtl24hPrepare")
   if($measureController){$parameters+='controller_measure=1'}
@@ -277,6 +287,13 @@ function Start-ControlPlane() {
       throw 'Approved calibration controller script binding is missing or ambiguous'
     }
     $controllerScript = $controllerScript.Replace($marker, $storeCalibrationControllerSource)
+  } elseif($admittedController){
+    $marker = '__TT_PINNED_STORE_CALIBRATION_SOURCE__'
+    if(!$measureController -or $controllerSource -cne $admittedController.candidateCommit -or
+      [regex]::Matches($controllerScript, [regex]::Escape($marker)).Count -ne 1){
+      throw 'Approved admitted controller script binding is missing or ambiguous'
+    }
+    $controllerScript = $controllerScript.Replace($marker, $admittedController.candidateCommit)
   } elseif($storeAcmeControllerSource){
     $marker = '__TT_PINNED_STORE_CALIBRATION_SOURCE__'
     if(!$measureController -or $controllerSource -cne $storeAcmeControllerSource -or
@@ -301,13 +318,17 @@ function Start-ControlPlane() {
       $controllerBytes=[Convert]::FromBase64String($controllerMatches[0].Groups[1].Value)
       $controller=[Text.UTF8Encoding]::new($false,$true).GetString($controllerBytes) | ConvertFrom-Json -AsHashtable -DateKind String
     } catch { throw 'Invalid controller measurement' }
+    $expectedSchema = if($admittedController){$admittedController.controllerSchema}else{$storeControllerPin.schema}
+    $expectedApiTree = if($admittedController){$admittedController.apiTree}else{$storeControllerPin.apiTree}
+    $expectedPackagesTree = if($admittedController){$admittedController.packagesTree}else{$storeControllerPin.packagesTree}
+    $requireContainer = [bool]$admittedController -or [bool]$storeControllerPin['preparationOnly']
     $controllerKeys=@('schema','sourceCommit','apiTree','packagesTree','apiImageId')
-    if($storeControllerPin['preparationOnly']){$controllerKeys+='apiContainerId'}
+    if($requireContainer){$controllerKeys+='apiContainerId'}
     if($controller -isnot [System.Collections.IDictionary] -or (Compare-Object $controllerKeys @($controller.Keys) -CaseSensitive) -or
       ($controllerKeys | Where-Object { $controller[$_] -isnot [string] }) -or
-      $controller.schema -cne $storeControllerPin.schema -or $controller.sourceCommit -cne $controllerSource -or
-      $controller.apiTree -cne $storeControllerPin.apiTree -or $controller.packagesTree -cne $storeControllerPin.packagesTree -or
-      ($storeControllerPin['preparationOnly'] -and $controller.apiContainerId -cnotmatch '^[a-f0-9]{64}$') -or
+      $controller.schema -cne $expectedSchema -or $controller.sourceCommit -cne $controllerSource -or
+      $controller.apiTree -cne $expectedApiTree -or $controller.packagesTree -cne $expectedPackagesTree -or
+      ($requireContainer -and $controller.apiContainerId -cnotmatch '^[a-f0-9]{64}$') -or
       $controller.apiImageId -cnotmatch '^sha256:[a-f0-9]{64}$'){throw 'Controller measurement does not match the approved source'}
     $script:storeController=$controller
   }
