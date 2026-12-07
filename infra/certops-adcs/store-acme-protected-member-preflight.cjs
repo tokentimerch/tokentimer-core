@@ -4,33 +4,21 @@ const assert = require("node:assert/strict");
 const { normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { readAcmeStagedPebblePlan } = require("./store-acme-staged-pebble.cjs");
 const { verifyAcmeRetentionAdmission } = require("./store-acme-retention-admission.cjs");
-const { readProtectedAcmeScenario, verifyAcmeInterruptionAdmission } = require("./store-acme-original-interruption.cjs");
+const { readProtectedAcmeScenario } = require("./store-acme-original-interruption.cjs");
 const { storeOperationDeadline } = require("./store-lease.cjs");
 
 // This is read-only preflight, not an admission of live native processes.
-function preflightProtectedAcmeMember({ handoffBytes, handoffSha256, admission, scenario, processBinding,
-  reviewerPublicKey, reviewerSpkiSha256, original, restart, signal, now = Date.now() }) {
+function preflightProtectedAcmeMember({ handoffBytes, handoffSha256, admission, scenario, processBinding, signal, now = Date.now() }) {
   assert.ok(signal instanceof AbortSignal, "Original ACME member lease signal required");
   signal.throwIfAborted();
-  const selected = readProtectedAcmeScenario(scenario);
+  readProtectedAcmeScenario(scenario);
   const joined = readAcmeStagedPebblePlan({ handoffBytes, handoffSha256, admission, now });
   const retention = verifyAcmeRetentionAdmission({ ...admission, now });
   assert.deepEqual(joined.binding, retention.binding, "Original ACME handoff and retention leases differ");
   const binding = normalizeBinding(processBinding);
   assert.ok(storeOperationDeadline(binding.expiresUnixMs, now) - now > 30000, "ACME member needs a cleanup reserve");
-  for (const [role, restartQuiescence] of [[original, false], [restart, true]]) {
-    assert.ok(role && typeof role === "object" && !Array.isArray(role), "Signed ACME interruption role required");
-    assert.deepEqual(Object.keys(role).sort(), ["etwPublicKey", "review", "sourceLifetimeId"],
-      "Exact signed ACME interruption role required");
-    verifyAcmeInterruptionAdmission({ review: role.review, reviewerPublicKey, reviewerSpkiSha256,
-      acmeBinding: retention.binding, processBinding: binding, etwPublicKey: role.etwPublicKey,
-      drainagePublicKey: retention.signerPublicKey, sourceLifetimeId: role.sourceLifetimeId,
-      ...selected, restartQuiescence, now });
-  }
-  assert.notEqual(original.sourceLifetimeId, restart.sourceLifetimeId, "Restart requires a fresh Security lifetime");
   signal.throwIfAborted();
-  return Object.freeze({ scope: "acme-store-protected-member-preflight", scenario: selected,
-    memberVmId: joined.binding.memberVmId, expiresUnixMs: joined.binding.expiresUnixMs, qualificationPassed: false });
+  throw new Error("Protected ACME member preflight requires an independently approved reviewer pin");
 }
 
 function verifyProtectedAcmeMemberRoles(reviewed, phase) {

@@ -9,8 +9,9 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { generateCsr } = require("../packages/agent/src/keys");
+const { acquireStoreLock } = require("../packages/agent/src/windows-cert-store");
 const { storeEnrollmentLockId } = require("../packages/agent/src/issuers/acme-store-journal");
-const { checkAcmeHeldJournal } = require("../infra/certops-adcs/store-acme-held-checkpoint.cjs");
+const { checkAcmeHeldJournal, runAcmeHeldReadback } = require("../infra/certops-adcs/store-acme-held-checkpoint.cjs");
 const { readStoreCollectorFrames } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -43,6 +44,30 @@ test("held journal joins the original request, CSR, CA leaf and exact checkpoint
   assert.throws(() => observe({ ...issued, requestSha256: sha("different") }, "issued"), /durable ACME request/);
   assert.throws(() => observe({ ...issued, csrSpkiSha256: sha("different") }, "issued"), /durable ACME CSR/);
   assert.throws(() => observe(issued, "issued", { ...identity, order: { dnsName, fingerprintSha256: sha("different") } }), /CA order/);
+});
+
+test("lock loss retains the journal cleanup failure", { timeout: 15000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-acme-lock-loss-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cleanup = new Error("journal release failed");
+  async function loseLock(lock, signal) {
+    const withdrawn = new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+    await lock._workerForTests.terminate();
+    await withdrawn;
+    await new Promise(resolve => setTimeout(resolve, 10));
+    throw new AggregateError([signal.reason, cleanup], "readback cleanup failed");
+  }
+  let lock = acquireStoreLock(root, "My");
+  try {
+    await assert.rejects(lock.run(signal => loseLock(lock, signal)), error =>
+      error.code === "STORE_LOCK_LOST" && !(error instanceof AggregateError));
+  } finally { lock.release(); }
+  lock = acquireStoreLock(root, "My");
+  try {
+    await assert.rejects(runAcmeHeldReadback(lock, signal => loseLock(lock, signal)), error =>
+      error instanceof AggregateError && error.errors[0].code === "STORE_LOCK_LOST" &&
+      error.errors[1] instanceof AggregateError && error.errors[1].errors.includes(cleanup));
+  } finally { lock.release(); }
 });
 
 test("native file hold refuses writes and replacement until release", { skip: process.platform !== "win32", timeout: 15000 }, async t => {

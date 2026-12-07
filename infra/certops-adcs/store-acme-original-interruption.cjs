@@ -51,6 +51,24 @@ function requireFreshAcmeRestartRoles(original, fresh, capture) {
   assert.notEqual(fresh.securityReader.lifetimeId, original.securityReader.lifetimeId);
 }
 
+async function readAcmeCheckpoint(read, signal) {
+  signal.throwIfAborted();
+  const operation = Promise.resolve().then(() => read(signal));
+  try {
+    return await beforeAbort(signal, () => operation);
+  } catch (failure) {
+    if (signal.aborted) {
+      try { await beforeAbort(AbortSignal.timeout(30000), () => operation); }
+      catch (cleanup) {
+        if (cleanup !== failure) {
+          throw new AggregateError([failure, cleanup], "ACME checkpoint withdrawal and cleanup failed");
+        }
+      }
+    }
+    throw failure;
+  }
+}
+
 function verifyAcmeInterruptionAdmission({ review, reviewerPublicKey, reviewerSpkiSha256, acmeBinding,
   processBinding, etwPublicKey, drainagePublicKey, sourceLifetimeId, phase, faultMode, restartQuiescence = false, now = Date.now() }) {
   assert.match(reviewerSpkiSha256, HASH);
@@ -150,7 +168,7 @@ function createAcmeOriginalInterruption({ retentionAdmission, processBinding, re
         const { transport, readHeldCheckpoint, ...identity } = checkpoint;
         if (faultMode) assert.equal(transport.faultMode, faultMode, "Observed ACME fault differs from its signed admission");
         else assert.notEqual(transport.faultMode, "committed-ack-loss", "Committed loss requires explicit signed admission");
-        const { journal, store } = await beforeAbort(live, () => readHeldCheckpoint(live));
+        const { journal, store } = await readAcmeCheckpoint(readHeldCheckpoint, live);
         pending = structuredClone({ acmeBinding, phase, ...identity, transport, journal, store });
       }
       const faultStartedFileTime = await beforeAbort(live, () => scm.readNativeFileTime({ ...context, signal: live }));
