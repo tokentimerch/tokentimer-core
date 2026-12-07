@@ -7,7 +7,7 @@ const { readReviewKey, readSignedReview } = require("./store-native-proof-review
 const { normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { openStoreCaProductExportCapture } = require("./store-controlled-ca-recovery-port.cjs");
 const { proofOnlyFenceSha256 } = require("./store-proof-only-admission-fence.cjs");
-const { PROOF_ONLY_RANGE_SOURCES, summarizeProofOnlyHostRequests, proofOnlyCoverageCode } =
+const { PROOF_ONLY_RANGE_SOURCES, summarizeProofOnlyHostRequests, proofOnlyCoverageCode, verifyProofOnlyCaRange } =
   require("./store-proof-only-replay-ranges.cjs");
 const { verifyRetainedNativeBytes } = require("../../tests/e2e/helpers/certops-adcs-store-ca-exports");
 
@@ -172,6 +172,7 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
     })));
     if (!sources.length) assert.equal(hostAdmission, null);
     else {
+      verifyProofOnlyCaRange(ranges.ca, { caPublicKey: caExport.publicKey, custodyPublicKey: observationCustodyPublicKey });
       const observed = summarizeProofOnlyHostRequests(ranges);
       assert.deepEqual(hostAdmission, observed, "Retained host admission coverage differs from the signed summary");
       assert.equal(code, proofOnlyCoverageCode(ranges, observed));

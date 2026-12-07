@@ -6,7 +6,7 @@ const test = require("node:test");
 const { setTimeout: delay } = require("node:timers/promises");
 const { createStoreCollectorCheckpointRelay } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 const { openProofOnlyReplayRanges, PROOF_ONLY_RANGE_SOURCES: sources, summarizeProofOnlyHostRequests,
-  proofOnlyCoverageCode } =
+  proofOnlyCoverageCode, verifyProofOnlyCaRange } =
   require("../infra/certops-adcs/store-proof-only-replay-ranges.cjs");
 
 const json = value => Buffer.from(JSON.stringify(value));
@@ -18,7 +18,7 @@ function signed(value, key) {
   return { receiptBase64: bytes.toString("base64"), signatureBase64: sign(null, bytes, key.privateKey).toString("base64") };
 }
 
-function setup({ changedCursor, badReadback, caEvent } = {}) {
+function setup({ changedCursor, badReadback, caEvent, invalidCaEvent } = {}) {
   const signal = AbortSignal.timeout(5000);
   const binding = { archiveSha256: hex(1), collectorSha256: hex(2), preparationSha256: hex(3),
     observationRunId: hex(4, 32), captureId: hex(5, 32), expiresUnixMs: Date.now() + 10000 };
@@ -37,7 +37,8 @@ function setup({ changedCursor, badReadback, caEvent } = {}) {
         const bytes = json(source === "ca" ? {
           scope: "native-ca-audit-cut-response-v1", lifetimeId, nonce, sequence, auditMask: 3, filter: 127,
           afterRecordId, throughRecordId: recordId, oldestRecordId: "1", originalPid: 37, originalCreationFileTime: "1234",
-          fileIdentitySha256: hex(9), logCreationUtcTicks: "1234", records: [{ recordId, eventId: caEvent && sequence === 2 ? 4886 : 4688 }],
+          fileIdentitySha256: hex(9), logCreationUtcTicks: "1234", nativeAdmission: false,
+          records: [{ recordId, eventId: invalidCaEvent && sequence === 2 ? 1102 : caEvent && sequence === 2 ? 4886 : 4688 }],
         } : source === "etw" ? {
           nativeBytes: json({ Sample: { RunID: binding.observationRunId, SessionGUID: "session",
             EventsLost: 0, LogBuffersLost: 0, RealTimeBuffersLost: 0 }, sequence }).toString("base64"),
@@ -78,11 +79,12 @@ function setup({ changedCursor, badReadback, caEvent } = {}) {
     return { scope: { captureId: binding.captureId }, armed: { host, armedAt: new Date().toISOString() },
       replay: { completedAt: new Date().toISOString() } };
   }
-  return { ranges, retained, heartbeat, arm, host, signal };
+  return { ranges, retained, heartbeat, arm, host, signal,
+    caPublicKey: readers.ca.key, custodyPublicKey: pem(custodyKey) };
 }
 
 for (const caEvent of [false, true]) test(`reopens four source chains without inferring operation absence (CA event: ${caEvent})`, async () => {
-  const { ranges, retained, heartbeat, arm, signal } = setup({ caEvent });
+  const { ranges, retained, heartbeat, arm, signal, caPublicKey, custodyPublicKey } = setup({ caEvent });
   const request = await arm();
   await heartbeat(2);
   const closing = ranges.close(request, signal);
@@ -96,10 +98,45 @@ for (const caEvent of [false, true]) test(`reopens four source chains without in
     for (const cut of range.checkpoints) assert.equal(hash(retained.get(cut.receiptId)), cut.retainedSha256);
   }
   assert.equal(result.ca.coverage.requestEvents, Number(caEvent));
+  assert.deepEqual(verifyProofOnlyCaRange(result.ca, { caPublicKey, custodyPublicKey }), result.ca.coverage);
   assert.equal(result.ca.coverage.retrievalActivity, "not-captured");
   assert.equal(result.cng.coverage.keyCreations, "not-captured-by-probe-reader");
   assert.equal(result.security.coverage.processRecords, "not-captured-by-probe-reader");
   assert.equal(result.etw.coverage.processRecords, "not-captured-by-health-reader");
+});
+
+test("rejects altered CA cuts, summaries, signatures and missing checkpoints", async () => {
+  const { ranges, heartbeat, arm, signal, caPublicKey, custodyPublicKey } = setup();
+  const request = await arm();
+  await heartbeat(2);
+  const closing = ranges.close(request, signal);
+  await delay(5);
+  await heartbeat(3);
+  const range = (await closing).ca;
+  const verify = candidate => verifyProofOnlyCaRange(candidate, { caPublicKey, custodyPublicKey });
+  const mutations = [
+    copy => { copy.checkpoints[1].originalCutBase64 = Buffer.from("changed").toString("base64"); },
+    copy => { copy.checkpoints[1].native.requestEvents = 1; },
+    copy => { copy.coverage.requestEvents = 1; },
+    copy => { copy.checkpoints[1].custodyReview.signatureBase64 = copy.checkpoints[0].custodyReview.signatureBase64; },
+    copy => { copy.checkpoints.splice(1, 1); },
+  ];
+  for (const mutate of mutations) {
+    const copy = structuredClone(range);
+    mutate(copy);
+    assert.throws(() => verify(copy));
+  }
+  assert.throws(() => verifyProofOnlyCaRange(range, { caPublicKey: pem(generateKeyPairSync("ed25519")), custodyPublicKey }),
+    /Untrusted Store review receipt/);
+  assert.throws(() => verifyProofOnlyCaRange(range, { caPublicKey, custodyPublicKey: pem(generateKeyPairSync("ed25519")) }),
+    /Untrusted Store review receipt/);
+});
+
+test("rejects a CA audit invalidation in the bounded replay", async () => {
+  const { ranges, heartbeat, arm, signal } = setup({ invalidCaEvent: true });
+  const request = await arm();
+  await heartbeat(2);
+  await assert.rejects(ranges.close(request, signal), /CA audit continuity was invalidated/);
 });
 
 test("rejects a signed but discontinuous native cursor", async () => {

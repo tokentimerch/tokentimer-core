@@ -40,6 +40,8 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
   const ranges = original.replayRanges;
   assert.ok(typeof ranges?.arm === "function" && typeof ranges?.close === "function",
     "Original proof-only native range capture required");
+  assert.ok(readReviewKey(ranges.custodyPublicKey).equals(observationKey),
+    "Original CA cut custody must match approved observation custody");
   const namedKeys = [nativeKey, readReviewKey(approvalPublicKey), observationKey, readReviewKey(drainageRetention.publicKey)].map(spki);
   assert.equal(new Set(namedKeys).size, namedKeys.length, "Original witness and custody signers must be independent");
   assert.equal(claimFence.observationCustodySpkiSha256, storeId);
