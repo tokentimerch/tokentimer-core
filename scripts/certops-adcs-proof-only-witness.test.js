@@ -94,6 +94,7 @@ function setup(mode) {
   async check() { events.push("scm-check"); },
   async drain() { events.push("stop"); return { bytes, evidenceSha256: hash(bytes) }; } };
   if (mode !== "opaque-source") original.replayRanges = {
+    custodyPublicKey: pem(keys[mode === "wrong-range-custody" ? "native" : "observation"]),
     async arm() { events.push("range-arm"); },
     async close(_request, signal) {
       events.push("range-close");
@@ -198,6 +199,7 @@ for (const [mode, code] of [
 
 test("cannot use opaque source ports in place of native ranges", () => {
   assert.throws(() => setup("opaque-source"), /Original proof-only native range capture required/);
+  assert.throws(() => setup("wrong-range-custody"), /Original CA cut custody must match approved observation custody/);
 });
 
 test("drains without arm or after cancellation, but never signs untrusted process custody", async () => {

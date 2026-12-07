@@ -25,6 +25,24 @@ const filetime = value => {
   return BigInt("0x" + value);
 };
 
+function readProtectedAcmeScenario(scenario) {
+  assert.ok(scenario && typeof scenario === "object" && !Array.isArray(scenario), "Exact protected ACME scenario required");
+  const { phase, faultMode } = scenario;
+  assert.ok(PHASES.includes(phase), "Unknown protected ACME phase");
+  if (phase === "after-finalization-before-save") {
+    assert.deepEqual(Object.keys(scenario).sort(), ["phase"], "The pre-save scenario has no result fault mode");
+  } else {
+    assert.deepEqual(Object.keys(scenario).sort(), ["faultMode", "phase"], "An exact issued result fault mode is required");
+    assert.ok(["pre-send", "committed-ack-loss"].includes(faultMode), "Unknown protected ACME result fault mode");
+  }
+  return Object.freeze({ phase, ...(faultMode && { faultMode }) });
+}
+
+function verifyProtectedAcmeScenario(expected, roles) {
+  assert.equal(roles?.phase, expected.phase, "Original ACME phase differs from the selected scenario");
+  assert.equal(roles.faultMode, expected.faultMode, "Original ACME fault mode differs from the selected scenario");
+}
+
 function requireFreshAcmeRestartRoles(original, fresh, capture) {
   const lifetimes = [original.securityReader.signal, original.etwActor.processTrace.signal, original.media.signal,
     fresh?.securityReader?.signal, fresh?.etwActor?.processTrace?.signal, fresh?.media?.signal, capture.signal];
@@ -224,13 +242,37 @@ function createAcmeOriginalInterruption({ retentionAdmission, processBinding, re
 
 // One phase per admission. The member runner owns the action, isolation and
 // cleanup. The stage and the original transports provide the readbacks.
-async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestart = false, ...staging }) {
+async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestart = false, scenario, memberReview, ...staging }) {
   const { withAcmeStagedMemberPebble } = require("./store-acme-staged-pebble.cjs");
   const { bindAcmeStorePhaseObservation } = require("../../tests/e2e/helpers/certops-acme-store-transports");
   assert.equal(typeof openOriginalPhase, "function");
+  const expected = requireRestart ? readProtectedAcmeScenario(scenario) : undefined;
+  let reviewed;
+  if (requireRestart) {
+    assert.ok(memberReview && typeof memberReview === "object", "Signed ACME member role preflight required");
+    assert.deepEqual(Object.keys(memberReview).sort(),
+      ["original", "processBinding", "restart", "reviewerPublicKey", "reviewerSpkiSha256"]);
+    reviewed = structuredClone(memberReview);
+    assert.ok(staging.signal instanceof AbortSignal, "Original ACME member lease signal required");
+    staging.signal.throwIfAborted();
+    assert.match(staging.runDirectory, /^C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration\\run-[a-f0-9]{32}$/);
+    assert.equal(staging.handoffPath, path.join(staging.runDirectory, path.basename(staging.handoffPath)));
+    const { measureRegularFile } = require("../../scripts/certops-adcs-store-media-preflight");
+    const { preflightProtectedAcmeMember } = require("./store-acme-protected-member-preflight.cjs");
+    const { bytes: handoffBytes } = measureRegularFile(staging.handoffPath, 49152, true);
+    preflightProtectedAcmeMember({ ...reviewed, handoffBytes, handoffSha256: staging.handoffSha256,
+      admission: staging.admission, scenario: expected, signal: staging.signal });
+  } else {
+    assert.equal(scenario, undefined, "Scenario selection requires protected readiness");
+    assert.equal(memberReview, undefined, "Signed member roles require protected readiness");
+  }
   return withAcmeStagedMemberPebble(staging, async (pebble, signal, startup, retention, readInstalled, readNativeHeld) => {
     await using phase = await openOriginalPhase({ pebble, startup, signal });
     assert.equal(typeof phase?.[Symbol.asyncDispose], "function", "Original ACME phase needs owned failure cleanup");
+    if (expected) {
+      verifyProtectedAcmeScenario(expected, phase.roles);
+      require("./store-acme-protected-member-preflight.cjs").verifyProtectedAcmeMemberRoles(reviewed, phase);
+    }
     const { scm } = phase.roles;
     const service = Object.freeze({ ...phase.roles.service });
     const binding = normalizeBinding(phase.roles.processBinding);
@@ -325,7 +367,7 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
     }
     active.throwIfAborted();
     return { scope: recovery ? "acme-store-protected-readiness" : "acme-store-original-interruption-pilot",
-      drainage, ...(restart && { restart }), qualificationPassed: false };
+      ...(expected && { scenario: expected }), drainage, ...(restart && { restart }), qualificationPassed: false };
   });
 }
 
@@ -334,4 +376,4 @@ function runStagedAcmeProtectedReadiness(staging) {
 }
 
 module.exports = { createAcmeOriginalInterruption, runStagedAcmeInterruptionPilot, runStagedAcmeProtectedReadiness,
-  verifyAcmeInterruptionAdmission };
+  readProtectedAcmeScenario, verifyProtectedAcmeScenario, verifyAcmeInterruptionAdmission };

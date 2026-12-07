@@ -201,6 +201,18 @@ function verifyIisSnapshotContinuity({ before, after }, firstBefore, lastBefore,
     BigInt(lastBefore.cut.throughRecordId) <= BigInt(firstAfter.cut.throughRecordId), "Original CA cursor did not span IIS recovery");
 }
 
+function verifyIisPhaseResources(native, retentionSpkiSha256, previousCustody) {
+  assert.deepEqual(Object.keys(native.readers).sort(), ["cng", "etw", "security"]);
+  assert.equal(typeof native.release, "function");
+  assert.ok(native.custody && spki(native.custody.publicKey) === retentionSpkiSha256,
+    "Original IIS phase custody signer differs");
+  assert.ok(typeof native.custody.writeAndFlush === "function" && typeof native.custody.readBack === "function" &&
+    native.custody.signal instanceof AbortSignal, "Live IIS phase custody required");
+  native.custody.signal.throwIfAborted();
+  if (previousCustody) assert.ok(native.custody !== previousCustody && native.custody.signal !== previousCustody.signal,
+    "IIS recovery requires a fresh phase custody lifetime");
+}
+
 // Only the approved owner performs installation, SCM and enrollment mutations.
 // The collector has one SCM client per run; never restart on the same pipe/run ID.
 async function runSignedIisNativeBridge({ memberRecords, plan, mediaStage, pwsh, signal, caRole, checkpoint, owned }) {
@@ -235,12 +247,11 @@ async function runSignedIisNativeBridge({ memberRecords, plan, mediaStage, pwsh,
     candidateSha: intake.prepareWorkflowCommit, expiresAt: admitted.expiresAt }, pwsh, publisher: observerCollector.publisherLeafSha256,
     files: [{ path: executable, sha256: admitted.observerCollectorPeSha256, limit: 8 << 20 },
       item(".tgz", 128 << 20), item(".inventory.json.p7", 8 << 20), item(".cdx.json", 16 << 20)], signal: lease });
-  let ca, collector, ownerEntered = false, failure, result;
+  let ca, collector, previousCustody, ownerEntered = false, failure, result;
   try {
     ca = await openSignedIisCaBridge({ ...caRole, memberRecords, pwsh, signal: media.signal });
     const live = ca.signal;
     assert.equal(spki(checkpoint.reviewerPublicKey), caRole.trust.collectorReviewerSpkiSha256);
-    assert.equal(spki(checkpoint.custody.publicKey), caRole.trust.retentionSpkiSha256);
     ca.assertCutKey(checkpoint.caCutSigner.publicKey);
     assert.equal(typeof checkpoint.caCutSigner.signCut, "function");
     assert.equal(typeof checkpoint.signCheckpoint, "function");
@@ -251,13 +262,13 @@ async function runSignedIisNativeBridge({ memberRecords, plan, mediaStage, pwsh,
         preparationSha256: origin.originReceiptSha256, observationRunId, captureId: id(), expiresUnixMs: expiresAt };
       const native = await checkpoint.openPhaseReaders({ phase, binding: Object.freeze(binding), signal: live });
       try {
-        assert.deepEqual(Object.keys(native.readers).sort(), ["cng", "etw", "security"]);
-        assert.equal(typeof native.release, "function");
+        verifyIisPhaseResources(native, caRole.trust.retentionSpkiSha256, previousCustody);
+        previousCustody = native.custody;
         const readers = { ...native.readers, ca: createCaRelayReader(ca, checkpoint.caCutSigner) };
         const selection = buildSignedIisCollectorSelection({ admitted, intake, observerCollector, mediaStage, binding, readers,
           reviewerPublicKey: checkpoint.reviewerPublicKey });
         const running = launchSignedIisCollector({ executable, selection, ca,
-          relayOptions: { binding, readers, custody: checkpoint.custody, reviewerPublicKey: checkpoint.reviewerPublicKey,
+          relayOptions: { binding, readers, custody: native.custody, reviewerPublicKey: checkpoint.reviewerPublicKey,
             signCheckpoint: checkpoint.signCheckpoint, signal: live } });
         let closing;
         collector = Object.assign(running, { release() {
@@ -268,7 +279,7 @@ async function runSignedIisNativeBridge({ memberRecords, plan, mediaStage, pwsh,
         await beforeAbort(AbortSignal.any([running.signal, AbortSignal.timeout(45000)]), () => running.ready);
         return running;
       } catch (error) {
-        if (!collector) await native.release();
+        if (!collector && typeof native?.release === "function") await native.release();
         throw error;
       }
     }
@@ -312,4 +323,4 @@ async function runSignedIisNativeBridge({ memberRecords, plan, mediaStage, pwsh,
   return result;
 }
 
-module.exports = { runSignedIisNativeBridge, buildSignedIisCollectorSelection, verifyIisSnapshotContinuity };
+module.exports = { runSignedIisNativeBridge, buildSignedIisCollectorSelection, verifyIisSnapshotContinuity, verifyIisPhaseResources };

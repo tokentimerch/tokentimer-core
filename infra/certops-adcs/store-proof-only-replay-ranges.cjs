@@ -7,7 +7,11 @@ const { readSignedReview } = require("./store-native-proof-review.cjs");
 
 const SOURCES = ["ca", "cng", "etw", "security"];
 const MAX_CHECKPOINTS = 240;
+const MAX_CA_CUT_BYTES = 200 * 1024;
+const MAX_RANGE_BYTES = 400 * 1024;
 const CA_REQUESTS = new Set([4868, 4869, 4886, 4887, 4888, 4889]);
+const CA_INVALIDATING = new Set([1100, 1101, 1102, 1104, 1108, 4719, 4875, 4878, 4879,
+  4880, 4881, 4882, 4884, 4885, 4891, 4892, 4896]);
 const SHA = /^[a-f0-9]{64}$/;
 const RECORD = /^[1-9][0-9]{0,19}$/;
 // Operation byte from the installed Windows observation host. Zero is not a permit request.
@@ -71,14 +75,17 @@ function originalEvidence(source, raw, claim) {
     assert.equal(value.sequence, claim.sequence);
     assert.equal(value.auditMask, 3);
     assert.equal(value.filter, 127);
+    assert.equal(value.nativeAdmission, false);
     assert.match(to, RECORD);
     assert.match(value.oldestRecordId, RECORD);
     assert.ok(BigInt(value.oldestRecordId) <= BigInt(from));
     assert.ok(Array.isArray(value.records) && value.records.length <= 256 &&
       BigInt(to) - BigInt(from) === BigInt(value.records.length));
     for (const [index, row] of value.records.entries()) {
+      assert.deepEqual(Object.keys(row).sort(), ["eventId", "recordId"]);
       assert.equal(row.recordId, String(BigInt(from) + BigInt(index + 1)));
-      assert.ok(Number.isInteger(row.eventId) && row.eventId > 0);
+      assert.ok(Number.isInteger(row.eventId) && row.eventId > 0 && row.eventId <= 65535 &&
+        !CA_INVALIDATING.has(row.eventId), "CA audit continuity was invalidated");
     }
     assert.match(value.fileIdentitySha256, SHA);
     assert.match(value.logCreationUtcTicks, RECORD);
@@ -106,6 +113,61 @@ function coverage(source, entries) {
   return { kind: "positive-security-process-probes", processRecords: "not-captured-by-probe-reader" };
 }
 
+// Recheck original CA cuts, not just the signed summary. This does not cover retrieval.
+function verifyProofOnlyCaRange(range, { caPublicKey, custodyPublicKey }) {
+  assert.equal(range.schema, "certops-adcs-proof-only-native-range-v1");
+  assert.equal(range.source, "ca");
+  const binding = normalizeBinding(range.binding);
+  const host = checkpointHost(range.host);
+  assert.ok(Array.isArray(range.checkpoints) && range.checkpoints.length >= 2 &&
+    range.checkpoints.length <= MAX_CHECKPOINTS);
+  let previous, totalBytes = 0;
+  const entries = range.checkpoints.map(checkpoint => {
+    const { sequence, challenge, receiptId, retainedSha256, startedAt, capturedAt, native, originalCutBase64, custodyReview } = checkpoint;
+    assert.match(challenge, SHA);
+    assert.match(receiptId, SHA);
+    assert.match(retainedSha256, SHA);
+    assert.ok(Number.isSafeInteger(sequence) && sequence > 0 && Number.isSafeInteger(startedAt) &&
+      Number.isSafeInteger(capturedAt) && startedAt <= capturedAt);
+    if (previous) {
+      assert.equal(sequence, previous.sequence + 1, "CA checkpoint sequence has a gap");
+      assert.ok(previous.capturedAt <= startedAt, "CA checkpoint time regressed");
+    }
+    assert.ok(typeof originalCutBase64 === "string" && originalCutBase64.length <= Math.ceil(MAX_CA_CUT_BYTES / 3) * 4);
+    const bytes = Buffer.from(originalCutBase64, "base64");
+    totalBytes += bytes.length;
+    assert.ok(bytes.length > 0 && totalBytes <= MAX_CA_CUT_BYTES && bytes.toString("base64") === originalCutBase64,
+      "Bounded original CA cuts required");
+    assert.equal(hash(bytes), retainedSha256, "Original CA cut bytes changed");
+    const packet = parse(bytes);
+    assert.deepEqual(Object.keys(packet).sort(), ["claim", "evidenceBase64", "receiptBase64", "signatureBase64"]);
+    const { claim, receiptBase64, signatureBase64, evidenceBase64 } = packet;
+    const raw = Buffer.from(evidenceBase64, "base64");
+    assert.ok(raw.length > 0 && raw.toString("base64") === evidenceBase64);
+    assert.deepEqual(readSignedReview({ receiptBase64, signatureBase64, publicKey: caPublicKey }), claim);
+    assert.deepEqual(claim, { schema: "certops-adcs-store-source-cut-v1", binding, host, challenge, sequence,
+      source: "ca", lifetimeId: claim.lifetimeId, previousSha256: claim.previousSha256,
+      evidenceSha256: hash(raw), lostRecords: 0 });
+    assert.match(claim.lifetimeId, /^[a-f0-9]{32}$/);
+    assert.match(claim.previousSha256, SHA);
+    assert.deepEqual(readSignedReview({ ...custodyReview, publicKey: custodyPublicKey }), {
+      schema: "certops-adcs-store-cut-readback-v1", receiptId, retainedSha256, binding, source: "ca", sequence, challenge,
+    });
+    const observed = originalEvidence("ca", raw, claim);
+    assert.deepEqual(observed, native, "CA summary differs from original audit bytes");
+    if (previous) {
+      assert.equal(claim.lifetimeId, previous.lifetimeId, "Original CA reader changed");
+      assert.equal(claim.previousSha256, previous.retainedSha256, "Original CA custody chain has a gap");
+      assert.equal(observed.from, previous.native.to, "Original CA audit cursor has a gap");
+      assert.deepEqual(observed.identity, previous.native.identity, "Original CA audit identity changed");
+    }
+    previous = { sequence, capturedAt, retainedSha256, lifetimeId: claim.lifetimeId, native: observed };
+    return { native: observed };
+  });
+  assert.deepEqual(range.coverage, coverage("ca", entries), "CA coverage differs from original audit cuts");
+  return range.coverage;
+}
+
 // Tap the service's existing checkpoint chain. A second requester would
 // consume the same reader cursors and break the installed host's sequence.
 function openProofOnlyReplayRanges(relayOptions) {
@@ -114,7 +176,7 @@ function openProofOnlyReplayRanges(relayOptions) {
   const signal = AbortSignal.any([relayOptions.signal, ...SOURCES.map(source => readers[source].signal)]);
   const samples = new Map();
   const pending = new Map();
-  let phase = "idle", anchor, sequence, captureFailure, next = Promise.withResolvers();
+  let phase = "idle", anchor, sequence, captureFailure, caBytes = 0, next = Promise.withResolvers();
 
   function stopCapture(error) {
     phase = "closed";
@@ -182,8 +244,13 @@ function openProofOnlyReplayRanges(relayOptions) {
           schema: "certops-adcs-store-cut-readback-v1", receiptId, retainedSha256, binding,
           source, sequence: claim.sequence, challenge: claim.challenge,
         });
+        if (source === "ca") {
+          caBytes += reopened.bytes.length;
+          assert.ok(caBytes <= MAX_CA_CUT_BYTES, "Original CA cuts exceed the bounded replay range");
+        }
         record({ claim, receiptId, retainedSha256, startedAt: measured.startedAt, capturedAt: measured.capturedAt,
-          native: originalEvidence(source, raw, claim) });
+          native: originalEvidence(source, raw, claim),
+          ...(source === "ca" && { originalCutBase64: reopened.bytes.toString("base64"), custodyReview: reopened.review }) });
       } catch (error) {
         // The relay still applies its own fail-closed admission checks.
         stopCapture(error);
@@ -206,6 +273,7 @@ function openProofOnlyReplayRanges(relayOptions) {
   }
 
   return Object.freeze({
+    custodyPublicKey: custody.publicKey,
     relayOptions: { ...relayOptions, readers: wrappedReaders, custody: port },
     async arm(host, attempt) {
       assert.equal(phase, "idle");
@@ -244,11 +312,14 @@ function openProofOnlyReplayRanges(relayOptions) {
           }
           assert.ok(entries.length >= 2 && entries[0].capturedAt <= Date.parse(armed.armedAt) && entries.at(-1).startedAt > after,
             "Native cuts did not span proof-only replay");
-          return [source, { schema: "certops-adcs-proof-only-native-range-v1", source, scope, binding,
+          const range = { schema: "certops-adcs-proof-only-native-range-v1", source, scope, binding,
             host: armed.host, observationSha256: hash(json(armed)), replaySha256: hash(json(replay)),
             observedThrough: new Date(after).toISOString(), coverage: coverage(source, entries),
-            checkpoints: entries.map(({ claim, receiptId, retainedSha256, startedAt, capturedAt, native }) =>
-              ({ sequence: claim.sequence, challenge: claim.challenge, receiptId, retainedSha256, startedAt, capturedAt, native })) }];
+            checkpoints: entries.map(({ claim, receiptId, retainedSha256, startedAt, capturedAt, native, originalCutBase64, custodyReview }) =>
+              ({ sequence: claim.sequence, challenge: claim.challenge, receiptId, retainedSha256, startedAt, capturedAt, native,
+                ...(source === "ca" && { originalCutBase64, custodyReview }) })) };
+          assert.ok(json(range).length <= MAX_RANGE_BYTES, "Proof-only native range exceeds retention bound");
+          return [source, range];
         }));
       } finally {
         phase = "closed";
@@ -260,4 +331,4 @@ function openProofOnlyReplayRanges(relayOptions) {
 }
 
 module.exports = { openProofOnlyReplayRanges, PROOF_ONLY_RANGE_SOURCES: Object.freeze(SOURCES),
-  summarizeProofOnlyHostRequests, proofOnlyCoverageCode };
+  summarizeProofOnlyHostRequests, proofOnlyCoverageCode, verifyProofOnlyCaRange };

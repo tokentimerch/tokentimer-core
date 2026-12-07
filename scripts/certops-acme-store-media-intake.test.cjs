@@ -25,6 +25,8 @@ const { readAcmeStagedPebblePlan, verifyHeldAcmeStagedReadback, bindHeldAcmeInst
   require("../infra/certops-adcs/store-acme-staged-pebble.cjs");
 const { verifyAcmeRetentionAdmission } = require("../infra/certops-adcs/store-acme-retention-admission.cjs");
 const { createAcmeOriginalInterruption } = require("../infra/certops-adcs/store-acme-original-interruption.cjs");
+const { preflightProtectedAcmeMember, verifyProtectedAcmeMemberRoles } =
+  require("../infra/certops-adcs/store-acme-protected-member-preflight.cjs");
 const { createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention } = require("../infra/certops-adcs/store-calibration-retention.cjs");
 const { OWNED } = require("./windows-signing-targets.cjs");
 const { qualifyCrashRecovery } = require("../tests/e2e/helpers/certops-acme-store-native-qualification");
@@ -613,6 +615,62 @@ test("ACME retention authority follows the exact protected request and fresh ARM
   const olderPreflight = { ...preflight, requestBase64: olderBytes.toString("base64"),
     approval: { ...preflight.approval, manifestSha256: hash(olderBytes) } };
   assert.throws(() => verifyAcmeRetentionAdmission({ ...inputs, preflight: olderPreflight }), /does not authorize retention-only/);
+});
+
+test("protected ACME member preflight joins both signed interruption roles to the original handoff", async () => {
+  const fixture = continuationFixture();
+  const admission = retentionAdmissionFixture(fixture);
+  const { handoff, handoffSha256 } = await fixture.act();
+  const { binding: acmeBinding, signerSpkiSha256 } = verifyAcmeRetentionAdmission(admission);
+  const processBinding = { archiveSha256: acmeBinding.archiveSha256, preparationSha256: acmeBinding.preparationSha256,
+    expiresUnixMs: acmeBinding.expiresUnixMs, collectorSha256: hash("collector"),
+    captureId: "1".repeat(32), observationRunId: "2".repeat(32) };
+  const reviewer = generateKeyPairSync("ed25519"), etw = generateKeyPairSync("ed25519");
+  const pem = key => key.export({ type: "spki", format: "pem" });
+  const pin = key => hash(key.export({ type: "spki", format: "der" }));
+  const scenario = { phase: "after-save-upload-lost", faultMode: "committed-ack-loss" };
+  function role(sourceLifetimeId, restartQuiescence) {
+    const receipt = Buffer.from(JSON.stringify({
+      scope: restartQuiescence ? "certops-acme-store-restart-quiescence-v1" : "certops-acme-store-original-interruption-v1",
+      acmeBinding, processBinding, ...scenario, source: "security", sourceLifetimeId,
+      etwSpkiSha256: pin(etw.publicKey), drainageSpkiSha256: signerSpkiSha256,
+    }));
+    return { sourceLifetimeId, etwPublicKey: pem(etw.publicKey), review: {
+      receiptBase64: receipt.toString("base64"), signatureBase64: sign(null, receipt, reviewer.privateKey).toString("base64"),
+    } };
+  }
+  const input = { handoffBytes: handoff, handoffSha256, admission, scenario, processBinding,
+    reviewerPublicKey: pem(reviewer.publicKey), reviewerSpkiSha256: pin(reviewer.publicKey),
+    original: role("3".repeat(32), false), restart: role("4".repeat(32), true),
+    signal: new AbortController().signal, now };
+  const result = preflightProtectedAcmeMember(input);
+  assert.deepEqual(result, { scope: "acme-store-protected-member-preflight", scenario,
+    memberVmId: acmeBinding.memberVmId, expiresUnixMs: acmeBinding.expiresUnixMs, qualificationPassed: false });
+  const liveRole = role => ({ review: role.review, reviewerPublicKey: input.reviewerPublicKey,
+    reviewerSpkiSha256: input.reviewerSpkiSha256, etwPublicKey: role.etwPublicKey,
+    securityReader: { lifetimeId: role.sourceLifetimeId } });
+  const phase = { roles: { ...liveRole(input.original), processBinding }, restartWitness: liveRole(input.restart) };
+  verifyProtectedAcmeMemberRoles(input, phase);
+  assert.throws(() => verifyProtectedAcmeMemberRoles(input, { ...phase, restartWitness: undefined }), /native interruption role/);
+  assert.throws(() => verifyProtectedAcmeMemberRoles(input, { ...phase, restartWitness: {
+    ...phase.restartWitness, securityReader: { lifetimeId: input.original.sourceLifetimeId },
+  } }));
+  assert.throws(() => verifyProtectedAcmeMemberRoles(input, { ...phase, roles: {
+    ...phase.roles, processBinding: { ...processBinding, captureId: "7".repeat(32) },
+  } }), /process binding differs/);
+  assert.throws(() => preflightProtectedAcmeMember({ ...input, restart: undefined }), /role required/);
+  assert.throws(() => preflightProtectedAcmeMember({ ...input, restart: input.original }), /exact ACME interruption/);
+  assert.throws(() => preflightProtectedAcmeMember({ ...input, restart: role(input.original.sourceLifetimeId, true) }),
+    /fresh Security lifetime/);
+  assert.throws(() => preflightProtectedAcmeMember({ ...input, original: { ...input.original, extra: true } }), /Exact signed/);
+  assert.throws(() => preflightProtectedAcmeMember({ ...input, scenario: { ...scenario, faultMode: "pre-send" } }),
+    /exact ACME interruption/);
+  assert.throws(() => preflightProtectedAcmeMember({ ...input, handoffSha256: "0".repeat(64) }));
+  assert.throws(() => preflightProtectedAcmeMember({ ...input, reviewerSpkiSha256: "0".repeat(64) }));
+  assert.throws(() => preflightProtectedAcmeMember({ ...input, now: acmeBinding.expiresUnixMs }));
+  const abort = new AbortController();
+  abort.abort(new Error("withdrawn lease"));
+  assert.throws(() => preflightProtectedAcmeMember({ ...input, signal: abort.signal }), /withdrawn lease/);
 });
 
 test("the ACME interruption arms the original Security reader before startup and withdraws the live action", async t => {

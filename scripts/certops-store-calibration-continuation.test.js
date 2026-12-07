@@ -423,6 +423,40 @@ function platformBash() {
   return path.resolve(git.stdout.trim(), "../../../bin/bash.exe");
 }
 
+test("both controller archives load their complete isolated source trees", () => {
+  const root = path.resolve(infra, "../..");
+  const work = fs.mkdtempSync(path.join(root, ".store-controller-test-"));
+  const sha = "a".repeat(40);
+  const python = process.platform === "win32" ? "python" : "python3";
+  const create = `
+import pathlib, sys, zipfile
+root, work, sha = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+with zipfile.ZipFile(work / "source.zip", "w") as archive:
+    for directory in ("infra/certops-adcs", "scripts"):
+        for file in (root / directory).iterdir():
+            if file.is_file() and file.suffix in (".cjs", ".js", ".json"):
+                archive.write(file, f"tokentimer-core-{sha}/{directory}/{file.name}")
+    name = "tests/e2e/helpers/certops-windows-installed-paths.js"
+    archive.write(root / name, f"tokentimer-core-{sha}/{name}")
+`;
+  try {
+    const built = spawnSync(python, ["-c", create, root, work, sha], { encoding: "utf8", timeout: 30000 });
+    assert.equal(built.status, 0, built.stderr || built.error?.message);
+    const role = source("store-calibration-controller-role.sh");
+    const blocks = [...role.matchAll(/python3 - "\$work" "\$source_sha" <<'PY'\r?\n([\s\S]*?)\r?\nPY/g)];
+    assert.equal(blocks.length, 2);
+    for (const [index, block] of blocks.entries()) {
+      const extracted = spawnSync(python, ["-c", block[1], work, sha], { encoding: "utf8", timeout: 30000 });
+      assert.equal(extracted.status, 0, extracted.stderr || extracted.error?.message);
+      const entry = index === 0 ? "run-store-acme-retention-controller.cjs" : "run-store-calibration-controller.cjs";
+      const loaded = spawnSync(process.execPath, ["-e", "require(process.argv[1])",
+        path.join(work, "source", "infra", "certops-adcs", entry)], { encoding: "utf8", timeout: 10000 });
+      assert.equal(loaded.status, 0, loaded.stderr || loaded.error?.message);
+      fs.rmSync(path.join(work, "source"), { recursive: true, force: true });
+    }
+  } finally { fs.rmSync(work, { recursive: true, force: true, maxRetries: 4 }); }
+});
+
 test("controller prepares missing evidence parent and refuses an existing attempt", () => {
   const bash = platformBash();
   const role = source("store-calibration-controller-role.sh");
@@ -456,6 +490,118 @@ ${createAttempt}
     fs.writeFileSync(path.join(attempt, "kept"), "original");
     assert.equal(run("700:0").status, 1);
     assert.equal(fs.readFileSync(path.join(attempt, "kept"), "utf8"), "original");
+  } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); }
+});
+
+test("failed controller startup stops only its own launch before removing source", () => {
+  const role = source("store-calibration-controller-role.sh");
+  const cleanup = role.slice(role.indexOf("stop_failed_controller() {"), role.indexOf("trap teardown EXIT"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "store-start-cleanup-"));
+  const script = `set -euo pipefail
+owned_name=tt-store-calibration-issuance
+manifest=${"a".repeat(64)}
+launch=Abcd1234
+work=/var/tmp/tt-store-controller.Abcd1234
+id=''
+armed=0
+start_invoked=1
+docker() {
+  case "$1" in
+    ps)
+      if [[ "$*" == *"filter name="* ]]; then
+        if [[ "$SCENARIO" != uncertain && "$SCENARIO" != renamed && ! -e stopped ]]; then printf '%s\\n' ${"b".repeat(64)}; fi
+        if [[ "$SCENARIO" == replacement && -e stopped ]]; then printf '%s\\n' ${"c".repeat(64)}; fi
+      elif [[ "$SCENARIO" == renamed || "$SCENARIO" == stop-failed ]]; then
+        printf '%s\\n' ${"b".repeat(64)}
+      fi
+      ;;
+    inspect)
+      if [[ "$3" == '{{.Name}}' ]]; then printf '/%s\\n' "$owned_name"
+      elif [[ "$3" == *store-campaign* ]]; then printf '%s\\n' "$manifest"
+      elif [[ "$SCENARIO" == foreign ]]; then printf '%s\\n' Other123
+      else printf '%s\\n' "$launch"; fi
+      ;;
+    stop) if [[ "$SCENARIO" == stop-failed ]]; then return 1; fi; : > stopped ;;
+    *) return 2 ;;
+  esac
+}
+sleep() { :; }
+rm() { printf '%s\\n' removed; }
+${cleanup}
+if [[ "$SCENARIO" == renamed ]]; then id=${"b".repeat(64)}; fi
+trap teardown EXIT
+exit 1
+`;
+  try {
+    for (const scenario of ["owned", "foreign", "uncertain", "renamed", "replacement", "stop-failed"]) {
+      const result = spawnSync(platformBash(), ["-s"], { cwd: dir, input: script, encoding: "utf8", timeout: 10000,
+        env: { ...process.env, SCENARIO: scenario } });
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.stdout.includes("removed"), scenario === "owned", scenario);
+      assert.equal(result.stderr.includes("CLEANUP_UNVERIFIED"), scenario !== "owned", scenario);
+      fs.rmSync(path.join(dir, "stopped"), { force: true });
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); }
+});
+
+test("failed ACME controller startup preserves source unless its exact worker stops", () => {
+  const role = source("store-calibration-controller-role.sh");
+  const stop = role.slice(role.indexOf("  stop_acme_worker() {"), role.indexOf("  if [[ \"$operation\" == acme-retention-stop ]]"));
+  const cleanup = role.slice(role.indexOf("  finish_acme_worker() {"), role.indexOf("  trap finish_acme_worker EXIT"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acme-start-cleanup-"));
+  const script = `set -euo pipefail
+owned_name=tt-store-calibration-issuance
+manifest=${"a".repeat(64)}
+nonce=${"d".repeat(64)}
+launch=Abcd1234
+work=/var/tmp/tt-store-acme-retention.Abcd1234
+mount=/unused
+id=''
+armed=0
+start_invoked=1
+mount_created=1
+docker() {
+  case "$1" in
+    ps)
+      if [[ "$*" == *"filter name="* ]]; then
+        if [[ "$SCENARIO" != uncertain && "$SCENARIO" != renamed && ! -e stopped ]]; then printf '%s\\n' ${"b".repeat(64)}; fi
+        if [[ "$SCENARIO" == replacement && -e stopped ]]; then printf '%s\\n' ${"c".repeat(64)}; fi
+      elif [[ "$SCENARIO" == renamed ]]; then printf '%s\\n' ${"b".repeat(64)}; fi
+      ;;
+    inspect)
+      if [[ "$3" == *store-campaign* ]]; then printf '%s\\n' "$manifest"
+      elif [[ "$3" == *store-acme-retention* ]]; then printf '%s\\n' "$nonce"
+      elif [[ "$SCENARIO" == foreign ]]; then printf '%s\\n' Other123
+      else printf '%s\\n' "$launch"; fi
+      ;;
+    stop) if [[ "$SCENARIO" == stop-failed ]]; then return 1; fi; : > stopped ;;
+    *) return 2 ;;
+  esac
+}
+sleep() { :; }
+rm() { printf '%s\\n' removed-work; }
+rmdir() { printf '%s\\n' removed-mount; }
+${stop}
+${cleanup}
+if [[ "$SCENARIO" == normal-stop ]]; then stop_acme_worker; exit 0; fi
+if [[ "$SCENARIO" == renamed ]]; then id=${"b".repeat(64)}; fi
+trap finish_acme_worker EXIT
+exit 1
+`;
+  try {
+    for (const scenario of ["owned", "foreign", "uncertain", "renamed", "replacement", "stop-failed"]) {
+      const result = spawnSync(platformBash(), ["-s"], { cwd: dir, input: script, encoding: "utf8", timeout: 10000,
+        env: { ...process.env, SCENARIO: scenario } });
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.stdout.includes("removed-work"), scenario === "owned", scenario);
+      assert.equal(result.stdout.includes("removed-mount"), scenario === "owned", scenario);
+      assert.equal(result.stderr.includes("CLEANUP_UNVERIFIED"), scenario !== "owned", scenario);
+      fs.rmSync(path.join(dir, "stopped"), { force: true });
+    }
+    const normal = spawnSync(platformBash(), ["-s"], { cwd: dir, input: script, encoding: "utf8", timeout: 10000,
+      env: { ...process.env, SCENARIO: "normal-stop" } });
+    assert.equal(normal.status, 0, normal.stderr);
+    assert.ok(fs.existsSync(path.join(dir, "stopped")));
   } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); }
 });
 
