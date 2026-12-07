@@ -15,7 +15,7 @@ const staged = privateRunDirectory + "\\acme-media";
 const caImage = staged + "\\pebble.exe";
 const challengeImage = staged + "\\pebble-challtestsrv.exe";
 
-function fixture({ failReadback = false, wrongLoopback = false, legacy = false } = {}) {
+function fixture({ failReadback = false, wrongLoopback = false, legacy = false, failRelease = false } = {}) {
   const calls = [];
   const fileWrites = [];
   const openssl = [];
@@ -74,7 +74,10 @@ function fixture({ failReadback = false, wrongLoopback = false, legacy = false }
             calls.push("private readback");
             if (failReadback) throw new Error("private readback refused");
             return testOnlyReceipt;
-          }, async release() { calls.push("process handles closed"); } };
+          }, async release() {
+            calls.push("process handles closed");
+            if (failRelease) throw new Error("fixture release failed");
+          } };
         } };
     } },
     "./proxy-smoke/cert-gen": { generateSelfSignedCert(profile) {
@@ -111,6 +114,16 @@ test("a refused private Pebble readback closes the original processes before rel
   const f = fixture({ failReadback: true });
   await assert.rejects(f.withPebble(() => assert.fail("startup refused"), f.options), /private readback refused/);
   assert.deepEqual(f.calls.slice(-5), ["private readback", "stopped 101", "stopped 102", "process handles closed", "scratch closed"]);
+});
+
+test("Pebble cleanup retains an uncertain continuation and the release failure", async () => {
+  const f = fixture({ failRelease: true });
+  const unknown = Object.assign(new Error("POST may commit"), { code: "ACME_CONTINUATION_OUTCOME_UNKNOWN" });
+  const disposal = new Error("phase disposal failed");
+  const failure = new SuppressedError(disposal, unknown);
+  await assert.rejects(f.withPebble(() => { throw failure; }, f.options), error =>
+    error.code === unknown.code && error.cause.errors[0].cause === failure &&
+    error.cause.errors[1].message === "fixture release failed");
 });
 
 test("protected Pebble startup refuses unapproved inputs before creating a local fixture", async () => {

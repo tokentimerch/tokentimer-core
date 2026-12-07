@@ -3,15 +3,17 @@
 const assert = require("node:assert/strict");
 const { spawn, spawnSync } = require("node:child_process");
 const { createHash, X509Certificate } = require("node:crypto");
-const { once } = require("node:events");
+const { EventEmitter, once } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { generateCsr } = require("../packages/agent/src/keys");
 const { acquireStoreLock } = require("../packages/agent/src/windows-cert-store");
+const { inspectStoreOnlyCertificate } = require("../packages/agent/src/windows-cert-store/store-only");
 const { storeEnrollmentLockId } = require("../packages/agent/src/issuers/acme-store-journal");
-const { checkAcmeHeldJournal, runAcmeHeldReadback } = require("../infra/certops-adcs/store-acme-held-checkpoint.cjs");
+const { checkAcmeHeldJournal, createAcmeNativeHeldCheckpoint, runAcmeHeldReadback } =
+  require("../infra/certops-adcs/store-acme-held-checkpoint.cjs");
 const { readStoreCollectorFrames } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -46,7 +48,23 @@ test("held journal joins the original request, CSR, CA leaf and exact checkpoint
   assert.throws(() => observe(issued, "issued", { ...identity, order: { dnsName, fingerprintSha256: sha("different") } }), /CA order/);
 });
 
-test("lock loss retains the journal cleanup failure", { timeout: 15000 }, async t => {
+test("reproduction: Store inspection abort can return without confirmed child exit", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const child = new EventEmitter();
+  let killed = false, exited = false;
+  child.kill = () => { killed = true; return false; };
+  child.once("exit", () => { exited = true; });
+  const abort = new AbortController();
+  const pending = inspectStoreOnlyCertificate({ certificatePem, containerName: record.containerName,
+    signal: abort.signal, execFileImpl: () => child });
+  abort.abort(new Error("observation lost"));
+  t.mock.timers.tick(5000);
+  assert.deepEqual(await pending, { status: "error", error: "machine store inspection failed" });
+  assert.equal(killed, true);
+  assert.equal(exited, false);
+});
+
+test("reproduction: lock loss masks a later journal cleanup failure", { timeout: 15000 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-acme-lock-loss-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const cleanup = new Error("journal release failed");
@@ -62,12 +80,79 @@ test("lock loss retains the journal cleanup failure", { timeout: 15000 }, async 
     await assert.rejects(lock.run(signal => loseLock(lock, signal)), error =>
       error.code === "STORE_LOCK_LOST" && !(error instanceof AggregateError));
   } finally { lock.release(); }
-  lock = acquireStoreLock(root, "My");
+});
+
+test("held readback refuses before acquiring a lock or starting work", async () => {
+  let started = false;
+  await assert.rejects(runAcmeHeldReadback({ run() { started = true; } }, () => { started = true; }),
+    /termination and isolation are not proven/);
+  assert.equal(started, false);
+});
+
+test("held readback retains the journal cleanup failure", { skip: "native termination contract unavailable", timeout: 15000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-acme-lock-cleanup-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cleanup = new Error("journal release failed");
+  const lock = acquireStoreLock(root, "My");
   try {
-    await assert.rejects(runAcmeHeldReadback(lock, signal => loseLock(lock, signal)), error =>
-      error instanceof AggregateError && error.errors[0].code === "STORE_LOCK_LOST" &&
+    await assert.rejects(runAcmeHeldReadback(lock, async signal => {
+      const withdrawn = new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+      await lock._workerForTests.terminate();
+      await withdrawn;
+      throw new AggregateError([signal.reason, cleanup], "readback cleanup failed");
+    }), error => error instanceof AggregateError && error.errors[0].code === "STORE_LOCK_LOST" &&
       error.errors[1] instanceof AggregateError && error.errors[1].errors.includes(cleanup));
   } finally { lock.release(); }
+});
+
+test("native held checkpoint refuses before opening handles", { skip: process.platform !== "win32" || process.arch !== "x64" }, async t => {
+  const previous = process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST;
+  process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST = "1";
+  t.after(() => {
+    if (previous === undefined) delete process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST;
+    else process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST = previous;
+  });
+  const acmeBinding = { scope: "certops-acme-retention-binding-v1", archiveSha256: sha("archive"),
+    preparationSha256: sha("preparation"), requestSha256: sha("request"), workflowCommit: "a".repeat(40),
+    receiverRunId: "1", receiverAttempt: "1", resourceGroup: "tt-certops-1-1",
+    subscriptionId: "11111111-1111-4111-8111-111111111111",
+    memberVmId: "22222222-2222-4222-8222-222222222222",
+    controllerVmId: "33333333-3333-4333-8333-333333333333",
+    createdUnixMs: Date.now(), expiresUnixMs: Date.now() + 60000 };
+  let checked = false;
+  const read = createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh: "pwsh", assertProgramsHeld() { checked = true; } });
+  await assert.rejects(read({}, new AbortController().signal), /termination and isolation are not proven/);
+  assert.equal(checked, false);
+});
+
+test("reproduction: a successor can acquire the Store lock while a reader survives worker loss", { timeout: 15000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-acme-lock-reader-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "journal");
+  fs.writeFileSync(file, "fixture");
+  const child = spawn(process.execPath, ["-e",
+    "require('node:fs').openSync(process.argv[1], 'r'); console.log('held'); setInterval(() => {}, 1000)", file],
+  { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  const closed = once(child, "close");
+  const finish = Promise.withResolvers();
+  let lock, successor;
+  try {
+    await once(child.stdout, "data");
+    lock = acquireStoreLock(root, "My");
+    const started = Promise.withResolvers();
+    const pending = lock.run(async () => { started.resolve(); await finish.promise; });
+    await started.promise;
+    await lock._workerForTests.terminate();
+    await assert.rejects(pending, { code: "STORE_LOCK_LOST" });
+    successor = acquireStoreLock(root, "My");
+    assert.equal(child.exitCode, null);
+  } finally {
+    finish.resolve();
+    successor?.release();
+    lock?.release();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  }
 });
 
 test("native file hold refuses writes and replacement until release", { skip: process.platform !== "win32", timeout: 15000 }, async t => {

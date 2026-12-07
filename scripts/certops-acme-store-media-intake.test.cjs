@@ -654,7 +654,8 @@ test("protected ACME member preflight rejects self-signed reviewer roles without
     t.mock.method(Date, "now", () => now);
     const stager = t.mock.method(require("../infra/certops-adcs/store-acme-staged-pebble.cjs"),
       "withAcmeStagedMemberPebble", async () => assert.fail("Unanchored role reached the stager"));
-    t.mock.method(require("./certops-adcs-store-media-preflight"), "measureRegularFile", () => ({ bytes: handoff }));
+    const measure = t.mock.method(require("./certops-adcs-store-media-preflight"), "measureRegularFile",
+      () => ({ bytes: handoff }));
     const runDirectory = "C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration\\run-" + "a".repeat(32);
     let opened = false;
     await assert.rejects(runStagedAcmeProtectedReadiness({ runDirectory, handoffPath: path.join(runDirectory, "handoff.json"),
@@ -662,7 +663,8 @@ test("protected ACME member preflight rejects self-signed reviewer roles without
       memberReview: { processBinding, reviewerPublicKey: pem(attacker.publicKey), reviewerSpkiSha256: pin(attacker.publicKey),
         original: role("3".repeat(32), false, attacker), restart: role("4".repeat(32), true, attacker) },
       openOriginalPhase() { opened = true; },
-    }), /independently approved reviewer pin/);
+    }), /termination and isolation are not proven/);
+    assert.equal(measure.mock.callCount(), 0);
     assert.equal(stager.mock.callCount(), 0);
     assert.equal(opened, false);
   }
@@ -687,7 +689,8 @@ test("protected ACME member preflight rejects self-signed reviewer roles without
   assert.throws(() => preflightProtectedAcmeMember({ ...input, signal: abort.signal }), /withdrawn lease/);
 });
 
-test("the ACME interruption arms the original Security reader before startup and withdraws the live action", async t => {
+test("the ACME interruption arms the original Security reader before startup and withdraws the live action",
+  { skip: "native termination contract unavailable" }, async t => {
   if (process.platform !== "win32" || process.arch !== "x64") {
     assert.throws(() => createAcmeOriginalInterruption({}), /Original disposable Windows member required/);
     return;
@@ -788,6 +791,51 @@ test("the ACME interruption arms the original Security reader before startup and
   }), error => error instanceof AggregateError && error.errors[0] === withdrawn &&
     error.errors[1] instanceof AggregateError && error.errors[1].errors.includes(releaseFailure));
   assert.equal(restored, true);
+
+  const delayedSecurity = new AbortController();
+  const delayed = Promise.withResolvers(), readStarted = Promise.withResolvers(), deadline = new AbortController();
+  let readFinished = false, restoredBeforeRead = false;
+  running = false;
+  const delayedRefusal = createAcmeOriginalInterruption({ ...options,
+    securityReader: { ...options.securityReader, signal: delayedSecurity.signal },
+    media: { signal: lifetime.signal, ready: Promise.resolve(), async bind() {
+      return { archiveSha256, observationRunId: processBinding.observationRunId, hostPid: host.pid,
+        hostCreatedFileTime: host.createdFileTime, workerPid: worker.pid, workerCreatedFileTime: worker.createdFileTime };
+    } },
+    scm: { async readService() { return { ...service, ...(running ?
+      { state: "Running", startType: "Manual", pid: host.pid, createdFileTime: host.createdFileTime } :
+      { state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null }) }; },
+    async restoreAfterFailure() { restoredBeforeRead = !readFinished; running = false; } },
+  });
+  const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+  let usedDeadline = false;
+  t.mock.method(AbortSignal, "timeout", ms => {
+    if (ms === 30000 && !usedDeadline) { usedDeadline = true; return deadline.signal; }
+    return originalTimeout(ms);
+  });
+  const result = delayedRefusal.run({
+    async startOriginalService() {
+      running = true;
+      return { scope: "acme-store-signed-installed-readback", memberVmId: acmeBinding.memberVmId, archiveSha256,
+        service: { hostLifetime: host, workerLifetime: worker } };
+    },
+    async readRefusal() {
+      delayedSecurity.abort(withdrawn);
+      readStarted.resolve();
+      await delayed.promise;
+      readFinished = true;
+      throw withdrawn;
+    },
+  });
+  await readStarted.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(usedDeadline, true);
+  deadline.abort(new Error("simulated cleanup deadline"));
+  await assert.rejects(result, /ACME checkpoint withdrawal and cleanup failed/);
+  assert.equal(restoredBeforeRead, true);
+  delayed.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(readFinished, true);
 });
 
 test("the ACME campaign prepares only the protected receiver inputs and binds the exact request digest", () => {

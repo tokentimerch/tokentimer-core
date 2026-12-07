@@ -67,7 +67,15 @@ function fixture(t, mode) {
           }
         });
         input.on("close", () => {
-          if (process.connected) process.disconnect();
+          if (options.mode === "hold-compensation") {
+            process.send("compensation pending");
+            process.on("message", message => {
+              if (message === "finish") {
+                process.send("compensation finished");
+                process.disconnect();
+              }
+            });
+          } else if (process.connected) process.disconnect();
         });
       `, JSON.stringify({ command: expectedCommand, origin, run: binding.observationRunId, host: expectedHost, mode })],
       { stdio: ["pipe", "pipe", "ignore", "ipc"], windowsHide: true });
@@ -77,8 +85,23 @@ function fixture(t, mode) {
   t.after(() => { owner.abort(); });
   const service = { name: "TokenTimerAgent", account: "LocalSystem", serviceType: "OwnProcess",
     command: expectedCommand, observationRunId: binding.observationRunId, automaticRecovery: false };
-  return { control, child, service, binding, events };
+  return { control, child, service, binding, events, owner };
 }
+
+test("reproduction: SCM lifetime loss rejects while autonomous compensation remains active", { timeout: 5000 }, async t => {
+  const { control, child, service, binding, owner } = fixture(t, "hold-compensation");
+  const messages = on(child, "message", { signal: t.signal });
+  t.after(() => { messages.return(); if (child.exitCode === null) child.kill(); });
+  await control.ready;
+  owner.abort(new Error("SCM lifetime lost"));
+  await assert.rejects(control.restoreAfterFailure({ binding, service, signal: new AbortController().signal,
+    originalHost: expectedHost }), /SCM lifetime lost/);
+  assert.equal((await messages.next()).value[0], "compensation pending");
+  assert.equal(child.exitCode, null);
+  child.send("finish");
+  assert.equal((await messages.next()).value[0], "compensation finished");
+  assert.deepEqual(await control.exited, { code: 0, signal: null });
+});
 
 test("native SCM transport serializes compensation until an in-flight start has settled", { timeout: 5000 }, async t => {
   const { control, child, service, binding } = fixture(t, "hold-start");
@@ -86,14 +109,19 @@ test("native SCM transport serializes compensation until an in-flight start has 
   t.after(() => messages.return());
   const start = new AbortController();
   const pending = control.enableAndStart({ binding, service, signal: start.signal });
+  let startSettled = false, restoreSettled = false;
+  void pending.finally(() => { startSettled = true; }).catch(() => {});
   assert.equal((await messages.next()).value[0], "start issued");
   start.abort();
   const cleanup = new AbortController().signal;
   const restored = control.restoreAfterFailure({ binding, service, originalHost: expectedHost, signal: cleanup });
+  void restored.finally(() => { restoreSettled = true; }).catch(() => {});
   const observed = (async () => {
     // Give any runnable restore a turn to reach the same input stream before
     // releasing the start. Wait for IPC observations independently of stdout.
     await nextTurn();
+    assert.equal(startSettled, false, "Attempt cancellation does not settle an already issued start");
+    assert.equal(restoreSettled, false, "Restoration remains queued behind the unacknowledged start");
     await writeFrame(child.stdin, Buffer.from('{"type":"release-test-start"}'));
     assert.equal((await messages.next()).value[0], "start acknowledged");
     assert.equal((await messages.next()).value[0], "restore");

@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const { createHash, X509Certificate } = require("node:crypto");
 const { beforeAbort } = require("./store-collector-checkpoint-relay.cjs");
+const { requireAcmeTerminationContract } = require("./store-acme-termination-contract.cjs");
 const { checkAcmeCapturedCounts, readAdmittedLifetimes } =
   require("../../tests/e2e/helpers/certops-acme-store-capture-join");
 const { validateCounter } = require("../../tests/e2e/helpers/certops-acme-store-native-qualification");
@@ -96,9 +97,25 @@ function checkAcmeRestartQuiescence(drained, fresh, host) {
   "Restart drainage must follow the original cut and new SCM lifetime");
 }
 
+async function selectAcmeContinuation(signal, action) {
+  let submitted = false;
+  try {
+    return await beforeAbort(signal, () => {
+      submitted = true;
+      return action();
+    });
+  } catch (failure) {
+    if (!submitted || !signal.aborted || failure?.code === "ACME_CONTINUATION_OUTCOME_UNKNOWN") throw failure;
+    const unknown = new Error("ACME continuation outcome is unconfirmed after withdrawal", { cause: failure });
+    unknown.code = "ACME_CONTINUATION_OUTCOME_UNKNOWN";
+    throw unknown;
+  }
+}
+
 async function readAcmeRestart({ recovery, signal, readInstalled, scm, service, binding, acmeBinding, observer,
   results, phase, original, originalInstalled, drained, before, atFault,
   readHeldCheckpoint = recovery.readHeldCheckpoint, restartWitness }) {
+  requireAcmeTerminationContract();
   const read = action => beforeAbort(signal, action);
   const context = Object.freeze({ binding, service, signal });
   validateCounter(before, atFault, atFault);
@@ -106,7 +123,7 @@ async function readAcmeRestart({ recovery, signal, readInstalled, scm, service, 
   assert.equal(validateNativeCngEvidence(atFault, validateNativeCngEvidence(before)).candidateSha256, acmeBinding.archiveSha256);
   const stopped = await read(() => scm.readService(context));
   assert.deepEqual(stopped, { ...service, state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null });
-  const selection = await read(() => recovery.selectContinuation({ ...context, drainage: drained,
+  const selection = await selectAcmeContinuation(signal, () => recovery.selectContinuation({ ...context, drainage: drained,
     originalJobId: original.expectedJobId, requestSha256: original.expectedRequestSha256 }));
   assert.match(selection?.jobId, UUID);
   assert.notEqual(selection.jobId, original.expectedJobId, "Recovery must use a fresh continuation");

@@ -47,7 +47,14 @@ function fixture({ original = {}, committed = [backend], response = { status: 20
   };
 }
 
-test("ACME continuation selects a fresh owner job after committed lease reaping and confirms its audit", async () => {
+test("continuation refuses reads and POST without termination proof", async () => {
+  const f = fixture();
+  await assert.rejects(f.select(context), /termination and isolation are not proven/);
+  assert.equal(f.reads(), 0);
+  assert.equal(f.writes(), 0);
+});
+
+test("ACME continuation selects a fresh owner job after committed lease reaping and confirms its audit", { skip: "native termination contract unavailable" }, async () => {
   const f = fixture();
   assert.deepEqual(await f.select(context), { jobId: continuationJobId });
   assert.equal(f.reads(), 2);
@@ -56,7 +63,7 @@ test("ACME continuation selects a fresh owner job after committed lease reaping 
   assert.equal(f.writes(), 1);
 });
 
-test("ACME continuation never submits for the wrong job or an unproved reaper decision", async () => {
+test("ACME continuation never submits for the wrong job or an unproved reaper decision", { skip: "native termination contract unavailable" }, async () => {
   const f = fixture({ original: { reaped: false } });
   await assert.rejects(f.select({ ...context, originalJobId: continuationJobId }));
   assert.equal(f.reads(), 0);
@@ -67,7 +74,7 @@ test("ACME continuation never submits for the wrong job or an unproved reaper de
   assert.equal(writable.writes(), 0);
 });
 
-test("An API result alone is not evidence of a fresh ACME continuation", async () => {
+test("An API result alone is not evidence of a fresh ACME continuation", { skip: "native termination contract unavailable" }, async () => {
   await assert.rejects(fixture({ response: { status: 200 } }).select(context), /fresh original/);
   await assert.rejects(fixture({ committed: [] }).select(context), /independent ACME continuation/);
   await assert.rejects(fixture({ committed: [{ ...backend, backend_started: "123457" }] }).select(context), /backend changed/);

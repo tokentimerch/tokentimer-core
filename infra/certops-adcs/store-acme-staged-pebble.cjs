@@ -9,6 +9,8 @@ const { verifyAcmeStoreWindowsReadback } = require("../../scripts/certops-acme-s
 const { readAcmeStoreMemberHandoff } = require("../../scripts/certops-acme-store-member-intake.cjs");
 const { PWSH_SHA } = require("./store-acme-pebble-startup.cjs");
 const { beforeAbort, readStoreCollectorFrames } = require("./store-collector-checkpoint-relay.cjs");
+const { requireAcmeTerminationContract } = require("./store-acme-termination-contract.cjs");
+const { preserveAcmeContinuationOutcome } = require("./store-acme-outcome.cjs");
 const { readOriginalMemberRetention, openOriginalMemberRetention } = require("./store-acme-retention-arm-readback.cjs");
 const { buildAcmeStoreReceiverManifest } = require("./store-acme-receiver-request.cjs");
 const { verifyAcmeStorePebbleStartupPrivateReadback } = require("./store-acme-receiver-private-readback.cjs");
@@ -137,7 +139,8 @@ async function holdStage({ pwsh, stage, handoffPath, handoffSha256, ciphertext, 
 
 // The protected product caller owns the independent continuous observers and
 // must finish their original drainage within this single local runtime scope.
-async function withAcmeStagedMemberPebble({ runDirectory, handoffPath, handoffSha256, admission, signal }, run) {
+async function runAcmeStagedMemberPebble({ runDirectory, handoffPath, handoffSha256, admission, signal }, run) {
+  requireAcmeTerminationContract();
   assert.ok(process.platform === "win32" && process.arch === "x64" &&
     process.env.CERTOPS_ADCS_DISPOSABLE_LAB === "1", "Original disposable Windows ACME member required");
   assert.equal(typeof run, "function");
@@ -172,6 +175,14 @@ async function withAcmeStagedMemberPebble({ runDirectory, handoffPath, handoffSh
   }, { protectedWindowsStartup: { stage, handoffBytes, handoffSha256,
     assertProgramsHeld: held.assertProgramsHeld, reviewed: custody.reviewed, privateRetention: custody.privateRetention,
     signal: custody.signal } });
+}
+
+async function withAcmeStagedMemberPebble(staging, run) {
+  try {
+    return await runAcmeStagedMemberPebble(staging, run);
+  } catch (failure) {
+    throw preserveAcmeContinuationOutcome(failure);
+  }
 }
 
 module.exports = { readAcmeStagedPebblePlan, verifyHeldAcmeStagedReadback, bindHeldAcmeInstalledReadback, withAcmeStagedMemberPebble };

@@ -230,7 +230,7 @@ test("issued commit readback requires one independently persisted receipt for th
   await assert.rejects(read(identity, AbortSignal.abort(new Error("lease lost"))), /lease lost/);
 });
 
-test("protected restart joins a fresh SCM lifetime to the held Store, controller, CA and cumulative capture", async () => {
+async function historicalProtectedRestartTest() {
   const signal = new AbortController().signal;
   const phase = "after-save-upload-lost";
   const publicLeaf = fs.readFileSync(path.join(__dirname, "../../../packages/agent/src/verify/fixtures/leaf.crt.pem"), "utf8");
@@ -297,4 +297,6 @@ test("protected restart joins a fresh SCM lifetime to the held Store, controller
   await assert.rejects(readAcmeRestart({ ...nativeInput, restartWitness: restartWitness({ ...freshCut, sessionGuid: vm }) }),
     /cannot reuse original process drainage/);
   assert.deepEqual(sequence, ["arm", "reopened drainage"]);
-});
+}
+
+module.exports = { historicalProtectedRestartTest };

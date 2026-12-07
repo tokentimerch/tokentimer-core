@@ -5,6 +5,8 @@ const { createHash, randomBytes } = require("node:crypto");
 const path = require("node:path");
 const { verifyPreparedAcmeStoreCommand } = require("../../scripts/certops-acme-store-media-intake.cjs");
 const { beforeAbort, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
+const { requireAcmeTerminationContract } = require("./store-acme-termination-contract.cjs");
+const { preserveAcmeContinuationOutcome } = require("./store-acme-outcome.cjs");
 const { verifyAcmeRetentionAdmission } = require("./store-acme-retention-admission.cjs");
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
 const { bindOriginalStoreReadback, prepareOriginalStoreDrainage } =
@@ -233,6 +235,7 @@ function createAcmeOriginalInterruption({ retentionAdmission, processBinding, re
     async run({ startOriginalService, readRefusal }) {
       assert.equal(typeof startOriginalService, "function");
       assert.equal(typeof readRefusal, "function");
+      requireAcmeTerminationContract();
       assert.equal(running, false, "Each ACME interruption is single-use");
       running = true;
       await cut.arm();
@@ -241,6 +244,8 @@ function createAcmeOriginalInterruption({ retentionAdmission, processBinding, re
         await cut.bindOriginal(await startOriginalService(live));
         return await cut.interrupt(await beforeAbort(live, () => readRefusal(live)));
       } catch (failure) {
+        failure = preserveAcmeContinuationOutcome(failure);
+        if (failure?.code === "ACME_CONTINUATION_OUTCOME_UNKNOWN") throw failure;
         // A fallback SCM stop is cleanup only, never evidence of a native drain.
         const cleanup = AbortSignal.timeout(30000);
         const originalHost = pair && { pid: pair.host.pid, createdFileTime: pair.host.createdFileTime };
@@ -250,7 +255,8 @@ function createAcmeOriginalInterruption({ retentionAdmission, processBinding, re
           }));
           await checkService(cleanup);
         } catch (restoreFailure) {
-          throw new AggregateError([failure, restoreFailure], "ACME interruption failed and original service cleanup is unproven");
+          throw preserveAcmeContinuationOutcome(new AggregateError(
+            [failure, restoreFailure], "ACME interruption failed and original service cleanup is unproven"));
         }
         throw failure;
       }
@@ -273,6 +279,7 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
     reviewed = structuredClone(memberReview);
     assert.ok(staging.signal instanceof AbortSignal, "Original ACME member lease signal required");
     staging.signal.throwIfAborted();
+    requireAcmeTerminationContract();
     assert.match(staging.runDirectory, /^C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration\\run-[a-f0-9]{32}$/);
     assert.equal(staging.handoffPath, path.join(staging.runDirectory, path.basename(staging.handoffPath)));
     const { measureRegularFile } = require("../../scripts/certops-adcs-store-media-preflight");
@@ -283,6 +290,7 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
   } else {
     assert.equal(scenario, undefined, "Scenario selection requires protected readiness");
     assert.equal(memberReview, undefined, "Signed member roles require protected readiness");
+    requireAcmeTerminationContract();
   }
   return withAcmeStagedMemberPebble(staging, async (pebble, signal, startup, retention, readInstalled, readNativeHeld) => {
     await using phase = await openOriginalPhase({ pebble, startup, signal });
@@ -372,13 +380,16 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
           before, atFault, restartWitness, readHeldCheckpoint: ({ recovered, signal }) => readNativeHeld({ ...heldIdentity,
             installed: recovered, state: phase.roles.phase === "after-save-upload-lost" ? "installed" : "submitting" }, signal) });
       } catch (failure) {
+        failure = preserveAcmeContinuationOutcome(failure);
+        if (failure?.code === "ACME_CONTINUATION_OUTCOME_UNKNOWN") throw failure;
         const cleanup = AbortSignal.timeout(30000);
         try {
           await beforeAbort(cleanup, () => scm.restoreAfterFailure({ binding, service, signal: cleanup }));
           const stopped = await beforeAbort(cleanup, () => scm.readService({ binding, service, signal: cleanup }));
           assert.deepEqual(stopped, { ...service, state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null });
         } catch (restoreFailure) {
-          throw new AggregateError([failure, restoreFailure], "ACME restart failed and service cleanup is unproven");
+          throw preserveAcmeContinuationOutcome(new AggregateError(
+            [failure, restoreFailure], "ACME restart failed and service cleanup is unproven"));
         }
         throw failure;
       }
@@ -386,7 +397,7 @@ async function runStagedAcmeInterruptionPilot({ openOriginalPhase, requireRestar
     active.throwIfAborted();
     return { scope: recovery ? "acme-store-protected-readiness" : "acme-store-original-interruption-pilot",
       ...(expected && { scenario: expected }), drainage, ...(restart && { restart }), qualificationPassed: false };
-  });
+  }).catch(failure => { throw preserveAcmeContinuationOutcome(failure); });
 }
 
 function runStagedAcmeProtectedReadiness(staging) {

@@ -13,6 +13,7 @@ const { readStoreEnrollment } = require("../../packages/agent/src/issuers/acme-s
 const { readAdmittedLifetimes } = require("../../tests/e2e/helpers/certops-acme-store-capture-join");
 const { beforeAbort, readStoreCollectorFrames } = require("./store-collector-checkpoint-relay.cjs");
 const { normalizeAcmeRetentionBinding } = require("./store-acme-retention-admission.cjs");
+const { requireAcmeTerminationContract } = require("./store-acme-termination-contract.cjs");
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -94,6 +95,7 @@ async function holdJournal(pwsh, configDir, jobId, signal) {
 }
 
 async function runAcmeHeldReadback(storeLock, work) {
+  requireAcmeTerminationContract();
   let operation;
   try {
     return await storeLock.run(signal => {
@@ -118,6 +120,7 @@ function createAcmeNativeHeldCheckpoint({ acmeBinding, pwsh, assertProgramsHeld 
     process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST === "1", "Original disposable Windows member required");
   const binding = normalizeAcmeRetentionBinding(acmeBinding);
   return async function readHeld({ installed, configDir, state, jobId, ...input }, signal) {
+    requireAcmeTerminationContract();
     readAdmittedLifetimes(installed, binding);
     assert.ok(path.isAbsolute(configDir) && path.normalize(configDir) === configDir);
     assert.equal(fs.realpathSync.native(configDir).toLowerCase(), configDir.toLowerCase(), "Original ACME state path is redirected");

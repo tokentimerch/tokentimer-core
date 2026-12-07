@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { setTimeout: delay } = require("node:timers/promises");
 const { beforeAbort } = require("./store-collector-checkpoint-relay.cjs");
 const { storeCalibrationDatabaseSha256 } = require("./store-calibration-issuance-check.cjs");
+const { requireAcmeTerminationContract } = require("./store-acme-termination-contract.cjs");
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -56,6 +57,7 @@ function openAcmeContinuationController({ readOnlyPool, request, databaseSha256,
     return row;
   }
   return async function selectContinuation(input) {
+    requireAcmeTerminationContract();
     assert.equal(input.originalJobId, originalJobId);
     assert.equal(input.requestSha256, requestSha256);
     const { signal } = input;
@@ -73,16 +75,28 @@ function openAcmeContinuationController({ readOnlyPool, request, databaseSha256,
       await delay(250, undefined, { signal });
     }
     const scope = `/api/v1/workspaces/${workspaceId}/certops/acme-store-enrollments/${enrollmentId}/recover`;
-    const { status, body } = await beforeAbort(signal, () => request(scope, "POST",
-      { orphanedJobId: originalJobId, acknowledgeUnknownEffect: true, reason: REASON }, { signal }));
-    assert.equal(status, 201, "A fresh original ACME continuation is required");
-    assert.equal(body?.created, true);
-    const { jobId } = body;
-    assert.match(jobId, UUID);
-    assert.notEqual(jobId, originalJobId);
-    await read(CONTINUATION, [...identity, jobId, actorUserId,
-      JSON.stringify({ enrollmentId, orphanedJobId: originalJobId, continuationJobId: jobId, reason: REASON })], signal);
-    return Object.freeze({ jobId });
+    let submitted = false;
+    try {
+      const { status, body } = await beforeAbort(signal, () => {
+        submitted = true;
+        return request(scope, "POST",
+          { orphanedJobId: originalJobId, acknowledgeUnknownEffect: true, reason: REASON }, { signal });
+      });
+      assert.equal(status, 201, "A fresh original ACME continuation is required");
+      assert.equal(body?.created, true);
+      const { jobId } = body;
+      assert.match(jobId, UUID);
+      assert.notEqual(jobId, originalJobId);
+      await read(CONTINUATION, [...identity, jobId, actorUserId,
+        JSON.stringify({ enrollmentId, orphanedJobId: originalJobId, continuationJobId: jobId, reason: REASON })], signal);
+      signal.throwIfAborted();
+      return Object.freeze({ jobId });
+    } catch (failure) {
+      if (!submitted) throw failure;
+      const unknown = new Error("ACME continuation outcome is unconfirmed", { cause: failure });
+      unknown.code = "ACME_CONTINUATION_OUTCOME_UNKNOWN";
+      throw unknown;
+    }
   };
 }
 

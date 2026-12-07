@@ -15,6 +15,7 @@ const { spawn, spawnSync } = require("node:child_process");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const { verify } = require("./certops-stack-report");
+const { preserveAcmeContinuationOutcome } = require("../infra/certops-adcs/store-acme-outcome.cjs");
 const required = require("../tests/e2e/agent-protocol-required-tests.json").requiredTests;
 const journey = "real ACME: agent discovers public files registers claims issues renews deploys and persists independently verified certificate evidence";
 async function portAvailable(port) {
@@ -137,7 +138,7 @@ async function withPebble(run, { deterministicNonces = false, protectedWindowsSt
     const result = held ? await run(fixture, signal, Object.freeze({ startupReceipt })) : await run(fixture, signal);
     if (held) signal.throwIfAborted();
     return result;
-  } catch(error) { primaryError=error;throw error; } finally {
+  } catch(error) { primaryError=preserveAcmeContinuationOutcome(error);throw primaryError; } finally {
     lifetime.abort(new Error("Owned Pebble fixture scope ended"));
     const exited=child=>child.exitCode !== null || child.signalCode !== null;
     const awaitExit=child=>new Promise((resolve,reject)=>{
@@ -155,7 +156,7 @@ async function withPebble(run, { deterministicNonces = false, protectedWindowsSt
     const errors=stopped.filter(result=>result.status === "rejected").map(result=>result.reason);
     try{await held?.release();}catch(error){errors.push(error);}
     try{fs.rmSync(directory,{recursive:true,force:true});}catch(error){errors.push(error);}
-    if(errors.length)throw new AggregateError([...(primaryError?[primaryError]:[]),...errors],"Owned Pebble fixture or journey cleanup failed");
+    if(errors.length)throw preserveAcmeContinuationOutcome(new AggregateError([...(primaryError?[primaryError]:[]),...errors],"Owned Pebble fixture or journey cleanup failed"));
   }
 }
 module.exports = { withPebble, probeHttpsReady, pebbleEnvironment };
