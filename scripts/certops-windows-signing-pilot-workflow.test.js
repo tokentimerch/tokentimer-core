@@ -15,7 +15,7 @@ const workflow = yaml.load(fs.readFileSync(
 const build = workflow.jobs.build;
 const sign = workflow.jobs["sign-amd64"];
 const calibrationSource = "40a91d891bd0453b1dd2a26971f5a2039cb24940";
-const productSource = "da11f446a1df11e8ce7903f5041f056120bce6b7";
+const productSource = "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21";
 const acmeCapabilities = "eb38f7e468647683886bd4e3b4dd1fe60e2b80231545760b6a0bcb24f5a947e0";
 const routes = ["calibration", "product-adcs-proof-only", "product-adcs-iis", "product-acme-store"];
 const mainContext = "github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha";

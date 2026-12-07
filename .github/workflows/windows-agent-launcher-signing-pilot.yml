@@ -50,7 +50,7 @@ concurrency:
 
 env:
   PILOT_SIGNING_ROUTE: ${{ inputs.signing_route }}
-  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || 'da11f446a1df11e8ce7903f5041f056120bce6b7' }}
+  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21' }}
   PILOT_VERSION: '0.21.0-rc.2'
   PILOT_QUALIFICATION_PROFILE: ${{ inputs.signing_route == 'product-adcs-proof-only' && 'adcs-proof-only' || inputs.signing_route == 'product-acme-store' && 'acme-store' || 'adcs-iis' }}
   # Each reviewed route fixes the build mode.
