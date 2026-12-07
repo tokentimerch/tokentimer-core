@@ -4,6 +4,8 @@ const { appendFileSync } = require("node:fs");
 const pins = require("./store-noiis-controller-pins.json");
 const { calibrationSource, calibrationSourceReceipt, HISTORICAL_COLLECTOR_SOURCE, CALIBRATION_SOURCE_RECEIPT } =
   require("./store-controller-source-review.cjs");
+const { isAdmittedMainCandidate, requireAdmittedMainMedia, verifyAdmittedMainEvidence } =
+  require("./store-admitted-main-candidate.cjs");
 const artifactZip = require("../../scripts/certops-artifact-zip.cjs");
 const { publicCalibrationCustodyBase64, readGitHubMetadata, verifyMediaPreflight } =
   require("../../scripts/certops-adcs-store-media-preflight.js");
@@ -84,6 +86,10 @@ function controllerPin(source) {
 }
 
 function requireCalibrationMediaPin(source, mediaReceiptSha256) {
+  if (isAdmittedMainCandidate(source)) {
+    requireAdmittedMainMedia(source, mediaReceiptSha256);
+    return;
+  }
   const pinned = controllerPin(source)?.calibrationMediaReceiptSha256;
   assert.ok(pinned !== undefined, "Calibration media source is not pinned");
   assert.equal(mediaReceiptSha256, pinned, "Calibration media custody receipt differs from its repository pin");
@@ -124,6 +130,19 @@ async function verifyCalibrationSourceReceipt(source, pin, review, read, downloa
 
 async function verifyControllerSource(env, read, download, readMedia = readGitHubMetadata) {
   const source = env.STORE_MEDIA_SOURCE;
+  if (isAdmittedMainCandidate(source)) {
+    const record = requireAdmittedMainMedia(source, env.STORE_MEDIA_RECEIPT_SHA);
+    assert.notEqual(env.STORE_ACME_CONTROLLER_MEASUREMENT, "1", "Admitted main candidate has no ACME measurement");
+    assert.match(env.GITHUB_SHA ?? "", /^[a-f0-9]{40}$/, "Invalid protected workflow SHA");
+    assert.equal(env.STORE_EXPECTED_SHA, env.GITHUB_SHA, "Protected workflow SHA is not the reviewed commit");
+    assert.notEqual(env.GITHUB_SHA, record.identities.productSource, "Workflow commit cannot stand in for the product source");
+    assert.notEqual(env.GITHUB_SHA, record.identities.calibrationSource, "Workflow commit cannot stand in for the calibration source");
+    assert.notEqual(env.GITHUB_SHA, record.identities.helperSource, "Workflow commit cannot stand in for the helper source");
+    assert.notEqual(env.GITHUB_SHA, record.identities.collectorSource, "Workflow commit cannot stand in for the collector source");
+    assert.equal(env.STORE_RECOVERY_INFRASTRUCTURE, "1", "Exact candidate needs the recovery controller");
+    await verifyAdmittedMainEvidence(record, read);
+    return;
+  }
   const pin = controllerPin(source);
   const acme = env.STORE_ACME_CONTROLLER_MEASUREMENT === "1";
   assert.equal(acme, Boolean(pin?.acmeMeasurement), "Exact reviewed ACME measurement pin and explicit mode are required");
@@ -144,6 +163,8 @@ async function verifyControllerSource(env, read, download, readMedia = readGitHu
     read(`/actions/runs/${pin.ciRun}`),
   ]);
 
+  // Historical pins still need an open pull request. The integrated main
+  // candidate returns above and never reaches this read.
   assert.equal(pull.state, "open", "The reviewed candidate pull request must still be open");
   assert.equal(pull.base?.repo?.full_name, REPOSITORY, "Unexpected pull request base repository");
   assert.equal(pull.base?.ref, pin.baseRef, "Unexpected pull request base branch");

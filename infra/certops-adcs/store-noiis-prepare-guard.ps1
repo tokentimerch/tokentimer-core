@@ -23,6 +23,13 @@ function Get-CertOpsStoreRegistrationHours {
   $pin = $pins[$MediaSource]
   if($pin -and $pin.Contains('calibrationMediaReceiptSha256') -and
     $pin.calibrationMediaReceiptSha256 -ceq $MediaReceiptSha256){ return 8 }
+  # The integrated candidate keeps the four-hour lease until its own receipt exists.
+  $candidatePath = Join-Path $PSScriptRoot 'store-admitted-main-candidate.json'
+  if(Test-Path -LiteralPath $candidatePath){
+    $candidate = Get-Content -LiteralPath $candidatePath -Raw | ConvertFrom-Json -AsHashtable
+    if($candidate.candidateCommit -ceq $MediaSource -and $candidate.Contains('calibrationMediaReceiptSha256') -and
+      $candidate.calibrationMediaReceiptSha256 -ceq $MediaReceiptSha256){ return 8 }
+  }
   return 4
 }
 

@@ -4,6 +4,8 @@ const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const artifactZip = require("../../scripts/certops-artifact-zip.cjs");
 const { controllerPin, requireCalibrationMediaPin, HISTORICAL_COLLECTOR_SOURCE } = require("./store-noiis-controller-source.cjs");
+const { admittedMainBatchReferences, admittedMainCandidate, isAdmittedMainCandidate, requireAdmittedMainMedia,
+  verifyAdmittedMainEvidence } = require("./store-admitted-main-candidate.cjs");
 const { LEGACY_STORE_LEASE_MS, STORE_CALIBRATION_LEASE_MS } = require("./store-lease.cjs");
 const { verifyNativeReview } = require("./store-native-proof-review.cjs");
 const { verifyCollectorSubmission, verifyCalibrationCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive } =
@@ -84,19 +86,39 @@ function readContext(env, workflow = WORKFLOW, mode = "standard") {
     "ACME controller measurement is only available for read-only preparation verification");
     assert.equal(context.custodyDigest, pin.acmeMeasurement.receiptSha256, "ACME preparation custody digest changed");
   }
-  const pinnedCalibration = pin?.calibrationMediaReceiptSha256 !== undefined;
-  if (continuation || pinnedCalibration || (calibration && context.mediaSource !== HISTORICAL_COLLECTOR_SOURCE)) {
-    requireCalibrationMediaPin(context.mediaSource, context.custodyDigest);
-  }
-  if (pinnedCalibration && !calibration) {
-    assert.ok(workflow === WORKFLOW && env.STORE_COLLECTOR_REVIEW,
-      "Pinned calibration media requires the protected calibration receiver or a read-only collector review");
-    context.calibrationReadback = true;
-  }
-  if (pin?.preparationOnly) {
-    assert.ok(workflow === WORKFLOW || calibration, "Controller measurement-only media cannot prepare a receiver");
+  if (isAdmittedMainCandidate(context.mediaSource)) {
+    const record = requireAdmittedMainMedia(context.mediaSource, context.custodyDigest);
+    const batch = admittedMainBatchReferences(record);
+    assert.equal(context.mediaSource, batch.candidateCommit);
+    assert.notEqual(context.workflowSha, batch.productSource, "Workflow commit cannot stand in for the product source");
+    assert.notEqual(context.workflowSha, batch.calibrationSource, "Workflow commit cannot stand in for the calibration source");
+    assert.notEqual(context.workflowSha, batch.helperSource, "Workflow commit cannot stand in for the helper source");
+    assert.notEqual(context.workflowSha, batch.collectorSource, "Workflow commit cannot stand in for the collector source");
+    assert.notEqual(context.prepareSha, batch.productSource, "Prepare commit cannot stand in for the product source");
+    assert.notEqual(context.prepareSha, batch.calibrationSource, "Prepare commit cannot stand in for the calibration source");
+    assert.notEqual(context.prepareSha, batch.helperSource, "Prepare commit cannot stand in for the helper source");
+    assert.notEqual(context.prepareSha, batch.collectorSource, "Prepare commit cannot stand in for the collector source");
     assert.ok(!env.STORE_NATIVE_REVIEW_RECEIPT && !env.STORE_NATIVE_REVIEW_SIGNATURE,
-      "Controller measurement-only media cannot verify native evidence");
+      "A skipped native job is not success");
+    if (!calibration) {
+      assert.ok(workflow === WORKFLOW && env.STORE_COLLECTOR_REVIEW,
+        "Admitted main media requires the protected calibration receiver or a read-only collector review");
+    }
+  } else {
+    const pinnedCalibration = pin?.calibrationMediaReceiptSha256 !== undefined;
+    if (continuation || pinnedCalibration || (calibration && context.mediaSource !== HISTORICAL_COLLECTOR_SOURCE)) {
+      requireCalibrationMediaPin(context.mediaSource, context.custodyDigest);
+    }
+    if (pinnedCalibration && !calibration) {
+      assert.ok(workflow === WORKFLOW && env.STORE_COLLECTOR_REVIEW,
+        "Pinned calibration media requires the protected calibration receiver or a read-only collector review");
+      context.calibrationReadback = true;
+    }
+    if (pin?.preparationOnly) {
+      assert.ok(workflow === WORKFLOW || calibration, "Controller measurement-only media cannot prepare a receiver");
+      assert.ok(!env.STORE_NATIVE_REVIEW_RECEIPT && !env.STORE_NATIVE_REVIEW_SIGNATURE,
+        "Controller measurement-only media cannot verify native evidence");
+    }
   }
   if (env.STORE_COLLECTOR_REVIEW) {
     assert.equal(workflow, WORKFLOW, "Collector submission review cannot prepare a receiver");
@@ -187,8 +209,12 @@ function verifyReceipts(registration, readiness, context, now) {
   const created = utc(registered.createdAt);
   const observed = utc(registered.observedAt);
   const expires = utc(registered.expiresAt);
+  if (isAdmittedMainCandidate(context.mediaSource)) requireAdmittedMainMedia(context.mediaSource, context.custodyDigest);
+  const admittedReceipt = isAdmittedMainCandidate(context.mediaSource)
+    ? admittedMainCandidate().calibrationMediaReceiptSha256 : undefined;
   const calibrationLease = expires - created === STORE_CALIBRATION_LEASE_MS &&
-    pin?.calibrationMediaReceiptSha256 !== undefined && pin.calibrationMediaReceiptSha256 === context.custodyDigest;
+    ((pin?.calibrationMediaReceiptSha256 !== undefined && pin.calibrationMediaReceiptSha256 === context.custodyDigest) ||
+      (admittedReceipt !== undefined && admittedReceipt === context.custodyDigest));
   assert.ok(expires - created === LEGACY_STORE_LEASE_MS || calibrationLease, "Unapproved Store registration duration");
   assert.ok(created <= observed && observed <= now && now < expires, "Original lab lease is unavailable");
   const prepared = parse(readiness.get("store-noiis-infrastructure.json"));
@@ -211,7 +237,21 @@ function verifyReceipts(registration, readiness, context, now) {
     assert.equal(prepared.controllerTlsCertificateSha256, undefined);
   }
   let controller;
-  if (pin) {
+  if (isAdmittedMainCandidate(context.mediaSource)) {
+    const record = admittedMainCandidate();
+    assert.equal(pin, undefined, "Admitted main candidate cannot replace a historical controller pin");
+    assert.ok(recoveryInfra, "Exact candidate requires recovery infrastructure");
+    controller = prepared.controller;
+    assert.ok(controller && typeof controller === "object" && !Array.isArray(controller));
+    assert.deepEqual(Object.keys(controller).sort(),
+      ["apiContainerId", "apiImageId", "apiTree", "packagesTree", "schema", "sourceCommit"]);
+    assert.equal(controller.schema, record.controllerSchema);
+    assert.equal(controller.sourceCommit, context.mediaSource);
+    assert.equal(controller.apiTree, record.apiTree);
+    assert.equal(controller.packagesTree, record.packagesTree);
+    assert.match(controller.apiImageId, /^sha256:[a-f0-9]{64}$/);
+    assert.match(controller.apiContainerId, DIGEST);
+  } else if (pin) {
     assert.ok(recoveryInfra, "Exact candidate requires recovery infrastructure");
     controller = prepared.controller;
     assert.ok(controller && typeof controller === "object" && !Array.isArray(controller));
@@ -348,6 +388,7 @@ async function verifyInputs(env = process.env, workflow = WORKFLOW, mode = "stan
       STORE_MEDIA_RECEIPT_SHA: receipt.mediaReceiptSha256, STORE_MEDIA_SOURCE: completed.admission.preparation.sourceCommit };
   }
   const context = readContext(env, workflow, mode);
+  if (isAdmittedMainCandidate(context.mediaSource)) await verifyAdmittedMainEvidence(admittedMainCandidate(), read);
   const transfer = completed ?? (mode === "calibration-transfer"
     ? readCalibrationTransfer(env.STORE_CALIBRATION_TRANSFER_BUNDLE, context.manifestDigest) : null);
   if (transfer) publicCalibrationCustodyBase64(transfer.custodyReceipt, context.custodyDigest);
