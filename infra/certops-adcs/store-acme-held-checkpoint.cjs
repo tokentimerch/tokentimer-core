@@ -161,11 +161,10 @@ async function admitSuccessor(storeLock, lease) {
   if (!blocked) return;
   const refusal = blockedActor(blocked);
   if (refusal) throw refusal;
-  // An empty list is only a placeholder for processes the owner has not spawned.
-  // It must not remain as proof that those processes were observed.
+  // The owner may still push a process into these arrays. An empty list is not
+  // an observed exit, and the successor must not drop it.
   if (blocked.readers.length === 0 || blocked.handles.length === 0) {
-    if (blockedReadbacks.get(key) === blocked) blockedReadbacks.delete(key);
-    return;
+    throw acmeTerminationUnproven("acme-held-readback: actors not yet published");
   }
   // The successor lease only bounds this wait. An abort here does not clear the block.
   await observeAcmePredecessorExit({
@@ -194,6 +193,15 @@ function releaseBlockedReadbackIfIdle(storeLock, entry) {
   blockedReadbacks.delete(key);
 }
 
+// Only the finished owner may drop a placeholder that never received a process.
+function dropUnpublishedPlaceholder(storeLock, entry) {
+  const key = storeLock?.lockPath;
+  if (!key || !entry || blockedReadbacks.get(key) !== entry) return;
+  if (entry.readers.length > 0 && entry.handles.length > 0) return;
+  if (blockedActor(entry)) return;
+  blockedReadbacks.delete(key);
+}
+
 function lockFailureReleasesIpc(storeLock, failure) {
   if (failure?.code === "STORE_LOCK_LOST") return true;
   if (failure instanceof AggregateError && failure.errors.some(error => error?.code === "STORE_LOCK_LOST")) return true;
@@ -219,10 +227,6 @@ async function runAcmeHeldReadback(storeLock, work, actors, active) {
     releaseBlockedReadbackIfIdle(storeLock, blocked);
     return value;
   } catch (failure) {
-    // Lock loss keeps the entry that was armed before the drain. A later
-    // successor observes it. Any other failure drops the entry once its
-    // actors are already finished.
-    if (!(blocked && lockFailureReleasesIpc(storeLock, failure))) releaseBlockedReadbackIfIdle(storeLock, blocked);
     if (operation) {
       try { await operation; }
       catch (cleanup) {
@@ -231,6 +235,10 @@ async function runAcmeHeldReadback(storeLock, work, actors, active) {
         }
       }
     }
+    // The operation can no longer publish a process. Lock loss still keeps a
+    // published actor for a later observation. An empty placeholder is not one.
+    if (blocked && lockFailureReleasesIpc(storeLock, failure)) dropUnpublishedPlaceholder(storeLock, blocked);
+    else releaseBlockedReadbackIfIdle(storeLock, blocked);
     throw failure;
   }
 }

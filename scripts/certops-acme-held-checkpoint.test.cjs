@@ -242,6 +242,62 @@ test("resume stays forbidden while a reader survives worker loss", { timeout: 20
   }
 });
 
+test("an empty actor list is not observed termination", { timeout: 20000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-acme-lock-unpublished-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const reader = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+  const handle = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+  const stop = child => { if (child.exitCode === null && child.signalCode === null) child.kill(); };
+  t.after(() => { stop(reader); stop(handle); });
+  const closed = Promise.all([once(reader, "close"), once(handle, "close")]);
+  const readers = [];
+  const handles = [];
+  let publish;
+  const published = new Promise(resolve => { publish = resolve; });
+  const predecessors = await finishedActors();
+  const stopped = { state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null };
+  const scm = { exited: new Promise(() => {}), async readService() { return { ...stopped }; } };
+  let resumed = false;
+  let lock, successor;
+  const refuse = pattern => assert.rejects(runAcmeHeldReadback(successor, () => { resumed = true; }, predecessors),
+    error => error.code === "ACME_TERMINATION_UNPROVEN" && pattern.test(error.message) && resumed === false);
+  try {
+    lock = acquireStoreLock(root, "My");
+    const started = Promise.withResolvers();
+    const pending = runAcmeHeldReadback(lock, async signal => {
+      started.resolve();
+      await published;
+      readers.push(reader);
+      handles.push(handle);
+      if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+    }, predecessors, {
+      readers, handles, scm, compensation: Promise.resolve(), scmEffect: Promise.resolve(),
+    });
+    await started.promise;
+    await lock._workerForTests.terminate();
+    successor = acquireStoreLock(root, "My");
+    await refuse(/actors not yet published/);
+    assert.equal(readers.length, 0);
+    publish();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(readers.length, 1);
+    await refuse(/reader still live/);
+    assert.equal(reader.exitCode, null);
+    stop(reader);
+    stop(handle);
+    await closed;
+    await assert.rejects(pending, { code: "STORE_LOCK_LOST" });
+    await runAcmeHeldReadback(successor, async () => { resumed = true; }, predecessors);
+    assert.equal(resumed, true);
+  } finally {
+    successor?.release();
+    lock?.release();
+    stop(reader);
+    stop(handle);
+    await closed;
+  }
+});
+
 test("native file hold refuses writes and replacement until release", { skip: process.platform !== "win32", timeout: 15000 }, async t => {
   if (spawnSync("pwsh", ["-NoProfile", "-Command", "exit 0"]).error?.code === "ENOENT") return t.skip("PowerShell 7 unavailable");
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "tt-acme-held-")));
