@@ -22,6 +22,8 @@ async function run() {
     assert.equal(record.sha256, role.records[key]);
     return [key, { bytes: record.bytes, sha256: record.sha256 }];
   }));
+  memberRecords.inventoryRecord = read("admitted-inventory.json", 16 * 1024 * 1024);
+  assert.equal(memberRecords.inventoryRecord.sha256, role.records.inventoryRecord);
   const sourceReview = parse(read("source-review.json", 16384).bytes);
   const auditManifest = read("audit-role.json", 16384).bytes;
   const stop = new AbortController();

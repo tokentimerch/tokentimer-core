@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const { read: readZip } = require("../../../scripts/certops-artifact-zip.cjs");
 const { verifyCollectorArchive } = require("../store-collector-review.cjs");
+const { verifyCollectorBuild, verifyCollectorCommits } = require("./verify-signed-iis-collector-build.cjs");
 
 const REPO = "tokentimerch/tokentimer-core";
 const WORKFLOW = ".github/workflows/windows-store-collector-signing.yml";
@@ -44,9 +45,8 @@ function verifySignedIisObserverCollector({ zip, windowsProof }, { media, read, 
   "Independent Windows collector verification differs");
 
   const { runId, runAttempt, artifactId, signingWorkflowCommit } = PIN;
-  const verified = read("commits/" + signingWorkflowCommit);
-  assert.ok(verified?.sha === signingWorkflowCommit && verified.commit?.verification?.verified === true,
-    "IIS observer signing workflow is unverified");
+  const buildPin = { ...PIN, collectorSourceCommit: signingWorkflowCommit };
+  verifyCollectorCommits(read, buildPin);
   const run = read("actions/runs/" + runId + "/attempts/" + runAttempt);
   assert.ok(String(run?.id) === runId && String(run.run_attempt) === runAttempt && run.head_sha === signingWorkflowCommit &&
     run.head_branch === "main" && run.event === "workflow_dispatch" && run.status === "completed" && run.conclusion === "success" &&
@@ -68,12 +68,7 @@ function verifySignedIisObserverCollector({ zip, windowsProof }, { media, read, 
   const entries = readZip(zip);
   assert.deepEqual([...entries.keys()].sort(), ["authenticode.json", "iis-collector-build.json", "store-collector.exe"]);
   const buildBytes = entries.get("iis-collector-build.json");
-  assert.equal(hash(buildBytes), PIN.buildSha256);
-  assert.deepEqual(parse(buildBytes), {
-    scope: "windows-signed-iis-collector-build-v1", sourceCommit: signingWorkflowCommit, workflowCommit: signingWorkflowCommit,
-    runId, runAttempt, productSourceCommit: PIN.mediaSource, productArchiveSha256: PIN.archiveSha256,
-    unsignedPeSha256: PIN.unsignedPeSha256, signedPeSha256: PIN.binarySha256, publisherLeafSha256: PIN.publisherLeafSha256,
-  });
+  verifyCollectorBuild(buildBytes, buildPin);
   entries.delete("iis-collector-build.json");
   verifyCollectorArchive(entries, { ...PIN, observed });
   const auth = parse(entries.get("authenticode.json"));

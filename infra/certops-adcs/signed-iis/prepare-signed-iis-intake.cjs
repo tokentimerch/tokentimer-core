@@ -9,6 +9,9 @@ const SHA = /^[a-f0-9]{64}$/;
 const ID = /^[1-9][0-9]{0,15}$/;
 const LEASE_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}\+00:00$/;
 const HASH_LIMIT = 8192;
+const INVENTORY_LIMIT = 16 * 1024 * 1024;
+const INSTALLED_FILES = Object.freeze(["bin/tokentimer-agent-host-amd64.exe", "runtime/amd64/node.exe",
+  "bin/tokentimer-agent.js", "src/index.js", "package.json", "src/capabilities/qualified-capabilities.json"]);
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const wire = value => Buffer.from(JSON.stringify(value));
 const matchId = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
@@ -30,6 +33,22 @@ function verifySignedIisMediaFiles(files, version) {
     stem + ".cdx.json", "launcher-policy.json", "tokentimer-agent-launcher.exe", "package-receipt.json", "launcher-receipt.json"].sort());
   for (const pin of Object.values(files)) assert.match(pin, SHA);
   return stem;
+}
+
+function selectSignedInstalledFiles(inventory, staged, version) {
+  assert.equal(inventory.schemaVersion, 1);
+  assert.equal(inventory.architecture, "amd64");
+  assert.equal(inventory.version, version);
+  assert.equal(inventory.sourceCommit, staged.sourceCommit);
+  assert.equal(inventory.archive.sha256, staged.packageSha256);
+  assert.ok(Array.isArray(inventory.files) && inventory.files.length <= 12000);
+  return INSTALLED_FILES.map(relative => {
+    const rows = inventory.files.filter(entry => entry.path === "package/" + relative);
+    assert.equal(rows.length, 1, "Exact installed IIS file entry is unavailable");
+    assert.match(rows[0].sha256, SHA);
+    assert.ok(Number.isSafeInteger(rows[0].size) && rows[0].size > 0 && rows[0].size <= 128 * 1024 * 1024);
+    return { relative, sha256: rows[0].sha256 };
+  });
 }
 
 function joinSignedIisIntake({ originRecord, subscriptionId, descriptorSha256, recipientSha256, custodyReceiptSha256,
@@ -152,7 +171,7 @@ async function prepareSignedIisMemberIntake({ handoff, ...inputs }, readers, clo
 // The protected worker obtains the record digests from the reviewed receiver,
 // its intake plan and the managed Run Command result. This check supplies only
 // the member side of CA admission. It does not open the endpoint.
-function verifySignedIisIntakeForCa({ manifestRecord, originRecord, intakePlan, memberIntake }, now = Date.now()) {
+function verifySignedIisIntakeForCa({ manifestRecord, originRecord, intakePlan, memberIntake, inventoryRecord }, now = Date.now()) {
   const manifest = readRecord(manifestRecord, "certops-adcs-signed-iis-transfer-v1", "schema");
   const origin = readRecord(originRecord, "signed-iis-receiver-bootstrap-readback-v1");
   const plan = readRecord(intakePlan, "signed-iis-private-intake-plan-v1");
@@ -199,7 +218,12 @@ function verifySignedIisIntakeForCa({ manifestRecord, originRecord, intakePlan, 
   const staged = readRecord({ bytes: stagedBytes, sha256: receipt.liveStagedReadbackSha256 },
     "signed-iis-live-intake-staged-readback-v1");
   const stem = verifySignedIisMediaFiles(plan.files, plan.version);
-  assert.match(staged.installedFilesSha256, SHA);
+  assert.ok(Buffer.isBuffer(inventoryRecord?.bytes) && inventoryRecord.bytes.length > 0 &&
+    inventoryRecord.bytes.length <= INVENTORY_LIMIT && sha(inventoryRecord.bytes) === plan.files[stem + ".inventory.json"] &&
+    inventoryRecord.sha256 === plan.files[stem + ".inventory.json"], "Exact admitted IIS inventory required");
+  const inventory = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(inventoryRecord.bytes));
+  const files = selectSignedInstalledFiles(inventory, { sourceCommit: media.sourceCommit, packageSha256: media.archiveSha256 }, plan.version);
+  assert.equal(staged.installedFilesSha256, sha(wire(files)), "Installed IIS selection differs from the admitted inventory");
   assert.match(staged.inventorySha256, SHA);
   assert.ok(plan.files?.[stem + ".tgz"] === media.archiveSha256 && plan.files["tokentimer-agent-launcher.exe"] === media.launcherSha256 &&
     plan.files["launcher-policy.json"] === media.policySha256, "The original signed IIS media differs");
@@ -216,4 +240,4 @@ function verifySignedIisIntakeForCa({ manifestRecord, originRecord, intakePlan, 
     expiresAt: origin.expiresAt, qualificationPassed: false });
 }
 
-module.exports = { joinSignedIisIntake, prepareSignedIisMemberIntake, verifySignedIisIntakeForCa };
+module.exports = { joinSignedIisIntake, prepareSignedIisMemberIntake, verifySignedIisIntakeForCa, selectSignedInstalledFiles };

@@ -3,8 +3,11 @@
 const assert = require("node:assert/strict");
 const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const { EventEmitter } = require("node:events");
-const { readFileSync } = require("node:fs");
+const fs = require("node:fs");
+const { readFileSync } = fs;
 const { createRequire } = require("node:module");
+const path = require("node:path");
+const { tmpdir } = require("node:os");
 const { PassThrough } = require("node:stream");
 const test = require("node:test");
 const { compileFunction } = require("node:vm");
@@ -20,13 +23,13 @@ const now = Date.parse("2026-12-04T01:00:00Z");
 const caVmId = "10000000-0000-4000-8000-000000000002";
 const memberSid = "S-1-5-21-1-2-3-1006";
 
-function fixture({ editPlan, editReceipt, editStaged } = {}) {
+function fixture({ editPlan, editReceipt, editStaged, stagedMedia } = {}) {
   const leaseCreatedAt = "2026-12-04T00:00:00.0000000+00:00";
   const expiresAt = "2026-12-04T04:00:00.0000000+00:00";
   const resourceGroupId = "/subscriptions/10000000-0000-4000-8000-000000000001/resourceGroups/tt-certops-420-1";
   const workflowCommit = "a".repeat(40);
   const media = { sourceCommit: "b".repeat(40), standardIisVersion: "0.21.0-rc.2", custodyReceiptSha256: hash("custody"),
-    archiveSha256: hash("archive"), launcherSha256: hash("launcher"), policySha256: hash("policy") };
+    archiveSha256: hash("archive"), launcherSha256: hash("launcher"), policySha256: hash("policy"), ...stagedMedia?.media };
   const preparation = { workflowCommit: "c".repeat(40), receiptSha256: hash("preparation"),
     memberVmIdSha256: hash("member UUID"), memberMachineSidSha256: hash(memberSid), expiresAt };
   const observerCollector = { scope: "signed-iis-observer-collector-media-v1", mediaSourceCommit: media.sourceCommit,
@@ -40,23 +43,30 @@ function fixture({ editPlan, editReceipt, editStaged } = {}) {
     resourceGroupSha256: hash(resourceGroupId),
     custodyReceiptSha256: media.custodyReceiptSha256, mediaSourceCommit: media.sourceCommit });
   const stem = "tokentimer-agent-" + media.standardIisVersion + "-windows-amd64";
+  const selected = ["bin/tokentimer-agent-host-amd64.exe", "runtime/amd64/node.exe", "bin/tokentimer-agent.js",
+    "src/index.js", "package.json", "src/capabilities/qualified-capabilities.json"];
+  const inventoryRecord = stagedMedia?.inventoryRecord ?? record({ schemaVersion: 1, architecture: "amd64", version: media.standardIisVersion,
+    sourceCommit: media.sourceCommit, archive: { sha256: media.archiveSha256 },
+    files: selected.map(relative => ({ path: "package/" + relative, sha256: hash(relative), size: relative.length })) });
   const plan = { scope: "signed-iis-private-intake-plan-v1", resourceGroupId, resourceGroupSha256: hash(resourceGroupId),
     receiverRunId: "431", receiverAttempt: "1", receiverWorkflowCommit: workflowCommit, prepareWorkflowCommit: preparation.workflowCommit,
     receiverReadbackSha256: originRecord.sha256, manifestSha256: manifestRecord.sha256, leaseCreatedAt, expiresAt,
     memberVmIdSha256: preparation.memberVmIdSha256, memberMachineSidSha256: preparation.memberMachineSidSha256,
-    custodyReceiptSha256: media.custodyReceiptSha256, custodyReceiptBase64: Buffer.from("custody").toString("base64"),
+    custodyReceiptSha256: media.custodyReceiptSha256,
+    custodyReceiptBase64: (stagedMedia?.approved ?? Buffer.from("custody")).toString("base64"),
     version: media.standardIisVersion,
     acceptanceRuntimeSha256: hash("member runtime"), ciphertextSha256: hash("ciphertext"),
     observerCollectorSha256: record(observerCollector).sha256, observerCollectorPeSha256: observerCollector.binarySha256,
     observerCollectorExpiresAt: observerCollector.expiresAt,
-    files: { [stem + ".tgz"]: media.archiveSha256, [stem + ".inventory.json"]: hash("inventory"),
+    files: { [stem + ".tgz"]: media.archiveSha256, [stem + ".inventory.json"]: inventoryRecord.sha256,
       [stem + ".inventory.json.p7"]: hash("signed inventory"), [stem + ".cdx.json"]: hash("sbom"),
       "tokentimer-agent-launcher.exe": media.launcherSha256, "launcher-policy.json": media.policySha256,
-      "package-receipt.json": hash("package receipt"), "launcher-receipt.json": hash("launcher receipt") }, ...editPlan };
+      "package-receipt.json": hash("package receipt"), "launcher-receipt.json": hash("launcher receipt"), ...stagedMedia?.files }, ...editPlan };
   const intakePlan = record(plan);
   const staged = record({ scope: "signed-iis-live-intake-staged-readback-v1", planSha256: intakePlan.sha256,
     manifestSha256: manifestRecord.sha256, memberVmIdSha256: plan.memberVmIdSha256, packageSha256: media.archiveSha256,
-    inventorySha256: plan.files[stem + ".inventory.json"], installedFilesSha256: hash("expected signed installation"),
+    inventorySha256: plan.files[stem + ".inventory.json"],
+    installedFilesSha256: hash(JSON.stringify(selected.map(relative => ({ relative, sha256: hash(relative) })))),
     observerCollectorSha256: plan.observerCollectorSha256, observerCollectorPeSha256: plan.observerCollectorPeSha256,
     qualificationPassed: false, ...editStaged });
   const memberIntake = record({ scope: "signed-iis-member-intake-readback-v1", planSha256: intakePlan.sha256,
@@ -65,7 +75,7 @@ function fixture({ editPlan, editReceipt, editStaged } = {}) {
     cleanupVerified: true, acceptanceRuntimeSha256: plan.acceptanceRuntimeSha256,
     liveStagedReadbackBase64: staged.bytes.toString("base64"), liveStagedReadbackSha256: staged.sha256,
     memberMachineSidSha256: plan.memberMachineSidSha256, ...editReceipt });
-  return { manifestRecord, originRecord, intakePlan, memberIntake };
+  return { manifestRecord, originRecord, intakePlan, memberIntake, inventoryRecord };
 }
 
 test("CA admission can read the exact scoped IIS member intake and its nested media readback", () => {
@@ -78,6 +88,103 @@ test("CA admission can read the exact scoped IIS member intake and its nested me
   assert.equal(joined.caVmIdSha256, hash(caVmId));
   assert.equal(joined.memberMachineSidSha256, hash(memberSid));
   assert.equal(joined.qualificationPassed, false);
+});
+
+test("synthetic staged files pass the full guest CLI into CA admission and reject altered measurements", t => {
+  const directory = fs.mkdtempSync(path.join(tmpdir(), "tt-iis-guest-fixture-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const files = {};
+  const put = (name, value) => {
+    const bytes = Buffer.from(typeof value === "string" ? value : JSON.stringify(value));
+    fs.writeFileSync(path.join(directory, name), bytes);
+    return files[name] = hash(bytes);
+  };
+  const source = "b".repeat(40), workflow = "c".repeat(40), version = "0.21.0-rc.2";
+  const stem = `tokentimer-agent-${version}-windows-amd64`;
+  const archiveSha256 = put(stem + ".tgz", "synthetic archive");
+  const policySha256 = put("launcher-policy.json", { version });
+  const launcherSha256 = put("tokentimer-agent-launcher.exe", "synthetic launcher");
+  const selected = ["bin/tokentimer-agent-host-amd64.exe", "runtime/amd64/node.exe", "bin/tokentimer-agent.js",
+    "src/index.js", "package.json", "src/capabilities/qualified-capabilities.json"];
+  const inventory = { schemaVersion: 1, architecture: "amd64", sourceCommit: source, version, archive: { sha256: archiveSha256 },
+    files: selected.map(relative => ({ path: "package/" + relative, sha256: hash(relative), size: relative.length })) };
+  put(stem + ".inventory.json", inventory);
+  const inventoryRecord = record(inventory);
+  const cmsSha256 = put(stem + ".inventory.json.p7", "synthetic CMS");
+  const sbomSha256 = put(stem + ".cdx.json", "synthetic SBOM");
+  const pkg = { encryptedHandoffSha256: "5".repeat(64), sourceCommit: source, workflowCommit: workflow, runId: "10",
+    runAttempt: "1", architecture: "amd64", disposition: "lab-only", launcherRequiredBeforeInstallation: true,
+    archive: stem + ".tgz", archiveSha256, launcherPolicySha256: policySha256, inventorySha256: inventoryRecord.sha256,
+    cmsSha256, sbomSha256 };
+  const launcher = { encryptedHandoffSha256: "6".repeat(64), sourceCommit: source, workflowCommit: workflow,
+    runId: "20", runAttempt: "1", architecture: "amd64", disposition: "lab-only",
+    launcher: "tokentimer-agent-launcher.exe", signedLauncherSha256: launcherSha256, packageWorkflowCommit: workflow,
+    packageRunId: "10", packageRunAttempt: "1", packageArtifactId: "11", launcherPolicySha256: policySha256 };
+  const packageReceiptSha256 = put("package-receipt.json", pkg);
+  const launcherReceiptSha256 = put("launcher-receipt.json", launcher);
+  const approved = Buffer.from(JSON.stringify({ channel: "windows-amd64-fresh-install-lab-only", sourceCommit: source,
+    workflowCommit: workflow, packageRun: "10", packageAttempt: "1", packageArtifactId: "11",
+    packageArtifactDigest: "sha256:" + "1".repeat(64), packageSha256: archiveSha256, packageReceiptSha256,
+    launcherRun: "20", launcherAttempt: "1", launcherArtifactId: "21", launcherArtifactDigest: "sha256:" + "2".repeat(64),
+    launcherSha256, launcherReceiptSha256, policySha256, issuerSha256: "3".repeat(64),
+    packagePublisherLeafSha256: "4".repeat(64), launcherPublisherLeafSha256: "4".repeat(64),
+    packageOfflinePublisherNotAfterUtc: "2099-01-01T00:00:00Z" }));
+  const records = fixture({ stagedMedia: { approved, files, inventoryRecord,
+    media: { sourceCommit: source, custodyReceiptSha256: hash(approved), archiveSha256, launcherSha256, policySha256 } } });
+
+  const planFile = path.join(directory, "plan.json");
+  fs.writeFileSync(planFile, records.intakePlan.bytes);
+  const guestPlan = `C:\\ProgramData\\TokenTimer\\CertOpsSignedIis\\.intake-run-${"a".repeat(32)}\\plan.json`;
+  const guestMedia = `C:\\ProgramData\\TokenTimer\\CertOpsSignedIis\\.intake-${"b".repeat(32)}\\media`;
+  const translate = file => {
+    if (file === guestPlan) return planFile;
+    if (file === guestMedia) return directory;
+    assert.ok(file.startsWith(guestMedia + "\\"), "Only synthetic guest paths are mapped");
+    return path.join(directory, file.slice(guestMedia.length + 1));
+  };
+  const filename = require.resolve("../../../scripts/signed-iis-installed-lifetime.cjs");
+  const actual = createRequire(filename);
+  const preflight = actual("./certops-adcs-store-media-preflight");
+  function runGuest(planSha = records.intakePlan.sha256, planPath = guestPlan, guestNow = now) {
+    const module = { exports: {} }, output = [];
+    const guestProcess = { platform: "win32", argv: ["node", filename, "--verify-live-intake", planPath, planSha, guestMedia],
+      stdout: { write: bytes => output.push(bytes) }, exitCode: 0 };
+    const guestRequire = name => {
+      if (name !== "./certops-adcs-store-media-preflight") return actual(name);
+      return { ...preflight, measureRegularFile: (file, ...args) => preflight.measureRegularFile(translate(file), ...args),
+        verifyStagedMedia: (bytes, options) => preflight.verifyStagedMedia(bytes, { ...options,
+          packageStage: translate(options.packageStage), packageReceiptPath: translate(options.packageReceiptPath),
+          launcherReceiptPath: translate(options.launcherReceiptPath), launcherPath: translate(options.launcherPath) }) };
+    };
+    guestRequire.main = module;
+    class Clock extends Date { static now() { return guestNow; } }
+    compileFunction(readFileSync(filename, "utf8"), ["require", "module", "exports", "process", "Date"], { filename })
+      (guestRequire, module, module.exports, guestProcess, Clock);
+    return { output: output.join(""), exitCode: guestProcess.exitCode };
+  }
+  const result = runGuest();
+  assert.equal(result.exitCode, 0);
+  const produced = Buffer.from(result.output.trimEnd());
+  assert.equal(JSON.parse(produced).qualificationPassed, false);
+  const receipt = JSON.parse(records.memberIntake.bytes);
+  receipt.liveStagedReadbackBase64 = produced.toString("base64");
+  receipt.liveStagedReadbackSha256 = hash(produced);
+  records.memberIntake = record(receipt);
+  assert.equal(verifySignedIisIntakeForCa(records, now).qualificationPassed, false);
+  assert.deepEqual(runGuest("0".repeat(64)), { output: "", exitCode: 1 });
+  assert.deepEqual(runGuest(records.intakePlan.sha256, "C:\\unprotected\\plan.json"), { output: "", exitCode: 1 });
+  assert.deepEqual(runGuest(records.intakePlan.sha256, guestPlan, Date.parse("2026-12-04T04:00:00Z")),
+    { output: "", exitCode: 1 });
+  assert.deepEqual(runGuest(records.intakePlan.sha256, guestPlan, Date.parse("2026-12-04T03:00:00Z")),
+    { output: "", exitCode: 1 });
+  fs.writeFileSync(path.join(directory, stem + ".inventory.json"), "tampered inventory");
+  assert.deepEqual(runGuest(), { output: "", exitCode: 1 });
+  const changed = JSON.parse(produced);
+  changed.installedFilesSha256 = hash("different selection");
+  const altered = Buffer.from(JSON.stringify(changed));
+  records.memberIntake = record({ ...receipt, liveStagedReadbackBase64: altered.toString("base64"),
+    liveStagedReadbackSha256: hash(altered) });
+  assert.throws(() => verifySignedIisIntakeForCa(records, now), /differs from the admitted inventory/);
 });
 
 test("installed readback takes the CA pin from the receiver origin, not the transfer manifest", () => {
@@ -292,10 +399,14 @@ test("CA admission refuses missing, substituted, stale and incomplete original I
     { editReceipt: { liveStagedReadbackBase64: undefined } },
     { editReceipt: { liveStagedReadbackSha256: hash("foreign bytes") } },
     { editStaged: { packageSha256: hash("foreign signed package") } },
+    { editStaged: { installedFilesSha256: hash("foreign installed selection") } },
     { editStaged: { observerCollectorPeSha256: hash("foreign collector") } },
     { editStaged: { qualificationPassed: true } },
   ]) assert.throws(() => verifySignedIisIntakeForCa(fixture(edit), now));
   const records = fixture();
+  assert.throws(() => verifySignedIisIntakeForCa({ ...records, inventoryRecord: undefined }, now), /Exact admitted IIS inventory/);
+  assert.throws(() => verifySignedIisIntakeForCa({ ...records, inventoryRecord: record({ changed: true }) }, now),
+    /Exact admitted IIS inventory/);
   assert.throws(() => verifySignedIisIntakeForCa({ ...records, memberIntake: { ...records.memberIntake, sha256: hash("other") } }, now),
     /Exact approved IIS intake record/);
   assert.throws(() => verifySignedIisIntakeForCa(records, Date.parse("2026-12-04T03:15:00Z")), /original live IIS collector/);

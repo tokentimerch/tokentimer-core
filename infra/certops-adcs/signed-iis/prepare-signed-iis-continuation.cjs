@@ -85,6 +85,7 @@ function loadIisContinuationFiles() {
   const names = { manifestRecord: "receiver-manifest.json", originRecord: "receiver-readback.json",
     intakePlan: "intake-plan.json", memberIntake: "member-intake.json" };
   const memberRecords = Object.fromEntries(Object.entries(names).map(([field, file]) => [field, read(file, 16384)]));
+  memberRecords.inventoryRecord = read("admitted-inventory.json", 16 * 1024 * 1024);
   const admission = json(read("continuation-admission.json", 16384).bytes, 16384);
   assert.deepEqual(Object.keys(admission).sort(), ["receiptBase64", "signatureBase64"]);
   return { memberRecords, admission, configBytes: read("continuation-config.json", 65536).bytes,
