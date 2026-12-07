@@ -44,7 +44,7 @@ function Invoke-WebRequest {
  if($Method -eq 'POST'){
    $global:certopsPosts++
    if($env:CERTOPS_ARM_MODE -eq 'post-late'){
-     if($TimeoutSec -lt 1 -or $TimeoutSec -ge 60){throw 'Submission request timeout was not clipped'}
+     if($TimeoutSec -lt 1 -or $TimeoutSec -ge 20){throw 'Submission request timeout was not clipped'}
      [Threading.Thread]::Sleep(($TimeoutSec + 1) * 1000)
    }
    if($env:CERTOPS_ARM_MODE -eq 'submission-401'){throw [QualificationHttpFailure]::new(401)}
@@ -72,12 +72,12 @@ function Invoke-WebRequest {
  }
  $global:certopsPolls++
  if($env:CERTOPS_ARM_MODE -eq 'poll-late'){
-   if($TimeoutSec -lt 1 -or $TimeoutSec -ge 60){throw 'Polling request timeout was not clipped'}
+   if($TimeoutSec -lt 1 -or $TimeoutSec -ge 20){throw 'Polling request timeout was not clipped'}
    [Threading.Thread]::Sleep(($TimeoutSec + 1) * 1000)
    return [pscustomobject]@{StatusCode=200;Headers=@{};Content='{"value":[{"message":"CERTOPS_STAGE=probe-passed"}]}'}
  }
  if($env:CERTOPS_ARM_MODE -eq 'poll-retry-deadline'){
-   if($TimeoutSec -lt 1 -or $TimeoutSec -ge 60){throw 'Polling request timeout was not clipped'}
+   if($TimeoutSec -lt 1 -or $TimeoutSec -ge 12){throw 'Polling request timeout was not clipped'}
    if($TimeoutSec -ge 5){[Threading.Thread]::Sleep(($TimeoutSec - 3) * 1000)}
    throw [QualificationHttpFailure]::new(500)
  }
