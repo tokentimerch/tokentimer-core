@@ -105,7 +105,15 @@ test("verifies the reviewed calibration workflow bytes and refuses changes on ei
   });
   const workflows = [[packagePath, reviewed.package], [launcherPath, reviewed.launcher]];
   for (const [workflowPath, pin] of workflows) {
-    const bytes = execFileSync("git", ["show", pin.commit + ":" + workflowPath], { cwd: path.join(__dirname, "..") });
+    const root = path.join(__dirname, "..");
+    const present = spawnSync("git", ["cat-file", "-e", pin.commit + "^{commit}"], { cwd: root });
+    if (present.status !== 0) {
+      const fetched = spawnSync("git", ["fetch", "--depth", "1", "origin", pin.commit], {
+        cwd: root, encoding: "utf8", timeout: 120000,
+      });
+      assert.equal(fetched.status, 0, fetched.stderr || fetched.error?.message);
+    }
+    const bytes = execFileSync("git", ["show", pin.commit + ":" + workflowPath], { cwd: root });
     const endpoint = "contents/" + workflowPath + "?ref=" + pin.commit;
     responses.set(endpoint, { encoding: "base64", content: bytes.toString("base64") });
     assert.equal(createHash("sha256").update(bytes).digest("hex"), pin.sha256);
