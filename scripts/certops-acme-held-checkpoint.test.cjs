@@ -208,11 +208,12 @@ test("resume stays forbidden while a reader survives worker loss", { timeout: 20
     }, predecessors, { readers: [reader], handles: [handle], scm, compensation, scmEffect });
     await started.promise;
     await lock._workerForTests.terminate();
-    await assert.rejects(pending, { code: "STORE_LOCK_LOST" });
     assert.equal(reader.exitCode, null);
-    // The worker's death released the IPC listen. Resume is still forbidden.
+    // The IPC listen is already gone, and the owner's loss drain has not
+    // rejected yet. Resume is still forbidden.
     successor = acquireStoreLock(root, "My");
     await refuse(/reader still live/);
+    await assert.rejects(pending, { code: "STORE_LOCK_LOST" });
     assert.equal(reader.exitCode, null);
     assert.equal(serviceReads, 0);
     reader.kill();

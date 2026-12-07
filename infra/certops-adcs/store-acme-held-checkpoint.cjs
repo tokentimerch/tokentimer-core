@@ -161,8 +161,13 @@ async function admitSuccessor(storeLock, lease) {
   if (!blocked) return;
   const refusal = blockedActor(blocked);
   if (refusal) throw refusal;
-  // Processes and promises are the ones recorded at the loss. The successor
-  // lease only bounds this wait; an abort here does not clear the block.
+  // An empty list is only a placeholder for processes the owner has not spawned.
+  // It must not remain as proof that those processes were observed.
+  if (blocked.readers.length === 0 || blocked.handles.length === 0) {
+    if (blockedReadbacks.get(key) === blocked) blockedReadbacks.delete(key);
+    return;
+  }
+  // The successor lease only bounds this wait. An abort here does not clear the block.
   await observeAcmePredecessorExit({
     scope: "acme-held-readback", lease, readers: blocked.readers, handles: blocked.handles, scm: blocked.scm,
     compensation: Promise.all([blocked.scmEffect.promise, blocked.compensation.promise]),
@@ -170,14 +175,23 @@ async function admitSuccessor(storeLock, lease) {
   if (blockedReadbacks.get(key) === blocked) blockedReadbacks.delete(key);
 }
 
-function rememberBlockedReadback(storeLock, campaign) {
+// Published before storeLock.run awaits. Worker death frees the IPC listen
+// during the loss drain, so the block has to be visible before that wait.
+function armBlockedReadback(storeLock, campaign) {
   const key = storeLock?.lockPath;
-  // An empty process list cannot be observed later, so it must not stick as a block.
-  if (!key || !campaign.readers?.length || !campaign.handles?.length || !blockedActor(campaign)) return;
-  blockedReadbacks.set(key, {
-    readers: campaign.readers.slice(), handles: campaign.handles.slice(), scm: campaign.scm,
+  if (!key) return null;
+  const entry = {
+    readers: campaign.readers, handles: campaign.handles, scm: campaign.scm,
     scmEffect: campaign.scmEffect, compensation: campaign.compensation,
-  });
+  };
+  blockedReadbacks.set(key, entry);
+  return entry;
+}
+
+function releaseBlockedReadbackIfIdle(storeLock, entry) {
+  const key = storeLock?.lockPath;
+  if (!key || !entry || blockedReadbacks.get(key) !== entry || blockedActor(entry)) return;
+  blockedReadbacks.delete(key);
 }
 
 function lockFailureReleasesIpc(storeLock, failure) {
@@ -195,20 +209,20 @@ async function runAcmeHeldReadback(storeLock, work, actors, active) {
     readers: active.readers, handles: active.handles, scm: active.scm,
     scmEffect: rememberSettlement(active.scmEffect), compensation: rememberSettlement(active.compensation),
   };
+  const blocked = campaign && armBlockedReadback(storeLock, campaign);
   let operation;
   try {
-    return await storeLock.run(signal => {
+    const value = await storeLock.run(signal => {
       operation = Promise.resolve().then(() => work(signal));
       return operation;
     });
+    releaseBlockedReadbackIfIdle(storeLock, blocked);
+    return value;
   } catch (failure) {
-    // Record a live process before yielding. Already-resolved promises settle on
-    // the next turn; a deferred effect or compensation stays blocked.
-    if (campaign && lockFailureReleasesIpc(storeLock, failure)) {
-      if ([...campaign.readers, ...campaign.handles].some(processStillLive)) rememberBlockedReadback(storeLock, campaign);
-      await Promise.resolve();
-      rememberBlockedReadback(storeLock, campaign);
-    }
+    // Lock loss keeps the entry that was armed before the drain. A later
+    // successor observes it. Any other failure drops the entry once its
+    // actors are already finished.
+    if (!(blocked && lockFailureReleasesIpc(storeLock, failure))) releaseBlockedReadbackIfIdle(storeLock, blocked);
     if (operation) {
       try { await operation; }
       catch (cleanup) {
