@@ -108,7 +108,7 @@ test("IIS signing requires the pinned variant and same-attempt producer and pres
     "110fa59daee4878fb16c98b67d8f6a27421f267108b02ede19e3d5219679e690");
   assert.equal(workflow.env.REVIEWED_IIS_PRODUCT_SOURCE, "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21");
   assert.equal(workflow.env.REVIEWED_IIS_PRODUCT_ARCHIVE_SHA256,
-    "c9e95213572b373de3254f37e52640a2f7b8037cc7c92b4adfa01df2b2db180a");
+    "18a68d35793b7f689c3304597a51c166998af5c127b42240804297a4e130ad9b");
   assert.match(compiled.run, /\$env:STORE_COMPONENT -ceq 'iisCollector'/);
   assert.match(compiled.run, /\$env:STORE_UNSIGNED_SHA256 -cne \$env:REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256/);
   assert.match(compiled.run, /\$tags = 'reviewedrecoveryexperiment,reviewediisobservation'/);
