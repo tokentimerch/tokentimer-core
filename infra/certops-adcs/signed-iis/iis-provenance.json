@@ -1,6 +1,13 @@
 {
   "schema": "certops-signed-iis-provenance-index-v1",
   "authority": "Recorded pins and local measurements only; this index does not grant approval or admission.",
+  "signingProfileObservation": {
+    "workflowCommit": "82de33ffb34d1e7bb73f1a1f99e130f8574b0f17",
+    "environment": "windows-agent-signing",
+    "profileEku": "1.3.6.1.4.1.311.97.535276256.465549240.620995232.62959730",
+    "codeSigningEku": "1.3.6.1.5.5.7.3.3",
+    "status": "Environment value observed on 2026-12-07; not proof of a historical or future signature."
+  },
   "iisProductMedia": {
     "sourceCommit": "da11f446a1df11e8ce7903f5041f056120bce6b7",
     "profile": "product-adcs-iis",
@@ -65,6 +72,13 @@
     "goamd64": "v1",
     "cgoEnabled": "0",
     "localUnsignedPeSha256": "110fa59daee4878fb16c98b67d8f6a27421f267108b02ede19e3d5219679e690",
+    "status": "Local measurement only. Not independently reviewed, signed, published or admitted."
+  },
+  "candidateStoreCollector": {
+    "sourceCommit": "ab51605894e314bb7796157cb1d816023c0456b8",
+    "toolchain": "go1.26.11 windows/amd64",
+    "buildTags": "reviewedrecoveryexperiment",
+    "localUnsignedPeSha256": "dfa489a2e3debe52edad44d464663ced744a671e8760e4d234d9634d08525de5",
     "status": "Local measurement only. Not independently reviewed, signed, published or admitted."
   },
   "transition": [

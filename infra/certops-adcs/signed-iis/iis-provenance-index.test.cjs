@@ -51,3 +51,17 @@ test("a local candidate measurement cannot become the protected signer pin", () 
   assert.match(candidate.status, /Not independently reviewed, signed, published or admitted/);
   assert.match(read("infra/certops-adcs/signed-iis/verify-signed-iis-observer-collector.cjs"), /nativeAdmission: false/);
 });
+
+test("signing profile and Store collector observations do not claim admission", () => {
+  const profile = index.signingProfileObservation;
+  const store = index.candidateStoreCollector;
+  assert.match(profile.workflowCommit, /^[a-f0-9]{40}$/);
+  assert.match(profile.profileEku, /^1\.3\.6\.1\.4\.1\.311\.97\.(?:\d+\.){2,}\d+$/);
+  assert.equal(profile.codeSigningEku, "1.3.6.1.5.5.7.3.3");
+  assert.match(profile.status, /not proof/);
+  assert.equal(store.sourceCommit, index.candidateCollector.sourceCommit);
+  assert.equal(store.toolchain, index.candidateCollector.toolchain);
+  assert.equal(store.buildTags, "reviewedrecoveryexperiment");
+  assert.match(store.localUnsignedPeSha256, /^[a-f0-9]{64}$/);
+  assert.match(store.status, /Not independently reviewed, signed, published or admitted/);
+});
