@@ -359,3 +359,15 @@ foreach ($profile in @('adcs-proof-only','acme-store')) {
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
 });
+
+test("launcher source verification accepts the current GitHub commit signing key", () => {
+  const fingerprint = "968479A1AFF927E37D1A566BB5690EEEBB952194";
+  const launcher = fs.readFileSync(path.join(__dirname, "windows-signing-pilot-launcher.ps1"), "utf8");
+  const keyPath = path.join(__dirname, "github-commit-signing.asc");
+  assert.match(launcher, /gpg --batch --import \$githubKey[\s\S]*'VALIDSIG ' \+ \$expectedFingerprint \+ '\\b'/);
+  assert.match(launcher, new RegExp(fingerprint));
+  assert.equal(fs.readFileSync(keyPath, "utf8").includes("PRIVATE KEY"), false);
+  const shown = spawnSync("gpg", ["--show-keys", "--with-colons", keyPath], { encoding: "utf8" });
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.match(shown.stdout, new RegExp("^fpr:::::::::" + fingerprint + ":$", "m"));
+});

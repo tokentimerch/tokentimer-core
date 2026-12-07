@@ -174,8 +174,14 @@ if ($SourceSigningPolicy) {
     $allowedSigners = (Resolve-Path -LiteralPath $SourceSigningPolicy).Path
     $gitOptions += @('-c',"gpg.ssh.allowedSignersFile=$allowedSigners")
 }
-& git @gitOptions verify-commit $sourceCommit
-if ($LASTEXITCODE -ne 0) { throw 'Exact launcher source signature is not verified locally' }
+$githubKey = Join-Path $PSScriptRoot 'github-commit-signing.asc'
+$expectedFingerprint = '968479A1AFF927E37D1A566BB5690EEEBB952194'
+& gpg --batch --import $githubKey
+if ($LASTEXITCODE -ne 0) { throw 'Could not import the reviewed GitHub commit signing key' }
+$verify = & git @gitOptions verify-commit --raw $sourceCommit 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -or ($verify -match 'VALIDSIG' -and $verify -notmatch ('VALIDSIG ' + $expectedFingerprint + '\b'))) {
+    throw 'Exact launcher source signature is not verified locally'
+}
 $files = @(git --no-replace-objects -C $checkout ls-tree -r $sourceCommit -- $modulePath)
 if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0 -or @($files | Where-Object {
     $_ -cnotmatch '^100644 blob [a-f0-9]{40}\tpackages/agent/reference/verified-extraction/[A-Za-z0-9_./-]+$'
