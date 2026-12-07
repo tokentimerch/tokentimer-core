@@ -27,6 +27,8 @@ $guest = Get-StoreAcmeRuntimeGuestScript
 $source = Join-Path $env:RUNNER_TEMP ("store-acme-source-$runName.zip")
 $retentionStop = $null
 $retentionStartAttempted = $false
+$controllerStartMayBeRunning = $false
+$memberMayBeRunning = $false
 $bootstrapCompleted = $false
 try {
   Invoke-WebRequest -Uri "https://codeload.github.com/tokentimerch/tokentimer-core/zip/$($binding.workflowCommit)" `
@@ -53,30 +55,48 @@ try {
     $controllerScript = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'store-calibration-controller-role.sh'))
     $controllerResource = "/subscriptions/$subscription/resourceGroups/$group/providers/Microsoft.Compute/virtualMachines/control-plane"
     $controllerBinding = @("identity=$controllerResource","manifest=$($binding.approval.manifestSha256)","nonce=$($admission.nonce)")
-    $start = @('operation=acme-retention-start') + $controllerBinding + @("source=$($binding.workflowCommit)",
+    $retentionLaunch = [Guid]::NewGuid().ToString('N')
+    $start = @('operation=acme-retention-start') + $controllerBinding + @("launch=$retentionLaunch","source=$($binding.workflowCommit)",
       "archive=$sourceHash","api=$($prepared.controller.apiContainerId)","image=$($prepared.controller.apiImageId)",
       "media=$($prepared.mediaSource)","admission=$($command.RetentionAdmissionBase64)")
-    $limit = [int][Math]::Min(150,[Math]::Floor(($expiry - [DateTimeOffset]::UtcNow).TotalSeconds))
-    if ($limit -le 0) { throw 'Original ACME lease expired before controller start' }
+    $limit = [int][Math]::Min(150,[Math]::Floor(($expiry - [DateTimeOffset]::UtcNow).TotalSeconds - 360))
+    if ($limit -lt 60) { throw 'Original ACME lease lacks the controller cleanup reserve' }
+    $retentionStop = @('operation=acme-retention-stop') + $controllerBinding + @("launch=$retentionLaunch",'id=unknown')
     $retentionStartAttempted = $true
-    $worker = Invoke-CertOpsVmRunCommand -SubscriptionId $subscription -ResourceGroup $group -Machine control-plane `
-      -Script $controllerScript -Parameters $start -TimeoutSeconds $limit -RefreshAuthentication ${function:Refresh-StoreAcmeRuntimeLogin}
-    $stdout = @($worker.value | Where-Object { $_.code -ceq 'ComponentStatus/StdOut/succeeded' })
-    $ready = if ($stdout.Count -eq 1) {
-      [regex]::Matches([string]$stdout[0].message,'(?m)^CERTOPS_ACME_RETENTION_SOURCE=([a-f0-9]{64})\r?$')
-    } else { @() }
+    $controllerStartMayBeRunning = $true
+    $workDeadline = $expiry.AddSeconds(-360)
+    try {
+      $worker = Invoke-CertOpsVmRunCommand -SubscriptionId $subscription -ResourceGroup $group -Machine control-plane `
+        -Script $controllerScript -Parameters $start -TimeoutSeconds $limit -SubmissionDeadline $workDeadline `
+        -ObservationDeadline $workDeadline -RefreshAuthentication ${function:Refresh-StoreAcmeRuntimeLogin}
+    } catch {
+      if ($_.Exception.Data['CertOpsArmNotSubmitted']) { $retentionStartAttempted = $false }
+      throw
+    }
+    $stdout = Read-AcmeRetentionCommandStdout $worker $true
+    $controllerStartMayBeRunning = $false
+    $ready = [regex]::Matches($stdout,'(?m)^CERTOPS_ACME_RETENTION_SOURCE=([a-f0-9]{64})\r?$')
     if ($ready.Count -ne 1) {
       throw 'Original ACME retention worker did not report a ready listener'
     }
-    $retentionStop = @('operation=acme-retention-stop') + $controllerBinding + @("id=$($ready[0].Groups[1].Value)")
+    $retentionStop[-1] = "id=$($ready[0].Groups[1].Value)"
   }
-  $timeout = [int][Math]::Min(900,[Math]::Floor(($expiry - [DateTimeOffset]::UtcNow).TotalSeconds))
-  if ($timeout -le 0) { throw 'Original ACME lease expired before dispatch' }
+  $timeout = [int][Math]::Min(900,[Math]::Floor(($expiry - [DateTimeOffset]::UtcNow).TotalSeconds - 360))
+  if ($timeout -lt 60) { throw 'Original ACME lease lacks the member cleanup reserve' }
   $parameters = @($command.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" })
-  $result = Invoke-CertOpsVmRunCommand -SubscriptionId $subscription -ResourceGroup $group -Machine windows-agent `
-    -Script $guest -Parameters $parameters -TimeoutSeconds $timeout -RefreshAuthentication ${function:Refresh-StoreAcmeRuntimeLogin}
+  $workDeadline = $expiry.AddSeconds(-360)
+  $memberMayBeRunning = $true
+  try {
+    $result = Invoke-CertOpsVmRunCommand -SubscriptionId $subscription -ResourceGroup $group -Machine windows-agent `
+      -Script $guest -Parameters $parameters -TimeoutSeconds $timeout -SubmissionDeadline $workDeadline `
+      -ObservationDeadline $workDeadline -RefreshAuthentication ${function:Refresh-StoreAcmeRuntimeLogin}
+  } catch {
+    if ($_.Exception.Data['CertOpsArmNotSubmitted']) { $memberMayBeRunning = $false }
+    throw
+  }
   if ((Read-CertOpsStoreMemberVmId -Registration $registration) -cne $observed) { throw 'Original ACME member changed after bootstrap' }
   $readback = Read-StoreAcmeRuntimeReadback $result $command $binding.request.runtime ([DateTimeOffset]::UtcNow)
+  $memberMayBeRunning = $false
   $evidence = @{recipient=$readback.recipient;binding=$binding} | ConvertTo-Json -Depth 9 -Compress
   $verified = @($evidence | node (Join-Path $PSScriptRoot 'store-acme-receiver-recipient.cjs') --verify-readback)
   if ($LASTEXITCODE -ne 0 -or $verified.Count -ne 1 -or $verified[0] -cne 'ACME_RECIPIENT_READBACK_VERIFIED') {
@@ -89,11 +109,33 @@ try {
 } finally {
   try {
     if ($retentionStartAttempted -and -not $bootstrapCompleted) {
-      if ($null -eq $retentionStop) { throw 'Original ACME retention worker ID unavailable; cleanup could not be verified' }
-      $stopped = Invoke-CertOpsVmRunCommand -SubscriptionId $subscription -ResourceGroup $group -Machine control-plane `
-        -Script $controllerScript -Parameters $retentionStop -TimeoutSeconds 90 -RefreshAuthentication ${function:Refresh-StoreAcmeRuntimeLogin}
-      if (($stopped.value.message -join "`n") -cnotmatch '(?m)^CERTOPS_ACME_RETENTION_SOURCE_RELEASED\r?$') {
-        throw 'Original ACME retention worker cleanup could not be verified'
+      if ($controllerStartMayBeRunning) { throw 'Original ACME controller start may still be running; retention worker cleanup was not attempted' }
+      # An unverified member command may still be using the worker.
+      if ($memberMayBeRunning) { throw 'Original ACME member operation may still be running; retention worker cleanup was not attempted' }
+      $cleanupNow = [DateTimeOffset]::UtcNow
+      $submissionDeadline = $expiry.AddSeconds(-60)
+      if ($cleanupNow -ge $submissionDeadline) { throw 'Original ACME retention cleanup could not be verified before lease expiry' }
+      $cleanupTimeout = [int][Math]::Min(360,[Math]::Floor(($expiry - $cleanupNow).TotalSeconds - 1))
+      if ($cleanupTimeout -lt 60) { throw 'Original ACME retention cleanup could not be verified before lease expiry' }
+      $pollReserveDeadline = $cleanupNow.AddSeconds($cleanupTimeout - 90)
+      $cleanupAttempts = 13
+      # A short remaining lease permits one best-effort stop, without busy retries.
+      if ($pollReserveDeadline -le $cleanupNow.AddSeconds(5)) {
+        $cleanupAttempts = 1
+      } elseif ($pollReserveDeadline -lt $submissionDeadline) {
+        $submissionDeadline = $pollReserveDeadline
+      }
+      try {
+        $stopped = Invoke-CertOpsVmRunCommand -SubscriptionId $subscription -ResourceGroup $group -Machine control-plane `
+          -Script $controllerScript -Parameters $retentionStop -TimeoutSeconds $cleanupTimeout -SubmissionDeadline $submissionDeadline `
+          -ObservationDeadline ($expiry.AddSeconds(-1)) -MaxSubmissionAttempts $cleanupAttempts `
+          -RefreshAuthentication ${function:Refresh-StoreAcmeRuntimeLogin}
+        $stopStdout = Read-AcmeRetentionCommandStdout $stopped $true
+        if ([regex]::Matches($stopStdout,'(?m)^CERTOPS_ACME_RETENTION_SOURCE_RELEASED\r?$').Count -ne 1) {
+          throw 'Missing unique release receipt'
+        }
+      } catch {
+        throw [InvalidOperationException]::new('Original ACME retention worker cleanup could not be verified', $_.Exception)
       }
     }
   } finally {

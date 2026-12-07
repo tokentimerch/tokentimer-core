@@ -17,69 +17,87 @@ if [[ "$operation" == acme-retention-start || "$operation" == acme-retention-sto
   [[ "$nonce" =~ ^[a-f0-9]{64}$ ]]
 
   stop_acme_worker() {
-    local current existing worker campaign retention launch_label expected_launch="${1:-}" expected_id="${2:-}"
+    local current existing worker campaign retention launch_label inspected=0 matches attempt empty_reads=0 expected_launch="${1:-}" expected_id="${2:-}"
+    [[ "$expected_launch" =~ ^[a-f0-9]{32}$ ]] || return 1
     [[ -z "$expected_id" || "$expected_id" =~ ^[a-f0-9]{64}$ ]] || return 1
-    current="$(docker ps --all --quiet --no-trunc --filter "name=^/?${owned_name}$")" || return 1
-    if [[ -n "$expected_launch" ]]; then
-      if [[ -z "$current" ]]; then
-        [[ "$expected_id" =~ ^[a-f0-9]{64}$ ]] || return 1
-        existing="$(docker ps --all --quiet --no-trunc --filter "id=$expected_id")" || return 1
-        [[ -z "$existing" ]] || return 1
-        return 0
-      fi
-      [[ "$current" =~ ^[a-f0-9]{64}$ ]] || return 1
-      [[ -z "$expected_id" || "$current" == "$expected_id" ]] || return 1
-      worker="$current"
-    else
+    for attempt in 1 2 3 4 5; do
+      current="$(docker ps --all --quiet --no-trunc --filter "name=^/?${owned_name}$")" || return 1
+      matches="$(docker ps --all --quiet --no-trunc --filter "label=org.tokentimer.store-launch=$expected_launch")" || return 1
+      [[ -z "$matches" ]] || break
       [[ "$expected_id" =~ ^[a-f0-9]{64}$ ]] || return 1
       [[ -z "$current" || "$current" == "$expected_id" ]] || return 1
-      worker="$expected_id"
-      existing="$(docker ps --all --quiet --no-trunc --filter "id=$worker")" || return 1
-      if [[ -z "$existing" ]]; then
-        [[ -z "$current" ]] || return 1
-        current="$(docker ps --all --quiet --no-trunc --filter "name=^/?${owned_name}$")" || return 1
-        [[ -z "$current" ]]
-        return
+      existing="$(docker ps --all --quiet --no-trunc --filter "id=$expected_id")" || return 1
+      [[ -z "$existing" || "$existing" == "$expected_id" ]] || return 1
+      if [[ -z "$current" && -z "$existing" ]]; then
+        ((empty_reads+=1))
+        ((empty_reads >= 2)) && return 0
+      else
+        empty_reads=0
       fi
-      [[ "$existing" == "$worker" ]] || return 1
+      sleep 1
+    done
+    [[ "$matches" =~ ^[a-f0-9]{64}$ ]] || return 1
+    worker="$matches"
+    [[ -z "$expected_id" || "$worker" == "$expected_id" ]] || return 1
+    [[ -z "$current" || "$current" == "$worker" ]] || return 1
+    if campaign="$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-campaign"}}' "$worker")"; then
+      [[ "$campaign" == "$manifest" ]] || return 1
+      if retention="$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-acme-retention"}}' "$worker")"; then
+        [[ "$retention" == "$nonce" ]] || return 1
+        if launch_label="$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-launch"}}' "$worker")"; then
+          [[ "$launch_label" == "$expected_launch" ]] || return 1
+          inspected=1
+        fi
+      fi
     fi
-    campaign="$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-campaign"}}' "$worker")" || return 1
-    retention="$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-acme-retention"}}' "$worker")" || return 1
-    [[ "$campaign" == "$manifest" && "$retention" == "$nonce" ]] || return 1
-    if [[ -n "$expected_launch" ]]; then
-      launch_label="$(docker inspect -f '{{index .Config.Labels "org.tokentimer.store-launch"}}' "$worker")" || return 1
-      [[ "$launch_label" == "$expected_launch" ]] || return 1
+    if [[ "$inspected" == 1 ]]; then
+      docker stop --time 8 "$worker" >/dev/null 2>&1 || true
     fi
-    docker stop --time 8 "$worker" >/dev/null 2>&1 || true
+    empty_reads=0
     for attempt in 1 2 3 4 5; do
       existing="$(docker ps --all --quiet --no-trunc --filter "id=$worker")" || return 1
       current="$(docker ps --all --quiet --no-trunc --filter "name=^/?${owned_name}$")" || return 1
+      matches="$(docker ps --all --quiet --no-trunc --filter "label=org.tokentimer.store-launch=$expected_launch")" || return 1
       [[ -z "$current" || "$current" == "$worker" ]] || return 1
-      [[ -z "$existing" && -z "$current" ]] && return 0
-      [[ "$existing" == "$worker" ]] || return 1
+      [[ -z "$matches" || "$matches" == "$worker" ]] || return 1
+      [[ -z "$existing" || "$existing" == "$worker" ]] || return 1
+      if [[ -z "$existing" && -z "$current" && -z "$matches" ]]; then
+        ((empty_reads+=1))
+        ((empty_reads >= 2)) && return 0
+      else
+        empty_reads=0
+      fi
       sleep 1
     done
     return 1
   }
 
   if [[ "$operation" == acme-retention-stop ]]; then
-    [[ "$#" -eq 5 && "$5" == id=* ]]
-    stop_acme_worker "" "${5#*=}"
+    [[ "$#" -eq 6 && "$5" =~ ^[a-f0-9]{32}$ ]]
+    [[ "$6" == unknown || "$6" =~ ^[a-f0-9]{64}$ ]]
+    stop_id="$6"
+    [[ "$stop_id" != unknown ]] || stop_id=''
+    stop_acme_worker "$5" "$stop_id"
     printf '%s\n' CERTOPS_ACME_RETENTION_SOURCE_RELEASED
     exit 0
   fi
 
-  [[ "$#" -eq 10 ]]
-  source_sha="${5#*=}"
-  archive_sha="${6#*=}"
-  api_id="${7#*=}"
-  api_image="${8#*=}"
-  media_source="${9#*=}"
-  admission="${10#*=}"
+  [[ "$#" -eq 11 ]]
+  launch="$5"
+  [[ "$launch" =~ ^[a-f0-9]{32}$ ]]
+  source_sha="$6"
+  archive_sha="$7"
+  api_id="$8"
+  api_image="$9"
+  media_source="${10}"
+  admission="${11}"
   [[ "$source_sha" =~ ^[a-f0-9]{40}$ && "$archive_sha" =~ ^[a-f0-9]{64}$ && "$api_id" =~ ^[a-f0-9]{64}$ &&
      "$api_image" =~ ^sha256:[a-f0-9]{64}$ && "$media_source" =~ ^[a-f0-9]{40}$ &&
      "$admission" =~ ^[A-Za-z0-9+/=]+$ && "${#admission}" -le 131072 ]]
-  [[ -z "$(docker ps --all --quiet --no-trunc --filter "name=^/?${owned_name}$")" ]]
+  existing="$(docker ps --all --quiet --no-trunc --filter "name=^/?${owned_name}$")"
+  [[ -z "$existing" ]]
+  existing="$(docker ps --all --quiet --no-trunc --filter "label=org.tokentimer.store-launch=$launch")"
+  [[ -z "$existing" ]]
   [[ "$(git -C /opt/ttqualification rev-parse HEAD)" == "$media_source" ]]
   [[ "$(docker inspect -f '{{.Id}} {{.Image}} {{.State.Running}}' "$api_id")" == "$api_id $api_image true" ]]
   [[ -d "$role" && ! -L "$role" && "$(realpath -e -- "$role")" == "$role" && "$(stat -c '%a:%u' "$role")" == 700:0 ]]
@@ -88,7 +106,6 @@ if [[ "$operation" == acme-retention-start || "$operation" == acme-retention-sto
   done
   [[ -s /etc/ttqualification/api.pem && -f /etc/ttqualification/api.pem && ! -L /etc/ttqualification/api.pem ]]
   work="$(mktemp -d /var/tmp/tt-store-acme-retention.XXXXXXXX)"
-  launch="${work##*.}"
   mount="$role/evidence/$manifest"
   mount_created=0
   start_invoked=0

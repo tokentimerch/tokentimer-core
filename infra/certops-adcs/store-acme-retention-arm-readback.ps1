@@ -1,10 +1,23 @@
-function Read-AcmeRetentionArmPeer($Response) {
+function Read-AcmeRetentionCommandStdout($Response, [bool]$Linux = $false) {
   $stdout = @($Response.value | Where-Object { $_.code -ceq 'ComponentStatus/StdOut/succeeded' })
-  if ($stdout.Count -ne 1 -or @($Response.value | Where-Object {
-    $_.code -cne 'ComponentStatus/StdOut/succeeded' -and
-    ($_.code -cne 'ComponentStatus/StdErr/succeeded' -or -not [string]::IsNullOrWhiteSpace($_.message))
-  }).Count) { throw 'Original ACME retention peer Run Command did not succeed' }
-  $matches = [regex]::Matches([string]$stdout[0].message,'(?m)^CERTOPS_ACME_RETENTION_PEER=([a-zA-Z0-9+/=]{20,2048})\r?$')
+  if ($stdout.Count -eq 1 -and @($Response.value | Where-Object {
+      $_.code -cne 'ComponentStatus/StdOut/succeeded' -and
+      ($_.code -cne 'ComponentStatus/StdErr/succeeded' -or -not [string]::IsNullOrWhiteSpace($_.message))
+    }).Count -eq 0) { return [string]$stdout[0].message }
+  if ($Linux -and @($Response.value).Count -eq 1 -and $Response.value[0].code -ceq 'ProvisioningState/succeeded') {
+    $message = [string]$Response.value[0].message
+    $envelope = [regex]::Match($message,'(?ms)\AEnable succeeded: \r?\n\[stdout\]\r?\n(?<out>.*?)^\[stderr\]\r?\n(?<err>.*)\z')
+    if ($envelope.Success -and [string]::IsNullOrWhiteSpace($envelope.Groups['err'].Value) -and
+        @([regex]::Matches($message,'(?m)^\[(?:stdout|stderr)\]\r?$')).Count -eq 2) {
+      return $envelope.Groups['out'].Value
+    }
+  }
+  throw 'Original ACME retention Run Command did not succeed'
+}
+
+function Read-AcmeRetentionArmPeer($Response, [bool]$Linux = $false) {
+  $stdout = Read-AcmeRetentionCommandStdout $Response $Linux
+  $matches = [regex]::Matches($stdout,'(?m)^CERTOPS_ACME_RETENTION_PEER=([a-zA-Z0-9+/=]{20,2048})\r?$')
   if ($matches.Count -ne 1) { throw 'Original ACME retention peer ARM readback required' }
   $encoded = $matches[0].Groups[1].Value
   $bytes = [Convert]::FromBase64String($encoded)
@@ -39,7 +52,7 @@ function Invoke-AcmeRetentionArmReadbacks($Binding, [string]$Subscription, [stri
       }
       throw
     }
-    $readbacks[$name] = Read-AcmeRetentionArmPeer $response
+    $readbacks[$name] = Read-AcmeRetentionArmPeer $response ($name -ceq 'control-plane')
   }
   if ((Read-CertOpsStoreMemberVmId -Registration $registration) -cne $ObservedMember -or
       (Read-CertOpsOwnedLabVmId -Machine control-plane -ResourceGroup $group -CandidateSha $registration.workflowCommit `

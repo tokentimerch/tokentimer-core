@@ -29,13 +29,16 @@ function Invoke-CertOpsVmRunCommand([string]$SubscriptionId,[string]$ResourceGro
   $peer = if ($Machine -ceq 'control-plane') { $test.controller } else { $test.member }
   $peer.nonce = if ($test.scenario -ceq 'stale' -and $Machine -ceq 'windows-agent') { '0' * 64 } else { $Parameters[1].Substring(6) }
   $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($peer | ConvertTo-Json -Depth 4 -Compress)))
+  if ($test.scenario -ceq 'pass-linux' -and $Machine -ceq 'control-plane') {
+    return [pscustomobject]@{value=@([pscustomobject]@{code='ProvisioningState/succeeded'; message="Enable succeeded: `n[stdout]`nCERTOPS_ACME_RETENTION_PEER=$encoded`n[stderr]`n"})}
+  }
   return [pscustomobject]@{value=@([pscustomobject]@{code='ComponentStatus/StdOut/succeeded'; message="CERTOPS_ACME_RETENTION_PEER=$encoded"})}
 }
 
 function Run-ReadFixture {
   Invoke-AcmeRetentionArmReadbacks $test.binding $test.subscriptionId $test.member.vmId {}
 }
-if ($test.scenario -ceq 'pass') {
+if ($test.scenario -cin @('pass','pass-linux')) {
   $receipt = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((Run-ReadFixture))) | ConvertFrom-Json -AsHashtable
   if ($receipt.nonce -cnotmatch '^[a-f0-9]{64}$' -or $receipt.controller.nonce -cne $receipt.nonce -or
       $receipt.member.nonce -cne $receipt.nonce) { throw 'Exact nonce was lost between ARM and membership readbacks' }

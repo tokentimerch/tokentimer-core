@@ -899,7 +899,7 @@ test("ACME retention reads both stock ARM peers on one challenge and stops on a 
   const controller = { ...common, resourceId: prefix + "/control-plane", vmId: request.retention.controllerVmId,
     origin: "https://10.64.0.6:3444", serverLeafSha256: "1".repeat(64), signerSpkiSha256: hash(signer), signerPublicKey };
   const member = { ...common, resourceId: f.memberResourceId, vmId: f.prepared.memberVmId, relayLeafSha256: "3".repeat(64) };
-  for (const scenario of ["pass", "stale", "denied"]) {
+  for (const scenario of ["pass", "pass-linux", "stale", "denied"]) {
     const result = execFileSync("pwsh", ["-NoLogo", "-NoProfile", "-NonInteractive", "-File",
       path.join(__dirname, "certops-acme-retention-arm-readback.test.ps1")], {
       input: JSON.stringify({ binding, member, controller, subscriptionId: f.subscriptionId, scenario }), encoding: "utf8", timeout: 15000 });

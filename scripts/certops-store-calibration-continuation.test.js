@@ -553,7 +553,7 @@ test("failed ACME controller startup preserves source unless its exact worker st
 owned_name=tt-store-calibration-issuance
 manifest=${"a".repeat(64)}
 nonce=${"d".repeat(64)}
-launch=Abcd1234
+launch=${"e".repeat(32)}
 work=/var/tmp/tt-store-acme-retention.Abcd1234
 mount=/unused
 id=''
@@ -566,7 +566,11 @@ docker() {
       if [[ "$*" == *"filter name="* ]]; then
         if [[ "$SCENARIO" != uncertain && "$SCENARIO" != renamed && ! -e stopped ]]; then printf '%s\\n' ${"b".repeat(64)}; fi
         if [[ "$SCENARIO" == replacement && -e stopped ]]; then printf '%s\\n' ${"c".repeat(64)}; fi
-      elif [[ "$SCENARIO" == renamed || ( "$SCENARIO" == normal-stop && ! -e stopped ) ]]; then printf '%s\\n' ${"b".repeat(64)}; fi
+      elif [[ "$*" == *"filter label="* ]]; then
+        if [[ "$SCENARIO" != uncertain && ! -e stopped ]]; then printf '%s\\n' ${"b".repeat(64)}; fi
+      elif [[ "$SCENARIO" == renamed || "$SCENARIO" == stop-failed || ( "$SCENARIO" == normal-stop && ! -e stopped ) ]]; then
+        if [[ ! -e stopped ]]; then printf '%s\\n' ${"b".repeat(64)}; fi
+      fi
       ;;
     inspect)
       if [[ "$3" == *store-campaign* ]]; then printf '%s\\n' "$manifest"
@@ -583,7 +587,7 @@ rm() { printf '%s\\n' removed-work; }
 rmdir() { printf '%s\\n' removed-mount; }
 ${stop}
 ${cleanup}
-if [[ "$SCENARIO" == normal-stop ]]; then stop_acme_worker "" ${"b".repeat(64)}; exit 0; fi
+if [[ "$SCENARIO" == normal-stop ]]; then stop_acme_worker "$launch" ${"b".repeat(64)}; exit 0; fi
 if [[ "$SCENARIO" == renamed ]]; then id=${"b".repeat(64)}; fi
 trap finish_acme_worker EXIT
 exit 1
@@ -593,9 +597,9 @@ exit 1
       const result = spawnSync(platformBash(), ["-s"], { cwd: dir, input: script, encoding: "utf8", timeout: 10000,
         env: { ...process.env, SCENARIO: scenario } });
       assert.equal(result.status, 1, result.stderr);
-      assert.equal(result.stdout.includes("removed-work"), scenario === "owned", scenario);
-      assert.equal(result.stdout.includes("removed-mount"), scenario === "owned", scenario);
-      assert.equal(result.stderr.includes("CLEANUP_UNVERIFIED"), scenario !== "owned", scenario);
+      assert.equal(result.stdout.includes("removed-work"), scenario === "owned" || scenario === "renamed", scenario);
+      assert.equal(result.stdout.includes("removed-mount"), scenario === "owned" || scenario === "renamed", scenario);
+      assert.equal(result.stderr.includes("CLEANUP_UNVERIFIED"), scenario !== "owned" && scenario !== "renamed", scenario);
       fs.rmSync(path.join(dir, "stopped"), { force: true });
     }
     const normal = spawnSync(platformBash(), ["-s"], { cwd: dir, input: script, encoding: "utf8", timeout: 10000,

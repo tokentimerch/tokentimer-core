@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "$#" -eq 2 && "$1" == binding=* && "$2" == nonce=* ]]
-python3 - "${1#*=}" "${2#*=}" <<'PY'
+[[ "$#" -eq 2 ]]
+python3 - "$1" "$2" <<'PY'
 import base64
 import hashlib
 import json
