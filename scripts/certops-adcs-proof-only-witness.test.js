@@ -98,11 +98,16 @@ function setup(mode, { platform = "win32", readHttpSysBindings } = {}) {
     collectorSha256: binding.collectorSha256, expiresUnixMs },
   async check() { events.push("scm-check"); },
   async drain() { events.push("stop"); return { bytes, evidenceSha256: hash(bytes) }; } };
+  const authenticated = mode === "range-authenticated" || mode === "range-forged";
+  const sourceKeys = authenticated ? Object.fromEntries(["ca", "cng", "etw", "security"].map(name =>
+    [name, generateKeyPairSync("ed25519")])) : null;
   if (mode !== "opaque-source") original.replayRanges = {
     custodyPublicKey: pem(keys[mode === "wrong-range-custody" ? "native" : "observation"]),
+    ...(sourceKeys && { sourcePublicKeys: Object.fromEntries(Object.entries(sourceKeys).map(([name, key]) => [name, pem(key)])) }),
     async arm() { events.push("range-arm"); },
-    async close(_request, signal) {
+    async close(request, signal) {
       events.push("range-close");
+      if (authenticated) return signedOperationRanges(request, sourceKeys, mode === "range-forged");
       if (mode === "cancel-completion") {
         try { await delay(5000, undefined, { signal }); }
         finally { events.push("source-settled"); }
@@ -155,6 +160,74 @@ function setup(mode, { platform = "win32", readHttpSysBindings } = {}) {
   }
   return { arm, completionInput, dispatch, cut, records, events, nativePublicKey, drainage, scope: role.scope };
 }
+
+function signedOperationRanges(challenges, sourceKeys, forged) {
+  const { scope, armed, replay } = challenges;
+  const observationSha256 = hash(json(armed));
+  const replaySha256 = hash(json(replay));
+  const cuts = [
+    { sequence: 1, challenge: "00" + "1".repeat(62), operation: "health" },
+    { sequence: 2, challenge: "02" + "3".repeat(62), operation: "native" },
+  ];
+  const effects = {
+    caRetrievals: { disposition: "absent", count: 0 },
+    keyCreations: { disposition: "absent", count: 0 },
+    certificateAccepts: { disposition: "absent", count: 0 },
+    storeMutations: { disposition: "absent", count: 0 },
+    bindingMutations: { disposition: "absent", count: 0 },
+  };
+  return Object.fromEntries(["ca", "cng", "etw", "security"].map(source => {
+    const checkpoints = cuts.map(cut => {
+      const retainedSha256 = hash(json({ source, sequence: cut.sequence }));
+      return {
+        sequence: cut.sequence, challenge: cut.challenge, retainedSha256, receiptId: hash(json({ source, cut: cut.sequence })),
+        native: { source, sequence: cut.sequence },
+        cutReview: envelope({ schema: "certops-adcs-store-source-cut-v1", source, sequence: cut.sequence,
+          challenge: cut.challenge, host: armed.host, lostRecords: 0 }, sourceKeys[source]),
+        ...(source === "ca" && { originalCutBase64: "e30", custodyReview: { present: true } }),
+      };
+    });
+    const operationBinding = envelope({
+      schema: "certops-adcs-proof-only-operation-binding-v1", source,
+      armedAt: armed.armedAt, completedAt: replay.completedAt, observationSha256, replaySha256, effects,
+      operations: checkpoints.map((cut, index) => ({
+        sequence: cut.sequence, challenge: cut.challenge, retainedSha256: cut.retainedSha256,
+        operation: cuts[index].operation, observedAt: armed.armedAt,
+      })),
+    }, sourceKeys[source]);
+    if (forged && source === "ca") operationBinding.signatureBase64 = envelope({ forged: true }, sourceKeys.cng).signatureBase64;
+    return [source, {
+      schema: "certops-adcs-proof-only-native-range-v2", source, scope, binding: { captured: true },
+      host: armed.host, observationSha256, replaySha256, replayCoverage: "proven", coverage: { kind: "test" },
+      operationBinding, checkpoints,
+    }];
+  }));
+}
+
+test("signs authenticated coverage when source bindings match the replay window", async () => {
+  const f = setup("range-authenticated");
+  const armed = await f.arm();
+  const reply = await f.dispatch("/complete", await f.completionInput(armed));
+  const partial = readSignedReview({ ...reply.incomplete, publicKey: f.nativePublicKey });
+  assert.equal(partial.code, "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED");
+  assert.equal(partial.hostAdmission.operationCoverage, "authenticated");
+  assert.equal(partial.hostAdmission.kind, "source-signed-operation-window");
+  assert.deepEqual(partial.hostAdmission.effects.caRetrievals, { disposition: "absent", count: 0 });
+  assert.deepEqual(partial.hostAdmission.effects.keyCreations, { disposition: "absent", count: 0 });
+  assert.deepEqual(partial.hostAdmission.effects.certificateAccepts, { disposition: "absent", count: 0 });
+  assert.deepEqual(partial.hostAdmission.effects.storeMutations, { disposition: "absent", count: 0 });
+  assert.deepEqual(partial.hostAdmission.effects.bindingMutations, { disposition: "absent", count: 0 });
+  assert.deepEqual(Object.keys(partial.sourcePublicKeys).sort(), ["ca", "cng", "etw", "security"]);
+  assert.equal(partial.hostAdmission.requests.health, 1);
+  assert.equal(partial.hostAdmission.requests.native, 1);
+  assert.equal(partial.hostAdmission.requests["ca-retrieve"], 0);
+});
+
+test("refuses a forged source operation binding instead of an authenticated coverage code", async () => {
+  const f = setup("range-forged");
+  const armed = await f.arm();
+  await assert.rejects(f.dispatch("/complete", await f.completionInput(armed)), /Untrusted Store review receipt/);
+});
 
 test("gates drainage on the bound fence even when qualification is incomplete", async () => {
   const f = setup();

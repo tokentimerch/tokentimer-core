@@ -5,8 +5,10 @@ const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const test = require("node:test");
 const { setTimeout: delay } = require("node:timers/promises");
 const { createStoreCollectorCheckpointRelay } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
+const { openProofOnlyRunnerPorts } = require("../infra/certops-adcs/store-proof-only-runner-ports.cjs");
 const { openProofOnlyReplayRanges, PROOF_ONLY_RANGE_SOURCES: sources, summarizeProofOnlyHostRequests,
-  proofOnlyCoverageCode, verifyProofOnlyCaRange, verifyProofOnlyRangeMetadata } =
+  proofOnlyCoverageCode, verifyProofOnlyCaRange, verifyProofOnlyRangeMetadata,
+  PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED, PROOF_ONLY_HOST_OPERATIONS } =
   require("../infra/certops-adcs/store-proof-only-replay-ranges.cjs");
 
 const json = value => Buffer.from(JSON.stringify(value));
@@ -18,13 +20,28 @@ function signed(value, key) {
   return { receiptBase64: bytes.toString("base64"), signatureBase64: sign(null, bytes, key.privateKey).toString("base64") };
 }
 
-function setup({ changedCursor, badReadback, caEvent, caEventAt = caEvent ? 2 : 0, invalidCaEvent } = {}) {
+function operationEffects(operations, bindingMutations = { disposition: "absent", count: 0 }) {
+  const statement = names => {
+    const count = operations.filter(item => names.includes(item.operation)).length;
+    return { disposition: count === 0 ? "absent" : "observed", count };
+  };
+  return {
+    caRetrievals: statement(["ca-retrieve"]),
+    keyCreations: statement(["cng-create"]),
+    certificateAccepts: statement(["store-accept"]),
+    storeMutations: statement(["store-cleanup", "store-receipt"]),
+    bindingMutations,
+  };
+}
+
+function setup({ changedCursor, badReadback, caEvent, caEventAt = caEvent ? 2 : 0, invalidCaEvent, attest, fault } = {}) {
   const signal = AbortSignal.timeout(5000);
   const binding = { archiveSha256: hex(1), collectorSha256: hex(2), preparationSha256: hex(3),
     observationRunId: hex(4, 32), captureId: hex(5, 32), expiresUnixMs: Date.now() + 10000 };
   const host = { pid: 1, createdFileTime: hex(2, 16) };
   const custodyKey = generateKeyPairSync("ed25519");
   const reviewerKey = generateKeyPairSync("ed25519");
+  const forgedKey = generateKeyPairSync("ed25519");
   const retained = new Map();
   const readers = Object.fromEntries(sources.map((source, index) => {
     const key = generateKeyPairSync("ed25519");
@@ -49,7 +66,27 @@ function setup({ changedCursor, badReadback, caEvent, caEventAt = caEvent ? 2 : 
         });
         const review = signed({ schema: "certops-adcs-store-source-cut-v1", ...request, evidenceSha256: hash(bytes), lostRecords: 0 }, key);
         return { bytes, review };
-      } }];
+      },
+      ...(attest && (fault !== "partial" || source === "ca" || source === "cng") && {
+        async attestOperationWindow(draft) {
+          const operations = draft.checkpoints.map(cut => ({
+            sequence: cut.sequence, challenge: cut.challenge, retainedSha256: cut.retainedSha256,
+            operation: fault === "prefix" ? "health" : PROOF_ONLY_HOST_OPERATIONS[Number.parseInt(cut.challenge.slice(0, 2), 16)],
+            observedAt: fault === "outside" ? new Date(Date.parse(draft.armedAt) - 1000).toISOString() : draft.armedAt,
+          }));
+          const effects = operationEffects(operations, fault === "binding-observed"
+            ? { disposition: "observed", count: 1 } : { disposition: "absent", count: 0 });
+          if (fault === "effect") effects.caRetrievals = { disposition: "absent", count: 0 };
+          if (fault === "omit-effect") delete effects.bindingMutations;
+          return signed({
+            schema: "certops-adcs-proof-only-operation-binding-v1", source,
+            armedAt: draft.armedAt,
+            completedAt: fault === "window" ? new Date(Date.parse(draft.completedAt) + 3600000).toISOString() : draft.completedAt,
+            observationSha256: draft.observationSha256, replaySha256: draft.replaySha256, operations, effects,
+          }, fault === "signature" && source === "ca" ? forgedKey : key);
+        },
+      }),
+    }];
   }));
   const ranges = openProofOnlyReplayRanges({ signal, binding, readers,
     reviewerPublicKey: pem(reviewerKey), signCheckpoint: bytes => sign(null, bytes, reviewerKey.privateKey),
@@ -79,8 +116,8 @@ function setup({ changedCursor, badReadback, caEvent, caEventAt = caEvent ? 2 : 
     return { scope: { captureId: binding.captureId }, armed: { host, armedAt: new Date().toISOString() },
       replay: { completedAt: new Date().toISOString() } };
   }
-  return { ranges, retained, heartbeat, arm, host, signal,
-    caPublicKey: readers.ca.key, custodyPublicKey: pem(custodyKey) };
+  return { ranges, retained, heartbeat, arm, host, signal, binding,
+    caPublicKey: readers.ca.key, custodyPublicKey: pem(custodyKey), custodyKey };
 }
 
 for (const caEvent of [false, true]) test(`reopens four source chains without inferring operation absence (CA event: ${caEvent})`, async () => {
@@ -247,6 +284,197 @@ test("cannot arm from a custody reply signed by the wrong authority", async () =
   await assert.rejects(heartbeat(1), /Untrusted Store review receipt/);
   attempt.abort();
   await opening;
+});
+
+async function captureAuthenticated(fault) {
+  const opened = setup({ attest: true, ...(fault && { fault }) });
+  const request = await opened.arm();
+  request.replay.completedAt = new Date(Date.parse(request.armed.armedAt) + 5).toISOString();
+  await opened.heartbeat(2, 5);
+  await opened.heartbeat(3, 3);
+  await delay(20);
+  const closing = opened.ranges.close(request, opened.signal);
+  await delay(5);
+  await opened.heartbeat(4);
+  return { ...opened, request, measured: await closing };
+}
+
+test("authenticates coverage only when every source signs each operation into the replay window", async () => {
+  const { ranges, request, measured, caPublicKey, custodyPublicKey } = await captureAuthenticated();
+  assert.equal(measured.ca.replayCoverage, "proven");
+  const options = { sourceKeys: ranges.sourcePublicKeys, armed: request.armed, replay: request.replay };
+  const summary = summarizeProofOnlyHostRequests(measured, options);
+  assert.deepEqual(summary, {
+    kind: "source-signed-operation-window",
+    requests: { health: 2, claim: 0, native: 0, "cng-create": 1, "ca-submit": 0, "ca-retrieve": 1,
+      "store-accept": 0, "store-cleanup": 0, "store-receipt": 0 },
+    operationCoverage: "authenticated",
+    effects: {
+      caRetrievals: { disposition: "observed", count: 1 },
+      keyCreations: { disposition: "observed", count: 1 },
+      certificateAccepts: { disposition: "absent", count: 0 },
+      storeMutations: { disposition: "absent", count: 0 },
+      bindingMutations: { disposition: "absent", count: 0 },
+    },
+  });
+  assert.equal(proofOnlyCoverageCode(measured, summary, options), PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED);
+  assert.deepEqual(verifyProofOnlyCaRange(measured.ca, { caPublicKey, custodyPublicKey }), measured.ca.coverage);
+  const observed = await captureAuthenticated("binding-observed");
+  const observedOptions = { sourceKeys: observed.ranges.sourcePublicKeys, armed: observed.request.armed, replay: observed.request.replay };
+  const observedSummary = summarizeProofOnlyHostRequests(observed.measured, observedOptions);
+  assert.deepEqual(observedSummary.effects.bindingMutations, { disposition: "observed", count: 1 });
+  assert.equal(proofOnlyCoverageCode(observed.measured, observedSummary, observedOptions), PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED);
+
+  const unsigned = structuredClone(measured);
+  for (const source of sources) {
+    delete unsigned[source].operationBinding;
+    unsigned[source].replayCoverage = "unproven";
+    for (const cut of unsigned[source].checkpoints) delete cut.cutReview;
+  }
+  unsigned.ca.coverage = { ...unsigned.ca.coverage, requestEvents: 0, retrievalActivity: "not-captured",
+    requestActivity: "not-observed-in-retained-cuts" };
+  unsigned.cng.coverage = { ...unsigned.cng.coverage, keyCreations: 0 };
+  const prefixSummary = summarizeProofOnlyHostRequests(unsigned);
+  assert.equal(prefixSummary.operationCoverage, "incomplete");
+  assert.equal(prefixSummary.kind, "source-cut-challenge-operations");
+  assert.equal(prefixSummary.requests["ca-retrieve"], 1);
+  assert.equal(proofOnlyCoverageCode(unsigned, prefixSummary), "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE");
+  const shifted = { ...options, replay: { ...request.replay, completedAt: new Date(Date.parse(request.replay.completedAt) + 1000).toISOString() } };
+  assert.throws(() => proofOnlyCoverageCode(measured, summary, shifted), /not authenticated to the replay window/);
+  const forged = structuredClone(measured);
+  forged.ca.operationBinding.signatureBase64 = measured.cng.operationBinding.signatureBase64;
+  assert.throws(() => proofOnlyCoverageCode(forged, summary, options), /Untrusted Store review receipt/);
+});
+
+for (const [fault, message] of [
+  ["signature", /Untrusted Store review receipt/],
+  ["window", /not authenticated to the replay window/],
+  ["outside", /outside the replay window/],
+  ["effect", /contradicts the signed operations/],
+  ["prefix", /Challenge prefix is not operation authentication/],
+  ["partial", /operation binding is missing for a source/],
+  ["omit-effect", /forbidden effect is not authenticated/],
+]) {
+  test(`refuses a proof-only operation binding that is ${fault}`, async () => {
+    const opened = setup({ attest: true, fault });
+    const request = await opened.arm();
+    request.replay.completedAt = new Date(Date.parse(request.armed.armedAt) + 5).toISOString();
+    await opened.heartbeat(2, 5);
+    await delay(20);
+    const closing = assert.rejects(opened.ranges.close(request, opened.signal), message);
+    await delay(5);
+    await opened.heartbeat(3);
+    await closing;
+  });
+}
+
+test("the runner accepts a source-signed window and still refuses a forged one", async () => {
+  async function run(tamper) {
+    const opened = setup({ attest: true });
+    const opening = opened.ranges.arm(opened.host, opened.signal);
+    await opened.heartbeat(1);
+    await opening;
+    const native = generateKeyPairSync("ed25519");
+    const approval = generateKeyPairSync("ed25519");
+    const drainage = generateKeyPairSync("ed25519");
+    const approvalBytes = Buffer.from("approved proof-only window");
+    const scope = {
+      approvalSha256: hash(approvalBytes),
+      preparationSha256: opened.binding.preparationSha256,
+      candidateArchiveSha256: opened.binding.archiveSha256,
+      observationRunId: opened.binding.observationRunId,
+      captureId: opened.binding.captureId,
+    };
+    const records = new Map();
+    const storeId = hash(opened.custodyKey.publicKey.export({ type: "spki", format: "der" }));
+    function retain(body) {
+      const bytes = Buffer.from(body);
+      const contentSha256 = hash(bytes);
+      const receiptId = hash(json({ storeId, contentSha256 }));
+      records.set(receiptId, bytes);
+      return { receiptId, contentSha256 };
+    }
+    const httpRead = { ok: true, platform: "win32", bindings: [{ ipPort: "127.0.0.1:443", keyedBy: "ipport",
+      thumbprint: "ab".repeat(20), storeName: "My", settings: { sslFlags: 1 } }] };
+    const armedLink = { ...retain(json({ phase: "armed", read: httpRead })), campaign: scope };
+    const completeLink = { ...retain(json({ phase: "complete", read: httpRead })), campaign: scope };
+    const armedAt = new Date().toISOString();
+    const armed = { host: opened.host, armedAt, binding: { collectorSha256: opened.binding.collectorSha256 },
+      httpSysBindings: armedLink };
+    const jobId = "dddddddd-dddd-dddd-dddd-dddddddddddd";
+    const replay = { jobId, completedAt: new Date(Date.parse(armedAt) + 5).toISOString() };
+    await opened.heartbeat(2, 5);
+    await delay(20);
+    const closing = opened.ranges.close({ scope, armed, replay }, opened.signal);
+    await delay(5);
+    await opened.heartbeat(3);
+    const measured = await closing;
+    if (tamper) measured.ca.operationBinding.signatureBase64 = measured.cng.operationBinding.signatureBase64;
+    const rangeReceiptIds = {};
+    const rangeSha256 = {};
+    for (const source of sources) {
+      const retained = retain(json(measured[source]));
+      rangeReceiptIds[source] = retained.receiptId;
+      rangeSha256[source] = retained.contentSha256;
+    }
+    const armedReceipt = retain(json(signed(armed, native)));
+    const options = { sourceKeys: opened.ranges.sourcePublicKeys, armed, replay };
+    const hostAdmission = tamper ? { kind: "source-signed-operation-window", operationCoverage: "authenticated",
+      requests: {}, effects: {} } : summarizeProofOnlyHostRequests(measured, options);
+    const code = tamper ? PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED : proofOnlyCoverageCode(measured, hostAdmission, options);
+    const packet = {
+      incomplete: signed({
+        schema: "certops-adcs-proof-only-native-coverage-v2", scope,
+        observationSha256: hash(json(armed)), replaySha256: hash(json(replay)),
+        rangeReceiptIds, rangeSha256, code, hostAdmission,
+        httpSysBindings: { armed: armedLink, complete: completeLink },
+        sourcePublicKeys: opened.ranges.sourcePublicKeys,
+      }, native),
+      completed: signed({
+        schema: "certops-adcs-proof-only-observation-v1", phase: "complete",
+        httpSysBindings: { armed: armedLink, complete: completeLink },
+      }, native),
+    };
+    const workspaceId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    const memberVmId = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+    const ports = openProofOnlyRunnerPorts({
+      roleDirectory: "proof-only-role", lifetime: opened.signal, observationCustodyPublicKey: opened.custodyPublicKey,
+      ingress: {
+        nativePublicKey: pem(native), approvalPublicKey: pem(approval),
+        approval: { receiptBase64: approvalBytes.toString("base64") },
+        prepared: { preparationDigest: scope.preparationSha256, memberVmId, expiresAt: new Date(opened.binding.expiresUnixMs).toISOString() },
+        replay: { candidateArchiveSha256: scope.candidateArchiveSha256, workspaceId },
+        claimFence: { observationCustodySpkiSha256: storeId },
+      },
+      drainage: { publicKey: pem(drainage), trace: { observationRunId: scope.observationRunId }, captureId: scope.captureId },
+      caExport: {
+        publicKey: opened.caPublicKey, binding: opened.binding, auditBinding: { lifetimeId: "f".repeat(32) },
+        campaign: { manifestSha256: hex(1), caCertificateSha256: hex(2), caVmId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+          subject: "certops-adcs-0123456789abcdef-store.example.test", notBeforeUnixMs: opened.binding.expiresUnixMs - 60000,
+          expiresUnixMs: opened.binding.expiresUnixMs },
+      },
+      async roleRequest({ socketPath, path, input }) {
+        if (socketPath.endsWith("/witness.sock") || socketPath.endsWith("\\witness.sock")) {
+          if (path === "/arm") return { armedReceiptId: armedReceipt.receiptId };
+          return packet;
+        }
+        const body = records.get(input.receiptId);
+        const signature = sign(null, json({ receiptId: input.receiptId, storeId, nonce: input.nonce,
+          contentSha256: hash(body) }), opened.custodyKey.privateKey);
+        return { bytes: body.toString("base64"), signature: signature.toString("base64") };
+      },
+    });
+    return ports.withOriginalObserver({
+      candidateArchiveSha256: scope.candidateArchiveSha256, workspaceId, memberVmId, challenge: "a".repeat(32),
+    }, ({ waitForCompleteReceipt }) => waitForCompleteReceipt(jobId, replay), opened.signal);
+  }
+  const accepted = await run(false);
+  assert.equal(accepted.code, PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED);
+  assert.equal(accepted.hostAdmission.operationCoverage, "authenticated");
+  assert.equal(accepted.hostAdmission.requests["ca-retrieve"], 1);
+  assert.deepEqual(accepted.hostAdmission.effects.bindingMutations, { disposition: "absent", count: 0 });
+  assert.deepEqual(accepted.hostAdmission.effects.caRetrievals, { disposition: "observed", count: 1 });
+  await assert.rejects(run(true), /Untrusted Store review receipt/);
 });
 
 test("does not close from an opening cut and a pre-completion heartbeat", async () => {

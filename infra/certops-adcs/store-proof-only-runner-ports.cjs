@@ -8,7 +8,7 @@ const { normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { openStoreCaProductExportCapture } = require("./store-controlled-ca-recovery-port.cjs");
 const { proofOnlyFenceSha256 } = require("./store-proof-only-admission-fence.cjs");
 const { PROOF_ONLY_RANGE_SOURCES, summarizeProofOnlyHostRequests, proofOnlyCoverageCode, verifyProofOnlyCaRange,
-  verifyProofOnlyRangeMetadata } =
+  verifyProofOnlyRangeMetadata, PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED } =
   require("./store-proof-only-replay-ranges.cjs");
 const { verifyRetainedNativeBytes } = require("../../tests/e2e/helpers/certops-adcs-store-ca-exports");
 
@@ -137,7 +137,8 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
     assert.deepEqual(Object.keys(packet).sort(), packet.completed ? ["completed", "incomplete"] : ["incomplete"]);
     const partial = readSignedReview({ ...packet.incomplete, publicKey: ingress.nativePublicKey });
     const { code, observationSha256, rangeReceiptIds, rangeSha256, hostAdmission, httpSysBindings } = partial;
-    assert.ok(["CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE",
+    const positive = code === PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED;
+    assert.ok(positive || ["CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE",
       "CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE"].includes(code));
     const sources = code === "CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE" ? [] : PROOF_ONLY_RANGE_SOURCES;
     fields(rangeReceiptIds, sources);
@@ -162,9 +163,15 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
     const armedReadback = await reopen(armedReceiptId, 8192);
     const armed = readSignedReview({ ...parse(armedReadback.bytes), publicKey: ingress.nativePublicKey });
     assert.equal(sha(JSON.stringify(armed)), observationSha256);
+    if (positive) {
+      fields(partial.sourcePublicKeys, PROOF_ONLY_RANGE_SOURCES);
+      assert.ok(readReviewKey(partial.sourcePublicKeys.ca).equals(caKey),
+        "Proof-only CA operation binding is not signed by the approved CA reader");
+    }
     assert.deepEqual(partial, { schema: "certops-adcs-proof-only-native-coverage-v2", scope, observationSha256,
       replaySha256: sha(JSON.stringify(replay)), rangeReceiptIds, rangeSha256, code, hostAdmission,
-      httpSysBindings: { armed: armed.httpSysBindings, complete: httpSysBindings.complete } });
+      httpSysBindings: { armed: armed.httpSysBindings, complete: httpSysBindings.complete },
+      ...(positive && { sourcePublicKeys: partial.sourcePublicKeys }) });
     const httpSysReadbacks = { storeId, publicKey: observationKey };
     for (const phase of ["armed", "complete"]) {
       const link = phase === "armed" ? armed.httpSysBindings : httpSysBindings.complete;
@@ -191,15 +198,31 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
       }));
       return [source, range];
     })));
-    if (!sources.length) assert.equal(hostAdmission, null);
-    else {
+    const coverageOptions = positive ? { sourceKeys: partial.sourcePublicKeys, armed, replay } : undefined;
+    if (!sources.length) {
+      assert.equal(positive, false, "Authenticated coverage requires the retained source ranges");
+      assert.equal(hostAdmission, null);
+    } else {
       verifyProofOnlyCaRange(ranges.ca, { caPublicKey: caExport.publicKey, custodyPublicKey: observationCustodyPublicKey });
-      const observed = summarizeProofOnlyHostRequests(ranges);
+      const observed = summarizeProofOnlyHostRequests(ranges, coverageOptions);
       assert.deepEqual(hostAdmission, observed, "Retained host admission coverage differs from the signed summary");
-      assert.equal(code, proofOnlyCoverageCode(ranges, observed));
+      assert.equal(code, proofOnlyCoverageCode(ranges, observed, coverageOptions));
     }
-    // The range code stays incomplete. Keep both signed envelopes reachable.
-    // The coverage code is not a qualified range capture.
+    if (positive) {
+      let completed;
+      if (packet.completed) {
+        const observed = readSignedReview({ ...packet.completed, publicKey: ingress.nativePublicKey });
+        assert.equal(observed.schema, "certops-adcs-proof-only-observation-v1");
+        assert.equal(observed.phase, "complete");
+        assert.deepEqual(observed.httpSysBindings, {
+          armed: armed.httpSysBindings, complete: httpSysBindings.complete,
+        });
+        completed = packet.completed;
+      }
+      // HTTP.sys snapshots stay attached for the caller. They are not the coverage proof.
+      return { code, coverage: packet.incomplete, completed, hostAdmission, rangeReceiptIds, httpSysReadbacks };
+    }
+    // An incomplete range code stays a refusal. Keep both signed envelopes reachable.
     const failure = new ProofOnlyCoverageError(code, rangeReceiptIds, hostAdmission);
     failure.coverage = packet.incomplete;
     failure.httpSysReadbacks = httpSysReadbacks;

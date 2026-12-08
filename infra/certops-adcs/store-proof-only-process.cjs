@@ -88,7 +88,8 @@ async function stageOriginalProofOnlyProcess({ runtime, installedApp, expectedSe
     let terminal;
     const original = Object.freeze({
       binding, trace, host, worker, signal: live, workspaceId: admission.workspaceId, databaseSha256: admission.databaseSha256,
-      replayRanges: Object.freeze({ arm: ranges.arm, close: ranges.close, custodyPublicKey: ranges.custodyPublicKey }),
+      replayRanges: Object.freeze({ arm: ranges.arm, close: ranges.close, custodyPublicKey: ranges.custodyPublicKey,
+        sourcePublicKeys: ranges.sourcePublicKeys }),
       check: signal => checkService(AbortSignal.any([signal, live]), host),
       async inspect({ enrollmentId, fingerprintSha256, csrSpkiSha256 }, signal) {
         const active = AbortSignal.any([signal, live]);
