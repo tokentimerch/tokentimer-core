@@ -593,6 +593,15 @@ test("the real qualification entry point remains closed", async () => {
   await assert.rejects(qualifyCrashRecovery(), /not qualified/);
 });
 
+test("a LocalSystem string, drained flag, or caller-built snapshot is not a live read", async () => {
+  await assert.rejects(qualifyCrashRecovery({ nativeIdentity: "LocalSystem" }), /not qualified/);
+  await assert.rejects(qualifyCrashRecovery({ nativeProcessDrained: true }), /not qualified/);
+  await assert.rejects(qualifyCrashRecovery({
+    nativeIdentity: "LocalSystem", nativeProcessDrained: true,
+    scm: { state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null },
+  }), /not qualified/);
+});
+
 test("observation loss interrupts and drains the in-flight action", async () => {
   for (const failDrain of [false, true]) {
     const controller = new AbortController();

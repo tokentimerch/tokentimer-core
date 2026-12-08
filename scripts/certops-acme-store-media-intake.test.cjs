@@ -1,8 +1,8 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
-const { createHash, createPublicKey, generateKeyPairSync, sign } = require("node:crypto");
+const { execFileSync, spawn } = require("node:child_process");
+const { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, X509Certificate } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -30,7 +30,7 @@ const { preflightProtectedAcmeMember, verifyProtectedAcmeMemberRoles } =
   require("../infra/certops-adcs/store-acme-protected-member-preflight.cjs");
 const { createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention } = require("../infra/certops-adcs/store-calibration-retention.cjs");
 const { OWNED } = require("./windows-signing-targets.cjs");
-const { qualifyCrashRecovery } = require("../tests/e2e/helpers/certops-acme-store-native-qualification");
+const { qualifyCrashRecovery, verifyCrashRecovery, createRunDnsName } = require("../tests/e2e/helpers/certops-acme-store-native-qualification");
 
 const hash = (data) => createHash("sha256").update(data).digest("hex");
 const now = Date.parse("2030-01-01T00:00:00Z");
@@ -1213,4 +1213,355 @@ test("ACME continuation refuses replay, alternate authority, changed AGE or runt
     [{ expiredMedia: true }, /expired/],
     [{ signal: controller.signal }, /original readback lost/],
   ]) await assert.rejects(f.act(change), message);
+});
+
+test("crash recovery qualifies only from live reads taken before either observer stops", { timeout: 180000 }, async t => {
+  if (process.platform !== "win32" || process.arch !== "x64") return;
+  const staged = stagedFixture(t);
+  const stagedProof = staged.verify();
+  const { raw, opts } = staged.stagedInput();
+  const packageSha256 = stagedProof.packageSha256;
+  const request = JSON.parse(continuationFixture().requestBytes.toString());
+  const archiveName = Object.keys(request.entries).find(name => name.endsWith(".tgz"));
+  assert.ok(archiveName);
+  request.entries[archiveName] = packageSha256;
+  const requestBytes = Buffer.from(JSON.stringify(request));
+  const aligned = continuationFixture();
+  aligned.requestBytes = requestBytes;
+  aligned.requestSha256 = hash(requestBytes);
+  aligned.approval = { ...aligned.approval, manifestSha256: aligned.requestSha256 };
+  t.mock.method(Date, "now", () => now);
+  const admission = retentionAdmissionFixture(aligned);
+  const { binding } = verifyAcmeRetentionAdmission(admission);
+  assert.equal(binding.archiveSha256, packageSha256);
+  const previousHost = process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST;
+  process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST = "1";
+  t.after(() => {
+    if (previousHost === undefined) delete process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST;
+    else process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST = previousHost;
+  });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "acme-crash-recovery-"));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const exe = path.join(work, "readback.exe");
+  const stdoutPath = path.join(work, "stdout.json");
+  const logPath = path.join(work, "reads.log");
+  fs.writeFileSync(path.join(work, "readback.cs"), `
+using System;
+using System.IO;
+class Readback {
+  static void Main() {
+    var bytes = File.ReadAllBytes(Environment.GetEnvironmentVariable("ACME_READBACK_STDOUT"));
+    using (var stdout = Console.OpenStandardOutput()) stdout.Write(bytes, 0, bytes.Length);
+    File.AppendAllText(Environment.GetEnvironmentVariable("ACME_READBACK_LOG"), "read\\n");
+  }
+}`);
+  execFileSync(path.join(process.env.WINDIR, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"),
+    ["/nologo", "/out:" + exe, path.join(work, "readback.cs")], { stdio: "pipe", timeout: 30000 });
+  process.env.ACME_READBACK_STDOUT = stdoutPath;
+  process.env.ACME_READBACK_LOG = logPath;
+  t.after(() => { delete process.env.ACME_READBACK_STDOUT; delete process.env.ACME_READBACK_LOG; });
+  const root = "C:\\TokenTimer\\qualification-agent";
+  const configDir = root + "\\state";
+  const hostImage = root + "\\bin\\tokentimer-agent-host-amd64.exe";
+  const nodeImage = root + "\\runtime\\amd64\\node.exe";
+  const entryImage = root + "\\bin\\tokentimer-agent.js";
+  const profile = "1.3.6.1.4.1.311.97.111.222.333";
+  const ft = ms => ((BigInt(ms) + 11644473600000n) * 10000n).toString(16).padStart(16, "0");
+  assert.match(ft(now - 50000), /^[0-7][a-f0-9]{15}$/);
+  const leafPem = fs.readFileSync(path.join(__dirname, "../packages/agent/src/verify/fixtures/leaf.crt.pem"));
+  const leaf = new X509Certificate(leafPem);
+  const fingerprint = hash(leaf.raw);
+  const spki = hash(leaf.publicKey.export({ type: "spki", format: "der" }));
+  const seed = Buffer.from("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", "hex");
+  const drainageKey = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]), format: "der", type: "pkcs8" });
+  const signerDer = Buffer.from("302a300506032b6570032100d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "hex");
+  assert.ok(createPublicKey(drainageKey).export({ type: "spki", format: "der" }).equals(signerDer));
+  const signerPem = "-----BEGIN PUBLIC KEY-----\n" + signerDer.toString("base64") + "\n-----END PUBLIC KEY-----\n";
+  const drainageSpki = hash(signerDer);
+  const reviewer = generateKeyPairSync("ed25519");
+  const etwKey = generateKeyPairSync("ed25519");
+  const pem = key => key.export({ type: "spki", format: "pem" });
+  const pin = key => hash(key.export({ type: "spki", format: "der" }));
+  assert.equal(new Set([pin(reviewer.publicKey), pin(etwKey.publicKey), drainageSpki]).size, 3);
+  const ids = {
+    job: "22222222-2222-4222-8222-222222222222", continuation: "33333333-3333-4333-8333-333333333333",
+    claim: "44444444-4444-4444-8444-444444444444", continuationClaim: "55555555-5555-4555-8555-555555555555",
+    enrollment: "66666666-6666-4666-8666-666666666666", receipt: "77777777-7777-4777-8777-777777777777",
+  };
+  const containerName = "tokentimer-enr-" + ids.enrollment;
+  const requestSha256 = hash("frozen-acme-request");
+  const children = [];
+  t.after(() => { for (const child of children) if (child.exitCode === null) child.kill(); });
+  function exitedChild() {
+    const child = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore", windowsHide: true });
+    children.push(child);
+    const exited = new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (code, signal) => resolve({ code, signal }));
+    });
+    return { child, exited };
+  }
+  function observation(sid) {
+    const host = { pid: 51, image: hostImage, sid, createdFileTime: ft(now - 50000) };
+    const worker = { pid: 52, image: nodeImage, sid, createdFileTime: ft(now - 40000) };
+    return {
+      launcher: { sha256: stagedProof.launcherSha256, publisherSha256: stagedProof.publisherLeafSha256, timestamp: "2030-01-01T00:00:00.000Z" },
+      inventory: { InventorySha256: stagedProof.inventorySha256, ProfileEku: profile, Timestamp: "2030-01-01T00:00:00.000Z" },
+      cmsLeaf: stagedProof.publisherLeafSha256,
+      service: {
+        serviceArgs: [hostImage, nodeImage, entryImage], hostExe: hostImage, childExe: nodeImage,
+        childArgs: [nodeImage, entryImage],
+        hostId: host.pid, childId: worker.pid, parentId: host.pid, hostCreation: "original-host", childCreation: "original-worker",
+        hostSid: sid, childSid: sid, environment: ["TOKENTIMER_AGENT_CONFIG_DIR=" + configDir],
+        hostLifetime: host, workerLifetime: worker,
+      },
+    };
+  }
+  function campaignFor(defect) {
+    fs.writeFileSync(logPath, "");
+    fs.writeFileSync(stdoutPath, JSON.stringify(observation(defect === "sid" ? "LocalSystem" : "S-1-5-18")));
+    const holder = { interrupts: 0, trace: [], seen: [] };
+    const records = new Map();
+    const originalHost = { pid: 51, createdFileTime: ft(now - 50000), image: hostImage };
+    const originalWorker = { pid: 52, createdFileTime: ft(now - 40000), image: nodeImage };
+    const restartHost = { pid: 53, createdFileTime: ft(now - 10000), image: hostImage };
+    const restartWorker = { pid: 54, createdFileTime: ft(now - 9000), image: nodeImage };
+    return { holder, campaign: {
+      archivePath: staged.archive, archiveSha256: packageSha256, custodyBytes: raw, custody: opts,
+      windows: { publisherProfileEku: profile, installed: { root, config: configDir }, pwshPath: exe },
+      async persistEvidence({ recordJson, sha256 }) {
+        const receiptId = sha256.slice(0, 32);
+        records.set(receiptId, recordJson);
+        return { flushed: true, receiptId };
+      },
+      async readEvidence({ receiptId }) { return records.get(receiptId); },
+      async openPhase(scenario) {
+        holder.seen.push({ phase: scenario.phase, ...(scenario.faultMode && { faultMode: scenario.faultMode }) });
+        const saved = scenario.phase === "after-save-upload-lost";
+        const captureId = saved ? "b".repeat(32) : "a".repeat(32);
+        const observationRunId = saved ? "d".repeat(32) : "c".repeat(32);
+        const dnsName = createRunDnsName("lab.test");
+        const coverageId = saved ? "e".repeat(32) : "f".repeat(32);
+        const processBinding = {
+          archiveSha256: binding.archiveSha256, preparationSha256: binding.preparationSha256, collectorSha256: hash("collector"),
+          observationRunId, captureId, expiresUnixMs: binding.expiresUnixMs,
+        };
+        const sessions = {
+          original: saved ? "12121212-1212-4121-8121-121212121212" : "12121212-1212-4121-8121-121212121211",
+          restart: saved ? "13131313-1313-4131-8131-131313131313" : "13131313-1313-4131-8131-131313131312",
+        };
+        if (defect === "reuseSession") sessions.restart = sessions.original;
+        const sourceIds = { original: saved ? "32".repeat(16) : "31".repeat(16), restart: saved ? "42".repeat(16) : "41".repeat(16) };
+        function signRole(sourceLifetimeId, restartQuiescence, sessionGuid) {
+          const body = Buffer.from(JSON.stringify({
+            scope: restartQuiescence ? "certops-acme-store-restart-quiescence-v1" : "certops-acme-store-original-interruption-v1",
+            acmeBinding: binding, processBinding, phase: scenario.phase, ...(scenario.faultMode && { faultMode: scenario.faultMode }),
+            source: "security", sourceLifetimeId, etwSpkiSha256: pin(etwKey.publicKey), drainageSpkiSha256: drainageSpki,
+          }));
+          return { body, review: { receiptBase64: body.toString("base64"), signatureBase64: sign(null, body, reviewer.privateKey).toString("base64") } };
+        }
+        function witness({ restart, sessionGuid, sourceLifetimeId, host, worker, faultTime, lossTime, workerExit, hostExit }) {
+          const security = new AbortController();
+          const lifetime = new AbortController();
+          const mediaSignal = new AbortController();
+          const traceSignal = new AbortController();
+          const anchor = { observationRunId, computer: "fixture", afterOrdinal: "0", sessionGuid };
+          const role = signRole(sourceLifetimeId, restart, sessionGuid);
+          const store = new Map();
+          const storeId = drainageSpki;
+          return {
+            retentionAdmission: admission, processBinding, service, phase: scenario.phase, ...(scenario.faultMode && { faultMode: scenario.faultMode }),
+            review: role.review, reviewerPublicKey: pem(reviewer.publicKey), reviewerSpkiSha256: pin(reviewer.publicKey),
+            etwPublicKey: pem(etwKey.publicKey), signal: lifetime.signal,
+            retention: { signal: new AbortController().signal, native: {
+              publicKey: createPublicKey(signerPem),
+              async writeAndFlush({ bytes, contentSha256 }) {
+                assert.equal(hash(bytes), contentSha256);
+                const receiptId = hash(Buffer.concat([Buffer.from(restart ? "restart" : "original"), bytes]));
+                store.set(receiptId, Buffer.from(bytes));
+                return { receiptId, contentSha256, storeId, flushCompleted: true };
+              },
+              async readBack({ receiptId, nonce }) {
+                const bytes = store.get(receiptId);
+                const contentSha256 = hash(bytes);
+                const challenge = Buffer.from(JSON.stringify({ receiptId, storeId, nonce, contentSha256 }));
+                return { bytes, signature: sign(null, challenge, drainageKey) };
+              },
+            } },
+            media: { signal: mediaSignal.signal, ready: Promise.resolve(), async bind() {
+              return { archiveSha256: packageSha256, observationRunId, hostPid: host.pid, hostCreatedFileTime: host.createdFileTime,
+                workerPid: worker.pid, workerCreatedFileTime: worker.createdFileTime };
+            }, async readStopped() { return { hostExitFileTime: hostExit, workerExitFileTime: workerExit }; }, async release() {} },
+            etwActor: { processTrace: { signal: traceSignal.signal, ready: Promise.resolve(anchor), async readFinalCut({ onAuthenticatedReceipt }) {
+              const window = { sessionGuid, computer: "fixture", afterOrdinal: "0", throughOrdinal: "4", finalDrainProven: true,
+                loss: { events: 0, logBuffers: 0, realtimeBuffers: 0 },
+                events: [1, 2, 3, 4].map(ordinal => {
+                  const started = ordinal <= 2;
+                  const subject = ordinal === 1 || ordinal === 4 ? host : worker;
+                  return { provider: "{22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716}", computer: "fixture", id: started ? 1 : 2, recordId: String(ordinal),
+                    fields: { pid: subject.pid, createdFileTime: subject.createdFileTime, image: subject.image,
+                      processSequence: subject === host ? "1" : "2", parentPid: ordinal === 2 ? host.pid : 0,
+                      parentProcessSequence: ordinal === 2 ? "1" : "0" } };
+                }) };
+              const windowBytes = Buffer.from(JSON.stringify(window));
+              const expectedNonce = hash("nonce-" + sessionGuid + (restart ? "-restart" : ""));
+              const receipt = Buffer.from(JSON.stringify({ scope: "certops-adcs-store-native-process-trace-v1", kind: "final",
+                binding: processBinding, anchor, nonce: expectedNonce, lossFileTime: lossTime, windowSha256: hash(windowBytes) }));
+              onAuthenticatedReceipt({ receiptBase64: receipt.toString("base64"), signatureBase64: sign(null, receipt, etwKey.privateKey).toString("base64") },
+                windowBytes, expectedNonce);
+              this.lossSignalReceipt = { retained: true };
+              return window;
+            } }, async bindLossReader() {}, async interruptOriginalReader({ fault }, callback) {
+              await callback();
+              holder.interrupts += 1;
+              return { ...fault, lossFileTime: lossTime };
+            } },
+            securityReader: { lifetimeId: sourceLifetimeId, signal: security.signal, ready: Promise.resolve(), identity: {},
+              interrupt() { security.abort(new Error("original security cut")); } },
+          };
+        }
+        const reader = exitedChild(), handle = exitedChild(), compensation = exitedChild(), controller = exitedChild();
+        await Promise.all([reader.exited, handle.exited, compensation.exited, controller.exited]);
+        let mode = "stopped", liveHost = null, nativeReads = 0;
+        const service = { name: "TokenTimerAgent", account: "LocalSystem" };
+        const stopped = { ...service, state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null };
+        const capture = { signal: new AbortController().signal, stopped: false, async start() {}, async read() { return capture.readNow(); },
+          async stop() { capture.stopped = true; holder.trace.push({ event: "stop" }); return { drained: true, captureId }; } };
+        const ca = { signal: new AbortController().signal, stopped: false, async start() {}, async read() { return ca.readNow(); },
+          async stop() { ca.stopped = true; holder.trace.push({ event: "stop" }); return { drained: true, coverageId }; } };
+        let captureReads = 0, caReads = 0;
+        const snap = (orders, keygens, accepts) => {
+          const events = [];
+          const append = event => events.push({ sequence: events.length + 1, ...event });
+          let callId = 0;
+          const observeKey = (api, nameKind, process) => {
+            const handleCorrelation = "1".repeat(64);
+            for (const operation of ["create", "finalize", "free"]) {
+              callId += 1;
+              const common = { tid: 42, callId, operation: api + "-" + operation, invocationFingerprint: hash(String(callId)) };
+              const identity = { pid: process.pid, createdFileTime: process.createdFileTime };
+              append({ kind: "cng-api-entry", evidence: { ...identity, payload: operation === "create" ? { ...common, nameKind } : common } });
+              append({ kind: "cng-api-return", evidence: { ...identity, payload: { ...common, status: "00000000", handleCorrelation } } });
+            }
+          };
+          observeKey("ncrypt", "ephemeral", originalHost);
+          observeKey("bcrypt", "ephemeral", originalHost);
+          append({ kind: "baseline" });
+          for (let key = 0; key < keygens; key += 1) observeKey("ncrypt", "non-null", originalWorker);
+          return { captureId, coverageComplete: true, orders, keygens, accepts, cngEvidence: { captureId, candidateSha256: packageSha256, events } };
+        };
+        capture.readNow = () => {
+          captureReads += 1;
+          if (captureReads === 1) return snap(0, 0, 0);
+          if (captureReads === 2) return snap(1, 1, 0);
+          const orders = defect === "secondOrder" ? 2 : 1;
+          const accepts = saved ? 1 : (defect === "preSaveAccept" ? 1 : 0);
+          return snap(orders, 1, accepts);
+        };
+        const caSnap = baseline => baseline ? { source: "independent-ca", coverageComplete: true, coverageId, dnsName, ordersForDns: 0, finalizedOrdersForDns: 0 } :
+          { source: "independent-ca", coverageComplete: true, coverageId, dnsName, ordersForDns: 1, finalizedOrdersForDns: 1, orderId: hash("order-" + dnsName), fingerprintSha256: fingerprint };
+        ca.readNow = () => { caReads += 1; return caSnap(caReads === 1); };
+        const scm = { exited: controller.exited, async readService() {
+          holder.trace.push({ event: "scm", live: capture.stopped !== true && ca.stopped !== true });
+          if (defect === "stoppedAfterObservers" && capture.stopped !== true && ca.stopped !== true) {
+            return { ...service, state: "Running", startType: "Manual", pid: originalHost.pid, createdFileTime: originalHost.createdFileTime };
+          }
+          if (mode === "running") return { ...service, state: "Running", startType: "Manual", pid: liveHost.pid, createdFileTime: liveHost.createdFileTime };
+          return stopped;
+        }, async enableAndStart() { liveHost = { pid: restartHost.pid, createdFileTime: restartHost.createdFileTime }; mode = "running"; },
+        async disableAfterLoss() { mode = "stopped"; }, async restoreAfterFailure() { mode = "stopped"; },
+        async readNativeFileTime() { nativeReads += 1; return nativeReads === 1 ? ft(now - 30000) : ft(now - 8000); } };
+        const order = { source: "independent-ca", dnsName, coverageComplete: true, ordersForDns: 1, finalizedOrdersForDns: 1,
+          orderId: hash("order-" + dnsName), fingerprintSha256: fingerprint };
+        const journalBase = { jobId: ids.job, requestSha256, containerName, csrSpkiSha256: spki };
+        const originalClaim = { jobId: ids.job, claimId: ids.claim, enrollmentId: ids.enrollment, requestSha256, containerName };
+        const transport = saved ? { faultMode: "committed-ack-loss", deliveryRestored: false, fingerprintSha256: fingerprint,
+          evidenceSha256: hash("issued-evidence"), jobId: ids.job, claimId: ids.claim, refusedEvidence: 0, forwardedEvidence: 1,
+          mismatchedResults: 0, enrollmentId: ids.enrollment, requestSha256, containerName, receiptId: ids.receipt,
+          clientEvidenceId: hash("client-evidence"), acknowledgementLostAtUnixMs: now - 32000, commitObservedAtUnixMs: now - 35000 } :
+          { certificateDeliveryRestored: false, fingerprintSha256: fingerprint, orderId: order.orderId, refusedAtUnixMs: now - 32000,
+            refusedIssuedCertificate: 1, deliveredIssuedCertificate: 0 };
+        const selected = { jobId: ids.continuation, claimId: ids.continuationClaim, originalJobId: ids.job, enrollmentId: ids.enrollment,
+          requestSha256, containerName };
+        const continuation = { async selectContinuation() { return { jobId: defect === "reuseJob" ? ids.job : ids.continuation }; },
+          async readContinuationClaim() { return selected; }, async readController() {
+            return { memberVmId: binding.memberVmId, captureId, originalJobId: ids.job, jobId: ids.continuation, claimId: ids.continuationClaim,
+              enrollmentId: ids.enrollment, requestSha256, containerName, state: saved ? "installed" : "uncertain",
+              provisioningRegistrations: 1, promotions: saved ? 1 : 0, fingerprintSha256: saved ? fingerprint : null, serviceVerified: false };
+          } };
+        return {
+          dnsName, signal: new AbortController().signal, capture, caObservation: ca,
+          async inspectHost() { return { noIis: defect !== "iisPresent" }; },
+          async inspectKey({ containerName: inspectedContainer }) {
+            return {
+              containerName: inspectedContainer,
+              keySpkiSha256: defect === "wrongKeySpki" ? "0".repeat(64) : spki,
+              machineKey: defect !== "userKey",
+              nonExportable: defect !== "exportableKey",
+              keyPossessionVerified: defect !== "noPossession",
+            };
+          },
+          noteOriginalRunning() { liveHost = { pid: originalHost.pid, createdFileTime: originalHost.createdFileTime }; mode = "running"; },
+          interruption: witness({ restart: false, sessionGuid: sessions.original, sourceLifetimeId: sourceIds.original, host: originalHost,
+            worker: originalWorker, faultTime: ft(now - 30000), lossTime: ft(now - 25000), workerExit: ft(now - 20000), hostExit: ft(now - 15000) }),
+          restartInterruption: witness({ restart: true, sessionGuid: sessions.restart, sourceLifetimeId: sourceIds.restart, host: restartHost,
+            worker: restartWorker, faultTime: ft(now - 8000), lossTime: ft(now - 6000), workerExit: ft(now - 4000), hostExit: ft(now - 2000) }),
+          async readRefusal() {
+            return { expectedJobId: ids.job, expectedRequestSha256: requestSha256, dnsName, order, transport,
+              ...(saved ? { originalClaim } : {}), async readHeldCheckpoint() {
+                return { journal: { ...journalBase, state: saved ? "issued" : "submitting", ...(saved ? { certificatePem: leafPem.toString() } : {}) },
+                  store: { status: "absent", fingerprintSha256: fingerprint } };
+              } };
+          },
+          termination: { readers: [reader.child], handles: [handle.child], compensation: compensation.exited, scm,
+            readContext: { binding: processBinding, service, signal: new AbortController().signal } },
+          restart: { recovery: { capture, ...continuation }, readInstalled() {
+            return { scope: "acme-store-signed-installed-readback", memberVmId: binding.memberVmId, archiveSha256: packageSha256,
+              service: { hostLifetime: { ...restartHost, sid: "S-1-5-18" }, workerLifetime: { ...restartWorker, sid: "S-1-5-18" } } };
+          }, scm, service, binding: processBinding, acmeBinding: binding, observer: { async checkAfterRestart() { return { fingerprintSha256: fingerprint }; } },
+          ...(saved ? { results: { expectContinuation({ jobId }) { assert.equal(jobId, ids.continuation); }, restoreDelivery() {}, readContinuationClaim: () => selected } } : {}),
+          original: { expectedJobId: ids.job, expectedRequestSha256: requestSha256, journal: journalBase, ...(saved ? { originalClaim } : {}) },
+          originalInstalled: { scope: "acme-store-signed-installed-readback", memberVmId: binding.memberVmId, archiveSha256: packageSha256,
+            service: { hostLifetime: { ...originalHost, sid: "S-1-5-18" }, workerLifetime: { ...originalWorker, sid: "S-1-5-18" } } },
+          readHeldCheckpoint() {
+            return { journal: { ...journalBase, state: saved ? "installed" : "submitting", ...(saved ? { certificatePem: leafPem.toString() } : {}) },
+              store: { status: saved ? "complete" : "absent", ...(saved ? { store: defect === "wrongStore" ? "LocalMachine\\WebHosting" : "LocalMachine\\My" } : {}), fingerprintSha256: fingerprint } };
+          } },
+        };
+      },
+    } };
+  }
+  const success = campaignFor();
+  const proofs = await qualifyCrashRecovery(success.campaign);
+  assert.deepEqual(success.holder.seen, [
+    { phase: "after-finalization-before-save" },
+    { phase: "after-save-upload-lost", faultMode: "committed-ack-loss" },
+  ]);
+  assert.equal(proofs.length, 2);
+  assert.equal(verifyCrashRecovery(proofs[0]), true);
+  assert.equal(verifyCrashRecovery(proofs[1]), true);
+  assert.equal(proofs[0].recovered.outcome, "uncertain");
+  assert.equal(proofs[0].fault.evidenceUploadDropped, false);
+  assert.equal(proofs[0].after.accepts, proofs[0].atFault.accepts);
+  assert.equal(proofs[0].after.orders, 1);
+  assert.equal(proofs[1].recovered.outcome, "installed");
+  assert.equal(proofs[1].fault.evidenceUploadDropped, true);
+  assert.equal(proofs[1].after.accepts - proofs[1].atFault.accepts, 1);
+  assert.notEqual(proofs[0].before.captureId, proofs[1].before.captureId);
+  assert.equal(success.holder.interrupts, 4);
+  assert.equal(fs.readFileSync(logPath, "utf8").trim().split(/\n/).filter(Boolean).length, 2);
+  assert.ok(success.holder.trace.some(entry => entry.event === "stop"));
+  assert.ok(success.holder.trace.filter(entry => entry.event === "scm").every(entry => entry.live));
+  await assert.rejects(qualifyCrashRecovery(campaignFor("sid").campaign), /S-1-5-18/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("stoppedAfterObservers").campaign), /not stopped|after an observer stops/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("reuseSession").campaign), /cannot reuse original process drainage/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("reuseJob").campaign), /fresh continuation/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("secondOrder").campaign), /another order/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("preSaveAccept").campaign), /strictly equal/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("iisPresent").campaign), /strictly equal/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("wrongKeySpki").campaign), /strictly equal/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("userKey").campaign), /strictly equal/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("exportableKey").campaign), /strictly equal/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("noPossession").campaign), /strictly equal/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("wrongStore").campaign), /strictly equal/);
 });

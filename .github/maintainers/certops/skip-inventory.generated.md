@@ -204,7 +204,7 @@ Total skips found: 213
 | `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 424 | evidence readback or flush failure blocks issue or recovery without saving secrets | test(..., { skip }) option-object | `platform` |
 | `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 482 | a native capture start failure is drained and recorded | test(..., { skip }) option-object | `platform` |
 | `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 517 | drainage refuses late activity and reused evidence receipts | test(..., { skip }) option-object | `platform` |
-| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 629 | undrained in-flight action retains observers and requires intervention | test(..., { skip }) option-object | `platform` |
+| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 638 | undrained in-flight action retains observers and requires intervention | test(..., { skip }) option-object | `platform` |
 | `tests/e2e/material-providers-real.test.js` | 80 | real KV v2: AppRole, ACLs, rotation, exact versions, CAS and uncertain writes | test(..., { skip }) option-object | `prerequisite` |
 | `tests/e2e/material-providers-real.test.js` | 244 | real Azure Key Vault Secrets: publication, recovery and exact immutable retrieval | test(..., { skip }) option-object | `prerequisite` |
 | `tests/e2e/windows-material-custody-real.test.js` | 10 | native Windows existing-key custody and association reject unsafe reuse without mutation | test(..., { skip }) option-object | `platform` |
