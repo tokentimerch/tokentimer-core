@@ -8,9 +8,10 @@ const { createStoreCollectorCheckpointRelay } = require("../infra/certops-adcs/s
 const { openProofOnlyRunnerPorts } = require("../infra/certops-adcs/store-proof-only-runner-ports.cjs");
 const { openProofOnlyReplayRanges, PROOF_ONLY_RANGE_SOURCES: sources, summarizeProofOnlyHostRequests,
   proofOnlyCoverageCode, proofOnlyForbiddenEffectsAbsent, verifyProofOnlyCaRange, verifyProofOnlyRangeMetadata,
-  PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED, PROOF_ONLY_FORBIDDEN_OPERATION_OBSERVED,
-  PROOF_ONLY_HOST_OPERATIONS } =
+  PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE, PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED,
+  PROOF_ONLY_FORBIDDEN_OPERATION_OBSERVED, PROOF_ONLY_HOST_OPERATIONS } =
   require("../infra/certops-adcs/store-proof-only-replay-ranges.cjs");
+const { readSignedReview } = require("../infra/certops-adcs/store-native-proof-review.cjs");
 
 const json = value => Buffer.from(JSON.stringify(value));
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -35,7 +36,8 @@ function operationEffects(operations, bindingMutations = { disposition: "absent"
   };
 }
 
-function setup({ changedCursor, badReadback, caEvent, caEventAt = caEvent ? 2 : 0, invalidCaEvent, attest, fault } = {}) {
+function setup({ changedCursor, badReadback, caEvent, caEventAt = caEvent ? 2 : 0, invalidCaEvent, attest, fault,
+  unknownEffects = [], unknownOperationAt } = {}) {
   const signal = AbortSignal.timeout(5000);
   const binding = { archiveSha256: hex(1), collectorSha256: hex(2), preparationSha256: hex(3),
     observationRunId: hex(4, 32), captureId: hex(5, 32), expiresUnixMs: Date.now() + 10000 };
@@ -44,8 +46,10 @@ function setup({ changedCursor, badReadback, caEvent, caEventAt = caEvent ? 2 : 
   const reviewerKey = generateKeyPairSync("ed25519");
   const forgedKey = generateKeyPairSync("ed25519");
   const retained = new Map();
+  const observedBySequence = new Map();
   const readers = Object.fromEntries(sources.map((source, index) => {
     const key = generateKeyPairSync("ed25519");
+    const recordedCuts = new Map();
     return [source, { lifetimeId: hex(index + 1, 32), baselineSha256: hex(index + 1),
       signal: AbortSignal.any([signal]), key: pem(key), verifyEvidence: () => true,
       async read(request) {
@@ -66,18 +70,42 @@ function setup({ changedCursor, badReadback, caEvent, caEventAt = caEvent ? 2 : 
           logIdentitySha256: hex(9), bookmarkSha256: hex(sequence), receiptId: hash(json(request)),
         });
         const review = signed({ schema: "certops-adcs-store-source-cut-v1", ...request, evidenceSha256: hash(bytes), lostRecords: 0 }, key);
+        const observation = observedBySequence.get(sequence) ?? {};
+        recordedCuts.set(sequence, {
+          observedAt: new Date().toISOString(),
+          operation: unknownOperationAt === sequence ? "unknown" : (observation.operation ?? "health"),
+        });
         return { bytes, review };
       },
       ...(attest && (fault !== "partial" || source === "ca" || source === "cng") && {
         async attestOperationWindow(draft) {
-          const operations = draft.checkpoints.map(cut => ({
-            sequence: cut.sequence, challenge: cut.challenge, retainedSha256: cut.retainedSha256,
-            operation: fault === "prefix" ? "health" : PROOF_ONLY_HOST_OPERATIONS[Number.parseInt(cut.challenge.slice(0, 2), 16)],
-            observedAt: fault === "outside" ? new Date(Date.parse(draft.armedAt) - 1000).toISOString() : draft.armedAt,
-          }));
-          const effects = operationEffects(operations, fault === "binding-observed"
-            ? { disposition: "observed", count: 1 } : { disposition: "absent", count: 0 });
+          const operations = draft.checkpoints.map((cut, cutIndex) => {
+            const recorded = recordedCuts.get(cut.sequence);
+            let observedAt = recorded.observedAt;
+            if (fault === "outside" && cutIndex > 0 && cutIndex < draft.checkpoints.length - 1) {
+              observedAt = new Date(Date.parse(draft.armedAt) - 1000).toISOString();
+            } else if (fault === "outside-after" && cutIndex > 0 && cutIndex < draft.checkpoints.length - 1) {
+              observedAt = new Date(Date.parse(draft.completedAt) + 1000).toISOString();
+            } else if (fault === "opening-after" && cutIndex === 0) {
+              observedAt = new Date(Date.parse(draft.armedAt) + 1000).toISOString();
+            } else if (fault === "closing-before" && cutIndex === draft.checkpoints.length - 1) {
+              observedAt = draft.armedAt;
+            } else if (fault === "missing-timestamp" && cutIndex === 1) {
+              observedAt = undefined;
+            }
+            const operation = fault === "disagree-operation" && source === "ca" && cutIndex === 1
+              ? "health" : recorded.operation;
+            return {
+              sequence: cut.sequence, challenge: cut.challenge, retainedSha256: cut.retainedSha256,
+              operation, ...(observedAt !== undefined && { observedAt }),
+            };
+          });
+          const bindingStatement = fault === "binding-observed" || (fault === "disagree-effect" && source === "ca")
+            ? { disposition: "observed", count: 1 } : { disposition: "absent", count: 0 };
+          const effects = operationEffects(operations, bindingStatement);
+          for (const name of unknownEffects) effects[name] = { disposition: "unknown", count: null };
           if (fault === "effect") effects.caRetrievals = { disposition: "absent", count: 0 };
+          if (fault === "unknown-effect-count") effects.bindingMutations = { disposition: "unknown", count: 0 };
           if (fault === "omit-effect") delete effects.bindingMutations;
           return signed({
             schema: "certops-adcs-proof-only-operation-binding-v1", source,
@@ -108,12 +136,18 @@ function setup({ changedCursor, badReadback, caEvent, caEventAt = caEvent ? 2 : 
     },
   });
   const relay = createStoreCollectorCheckpointRelay(ranges.relayOptions);
-  const heartbeat = (sequence, operation = 0) => relay.respond({ type: "checkpoint", binding, host,
-    challenge: hex(operation, 2) + hex(100 + sequence, 62) });
+  const heartbeat = (sequence, operation = 0, { observedOperation } = {}) => {
+    observedBySequence.set(sequence, {
+      operation: observedOperation ?? PROOF_ONLY_HOST_OPERATIONS[operation] ?? "unknown",
+    });
+    return relay.respond({ type: "checkpoint", binding, host,
+      challenge: hex(operation, 2) + hex(100 + sequence, 62) });
+  };
   async function arm() {
     const opening = ranges.arm(host, signal);
     await heartbeat(1);
     await opening;
+    await delay(5);
     return { scope: { captureId: binding.captureId }, armed: { host, armedAt: new Date().toISOString() },
       replay: { completedAt: new Date().toISOString() } };
   }
@@ -287,13 +321,16 @@ test("cannot arm from a custody reply signed by the wrong authority", async () =
   await opening;
 });
 
-async function captureAuthenticated(fault) {
-  const opened = setup({ attest: true, ...(fault && { fault }) });
+async function captureAuthenticated(opts = {}) {
+  const normalized = typeof opts === "string" ? { fault: opts } : opts;
+  const opened = setup({ attest: true, ...normalized });
   const request = await opened.arm();
-  request.replay.completedAt = new Date(Date.parse(request.armed.armedAt) + 5).toISOString();
-  await opened.heartbeat(2, 5);
-  await opened.heartbeat(3, 3);
-  await delay(20);
+  await delay(5);
+  await opened.heartbeat(2, normalized.prefix2 ?? 5, { observedOperation: normalized.op2 ?? "ca-retrieve" });
+  await opened.heartbeat(3, normalized.prefix3 ?? 3, { observedOperation: normalized.op3 ?? "cng-create" });
+  await delay(5);
+  request.replay.completedAt = new Date().toISOString();
+  await delay(5);
   const closing = opened.ranges.close(request, opened.signal);
   await delay(5);
   await opened.heartbeat(4);
@@ -320,6 +357,57 @@ test("authenticates coverage only when every source signs each operation into th
   });
   assert.equal(proofOnlyCoverageCode(measured, summary, options), PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED);
   assert.deepEqual(verifyProofOnlyCaRange(measured.ca, { caPublicKey, custodyPublicKey }), measured.ca.coverage);
+  // Real unclamped timestamps are preserved for opening (< armedAt) and closing (> completedAt) cuts.
+  const caPayload = readSignedReview({ ...measured.ca.operationBinding, publicKey: ranges.sourcePublicKeys.ca });
+  assert.ok(Date.parse(caPayload.operations[0].observedAt) < Date.parse(request.armed.armedAt));
+  assert.ok(Date.parse(caPayload.operations.at(-1).observedAt) > Date.parse(request.replay.completedAt));
+
+  // Operation identity comes from actual retained observations, not challenge prefixes:
+  // challenge prefix 05 (ca-retrieve) with observed operation "native" reports native, not ca-retrieve.
+  const prefixIndependent = await captureAuthenticated({
+    prefix2: 5, op2: "native", prefix3: 0, op3: "native",
+  });
+  const piOptions = {
+    sourceKeys: prefixIndependent.ranges.sourcePublicKeys,
+    armed: prefixIndependent.request.armed,
+    replay: prefixIndependent.request.replay,
+  };
+  const piSummary = summarizeProofOnlyHostRequests(prefixIndependent.measured, piOptions);
+  assert.equal(piSummary.operationCoverage, "authenticated");
+  assert.equal(piSummary.requests.native, 2);
+  assert.equal(piSummary.requests["ca-retrieve"], 0);
+  assert.equal(proofOnlyForbiddenEffectsAbsent(piSummary), true);
+
+  // Missing effect observations remain explicitly unknown/incomplete and fail closed.
+  const missingEffect = await captureAuthenticated({
+    prefix2: 2, op2: "native", prefix3: 2, op3: "native", unknownEffects: ["bindingMutations"],
+  });
+  const meOptions = {
+    sourceKeys: missingEffect.ranges.sourcePublicKeys,
+    armed: missingEffect.request.armed,
+    replay: missingEffect.request.replay,
+  };
+  const meSummary = summarizeProofOnlyHostRequests(missingEffect.measured, meOptions);
+  assert.equal(meSummary.operationCoverage, "incomplete");
+  assert.deepEqual(meSummary.effects.bindingMutations, { disposition: "unknown", count: null });
+  assert.equal(proofOnlyCoverageCode(missingEffect.measured, meSummary, meOptions), PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE);
+  assert.equal(proofOnlyForbiddenEffectsAbsent(meSummary), false);
+
+  // Unknown operation observations remain explicitly incomplete and fail closed.
+  const unknownOp = await captureAuthenticated({
+    prefix2: 2, op2: "native", prefix3: 2, op3: "native", unknownOperationAt: 2,
+  });
+  const uoOptions = {
+    sourceKeys: unknownOp.ranges.sourcePublicKeys,
+    armed: unknownOp.request.armed,
+    replay: unknownOp.request.replay,
+  };
+  const uoSummary = summarizeProofOnlyHostRequests(unknownOp.measured, uoOptions);
+  assert.equal(uoSummary.operationCoverage, "incomplete");
+  assert.equal(uoSummary.unknownOperations, 1);
+  assert.equal(proofOnlyCoverageCode(unknownOp.measured, uoSummary, uoOptions), PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE);
+  assert.equal(proofOnlyForbiddenEffectsAbsent(uoSummary), false);
+
   const observed = await captureAuthenticated("binding-observed");
   const observedOptions = { sourceKeys: observed.ranges.sourcePublicKeys, armed: observed.request.armed, replay: observed.request.replay };
   const observedSummary = summarizeProofOnlyHostRequests(observed.measured, observedOptions);
@@ -351,17 +439,25 @@ for (const [fault, message] of [
   ["signature", /Untrusted Store review receipt/],
   ["window", /not authenticated to the replay window/],
   ["outside", /outside the replay window/],
+  ["outside-after", /outside the replay window/],
+  ["opening-after", /did not bracket the replay start/],
+  ["closing-before", /did not bracket the replay end/],
+  ["missing-timestamp", /observedAt/],
   ["effect", /contradicts the signed operations/],
-  ["prefix", /Challenge prefix is not operation authentication/],
+  ["unknown-effect-count", /must not carry a numeric count/],
+  ["disagree-operation", /sources disagree on a signed operation/],
+  ["disagree-effect", /sources disagree on forbidden effects/],
   ["partial", /operation binding is missing for a source/],
   ["omit-effect", /forbidden effect is not authenticated/],
 ]) {
   test(`refuses a proof-only operation binding that is ${fault}`, async () => {
     const opened = setup({ attest: true, fault });
     const request = await opened.arm();
-    request.replay.completedAt = new Date(Date.parse(request.armed.armedAt) + 5).toISOString();
-    await opened.heartbeat(2, 5);
-    await delay(20);
+    await delay(5);
+    await opened.heartbeat(2, 5, { observedOperation: "ca-retrieve" });
+    await delay(5);
+    request.replay.completedAt = new Date().toISOString();
+    await delay(5);
     const closing = assert.rejects(opened.ranges.close(request, opened.signal), message);
     await delay(5);
     await opened.heartbeat(3);
@@ -369,12 +465,13 @@ for (const [fault, message] of [
   });
 }
 
-test("the runner accepts a source-signed window without forbidden effects and refuses observed forbidden operations or forged signatures", async () => {
-  async function run({ tamper = false, operation = 2 } = {}) {
-    const opened = setup({ attest: true });
+test("the runner accepts a source-signed window without forbidden effects and refuses observed forbidden operations, incomplete effects, or forged signatures", async () => {
+  async function run({ tamper = false, operation = 2, observedOperation, unknownEffects = [] } = {}) {
+    const opened = setup({ attest: true, unknownEffects });
     const opening = opened.ranges.arm(opened.host, opened.signal);
     await opened.heartbeat(1);
     await opening;
+    await delay(5);
     const native = generateKeyPairSync("ed25519");
     const approval = generateKeyPairSync("ed25519");
     const drainage = generateKeyPairSync("ed25519");
@@ -403,9 +500,11 @@ test("the runner accepts a source-signed window without forbidden effects and re
     const armed = { host: opened.host, armedAt, binding: { collectorSha256: opened.binding.collectorSha256 },
       httpSysBindings: armedLink };
     const jobId = "dddddddd-dddd-dddd-dddd-dddddddddddd";
-    const replay = { jobId, completedAt: new Date(Date.parse(armedAt) + 5).toISOString() };
-    await opened.heartbeat(2, operation);
-    await delay(20);
+    await delay(5);
+    await opened.heartbeat(2, operation, { observedOperation });
+    await delay(5);
+    const replay = { jobId, completedAt: new Date().toISOString() };
+    await delay(5);
     const closing = opened.ranges.close({ scope, armed, replay }, opened.signal);
     await delay(5);
     await opened.heartbeat(3);
@@ -477,11 +576,20 @@ test("the runner accepts a source-signed window without forbidden effects and re
   assert.equal(proofOnlyForbiddenEffectsAbsent(accepted.hostAdmission), true);
   assert.deepEqual(accepted.hostAdmission.effects.bindingMutations, { disposition: "absent", count: 0 });
   assert.deepEqual(accepted.hostAdmission.effects.caRetrievals, { disposition: "absent", count: 0 });
-  await assert.rejects(run({ operation: 5 }), error => {
+  // Challenge prefix 00 (health) does not hide an observed forbidden ca-retrieve operation.
+  await assert.rejects(run({ operation: 0, observedOperation: "ca-retrieve" }), error => {
     assert.equal(error.code, PROOF_ONLY_FORBIDDEN_OPERATION_OBSERVED);
     assert.equal(error.hostAdmission.operationCoverage, "authenticated");
     assert.equal(proofOnlyForbiddenEffectsAbsent(error.hostAdmission), false);
     assert.deepEqual(error.hostAdmission.effects.caRetrievals, { disposition: "observed", count: 1 });
+    return true;
+  });
+  // Missing effect coverage stays incomplete and fails closed at the runner.
+  await assert.rejects(run({ operation: 2, unknownEffects: ["bindingMutations"] }), error => {
+    assert.equal(error.code, PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE);
+    assert.equal(error.hostAdmission.operationCoverage, "incomplete");
+    assert.deepEqual(error.hostAdmission.effects.bindingMutations, { disposition: "unknown", count: null });
+    assert.equal(proofOnlyForbiddenEffectsAbsent(error.hostAdmission), false);
     return true;
   });
   await assert.rejects(run({ tamper: true }), /Untrusted Store review receipt/);

@@ -26,13 +26,6 @@ function isoMillis(value) {
   return millis;
 }
 
-function operationForChallenge(challenge) {
-  assert.match(challenge, SHA);
-  const operation = HOST_OPERATIONS[Number.parseInt(challenge.slice(0, 2), 16)];
-  assert.ok(operation, "Unsupported proof-only Windows host operation");
-  return operation;
-}
-
 // Each native source signs only cuts it actually produced and verified.
 // Coordinator inputs supply the replay window and checkpoint selectors, never
 // observed operations or forbidden-effect dispositions.
@@ -43,19 +36,41 @@ function createProofOnlySourceRecorder({ source, signCut, sourceKey }) {
   assert.ok(key?.type === "public" && key.asymmetricKeyType === "ed25519", "Approved Ed25519 source public key required");
   const cuts = new Map();
 
-  function recordCut({ sequence, challenge, evidenceSha256, capturedAt = new Date().toISOString(), observedEffects = {} }) {
+  function recordCut({ sequence, challenge, evidenceSha256, observedAt, observedOperation, observedEffects }) {
     assert.ok(Number.isSafeInteger(sequence) && sequence > 0);
     assert.equal(cuts.has(sequence), false, "Duplicate native source cut sequence");
     assert.match(challenge, SHA);
     assert.match(evidenceSha256, SHA);
-    isoMillis(capturedAt);
-    const effects = {};
-    for (const [name, count] of Object.entries(observedEffects)) {
-      assert.ok(Object.hasOwn(FORBIDDEN_EFFECTS, name), "Unknown proof-only effect observation");
-      assert.ok(Number.isSafeInteger(count) && count >= 0);
-      effects[name] = count;
+    assert.equal(typeof observedAt, "string", "Proof-only observation timestamp is required");
+    isoMillis(observedAt);
+    let operation = "unknown";
+    if (observedOperation !== undefined && observedOperation !== null) {
+      assert.ok(typeof observedOperation === "string" && HOST_OPERATIONS.includes(observedOperation),
+        "Unsupported proof-only Windows host operation");
+      operation = observedOperation;
     }
-    cuts.set(sequence, Object.freeze({ sequence, challenge, evidenceSha256, capturedAt, observedEffects: Object.freeze(effects) }));
+    const effects = {};
+    if (observedEffects !== undefined) {
+      assert.ok(observedEffects && typeof observedEffects === "object" && !Array.isArray(observedEffects),
+        "Proof-only effect observations must be a record");
+      for (const [name, count] of Object.entries(observedEffects)) {
+        assert.ok(Object.hasOwn(FORBIDDEN_EFFECTS, name), "Unknown proof-only effect observation");
+        if (count === undefined || count === null) continue;
+        assert.ok(Number.isSafeInteger(count) && count >= 0);
+        effects[name] = count;
+      }
+    }
+    if (operation !== "unknown") {
+      for (const [name, names] of Object.entries(FORBIDDEN_EFFECTS)) {
+        if (names.includes(operation) && Object.hasOwn(effects, name)) {
+          assert.ok(effects[name] >= 1, "Proof-only forbidden effect contradicts the observed operation");
+        }
+      }
+    }
+    cuts.set(sequence, Object.freeze({
+      sequence, challenge, evidenceSha256, observedAt, observedOperation: operation,
+      observedEffects: Object.freeze(effects),
+    }));
   }
 
   async function attestOperationWindow(request, { signal } = {}) {
@@ -69,38 +84,56 @@ function createProofOnlySourceRecorder({ source, signCut, sourceKey }) {
     assert.match(request.replaySha256, SHA);
     const { checkpoints } = request;
     assert.ok(Array.isArray(checkpoints) && checkpoints.length >= 2);
+    const recordedCuts = [];
     const operations = [];
-    const extraEffects = Object.fromEntries(Object.keys(FORBIDDEN_EFFECTS).map(name => [name, 0]));
+    let previousObservedMillis;
     for (const [index, checkpoint] of checkpoints.entries()) {
       assert.deepEqual(Object.keys(checkpoint ?? {}).sort(), ["challenge", "retainedSha256", "sequence"]);
       assert.match(checkpoint.retainedSha256, SHA);
       const recorded = cuts.get(checkpoint.sequence);
       assert.ok(recorded, "Requested proof-only checkpoint was not produced by this native source");
       assert.equal(recorded.challenge, checkpoint.challenge, "Requested proof-only checkpoint challenge differs");
-      const capturedMillis = isoMillis(recorded.capturedAt);
-      let observedAt = recorded.capturedAt;
-      if (index === 0 && capturedMillis < armedMillis) {
-        observedAt = request.armedAt;
-      } else if (index === checkpoints.length - 1 && capturedMillis > completedMillis) {
-        observedAt = request.completedAt;
+      if (index > 0) {
+        assert.equal(recorded.sequence, recordedCuts[index - 1].sequence + 1, "Proof-only checkpoint sequence has a gap");
       }
+      const observedAt = recorded.observedAt;
       const observedMillis = isoMillis(observedAt);
-      assert.ok(observedMillis >= armedMillis && observedMillis <= completedMillis,
-        "Proof-only operation is outside the replay window");
-      const operation = operationForChallenge(recorded.challenge);
+      if (index === 0) {
+        assert.ok(observedMillis <= armedMillis, "Opening proof-only cut did not bracket the replay start");
+      } else if (index === checkpoints.length - 1) {
+        assert.ok(observedMillis >= completedMillis, "Closing proof-only cut did not bracket the replay end");
+      } else {
+        assert.ok(observedMillis >= armedMillis && observedMillis <= completedMillis,
+          "Proof-only operation is outside the replay window");
+      }
+      if (previousObservedMillis !== undefined) {
+        assert.ok(observedMillis >= previousObservedMillis, "Proof-only operation timestamp regressed");
+      }
+      previousObservedMillis = observedMillis;
+      recordedCuts.push(recorded);
       operations.push({
         sequence: recorded.sequence,
         challenge: recorded.challenge,
         retainedSha256: checkpoint.retainedSha256,
-        operation,
+        operation: recorded.observedOperation,
         observedAt,
       });
-      for (const [name, count] of Object.entries(recorded.observedEffects)) extraEffects[name] += count;
     }
     const effects = Object.fromEntries(Object.entries(FORBIDDEN_EFFECTS).map(([name, names]) => {
       const opCount = names.length ? operations.filter(item => names.includes(item.operation)).length : 0;
-      const count = Math.max(opCount, extraEffects[name]);
-      return [name, { disposition: count === 0 ? "absent" : "observed", count }];
+      const observedCounts = recordedCuts.map(cut => cut.observedEffects[name]);
+      const allObserved = observedCounts.every(count => Number.isSafeInteger(count) && count >= 0);
+      const directPositive = observedCounts.reduce(
+        (sum, count) => sum + (Number.isSafeInteger(count) && count > 0 ? count : 0),
+        0
+      );
+      if (opCount > 0 || directPositive > 0) {
+        return [name, { disposition: "observed", count: Math.max(opCount, directPositive) }];
+      }
+      if (allObserved) {
+        return [name, { disposition: "absent", count: 0 }];
+      }
+      return [name, { disposition: "unknown", count: null }];
     }));
     const receipt = Buffer.from(JSON.stringify({
       schema: BINDING_SCHEMA,

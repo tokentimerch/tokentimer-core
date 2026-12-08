@@ -186,7 +186,7 @@ function openStoreCalibrationCaReader({ child, auditBinding, binding, signal, pu
         assert.ok(Buffer.isBuffer(signature) && signature.length === 64);
         active.throwIfAborted();
         recorder.recordCut({ sequence: request.sequence, challenge: request.challenge, evidenceSha256,
-          observedEffects: { caRetrievals: requestEvents } });
+          observedAt: new Date().toISOString() });
         pending = { request, evidenceSha256 };
         return { bytes, review: { receiptBase64: receipt.toString("base64"), signatureBase64: signature.toString("base64") } };
       } catch (error) {

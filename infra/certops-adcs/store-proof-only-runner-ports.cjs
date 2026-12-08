@@ -164,7 +164,8 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
     const armedReadback = await reopen(armedReceiptId, 8192);
     const armed = readSignedReview({ ...parse(armedReadback.bytes), publicKey: ingress.nativePublicKey });
     assert.equal(sha(JSON.stringify(armed)), observationSha256);
-    if (positive) {
+    const hasSourceKeys = Object.hasOwn(partial, "sourcePublicKeys");
+    if (positive || hasSourceKeys) {
       fields(partial.sourcePublicKeys, PROOF_ONLY_RANGE_SOURCES);
       assert.ok(readReviewKey(partial.sourcePublicKeys.ca).equals(caKey),
         "Proof-only CA operation binding is not signed by the approved CA reader");
@@ -172,7 +173,7 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
     assert.deepEqual(partial, { schema: "certops-adcs-proof-only-native-coverage-v2", scope, observationSha256,
       replaySha256: sha(JSON.stringify(replay)), rangeReceiptIds, rangeSha256, code, hostAdmission,
       httpSysBindings: { armed: armed.httpSysBindings, complete: httpSysBindings.complete },
-      ...(positive && { sourcePublicKeys: partial.sourcePublicKeys }) });
+      ...(hasSourceKeys && { sourcePublicKeys: partial.sourcePublicKeys }) });
     const httpSysReadbacks = { storeId, publicKey: observationKey };
     for (const phase of ["armed", "complete"]) {
       const link = phase === "armed" ? armed.httpSysBindings : httpSysBindings.complete;
@@ -199,7 +200,7 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
       }));
       return [source, range];
     })));
-    const coverageOptions = positive ? { sourceKeys: partial.sourcePublicKeys, armed, replay } : undefined;
+    const coverageOptions = hasSourceKeys ? { sourceKeys: partial.sourcePublicKeys, armed, replay } : undefined;
     if (!sources.length) {
       assert.equal(positive, false, "Authenticated coverage requires the retained source ranges");
       assert.equal(hostAdmission, null);
