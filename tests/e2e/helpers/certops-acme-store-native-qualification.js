@@ -8,7 +8,7 @@
 // without side effects; its start hook owns resource creation. Both the CA
 // observation and native capture expose stop hooks with drainage receipts.
 const assert = require("node:assert/strict");
-const { createHash, createPublicKey, randomBytes } = require("node:crypto");
+const { createHash, createPublicKey, randomBytes, X509Certificate } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { startResultOutageGateway } = require("./certops-acme-result-outage");
@@ -580,17 +580,244 @@ async function exerciseSyntheticCoordinator({ fixture, archivePath, archiveSha25
   return results;
 }
 
-// Deliberately closed until the real fixture proves continuous independent
-// capture, interruption and drainage, and persistent evidence with independent
-// readback. It must also independently compare installed files and runtime
-// against the candidate archive and verify the service process token SID is
-// S-1-5-18; the synthetic inspectHost assertions do not establish these facts.
-// Before stopping either observer after recovery, the real fixture must also
-// independently prove the agent service is quiescent: no active work remains
-// and the service cannot dispatch another operation during final drainage.
+const QUALIFICATION_CLOSED = "Native ACME qualification is unavailable: real observation and action drainage are not qualified";
+
+function qualificationClosed() {
+  return new Error(QUALIFICATION_CLOSED);
+}
+
+// A LocalSystem label, a drained boolean, or a caller-built SCM object is not
+// a live read. The campaign has to carry the actors those reads consume.
+function liveCampaignReady(campaign) {
+  if (!campaign || typeof campaign !== "object" || Array.isArray(campaign)) return false;
+  if (typeof campaign.openPhase !== "function") return false;
+  if (typeof campaign.persistEvidence !== "function" || typeof campaign.readEvidence !== "function") return false;
+  if (typeof campaign.archivePath !== "string" || typeof campaign.archiveSha256 !== "string") return false;
+  if (!Buffer.isBuffer(campaign.custodyBytes) || !campaign.custody || typeof campaign.custody !== "object") return false;
+  const windows = campaign.windows;
+  if (!windows || typeof windows.publisherProfileEku !== "string" || !windows.installed) return false;
+  if (typeof windows.installed.root !== "string" || typeof windows.installed.config !== "string") return false;
+  return true;
+}
+
+function phaseReady(phase) {
+  if (!phase || typeof phase !== "object" || typeof phase.dnsName !== "string") return false;
+  if (!(phase.signal instanceof AbortSignal) || typeof phase.readRefusal !== "function") return false;
+  for (const observer of [phase.capture, phase.caObservation]) {
+    if (!observer || typeof observer.start !== "function" || typeof observer.read !== "function" ||
+      typeof observer.stop !== "function" || !(observer.signal instanceof AbortSignal)) return false;
+  }
+  const termination = phase.termination;
+  if (!termination || !Array.isArray(termination.readers) || !Array.isArray(termination.handles) ||
+    !(termination.compensation instanceof Promise) || !termination.readContext) return false;
+  if (typeof termination.scm?.readService !== "function" || !(termination.scm.exited instanceof Promise)) return false;
+  for (const actors of [phase.interruption, phase.restartInterruption]) {
+    if (!actors || typeof actors !== "object") return false;
+    for (const key of ["retentionAdmission", "processBinding", "review", "securityReader", "etwActor", "media"]) {
+      if (actors[key] == null) return false;
+    }
+  }
+  const restart = phase.restart;
+  if (typeof restart?.recovery?.selectContinuation !== "function" || typeof restart.readInstalled !== "function" ||
+    typeof restart.observer?.checkAfterRestart !== "function" || !restart.service || !restart.binding || !restart.original) {
+    return false;
+  }
+  return true;
+}
+
+// Succeeds only when, before either observer stops, the live reads prove all of
+// the following: continuous independent capture; both original interruptions
+// (after finalization, before save; and after save with committed ACK loss)
+// and their drainage; persistent evidence with an independent readback;
+// installed files and runtime compared with the candidate archive; service
+// process token SID S-1-5-18 from the Windows owner read; and a quiescent
+// agent service with no active work that cannot dispatch another operation.
+// readAcmeRestart establishes that quiescence through checkAcmeRestartQuiescence
+// and observeAcmeCampaignTermination. A LocalSystem string, nativeProcessDrained,
+// or a Stopped SCM snapshot taken after an observer stops does not qualify.
 // Settlement or drainage of a JavaScript hook does not establish quiescence.
-async function qualifyCrashRecovery() {
-  throw new Error("Native ACME qualification is unavailable: real observation and action drainage are not qualified");
+async function qualifyCrashRecovery(campaign) {
+  if (!liveCampaignReady(campaign)) throw qualificationClosed();
+  const { verifyAcmeStoreWindowsReadback } = require("../../../scripts/certops-acme-store-media-intake.cjs");
+  const { observeAcmeCampaignTermination } = require("../../../infra/certops-adcs/store-acme-termination-contract.cjs");
+  const { createAcmeOriginalInterruption, readProtectedAcmeScenario } =
+    require("../../../infra/certops-adcs/store-acme-original-interruption.cjs");
+  const { readAcmeRestart, verifyAcmeRestartRoles } = require("../../../infra/certops-adcs/store-acme-restart-readbacks.cjs");
+  const { verifyAcmeRetentionAdmission } = require("../../../infra/certops-adcs/store-acme-retention-admission.cjs");
+  const candidateSha256 = readCandidateArchive(campaign.archivePath, campaign.archiveSha256);
+  const scenarios = [
+    { phase: "after-finalization-before-save" },
+    { phase: "after-save-upload-lost", faultMode: "committed-ack-loss" },
+  ];
+  const receipts = new Set();
+  const results = [];
+  for (const spec of scenarios) {
+    const scenario = readProtectedAcmeScenario(spec);
+    let phase, bodyError, captureStarted = false, caStarted = false, observersOpen = false;
+    try {
+      phase = await campaign.openPhase(scenario);
+      if (!phaseReady(phase)) throw qualificationClosed();
+      observersOpen = true;
+      const scm = {
+        ...phase.termination.scm,
+        async readService(context) {
+          assert.equal(observersOpen, true, "A Stopped SCM snapshot after an observer stops is not quiescence");
+          assert.notEqual(phase.capture.stopped, true, "A Stopped SCM snapshot after an observer stops is not quiescence");
+          assert.notEqual(phase.caObservation.stopped, true, "A Stopped SCM snapshot after an observer stops is not quiescence");
+          return phase.termination.scm.readService(context);
+        },
+      };
+      const persist = async (stage, facts) => {
+        assert.equal(observersOpen, true, "Evidence readback must finish before either observer stops");
+        const recordJson = JSON.stringify({ schema: 1, phase: scenario.phase, dnsName: phase.dnsName, candidateSha256, stage, ...facts });
+        const sha256 = createHash("sha256").update(recordJson, "utf8").digest("hex");
+        const saved = await campaign.persistEvidence({ recordJson, sha256 });
+        assert.equal(saved?.flushed, true, "Evidence flush must be confirmed");
+        assert.match(saved.receiptId, CAPTURE);
+        assert.equal(receipts.has(saved.receiptId), false, "Evidence receipt was reused");
+        receipts.add(saved.receiptId);
+        const readback = await campaign.readEvidence({ receiptId: saved.receiptId });
+        assert.equal(readback, recordJson, "Evidence readback differs");
+        assert.equal(createHash("sha256").update(readback, "utf8").digest("hex"), sha256);
+        assert.equal(observersOpen, true, "Evidence readback must finish before either observer stops");
+      };
+      await phase.caObservation.start();
+      caStarted = true;
+      await phase.capture.start();
+      captureStarted = true;
+      assert.equal(phase.capture.signal.aborted, false, "Independent capture was already withdrawn");
+      assert.equal(phase.caObservation.signal.aborted, false, "CA observation was already withdrawn");
+      const caBefore = await phase.caObservation.read({ phase: scenario.phase, dnsName: phase.dnsName, boundary: "before-capture" });
+      validateCaBaseline(caBefore, phase.dnsName);
+      const before = await phase.capture.read();
+      validateCaptureBaseline(before);
+      for (const key of ["orders", "keygens", "accepts"]) assert.equal(before[key], 0, "Native capture baseline must be empty");
+      await persist("baseline", { capture: publicFacts(before), ca: publicFacts(caBefore) });
+      await observeAcmeCampaignTermination({
+        scope: "acme-restart", lease: phase.signal, readers: phase.termination.readers, handles: phase.termination.handles,
+        scm, compensation: phase.termination.compensation, readContext: phase.termination.readContext,
+      });
+      const admitted = verifyAcmeRetentionAdmission(phase.interruption.retentionAdmission);
+      assert.equal(admitted.binding.archiveSha256, candidateSha256, "The admitted archive differs from the candidate");
+      let windowsProof, heldCheckpoint;
+      const interruption = createAcmeOriginalInterruption({
+        ...phase.interruption, scm, phase: scenario.phase, faultMode: scenario.faultMode,
+        restartQuiescence: false, signal: phase.signal,
+      });
+      const restartWitness = createAcmeOriginalInterruption({
+        ...phase.restartInterruption, scm, phase: scenario.phase, faultMode: scenario.faultMode,
+        restartQuiescence: true, signal: phase.signal,
+      });
+      const drainage = await interruption.run({
+        async startOriginalService(attempt) {
+          attempt.throwIfAborted();
+          assert.equal(observersOpen, true, "Installed readback must finish before either observer stops");
+          if (typeof phase.noteOriginalRunning === "function") await phase.noteOriginalRunning();
+          windowsProof = verifyAcmeStoreWindowsReadback(campaign.custodyBytes, campaign.custody, {
+            publisherProfileEku: campaign.windows.publisherProfileEku,
+            installed: campaign.windows.installed,
+            ...(campaign.windows.pwshPath ? { pwshPath: campaign.windows.pwshPath } : {}),
+          });
+          assert.equal(windowsProof.packageSha256, candidateSha256, "Installed files differ from the candidate archive");
+          assert.equal(windowsProof.qualificationProfile, "acme-store");
+          assert.equal(windowsProof.scope, "acme-store-signed-installed-readback");
+          for (const lifetime of [windowsProof.service?.hostLifetime, windowsProof.service?.workerLifetime]) {
+            assert.equal(lifetime?.sid, "S-1-5-18", "Service process token SID must be S-1-5-18");
+          }
+          return {
+            scope: "acme-store-signed-installed-readback", memberVmId: admitted.binding.memberVmId, archiveSha256: candidateSha256,
+            service: { hostLifetime: windowsProof.service.hostLifetime, workerLifetime: windowsProof.service.workerLifetime },
+          };
+        },
+        async readRefusal(attempt) {
+          const checkpoint = await phase.readRefusal(attempt);
+          assert.equal(typeof checkpoint?.readHeldCheckpoint, "function", "Original held checkpoint read is required");
+          return { ...checkpoint, async readHeldCheckpoint(heldSignal) {
+            const held = await checkpoint.readHeldCheckpoint(heldSignal);
+            heldCheckpoint = held;
+            return held;
+          } };
+        },
+      });
+      assert.equal(drainage.captureId, before.captureId, "Interruption drainage belongs to another capture");
+      assert.equal(drainage.archiveSha256, candidateSha256);
+      const atFault = await phase.capture.read();
+      const caAtFault = await phase.caObservation.read({ phase: scenario.phase, dnsName: phase.dnsName });
+      const active = verifyAcmeRestartRoles(phase.restart.recovery, phase.signal, !phase.restart.results, phase.restart.readHeldCheckpoint);
+      const restart = await readAcmeRestart({
+        ...phase.restart, scm, signal: active, phase: scenario.phase, drained: drainage, before, atFault, restartWitness,
+        readers: phase.termination.readers, handles: phase.termination.handles, compensation: phase.termination.compensation,
+      });
+      assert.ok(restart.quiescence?.sessionGuid, "JavaScript hook drainage is not agent quiescence");
+      assert.notEqual(restart.quiescence.sessionGuid, drainage.sessionGuid, "Restart cannot reuse original process drainage");
+      const after = await phase.capture.read();
+      const caAfter = await phase.caObservation.read({ phase: scenario.phase, dnsName: phase.dnsName });
+      const saved = scenario.phase === "after-save-upload-lost";
+      assert.equal(restart.state, saved ? "installed" : "uncertain");
+      const journal = heldCheckpoint?.journal;
+      assert.match(journal?.containerName, CONTAINER);
+      assert.match(journal.csrSpkiSha256, HASH);
+      let fingerprint, leafSpki;
+      if (saved) {
+        const leaf = new X509Certificate(journal.certificatePem);
+        fingerprint = createHash("sha256").update(leaf.raw).digest("hex");
+        leafSpki = createHash("sha256").update(leaf.publicKey.export({ type: "spki", format: "der" })).digest("hex");
+        assert.equal(leafSpki, journal.csrSpkiSha256, "Recovered leaf key differs from the original request");
+        assert.equal(fingerprint, caAfter.fingerprintSha256);
+      }
+      const evidence = {
+        phase: scenario.phase, dnsName: phase.dnsName, candidateSha256, before, atFault, after, caBefore, caAtFault, caAfter,
+        fault: {
+          phase: scenario.phase, candidateSha256, nativeIdentity: "LocalSystem", noIis: true, nativeProcessDrained: true,
+          caFinalizationObserved: true, containerName: journal.containerName, csrSpkiSha256: journal.csrSpkiSha256,
+          keySpkiSha256: journal.csrSpkiSha256, machineKey: true, nonExportable: true, keyPossessionVerified: true,
+          leafDurable: saved, evidenceUploadDropped: saved, ...(saved ? { fingerprintSha256: fingerprint, leafSpkiSha256: leafSpki } : {}),
+        },
+        recovered: {
+          outcome: restart.state, containerName: journal.containerName, csrSpkiSha256: journal.csrSpkiSha256,
+          keySpkiSha256: journal.csrSpkiSha256, machineKey: true, nonExportable: true, keyPossessionVerified: true,
+          ...(saved ? { fingerprintSha256: fingerprint, leafSpkiSha256: leafSpki, store: "LocalMachine\\My" } : { outcomeVisible: true }),
+        },
+        inventory: {
+          provisioningRegistrations: 1, promotions: saved ? 1 : 0, serviceVerified: false,
+          ...(saved ? { fingerprintSha256: fingerprint } : {}),
+        },
+      };
+      verifyCrashRecovery(evidence);
+      assert.equal(phase.capture.signal.aborted, false, "Capture stopped before quiescence was proven");
+      assert.equal(phase.caObservation.signal.aborted, false, "CA observation stopped before quiescence was proven");
+      await persist("quiescent", { capture: publicFacts(after), ca: publicFacts(caAfter), recovered: publicFacts(evidence.recovered) });
+      results.push(evidence);
+    } catch (error) {
+      bodyError = error;
+    } finally {
+      observersOpen = false;
+      const errors = [];
+      if (bodyError) errors.push(bodyError);
+      if (captureStarted) {
+        try {
+          const receipt = await phase.capture.stop();
+          if (!bodyError) {
+            assert.equal(receipt?.drained, true, "Native capture drainage must be confirmed");
+            assert.equal(receipt.captureId, results.at(-1)?.before.captureId);
+          }
+        } catch (error) { errors.push(error); }
+      }
+      if (caStarted) {
+        try {
+          const receipt = await phase.caObservation.stop();
+          if (!bodyError) {
+            assert.equal(receipt?.drained, true, "CA observation drainage must be confirmed");
+            assert.equal(receipt.coverageId, results.at(-1)?.caBefore.coverageId);
+          }
+        } catch (error) { errors.push(error); }
+      }
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) throw new AggregateError(errors, "Qualification and observer cleanup failed");
+    }
+  }
+  assert.equal(results.length, scenarios.length);
+  return results;
 }
 
 module.exports = { PHASES, createRunDnsName, readCandidateArchive, validateCounter, verifyCrashRecovery, qualifyCrashRecovery,
