@@ -108,7 +108,7 @@ function requireOfficialMedia(read, type, receipt, workflowCommit, now, { standa
   assert.ok(workflow?.encoding === "base64" && typeof workflow.content === "string",
     "Exact signing workflow cannot be read");
   const workflowBytes = Buffer.from(workflow.content, "base64");
-  const iisRenewal = [IIS_RENEWAL, IIS_PRODUCT_RENEWAL].find(renewal =>
+  const iisRenewal = standardIisVersion === undefined ? undefined : [IIS_RENEWAL, IIS_PRODUCT_RENEWAL].find(renewal =>
     workflowCommit === renewal.workflowCommit || workflowCommit === renewal.launcher.workflowCommit);
   const reviewedCalibration = controllerPins[receipt.sourceCommit]?.calibrationSigningWorkflows?.[type];
   if (reviewedAcmeRoute) {
