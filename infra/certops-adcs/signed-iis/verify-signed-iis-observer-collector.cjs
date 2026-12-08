@@ -10,27 +10,31 @@ const REPO = "tokentimerch/tokentimer-core";
 const WORKFLOW = ".github/workflows/windows-store-collector-signing.yml";
 const LIMIT = 8 * 1024 * 1024;
 const PIN = Object.freeze({
-  runId: "47338624733",
+  runId: "48143985302",
   runAttempt: "1",
-  artifactId: "15844306767",
-  artifactZipSha256: "f9bacc2200746f1ce069375fc4602d9182f75e145523e93cfd71a07f49c371f8",
-  signingWorkflowCommit: "908bb4fbed38243729cc7150f82fb7ccf4e991fc",
-  binarySha256: "be68dffb32c5a096f6807d892caa8eb6f31fbd2fba40d6b49dc7dbd829f62c1c",
-  unsignedPeSha256: "eaf91bf7b03d62f56a9a817584ca26330af6b507e17454892c5eb55cedf75136",
-  authenticodeReadbackSha256: "0a8cd3f664fb37449429d2c239e67f506185f7da17af8c529d2a54ded63e5228",
-  publisherLeafSha256: "108dfe580a6ed95aa48f9d3e41cf3a1ff9cca596084cb81dfb4882a810e4f024",
+  artifactId: "16207152403",
+  artifactZipSha256: "2f00044b7db721b0482de065a99ee6189f0b2035d8393514400c4b10bd31a3b0",
+  signingWorkflowCommit: "db5d14b3b48a6905268ce306741c2b993a217cc6",
+  binarySha256: "06c50022f4a332bb919ba4e0805a90430aa0b0df80f2ad29a271c0d5f0fda723",
+  unsignedPeSha256: "110fa59daee4878fb16c98b67d8f6a27421f267108b02ede19e3d5219679e690",
+  authenticodeReadbackSha256: "ee3bd42f358f34da0077f2b691838e8a1b0fc85a09c962a13a5c93239ca26025",
+  // Collector and product package can be signed by distinct short-lived Trusted
+  // Signing leaves; each identity stays pinned to its own verified proof.
+  publisherLeafSha256: "aafb6fac969cb0dd4d6dbe0c3659726a1aade6a0f03b8de55034f82acdb8d0be",
   publisherIssuerSha256: "bc309555fa42c563b8eebfb7117695c6bae89e4ba19c03cb721979a563a60929",
-  buildSha256: "d5bad8503df59e7f267cf23b4b6358014cb3e293ea1d389f9f889dc0c7007315",
-  windowsProofSha256: "8405e615292f696db00a7bb1094baec7e027e878d9a2569b53df463a92673145",
-  mediaSource: "da11f446a1df11e8ce7903f5041f056120bce6b7",
-  archiveSha256: "5d52206372b09e083c393471e481ec9d2c5c9fb1d4a81d2ae9573d68fdb4c964",
+  productPublisherLeafSha256: "a60bb92e31d59d5296fadc30a1c2b505f81f375be94b441687b8cf7e4d37ca50",
+  productPublisherIssuerSha256: "bff5c1a54b421e0cc12372f221fa56e6f1b0305a9c071a2af1bf45893d2a4623",
+  buildSha256: "b53cec091eee9076117f1e90f37945788ec691b0ed82a6fbfde448f65acb8e8d",
+  windowsProofSha256: "b3b3527e9b40876e7c0ba86db17dc4532cefc7c1eb698b464e297b0b1dc7b233",
+  mediaSource: "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21",
+  archiveSha256: "18a68d35793b7f689c3304597a51c166998af5c127b42240804297a4e130ad9b",
 });
 const hash = value => createHash("sha256").update(value).digest("hex");
 const parse = raw => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
 
 function verifySignedIisObserverCollector({ zip, windowsProof }, { media, read, repoId, now }) {
   assert.ok(media.sourceCommit === PIN.mediaSource && media.package.sha256 === PIN.archiveSha256 &&
-    media.publisherLeafSha256 === PIN.publisherLeafSha256 && media.issuerSha256 === PIN.publisherIssuerSha256,
+    media.publisherLeafSha256 === PIN.productPublisherLeafSha256 && media.issuerSha256 === PIN.productPublisherIssuerSha256,
   "IIS observer collector is pinned to different product media");
   assert.ok(Buffer.isBuffer(windowsProof) && windowsProof.length > 0 && windowsProof.length <= 4096 &&
     hash(windowsProof) === PIN.windowsProofSha256, "Exact independent Windows collector verification required");
@@ -79,6 +83,9 @@ function verifySignedIisObserverCollector({ zip, windowsProof }, { media, read, 
     scope: "signed-iis-observer-collector-media-v1", runId, runAttempt, artifactId, signingWorkflowCommit,
     artifactZipSha256: PIN.artifactZipSha256, binarySha256: PIN.binarySha256, buildSha256: PIN.buildSha256,
     windowsProofSha256: PIN.windowsProofSha256, publisherLeafSha256: PIN.publisherLeafSha256,
+    publisherIssuerSha256: PIN.publisherIssuerSha256,
+    productPublisherLeafSha256: PIN.productPublisherLeafSha256,
+    productPublisherIssuerSha256: PIN.productPublisherIssuerSha256,
     mediaSourceCommit: PIN.mediaSource, archiveSha256: PIN.archiveSha256, expiresAt: artifact.expires_at,
     nativeAdmission: false,
   });

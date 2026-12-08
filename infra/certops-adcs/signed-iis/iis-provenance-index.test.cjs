@@ -38,16 +38,20 @@ test("the IIS provenance index agrees with the enforced historical pins", () => 
   assert.notEqual(product.archiveSha256, legacy.archiveSha256);
   assert.equal(collector.mediaSource, product.sourceCommit);
   assert.equal(collector.archiveSha256, product.archiveSha256);
-  assert.equal(collector.publisherLeafSha256, product.publisherLeafSha256);
-  assert.equal(collector.publisherIssuerSha256, product.publisherIssuerSha256);
+  assert.equal(collector.productPublisherLeafSha256, product.publisherLeafSha256);
+  assert.equal(collector.productPublisherIssuerSha256, product.publisherIssuerSha256);
+  assert.match(collector.publisherLeafSha256, /^[a-f0-9]{64}$/);
+  assert.match(collector.publisherIssuerSha256, /^[a-f0-9]{64}$/);
   assert.notEqual(collector.signingWorkflowCommit, product.sourceCommit);
 });
 
 test("a local candidate measurement cannot become the protected signer pin", () => {
   const candidate = index.candidateCollector;
   const pinned = index.pinnedIisCollector;
-  assert.equal(candidate.reviewBaseCommit, pinned.signingWorkflowCommit);
-  assert.notEqual(candidate.localUnsignedPeSha256, pinned.unsignedPeSha256);
+  assert.notEqual(candidate.reviewBaseCommit, pinned.signingWorkflowCommit);
+  assert.equal(pinned.unsignedPeSha256, candidate.localUnsignedPeSha256);
+  assert.notEqual(candidate.localUnsignedPeSha256, pinned.binarySha256);
+  assert.notEqual(candidate.localUnsignedPeSha256, pinned.buildSha256);
   assert.match(candidate.status, /Not independently reviewed, signed, published or admitted/);
   assert.match(read("infra/certops-adcs/signed-iis/verify-signed-iis-observer-collector.cjs"), /nativeAdmission: false/);
 });

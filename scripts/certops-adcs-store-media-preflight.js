@@ -52,25 +52,26 @@ const IIS_RENEWAL = Object.freeze({
 });
 
 const IIS_PRODUCT_RENEWAL = Object.freeze({
-  workflowCommit: "01cd41f0247c85fffd06d092bff20f26ea850634",
-  sourceCommit: "da11f446a1df11e8ce7903f5041f056120bce6b7",
+  workflowCommit: "1cbcefc803709a926f90b5c4651ae55679a5da21",
+  sourceCommit: "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21",
   version: "0.21.0-rc.2",
-  policySha256: "598c521020b84251a217114ab70caa98e559863e78ee454a71ef9a5bd8a022ab",
-  issuerSha256: "bc309555fa42c563b8eebfb7117695c6bae89e4ba19c03cb721979a563a60929",
-  leafSha256: "108dfe580a6ed95aa48f9d3e41cf3a1ff9cca596084cb81dfb4882a810e4f024",
+  policySha256: "9e8a7f6e190133f2f9da9ff2589f797f560fa6f4d10bfba773130cc454c317ee",
+  issuerSha256: "bff5c1a54b421e0cc12372f221fa56e6f1b0305a9c071a2af1bf45893d2a4623",
+  leafSha256: "a60bb92e31d59d5296fadc30a1c2b505f81f375be94b441687b8cf7e4d37ca50",
   package: {
-    workflowSha256: "700dbf35d9403f369bb8de30118d7bf06291ba33020061e1b200819ffd7dd2af",
-    runId: "47325833916", attempt: "1", artifactId: "15837850967",
-    artifactDigest: "sha256:174f89bfeed0ff264a76bb465006b17d1a255b589b45f873a6c246a0cafa70d8",
-    sha256: "5d52206372b09e083c393471e481ec9d2c5c9fb1d4a81d2ae9573d68fdb4c964",
-    receiptSha256: "6dbd29e45fbb7412e3583b21ac5b9602cb6692306d149d9a2d4925df027fcdd0",
+    workflowSha256: "aced12fd0d6ede40ddc189ae652985441ec22806f74913c0995ed4bd341b9335",
+    runId: "47928863988", attempt: "1", artifactId: "16109805774",
+    artifactDigest: "sha256:6be16c9796abcdb2c52bc15e3412091ee0181be7534b5a1d45f8eccd12cdf97d",
+    sha256: "18a68d35793b7f689c3304597a51c166998af5c127b42240804297a4e130ad9b",
+    receiptSha256: "f72fc64a8eeb702e3602c23ed56be85b4e2cdc27f1c18a96b46e485318c23b9c",
   },
   launcher: {
-    workflowSha256: "898a4bb9424cdc9a4fd437063d6f1cc07e8c4983cb110e2ca16f291c872bb5a7",
-    runId: "47327620182", attempt: "1", artifactId: "15839330509",
-    artifactDigest: "sha256:4f90d4c5877f8cf975b020b44728a15879cfc59e0a35e138cf47737359b12770",
-    sha256: "c14218f7b373f25bdc8ba787ed00c2508e3a56537de9b1b0ddca356880ea2e21",
-    receiptSha256: "b6f0ee06eb0381c9b2b59acddacb7d47f9b3cd14088d817b5bd09de3bde2daf6",
+    workflowCommit: "0bcbd4595f3d0bc6a14267c352f5530f06d4c12c",
+    workflowSha256: "34f5233aaaf788810000b305140aceeda7492ab8ae0aea9e47ac235f42cb7670",
+    runId: "47933956302", attempt: "1", artifactId: "16111043882",
+    artifactDigest: "sha256:536d83ea1b818704ed203bbb0789326ba624fe932bc0bed48da5404e42514a76",
+    sha256: "249a4ae2b63173f545f5df0924d67383bd47bc92618f1851fd7926f02bf480dd",
+    receiptSha256: "82da41f28556d21488fad87073444056266a5690b5c7456f6d64a5451283d5ad",
   },
 });
 
@@ -107,7 +108,8 @@ function requireOfficialMedia(read, type, receipt, workflowCommit, now, { standa
   assert.ok(workflow?.encoding === "base64" && typeof workflow.content === "string",
     "Exact signing workflow cannot be read");
   const workflowBytes = Buffer.from(workflow.content, "base64");
-  const iisRenewal = [IIS_RENEWAL, IIS_PRODUCT_RENEWAL].find(renewal => workflowCommit === renewal.workflowCommit);
+  const iisRenewal = [IIS_RENEWAL, IIS_PRODUCT_RENEWAL].find(renewal =>
+    workflowCommit === renewal.workflowCommit || workflowCommit === renewal.launcher.workflowCommit);
   const reviewedCalibration = controllerPins[receipt.sourceCommit]?.calibrationSigningWorkflows?.[type];
   if (reviewedAcmeRoute) {
     assert.equal(createHash("sha256").update(workflowBytes).digest("hex"), reviewedAcmeRoute[type + "WorkflowSha256"],
