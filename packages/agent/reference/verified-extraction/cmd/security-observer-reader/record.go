@@ -170,8 +170,14 @@ func fileTimeHex(stamp string) (string, error) {
 	if err != nil {
 		return "", errors.New("event time invalid")
 	}
-	epoch := time.Date(1601, 1, 1, 0, 0, 0, 0, time.UTC)
-	ticks := when.UTC().Sub(epoch) / 100
+	// A Go duration cannot represent 1601 through the present, so count 100 ns ticks from Unix time.
+	when = when.UTC()
+	const filetimeEpochSeconds = int64(11644473600)
+	seconds := when.Unix()
+	if seconds < -filetimeEpochSeconds {
+		return "", errors.New("event time invalid")
+	}
+	ticks := (seconds+filetimeEpochSeconds)*10_000_000 + int64(when.Nanosecond())/100
 	if ticks <= 0 {
 		return "", errors.New("event time invalid")
 	}

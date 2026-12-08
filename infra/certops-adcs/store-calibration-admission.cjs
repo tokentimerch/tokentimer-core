@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
 const { storeLeaseCreatedAt } = require("./store-lease.cjs");
+const { admittedMainCandidate, isAdmittedMainCandidate } = require("./store-admitted-main-candidate.cjs");
 
 const SCHEMA = "certops-adcs-store-calibration-admission-v1";
 const CONTROLLED_SCHEMA = "certops-adcs-store-controlled-calibration-request-v1";
@@ -205,7 +206,12 @@ function verifyStoreCalibrationControllerBinding(permit, binding) {
 
 function verifyStoreCalibrationMedia(permit, media) {
   assert.equal(media.scope, "adcs-named-store-media-metadata");
-  assert.equal(media.sourceCommit, permit.preparation.sourceCommit);
+  const preparedSource = permit.preparation.sourceCommit;
+  if (media.sourceCommit !== preparedSource) {
+    const productSource = isAdmittedMainCandidate(preparedSource) && admittedMainCandidate().identities.productSource;
+    assert.equal(media.sourceCommit, productSource,
+      "Signed media source is not the approved product source for the admitted candidate");
+  }
   assert.equal(media.custodyReceiptSha256, permit.preparation.mediaReceiptSha256);
   const expected = permit.media;
   assert.equal(media.packageWorkflowCommit, expected.packageWorkflowCommit);

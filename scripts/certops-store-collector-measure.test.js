@@ -118,8 +118,9 @@ test("package and launcher pins stay recorded and are not reused as measurement 
   assert.match(packagePilot.jobs.build.if, new RegExp(CALIBRATION_SOURCE));
   assert.match(packagePilot.jobs.build.if, new RegExp(PRODUCT_SOURCE));
   assert.match(packagePilot.jobs["sign-amd64"].if, new RegExp(PRODUCT_SOURCE));
+  assert.match(launcherScript, /'product-store-publication'/);
   assert.deepEqual([...launcherScript.matchAll(/\$sourceCommit = '([a-f0-9]{40})'/g)].map(match => match[1]), [
-    CALIBRATION_SOURCE, PRODUCT_SOURCE, PRODUCT_SOURCE, PRODUCT_SOURCE,
+    CALIBRATION_SOURCE, PRODUCT_SOURCE, PRODUCT_SOURCE, PRODUCT_SOURCE, PRODUCT_SOURCE,
   ]);
   assert.equal(signer.env.REVIEWED_STORE_HELPER_SOURCE, HELPER_SOURCE);
   assert.equal(signer.env.REVIEWED_IIS_PRODUCT_SOURCE, PRODUCT_SOURCE);
