@@ -39,8 +39,23 @@ test("calibration frames the exact benign Windows marker for the original audit 
   }
 });
 
+// The Windows 2025 runner misses the 600ms flush budget when these disk readers overlap.
+let diskReaders = Promise.resolve();
+const diskGates = new WeakMap();
+
 async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false, backlog = 0, failedFlush, startupFailure,
   leaseAgeMs = 60000, afterStartup = {}, memoryRetention = false, traceEvent, captureEarlyStartupPeer, baselineAsBuffer = false } = {}) {
+  let gate = diskGates.get(t);
+  if (!gate) {
+    let releaseDisk;
+    const finished = new Promise(resolve => { releaseDisk = resolve; });
+    const previous = diskReaders;
+    diskReaders = finished;
+    t.after(releaseDisk);
+    gate = previous;
+    diskGates.set(t, gate);
+  }
+  await gate;
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-security-reader-proof-"));
   t.after(async () => {
     for (const name of await fs.readdir(dir)) {
