@@ -169,7 +169,7 @@ function powershell(script) {
 
 test("historical source identities stay authoritative and the candidate records the verified product custody receipt", () => {
   assert.equal(record.admission, "ready");
-  assert.equal(record.calibrationMediaReceiptSha256, "5c7ae3eda2aab29aed891bc44a6c163ca142401e1b767c149d0641c23a274e05");
+  assert.equal(record.calibrationMediaReceiptSha256, "1dd9a229500749fb18b6c287ad0934bd6a3dfec89cc1a3d9bece29297e2d6ca6");
   assert.deepEqual(batch, {
     candidateCommit: "79febee43b605785aea76bdaa16ec203bbd9d19b",
     productSource: "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21",
