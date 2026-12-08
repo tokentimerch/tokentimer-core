@@ -10,20 +10,20 @@ const REPO = "tokentimerch/tokentimer-core";
 const WORKFLOW = ".github/workflows/windows-store-collector-signing.yml";
 const LIMIT = 8 * 1024 * 1024;
 const PIN = Object.freeze({
-  runId: "47338624733",
+  runId: "47940251620",
   runAttempt: "1",
-  artifactId: "15844306767",
-  artifactZipSha256: "f9bacc2200746f1ce069375fc4602d9182f75e145523e93cfd71a07f49c371f8",
-  signingWorkflowCommit: "908bb4fbed38243729cc7150f82fb7ccf4e991fc",
-  binarySha256: "be68dffb32c5a096f6807d892caa8eb6f31fbd2fba40d6b49dc7dbd829f62c1c",
-  unsignedPeSha256: "eaf91bf7b03d62f56a9a817584ca26330af6b507e17454892c5eb55cedf75136",
-  authenticodeReadbackSha256: "0a8cd3f664fb37449429d2c239e67f506185f7da17af8c529d2a54ded63e5228",
-  publisherLeafSha256: "108dfe580a6ed95aa48f9d3e41cf3a1ff9cca596084cb81dfb4882a810e4f024",
-  publisherIssuerSha256: "bc309555fa42c563b8eebfb7117695c6bae89e4ba19c03cb721979a563a60929",
-  buildSha256: "d5bad8503df59e7f267cf23b4b6358014cb3e293ea1d389f9f889dc0c7007315",
-  windowsProofSha256: "8405e615292f696db00a7bb1094baec7e027e878d9a2569b53df463a92673145",
-  mediaSource: "da11f446a1df11e8ce7903f5041f056120bce6b7",
-  archiveSha256: "5d52206372b09e083c393471e481ec9d2c5c9fb1d4a81d2ae9573d68fdb4c964",
+  artifactId: "16115006138",
+  artifactZipSha256: "2ca988b74960b91d964fdf01533d691e996642c604285278278e398e1ab39b1b",
+  signingWorkflowCommit: "95971b2850afdb86cf24a7d873bc14e38ff78b4b",
+  binarySha256: "b85509a33a81a212b94020dc825f9f861b56080be1244e76630f4836a60e518c",
+  unsignedPeSha256: "110fa59daee4878fb16c98b67d8f6a27421f267108b02ede19e3d5219679e690",
+  authenticodeReadbackSha256: "c435d489d2c7a666633d758d33fe3eee6a96282d4999d63b6b597b13f8649ef6",
+  publisherLeafSha256: "a60bb92e31d59d5296fadc30a1c2b505f81f375be94b441687b8cf7e4d37ca50",
+  publisherIssuerSha256: "bff5c1a54b421e0cc12372f221fa56e6f1b0305a9c071a2af1bf45893d2a4623",
+  buildSha256: "d77098db75e890ce2a7523f40c02b59ddb54e575f93fdb56bb4d6cd7003ccc95",
+  windowsProofSha256: "84e8f6be23a392c6f06e7bff6e29673ac3b0d3480a5873d86af86e39fad507d4",
+  mediaSource: "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21",
+  archiveSha256: "18a68d35793b7f689c3304597a51c166998af5c127b42240804297a4e130ad9b",
 });
 const hash = value => createHash("sha256").update(value).digest("hex");
 const parse = raw => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));

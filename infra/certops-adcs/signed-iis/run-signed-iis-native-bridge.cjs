@@ -18,7 +18,7 @@ const { openSignedIisCaBridge } = require("./signed-iis-ca-bridge.cjs");
 const SHA = /^[a-f0-9]{64}$/;
 const SOURCES = ["ca", "cng", "etw", "security"];
 const VERSION = "0.21.0-rc.2";
-const MEDIA_SOURCE = "da11f446a1df11e8ce7903f5041f056120bce6b7";
+const MEDIA_SOURCE = "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21";
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const spki = pem => hash(readReviewKey(pem).export({ type: "spki", format: "der" }));
 const id = () => randomBytes(16).toString("hex");
@@ -37,7 +37,7 @@ function buildSignedIisCollectorSelection({ admitted, intake, observerCollector,
     sourceCommit: observerCollector.mediaSourceCommit, version: intake.version,
     publisherPin: observerCollector.publisherLeafSha256,
     runtimePublisherPin: "0291c110bfd8fd8a2d048ca5cb39490fd718714b9cbfa3e1ff8b9cfb2d8521bc",
-    installerSha256: "03856105b6ac002953985a8e1e17f2cfaef4c4cb71b6269f30c7fc26e28fe06f",
+    installerSha256: "783724cea87ffa678c3f94fbfb87be658f5b294559f4a7c540060a4cc69ba1bc",
     preparedOrigin: "https://10.64.0.6", observationRunId: binding.observationRunId,
     collector: { binding, publisherLeafSha256: observerCollector.publisherLeafSha256,
       sourceBaselines: Object.fromEntries(SOURCES.map(source => [source, readers[source].baselineSha256])),
