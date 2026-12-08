@@ -116,7 +116,8 @@ async function createStoreAuditCutSource(source, { reader, verifyStartup, signCu
       const signature = await beforeAbort(active, () => signCut(Buffer.from(receipt), { signal: active }));
       assert.ok(Buffer.isBuffer(signature) && signature.length === 64 && verify(null, receipt, contract.sourceKey, signature),
         "Security transport signer differs from the protected role");
-      recorder.recordCut({ sequence: request.sequence, challenge: request.challenge, evidenceSha256 });
+      recorder.recordCut({ sequence: request.sequence, challenge: request.challenge, evidenceSha256,
+        observedAt: new Date().toISOString() });
       previous = cursor;
       ordinal++;
       return { evidenceBase64: bytes.toString("base64"), receiptBase64: receipt.toString("base64"),

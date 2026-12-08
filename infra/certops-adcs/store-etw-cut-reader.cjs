@@ -92,7 +92,7 @@ function createEtwCutContract({ binding, memberVmId, nativeBinding, sessionGuid,
     const ended = Date.parse(Sample.QueryCompleted);
     assert.ok(Number.isFinite(started) && Number.isFinite(ended) && started <= ended && ended - started <= 750,
       "Original native ETW collection time is invalid");
-    return { bytes, signature };
+    return { bytes, signature, observedAt: new Date(ended).toISOString() };
   }
 
   return { nativeKey, readerKey, nativeSpkiSha256, lifetime, lifetimeId, requireRequest, verifyNative,
@@ -119,7 +119,7 @@ function createStoreEtwCutSource({ readNativeCheckpoint, signCut, ...options }) 
       const { cut, nativeRequest } = contract.requireRequest(request);
       assert.equal(cut.sequence, sequence + 1, "Original ETW sequence changed");
       const packet = await beforeAbort(active, () => readNativeCheckpoint(nativeRequest, { signal: active }));
-      const { bytes, signature } = contract.verifyNative(packet, nativeRequest);
+      const { bytes, signature, observedAt } = contract.verifyNative(packet, nativeRequest);
       const evidence = wire({ nativeSpkiSha256: contract.nativeSpkiSha256, nativeBytes: bytes.toString("base64"),
         nativeSignature: signature.toString("base64") });
       const evidenceSha256 = hash(evidence);
@@ -128,7 +128,7 @@ function createStoreEtwCutSource({ readNativeCheckpoint, signCut, ...options }) 
       active.throwIfAborted();
       assert.ok(Buffer.isBuffer(signed) && signed.length === 64 && verify(null, receipt, contract.readerKey, signed),
         "ETW source cut signer differs from its approved key");
-      recorder.recordCut({ sequence: cut.sequence, challenge: cut.challenge, evidenceSha256 });
+      recorder.recordCut({ sequence: cut.sequence, challenge: cut.challenge, evidenceSha256, observedAt });
       sequence++;
       return { evidenceBase64: evidence.toString("base64"), receiptBase64: receipt.toString("base64"),
         signatureBase64: signed.toString("base64") };

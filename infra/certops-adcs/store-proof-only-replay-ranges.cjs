@@ -98,7 +98,7 @@ function authenticatedProofOnlyHostRequests(ranges, options) {
     const keyId = source => hash(readReviewKey(sourceKeys[source]).export({ type: "spki", format: "der" }));
     assert.equal(new Set(SOURCES.map(keyId)).size, SOURCES.length, "Proof-only source keys must be distinct");
     const agreed = [];
-    let effects;
+    const effectStates = {};
     for (const source of SOURCES) {
       const range = ranges[source];
       assert.equal(range.replayCoverage, "proven");
@@ -115,20 +115,27 @@ function authenticatedProofOnlyHostRequests(ranges, options) {
       assert.equal(payload.observationSha256, observationSha256, "Proof-only operation binding is not authenticated to the replay window");
       assert.equal(payload.replaySha256, replaySha256, "Proof-only operation binding is not authenticated to the replay window");
       assert.equal(payload.operations.length, range.checkpoints.length);
-      let previousObservedMillis = armedMillis;
+      let previousObservedMillis;
       payload.operations.forEach((observed, index) => {
         const checkpoint = range.checkpoints[index];
         assert.deepEqual(Object.keys(observed).sort(), ["challenge", "observedAt", "operation", "retainedSha256", "sequence"]);
         assert.equal(observed.sequence, checkpoint.sequence);
         assert.equal(observed.challenge, checkpoint.challenge);
         assert.equal(observed.retainedSha256, checkpoint.retainedSha256);
-        assert.ok(HOST_OPERATIONS.includes(observed.operation));
-        const prefix = HOST_OPERATIONS[Number.parseInt(checkpoint.challenge.slice(0, 2), 16)];
-        assert.equal(prefix, observed.operation, "Challenge prefix is not operation authentication");
+        assert.ok(observed.operation === "unknown" || HOST_OPERATIONS.includes(observed.operation),
+          "Unsupported proof-only Windows host operation");
         const observedMillis = isoMillis(observed.observedAt);
-        assert.ok(observedMillis >= armedMillis && observedMillis <= completedMillis,
-          "Proof-only operation is outside the replay window");
-        assert.ok(observedMillis >= previousObservedMillis, "Proof-only operation timestamp regressed");
+        if (index === 0) {
+          assert.ok(observedMillis <= armedMillis, "Opening proof-only cut did not bracket the replay start");
+        } else if (index === payload.operations.length - 1) {
+          assert.ok(observedMillis >= completedMillis, "Closing proof-only cut did not bracket the replay end");
+        } else {
+          assert.ok(observedMillis >= armedMillis && observedMillis <= completedMillis,
+            "Proof-only operation is outside the replay window");
+        }
+        if (previousObservedMillis !== undefined) {
+          assert.ok(observedMillis >= previousObservedMillis, "Proof-only operation timestamp regressed");
+        }
         previousObservedMillis = observedMillis;
         const claim = readSignedDocument(checkpoint.cutReview, sourceKeys[source], 8192);
         assert.equal(claim.schema, "certops-adcs-store-source-cut-v1");
@@ -138,11 +145,23 @@ function authenticatedProofOnlyHostRequests(ranges, options) {
         assert.deepEqual(claim.host, range.host);
         assert.equal(claim.lostRecords, 0);
         const prior = agreed[index];
-        if (!prior) agreed[index] = observed;
-        else {
-          assert.equal(prior.operation, observed.operation, "Proof-only sources disagree on a signed operation");
+        if (!prior) {
+          agreed[index] = {
+            sequence: observed.sequence,
+            challenge: observed.challenge,
+            knownOperation: observed.operation === "unknown" ? null : observed.operation,
+            allKnown: observed.operation !== "unknown",
+          };
+        } else {
           assert.equal(prior.sequence, observed.sequence);
           assert.equal(prior.challenge, observed.challenge);
+          if (observed.operation === "unknown") {
+            prior.allKnown = false;
+          } else if (prior.knownOperation === null) {
+            prior.knownOperation = observed.operation;
+          } else {
+            assert.equal(prior.knownOperation, observed.operation, "Proof-only sources disagree on a signed operation");
+          }
         }
       });
       const signedEffects = payload.effects;
@@ -150,24 +169,63 @@ function authenticatedProofOnlyHostRequests(ranges, options) {
         "Proof-only forbidden effect is not authenticated");
       for (const [effect, names] of Object.entries(FORBIDDEN_EFFECTS)) {
         const statement = signedEffects[effect];
-        assert.deepEqual(Object.keys(statement).sort(), ["count", "disposition"],
+        assert.deepEqual(Object.keys(statement ?? {}).sort(), ["count", "disposition"],
           "Proof-only forbidden effect is not authenticated");
-        assert.ok(statement.disposition === "absent" || statement.disposition === "observed",
+        assert.ok(statement.disposition === "absent" || statement.disposition === "observed" || statement.disposition === "unknown",
           "Proof-only forbidden effect is not authenticated");
-        assert.ok(Number.isSafeInteger(statement.count) && statement.count >= 0);
-        if (names.length) {
-          const count = payload.operations.filter(item => names.includes(item.operation)).length;
-          assert.equal(statement.count, count, "Proof-only forbidden effect contradicts the signed operations");
+        const opCount = names.length ? payload.operations.filter(item => names.includes(item.operation)).length : 0;
+        if (statement.disposition === "unknown") {
+          assert.equal(statement.count, null, "Proof-only unknown effect must not carry a numeric count");
+          assert.equal(opCount, 0, "Proof-only forbidden effect contradicts the signed operations");
+        } else if (statement.disposition === "absent") {
+          assert.equal(statement.count, 0, "Proof-only forbidden effect is not authenticated");
+          assert.equal(opCount, 0, "Proof-only forbidden effect contradicts the signed operations");
+        } else {
+          assert.ok(Number.isSafeInteger(statement.count) && statement.count > 0,
+            "Proof-only forbidden effect is not authenticated");
+          assert.ok(statement.count >= opCount, "Proof-only forbidden effect contradicts the signed operations");
         }
-        assert.equal(statement.disposition, statement.count === 0 ? "absent" : "observed",
-          "Proof-only forbidden effect is not authenticated");
+        const current = effectStates[effect];
+        if (!current) {
+          effectStates[effect] = {
+            disposition: statement.disposition,
+            count: statement.count,
+            anyUnknown: statement.disposition === "unknown",
+          };
+        } else if (statement.disposition === "unknown") {
+          current.anyUnknown = true;
+        } else if (current.disposition === "unknown") {
+          current.disposition = statement.disposition;
+          current.count = statement.count;
+        } else {
+          assert.equal(current.disposition, statement.disposition, "Proof-only sources disagree on forbidden effects");
+          assert.equal(current.count, statement.count, "Proof-only sources disagree on forbidden effects");
+        }
       }
-      if (!effects) effects = signedEffects;
-      else assert.deepEqual(signedEffects, effects, "Proof-only sources disagree on forbidden effects");
     }
     const requests = Object.fromEntries(HOST_OPERATIONS.map(operation => [operation, 0]));
-    for (const observed of agreed) requests[observed.operation]++;
-    return { kind: "source-signed-operation-window", requests, operationCoverage: "authenticated", effects };
+    let unknownOperations = 0;
+    for (const entry of agreed) {
+      if (entry.allKnown && entry.knownOperation) requests[entry.knownOperation]++;
+      else unknownOperations++;
+    }
+    const effects = Object.fromEntries(Object.keys(FORBIDDEN_EFFECTS).map(effect => {
+      const state = effectStates[effect];
+      if (state.disposition === "observed") return [effect, { disposition: "observed", count: state.count }];
+      if (state.disposition === "absent" && !state.anyUnknown) return [effect, { disposition: "absent", count: 0 }];
+      return [effect, { disposition: "unknown", count: null }];
+    }));
+    const allEffectsKnown = Object.values(effects).every(
+      statement => statement.disposition === "absent" || statement.disposition === "observed"
+    );
+    const operationCoverage = unknownOperations === 0 && allEffectsKnown ? "authenticated" : "incomplete";
+    return {
+      kind: "source-signed-operation-window",
+      requests,
+      ...(unknownOperations > 0 && { unknownOperations }),
+      operationCoverage,
+      effects,
+    };
   } catch (error) {
     rejectBinding(error);
   }
@@ -195,11 +253,12 @@ function proofOnlyCoverageCode(ranges, summary, options) {
   if (!bound) return INCOMPLETE_COVERAGE;
   const measured = summarizeProofOnlyHostRequests(ranges, options);
   assert.deepEqual(summary, measured, "Proof-only operation binding is not authenticated to the replay window");
-  assert.equal(measured.operationCoverage, "authenticated", "Proof-only operation binding is not authenticated to the replay window");
+  if (measured.operationCoverage !== "authenticated") return INCOMPLETE_COVERAGE;
   for (const effect of Object.keys(FORBIDDEN_EFFECTS)) {
     const statement = measured.effects[effect];
-    assert.ok(statement?.disposition === "absent" || statement?.disposition === "observed",
-      "Proof-only forbidden effect is not authenticated");
+    if (!statement || (statement.disposition !== "absent" && statement.disposition !== "observed")) {
+      return INCOMPLETE_COVERAGE;
+    }
   }
   return AUTHENTICATED_COVERAGE;
 }
@@ -530,7 +589,9 @@ function openProofOnlyReplayRanges(relayOptions) {
           try {
             const sourceKeys = Object.fromEntries(SOURCES.map(source => [source, readers[source].key]));
             const summary = summarizeProofOnlyHostRequests(measured, { sourceKeys, armed, replay });
-            assert.equal(proofOnlyCoverageCode(measured, summary, { sourceKeys, armed, replay }), AUTHENTICATED_COVERAGE);
+            const code = proofOnlyCoverageCode(measured, summary, { sourceKeys, armed, replay });
+            assert.ok(code === AUTHENTICATED_COVERAGE || code === INCOMPLETE_COVERAGE,
+              "Proof-only operation binding is not authenticated to the replay window");
           } catch (error) {
             rejectBinding(error);
           }

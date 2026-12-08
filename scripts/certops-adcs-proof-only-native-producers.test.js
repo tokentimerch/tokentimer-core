@@ -13,9 +13,11 @@ const { createStoreEtwCutSource, createStoreEtwCutReader } = require("../infra/c
 const { openStoreCalibrationCaReader } = require("../infra/certops-adcs/store-ca-audit-cut-process.cjs");
 const { openStoreCaRoleWire } = require("../infra/certops-adcs/run-store-calibration-ca-role.cjs");
 const { createStoreCollectorCheckpointRelay } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
+const { createProofOnlySourceRecorder } = require("../infra/certops-adcs/store-proof-only-source-attestation.cjs");
+const { readSignedReview } = require("../infra/certops-adcs/store-native-proof-review.cjs");
 const {
   openProofOnlyReplayRanges, summarizeProofOnlyHostRequests, proofOnlyCoverageCode, proofOnlyForbiddenEffectsAbsent,
-  PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED,
+  PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE,
 } = require("../infra/certops-adcs/store-proof-only-replay-ranges.cjs");
 
 const json = value => Buffer.from(JSON.stringify(value));
@@ -129,13 +131,14 @@ function openEtwPair({ binding, reviewerPublicKey, host, signal }) {
     ...opts,
     signCut: bytes => sign(null, bytes, readerKey.privateKey),
     async readNativeCheckpoint(nativeRequest) {
+      const now = Date.now();
       const bytes = json({
         Scope: "native-etw-window-v1", ...nativeRequest,
         Sample: {
           RunID: binding.observationRunId, SessionName: "TokenTimer-NamedADCS-" + binding.observationRunId,
           SessionGUID: "{" + sessionGuid.toUpperCase() + "}", TraceHandle: 10, Mode: 0x10000100,
           EventsLost: 0, LogBuffersLost: 0, RealTimeBuffersLost: 0, BuffersWritten: 12,
-          QueryStarted: "2026-12-08T19:00:00.000000Z", QueryCompleted: "2026-12-08T19:00:00.001000Z",
+          QueryStarted: new Date(now).toISOString(), QueryCompleted: new Date(now).toISOString(),
         },
       });
       return { bytes, signature: sign(null, bytes, nativeKey.privateKey) };
@@ -296,6 +299,7 @@ test("all four real native source producers sign operation windows from their ow
   const arming = ranges.arm(host, signal);
   await heartbeat(1, 0);
   await arming;
+  await delay(5);
   const armed = { host, armedAt: new Date().toISOString() };
   await delay(5);
   await heartbeat(2, 2);
@@ -307,14 +311,39 @@ test("all four real native source producers sign operation windows from their ow
   await heartbeat(3, 0);
   const measured = await closing;
 
+  // The four native health/probe/audit readers do not observe host operation
+  // names or forbidden-effect surfaces; their signed bindings must preserve
+  // real cut timestamps and report missing observations as explicitly unknown.
   const options = { sourceKeys: ranges.sourcePublicKeys, armed, replay };
   const summary = summarizeProofOnlyHostRequests(measured, options);
-  assert.equal(summary.operationCoverage, "authenticated");
+  assert.equal(summary.operationCoverage, "incomplete");
   assert.equal(summary.kind, "source-signed-operation-window");
-  assert.equal(summary.requests.health, 2);
-  assert.equal(summary.requests.native, 1);
-  assert.equal(proofOnlyCoverageCode(measured, summary, options), PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED);
-  assert.equal(proofOnlyForbiddenEffectsAbsent(summary), true);
+  assert.equal(summary.unknownOperations, 3);
+  assert.equal(summary.requests.health, 0);
+  assert.equal(summary.requests.native, 0);
+  for (const effect of Object.values(summary.effects)) {
+    assert.deepEqual(effect, { disposition: "unknown", count: null });
+  }
+  assert.equal(proofOnlyCoverageCode(measured, summary, options), PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE);
+  assert.equal(proofOnlyForbiddenEffectsAbsent(summary), false);
+
+  // Verify real timestamps were preserved without clamping to armedAt/completedAt.
+  for (const source of Object.keys(readers)) {
+    const signedPayload = readSignedReview({
+      ...measured[source].operationBinding,
+      publicKey: ranges.sourcePublicKeys[source],
+    });
+    assert.ok(Date.parse(signedPayload.operations[0].observedAt) < Date.parse(armed.armedAt),
+      `${source} opening cut timestamp must not be rewritten to armedAt`);
+    assert.ok(Date.parse(signedPayload.operations[1].observedAt) >= Date.parse(armed.armedAt) &&
+      Date.parse(signedPayload.operations[1].observedAt) <= Date.parse(replay.completedAt),
+      `${source} interior cut timestamp must lie within the replay window`);
+    assert.ok(Date.parse(signedPayload.operations[2].observedAt) > Date.parse(replay.completedAt),
+      `${source} closing cut timestamp must not be rewritten to completedAt`);
+    for (const op of signedPayload.operations) {
+      assert.equal(op.operation, "unknown", `${source} must not derive operation names from challenge prefixes`);
+    }
+  }
 
   // Also verify the CA role wire serves attest-window frames directly.
   const caAttestReq = {
@@ -338,4 +367,73 @@ test("all four real native source producers sign operation windows from their ow
     };
     await assert.rejects(readers[source].attestOperationWindow(forged, { signal }), /was not produced by this native source/);
   }
+});
+
+test("source recorder preserves actual observed operations, effects, and timestamps without prefix derivation, zero-defaulting, or clamping", async () => {
+  const key = generateKeyPairSync("ed25519");
+  const recorder = createProofOnlySourceRecorder({
+    source: "ca",
+    signCut: bytes => sign(null, bytes, key.privateKey),
+    sourceKey: pem(key),
+  });
+  const armedAt = "2026-12-08T19:00:10.000Z";
+  const completedAt = "2026-12-08T19:00:20.000Z";
+  const openingAt = "2026-12-08T19:00:09.500Z";
+  const interiorAt = "2026-12-08T19:00:15.250Z";
+  const closingAt = "2026-12-08T19:00:20.750Z";
+
+  // Missing observedAt must fail closed instead of defaulting to current time.
+  assert.throws(() => recorder.recordCut({
+    sequence: 1, challenge: "05" + hex(1, 62), evidenceSha256: hex(11),
+  }), /observation timestamp is required/);
+
+  // Challenge prefix 05 (ca-retrieve) must NOT override observedOperation "native",
+  // and missing bindingMutations must stay unknown (never coerced to 0).
+  recorder.recordCut({
+    sequence: 1, challenge: "05" + hex(1, 62), evidenceSha256: hex(11),
+    observedAt: openingAt, observedOperation: "health",
+    observedEffects: { caRetrievals: 0, keyCreations: 0, certificateAccepts: 0, storeMutations: 0 },
+  });
+  recorder.recordCut({
+    sequence: 2, challenge: "05" + hex(2, 62), evidenceSha256: hex(12),
+    observedAt: interiorAt, observedOperation: "native",
+    observedEffects: { caRetrievals: 0, keyCreations: 0, certificateAccepts: 0, storeMutations: 0 },
+  });
+  recorder.recordCut({
+    sequence: 3, challenge: "00" + hex(3, 62), evidenceSha256: hex(13),
+    observedAt: closingAt, observedOperation: "health",
+    observedEffects: { caRetrievals: 0, keyCreations: 0, certificateAccepts: 0, storeMutations: 0 },
+  });
+
+  const baseReq = {
+    source: "ca", armedAt, completedAt,
+    observationSha256: hex(21), replaySha256: hex(22),
+    checkpoints: [
+      { sequence: 1, challenge: "05" + hex(1, 62), retainedSha256: hex(31) },
+      { sequence: 2, challenge: "05" + hex(2, 62), retainedSha256: hex(32) },
+      { sequence: 3, challenge: "00" + hex(3, 62), retainedSha256: hex(33) },
+    ],
+  };
+  const envelope = await recorder.attestOperationWindow(baseReq);
+  const payload = readSignedReview({ ...envelope, publicKey: pem(key) });
+  assert.deepEqual(payload.operations.map(op => op.operation), ["health", "native", "health"]);
+  assert.deepEqual(payload.operations.map(op => op.observedAt), [openingAt, interiorAt, closingAt]);
+  assert.deepEqual(payload.effects, {
+    caRetrievals: { disposition: "absent", count: 0 },
+    keyCreations: { disposition: "absent", count: 0 },
+    certificateAccepts: { disposition: "absent", count: 0 },
+    storeMutations: { disposition: "absent", count: 0 },
+    bindingMutations: { disposition: "unknown", count: null },
+  });
+
+  // Out-of-window boundaries must fail closed instead of clamping timestamps.
+  await assert.rejects(recorder.attestOperationWindow({
+    ...baseReq, armedAt: "2026-12-08T19:00:09.000Z",
+  }), /did not bracket the replay start/);
+  await assert.rejects(recorder.attestOperationWindow({
+    ...baseReq, completedAt: "2026-12-08T19:00:21.000Z",
+  }), /did not bracket the replay end/);
+  await assert.rejects(recorder.attestOperationWindow({
+    ...baseReq, armedAt: "2026-12-08T19:00:16.000Z",
+  }), /outside the replay window/);
 });

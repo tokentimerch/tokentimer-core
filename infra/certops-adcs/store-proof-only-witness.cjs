@@ -165,11 +165,15 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
     assert.ok(iso(armed.armedAt) < committed && committed <= Date.now());
     const challenges = { scope, armed, replay };
     const rangeReceiptIds = {}, rangeSha256 = {};
-    const coveragePacket = (code, hostAdmission, httpSysBindings) => signed({
-      schema: "certops-adcs-proof-only-native-coverage-v2", scope, observationSha256: sha(json(armed)),
-      replaySha256: sha(json(replay)), rangeReceiptIds, rangeSha256, code, hostAdmission, httpSysBindings,
-      ...(code === PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED && { sourcePublicKeys: ranges.sourcePublicKeys }),
-    });
+    const coveragePacket = (code, hostAdmission, httpSysBindings) => {
+      const includeSourceKeys = code === PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED ||
+        hostAdmission?.kind === "source-signed-operation-window";
+      return signed({
+        schema: "certops-adcs-proof-only-native-coverage-v2", scope, observationSha256: sha(json(armed)),
+        replaySha256: sha(json(replay)), rangeReceiptIds, rangeSha256, code, hostAdmission, httpSysBindings,
+        ...(includeSourceKeys && { sourcePublicKeys: ranges.sourcePublicKeys }),
+      });
+    };
     // The full reads stay in retention. The signed pair is only the link.
     async function httpSysBindingsAtComplete() {
       return { armed: armed.httpSysBindings, complete: await retainHttpSys("complete", signal) };
@@ -224,7 +228,7 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
     }
     await original.check(signal);
     const code = proofOnlyCoverageCode(measured, hostAdmission, coverageOptions);
-    if (code === PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED) {
+    if (code === PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED || hostAdmission?.kind === "source-signed-operation-window") {
       assert.ok(ranges.sourcePublicKeys, "Proof-only operation binding is not authenticated to the replay window");
     }
     return finish(code, hostAdmission);
