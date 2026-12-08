@@ -10,18 +10,22 @@ const REPO = "tokentimerch/tokentimer-core";
 const WORKFLOW = ".github/workflows/windows-store-collector-signing.yml";
 const LIMIT = 8 * 1024 * 1024;
 const PIN = Object.freeze({
-  runId: "47940251620",
+  runId: "48143985302",
   runAttempt: "1",
-  artifactId: "16115006138",
-  artifactZipSha256: "2ca988b74960b91d964fdf01533d691e996642c604285278278e398e1ab39b1b",
-  signingWorkflowCommit: "95971b2850afdb86cf24a7d873bc14e38ff78b4b",
-  binarySha256: "b85509a33a81a212b94020dc825f9f861b56080be1244e76630f4836a60e518c",
+  artifactId: "16207152403",
+  artifactZipSha256: "2f00044b7db721b0482de065a99ee6189f0b2035d8393514400c4b10bd31a3b0",
+  signingWorkflowCommit: "db5d14b3b48a6905268ce306741c2b993a217cc6",
+  binarySha256: "06c50022f4a332bb919ba4e0805a90430aa0b0df80f2ad29a271c0d5f0fda723",
   unsignedPeSha256: "110fa59daee4878fb16c98b67d8f6a27421f267108b02ede19e3d5219679e690",
-  authenticodeReadbackSha256: "c435d489d2c7a666633d758d33fe3eee6a96282d4999d63b6b597b13f8649ef6",
-  publisherLeafSha256: "a60bb92e31d59d5296fadc30a1c2b505f81f375be94b441687b8cf7e4d37ca50",
-  publisherIssuerSha256: "bff5c1a54b421e0cc12372f221fa56e6f1b0305a9c071a2af1bf45893d2a4623",
-  buildSha256: "d77098db75e890ce2a7523f40c02b59ddb54e575f93fdb56bb4d6cd7003ccc95",
-  windowsProofSha256: "84e8f6be23a392c6f06e7bff6e29673ac3b0d3480a5873d86af86e39fad507d4",
+  authenticodeReadbackSha256: "ee3bd42f358f34da0077f2b691838e8a1b0fc85a09c962a13a5c93239ca26025",
+  // Collector and product package can be signed by distinct short-lived Trusted
+  // Signing leaves; each identity stays pinned to its own verified proof.
+  publisherLeafSha256: "aafb6fac969cb0dd4d6dbe0c3659726a1aade6a0f03b8de55034f82acdb8d0be",
+  publisherIssuerSha256: "bc309555fa42c563b8eebfb7117695c6bae89e4ba19c03cb721979a563a60929",
+  productPublisherLeafSha256: "a60bb92e31d59d5296fadc30a1c2b505f81f375be94b441687b8cf7e4d37ca50",
+  productPublisherIssuerSha256: "bff5c1a54b421e0cc12372f221fa56e6f1b0305a9c071a2af1bf45893d2a4623",
+  buildSha256: "b53cec091eee9076117f1e90f37945788ec691b0ed82a6fbfde448f65acb8e8d",
+  windowsProofSha256: "b3b3527e9b40876e7c0ba86db17dc4532cefc7c1eb698b464e297b0b1dc7b233",
   mediaSource: "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21",
   archiveSha256: "18a68d35793b7f689c3304597a51c166998af5c127b42240804297a4e130ad9b",
 });
@@ -30,7 +34,7 @@ const parse = raw => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode
 
 function verifySignedIisObserverCollector({ zip, windowsProof }, { media, read, repoId, now }) {
   assert.ok(media.sourceCommit === PIN.mediaSource && media.package.sha256 === PIN.archiveSha256 &&
-    media.publisherLeafSha256 === PIN.publisherLeafSha256 && media.issuerSha256 === PIN.publisherIssuerSha256,
+    media.publisherLeafSha256 === PIN.productPublisherLeafSha256 && media.issuerSha256 === PIN.productPublisherIssuerSha256,
   "IIS observer collector is pinned to different product media");
   assert.ok(Buffer.isBuffer(windowsProof) && windowsProof.length > 0 && windowsProof.length <= 4096 &&
     hash(windowsProof) === PIN.windowsProofSha256, "Exact independent Windows collector verification required");
@@ -79,6 +83,9 @@ function verifySignedIisObserverCollector({ zip, windowsProof }, { media, read, 
     scope: "signed-iis-observer-collector-media-v1", runId, runAttempt, artifactId, signingWorkflowCommit,
     artifactZipSha256: PIN.artifactZipSha256, binarySha256: PIN.binarySha256, buildSha256: PIN.buildSha256,
     windowsProofSha256: PIN.windowsProofSha256, publisherLeafSha256: PIN.publisherLeafSha256,
+    publisherIssuerSha256: PIN.publisherIssuerSha256,
+    productPublisherLeafSha256: PIN.productPublisherLeafSha256,
+    productPublisherIssuerSha256: PIN.productPublisherIssuerSha256,
     mediaSourceCommit: PIN.mediaSource, archiveSha256: PIN.archiveSha256, expiresAt: artifact.expires_at,
     nativeAdmission: false,
   });

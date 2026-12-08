@@ -74,8 +74,28 @@ test("both synthetic commit signatures are required", () => {
 });
 
 test("production retains the signed artifact and refuses synthetic evidence", () => {
-  assert.equal(IIS_OBSERVER_ARTIFACT_ID, "16115006138");
+  assert.equal(IIS_OBSERVER_ARTIFACT_ID, "16207152403");
   assert.throws(() => verifySignedIisObserverCollector({ zip: Buffer.from("synthetic"), windowsProof: Buffer.from("synthetic") },
     { media: {}, read: () => { throw new Error("unexpected metadata read"); }, repoId: "99", now: Date.now() }),
   /pinned to different product media/);
+  // Product media must carry its own leaf and issuer, never the rotated collector leaf.
+  const collectorSignedAsProduct = {
+    sourceCommit: "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21",
+    package: { sha256: "18a68d35793b7f689c3304597a51c166998af5c127b42240804297a4e130ad9b" },
+    publisherLeafSha256: "aafb6fac969cb0dd4d6dbe0c3659726a1aade6a0f03b8de55034f82acdb8d0be",
+    issuerSha256: "bc309555fa42c563b8eebfb7117695c6bae89e4ba19c03cb721979a563a60929",
+  };
+  assert.throws(() => verifySignedIisObserverCollector({ zip: Buffer.from("synthetic"), windowsProof: Buffer.from("synthetic") },
+    { media: collectorSignedAsProduct, read: () => { throw new Error("unexpected metadata read"); }, repoId: "99", now: Date.now() }),
+  /pinned to different product media/);
+  // Matching product identity advances past product-media binding to collector Windows proof verification.
+  const productMedia = {
+    sourceCommit: "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21",
+    package: { sha256: "18a68d35793b7f689c3304597a51c166998af5c127b42240804297a4e130ad9b" },
+    publisherLeafSha256: "a60bb92e31d59d5296fadc30a1c2b505f81f375be94b441687b8cf7e4d37ca50",
+    issuerSha256: "bff5c1a54b421e0cc12372f221fa56e6f1b0305a9c071a2af1bf45893d2a4623",
+  };
+  assert.throws(() => verifySignedIisObserverCollector({ zip: Buffer.from("synthetic"), windowsProof: Buffer.from("synthetic") },
+    { media: productMedia, read: () => { throw new Error("unexpected metadata read"); }, repoId: "99", now: Date.now() }),
+  /Exact independent Windows collector verification required/);
 });

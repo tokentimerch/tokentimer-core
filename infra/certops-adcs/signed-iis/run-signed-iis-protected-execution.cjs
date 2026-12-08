@@ -18,6 +18,10 @@ const requiredIisExecutionMedia = Object.freeze({
   mediaSource: collector.mediaSource,
   archiveSha256: collector.archiveSha256,
   binarySha256: collector.binarySha256,
+  publisherLeafSha256: collector.publisherLeafSha256,
+  publisherIssuerSha256: collector.publisherIssuerSha256,
+  productPublisherLeafSha256: collector.productPublisherLeafSha256,
+  productPublisherIssuerSha256: collector.productPublisherIssuerSha256,
   nativeAdmission: false,
 });
 

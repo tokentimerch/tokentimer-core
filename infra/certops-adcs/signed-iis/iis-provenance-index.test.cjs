@@ -38,8 +38,10 @@ test("the IIS provenance index agrees with the enforced historical pins", () => 
   assert.notEqual(product.archiveSha256, legacy.archiveSha256);
   assert.equal(collector.mediaSource, product.sourceCommit);
   assert.equal(collector.archiveSha256, product.archiveSha256);
-  assert.equal(collector.publisherLeafSha256, product.publisherLeafSha256);
-  assert.equal(collector.publisherIssuerSha256, product.publisherIssuerSha256);
+  assert.equal(collector.productPublisherLeafSha256, product.publisherLeafSha256);
+  assert.equal(collector.productPublisherIssuerSha256, product.publisherIssuerSha256);
+  assert.match(collector.publisherLeafSha256, /^[a-f0-9]{64}$/);
+  assert.match(collector.publisherIssuerSha256, /^[a-f0-9]{64}$/);
   assert.notEqual(collector.signingWorkflowCommit, product.sourceCommit);
 });
 

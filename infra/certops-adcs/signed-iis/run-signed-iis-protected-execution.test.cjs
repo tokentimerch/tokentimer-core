@@ -56,13 +56,16 @@ function honestRefusal(mutate) {
 
 test("the protected execution entry follows the signed collector and the original continuation", () => {
   assert.equal(require("./run-signed-iis-protected-execution.cjs").runSignedIisContinuation, runSignedIisContinuation);
-  assert.equal(requiredIisExecutionMedia.artifactId, "16115006138");
+  assert.equal(requiredIisExecutionMedia.artifactId, "16207152403");
   assert.notEqual(requiredIisExecutionMedia.artifactId, "15844306767");
   assert.equal(requiredIisExecutionMedia.nativeAdmission, false);
   assert.equal(requiredIisExecutionMedia.mediaSource, provenance.pinnedIisCollector.mediaSource);
   assert.equal(requiredIisExecutionMedia.archiveSha256, provenance.pinnedIisCollector.archiveSha256);
   assert.equal(requiredIisExecutionMedia.binarySha256, provenance.pinnedIisCollector.binarySha256);
-  assert.equal(requiredIisExecutionMedia.binarySha256, "b85509a33a81a212b94020dc825f9f861b56080be1244e76630f4836a60e518c");
+  assert.equal(requiredIisExecutionMedia.binarySha256, "06c50022f4a332bb919ba4e0805a90430aa0b0df80f2ad29a271c0d5f0fda723");
+  assert.equal(requiredIisExecutionMedia.publisherLeafSha256, provenance.pinnedIisCollector.publisherLeafSha256);
+  assert.equal(requiredIisExecutionMedia.productPublisherLeafSha256, provenance.iisProductMedia.publisherLeafSha256);
+  assert.notEqual(requiredIisExecutionMedia.publisherLeafSha256, requiredIisExecutionMedia.productPublisherLeafSha256);
   const source = fs.readFileSync(require.resolve("./run-signed-iis-protected-execution.cjs"), "utf8");
   const bridge = fs.readFileSync(require.resolve("./run-signed-iis-native-bridge.cjs"), "utf8");
   assert.match(source, /require\("\.\/prepare-signed-iis-continuation\.cjs"\)/);
