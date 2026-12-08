@@ -99,8 +99,8 @@ async function openStoreCalibrationCaWinRmReader({ binding, signal, lifetimeId, 
   }
   live.addEventListener("abort", () => void release().catch(() => {}), { once: true });
   let channel = Promise.resolve();
-  function exchange(frame, active) {
-    assert.ok(typeof frame === "string" && Buffer.byteLength(frame) < 4096 && !/[\r\n]/.test(frame));
+  function exchange(frame, active, limit = 4096) {
+    assert.ok(typeof frame === "string" && Buffer.byteLength(frame) < limit && !/[\r\n]/.test(frame));
     // Audit challenges and CertView export blocks share the original pipe.
     const exchangeFrame = channel.then(async () => {
       active.throwIfAborted();
@@ -178,6 +178,17 @@ async function openStoreCalibrationCaWinRmReader({ binding, signal, lifetimeId, 
         last = undefined;
         return true;
       } catch (error) { fail("Original CA audit cut binding changed"); throw error; }
+    },
+    async attestOperationWindow(request, { signal: challengeSignal } = {}) {
+      const active = challengeSignal ? AbortSignal.any([live, challengeSignal]) : live;
+      try {
+        const packet = JSON.parse(await exchange(JSON.stringify({ type: "attest-window", request }), active, MAX_FRAME));
+        assert.equal(packet.type, "attest-window");
+        const attested = readSignedReview({ ...packet.envelope, publicKey });
+        assert.equal(attested.schema, "certops-adcs-proof-only-operation-binding-v1");
+        assert.equal(attested.source, "ca");
+        return packet.envelope;
+      } catch (error) { fail("Original CA operation window attestation was lost"); throw error; }
     },
     release,
   });

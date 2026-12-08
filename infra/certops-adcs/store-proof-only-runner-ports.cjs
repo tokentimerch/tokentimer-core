@@ -7,8 +7,9 @@ const { readReviewKey, readSignedReview } = require("./store-native-proof-review
 const { normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { openStoreCaProductExportCapture } = require("./store-controlled-ca-recovery-port.cjs");
 const { proofOnlyFenceSha256 } = require("./store-proof-only-admission-fence.cjs");
-const { PROOF_ONLY_RANGE_SOURCES, summarizeProofOnlyHostRequests, proofOnlyCoverageCode, verifyProofOnlyCaRange,
-  verifyProofOnlyRangeMetadata, PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED } =
+const { PROOF_ONLY_RANGE_SOURCES, summarizeProofOnlyHostRequests, proofOnlyCoverageCode, proofOnlyForbiddenEffectsAbsent,
+  verifyProofOnlyCaRange, verifyProofOnlyRangeMetadata, PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED,
+  PROOF_ONLY_FORBIDDEN_OPERATION_OBSERVED } =
   require("./store-proof-only-replay-ranges.cjs");
 const { verifyRetainedNativeBytes } = require("../../tests/e2e/helpers/certops-adcs-store-ca-exports");
 
@@ -219,8 +220,17 @@ function openProofOnlyRunnerPorts({ roleDirectory, ingress, drainage, observatio
         });
         completed = packet.completed;
       }
+      // Authenticated coverage proves what ran; qualification still refuses if
+      // any forbidden operation was observed inside the replay window.
+      if (!proofOnlyForbiddenEffectsAbsent(hostAdmission)) {
+        const failure = new ProofOnlyCoverageError(PROOF_ONLY_FORBIDDEN_OPERATION_OBSERVED, rangeReceiptIds, hostAdmission);
+        failure.coverage = packet.incomplete;
+        failure.httpSysReadbacks = httpSysReadbacks;
+        if (completed) failure.completed = completed;
+        throw failure;
+      }
       // HTTP.sys snapshots stay attached for the caller. They are not the coverage proof.
-      return { code, coverage: packet.incomplete, completed, hostAdmission, rangeReceiptIds, httpSysReadbacks };
+      return { code, forbiddenEffectsAbsent: true, coverage: packet.incomplete, completed, hostAdmission, rangeReceiptIds, httpSysReadbacks };
     }
     // An incomplete range code stays a refusal. Keep both signed envelopes reachable.
     const failure = new ProofOnlyCoverageError(code, rangeReceiptIds, hostAdmission);

@@ -7,8 +7,9 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { createStoreCollectorCheckpointRelay } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 const { openProofOnlyRunnerPorts } = require("../infra/certops-adcs/store-proof-only-runner-ports.cjs");
 const { openProofOnlyReplayRanges, PROOF_ONLY_RANGE_SOURCES: sources, summarizeProofOnlyHostRequests,
-  proofOnlyCoverageCode, verifyProofOnlyCaRange, verifyProofOnlyRangeMetadata,
-  PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED, PROOF_ONLY_HOST_OPERATIONS } =
+  proofOnlyCoverageCode, proofOnlyForbiddenEffectsAbsent, verifyProofOnlyCaRange, verifyProofOnlyRangeMetadata,
+  PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED, PROOF_ONLY_FORBIDDEN_OPERATION_OBSERVED,
+  PROOF_ONLY_HOST_OPERATIONS } =
   require("../infra/certops-adcs/store-proof-only-replay-ranges.cjs");
 
 const json = value => Buffer.from(JSON.stringify(value));
@@ -368,8 +369,8 @@ for (const [fault, message] of [
   });
 }
 
-test("the runner accepts a source-signed window and still refuses a forged one", async () => {
-  async function run(tamper) {
+test("the runner accepts a source-signed window without forbidden effects and refuses observed forbidden operations or forged signatures", async () => {
+  async function run({ tamper = false, operation = 2 } = {}) {
     const opened = setup({ attest: true });
     const opening = opened.ranges.arm(opened.host, opened.signal);
     await opened.heartbeat(1);
@@ -403,7 +404,7 @@ test("the runner accepts a source-signed window and still refuses a forged one",
       httpSysBindings: armedLink };
     const jobId = "dddddddd-dddd-dddd-dddd-dddddddddddd";
     const replay = { jobId, completedAt: new Date(Date.parse(armedAt) + 5).toISOString() };
-    await opened.heartbeat(2, 5);
+    await opened.heartbeat(2, operation);
     await delay(20);
     const closing = opened.ranges.close({ scope, armed, replay }, opened.signal);
     await delay(5);
@@ -468,13 +469,22 @@ test("the runner accepts a source-signed window and still refuses a forged one",
       candidateArchiveSha256: scope.candidateArchiveSha256, workspaceId, memberVmId, challenge: "a".repeat(32),
     }, ({ waitForCompleteReceipt }) => waitForCompleteReceipt(jobId, replay), opened.signal);
   }
-  const accepted = await run(false);
+  const accepted = await run({ operation: 2 });
   assert.equal(accepted.code, PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED);
+  assert.equal(accepted.forbiddenEffectsAbsent, true);
   assert.equal(accepted.hostAdmission.operationCoverage, "authenticated");
-  assert.equal(accepted.hostAdmission.requests["ca-retrieve"], 1);
+  assert.equal(accepted.hostAdmission.requests.native, 1);
+  assert.equal(proofOnlyForbiddenEffectsAbsent(accepted.hostAdmission), true);
   assert.deepEqual(accepted.hostAdmission.effects.bindingMutations, { disposition: "absent", count: 0 });
-  assert.deepEqual(accepted.hostAdmission.effects.caRetrievals, { disposition: "observed", count: 1 });
-  await assert.rejects(run(true), /Untrusted Store review receipt/);
+  assert.deepEqual(accepted.hostAdmission.effects.caRetrievals, { disposition: "absent", count: 0 });
+  await assert.rejects(run({ operation: 5 }), error => {
+    assert.equal(error.code, PROOF_ONLY_FORBIDDEN_OPERATION_OBSERVED);
+    assert.equal(error.hostAdmission.operationCoverage, "authenticated");
+    assert.equal(proofOnlyForbiddenEffectsAbsent(error.hostAdmission), false);
+    assert.deepEqual(error.hostAdmission.effects.caRetrievals, { disposition: "observed", count: 1 });
+    return true;
+  });
+  await assert.rejects(run({ tamper: true }), /Untrusted Store review receipt/);
 });
 
 test("does not close from an opening cut and a pre-completion heartbeat", async () => {

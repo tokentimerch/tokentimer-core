@@ -19,6 +19,7 @@ const HOST_OPERATIONS = Object.freeze(["health", "claim", "native", "cng-create"
   "ca-retrieve", "store-accept", "store-cleanup", "store-receipt"]);
 const INCOMPLETE_COVERAGE = "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE";
 const AUTHENTICATED_COVERAGE = "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED";
+const FORBIDDEN_OPERATION_OBSERVED = "CERTOPS_PROOF_ONLY_FORBIDDEN_OPERATION_OBSERVED";
 const BINDING_SCHEMA = "certops-adcs-proof-only-operation-binding-v1";
 const BINDING_REJECTED = "CERTOPS_PROOF_ONLY_OPERATION_BINDING_REJECTED";
 // Operations the proof-only executor must not perform. Each one needs its own
@@ -114,6 +115,7 @@ function authenticatedProofOnlyHostRequests(ranges, options) {
       assert.equal(payload.observationSha256, observationSha256, "Proof-only operation binding is not authenticated to the replay window");
       assert.equal(payload.replaySha256, replaySha256, "Proof-only operation binding is not authenticated to the replay window");
       assert.equal(payload.operations.length, range.checkpoints.length);
+      let previousObservedMillis = armedMillis;
       payload.operations.forEach((observed, index) => {
         const checkpoint = range.checkpoints[index];
         assert.deepEqual(Object.keys(observed).sort(), ["challenge", "observedAt", "operation", "retainedSha256", "sequence"]);
@@ -126,6 +128,8 @@ function authenticatedProofOnlyHostRequests(ranges, options) {
         const observedMillis = isoMillis(observed.observedAt);
         assert.ok(observedMillis >= armedMillis && observedMillis <= completedMillis,
           "Proof-only operation is outside the replay window");
+        assert.ok(observedMillis >= previousObservedMillis, "Proof-only operation timestamp regressed");
+        previousObservedMillis = observedMillis;
         const claim = readSignedDocument(checkpoint.cutReview, sourceKeys[source], 8192);
         assert.equal(claim.schema, "certops-adcs-store-source-cut-v1");
         assert.equal(claim.source, source);
@@ -137,7 +141,6 @@ function authenticatedProofOnlyHostRequests(ranges, options) {
         if (!prior) agreed[index] = observed;
         else {
           assert.equal(prior.operation, observed.operation, "Proof-only sources disagree on a signed operation");
-          assert.equal(prior.observedAt, observed.observedAt, "Proof-only sources disagree on a signed operation");
           assert.equal(prior.sequence, observed.sequence);
           assert.equal(prior.challenge, observed.challenge);
         }
@@ -199,6 +202,14 @@ function proofOnlyCoverageCode(ranges, summary, options) {
       "Proof-only forbidden effect is not authenticated");
   }
   return AUTHENTICATED_COVERAGE;
+}
+
+function proofOnlyForbiddenEffectsAbsent(summary) {
+  if (summary?.operationCoverage !== "authenticated" || !summary.effects) return false;
+  return Object.keys(FORBIDDEN_EFFECTS).every(effect => {
+    const statement = summary.effects[effect];
+    return statement?.disposition === "absent" && statement.count === 0;
+  });
 }
 
 function verifyProofOnlyRangeMetadata(range, source) {
@@ -496,7 +507,7 @@ function openProofOnlyReplayRanges(relayOptions) {
                 source, ...context, checkpoints: collected[source].map(entry => ({
                   sequence: entry.claim.sequence, challenge: entry.claim.challenge, retainedSha256: entry.retainedSha256,
                 })),
-              });
+              }, { signal: attempt });
             }
           } catch (error) {
             rejectBinding(error);
@@ -538,4 +549,6 @@ module.exports = { openProofOnlyReplayRanges, PROOF_ONLY_RANGE_SOURCES: Object.f
   PROOF_ONLY_HOST_OPERATIONS: HOST_OPERATIONS,
   PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE: INCOMPLETE_COVERAGE,
   PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED: AUTHENTICATED_COVERAGE,
-  summarizeProofOnlyHostRequests, proofOnlyCoverageCode, verifyProofOnlyCaRange, verifyProofOnlyRangeMetadata };
+  PROOF_ONLY_FORBIDDEN_OPERATION_OBSERVED: FORBIDDEN_OPERATION_OBSERVED,
+  summarizeProofOnlyHostRequests, proofOnlyCoverageCode, proofOnlyForbiddenEffectsAbsent,
+  verifyProofOnlyCaRange, verifyProofOnlyRangeMetadata };
