@@ -198,8 +198,14 @@ func (session *readerSession) serve() error {
 }
 
 func (session *readerSession) finalWindow(string) ([]byte, error) {
-	session.etw.flush()
-	time.Sleep(100 * time.Millisecond)
+	if err := session.etw.flush(); err != nil {
+		return nil, errors.New("original ETW flush failed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := waitForDrain(ctx, session.etw.drainSample, session.etw.notify); err != nil {
+		return nil, err
+	}
 	health, err := session.etw.query()
 	if err != nil || health.EventsLost != 0 || health.LogBuffersLost != 0 || health.RealTimeBuffersLost != 0 || health.Mode&realtimeNoPerCPU != realtimeNoPerCPU {
 		return nil, errors.New("original ETW capture reported loss")

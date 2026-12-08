@@ -119,19 +119,23 @@ type traceHealth struct {
 }
 
 type etwSession struct {
-	name       []uint16
-	guid       windows.GUID
-	id         string
-	handle     uint64
-	trace      uint64
-	logfile    eventTraceLogfile
-	computer   string
-	pin        runtime.Pinner
-	mu         sync.Mutex
-	events     []startupEvent
-	failed     bool
-	notify     chan struct{}
-	processErr chan error
+	name            []uint16
+	guid            windows.GUID
+	id              string
+	handle          uint64
+	trace           uint64
+	logfile         eventTraceLogfile
+	computer        string
+	pin             runtime.Pinner
+	mu              sync.Mutex
+	events          []startupEvent
+	failed          bool
+	callbackBusy    bool
+	flushGeneration uint64
+	flushCompleted  uint64
+	seenFlush       uint64
+	notify          chan struct{}
+	processErr      chan error
 }
 
 func callbackPtr() uintptr {
@@ -139,6 +143,24 @@ func callbackPtr() uintptr {
 		traceCallback = windows.NewCallback(eventThunk)
 	})
 	return traceCallback
+}
+
+var bufferCallback uintptr
+var bufferCallbackOnce sync.Once
+
+func bufferCallbackPtr() uintptr {
+	bufferCallbackOnce.Do(func() {
+		bufferCallback = windows.NewCallback(bufferThunk)
+	})
+	return bufferCallback
+}
+
+func bufferThunk(logfile uintptr) uintptr {
+	defer func() { _ = recover() }()
+	if session := activeSession; session != nil && logfile != 0 {
+		session.noteBuffer()
+	}
+	return 1
 }
 
 func eventThunk(record uintptr) uintptr {
@@ -270,6 +292,7 @@ func (session *etwSession) consume() error {
 	session.logfile.LoggerName = &session.name[0]
 	session.logfile.ProcessTraceMode = realtimeNoPerCPU
 	session.logfile.EventCallback = callbackPtr()
+	session.logfile.BufferCallback = bufferCallbackPtr()
 	activeSession = session
 	handle, _, err := openTraceW.Call(uintptr(unsafe.Pointer(&session.logfile)))
 	if handle == ^uintptr(0) {
@@ -297,9 +320,50 @@ func (session *etwSession) consume() error {
 	}
 }
 
-func (session *etwSession) flush() {
+func (session *etwSession) flush() error {
+	session.mu.Lock()
+	session.flushGeneration++
+	generation := session.flushGeneration
+	session.mu.Unlock()
 	buffer := session.properties()
-	_, _, _ = controlTraceW.Call(uintptr(session.handle), 0, uintptr(unsafe.Pointer(&buffer[0])), eventTraceFlush)
+	status, _, _ := controlTraceW.Call(uintptr(session.handle), 0, uintptr(unsafe.Pointer(&buffer[0])), eventTraceFlush)
+	if status != 0 {
+		return syscall.Errno(status)
+	}
+	session.mu.Lock()
+	if session.flushGeneration == generation {
+		session.flushCompleted = generation
+	}
+	session.mu.Unlock()
+	select {
+	case session.notify <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (session *etwSession) noteBuffer() {
+	session.mu.Lock()
+	if session.flushGeneration > 0 {
+		session.seenFlush = session.flushGeneration
+	}
+	session.mu.Unlock()
+	select {
+	case session.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (session *etwSession) drainSample() drainSample {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	generation := session.flushGeneration
+	return drainSample{
+		FlushDone: generation > 0 && session.flushCompleted == generation,
+		Seen:      generation > 0 && session.seenFlush == generation,
+		Busy:      session.callbackBusy,
+		Events:    len(session.events),
+	}
 }
 
 func (session *etwSession) query() (traceHealth, error) {
@@ -338,6 +402,21 @@ func (session *etwSession) stop() {
 }
 
 func (session *etwSession) observe(record uintptr) {
+	session.mu.Lock()
+	session.callbackBusy = true
+	session.mu.Unlock()
+	defer func() {
+		session.mu.Lock()
+		if session.flushGeneration > 0 {
+			session.seenFlush = session.flushGeneration
+		}
+		session.callbackBusy = false
+		session.mu.Unlock()
+		select {
+		case session.notify <- struct{}{}:
+		default:
+		}
+	}()
 	provider := *(*windows.GUID)(unsafe.Pointer(record + 24))
 	if provider != kernelProcessGUID {
 		return
@@ -354,10 +433,6 @@ func (session *etwSession) observe(record uintptr) {
 		session.events = append(session.events, event)
 	}
 	session.mu.Unlock()
-	select {
-	case session.notify <- struct{}{}:
-	default:
-	}
 }
 
 func (session *etwSession) match(pid, parent int, created, image string) (startupEvent, bool) {

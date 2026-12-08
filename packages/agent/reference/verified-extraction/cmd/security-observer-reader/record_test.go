@@ -33,8 +33,13 @@ func TestParseSecurityEvent(t *testing.T) {
 	if record.Fields["CommandLine"] == "" || record.Fields["Keywords"] != "0x8020000000000000" {
 		t.Fatalf("fields %+v", record.Fields)
 	}
-	if len(record.AuditTimeFileTime) != 16 || strings.Trim(record.AuditTimeFileTime, "0123456789abcdef") != "" {
+	if record.AuditTimeFileTime != "01dd86a7115dc000" {
 		t.Fatalf("filetime %s", record.AuditTimeFileTime)
+	}
+	later, err := parseSecurityEvent(strings.Replace(sample4688,
+		"2026-12-08T00:00:00.0000000Z", "2026-12-08T00:00:01.0000000Z", 1), "MEMBER.lab.certops.test")
+	if err != nil || later.AuditTimeFileTime != "01dd86a711f65680" {
+		t.Fatalf("next filetime %s %v", later.AuditTimeFileTime, err)
 	}
 	if _, err = parseSecurityEvent(sample4688, "other.example"); err == nil {
 		t.Fatal("foreign computer accepted")

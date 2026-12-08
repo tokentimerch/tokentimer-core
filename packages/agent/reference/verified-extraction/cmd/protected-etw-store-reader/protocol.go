@@ -20,9 +20,15 @@ type processView struct {
 	Image           string `json:"-"`
 }
 
+type processHold interface {
+	Identity() (processView, error)
+	Wait(ctx context.Context) (string, error)
+	Close()
+}
+
 type inspector interface {
 	Inspect(pid int) (processView, error)
-	WaitExit(ctx context.Context, pid int) (string, error)
+	Hold(pid int) (processHold, error)
 }
 
 func writeLine(out io.Writer, value any) error {
@@ -97,6 +103,7 @@ func serveLoss(ctx context.Context, conn io.ReadWriteCloser, inspect inspector) 
 	defer conn.Close()
 	reader := bufio.NewReader(conn)
 	var boundPID int
+	var boundCreated string
 	var armRequest map[string]any
 	for {
 		fields, _, err := readLine(reader)
@@ -127,16 +134,28 @@ func serveLoss(ctx context.Context, conn io.ReadWriteCloser, inspect inspector) 
 				return err
 			}
 			boundPID = pid
+			boundCreated = created
 		case "arm":
-			if boundPID == 0 {
+			if boundPID == 0 || boundCreated == "" {
 				return errors.New("original reader process identity required before arming loss")
+			}
+			// Hold the verified process before announcing armed, so its exit remains observable.
+			hold, err := inspect.Hold(boundPID)
+			if err != nil {
+				return err
+			}
+			view, err := hold.Identity()
+			if err != nil || view.PID != boundPID || view.FiletimeHex != boundCreated {
+				hold.Close()
+				return errors.New("original process PID differs")
 			}
 			fields["kind"] = "armed"
 			armRequest = fields
 			if err = writeLine(conn, fields); err != nil {
+				hold.Close()
 				return err
 			}
-			fileTime, err := inspect.WaitExit(ctx, boundPID)
+			fileTime, err := hold.Wait(ctx)
 			if err != nil {
 				return err
 			}

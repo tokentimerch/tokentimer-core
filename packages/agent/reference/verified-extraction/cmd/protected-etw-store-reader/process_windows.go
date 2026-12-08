@@ -83,12 +83,62 @@ func (windowsProcesses) Inspect(pid int) (processView, error) {
 	return processView{PID: pid, CreatedFiletime: filetimeDecimal(created), FiletimeHex: filetimeHex(created), SID: sid, ImageSHA256: sum, ParentPID: parent, Image: image}, nil
 }
 
-func (windowsProcesses) WaitExit(ctx context.Context, pid int) (string, error) {
+type heldProcess struct{ handle windows.Handle }
+
+func (windowsProcesses) Hold(pid int) (processHold, error) {
+	if pid <= 0 {
+		return nil, errors.New("process id required")
+	}
 	handle, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer windows.CloseHandle(handle)
+	return &heldProcess{handle: handle}, nil
+}
+
+func (held *heldProcess) Close() {
+	if held.handle != 0 {
+		windows.CloseHandle(held.handle)
+		held.handle = 0
+	}
+}
+
+func (held *heldProcess) Identity() (processView, error) {
+	var created, exited, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(held.handle, &created, &exited, &kernel, &user); err != nil {
+		return processView{}, err
+	}
+	image, err := processImage(held.handle)
+	if err != nil {
+		return processView{}, err
+	}
+	sum, err := hashFile(image)
+	if err != nil {
+		return processView{}, err
+	}
+	sid, err := processSID(held.handle)
+	if err != nil {
+		return processView{}, err
+	}
+	rawPID, err := windows.GetProcessId(held.handle)
+	if err != nil || rawPID == 0 {
+		return processView{}, errors.New("process id required")
+	}
+	pid := int(rawPID)
+	if err != nil {
+		return processView{}, err
+	}
+	parent, err := parentPID(uint32(pid))
+	if err != nil {
+		return processView{}, err
+	}
+	return processView{PID: pid, CreatedFiletime: filetimeDecimal(created), FiletimeHex: filetimeHex(created), SID: sid, ImageSHA256: sum, ParentPID: parent, Image: image}, nil
+}
+
+func (held *heldProcess) Wait(ctx context.Context) (string, error) {
+	defer held.Close()
+	handle := held.handle
+	var err error
 	done := make(chan error, 1)
 	go func() {
 		status, waitErr := windows.WaitForSingleObject(handle, windows.INFINITE)
