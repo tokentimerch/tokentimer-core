@@ -1491,6 +1491,16 @@ class Readback {
           } };
         return {
           dnsName, signal: new AbortController().signal, capture, caObservation: ca,
+          async inspectHost() { return { noIis: defect !== "iisPresent" }; },
+          async inspectKey({ containerName: inspectedContainer }) {
+            return {
+              containerName: inspectedContainer,
+              keySpkiSha256: defect === "wrongKeySpki" ? "0".repeat(64) : spki,
+              machineKey: defect !== "userKey",
+              nonExportable: defect !== "exportableKey",
+              keyPossessionVerified: defect !== "noPossession",
+            };
+          },
           noteOriginalRunning() { liveHost = { pid: originalHost.pid, createdFileTime: originalHost.createdFileTime }; mode = "running"; },
           interruption: witness({ restart: false, sessionGuid: sessions.original, sourceLifetimeId: sourceIds.original, host: originalHost,
             worker: originalWorker, faultTime: ft(now - 30000), lossTime: ft(now - 25000), workerExit: ft(now - 20000), hostExit: ft(now - 15000) }),
@@ -1515,7 +1525,7 @@ class Readback {
             service: { hostLifetime: { ...originalHost, sid: "S-1-5-18" }, workerLifetime: { ...originalWorker, sid: "S-1-5-18" } } },
           readHeldCheckpoint() {
             return { journal: { ...journalBase, state: saved ? "installed" : "submitting", ...(saved ? { certificatePem: leafPem.toString() } : {}) },
-              store: { status: saved ? "complete" : "absent", fingerprintSha256: fingerprint } };
+              store: { status: saved ? "complete" : "absent", ...(saved ? { store: defect === "wrongStore" ? "LocalMachine\\WebHosting" : "LocalMachine\\My" } : {}), fingerprintSha256: fingerprint } };
           } },
         };
       },
@@ -1548,4 +1558,10 @@ class Readback {
   await assert.rejects(qualifyCrashRecovery(campaignFor("reuseJob").campaign), /fresh continuation/);
   await assert.rejects(qualifyCrashRecovery(campaignFor("secondOrder").campaign), /another order/);
   await assert.rejects(qualifyCrashRecovery(campaignFor("preSaveAccept").campaign), /strictly equal/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("iisPresent").campaign), /strictly equal/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("wrongKeySpki").campaign), /strictly equal/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("userKey").campaign), /strictly equal/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("exportableKey").campaign), /strictly equal/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("noPossession").campaign), /strictly equal/);
+  await assert.rejects(qualifyCrashRecovery(campaignFor("wrongStore").campaign), /strictly equal/);
 });

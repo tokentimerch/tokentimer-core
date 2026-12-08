@@ -603,6 +603,7 @@ function liveCampaignReady(campaign) {
 function phaseReady(phase) {
   if (!phase || typeof phase !== "object" || typeof phase.dnsName !== "string") return false;
   if (!(phase.signal instanceof AbortSignal) || typeof phase.readRefusal !== "function") return false;
+  if (typeof phase.inspectHost !== "function" || typeof phase.inspectKey !== "function") return false;
   for (const observer of [phase.capture, phase.caObservation]) {
     if (!observer || typeof observer.start !== "function" || typeof observer.read !== "function" ||
       typeof observer.stop !== "function" || !(observer.signal instanceof AbortSignal)) return false;
@@ -618,8 +619,9 @@ function phaseReady(phase) {
     }
   }
   const restart = phase.restart;
-  if (typeof restart?.recovery?.selectContinuation !== "function" || typeof restart.readInstalled !== "function" ||
-    typeof restart.observer?.checkAfterRestart !== "function" || !restart.service || !restart.binding || !restart.original) {
+  if (typeof restart?.recovery?.selectContinuation !== "function" || typeof restart.recovery.readController !== "function" ||
+    typeof restart.readInstalled !== "function" || typeof restart.observer?.checkAfterRestart !== "function" ||
+    !restart.service || !restart.binding || !restart.original) {
     return false;
   }
   return true;
@@ -699,7 +701,9 @@ async function qualifyCrashRecovery(campaign) {
       });
       const admitted = verifyAcmeRetentionAdmission(phase.interruption.retentionAdmission);
       assert.equal(admitted.binding.archiveSha256, candidateSha256, "The admitted archive differs from the candidate");
-      let windowsProof, heldCheckpoint;
+      const hostObservation = await phase.inspectHost({ candidateSha256, signal: phase.signal });
+      assert.equal(typeof hostObservation?.noIis, "boolean", "Live host IIS absence observation is required");
+      let windowsProof, faultRefusal, faultHeld;
       const interruption = createAcmeOriginalInterruption({
         ...phase.interruption, scm, phase: scenario.phase, faultMode: scenario.faultMode,
         restartQuiescence: false, signal: phase.signal,
@@ -732,55 +736,123 @@ async function qualifyCrashRecovery(campaign) {
         async readRefusal(attempt) {
           const checkpoint = await phase.readRefusal(attempt);
           assert.equal(typeof checkpoint?.readHeldCheckpoint, "function", "Original held checkpoint read is required");
+          faultRefusal = checkpoint;
           return { ...checkpoint, async readHeldCheckpoint(heldSignal) {
             const held = await checkpoint.readHeldCheckpoint(heldSignal);
-            heldCheckpoint = held;
+            faultHeld = held;
             return held;
           } };
         },
       });
       assert.equal(drainage.captureId, before.captureId, "Interruption drainage belongs to another capture");
       assert.equal(drainage.archiveSha256, candidateSha256);
+      assert.ok(faultHeld?.journal, "Original held checkpoint observation is required");
+      const faultJournal = faultHeld.journal;
+      assert.match(faultJournal.containerName, CONTAINER);
+      assert.match(faultJournal.csrSpkiSha256, HASH);
       const atFault = await phase.capture.read();
       const caAtFault = await phase.caObservation.read({ phase: scenario.phase, dnsName: phase.dnsName });
-      const active = verifyAcmeRestartRoles(phase.restart.recovery, phase.signal, !phase.restart.results, phase.restart.readHeldCheckpoint);
+      const faultKey = await phase.inspectKey({ containerName: faultJournal.containerName, stage: "at-fault", signal: phase.signal });
+      assert.equal(faultKey?.containerName, faultJournal.containerName, "Fault key observation belongs to another container");
+      let controllerReadback, restartHeld;
+      const rawReadController = phase.restart.recovery.readController;
+      const rawReadRestartHeld = phase.restart.readHeldCheckpoint ?? phase.restart.recovery.readHeldCheckpoint;
+      const wrappedRestart = {
+        ...phase.restart,
+        recovery: {
+          ...phase.restart.recovery,
+          async readController(context) {
+            controllerReadback = await rawReadController(context);
+            return controllerReadback;
+          },
+          ...(phase.restart.readHeldCheckpoint ? {} : {
+            async readHeldCheckpoint(context) {
+              restartHeld = await rawReadRestartHeld(context);
+              return restartHeld;
+            },
+          }),
+        },
+        ...(phase.restart.readHeldCheckpoint ? {
+          async readHeldCheckpoint(context) {
+            restartHeld = await rawReadRestartHeld(context);
+            return restartHeld;
+          },
+        } : {}),
+      };
+      const active = verifyAcmeRestartRoles(wrappedRestart.recovery, phase.signal, !wrappedRestart.results, wrappedRestart.readHeldCheckpoint);
       const restart = await readAcmeRestart({
-        ...phase.restart, scm, signal: active, phase: scenario.phase, drained: drainage, before, atFault, restartWitness,
+        ...wrappedRestart, scm, signal: active, phase: scenario.phase, drained: drainage, before, atFault, restartWitness,
         readers: phase.termination.readers, handles: phase.termination.handles, compensation: phase.termination.compensation,
       });
       assert.ok(restart.quiescence?.sessionGuid, "JavaScript hook drainage is not agent quiescence");
       assert.notEqual(restart.quiescence.sessionGuid, drainage.sessionGuid, "Restart cannot reuse original process drainage");
+      assert.ok(controllerReadback && typeof controllerReadback === "object", "Independent controller recovery readback is required");
+      assert.ok(restartHeld?.journal && restartHeld?.store, "Restart held checkpoint readback is required");
       const after = await phase.capture.read();
       const caAfter = await phase.caObservation.read({ phase: scenario.phase, dnsName: phase.dnsName });
-      const saved = scenario.phase === "after-save-upload-lost";
-      assert.equal(restart.state, saved ? "installed" : "uncertain");
-      const journal = heldCheckpoint?.journal;
-      assert.match(journal?.containerName, CONTAINER);
-      assert.match(journal.csrSpkiSha256, HASH);
-      let fingerprint, leafSpki;
-      if (saved) {
-        const leaf = new X509Certificate(journal.certificatePem);
-        fingerprint = createHash("sha256").update(leaf.raw).digest("hex");
-        leafSpki = createHash("sha256").update(leaf.publicKey.export({ type: "spki", format: "der" })).digest("hex");
-        assert.equal(leafSpki, journal.csrSpkiSha256, "Recovered leaf key differs from the original request");
-        assert.equal(fingerprint, caAfter.fingerprintSha256);
+      const recoveredJournal = restartHeld.journal;
+      const recoveredKey = await phase.inspectKey({
+        containerName: recoveredJournal.containerName, stage: "after-restart", signal: phase.signal,
+      });
+      assert.equal(recoveredKey?.containerName, recoveredJournal.containerName, "Recovered key observation belongs to another container");
+      const nativeIdentity = windowsProof.service.hostLifetime.sid === "S-1-5-18" &&
+        windowsProof.service.workerLifetime.sid === "S-1-5-18" ? phase.restart.service.account : undefined;
+      const nativeProcessDrained = HASH.test(drainage.processDrainSha256 ?? "") &&
+        HASH.test(drainage.etwSha256 ?? "") &&
+        typeof drainage.latestExitFileTime === "string" && drainage.latestExitFileTime.length > 0 &&
+        HASH.test(drainage.receiptId ?? "");
+      const caFinalizationObserved = caAtFault.finalizedOrdersForDns === 1 &&
+        typeof caAtFault.orderId === "string" && caAtFault.orderId.length > 0 &&
+        HASH.test(caAtFault.fingerprintSha256 ?? "") &&
+        faultRefusal?.order?.finalizedOrdersForDns === 1;
+      const leafDurable = faultJournal.state === "issued" && typeof faultJournal.certificatePem === "string";
+      const transport = faultRefusal?.transport ?? {};
+      const evidenceUploadDropped = transport.faultMode === "committed-ack-loss"
+        ? transport.deliveryRestored === false && Number.isSafeInteger(transport.acknowledgementLostAtUnixMs) && transport.forwardedEvidence > 0
+        : transport.refusedEvidence > 0 && transport.deliveryRestored === false;
+      let faultFingerprint, faultLeafSpki;
+      if (leafDurable) {
+        const leaf = new X509Certificate(faultJournal.certificatePem);
+        faultFingerprint = createHash("sha256").update(leaf.raw).digest("hex");
+        faultLeafSpki = createHash("sha256").update(leaf.publicKey.export({ type: "spki", format: "der" })).digest("hex");
+        assert.equal(faultLeafSpki, faultJournal.csrSpkiSha256, "Held leaf key differs from the original request");
+        assert.equal(faultFingerprint, caAtFault.fingerprintSha256);
+      }
+      const installedObserved = restartHeld.store.status === "complete";
+      let recoveredFingerprint, recoveredLeafSpki;
+      if (installedObserved) {
+        assert.equal(typeof recoveredJournal.certificatePem, "string", "Installed checkpoint must carry the durable leaf");
+        const leaf = new X509Certificate(recoveredJournal.certificatePem);
+        recoveredFingerprint = createHash("sha256").update(leaf.raw).digest("hex");
+        recoveredLeafSpki = createHash("sha256").update(leaf.publicKey.export({ type: "spki", format: "der" })).digest("hex");
+        assert.equal(recoveredLeafSpki, recoveredJournal.csrSpkiSha256, "Recovered leaf key differs from the original request");
+        assert.equal(recoveredFingerprint, restartHeld.store.fingerprintSha256, "Recovered leaf differs from observed machine store");
       }
       const evidence = {
         phase: scenario.phase, dnsName: phase.dnsName, candidateSha256, before, atFault, after, caBefore, caAtFault, caAfter,
         fault: {
-          phase: scenario.phase, candidateSha256, nativeIdentity: "LocalSystem", noIis: true, nativeProcessDrained: true,
-          caFinalizationObserved: true, containerName: journal.containerName, csrSpkiSha256: journal.csrSpkiSha256,
-          keySpkiSha256: journal.csrSpkiSha256, machineKey: true, nonExportable: true, keyPossessionVerified: true,
-          leafDurable: saved, evidenceUploadDropped: saved, ...(saved ? { fingerprintSha256: fingerprint, leafSpkiSha256: leafSpki } : {}),
+          phase: scenario.phase, candidateSha256, nativeIdentity, noIis: hostObservation.noIis,
+          nativeProcessDrained, caFinalizationObserved,
+          containerName: faultJournal.containerName, csrSpkiSha256: faultJournal.csrSpkiSha256,
+          keySpkiSha256: faultKey.keySpkiSha256, machineKey: faultKey.machineKey,
+          nonExportable: faultKey.nonExportable, keyPossessionVerified: faultKey.keyPossessionVerified,
+          leafDurable, evidenceUploadDropped,
+          ...(leafDurable ? { fingerprintSha256: faultFingerprint, leafSpkiSha256: faultLeafSpki } : {}),
         },
         recovered: {
-          outcome: restart.state, containerName: journal.containerName, csrSpkiSha256: journal.csrSpkiSha256,
-          keySpkiSha256: journal.csrSpkiSha256, machineKey: true, nonExportable: true, keyPossessionVerified: true,
-          ...(saved ? { fingerprintSha256: fingerprint, leafSpkiSha256: leafSpki, store: "LocalMachine\\My" } : { outcomeVisible: true }),
+          outcome: controllerReadback.state,
+          containerName: recoveredJournal.containerName, csrSpkiSha256: recoveredJournal.csrSpkiSha256,
+          keySpkiSha256: recoveredKey.keySpkiSha256, machineKey: recoveredKey.machineKey,
+          nonExportable: recoveredKey.nonExportable, keyPossessionVerified: recoveredKey.keyPossessionVerified,
+          ...(installedObserved
+            ? { fingerprintSha256: recoveredFingerprint, leafSpkiSha256: recoveredLeafSpki, store: restartHeld.store.store }
+            : { outcomeVisible: controllerReadback.state === "uncertain" && restart.state === "uncertain" }),
         },
         inventory: {
-          provisioningRegistrations: 1, promotions: saved ? 1 : 0, serviceVerified: false,
-          ...(saved ? { fingerprintSha256: fingerprint } : {}),
+          provisioningRegistrations: controllerReadback.provisioningRegistrations,
+          promotions: controllerReadback.promotions,
+          serviceVerified: controllerReadback.serviceVerified,
+          ...(controllerReadback.fingerprintSha256 ? { fingerprintSha256: controllerReadback.fingerprintSha256 } : {}),
         },
       };
       verifyCrashRecovery(evidence);

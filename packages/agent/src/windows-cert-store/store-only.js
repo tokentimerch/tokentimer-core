@@ -46,7 +46,18 @@ async function inspectStoreOnlyCertificate({ certificatePem, containerName, exec
   const notBefore = Date.parse(observed.notBefore), notAfter = Date.parse(observed.notAfter);
   if (!Number.isFinite(notBefore) || !Number.isFinite(notAfter) || notBefore > now || notAfter <= now ||
       !/^[A-Fa-f0-9]+$/.test(observed.serialNumber || "")) return { status: "error", error: "machine store certificate validity is invalid" };
-  return { status: "complete", thumbprint, fingerprintSha256, notBefore: observed.notBefore, notAfter: observed.notAfter, serialNumber: observed.serialNumber };
+  return {
+    status: "complete",
+    store: "LocalMachine\\My",
+    thumbprint,
+    fingerprintSha256,
+    notBefore: observed.notBefore,
+    notAfter: observed.notAfter,
+    serialNumber: observed.serialNumber,
+    machineKey: observed.machineKey,
+    nonExportable: observed.nonExportable,
+    keyPossessionVerified: observed.keyPossessionVerified,
+  };
 }
 
 // Diagnostic observation only. The caller holds the enrollment and machine
