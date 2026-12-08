@@ -10,10 +10,11 @@ const yaml = createRequire(require.resolve("../node_modules/mocha/package.json")
 const workflow = yaml.load(readFileSync(join(__dirname, "../.github/workflows/windows-store-collector-signing.yml"), "utf8"));
 const COLLECTORS = "inputs.component == 'collector' || inputs.component == 'iisCollector'";
 const HELPERS = "inputs.component == 'scmController' || inputs.component == 'processWitness'";
+const READERS = "inputs.component == 'securityObserver' || inputs.component == 'etwReader'";
 
 test("the Store collector signer is confined to the exact independently reviewed main commit", () => {
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
-  assert.deepEqual(workflow.on.workflow_dispatch.inputs.component.options, ["collector", "iisCollector", "scmController", "processWitness"]);
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.component.options, ["collector", "iisCollector", "scmController", "processWitness", "securityObserver", "etwReader"]);
   assert.equal(workflow.on.workflow_dispatch.inputs.component.default, "collector");
   assert.equal(workflow.concurrency.group, "windows-store-collector-signing-${{ github.sha }}-${{ inputs.component }}");
   assert.deepEqual(workflow.permissions, {});
@@ -48,7 +49,7 @@ test("the signed archive is independently reconstructed from the single approved
   const upload = job => job.steps.filter(step => step.uses?.startsWith("actions/upload-artifact@"));
   assert.equal(upload(build).length, 1);
   assert.equal(upload(build)[0].with.path,
-    "${{ (" + COLLECTORS + ") && format('{0}/store-collector.exe', runner.temp) || format('{0}/store-helper-unsigned/', runner.temp) }}");
+    "${{ (" + COLLECTORS + ") && format('{0}/store-collector.exe', runner.temp) || (" + READERS + ") && format('{0}/store-reader.exe', runner.temp) || format('{0}/store-helper-unsigned/', runner.temp) }}");
   assert.equal(upload(sign).length, 1);
   assert.equal(upload(sign)[0].with.path, "${{ steps.bind.outputs.artifact-path }}");
   for (const [job, previous] of [[sign, "build"], [verify, "sign"]]) {
@@ -95,6 +96,13 @@ test("the helper branch retains the original unsigned build receipt through inde
   assert.equal(sign.outputs["unsigned-build-sha256"], "${{ steps.bind.outputs.unsigned-build-sha256 }}");
   assert.equal(independent.env.STORE_UNSIGNED_BUILD, "${{ needs.sign.outputs.unsigned-build-sha256 }}");
   assert.equal(independent.env.STORE_SIGNED_PE, "${{ needs.sign.outputs.sha256 }}");
+  const reader = build.steps.find(step => step.name?.includes("approved unsigned reader"));
+  assert.equal(reader.if, READERS);
+  assert.match(reader.run, /security-observer-reader/);
+  assert.match(reader.run, /protected-etw-store-reader/);
+  assert.match(reader.run, /go build -trimpath -buildvcs=false -ldflags=-buildid= -tags reviewedrecoveryexperiment,storequalificationcontrol -o \$file \$cmd/);
+  assert.match(sign.steps.find(step => step.id === "bind").run, /store-reader\.exe/);
+  assert.equal(verify.steps.find(step => step.name?.includes("signed Store reader")).if, READERS);
   assert.match(independent.run, /-UnsignedBuildSha256 \$env:STORE_UNSIGNED_BUILD/);
   assert.match(independent.run, /-PublisherLeafSha256 \$env:STORE_PUBLISHER/);
 });
