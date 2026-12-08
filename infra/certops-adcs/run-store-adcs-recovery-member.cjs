@@ -21,7 +21,7 @@ const { checkRestartBinding, createAdcsStoreRestartPorts, rebindStoppedAdcsStore
 
 const ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
-const RECOVERY_PRODUCT_SOURCE = "4d73f8d5459ce76fa7a3611d403b0a223ca8d3ac";
+const RECOVERY_PRODUCT_SOURCE = "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21";
 const SCENARIOS = ["recover-issued", "approve-pending"];
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 function fields(value, expected) {

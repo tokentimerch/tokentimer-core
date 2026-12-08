@@ -113,10 +113,10 @@ test("IIS signing requires the pinned variant and same-attempt producer and pres
   const binder = sign.steps.find(step => step.id === "bind");
   const independent = verify.steps.find(step => step.name?.includes("exact Authenticode archive"));
   assert.equal(workflow.env.REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256,
-    "110fa59daee4878fb16c98b67d8f6a27421f267108b02ede19e3d5219679e690");
+    "eea1760cd3ec18663084e26a342328b398248d55cc4d32611900fdc6878421f4");
   assert.equal(workflow.env.REVIEWED_IIS_PRODUCT_SOURCE, "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21");
   assert.equal(workflow.env.REVIEWED_IIS_PRODUCT_ARCHIVE_SHA256,
-    "18a68d35793b7f689c3304597a51c166998af5c127b42240804297a4e130ad9b");
+    "9ac7761bac5b03cae029d7a96abb0df84a601d0f7078084b5d85c222c6a9dfc3");
   assert.match(compiled.run, /\$env:STORE_COMPONENT -ceq 'iisCollector'/);
   assert.match(compiled.run, /\$env:STORE_UNSIGNED_SHA256 -cne \$env:REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256/);
   assert.match(compiled.run, /\$tags = 'reviewedrecoveryexperiment,reviewediisobservation'/);

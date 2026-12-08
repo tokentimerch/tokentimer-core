@@ -122,7 +122,7 @@ async function main([metadataPath, roleRoot, stage, ...extra], reportPhase, star
       let runtime;
       try {
         runtime = await openStoreCalibrationRuntime({ ...options, roleRoot, controllerBinding, controllerCertificatePem, caReader,
-          memberVmId: prepared.memberVmId, packageStage: stage, sourceCommit: prepared.mediaSource,
+          memberVmId: prepared.memberVmId, packageStage: stage, sourceCommit: options.mediaSourceCommit ?? prepared.mediaSource,
           diagnostic, registerDiagnosticRetention, reportPhase });
         assert.equal(typeof runtime.release, "function");
         return {

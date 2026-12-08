@@ -190,7 +190,7 @@ test("accepts the product expression and the candidate's matching agent source",
 
 test("keeps non-IIS Store verification off the IIS product renewal pin when sharing the package workflow commit", () => {
   const product = "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21";
-  const sharedPackageWorkflow = "1cbcefc803709a926f90b5c4651ae55679a5da21";
+  const sharedPackageWorkflow = "db5d14b3b48a6905268ce306741c2b993a217cc6";
   const { verify, responses } = fixture({ source: product, packageWorkflow: sharedPackageWorkflow, launcherWorkflow: newerWorkflow });
   const expression = "env:\n  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && " +
     "'40a91d891bd0453b1dd2a26971f5a2039cb24940' || '" + product + "' }}\n";
