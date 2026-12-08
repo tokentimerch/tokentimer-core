@@ -17,6 +17,7 @@ const (
 	errorNoMoreItems               = 259
 	errorTimeout                   = 1460
 	errorInsufficientBuffer        = 122
+	errorInvalidOperation          = 4317
 )
 
 var (
@@ -27,6 +28,11 @@ var (
 	evtRender    = wevtapi.NewProc("EvtRender")
 	evtUpdate    = wevtapi.NewProc("EvtUpdateBookmark")
 	evtClose     = wevtapi.NewProc("EvtClose")
+	kernel32     = syscall.NewLazyDLL("kernel32.dll")
+	createEvent  = kernel32.NewProc("CreateEventW")
+	waitObject   = kernel32.NewProc("WaitForSingleObject")
+	resetEvent   = kernel32.NewProc("ResetEvent")
+	closeHandle  = kernel32.NewProc("CloseHandle")
 )
 
 type securityLog struct {
@@ -56,13 +62,20 @@ func (log *securityLog) pull(bookmarkXML string, ready chan<- error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(log.done)
+	// A subscription with neither a signal nor a callback is rejected.
+	signal, err := createSubscribeSignal()
+	if err != nil {
+		ready <- err
+		return
+	}
+	defer closeSubscribeSignal(signal)
 	bookmark, err := evtCreateBookmark(bookmarkXML)
 	if err != nil {
 		ready <- err
 		return
 	}
 	defer evtCloseHandle(bookmark)
-	subscription, err := evtPull(bookmark)
+	subscription, err := evtPull(bookmark, signal)
 	if err != nil {
 		ready <- err
 		return
@@ -77,7 +90,7 @@ func (log *securityLog) pull(bookmarkXML string, ready chan<- error) {
 			if !ok {
 				return
 			}
-			event, pullErr := waitEvent(req, log.ctx, subscription, bookmark)
+			event, pullErr := waitEvent(req, log.ctx, subscription, bookmark, signal)
 			select {
 			case log.results <- observedResult{event: event, err: pullErr}:
 			case <-log.ctx.Done():
@@ -87,7 +100,7 @@ func (log *securityLog) pull(bookmarkXML string, ready chan<- error) {
 	}
 }
 
-func waitEvent(ctx, stop context.Context, subscription, bookmark syscall.Handle) (observedEvent, error) {
+func waitEvent(ctx, stop context.Context, subscription, bookmark, signal syscall.Handle) (observedEvent, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return observedEvent{}, err
@@ -95,7 +108,11 @@ func waitEvent(ctx, stop context.Context, subscription, bookmark syscall.Handle)
 		if err := stop.Err(); err != nil {
 			return observedEvent{}, err
 		}
-		event, err := evtPullOne(subscription, 250)
+		// EvtNext does not wait reliably for this identity. A non-zero timeout
+		// returns ERROR_INVALID_OPERATION while the subscription is empty.
+		waitObject.Call(uintptr(signal), 200)
+		resetEvent.Call(uintptr(signal))
+		event, err := evtPullOne(subscription)
 		if err != nil {
 			if errors.Is(err, errNoEvent) {
 				continue
@@ -160,10 +177,24 @@ func evtCreateBookmark(xml string) (syscall.Handle, error) {
 	return syscall.Handle(handle), nil
 }
 
-func evtPull(bookmark syscall.Handle) (syscall.Handle, error) {
+func createSubscribeSignal() (syscall.Handle, error) {
+	handle, _, callErr := createEvent.Call(0, 1, 0, 0)
+	if handle == 0 {
+		return 0, callError(callErr)
+	}
+	return syscall.Handle(handle), nil
+}
+
+func closeSubscribeSignal(handle syscall.Handle) {
+	if handle != 0 {
+		closeHandle.Call(uintptr(handle))
+	}
+}
+
+func evtPull(bookmark, signal syscall.Handle) (syscall.Handle, error) {
 	channel, _ := syscall.UTF16PtrFromString("Security")
 	query, _ := syscall.UTF16PtrFromString("*[System[(EventID=4688 or EventID=5061)]]")
-	handle, _, callErr := evtSubscribe.Call(0, 0, uintptr(unsafe.Pointer(channel)), uintptr(unsafe.Pointer(query)),
+	handle, _, callErr := evtSubscribe.Call(0, uintptr(signal), uintptr(unsafe.Pointer(channel)), uintptr(unsafe.Pointer(query)),
 		uintptr(bookmark), 0, 0, evtSubscribeStartAfterBookmark)
 	if handle == 0 {
 		return 0, callError(callErr)
@@ -171,13 +202,13 @@ func evtPull(bookmark syscall.Handle) (syscall.Handle, error) {
 	return syscall.Handle(handle), nil
 }
 
-func evtPullOne(subscription syscall.Handle, timeout uint32) (syscall.Handle, error) {
+func evtPullOne(subscription syscall.Handle) (syscall.Handle, error) {
 	var event syscall.Handle
 	var returned uint32
-	ok, _, callErr := evtNext.Call(uintptr(subscription), 1, uintptr(unsafe.Pointer(&event)), uintptr(timeout), 0, uintptr(unsafe.Pointer(&returned)))
+	ok, _, callErr := evtNext.Call(uintptr(subscription), 1, uintptr(unsafe.Pointer(&event)), 0, 0, uintptr(unsafe.Pointer(&returned)))
 	if ok == 0 || returned != 1 || event == 0 {
 		errno, _ := callErr.(syscall.Errno)
-		if errno == errorNoMoreItems || errno == errorTimeout || errno == 0 {
+		if errno == errorNoMoreItems || errno == errorTimeout || errno == errorInvalidOperation || errno == 0 {
 			return 0, errNoEvent
 		}
 		return 0, callError(callErr)
