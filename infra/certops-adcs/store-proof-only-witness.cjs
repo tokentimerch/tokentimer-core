@@ -5,7 +5,8 @@ const { createHash, createPublicKey, sign } = require("node:crypto");
 const { beforeAbort, checkpointHost } = require("./store-collector-checkpoint-relay.cjs");
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
 const { proofOnlyFenceSha256 } = require("./store-proof-only-admission-fence.cjs");
-const { summarizeProofOnlyHostRequests, proofOnlyCoverageCode } = require("./store-proof-only-replay-ranges.cjs");
+const { summarizeProofOnlyHostRequests, proofOnlyCoverageCode, PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED } =
+  require("./store-proof-only-replay-ranges.cjs");
 const { retainCaExportBytes } = require("../../tests/e2e/helpers/certops-adcs-store-ca-exports");
 const { openOriginalProofDrainage } = require("../../tests/e2e/helpers/certops-adcs-proof-only-drainage");
 const { listHttpSysBindings } = require("../../packages/agent/src/windows-discovery");
@@ -167,6 +168,7 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
     const coveragePacket = (code, hostAdmission, httpSysBindings) => signed({
       schema: "certops-adcs-proof-only-native-coverage-v2", scope, observationSha256: sha(json(armed)),
       replaySha256: sha(json(replay)), rangeReceiptIds, rangeSha256, code, hostAdmission, httpSysBindings,
+      ...(code === PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED && { sourcePublicKeys: ranges.sourcePublicKeys }),
     });
     // The full reads stay in retention. The signed pair is only the link.
     async function httpSysBindingsAtComplete() {
@@ -205,21 +207,27 @@ function bindProofOnlyWitness({ original, prepared, replay: approvedReplay, clai
         completed: signedComplete({ httpSysBindings, inspection }),
       };
     }
-    let measured, hostAdmission;
+    let measured;
     try {
       measured = await ranges.close(challenges, signal);
-      hostAdmission = summarizeProofOnlyHostRequests(measured);
-    } catch {
+    } catch (error) {
       signal.throwIfAborted();
+      if (error?.code === "CERTOPS_PROOF_ONLY_OPERATION_BINDING_REJECTED") throw error;
       return finish("CERTOPS_PROOF_ONLY_NATIVE_RANGE_UNAVAILABLE", null);
     }
+    const coverageOptions = ranges.sourcePublicKeys ? { sourceKeys: ranges.sourcePublicKeys, armed, replay } : undefined;
+    const hostAdmission = summarizeProofOnlyHostRequests(measured, coverageOptions);
     for (const [source, range] of Object.entries(measured)) {
       const bytes = json(range);
       rangeReceiptIds[source] = await retain(bytes, signal);
       rangeSha256[source] = sha(bytes);
     }
     await original.check(signal);
-    return finish(proofOnlyCoverageCode(measured, hostAdmission), hostAdmission);
+    const code = proofOnlyCoverageCode(measured, hostAdmission, coverageOptions);
+    if (code === PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED) {
+      assert.ok(ranges.sourcePublicKeys, "Proof-only operation binding is not authenticated to the replay window");
+    }
+    return finish(code, hostAdmission);
   }
 
   async function drain(input, signal) {

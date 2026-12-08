@@ -1,9 +1,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { createHash } = require("node:crypto");
+const { createHash, verify } = require("node:crypto");
 const { beforeAbort, checkpointHost, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
-const { readSignedReview } = require("./store-native-proof-review.cjs");
+const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
 
 const SOURCES = ["ca", "cng", "etw", "security"];
 const MAX_CHECKPOINTS = 240;
@@ -17,16 +17,55 @@ const RECORD = /^[1-9][0-9]{0,19}$/;
 // Operation byte from the installed Windows observation host. Zero is not a permit request.
 const HOST_OPERATIONS = Object.freeze(["health", "claim", "native", "cng-create", "ca-submit",
   "ca-retrieve", "store-accept", "store-cleanup", "store-receipt"]);
+const INCOMPLETE_COVERAGE = "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE";
+const AUTHENTICATED_COVERAGE = "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED";
+const FORBIDDEN_OPERATION_OBSERVED = "CERTOPS_PROOF_ONLY_FORBIDDEN_OPERATION_OBSERVED";
+const BINDING_SCHEMA = "certops-adcs-proof-only-operation-binding-v1";
+const BINDING_REJECTED = "CERTOPS_PROOF_ONLY_OPERATION_BINDING_REJECTED";
+// Operations the proof-only executor must not perform. Each one needs its own
+// source-signed absence or observation. CA event silence and HTTP.sys snapshots
+// do not supply that statement. Binding changes have no host operation byte.
+const FORBIDDEN_EFFECTS = Object.freeze({
+  caRetrievals: Object.freeze(["ca-retrieve"]),
+  keyCreations: Object.freeze(["cng-create"]),
+  certificateAccepts: Object.freeze(["store-accept"]),
+  storeMutations: Object.freeze(["store-cleanup", "store-receipt"]),
+  bindingMutations: Object.freeze([]),
+});
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const json = value => Buffer.from(JSON.stringify(value));
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const parse = bytes => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
 
-function summarizeProofOnlyHostRequests(ranges) {
+function rejectBinding(error) {
+  if (error?.code !== BINDING_REJECTED) error.code = BINDING_REJECTED;
+  throw error;
+}
+
+function isoMillis(value) {
+  assert.match(value, ISO);
+  const millis = Date.parse(value);
+  assert.ok(Number.isFinite(millis) && new Date(millis).toISOString() === value);
+  return millis;
+}
+
+function readSignedDocument(envelope, publicKey, maxBytes) {
+  assert.deepEqual(Object.keys(envelope ?? {}).sort(), ["receiptBase64", "signatureBase64"]);
+  const receipt = Buffer.from(envelope.receiptBase64, "base64");
+  const signature = Buffer.from(envelope.signatureBase64, "base64");
+  assert.ok(receipt.length > 0 && receipt.length <= maxBytes && receipt.toString("base64") === envelope.receiptBase64,
+    "Bounded source signature required");
+  assert.equal(signature.length, 64);
+  assert.equal(signature.toString("base64"), envelope.signatureBase64);
+  assert.ok(verify(null, receipt, readReviewKey(publicKey), signature), "Untrusted Store review receipt");
+  return parse(receipt);
+}
+
+function alignProofOnlyHostCheckpoints(ranges) {
   assert.deepEqual(Object.keys(ranges).sort(), [...SOURCES].sort());
   const checkpoints = ranges.ca.checkpoints;
   assert.ok(Array.isArray(checkpoints) && checkpoints.length >= 2 && checkpoints.length <= MAX_CHECKPOINTS);
   for (const source of SOURCES) assert.equal(ranges[source].checkpoints.length, checkpoints.length);
-  const requests = Object.fromEntries(HOST_OPERATIONS.map(operation => [operation, 0]));
   const seen = new Set();
   for (const [index, { sequence, challenge }] of checkpoints.entries()) {
     assert.ok(Number.isSafeInteger(sequence) && sequence > 0);
@@ -39,32 +78,161 @@ function summarizeProofOnlyHostRequests(ranges) {
       assert.equal(peer.sequence, sequence);
       assert.equal(peer.challenge, challenge, "Proof-only sources observed different host challenges");
     }
-    const operation = HOST_OPERATIONS[Number.parseInt(challenge.slice(0, 2), 16)];
-    assert.ok(operation, "Unsupported proof-only Windows host operation");
-    requests[operation]++;
   }
-  // A source-signed challenge does not independently authenticate its origin.
-  return { kind: "source-cut-challenge-operations", requests, operationCoverage: "incomplete" };
+  return checkpoints;
 }
 
-function proofOnlyCoverageCode() {
-  // Source cuts are not authenticated to the replay boundaries.
-  return "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE";
+function authenticatedProofOnlyHostRequests(ranges, options) {
+  try {
+    assert.ok(options?.armed && options?.replay && options?.sourceKeys,
+      "Proof-only operation binding is not authenticated to the replay window");
+    const armedAt = options.armed.armedAt;
+    const completedAt = options.replay.completedAt;
+    const armedMillis = isoMillis(armedAt);
+    const completedMillis = isoMillis(completedAt);
+    assert.ok(armedMillis < completedMillis, "Proof-only operation binding is not authenticated to the replay window");
+    const observationSha256 = hash(json(options.armed));
+    const replaySha256 = hash(json(options.replay));
+    const sourceKeys = options.sourceKeys;
+    assert.deepEqual(Object.keys(sourceKeys).sort(), [...SOURCES].sort());
+    const keyId = source => hash(readReviewKey(sourceKeys[source]).export({ type: "spki", format: "der" }));
+    assert.equal(new Set(SOURCES.map(keyId)).size, SOURCES.length, "Proof-only source keys must be distinct");
+    const agreed = [];
+    let effects;
+    for (const source of SOURCES) {
+      const range = ranges[source];
+      assert.equal(range.replayCoverage, "proven");
+      assert.equal(range.observationSha256, observationSha256, "Proof-only operation binding is not authenticated to the replay window");
+      assert.equal(range.replaySha256, replaySha256, "Proof-only operation binding is not authenticated to the replay window");
+      verifyProofOnlyRangeMetadata(range, source);
+      const payload = readSignedDocument(range.operationBinding, sourceKeys[source], 65536);
+      assert.deepEqual(Object.keys(payload).sort(), ["armedAt", "completedAt", "effects", "observationSha256",
+        "operations", "replaySha256", "schema", "source"]);
+      assert.equal(payload.schema, BINDING_SCHEMA);
+      assert.equal(payload.source, source);
+      assert.equal(payload.armedAt, armedAt, "Proof-only operation binding is not authenticated to the replay window");
+      assert.equal(payload.completedAt, completedAt, "Proof-only operation binding is not authenticated to the replay window");
+      assert.equal(payload.observationSha256, observationSha256, "Proof-only operation binding is not authenticated to the replay window");
+      assert.equal(payload.replaySha256, replaySha256, "Proof-only operation binding is not authenticated to the replay window");
+      assert.equal(payload.operations.length, range.checkpoints.length);
+      let previousObservedMillis = armedMillis;
+      payload.operations.forEach((observed, index) => {
+        const checkpoint = range.checkpoints[index];
+        assert.deepEqual(Object.keys(observed).sort(), ["challenge", "observedAt", "operation", "retainedSha256", "sequence"]);
+        assert.equal(observed.sequence, checkpoint.sequence);
+        assert.equal(observed.challenge, checkpoint.challenge);
+        assert.equal(observed.retainedSha256, checkpoint.retainedSha256);
+        assert.ok(HOST_OPERATIONS.includes(observed.operation));
+        const prefix = HOST_OPERATIONS[Number.parseInt(checkpoint.challenge.slice(0, 2), 16)];
+        assert.equal(prefix, observed.operation, "Challenge prefix is not operation authentication");
+        const observedMillis = isoMillis(observed.observedAt);
+        assert.ok(observedMillis >= armedMillis && observedMillis <= completedMillis,
+          "Proof-only operation is outside the replay window");
+        assert.ok(observedMillis >= previousObservedMillis, "Proof-only operation timestamp regressed");
+        previousObservedMillis = observedMillis;
+        const claim = readSignedDocument(checkpoint.cutReview, sourceKeys[source], 8192);
+        assert.equal(claim.schema, "certops-adcs-store-source-cut-v1");
+        assert.equal(claim.source, source);
+        assert.equal(claim.sequence, checkpoint.sequence);
+        assert.equal(claim.challenge, checkpoint.challenge);
+        assert.deepEqual(claim.host, range.host);
+        assert.equal(claim.lostRecords, 0);
+        const prior = agreed[index];
+        if (!prior) agreed[index] = observed;
+        else {
+          assert.equal(prior.operation, observed.operation, "Proof-only sources disagree on a signed operation");
+          assert.equal(prior.sequence, observed.sequence);
+          assert.equal(prior.challenge, observed.challenge);
+        }
+      });
+      const signedEffects = payload.effects;
+      assert.deepEqual(Object.keys(signedEffects).sort(), Object.keys(FORBIDDEN_EFFECTS).sort(),
+        "Proof-only forbidden effect is not authenticated");
+      for (const [effect, names] of Object.entries(FORBIDDEN_EFFECTS)) {
+        const statement = signedEffects[effect];
+        assert.deepEqual(Object.keys(statement).sort(), ["count", "disposition"],
+          "Proof-only forbidden effect is not authenticated");
+        assert.ok(statement.disposition === "absent" || statement.disposition === "observed",
+          "Proof-only forbidden effect is not authenticated");
+        assert.ok(Number.isSafeInteger(statement.count) && statement.count >= 0);
+        if (names.length) {
+          const count = payload.operations.filter(item => names.includes(item.operation)).length;
+          assert.equal(statement.count, count, "Proof-only forbidden effect contradicts the signed operations");
+        }
+        assert.equal(statement.disposition, statement.count === 0 ? "absent" : "observed",
+          "Proof-only forbidden effect is not authenticated");
+      }
+      if (!effects) effects = signedEffects;
+      else assert.deepEqual(signedEffects, effects, "Proof-only sources disagree on forbidden effects");
+    }
+    const requests = Object.fromEntries(HOST_OPERATIONS.map(operation => [operation, 0]));
+    for (const observed of agreed) requests[observed.operation]++;
+    return { kind: "source-signed-operation-window", requests, operationCoverage: "authenticated", effects };
+  } catch (error) {
+    rejectBinding(error);
+  }
+}
+
+function summarizeProofOnlyHostRequests(ranges, options) {
+  const checkpoints = alignProofOnlyHostCheckpoints(ranges);
+  const bound = SOURCES.filter(source => ranges[source].operationBinding || ranges[source].replayCoverage === "proven");
+  if (!bound.length) {
+    const requests = Object.fromEntries(HOST_OPERATIONS.map(operation => [operation, 0]));
+    for (const { challenge } of checkpoints) {
+      const operation = HOST_OPERATIONS[Number.parseInt(challenge.slice(0, 2), 16)];
+      assert.ok(operation, "Unsupported proof-only Windows host operation");
+      requests[operation]++;
+    }
+    // A source-signed challenge does not independently authenticate its origin.
+    return { kind: "source-cut-challenge-operations", requests, operationCoverage: "incomplete" };
+  }
+  assert.equal(bound.length, SOURCES.length, "Proof-only operation binding is missing for a source");
+  return authenticatedProofOnlyHostRequests(ranges, options);
+}
+
+function proofOnlyCoverageCode(ranges, summary, options) {
+  const bound = Boolean(ranges && SOURCES.some(source => ranges[source]?.operationBinding || ranges[source]?.replayCoverage === "proven"));
+  if (!bound) return INCOMPLETE_COVERAGE;
+  const measured = summarizeProofOnlyHostRequests(ranges, options);
+  assert.deepEqual(summary, measured, "Proof-only operation binding is not authenticated to the replay window");
+  assert.equal(measured.operationCoverage, "authenticated", "Proof-only operation binding is not authenticated to the replay window");
+  for (const effect of Object.keys(FORBIDDEN_EFFECTS)) {
+    const statement = measured.effects[effect];
+    assert.ok(statement?.disposition === "absent" || statement?.disposition === "observed",
+      "Proof-only forbidden effect is not authenticated");
+  }
+  return AUTHENTICATED_COVERAGE;
+}
+
+function proofOnlyForbiddenEffectsAbsent(summary) {
+  if (summary?.operationCoverage !== "authenticated" || !summary.effects) return false;
+  return Object.keys(FORBIDDEN_EFFECTS).every(effect => {
+    const statement = summary.effects[effect];
+    return statement?.disposition === "absent" && statement.count === 0;
+  });
 }
 
 function verifyProofOnlyRangeMetadata(range, source) {
   assert.ok(SOURCES.includes(source));
-  assert.deepEqual(Object.keys(range).sort(), ["binding", "checkpoints", "coverage", "host",
-    "observationSha256", "replayCoverage", "replaySha256", "schema", "scope", "source"]);
+  const proven = range.replayCoverage === "proven";
+  const keys = ["binding", "checkpoints", "coverage", "host", "observationSha256", "replayCoverage",
+    "replaySha256", "schema", "scope", "source"];
+  if (proven) keys.push("operationBinding");
+  assert.deepEqual(Object.keys(range).sort(), keys.sort());
   assert.equal(range.schema, "certops-adcs-proof-only-native-range-v2");
   assert.equal(range.source, source);
-  assert.equal(range.replayCoverage, "unproven");
+  assert.equal(range.replayCoverage, proven ? "proven" : "unproven");
+  if (proven) assert.deepEqual(Object.keys(range.operationBinding).sort(), ["receiptBase64", "signatureBase64"]);
   assert.ok(Array.isArray(range.checkpoints) && range.checkpoints.length >= 2 &&
     range.checkpoints.length <= MAX_CHECKPOINTS);
   const fields = ["challenge", "native", "receiptId", "retainedSha256", "sequence"];
+  if (proven) fields.push("cutReview");
   if (source === "ca") fields.push("custodyReview", "originalCutBase64");
   fields.sort();
-  for (const checkpoint of range.checkpoints) assert.deepEqual(Object.keys(checkpoint).sort(), fields);
+  for (const checkpoint of range.checkpoints) {
+    assert.deepEqual(Object.keys(checkpoint).sort(), fields);
+    if (proven) assert.deepEqual(Object.keys(checkpoint.cutReview).sort(), ["receiptBase64", "signatureBase64"]);
+  }
 }
 
 function originalEvidence(source, raw, claim) {
@@ -253,7 +421,8 @@ function openProofOnlyReplayRanges(relayOptions) {
           caBytes += reopened.bytes.length;
           assert.ok(caBytes <= MAX_CA_CUT_BYTES, "Original CA cuts exceed the bounded replay range");
         }
-        record({ claim, receiptId, retainedSha256, startedAt: measured.startedAt, capturedAt: measured.capturedAt,
+        record({ claim, receiptId, retainedSha256, cutReview: { receiptBase64, signatureBase64 },
+          startedAt: measured.startedAt, capturedAt: measured.capturedAt,
           native: originalEvidence(source, raw, claim),
           ...(source === "ca" && { originalCutBase64: reopened.bytes.toString("base64"), custodyReview: reopened.review }) });
       } catch (error) {
@@ -279,6 +448,7 @@ function openProofOnlyReplayRanges(relayOptions) {
 
   return Object.freeze({
     custodyPublicKey: custody.publicKey,
+    sourcePublicKeys: Object.freeze(Object.fromEntries(SOURCES.map(source => [source, readers[source].key]))),
     relayOptions: { ...relayOptions, readers: wrappedReaders, custody: port },
     async arm(host, attempt) {
       assert.equal(phase, "idle");
@@ -299,7 +469,8 @@ function openProofOnlyReplayRanges(relayOptions) {
       assert.ok(after >= Date.parse(replay.completedAt));
       try {
         const end = await waitFor(batch => SOURCES.every(source => batch[source].startedAt > after), attempt);
-        return Object.fromEntries(SOURCES.map(source => {
+        const collected = {};
+        for (const source of SOURCES) {
           const entries = [];
           for (let ordinal = anchor; ordinal <= end; ordinal++) {
             const entry = samples.get(ordinal)?.[source];
@@ -318,15 +489,53 @@ function openProofOnlyReplayRanges(relayOptions) {
           // Local scheduling only; these times are not source-authenticated.
           assert.ok(entries.length >= 2 && entries[0].capturedAt <= Date.parse(armed.armedAt) && entries.at(-1).startedAt > after,
             "Local checkpoint sampling did not bracket the replay");
+          collected[source] = entries;
+        }
+        const observationSha256 = hash(json(armed));
+        const replaySha256 = hash(json(replay));
+        const attestors = SOURCES.filter(source => typeof readers[source].attestOperationWindow === "function");
+        if (attestors.length && attestors.length !== SOURCES.length) {
+          rejectBinding(new Error("Proof-only operation binding is missing for a source"));
+        }
+        let envelopes;
+        if (attestors.length === SOURCES.length) {
+          try {
+            const context = { armedAt: armed.armedAt, completedAt: replay.completedAt, observationSha256, replaySha256 };
+            envelopes = {};
+            for (const source of SOURCES) {
+              envelopes[source] = await readers[source].attestOperationWindow({
+                source, ...context, checkpoints: collected[source].map(entry => ({
+                  sequence: entry.claim.sequence, challenge: entry.claim.challenge, retainedSha256: entry.retainedSha256,
+                })),
+              }, { signal: attempt });
+            }
+          } catch (error) {
+            rejectBinding(error);
+          }
+        }
+        const measured = Object.fromEntries(SOURCES.map(source => {
+          const entries = collected[source];
           const range = { schema: "certops-adcs-proof-only-native-range-v2", source, scope, binding,
-            host: armed.host, observationSha256: hash(json(armed)), replaySha256: hash(json(replay)),
-            replayCoverage: "unproven", coverage: coverage(source, entries),
-            checkpoints: entries.map(({ claim, receiptId, retainedSha256, native, originalCutBase64, custodyReview }) =>
+            host: armed.host, observationSha256, replaySha256,
+            replayCoverage: envelopes ? "proven" : "unproven", coverage: coverage(source, entries),
+            ...(envelopes && { operationBinding: envelopes[source] }),
+            checkpoints: entries.map(({ claim, receiptId, retainedSha256, native, cutReview, originalCutBase64, custodyReview }) =>
               ({ sequence: claim.sequence, challenge: claim.challenge, receiptId, retainedSha256, native,
+                ...(envelopes && { cutReview }),
                 ...(source === "ca" && { originalCutBase64, custodyReview }) })) };
           assert.ok(json(range).length <= MAX_RANGE_BYTES, "Proof-only native range exceeds retention bound");
           return [source, range];
         }));
+        if (envelopes) {
+          try {
+            const sourceKeys = Object.fromEntries(SOURCES.map(source => [source, readers[source].key]));
+            const summary = summarizeProofOnlyHostRequests(measured, { sourceKeys, armed, replay });
+            assert.equal(proofOnlyCoverageCode(measured, summary, { sourceKeys, armed, replay }), AUTHENTICATED_COVERAGE);
+          } catch (error) {
+            rejectBinding(error);
+          }
+        }
+        return measured;
       } finally {
         phase = "closed";
         samples.clear();
@@ -337,4 +546,9 @@ function openProofOnlyReplayRanges(relayOptions) {
 }
 
 module.exports = { openProofOnlyReplayRanges, PROOF_ONLY_RANGE_SOURCES: Object.freeze(SOURCES),
-  summarizeProofOnlyHostRequests, proofOnlyCoverageCode, verifyProofOnlyCaRange, verifyProofOnlyRangeMetadata };
+  PROOF_ONLY_HOST_OPERATIONS: HOST_OPERATIONS,
+  PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE: INCOMPLETE_COVERAGE,
+  PROOF_ONLY_OPERATION_CAPTURE_AUTHENTICATED: AUTHENTICATED_COVERAGE,
+  PROOF_ONLY_FORBIDDEN_OPERATION_OBSERVED: FORBIDDEN_OPERATION_OBSERVED,
+  summarizeProofOnlyHostRequests, proofOnlyCoverageCode, proofOnlyForbiddenEffectsAbsent,
+  verifyProofOnlyCaRange, verifyProofOnlyRangeMetadata };

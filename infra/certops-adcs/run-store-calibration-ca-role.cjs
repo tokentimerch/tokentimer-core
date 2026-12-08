@@ -49,8 +49,14 @@ async function openStoreCaRoleWire({ config, reader, binding, signCut, signal, o
   }
   return async function respond(line) {
     signal.throwIfAborted();
-    assert.ok(typeof line === "string" && line.length > 0 && line.length < 4096);
+    assert.ok(typeof line === "string" && line.length > 0 && line.length < 45000);
     const request = Object.freeze(JSON.parse(line));
+    if (request.type === "attest-window") {
+      assert.equal(typeof reader.attestOperationWindow, "function", "Original CA operation window attestation is unavailable");
+      const envelope = await reader.attestOperationWindow(request.request, { signal });
+      return JSON.stringify({ type: "attest-window", envelope });
+    }
+    assert.ok(line.length < 4096);
     if (request.scope === PRODUCT_SCOPE) {
       assert.equal(typeof productCommand, "function", "Original CA product export was not admitted");
       return productCommand(line);
