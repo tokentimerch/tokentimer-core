@@ -13,17 +13,17 @@
     "profile": "product-adcs-iis",
     "version": "0.21.0-rc.2",
     "architecture": "windows-amd64",
-    "packageWorkflowCommit": "1cbcefc803709a926f90b5c4651ae55679a5da21",
-    "launcherWorkflowCommit": "0bcbd4595f3d0bc6a14267c352f5530f06d4c12c",
+    "packageWorkflowCommit": "db5d14b3b48a6905268ce306741c2b993a217cc6",
+    "launcherWorkflowCommit": "fe49c37bec70f844f682daef764a1ef50f26e3ce",
     "packageWorkflowSha256": "aced12fd0d6ede40ddc189ae652985441ec22806f74913c0995ed4bd341b9335",
-    "launcherWorkflowSha256": "34f5233aaaf788810000b305140aceeda7492ab8ae0aea9e47ac235f42cb7670",
-    "archiveSha256": "18a68d35793b7f689c3304597a51c166998af5c127b42240804297a4e130ad9b",
-    "launcherSha256": "249a4ae2b63173f545f5df0924d67383bd47bc92618f1851fd7926f02bf480dd",
-    "policySha256": "9e8a7f6e190133f2f9da9ff2589f797f560fa6f4d10bfba773130cc454c317ee",
-    "publisherLeafSha256": "a60bb92e31d59d5296fadc30a1c2b505f81f375be94b441687b8cf7e4d37ca50",
-    "publisherIssuerSha256": "bff5c1a54b421e0cc12372f221fa56e6f1b0305a9c071a2af1bf45893d2a4623",
+    "launcherWorkflowSha256": "b92c8adc82dfc8f97a9eb3a04aba150d0699524de7d2d4036a780dae564886a9",
+    "archiveSha256": "9ac7761bac5b03cae029d7a96abb0df84a601d0f7078084b5d85c222c6a9dfc3",
+    "launcherSha256": "de2bdccc01bcb8d09a0bebd0e7516a992cf469cc3d4fe255638a9e4d0b8762f3",
+    "policySha256": "cd4bf2b92000ba979753a4a9f1d733bc58a1f4a12f10855a5fec7a8dd26b35ab",
+    "publisherLeafSha256": "aafb6fac969cb0dd4d6dbe0c3659726a1aade6a0f03b8de55034f82acdb8d0be",
+    "publisherIssuerSha256": "bc309555fa42c563b8eebfb7117695c6bae89e4ba19c03cb721979a563a60929",
     "runtimePublisherSha256": "0291c110bfd8fd8a2d048ca5cb39490fd718714b9cbfa3e1ff8b9cfb2d8521bc",
-    "installerSha256": "783724cea87ffa678c3f94fbfb87be658f5b294559f4a7c540060a4cc69ba1bc"
+    "installerSha256": "acd4badb9e0a2eb056ddf4ad1bf85e6b8341eb8b03dbdaa749e97cee5f68df93"
   },
   "legacyIisMedia": {
     "sourceCommit": "8c3d67c11d145e80e6bf3de423acc79a2766c088",
@@ -73,7 +73,7 @@
     "goarch": "amd64",
     "goamd64": "v1",
     "cgoEnabled": "0",
-    "localUnsignedPeSha256": "110fa59daee4878fb16c98b67d8f6a27421f267108b02ede19e3d5219679e690",
+    "localUnsignedPeSha256": "eea1760cd3ec18663084e26a342328b398248d55cc4d32611900fdc6878421f4",
     "status": "Local measurement only. Not independently reviewed, signed, published or admitted."
   },
   "candidateStoreCollector": {

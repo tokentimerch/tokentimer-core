@@ -114,8 +114,9 @@ test("the default member entry retains a private CNG tail and prints only the al
         async release() { released = true; },
       }) },
       "./store-calibration-member.cjs": { runAdmittedStoreCalibration: options =>
-        options.openNative({ binding: { observationRunId: "2".repeat(32) } }) },
+        options.openNative({ binding: { observationRunId: "2".repeat(32) }, mediaSourceCommit: "f".repeat(40) }) },
       [path.win32.join(root, "store-calibration-runtime.cjs")]: { async openStoreCalibrationRuntime(options) {
+        assert.equal(options.sourceCommit, "f".repeat(40));
         options.registerDiagnosticRetention(async snapshot => {
           assert.ok(released);
           assert.equal(stdout, "");

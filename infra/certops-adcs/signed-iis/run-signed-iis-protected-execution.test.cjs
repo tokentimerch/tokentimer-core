@@ -64,7 +64,7 @@ test("the protected execution entry follows the signed collector and the origina
   assert.equal(requiredIisExecutionMedia.binarySha256, provenance.pinnedIisCollector.binarySha256);
   assert.equal(requiredIisExecutionMedia.binarySha256, "06c50022f4a332bb919ba4e0805a90430aa0b0df80f2ad29a271c0d5f0fda723");
   assert.equal(requiredIisExecutionMedia.publisherLeafSha256, provenance.pinnedIisCollector.publisherLeafSha256);
-  assert.equal(requiredIisExecutionMedia.productPublisherLeafSha256, provenance.iisProductMedia.publisherLeafSha256);
+  assert.equal(requiredIisExecutionMedia.productPublisherLeafSha256, provenance.pinnedIisCollector.productPublisherLeafSha256);
   assert.notEqual(requiredIisExecutionMedia.publisherLeafSha256, requiredIisExecutionMedia.productPublisherLeafSha256);
   const source = fs.readFileSync(require.resolve("./run-signed-iis-protected-execution.cjs"), "utf8");
   const bridge = fs.readFileSync(require.resolve("./run-signed-iis-native-bridge.cjs"), "utf8");

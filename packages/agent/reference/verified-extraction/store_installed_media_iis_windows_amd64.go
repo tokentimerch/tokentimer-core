@@ -8,10 +8,10 @@ const (
 	iisMediaSource            = "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21"
 	iisArchiveName            = "tokentimer-agent-0.21.0-rc.2-windows-amd64.tgz"
 	iisSBOMName               = "tokentimer-agent-0.21.0-rc.2-windows-amd64.cdx.json"
-	iisArchiveSHA256          = "18a68d35793b7f689c3304597a51c166998af5c127b42240804297a4e130ad9b"
-	iisPublisherSHA256        = "a60bb92e31d59d5296fadc30a1c2b505f81f375be94b441687b8cf7e4d37ca50"
+	iisArchiveSHA256          = "9ac7761bac5b03cae029d7a96abb0df84a601d0f7078084b5d85c222c6a9dfc3"
+	iisPublisherSHA256        = "aafb6fac969cb0dd4d6dbe0c3659726a1aade6a0f03b8de55034f82acdb8d0be"
 	iisRuntimePublisherSHA256 = "0291c110bfd8fd8a2d048ca5cb39490fd718714b9cbfa3e1ff8b9cfb2d8521bc"
-	iisInstallerSHA256        = "783724cea87ffa678c3f94fbfb87be658f5b294559f4a7c540060a4cc69ba1bc"
+	iisInstallerSHA256        = "acd4badb9e0a2eb056ddf4ad1bf85e6b8341eb8b03dbdaa749e97cee5f68df93"
 	iisPrivateOrigin          = "https://10.64.0.6"
 )
 
