@@ -63,7 +63,7 @@ test("the real collector selection requires exact admitted IIS media and carries
   const inputs = {
     admitted: { packageSha256: archiveSha256, observerCollectorPeSha256: collectorSha256 },
     intake: { version: "0.21.0-rc.2" }, observerCollector: {
-      mediaSourceCommit: "da11f446a1df11e8ce7903f5041f056120bce6b7", publisherLeafSha256: digest("f") },
+      mediaSourceCommit: "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21", publisherLeafSha256: digest("f") },
     mediaStage: "C:\\protected\\media", binding: { archiveSha256, collectorSha256, observationRunId: "a".repeat(32) },
     readers: Object.fromEntries(["ca", "cng", "etw", "security"].map((source, index) => [source, { baselineSha256: digest(String(index)) }])),
     reviewerPublicKey,

@@ -73,8 +73,8 @@ test("both synthetic commit signatures are required", () => {
   assert.throws(() => verifyCollectorCommits(route => ({ ...read(route), sha: commit(9) }), pin));
 });
 
-test("production retains the historical artifact and refuses synthetic evidence", () => {
-  assert.equal(IIS_OBSERVER_ARTIFACT_ID, "15844306767");
+test("production retains the signed artifact and refuses synthetic evidence", () => {
+  assert.equal(IIS_OBSERVER_ARTIFACT_ID, "16115006138");
   assert.throws(() => verifySignedIisObserverCollector({ zip: Buffer.from("synthetic"), windowsProof: Buffer.from("synthetic") },
     { media: {}, read: () => { throw new Error("unexpected metadata read"); }, repoId: "99", now: Date.now() }),
   /pinned to different product media/);
