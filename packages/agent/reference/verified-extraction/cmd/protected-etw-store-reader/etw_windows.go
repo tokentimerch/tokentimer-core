@@ -3,8 +3,10 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"runtime"
 	"strconv"
@@ -20,7 +22,6 @@ import (
 
 const (
 	wnodeTracedGUID       = 0x00020000
-	realtimeNoPerCPU      = 0x10000100
 	eventTraceQuery       = 0
 	eventTraceStop        = 1
 	eventTraceFlush       = 3
@@ -111,31 +112,31 @@ type eventTraceLogfile struct {
 	Context          uintptr
 }
 
-type traceHealth struct {
-	Mode                uint32
-	EventsLost          uint32
-	LogBuffersLost      uint32
-	RealTimeBuffersLost uint32
-}
-
 type etwSession struct {
-	name            []uint16
-	guid            windows.GUID
-	id              string
-	handle          uint64
-	trace           uint64
-	logfile         eventTraceLogfile
-	computer        string
-	pin             runtime.Pinner
-	mu              sync.Mutex
-	events          []startupEvent
-	failed          bool
-	callbackBusy    bool
-	flushGeneration uint64
-	flushCompleted  uint64
-	seenFlush       uint64
-	notify          chan struct{}
-	processErr      chan error
+	name             []uint16
+	guid             windows.GUID
+	id               string
+	handle           uint64
+	trace            uint64
+	logfile          eventTraceLogfile
+	computer         string
+	pin              runtime.Pinner
+	mu               sync.Mutex
+	events           []startupEvent
+	failed           bool
+	callbackBusy     bool
+	flushGeneration  uint64
+	flushCompleted   uint64
+	seenFlush        uint64
+	notify           chan struct{}
+	processDone      chan struct{}
+	processStatus    error
+	processSet       bool
+	processAfterStop bool
+	stopping         bool
+	stopped          bool
+	terminalReady    bool
+	terminal         traceHealth
 }
 
 func callbackPtr() uintptr {
@@ -188,7 +189,7 @@ func openEtwSession(sessionName, computer string) (*etwSession, error) {
 	}
 	sum := sha256.Sum256(uint16Bytes(encoded))
 	guid := windows.GUID{Data1: binary.LittleEndian.Uint32(sum[:4]), Data2: 0x4e54, Data3: 0x4757, Data4: [8]byte{0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}}
-	session := &etwSession{name: encoded, guid: guid, id: formatGUID(guid), computer: computer, notify: make(chan struct{}, 1), processErr: make(chan error, 1)}
+	session := &etwSession{name: encoded, guid: guid, id: formatGUID(guid), computer: computer, notify: make(chan struct{}, 1)}
 	if err = session.start(); err != nil {
 		return nil, err
 	}
@@ -303,18 +304,29 @@ func (session *etwSession) consume() error {
 		return syscall.EINVAL
 	}
 	session.trace = uint64(handle)
+	session.processDone = make(chan struct{})
 	go func() {
 		status, _, _ := processTraceProc.Call(uintptr(unsafe.Pointer(&session.trace)), 1, 0, 0)
-		if status == 0 {
-			session.processErr <- nil
-			return
+		session.mu.Lock()
+		session.processSet = true
+		// A zero status is success only when it follows the stop of this session.
+		session.processAfterStop = session.stopping || session.stopped
+		if status != 0 {
+			session.processStatus = syscall.Errno(status)
 		}
-		session.processErr <- syscall.Errno(status)
+		session.mu.Unlock()
+		close(session.processDone)
 	}()
 	select {
-	case err := <-session.processErr:
+	case <-session.processDone:
 		activeSession = nil
-		return err
+		session.mu.Lock()
+		status := session.processStatus
+		session.mu.Unlock()
+		if status == nil {
+			return errors.New("original ETW drain was not observed")
+		}
+		return status
 	case <-time.After(200 * time.Millisecond):
 		return nil
 	}
@@ -366,40 +378,138 @@ func (session *etwSession) drainSample() drainSample {
 	}
 }
 
-func (session *etwSession) query() (traceHealth, error) {
-	buffer := session.properties()
-	status, _, _ := controlTraceW.Call(uintptr(session.handle), 0, uintptr(unsafe.Pointer(&buffer[0])), eventTraceQuery)
-	if status != 0 {
-		return traceHealth{}, syscall.Errno(status)
-	}
+func healthFromProperties(buffer []byte) traceHealth {
 	return traceHealth{
 		Mode:                binary.LittleEndian.Uint32(buffer[64:]),
 		EventsLost:          binary.LittleEndian.Uint32(buffer[88:]),
 		LogBuffersLost:      binary.LittleEndian.Uint32(buffer[96:]),
 		RealTimeBuffersLost: binary.LittleEndian.Uint32(buffer[100:]),
-	}, nil
+	}
+}
+
+func (session *etwSession) query() (traceHealth, error) {
+	session.mu.Lock()
+	if session.stopped {
+		health := session.terminal
+		ready := session.terminalReady
+		session.mu.Unlock()
+		if !ready {
+			return traceHealth{}, errors.New("original ETW capture reported loss")
+		}
+		// The stopped session handle is not an active-session handle.
+		return health, nil
+	}
+	handle := session.handle
+	session.mu.Unlock()
+	if handle == 0 {
+		return traceHealth{}, errors.New("original ETW capture reported loss")
+	}
+	buffer := session.properties()
+	status, _, _ := controlTraceW.Call(uintptr(handle), 0, uintptr(unsafe.Pointer(&buffer[0])), eventTraceQuery)
+	if status != 0 {
+		return traceHealth{}, syscall.Errno(status)
+	}
+	return healthFromProperties(buffer), nil
+}
+
+func (session *etwSession) stopOriginal() (traceHealth, error) {
+	session.mu.Lock()
+	if session.stopped || session.handle == 0 || session.processSet {
+		session.mu.Unlock()
+		return traceHealth{}, errors.New("original ETW drain was not observed")
+	}
+	session.stopping = true
+	handle := session.handle
+	session.mu.Unlock()
+	// Stopping flushes this session. CloseTrace would cancel ProcessTrace instead.
+	buffer := session.properties()
+	status, _, _ := controlTraceW.Call(uintptr(handle), 0, uintptr(unsafe.Pointer(&buffer[0])), eventTraceStop)
+	if status != 0 {
+		return traceHealth{}, errors.New("original ETW drain was not observed")
+	}
+	health := healthFromProperties(buffer)
+	session.mu.Lock()
+	session.terminal = health
+	session.terminalReady = true
+	session.stopped = true
+	session.handle = 0
+	session.mu.Unlock()
+	return health, nil
+}
+
+func (session *etwSession) awaitDelivery(ctx context.Context) error {
+	session.mu.Lock()
+	if !session.stopped || !session.terminalReady || session.processDone == nil {
+		session.mu.Unlock()
+		return errors.New("original ETW drain was not observed")
+	}
+	session.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return errors.New("original ETW drain was not observed")
+	case <-session.processDone:
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if !session.processAfterStop || session.processStatus != nil {
+		return errors.New("original ETW drain was not observed")
+	}
+	return nil
+}
+
+func (session *etwSession) delivered() ([]startupEvent, bool) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return append([]startupEvent(nil), session.events...), session.failed
+}
+
+func (session *etwSession) processFinished() bool {
+	if session.processDone == nil {
+		return false
+	}
+	select {
+	case <-session.processDone:
+		return true
+	default:
+		return false
+	}
 }
 
 func (session *etwSession) stop() {
 	if session == nil {
 		return
 	}
-	if session.trace != 0 {
+	// CloseTrace only releases or cancels the consumer. It is not a completed collection.
+	finished := session.processFinished()
+	if !finished && session.trace != 0 {
 		_, _, _ = closeTrace.Call(uintptr(session.trace))
+	}
+	if !finished && session.processDone != nil {
 		select {
-		case <-session.processErr:
+		case <-session.processDone:
 		case <-time.After(time.Second):
 		}
-		session.trace = 0
 	}
-	activeSession = nil
+	if finished && session.trace != 0 {
+		_, _, _ = closeTrace.Call(uintptr(session.trace))
+	}
+	session.trace = 0
+	if activeSession == session {
+		activeSession = nil
+	}
 	session.pin.Unpin()
-	if session.handle != 0 {
+	session.mu.Lock()
+	handle := session.handle
+	alreadyStopped := session.stopped
+	session.handle = 0
+	session.mu.Unlock()
+	if handle != 0 && !alreadyStopped {
 		buffer := session.properties()
-		_, _, _ = controlTraceW.Call(uintptr(session.handle), 0, uintptr(unsafe.Pointer(&buffer[0])), eventTraceStop)
-		session.handle = 0
+		_, _, _ = controlTraceW.Call(uintptr(handle), 0, uintptr(unsafe.Pointer(&buffer[0])), eventTraceStop)
 	}
 }
+
+var _ terminalSource = (*etwSession)(nil)
 
 func (session *etwSession) observe(record uintptr) {
 	session.mu.Lock()

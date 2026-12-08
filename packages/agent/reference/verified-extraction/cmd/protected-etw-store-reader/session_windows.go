@@ -198,26 +198,9 @@ func (session *readerSession) serve() error {
 }
 
 func (session *readerSession) finalWindow(string) ([]byte, error) {
-	if err := session.etw.flush(); err != nil {
-		return nil, errors.New("original ETW flush failed")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if _, err := waitForDrain(ctx, session.etw.drainSample, session.etw.notify); err != nil {
-		return nil, err
-	}
-	health, err := session.etw.query()
-	if err != nil || health.EventsLost != 0 || health.LogBuffersLost != 0 || health.RealTimeBuffersLost != 0 || health.Mode&realtimeNoPerCPU != realtimeNoPerCPU {
-		return nil, errors.New("original ETW capture reported loss")
-	}
-	session.etw.mu.Lock()
-	failed := session.etw.failed
-	events := append([]startupEvent(nil), session.etw.events...)
-	session.etw.mu.Unlock()
-	if failed {
-		return nil, errors.New("original ETW final window is incomplete")
-	}
-	return buildFinalWindow(session.anchor, events)
+	return terminalWindow(ctx, session.anchor, session.etw)
 }
 
 func (session *readerSession) serveStartup(conn io.ReadWriteCloser) error {
