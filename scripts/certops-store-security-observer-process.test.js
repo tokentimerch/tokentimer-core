@@ -467,12 +467,14 @@ test("cancelled backlog catch-up refuses startup without an exact retained marke
 });
 
 test("a stopped pre-marker prefix keeps child, framing and catch-up failures distinct", async t => {
+  // Classification only. Disk flush latency can spend the 600ms receipt window
+  // and report retention before the injected child, framing, or catch-up failure.
   for (const [failure, expected] of [
     ["exit", "startup-child-exit"], ["stderr", "startup-child-stderr-ack-written"],
     ["framing", "startup-framing"], ["timeout", "startup-catchup-timeout"],
   ]) {
     const { source, options, backlogRetained, startupRequests, published, failStartup } =
-      await setup(t, false, { backlog: failure === "exit" ? 131 : 1, startupFailure: failure });
+      await setup(t, false, { backlog: failure === "exit" ? 131 : 1, startupFailure: failure, memoryRetention: true });
     await source.arm(protectedBinding, options);
     const timeout = new AbortController();
     const pending = source.closeAndPublishWindow(protectedBinding, { signal: AbortSignal.any([options.signal, timeout.signal]) });
