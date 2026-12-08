@@ -27,6 +27,9 @@ var (
 	evtRender    = wevtapi.NewProc("EvtRender")
 	evtUpdate    = wevtapi.NewProc("EvtUpdateBookmark")
 	evtClose     = wevtapi.NewProc("EvtClose")
+	kernel32     = syscall.NewLazyDLL("kernel32.dll")
+	createEvent  = kernel32.NewProc("CreateEventW")
+	closeHandle  = kernel32.NewProc("CloseHandle")
 )
 
 type securityLog struct {
@@ -56,13 +59,20 @@ func (log *securityLog) pull(bookmarkXML string, ready chan<- error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(log.done)
+	// A subscription with neither a signal nor a callback is rejected.
+	signal, err := createSubscribeSignal()
+	if err != nil {
+		ready <- err
+		return
+	}
+	defer closeSubscribeSignal(signal)
 	bookmark, err := evtCreateBookmark(bookmarkXML)
 	if err != nil {
 		ready <- err
 		return
 	}
 	defer evtCloseHandle(bookmark)
-	subscription, err := evtPull(bookmark)
+	subscription, err := evtPull(bookmark, signal)
 	if err != nil {
 		ready <- err
 		return
@@ -160,10 +170,24 @@ func evtCreateBookmark(xml string) (syscall.Handle, error) {
 	return syscall.Handle(handle), nil
 }
 
-func evtPull(bookmark syscall.Handle) (syscall.Handle, error) {
+func createSubscribeSignal() (syscall.Handle, error) {
+	handle, _, callErr := createEvent.Call(0, 1, 0, 0)
+	if handle == 0 {
+		return 0, callError(callErr)
+	}
+	return syscall.Handle(handle), nil
+}
+
+func closeSubscribeSignal(handle syscall.Handle) {
+	if handle != 0 {
+		closeHandle.Call(uintptr(handle))
+	}
+}
+
+func evtPull(bookmark, signal syscall.Handle) (syscall.Handle, error) {
 	channel, _ := syscall.UTF16PtrFromString("Security")
 	query, _ := syscall.UTF16PtrFromString("*[System[(EventID=4688 or EventID=5061)]]")
-	handle, _, callErr := evtSubscribe.Call(0, 0, uintptr(unsafe.Pointer(channel)), uintptr(unsafe.Pointer(query)),
+	handle, _, callErr := evtSubscribe.Call(0, uintptr(signal), uintptr(unsafe.Pointer(channel)), uintptr(unsafe.Pointer(query)),
 		uintptr(bookmark), 0, 0, evtSubscribeStartAfterBookmark)
 	if handle == 0 {
 		return 0, callError(callErr)
