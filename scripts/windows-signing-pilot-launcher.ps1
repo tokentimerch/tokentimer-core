@@ -39,6 +39,10 @@ if ($env:PILOT_SIGNING_ROUTE) {
             $expectedMode = 'standard'
             $routeCapabilitiesSha256 = 'eb38f7e468647683886bd4e3b4dd1fe60e2b80231545760b6a0bcb24f5a947e0'
         }
+        'product-store-publication' {
+            $sourceCommit = 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'
+            $expectedMode = 'store-calibration-publication'
+        }
         default { throw 'Unknown reviewed launcher signing route' }
     }
     if ($env:PILOT_SOURCE -cne $sourceCommit -or $pilotVersion -cne '0.21.0-rc.2' -or

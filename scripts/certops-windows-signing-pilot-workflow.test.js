@@ -18,6 +18,8 @@ const calibrationSource = "40a91d891bd0453b1dd2a26971f5a2039cb24940";
 const productSource = "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21";
 const acmeCapabilities = "eb38f7e468647683886bd4e3b4dd1fe60e2b80231545760b6a0bcb24f5a947e0";
 const routes = ["calibration", "product-adcs-proof-only", "product-adcs-iis", "product-acme-store"];
+const launcherRoutes = [...routes, "product-store-publication"];
+const publicationMode = "${{ (inputs.signing_route == 'calibration' || inputs.signing_route == 'product-store-publication') && 'store-calibration-publication' || 'standard' }}";
 const mainContext = "github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha";
 const sourceChoice = "${{ inputs.signing_route == 'calibration' && '" + calibrationSource + "' || '" + productSource + "' }}";
 const profileChoice = "${{ inputs.signing_route == 'product-adcs-proof-only' && 'adcs-proof-only' || " +
@@ -73,11 +75,11 @@ test("launcher and package pilots share the same closed source and profile route
   assert.equal(launcher.env.PILOT_VERSION, workflow.env.PILOT_VERSION);
   assert.equal(launcher.env.PILOT_QUALIFICATION_PROFILE, workflow.env.PILOT_QUALIFICATION_PROFILE);
   assert.equal(workflow.env.PILOT_VERSION, "0.21.0-rc.2");
-  for (const job of [workflow, launcher]) {
+  for (const [job, options] of [[workflow, routes], [launcher, launcherRoutes]]) {
     const inputs = job.on.workflow_dispatch.inputs;
     assert.ok(Object.keys(inputs).every(input => !/version|profile|mode/.test(input)));
     assert.deepEqual(inputs.signing_route, {
-      description: inputs.signing_route.description, required: true, type: "choice", default: "calibration", options: routes,
+      description: inputs.signing_route.description, required: true, type: "choice", default: "calibration", options,
     });
     assert.equal(job.env.PILOT_SIGNING_ROUTE, "${{ inputs.signing_route }}");
   }
@@ -150,12 +152,12 @@ test("Store preparation launcher mode stays in reviewed configuration and travel
   const launcher = yaml.load(fs.readFileSync(
     path.join(__dirname, "../.github/workflows/windows-agent-launcher-signing-pilot.yml"), "utf8",
   ));
-  assert.equal(launcher.env.PILOT_LAUNCHER_MODE, "${{ inputs.signing_route == 'calibration' && 'store-calibration-publication' || 'standard' }}");
+  assert.equal(launcher.env.PILOT_LAUNCHER_MODE, publicationMode);
   assert.equal(launcher.jobs.build.if, mainContext + " && (" +
-    routes.map(route => "inputs.signing_route == '" + route + "'").join(" || ") + ")");
+    launcherRoutes.map(route => "inputs.signing_route == '" + route + "'").join(" || ") + ")");
   assert.equal(launcher.jobs["sign-launcher"].if, launcher.jobs.build.if);
   assert.match(launcher.jobs.build.steps.find(step => step.id === "stage").run,
-    /\$env:PILOT_SIGNING_ROUTE -cnotin @\('calibration','product-adcs-proof-only','product-adcs-iis','product-acme-store'\)/);
+    /\$env:PILOT_SIGNING_ROUTE -cnotin @\('calibration','product-adcs-proof-only','product-adcs-iis','product-acme-store','product-store-publication'\)/);
   assert.ok(Object.keys(launcher.on.workflow_dispatch.inputs).every(input => !input.includes("mode")));
   assert.match(launcher.jobs.build.steps.find(step => step.id === "build").run,
     /-LauncherMode \$env:PILOT_LAUNCHER_MODE/);
@@ -259,6 +261,17 @@ try {
     Expect-Refused { Validate-Policy }
     Write-Policy $productSource 'adcs-iis'
     if ((Validate-Policy).sourceCommit -cne $productSource) { throw 'IIS source changed' }
+    $env:PILOT_LAUNCHER_MODE = 'store-calibration-publication'
+    Expect-Refused { Validate-Policy }
+    $env:PILOT_LAUNCHER_MODE = 'standard'
+    $env:PILOT_SIGNING_ROUTE = 'product-store-publication'
+    Expect-Refused { Validate-Policy }
+    $env:PILOT_LAUNCHER_MODE = 'store-calibration-publication'
+    if ((Validate-Policy).sourceCommit -cne $productSource) { throw 'Publication product source changed' }
+    $env:PILOT_SOURCE = $calibrationSource
+    Expect-Refused { Validate-Policy }
+    $env:PILOT_SOURCE = $productSource
+    $env:PILOT_LAUNCHER_MODE = 'standard'
     $env:PILOT_SIGNING_ROUTE = 'product-adcs-proof-only'
     Expect-Refused { Validate-Policy }
     $env:PILOT_QUALIFICATION_PROFILE = 'adcs-proof-only'
