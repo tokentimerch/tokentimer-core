@@ -20,6 +20,8 @@ on:
           - iisCollector
           - scmController
           - processWitness
+          - securityObserver
+          - etwReader
 
 permissions: {}
 
@@ -92,6 +94,36 @@ jobs:
           if ($env:STORE_COMPONENT -ceq 'iisCollector') {
             "iis-build-attempt=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
           }
+      - name: Build and check the exact approved unsigned reader
+        if: inputs.component == 'securityObserver' || inputs.component == 'etwReader'
+        working-directory: packages/agent/reference/verified-extraction
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_COMPONENT: ${{ inputs.component }}
+          STORE_UNSIGNED_SHA256: ${{ inputs.unsigned_sha256 }}
+          GOTOOLCHAIN: local
+          GOOS: windows
+          GOARCH: amd64
+          GOAMD64: v1
+          CGO_ENABLED: '0'
+        run: |
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
+              $env:STORE_UNSIGNED_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
+              $env:STORE_COMPONENT -cnotin @('securityObserver','etwReader')) { throw 'Exact Store reader review inputs required' }
+          $verified = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA" --jq '.commit.verification.verified'
+          if ($LASTEXITCODE -ne 0 -or $verified -cne 'true') { throw 'Verified signed reader commit required' }
+          Remove-Item Env:GH_TOKEN
+          $cmd = if ($env:STORE_COMPONENT -ceq 'securityObserver') { './cmd/security-observer-reader' } else { './cmd/protected-etw-store-reader' }
+          if ($env:STORE_COMPONENT -ceq 'securityObserver') {
+            go test -count=1 $cmd
+            if ($LASTEXITCODE -ne 0) { throw 'Store reader controls failed' }
+          }
+          $file = Join-Path $env:RUNNER_TEMP 'store-reader.exe'
+          if (Test-Path -LiteralPath $file) { throw 'Reader output already exists' }
+          go build -trimpath -buildvcs=false -ldflags=-buildid= -tags reviewedrecoveryexperiment,storequalificationcontrol -o $file $cmd
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -cne $env:STORE_UNSIGNED_SHA256) {
+            throw 'Build differs from the independently reviewed reader'
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.component == 'scmController' || inputs.component == 'processWitness'
         with:
@@ -141,7 +173,7 @@ jobs:
         id: upload
         with:
           name: certops-store-${{ inputs.component }}-unsigned-attempt-${{ github.run_attempt }}
-          path: ${{ (inputs.component == 'collector' || inputs.component == 'iisCollector') && format('{0}/store-collector.exe', runner.temp) || format('{0}/store-helper-unsigned/', runner.temp) }}
+          path: ${{ (inputs.component == 'collector' || inputs.component == 'iisCollector') && format('{0}/store-collector.exe', runner.temp) || (inputs.component == 'securityObserver' || inputs.component == 'etwReader') && format('{0}/store-reader.exe', runner.temp) || format('{0}/store-helper-unsigned/', runner.temp) }}
           if-no-files-found: error
           retention-days: 1
 
@@ -180,6 +212,18 @@ jobs:
           IIS_BUILD_ATTEMPT: ${{ needs.build.outputs.iis-build-attempt }}
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'store-collector-signing'
+          if ($env:STORE_COMPONENT -cin @('securityObserver','etwReader')) {
+            $files = @(Get-ChildItem -LiteralPath $root -Force)
+            if ($files.Count -ne 1 -or $files[0] -isnot [IO.FileInfo] -or $files[0].Name -cne 'store-reader.exe' -or
+                ($files[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                (Get-FileHash -LiteralPath $files[0].FullName).Hash.ToLowerInvariant() -cne $env:STORE_UNSIGNED_SHA256 -or
+                (Get-AuthenticodeSignature -LiteralPath $files[0].FullName).Status -ne 'NotSigned') {
+              throw 'Unsafe Store reader signing input'
+            }
+            "file=$($files[0].FullName)" >> $env:GITHUB_OUTPUT
+            "artifact-path=$($files[0].FullName)" >> $env:GITHUB_OUTPUT
+            return
+          }
           if ($env:STORE_COMPONENT -cnotin @('collector','iisCollector')) {
             $checked = ./scripts/windows-store-calibration-helper-receipt.ps1 -Role $env:STORE_COMPONENT -SourceCommit $env:REVIEWED_STORE_HELPER_SOURCE `
               -UnsignedPeSha256 $env:STORE_UNSIGNED_SHA256 -Directory $root
@@ -310,6 +354,24 @@ jobs:
             } | ConvertTo-Json -Compress
             [IO.File]::WriteAllText((Join-Path $root 'iis-collector-build.json'), $build, [Text.UTF8Encoding]::new($false))
           }
+      - name: Independently verify the signed Store reader
+        if: inputs.component == 'securityObserver' || inputs.component == 'etwReader'
+        env:
+          STORE_READER_SHA256: ${{ needs.sign.outputs.sha256 }}
+          STORE_READER_PUBLISHER: ${{ needs.sign.outputs.publisher-leaf }}
+          TT_SIGNING_PROFILE_EKU: ${{ needs.sign.outputs.profile-eku }}
+          TT_SIGNING_ISSUER_SHA256: ${{ needs.sign.outputs.issuer-sha256 }}
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'store-collector-verified'
+          $files = @(Get-ChildItem -LiteralPath $root -Force)
+          if ($files.Count -ne 1 -or $files[0].Name -cne 'store-reader.exe') { throw 'Unexpected reader signing output' }
+          Import-Module ./scripts/windows-release-authenticode.psm1
+          $receipt = Confirm-ReleaseAuthenticodeSignature -Path $files[0].FullName `
+            -PublisherProfileEku $env:TT_SIGNING_PROFILE_EKU -PublisherIssuerSha256 $env:TT_SIGNING_ISSUER_SHA256
+          if ($receipt.sha256 -cne $env:STORE_READER_SHA256 -or $receipt.publisherSha256 -cne $env:STORE_READER_PUBLISHER) {
+            throw 'Store reader Authenticode readback differs from the signed binary'
+          }
+          [IO.File]::WriteAllText((Join-Path $root 'authenticode.json'), ($receipt | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
       - name: Independently verify and bind the signed helper receipt
         if: inputs.component == 'scmController' || inputs.component == 'processWitness'
         env:
