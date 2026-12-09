@@ -69,10 +69,14 @@ function runtimeArchitecture(archive, version, expectedProfile) {
 
 function qualificationCapabilitiesSha256(expectedProfile, baseline, manifest, generated) {
   assert.ok(OPT_IN_PROFILES.has(expectedProfile), "Expected an explicit Store qualification profile");
-  const profileCapabilities = Object.values(WINDOWS_STORE_QUALIFICATION_PROFILES).flat();
-  assert.ok(Array.isArray(baseline) && !baseline.some(capability => profileCapabilities.includes(capability)),
-    "Source manifest must have no Store qualification capabilities");
-  const qualified = [...baseline, ...WINDOWS_STORE_QUALIFICATION_PROFILES[expectedProfile]];
+  const profileCapabilities = WINDOWS_STORE_QUALIFICATION_PROFILES[expectedProfile];
+  const storeCapabilities = new Set(Object.values(WINDOWS_STORE_QUALIFICATION_PROFILES).flat());
+  assert.ok(Array.isArray(baseline) && Array.isArray(profileCapabilities),
+    "Source manifest must list capabilities");
+  const qualified = [
+    ...baseline.filter(capability => !storeCapabilities.has(capability)),
+    ...profileCapabilities,
+  ];
   assert.deepEqual(JSON.parse(manifest), { qualified }, "Capability manifest differs from the reviewed profile");
   assert.deepEqual(generated, Buffer.from(renderGeneratedModule(qualified)),
     "Generated capabilities differ from the reviewed profile");

@@ -247,12 +247,21 @@ describe("store-only qualification boundary", () => {
     assert.equal(isStoreOnlyQualified({ issuerKind: "acme" }, { windows: true, filter: absent }), false);
     assert.equal(isStoreOnlyQualified({ issuerKind: "acme" }, { windows: true, filter: present }), true);
   });
-  it("does not advertise a proof-only action in the current unqualified build", () => {
+  it("advertises Store capabilities on a native Windows AMD64 build", () => {
+    const native = require("./capabilities/store-platform").isNativeWindowsAmd64();
     const { resolveClaimSupportedActions, AGENT_DECLARED_CAPABILITIES } = require("./index");
-    assert.equal(AGENT_DECLARED_CAPABILITIES.includes("adcs-store-proof-only-v1"), false);
-    assert.equal(resolveClaimSupportedActions({ enabled: true }).includes("adcs-installation-proof"), false);
+    for (const capability of [
+      "windows-store-only-adcs-v1",
+      "adcs-store-proof-only-v1",
+      "windows-store-only-acme-v1",
+      "windows-store-iis-consumers-v1",
+    ]) {
+      assert.equal(AGENT_DECLARED_CAPABILITIES.includes(capability), native);
+    }
+    assert.equal(resolveClaimSupportedActions({ enabled: true }).includes("adcs-installation-proof"), native);
   });
   it("blocks store-only execution before invoking an issuer or store mutation", async () => {
+    const native = require("./capabilities/store-platform").isNativeWindowsAmd64();
     for (const issuerKind of ["adcs", "acme"]) {
       const result = await executeJob({
         job: {
@@ -264,8 +273,19 @@ describe("store-only qualification boundary", () => {
         executionContext: { execution: {} },
         client: {},
       });
-      assert.equal(result.status, "blocked");
-      assert.match(result.errorMessage, /not qualified/);
+      if (!native) {
+        assert.equal(result.status, "blocked");
+        assert.match(result.errorMessage, /not qualified/);
+        continue;
+      }
+      assert.doesNotMatch(result.errorMessage || "", /not qualified in this agent build/);
+      if (issuerKind === "adcs") {
+        assert.equal(result.status, "blocked");
+        assert.match(result.errorMessage, /os-store-managed/);
+      } else {
+        assert.equal(result.status, "failed");
+        assert.match(result.errorMessage, /certificateId/);
+      }
     }
   });
 

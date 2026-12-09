@@ -8,6 +8,10 @@
     "certificate-publication-v1",
     "deploy-from-store-v1",
     "material-store-openbao-kv2-v1",
-    "material-store-azure-key-vault-v1"
+    "material-store-azure-key-vault-v1",
+    "windows-store-only-adcs-v1",
+    "adcs-store-proof-only-v1",
+    "windows-store-only-acme-v1",
+    "windows-store-iis-consumers-v1"
   ]
 }

@@ -110,10 +110,10 @@ does not promise a version or add a v1.0.0 gate.
   ([#504](https://github.com/tokentimerch/tokentimer-core/issues/504)):
   service discovery, typed connectors, controlled activation and fleet
   operations build on shipped Windows/IIS and AD CS support.
-  AD CS and ACME issuance, renewal, and recovery without IIS still require
-  the proportionate Store evidence checklist on the exact signed Windows
-  package. Multi-source calibration remains available for diagnostics and
-  is not that gate. The capabilities stay disabled until the checklist is met.
+  Core 0.21.0 qualifies `windows-store-only-adcs-v1`, `adcs-store-proof-only-v1`,
+  `windows-store-only-acme-v1`, and `windows-store-iis-consumers-v1` on native
+  Windows AMD64. Multi-source calibration remains available for diagnostics and
+  is not that gate.
   Distribution provides consumer discovery and lifecycle groundwork. Other
   service connectors and unsupported activation methods remain separate work.
 - **Windows agent with a bundled runtime**
