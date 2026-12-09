@@ -3,7 +3,9 @@
 const assert = require("node:assert/strict");
 const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const { test } = require("node:test");
-const { readRecoveryAdmission, readRestartCaRole } = require("../infra/certops-adcs/run-store-adcs-recovery-member.cjs");
+const {
+  RECOVERY_PRODUCT_SOURCE, readRecoveryAdmission, readRestartCaRole,
+} = require("../infra/certops-adcs/run-store-adcs-recovery-member.cjs");
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const approvalPublicKey = publicKey.export({ type: "spki", format: "pem" });
@@ -33,6 +35,10 @@ function admit(permit, deadline = now) {
   return readRecoveryAdmission({ approvalPublicKey, now: deadline,
     admission: { receiptBase64: bytes.toString("base64"), signatureBase64: sign(null, bytes, privateKey).toString("base64") } });
 }
+
+test("recovery product source matches the reviewed 0.21 combined product base", () => {
+  assert.equal(RECOVERY_PRODUCT_SOURCE, "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21");
+});
 
 test("product admission pins distinct original CA and enrollment identities before either recovery", () => {
   const permit = fixture();

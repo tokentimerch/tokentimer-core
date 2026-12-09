@@ -308,4 +308,4 @@ async function runStoreAdcsRecoveryMember({ admission, approvalPublicKey, roles,
   return result;
 }
 
-module.exports = { readRecoveryAdmission, readRestartCaRole, runStoreAdcsRecoveryMember };
+module.exports = { RECOVERY_PRODUCT_SOURCE, readRecoveryAdmission, readRestartCaRole, runStoreAdcsRecoveryMember };

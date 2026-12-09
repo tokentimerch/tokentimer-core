@@ -36,7 +36,8 @@ test("the IIS provenance index agrees with the enforced historical pins", () => 
     assert.ok(workflow.includes(value), value);
   }
   assert.ok(storeGo.includes(index.adcsStoreReceiptRecovery.sourceCommit));
-  assert.notEqual(product.sourceCommit, index.adcsStoreReceiptRecovery.sourceCommit);
+  assert.equal(product.sourceCommit, index.adcsStoreReceiptRecovery.sourceCommit);
+  assert.ok(read("infra/certops-adcs/run-store-adcs-recovery-member.cjs").includes(index.adcsStoreReceiptRecovery.sourceCommit));
   assert.notEqual(product.sourceCommit, legacy.sourceCommit);
   assert.notEqual(product.archiveSha256, legacy.archiveSha256);
   assert.equal(collector.mediaSource, product.sourceCommit);
