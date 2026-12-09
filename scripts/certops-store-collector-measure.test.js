@@ -26,6 +26,7 @@ const IIS_TESTS = "$tests = '^Test(SignedIIS|StoreCheckpointVerifier|StoreObserv
 const LOCAL_STORE_SHA256 = "dfa489a2e3debe52edad44d464663ced744a671e8760e4d234d9634d08525de5";
 const LOCAL_IIS_SHA256 = "eea1760cd3ec18663084e26a342328b398248d55cc4d32611900fdc6878421f4";
 const PRODUCT_SOURCE = "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21";
+const ACME_PRODUCT_SOURCE = "ef2efc77e0fa97904f7077c3352820f9dbfb986b";
 const IIS_PRODUCT_ARCHIVE = "9ac7761bac5b03cae029d7a96abb0df84a601d0f7078084b5d85c222c6a9dfc3";
 const CALIBRATION_SOURCE = "40a91d891bd0453b1dd2a26971f5a2039cb24940";
 const HELPER_SOURCE = "eedcd34b70aab65f0e32284fd3ec72daa728f482";
@@ -112,15 +113,19 @@ test("package and launcher pins stay recorded and are not reused as measurement 
   const launcherPilot = yaml.load(read(".github/workflows/windows-agent-launcher-signing-pilot.yml"));
   const launcherScript = read("scripts/windows-signing-pilot-launcher.ps1");
   const sourceChoice = "${{ inputs.signing_route == 'calibration' && '" + CALIBRATION_SOURCE +
+    "' || inputs.signing_route == 'product-acme-store' && '" + ACME_PRODUCT_SOURCE +
     "' || '" + PRODUCT_SOURCE + "' }}";
   assert.equal(packagePilot.env.PILOT_SOURCE, sourceChoice);
   assert.equal(launcherPilot.env.PILOT_SOURCE, sourceChoice);
   assert.match(packagePilot.jobs.build.if, new RegExp(CALIBRATION_SOURCE));
+  assert.match(packagePilot.jobs.build.if, new RegExp(ACME_PRODUCT_SOURCE));
   assert.match(packagePilot.jobs.build.if, new RegExp(PRODUCT_SOURCE));
+  assert.match(packagePilot.jobs["sign-amd64"].if, new RegExp(CALIBRATION_SOURCE));
+  assert.match(packagePilot.jobs["sign-amd64"].if, new RegExp(ACME_PRODUCT_SOURCE));
   assert.match(packagePilot.jobs["sign-amd64"].if, new RegExp(PRODUCT_SOURCE));
   assert.match(launcherScript, /'product-store-publication'/);
   assert.deepEqual([...launcherScript.matchAll(/\$sourceCommit = '([a-f0-9]{40})'/g)].map(match => match[1]), [
-    CALIBRATION_SOURCE, PRODUCT_SOURCE, PRODUCT_SOURCE, PRODUCT_SOURCE, PRODUCT_SOURCE,
+    CALIBRATION_SOURCE, PRODUCT_SOURCE, PRODUCT_SOURCE, ACME_PRODUCT_SOURCE, PRODUCT_SOURCE,
   ]);
   assert.equal(signer.env.REVIEWED_STORE_HELPER_SOURCE, HELPER_SOURCE);
   assert.equal(signer.env.REVIEWED_IIS_PRODUCT_SOURCE, PRODUCT_SOURCE);
@@ -128,7 +133,7 @@ test("package and launcher pins stay recorded and are not reused as measurement 
   assert.equal(signer.env.REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256, LOCAL_IIS_SHA256);
   assert.notEqual(LOCAL_STORE_SHA256, LOCAL_IIS_SHA256);
   for (const value of [LOCAL_STORE_SHA256, LOCAL_IIS_SHA256, IIS_PRODUCT_ARCHIVE, PRODUCT_SOURCE,
-    CALIBRATION_SOURCE, HELPER_SOURCE, "ab51605894e314bb7796157cb1d816023c0456b8"]) {
+    ACME_PRODUCT_SOURCE, CALIBRATION_SOURCE, HELPER_SOURCE, "ab51605894e314bb7796157cb1d816023c0456b8"]) {
     assert.equal(measureText.includes(value), false, value);
   }
 });
