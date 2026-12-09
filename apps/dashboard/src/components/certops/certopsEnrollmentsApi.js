@@ -49,6 +49,22 @@ export async function confirmIssuerKey(workspaceId, issuerId, body) {
   return res.data;
 }
 
+/**
+ * The ACME Windows store enrollment created by an issue job, read from the
+ * server. Rejects with the HTTP error (404 when no enrollment exists yet).
+ */
+export async function getAcmeStoreEnrollmentByJob(
+  workspaceId,
+  jobId,
+  { signal } = {}
+) {
+  const res = await apiClient.get(
+    `${workspaceBase(workspaceId)}/acme-store-enrollments/by-job/${encodeURIComponent(jobId)}`,
+    { signal }
+  );
+  return res.data;
+}
+
 export async function listEnrollments(
   workspaceId,
   { signal, limit, offset } = {}

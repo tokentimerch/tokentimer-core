@@ -251,10 +251,23 @@ function certopsDone(stepId, { reality, progress, objective }) {
       // Automation only counts once the order really succeeded, because a
       // requested order already creates an inventory row. Same on Windows.
       if (goalObjective === 'automate' || goalObjective === 'vault') {
-        return (
+        const ordered =
           certops?.issueJob?.status === 'succeeded' &&
-          certops?.issueJob?.mode === 'real'
-        );
+          certops?.issueJob?.mode === 'real';
+        // ACME store-only: the order can succeed before the certificate is in
+        // LocalMachine\My. Only the installed enrollment of this order counts.
+        if (
+          goalObjective === 'automate' &&
+          saved.infrastructure === 'windows' &&
+          windowsDestinationFor(saved) === 'store'
+        ) {
+          return (
+            ordered &&
+            Boolean(saved.acmeStoreInstalledJobId) &&
+            saved.acmeStoreInstalledJobId === certops.issueJob.id
+          );
+        }
+        return ordered;
       }
       // Reported by the agent of this pick, not by any agent of the workspace.
       return (

@@ -4,6 +4,7 @@ import { Checkbox, Text, VStack } from '@chakra-ui/react';
 import { DashboardActionButton } from '../DashboardPrimitives';
 import { useDashboardTheme } from '../../hooks/useDashboardTheme';
 import { createJob, getJob } from '../certops/certopsJobsApi.js';
+import { getAcmeStoreEnrollmentByJob } from '../certops/certopsEnrollmentsApi.js';
 import StepFrame from './StepFrame.jsx';
 import PrimaryButton from './PrimaryButton.jsx';
 import { CopyBlock } from './blocks.jsx';
@@ -92,6 +93,62 @@ export function issueView(job) {
   };
 }
 
+/**
+ * What the ACME store-only step shows for the installation of its order. The
+ * order can succeed before the certificate is installed (a later continuation
+ * job installs it), so only an enrollment in state installed completes it.
+ * `lookup` is the by-job response, or `error` when the lookup failed.
+ */
+export function acmeStoreStepView(lookup, error) {
+  if (error) {
+    // No enrollment row yet is progress, not a failure.
+    if (error?.response?.status === 404) {
+      return { kind: 'progress', state: '' };
+    }
+    return { kind: 'error', state: '' };
+  }
+  if (!lookup) return { kind: 'progress', state: '' };
+  const state = String(lookup.state || '');
+  // Uncertain: the install may have happened. Never complete, never retry here.
+  if (lookup.outcomeUncertain === true || state === 'uncertain') {
+    return { kind: 'recovery', state };
+  }
+  if (state === 'installed') return { kind: 'installed', state };
+  // Cancelled before any effect: safe to request again.
+  if (state === 'cancelled_no_effect') return { kind: 'retry', state };
+  return { kind: 'progress', state };
+}
+
+/** The issue job's view, replaced by the installation state for ACME store. */
+export function acmeStoreOrderView(kind) {
+  switch (kind) {
+    case 'installed':
+      return { tone: 'green', label: 'Installed', active: false, done: true };
+    case 'retry':
+      return {
+        tone: 'red',
+        label: 'Not installed',
+        active: false,
+        failed: true,
+      };
+    case 'recovery':
+      return {
+        tone: 'orange',
+        label: 'Needs review',
+        active: false,
+        recovery: true,
+      };
+    case 'error':
+      return { tone: 'orange', label: 'Checking installation', active: true };
+    default:
+      return {
+        tone: 'blue',
+        label: 'Installing in the Windows store',
+        active: true,
+      };
+  }
+}
+
 export function canRequestIssue({ agents, dryRun, saved }) {
   const missing = [];
   if (!(agents?.live > 0)) missing.push('a live agent');
@@ -120,7 +177,17 @@ export default function IssueStep({ ctx }) {
     destination
   );
   const job = certops?.issueJob;
-  const view = issueView(job);
+  // ACME store-only: an order that succeeded is not yet a certificate in the
+  // store. Its installation is read from the enrollment for this job.
+  const storeOrder =
+    saved.infrastructure === 'windows' &&
+    destination === 'store' &&
+    job?.status === 'succeeded' &&
+    job?.mode === 'real';
+  const [storeCheck, setStoreCheck] = useState(null);
+  const [storeNonce, setStoreNonce] = useState(0);
+  const storeKind = storeCheck?.kind || 'progress';
+  const view = storeOrder ? acmeStoreOrderView(storeKind) : issueView(job);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
@@ -172,6 +239,51 @@ export default function IssueStep({ ctx }) {
     const t = setInterval(() => refresh(), 5000);
     return () => clearInterval(t);
   }, [view.active, refresh]);
+
+  // Same 5 second cadence as the job refresh above. Reading stops at installed,
+  // cancelled or uncertain; Check again starts it once more.
+  const storeJobId = storeOrder ? job.id : null;
+  useEffect(() => {
+    setStoreCheck(null);
+    if (!storeJobId || !ctx.workspaceId) return undefined;
+    let cancelled = false;
+    let timer = null;
+    const check = () => {
+      getAcmeStoreEnrollmentByJob(ctx.workspaceId, storeJobId)
+        .then(data => {
+          if (cancelled) return;
+          const next = acmeStoreStepView(data);
+          setStoreCheck(next);
+          if (next.kind === 'progress') timer = setTimeout(check, 5000);
+        })
+        .catch(err => {
+          if (cancelled) return;
+          const next = acmeStoreStepView(null, err);
+          setStoreCheck(next);
+          if (next.kind !== 'progress' && next.kind !== 'error') return;
+          timer = setTimeout(check, 5000);
+        });
+    };
+    check();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [storeJobId, ctx.workspaceId, storeNonce]);
+
+  // Only a verified installation is saved, and only for this job. The planner
+  // completes the ACME store-only journey from that record.
+  const storeInstalledJobId = storeKind === 'installed' ? storeJobId : null;
+  useEffect(() => {
+    if (
+      !storeInstalledJobId ||
+      saved.acmeStoreInstalledJobId === storeInstalledJobId
+    )
+      return;
+    saveCertops(ctx, { acmeStoreInstalledJobId: storeInstalledJobId }).catch(
+      () => {}
+    );
+  }, [storeInstalledJobId, saved.acmeStoreInstalledJobId]);
 
   const request = async () => {
     setBusy(true);
@@ -276,7 +388,10 @@ export default function IssueStep({ ctx }) {
           <DashboardActionButton
             leftIcon={<FiRefreshCw />}
             variant='outline'
-            onClick={() => refresh()}
+            onClick={() => {
+              if (storeOrder) setStoreNonce(n => n + 1);
+              refresh();
+            }}
           >
             Check again
           </DashboardActionButton>
@@ -407,6 +522,34 @@ export default function IssueStep({ ctx }) {
             the same file path is refused, the message names what holds it. You
             can retire that certificate, or choose a different file name in the
             same folder (go back to the configuration step), then request again.
+          </StatusPanel>
+        ) : null}
+        {storeOrder && storeKind === 'recovery' ? (
+          <StatusPanel
+            status='warning'
+            title='Installation needs review'
+            testId='acme-store-recovery'
+          >
+            The order succeeded, but the installation outcome is uncertain: the
+            certificate may already be in the Windows store. Open this
+            certificate in Certificate Management and use the recovery shown in
+            its details. Do not request again until that is resolved.
+          </StatusPanel>
+        ) : null}
+        {storeOrder && storeKind === 'retry' ? (
+          <StatusPanel
+            status='info'
+            title='The installation was cancelled'
+            testId='acme-store-retry'
+          >
+            The agent cancelled the installation before it changed the store, so
+            nothing was installed. Request again to retry.
+          </StatusPanel>
+        ) : null}
+        {storeOrder && storeKind === 'error' ? (
+          <StatusPanel status='warning' title='Installation not confirmed'>
+            The installation status could not be read. Check again; the order
+            itself is not repeated.
           </StatusPanel>
         ) : null}
         {view.noRetry ? (
