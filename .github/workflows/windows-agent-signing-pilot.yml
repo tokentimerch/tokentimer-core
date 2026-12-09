@@ -30,7 +30,7 @@ concurrency:
 
 env:
   PILOT_SIGNING_ROUTE: ${{ inputs.signing_route }}
-  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21' }}
+  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || inputs.signing_route == 'product-acme-store' && 'ef2efc77e0fa97904f7077c3352820f9dbfb986b' || 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21' }}
   PILOT_VERSION: '0.21.0-rc.2'
   # Each source/profile pair is fixed by the reviewed workflow commit.
   PILOT_QUALIFICATION_PROFILE: ${{ inputs.signing_route == 'product-adcs-proof-only' && 'adcs-proof-only' || inputs.signing_route == 'product-acme-store' && 'acme-store' || 'adcs-iis' }}
@@ -46,7 +46,8 @@ jobs:
     if: >-
       github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha &&
       ((inputs.signing_route == 'calibration' && inputs.reviewed_source_sha == '40a91d891bd0453b1dd2a26971f5a2039cb24940') ||
-      ((inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis' || inputs.signing_route == 'product-acme-store') &&
+      (inputs.signing_route == 'product-acme-store' && inputs.reviewed_source_sha == 'ef2efc77e0fa97904f7077c3352820f9dbfb986b') ||
+      ((inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis') &&
       inputs.reviewed_source_sha == 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'))
     permissions:
       contents: read
@@ -194,7 +195,8 @@ jobs:
     if: >-
       github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha &&
       ((inputs.signing_route == 'calibration' && inputs.reviewed_source_sha == '40a91d891bd0453b1dd2a26971f5a2039cb24940') ||
-      ((inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis' || inputs.signing_route == 'product-acme-store') &&
+      (inputs.signing_route == 'product-acme-store' && inputs.reviewed_source_sha == 'ef2efc77e0fa97904f7077c3352820f9dbfb986b') ||
+      ((inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis') &&
       inputs.reviewed_source_sha == 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'))
     needs: build
     environment: windows-agent-signing
@@ -291,4 +293,4 @@ jobs:
             ${{ steps.stage.outputs.path }}/sealed/windows-amd64-pilot.zip.age
             ${{ steps.stage.outputs.path }}/sealed/receipt.json
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7

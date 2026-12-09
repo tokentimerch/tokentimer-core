@@ -16,12 +16,14 @@ const build = workflow.jobs.build;
 const sign = workflow.jobs["sign-amd64"];
 const calibrationSource = "40a91d891bd0453b1dd2a26971f5a2039cb24940";
 const productSource = "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21";
+const acmeProductSource = "ef2efc77e0fa97904f7077c3352820f9dbfb986b";
 const acmeCapabilities = "eb38f7e468647683886bd4e3b4dd1fe60e2b80231545760b6a0bcb24f5a947e0";
 const routes = ["calibration", "product-adcs-proof-only", "product-adcs-iis", "product-acme-store"];
 const launcherRoutes = [...routes, "product-store-publication"];
 const publicationMode = "${{ (inputs.signing_route == 'calibration' || inputs.signing_route == 'product-store-publication') && 'store-calibration-publication' || 'standard' }}";
 const mainContext = "github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha";
-const sourceChoice = "${{ inputs.signing_route == 'calibration' && '" + calibrationSource + "' || '" + productSource + "' }}";
+const sourceChoice = "${{ inputs.signing_route == 'calibration' && '" + calibrationSource +
+  "' || inputs.signing_route == 'product-acme-store' && '" + acmeProductSource + "' || '" + productSource + "' }}";
 const profileChoice = "${{ inputs.signing_route == 'product-adcs-proof-only' && 'adcs-proof-only' || " +
   "inputs.signing_route == 'product-acme-store' && 'acme-store' || 'adcs-iis' }}";
 
@@ -33,7 +35,8 @@ test("pilot requires an exact reviewed route, matching source, and protected mai
   assert.equal(workflow.env.PILOT_QUALIFICATION_PROFILE, profileChoice);
   assert.equal(build.if, mainContext + " && " +
     "((inputs.signing_route == 'calibration' && inputs.reviewed_source_sha == '" + calibrationSource + "') || " +
-    "((" + routes.slice(1).map(route => "inputs.signing_route == '" + route + "'").join(" || ") + ") && " +
+    "(inputs.signing_route == 'product-acme-store' && inputs.reviewed_source_sha == '" + acmeProductSource + "') || " +
+    "((inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis') && " +
     "inputs.reviewed_source_sha == '" + productSource + "'))");
   assert.equal(sign.if, build.if);
   assert.deepEqual(build.permissions, { contents: "read" });
@@ -204,6 +207,7 @@ $ErrorActionPreference = 'Stop'
 . ./scripts/windows-signing-pilot-package.ps1
 $calibrationSource = '${calibrationSource}'
 $productSource = '${productSource}'
+$acmeProductSource = '${acmeProductSource}'
 $acmeCapabilities = '${acmeCapabilities}'
 $version = '0.21.0-rc.2'
 $policy = [IO.Path]::GetTempFileName()
@@ -293,9 +297,13 @@ try {
     Expect-Refused { Validate-Policy }
     $env:PILOT_QUALIFICATION_PROFILE = 'acme-store'
     Expect-Refused { Validate-Policy }
-    Write-Policy $productSource 'acme-store'
-    Expect-Refused { Validate-Policy }
     Write-Policy $productSource 'acme-store' $acmeCapabilities
+    Expect-Refused { Validate-Policy }
+    $env:PILOT_SOURCE = $acmeProductSource
+    Expect-Refused { Validate-Policy }
+    Write-Policy $acmeProductSource 'acme-store'
+    Expect-Refused { Validate-Policy }
+    Write-Policy $acmeProductSource 'acme-store' $acmeCapabilities
     $approved = Validate-Policy
     if ($approved.qualificationProfile -cne 'acme-store' -or $approved.qualificationCapabilitiesSha256 -cne $acmeCapabilities) {
         throw 'ACME profile or capability pin changed'
@@ -306,6 +314,8 @@ try {
     $env:PILOT_SOURCE = $calibrationSource
     Expect-Refused { Validate-Policy }
     $env:PILOT_SOURCE = $productSource
+    Expect-Refused { Validate-Policy }
+    $env:PILOT_SOURCE = $acmeProductSource
     $env:PILOT_VERSION = '0.21.0'
     Expect-Refused { Validate-Policy }
     $env:PILOT_VERSION = $version

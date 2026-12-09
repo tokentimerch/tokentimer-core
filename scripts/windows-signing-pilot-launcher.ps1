@@ -34,7 +34,7 @@ if ($env:PILOT_SIGNING_ROUTE) {
             $expectedMode = 'standard'
         }
         'product-acme-store' {
-            $sourceCommit = 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'
+            $sourceCommit = 'ef2efc77e0fa97904f7077c3352820f9dbfb986b'
             $expectedProfile = 'acme-store'
             $expectedMode = 'standard'
             $routeCapabilitiesSha256 = 'eb38f7e468647683886bd4e3b4dd1fe60e2b80231545760b6a0bcb24f5a947e0'

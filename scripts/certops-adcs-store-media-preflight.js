@@ -118,9 +118,13 @@ function requireOfficialMedia(read, type, receipt, workflowCommit, now, { standa
     assert.match(workflowText, /^          - product-acme-store$/m);
     assert.deepEqual(workflowText.match(/^  PILOT_VERSION:.*$/gm),
       ["  PILOT_VERSION: '" + reviewedAcmeRoute.version + "'"]);
-    assert.deepEqual(workflowText.match(/^  PILOT_SOURCE:.*$/gm),
-      ["  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || '" +
-        receipt.sourceCommit + "' }}"]);
+    const acmeSourceMatches = workflowText.match(/^  PILOT_SOURCE:.*$/gm);
+    assert.ok(acmeSourceMatches?.length === 1 && (
+      acmeSourceMatches[0] === "  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || '" +
+        receipt.sourceCommit + "' }}" ||
+      acmeSourceMatches[0] === "  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || " +
+        "inputs.signing_route == 'product-acme-store' && '" + receipt.sourceCommit + "' || 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21' }}"
+    ), "ACME Store signing workflow did not pin the exact reviewed source");
     assert.deepEqual(workflowText.match(/^  PILOT_QUALIFICATION_PROFILE:.*$/gm),
       ["  PILOT_QUALIFICATION_PROFILE: ${{ inputs.signing_route == 'product-adcs-proof-only' && 'adcs-proof-only' || " +
         "inputs.signing_route == 'product-acme-store' && 'acme-store' || 'adcs-iis' }}"]);
@@ -143,8 +147,12 @@ function requireOfficialMedia(read, type, receipt, workflowCommit, now, { standa
     const expressed = workflowText.match(/^  PILOT_SOURCE:.*$/gm);
     const productExpression = "  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && " +
       "'40a91d891bd0453b1dd2a26971f5a2039cb24940' || '" + receipt.sourceCommit + "' }}";
+    const splitProductExpression = "  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && " +
+      "'40a91d891bd0453b1dd2a26971f5a2039cb24940' || inputs.signing_route == 'product-acme-store' && " +
+      "'ef2efc77e0fa97904f7077c3352820f9dbfb986b' || '" + receipt.sourceCommit + "' }}";
     const pinnedLiteral = literal?.length === 1 && literal[0] === "  PILOT_SOURCE: '" + receipt.sourceCommit + "'";
-    const pinnedExpression = expressed?.length === 1 && expressed[0] === productExpression;
+    const pinnedExpression = expressed?.length === 1 &&
+      (expressed[0] === productExpression || expressed[0] === splitProductExpression);
     assert.ok(pinnedLiteral || pinnedExpression, "Signing workflow did not pin the exact reviewed package source");
     if (standardIisVersion) {
       const requireLiteral = (name, value) => assert.deepEqual(
