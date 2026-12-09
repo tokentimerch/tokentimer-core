@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-12-02 (Core 0.21.0-rc.2, main 40794936).
+Last reviewed: 2026-12-09 (Core 0.21.0-rc.2, main 34a1e9c3).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -111,7 +111,9 @@ does not promise a version or add a v1.0.0 gate.
   service discovery, typed connectors, controlled activation and fleet
   operations build on shipped Windows/IIS and AD CS support.
   AD CS and ACME issuance, renewal, and recovery without IIS still require
-  native qualification on the exact signed Windows package.
+  the proportionate Store evidence checklist on the exact signed Windows
+  package. Multi-source calibration remains available for diagnostics and
+  is not that gate. The capabilities stay disabled until the checklist is met.
   Distribution provides consumer discovery and lifecycle groundwork. Other
   service connectors and unsupported activation methods remain separate work.
 - **Windows agent with a bundled runtime**
