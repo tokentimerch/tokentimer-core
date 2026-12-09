@@ -111,7 +111,9 @@ function Get-ItemPropertyValue([string]$LiteralPath,[string]$Name) {
   throw 'Unexpected CA registry read'
 }
 function Get-Item([string]$LiteralPath) {
-  if ($LiteralPath -cne ('Cert:\LocalMachine\My\' + $script:hashes[0])) { throw 'Unexpected certificate store read' }
+  if ($LiteralPath -cne ('Cert:\LocalMachine\My\' + (ConvertTo-SignedIisCaThumbprint $script:hashes))) {
+    throw 'Unexpected certificate store read'
+  }
   $script:storeReads++
   . $script:afterRead
   [Security.Cryptography.X509Certificates.X509Certificate2]::new([byte[]]$script:storedDer)
@@ -185,6 +187,11 @@ Reset-CaFixture
 $script:hashes += $substitution.thumb
 Assert-CaOriginRefused $inputOrigin 'Expected one original IIS root CA certificate generation' 0
 Reset-CaFixture
+# AD CS may return one generation as spaced hex pairs instead of contiguous thumbprint text.
+$script:hashes = @((($rootFixture.thumb -split '(.{2})' | Where-Object { $_ }) -join ' ').ToLowerInvariant())
+$proofSpaced = Read-SignedIisCaOrigin $inputOrigin
+if ($proofSpaced.rootCaCertificateSha256 -cne $expectedDigest) { throw 'Spaced CACertHash thumbprint was not normalized' }
+Reset-CaFixture
 $script:afterRead = { $script:hashes = @($substitution.thumb) }
 Assert-CaOriginRefused $inputOrigin 'Active IIS root CA certificate generation changed during readback' 1
 Reset-CaFixture
@@ -194,4 +201,4 @@ Reset-CaFixture
 $script:hashes = @($notCa.thumb)
 $script:storedDer = $notCa.der
 Assert-CaOriginRefused $inputOrigin 'IIS root CA certificate is inactive or lacks CA authority' 1
-Write-Output 'IIS CA origin fixture: public DER and AD account digests and 18 fail-closed cases'
+Write-Output 'IIS CA origin fixture: public DER and AD account digests, spaced CACertHash normalization, and fail-closed cases'
