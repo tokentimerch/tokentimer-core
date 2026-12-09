@@ -328,7 +328,10 @@ async function main(argv = process.argv.slice(2)) {
         assert.deepEqual(packageMetadata(packageRoot), { ...original, windowsBundledRuntime: true });
         const capabilityFile = "src/capabilities/qualified-capabilities.json";
         const readQualified = (root) => JSON.parse(fs.readFileSync(path.join(root, capabilityFile), "utf8")).qualified;
-        assert.deepEqual(readQualified(packageRoot), [...readQualified(sourceAgentRoot),
+        const storeCapabilities = new Set(["windows-store-only-adcs-v1", "adcs-store-proof-only-v1",
+          "windows-store-only-acme-v1", "windows-store-iis-consumers-v1"]);
+        const base = readQualified(sourceAgentRoot).filter((capability) => !storeCapabilities.has(capability));
+        assert.deepEqual(readQualified(packageRoot), [...base,
           "windows-store-only-adcs-v1", "windows-store-iis-consumers-v1"], "Expected the exact AD CS/IIS pilot profile");
         matched = { version: original.version, signedPilotInventory: pilot };
       } else {

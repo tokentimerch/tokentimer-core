@@ -13,6 +13,22 @@ const CAPABILITIES = Object.freeze([
   "material-store-vault-kv2-v1", "certificate-publication-v1", "deploy-from-store-v1",
   "material-store-openbao-kv2-v1", "material-store-azure-key-vault-v1",
 ]);
+const STORE_ADMISSION = Object.freeze([
+  "windows-store-only-adcs-v1",
+  "adcs-store-proof-only-v1",
+  "windows-store-only-acme-v1",
+  "windows-store-iis-consumers-v1",
+]);
+
+function sourceMatchesReviewedCapabilities(qualified) {
+  if (!Array.isArray(qualified)) return false;
+  const reviewed = JSON.stringify(CAPABILITIES);
+  const encoded = JSON.stringify(qualified);
+  if (encoded === reviewed || encoded === JSON.stringify(CAPABILITIES.slice(0, -1))) return true;
+  return qualified.length === CAPABILITIES.length + STORE_ADMISSION.length &&
+    JSON.stringify(qualified.slice(0, CAPABILITIES.length)) === reviewed &&
+    JSON.stringify(qualified.slice(CAPABILITIES.length)) === JSON.stringify(STORE_ADMISSION);
+}
 
 function verifyIdentity(value) {
   assert.deepEqual(Object.keys(value).sort(), [
@@ -50,8 +66,7 @@ function inspectArchive(file, expectedSha256) {
 function materializeCandidate(sourcePackage, staging) {
   const input = "src/capabilities/qualified-capabilities.json";
   const original = JSON.parse(fs.readFileSync(path.join(sourcePackage, input), "utf8"));
-  assert.ok(JSON.stringify(original.qualified) === JSON.stringify(CAPABILITIES) ||
-    JSON.stringify(original.qualified) === JSON.stringify(CAPABILITIES.slice(0, -1)));
+  assert.ok(sourceMatchesReviewedCapabilities(original.qualified));
   fs.cpSync(sourcePackage, staging, { recursive: true, filter: file =>
     !path.relative(sourcePackage, file).split(path.sep).some(part => ["node_modules", "dist", ".git"].includes(part)) });
   // Only this reviewed final manifest changes in the isolated build copy.
@@ -168,7 +183,7 @@ function collect(packageDirectory, reportDirectory, output, env = process.env) {
   }) + "\n", { flag: "wx" });
 }
 
-module.exports = { CAPABILITIES, TOOLCHAIN, verifyIdentity, inspectArchive, inspect, materializeCandidate, build, buildLocal, collect };
+module.exports = { CAPABILITIES, STORE_ADMISSION, sourceMatchesReviewedCapabilities, TOOLCHAIN, verifyIdentity, inspectArchive, inspect, materializeCandidate, build, buildLocal, collect };
 if (require.main === module) {
   try {
     const [mode, first, second, third] = process.argv.slice(2);

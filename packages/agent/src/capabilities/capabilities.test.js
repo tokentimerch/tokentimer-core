@@ -66,9 +66,10 @@ describe("qualified-capabilities manifest gate (ADR-0012 decision 14)", () => {
     assert.deepEqual([...manifest.qualified].sort(), [...require("./qualified-capabilities.json").qualified].sort());
     assert.equal(manifest.qualified.includes("material-store-azure-key-vault-v1"),true);
     assert.equal(manifest.qualified.includes("windows-material-iis-v1"),false);
-    assert.equal(manifest.qualified.includes("windows-store-only-adcs-v1"), false);
-    assert.equal(manifest.qualified.includes("windows-store-only-acme-v1"), false);
-    assert.equal(manifest.qualified.includes("adcs-store-proof-only-v1"), false);
+    assert.equal(manifest.qualified.includes("windows-store-only-adcs-v1"), true);
+    assert.equal(manifest.qualified.includes("windows-store-only-acme-v1"), true);
+    assert.equal(manifest.qualified.includes("adcs-store-proof-only-v1"), true);
+    assert.equal(manifest.qualified.includes("windows-store-iis-consumers-v1"), true);
     assert.equal(manifest.qualified.includes("material-cleanup-vault-kv2-v1"),false);
     assert.equal(manifest.qualified.includes("material-cleanup-openbao-kv2-v1"),false);
     assert.equal(manifest.qualified.includes("material-consumer-staging-v1"),false);
@@ -129,11 +130,13 @@ describe("Windows Store runtime qualification", () => {
     "adcs-store-proof-only-v1",
   ];
 
-  it("does not probe the host for a build without qualified Store capabilities", (t) => {
-    const probe = t.mock.method(storePlatform, "isNativeWindowsAmd64", () => true);
+  it("probes native AMD64 before advertising the shipped Store capabilities", (t) => {
+    const probe = t.mock.method(storePlatform, "isNativeWindowsAmd64", () => false);
     const candidates = ["adcs-enroll-v1", ...storeCapabilities];
     assert.deepEqual(filterRuntimeQualifiedCapabilities(candidates), ["adcs-enroll-v1"]);
-    assert.equal(probe.mock.callCount(), 0);
+    assert.equal(probe.mock.callCount(), 1);
+    probe.mock.mockImplementation(() => true);
+    assert.deepEqual(filterRuntimeQualifiedCapabilities(candidates), candidates);
   });
 
   it("requires native AMD64 evidence for all four build-qualified Store capabilities", (t) => {

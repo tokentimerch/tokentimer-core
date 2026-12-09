@@ -55,15 +55,22 @@ for (const [profile, capabilities] of qualificationCases) {
       fs.mkdirSync(capabilityPath, { recursive: true });
       const input = path.join(capabilityPath, "qualified-capabilities.json");
       const shipped = require("../src/capabilities/qualified-capabilities.json");
-      for (const [, storeCapabilities] of qualificationCases) {
-        assert.ok(storeCapabilities.every(capability => !shipped.qualified.includes(capability)));
+      const storeCapabilities = new Set(qualificationCases.flatMap(([, names]) => names));
+      const shippedBase = shipped.qualified.filter(capability => !storeCapabilities.has(capability));
+      for (const [, names] of qualificationCases) {
+        assert.ok(names.every(capability => shipped.qualified.includes(capability)));
       }
       fs.writeFileSync(input, JSON.stringify(shipped));
-      const expected = [...shipped.qualified, ...capabilities];
+      const expected = [...shippedBase, ...capabilities];
       compileWindowsStoreQualification(dir, profile);
       assert.deepEqual(JSON.parse(fs.readFileSync(input, "utf8")), { ...shipped, qualified: expected });
-      assert.deepEqual(require(path.join(capabilityPath, "qualified-capabilities.generated.js")).qualified, expected);
-      assert.throws(() => compileWindowsStoreQualification(dir, "acme-store"), /absent from the generic archive/);
+      const generated = path.join(capabilityPath, "qualified-capabilities.generated.js");
+      assert.deepEqual(require(generated).qualified, expected);
+      compileWindowsStoreQualification(dir, "acme-store");
+      const acmeExpected = [...shippedBase, "windows-store-only-acme-v1"];
+      delete require.cache[require.resolve(generated)];
+      assert.deepEqual(JSON.parse(fs.readFileSync(input, "utf8")).qualified, acmeExpected);
+      assert.deepEqual(require(generated).qualified, acmeExpected);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 }
@@ -157,8 +164,11 @@ test("an explicit Store profile changes only the capability manifests in the AMD
     assert.deepEqual(actual.arm64, standard.arm64);
     assert.deepEqual(new Set(after.keys()), new Set(before.keys()));
     const changed = [...after.keys()].filter(name => !after.get(name).equals(before.get(name)));
-    assert.deepEqual(new Set(changed), new Set([manifest, generated]));
-    const expected = [...capabilities.qualified, ...selected];
+    const storeCapabilities = new Set(qualificationCases.flatMap(([, names]) => names));
+    const expected = [...capabilities.qualified.filter(capability => !storeCapabilities.has(capability)), ...selected];
+    const expectedChanged = new Set([manifest]);
+    if (!after.get(generated).equals(before.get(generated))) expectedChanged.add(generated);
+    assert.deepEqual(new Set(changed), expectedChanged);
     assert.deepEqual(JSON.parse(after.get(manifest)), { ...capabilities, qualified: expected });
     assert.equal(after.get(generated).toString(), renderGeneratedModule(expected));
     assert.deepEqual(fs.readFileSync(generic), genericBytes);

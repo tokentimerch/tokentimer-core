@@ -58,11 +58,13 @@ function compileWindowsStoreQualification(packageRoot, profile) {
   const directory = path.join(packageRoot, "src", "capabilities");
   const input = path.join(directory, "qualified-capabilities.json");
   const qualified = readAndValidateManifest(input);
-  if (qualified.some(capability => storeQualificationCapabilities.has(capability))) {
-    throw new Error("Store qualification capabilities must be absent from the generic archive");
-  }
+  const profileCapabilities = WINDOWS_STORE_QUALIFICATION_PROFILES[profile];
+  // Generic archives may already advertise Store capabilities. Drop every
+  // Store capability, including ones outside this profile, then append the
+  // profile once so a rebuilt archive cannot stack or duplicate them.
+  const retained = qualified.filter(capability => !storeQualificationCapabilities.has(capability));
   const manifest = JSON.parse(fs.readFileSync(input, "utf8"));
-  manifest.qualified = [...qualified, ...WINDOWS_STORE_QUALIFICATION_PROFILES[profile]];
+  manifest.qualified = [...retained, ...profileCapabilities];
   fs.writeFileSync(input, JSON.stringify(manifest, null, 2) + "\n");
   const generated = renderGeneratedModule(readAndValidateManifest(input));
   fs.writeFileSync(path.join(directory, "qualified-capabilities.generated.js"), generated);
