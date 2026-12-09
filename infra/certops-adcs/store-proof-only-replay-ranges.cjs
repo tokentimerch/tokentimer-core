@@ -14,7 +14,7 @@ const CA_INVALIDATING = new Set([1100, 1101, 1102, 1104, 1108, 4719, 4875, 4878,
   4880, 4881, 4882, 4884, 4885, 4891, 4892, 4896]);
 const SHA = /^[a-f0-9]{64}$/;
 const RECORD = /^[1-9][0-9]{0,19}$/;
-// Operation byte from the installed Windows observation host. Zero is not a permit request.
+// Host operations retained sources may observe. Challenge prefixes never name them.
 const HOST_OPERATIONS = Object.freeze(["health", "claim", "native", "cng-create", "ca-submit",
   "ca-retrieve", "store-accept", "store-cleanup", "store-receipt"]);
 const INCOMPLETE_COVERAGE = "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE";
@@ -203,11 +203,14 @@ function authenticatedProofOnlyHostRequests(ranges, options) {
         }
       }
     }
-    const requests = Object.fromEntries(HOST_OPERATIONS.map(operation => [operation, 0]));
+    const requests = Object.fromEntries(HOST_OPERATIONS.map(operation => [operation, null]));
     let unknownOperations = 0;
     for (const entry of agreed) {
-      if (entry.allKnown && entry.knownOperation) requests[entry.knownOperation]++;
-      else unknownOperations++;
+      if (entry.allKnown && entry.knownOperation) {
+        requests[entry.knownOperation] = (requests[entry.knownOperation] ?? 0) + 1;
+      } else {
+        unknownOperations++;
+      }
     }
     const effects = Object.fromEntries(Object.keys(FORBIDDEN_EFFECTS).map(effect => {
       const state = effectStates[effect];
@@ -219,6 +222,13 @@ function authenticatedProofOnlyHostRequests(ranges, options) {
       statement => statement.disposition === "absent" || statement.disposition === "observed"
     );
     const operationCoverage = unknownOperations === 0 && allEffectsKnown ? "authenticated" : "incomplete";
+    // When every checkpoint named an operation, remaining null slots are authentic zeros.
+    // Unknown checkpoints must leave uncounted types null so absence is never invented.
+    if (unknownOperations === 0) {
+      for (const operation of HOST_OPERATIONS) {
+        if (requests[operation] === null) requests[operation] = 0;
+      }
+    }
     return {
       kind: "source-signed-operation-window",
       requests,
@@ -231,19 +241,24 @@ function authenticatedProofOnlyHostRequests(ranges, options) {
   }
 }
 
+function unobservedProofOnlyHostRequests(checkpointCount) {
+  // Aligned challenges prove the sources sampled the same host nonce sequence.
+  // They do not name host operations or prove forbidden-effect absence.
+  return {
+    kind: "unobserved-operation-window",
+    requests: Object.fromEntries(HOST_OPERATIONS.map(operation => [operation, null])),
+    unknownOperations: checkpointCount,
+    operationCoverage: "incomplete",
+    effects: Object.fromEntries(Object.keys(FORBIDDEN_EFFECTS).map(effect => [
+      effect, { disposition: "unknown", count: null },
+    ])),
+  };
+}
+
 function summarizeProofOnlyHostRequests(ranges, options) {
   const checkpoints = alignProofOnlyHostCheckpoints(ranges);
   const bound = SOURCES.filter(source => ranges[source].operationBinding || ranges[source].replayCoverage === "proven");
-  if (!bound.length) {
-    const requests = Object.fromEntries(HOST_OPERATIONS.map(operation => [operation, 0]));
-    for (const { challenge } of checkpoints) {
-      const operation = HOST_OPERATIONS[Number.parseInt(challenge.slice(0, 2), 16)];
-      assert.ok(operation, "Unsupported proof-only Windows host operation");
-      requests[operation]++;
-    }
-    // A source-signed challenge does not independently authenticate its origin.
-    return { kind: "source-cut-challenge-operations", requests, operationCoverage: "incomplete" };
-  }
+  if (!bound.length) return unobservedProofOnlyHostRequests(checkpoints.length);
   assert.equal(bound.length, SOURCES.length, "Proof-only operation binding is missing for a source");
   return authenticatedProofOnlyHostRequests(ranges, options);
 }

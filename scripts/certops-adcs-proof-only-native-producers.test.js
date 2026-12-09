@@ -319,8 +319,9 @@ test("all four real native source producers sign operation windows from their ow
   assert.equal(summary.operationCoverage, "incomplete");
   assert.equal(summary.kind, "source-signed-operation-window");
   assert.equal(summary.unknownOperations, 3);
-  assert.equal(summary.requests.health, 0);
-  assert.equal(summary.requests.native, 0);
+  assert.equal(summary.requests.health, null);
+  assert.equal(summary.requests.native, null);
+  assert.equal(summary.requests["ca-retrieve"], null);
   for (const effect of Object.values(summary.effects)) {
     assert.deepEqual(effect, { disposition: "unknown", count: null });
   }
