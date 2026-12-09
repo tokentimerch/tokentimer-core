@@ -50,7 +50,7 @@ type StoreMediaProcessPair struct {
 
 var storeRunID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
-const adcsReceiptRecoverySource = "4d73f8d5459ce76fa7a3611d403b0a223ca8d3ac"
+const adcsReceiptRecoverySource = "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21"
 
 type StoreMediaProcessExits struct {
 	StoreMediaProcessPair

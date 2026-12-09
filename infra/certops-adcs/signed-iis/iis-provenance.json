@@ -37,9 +37,9 @@
     "status": "Distinct historical media; not interchangeable with the pinned IIS collector media."
   },
   "adcsStoreReceiptRecovery": {
-    "sourceCommit": "4d73f8d5459ce76fa7a3611d403b0a223ca8d3ac",
+    "sourceCommit": "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21",
     "profile": "adcs-proof-only",
-    "status": "Store receipt-hold source, not the IIS product media source."
+    "status": "Store receipt-hold source aligned to the reviewed 0.21 product media source for v3 recovery admission."
   },
   "pinnedIisCollector": {
     "runId": "48190131108",

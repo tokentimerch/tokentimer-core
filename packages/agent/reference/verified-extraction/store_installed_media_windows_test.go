@@ -35,6 +35,30 @@ func TestStoreMediaWitnessRequiresExactApprovedArchive(t *testing.T) {
 	}
 }
 
+func TestStoreMediaWitnessAdmitsOnlyReviewedRecoveryAndCheckpointSources(t *testing.T) {
+	run := strings.Repeat("a", 32)
+	sha := strings.Repeat("b", 64)
+	for _, source := range []string{
+		"4d73f8d5459ce76fa7a3611d403b0a223ca8d3ac",
+		"0000000000000000000000000000000000000000",
+		"40a91d891bd0453b1dd2a26971f5a2039cb24940",
+	} {
+		witness, err := ArmStoreInstalledMedia(Candidate{SourceCommit: source, Architecture: "amd64"}, sha, "", run)
+		if witness != nil || err == nil || err.Error() != "reviewed Store checkpoint candidate required" {
+			t.Fatalf("historical or foreign source %s admitted: %v", source, err)
+		}
+	}
+	for _, source := range []string{adcsReceiptRecoverySource, "12f570fdc8fc617c821a422ae0e189f916ba46c2"} {
+		witness, err := ArmStoreInstalledMedia(Candidate{SourceCommit: source, Architecture: "amd64"}, sha, "", run)
+		if witness != nil || err == nil || err.Error() == "reviewed Store checkpoint candidate required" {
+			t.Fatalf("reviewed source %s blocked at the candidate gate: %v", source, err)
+		}
+	}
+	if adcsReceiptRecoverySource != "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21" {
+		t.Fatal("AD CS receipt-hold source drifted from the reviewed product media")
+	}
+}
+
 func TestStoreMediaWitnessAcceptsOnlyExactInstalledServiceCommand(t *testing.T) {
 	app := `C:\Program Files\TokenTimerAgent\app`
 	const origin = "https://controller.lab.certops.test:8443"
