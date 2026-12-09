@@ -567,7 +567,7 @@ export default function IssueStep({ ctx }) {
         {view.done ? (
           <StatusPanel status='success' title='Certificate issued'>
             {storeOnly
-              ? 'The certificate and its key were installed in LocalMachine\\My. Automatic renewal is off; turn it on explicitly when you are ready.'
+              ? 'The certificate and its key were installed in LocalMachine\\My. Automatic renewal is off. To turn it on, open this certificate in Certificate Management and choose Set up automatic renewal.'
               : windows
                 ? `The certificate was issued and bound to the HTTPS binding ${saved.iisSite || 'Default Web Site'}.`
                 : `The certificate was issued and written to ${saved.certPath}, with its key in ${keyPathFor(saved.certPath)}.`}{' '}

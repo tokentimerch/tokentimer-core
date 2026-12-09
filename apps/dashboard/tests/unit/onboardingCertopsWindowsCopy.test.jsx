@@ -241,8 +241,6 @@ describe('Windows issuance and AD CS step copy', () => {
     );
     expect(screen.getByText('Issue into Windows store')).toBeInTheDocument();
     expect(container.textContent).toMatch(/Installed in Windows store/);
-    expect(container.textContent).toMatch(
-      /Service activation and automatic renewal are separate steps/
-    );
+    expect(container.textContent).toMatch(/Service activation is separate/);
   });
 });

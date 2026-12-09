@@ -526,11 +526,11 @@ export function DoneCard({ ctx, guidedImportSteps = GUIDED_IMPORT_STEPS }) {
         (vaultFilesInstalled &&
           'Your certificate was published to your material store and its files were installed on the selected consumers. File-only delivery confirms installation. Use a service rollout to verify live TLS.') ||
         (storeInstalled &&
-          'Your certificate and its key are installed in the Windows certificate store. IIS was not used. Automatic renewal is off; turn it on explicitly when you are ready.') ||
+          'Your certificate and its key are installed in the Windows certificate store. IIS was not used. Automatic renewal is off. To turn it on, open this certificate in Certificate Management and choose Set up automatic renewal.') ||
         (windows &&
           goal?.certopsObjective === 'automate' &&
           windowsDestinationFor(saved) === 'store' &&
-          'Your agent requested a staging certificate and installed it in the Windows certificate store. IIS was not used. Automatic renewal is off; turn it on explicitly when you are ready.') ||
+          'Your agent requested a staging certificate and installed it in the Windows certificate store. IIS was not used. Automatic renewal is off. To turn it on, open this certificate in Certificate Management and choose Set up automatic renewal.') ||
         (windows && goal?.doneTextWindows) ||
         (modalImport && goal.doneTextModal) ||
         goal?.doneText ||

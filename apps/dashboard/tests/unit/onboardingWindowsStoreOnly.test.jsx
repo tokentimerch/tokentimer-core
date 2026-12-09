@@ -8,6 +8,7 @@ import IssueStep, {
   acmeStoreStepView,
 } from '../../src/components/onboarding/certopsIssueStep.jsx';
 import { ConfigStep } from '../../src/components/onboarding/certopsSetupSteps.jsx';
+import { describeAgent } from '../../src/components/onboarding/certopsAgentStep.jsx';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 import {
   agentMismatch,
@@ -633,5 +634,23 @@ describe('issue step for ACME store-only', () => {
     mount(ctx);
     expect(document.body.textContent).toContain('Certificate issued');
     expect(getAcmeStoreEnrollmentByJob).not.toHaveBeenCalled();
+  });
+});
+
+describe('missing capability wording names who declares it', () => {
+  const agent = winAgent([]);
+  it('a Windows Store capability points to the native 0.21.0 agent', () => {
+    const text = describeAgent(agent, [
+      'windows-store-only-acme-v1',
+    ]).problems.join(' ');
+    expect(text).toMatch(/Missing capabilities: windows-store-only-acme-v1/);
+    expect(text).toMatch(
+      /native Windows AMD64 agent 0\.21\.0 or later declares windows-store-only-acme-v1/
+    );
+  });
+  it('an older capability keeps the 0.18.0 minimum', () => {
+    const text = describeAgent(agent, ['iis-binding-v1']).problems.join(' ');
+    expect(text).toMatch(/Agent 0\.18\.0 or later declares iis-binding-v1/);
+    expect(text).not.toMatch(/0\.21\.0/);
   });
 });

@@ -539,7 +539,7 @@ export default function AdcsStep({ ctx }) {
               }
             >
               {storeIssuance.installed
-                ? 'The certificate and key were verified in LocalMachine\\My. Service activation and automatic renewal are separate steps.'
+                ? 'The certificate and key were verified in LocalMachine\\My. Service activation is separate. Automatic renewal is off. To turn it on, open this certificate in Certificate Management and choose Set up automatic renewal.'
                 : `Job status: ${storeIssuance.jobStatus}. Follow the job for its result.`}
               <PageLink
                 to={`/certops/jobs?workspace=${encodeURIComponent(ctx.workspaceId)}&job=${encodeURIComponent(storeIssuance.jobId)}`}
