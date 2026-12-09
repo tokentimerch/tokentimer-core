@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-09
+
+This release uses the generic agent archive with system Node.js on Windows (`windows-authenticode.json` verifies each executable and script). The bundled-runtime Windows package and standalone launcher remain under qualification.
+
 ### Added
 
 - **Windows signature verification.** Stable releases include `windows-authenticode.json` alongside the generic agent archive and checksum. Use it to verify the archive and each Windows executable and PowerShell script before installation. See [Verify the archive](docs/certops/agent/install-windows.md#verify-the-archive).
@@ -19,7 +23,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **AD CS Store recovery.** Operators can request verification of an uncertain installation on its original agent and retry a failed installation with the issued certificate and protected key. Native Windows AMD64 agents advertise `adcs-store-proof-only-v1` for that verification. See the [AD CS guide](docs/certops/agent/adcs.md).
 
-- **Windows Store capability admission.** Native AMD64 agents advertise `windows-store-only-adcs-v1`, `adcs-store-proof-only-v1`, `windows-store-only-acme-v1`, and `windows-store-iis-consumers-v1`. AD CS and ACME can install a protected key in `LocalMachine\My` without IIS. `certreq -accept` accepts a leaf-plus-intermediate PEM when that intermediate is already in `LocalMachine\CA`. The same PEM fails with `CERT_E_CHAINING` (`0x800b010a`) when the intermediate is present only in the PEM. IIS binding updates still require an explicit consumer opt-in. **Operator action:** upgrade the Windows agent and confirm the registration lists the capability before dispatching Store-only work. Install a private ACME intermediate into `LocalMachine\CA` first.
+- **Windows Store capability admission.** Native AMD64 agents advertise `windows-store-only-adcs-v1`, `adcs-store-proof-only-v1`, `windows-store-only-acme-v1`, and `windows-store-iis-consumers-v1` (qualified on Windows Server 2022; Server 2019 and Server 2025 Store campaigns remain unexecuted). AD CS and ACME can install a protected key in `LocalMachine\My` without IIS. `certreq -accept` accepts a leaf-plus-intermediate PEM when that intermediate is already in `LocalMachine\CA`. The same PEM fails with `CERT_E_CHAINING` (`0x800b010a`) when the intermediate is present only in the PEM. IIS binding updates still require an explicit consumer opt-in. **Operator action:** upgrade the Windows agent and confirm the registration lists the capability before dispatching Store-only work. Install a private ACME intermediate into `LocalMachine\CA` first.
 
 ### Fixed
 
