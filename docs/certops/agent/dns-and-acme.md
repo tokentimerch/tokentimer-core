@@ -20,7 +20,12 @@ reports; success in one does not qualify another challenge method.
    [outbound and private-address settings](../../CONFIGURATION.md#integration-base-urls).
 
 The check stores no URL or credentials. Issuance uses the agent's own network,
-CA trust, and DNS or account setup.
+CA trust, and DNS or account setup. The directory check does not install
+Windows trust. Before ACME Store installation, put the issuing intermediate
+in `LocalMachine\CA` and the root in `LocalMachine\Root`. `certreq -accept`
+accepts a leaf-plus-intermediate PEM only when that intermediate is already
+in `LocalMachine\CA`. The same PEM fails with `CERT_E_CHAINING`
+(`0x800b010a`) when the intermediate is present only in the PEM.
 
 <a id="dns-01-providers"></a>
 

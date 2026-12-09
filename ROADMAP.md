@@ -111,9 +111,11 @@ does not promise a version or add a v1.0.0 gate.
   service discovery, typed connectors, controlled activation and fleet
   operations build on shipped Windows/IIS and AD CS support.
   Core 0.21.0 qualifies `windows-store-only-adcs-v1`, `adcs-store-proof-only-v1`,
-  `windows-store-only-acme-v1`, and `windows-store-iis-consumers-v1` on native
-  Windows AMD64. Multi-source calibration remains available for diagnostics and
-  is not that gate.
+  `windows-store-only-acme-v1`, and `windows-store-iis-consumers-v1` on
+  Windows Server 2022 AMD64. Server 2019, Server 2025, ARM64, and Linux remain
+  unexecuted. The ACME Store normal path was advertised on the generic package
+  and executed on the qualification profile package. Multi-source calibration
+  remains available for diagnostics and is not that gate.
   Distribution provides consumer discovery and lifecycle groundwork. Other
   service connectors and unsupported activation methods remain separate work.
 - **Windows agent with a bundled runtime**

@@ -102,6 +102,19 @@ describe("adapter tool set", () => {
   });
 });
 
+describe("member invitation guidance", () => {
+  it("grants immediate membership only for a proven local mailbox", () => {
+    const tools = loadTools({ includeWrites: true });
+    const preview = tools.find((tool) => tool.name === "tt_preview_member_invite");
+    const invite = tools.find((tool) => tool.name === "tt_invite_member");
+    for (const tool of [preview, invite]) {
+      assert.match(tool.description, /proven local mailbox/i);
+      assert.match(tool.description, /sign-in invitation/i);
+      assert.doesNotMatch(tool.description, /Existing users gain membership immediately/i);
+    }
+  });
+});
+
 describe("contact verification guidance", () => {
   it("tells write-enabled clients that creating a contact does not verify or invite it", () => {
     const contact = loadTools({ includeWrites: true }).find((tool) => tool.name === "tt_create_contact");
