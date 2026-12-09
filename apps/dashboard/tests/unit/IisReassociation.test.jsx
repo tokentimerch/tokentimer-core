@@ -19,9 +19,9 @@ describe('IIS reassociation', () => {
       host: 'pilot',
       site: 'Default Web Site',
       port: 443,
+      sniHost: 'pilot.example',
       expectedFingerprintSha256: 'abc123',
       expectedDnsName: 'pilot.example',
-      expectedAddress: '192.0.2.10',
       agentId: 'agent',
     };
     listIisReassociationCandidates.mockResolvedValue({ items: [candidate] });
@@ -41,12 +41,10 @@ describe('IIS reassociation', () => {
       'IIS binding for reassociation'
     );
     fireEvent.change(select, { target: { value: 'binding-443' } });
-    expect(screen.getByText(/Confirm Default Web Site:443/)).toHaveTextContent(
-      'abc123'
-    );
-    expect(screen.getByText(/Confirm Default Web Site:443/)).toHaveTextContent(
-      '192.0.2.10'
-    );
+    const confirmation = screen.getByText(/Confirm Default Web Site:443/);
+    expect(confirmation).toHaveTextContent('abc123');
+    expect(confirmation).toHaveTextContent('pilot.example');
+    expect(confirmation).not.toHaveTextContent(/192\.0\.2\./);
     expect(reassociateWindowsSource).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('Move renewal profile to this binding'));
     await waitFor(() =>
@@ -55,6 +53,9 @@ describe('IIS reassociation', () => {
         'legacy',
         candidate
       )
+    );
+    expect(reassociateWindowsSource.mock.calls[0][2]).not.toHaveProperty(
+      'expectedAddress'
     );
     await waitFor(() => expect(changed).toHaveBeenCalled());
   });

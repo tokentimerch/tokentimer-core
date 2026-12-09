@@ -83,8 +83,11 @@ async function listWindowsRenewal({ workspaceId, identityId, client = pool }) {
           fingerprintSha256:row.observed_fingerprint_sha256,presence:row.presence_state,renewalProfileId:row.conflict ? "conflict":null,
           automaticUpdate:row.automatic_update },agentOnline:owner.agent_status === "active" && classifyAgentLiveness(ownerAgentLiveness(owner)) === "live",
         observationFresh:Number.isFinite(captured) && captured<=Date.now() && Date.now()-captured<=86400000 });
+      const observedAddress = row.public_metadata?.boundAddress;
       return { targetId:row.id,managedCertificateId:row.managed_certificate_id,consumerId:row.consumer_id,
-        site:row.windows_site,port:row.windows_port,sniHost:row.windows_sni_host,automaticUpdate:row.automatic_update === true,
+        site:row.windows_site,port:row.windows_port,sniHost:row.windows_sni_host,
+        address: typeof observedAddress === "string" && observedAddress.length ? observedAddress : null,
+        automaticUpdate:row.automatic_update === true,
         ...state,lastResult:row.last_result,canEnable:!ambiguous && capable && storeProfile &&
           enabledCount < MAX_IIS_CONSUMERS && row.public_metadata?.observationOnly !== true && state.deployment === "observed_only" };
     });
