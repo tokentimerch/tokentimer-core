@@ -11,6 +11,7 @@ import {
   agentsFor,
   effectiveInfrastructure,
   pickGoalAgent,
+  windowsDestinationFor,
 } from './certopsMatrix.js';
 import JobActivity from './JobActivity.jsx';
 import { Callout, FactsList, StatusPanel, StatusTag } from './panels.jsx';
@@ -110,11 +111,13 @@ export default function IssueStep({ ctx }) {
   const { muted } = useDashboardTheme();
   const saved = certopsProgress(ctx);
   const certops = ctx.summary?.certops;
+  const destination = windowsDestinationFor(saved);
   const agent = pickGoalAgent(
     certops?.agents?.items,
     saved.objective,
     effectiveInfrastructure(saved.objective, saved.infrastructure),
-    saved.chosenAgentId
+    saved.chosenAgentId,
+    destination
   );
   const job = certops?.issueJob;
   const view = issueView(job);
@@ -128,6 +131,9 @@ export default function IssueStep({ ctx }) {
     saved,
   });
   const windows = saved.infrastructure === 'windows';
+  // The store-only order has no HTTPS listener: the certificate stays in the
+  // machine store, and nothing is bound or reloaded.
+  const storeOnly = windows && destination === 'store';
   const configPath = agentConfigPathFor(windows ? 'windows' : 'linux');
   const restartCommand = agentRestartCommandFor(windows ? 'windows' : 'linux');
   const names = (saved.names || '').split(/[\s,]+/).filter(Boolean);
@@ -185,13 +191,16 @@ export default function IssueStep({ ctx }) {
           iisPort: saved.iisPort || 443,
           iisAddress: saved.iisAddress || '',
           sniHost: saved.sniHost || '',
+          destination,
           assignedAgentId: agent.id,
           idempotencyKey: issueIdempotencyKey({
             names,
             zone: saved.zone,
-            certPath: windows
-              ? `iis:${saved.iisSite || 'Default Web Site'}:${saved.iisPort || 443}${saved.iisAddress?.trim() && !['*', '0.0.0.0'].includes(saved.iisAddress.trim()) ? `@${saved.iisAddress.trim()}` : ''}`
-              : saved.certPath,
+            certPath: storeOnly
+              ? `store:My:${names[0] || ''}`
+              : windows
+                ? `iis:${saved.iisSite || 'Default Web Site'}:${saved.iisPort || 443}${saved.iisAddress?.trim() && !['*', '0.0.0.0'].includes(saved.iisAddress.trim()) ? `@${saved.iisAddress.trim()}` : ''}`
+                : saved.certPath,
             caEndpoint,
             reloadService: saved.reloadService || '',
             attempt,
@@ -223,9 +232,11 @@ export default function IssueStep({ ctx }) {
       kind='verify'
       title='Request your first certificate'
       description={
-        windows
-          ? 'The agent places one test order with the Let’s Encrypt staging CA, stores the result in the machine certificate store and binds it to your HTTPS listener.'
-          : 'The agent places one test order with the Let’s Encrypt staging CA and writes the result to the path you chose.'
+        storeOnly
+          ? 'The agent places one test order with the Let’s Encrypt staging CA and installs the result in the Windows machine certificate store. No IIS site is needed.'
+          : windows
+            ? 'The agent places one test order with the Let’s Encrypt staging CA, stores the result in the machine certificate store and binds it to your HTTPS listener.'
+            : 'The agent places one test order with the Let’s Encrypt staging CA and writes the result to the path you chose.'
       }
       docs={[
         ...ctx.docs('certops.dns', 'DNS providers'),
@@ -285,16 +296,21 @@ export default function IssueStep({ ctx }) {
               value: names.join(', ') || 'No names saved yet',
             },
             { label: 'DNS provider', value: saved.dnsProvider },
-            windows
+            storeOnly
               ? {
-                  label: 'HTTPS binding',
-                  value: `${saved.iisSite || 'Default Web Site'}, port ${saved.iisPort || 443}`,
+                  label: 'Destination',
+                  value: 'Windows certificate store (LocalMachine\\My)',
                 }
-              : {
-                  label: 'Certificate file',
-                  value: saved.certPath,
-                  mono: true,
-                },
+              : windows
+                ? {
+                    label: 'HTTPS binding',
+                    value: `${saved.iisSite || 'Default Web Site'}, port ${saved.iisPort || 443}`,
+                  }
+                : {
+                    label: 'Certificate file',
+                    value: saved.certPath,
+                    mono: true,
+                  },
           ]}
         />
         {!gate.ok ? (
@@ -369,7 +385,15 @@ export default function IssueStep({ ctx }) {
             {job.errorCode ? ` (code: ${job.errorCode})` : ''}
           </StatusPanel>
         ) : null}
-        {view.failed && windows ? (
+        {view.failed && storeOnly ? (
+          <StatusPanel status='info' title='What to do next'>
+            Check the job log, then request again. The ACME client path must
+            exist on the host and the agent must be allowed to run it. The
+            issuing intermediate must be in LocalMachine\CA and the root in
+            LocalMachine\Root before the certificate can be installed.
+          </StatusPanel>
+        ) : null}
+        {view.failed && windows && !storeOnly ? (
           <StatusPanel status='info' title='What to do next'>
             Check the job log, then request again. The ACME client path and the
             HTTPS listener (usually an IIS site) must exist on the host, and the
@@ -399,10 +423,14 @@ export default function IssueStep({ ctx }) {
         ) : null}
         {view.done ? (
           <StatusPanel status='success' title='Certificate issued'>
-            {windows
-              ? `The certificate was issued and bound to the HTTPS binding ${saved.iisSite || 'Default Web Site'}.`
-              : `The certificate was issued and written to ${saved.certPath}, with its key in ${keyPathFor(saved.certPath)}.`}{' '}
-            Installing it into a web server and renewal are separate steps.
+            {storeOnly
+              ? 'The certificate and its key were installed in LocalMachine\\My. Automatic renewal is off; turn it on explicitly when you are ready.'
+              : windows
+                ? `The certificate was issued and bound to the HTTPS binding ${saved.iisSite || 'Default Web Site'}.`
+                : `The certificate was issued and written to ${saved.certPath}, with its key in ${keyPathFor(saved.certPath)}.`}{' '}
+            {storeOnly
+              ? ''
+              : 'Installing it into a web server and renewal are separate steps.'}
           </StatusPanel>
         ) : null}
         {job?.id ? (
@@ -414,11 +442,13 @@ export default function IssueStep({ ctx }) {
         ) : null}
         <Callout kind='next' testId='issue-next'>
           <Text fontSize='sm' data-testid='reload-note'>
-            {windows
-              ? `The agent stores the certificate in the ${saved.iisStore || 'My'} machine store and binds it to the HTTPS binding ${saved.iisSite || 'Default Web Site'} (usually an IIS site) on port ${saved.iisPort || 443}, replacing the certificate currently bound there.`
-              : saved.reloadService
-                ? `After writing the certificate, the agent checks that ${reloadLabel} is running and then reloads it with systemctl. The unit's own reload tests the configuration as root, so a broken configuration is not loaded.`
-                : 'The certificate is written to the path above. Nothing is reloaded; you can choose a web server to reload in the configuration step.'}
+            {storeOnly
+              ? 'The agent stores the certificate and its key in the machine certificate store (LocalMachine\\My) and does not bind or reload anything.'
+              : windows
+                ? `The agent stores the certificate in the ${saved.iisStore || 'My'} machine store and binds it to the HTTPS binding ${saved.iisSite || 'Default Web Site'} (usually an IIS site) on port ${saved.iisPort || 443}, replacing the certificate currently bound there.`
+                : saved.reloadService
+                  ? `After writing the certificate, the agent checks that ${reloadLabel} is running and then reloads it with systemctl. The unit's own reload tests the configuration as root, so a broken configuration is not loaded.`
+                  : 'The certificate is written to the path above. Nothing is reloaded; you can choose a web server to reload in the configuration step.'}
           </Text>
           <Text fontSize='xs' color={muted} mt={2}>
             CA: {caEndpoint}. Staging certificates are not trusted by browsers;

@@ -170,7 +170,7 @@ export const GOALS = {
     doneUnverified: true,
     label: 'Issue certificates from my Microsoft CA (AD CS)',
     description:
-      'A domain-joined Windows agent enrolls certificates for an HTTPS listener (IIS) from your private CA.',
+      'A domain-joined Windows agent enrolls certificates from your private CA into the Windows certificate store, or for an HTTPS listener (IIS).',
     needs:
       'a domain-joined Windows Server (not a domain controller), Enroll rights on the certificate template and a network route to your CA.',
     time: 'Needs a server, about 20 min',

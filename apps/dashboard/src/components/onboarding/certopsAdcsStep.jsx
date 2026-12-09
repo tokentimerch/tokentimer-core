@@ -6,13 +6,21 @@ import { DashboardActionButton } from '../DashboardPrimitives';
 import { useDashboardTheme } from '../../hooks/useDashboardTheme';
 import StepFrame from './StepFrame.jsx';
 import PrimaryButton from './PrimaryButton.jsx';
-import { certopsProgress, saveCertops } from './certopsSetupSteps.jsx';
+import {
+  WindowsDestinationChoice,
+  certopsProgress,
+  saveCertops,
+} from './certopsSetupSteps.jsx';
 import { WAIT_POLL_MS, useSummaryPolling } from './useSummaryPolling.js';
 import { chooseIssuer } from './certopsScope.js';
 import { CopyBlock } from './blocks.jsx';
 import { agentConfigPathFor, agentRestartCommandFor } from './certopsConfig.js';
 import ExistingIssuerPick, { reusableIssuers } from './ExistingIssuerPick.jsx';
-import { agentOnPlatform, pickSetupAgent } from './certopsMatrix.js';
+import {
+  agentOnPlatform,
+  pickSetupAgent,
+  windowsDestinationFor,
+} from './certopsMatrix.js';
 import {
   ADCS_REAL_ENROLLMENT_BLOCK,
   adcsFailureAdvice,
@@ -268,7 +276,16 @@ export default function AdcsStep({ ctx }) {
   const blocker = adcsBlocker(ctx.capabilities);
   // The agent from the earlier steps: the one that serves AD CS, or the
   // Windows agent whose gap the first row explains.
-  const chosen = pickSetupAgent(agents, 'adcs', 'windows', saved.chosenAgentId);
+  // Explicit per session: an older session without the choice keeps IIS.
+  const destination = windowsDestinationFor(saved);
+  const storeOnly = destination === 'store';
+  const chosen = pickSetupAgent(
+    agents,
+    'adcs',
+    'windows',
+    saved.chosenAgentId,
+    destination
+  );
   const agentName = chosen?.name || chosen?.hostname || '';
   const dialogAgents = agents.map(a => ({
     ...a,
@@ -368,6 +385,19 @@ export default function AdcsStep({ ctx }) {
     Boolean(chosenIssuerId) && saved.chosenIssuerConfirmed === chosenIssuerId;
   const scopedIds = new Set((adcs?.issuers || []).map(i => i.id));
   const storeIssuance = scopeStoreIssuance(adcs, saved);
+  const storeAgentLive = agents.some(
+    a =>
+      a.livenessState === 'live' &&
+      (a.declaredCapabilities || []).includes('windows-store-only-adcs-v1')
+  );
+  const chooseDestination = async value => {
+    setChoiceError('');
+    try {
+      await saveCertops(ctx, { windowsDestination: value });
+    } catch (e) {
+      setChoiceError(e.message || 'Could not save your choice.');
+    }
+  };
   const certificatesPath = `/certops/certificates${ctx.workspaceId ? `?workspace=${encodeURIComponent(ctx.workspaceId)}` : ''}`;
 
   const issuerDisabled = blocker
@@ -416,10 +446,10 @@ export default function AdcsStep({ ctx }) {
     >
       <VStack align='stretch' spacing={3}>
         <StatusPanel status='info' title='What this guide can see'>
-          Prepare the issuer below. For IIS, attach a renewal profile to the
-          existing site certificate. A qualified agent can instead request a
-          certificate for the Windows store. Follow the job to confirm the
-          result; installation does not activate a service.
+          Prepare the issuer below. Then choose where the certificate goes: the
+          Windows certificate store only, or the store with IIS consumers. The
+          store-only path needs no IIS site. Follow the job to confirm the
+          result; installation does not activate a service or turn on renewal.
         </StatusPanel>
         {overdueMessage ? (
           <WorkerWarning testId='adcs-overdue-warning'>
@@ -480,11 +510,24 @@ export default function AdcsStep({ ctx }) {
             onChanged={ctx.refresh}
           />
         </Row>
+        <WindowsDestinationChoice
+          testId='adcs-destination'
+          value={destination}
+          onChange={chooseDestination}
+        />
         <Row
           n={3}
-          done={status.profile}
-          label='AD CS renewal profile created'
-          hint='For IIS, choose the confirmed issuer, site binding and certificate name. A qualified agent can instead request a Windows-store certificate.'
+          done={storeOnly ? storeIssuance?.installed === true : status.profile}
+          label={
+            storeOnly
+              ? 'Certificate installed in the Windows certificate store'
+              : 'AD CS renewal profile created'
+          }
+          hint={
+            storeOnly
+              ? 'Request the certificate from the issuer above. No renewal profile, IIS site or binding is needed, and renewal stays off until you turn it on.'
+              : 'For IIS, choose the confirmed issuer, site binding and certificate name.'
+          }
         >
           {storeIssuance?.requested ? (
             <StatusPanel
@@ -505,27 +548,32 @@ export default function AdcsStep({ ctx }) {
               </PageLink>
             </StatusPanel>
           ) : null}
-          {storeIssueAttempt ||
-          agents.some(
-            a =>
-              a.livenessState === 'live' &&
-              (a.declaredCapabilities || []).includes(
-                'windows-store-only-adcs-v1'
-              )
-          ) ? (
-            <PrimaryButton
-              onClick={() => setStoreIssueOpen(true)}
-              isDisabled={
-                !storeIssueAttempt &&
-                (!status.issuer || Boolean(profileDisabled))
-              }
-            >
-              {storeIssueAttempt
-                ? 'Resume Windows store request'
-                : 'Issue into Windows store'}
-            </PrimaryButton>
+          {storeOnly && !storeAgentLive && !storeIssueAttempt ? (
+            <Text fontSize='xs' color={muted} data-testid='adcs-store-agent'>
+              Waiting for a live Windows agent that declares
+              windows-store-only-adcs-v1. Store-only needs that capability.
+            </Text>
           ) : null}
-          {status.profile ? null : (
+          {storeOnly || storeIssueAttempt ? (
+            storeOnly && storeAgentLive ? (
+              <PrimaryButton
+                onClick={() => setStoreIssueOpen(true)}
+                isDisabled={
+                  !storeIssueAttempt &&
+                  (!status.issuer || Boolean(profileDisabled))
+                }
+              >
+                {storeIssueAttempt
+                  ? 'Resume Windows store request'
+                  : 'Issue into Windows store'}
+              </PrimaryButton>
+            ) : storeIssueAttempt ? (
+              <PrimaryButton onClick={() => setStoreIssueOpen(true)}>
+                Resume Windows store request
+              </PrimaryButton>
+            ) : null
+          ) : null}
+          {storeOnly || status.profile ? null : (
             <HStack justify='flex-end' flexWrap='wrap'>
               {!status.issuer || profileDisabled ? (
                 <Text
@@ -546,7 +594,7 @@ export default function AdcsStep({ ctx }) {
             </HStack>
           )}
         </Row>
-        {status.profile && status.attached !== null ? (
+        {!storeOnly && status.profile && status.attached !== null ? (
           <Row
             n={4}
             done={status.attached}

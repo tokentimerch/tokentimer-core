@@ -653,6 +653,42 @@ function stripUndefined(value) {
 }
 
 /**
+ * Windows store-only issuance: the native store target and nothing for IIS.
+ * The server's ACME store admission (acmeStoreIssuance.js) accepts these
+ * fields only. commandRef names the declared ACME client profile (the server
+ * requires it), and no binding, site or consumer is sent.
+ */
+function buildWindowsStoreIssueJob({
+  names,
+  zone,
+  dnsProvider,
+  caEndpoint,
+  acmeProfile,
+  assignedAgentId,
+  idempotencyKey,
+}) {
+  const list = (names || []).map(n => String(n).trim()).filter(Boolean);
+  return {
+    operation: 'issue',
+    payload: {
+      target: {
+        type: 'windows-cert-store',
+        reference: list[0],
+        store: 'My',
+      },
+      sans: list,
+      commandRef: acmeProfile,
+      acmeKind: 'acme.sh',
+      caEndpoint,
+      dnsZone: zone,
+      dnsProvider,
+    },
+    idempotencyKey,
+    ...(assignedAgentId ? { assignedAgentId } : {}),
+  };
+}
+
+/**
  * Windows IIS issuance: the certificate goes to a machine store and an IIS
  * binding, never a file path. Shape follows the server's windows-iis target
  * contract. Not yet verified on a real Windows host.
@@ -721,9 +757,21 @@ export function buildIssueJob({
   iisAddress = '',
   sniHost = '',
   acmeProfile = WINDOWS_ACME_PROFILE,
+  destination = 'iis',
   assignedAgentId,
   idempotencyKey,
 }) {
+  if (os === 'windows' && destination === 'store') {
+    return buildWindowsStoreIssueJob({
+      names,
+      zone,
+      dnsProvider,
+      caEndpoint,
+      acmeProfile,
+      assignedAgentId,
+      idempotencyKey,
+    });
+  }
   if (os === 'windows') {
     return buildWindowsIssueJob({
       names,

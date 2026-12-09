@@ -204,6 +204,7 @@ describe('Windows issuance and AD CS step copy', () => {
         'certops_adcs',
         windows({
           objective: 'adcs',
+          windowsDestination: 'store',
           storeIssueJobId: 'job',
           chosenAgentId: 'agent',
           chosenIssuerId: 'issuer',

@@ -27,6 +27,7 @@ import {
   pickSetupAgent,
   platformLabel,
   setupAgentReady,
+  windowsDestinationFor,
 } from './certopsMatrix.js';
 import {
   registrationNotesFor,
@@ -186,10 +187,17 @@ export function AgentStep({ ctx }) {
   // Without a chosen agent the guide provisions a new one, so only agents
   // enrolled during this session count. With one, only that agent does.
   const chosenId = saved.chosenAgentId;
-  const target = pickSetupAgent(items, saved.objective, infra, chosenId);
+  const destination = windowsDestinationFor(saved);
+  const target = pickSetupAgent(
+    items,
+    saved.objective,
+    infra,
+    chosenId,
+    destination
+  );
   const chosen = chosenId ? items.find(a => a.id === chosenId) : null;
   const chosenMismatch = chosenId
-    ? agentMismatch(chosen, saved.objective, infra)
+    ? agentMismatch(chosen, saved.objective, infra, destination)
     : null;
 
   // Only Linux issuing needs installer options (the Vault issuer publishes to
@@ -283,7 +291,13 @@ export function AgentStep({ ctx }) {
 
   const poll = useCallback(() => ctx.refresh().catch(() => {}), [ctx]);
   // Same rule as the planner: keep watching until a usable agent exists.
-  const usableAgent = setupAgentReady(agents, saved.objective, infra, chosenId);
+  const usableAgent = setupAgentReady(
+    agents,
+    saved.objective,
+    infra,
+    chosenId,
+    destination
+  );
   const clusterReported = (agentsSummaryControllers(ctx) || []).some(
     c => !clusterId || c.clusterId === clusterId
   );
@@ -518,7 +532,12 @@ export function AgentStep({ ctx }) {
     commandError = e.message;
   }
   const gap = target
-    ? capabilityGap(saved.objective, infra, target.declaredCapabilities)
+    ? capabilityGap(
+        saved.objective,
+        infra,
+        target.declaredCapabilities,
+        destination
+      )
     : [];
   const verdict = target ? describeAgent(target, gap) : null;
   // Automation needs the certbot profile, which is only reported at

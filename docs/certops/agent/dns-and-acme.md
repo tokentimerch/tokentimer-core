@@ -27,6 +27,20 @@ accepts a leaf-plus-intermediate PEM only when that intermediate is already
 in `LocalMachine\CA`. The same PEM fails with `CERT_E_CHAINING`
 (`0x800b010a`) when the intermediate is present only in the PEM.
 
+### Windows ACME store-only issuance
+
+On a Windows agent that declares `windows-store-only-acme-v1` and
+`evidence-claim-binding-v1` (Node.js 22 or 24, agent package 0.21.0 or later),
+choose **Windows Certificate Store only** in the guided setup, or send an issue
+job whose target is `{"type":"windows-cert-store","reference":"<dns name>","store":"My"}`.
+The certificate and its protected key are installed in `LocalMachine\My`. No
+IIS site, HTTPS binding or web server reload is needed, and automatic renewal
+stays off until you enable it explicitly. The payload carries `target`, `sans`,
+`caEndpoint`, `commandRef` (the ACME client profile the agent declares),
+`acmeKind`, `dnsZone` and `dnsProvider`. The **Windows Store with explicitly
+consented IIS consumers** choice keeps the IIS HTTPS binding path and needs the
+IIS capabilities as well.
+
 <a id="dns-01-providers"></a>
 
 ### DNS-01 providers

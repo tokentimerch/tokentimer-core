@@ -53,6 +53,8 @@ import {
 } from './editionModules.js';
 import { clearGoal, skipStep } from './sessionTransitions.js';
 import { scopeCertops } from './certopsScope.js';
+import { scopeAdcs, scopeStoreIssuance } from './adcsModel.js';
+import { windowsDestinationFor } from './certopsMatrix.js';
 import { scopeDistribution } from './distributionModel.js';
 import { resolveNavigation } from './stepNavigation.js';
 import {
@@ -492,8 +494,20 @@ export function DoneCard({ ctx, guidedImportSteps = GUIDED_IMPORT_STEPS }) {
     )?.items?.some(
       item => item.id === distributionId && item.completed === true
     );
+  // A store-only certificate that the store check verified is not hedged.
+  const storeInstalled =
+    goal?.certopsObjective === 'adcs' &&
+    windowsDestinationFor(saved) === 'store' &&
+    Boolean(saved.storeIssueJobId) &&
+    scopeStoreIssuance(
+      scopeAdcs(ctx.summary?.certops?.adcs, saved.chosenIssuerId),
+      saved
+    )?.installed === true;
   const unverified =
-    goal?.doneUnverified === true && !vaultVerified && !vaultFilesInstalled;
+    goal?.doneUnverified === true &&
+    !vaultVerified &&
+    !vaultFilesInstalled &&
+    !storeInstalled;
   const restart = async () => {
     await ctx.controller.update(session => ({
       intent: { ...session.intent, goal: '' },
@@ -511,6 +525,12 @@ export function DoneCard({ ctx, guidedImportSteps = GUIDED_IMPORT_STEPS }) {
           'Your certificate was published to your material store and its distribution has current verification evidence. Review each consumer in the certificate details, and verify the live service independently.') ||
         (vaultFilesInstalled &&
           'Your certificate was published to your material store and its files were installed on the selected consumers. File-only delivery confirms installation. Use a service rollout to verify live TLS.') ||
+        (storeInstalled &&
+          'Your certificate and its key are installed in the Windows certificate store. IIS was not used. Automatic renewal is off; turn it on explicitly when you are ready.') ||
+        (windows &&
+          goal?.certopsObjective === 'automate' &&
+          windowsDestinationFor(saved) === 'store' &&
+          'Your agent requested a staging certificate and installed it in the Windows certificate store. IIS was not used. Automatic renewal is off; turn it on explicitly when you are ready.') ||
         (windows && goal?.doneTextWindows) ||
         (modalImport && goal.doneTextModal) ||
         goal?.doneText ||

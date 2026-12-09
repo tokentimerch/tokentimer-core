@@ -106,6 +106,7 @@ export function evaluateVerification({
   agentId,
   issuerId,
   storeIssueJobId,
+  windowsDestination,
   distributionId,
 }) {
   const checks = [];
@@ -287,9 +288,10 @@ export function evaluateVerification({
       );
       if (goal === 'certops_adcs') {
         const adcs = scopeAdcs(certops.adcs, issuerId);
+        // Store-only needs no renewal profile; the IIS path does.
         const ready =
           (adcs?.issuers || []).some(i => i.confirmed && i.safe) &&
-          (adcs?.profiles || 0) > 0;
+          (windowsDestination === 'store' || (adcs?.profiles || 0) > 0);
         // The IIS installation count represents the whole workspace.
         const storeIssue = scopeStoreIssuance(adcs, {
           storeIssueJobId,
