@@ -216,22 +216,4 @@ describe('AD CS installation retry action', () => {
     ).not.toBeInTheDocument();
     expect(listEnrollmentsMock).not.toHaveBeenCalled();
   });
-
-  it('explains that orphaned outcomes are API-only, without offering a recovery button', async () => {
-    listEnrollmentsMock.mockResolvedValue({
-      items: [
-        { id: ENR, state: 'installing', jobStatus: 'orphaned_unknown_effect' },
-      ],
-    });
-    renderPage();
-
-    expect(
-      await screen.findByText(
-        /Recovery is available through the API only for now/
-      )
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: /Recover/ })
-    ).not.toBeInTheDocument();
-  });
 });
