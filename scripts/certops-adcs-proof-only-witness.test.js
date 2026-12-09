@@ -5,6 +5,7 @@ const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
 const test = require("node:test");
 const { bindProofOnlyWitness, sealProofOnlyReceipt } = require("../infra/certops-adcs/store-proof-only-witness.cjs");
+const { proofOnlyForbiddenEffectsAbsent } = require("../infra/certops-adcs/store-proof-only-replay-ranges.cjs");
 const { readSignedReview } = require("../infra/certops-adcs/store-native-proof-review.cjs");
 const { openProofOnlyStagingFence, openProofOnlyStagingFenceSource, proofOnlyFenceSha256 } =
   require("../infra/certops-adcs/store-proof-only-admission-fence.cjs");
@@ -316,8 +317,12 @@ for (const [mode, code] of [
     const expected = mode === "range-missing" ? [] : ["ca", "cng", "etw", "security"];
     if (!expected.length) assert.equal(partial.hostAdmission, null);
     else {
-      assert.equal(partial.hostAdmission.requests["ca-retrieve"], Number(mode === "range-guarded"));
+      // Challenge prefixes (including range-guarded 05/ca-retrieve) never become named counts.
+      assert.equal(partial.hostAdmission.kind, "unobserved-operation-window");
+      assert.equal(partial.hostAdmission.requests["ca-retrieve"], null);
+      assert.deepEqual(partial.hostAdmission.effects.caRetrievals, { disposition: "unknown", count: null });
       assert.equal(partial.hostAdmission.operationCoverage, "incomplete");
+      assert.equal(proofOnlyForbiddenEffectsAbsent(partial.hostAdmission), false);
     }
     const retainedArmed = JSON.parse(f.records.get(armed.httpSysBindings.receiptId).toString("utf8"));
     const retainedComplete = JSON.parse(f.records.get(partial.httpSysBindings.complete.receiptId).toString("utf8"));

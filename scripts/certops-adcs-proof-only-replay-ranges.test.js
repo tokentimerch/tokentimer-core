@@ -283,7 +283,7 @@ test("rejects a signed but discontinuous native cursor", async () => {
   await outcome;
 });
 
-test("summarizes common source-signed challenges, never native effect counts", async () => {
+test("treats unsigned aligned challenges as unobserved coverage, never as named operations or zero effects", async () => {
   const { ranges, heartbeat, arm, signal } = setup();
   const request = await arm();
   await heartbeat(2, 5);
@@ -295,18 +295,35 @@ test("summarizes common source-signed challenges, never native effect counts", a
   await heartbeat(6);
   const measured = await closing;
   const summary = summarizeProofOnlyHostRequests(measured);
-  assert.deepEqual(summary, { kind: "source-cut-challenge-operations", requests: {
-    health: 2, claim: 0, native: 1, "cng-create": 0, "ca-submit": 0, "ca-retrieve": 1,
-    "store-accept": 1, "store-cleanup": 1, "store-receipt": 0,
-  }, operationCoverage: "incomplete" });
+  assert.deepEqual(summary, {
+    kind: "unobserved-operation-window",
+    requests: {
+      health: null, claim: null, native: null, "cng-create": null, "ca-submit": null, "ca-retrieve": null,
+      "store-accept": null, "store-cleanup": null, "store-receipt": null,
+    },
+    unknownOperations: 6,
+    operationCoverage: "incomplete",
+    effects: {
+      caRetrievals: { disposition: "unknown", count: null },
+      keyCreations: { disposition: "unknown", count: null },
+      certificateAccepts: { disposition: "unknown", count: null },
+      storeMutations: { disposition: "unknown", count: null },
+      bindingMutations: { disposition: "unknown", count: null },
+    },
+  });
   assert.equal(proofOnlyCoverageCode(measured, summary), "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE");
+  assert.equal(proofOnlyForbiddenEffectsAbsent(summary), false);
 
   const disagree = structuredClone(measured);
   disagree.cng.checkpoints[1].challenge = hex(1);
   assert.throws(() => summarizeProofOnlyHostRequests(disagree), /different host challenges/);
-  const unsupported = structuredClone(measured);
-  for (const source of sources) unsupported[source].checkpoints[1].challenge = "09" + "0".repeat(62);
-  assert.throws(() => summarizeProofOnlyHostRequests(unsupported), /Unsupported proof-only Windows host operation/);
+  // Challenge prefixes are opaque host nonces after alignment; they do not name operations.
+  const opaque = structuredClone(measured);
+  for (const source of sources) opaque[source].checkpoints[1].challenge = "09" + "0".repeat(62);
+  const opaqueSummary = summarizeProofOnlyHostRequests(opaque);
+  assert.equal(opaqueSummary.kind, "unobserved-operation-window");
+  assert.equal(opaqueSummary.requests["ca-retrieve"], null);
+  assert.deepEqual(opaqueSummary.effects.caRetrievals, { disposition: "unknown", count: null });
   const gap = structuredClone(measured);
   for (const source of sources) gap[source].checkpoints.splice(1, 1);
   assert.throws(() => summarizeProofOnlyHostRequests(gap));
@@ -405,6 +422,9 @@ test("authenticates coverage only when every source signs each operation into th
   const uoSummary = summarizeProofOnlyHostRequests(unknownOp.measured, uoOptions);
   assert.equal(uoSummary.operationCoverage, "incomplete");
   assert.equal(uoSummary.unknownOperations, 1);
+  assert.ok(uoSummary.requests.native >= 1);
+  assert.equal(uoSummary.requests["ca-retrieve"], null);
+  assert.equal(uoSummary.requests["cng-create"], null);
   assert.equal(proofOnlyCoverageCode(unknownOp.measured, uoSummary, uoOptions), PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE);
   assert.equal(proofOnlyForbiddenEffectsAbsent(uoSummary), false);
 
@@ -425,9 +445,12 @@ test("authenticates coverage only when every source signs each operation into th
   unsigned.cng.coverage = { ...unsigned.cng.coverage, keyCreations: 0 };
   const prefixSummary = summarizeProofOnlyHostRequests(unsigned);
   assert.equal(prefixSummary.operationCoverage, "incomplete");
-  assert.equal(prefixSummary.kind, "source-cut-challenge-operations");
-  assert.equal(prefixSummary.requests["ca-retrieve"], 1);
+  assert.equal(prefixSummary.kind, "unobserved-operation-window");
+  assert.equal(prefixSummary.unknownOperations, measured.ca.checkpoints.length);
+  assert.equal(prefixSummary.requests["ca-retrieve"], null);
+  assert.deepEqual(prefixSummary.effects.caRetrievals, { disposition: "unknown", count: null });
   assert.equal(proofOnlyCoverageCode(unsigned, prefixSummary), "CERTOPS_PROOF_ONLY_OPERATION_CAPTURE_INCOMPLETE");
+  assert.equal(proofOnlyForbiddenEffectsAbsent(prefixSummary), false);
   const shifted = { ...options, replay: { ...request.replay, completedAt: new Date(Date.parse(request.replay.completedAt) + 1000).toISOString() } };
   assert.throws(() => proofOnlyCoverageCode(measured, summary, shifted), /not authenticated to the replay window/);
   const forged = structuredClone(measured);
