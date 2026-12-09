@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedAt": "2026-12-02",
+  "reviewedAt": "2026-12-09",
   "repository": "tokentimerch/tokentimer-core",
   "outcomes": [
     {
@@ -50,7 +50,8 @@
       "horizon": "pre-v1",
       "inRoadmap": true,
       "implementationPrs": [
-        788
+        788,
+        906
       ]
     },
     {
