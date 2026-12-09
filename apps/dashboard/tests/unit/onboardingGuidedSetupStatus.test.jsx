@@ -13,6 +13,8 @@ import {
   CANDIDATE_REPORT_LABEL,
   CANDIDATE_REPORT_URL,
   GUIDED_SETUP_STATUS,
+  WINDOWS_STORE_EVIDENCE,
+  pickMarked,
   entry,
   isCandidatePick,
   pickKey,
@@ -203,57 +205,111 @@ describe('goal picker badges', () => {
 });
 
 describe('shipped register', () => {
-  it('has every key verified and lists what was not covered as plain text', () => {
+  it('labels only the Windows Store picks, and lists what was not covered', () => {
+    const unverified = Object.entries(GUIDED_SETUP_STATUS)
+      .filter(([, item]) => !item.verified)
+      .map(([key]) => key)
+      .sort();
+    expect(unverified).toEqual([
+      'certops_adcs',
+      'certops_adcs:windows:store',
+      'certops_automate',
+      'certops_automate:windows:store',
+    ]);
     for (const [key, item] of Object.entries(GUIDED_SETUP_STATUS)) {
-      expect(item.verified, key).toBe(true);
       // A fully covered pick may list nothing.
       expect(Array.isArray(item.untested), key).toBe(true);
       for (const line of item.untested) expect(line.trim(), key).not.toBe('');
-      expect(item.hint, key).toBe('');
-      expect(isCandidatePick(key), key).toBe(false);
+      if (item.verified) {
+        expect(item.hint, key).toBe('');
+        expect(isCandidatePick(key), key).toBe(false);
+      } else {
+        expect(item.untested.length, key).toBeGreaterThan(0);
+        expect(item.hint, key).toMatch(/Windows Server 2022 AMD64 only/);
+        expect(isCandidatePick(key), key).toBe(true);
+      }
     }
+  });
+
+  it('keeps the three kinds of Windows Store evidence apart', () => {
+    expect(WINDOWS_STORE_EVIDENCE.guidedPath).toMatch(
+      /end to end before 0\.21\.0/
+    );
+    const native = WINDOWS_STORE_EVIDENCE.native.join(' ');
+    expect(native).toMatch(/Windows Server 2022 AMD64/);
+    expect(native).toMatch(
+      /Windows Server 2019, Windows Server 2025, ARM64 and Linux Store runs are unexecuted/
+    );
+    expect(native).toMatch(
+      /ACME Store installation was executed on the qualification-profile package/
+    );
+    const adcs =
+      GUIDED_SETUP_STATUS['certops_adcs:windows:store'].untested.join(' ');
+    expect(adcs).toMatch(/not run end to end/);
+    expect(GUIDED_SETUP_STATUS['certops_adcs'].untested.join(' ')).toMatch(
+      /unit and component tests only/
+    );
+    expect(GUIDED_SETUP_STATUS['certops_adcs'].untested.join(' ')).toMatch(
+      /pending on a separate branch/
+    );
   });
 
   it('keeps a goal row consistent with its cards', () => {
     for (const [id, goal] of Object.entries(GOALS)) {
       if (!goal.certopsObjective) continue;
       const cards = infrastructuresFor(goal.certopsObjective).map(infra =>
-        isCandidatePick(pickKey(id, infra.id))
+        pickMarked(id, infra.id)
       );
       expect(isCandidatePick(id), id).toBe(cards.some(Boolean));
-      // A row lists what each of its cards left untested.
+      // A row lists what each of its cards and Store path left untested.
       for (const infra of infrastructuresFor(goal.certopsObjective)) {
-        for (const line of GUIDED_SETUP_STATUS[pickKey(id, infra.id)]
-          .untested) {
-          expect(GUIDED_SETUP_STATUS[id].untested, `${id} ${line}`).toContain(
-            line
-          );
+        const keys = [
+          pickKey(id, infra.id),
+          pickKey(id, infra.id, 'store'),
+        ].filter(k => GUIDED_SETUP_STATUS[k]);
+        for (const key of keys) {
+          for (const line of GUIDED_SETUP_STATUS[key].untested) {
+            expect(
+              GUIDED_SETUP_STATUS[id].untested,
+              `${key} ${line}`
+            ).toContain(line);
+          }
         }
       }
     }
   });
 
-  it('shows a clean picker: no badge and no note', () => {
+  it('badges exactly the goal rows that carry an unverified pick', () => {
     wrap(<GoalStep ctx={makeCtx()} />);
     expect(screen.getAllByRole('radio')).toHaveLength(
       Object.keys(GOALS).length
     );
-    expect(screen.queryByText(CANDIDATE_BADGE)).toBeNull();
-    expect(screen.queryByText(CANDIDATE_NOTE)).toBeNull();
+    const marked = Object.keys(GOALS).filter(id => isCandidatePick(id));
+    expect(marked.sort()).toEqual(['certops_adcs', 'certops_automate']);
+    expect(screen.queryAllByText(CANDIDATE_BADGE)).toHaveLength(marked.length);
+    expect(screen.getAllByText(CANDIDATE_NOTE)).toHaveLength(1);
     expect(document.body.textContent).not.toMatch(
-      /Not fully tested|not been verified|qualified in 0\.18\.0|Candidate/
+      /qualified in 0\.18\.0|Candidate/
     );
   });
 
-  it('shows no badge on any infrastructure card of any CertOps goal', () => {
+  it('badges only the Windows card of the two Store-capable goals', () => {
     for (const [id, goal] of Object.entries(GOALS)) {
       if (!goal.certopsObjective) continue;
       const view = wrap(<ObjectiveStep ctx={makeCtx(id)} />);
       expect(screen.getAllByRole('radio').length, id).toBeGreaterThan(0);
-      expect(screen.queryByText(CANDIDATE_BADGE), id).toBeNull();
-      expect(screen.queryByText(CANDIDATE_NOTE), id).toBeNull();
+      const expectMarked = ['certops_adcs', 'certops_automate'].includes(id);
+      if (expectMarked) {
+        expect(
+          screen.queryAllByText(CANDIDATE_BADGE).length,
+          id
+        ).toBeGreaterThan(0);
+      } else {
+        expect(screen.queryByText(CANDIDATE_BADGE), id).toBeNull();
+        expect(screen.queryByText(CANDIDATE_NOTE), id).toBeNull();
+      }
       expect(document.body.textContent, id).not.toMatch(
-        /not been verified|qualified in 0\.18\.0/
+        /qualified in 0\.18\.0/
       );
       view.unmount();
     }
@@ -361,9 +417,16 @@ describe('Not fully tested wording', () => {
     withRegister([], () => {
       expect(untestedPlatformsNote('certops_automate', cards)).toBe('');
     });
-    withRegister(['certops_automate:linux', 'certops_automate:windows'], () => {
-      expect(untestedPlatformsNote('certops_automate', cards)).toBe('');
-    });
+    withRegister(
+      [
+        'certops_automate:linux',
+        'certops_automate:windows',
+        'certops_automate:windows:store',
+      ],
+      () => {
+        expect(untestedPlatformsNote('certops_automate', cards)).toBe('');
+      }
+    );
   });
 });
 
@@ -471,5 +534,33 @@ describe('register wording', () => {
       'The exact 3-minute moment of the notice that no agent took the request'
     );
     expect(all.join(' ')).not.toMatch(/\bPR\b|#\d+/);
+  });
+});
+
+describe('destination-aware Windows keys', () => {
+  it('keys the Store-only path apart from the IIS path, which keeps its evidence', () => {
+    expect(pickKey('certops_automate', 'windows', 'store')).toBe(
+      'certops_automate:windows:store'
+    );
+    expect(pickKey('certops_automate', 'windows', 'iis')).toBe(
+      'certops_automate:windows'
+    );
+    expect(pickKey('certops_automate', 'windows')).toBe(
+      'certops_automate:windows'
+    );
+    expect(isCandidatePick('certops_automate:windows:store')).toBe(true);
+    expect(isCandidatePick('certops_adcs:windows:store')).toBe(true);
+    expect(GUIDED_SETUP_STATUS['certops_automate:windows:store'].verified).toBe(
+      false
+    );
+    expect(GUIDED_SETUP_STATUS['certops_automate:windows'].verified).toBe(true);
+    expect(GUIDED_SETUP_STATUS['certops_adcs:windows'].verified).toBe(true);
+  });
+
+  it('marks a Windows card while its Store-only path is untested', () => {
+    expect(pickMarked('certops_automate', 'windows')).toBe(true);
+    expect(pickMarked('certops_adcs', 'windows')).toBe(true);
+    // A goal without a Store-only path keeps its verified card.
+    expect(pickMarked('certops_observe', 'windows')).toBe(false);
   });
 });

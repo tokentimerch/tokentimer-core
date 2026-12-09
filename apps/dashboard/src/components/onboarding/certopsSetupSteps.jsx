@@ -28,7 +28,7 @@ import {
   mergeCertops,
   scopeCertops,
 } from './certopsScope.js';
-import { isCandidatePick, pickHint, pickKey } from './guidedSetupStatus.js';
+import { pickHint, pickKey, pickMarked } from './guidedSetupStatus.js';
 import {
   CANDIDATE_NOTE_ID,
   CandidateBadge,
@@ -205,8 +205,10 @@ export function ObjectiveStep({ ctx }) {
               'systemd, Node.js 22 or 24; web server only for service activation',
           }
         : {}),
-      candidate: isCandidatePick(key),
-      hint: pickHint(key),
+      candidate: pickMarked(ctx.session.intent?.goal, o.id),
+      hint:
+        pickHint(key) ||
+        pickHint(pickKey(ctx.session.intent?.goal, o.id, 'store')),
     };
   });
   const saved = certopsProgress(ctx);
