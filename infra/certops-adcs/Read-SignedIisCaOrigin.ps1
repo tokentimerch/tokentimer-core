@@ -58,14 +58,27 @@ function Assert-SignedIisOriginalCaVm([System.Collections.IDictionary]$Expected,
   }
 }
 
+function ConvertTo-SignedIisCaThumbprint([object]$Value) {
+  # AD CS may store one REG_MULTI_SZ generation as contiguous hex or as spaced pairs.
+  $entries = @($Value)
+  if ($entries.Count -eq 20 -and (@($entries | Where-Object { [string]$_ -cnotmatch '^[a-fA-F0-9]{2}$' }).Count -eq 0)) {
+    return (-join $entries).ToUpperInvariant()
+  }
+  if ($entries.Count -ne 1) { throw 'Expected one original IIS root CA certificate generation' }
+  if ($entries[0] -is [byte[]] -and $entries[0].Length -eq 20) {
+    return ([BitConverter]::ToString($entries[0]) -replace '-','').ToUpperInvariant()
+  }
+  $thumb = ([string]$entries[0] -replace '[^a-fA-F0-9]','').ToUpperInvariant()
+  if ($thumb -cnotmatch '^[A-F0-9]{40}$') { throw 'Expected one original IIS root CA certificate generation' }
+  $thumb
+}
+
 function Read-SignedIisActiveCaThumbprint {
   if ([string](Get-Service -Name 'CertSvc').Status -cne 'Running') { throw 'Original IIS root CertSvc is not running' }
   $config = 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration'
   $active = @(Get-ItemPropertyValue -LiteralPath $config -Name 'Active')
   if ($active.Count -ne 1 -or [string]$active[0] -cne 'TTQualificationRoot') { throw 'Original IIS root CA configuration differs' }
-  $hashes = @(Get-ItemPropertyValue -LiteralPath (Join-Path $config 'TTQualificationRoot') -Name 'CACertHash')
-  if ($hashes.Count -ne 1 -or [string]$hashes[0] -cnotmatch '^[a-fA-F0-9]{40}$') { throw 'Expected one original IIS root CA certificate generation' }
-  ([string]$hashes[0]).ToUpperInvariant()
+  ConvertTo-SignedIisCaThumbprint (Get-ItemPropertyValue -LiteralPath (Join-Path $config 'TTQualificationRoot') -Name 'CACertHash')
 }
 
 function Read-SignedIisPublicCaCertificate([string]$Thumbprint) {
