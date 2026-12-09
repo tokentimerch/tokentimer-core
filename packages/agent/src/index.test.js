@@ -999,14 +999,18 @@ describe("registerIfNeeded", () => {
     // iis-binding-v1/trust-anchor-deploy-v1 and the AD CS and material
     // distribution capabilities are qualified in qualified-capabilities.json,
     // so whichever of them are also candidates on THIS host (win32: the three
-    // Windows capabilities plus adcs-enroll-v1; Linux: trust-anchor-deploy-v1
+    // Windows capabilities plus adcs-enroll-v1, and the four Store capabilities
+    // on native AMD64; Linux: trust-anchor-deploy-v1
     // when its prerequisites resolve, plus the Vault distribution trio) pass
     // the manifest gate and get declared.
+    const nativeStore = process.platform === "win32" &&
+      require("./capabilities/store-platform").isNativeWindowsAmd64();
     const expectedDeclaredCapabilities = [
       "evidence-claim-binding-v1",
       "job-log-stream-v1",
       ...(process.platform === "win32"
-        ? ["windows-cert-store-v1", "iis-binding-v1", "trust-anchor-deploy-v1", "adcs-enroll-v1"]
+        ? ["windows-cert-store-v1", "iis-binding-v1", "trust-anchor-deploy-v1", "adcs-enroll-v1",
+          ...(nativeStore ? ["windows-store-only-adcs-v1", "windows-store-only-acme-v1", "windows-store-iis-consumers-v1", "adcs-store-proof-only-v1"] : [])]
         : [
             ...(AGENT_TRUST_STORE_PREREQUISITES.candidate ? ["trust-anchor-deploy-v1"] : []),
             ...(process.platform === "linux"
@@ -1225,10 +1229,10 @@ describe("observe-only claim policy (B3)", () => {
   });
 
   it("advertises executable actions only when execution is enabled", () => {
-    assert.deepEqual(
-      resolveClaimSupportedActions({ enabled: true }),
-      EXECUTABLE_JOB_ACTIONS,
-    );
+    const expected = require("./capabilities/store-platform").isNativeWindowsAmd64()
+      ? [...EXECUTABLE_JOB_ACTIONS, "adcs-installation-proof"]
+      : EXECUTABLE_JOB_ACTIONS;
+    assert.deepEqual(resolveClaimSupportedActions({ enabled: true }), expected);
     assert.ok(EXECUTABLE_JOB_ACTIONS.includes("renew"));
     assert.ok(EXECUTABLE_JOB_ACTIONS.includes("deploy"));
     // Regression guard: without these, distribute-trust/revoke-trust jobs
