@@ -196,7 +196,7 @@ test("historical source identities stay authoritative and the candidate records 
   assert.equal(Object.hasOwn(controllerPins, batch.candidateCommit), false);
   assert.equal(Object.hasOwn(reviewPins.calibrationSources, batch.candidateCommit), false);
   const pilotSource = "${{ inputs.signing_route == 'calibration' && '" + batch.calibrationSource +
-    "' || '" + batch.productSource + "' }}";
+    "' || inputs.signing_route == 'product-acme-store' && 'ef2efc77e0fa97904f7077c3352820f9dbfb986b' || '" + batch.productSource + "' }}";
   for (const name of ["windows-agent-signing-pilot.yml", "windows-agent-launcher-signing-pilot.yml"]) {
     const workflow = yaml.load(workflowText(name));
     assert.equal(workflow.env.PILOT_SOURCE, pilotSource);

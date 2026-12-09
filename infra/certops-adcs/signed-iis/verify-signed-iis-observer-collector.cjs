@@ -10,24 +10,24 @@ const REPO = "tokentimerch/tokentimer-core";
 const WORKFLOW = ".github/workflows/windows-store-collector-signing.yml";
 const LIMIT = 8 * 1024 * 1024;
 const PIN = Object.freeze({
-  runId: "48143985302",
+  runId: "48190131108",
   runAttempt: "1",
-  artifactId: "16207152403",
-  artifactZipSha256: "2f00044b7db721b0482de065a99ee6189f0b2035d8393514400c4b10bd31a3b0",
-  signingWorkflowCommit: "db5d14b3b48a6905268ce306741c2b993a217cc6",
-  binarySha256: "06c50022f4a332bb919ba4e0805a90430aa0b0df80f2ad29a271c0d5f0fda723",
-  unsignedPeSha256: "110fa59daee4878fb16c98b67d8f6a27421f267108b02ede19e3d5219679e690",
-  authenticodeReadbackSha256: "ee3bd42f358f34da0077f2b691838e8a1b0fc85a09c962a13a5c93239ca26025",
+  artifactId: "16230692567",
+  artifactZipSha256: "7c387e45be3a18746fa4f34b0ed81b4832184bca47d83a08484c1040f249f842",
+  signingWorkflowCommit: "fcd1c59ca404ccf3d62b13cc2912b5d9cb0ac248",
+  binarySha256: "25669b5b03c3b04cef2ba5cf59fa30085c5ebf047d0e180edf328674d138b328",
+  unsignedPeSha256: "eea1760cd3ec18663084e26a342328b398248d55cc4d32611900fdc6878421f4",
+  authenticodeReadbackSha256: "7ad1921622ee69be08d24e55abb597497447be132c3998cbcb75fe5d31888256",
   // Collector and product package can be signed by distinct short-lived Trusted
   // Signing leaves; each identity stays pinned to its own verified proof.
   publisherLeafSha256: "aafb6fac969cb0dd4d6dbe0c3659726a1aade6a0f03b8de55034f82acdb8d0be",
   publisherIssuerSha256: "bc309555fa42c563b8eebfb7117695c6bae89e4ba19c03cb721979a563a60929",
-  productPublisherLeafSha256: "a60bb92e31d59d5296fadc30a1c2b505f81f375be94b441687b8cf7e4d37ca50",
-  productPublisherIssuerSha256: "bff5c1a54b421e0cc12372f221fa56e6f1b0305a9c071a2af1bf45893d2a4623",
-  buildSha256: "b53cec091eee9076117f1e90f37945788ec691b0ed82a6fbfde448f65acb8e8d",
-  windowsProofSha256: "b3b3527e9b40876e7c0ba86db17dc4532cefc7c1eb698b464e297b0b1dc7b233",
+  productPublisherLeafSha256: "aafb6fac969cb0dd4d6dbe0c3659726a1aade6a0f03b8de55034f82acdb8d0be",
+  productPublisherIssuerSha256: "bc309555fa42c563b8eebfb7117695c6bae89e4ba19c03cb721979a563a60929",
+  buildSha256: "e465ec61b9425f20ca2ede276770ad18eed45268feaa73bdbafc707cd5723bc9",
+  windowsProofSha256: "a6e723209919ca22b3a17f79a9d761fd475d8d92901e9cb68682bb345e7b42e7",
   mediaSource: "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21",
-  archiveSha256: "18a68d35793b7f689c3304597a51c166998af5c127b42240804297a4e130ad9b",
+  archiveSha256: "9ac7761bac5b03cae029d7a96abb0df84a601d0f7078084b5d85c222c6a9dfc3",
 });
 const hash = value => createHash("sha256").update(value).digest("hex");
 const parse = raw => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
