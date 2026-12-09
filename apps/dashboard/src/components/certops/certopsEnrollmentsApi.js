@@ -99,6 +99,43 @@ export async function abandonEnrollment(workspaceId, enrollmentId) {
   );
 }
 
+// Installation retry takes an empty JSON object; the server rejects a missing
+// or non-empty body.
+export async function retryEnrollmentInstallation(workspaceId, enrollmentId) {
+  const res = await apiClient.post(
+    `${workspaceBase(workspaceId)}/enrollments/${encodeURIComponent(enrollmentId)}/retry-installation`,
+    {}
+  );
+  return res.data;
+}
+
+// Proof-only inspection on the original agent. Does not reinstall.
+export async function recoverEnrollmentInstallationProof(
+  workspaceId,
+  enrollmentId,
+  { orphanedJobId, reason }
+) {
+  const res = await apiClient.post(
+    `${workspaceBase(workspaceId)}/enrollments/${encodeURIComponent(enrollmentId)}/recover-installation-proof`,
+    { orphanedJobId, reason }
+  );
+  return res.data;
+}
+
+// Continuation that retrieves and installs on the original agent after an
+// unknown-effect job. Requires explicit acknowledgement.
+export async function recoverEnrollment(
+  workspaceId,
+  enrollmentId,
+  { orphanedJobId, reason, acknowledgeUnknownEffect }
+) {
+  const res = await apiClient.post(
+    `${workspaceBase(workspaceId)}/enrollments/${encodeURIComponent(enrollmentId)}/recover`,
+    { orphanedJobId, reason, acknowledgeUnknownEffect }
+  );
+  return res.data;
+}
+
 export const ENROLLMENT_STATE_LABELS = {
   pending_issuance: 'Awaiting CA approval',
   submission_uncertain: 'Submission uncertain',

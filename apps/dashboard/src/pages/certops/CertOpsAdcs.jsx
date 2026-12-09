@@ -35,6 +35,7 @@ import {
   listEnrollments,
   listIssuers,
   proposeEnrollmentRequestId,
+  retryEnrollmentInstallation,
 } from '../../components/certops/certopsEnrollmentsApi';
 import { useCertOpsManagementState } from '../../components/certops/useCertOps.js';
 import {
@@ -198,6 +199,14 @@ const FINISHED_ENROLLMENT_STATES = new Set([
 ]);
 
 const PARKED_ENROLLMENT_STATES = new Set(['requested', 'install_failed']);
+// Job statuses that mean an attempt is still queued or running.
+const ACTIVE_ENROLLMENT_JOB_STATUSES = new Set([
+  'pending_approval',
+  'approved',
+  'pending',
+  'claimed',
+  'running',
+]);
 
 function enrollmentIsFinished(enrollment) {
   return FINISHED_ENROLLMENT_STATES.has(enrollment?.state);
@@ -727,6 +736,10 @@ function EnrollmentRow({
   onAskAbandon,
   onKeep,
   onCancel,
+  confirmingRetry,
+  onAskRetry,
+  onRetry,
+  onKeepRetry,
 }) {
   const target = `${enrollment.caConfig || ''} / ${enrollment.template || ''}`;
   const names = enrollment.authorizedDnsNames || [];
@@ -803,6 +816,14 @@ function EnrollmentRow({
               started. Cancel the enrollment to take it off this list.
             </Notice>
           ) : null}
+          {enrollment.jobStatus === 'orphaned_unknown_effect' ? (
+            <Notice>
+              The outcome of an installation attempt is uncertain. Recovery is
+              available through the API only for now. It needs the orphaned job
+              ID, which this list does not show. Check the agent and the
+              certificate store before recovering.
+            </Notice>
+          ) : null}
         </Box>
       </Box>
       {enrollment.state === 'requested' || enrollment.state === 'prepared' ? (
@@ -875,6 +896,48 @@ function EnrollmentRow({
             </DashboardActionButton>
           )}
         </Stack>
+      ) : enrollment.state === 'install_failed' ? (
+        ACTIVE_ENROLLMENT_JOB_STATUSES.has(enrollment.jobStatus) ? (
+          <Text fontSize='xs' color={muted} maxW='280px'>
+            An installation attempt is running. Wait for it to finish before
+            retrying.
+          </Text>
+        ) : (
+          <Stack spacing={2} align='flex-start' flexShrink={0} maxW='320px'>
+            <Text fontSize='xs' color={muted}>
+              Retries installing the issued certificate on the original agent,
+              using its protected key. The agent, CA, template, key and target
+              stay the same.
+            </Text>
+            {confirmingRetry ? (
+              <Flex gap={2} wrap='wrap'>
+                <DashboardActionButton
+                  {...actionProps(busyKey, `retry:${enrollment.id}`, paused)}
+                  aria-label={`Confirm retry installation ${shortId(enrollment.id)}`}
+                  onClick={() => onRetry(enrollment.id)}
+                >
+                  Start retry
+                </DashboardActionButton>
+                <DashboardActionButton
+                  variant='outline'
+                  isDisabled={Boolean(busyKey)}
+                  onClick={onKeepRetry}
+                >
+                  Keep
+                </DashboardActionButton>
+              </Flex>
+            ) : (
+              <DashboardActionButton
+                variant='outline'
+                {...actionProps(busyKey, `retry:${enrollment.id}`, paused)}
+                aria-label={`Retry installation ${shortId(enrollment.id)}`}
+                onClick={() => onAskRetry(enrollment.id)}
+              >
+                Retry installation
+              </DashboardActionButton>
+            )}
+          </Stack>
+        )
       ) : null}
     </Flex>
   );
@@ -915,6 +978,7 @@ export default function CertOpsAdcs({
   const [enrollmentTotal, setEnrollmentTotal] = useState(0);
   const [loadingMore, setLoadingMore] = useState('');
   const [pendingAbandonId, setPendingAbandonId] = useState(null);
+  const [pendingRetryId, setPendingRetryId] = useState(null);
   const [showFinished, setShowFinished] = useState(false);
   // Not started and install-failed enrollments need an operator, so they start visible.
   const [showParked, setShowParked] = useState(true);
@@ -1288,6 +1352,27 @@ export default function CertOpsAdcs({
     }
   }
 
+  async function handleRetry(enrollmentId) {
+    setBusyKey(`retry:${enrollmentId}`);
+    try {
+      const result = await retryEnrollmentInstallation(
+        workspaceId,
+        enrollmentId
+      );
+      setPendingRetryId(null);
+      showSuccess(
+        result?.created === false
+          ? 'An installation retry is already running on the original agent.'
+          : 'Installation retry queued on the original agent.'
+      );
+      await reload();
+    } catch (err) {
+      showError(errorText(err, 'Could not queue the installation retry.'));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
   async function handleAbandon(enrollmentId) {
     setBusyKey(`abandon:${enrollmentId}`);
     try {
@@ -1544,6 +1629,10 @@ export default function CertOpsAdcs({
                   onAskAbandon={setPendingAbandonId}
                   onKeep={() => setPendingAbandonId(null)}
                   onCancel={handleCancel}
+                  confirmingRetry={pendingRetryId === enrollment.id}
+                  onAskRetry={setPendingRetryId}
+                  onRetry={handleRetry}
+                  onKeepRetry={() => setPendingRetryId(null)}
                 />
               ))}
             </VStack>
