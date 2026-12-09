@@ -214,7 +214,8 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
   const ended = new Promise((resolve) => child.once("close", resolve));
   t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill(); await ended; });
   const owner = new AbortController();
-  const options = { signal: AbortSignal.timeout(8000) };
+  // Real disk flushes across 12+ backlog frames on Windows 2025 CI exceed 8s.
+  const options = { signal: AbortSignal.timeout(30000) };
   const backlogRetained = backlog ? once(child, "message", options).then(([notice]) => {
     assert.equal(notice, "backlog-retained");
   }) : undefined;
