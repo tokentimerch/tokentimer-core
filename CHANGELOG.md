@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **GitHub and GitLab auto-sync.** Scheduled scans now use the dashboard's default limit of 2,000.
+
 ## [0.21.0] - 2026-12-09
 
 ### Added

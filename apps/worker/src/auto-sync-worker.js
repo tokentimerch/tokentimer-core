@@ -44,6 +44,8 @@ import {
   withCurrentRun,
 } from "./shared/autoSyncRuns.js";
 
+const DEFAULT_SCAN_MAX_ITEMS = 2000;
+
 // Encryption helpers — must mirror systemSettings.js exactly
 const KDF_SALT = "tokentimer-settings-encryption";
 
@@ -315,7 +317,7 @@ async function runAutoSync() {
                   deployKeys: true,
                   secrets: true,
                 },
-                maxItems: scan_params?.maxItems || 500,
+                maxItems: scan_params?.maxItems || DEFAULT_SCAN_MAX_ITEMS,
                 filterRules,
               };
               break;
@@ -325,7 +327,7 @@ async function runAutoSync() {
                 baseUrl: creds.baseUrl || "https://gitlab.com",
                 token: creds.token,
                 include: scan_params?.include || { tokens: true, keys: true },
-                maxItems: scan_params?.maxItems || 500,
+                maxItems: scan_params?.maxItems || DEFAULT_SCAN_MAX_ITEMS,
                 filters: gitlabFiltersForAutoSync(
                   scan_params?.filters,
                   cleanupObsolete,
