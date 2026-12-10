@@ -210,7 +210,11 @@ export default function IssueStep({ ctx }) {
       outcomeUncertain: enrollment.outcomeUncertain,
     }
   ).kind;
-  const view = storeOrder ? acmeStoreOrderView(storeKind) : issueView(job);
+  const [priorJobId, setPriorJobId] = useState(null);
+  const priorStoreJob = storeOrder && !enrollment && priorJobId === job?.id;
+  const view = priorStoreJob
+    ? { tone: 'orange', label: 'Review existing job', active: false }
+    : storeOrder ? acmeStoreOrderView(storeKind) : issueView(job);
   const existingRequest =
     windows && restoreWindowsIssueRequest(saved.issueRequest);
   const resumeRequest = Boolean(existingRequest && !saved.issueJobId);
@@ -243,27 +247,31 @@ export default function IssueStep({ ctx }) {
   const jobReloadLabel = RELOAD_SERVICES[jobReloadService]?.label || '';
   const { refresh } = ctx;
 
-  // The summary has no queue time, so the job itself is read to know how
-  // long a request has been waiting for an agent.
+  // The job detail also identifies a replay from before this guide session.
   const [queuedAt, setQueuedAt] = useState(null);
-  const pendingJobId = job?.status === 'pending' ? job.id : null;
+  const detailJobId = job?.status === 'pending' ||
+    (storeOrder && !enrollment && ctx.session?.createdAt) ? job?.id : null;
+  const sessionCreatedAt = ctx.session?.createdAt;
   useEffect(() => {
-    if (!pendingJobId) {
-      setQueuedAt(null);
-      return undefined;
-    }
     let cancelled = false;
-    getJob(ctx.workspaceId, pendingJobId)
+    setQueuedAt(null);
+    setPriorJobId(null);
+    if (!detailJobId) return undefined;
+    Promise.resolve()
+      .then(() => getJob(ctx.workspaceId, detailJobId))
       .then(res => {
-        const detail = res.job || res;
-        if (!cancelled)
-          setQueuedAt(detail.queuedAt || detail.createdAt || null);
+        const detail = res?.job || res;
+        if (cancelled || !detail) return;
+        setQueuedAt(detail.queuedAt || detail.createdAt || null);
+        const jobTime = Date.parse(detail.createdAt);
+        const sessionTime = Date.parse(sessionCreatedAt);
+        if (Number.isFinite(jobTime) && Number.isFinite(sessionTime) && jobTime < sessionTime) {
+          setPriorJobId(detailJobId);
+        }
       })
       .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [pendingJobId, ctx.workspaceId]);
+    return () => { cancelled = true; };
+  }, [detailJobId, ctx.workspaceId, sessionCreatedAt]);
   const waitNotice = issueWaitNotice({ status: job?.status, since: queuedAt });
   useEffect(() => {
     if (!view.active) return undefined;
@@ -586,6 +594,21 @@ export default function IssueStep({ ctx }) {
             the same file path is refused, the message names what holds it. You
             can retire that certificate, or choose a different file name in the
             same folder (go back to the configuration step), then request again.
+          </StatusPanel>
+        ) : null}
+        {priorStoreJob ? (
+          <StatusPanel status='warning' title='Review the existing request'>
+            This request returned a job created before this guide session. Review
+            the job and its installation evidence before continuing.
+            {' '}
+            <Link
+              as={inRouter ? RouterLink : 'a'}
+              {...(inRouter
+                ? { to: `/certops/jobs?workspace=${encodeURIComponent(ctx.workspaceId)}&job=${encodeURIComponent(job.id)}` }
+                : { href: `/certops/jobs?workspace=${encodeURIComponent(ctx.workspaceId)}&job=${encodeURIComponent(job.id)}` })}
+            >
+              Open the existing job
+            </Link>
           </StatusPanel>
         ) : null}
         {storeOrder && storeKind === 'recovery' ? (

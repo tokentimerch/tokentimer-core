@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { ChakraProvider } from '@chakra-ui/react';
 import { describe, expect, it, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
-import { createJob } from '../../src/components/certops/certopsJobsApi.js';
+import { createJob, getJob } from '../../src/components/certops/certopsJobsApi.js';
 import IssueStep from '../../src/components/onboarding/certopsIssueStep.jsx';
 import {
   ConfigStep,
@@ -595,6 +595,31 @@ describe('issue step for ACME store-only', () => {
     expect(screen.getByText('Installing in the Windows store')).toBeTruthy();
     expect(screen.queryByText('Certificate issued')).toBeNull();
     expect(ctx.controller.update).not.toHaveBeenCalled();
+  });
+
+  it('directs an earlier replayed Store job to Jobs without claiming installation or retrying', async () => {
+    getJob.mockReset().mockResolvedValue({ job: { id: 'job-1', createdAt: '2026-12-09T08:00:00Z' } });
+    const ctx = ctxFor(storeSaved);
+    ctx.session.createdAt = '2026-12-10T08:00:00Z';
+    mount(ctx);
+    const link = await screen.findByRole('link', { name: 'Open the existing job' });
+    expect(link.getAttribute('href')).toBe(`/certops/jobs?workspace=${WS}&job=job-1`);
+    expect(screen.getByText('Review existing job')).toBeTruthy();
+    expect(screen.queryByText('Installing in the Windows store')).toBeNull();
+    expect(screen.queryByText('Certificate issued')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Request again' })).toBeNull();
+    expect(ctx.controller.update).not.toHaveBeenCalled();
+  });
+
+  it.each(['2026-12-10T09:00:00Z', null])('does not infer a prior job from current or missing creation time (%s)', async createdAt => {
+    getJob.mockReset().mockResolvedValue({ job: { id: 'job-1', createdAt } });
+    const ctx = ctxFor(storeSaved);
+    ctx.session.createdAt = '2026-12-10T08:00:00Z';
+    mount(ctx);
+    await waitFor(() => expect(getJob).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('link', { name: 'Open the existing job' })).toBeNull();
+    expect(screen.getByText('Installing in the Windows store')).toBeTruthy();
+    expect(screen.queryByText('Certificate issued')).toBeNull();
   });
 
   it('installed enrollment completes without a session marker or IIS', () => {
