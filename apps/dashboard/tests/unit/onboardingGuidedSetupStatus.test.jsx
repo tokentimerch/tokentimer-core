@@ -466,12 +466,12 @@ describe('time and requirement hints', () => {
     const acme = describedText(
       screen.getByRole('radio', { name: /Issue and renew/ })
     );
-    expect(acme).toContain('Requires a domain you control');
+    expect(acme).toContain('Requires: a domain you control');
     expect(acme).toContain('DNS provider API token');
     const adcs = describedText(
       screen.getByRole('radio', { name: /Microsoft CA/ })
     );
-    expect(adcs).toContain('Requires a domain-joined Windows Server');
+    expect(adcs).toContain('Requires: a domain-joined Windows Server');
     expect(adcs).toContain('Enroll rights');
   });
 });

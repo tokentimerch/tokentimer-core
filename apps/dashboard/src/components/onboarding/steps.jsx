@@ -36,7 +36,7 @@ import { progressForGoalChange } from './sessionTransitions.js';
 // returnTo is set only when this screen is opened from the steps list while
 // another step is in progress: { title, go }.
 export function GoalStep({ ctx, returnTo = null }) {
-  const { dashboard, muted, text } = useDashboardTheme();
+  const { muted } = useDashboardTheme();
   // A goal an edition hides (missing capability or scope) is not listed.
   const goals = availableGoals(ctx.capabilities).filter(
     g => !g.blocker?.hidden
@@ -141,7 +141,6 @@ export function GoalStep({ ctx, returnTo = null }) {
                         'certops_automate',
                         'certops_adcs',
                       ].includes(goal.id);
-                      const GoalDetail = caChoice ? Box : Text;
                       const hint =
                         !caChoice || choice === goal.id
                           ? pickHint(goal.id)
@@ -203,36 +202,27 @@ export function GoalStep({ ctx, returnTo = null }) {
                               ) : null}
                             </HStack>
                           </Tooltip>
-                          <GoalDetail
-                            as='p'
+                          <Text
                             id={`goal-${goal.id}-desc`}
-                            fontSize={caChoice ? 'sm' : 'xs'}
-                            color={caChoice ? text : muted}
+                            fontSize='xs'
+                            color={muted}
                             ml={6}
                           >
                             {goal.blocker?.remediation || goal.description}
-                          </GoalDetail>
-                          <GoalDetail
-                            as='p'
+                          </Text>
+                          <Text
                             id={`goal-${goal.id}-meta`}
-                            fontSize={caChoice ? 'sm' : 'xs'}
-                            color={caChoice ? text : muted}
+                            fontSize='xs'
+                            color={muted}
                             ml={6}
                           >
-                            {caChoice ? (
-                              <>
-                                <Box as='strong'>Requires</Box> {goal.needs}
-                                {goal.time ? ` · ${goal.time}` : ''}
-                              </>
-                            ) : (
-                              [
-                                goal.needs ? `Requires: ${goal.needs}` : '',
-                                goal.time,
-                              ]
-                                .filter(Boolean)
-                                .join(' ')
-                            )}
-                          </GoalDetail>
+                            {[
+                              goal.needs ? `Requires: ${goal.needs}` : '',
+                              goal.time,
+                            ]
+                              .filter(Boolean)
+                              .join(' ')}
+                          </Text>
                           {scope ? (
                             <Text
                               id={scopeId}
@@ -245,24 +235,15 @@ export function GoalStep({ ctx, returnTo = null }) {
                             </Text>
                           ) : null}
                           {candidate && hint ? (
-                            <GoalDetail
-                              as='p'
+                            <Text
                               id={hintId}
-                              fontSize={caChoice ? 'sm' : 'xs'}
-                              color={caChoice ? text : muted}
+                              fontSize='xs'
+                              color={muted}
                               ml={6}
-                              mt={caChoice ? 2 : 1}
-                              {...(caChoice && {
-                                bg: dashboard.callout.warningSurface,
-                                borderStartWidth: '2px',
-                                borderColor: dashboard.callout.warningBorder,
-                                borderRadius: 'sm',
-                                px: 3,
-                                py: 1.5,
-                              })}
+                              mt={1}
                             >
                               {hint}
-                            </GoalDetail>
+                            </Text>
                           ) : null}
                         </Box>
                       );
