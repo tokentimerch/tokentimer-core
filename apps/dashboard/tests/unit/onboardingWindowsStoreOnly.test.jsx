@@ -586,6 +586,42 @@ describe('issue step for ACME store-only', () => {
         </DashboardThemeProvider>
       </ChakraProvider>
     );
+  it('names the configured ACME CA rather than staging', () => {
+    mount(
+      ctxFor(
+        {
+          ...storeSaved,
+          issueJobId: null,
+          caEndpoint: 'https://pki.example.test/directory',
+        },
+        null
+      )
+    );
+    expect(
+      screen.getByRole('button', { name: 'Request a certificate' })
+    ).toBeTruthy();
+    expect(document.body.textContent).toContain('configured ACME CA');
+    expect(document.body.textContent).not.toContain('Let’s Encrypt staging');
+    expect(document.body.textContent).not.toContain(
+      'Staging certificates are not trusted'
+    );
+  });
+  it('keeps the staging wording for the Let’s Encrypt staging directory', () => {
+    mount(
+      ctxFor(
+        {
+          ...storeSaved,
+          issueJobId: null,
+          caEndpoint: 'https://acme-staging-v02.api.letsencrypt.org/directory',
+        },
+        null
+      )
+    );
+    expect(
+      screen.getByRole('button', { name: 'Request a staging certificate' })
+    ).toBeTruthy();
+    expect(document.body.textContent).toContain('Let’s Encrypt staging CA');
+  });
   it('succeeded order with an installing enrollment is not complete', () => {
     const ctx = ctxFor(storeSaved, succeeded, {
       ...storeFacts,

@@ -103,6 +103,29 @@ describe('every goal closing card uses the styled list', () => {
     controller: { update: () => {} },
   });
 
+  it('does not call a configured ACME CA staging in the closing card', () => {
+    const ctx = ctxFor('certops_automate');
+    ctx.session.progress.certops = {
+      objective: 'automate',
+      infrastructure: 'windows',
+      windowsDestination: 'store',
+      caEndpoint: 'https://pki.example.test/directory',
+    };
+    render(
+      <ChakraProvider>
+        <DashboardThemeProvider>
+          <MemoryRouter>
+            <DoneCard ctx={ctx} />
+          </MemoryRouter>
+        </DashboardThemeProvider>
+      </ChakraProvider>
+    );
+    expect(document.body.textContent).toContain('configured ACME CA');
+    expect(document.body.textContent).not.toMatch(
+      /staging certificate|staging CA/i
+    );
+  });
+
   it.each(Object.keys(allGoals()))('%s', goal => {
     render(
       <ChakraProvider>
