@@ -215,6 +215,7 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
 
   const doGitlabScan = async () => {
     const scanTicket = beginScanVerification();
+    const autoSyncTicket = beginAutoSyncVerification();
     if (!workspaceId) {
       onError && onError('Please select a workspace first.');
       return;
@@ -272,6 +273,7 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
       if (!isScanCurrent(scanTicket)) return;
       setGitlabDuplicates(dups);
       completeScanVerification(scanTicket);
+      completeAutoSyncVerification(autoSyncTicket);
     } catch (e) {
       if (!isScanCurrent(scanTicket)) return;
       setGitlabItems([]);
@@ -413,13 +415,12 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
         workspaceId,
         scanContext,
         filterRules,
-        payload: getCredentials({ includeCleanup: autoSyncManageMode }),
+        payload: getCredentials({ includeCleanup: false }),
         rawBaseUrl: gitlabBaseUrl,
       },
       provider: 'gitlab',
-      onScanSuccess: provider => {
+      onScanSuccess: () => {
         setPreviewReady(true);
-        onScanSuccess?.(provider);
       },
       onScanInvalidated: () => {
         setPreviewReady(false);
@@ -431,9 +432,26 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
         setGitlabDuplicates(new Set());
         setLastScanId(null);
         setCleanupEligible(false);
-        onScanInvalidated?.();
       },
     });
+
+  // Auto-sync approval includes the cleanup choice, while manual cleanup can
+  // opt in after a completed scan without discarding its eligible scope.
+  const {
+    beginScanVerification: beginAutoSyncVerification,
+    completeScanVerification: completeAutoSyncVerification,
+  } = useScanVerification({
+    identity: {
+      workspaceId,
+      scanContext,
+      filterRules,
+      payload: getCredentials(),
+      rawBaseUrl: gitlabBaseUrl,
+    },
+    provider: 'gitlab',
+    onScanSuccess,
+    onScanInvalidated,
+  });
 
   React.useImperativeHandle(ref, () => ({
     importSelected: importGitlabSelected,
