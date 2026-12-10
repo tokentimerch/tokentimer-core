@@ -312,6 +312,23 @@ describe("agent job log ingest", () => {
     assert.ok(result.redactions >= 4);
   });
 
+  it("keeps passphrases out of delivered job log fields", () => {
+    const result = scrubIncomingLines([{
+      seq: 1,
+      ts: "2026-10-08T00:00:00.000Z",
+      level: "info",
+      step: "other",
+      message: "Validation finished",
+      fields: {
+        passphrase: "short-value",
+        pfx_passphrase: "another-value",
+        phase: "validate",
+      },
+    }]);
+    assert.equal(result.rejected, false);
+    assert.deepEqual(result.lines[0].fields, { phase: "validate" });
+  });
+
   it("rejects compact zlib-deflate Ed25519 PKCS#8 in console message text", () => {
     const { privateKey } = generateKeyPairSync("ed25519");
     const wrapped = zlib
