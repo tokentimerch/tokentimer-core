@@ -37,6 +37,8 @@ import {
   buildControllerValues,
   buildInstallCommand,
   buildPackageCommand,
+  buildWindowsPackageSteps,
+  buildWindowsInstallCommands,
   agentConfigPathFor,
   agentRestartCommandFor,
   installerOptionsFor,
@@ -56,6 +58,11 @@ import AgentCheckIn from './AgentCheckIn.jsx';
 import { JobTimelineList } from './JobActivity.jsx';
 import { Callout, DetailsSection, StatusPanel, StatusTag } from './panels.jsx';
 import { AGENT_PACKAGE_VERSION } from './agentRelease.js';
+import {
+  WindowsArchiveCheck,
+  WindowsPackageDownloads,
+  WindowsSignatureCheck,
+} from './WindowsPackagePreparation.jsx';
 
 // Folds the install commands away when the operator reuses an agent.
 function FoldedInstall({ children }) {
@@ -558,6 +565,9 @@ export function AgentStep({ ctx }) {
   } catch (e) {
     commandError = e.message;
   }
+  const windowsPackages = os === 'windows' ? buildWindowsPackageSteps() : null;
+  const { dryRun: windowsDryRun, install: windowsInstall } =
+    buildWindowsInstallCommands(command);
   const gap = target
     ? capabilityGap(
         saved.objective,
@@ -700,7 +710,8 @@ export function AgentStep({ ctx }) {
               <Text fontSize='sm'>
                 This goal needs different installer options. Run the command
                 below again on the server. The installer asks for a bootstrap
-                token again: create another one with the token button in step 3
+                token again: create another one with the token button in step{' '}
+                {os === 'windows' ? 5 : 3}
                 of this card.
               </Text>
               <DashboardActionButton size='sm' onClick={confirmRerun}>
@@ -743,11 +754,22 @@ export function AgentStep({ ctx }) {
             </StatusPanel>
           ) : null}
           <VStack align='stretch' spacing={3} data-testid='install-steps'>
-            <InstallStep n={1} text={notes[0]}>
-              <CopyBlock
-                label='Download, verify and extract the agent package (replace <version>)'
-                text={buildPackageCommand(os)}
-              />
+            <InstallStep
+              n={1}
+              text={
+                os === 'windows'
+                  ? `Use an empty folder owned by Administrators or SYSTEM, writable only by them, with no linked paths. Install machine-wide Node.js 22 or 24 from a protected location. Download all three TokenTimer ${AGENT_PACKAGE_VERSION} files into that folder, then open elevated Windows PowerShell there.`
+                  : notes[0]
+              }
+            >
+              {os === 'windows' ? (
+                <WindowsPackageDownloads steps={windowsPackages} />
+              ) : (
+                <CopyBlock
+                  label='Download, verify and extract the agent package (replace <version>)'
+                  text={buildPackageCommand(os)}
+                />
+              )}
               <HStack data-testid='package-doc-links'>
                 {ctx
                   .docs('certops.agentPackage', 'Where to get the package')
@@ -758,9 +780,39 @@ export function AgentStep({ ctx }) {
                   ))}
               </HStack>
             </InstallStep>
-            <InstallStep n={2} text={notes[1]} />
+            {os === 'windows' ? (
+              <>
+                <InstallStep
+                  n={2}
+                  text='Verify the archive and receipt before extraction. Stop if a check or extraction fails; use the same PowerShell session throughout.'
+                >
+                  <WindowsArchiveCheck steps={windowsPackages} />
+                </InstallStep>
+                <InstallStep
+                  n={3}
+                  text='Check every Windows program and script against the receipt, including its file digest, signer and Authenticode timestamp. Stop if any check fails.'
+                >
+                  <WindowsSignatureCheck steps={windowsPackages} />
+                </InstallStep>
+                <InstallStep
+                  n={4}
+                  text='Run the installer dry run and review its result. It does not use a bootstrap token.'
+                >
+                  {commandError ? (
+                    <DashboardErrorAlert>{commandError}</DashboardErrorAlert>
+                  ) : (
+                    <CopyBlock
+                      label='Dry-run command (run as administrator)'
+                      text={windowsDryRun}
+                    />
+                  )}
+                </InstallStep>
+              </>
+            ) : (
+              <InstallStep n={2} text={notes[1]} />
+            )}
             <InstallStep
-              n={3}
+              n={os === 'windows' ? 5 : 3}
               text='Create a one-time bootstrap token. It is shown once and expires in 24 hours. If you lose it or it expires, create another.'
             >
               {tokenError ? (
@@ -802,17 +854,24 @@ export function AgentStep({ ctx }) {
                 </>
               )}
             </InstallStep>
-            <InstallStep n={4} text={notes[2]}>
+            <InstallStep
+              n={os === 'windows' ? 6 : 4}
+              text={
+                os === 'windows'
+                  ? 'Run the installation only after the checks and dry run pass. Paste the token into the hidden prompt; do not put it on the command line.'
+                  : notes[2]
+              }
+            >
               {commandError ? (
                 <DashboardErrorAlert>{commandError}</DashboardErrorAlert>
               ) : (
                 <CopyBlock
                   label='Install command (run as administrator)'
-                  text={command}
+                  text={os === 'windows' ? windowsInstall : command}
                 />
               )}
             </InstallStep>
-            <InstallStep n={5} text={notes[3]} />
+            {os === 'windows' ? null : <InstallStep n={5} text={notes[3]} />}
             <Text fontSize='xs' color={muted} data-testid='keep-config-note'>
               The installer keeps a config.json that already exists (
               {configPath}

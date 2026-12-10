@@ -191,9 +191,8 @@ function IssuerBody({
           title='Check passed, CA certificate not chosen'
           testId='adcs-issuer-unpinned'
         >
-          Add the issuer again and choose the CA certificate in the last step of
-          the dialog, or open it in Renewals, run Check again and choose Use
-          this certificate.
+          Open this issuer in Renewals, verify its CA certificate independently,
+          and choose Use this certificate to finish setting it up.
           <PageLink
             to={adcsRecheckLink({
               workspaceId,

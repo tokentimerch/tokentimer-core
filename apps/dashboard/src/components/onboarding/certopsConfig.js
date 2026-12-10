@@ -373,6 +373,79 @@ foreach ($file in (Get-ChildItem -Recurse -File -Force | Where-Object { $_.Exten
 if ($expected.Count) { throw "Missing signed files: $($expected.Keys -join ', ')" }
 'All Windows files match the release receipt.'`;
 
+export function buildWindowsPackageLinks() {
+  const base = `${AGENT_RELEASE_BASE}/v${AGENT_PACKAGE_VERSION}`;
+  const archive = `tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz`;
+  return [
+    { label: 'Agent archive', url: `${base}/${archive}` },
+    { label: 'SHA-256 checksum', url: `${base}/${archive}.sha256` },
+    {
+      label: 'Windows signature receipt',
+      url: `${base}/windows-authenticode.json`,
+    },
+  ];
+}
+
+/** Separate Windows steps, run in order in the same elevated PowerShell. */
+export function buildWindowsPackageSteps() {
+  const download = [
+    '& {',
+    "$ErrorActionPreference = 'Stop'",
+    '$global:TtArchiveVerified = $false; $global:TtSignatureVerified = $false; $global:TtDryRunPassed = $false',
+    `$Version = '${AGENT_PACKAGE_VERSION}'`,
+    `$Base = "${AGENT_RELEASE_BASE}/v$Version"`,
+    '$Archive = "tokentimer-agent-$Version.tgz"',
+    'Invoke-WebRequest "$Base/$Archive" -OutFile $Archive',
+    'Invoke-WebRequest "$Base/$Archive.sha256" -OutFile "$Archive.sha256"',
+    'Invoke-WebRequest "$Base/windows-authenticode.json" -OutFile windows-authenticode.json',
+    '}',
+  ].join('\n');
+  const verifyAndExtract = [
+    '& {',
+    "$ErrorActionPreference = 'Stop'",
+    '$global:TtArchiveVerified = $false; $global:TtSignatureVerified = $false; $global:TtDryRunPassed = $false',
+    `$Version = '${AGENT_PACKAGE_VERSION}'`,
+    '$Archive = "tokentimer-agent-$Version.tgz"',
+    String.raw`$Expected = ((Get-Content "$Archive.sha256" -Raw).Trim() -split '\s+')[0]`,
+    '$Actual = (Get-FileHash $Archive -Algorithm SHA256).Hash',
+    "if ($Expected -notmatch '^[a-fA-F0-9]{64}$' -or $Actual -ine $Expected) { throw 'Agent archive checksum mismatch' }",
+    '$receipt = Get-Content -LiteralPath windows-authenticode.json -Raw | ConvertFrom-Json',
+    "if ($receipt.status -ne 'passed' -or $receipt.archiveSha256 -ine $Actual -or $receipt.version -ne $Version) { throw 'Signature receipt does not match this archive' }",
+    '$ReceiptPath = (Resolve-Path -LiteralPath windows-authenticode.json).Path',
+    '$ReceiptHash = (Get-FileHash -LiteralPath $ReceiptPath -Algorithm SHA256).Hash',
+    "if (Test-Path package) { throw 'Use an empty folder; package already exists' }",
+    'tar -xzf $Archive',
+    "if ($LASTEXITCODE -ne 0) { throw 'Archive extraction failed; stop and inspect the folder' }",
+    'Set-Location package',
+    '$global:TtVerifiedPackage = (Get-Location).Path',
+    '$global:TtVerifiedReceipt = $ReceiptPath; $global:TtVerifiedReceiptHash = $ReceiptHash',
+    '$global:TtArchiveVerified = $true',
+    '}',
+  ].join('\n');
+  const authenticode = [
+    '& {',
+    "$ErrorActionPreference = 'Stop'",
+    '$global:TtSignatureVerified = $false; $global:TtDryRunPassed = $false',
+    "if (-not $TtArchiveVerified -or $TtVerifiedPackage -cne (Get-Location).Path) { throw 'Return to the exact package extracted by the archive check' }",
+    '$ReceiptPath = (Resolve-Path -LiteralPath ..\\windows-authenticode.json).Path',
+    "if ($ReceiptPath -ine $TtVerifiedReceipt -or (Get-FileHash -LiteralPath $ReceiptPath -Algorithm SHA256).Hash -ine $TtVerifiedReceiptHash) { throw 'The signature receipt changed; stop and repeat verification' }",
+    WINDOWS_AUTHENTICODE_CHECK,
+    '$global:TtSignatureVerified = $true',
+    '}',
+  ].join('\n');
+  return { download, verifyAndExtract, authenticode };
+}
+
+/** Keep both Windows entry points gated on the same verified package. */
+export function buildWindowsInstallCommands(command) {
+  const guard =
+    "if (-not $TtSignatureVerified -or $TtVerifiedPackage -cne (Get-Location).Path) { throw 'Complete the signature check in this folder first' }";
+  return {
+    dryRun: `& {\n$ErrorActionPreference = 'Stop'\n${guard}\n$global:TtDryRunPassed = $false\n${command} --dry-run\nif ($LASTEXITCODE -ne 0) { throw 'Dry run failed; stop and review its output' }\n$global:TtDryRunPassed = $true\n}`,
+    install: `& {\n$ErrorActionPreference = 'Stop'\n${guard}\nif (-not $TtDryRunPassed) { throw 'Complete the dry run first' }\n${command}\n}`,
+  };
+}
+
 /**
  * Download, checksum, receipt check and extract the generic agent archive. The
  * Windows command is the generic signed archive only: the bundled package and
@@ -381,24 +454,7 @@ if ($expected.Count) { throw "Missing signed files: $($expected.Keys -join ', ')
  */
 export function buildPackageCommand(os) {
   if (os === 'windows') {
-    return [
-      `$Version = '${AGENT_PACKAGE_VERSION}'`,
-      `$Base = "${AGENT_RELEASE_BASE}/v$Version"`,
-      '$Archive = "tokentimer-agent-$Version.tgz"',
-      'Invoke-WebRequest "$Base/$Archive" -OutFile $Archive',
-      'Invoke-WebRequest "$Base/$Archive.sha256" -OutFile "$Archive.sha256"',
-      'Invoke-WebRequest "$Base/windows-authenticode.json" -OutFile windows-authenticode.json',
-      String.raw`$Expected = ((Get-Content "$Archive.sha256" -Raw).Trim() -split '\s+')[0]`,
-      '$Actual = (Get-FileHash $Archive -Algorithm SHA256).Hash',
-      "if ($Expected -notmatch '^[a-fA-F0-9]{64}$' -or $Actual -ine $Expected) { throw 'Agent archive checksum mismatch' }",
-      '$receipt = Get-Content -LiteralPath windows-authenticode.json -Raw | ConvertFrom-Json',
-      "if ($receipt.status -ne 'passed' -or $receipt.archiveSha256 -ine $Actual -or $receipt.version -ne $Version) { throw 'Signature receipt does not match this archive' }",
-      "if (Test-Path package) { throw 'Use an empty folder; package already exists' }",
-      'tar -xzf $Archive',
-      'Set-Location package',
-      '# Verify every Windows program and script against the receipt before use.',
-      WINDOWS_AUTHENTICODE_CHECK,
-    ].join('\n');
+    return Object.values(buildWindowsPackageSteps()).join('\n');
   }
   return [
     `VERSION="${AGENT_PACKAGE_VERSION}"`,
@@ -1487,6 +1543,30 @@ export function buildVaultPolicies({ mount = 'secret', workspaceId, groupId }) {
 export const SENSITIVE_PATTERN =
   /(ttboot_|ttagent_|ttx_|hvs\.|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
 
+// Create a new parent with the same protected descriptor as the installer.
+export const WINDOWS_PRESEED_COMMAND = String.raw`$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Run this in elevated Windows PowerShell 5.1.' }
+if (Get-Service TokenTimerAgent -ErrorAction SilentlyContinue) { throw 'An agent service already exists; stop and follow the maintenance guide.' }
+foreach ($path in @('C:\', 'C:\ProgramData')) {
+  $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+  if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Refusing a linked or non-directory ancestor.' }
+}
+$root = 'C:\ProgramData\TokenTimerAgent'
+if (Get-Item -LiteralPath $root -Force -ErrorAction SilentlyContinue) { throw 'The agent folder already exists; stop and follow the maintenance guide.' }
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+[IO.Directory]::CreateDirectory($root, $acl) | Out-Null
+$item = Get-Item -LiteralPath $root -Force -ErrorAction Stop
+$actual = Get-Acl -LiteralPath $root -ErrorAction Stop
+if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+    $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne 'S-1-5-32-544' -or
+    $actual.GetSecurityDescriptorSddlForm('Access') -cne $acl.GetSecurityDescriptorSddlForm('Access')) {
+  throw 'Unexpected folder ownership or access; stop and follow the maintenance guide.'
+}
+$state = Join-Path $root 'state'
+if (Get-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue) { throw 'The state folder already exists; stop and follow the maintenance guide.' }
+New-Item -ItemType Directory -Path $state -ErrorAction Stop | Out-Null`;
+
 /**
  * The installer keeps an existing config.json untouched, which is the only
  * supported way to have command profiles and other settings in place before
@@ -1500,11 +1580,12 @@ export function buildPreseedSteps({ os, config }) {
     return {
       location: 'C:\\ProgramData\\TokenTimerAgent\\state\\config.json',
       steps: [
-        'Create the state folder if it does not exist: C:\\ProgramData\\TokenTimerAgent\\state',
+        'For a new installation, run the folder command below in elevated Windows PowerShell 5.1. It creates a protected parent and stops if an agent, folder or unexpected access already exists.',
         'Save the JSON below as config.json in that folder, as UTF-8 without a byte order mark. Notepad does this by default. In Windows PowerShell 5.1, Set-Content -Encoding utf8 adds a mark and the agent then refuses the file; use [IO.File]::WriteAllText with a UTF8Encoding($false) instead.',
-        'If an agent is already installed on this server, a config.json exists and holds an agentId line. Keep that line when you replace the file, or the service refuses to start.',
+        'If the folder or config already exists, do not replace it or run this command. Merge the needed settings into the existing config, preserving agentId, credentials and state; follow Windows configuration maintenance.',
         'Next page: you install the agent. The installer keeps this config.json as it is.',
       ],
+      prepareCommand: WINDOWS_PRESEED_COMMAND,
       json,
     };
   }

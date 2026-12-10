@@ -243,6 +243,7 @@ export default function IssueStep({ ctx }) {
     (saved.windowsJobHistory?.length || 0) + 1
   );
   const caEndpoint = saved.caEndpoint || STAGING_CA;
+  const staging = caEndpoint === STAGING_CA;
   const reloadLabel = RELOAD_SERVICES[saved.reloadService]?.label || '';
   // Orders made before this was recorded fall back to the current choice.
   const jobReloadService = saved.issueReloadService ?? saved.reloadService;
@@ -425,10 +426,10 @@ export default function IssueStep({ ctx }) {
       title='Request your first certificate'
       description={
         storeOnly
-          ? 'The agent places one test order with the Let’s Encrypt staging CA and installs the result in the Windows machine certificate store. No IIS site is needed.'
+          ? `The agent places one ${staging ? 'test order with the Let’s Encrypt staging CA' : 'order with the configured ACME CA'} and installs the result in the Windows machine certificate store. No IIS site is needed.`
           : windows
-            ? 'The agent places one test order with the Let’s Encrypt staging CA, stores the result in the machine certificate store and binds it to your HTTPS listener.'
-            : 'The agent places one test order with the Let’s Encrypt staging CA and writes the result to the path you chose.'
+            ? `The agent places one ${staging ? 'test order with the Let’s Encrypt staging CA' : 'order with the configured ACME CA'}, stores the result in the machine certificate store and binds it to your HTTPS listener.`
+            : `The agent places one ${staging ? 'test order with the Let’s Encrypt staging CA' : 'order with the configured ACME CA'} and writes the result to the path you chose.`
       }
       docs={[
         ...ctx.docs('certops.dns', 'DNS providers'),
@@ -447,7 +448,9 @@ export default function IssueStep({ ctx }) {
           >
             {resumeRequest
               ? 'Resume existing request'
-              : 'Request a staging certificate'}
+              : staging
+                ? 'Request a staging certificate'
+                : 'Request a certificate'}
           </PrimaryButton>
         ) : view.failed ? (
           <DashboardActionButton
@@ -705,9 +708,11 @@ export default function IssueStep({ ctx }) {
                   : 'The certificate is written to the path above. Nothing is reloaded; you can choose a web server to reload in the configuration step.'}
           </Text>
           <Text fontSize='xs' color={muted} mt={2}>
-            CA: {caEndpoint}. Staging certificates are not trusted by browsers;
-            that is intended for a first run. Asking again places a new order,
-            and CAs rate limit repeated orders.
+            CA: {caEndpoint}.{' '}
+            {staging
+              ? 'Staging certificates are not trusted by browsers; that is intended for a first run. '
+              : ''}
+            Asking again places a new order, and CAs rate limit repeated orders.
           </Text>
         </Callout>
         {!windows && saved.reloadService ? (
