@@ -339,7 +339,9 @@ export default function IssueStep({ ctx }) {
           windows &&
           !resumeRequest &&
           error?.response?.status === 400 &&
-          error.response.data?.code === 'CERTOPS_JOB_INVALID'
+          ['CERTOPS_JOB_INVALID', 'CERTOPS_ACME_STORE_INVALID'].includes(
+            error.response.data?.code
+          )
         ) {
           await saveCertops(
             ctx,

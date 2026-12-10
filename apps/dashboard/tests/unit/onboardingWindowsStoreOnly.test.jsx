@@ -691,23 +691,26 @@ describe('issue step for ACME store-only', () => {
     expect(ctx.session.progress.certops.issueRequest).toBeNull();
   });
 
-  it('releases a fresh Windows request rejected by server validation', async () => {
-    createJob.mockReset().mockRejectedValue({
-      response: {
-        status: 400,
-        data: { code: 'CERTOPS_JOB_INVALID', error: 'Fix the destination' },
-      },
-    });
-    const ctx = ctxFor({ ...storeSaved, issueJobId: null }, null);
-    mount(ctx);
-    fireEvent.click(screen.getByTestId('dryrun-ack'));
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Request a staging certificate' })
-    );
-    await screen.findByText('Fix the destination');
-    expect(ctx.session.progress.certops.issueRequest).toBeNull();
-    expect(ctx.session.progress.certops.issueJobId).toBeNull();
-  });
+  it.each(['CERTOPS_JOB_INVALID', 'CERTOPS_ACME_STORE_INVALID'])(
+    'releases a fresh Windows request rejected by server validation (%s)',
+    async code => {
+      createJob.mockReset().mockRejectedValue({
+        response: {
+          status: 400,
+          data: { code, error: 'Fix the destination' },
+        },
+      });
+      const ctx = ctxFor({ ...storeSaved, issueJobId: null }, null);
+      mount(ctx);
+      fireEvent.click(screen.getByTestId('dryrun-ack'));
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Request a staging certificate' })
+      );
+      await screen.findByText('Fix the destination');
+      expect(ctx.session.progress.certops.issueRequest).toBeNull();
+      expect(ctx.session.progress.certops.issueJobId).toBeNull();
+    }
+  );
 
   it('IIS keeps completion independent of Store enrollment', () => {
     mount(
