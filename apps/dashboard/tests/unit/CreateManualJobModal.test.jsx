@@ -181,6 +181,50 @@ describe('Windows certificate store issuance', () => {
   });
 });
 
+it.each(['Back to job types', 'Close'])(
+  'reuses the same Store issuance request after a lost response and %s',
+  async exitLabel => {
+    useCertOpsAgentsMock.mockReturnValue({
+      agents: [
+        {
+          id: 'store-agent',
+          status: 'active',
+          platform: 'win32',
+          declaredCapabilities: [
+            'windows-store-only-acme-v1',
+            'evidence-claim-binding-v1',
+          ],
+        },
+      ],
+    });
+    createJobMock
+      .mockRejectedValueOnce(new Error('Response lost'))
+      .mockResolvedValueOnce({ job: { id: 'same-job' } });
+    renderModal({ offerAcmeStoreIssue: true });
+    selectOperation('issue-windows-store');
+    for (const [field, value] of [
+      ['Windows agent', 'store-agent'],
+      ['DNS name', 'store.example.com'],
+      ['ACME directory URL', 'https://acme.example.com/directory'],
+      ['Allowed command name', 'acme-windows'],
+      ['DNS provider', 'dns-demo'],
+      ['DNS zone', 'example.com'],
+    ]) {
+      fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Issue certificate' }));
+    await screen.findByText('Could not create the issuance job.');
+    fireEvent.click(
+      screen.getByRole('button', { name: exitLabel, exact: true })
+    );
+    selectOperation('issue-windows-store');
+    expect(screen.getByLabelText('DNS name')).toHaveValue('store.example.com');
+    fireEvent.click(screen.getByRole('button', { name: 'Issue certificate' }));
+    await screen.findByText(/Issuance job same-job created/);
+    expect(createJobMock.mock.calls[1]).toEqual(createJobMock.mock.calls[0]);
+  }
+);
+
 describe('CreateManualJobModal executor toggle', () => {
   it('does not show an Executor control for a non-issue operation', () => {
     renderModal();

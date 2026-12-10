@@ -934,20 +934,7 @@ export default function CreateManualJobModal({
     }
   };
 
-  if (isAcmeStoreIssue) {
-    return (
-      <AcmeStoreIssueDialog
-        isOpen={isOpen}
-        onClose={handleClose}
-        onBack={() => setOperation('')}
-        onCreated={onCreated}
-        workspaceId={workspaceId}
-        agents={agents}
-      />
-    );
-  }
-
-  return (
+  const manualJobDialog = (
     <Modal
       isOpen={isOpen}
       onClose={handleClose}
@@ -1783,5 +1770,22 @@ export default function CreateManualJobModal({
         </ModalFooter>
       </DashboardModalFrame>
     </Modal>
+  );
+
+  return (
+    <>
+      {!isAcmeStoreIssue && manualJobDialog}
+      {offerAcmeStoreIssue && (
+        <AcmeStoreIssueDialog
+          key={workspaceId}
+          isOpen={isOpen && isAcmeStoreIssue}
+          onClose={handleClose}
+          onBack={() => setOperation('')}
+          onCreated={onCreated}
+          workspaceId={workspaceId}
+          agents={agents}
+        />
+      )}
+    </>
   );
 }
