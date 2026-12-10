@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "repo": "tokentimer-core",
   "contractsPackage": "@tokentimer/contracts",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "namespaces": [
     {
       "name": "queue",
@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "af4c89d2ce5fcdaa3c7ce144e9677fa27328d5251bf377129f8f2776fb69b5bf"
+          "sha256": "6ceee1f6df2a885d5b58acec3941e3e37121d086ac879e2ad32c60d58dc4ece1"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "af4c89d2ce5fcdaa3c7ce144e9677fa27328d5251bf377129f8f2776fb69b5bf"
+          "sha256": "6ceee1f6df2a885d5b58acec3941e3e37121d086ac879e2ad32c60d58dc4ece1"
         },
         {
           "id": "auth-route-compat-contract",
@@ -341,7 +341,7 @@
           "kind": "spec",
           "path": "packages/contracts/api/certops-route-compat.contract.json",
           "status": "existing",
-          "sha256": "489a25f250fc6a2ad97ef19670464cdfdbbde5de627e81ba173f0b9fb86c7a8c"
+          "sha256": "0c7dae9142394f8255e111d81265d88ec994584d7538c643342de18940f58d1d"
         },
         {
           "id": "certops-material-distribution-schema",

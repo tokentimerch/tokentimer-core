@@ -262,12 +262,21 @@ describe("store-only qualification boundary", () => {
     assert.equal(isStoreOnlyQualified({ issuerKind: "acme" }, { windows: true, filter: absent }), false);
     assert.equal(isStoreOnlyQualified({ issuerKind: "acme" }, { windows: true, filter: present }), true);
   });
-  it("does not advertise a proof-only action in the current unqualified build", () => {
+  it("advertises Store capabilities on a native Windows AMD64 build", () => {
+    const native = require("./capabilities/store-platform").isNativeWindowsAmd64();
     const { resolveClaimSupportedActions, AGENT_DECLARED_CAPABILITIES } = require("./index");
-    assert.equal(AGENT_DECLARED_CAPABILITIES.includes("adcs-store-proof-only-v1"), false);
-    assert.equal(resolveClaimSupportedActions({ enabled: true }).includes("adcs-installation-proof"), false);
+    for (const capability of [
+      "windows-store-only-adcs-v1",
+      "adcs-store-proof-only-v1",
+      "windows-store-only-acme-v1",
+      "windows-store-iis-consumers-v1",
+    ]) {
+      assert.equal(AGENT_DECLARED_CAPABILITIES.includes(capability), native);
+    }
+    assert.equal(resolveClaimSupportedActions({ enabled: true }).includes("adcs-installation-proof"), native);
   });
   it("blocks store-only execution before invoking an issuer or store mutation", async () => {
+    const native = require("./capabilities/store-platform").isNativeWindowsAmd64();
     for (const issuerKind of ["adcs", "acme"]) {
       const result = await executeJob({
         job: {
@@ -279,13 +288,26 @@ describe("store-only qualification boundary", () => {
         executionContext: { execution: {} },
         client: {},
       });
-      assert.equal(result.status, "blocked");
-      assert.match(result.errorMessage, /not qualified/);
+      if (!native) {
+        assert.equal(result.status, "blocked");
+        assert.match(result.errorMessage, /not qualified/);
+        continue;
+      }
+      assert.doesNotMatch(result.errorMessage || "", /not qualified in this agent build/);
+      if (issuerKind === "adcs") {
+        assert.equal(result.status, "blocked");
+        assert.match(result.errorMessage, /os-store-managed/);
+      } else {
+        assert.equal(result.status, "failed");
+        assert.match(result.errorMessage, /certificateId/);
+      }
     }
   });
 
   it("authorizes a Store renewal's IIS consumer through the live claim client", async (t) => {
     const capabilities = require("./capabilities");
+    let hasNativeAmd64Proof = false;
+    t.mock.method(require("./capabilities/store-platform"), "isNativeWindowsAmd64", () => hasNativeAmd64Proof);
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tt-store-consent-"));
     const manifestPath = path.join(directory, "qualified.cjs");
     fs.writeFileSync(manifestPath, 'module.exports = { qualified: ["windows-store-iis-consumers-v1"] };');
@@ -312,14 +334,14 @@ describe("store-only qualification boundary", () => {
       .fingerprint256.replaceAll(":", "").toLowerCase();
     t.mock.method(require("./windows-cert-store/store-only"), "installStoreOnlyCertificate",
       () => Promise.resolve({ status: "succeeded", storeProof: { fingerprintSha256 } }));
-    t.mock.method(require("./windows-iis/store-consumer-tail"), "runStoreConsumerTail",
+    const consumerTail = t.mock.method(require("./windows-iis/store-consumer-tail"), "runStoreConsumerTail",
       async ({ client, reportOutcome }) => {
         assert.equal(await client.authorizeIisConsumer(authorization), true);
         await reportOutcome({ id: consumerId, ok: true });
         return { allAttempted: true, outcomes: [{ ok: true }] };
       });
 
-    const result = await runWindowsIisDeployTail({
+    const options = {
       jobId,
       client: {
         reportEvidence(body) {
@@ -333,7 +355,14 @@ describe("store-only qualification boundary", () => {
       storeEnrollmentId: enrollmentId,
       storeDestinationSha256: "ab".repeat(32),
       storeConsumerSnapshot: { iisConsumers: [{ consumerId, authorizationRevision: 1 }] },
-    });
+    };
+    const blocked = await runWindowsIisDeployTail(options);
+    assert.equal(blocked.status, "orphaned_unknown_effect");
+    assert.equal(consumerTail.mock.callCount(), 0);
+    evidence.length = 0;
+
+    hasNativeAmd64Proof = true;
+    const result = await runWindowsIisDeployTail(options);
     assert.deepEqual(result, { status: "succeeded", keyRotated: null });
     assert.equal(evidence.length, 2);
     assert.ok(evidence.every((body) => body.claimId === claimId));
@@ -992,14 +1021,18 @@ describe("registerIfNeeded", () => {
     // iis-binding-v1/trust-anchor-deploy-v1 and the AD CS and material
     // distribution capabilities are qualified in qualified-capabilities.json,
     // so whichever of them are also candidates on THIS host (win32: the three
-    // Windows capabilities plus adcs-enroll-v1; Linux: trust-anchor-deploy-v1
+    // Windows capabilities plus adcs-enroll-v1, and the four Store capabilities
+    // on native AMD64; Linux: trust-anchor-deploy-v1
     // when its prerequisites resolve, plus the Vault distribution trio) pass
     // the manifest gate and get declared.
+    const nativeStore = process.platform === "win32" &&
+      require("./capabilities/store-platform").isNativeWindowsAmd64();
     const expectedDeclaredCapabilities = [
       "evidence-claim-binding-v1",
       "job-log-stream-v1",
       ...(process.platform === "win32"
-        ? ["windows-cert-store-v1", "iis-binding-v1", "trust-anchor-deploy-v1", "adcs-enroll-v1"]
+        ? ["windows-cert-store-v1", "iis-binding-v1", "trust-anchor-deploy-v1", "adcs-enroll-v1",
+          ...(nativeStore ? ["windows-store-only-adcs-v1", "windows-store-only-acme-v1", "windows-store-iis-consumers-v1", "adcs-store-proof-only-v1"] : [])]
         : [
             ...(AGENT_TRUST_STORE_PREREQUISITES.candidate ? ["trust-anchor-deploy-v1"] : []),
             ...(process.platform === "linux"
@@ -1218,10 +1251,10 @@ describe("observe-only claim policy (B3)", () => {
   });
 
   it("advertises executable actions only when execution is enabled", () => {
-    assert.deepEqual(
-      resolveClaimSupportedActions({ enabled: true }),
-      EXECUTABLE_JOB_ACTIONS,
-    );
+    const expected = require("./capabilities/store-platform").isNativeWindowsAmd64()
+      ? [...EXECUTABLE_JOB_ACTIONS, "adcs-installation-proof"]
+      : EXECUTABLE_JOB_ACTIONS;
+    assert.deepEqual(resolveClaimSupportedActions({ enabled: true }), expected);
     assert.ok(EXECUTABLE_JOB_ACTIONS.includes("renew"));
     assert.ok(EXECUTABLE_JOB_ACTIONS.includes("deploy"));
     // Regression guard: without these, distribute-trust/revoke-trust jobs
@@ -2661,6 +2694,7 @@ describe("signed-job dispatch chain (handleClaimedJob with executionContext)", (
     assert.equal(pending.length, 1);
     assert.equal(pending[0].result.status, "succeeded");
     assert.equal(pending[0].result.jobId, "job-b8-tx-fail");
+    assert.equal(pending[0].outboxCorrelationScope, undefined);
 
     // Retry from the durable outbox without re-executing.
     const retryClient = createRecordingClient();

@@ -1,0 +1,249 @@
+name: Sign and verify the Windows agent release
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Exact reviewed main commit with successful push CI
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: windows-agent-release-signing-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  NODE_VERSION: '24.22.3'
+
+jobs:
+  build:
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.archive.outputs.version }}
+      archive-sha256: ${{ steps.archive.outputs.sha256 }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: sha256:${{ steps.upload.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require push CI for the exact reviewed main source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_RELEASE_COMMIT: ${{ inputs.expected_main_sha }}
+        run: node scripts/check-release-provenance.cjs --verify-signing-source
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Build the unsigned generic agent archive
+        id: archive
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -buildvcs=false
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(go env GOVERSION)" = go1.26.11
+          test "$(node --version)" = "v$NODE_VERSION"
+          test "$(npm --version)" = 11.19.1
+          version="$(node -p 'require("./packages/agent/package.json").version')"
+          node packages/agent/scripts/pack-release.js --out-dir "$RUNNER_TEMP/unsigned"
+          cd "$RUNNER_TEMP/unsigned"
+          archive="tokentimer-agent-$version.tgz"
+          sha256sum -c "$archive.sha256"
+          printf 'version=%s\nsha256=%s\n' "$version" "$(sha256sum "$archive" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Transfer the unsigned archive to the protected signing job
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-unsigned-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unsigned/tokentimer-agent-${{ steps.archive.outputs.version }}.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    environment: windows-agent-signing
+    runs-on: windows-2025
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs:
+      archive-sha256: ${{ steps.repack.outputs.sha256 }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: sha256:${{ steps.upload.outputs.artifact-digest }}
+      profile-eku: ${{ steps.stage.outputs.profile-eku }}
+      issuer-sha256: ${{ steps.stage.outputs.issuer-sha256 }}
+    env:
+      TT_AGENT_VERSION: ${{ needs.build.outputs.version }}
+      TT_ARCHIVE_SHA256: ${{ needs.build.outputs.archive-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Bind the unsigned input and prepare a private stage
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TT_ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+          TT_ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact-digest }}
+          TT_ARTIFACT_STAGE: unsigned
+          TT_SIGNING_PROFILE_EKU: ${{ vars.AZURE_SIGNING_PROFILE_EKU }}
+          TT_SIGNING_ISSUER_SHA256: ${{ vars.AZURE_SIGNING_ISSUER_SHA256 }}
+        run: |
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Wrong protected signing checkout' }
+          node scripts/check-agent-signing-handoff.cjs transfer
+          if ($LASTEXITCODE -ne 0) { throw 'Unsigned artifact handoff refused' }
+          if ($env:TT_SIGNING_PROFILE_EKU -notmatch '^1\.3\.6\.1\.4\.1\.311\.97\.(?:[0-9]+\.){2,}[0-9]+$' -or
+              $env:TT_SIGNING_ISSUER_SHA256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Signing policy pins are unavailable' }
+          $directory = & ./scripts/windows-signing-pilot-stage.ps1 -RunnerTemp $env:RUNNER_TEMP
+          "path=$directory" >> $env:GITHUB_OUTPUT
+          "profile-eku=$env:TT_SIGNING_PROFILE_EKU" >> $env:GITHUB_OUTPUT
+          "issuer-sha256=$env:TT_SIGNING_ISSUER_SHA256" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: ${{ steps.stage.outputs.path }}/unsigned
+          digest-mismatch: error
+      - name: Extract the exact unsigned archive as data
+        env:
+          TT_SIGNING_STAGE: ${{ steps.stage.outputs.path }}
+        run: |
+          $archive = Join-Path $env:TT_SIGNING_STAGE "unsigned/tokentimer-agent-$env:TT_AGENT_VERSION.tgz"
+          $files = Join-Path $env:TT_SIGNING_STAGE 'files'
+          python scripts/windows-agent-release-archive.py extract --archive $archive --sha256 $env:TT_ARCHIVE_SHA256 --version $env:TT_AGENT_VERSION --stage $files
+      - name: Authenticode sign the Windows executables and PowerShell scripts
+        uses: ./.github/actions/windows-agent-sign
+        with:
+          package-root: ${{ steps.stage.outputs.path }}/files/package
+          architecture: generic
+          client-id: ${{ vars.AZURE_SIGNING_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_SIGNING_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SIGNING_SUBSCRIPTION_ID }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          profile-eku: ${{ vars.AZURE_SIGNING_PROFILE_EKU }}
+          issuer-sha256: ${{ vars.AZURE_SIGNING_ISSUER_SHA256 }}
+      - name: Package the exact signed files and regenerate the checksum
+        id: repack
+        env:
+          TT_SIGNING_STAGE: ${{ steps.stage.outputs.path }}
+        run: |
+          $name = "tokentimer-agent-$env:TT_AGENT_VERSION.tgz"
+          $archive = Join-Path $env:TT_SIGNING_STAGE "unsigned/$name"
+          $files = Join-Path $env:TT_SIGNING_STAGE 'files'
+          $signed = Join-Path $env:TT_SIGNING_STAGE 'signed'
+          New-Item -ItemType Directory -Path $signed | Out-Null
+          $digest = python scripts/windows-agent-release-archive.py repack --archive $archive --sha256 $env:TT_ARCHIVE_SHA256 --version $env:TT_AGENT_VERSION --stage $files --output (Join-Path $signed $name)
+          if ($LASTEXITCODE -ne 0 -or $digest -cnotmatch '^[a-f0-9]{64}$') { throw 'Failed to produce the signed Windows agent archive' }
+          "sha256=$digest" >> $env:GITHUB_OUTPUT
+      - name: Transfer the signed archive for independent Windows verification
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-signed-attempt-${{ github.run_attempt }}
+          path: ${{ steps.stage.outputs.path }}/signed/
+          if-no-files-found: error
+          retention-days: 1
+
+  verify:
+    needs: [build, sign]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    env:
+      TT_AGENT_VERSION: ${{ needs.build.outputs.version }}
+      TT_ARCHIVE_SHA256: ${{ needs.sign.outputs.archive-sha256 }}
+      TT_ARTIFACT_ID: ${{ needs.sign.outputs.artifact-id }}
+      TT_ARTIFACT_DIGEST: ${{ needs.sign.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Bind the signed archive and prepare a new verification stage
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TT_ARTIFACT_STAGE: signed
+        run: |
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Wrong independent verification checkout' }
+          node scripts/check-agent-signing-handoff.cjs transfer
+          if ($LASTEXITCODE -ne 0) { throw 'Signed artifact handoff refused' }
+          $directory = & ./scripts/windows-signing-pilot-stage.ps1 -RunnerTemp $env:RUNNER_TEMP
+          "path=$directory" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact-id }}
+          path: ${{ steps.stage.outputs.path }}/signed
+          digest-mismatch: error
+      - name: Extract and verify the published file inventory with Windows Authenticode
+        env:
+          TT_SIGNING_STAGE: ${{ steps.stage.outputs.path }}
+          TT_SIGNING_PROFILE_EKU: ${{ needs.sign.outputs.profile-eku }}
+          TT_SIGNING_ISSUER_SHA256: ${{ needs.sign.outputs.issuer-sha256 }}
+          TT_PRODUCER_RUN: ${{ github.run_id }}
+          TT_PRODUCER_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $directory = Join-Path $env:TT_SIGNING_STAGE 'signed'
+          $archive = Join-Path $directory "tokentimer-agent-$env:TT_AGENT_VERSION.tgz"
+          & ./scripts/verify-windows-release-agent.ps1 -Archive $archive -Stage (Join-Path $env:TT_SIGNING_STAGE 'files') -Version $env:TT_AGENT_VERSION
+          node scripts/check-agent-signing-handoff.cjs receipt $directory
+      - name: Exercise the native Authenticode refusal paths
+        run: ./scripts/windows-release-authenticode.test.ps1
+      - name: Upload the verified release archive and signature receipt
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-signed-release-attempt-${{ github.run_attempt }}
+          path: ${{ steps.stage.outputs.path }}/signed/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Record the release tag annotation
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          $tag = "v$env:TT_AGENT_VERSION"
+          $annotation = "Windows-Agent-Artifact: $env:GITHUB_RUN_ID/$env:GITHUB_RUN_ATTEMPT/$env:ARTIFACT_ID sha256:$env:ARTIFACT_DIGEST"
+          "## Create an annotated release tag" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+          "Source $env:GITHUB_SHA and agent $env:TT_AGENT_VERSION" >> $env:GITHUB_STEP_SUMMARY
+          "Archive SHA-256: $env:TT_ARCHIVE_SHA256" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+          "    $annotation" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+          if ($env:TT_AGENT_VERSION -notlike '*-*') {
+            "Create the rehearsal tag first. Use the stable tag command after the rehearsal succeeds." >> $env:GITHUB_STEP_SUMMARY
+            "" >> $env:GITHUB_STEP_SUMMARY
+            "    git tag -a ${tag}-beta.1 $env:GITHUB_SHA -m '$annotation'" >> $env:GITHUB_STEP_SUMMARY
+          }
+          "    git tag -a $tag $env:GITHUB_SHA -m '$annotation'" >> $env:GITHUB_STEP_SUMMARY

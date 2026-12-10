@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: TokenTimer Core API Contract
-  version: 0.20.0
+  version: 0.21.0
   description: |
     TokenTimer Core API for authentication, workspaces, token lifecycle management,
     alerts, audit, and integration import/scan workflows.
@@ -7596,7 +7596,7 @@ paths:
           schema: { type: string, maxLength: 256 }
         - in: query
           name: sort
-          schema: { type: string, enum: [expiry, name, certificate, status, source, keyLocality, created], default: expiry }
+          schema: { type: string, enum: [expiry, name, certificate, status, source, keyLocality, renewal, created], default: expiry }
         - in: query
           name: direction
           schema: { type: string, enum: [asc, desc], default: asc }
@@ -9630,7 +9630,15 @@ paths:
                 properties:
                   items:
                     type: array
-                    items: { type: object, additionalProperties: true }
+                    items:
+                      type: object
+                      additionalProperties: true
+                      properties:
+                        currentJobId:
+                          type: string
+                          format: uuid
+                          nullable: true
+                          description: The enrollment's current job. Pass it as orphanedJobId to the recovery routes when jobStatus is orphaned_unknown_effect. Null when no job is bound.
                   pagination:
                     type: object
                     additionalProperties: true
@@ -9917,7 +9925,7 @@ paths:
                 required: [enrollmentId, state, outcomeUncertain, recoveryAvailable]
                 properties:
                   enrollmentId: { type: string, format: uuid }
-                  state: { type: string, enum: [keygen_intent, prepared, submitting, issued, installing, installed, uncertain] }
+                  state: { type: string, enum: [keygen_intent, prepared, submitting, issued, installing, installed, uncertain, cancelled_no_effect] }
                   outcomeUncertain: { type: boolean }
                   recoveryAvailable: { type: boolean }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -12607,6 +12615,77 @@ paths:
                 code: CERTOPS_AGENT_LOG_PRIVATE_MATERIAL
         "429":
           description: Agent log rate limit exceeded
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/v1/certops/agent/jobs/{jobId}/iis-consent:
+    post:
+      tags: [CertOps Agent]
+      summary: Check current authorization for an IIS binding update
+      operationId: checkCertOpsAgentIisConsent
+      description: >-
+        Rechecks an agent's current claim and the selected consumer's authorization
+        revision before changing its IIS binding. If authorization is absent, changed,
+        or no longer current, allowed is false. The request advances the agent's
+        sequence and does not update the binding.
+      security:
+        - agentCredentialAuth: []
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_.:-]{1,128}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [claimId, consumerId, authorizationRevision, sequence]
+              properties:
+                claimId:
+                  type: string
+                  pattern: '^[A-Za-z0-9_.:-]{1,128}$'
+                consumerId:
+                  type: string
+                  format: uuid
+                  pattern: '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+                authorizationRevision:
+                  type: integer
+                  minimum: 1
+                  maximum: 9007199254740991
+                sequence:
+                  type: integer
+                  minimum: 1
+                  maximum: 9007199254740991
+      responses:
+        "200":
+          description: Whether the claimed IIS operation remains authorized
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [allowed]
+                properties:
+                  allowed:
+                    type: boolean
+        "400":
+          description: Invalid request (CERTOPS_AGENT_MESSAGE_INVALID)
+        "401":
+          description: Per-agent credential missing, unknown, or revoked
+        "404":
+          description: CertOps disabled deployment-wide
+        "409":
+          description: Agent message sequence did not advance (CERTOPS_AGENT_SEQUENCE_REGRESSION)
+        "410":
+          description: Agent is retired (CERTOPS_AGENT_RETIRED)
+        "422":
+          description: Private key material was rejected (PRIVATE_KEY_MATERIAL_REJECTED)
+        "429":
+          description: Agent rate limit exceeded
         "500":
           $ref: "#/components/responses/InternalError"
   /api/v1/certops/agent/jobs/results:

@@ -13,7 +13,9 @@ from end-user installation, configuration and operations documentation.
   [certificate distribution](certops/qualification/distribution/README.md),
   [suite catalog](certops/qualification-suites.json) and
   [generated skip inventory](certops/skip-inventory.generated.md).
-- Release records: [preparation](release/0.18.0-release-preparation.md),
+- [Core release runbook](release/README.md) for candidate CI, Windows signature
+  verification, publication and recovery.
+- Historical release records: [preparation](release/0.18.0-release-preparation.md),
   [change ledger](release/0.18.0-core-change-ledger.md),
   [remediation](release/0.18.0-remediation.md) and
   [evidence](release/evidence/0.18.0/README.md).

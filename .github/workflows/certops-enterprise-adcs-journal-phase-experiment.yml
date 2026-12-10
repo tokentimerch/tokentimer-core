@@ -15,7 +15,7 @@ on:
       phase:
         description: Durable native journal phase that must actually be observed before owned service interruption
         type: choice
-        options: ['keygen_intent', 'prepared', 'submitting', 'installing', 'accepted-before-bind', 'bound-before-complete']
+        options: ['keygen_intent', 'prepared', 'submitting', 'installing']
         default: 'installing'
       language:
         description: Installed native Windows display language on CA and member
@@ -24,11 +24,28 @@ on:
         default: 'en-US'
 permissions:
   contents: read
-  id-token: write
 jobs:
-  lab:
+  preflight:
     if: github.ref == 'refs/heads/main' && vars.CERTOPS_ADCS_LAB_ENABLED == 'true'
     runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Require a supported journal phase before protected lab admission
+        shell: pwsh
+        env:
+          JOURNAL_PHASE: ${{ inputs.phase }}
+        run: |
+          if ($env:JOURNAL_PHASE -cnotin @('keygen_intent', 'prepared', 'submitting', 'installing')) {
+            throw 'This journal phase is unavailable through the experimental runner'
+          }
+  lab:
+    needs: preflight
+    if: github.ref == 'refs/heads/main' && vars.CERTOPS_ADCS_LAB_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     environment: certops-adcs-lab
     timeout-minutes: 150
     env:

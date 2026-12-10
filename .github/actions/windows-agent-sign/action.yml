@@ -1,11 +1,11 @@
 name: Sign Windows agent files
-description: Experimental Authenticode signing preflight; not a release qualification gate
+description: Sign and check the selected first-party Windows agent files
 inputs:
   package-root:
     description: Extracted, independently verified package directory on a trusted runner
     required: true
   architecture:
-    description: Native Node runtime architecture (amd64 or arm64)
+    description: Generic archive or bundled Node runtime architecture (generic, amd64 or arm64)
     required: true
   client-id:
     description: Azure federated identity client ID
@@ -32,8 +32,8 @@ inputs:
     description: Independently configured trusted issuer certificate SHA-256
     required: true
   node-sha256:
-    description: Independently verified upstream Node runtime SHA-256
-    required: true
+    description: Independently verified upstream Node runtime SHA-256 for bundled packages
+    required: false
 runs:
   using: composite
   steps:

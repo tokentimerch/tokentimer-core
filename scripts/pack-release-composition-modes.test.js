@@ -45,9 +45,11 @@ test("default and Windows modes dispatch the expected builders without a full bu
         } };
       return originalLoad.call(this, request, parent, ...rest);
     };
-    child.spawnSync = (command, args) => {
+    child.spawnSync = (command, args, options) => {
       if (command === "npm") {
-        const output = args[args.indexOf("--pack-destination") + 1];
+        assert.deepEqual(args, ["pack"]);
+        const output = options.env.npm_config_pack_destination;
+        assert.ok(path.isAbsolute(output));
         const name = `tokentimer-agent-${version}.tgz`;
         const packed = originalSpawn("tar", ["-czf", "-", "-C", root, ...entries]);
         assert.equal(packed.status, 0, String(packed.stderr));

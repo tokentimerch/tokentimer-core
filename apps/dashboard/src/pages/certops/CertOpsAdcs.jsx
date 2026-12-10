@@ -35,6 +35,9 @@ import {
   listEnrollments,
   listIssuers,
   proposeEnrollmentRequestId,
+  recoverEnrollment,
+  recoverEnrollmentInstallationProof,
+  retryEnrollmentInstallation,
 } from '../../components/certops/certopsEnrollmentsApi';
 import { useCertOpsManagementState } from '../../components/certops/useCertOps.js';
 import {
@@ -198,6 +201,209 @@ const FINISHED_ENROLLMENT_STATES = new Set([
 ]);
 
 const PARKED_ENROLLMENT_STATES = new Set(['requested', 'install_failed']);
+// Job statuses that mean an attempt is still queued or running.
+const ACTIVE_ENROLLMENT_JOB_STATUSES = new Set([
+  'pending_approval',
+  'approved',
+  'pending',
+  'claimed',
+  'running',
+]);
+
+// Mirrors the server gates. Verification is refused only for these terminal
+// states (adcsProofRecovery.js prepare). Recovery accepts this exact list
+// (certificateEnrollments.js recoverOrphanedEnrollment).
+const VERIFICATION_EXCLUDED_ENROLLMENT_STATES = new Set([
+  'cancelled',
+  'expired',
+  'abandoned',
+]);
+const RECOVERABLE_ENROLLMENT_STATES = new Set([
+  'requested',
+  'prepared',
+  'submitting',
+  'pending_issuance',
+  'submission_uncertain',
+  'issued',
+  'validation_deferred',
+  'validated',
+  'installing',
+]);
+
+// 1 to 500 characters with no control characters. The server checks the
+// untrimmed length for verification and the trimmed length for recovery,
+// so the untrimmed length must also fit.
+function hasPrintableReason(value) {
+  const text = String(value || '');
+  if (text.trim().length === 0 || text.length > 500) return false;
+  for (const char of text) {
+    const code = char.codePointAt(0);
+    if (code < 32 || code === 127) return false;
+  }
+  return true;
+}
+
+function verificationResultMessage(result) {
+  if (result?.state === 'completed') {
+    return {
+      type: 'success',
+      text: 'The earlier verification completed. Its result stands and no new inspection was queued.',
+    };
+  }
+  if (result?.state === 'transport_unavailable') {
+    return {
+      type: 'error',
+      text: 'The original agent cannot take the verification right now. Retry when the agent is online.',
+    };
+  }
+  if (result?.state === 'expected_identity_unavailable') {
+    return {
+      type: 'error',
+      text: 'The installed certificate cannot be proven from a witnessed receipt. An audited reconciliation is required before any other action.',
+    };
+  }
+  if (result?.created === false) {
+    return {
+      type: 'success',
+      text: 'A verification is already running on the original agent.',
+    };
+  }
+  return {
+    type: 'success',
+    text: 'Verification queued on the original agent. It inspects the store and does not reinstall.',
+  };
+}
+
+function OrphanedInstallationRecovery({
+  enrollment,
+  busyKey,
+  paused,
+  muted,
+  onVerify,
+  onRecover,
+}) {
+  const [mode, setMode] = useState(null);
+  const [reason, setReason] = useState('');
+  const [ack, setAck] = useState(false);
+  const [error, setError] = useState('');
+  const { id } = enrollment;
+  const short = shortId(id);
+  const canVerify = !VERIFICATION_EXCLUDED_ENROLLMENT_STATES.has(
+    enrollment.state
+  );
+  const canRecover = RECOVERABLE_ENROLLMENT_STATES.has(enrollment.state);
+  if (
+    !enrollment.currentJobId ||
+    enrollment.jobStatus !== 'orphaned_unknown_effect' ||
+    (!canVerify && !canRecover)
+  ) {
+    return null;
+  }
+  const open = next => {
+    setMode(next);
+    setReason('');
+    setAck(false);
+    setError('');
+  };
+  const submit = async event => {
+    event.preventDefault();
+    if (!hasPrintableReason(reason)) {
+      setError('Enter a reason of 1 to 500 printable characters.');
+      return;
+    }
+    if (mode === 'recover' && !ack) {
+      setError('Confirm that the original outcome may be unknown.');
+      return;
+    }
+    setError('');
+    const done =
+      mode === 'verify'
+        ? await onVerify(enrollment, reason)
+        : await onRecover(enrollment, reason);
+    if (done) open(null);
+  };
+  return (
+    <Stack spacing={2} mt={2}>
+      <Text fontSize='xs' color={muted}>
+        The outcome of an installation attempt is uncertain. Verify the
+        installation first. Recovery is a separate decision.
+      </Text>
+      {mode === null ? (
+        <Flex gap={2} wrap='wrap'>
+          {canVerify ? (
+            <DashboardActionButton
+              variant='outline'
+              {...actionProps(busyKey, `verify:${id}`, paused)}
+              aria-label={`Verify installation ${short}`}
+              onClick={() => open('verify')}
+            >
+              Verify installation
+            </DashboardActionButton>
+          ) : null}
+          {canRecover ? (
+            <DashboardActionButton
+              variant='outline'
+              {...actionProps(busyKey, `recover:${id}`, paused)}
+              aria-label={`Recover enrollment ${short}`}
+              onClick={() => open('recover')}
+            >
+              Recover enrollment
+            </DashboardActionButton>
+          ) : null}
+        </Flex>
+      ) : (
+        <form onSubmit={submit}>
+          <Stack spacing={2} align='flex-start'>
+            <Text fontSize='xs' color={muted}>
+              {mode === 'verify'
+                ? 'Verify installation inspects the certificate store on the original agent. It does not reinstall the certificate and does not change the enrollment.'
+                : 'Recover enrollment retrieves the certificate and installs it on the original agent, then proves the outcome. The original job keeps its unknown-effect flag.'}
+            </Text>
+            <Input
+              size='sm'
+              aria-label={`Reason for ${mode === 'verify' ? 'verification' : 'recovery'} ${short}`}
+              placeholder='Reason'
+              value={reason}
+              onChange={event => setReason(event.target.value)}
+              maxLength={500}
+              w='100%'
+            />
+            {mode === 'recover' ? (
+              <Checkbox
+                size='sm'
+                isChecked={ack}
+                onChange={event => setAck(event.target.checked)}
+              >
+                I understand the original outcome may be unknown
+              </Checkbox>
+            ) : null}
+            {error ? (
+              <Text fontSize='xs' color='red.500' role='alert'>
+                {error}
+              </Text>
+            ) : null}
+            <Flex gap={2} wrap='wrap'>
+              <DashboardActionButton
+                type='submit'
+                {...actionProps(busyKey, `${mode}:${id}`, paused)}
+                aria-label={`Confirm ${mode === 'verify' ? 'verify installation' : 'recover enrollment'} ${short}`}
+              >
+                {mode === 'verify' ? 'Start verification' : 'Start recovery'}
+              </DashboardActionButton>
+              <DashboardActionButton
+                variant='outline'
+                isDisabled={Boolean(busyKey)}
+                onClick={() => open(null)}
+              >
+                Cancel
+              </DashboardActionButton>
+            </Flex>
+          </Stack>
+        </form>
+      )}
+    </Stack>
+  );
+}
 
 function enrollmentIsFinished(enrollment) {
   return FINISHED_ENROLLMENT_STATES.has(enrollment?.state);
@@ -727,6 +933,12 @@ function EnrollmentRow({
   onAskAbandon,
   onKeep,
   onCancel,
+  confirmingRetry,
+  onAskRetry,
+  onRetry,
+  onKeepRetry,
+  onVerify,
+  onRecover,
 }) {
   const target = `${enrollment.caConfig || ''} / ${enrollment.template || ''}`;
   const names = enrollment.authorizedDnsNames || [];
@@ -803,6 +1015,14 @@ function EnrollmentRow({
               started. Cancel the enrollment to take it off this list.
             </Notice>
           ) : null}
+          <OrphanedInstallationRecovery
+            enrollment={enrollment}
+            busyKey={busyKey}
+            paused={paused}
+            muted={muted}
+            onVerify={onVerify}
+            onRecover={onRecover}
+          />
         </Box>
       </Box>
       {enrollment.state === 'requested' || enrollment.state === 'prepared' ? (
@@ -875,6 +1095,48 @@ function EnrollmentRow({
             </DashboardActionButton>
           )}
         </Stack>
+      ) : enrollment.state === 'install_failed' ? (
+        ACTIVE_ENROLLMENT_JOB_STATUSES.has(enrollment.jobStatus) ? (
+          <Text fontSize='xs' color={muted} maxW='280px'>
+            An installation attempt is running. Wait for it to finish before
+            retrying.
+          </Text>
+        ) : (
+          <Stack spacing={2} align='flex-start' flexShrink={0} maxW='320px'>
+            <Text fontSize='xs' color={muted}>
+              Retries installing the issued certificate on the original agent,
+              using its protected key. The agent, CA, template, key and target
+              stay the same.
+            </Text>
+            {confirmingRetry ? (
+              <Flex gap={2} wrap='wrap'>
+                <DashboardActionButton
+                  {...actionProps(busyKey, `retry:${enrollment.id}`, paused)}
+                  aria-label={`Confirm retry installation ${shortId(enrollment.id)}`}
+                  onClick={() => onRetry(enrollment.id)}
+                >
+                  Start retry
+                </DashboardActionButton>
+                <DashboardActionButton
+                  variant='outline'
+                  isDisabled={Boolean(busyKey)}
+                  onClick={onKeepRetry}
+                >
+                  Keep
+                </DashboardActionButton>
+              </Flex>
+            ) : (
+              <DashboardActionButton
+                variant='outline'
+                {...actionProps(busyKey, `retry:${enrollment.id}`, paused)}
+                aria-label={`Retry installation ${shortId(enrollment.id)}`}
+                onClick={() => onAskRetry(enrollment.id)}
+              >
+                Retry installation
+              </DashboardActionButton>
+            )}
+          </Stack>
+        )
       ) : null}
     </Flex>
   );
@@ -915,6 +1177,7 @@ export default function CertOpsAdcs({
   const [enrollmentTotal, setEnrollmentTotal] = useState(0);
   const [loadingMore, setLoadingMore] = useState('');
   const [pendingAbandonId, setPendingAbandonId] = useState(null);
+  const [pendingRetryId, setPendingRetryId] = useState(null);
   const [showFinished, setShowFinished] = useState(false);
   // Not started and install-failed enrollments need an operator, so they start visible.
   const [showParked, setShowParked] = useState(true);
@@ -922,6 +1185,7 @@ export default function CertOpsAdcs({
   const [openIssuerId, setOpenIssuerId] = useState(null);
   const pollRef = useRef(null);
   const issuerListReady = useRef(false);
+  const focusIssuerPage = useRef({ id: null, length: -1 });
 
   const stopPreflightPoll = useCallback(() => {
     const poll = pollRef.current;
@@ -1047,8 +1311,8 @@ export default function CertOpsAdcs({
     onRequestHandled,
   ]);
 
-  // A deep link names one issuer to open, for a re-check. Once the list is
-  // loaded the issuer is expanded and the request is handed back.
+  // A deep link names one issuer to open, for a re-check. Keep the request
+  // until that issuer is on a loaded page or the list is exhausted.
   useEffect(() => {
     if (
       !focusIssuerId ||
@@ -1060,14 +1324,32 @@ export default function CertOpsAdcs({
     if (issuers.some(item => item.id === focusIssuerId)) {
       issuerListReady.current = true;
       setOpenIssuerId(focusIssuerId);
+      onFocusHandled?.();
+      return;
+    }
+    if (issuers.length < issuerTotal) {
+      if (focusIssuerPage.current.id !== focusIssuerId) {
+        focusIssuerPage.current = { id: focusIssuerId, length: -1 };
+      }
+      if (
+        focusIssuerPage.current.length === issuers.length ||
+        loadingMore === 'issuers'
+      )
+        return;
+      focusIssuerPage.current = { id: focusIssuerId, length: issuers.length };
+      loadMoreIssuers();
+      return;
     }
     onFocusHandled?.();
   }, [
     focusIssuerId,
     loading,
+    loadingMore,
     roleStatus,
     issuers,
+    issuerTotal,
     onFocusHandled,
+    loadMoreIssuers,
     loadedWorkspaceId,
     workspaceId,
   ]);
@@ -1078,11 +1360,12 @@ export default function CertOpsAdcs({
   }, [workspaceId]);
 
   useEffect(() => {
-    if (issuerListReady.current || issuers.length === 0) return;
+    if (focusIssuerId || issuerListReady.current || issuers.length === 0)
+      return;
     issuerListReady.current = true;
     const first = issuers.find(item => item.kind === 'adcs');
     setOpenIssuerId(first ? first.id : null);
-  }, [issuers]);
+  }, [issuers, focusIssuerId]);
 
   const startPreflightPoll = useCallback(
     (issuerId, issuerName, jobId) => {
@@ -1263,6 +1546,72 @@ export default function CertOpsAdcs({
       await reload();
     } catch (err) {
       showError(errorText(err, 'Could not cancel the enrollment.'));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleRetry(enrollmentId) {
+    setBusyKey(`retry:${enrollmentId}`);
+    try {
+      const result = await retryEnrollmentInstallation(
+        workspaceId,
+        enrollmentId
+      );
+      setPendingRetryId(null);
+      showSuccess(
+        result?.created === false
+          ? 'An installation retry is already running on the original agent.'
+          : 'Installation retry queued on the original agent.'
+      );
+      await reload();
+    } catch (err) {
+      showError(errorText(err, 'Could not queue the installation retry.'));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  // Resolves true when the request was accepted, so the form can close.
+  async function handleVerify(enrollment, reason) {
+    setBusyKey(`verify:${enrollment.id}`);
+    try {
+      const result = await recoverEnrollmentInstallationProof(
+        workspaceId,
+        enrollment.id,
+        { orphanedJobId: enrollment.currentJobId, reason }
+      );
+      const message = verificationResultMessage(result);
+      if (message.type === 'error') showError(message.text);
+      else showSuccess(message.text);
+      await reload();
+      return true;
+    } catch (err) {
+      showError(errorText(err, 'Could not start the verification.'));
+      return false;
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleRecover(enrollment, reason) {
+    setBusyKey(`recover:${enrollment.id}`);
+    try {
+      const result = await recoverEnrollment(workspaceId, enrollment.id, {
+        orphanedJobId: enrollment.currentJobId,
+        reason,
+        acknowledgeUnknownEffect: true,
+      });
+      showSuccess(
+        result?.created === false
+          ? 'A recovery is already running on the original agent.'
+          : 'Recovery queued on the original agent. It retrieves and installs the certificate, then proves the outcome.'
+      );
+      await reload();
+      return true;
+    } catch (err) {
+      showError(errorText(err, 'Could not start the recovery.'));
+      return false;
     } finally {
       setBusyKey(null);
     }
@@ -1524,6 +1873,12 @@ export default function CertOpsAdcs({
                   onAskAbandon={setPendingAbandonId}
                   onKeep={() => setPendingAbandonId(null)}
                   onCancel={handleCancel}
+                  confirmingRetry={pendingRetryId === enrollment.id}
+                  onAskRetry={setPendingRetryId}
+                  onRetry={handleRetry}
+                  onKeepRetry={() => setPendingRetryId(null)}
+                  onVerify={handleVerify}
+                  onRecover={handleRecover}
                 />
               ))}
             </VStack>

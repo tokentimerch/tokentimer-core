@@ -69,3 +69,54 @@ describe("Core single-provider SSO routes", () => {
     await request(app).post("/api/login").expect(204);
   });
 });
+
+it("keeps SSO metadata audit failures generic while retaining fetch diagnostics", async (t) => {
+  const { pool } = require("../../apps/api/db/database");
+  const audit = require("../../apps/api/services/audit");
+  const rateLimit = require("../../apps/api/middleware/rateLimit");
+  const outbound = require("../../apps/api/sso/safe-fetch");
+  const { logger } = require("../../apps/api/utils/logger");
+  const url = "https://idp.example.test/metadata";
+  const route = "/api/admin/sso/fetch-idp-metadata";
+  let fetch = async () => ({ ok: true, body: "<EntityDescriptor />" });
+  const writeAudit = t.mock.method(audit, "writeAudit", async () => {
+    throw new Error("synthetic audit storage details");
+  });
+  t.mock.method(pool, "query", async () => ({ rows: [{ is_admin: true }] }));
+  t.mock.method(rateLimit, "getApiLimiter", () => (_req, _res, next) => next());
+  t.mock.method(outbound, "validateOutboundUrl", async () => ({ ok: true, parsed: new URL(url) }));
+  t.mock.method(outbound, "safeFetch", (...args) => fetch(...args));
+  const logError = t.mock.method(logger, "error", () => {});
+
+  const app = express();
+  app.use(express.json(), (req, _res, next) => {
+    req.user = { id: 1 };
+    req.isAuthenticated = () => true;
+    next();
+  });
+  const metadataPath = require.resolve("../../apps/api/sso/fetch-idp-metadata");
+  const routerPath = require.resolve("../../apps/api/routes/sso-providers");
+  t.after(() => {
+    delete require.cache[routerPath];
+    delete require.cache[metadataPath];
+  });
+  app.use(require(routerPath));
+
+  const failedAudit = await request(app).post(route).send({ url }).expect(502);
+  assert.deepEqual(failedAudit.body, { error: "Fetch failed", code: "fetch_failed" });
+  assert.equal(writeAudit.mock.callCount(), 1);
+
+  fetch = async () => ({ ok: false, reason: "http_404", body: "synthetic upstream body" });
+  const failedFetch = await request(app).post(route).send({ url }).expect(502);
+  assert.deepEqual(failedFetch.body, { error: "HTTP 404", code: "fetch_failed" });
+
+  fetch = async () => ({ ok: false, reason: "http_404 synthetic reason details" });
+  const invalidReason = await request(app).post(route).send({ url }).expect(502);
+  assert.deepEqual(invalidReason.body, { error: "Fetch failed", code: "fetch_failed" });
+
+  fetch = async () => { throw new Error("synthetic transport details"); };
+  const unexpectedFetch = await request(app).post(route).send({ url }).expect(502);
+  assert.deepEqual(unexpectedFetch.body, { error: "Fetch failed", code: "fetch_failed" });
+  assert.equal(writeAudit.mock.callCount(), 1);
+  assert.doesNotMatch(JSON.stringify(logError.mock.calls.map((call) => call.arguments)), /synthetic/);
+});

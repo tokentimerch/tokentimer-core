@@ -366,10 +366,13 @@ async function readBoundedResponseJson(response) {
   }
 }
 
-async function postJson(url, { token, envelope, signal, requestTimeoutMs = REQUEST_TIMEOUT_MS, fetchImpl = fetch, onServerDate = null }) {
+async function postJson(url, { token, envelope, signal, requestTimeoutMs = REQUEST_TIMEOUT_MS, fetchImpl = fetch, onServerDate = null, outboxPassId }) {
   const { envelope: safeEnvelope, serialized } = prepareOutboundEnvelope(envelope);
   const headers = { "content-type": "application/json" };
   if (token) headers.authorization = `Bearer ${token}`;
+  if (typeof outboxPassId === "string" && /^[a-f0-9]{32}$/.test(outboxPassId)) {
+    headers["x-certops-outbox-pass-id"] = outboxPassId;
+  }
   let response;
   try {
     response = await fetchImpl(url, {
@@ -630,7 +633,7 @@ async function prepareValidationReceiptAuthority(envelope, authorize, signal) {
   };
 }
 
-function createProtocolClient({ serverUrl, agentId, protocolVersion, getCredential, signal, requestTimeoutMs = REQUEST_TIMEOUT_MS, fetchImpl = fetch, allowInsecureLocalHttp = false, onServerDate = null, sequenceAllocator = null, authorizeDestinationValidationReceipt = null } = {}) {
+function createProtocolClient({ serverUrl, agentId, protocolVersion, getCredential, signal, requestTimeoutMs = REQUEST_TIMEOUT_MS, fetchImpl = fetch, allowInsecureLocalHttp = false, onServerDate = null, sequenceAllocator = null, authorizeDestinationValidationReceipt = null, beforeClaim = null } = {}) {
   const baseUrl = parseServerUrl(serverUrl, { allowInsecureLocalHttp });
   if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 120_000) {
     throw new AgentProtocolError("requestTimeoutMs must be an integer between 1 and 120000", AGENT_PROTOCOL_ERROR_CODES.INVALID_MESSAGE);
@@ -643,7 +646,8 @@ function createProtocolClient({ serverUrl, agentId, protocolVersion, getCredenti
     throw new AgentProtocolError("Destination validation receipt authorizer must be a function",
       AGENT_PROTOCOL_ERROR_CODES.INVALID_MESSAGE);
   }
-  const send = (route, token, envelope) => postJson(routeUrl(route), { token, envelope, signal, requestTimeoutMs, fetchImpl, onServerDate });
+  const send = (route, token, envelope, outboxPassId) =>
+    postJson(routeUrl(route), { token, envelope, signal, requestTimeoutMs, fetchImpl, onServerDate, outboxPassId });
   const sendPlain = (route, token, body) => postPlainJson(routeUrl(route), { token, body, signal, requestTimeoutMs, fetchImpl, onServerDate });
   // Shutdown aborts the run-loop signal before log drain; log posts use timeout only.
   const sendJobLogs = (route, token, envelope) => postJson(routeUrl(route), {
@@ -678,11 +682,11 @@ function createProtocolClient({ serverUrl, agentId, protocolVersion, getCredenti
   // a higher sequence before a lower one and get the lower one rejected as
   // a regression.
   let sendQueue = Promise.resolve();
-  function enqueueSequencedSend(performSend, authorizeValidationReceipt = null) {
-    const run = sendQueue.then(authorizeValidationReceipt === null ? () => performSend(nextSequence()) : async () => {
-      const assertCurrent = await authorizeValidationReceipt();
+  function enqueueSequencedSend(performSend, prepareSend = null) {
+    const run = sendQueue.then(prepareSend === null ? () => performSend(nextSequence()) : async () => {
+      const assertCurrent = await prepareSend();
       // Keep the last generation check in the same turn as sequence and send.
-      assertCurrent();
+      assertCurrent?.();
       return performSend(nextSequence());
     });
     // Keep the chain alive whether the send succeeds or fails; failures
@@ -889,6 +893,15 @@ function createProtocolClient({ serverUrl, agentId, protocolVersion, getCredenti
             : {}),
         },
       })),
+      beforeClaim ? async () => {
+        await beforeClaim();
+        return () => {
+          if (signal?.aborted) {
+            throw new AgentProtocolError("claim canceled before dispatch", AGENT_PROTOCOL_ERROR_CODES.NETWORK_ERROR,
+              { cause: signal.reason });
+          }
+        };
+      } : null,
     );
     if (!ok) throw new AgentProtocolError(`claim failed with HTTP ${status}`, AGENT_PROTOCOL_ERROR_CODES.HTTP_ERROR, { status });
     if (json !== null && !isPlainObject(json)) throw new AgentProtocolError("claim response must be an object", AGENT_PROTOCOL_ERROR_CODES.INVALID_RESPONSE);
@@ -988,7 +1001,7 @@ function createProtocolClient({ serverUrl, agentId, protocolVersion, getCredenti
    * report stays schema-minimal (the results route falls back to attemptId
    * when claimId is absent).
    */
-  async function reportResult({ jobId, attemptId, status: jobStatus, rejectionReason = null, keyRotated = null, errorMessage = null, claimId = null, nonce = null, clockOffsetMs = null, trustResult = null, enrollmentResult = null, preflightResult = null, publicationReceipt = null, publicationCertificatePem = null, deploymentReceipt = null, cleanupReceipt = null, reconciliationReceipt = null, deploymentDestinationValidation = null, deploymentDestinationObservationReceipt = null, deploymentDestinationExecutionReceipt = null } = {}) {
+  async function reportResult({ jobId, attemptId, status: jobStatus, rejectionReason = null, keyRotated = null, errorMessage = null, claimId = null, nonce = null, clockOffsetMs = null, trustResult = null, enrollmentResult = null, preflightResult = null, publicationReceipt = null, publicationCertificatePem = null, deploymentReceipt = null, cleanupReceipt = null, reconciliationReceipt = null, deploymentDestinationValidation = null, deploymentDestinationObservationReceipt = null, deploymentDestinationExecutionReceipt = null } = {}, options) {
     if (deploymentDestinationExecutionReceipt !== null && claimId !== attemptId) {
       throw new AgentProtocolError("Execution receipt claim must match its attempt", AGENT_PROTOCOL_ERROR_CODES.INVALID_MESSAGE);
     }
@@ -1023,7 +1036,7 @@ function createProtocolClient({ serverUrl, agentId, protocolVersion, getCredenti
       if (guarded && signal?.aborted) throw validationReceiptUnauthorized();
       return send(ROUTES.RESULTS, token, guarded
         ? { ...guarded, sentAt: new Date().toISOString(), sequence }
-        : buildEnvelope({ ...envelopeOptions, sequence }));
+        : buildEnvelope({ ...envelopeOptions, sequence }), options?.outboxPassId);
     }, guarded ? () => prepareValidationReceiptAuthority(guarded, authorizeDestinationValidationReceipt,
       combinedAbortSignal(signal, requestTimeoutMs)) : null);
     if (!ok) throw new AgentProtocolError(`reportResult failed with HTTP ${status}`, AGENT_PROTOCOL_ERROR_CODES.HTTP_ERROR, { status });
@@ -1038,7 +1051,7 @@ function createProtocolClient({ serverUrl, agentId, protocolVersion, getCredenti
    * the evidence-claim-binding-v1 capability declared at registration; see
    * buildEvidenceBody (packages/agent/src/evidence) for the body-builder half.
    */
-  async function reportEvidence({ jobId = null, evidenceItems, claimId = null, attemptId = null } = {}) {
+  async function reportEvidence({ jobId = null, evidenceItems, claimId = null, attemptId = null } = {}, options) {
     const itemsWithIds = Array.isArray(evidenceItems)
       ? evidenceItems.map((item) =>
           item && typeof item.evidenceId === "string" && item.evidenceId.length > 0
@@ -1054,7 +1067,9 @@ function createProtocolClient({ serverUrl, agentId, protocolVersion, getCredenti
     };
     const token = await resolveCredential(getCredential);
     const { status, ok, json } = await enqueueSequencedSend((sequence) =>
-      send(ROUTES.RESULTS, token, buildEnvelope({ agentId, protocolVersion, messageType: MESSAGE_TYPES.EVIDENCE, sequence, body })),
+      send(ROUTES.RESULTS, token,
+        buildEnvelope({ agentId, protocolVersion, messageType: MESSAGE_TYPES.EVIDENCE, sequence, body }),
+        options?.outboxPassId),
     );
     if (!ok) throw new AgentProtocolError(`reportEvidence failed with HTTP ${status}`, AGENT_PROTOCOL_ERROR_CODES.HTTP_ERROR, { status });
     return json ?? {};

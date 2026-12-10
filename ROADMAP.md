@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-11-23 (Core 0.20.0, main 21996c14).
+Last reviewed: 2026-12-09 (Core 0.21.0, candidate cdf23e12).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -99,25 +99,31 @@ does not promise a version or add a v1.0.0 gate.
   and workspace-manager invitations require separate scope and edition
   decisions. See the [shipped Core interface](packages/mcp/README.md).
 - **Incident response and escalation**
-  ([#503](https://github.com/tokentimerch/tokentimer-core/issues/503)):
-  owner/backup thresholds, acknowledgement, delivery fallback and external
-  incident lifecycle are distinct outcomes.
-  PagerDuty expiration incidents ([PR #496](https://github.com/tokentimerch/tokentimer-core/pull/496))
-  with resolution after verified renewal or confirmed certificate retirement
-  and audited manager ACK/Resolve actions, alongside distribution incidents ([PR #498](https://github.com/tokentimerch/tokentimer-core/pull/498))
-  are active increments, not completion of the entire umbrella.
+  ([#503](https://github.com/tokentimerch/tokentimer-core/issues/503)).
+  Core 0.19.0 shipped PagerDuty expiration incident correlation and audited
+  acknowledgement and resolution. Core 0.20.0 added distribution verification
+  incidents and recovery. Owner and backup routing, acknowledgement escalation,
+  delivery fallback and broader ticketing remain open.
+  [Core 0.19.0](https://github.com/tokentimerch/tokentimer-core/releases/tag/v0.19.0)
+  and [Core 0.20.0](https://github.com/tokentimerch/tokentimer-core/releases/tag/v0.20.0).
 - **Windows service certificates beyond IIS**
   ([#504](https://github.com/tokentimerch/tokentimer-core/issues/504)):
   service discovery, typed connectors, controlled activation and fleet
   operations build on shipped Windows/IIS and AD CS support.
-  AD CS recovery and ACME issuance, renewal and recovery without IIS
-  still require native qualification on the exact signed Windows package.
+  Core 0.21.0 qualifies `windows-store-only-adcs-v1`, `adcs-store-proof-only-v1`,
+  `windows-store-only-acme-v1`, and `windows-store-iis-consumers-v1` on
+  Windows Server 2022 AMD64. Server 2019, Server 2025, ARM64, and Linux remain
+  unexecuted. The ACME Store normal path was advertised on the generic package
+  and executed on the qualification profile package. Multi-source calibration
+  remains available for diagnostics and is not that gate.
   Distribution provides consumer discovery and lifecycle groundwork. Other
   service connectors and unsupported activation methods remain separate work.
 - **Windows agent with a bundled runtime**
   ([#542](https://github.com/tokentimerch/tokentimer-core/issues/542)):
   qualify fresh amd64 installation first, using the exact publisher-signed
   package. Existing-agent upgrades, rollback and ARM64 remain follow-up work.
+  The generic archive uses system Node.js. Its per-file Authenticode receipt
+  is part of [release signatures and SBOM](https://github.com/tokentimerch/tokentimer-core/issues/537).
 - **Workspace readiness and actionable recovery**
   ([#505](https://github.com/tokentimerch/tokentimer-core/issues/505)):
   persistent readiness, safe diagnostics, verified recipes and contributor

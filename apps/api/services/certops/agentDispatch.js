@@ -26,6 +26,7 @@ const {
   assertDestinationOperationLease,
   checkDestinationResult,
 } = require("./deploymentDestinations");
+const { getAdcsStoreOutboxEvidenceStep, isAdcsStoreOutboxJob, recordStoreOutboxReceipt, resultPayload } = require("./storeOutboxReceipts");
 const crypto = require("node:crypto");
 const {
   consumeBootstrapToken,
@@ -2276,18 +2277,25 @@ async function preserveRecoveredIssuanceIdentity({ client, workspaceId, job, fin
   if (job.payload?.target?.type !== "windows-cert-store") return;
   let result;
   if (job.operation === "adcs-installation-proof") {
+    // The receipt authenticates the current claim, which may be a continuation.
+    // Preserve the identity of the issuing job for the same enrollment and period.
     result = await client.query(`SELECT original.id, original.operation, original.certificate_identity_id
       FROM certops_adcs_proof_recovery_intents i
       JOIN certops_adcs_expected_identity_receipts r ON r.workspace_id=i.workspace_id AND r.id=i.receipt_id AND r.committed_seen_at IS NOT NULL
       JOIN certificate_enrollments e ON e.workspace_id=i.workspace_id AND e.id=i.enrollment_id
-      JOIN certificate_jobs original ON original.workspace_id=r.workspace_id AND original.id=r.original_job_id
+      JOIN certificate_jobs observed ON observed.workspace_id=r.workspace_id AND observed.id=r.original_job_id
+      JOIN certificate_jobs original ON original.workspace_id=observed.workspace_id AND original.enrollment_id=observed.enrollment_id
+        AND original.assigned_agent_id=observed.assigned_agent_id
+        AND original.subject_type=observed.subject_type AND original.subject_id=observed.subject_id
+        AND original.management_period_id IS NOT DISTINCT FROM observed.management_period_id
+        AND original.certificate_identity_id IS NOT DISTINCT FROM observed.certificate_identity_id
+        AND original.operation IN ('issue','renew')
+        AND (original.id=observed.id OR observed.operation='continue-enrollment')
       WHERE i.workspace_id=$1 AND i.proof_job_id=$2::uuid AND i.agent_id=$3::uuid
         AND r.enrollment_id=e.id AND r.agent_id=i.agent_id AND e.agent_id=i.agent_id
-        AND e.certificate_id=$4::uuid AND e.id=$5::uuid AND e.current_job_id=original.id
-        AND r.original_job_id=original.id AND r.fingerprint_sha256=$6
-        AND original.enrollment_id=e.id AND original.assigned_agent_id=i.agent_id
-        AND original.subject_type='managed_certificate' AND original.subject_id=$4::text
-        AND original.operation IN ('issue','renew')`,
+        AND e.certificate_id=$4::uuid AND e.id=$5::uuid AND e.current_job_id=observed.id
+        AND r.fingerprint_sha256=$6 AND observed.enrollment_id=e.id AND observed.assigned_agent_id=i.agent_id
+        AND observed.subject_type='managed_certificate' AND observed.subject_id=$4::text`,
     [workspaceId, job.id, job.assigned_agent_id, job.subject_id, job.enrollment_id, fingerprint.toLowerCase()]);
   } else if (job.operation === "continue-enrollment" && !job.enrollment_id) {
     result = await client.query(`SELECT original.id, original.operation, original.certificate_identity_id
@@ -2927,6 +2935,7 @@ async function ingestResult({
   agent,
   envelope = {},
   body = {},
+  outboxPassId = null,
   deps = {},
 } = {}) {
   const consume = deps.consumeNonce || consumeNonce;
@@ -2975,6 +2984,11 @@ async function ingestResult({
         CERTOPS_AGENT_JOB_NOT_FOUND,
       );
     }
+
+    const receipt = outboxPassId && jobStatus === "succeeded" && isAdcsStoreOutboxJob(job)
+      ? { client, agent, jobId: job.id, claimId: job.claim_id, attemptCount: job.attempt_count,
+          passId: outboxPassId, kind: "result", payload: resultPayload(body) }
+      : null;
 
     // Ownership re-proof: the reporting agent must still hold this claim.
     if (
@@ -3073,6 +3087,7 @@ async function ingestResult({
             require("./materialDistribution").hashIntent(body.reconciliationReceipt)!==job.result_metadata.reconciliationReceiptHash)
             throw serviceError("Replayed reconciliation receipt differs from committed proof","CERTOPS_RECONCILIATION_RECEIPT_MISMATCH");
         }
+        if (receipt) await recordStoreOutboxReceipt({ ...receipt, duplicate: true });
         return {
           ok: true,
           jobId: String(job.id),
@@ -3581,6 +3596,7 @@ async function ingestResult({
       });
     }
 
+    if (receipt) await recordStoreOutboxReceipt({ ...receipt, duplicate: false });
     return {
       ok: true,
       jobId: String(row.id),
@@ -3615,9 +3631,12 @@ async function assertEvidenceClaimOwnership({
   agent,
   jobId,
   claimId = null,
+  allowTerminalStoreReplay = false,
+  includeOutboxScope = false,
 } = {}) {
   const result = await dbPool.query(
-    `SELECT claimed_by_agent_id, claim_id, attempt_count, operation, payload, status,
+    `SELECT claimed_by_agent_id, claim_id, attempt_count, operation, payload, status, completed_at,
+            mode, enrollment_id,
             (lease_expires_at > clock_timestamp()) AS lease_live
        FROM certificate_jobs
       WHERE id = $1
@@ -3645,9 +3664,15 @@ async function assertEvidenceClaimOwnership({
       CERTOPS_AGENT_CLAIM_OWNERSHIP_MISMATCH,
     );
   }
+  const outboxStep = getAdcsStoreOutboxEvidenceStep(row);
+  const outboxScope = includeOutboxScope && outboxStep ? { adcsStoreOutboxEvidenceStep: outboxStep } : {};
   if (row.payload?.target?.type === "windows-cert-store") {
     if (!claimId || !row.claim_id) {
       throw serviceError("Store installation evidence requires the current claim", CERTOPS_AGENT_CLAIM_OWNERSHIP_MISMATCH);
+    }
+    if (allowTerminalStoreReplay === true && row.status === "succeeded" && row.completed_at) {
+      return { claimId: row.claim_id, attemptCount: row.attempt_count, terminalReplayOnly: true,
+        ...(outboxStep === "adcs-proof-only" && { adcsProofOnly: true }), ...outboxScope };
     }
     if (!["claimed", "running"].includes(row.status) || row.lease_live !== true) {
       throw serviceError("Store installation claim has expired", CERTOPS_AGENT_LEASE_INVALID);
@@ -3658,6 +3683,7 @@ async function assertEvidenceClaimOwnership({
     attemptCount: Number.isSafeInteger(row.attempt_count)
       ? row.attempt_count
       : null,
+    ...outboxScope,
   };
 }
 

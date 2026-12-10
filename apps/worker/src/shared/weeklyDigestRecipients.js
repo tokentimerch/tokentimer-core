@@ -3,7 +3,16 @@ import crypto from "node:crypto";
 
 const CLAIM_SQL = `INSERT INTO weekly_digest_recipient_log (
   workspace_id, week_start_date, channel, recipient_key, status, attempt_count, lease_expires_at, tokens_count, claim_token, updated_at
-) VALUES ($1,$2,$3,$4,'pending',1, NOW() + ($5::int * interval '1 millisecond'), $6, $7, NOW())
+) SELECT $1, $2, $3, $4, 'pending', 1, NOW() + ($5::int * interval '1 millisecond'), $6, $7, NOW()
+WHERE NOT EXISTS (
+  -- Older workers used the UTC week, which could still be the previous week on local Monday.
+  SELECT 1 FROM weekly_digest_recipient_log AS prior
+   WHERE prior.workspace_id = $1 AND prior.week_start_date = ($2::date - 7)
+     AND prior.channel = $3 AND prior.recipient_key = $4
+     AND (COALESCE(prior.provider_accepted_at, prior.updated_at) AT TIME ZONE $9::text)::date = $2
+     AND (prior.status = 'sent' OR prior.provider_accepted_at IS NOT NULL
+          OR (prior.delivery_state IN ('in_progress', 'uncertain') AND prior.lease_expires_at >= NOW()))
+)
 ON CONFLICT (workspace_id, week_start_date, channel, recipient_key)
 DO UPDATE SET
   status = 'pending',
@@ -59,6 +68,22 @@ WHERE weekly_digest_recipient_log.status <> 'sent'
       AND weekly_digest_recipient_log.lease_expires_at < NOW()
     )
   )
+RETURNING *`;
+
+const ACCEPTED_DIGEST_READY_SQL = `status = 'pending'
+  AND provider_accepted_at IS NOT NULL
+  AND (lease_expires_at IS NULL OR lease_expires_at < NOW())`;
+
+const CLAIM_ACCEPTED_SQL = `UPDATE weekly_digest_recipient_log
+   SET attempt_count = attempt_count + 1,
+       lease_expires_at = NOW() + ($5::int * interval '1 millisecond'),
+       tokens_count = $6,
+       claim_token = $7,
+       delivery_state = 'accepted',
+       retry_after = NULL,
+       updated_at = NOW()
+ WHERE workspace_id = $1 AND week_start_date = $2 AND channel = $3 AND recipient_key = $4
+   AND ${ACCEPTED_DIGEST_READY_SQL}
 RETURNING *`;
 
 function isUncertainProviderFailure(value) {
@@ -217,12 +242,46 @@ function claimParams(input) {
     input.leaseMs,
     input.tokensCount,
     crypto.randomUUID(),
-    digestUncertainRetrySeconds(input.uncertainRetrySeconds),
   ];
 }
 
+async function hasPendingAcceptedWeeklyDigests(client, workspaceId, weekStartDate) {
+  const res = await client.query(
+    `SELECT 1
+       FROM weekly_digest_recipient_log
+      WHERE workspace_id = $1 AND week_start_date = $2
+        AND ${ACCEPTED_DIGEST_READY_SQL}
+      LIMIT 1`,
+    [workspaceId, weekStartDate],
+  );
+  return res.rowCount > 0;
+}
+
+// A recorded acceptance can be finalized even if the recipient is no longer routed.
+async function finalizeExpiredAcceptedWeeklyDigests(client) {
+  await client.query(`WITH recovered AS (
+    UPDATE weekly_digest_recipient_log
+       SET status = 'sent', lease_expires_at = NULL, updated_at = NOW()
+     WHERE ${ACCEPTED_DIGEST_READY_SQL}
+    RETURNING workspace_id, week_start_date, channel, tokens_count, provider_accepted_at
+  )
+  INSERT INTO audit_events (subject_user_id, action, target_type, workspace_id, channel, metadata)
+  SELECT w.created_by, 'WEEKLY_DIGEST_SENT', 'workspace', r.workspace_id, r.channel,
+         jsonb_build_object('week_start_date', r.week_start_date, 'channels', jsonb_build_array(r.channel),
+                            'tokens_count', r.tokens_count, 'provider_accepted_at', r.provider_accepted_at,
+                            'recovered', true)
+    FROM recovered r JOIN workspaces w ON w.id = r.workspace_id`);
+}
+
 async function claimWeeklyDigestRecipient(client, input) {
-  const res = await client.query(CLAIM_SQL, claimParams(input));
+  const params = claimParams(input);
+  const res = input.acceptedOnly
+    ? await client.query(CLAIM_ACCEPTED_SQL, params)
+    : await client.query(CLAIM_SQL, [
+        ...params,
+        digestUncertainRetrySeconds(input.uncertainRetrySeconds),
+        input.timeZone ?? "UTC",
+      ]);
   return res.rows && res.rows[0] ? res.rows[0] : null;
 }
 
@@ -423,6 +482,8 @@ function weeklyDigestWhatsAppIdempotencyKey({
 export {
   aggregateDigestRecipients,
   invertDigestCandidates,
+  hasPendingAcceptedWeeklyDigests,
+  finalizeExpiredAcceptedWeeklyDigests,
   claimWeeklyDigestRecipient,
   releaseWeeklyDigestRecipientClaim,
   markWeeklyDigestRecipientSent,

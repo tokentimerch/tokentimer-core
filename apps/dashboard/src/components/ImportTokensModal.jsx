@@ -28,7 +28,6 @@ import {
   Th,
   Td,
   Input,
-  Switch,
   Badge,
   Checkbox,
   Tooltip,
@@ -940,7 +939,7 @@ function ImportTokensModalContent({
   // Source keys the dialog may show. Unset means every source.
   sourceChoices = null,
   // Source keys to hide, e.g. ['file', 'cert-pem'] for integrations only.
-  hiddenSources = null,
+  hiddenSources: excludedSources = null,
   // Source the dialog opens on (and returns to after a reset). Default File.
   initialSource = null,
   // Workspace the setup guide is configuring; the URL may not carry it.
@@ -1014,12 +1013,18 @@ function ImportTokensModalContent({
     }
   }, []);
 
+  const hiddenSources = excludedSources?.includes('vault')
+    ? [...excludedSources, 'openbao']
+    : excludedSources;
   const startSource = resolveStartSource({
     initialSource,
     sourceChoices,
     hiddenSources,
   });
-  const [source, setSource] = React.useState(startSource); // 'file' | 'vault' | 'gitlab' | 'github' | 'aws' | 'azure' | 'azure-ad' | 'gcp'
+  const [selectedSource, setSource] = React.useState(startSource);
+  const isOpenBao = selectedSource === 'openbao';
+  // OpenBao uses the Vault provider for requests and inventory identity.
+  const source = isOpenBao ? 'vault' : selectedSource;
   const [isViewer, setIsViewer] = React.useState(false);
   // Integration quota state
   const [integrationQuota, setIntegrationQuota] = React.useState({
@@ -1310,7 +1315,7 @@ function ImportTokensModalContent({
     invalidateIntegrationImport();
   }, [
     isOpen,
-    source,
+    selectedSource,
     workspaceId,
     autoSyncManageMode,
     invalidateIntegrationImport,
@@ -1785,7 +1790,7 @@ function ImportTokensModalContent({
   const scanContext = JSON.stringify([
     isOpen,
     workspaceId,
-    source,
+    selectedSource,
     integrationSubTab,
     autoSyncConfig?.id,
     requestedAutoSyncConfig,
@@ -2173,7 +2178,7 @@ function ImportTokensModalContent({
     setBulkSection('');
     setBulkContactGroupIds([]);
     setIntegrationSelectedCount(0);
-  }, [source]);
+  }, [selectedSource]);
 
   // Note: We no longer pre-fill bulkSection with generic integration names
   // This allows tokens to keep their granular source-based sections
@@ -3048,6 +3053,11 @@ function ImportTokensModalContent({
                       alt: 'HashiCorp Vault',
                     },
                     {
+                      key: 'openbao',
+                      label: 'OpenBao',
+                      alt: 'OpenBao',
+                    },
+                    {
                       key: 'gitlab',
                       label: 'GitLab',
                       alt: 'GitLab',
@@ -3082,7 +3092,7 @@ function ImportTokensModalContent({
                       label: 'Certificate (PEM)',
                       alt: 'Public certificate PEM import',
                       type: 'icon',
-                      icon: 'shield',
+                      icon: FiShield,
                     },
                   ]
                     .filter(card =>
@@ -3140,13 +3150,13 @@ function ImportTokensModalContent({
                           bg={modalTokens.fieldBg}
                           border='1px solid'
                           borderColor={
-                            source === card.key
+                            selectedSource === card.key
                               ? modalTokens.focusBorder
                               : modalTokens.border
                           }
                           borderRadius='12px'
                           boxShadow={
-                            source === card.key
+                            selectedSource === card.key
                               ? '0 0 0 1px rgba(59, 130, 246, 0.35)'
                               : 'none'
                           }
@@ -3166,7 +3176,7 @@ function ImportTokensModalContent({
                           role='button'
                           aria-label={card.alt}
                           aria-disabled={isLocked}
-                          aria-pressed={source === card.key}
+                          aria-pressed={selectedSource === card.key}
                           transition='border-color 0.15s ease, box-shadow 0.15s ease'
                           _hover={
                             isLocked
@@ -3201,12 +3211,10 @@ function ImportTokensModalContent({
                           {card.type === 'icon' ? (
                             <Box p={2}>
                               <Box
-                                as={
-                                  card.icon === 'shield' ? FiShield : FiDownload
-                                }
+                                as={card.icon || FiDownload}
                                 boxSize={{ base: '40px', md: '56px' }}
                                 color={
-                                  source === card.key
+                                  selectedSource === card.key
                                     ? modalTokens.focusBorder
                                     : modalTokens.muted
                                 }
@@ -3568,11 +3576,13 @@ function ImportTokensModalContent({
 
               {source === 'vault' && !autoSyncManageMode ? (
                 <ImportVaultForm
+                  key={selectedSource}
+                  isOpenBao={isOpenBao}
                   hideDocs={hideDocs}
                   errorContent={!autoSyncManageMode ? renderErrorAlert() : null}
                   ref={vaultFormRef}
                   initialScanParams={
-                    restoredScanParamsFor === 'vault'
+                    !isOpenBao && restoredScanParamsFor === 'vault'
                       ? restoredScanParams
                       : null
                   }
@@ -3821,72 +3831,81 @@ function ImportTokensModalContent({
                       setAzureADAuthMethod('token');
                     }}
                   />
-                  <HStack spacing={3} align='flex-start' flexWrap='wrap'>
-                    <VStack align='start' spacing={2}>
-                      <HStack>
-                        <Switch
-                          isChecked={
-                            managedIdentityMode === 'only'
-                              ? false
-                              : azureADIncludeApps
-                          }
-                          isDisabled={managedIdentityMode === 'only'}
-                          onChange={e =>
-                            setAzureADIncludeApps(e.target.checked)
-                          }
-                          colorScheme='blue'
-                        />
-                        <Text fontSize='sm'>Scan App Registrations</Text>
-                      </HStack>
-                      <HStack>
-                        <Switch
-                          isChecked={
-                            managedIdentityMode === 'only'
-                              ? true
-                              : azureADIncludeSPs
-                          }
-                          isDisabled={managedIdentityMode === 'only'}
-                          onChange={e => setAzureADIncludeSPs(e.target.checked)}
-                          colorScheme='blue'
-                        />
-                        <Text fontSize='sm'>Scan Service Principals</Text>
-                      </HStack>
-                    </VStack>
-                    {!autoSyncManageMode ? (
-                      <Button
-                        colorScheme='blue'
-                        onClick={doAzureADScan}
-                        isLoading={isScanning}
-                        alignSelf='flex-end'
-                      >
-                        Scan
-                      </Button>
-                    ) : null}
-                  </HStack>
-                  <FormControl>
-                    <FormLabel fontSize='sm'>Identity selection</FormLabel>
-                    <Select
-                      aria-label='Identity selection'
-                      value={managedIdentityMode}
-                      onChange={e => setManagedIdentityMode(e.target.value)}
+                  {!autoSyncManageMode ? (
+                    <Button
+                      colorScheme='blue'
+                      onClick={doAzureADScan}
+                      isLoading={isScanning}
+                      alignSelf='flex-start'
                     >
-                      <option value='all'>All identities</option>
-                      <option value='exclude'>
-                        Exclude managed identities
-                      </option>
-                      <option value='only'>Managed identities only</option>
-                    </Select>
-                    <Text fontSize='xs'>
-                      Managed identities only scans service principals and
-                      ignores the switches above. Name and location filters do
-                      not turn existing alerts off. Cleanup can still delete
-                      inventory those filters hide, so leave cleanup off while
-                      you change them.
+                      Scan
+                    </Button>
+                  ) : null}
+                  <Box
+                    border='1px solid'
+                    borderColor={border}
+                    borderRadius='md'
+                    p={3}
+                  >
+                    <Text fontSize='sm' fontWeight='medium' mb={3}>
+                      {autoSyncManageMode ? 'Sync filters' : 'Scan Filters'}
                     </Text>
-                  </FormControl>
+                    <VStack align='stretch' spacing={2}>
+                      <Checkbox
+                        isChecked={
+                          managedIdentityMode === 'only'
+                            ? false
+                            : azureADIncludeApps
+                        }
+                        isDisabled={managedIdentityMode === 'only'}
+                        onChange={e => setAzureADIncludeApps(e.target.checked)}
+                        size='sm'
+                      >
+                        Scan App Registrations
+                      </Checkbox>
+                      <Checkbox
+                        isChecked={
+                          managedIdentityMode === 'only'
+                            ? true
+                            : azureADIncludeSPs
+                        }
+                        isDisabled={managedIdentityMode === 'only'}
+                        onChange={e => setAzureADIncludeSPs(e.target.checked)}
+                        size='sm'
+                      >
+                        Scan Service Principals
+                      </Checkbox>
+                      <Box>
+                        <Text fontSize='sm' mb={1}>
+                          Identity selection
+                        </Text>
+                        <Select
+                          aria-label='Identity selection'
+                          size='sm'
+                          value={managedIdentityMode}
+                          onChange={e => setManagedIdentityMode(e.target.value)}
+                        >
+                          <option value='all'>All identities</option>
+                          <option value='exclude'>
+                            Exclude managed identities
+                          </option>
+                          <option value='only'>Managed identities only</option>
+                        </Select>
+                        <Text fontSize='xs' color={muted} mt={1}>
+                          Managed identities only scans service principals and
+                          ignores the checkboxes above. Name and location
+                          filters do not turn existing alerts off. Cleanup can
+                          still delete inventory those filters hide, so leave
+                          cleanup off while you change them.
+                        </Text>
+                      </Box>
+                    </VStack>
+                  </Box>
                   <FilterRulesEditor
                     rules={azureADFilterRules}
                     onChange={setAzureADFilterRules}
+                    borderColor={border}
+                    helpTextColor={muted}
                   />
                   <FilterRulesSummary summary={azureADFilterSummary} />
                   {managedIdentityMode !== 'all' && (

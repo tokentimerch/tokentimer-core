@@ -682,8 +682,8 @@ export default function SystemSettings({ session, onLogout, onAccountClick }) {
                     <Box flex={1} pr={4}>
                       <FormLabel mb={0}>Strict membership sync</FormLabel>
                       <FormHelperText mt={0} fontSize='xs'>
-                        Revoke SSO-sourced workspace roles that no longer match
-                        group mappings on login.
+                        When enabled, revoke SSO-sourced workspace roles that no
+                        longer match group mappings on login. Off by default.
                       </FormHelperText>
                     </Box>
                     <Switch

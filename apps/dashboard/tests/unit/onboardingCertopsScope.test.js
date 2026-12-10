@@ -1,3 +1,7 @@
+import {
+  chooseInfrastructure,
+  windowsSetupWorkSettled,
+} from '../../src/components/onboarding/certopsScope.js';
 import { describe, expect, it } from 'vitest';
 import {
   scopeCertops,
@@ -162,5 +166,118 @@ describe('Discover then Automate', () => {
       reality,
     });
     expect(status(p).certops_first).not.toBe('done');
+  });
+});
+
+describe('changing a Windows setup with existing work', () => {
+  it.each([
+    ['iis', 'store'],
+    ['store', 'iis'],
+  ])(
+    'starts new %s progress on switching to %s and retains old job references',
+    (from, to) => {
+      const saved = {
+        objective: 'automate',
+        infrastructure: 'windows',
+        windowsDestination: from,
+        chosenAgentId: 'agent-1',
+        chosenAgentConfirmed: 'agent-1',
+        configReviewed: true,
+        dryRunJobId: 'dry-1',
+        issueJobId: 'issue-1',
+        acmeStoreInstalledJobId: 'issue-1',
+      };
+      expect(() =>
+        chooseInfrastructure(saved, 'automate', 'windows', 'agent-1', {
+          destination: to,
+        })
+      ).toThrow(/review/i);
+      const next = chooseInfrastructure(
+        JSON.parse(JSON.stringify(saved)),
+        'automate',
+        'windows',
+        'agent-1',
+        { destination: to, reviewedJobIds: ['dry-1', 'issue-1'] }
+      );
+      expect(next).toMatchObject({
+        windowsDestination: to,
+        chosenAgentId: 'agent-1',
+        windowsJobHistory: [
+          {
+            destination: from,
+            agentId: 'agent-1',
+            dryRunJobId: 'dry-1',
+            issueJobId: 'issue-1',
+          },
+        ],
+      });
+      expect(next.issueJobId).toBeUndefined();
+      expect(next.acmeStoreInstalledJobId).toBeUndefined();
+      expect(next.chosenAgentConfirmed).toBeUndefined();
+      expect(next.configReviewed).toBeUndefined();
+    }
+  );
+
+  it('requires the matching work to settle before it can be reviewed', () => {
+    const saved = {
+      objective: 'automate',
+      infrastructure: 'windows',
+      windowsDestination: 'iis',
+      issueJobId: 'current-job',
+    };
+    const facts = (id, status) => ({
+      issueJob: { id, status, targetType: 'windows-iis' },
+    });
+    expect(
+      windowsSetupWorkSettled(saved, facts('current-job', 'running'))
+    ).toBe(false);
+    expect(
+      windowsSetupWorkSettled(saved, facts('different-job', 'succeeded'))
+    ).toBe(false);
+    expect(
+      windowsSetupWorkSettled(
+        saved,
+        facts('current-job', 'orphaned_unknown_effect')
+      )
+    ).toBe(false);
+    expect(
+      windowsSetupWorkSettled(saved, facts('current-job', 'succeeded'))
+    ).toBe(true);
+    expect(
+      windowsSetupWorkSettled(
+        {
+          ...saved,
+          issueJobId: null,
+          issueRequest: { idempotencyKey: 'request' },
+        },
+        {}
+      )
+    ).toBe(false);
+  });
+
+  it('preserves AD CS issue evidence when a resumed session changes agent', () => {
+    const saved = {
+      objective: 'adcs',
+      infrastructure: 'windows',
+      windowsDestination: 'store',
+      chosenAgentId: 'agent-1',
+      chosenAgentConfirmed: 'agent-1',
+      chosenIssuerId: 'issuer-1',
+      chosenIssuerConfirmed: 'issuer-1',
+      storeIssueJobId: 'issue-1',
+    };
+    expect(
+      chooseInfrastructure(saved, 'adcs', 'windows', 'agent-2', {
+        reviewedJobIds: ['issue-1'],
+      })
+    ).toMatchObject({
+      chosenAgentId: 'agent-2',
+      windowsJobHistory: [{ agentId: 'agent-1', storeIssueJobId: 'issue-1' }],
+    });
+    expect(
+      chooseInfrastructure(saved, 'adcs', 'windows', 'agent-2', {
+        reviewedJobIds: ['issue-1'],
+      }).chosenIssuerConfirmed
+    ).toBeUndefined();
   });
 });

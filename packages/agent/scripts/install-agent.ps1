@@ -21,7 +21,7 @@
 #      single-use and is NEVER echoed back to the terminal by this script.
 #   5. Installs a native Windows Service (sc.exe / New-Service; no NSSM or
 #      other third-party service wrapper) running as LocalSystem per
-#      ADR-0012 decision 11, then starts it.
+#      ADR-0012 decision 11, then starts it unless preparing for observation.
 #   6. Preserves existing Windows Error Reporting policy. DumpType=0 is a
 #      custom dump, not suppression; Windows dump containment remains unqualified.
 #   7. On an upgrade (the service already exists), health-checks the
@@ -94,6 +94,9 @@ $script:DryRun = $false
 $script:Uninstall = $false
 $script:PrepareOnly = $false
 $script:EnableApplianceLedger = $false
+$script:ObservationRunId = ""
+$script:StoreObservationStageOnly = $false
+$script:LauncherArchiveSha256 = $null
 $script:WritePaths = New-Object System.Collections.Generic.List[string]
 $script:ReloadServices = New-Object System.Collections.Generic.List[string]
 $script:WritePathsFile = ""
@@ -474,14 +477,16 @@ function Get-WindowsServiceBinPath {
 
 function Get-ServiceCommandNodeInfo {
     param([Parameter(Mandatory)][string]$ServiceCommand)
-    $parts = [regex]::Matches($ServiceCommand, '"([^"]+)"|([^\s"]+)')
-    $rest = [regex]::Replace($ServiceCommand, '"([^"]+)"|([^\s"]+)', '')
-    if (-not [string]::IsNullOrWhiteSpace($rest)) { throw 'previous service command has unsupported quoting' }
-    if ($ServiceCommand -match '\\"') { throw 'previous service command has unsupported escaping' }
+    if ($ServiceCommand -match '[\x00-\x08\x0a-\x1f\x7f]' -or $ServiceCommand.Contains('\"')) {
+        throw 'previous service command has unsupported escaping or control characters'
+    }
+    $parts = [regex]::Matches($ServiceCommand, '"([^"]+)"|([^ \t"]+)')
+    $rest = [regex]::Replace($ServiceCommand, '"([^"]+)"|([^ \t"]+)', '')
+    if ($rest -notmatch '^[ \t]*$') { throw 'previous service command has unsupported quoting' }
     for ($i = 1; $i -lt $parts.Count; $i++) {
         $gapStart = $parts[$i - 1].Index + $parts[$i - 1].Length
         $gap = $ServiceCommand.Substring($gapStart, $parts[$i].Index - $gapStart)
-        if ($gap -notmatch '^\s+$') { throw 'previous service command has unsupported token boundaries' }
+        if ($gap -notmatch '^[ \t]+$') { throw 'previous service command has unsupported token boundaries' }
     }
     $tokens = @($parts | ForEach-Object { if ($_.Groups[1].Success) { $_.Groups[1].Value } else { $_.Groups[2].Value } })
     $nodeIndex = 1
@@ -499,8 +504,19 @@ function Get-ServiceCommandNodeInfo {
         }
         $caOptions += $tokens[$i]
     }
+    $hostPath = $tokens[0]
     $node = $tokens[$nodeIndex]
-    if (-not [IO.Path]::IsPathRooted($node) -or [IO.Path]::GetFileName($node) -ine 'node.exe') { throw 'previous service runtime path is invalid' }
+    $entry = $tokens[$tokens.Count - 1]
+    foreach ($path in @($hostPath, $node, $entry)) {
+        if ($path -notmatch '^(?:[A-Za-z]:[\\/]|\\\\(?![?.]\\)[^\\/:?"<>|]+\\[^\\/:?"<>|]+\\)' -or
+            $path -match '[\x00-\x1f\x7f]') {
+            throw 'previous service command paths must be absolute'
+        }
+    }
+    if ([IO.Path]::GetExtension($hostPath) -ine '.exe' -or [IO.Path]::GetFileName($node) -ine 'node.exe' -or
+        [IO.Path]::GetExtension($entry) -ine '.js') {
+        throw 'previous service command must name an executable host, node.exe and a JavaScript entrypoint'
+    }
     $lastSystemOption = @($caOptions | Where-Object { $_ -match '^--(?:no-)?use-system-ca$' } | Select-Object -Last 1)
     $direct = $lastSystemOption.Count -gt 0 -and $lastSystemOption[0] -ceq '--use-system-ca'
     return [pscustomobject]@{ NodePath = [IO.Path]::GetFullPath($node); DirectSystemCa = $direct; CaOptions = $caOptions; PreparedServerUrl = $preparedServerUrl }
@@ -509,6 +525,14 @@ function Get-ServiceCommandNodeInfo {
 function Get-ServiceNodePath {
     param([Parameter(Mandatory)][string]$ServiceCommand)
     return (Get-ServiceCommandNodeInfo -ServiceCommand $ServiceCommand).NodePath
+}
+
+function Get-WindowsServiceCaIntent {
+    param([string[]]$Options)
+    return [pscustomobject]@{
+        Base = $Options | Where-Object { $_ -cin @('--use-bundled-ca','--use-openssl-ca') } | Select-Object -Last 1
+        System = $Options | Where-Object { $_ -cin @('--use-system-ca','--no-use-system-ca') } | Select-Object -Last 1
+    }
 }
 
 function Resolve-WindowsServiceCaOptions {
@@ -529,12 +553,37 @@ function Resolve-WindowsServiceCaOptions {
             throw 'machine NODE_OPTIONS contains CA settings; configure explicit per-service trust before reinstalling'
         }
     }
-    if ($serviceOptions.Count -and $environmentOptions.Count -and
-        ($serviceOptions -join ' ') -cne ($environmentOptions -join ' ')) {
+    $serviceIntent = Get-WindowsServiceCaIntent -Options $serviceOptions
+    $environmentIntent = Get-WindowsServiceCaIntent -Options $environmentOptions
+    $systemSetting = @($Existing | Where-Object { $_ -match '^(?i:NODE_USE_SYSTEM_CA)=' })
+    $systemEnvironmentIntent = $environmentIntent.System
+    if (-not $systemEnvironmentIntent -and $systemSetting.Count) {
+        $systemEnvironmentIntent = if ($systemSetting[0] -ieq 'NODE_USE_SYSTEM_CA=1') { '--use-system-ca' } else { '--no-use-system-ca' }
+    }
+    if (($serviceIntent.Base -and $environmentIntent.Base -and $serviceIntent.Base -cne $environmentIntent.Base) -or
+        ($serviceIntent.System -and $systemEnvironmentIntent -and $serviceIntent.System -cne $systemEnvironmentIntent)) {
         throw 'service command and environment CA settings differ; reconcile them before reinstalling'
     }
-    if ($serviceOptions.Count) { return $serviceOptions }
-    return $environmentOptions
+
+    $resolved = @($serviceOptions)
+    foreach ($option in $environmentOptions) {
+        if (($option -cin @('--use-bundled-ca','--use-openssl-ca') -and -not $serviceIntent.Base) -or
+            ($option -cin @('--use-system-ca','--no-use-system-ca') -and -not $serviceIntent.System)) {
+            $resolved += $option
+        }
+    }
+    # Older supported Node builds recognize the flag before they recognize the environment variable.
+    $supportsSystemCaEnvironment = ($NodeVersion.Major -eq 22 -and $NodeVersion -ge [version]'22.19.0') -or
+        ($NodeVersion.Major -eq 24 -and $NodeVersion -ge [version]'24.6.0')
+    if ($systemEnvironmentIntent -ceq '--use-system-ca' -and -not $serviceIntent.System -and
+        -not $environmentIntent.System -and -not $supportsSystemCaEnvironment) {
+        try {
+            $resolved += Get-WindowsServiceCaOptions -Existing @('NODE_OPTIONS=--use-system-ca') -NodeVersion $NodeVersion
+        } catch {
+            throw 'the selected Node runtime cannot preserve NODE_USE_SYSTEM_CA=1; upgrade Node or configure an explicit CA bundle'
+        }
+    }
+    return $resolved
 }
 
 function Assert-ServiceCaRecoveryCommand {
@@ -571,6 +620,13 @@ function Get-WindowsServiceTrustEnvironment {
 
 function Assert-ServiceTrustSnapshot {
     param([Parameter(Mandatory)]$Expected)
+    if ($script:StoreObservationStageOnly) {
+        Assert-FreshAgentServiceRegistry
+        if ((Get-MachineNodeOptions) -cne $Expected.MachineOptions -or (Get-MachineNodeSystemCa) -cne $Expected.MachineSystemCa) {
+            throw 'machine CA settings changed during Store observation staging'
+        }
+        return
+    }
     $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'" -ErrorAction Stop
     $command = if ($service) { [string]$service.PathName } else { '' }
     $environment = @(Get-ExistingServiceEnvironment -ServiceKey "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName")
@@ -619,6 +675,16 @@ function Set-ServiceEnvironment {
     New-ItemProperty -Path $key -Name "Environment" -PropertyType MultiString -Value $values -Force | Out-Null
 }
 
+function Assert-DisabledServiceRegistration {
+    param([Parameter(Mandatory)][string]$BinaryPath)
+    $prepared = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'" -ErrorAction Stop
+    if (-not $prepared -or $prepared.StartMode -ne 'Disabled' -or $prepared.State -ne 'Stopped' -or
+        $prepared.ProcessId -ne 0 -or $prepared.PathName -cne $BinaryPath -or
+        $prepared.StartName -notin @('LocalSystem', 'NT AUTHORITY\SYSTEM')) {
+        throw 'the prepared service registration could not be verified'
+    }
+}
+
 function Complete-PreparedInstall {
     param([Parameter(Mandatory)][string]$Stage, [Parameter(Mandatory)][string]$StagingIdentity,
         [Parameter(Mandatory)][string]$BinaryPath)
@@ -632,15 +698,25 @@ function Complete-PreparedInstall {
     New-Service -Name $ServiceName -BinaryPathName $BinaryPath -DisplayName $ServiceDisplayName `
         -StartupType Disabled -ErrorAction Stop | Out-Null
     Set-ServiceEnvironment -ConfigDir $StateDir -Token ''
-    $prepared = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'" -ErrorAction Stop
-    if (-not $prepared -or $prepared.StartMode -ne 'Disabled' -or $prepared.State -ne 'Stopped' -or
-        $prepared.ProcessId -ne 0 -or $prepared.PathName -cne $BinaryPath -or
-        $prepared.StartName -notin @('LocalSystem', 'NT AUTHORITY\SYSTEM')) {
-        throw 'the prepared service registration could not be verified'
-    }
+    Assert-DisabledServiceRegistration -BinaryPath $BinaryPath
     # A direct rename refuses an occupied destination instead of treating it
     # as a predecessor. Never enter the upgrade/rollback path in this mode.
     Rename-Item -LiteralPath $Stage -NewName (Split-Path -Leaf $AppDir) -ErrorAction Stop
+}
+
+function Complete-ObservedInstall {
+    param([Parameter(Mandatory)][string]$BinaryPath)
+    # Leave no start window between SCM registration and the protected binding.
+    New-Service -Name $ServiceName -BinaryPathName $BinaryPath -DisplayName $ServiceDisplayName `
+        -StartupType Disabled -ErrorAction Stop | Out-Null
+    $entry = "TOKENTIMER_AGENT_HOST_OBSERVATION_RUN=$($script:ObservationRunId)"
+    Set-ServiceEnvironment -ConfigDir $StateDir -Token $script:BootstrapToken -Existing @($entry)
+    Assert-DisabledServiceRegistration -BinaryPath $BinaryPath
+    $environment = @(Get-ExistingServiceEnvironment -ServiceKey "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName")
+    $bindings = @($environment | Where-Object { $_ -match '^TOKENTIMER_AGENT_HOST_OBSERVATION_RUN=' })
+    if ($bindings.Count -ne 1 -or $bindings[0] -cne $entry) {
+        throw 'the prepared observation run binding could not be verified'
+    }
 }
 
 # Runs (or prints, under -DryRun) a non-secret action. Never pass the
@@ -730,6 +806,9 @@ Options:
   --prepare-only         Prepare a disabled service from a verified package
                          and a protected, already enrolled state directory.
                          Requires no existing agent app or service.
+  --prepare-for-observation <id>
+                         Verified bundled install through the official launcher.
+                         Leave the fresh service disabled with the given observation run ID.
   --uninstall            For the generic archive only, stop and remove
                          the TokenTimerAgent service and
                          the app dir. The state dir (credential, keys) is
@@ -811,6 +890,19 @@ function Parse-Arguments {
             '^--dry-run$' { $script:DryRun = $true; $i += 1; continue }
             '^--prepare-only$' { $script:PrepareOnly = $true; $i += 1; continue }
             '^--enable-appliance-ledger$' { $script:EnableApplianceLedger = $true; $i += 1; continue }
+            '^--prepare-for-observation$' {
+                if ($script:ObservationRunId -or $i + 1 -ge $Arguments.Count -or
+                    $Arguments[$i + 1] -cnotmatch '^[a-f0-9]{32}$') {
+                    Fail '--prepare-for-observation requires one 32-character lowercase hexadecimal run ID'
+                }
+                $script:ObservationRunId = $Arguments[$i + 1]
+                $i += 2; continue
+            }
+            '^--store-observation-stage-only$' {
+                if ($script:StoreObservationStageOnly) { Fail 'duplicate Store observation staging option' }
+                $script:StoreObservationStageOnly = $true
+                $i += 1; continue
+            }
             '^--uninstall$' { $script:Uninstall = $true; $i += 1; continue }
             '^(-h|--help)$' { Show-Usage; exit 0 }
             default { Fail "unknown argument: $arg (see --help)" }
@@ -827,6 +919,15 @@ if ($script:RequiresBundledRuntime -and $script:PrepareOnly) {
 }
 if ($script:PrepareOnly -and ($script:DryRun -or $script:Uninstall -or $script:BootstrapToken -or $script:CaBundle)) {
     Fail "--prepare-only requires restored state without --dry-run, --uninstall, a bootstrap token or --ca-bundle"
+}
+if ($script:ObservationRunId -and (-not $script:RequiresBundledRuntime -or
+    $script:DryRun -or $script:PrepareOnly -or $script:Uninstall)) {
+    Fail '--prepare-for-observation requires a fresh bundled installation through the official launcher'
+}
+if ($script:StoreObservationStageOnly -and (-not $script:ObservationRunId -or $script:BootstrapToken -or $script:CaBundle -or
+    $script:WritePaths.Count -or $script:WritePathsFile -or $script:ReloadServices.Count -or
+    $script:TrustStore -or $script:NoTrustStore -or $script:AllowInsecureLocalHttp)) {
+    Fail 'Store observation staging requires fresh bundled media and an observation run without enrollment options'
 }
 
 # ------------------------------------------------------------- OS/arch gate
@@ -1009,6 +1110,7 @@ function Assert-AuthorizedLauncherOrNoIntent {
         $actual = [Text.Encoding]::ASCII.GetString($bytes)
         if ($actual -cne $records[0].secret) { throw 'launcher authorization rejected' }
         $script:AuthorizedLauncherTransaction = [string]$records[0].transaction
+        $script:LauncherArchiveSha256 = [string]$records[0].archiveSha256
         $script:LauncherExpectedStages = @($payload, $scratch)
         $script:LauncherExpectedIdentities = @($records | ForEach-Object { $index=([uint64]$_.indexHigh -shl 32) -bor [uint64]$_.indexLow; "{0}:{1}" -f [uint32]$_.volume, $index })
     } finally { $stream.Dispose(); $handle.Dispose() }
@@ -1031,6 +1133,19 @@ if (-not $script:DryRun) {
             Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Utility.psd1')) -NoClobber -ErrorAction Stop
             Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Security.psd1')) -NoClobber -ErrorAction Stop
             Assert-AuthorizedLauncherOrNoIntent
+            if ($script:ObservationRunId -and $null -eq $script:AuthorizedLauncherTransaction) {
+                throw '--prepare-for-observation requires the verified launcher transaction'
+            }
+            if ($script:StoreObservationStageOnly) {
+                $scope = [Environment]::GetEnvironmentVariable('TOKENTIMER_AGENT_STORE_STAGE_TRANSACTION', 'Process')
+                [Environment]::SetEnvironmentVariable('TOKENTIMER_AGENT_STORE_STAGE_TRANSACTION', $null, 'Process')
+                if ($scope -cnotmatch '^[a-f0-9]{32}$' -or $scope -cne $script:AuthorizedLauncherTransaction) {
+                    throw 'Store observation staging requires the active launcher lease transaction'
+                }
+                $InstallRoot = Join-Path $script:LauncherExpectedStages[1] 'store-observation-stage'
+                $AppDir = Join-Path $InstallRoot 'app'
+                $StateDir = Join-Path $InstallRoot 'state'
+            }
         } catch { Fail "recovery_required: launcher authorization failed ($($_.Exception.Message))" }
     }
 }
@@ -1138,9 +1253,16 @@ function New-BundledFreshInstallRoot {
 }
 function Assert-BundledFreshMachine {
     Assert-FreshInstallParents
-    if ((Test-FreshPathExists -Path $InstallRoot) -or (Test-FreshPathExists -Path $LegacyInstallRoot)) {
+    if ((Test-FreshPathExists -Path $BundledInstallRoot) -or (Test-FreshPathExists -Path $LegacyInstallRoot)) {
         throw 'existing agent installation or state is present'
     }
+    Assert-FreshAgentServiceRegistry
+    if ($script:StoreObservationStageOnly) { return }
+    $service = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName' OR Name LIKE '$ServiceName-%'" -ErrorAction Stop)
+    if ($service.Count -ne 0) { throw 'existing agent service is present' }
+}
+
+function Assert-FreshAgentServiceRegistry {
     # Include the reserved generation service namespace as well as the
     # historical singleton, including registry entries pending SCM deletion.
     $registryParent = 'HKLM:\SYSTEM\CurrentControlSet\Services'
@@ -1148,8 +1270,6 @@ function Assert-BundledFreshMachine {
         $_.PSChildName -ieq $ServiceName -or $_.PSChildName -ilike "$ServiceName-*"
     })
     if ($registryMatches.Count -ne 0) { throw 'existing agent service registry state is present' }
-    $service = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName' OR Name LIKE '$ServiceName-%'" -ErrorAction Stop)
-    if ($service.Count -ne 0) { throw 'existing agent service is present' }
 }
 if (-not $script:RequiresBundledRuntime -and -not $script:DryRun) {
     try {
@@ -1335,7 +1455,8 @@ if ([string]::IsNullOrEmpty($script:WorkspaceId)) { Fail "--workspace-id is requ
 # command carries no token; the operator pastes it here, with terminal echo
 # disabled (Read-Host -AsSecureString), so it never touches shell history or
 # process listings.
-if (-not $script:PrepareOnly -and [string]::IsNullOrEmpty($script:BootstrapToken) -and -not $script:DryRun) {
+if (-not $script:PrepareOnly -and -not $script:StoreObservationStageOnly -and
+    [string]::IsNullOrEmpty($script:BootstrapToken) -and -not $script:DryRun) {
     if ([System.Environment]::UserInteractive) {
         $secure = Read-Host -Prompt "install-agent: paste the bootstrap token (input hidden)" -AsSecureString
         $bstr = [Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($secure)
@@ -1346,7 +1467,9 @@ if (-not $script:PrepareOnly -and [string]::IsNullOrEmpty($script:BootstrapToken
         }
     }
 }
-if ($script:PrepareOnly) {
+if ($script:StoreObservationStageOnly) {
+    Write-Log 'Staging fresh media for observation without enrollment.'
+} elseif ($script:PrepareOnly) {
     Write-Log "Preparing an already enrolled state without a bootstrap token."
 } elseif ([string]::IsNullOrEmpty($script:BootstrapToken) -and $script:DryRun) {
     Write-Log "dry-run: no bootstrap token supplied; a real install prompts for it interactively."
@@ -1391,11 +1514,14 @@ $normalizedApiUrl = Invoke-PackagedNode -NodeArguments (@($ValidateServerUrlJs) 
 if ($LASTEXITCODE -ne 0) {
     Fail "--api-url was rejected by the same rule the agent runtime uses (https required; http only for loopback with --allow-insecure-local-http)"
 }
+if ($script:StoreObservationStageOnly -and $script:ApiUrl -cne $normalizedApiUrl.Trim()) {
+    Fail 'Store observation staging requires the normalized lease origin'
+}
 $script:ApiUrl = $normalizedApiUrl.Trim()
 if ($script:PrepareOnly) {
     $restoredArgs = @($ValidateServerUrlJs, $restoredConfig.serverUrl)
     if ($script:AllowInsecureLocalHttp) { $restoredArgs += '--allow-insecure-local-http' }
-    $restoredOrigin = Invoke-InstallerNode -NodeArguments $restoredArgs 2>$null
+    $restoredOrigin = Invoke-PackagedNode -NodeArguments $restoredArgs 2>$null
     if ($LASTEXITCODE -ne 0 -or ([string]$restoredOrigin).Trim() -cne $script:ApiUrl) {
         Fail "restored agent server does not match --api-url"
     }
@@ -1460,8 +1586,12 @@ foreach ($reloadService in $script:ReloadServices) {
 $script:ReloadServices = $validatedReloadServices
 
 Write-Log "Node $nodeVersionRaw satisfies engines.node '$($package.engines.node)'."
-$serviceEnvironment = @(Get-ExistingServiceEnvironment -ServiceKey "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName")
-$serviceAtCaPreflight = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'" -ErrorAction Stop
+$serviceEnvironment = @()
+$serviceAtCaPreflight = $null
+if (-not $script:StoreObservationStageOnly) {
+    $serviceEnvironment = @(Get-ExistingServiceEnvironment -ServiceKey "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName")
+    $serviceAtCaPreflight = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'" -ErrorAction Stop
+}
 $previousCaCommand = if ($serviceAtCaPreflight) { [string]$serviceAtCaPreflight.PathName } else { '' }
 if ($serviceAtCaPreflight -and [string]::IsNullOrWhiteSpace($previousCaCommand)) { Fail 'existing service command is unreadable; no installation changes were made' }
 $machineNodeOptions = Get-MachineNodeOptions
@@ -1469,6 +1599,14 @@ $machineNodeSystemCa = Get-MachineNodeSystemCa
 $effectiveServiceEnvironment = @(Get-WindowsServiceTrustEnvironment -Existing $serviceEnvironment -MachineSystemCa $machineNodeSystemCa)
 $script:ServiceTrustSnapshot = [pscustomobject]@{Exists=[bool]$serviceAtCaPreflight; Command=$previousCaCommand; Environment=@($serviceEnvironment); MachineOptions=$machineNodeOptions; MachineSystemCa=$machineNodeSystemCa}
 $script:NodeCaOptions = @(Resolve-WindowsServiceCaOptions -Existing $effectiveServiceEnvironment -NodeVersion $runtimeVersion -ServiceCommand $previousCaCommand -MachineOptions $machineNodeOptions)
+
+$observationBinPath = ''
+if ($script:ObservationRunId) {
+    try {
+        $observationBinPath = Get-WindowsServiceBinPath -AppDirectory $AppDir -NodeExecutable $script:InstalledNodeExe `
+            -Architecture $arch -CaOptions $script:NodeCaOptions -PreparedServerUrl $script:ApiUrl
+    } catch { Fail "observation preparation requires a valid bare API origin ($($_.Exception.Message))" }
+}
 
 # --------------------------------------------------- platform module helper
 # Reuses the package's own src/platform module (already ACL-tested; see
@@ -2068,7 +2206,9 @@ if ($script:DryRun) {
 if (-not $script:DryRun) {
     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
 }
-Invoke-Step "apply restricted ACL to $StateDir" { Invoke-PlatformAcl -TargetPath $StateDir -Kind "directory" -IncludeAdministrators }
+if (-not $script:StoreObservationStageOnly) {
+    Invoke-Step "apply restricted ACL to $StateDir" { Invoke-PlatformAcl -TargetPath $StateDir -Kind "directory" -IncludeAdministrators }
+}
 
 # ---------------------------------------------- acme.sh dnsapi hook (Windows)
 # install-agent.sh symlinks bin/dns_certops.sh into
@@ -2141,7 +2281,53 @@ if (-not $script:DryRun -and (Test-Path -LiteralPath $configPath)) {
 
 # Repair legacy SYSTEM-only configuration ACLs on upgrade without rewriting
 # the operator's configuration or changing the credential's separate ACL.
-Invoke-Step "apply operator ACL to $configPath" { Invoke-PlatformAcl -TargetPath $configPath -Kind "file" -IncludeAdministrators }
+if (-not $script:StoreObservationStageOnly) {
+    Invoke-Step "apply operator ACL to $configPath" { Invoke-PlatformAcl -TargetPath $configPath -Kind "file" -IncludeAdministrators }
+}
+
+function Write-StoreObservationStageReceipt {
+    param([Parameter(Mandatory)][string]$ConfigPath)
+    Assert-AuthorizedLauncherIdentities
+    Assert-BundledFreshMachine
+    Assert-ServiceTrustSnapshot -Expected $script:ServiceTrustSnapshot
+
+    $null = Get-UnlinkedInstallItem -Path $ConfigPath
+    $receipt = [ordered]@{
+        schemaVersion = 1
+        transaction = $script:AuthorizedLauncherTransaction
+        archiveSha256 = $script:LauncherArchiveSha256
+        observationRunId = $script:ObservationRunId
+        rootIdentity = Get-PackageDirectoryIdentity -Directory $InstallRoot
+        appIdentity = Get-PackageDirectoryIdentity -Directory $AppDir
+        packageFingerprint = (Get-ProtectedPackageFingerprint -Directory $AppDir -Verify).ToLowerInvariant()
+        configSha256 = (Get-FileHash -LiteralPath $ConfigPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        publicationTrust = [ordered]@{
+            recorded = $true
+            nodeArguments = [string]($script:NodeCaOptions -join ' ')
+            machineOptions = [string]$script:ServiceTrustSnapshot.MachineOptions
+            hasMachineOptions = ($null -ne $script:ServiceTrustSnapshot.MachineOptions)
+            machineSystemCa = [string]$script:ServiceTrustSnapshot.MachineSystemCa
+            hasMachineSystemCa = ($null -ne $script:ServiceTrustSnapshot.MachineSystemCa)
+        }
+    }
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($receipt | ConvertTo-Json -Compress))
+    if ($bytes.Length -gt 4096) { throw 'Store observation staging receipt exceeds its size limit' }
+    $path = Join-Path $InstallRoot 'receipt.json'
+    $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush($true)
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+if ($script:StoreObservationStageOnly) {
+    Write-StoreObservationStageReceipt -ConfigPath $configPath
+    Write-Log 'Protected observation media is staged for review.'
+    if ($null -ne $script:NodeRuntimeLock) { $script:NodeRuntimeLock.Dispose(); $script:NodeRuntimeLock = $null }
+    exit 0
+}
 
 # --------------------------------------- bootstrap token env file
 # Written for parity with install-agent.sh (documentation, and a manual/dev
@@ -2229,8 +2415,10 @@ if ($script:EnableApplianceLedger) {
         }
     }
 }
-$binPath = Get-WindowsServiceBinPath -AppDirectory $AppDir -NodeExecutable $script:InstalledNodeExe -Architecture $arch `
-    -CaOptions $script:NodeCaOptions -PreparedServerUrl $script:PreviousPreparedServerUrl
+$binPath = if ($script:ObservationRunId) { $observationBinPath } else {
+    Get-WindowsServiceBinPath -AppDirectory $AppDir -NodeExecutable $script:InstalledNodeExe -Architecture $arch `
+        -CaOptions $script:NodeCaOptions -PreparedServerUrl $script:PreviousPreparedServerUrl
+}
 
 # sc.exe's binPath= value here is three separately-quoted path segments
 # (host exe, node.exe, entry script). An earlier fix wrapped the whole
@@ -2271,6 +2459,13 @@ if ($script:DryRun) {
 
 # Revalidation narrows non-cooperating changes; it is not an atomic SCM CAS.
 Assert-ServiceTrustSnapshot -Expected $script:ServiceTrustSnapshot
+if ($script:ObservationRunId) {
+    try { Complete-ObservedInstall -BinaryPath $binPath }
+    catch { Fail "recovery_required: observation preparation incomplete; preserve the installed application and service for review ($($_.Exception.Message))" }
+    Write-Log 'Prepared the disabled service. Verify the installed candidate and arm independent observation before enabling it.'
+    if ($null -ne $script:NodeRuntimeLock) { $script:NodeRuntimeLock.Dispose(); $script:NodeRuntimeLock = $null }
+    exit 0
+}
 if ($script:RequiresBundledRuntime) {
     # New-Service fails if another service appears; never reconfigure it.
     New-Service -Name $ServiceName -BinaryPathName $binPath -DisplayName $ServiceDisplayName `

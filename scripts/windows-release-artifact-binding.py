@@ -25,6 +25,11 @@ MAX_EXPANDED = 256 * 1024 * 1024
 MAX_SBOM = 16 * 1024 * 1024
 MAX_INVENTORY = 16 * 1024 * 1024
 MAX_FILES = 20000
+QUALIFICATION_PROFILES = ("adcs-proof-only", "acme-store")
+QUALIFICATION_FILES = (
+    "package/src/capabilities/qualified-capabilities.json",
+    "package/src/capabilities/qualified-capabilities.generated.js",
+)
 
 
 def _unique(pairs):
@@ -90,14 +95,22 @@ def _check_complete_stream(archive, tar_end):
         raise ValueError("Invalid compressed stream") from exc
 
 
-def validate_binding(archive, sbom, inventory, *, archive_name, sbom_name, version, architecture, source_commit):
+def validate_binding(archive, sbom, inventory, *, archive_name, sbom_name, version, architecture, source_commit,
+                     expected_profile=None, qualification_capabilities_sha256=None):
     """Reject mismatched candidate snapshots; this does not validate a signature."""
+    suffix = ""
+    if expected_profile is not None or qualification_capabilities_sha256 is not None:
+        if (expected_profile not in QUALIFICATION_PROFILES or architecture != "amd64"
+                or not isinstance(qualification_capabilities_sha256, str)
+                or not DIGEST.fullmatch(qualification_capabilities_sha256)):
+            raise ValueError("Store qualification requires a reviewed amd64 profile and capability digest")
+        suffix = f"-qualification-{expected_profile}"
     if (not isinstance(archive, bytes) or not 0 < len(archive) <= MAX_ARCHIVE
             or not isinstance(sbom, bytes) or not 0 < len(sbom) <= MAX_SBOM
             or not isinstance(inventory, bytes) or not 0 < len(inventory) <= MAX_INVENTORY
             or not isinstance(version, str) or not VERSION.fullmatch(version)
             or architecture not in ("amd64", "arm64") or not isinstance(source_commit, str) or not COMMIT.fullmatch(source_commit)
-            or archive_name != f"tokentimer-agent-{version}-windows-{architecture}.tgz"
+            or archive_name != f"tokentimer-agent-{version}-windows-{architecture}{suffix}.tgz"
             or not isinstance(sbom_name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}", sbom_name)):
         raise ValueError("Invalid candidate identity")
     try:
@@ -166,12 +179,25 @@ def validate_binding(archive, sbom, inventory, *, archive_name, sbom_name, versi
     if actual != expected:
         raise ValueError("Inventory file content mismatch")
     _check_complete_stream(archive, tar_end)
+    if expected_profile is not None:
+        hashes = []
+        for name in QUALIFICATION_FILES:
+            candidate = actual.get(name)
+            if candidate is None or candidate[0] != name or candidate[1] == 0:
+                raise ValueError("Archive qualification capability file is missing or empty")
+            hashes.append(candidate[2])
+        # Use the exact same ordered two-file digest as the native package check.
+        measured = _hash(("\n".join(hashes) + "\n").encode("ascii"))
+        if measured != qualification_capabilities_sha256:
+            raise ValueError("Archive capability files differ from the reviewed qualification digest")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("archive", "sbom", "inventory", "version", "architecture", "source-commit", "archive-sha256"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--qualification-profile", choices=QUALIFICATION_PROFILES)
+    parser.add_argument("--qualification-capabilities-sha256")
     args = parser.parse_args()
     archive = Path(args.archive)
     sbom = Path(args.sbom)
@@ -191,7 +217,9 @@ def main():
         raise ValueError("Independently bound archive digest mismatch")
     validate_binding(archive_data, sbom_data, inventory_data,
                      archive_name=archive.name, sbom_name=sbom.name, version=args.version,
-                     architecture=args.architecture, source_commit=args.source_commit)
+                     architecture=args.architecture, source_commit=args.source_commit,
+                     expected_profile=args.qualification_profile,
+                     qualification_capabilities_sha256=args.qualification_capabilities_sha256)
     # Output the hash of the same immutable bytes that were just checked, not
     # a second path read that could observe a replacement.
     print(_hash(inventory_data))

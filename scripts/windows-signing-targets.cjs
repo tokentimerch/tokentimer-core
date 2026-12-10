@@ -39,11 +39,12 @@ function isPortableExecutable(file, size) {
 }
 
 function collect(root, architecture) {
-  if (!path.isAbsolute(root) || !["amd64", "arm64"].includes(architecture)) throw new Error("Invalid stage identity");
+  if (!path.isAbsolute(root) || !["generic", "amd64", "arm64"].includes(architecture)) throw new Error("Invalid stage identity");
   const rootStat = fs.lstatSync(root);
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw new Error("Invalid package root");
   const found = new Set();
-  const expected = new Set([...OWNED, `runtime/${architecture}/node.exe`].map(v => v.toLowerCase()));
+  const expected = new Set(OWNED);
+  if (architecture !== "generic") expected.add(`runtime/${architecture}/node.exe`);
   function walk(dir, relative) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const rel = relative ? `${relative}/${entry.name}` : entry.name;
@@ -59,7 +60,7 @@ function collect(root, architecture) {
       }
       if (/\.(exe|ps1|psm1|psd1)$/i.test(rel)) {
         if (found.has(rel.toLowerCase())) throw new Error("Duplicate Windows path");
-        found.add(rel.toLowerCase());
+        found.add(rel);
       }
     }
   }
@@ -77,9 +78,12 @@ if (require.main === module) {
     const eku = process.env.TT_SIGNING_PROFILE_EKU || "";
     if (!/^1\.3\.6\.1\.4\.1\.311\.97\.(?:[0-9]+\.){2,}[0-9]+$/.test(eku) || /^1\.3\.6\.1\.4\.1\.311\.97\.1\.(?:0|3\.1|4\.1)(?:\.|$)/.test(eku) || !/^[a-f0-9]{64}$/.test(process.env.TT_SIGNING_ISSUER_SHA256 || "")) throw new Error("Independent Public Trust profile and issuer pins are required");
     const files = collect(path.resolve(root), architecture);
-    const runtime = path.join(root, "runtime", architecture, "node.exe");
-    const nodeHash = crypto.createHash("sha256").update(fs.readFileSync(runtime)).digest("hex");
-    if (!/^[a-f0-9]{64}$/.test(process.env.TT_SIGNING_NODE_EXPECTED || "") || nodeHash !== process.env.TT_SIGNING_NODE_EXPECTED) throw new Error("Third-party runtime does not match the independent pin");
+    let nodeHash = "";
+    if (architecture !== "generic") {
+      const runtime = path.join(root, "runtime", architecture, "node.exe");
+      nodeHash = crypto.createHash("sha256").update(fs.readFileSync(runtime)).digest("hex");
+      if (!/^[a-f0-9]{64}$/.test(process.env.TT_SIGNING_NODE_EXPECTED || "") || nodeHash !== process.env.TT_SIGNING_NODE_EXPECTED) throw new Error("Third-party runtime does not match the independent pin");
+    }
     fs.appendFileSync(output, `files<<TT_SIGNING_FILES\n${files.join("\n")}\nTT_SIGNING_FILES\nnode_sha256=${nodeHash}\n`);
   } catch (err) {
     process.stderr.write(`Windows signing target selection failed: ${err.message}\n`);

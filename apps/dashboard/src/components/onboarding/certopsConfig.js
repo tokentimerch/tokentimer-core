@@ -1,4 +1,5 @@
 import { WINDOWS_ACME_PROFILE } from './certopsMatrix.js';
+import { AGENT_PACKAGE_VERSION, AGENT_RELEASE_BASE } from './agentRelease.js';
 // Generates the host-side artifacts the wizard hands to the operator. The
 // control plane cannot edit agent configuration, so these are copy-paste
 // runbooks. Nothing here ever contains a credential: only file paths and
@@ -335,7 +336,7 @@ export const REGISTRATION_NOTES = [
 // --write-path only applies to the Linux service sandbox. The Windows
 // installer takes the flag for parity but does not use it.
 export const WINDOWS_REGISTRATION_NOTES = [
-  'On the server, download the agent package and check its checksum using the commands below. First use an empty folder owned by Administrators or SYSTEM and protected from unprivileged changes. Select legacy for published releases and use Node.js 22 or 24 in a protected location. Bundled packages are unavailable until publisher verification is supported.',
+  `On the server, download the generic agent archive for TokenTimer ${AGENT_PACKAGE_VERSION}. Verify the archive, including windows-authenticode.json, before extracting it: the commands below check its SHA-256 checksum and the Authenticode signature of every Windows program and script. Use an empty folder owned by Administrators or SYSTEM, and system Node.js 22 or 24 installed machine-wide in a location only Administrators can change.`,
   'Extract it and open an elevated PowerShell in the extracted folder, the one that contains scripts\\install-agent.ps1.',
   'Run the install command below from that folder. Add --dry-run first to see what it will change.',
   'The installer asks for the bootstrap token with a hidden prompt: paste the token there. Do not put it on the command line.',
@@ -346,37 +347,62 @@ export function registrationNotesFor(os) {
 }
 
 /**
- * Download, checksum and extract the agent release. Same commands as the
- * install runbook ("Getting the agent package"). The release publishes the
- * tarball and a .sha256 file next to it, and the tarball unpacks into
- * package/.
+ * Verifies the Windows files of an extracted generic archive against the
+ * signed-file receipt beside it. Run from inside the package directory, after
+ * the archive checksum matched. Same check as the install runbook ("Verify the
+ * archive"). String.raw keeps the PowerShell backslashes exact.
+ */
+export const WINDOWS_AUTHENTICODE_CHECK = String.raw`$receipt = Get-Content -LiteralPath ..\windows-authenticode.json -Raw | ConvertFrom-Json
+if ($receipt.status -ne 'passed' -or !$receipt.files.Count) { throw 'Missing signature evidence' }
+$expected = @{}
+foreach ($entry in $receipt.files) { $expected.Add($entry.path, $entry) }
+$root = (Get-Item -LiteralPath .).FullName
+foreach ($file in (Get-ChildItem -Recurse -File -Force | Where-Object { $_.Extension -in '.exe', '.ps1' })) {
+    $path = $file.FullName.Substring($root.Length + 1).Replace('\', '/')
+    $entry = $expected[$path]
+    $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+    if (!$entry -or $sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or !$sig.TimeStamperCertificate) {
+        throw "Unexpected file or invalid timestamped signature: $path"
+    }
+    $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+    $cert = [IO.MemoryStream]::new($sig.SignerCertificate.RawData)
+    try { $publisher = (Get-FileHash -InputStream $cert -Algorithm SHA256).Hash } finally { $cert.Dispose() }
+    if ($hash -ine $entry.sha256 -or $publisher -ine $entry.publisherSha256) { throw "Digest or publisher mismatch: $path" }
+    $expected.Remove($path)
+}
+if ($expected.Count) { throw "Missing signed files: $($expected.Keys -join ', ')" }
+'All Windows files match the release receipt.'`;
+
+/**
+ * Download, checksum, receipt check and extract the generic agent archive. The
+ * Windows command is the generic signed archive only: the bundled package and
+ * its launcher are under qualification and are never offered here. Same
+ * commands as the install runbook ("Verify the archive").
  */
 export function buildPackageCommand(os) {
   if (os === 'windows') {
     return [
-      "$Version = '<version>'   # your TokenTimer version, for example 0.18.0",
-      "$PackageType = (Read-Host 'Package type (legacy; bundled is not yet available)').Trim().ToLowerInvariant()",
-      "if ($PackageType -eq 'bundled') {",
-      '  $Machine = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }',
-      "  $Architecture = switch (\"$Machine\".ToUpperInvariant()) { 'AMD64' { 'amd64' } 'ARM64' { 'arm64' } default { throw 'Unsupported Windows architecture' } }",
-      '  $Archive = "tokentimer-agent-$Version-windows-$Architecture.tgz"',
-      "  throw 'Bundled agent installation requires publisher verification, which is not available yet'",
-      '}',
-      "if ($PackageType -ne 'legacy') { throw 'Select legacy or bundled' }",
-      '$Base = "https://github.com/tokentimerch/tokentimer-core/releases/download/v$Version"',
+      `$Version = '${AGENT_PACKAGE_VERSION}'`,
+      `$Base = "${AGENT_RELEASE_BASE}/v$Version"`,
       '$Archive = "tokentimer-agent-$Version.tgz"',
       'Invoke-WebRequest "$Base/$Archive" -OutFile $Archive',
       'Invoke-WebRequest "$Base/$Archive.sha256" -OutFile "$Archive.sha256"',
-      '$Expected = ((Get-Content "$Archive.sha256" -Raw).Trim() -split \'\\s+\')[0]',
-      "if ($Expected -notmatch '^[a-fA-F0-9]{64}$' -or (Get-FileHash $Archive -Algorithm SHA256).Hash -ine $Expected) { throw 'Agent archive checksum mismatch' }",
+      'Invoke-WebRequest "$Base/windows-authenticode.json" -OutFile windows-authenticode.json',
+      String.raw`$Expected = ((Get-Content "$Archive.sha256" -Raw).Trim() -split '\s+')[0]`,
+      '$Actual = (Get-FileHash $Archive -Algorithm SHA256).Hash',
+      "if ($Expected -notmatch '^[a-fA-F0-9]{64}$' -or $Actual -ine $Expected) { throw 'Agent archive checksum mismatch' }",
+      '$receipt = Get-Content -LiteralPath windows-authenticode.json -Raw | ConvertFrom-Json',
+      "if ($receipt.status -ne 'passed' -or $receipt.archiveSha256 -ine $Actual -or $receipt.version -ne $Version) { throw 'Signature receipt does not match this archive' }",
       "if (Test-Path package) { throw 'Use an empty folder; package already exists' }",
       'tar -xzf $Archive',
       'Set-Location package',
+      '# Verify every Windows program and script against the receipt before use.',
+      WINDOWS_AUTHENTICODE_CHECK,
     ].join('\n');
   }
   return [
-    'VERSION="<version>"   # your TokenTimer version, for example 0.18.0',
-    'BASE_URL="https://github.com/tokentimerch/tokentimer-core/releases/download/v${VERSION}"',
+    `VERSION="${AGENT_PACKAGE_VERSION}"`,
+    `BASE_URL="${AGENT_RELEASE_BASE}/v\${VERSION}"`,
     'TARBALL="tokentimer-agent-${VERSION}.tgz"',
     'curl -fsSL -O "${BASE_URL}/${TARBALL}" &&',
     'curl -fsSL -O "${BASE_URL}/${TARBALL}.sha256" &&',
@@ -653,6 +679,42 @@ function stripUndefined(value) {
 }
 
 /**
+ * Windows store-only issuance: the native store target and nothing for IIS.
+ * The server's ACME store admission (acmeStoreIssuance.js) accepts these
+ * fields only. commandRef names the declared ACME client profile (the server
+ * requires it), and no binding, site or consumer is sent.
+ */
+function buildWindowsStoreIssueJob({
+  names,
+  zone,
+  dnsProvider,
+  caEndpoint,
+  acmeProfile,
+  assignedAgentId,
+  idempotencyKey,
+}) {
+  const list = (names || []).map(n => String(n).trim()).filter(Boolean);
+  return {
+    operation: 'issue',
+    payload: {
+      target: {
+        type: 'windows-cert-store',
+        reference: list[0],
+        store: 'My',
+      },
+      sans: list,
+      commandRef: acmeProfile,
+      acmeKind: 'acme.sh',
+      caEndpoint,
+      dnsZone: zone,
+      dnsProvider,
+    },
+    idempotencyKey,
+    ...(assignedAgentId ? { assignedAgentId } : {}),
+  };
+}
+
+/**
  * Windows IIS issuance: the certificate goes to a machine store and an IIS
  * binding, never a file path. Shape follows the server's windows-iis target
  * contract. Not yet verified on a real Windows host.
@@ -721,9 +783,21 @@ export function buildIssueJob({
   iisAddress = '',
   sniHost = '',
   acmeProfile = WINDOWS_ACME_PROFILE,
+  destination = 'iis',
   assignedAgentId,
   idempotencyKey,
 }) {
+  if (os === 'windows' && destination === 'store') {
+    return buildWindowsStoreIssueJob({
+      names,
+      zone,
+      dnsProvider,
+      caEndpoint,
+      acmeProfile,
+      assignedAgentId,
+      idempotencyKey,
+    });
+  }
   if (os === 'windows') {
     return buildWindowsIssueJob({
       names,
@@ -899,6 +973,7 @@ export function issueIdempotencyKey({
   certPath,
   caEndpoint = LETS_ENCRYPT_STAGING,
   reloadService = '',
+  agentId,
   attempt = 1,
 }) {
   // The reload choice is part of the request: changing it must create a new
@@ -909,6 +984,7 @@ export function issueIdempotencyKey({
     certPath,
     caEndpoint,
     reloadService,
+    ...(agentId ? [agentId] : []),
   ].join('|');
   let hash = 5381;
   for (let i = 0; i < text.length; i += 1) {

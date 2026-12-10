@@ -16,7 +16,11 @@ const {
 const { previewProviderChangeImpact } = require("../sso/change-impact.js");
 const { runOidcDiagnostics } = require("../sso/oidc-diagnostics.js");
 const { runProviderTest } = require("../sso/provider-test.js");
-const { fetchIdpMetadataXml, formatFetchReason } = require("../sso/fetch-idp-metadata.js");
+const {
+  IdpMetadataFetchError,
+  fetchIdpMetadataXml,
+  formatFetchReason,
+} = require("../sso/fetch-idp-metadata.js");
 const { validateOutboundUrl } = require("../sso/safe-fetch.js");
 const { buildSsoDiagnosticBundle } = require("../sso/diagnostic-bundle.js");
 const {
@@ -311,19 +315,28 @@ router.post(
   requireSsoAdmin,
   getApiLimiter(),
   async (req, res) => {
+    let outbound;
+    let xml;
     try {
       const url = String(req.body?.url || "").trim();
       if (!url) {
         return res.status(400).json({ error: "Metadata URL is required", code: "invalid_url" });
       }
-      const outbound = await validateOutboundUrl(url);
+      outbound = await validateOutboundUrl(url);
       if (!outbound.ok) {
         return res.status(400).json({
           error: formatFetchReason(outbound.reason || "invalid_url"),
           code: "invalid_url",
         });
       }
-      const xml = await fetchIdpMetadataXml(url);
+      xml = await fetchIdpMetadataXml(url);
+    } catch (err) {
+      const error = err instanceof IdpMetadataFetchError ? err.message : "Fetch failed";
+      logger.error("POST /api/admin/sso/fetch-idp-metadata failed", { error });
+      return res.status(502).json({ error, code: "fetch_failed" });
+    }
+
+    try {
       await writeAudit({
         actorUserId: req.user.id,
         subjectUserId: null,
@@ -334,11 +347,11 @@ router.post(
         workspaceId: null,
         metadata: { url_host: outbound.parsed?.hostname || null },
       });
-      res.json({ xml });
-    } catch (err) {
-      logger.error("POST /api/admin/sso/fetch-idp-metadata failed", { error: err.message });
-      res.status(502).json({ error: err.message || "Fetch failed", code: "fetch_failed" });
+    } catch {
+      logger.error("Could not audit SSO metadata fetch");
+      return res.status(502).json({ error: "Fetch failed", code: "fetch_failed" });
     }
+    res.json({ xml });
   },
 );
 

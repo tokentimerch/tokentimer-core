@@ -1,0 +1,80 @@
+{
+  "64cbed03a2b6186f40f5da4373e1b6e1920b8076": {
+    "pull": 873,
+    "baseRef": "main",
+    "headRef": "feat/core-021-adcs-observer-candidate",
+    "ciRun": 46278667099,
+    "schema": "certops-adcs-store-controller-v1",
+    "apiTree": "c998cf11a7f3a520a77808e9b87f820c338410b2",
+    "packagesTree": "ff04990cb69c33dff84d0b90a7112b9f6b480790"
+  },
+  "15afd51dcc6386f19635094723c5c1c526823d82": {
+    "preparationRejected": true
+  },
+  "12f570fdc8fc617c821a422ae0e189f916ba46c2": {
+    "pull": 882,
+    "baseRef": "feat/core-021-adcs-observer-candidate",
+    "baseCommit": "64cbed03a2b6186f40f5da4373e1b6e1920b8076",
+    "headRef": "feat/core-store-qualification-checkpoints",
+    "ciRun": 46410195366,
+    "schema": "certops-adcs-store-controller-v2",
+    "apiTree": "c998cf11a7f3a520a77808e9b87f820c338410b2",
+    "packagesTree": "493a77a828c2d14f38f15a764f8dd5437a7e1e04",
+    "preparationOnly": true,
+    "sourceReview": {
+      "run": 46418113413,
+      "workflowCommit": "7fc4edc162a83a1f61eeb0b626a2de92a46a5c31"
+    }
+  },
+  "40a91d891bd0453b1dd2a26971f5a2039cb24940": {
+    "preparationRejected": true,
+    "pull": 920,
+    "baseRef": "test/certops-signed-adcs-store-recovery",
+    "baseCommit": "eedcd34b70aab65f0e32284fd3ec72daa728f482",
+    "headRef": "feat/store-product-review-021",
+    "ciRun": 46922065148,
+    "schema": "certops-adcs-store-controller-v2",
+    "apiTree": "3e27f36fb1017ecd3b6022baf623765405c16bfa",
+    "packagesTree": "b6feac3df99385e652254949141e0f18711ad702",
+    "preparationOnly": true,
+    "sourceReview": {
+      "run": 46926596649,
+      "workflowCommit": "4fea82bebb4731824c32f13b45b71ea682d773c6",
+      "artifactId": 15629813812,
+      "artifactZipSha256": "df6996428a6049f0521e7622873e9a7951388298678be8e77acd6ad8068545be"
+    },
+    "calibrationMediaReceiptSha256": "1f51f678ae0b7ebb3f0a50991fcadaed135d205dd88a99c82936a3a6c97394d9",
+    "calibrationSigningWorkflows": {
+      "package": {
+        "commit": "01cd41f0247c85fffd06d092bff20f26ea850634",
+        "sha256": "700dbf35d9403f369bb8de30118d7bf06291ba33020061e1b200819ffd7dd2af"
+      },
+      "launcher": {
+        "commit": "908bb4fbed38243729cc7150f82fb7ccf4e991fc",
+        "sha256": "898a4bb9424cdc9a4fd437063d6f1cc07e8c4983cb110e2ca16f291c872bb5a7"
+      }
+    }
+  },
+  "da11f446a1df11e8ce7903f5041f056120bce6b7": {
+    "preparationRejected": true,
+    "pull": 947,
+    "baseRef": "main",
+    "baseCommit": "e1cebec0b832b7df14a1ff046da7b576a46c7eae",
+    "headRef": "feat/core-021-product-candidate",
+    "ciRun": 47317372645,
+    "sourceTree": "b2b6a48c214caf2260931e7746c1c67dc397e203",
+    "schema": "certops-adcs-store-controller-v2",
+    "apiTree": "e1cb1710e3ed67892c9aea8c22529199fa5143da",
+    "packagesTree": "14324dde5fd532addf7fe007348892da718d5894",
+    "preparationOnly": true,
+    "acmeMeasurement": {
+      "version": "0.21.0-rc.2",
+      "receiptSha256": "e91d6a764e019b9b52ec3164cd6353693a784842640a72a1d999d94803c7d1eb",
+      "qualificationCapabilitiesSha256": "eb38f7e468647683886bd4e3b4dd1fe60e2b80231545760b6a0bcb24f5a947e0",
+      "packageWorkflowCommit": "01cd41f0247c85fffd06d092bff20f26ea850634",
+      "launcherWorkflowCommit": "01cd41f0247c85fffd06d092bff20f26ea850634",
+      "packageWorkflowSha256": "700dbf35d9403f369bb8de30118d7bf06291ba33020061e1b200819ffd7dd2af",
+      "launcherWorkflowSha256": "898a4bb9424cdc9a4fd437063d6f1cc07e8c4983cb110e2ca16f291c872bb5a7"
+    }
+  }
+}

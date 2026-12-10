@@ -324,8 +324,8 @@ permanently redirects there) - Executor jobs panel + evidence timeline - for
 workspace managers/admins, with status badges, redaction markers, and audit
 links where available. See
 `apps/dashboard/src/components/certops/{JobStatusBadge,EvidenceTimeline,CertificateTimeline}.jsx`.
-Use **Timeline order** in an open job to switch between **Oldest first (default)**
-and **Newest first**. The browser remembers the choice across jobs and reloads.
+Use **Timeline order** under Preferences, Appearance, to switch between **Oldest first**
+and **Newest first**. The browser remembers the choice. It is not stored on the server.
 The jobs list and **Agent output** keep their own order.
 A job sitting at `pending_approval` shows inline **Approve**/**Reject**
 buttons on its row (manager/admin only, via `ApprovalDecisionModal.jsx` inside
@@ -343,7 +343,10 @@ audit log. A real job that may already have changed the host returns `orphaned_u
 `needsOperatorReconciliation: true`. The agent may already have made changes,
 so verify the affected host before retrying. Other eligible jobs return
 `cancelled`. A retained late report is marked **Late report** in the timeline
-and the job status stays final. Terminal jobs return HTTP 409.
+and the job status stays final. Terminal jobs return HTTP 409. Cancelling or
+rejecting an unstarted Windows ACME Store job releases its enrollment for a
+new request. If work may have started, use the [ACME Store recovery
+procedure](agent/operations.md#9-troubleshooting) before requesting another renewal.
 Controller, external executor, AD CS enrollment and material distribution jobs
 return HTTP 409 here. Use the enrollment and distribution lifecycle controls
 to manage those workflows.

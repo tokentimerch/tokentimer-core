@@ -3835,7 +3835,9 @@ router.post(
       return res.status(400).json({ error: "Invalid reassociation request" });
     }
     try {
-      const result = await require("../services/certops/windowsStoreReassociation").reassociateWindowsStore({
+      const reassociation = require("../services/certops/windowsStoreReassociation");
+      reassociation.rejectExplicitIpReassociation(req.body.expectedAddress);
+      const result = await reassociation.reassociateWindowsStore({
         workspaceId: req.workspace.id, legacyId: req.params.managedCertificateId,
         ...req.body, actorUserId: req.user?.id,
       });

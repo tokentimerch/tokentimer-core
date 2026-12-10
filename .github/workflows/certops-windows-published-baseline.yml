@@ -1,4 +1,4 @@
-name: "CertOps / Published Windows upgrade baseline preflight"
+name: "CertOps / Historical Windows archive preflight"
 on:
   workflow_dispatch:
 permissions:

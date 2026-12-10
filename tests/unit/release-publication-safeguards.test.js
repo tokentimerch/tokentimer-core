@@ -5,7 +5,8 @@ const { createHash } = require("node:crypto");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { test } = require("node:test");
-const { releaseCommit, releaseVersion, successfulPushRun, verifyCurrentTag } = require("../../scripts/check-release-provenance.cjs");
+const { releaseCommit, releaseVersion, pushCiStatus, verifyCurrentTag } = require("../../scripts/check-release-provenance.cjs");
+const { selectBaseline, findReceiptArtifact, restoreBaseline } = require("../../scripts/select-release-upgrade-baseline.cjs");
 const { manualImageTags, manualSource } = require("../../scripts/manual-image-tags.cjs");
 const { planPublication } = require("../../scripts/check-release-registry-version.cjs");
 
@@ -68,12 +69,100 @@ test("only a successful completed push run of the repository's exact CI qualifie
     { ...run, head_repository: { full_name: "fork/tokentimer-core" } },
     { ...run, path: ".github/workflows/other.yml" },
     { ...run, event: "workflow_dispatch" },
-    { ...run, status: "in_progress" },
-    { ...run, conclusion: "failure" },
   ];
-  assert.equal(successfulPushRun({ workflow_runs: unrelated }, repo, sha), undefined);
-  assert.equal(successfulPushRun({ workflow_runs: [...unrelated, run] }, repo, sha), run);
-  assert.throws(() => successfulPushRun({}, repo, sha), /invalid response/);
+  const candidate = (...runs) => pushCiStatus({ workflow_runs: [...unrelated, ...runs] }, repo, sha);
+  const missing = candidate();
+  assert.equal(missing.passed, false);
+  assert.match(missing.message, /is missing/);
+  assert.match(missing.message, /actions\/workflows\/ci\.yml/);
+  for (const result of [
+    { ...run, status: "in_progress", conclusion: null },
+    { ...run, conclusion: "cancelled" },
+    { ...run, conclusion: "failure" },
+  ]) {
+    const outcome = candidate(result);
+    assert.equal(outcome.passed, false);
+    assert.ok(outcome.message.includes(result.conclusion || result.status));
+    assert.match(outcome.message, /actions\/runs\/42/);
+  }
+  assert.equal(candidate({ ...run, id: 43, conclusion: "failure" }, run).passed, true);
+  assert.throws(() => pushCiStatus({}, repo, sha), /invalid response/);
+});
+
+test("published upgrade uses the highest eligible stable release as of the original run", () => {
+  const published = (tag, date = "2026-01-01T00:00:00Z") => ({
+    tag_name: tag, draft: false, prerelease: false, published_at: date,
+  });
+  const releases = [
+    published("v1.9.0"),
+    published("v1.10.0"),
+    published("v1.11.0", "2026-01-03T00:00:00Z"),
+    published("v1.10.1-rc.1"),
+    { ...published("v1.10.1"), draft: true },
+    { ...published("v1.10.2"), prerelease: true },
+    published("v1.12.0"),
+    published("v2.0.0"),
+  ];
+  const candidate = { version: "1.12.0-rc.1", source: sha, startedAt: "2026-01-02T00:00:00Z" };
+  assert.deepEqual(selectBaseline(releases, candidate, tag => {
+    assert.equal(tag, "v1.10.0");
+    return otherCommit;
+  }), { tag: "v1.10.0", commit: otherCommit });
+  const stable = { ...candidate, version: "1.12.0" };
+  assert.deepEqual(selectBaseline(releases, stable, tag => tag === "v1.12.0" ? sha : otherCommit),
+    { tag: "v1.10.0", commit: otherCommit });
+  assert.throws(() => selectBaseline([], candidate, () => otherCommit), /No earlier published Core release/);
+});
+
+test("upgrade retries reuse the receipt instead of choosing from changed release metadata", () => {
+  const run = { runId: "10", source: sha };
+  const receipt = { ...run, tag: "v1.12.0", commit: otherCommit };
+  assert.deepEqual(restoreBaseline(receipt, run, tag => {
+    assert.equal(tag, receipt.tag);
+    return otherCommit;
+  }), { tag: receipt.tag, commit: otherCommit });
+  assert.throws(() => restoreBaseline(receipt, { ...run, runId: "11" }, () => otherCommit), /different run/);
+  assert.throws(() => restoreBaseline(receipt, run, () => annotatedTag), /saved baseline commit/);
+});
+
+test("an upgrade rerun needs its original receipt once saved, even after cancellation", () => {
+  const path = "repos/example/core/actions/runs/10";
+  const query = (artifacts, jobs) => endpoint => {
+    if (endpoint === path + "/artifacts?name=core-upgrade-baseline&per_page=2") return { artifacts };
+    assert.equal(endpoint, path + "/jobs?filter=all&per_page=100");
+    return [{ jobs: [] }, { jobs }];
+  };
+  const artifact = { id: 42, name: "core-upgrade-baseline", expired: false, digest: "sha256:" + "a".repeat(64) };
+  const previousJob = {
+    name: "Published Upgrade and Signed Protocol Acceptance",
+    conclusion: "cancelled",
+    steps: [{ name: "Save the Core upgrade baseline", conclusion: "success" }],
+  };
+  assert.equal(findReceiptArtifact(query([artifact]), path), 42);
+  assert.throws(() => findReceiptArtifact(query([artifact, { ...artifact, id: 43 }]), path), /ambiguous/);
+  assert.throws(() => findReceiptArtifact(query([{ ...artifact, expired: true }]), path), /expired/);
+  assert.throws(() => findReceiptArtifact(query([], [previousJob]), path), /saved Core upgrade baseline is missing/);
+  const cancelledBeforeSave = { ...previousJob, steps: [{ ...previousJob.steps[0], conclusion: "skipped" }] };
+  assert.equal(findReceiptArtifact(query([], [cancelledBeforeSave]), path), "");
+});
+
+test("upgrade CI saves a fresh receipt before testing and restores an exact artifact on retry", () => {
+  const yaml = require("node:module").createRequire(require.resolve("mocha/package.json"))("js-yaml");
+  const ci = yaml.load(readFileSync(join(__dirname, "../../.github/workflows/ci.yml"), "utf8"));
+  const steps = ci.jobs.release_acceptance.steps;
+  const find = steps.find(step => step.id === "prior_baseline");
+  const download = steps.find(step => step.name === "Download the saved Core upgrade baseline");
+  const save = steps.find(step => step.name === "Save the Core upgrade baseline");
+  const verify = steps.find(step => step.env?.TT_RELEASE_UPGRADE_BASE_SHA);
+  assert.equal(find.if, "github.run_attempt != '1'");
+  assert.match(find.run, /--find-receipt$/);
+  assert.equal(download.with["artifact-ids"], "${{ steps.prior_baseline.outputs.artifact-id }}");
+  assert.equal(download.with["digest-mismatch"], "error");
+  assert.equal(save.with.name, "core-upgrade-baseline");
+  assert.equal(save.with.overwrite, undefined);
+  assert.equal(save.with["if-no-files-found"], "error");
+  assert.ok(steps.indexOf(find) < steps.indexOf(download) && steps.indexOf(download) < steps.indexOf(save) &&
+    steps.indexOf(save) < steps.indexOf(verify));
 });
 
 test("release classification skips GitHub publication for every accepted prerelease suffix", () => {
@@ -146,6 +235,7 @@ test("privileged workflow jobs use the verified source and keep the release pref
   )).jobs;
   const release = workflow("release");
   const verifiedCommit = "${{ needs.verify-provenance.outputs.commit }}";
+  const verifiedTag = "${{ needs.verify-provenance.outputs.tag-object }}";
   for (const name of ["build-and-push-docker", "build-helm-chart", "pack-agent", "sign-images", "publish-helm-chart", "create-release"]) {
     const job = release[name];
     assert.ok([job.needs].flat().includes("verify-provenance"), name);
@@ -154,13 +244,17 @@ test("privileged workflow jobs use the verified source and keep the release pref
   for (const name of ["build-and-push-docker", "sign-images", "publish-helm-chart", "create-release"]) {
     const step = release[name].steps.find(step => step.run?.includes("check-release-provenance.cjs --verify-tag"));
     assert.equal(step.env.EXPECTED_RELEASE_COMMIT, verifiedCommit, name);
+    assert.equal(step.env.EXPECTED_RELEASE_TAG_OBJECT, verifiedTag, name);
   }
   assert.equal(release["create-release"].if, "needs.verify-provenance.outputs.prerelease == 'false'");
   const createRelease = release["create-release"].steps.find(step => step.run?.includes("gh release create"));
   const upload = createRelease.run.slice(createRelease.run.indexOf("gh release create"));
   assert.match(upload, /--verify-tag/);
-  assert.equal(upload.trim().split("\n").at(-1).trim(), '"$LINUX_ARCHIVE" "${LINUX_ARCHIVE}.sha256"');
+  assert.equal(upload.trim().split("\n").at(-1).trim(), '"$AGENT_ARCHIVE" "${AGENT_ARCHIVE}.sha256" agent-dist/windows-authenticode.json');
+  const packageUpload = release["pack-agent"].steps.find(step => step.id === "upload-agent");
+  assert.ok(packageUpload.with.path.split(/\s+/).includes("agent-dist/windows-authenticode.json"));
   assert.doesNotMatch(upload, /agent-dist\/\*.(?:tgz|sha256)/);
+  assert.equal(createRelease.env.EXPECTED_ARCHIVE_SHA256, "${{ needs.verify-release.outputs.agent-archive-sha256 }}");
   const manual = workflow("publish");
   assert.equal(manual["validate-tags"].permissions.contents, "read");
   assert.equal(manual["validate-tags"].permissions.packages, undefined);
@@ -175,38 +269,38 @@ test("privileged workflow jobs use the verified source and keep the release pref
   }
   const chart = release["build-helm-chart"];
   const agent = release["pack-agent"];
-  assert.equal(agent.env.GO_VERSION, "1.26.11");
-  const retainedReceipt = JSON.parse(readFileSync(
-    join(__dirname, "../../.github/releases/0.20.0-agent-acceptance.json"), "utf8"));
-  assert.equal("go" + agent.env.RETAINED_0200_GO_VERSION, retainedReceipt.toolchain.goVersion);
-  const retainedStep = agent.steps.find(step => step.id === "accepted-agent");
-  assert.equal(retainedStep.if, "github.ref == 'refs/tags/v0.20.0' || startsWith(github.ref, 'refs/tags/v0.20.0-')");
   const setupGo = agent.steps.find(step => step.uses?.startsWith("actions/setup-go@"));
-  const goVersion = "${{ steps.accepted-agent.outcome == 'success' && env.RETAINED_0200_GO_VERSION || env.GO_VERSION }}";
-  assert.equal(setupGo.with["go-version"], goVersion);
-  assert.ok(agent.steps.indexOf(retainedStep) < agent.steps.indexOf(setupGo));
-  const packStep = agent.steps.find(step => step.name === "Pack agent release tarball");
-  assert.equal(packStep.if, "steps.accepted-agent.outcome == 'skipped'");
-  assert.equal(packStep.env?.EXPECTED_RELEASE_COMMIT, verifiedCommit);
-  assert.ok(agent.steps.indexOf(setupGo) < agent.steps.indexOf(packStep));
-  assert.ok(packStep.run.includes('test "$(go env GOVERSION)" = "go${GO_VERSION}"'));
-  const commands = packStep.run.replace(/\\\n[ \t]*/g, "").split("\n");
-  const sourceCheck = commands.indexOf('test "$(git rev-parse HEAD)" = "$EXPECTED_RELEASE_COMMIT"');
-  const cleanCheck = commands.indexOf("git diff --quiet HEAD -- packages/agent");
-  const packCommand = commands.indexOf("node packages/agent/scripts/pack-release.js --out-dir agent-dist");
-  const restore = commands.findIndex(command => command.startsWith("git restore "));
-  assert.equal(commands.filter(command => command.startsWith("git restore ")).length, 1);
-  assert.ok(sourceCheck >= 0 && sourceCheck < cleanCheck && cleanCheck < packCommand && packCommand < restore,
-    "The exact clean source must be checked before packaging and generated outputs restored afterward");
-  assert.deepEqual(commands[restore].split(/\s+/), [
-    "git", "restore", '--source="$EXPECTED_RELEASE_COMMIT"', "--worktree", "--",
-    "packages/agent/bin/tokentimer-observed-revocation-linux-amd64",
-    "packages/agent/bin/tokentimer-observed-revocation-linux-arm64",
-  ]);
+  assert.equal(setupGo.with["go-version"], "${{ env.GO_VERSION }}");
+  assert.equal(agent.steps.some(step => step.run?.includes("certops-agent-acceptance.cjs")), false);
+  const resolveSigned = agent.steps.find(step => step.id === "signed-agent");
+  assert.equal(resolveSigned.if, undefined);
+  assert.equal(resolveSigned.env.EXPECTED_RELEASE_COMMIT, verifiedCommit);
+  assert.equal(resolveSigned.env.EXPECTED_RELEASE_TAG_OBJECT, verifiedTag);
+  assert.match(resolveSigned.run, /--verify-tag\s+node scripts\/check-agent-signing-handoff\.cjs resolve/);
+  const downloadSigned = agent.steps.find(step => step.name === "Download the exact verified generic agent archive");
+  const verifySigned = agent.steps.find(step => step.name === "Require the final archive's Windows signature evidence");
+  assert.equal(downloadSigned.if, undefined);
+  assert.equal(verifySigned.if, undefined);
+  assert.equal(downloadSigned.with["run-id"], "${{ steps.signed-agent.outputs.run-id }}");
+  assert.equal(downloadSigned.with["artifact-ids"], "${{ steps.signed-agent.outputs.artifact-id }}");
+  assert.equal(downloadSigned.with["digest-mismatch"], "error");
+  assert.match(verifySigned.run, /check-agent-signing-handoff\.cjs receipt agent-dist/);
+  assert.equal(agent.steps.some(step => step.run?.includes("pack-release.js")), false);
   const verifyNative = agent.steps.find(step => step.name === "Verify shipped native toolchain and provenance");
-  assert.ok(agent.steps.indexOf(packStep) < agent.steps.indexOf(verifyNative));
-  assert.equal(verifyNative.env.EXPECTED_AGENT_GO_VERSION, goVersion);
-  assert.ok(verifyNative.run.includes('--go-version "$EXPECTED_AGENT_GO_VERSION"'));
+  const ordered = [setupGo, resolveSigned, downloadSigned, verifySigned, verifyNative].map(step => agent.steps.indexOf(step));
+  assert.ok(ordered.every((index, i) => index >= 0 && (!i || index > ordered[i - 1])));
+  assert.equal(verifyNative.env.TT_AGENT_PRODUCER_ATTEMPT, "${{ steps.signed-agent.outputs.run-attempt }}");
+  assert.match(verifyNative.run, /--go-version "\$GO_VERSION"/);
+  const signing = workflow("windows-agent-release-signing");
+  const signingGo = signing.build.steps.find(step => step.uses?.startsWith("actions/setup-go@"));
+  assert.equal(agent.env.GO_VERSION, signingGo.with["go-version"]);
+  const checkSource = signing.build.steps.find(step => step.run?.includes("--verify-signing-source"));
+  const buildUnsigned = signing.build.steps.find(step => step.id === "archive");
+  assert.ok(checkSource && buildUnsigned && signing.build.steps.indexOf(checkSource) < signing.build.steps.indexOf(buildUnsigned));
+  assert.match(buildUnsigned.run, /test "\$\(git rev-parse HEAD\)" = "\$GITHUB_SHA"/);
+  assert.match(buildUnsigned.run, /node packages\/agent\/scripts\/pack-release\.js/);
+  assert.equal(signing.sign.needs, "build");
+  assert.deepEqual(signing.verify.needs, ["build", "sign"]);
   const expression = value => "${{ " + value + " }}";
   for (const [job, uploader, name] of [
     [chart, "upload-chart", "helm-chart"],

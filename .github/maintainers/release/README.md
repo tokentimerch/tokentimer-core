@@ -1,19 +1,53 @@
 # Release Core
 
-1. After merging the release PR, wait for the authoritative `CI` push run
-   on `main` to succeed for the exact commit to be tagged. A manual CI run
-   cannot satisfy the release gate. Tag a reviewed commit that contains
-   the current Release workflow. GitHub executes the workflow at the tag.
-2. Push `vX.Y.Z-beta.1` at that commit and wait for the entire **Release**
-   workflow to pass. Verify the prerelease images, chart and agent
-   artifact in Actions. Prerelease tags do not create a public GitHub Release.
-3. Push `vX.Y.Z` at the same commit. The workflow verifies branch ancestry
-   and exact-SHA push CI before building artifacts. It builds, scans and
-   signs the images, verifies the Helm and agent packages, publishes the
-   chart, then creates the GitHub Release with the Linux agent archive and
-   checksum. Windows bundled-runtime archives require separate signed
-   qualification before publication. Replace the placeholder notes and rerun **Notify Discord on
-   release** with that tag after editing.
+1. Merge the reviewed release PR and wait for **CI** from the push on `main`
+   to pass at the exact candidate SHA.
+2. Dispatch **Sign and verify the Windows agent release** on `main` with that
+   SHA. Approve `windows-agent-signing` and complete the
+   [Windows verification before tagging](#verify-windows-files-before-tagging).
+3. Use the verified run's annotated tag commands. For an RC, push its matching
+   RC tag and verify the images, chart and agent evidence in **Release**. For a
+   stable release, push the beta first and verify the same evidence, then push
+   the stable tag at the same SHA with the same artifact reference.
+4. For a stable release, verify the published artifacts, edit the description
+   manually, then run **Notify Discord on release** once with the stable tag.
+
+An RC uses its own signed archive at the matching RC package version.
+Prerelease tags publish versioned images and chart without a GitHub Release.
+
+## Update the guided install version
+
+When changing `packages/agent/package.json`, update `AGENT_PACKAGE_VERSION`
+and, if the Node.js engine range changes, `AGENT_NODE_RANGE` in
+[`agentRelease.js`](../../../apps/dashboard/src/components/onboarding/agentRelease.js).
+Run `pnpm --filter @tokentimer/dashboard exec vitest run tests/unit/onboardingCertopsAgentSteps.test.jsx`
+to check that both download commands match the package.
+
+## Verify Windows files before tagging
+
+For every RC and stable candidate, require the independent Windows `verify`
+job in [the signing workflow](../../workflows/windows-agent-release-signing.yml)
+to pass. It checks the signed archive SHA-256 before extraction, requires the
+[expected executable and script inventory](../../../scripts/windows-signing-targets.cjs)
+and verifies each embedded Authenticode signature, trusted publisher profile
+and issuer, and SHA-256 RFC 3161 timestamp.
+
+Open `windows-authenticode.json` in `agent-signed-release-attempt-N` from that
+successful signing attempt. Require `status: passed` and match `sourceSha`, `version`, `runId`,
+`runAttempt` and `archiveSha256` to the candidate and signing summary.
+The receipt records the SHA-256 and publisher certificate fingerprint for each
+file. Use the summary's `Windows-Agent-Artifact` annotation for the verified
+artifact. Hold the tag if evidence is missing, a signature fails, or any
+identity or digest differs. For a stable rehearsal and final tag, reuse the
+same verified bytes. A changed candidate requires fresh verification.
+
+If the release includes a bundled runtime and a standalone launcher, qualify
+that exact pair separately before publishing either asset. Verify the launcher's
+SHA-256 and timestamped publisher signature before execution, the bundled
+Node.js binary against its approved upstream digest and signature, and the
+archive and SBOM against the publisher-signed inventory. Exercise the supported
+Windows installation with that pair. The current publisher withholds these
+assets pending final qualification. Pilot evidence applies only to the bytes tested.
 
 ## Verify a published release
 
@@ -37,19 +71,29 @@ done
 Pull the chart with `helm pull oci://ghcr.io/tokentimerch/charts/tokentimer --version X.Y.Z`.
 Compare its OCI digest with the publication log and check the chart's image
 tags. Download the agent `.tgz` and `.sha256` together and run
-`sha256sum -c ./*.sha256` in their download directory before extraction.
+`sha256sum -c ./*.sha256` in their download directory before extraction. Match
+the archive digest to `windows-authenticode.json` attached to the stable release.
+For a prerelease, use the receipt in `agent-native-verification-attempt-N` from
+the successful agent packaging job. Follow the
+[Windows verification steps](../../../docs/certops/agent/install-windows.md#verify-the-archive).
 
 ## Recover a failed run
 
-Open the **Release** run and inspect the first failed job and any retained
-artifact evidence. For a provenance error, check the original tag
-commit, its ancestry on `main` and the exact push CI result. Wait for that
-CI run or rerun it if needed, then rerun the failed release jobs on the
-original tag. Publication stages recheck the tag and reuse only identical
-versioned images and chart bytes. After a transient failure, compare what
-already published against the retained digests and rerun the failed jobs.
+Open the summary of the signing or **Release** run. For a CI block, follow
+the exact push run link and wait or retry that run after a transient failure.
+Upgrade CI retries use the original `core-upgrade-baseline` artifact.
+If a previously saved baseline is gone, validate a new candidate.
+For a SHA or tag mismatch, check the reviewed commit and original tag. Then
+rerun failed release jobs on the original tag. Publication stages recheck the
+tag and reuse only identical versioned images and chart bytes. After a
+transient failure, compare existing publications against the retained
+digests and rerun the failed jobs.
 If their input artifacts expired, rerun the full workflow only after that
-check. A digest conflict requires qualifying a new version.
+check. The signed agent artifact pinned by a tag is required on every attempt.
+Retry the signing workflow with all jobs before creating a tag. If a tag's
+pinned artifact expired or its digest conflicts, qualify a new version.
+If a beta needs a code fix, use the next unused `-beta.N` for the newly
+verified SHA and signing artifact.
 
 If GitHub Release creation failed, use `gh release view vX.Y.Z --json
 isDraft,assets` to check the current state. If the release is absent, rerun

@@ -17,7 +17,7 @@ const latestIisObservationOrder = alias => `${alias}.captured_at DESC NULLS LAST
   (${alias}.presence_state = 'confirmed_present') DESC NULLS LAST, ${alias}.id DESC`;
 
 async function loadWindowsStoreRegistrations(client, workspaceId, identityId) {
-  const result = await client.query(`SELECT DISTINCT p.id AS period_id,p.managed_certificate_id,p.renewal_profile_id,
+  const result = await client.query(`SELECT DISTINCT p.id AS period_id,p.managed_certificate_id,p.renewal_profile_id,p.automation_enabled,
       mc.fingerprint_sha256,mc.name,cp.name AS profile_name,cp.public_metadata AS profile_metadata,
       CASE WHEN ${VERIFIED_ISSUED_STORE} THEN 'issued'
         WHEN mc.source='agent_windows' AND store.id IS NOT NULL THEN 'observed'
@@ -83,13 +83,17 @@ async function listWindowsRenewal({ workspaceId, identityId, client = pool }) {
           fingerprintSha256:row.observed_fingerprint_sha256,presence:row.presence_state,renewalProfileId:row.conflict ? "conflict":null,
           automaticUpdate:row.automatic_update },agentOnline:owner.agent_status === "active" && classifyAgentLiveness(ownerAgentLiveness(owner)) === "live",
         observationFresh:Number.isFinite(captured) && captured<=Date.now() && Date.now()-captured<=86400000 });
+      const observedAddress = row.public_metadata?.boundAddress;
       return { targetId:row.id,managedCertificateId:row.managed_certificate_id,consumerId:row.consumer_id,
-        site:row.windows_site,port:row.windows_port,sniHost:row.windows_sni_host,automaticUpdate:row.automatic_update === true,
+        site:row.windows_site,port:row.windows_port,sniHost:row.windows_sni_host,
+        address: typeof observedAddress === "string" && observedAddress.length ? observedAddress : null,
+        automaticUpdate:row.automatic_update === true,
         ...state,lastResult:row.last_result,canEnable:!ambiguous && capable && storeProfile &&
           enabledCount < MAX_IIS_CONSUMERS && row.public_metadata?.observationOnly !== true && state.deployment === "observed_only" };
     });
     groups.push({ periodId:owner.period_id,managedCertificateId:owner.managed_certificate_id,agentId:owner.agent_id,
       host:owner.hostname,store:"LocalMachine\\My",profileId:owner.renewal_profile_id,profileName:owner.profile_name,
+      automationEnabled:owner.automation_enabled === true,
       bindings,ambiguous,ready:capable && storeProfile && !ambiguous && enabledCount <= MAX_IIS_CONSUMERS,
       ...(hasClearIssuedOwner ? { duplicateRole: owner.registration_kind } : {}),
       readinessReason:hasClearIssuedOwner
@@ -119,6 +123,19 @@ function refusal(message) {
   error.code = "CERTOPS_WINDOWS_CONSENT_REFUSED";
   error.statusCode = 409;
   return error;
+}
+
+// An older explicit-IP observation may lack its address metadata. Never treat
+// a source reference that names an address as an authorized wildcard.
+function observedIisBinding(row) {
+  const raw = row.public_metadata?.boundAddress;
+  if ((raw == null || raw === "") && !row.windows_sni_host &&
+      typeof row.source_ref === "string" && /\/iis_binding\/[^/]*@/.test(row.source_ref)) {
+    throw new Error("IIS listener address is unavailable");
+  }
+  const address = raw == null || raw === "" || raw === "*" ? "*" : raw;
+  return { address, store: "My", site: row.windows_site, port: row.windows_port,
+    ...(row.windows_sni_host ? { sniHost: row.windows_sni_host } : {}) };
 }
 
 // Caller supplies a checked-out client with an open transaction and write
@@ -154,7 +171,7 @@ async function enableWindowsIisConsumer({ client, workspaceId, periodId, targetI
   if (storeRegistrations.some(item => item.agent_id === owner.deployed_agent_id && item.period_id !== periodId)) {
     throw refusal("Resolve the duplicate Windows Store registrations before enabling IIS updates.");
   }
-  const targetResult = await client.query(`SELECT ct.id,ct.windows_store,ct.windows_site,ct.windows_port,ct.windows_sni_host,
+  const targetResult = await client.query(`SELECT ct.id,ct.source_ref,ct.windows_store,ct.windows_site,ct.windows_port,ct.windows_sni_host,
       ct.public_metadata, ci.observed_fingerprint_sha256, ci.presence_state, ci.captured_at,
       EXISTS (SELECT 1 FROM certops_management_periods bp
         WHERE bp.workspace_id=ci.workspace_id AND bp.managed_certificate_id=ci.managed_certificate_id
@@ -181,7 +198,9 @@ async function enableWindowsIisConsumer({ client, workspaceId, periodId, targetI
     throw refusal(decision.deployment === "conflict" ? "Detach the existing IIS renewal profile or stop managing that IIS registration first." :
       "The IIS binding is missing, stale, changed, or cannot be confirmed.");
   }
-  const selector = iisSelectorKey({ port: target.windows_port, sniHost: target.windows_sni_host });
+  let selector;
+  try { selector = iisSelectorKey(observedIisBinding(target)); }
+  catch { throw refusal("The observed IIS binding address is invalid."); }
   const inFlight = await client.query(`SELECT id FROM certificate_jobs WHERE workspace_id=$1 AND assigned_agent_id=$2
     AND status IN ('pending_approval','approved','pending','claimed','running') AND payload->'target'->>'type'='windows-iis'
     AND payload->'target'->'binding'->>'port'=$3
@@ -222,7 +241,9 @@ async function enableWindowsIisConsumer({ client, workspaceId, periodId, targetI
   [workspaceId,ownerId,owner.deployed_agent_id,targetId,selector,actorUserId]);
   if (!row.rows[0]) throw refusal("This IIS selector is already managed by another Store registration.");
   await audit({ client, workspaceId, actorUserId, subjectUserId: null, action: "CERTOPS_WINDOWS_IIS_UPDATE_ENABLED",
-    targetType: "certificate_target", targetId, metadata: { periodId, consumerId: row.rows[0].id } });
+    targetType: "certificate_target", targetId, metadata: { periodId, consumerId: row.rows[0].id,
+      site: target.windows_site, port: target.windows_port, sniHost: target.windows_sni_host || null,
+      boundAddress: target.public_metadata?.boundAddress || null, fingerprintSha256: owner.fingerprint_sha256 } });
   return { id: row.rows[0].id, authorizationRevision: Number(row.rows[0].authorization_revision) };
 }
 
@@ -237,8 +258,14 @@ async function disableWindowsIisConsumer({ client, workspaceId, consumerId, acto
     WHERE workspace_id=$1 AND id=$2 AND removed_at IS NULL RETURNING id,target_id,authorization_revision`,
   [workspaceId, consumerId]);
   if (!updated.rows[0]) throw refusal("The IIS consumer does not exist.");
+  const binding = (await client.query(`SELECT windows_site, windows_port, windows_sni_host,
+      public_metadata->>'boundAddress' AS bound_address
+    FROM certificate_targets WHERE workspace_id=$1 AND id=$2`,
+  [workspaceId, updated.rows[0].target_id])).rows[0];
   await audit({ client, workspaceId, actorUserId, subjectUserId: null, action: "CERTOPS_WINDOWS_IIS_UPDATE_DISABLED",
-    targetType: "certificate_target", targetId: updated.rows[0].target_id, metadata: { consumerId } });
+    targetType: "certificate_target", targetId: updated.rows[0].target_id, metadata: { consumerId,
+      site: binding?.windows_site || null, port: binding?.windows_port ?? null,
+      sniHost: binding?.windows_sni_host || null, boundAddress: binding?.bound_address || null } });
   return { id: updated.rows[0].id, authorizationRevision: Number(updated.rows[0].authorization_revision) };
 }
 
@@ -247,7 +274,7 @@ async function disableWindowsIisConsumer({ client, workspaceId, consumerId, acto
 async function authorizeWindowsIisConsumer({ client, agent, jobId, claimId, consumerId, authorizationRevision }) {
   if (!client || !agent?.id || !agent?.workspaceId || !jobId || !claimId || !consumerId ||
       !Number.isSafeInteger(authorizationRevision) || authorizationRevision < 1) return false;
-  const result = await client.query(`SELECT c.selector_key,ct.windows_port,ct.windows_sni_host
+  const result = await client.query(`SELECT c.selector_key,ct.source_ref,ct.windows_port,ct.windows_sni_host,ct.public_metadata
     FROM certops_windows_iis_renewal_consumers c
     JOIN certops_windows_store_renewal_owners o ON o.workspace_id=c.workspace_id AND o.id=c.owner_id AND o.agent_id=c.agent_id
     JOIN certops_management_periods p ON p.workspace_id=o.workspace_id AND p.id=o.management_period_id
@@ -280,7 +307,7 @@ async function authorizeWindowsIisConsumer({ client, agent, jobId, claimId, cons
     LIMIT 1`, [agent.workspaceId,consumerId,jobId,agent.id,authorizationRevision,claimId]);
   const row = result.rows[0];
   if (!row) return false;
-  try { return iisSelectorKey({ port: row.windows_port, sniHost: row.windows_sni_host }) === row.selector_key; }
+  try { return iisSelectorKey(observedIisBinding(row)) === row.selector_key; }
   catch { return false; }
 }
 
@@ -291,7 +318,7 @@ async function snapshotWindowsIisConsumers({ client, workspaceId, certificateId,
   const result = await client.query(`SELECT c.id AS consumer_id,c.authorization_revision,c.selector_key,
       o.id AS owner_id,o.management_period_id,mc.fingerprint_sha256,mc.status AS certificate_status,
       a.status AS agent_status,a.last_seen_at,a.created_at,a.agent_id AS agent_public_id,
-      ct.id AS target_id,ct.windows_store,ct.windows_site,ct.windows_port,ct.windows_sni_host,ct.public_metadata,
+      ct.id AS target_id,ct.source_ref,ct.windows_store,ct.windows_site,ct.windows_port,ct.windows_sni_host,ct.public_metadata,
       ci.observed_fingerprint_sha256,ci.presence_state,ci.captured_at,
       EXISTS (SELECT 1 FROM certificate_instances conflict_ci JOIN certops_management_periods bp
         ON bp.workspace_id=conflict_ci.workspace_id AND bp.managed_certificate_id=conflict_ci.managed_certificate_id
@@ -318,10 +345,8 @@ async function snapshotWindowsIisConsumers({ client, workspaceId, certificateId,
   for (const row of result.rows) {
     if (row.public_metadata?.agentId !== row.agent_public_id || row.public_metadata?.observationOnly === true || !row.windows_site || row.certificate_status === "revoked" || row.certificate_status === "decommissioned") continue;
     const captured=row.captured_at ? new Date(row.captured_at).getTime() : NaN;
-    const binding={ address:"*",store:"My",site:row.windows_site,port:row.windows_port,
-      ...(row.windows_sni_host ? { sniHost:row.windows_sni_host } : {}) };
-    let selector;
-    try { selector=iisSelectorKey(binding); } catch { continue; }
+    let binding, selector;
+    try { binding=observedIisBinding(row); selector=iisSelectorKey(binding); } catch { continue; }
     if (selector !== row.selector_key) continue;
     const state=classifyBinding({
       owner:{ workspaceId,agentId,managementPeriodId:row.management_period_id,storeName:"My",

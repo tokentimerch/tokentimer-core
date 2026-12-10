@@ -120,6 +120,48 @@ describe('execution step', () => {
     );
   });
 
+  it('sends the test job to the Store-only agent for a Windows Store setup', async () => {
+    const iisAgent = {
+      id: 'iis-1',
+      wireAgentId: 'iis-agent-1',
+      commandProfiles: ['acme-windows'],
+      livenessState: 'live',
+      platform: 'win32',
+      declaredCapabilities: ['windows-cert-store-v1', 'iis-binding-v1'],
+    };
+    const storeAgent = {
+      id: 'store-1',
+      wireAgentId: 'store-agent-1',
+      commandProfiles: ['acme-windows'],
+      livenessState: 'live',
+      platform: 'win32',
+      declaredCapabilities: [
+        'windows-store-only-acme-v1',
+        'evidence-claim-binding-v1',
+      ],
+    };
+    mount(
+      ExecutionStep,
+      makeCtx(
+        'certops_automate',
+        { ...automate, infrastructure: 'windows', windowsDestination: 'store' },
+        {
+          certops: {
+            agents: {
+              live: 2,
+              total: 2,
+              executionEnabled: true,
+              items: [iisAgent, storeAgent],
+            },
+          },
+        }
+      )
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Send a test job' }));
+    await waitFor(() => expect(createJob).toHaveBeenCalledOnce());
+    expect(createJob.mock.calls[0][1].assignedAgentId).toBe('store-1');
+  });
+
   it('explains why the test job button is disabled', () => {
     mount(
       ExecutionStep,

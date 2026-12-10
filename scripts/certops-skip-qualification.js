@@ -107,7 +107,7 @@ function routeFor(site, environment) {
     return direct(`.github/workflows/${file}`, job);
   }
   if (["linux-filesystem", "openssl-fixtures"].includes(environment)) return direct(".github/workflows/ci.yml", "backend_quality", "pnpm run test:agent");
-  if (environment === "core-postgres-integration") return direct(".github/workflows/ci.yml", "build_and_test", "pnpm run test:ci");
+  if (environment === "core-postgres-integration") return direct(".github/workflows/ci.yml", "build_and_test", "pnpm run test:core");
   if (environment === "windows-elevated") {
     if (/scripts\/host\/windows-host|scripts\/installer-smoke/.test(site.file)) return direct(".github/workflows/certops-qualification.yml", "windows", "node --test packages/agent/scripts/host/windows-host.test.js");
     return direct(".github/workflows/ci.yml", "windows_agent_quality", 'node --test --test-concurrency=2 "src/**/*.test.js" "scripts/**/*.test.js"');

@@ -69,9 +69,9 @@ function manual(f, overrides = {}) {
     certificateId: f.certificate.id, agentId: f.agentId, target: TARGET, authorizedDnsNames: [TARGET.reference],
     keyAlgorithm: "rsa", keySize: 2048, actorUserId: f.actor, audit: async () => {}, ...overrides });
 }
-function automatic(f, dbPool = pool) {
+function automatic(f, dbPool = pool, mode = "real") {
   return scheduler.createAutomaticAdcsRenewal({ dbPool, certificate: { ...f.certificate,
-    profile_issuer_id: f.issuerId, profile_public_metadata: f.publicMetadata }, mode: "real",
+    profile_issuer_id: f.issuerId, profile_public_metadata: f.publicMetadata }, mode,
     env: { CERTOPS_ENABLED: "true" }, auditWriter: async () => {} });
 }
 async function duplicateObservation(f) {
@@ -327,6 +327,10 @@ test("automatic renewal retries a dry-run refusal on the same unsubmitted enroll
   const jobId = first.job.id;
   const refusal = 'refusing mode:"real" job because local execution.dryRun is true; set execution.dryRun to false to perform real side effects, or ask the control plane for a mode:"dry_run" job';
   await pool.query("UPDATE certificate_jobs SET status='blocked', error_code='AGENT_RESULT_BLOCKED', error_message=$2, updated_at=NOW()-interval '20 minutes' WHERE id=$1", [jobId, refusal]);
+  const preview = await automatic(f, pool, "dry_run");
+  assert.equal(preview.created, false);
+  const afterPreview = (await pool.query("SELECT id,mode,status FROM certificate_jobs WHERE workspace_id=$1 AND operation='renew'", [f.workspaceId])).rows;
+  assert.deepEqual(afterPreview, [{ id: jobId, mode: "real", status: "blocked" }]);
   const results = await Promise.all([automatic(f), automatic(f)]);
   assert.equal(results.filter(result => result.created).length, 1);
   assert.equal(await count(f), 1);
@@ -1025,7 +1029,8 @@ test("AD CS receipt deadline upgrade preserves identities and refuses an unprove
   } finally { await client.query("ROLLBACK"); client.release(); }
 });
 
-for (const hasIisConsumers of [false, true]) test(`AD CS proof recovery verifies a reaped claim with ${hasIisConsumers ? "pending IIS" : "no IIS"}`, async () => {
+for (const [hasIisConsumers, fromContinuation] of [[false, false], [true, false], [false, true]]) test(
+  `AD CS proof recovery verifies a reaped ${fromContinuation ? "continuation " : ""}claim with ${hasIisConsumers ? "pending IIS" : "no IIS"}`, async t => {
   const f = await fixture();
   const crypto = require("node:crypto");
   const rawCredential = "expected-identity-" + randomUUID();
@@ -1035,12 +1040,23 @@ for (const hasIisConsumers of [false, true]) test(`AD CS proof recovery verifies
   const issue = require("../../apps/api/services/certops/issuance").createCertificateIssuanceJob;
   const recovery = require("../../apps/api/services/certops/adcsProofRecovery");
   const client = await pool.connect();
-  let job, evidenceId;
+  let job, issuanceJob, evidenceId;
   const originalClaimId = randomUUID();
   try {
     await client.query("BEGIN");
-    job = (await issue({ client, workspaceId: f.workspaceId, operation: "issue", source: "api", mode: "real", idempotencyKey: randomUUID(),
+    issuanceJob = (await issue({ client, workspaceId: f.workspaceId, operation: "issue", source: "api", mode: "real", idempotencyKey: randomUUID(),
       assignedAgentId: f.agentId, requestedByUserId: f.actor, payload: { issuerId: f.issuerId, target } })).job;
+    job = issuanceJob;
+    if (fromContinuation) {
+      await client.query("UPDATE certificate_jobs SET status='awaiting_issuer' WHERE id=$1", [issuanceJob.id]);
+      await client.query(`UPDATE certificate_enrollments SET state='pending_issuance',request_id=123,
+        pending_since=NOW(),next_poll_at=NOW()-interval '1 minute' WHERE id=$1`, [issuanceJob.enrollmentId]);
+      await client.query("COMMIT");
+      const continued = (await enrollments.scheduleDueEnrollments({ client: pool })).find(item => item.enrollmentId === issuanceJob.enrollmentId);
+      assert.ok(continued);
+      job = { ...issuanceJob, id: continued.jobId };
+      await client.query("BEGIN");
+    }
     await client.query(`UPDATE certificate_jobs SET status='running',claimed_by_agent_id=$2,claim_id=$3,attempt_count=1,
       lease_expires_at=NOW()+interval '5 minutes' WHERE id=$1`, [job.id, f.agentId, originalClaimId]);
     if (hasIisConsumers) {
@@ -1227,11 +1243,16 @@ for (const hasIisConsumers of [false, true]) test(`AD CS proof recovery verifies
   delete metadata.agentId;
   const proofEvidence = (await pool.query(`INSERT INTO certificate_evidence(workspace_id,job_id,evidence_type,claim_id,attempt_count,created_by_agent_id,metadata)
     VALUES($1,$2,'validation.passed',$3,$4,$5,$6::jsonb) RETURNING id`, [f.workspaceId, proofJobId, proofJob.claim_id, proofJob.attempt_count, f.agentId, JSON.stringify({ ...metadata, fingerprintSha256: "00".repeat(32) })])).rows[0].id;
-  let replay = false;
+  const { ingestResult } = require("../../apps/api/services/certops/agentDispatch");
   const auditEvents = [];
-  const submit = () => require("../../apps/api/services/certops/agentDispatch").ingestResult({ dbPool: pool, agent,
-    body: { jobId: proofJobId, claimId: proofJob.claim_id, status: "succeeded", nonce: randomUUID() },
-    deps: { consumeNonce: async () => replay ? ({ consumed: false, code: "CERTOPS_NONCE_REPLAYED" }) : ({ consumed: true }), enforceAgentSequence: async () => {}, writeAudit: async (event) => { auditEvents.push(event.action); }, enqueueOutboxEvent: async () => {} } });
+  const nonce = randomBytes(24).toString("hex");
+  const firstPass = randomBytes(16).toString("hex");
+  const replayPass = randomBytes(16).toString("hex");
+  await pool.query(`INSERT INTO certops_consumed_nonces(nonce,job_id,workspace_id,issued_to_agent_id,expires_at)
+    VALUES($1,$2,$3,$4,now()+interval '5 minutes')`, [nonce, proofJobId, f.workspaceId, f.agentId]);
+  const submit = (outboxPassId, report = ingestResult) => report({ dbPool: pool, agent, outboxPassId,
+    body: { jobId: proofJobId, claimId: proofJob.claim_id, status: "succeeded", nonce },
+    deps: { enforceAgentSequence: async () => {}, writeAudit: async event => { auditEvents.push(event.action); }, enqueueOutboxEvent: async () => {} } });
   // An expired claim must not accept either evidence or result, even before
   // the orphan reaper has transitioned the job.
   await pool.query("UPDATE certificate_jobs SET lease_expires_at=NOW()-interval '1 second' WHERE id=$1", [proofJobId]);
@@ -1242,18 +1263,58 @@ for (const hasIisConsumers of [false, true]) test(`AD CS proof recovery verifies
   await assert.rejects(require("../../apps/api/services/certops/agentDispatch").assertEvidenceClaimOwnership({ dbPool: pool, agent, jobId: proofJobId }), { code: "CERTOPS_AGENT_CLAIM_OWNERSHIP_MISMATCH" });
   await assert.rejects(submit(), /matching claim-bound installation evidence/);
   assert.equal((await pool.query("SELECT status FROM managed_certificates WHERE id=$1", [job.subjectId])).rows[0].status, "provisioning");
-  await pool.query("UPDATE certificate_evidence SET metadata=$2::jsonb WHERE id=$1", [proofEvidence, JSON.stringify(metadata)]);
-  await submit();
+  await pool.query("DELETE FROM certificate_evidence WHERE id=$1", [proofEvidence]);
+  const { persistAgentJobEvidenceBatch } = require("../../apps/api/services/certops/agentObservations");
+  const item = { evidenceId: "proof-only-first-inspection", eventType: "validation.passed", observedAt: new Date().toISOString(),
+    fingerprintSha256: metadata.fingerprintSha256, metadata: Object.entries(metadata).map(([name, value]) => ({ name, value })) };
+  const reportEvidence = (outboxPassId, evidenceItem = item) => persistAgentJobEvidenceBatch({ dbPool: pool, agent,
+    jobId: proofJobId, claimId: proofJob.claim_id, evidenceItems: [evidenceItem], outboxPassId,
+    deps: { enforceAgentSequence: async () => {} } });
+  const { Pool } = require("pg");
+  const readOnlyPool = new Pool({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), database: process.env.DB_NAME,
+    user: process.env.DB_USER, password: process.env.DB_PASSWORD, options: "-c default_transaction_read_only=on" });
+  t.after(() => readOnlyPool.end());
+  assert.equal((await readOnlyPool.query("SHOW transaction_read_only")).rows[0].transaction_read_only, "on");
+  const { createAdcsStoreResultCheckpoint } = require("../helpers/adcs-store-result-checkpoint");
+  const checkpoint = createAdcsStoreResultCheckpoint({ readOnlyPool, fixture: {
+    workspaceId: f.workspaceId, agentId: f.agentId, enrollmentId: job.enrollmentId,
+    proofOnly: { receiptId: signedProof.receiptId, originalJobId: job.id, originalClaimId,
+      expiresAt: new Date(Date.now() + 120_000).toISOString() },
+  } });
+  assert.equal((await reportEvidence(firstPass)).evidenceCount, 1);
+  await assert.rejects(submit(firstPass, checkpoint.ingestResult), /qualification result acknowledgement unavailable/);
+  const observed = checkpoint.observation();
+  assert.equal(observed.jobId, proofJobId);
+  assert.equal(observed.claimId, proofJob.claim_id);
+  assert.equal(observed.outboxPassId, firstPass);
   const recovered = (await pool.query("SELECT status,fingerprint_sha256 FROM managed_certificates WHERE id=$1", [job.subjectId])).rows[0];
   assert.equal(recovered.status, "active");
   assert.equal(recovered.fingerprint_sha256, metadata.fingerprintSha256);
+  const mappings = await pool.query(`SELECT mapping.job_id FROM certops_issuance_job_identities mapping
+    JOIN certops_certificate_identities identity ON identity.workspace_id=mapping.workspace_id AND identity.id=mapping.identity_id
+    WHERE mapping.workspace_id=$1 AND identity.fingerprint_sha256=$2`, [f.workspaceId, metadata.fingerprintSha256]);
+  assert.deepEqual(mappings.rows, [{ job_id: issuanceJob.id }]);
   const originalAfter = (await pool.query("SELECT status,needs_operator_reconciliation,reconciliation_reason FROM certificate_jobs WHERE id=$1", [job.id])).rows[0];
   assert.deepEqual(originalAfter, { status: "orphaned_unknown_effect", needs_operator_reconciliation: hasIisConsumers,
     reconciliation_reason: hasIisConsumers ? "installation_verified_iis_reconciliation_required" : "installation_verified_by_proof" });
   assert.equal(auditEvents.filter(action => action === "CERTOPS_ADCS_INSTALLATION_PROOF_RECONCILED").length, 1);
-  replay = true;
-  assert.equal((await submit()).duplicate, true);
+  const mismatched = { ...item, metadata: item.metadata.map(field => field.name === "fingerprintSha256"
+    ? { ...field, value: "aa".repeat(32) } : field) };
+  await assert.rejects(reportEvidence(replayPass, mismatched), /Ambiguous replay metadata/);
+  assert.equal((await reportEvidence(replayPass)).duplicate, true);
+  assert.equal((await submit(replayPass, checkpoint.ingestResult)).duplicate, true);
   assert.equal(auditEvents.filter(action => action === "CERTOPS_ADCS_INSTALLATION_PROOF_RECONCILED").length, 1);
+  const { rows: transportAudits } = await readOnlyPool.query(`SELECT id,metadata FROM audit_events
+    WHERE workspace_id=$1 AND action='CERTOPS_ADCS_STORE_OUTBOX_RECEIPT' AND metadata->>'jobId'=$2 ORDER BY id`,
+    [f.workspaceId, proofJobId]);
+  assert.deepEqual(transportAudits.map(({ metadata: fact }) => [fact.kind, fact.passId, fact.duplicate]), [
+    ["evidence", firstPass, false], ["result", firstPass, false], ["evidence", replayPass, true], ["result", replayPass, true],
+  ]);
+  for (const [first, duplicate] of [[transportAudits[0], transportAudits[2]], [transportAudits[1], transportAudits[3]]]) {
+    assert.equal(duplicate.metadata.originalAuditId, String(first.id));
+    assert.equal(duplicate.metadata.attemptSha256, observed.attemptSha256);
+    assert.equal(duplicate.metadata.payloadSha256, first.metadata.payloadSha256);
+  }
   const missingTx = await pool.connect();
   let missingJob;
   try {
@@ -1389,7 +1450,27 @@ test("IIS consent requires a fresh matching Store agent and rejects existing ren
     const check = { client,agent: { id:f.agentId,workspaceId:f.workspaceId },jobId:enrollment.jobId,
       claimId:claim,consumerId:created.id,authorizationRevision:created.authorizationRevision };
     assert.equal(await authorize(check), true);
+    // A historical wildcard consent cannot follow a later specific listener.
+    await pool.query("UPDATE certificate_targets SET public_metadata=jsonb_set(public_metadata,'{boundAddress}',to_jsonb('192.0.2.10'::text)) WHERE id=$1", [target.id]);
+    assert.deepEqual(await snapshot(snapshotArgs), []);
+    assert.equal(await authorize(check), false);
+    await pool.query("UPDATE certificate_targets SET public_metadata=jsonb_set(public_metadata,'{boundAddress}',to_jsonb('::1'::text)) WHERE id=$1", [target.id]);
+    assert.deepEqual(await snapshot(snapshotArgs), []);
+    assert.equal(await authorize(check), false);
+    await pool.query("UPDATE certificate_targets SET public_metadata=jsonb_set(public_metadata,'{boundAddress}',to_jsonb('0.0.0.0'::text)) WHERE id=$1", [target.id]);
+    assert.equal(await authorize(check), true);
+    await pool.query("UPDATE certificate_targets SET public_metadata=public_metadata - 'boundAddress' WHERE id=$1", [target.id]);
+    const previousSource = (await pool.query("SELECT source_ref FROM certificate_targets WHERE id=$1", [target.id])).rows[0].source_ref;
+    await pool.query("UPDATE certificate_targets SET source_ref=$2 WHERE id=$1", [target.id, "agent/host/iis_binding/Site:443@192.0.2.10"]);
+    assert.deepEqual(await snapshot(snapshotArgs), []);
+    assert.equal(await authorize(check), false);
+    await pool.query("UPDATE certificate_targets SET source_ref=$2,windows_sni_host=$3 WHERE id=$1", [target.id, previousSource, "www.example.test"]);
+    assert.deepEqual(await snapshot(snapshotArgs), []);
+    assert.equal(await authorize(check), false);
+    await pool.query("UPDATE certificate_targets SET windows_sni_host=NULL WHERE id=$1", [target.id]);
+    assert.equal(await authorize(check), true);
     await pool.query("UPDATE certificate_targets SET public_metadata=public_metadata || '{\"observationOnly\":true}'::jsonb WHERE id=$1", [target.id]);
+    assert.deepEqual(await snapshot(snapshotArgs), []);
     assert.equal(await authorize(check), false);
     await pool.query("UPDATE certificate_targets SET public_metadata=public_metadata - 'observationOnly' WHERE id=$1", [target.id]);
     assert.equal(await authorize({ ...check, claimId:randomUUID() }), false);

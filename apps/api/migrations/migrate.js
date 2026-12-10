@@ -5466,6 +5466,12 @@ migrations.push({
 });
 
 migrations.push({
+  version: 129,
+  name: "certops_acme_store_cancelled",
+  sql: fs.readFileSync(require("path").join(__dirname, "129-certops-acme-store-cancelled.sql"), "utf8"),
+});
+
+migrations.push({
   version: 130,
   name: "certops_deployment_destination_operations",
   sql: fs.readFileSync(require("path").join(__dirname, "130-certops-deployment-destination-operations.sql"), "utf8"),

@@ -162,6 +162,70 @@ describe('New AD CS issuer deep link', () => {
       screen.getByRole('combobox', { name: 'Agent for Target CA' })
     ).toBeInTheDocument();
   });
+
+  it('keeps the re-check link until the issuer page that contains it is loaded', async () => {
+    const safe = {
+      caConfig: 'ca.example.test\\Simulated CA',
+      template: 'WebServer',
+      templateCheck: { verdict: 'safe' },
+      caCheck: { verdict: 'safe' },
+      caCertificates: [],
+    };
+    h.listIssuers.mockImplementation(async (_workspace, query) => {
+      if (query?.offset) {
+        return {
+          items: [
+            {
+              id: AGENT,
+              kind: 'adcs',
+              name: 'Target CA',
+              currentVersion: 1,
+              lastPreflight: safe,
+            },
+          ],
+          pagination: { total: 2 },
+        };
+      }
+      return {
+        items: [
+          {
+            id: 'first',
+            kind: 'adcs',
+            name: 'First CA',
+            currentVersion: 1,
+            lastPreflight: safe,
+          },
+        ],
+        pagination: { total: 2 },
+      };
+    });
+    const handled = vi.fn();
+    render(
+      <MemoryRouter>
+        <ChakraProvider>
+          <DashboardThemeProvider>
+            <CertOpsAdcs focusIssuerId={AGENT} onFocusHandled={handled} />
+          </DashboardThemeProvider>
+        </ChakraProvider>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(h.listIssuers).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(handled).toHaveBeenCalledTimes(1));
+    expect(
+      screen.getByRole('button', { name: 'Expand First CA' })
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.getByRole('button', { name: 'Collapse Target CA' })
+    ).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getAllByRole('button', { name: 'Check again' })).toHaveLength(
+      1
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(
+      screen.getByRole('combobox', { name: 'Agent for Target CA' })
+    ).toBeInTheDocument();
+  });
+
   it('opens the section and the dialog, then clears the request', async () => {
     renderRenewals(
       `/certops/renewals?workspace=ws-1&action=new-adcs-issuer&agentId=${AGENT}&template=WebServer`

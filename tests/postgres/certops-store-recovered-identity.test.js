@@ -35,13 +35,14 @@ test("recovered store issuance binds the original job to its verified identity",
     await client.query("INSERT INTO certops_management_associations VALUES ($1,$2,$3)", [workspaceId, period, identity]);
     for (const id of [originalAdcs, originalAcme]) await client.query(
       "INSERT INTO certificate_jobs VALUES ($1,$2,'issue',NULL,$3,'managed_certificate',$4,$5,$6)",
-      [workspaceId, id, agent, certificate, enrollment, period]);
+      [workspaceId, id, agent, certificate, id === originalAdcs ? enrollment : null, period]);
     await client.query("INSERT INTO certificate_enrollments VALUES ($1,$2,$3,$4,$5)", [workspaceId, enrollment, agent, certificate, originalAdcs]);
     await client.query("INSERT INTO certops_adcs_expected_identity_receipts(workspace_id,id,enrollment_id,agent_id,original_job_id,fingerprint_sha256) VALUES ($1,$2,$3,$4,$5,$6)", [workspaceId, receipt, enrollment, agent, originalAdcs, fingerprint]);
     await client.query("INSERT INTO certops_adcs_proof_recovery_intents VALUES ($1,$2,$3,$4,$5,$6)", [workspaceId, randomUUID(), receipt, enrollment, agent, proof]);
     await client.query("INSERT INTO certops_acme_store_enrollments VALUES ($1,$2,$3,$4,$5,'installed',$6)", [workspaceId, agent, certificate, originalAcme, continuation, fingerprint]);
+    const proofJob = { id: proof, operation: "adcs-installation-proof", enrollment_id: enrollment };
     for (const job of [
-      { id: proof, operation: "adcs-installation-proof", enrollment_id: enrollment },
+      proofJob,
       { id: continuation, operation: "continue-enrollment", enrollment_id: null },
     ]) {
       Object.assign(job, { assigned_agent_id: agent, subject_id: certificate, payload: { target } });
@@ -60,6 +61,25 @@ test("recovered store issuance binds the original job to its verified identity",
       await assert.rejects(_test.preserveRecoveredIssuanceIdentity({ client, workspaceId, job, fingerprint: "b".repeat(64) }), /unavailable or ambiguous/);
       if (job.enrollment_id) await assert.rejects(invoke({ enrollment_id: randomUUID() }), /unavailable or ambiguous/);
     }
+    // An issuance polled after pending approval can first report its expected
+    // identity on a continuation claim. Only the original issue job owns the mapping.
+    const adcsContinuation = randomUUID();
+    await client.query("INSERT INTO certificate_jobs VALUES ($1,$2,'continue-enrollment',NULL,$3,'managed_certificate',$4,$5,$6)",
+      [workspaceId, adcsContinuation, agent, certificate, enrollment, period]);
+    await client.query("UPDATE certificate_enrollments SET current_job_id=$1 WHERE id=$2", [adcsContinuation, enrollment]);
+    await client.query("UPDATE certops_adcs_expected_identity_receipts SET original_job_id=$1 WHERE id=$2", [adcsContinuation, receipt]);
+    await client.query("DELETE FROM certops_issuance_job_identities WHERE job_id=$1", [originalAdcs]);
+    const preserveProof = () => _test.preserveRecoveredIssuanceIdentity({ client, workspaceId, job: proofJob, fingerprint });
+    await preserveProof();
+    await preserveProof();
+
+    await client.query("UPDATE certificate_jobs SET management_period_id=$1 WHERE id=$2", [randomUUID(), adcsContinuation]);
+    await assert.rejects(preserveProof(), /unavailable or ambiguous/);
+    await client.query("UPDATE certificate_jobs SET management_period_id=$1 WHERE id=$2", [period, adcsContinuation]);
+    await client.query("UPDATE certificate_jobs SET enrollment_id=$1 WHERE id=$2", [enrollment, originalAcme]);
+    await assert.rejects(preserveProof(), /unavailable or ambiguous/);
+    await client.query("UPDATE certificate_jobs SET enrollment_id=NULL WHERE id=$1", [originalAcme]);
+
     const mapped = await client.query("SELECT job_id,identity_id FROM certops_issuance_job_identities ORDER BY job_id");
     assert.deepEqual(new Set(mapped.rows.map(row => row.job_id)), new Set([originalAdcs, originalAcme]));
     assert.ok(mapped.rows.every(row => row.identity_id === identity));

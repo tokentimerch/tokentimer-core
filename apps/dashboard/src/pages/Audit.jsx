@@ -161,6 +161,8 @@ const ALL_ACTION_TYPES = [
   'CERTOPS_MANAGEMENT_STARTED',
   'CERTOPS_MANAGEMENT_STOPPED',
   'CERTOPS_WINDOWS_STORE_REASSOCIATED',
+  'CERTOPS_WINDOWS_IIS_UPDATE_ENABLED',
+  'CERTOPS_WINDOWS_IIS_UPDATE_DISABLED',
   'CERTOPS_WORKSPACE_PAUSED',
   'CERTOPS_WORKSPACE_RESUMED',
   'CERTOPS_CONTROLLER_PROVISION_INTENT_CREATED',
@@ -1389,6 +1391,10 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       if (md.token_name) parts.push(`Token: ${md.token_name}`);
       if (md.alert_id) parts.push(`Alert ID: ${md.alert_id}`);
       if (md.channel) parts.push(`Channel: ${md.channel}`);
+      if (Number.isInteger(md.failed_webhook_count))
+        parts.push(`Failed webhooks: ${md.failed_webhook_count}`);
+      if (['sent', 'partial', 'failed', 'blocked'].includes(md.queue_status))
+        parts.push(`Queue status: ${md.queue_status}`);
       if (md.channels)
         parts.push(
           `Channels: ${Array.isArray(md.channels) ? md.channels.join(', ') : md.channels}`
@@ -1656,6 +1662,8 @@ export default function Audit({ session, onLogout, onAccountClick }) {
         'CERTOPS_MANAGEMENT_STARTED',
         'CERTOPS_MANAGEMENT_STOPPED',
         'CERTOPS_WINDOWS_STORE_REASSOCIATED',
+        'CERTOPS_WINDOWS_IIS_UPDATE_ENABLED',
+        'CERTOPS_WINDOWS_IIS_UPDATE_DISABLED',
       ].includes(action)
     ) {
       const md = ev?.metadata || {};
@@ -1672,6 +1680,12 @@ export default function Audit({ session, onLogout, onAccountClick }) {
         ['Renewal profile ID', md.renewalProfileId || md.profileId],
         ['Agent ID', md.agentId],
         ['Fingerprint', md.fingerprintSha256],
+        ['Previous fingerprint', md.previousFingerprintSha256],
+        ['IIS site', md.site],
+        ['IIS port', md.port],
+        ['IIS host', md.sniHost],
+        ['Listener address', md.boundAddress || md.bindingAddress],
+        ['Previous listener address', md.previousBindingAddress],
         [
           'Automation',
           md.automationEnabled == null

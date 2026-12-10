@@ -67,7 +67,8 @@ function freezeAcmeStoreRequest(input) {
     request.iisConsumers = input.iisConsumers.map(item => {
       if (!item || Object.keys(item).some(key => !["consumerId", "authorizationRevision", "binding"].includes(key)) ||
           !Number.isSafeInteger(item.authorizationRevision) || item.authorizationRevision < 1 ||
-          !item.binding || item.binding.store !== "My" || item.binding.address !== "*" ||
+          !item.binding || item.binding.store !== "My" ||
+          (item.binding.address !== "*" && require("node:net").isIP(item.binding.address || "") === 0) ||
           typeof item.binding.site !== "string" || !/^[A-Za-z0-9 _.:-]{1,256}$/.test(item.binding.site) ||
           Object.keys(item.binding).some(key => !["address", "store", "site", "port", "sniHost"].includes(key))) invalid("invalid IIS consumer");
       uuid(item.consumerId, "IIS consumer");

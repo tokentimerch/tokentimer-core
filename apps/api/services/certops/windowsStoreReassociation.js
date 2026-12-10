@@ -62,10 +62,14 @@ const IIS_ABSENCE_PROOF_FILTER = `EXISTS (
             AND wt.public_metadata->>'boundAddress' !~ '^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$'))
     )
 )`;
+const EXPLICIT_IP_REASSOCIATION_REFUSED = "Explicit-IP IIS reassociation is not qualified.";
 function refuse(message) {
   const error = new Error(message);
   error.code = "CERTOPS_WINDOWS_REASSOCIATION_REFUSED";
   throw error;
+}
+function rejectExplicitIpReassociation(expectedAddress) {
+  if (expectedAddress != null) refuse(EXPLICIT_IP_REASSOCIATION_REFUSED);
 }
 
 // A legacy site:port identity did not preserve the listening IP. Never infer
@@ -101,6 +105,9 @@ function profileForExplicitIisReassociation(profile, address) {
 async function reassociateWindowsStore({ dbPool = pool, workspaceId, legacyId, currentId,
   legacyPeriodId, currentPeriodId, agentId, expectedFingerprintSha256, expectedDnsName,
   expectedAddress = null, actorUserId }) {
+  // Explicit-IP reassociation is not a supported product path. Reject it before
+  // any lock or profile write so a caller cannot move a site:port profile.
+  rejectExplicitIpReassociation(expectedAddress);
   if (![workspaceId, legacyId, currentId, legacyPeriodId, currentPeriodId, agentId].every((v) => UUID.test(String(v || ""))) ||
       legacyId === currentId || !SHA256.test(expectedFingerprintSha256 || "") ||
       typeof expectedDnsName !== "string" || !expectedDnsName.trim() ||
@@ -128,6 +135,7 @@ async function reassociateWindowsStore({ dbPool = pool, workspaceId, legacyId, c
     const profile = old?.profile_metadata?.renewalProfile;
     const isIis = profile?.target?.type === "windows-iis";
     const explicitMove = expectedAddress !== null;
+    if (explicitMove) refuse(EXPLICIT_IP_REASSOCIATION_REFUSED);
     const updatedProfile = explicitMove ? profileForExplicitIisReassociation(profile, expectedAddress) : null;
     if (explicitMove && (a.platform !== "win32" || !hasFreshCapability({
       declaredCapabilities: a.declared_capabilities, capabilitiesUpdatedAt: a.capabilities_updated_at,
@@ -148,7 +156,7 @@ async function reassociateWindowsStore({ dbPool = pool, workspaceId, legacyId, c
         old.deployed_agent_id !== agentId || current.deployed_agent_id !== agentId ||
         current.fingerprint_sha256 !== expectedFingerprintSha256 || (!isIis && !current.source_ref.endsWith(`/sha256-${expectedFingerprintSha256}`)) ||
         current.key_mode !== "os-store-managed" || !String(current.key_reference || "").startsWith("winstore://LocalMachine/My/") ||
-        ["revoked", "decommissioned"].includes(current.status) || current.identity_status !== "active" || !old.renewal_profile_id || !old.automation_enabled ||
+        ["revoked", "decommissioned"].includes(current.status) || current.identity_status !== "active" || !old.renewal_profile_id ||
         current.renewal_profile_id || current.automation_enabled) refuse("The selected sources changed or do not identify the same agent and My store.");
     const dns = expectedDnsName.trim().toLowerCase();
     if (!(["windows-cert-store", "windows-iis"].includes(profile?.target?.type)) || profile.target.store !== "My" ||
@@ -226,14 +234,16 @@ async function reassociateWindowsStore({ dbPool = pool, workspaceId, legacyId, c
     await stopManagingSource({ client, workspaceId, periodId: legacyPeriodId, actorUserId });
     await stopManagingSource({ client, workspaceId, periodId: currentPeriodId, actorUserId });
     const replacement = await readdManagingSource({ client, workspaceId, managedCertificateId: currentId,
-      renewalProfileId: old.renewal_profile_id, automationEnabled: true, actorUserId });
+      renewalProfileId: old.renewal_profile_id, automationEnabled: old.automation_enabled === true,
+      preservePausedProfile: true, actorUserId });
     if (explicitMove) await client.query(`UPDATE managed_certificates SET iis_reassociation_requires_absence=TRUE
       WHERE workspace_id=$1 AND id=ANY($2::uuid[])`, [workspaceId,[legacyId,currentId]]);
     await writeAudit({ client, actorUserId, subjectUserId: actorUserId,
       action: "CERTOPS_WINDOWS_STORE_REASSOCIATED", targetType: "managed_certificate", targetId: null, workspaceId,
       metadata: { legacyId,currentId,legacyPeriodId,currentPeriodId,newPeriodId:replacement.periodId,agentId,
-        fingerprintSha256:expectedFingerprintSha256,dnsName:dns,profileId:old.renewal_profile_id,
-        ...(explicitMove ? { bindingAddress:expectedAddress } : {}) } });
+        fingerprintSha256:current.fingerprint_sha256,previousFingerprintSha256:old.fingerprint_sha256 || null,
+        dnsName:dns,profileId:old.renewal_profile_id,
+        ...(explicitMove ? { bindingAddress:expectedAddress, previousBindingAddress: profile.target?.binding?.address || null } : {}) } });
     await client.query("COMMIT");
     return { managedCertificateId: currentId, periodId: replacement.periodId };
   } catch (error) { await client.query("ROLLBACK"); throw error; }
@@ -273,25 +283,13 @@ async function listIisReassociationCandidates({ client = pool, workspaceId, lega
       AND p.renewal_profile_id IS NULL AND NOT p.automation_enabled
     ORDER BY mc.id,ci.captured_at DESC LIMIT 50`, [workspaceId, legacyId]);
   return result.rows.filter(row => {
-    const explicitMove = String(row.legacy_ref || "").includes("/iis_binding/");
-    if (!explicitMove) return row.target_metadata?.observationOnly !== true;
-    const address = row.target_metadata?.boundAddress;
-    try { profileForExplicitIisReassociation(row.profile, address); } catch (_) { return false; }
-    const legacySuffix = `/iis_binding/${row.windows_site}:${row.windows_port}`;
-    const currentSuffix = `${legacySuffix}@${address}`;
-    const legacyRef = String(row.legacy_ref || ""); const currentRef = String(row.current_ref || "");
-    return isConcreteIpAddress(address) &&
-      row.target_metadata?.keyPresent === true && row.platform === "win32" &&
-      row.agent_status === "active" && classifyAgentLiveness({ lastSeenAt:row.last_seen_at, createdAt:row.agent_created_at }) === "live" &&
-      hasFreshCapability({ declaredCapabilities:row.declared_capabilities, capabilitiesUpdatedAt:row.capabilities_updated_at,
-        capability:"iis-explicit-ip-v1" }) &&
-      legacyRef.endsWith(legacySuffix) && currentRef.endsWith(currentSuffix) &&
-      legacyRef.slice(0,-legacySuffix.length) === currentRef.slice(0,-currentSuffix.length);
+    // A legacy site:port registration is the explicit-IP move. Do not offer it.
+    if (String(row.legacy_ref || "").includes("/iis_binding/")) return false;
+    return row.target_metadata?.observationOnly !== true;
   }).map(row => ({ legacyPeriodId:row.legacy_period_id,agentId:row.agent_id,
     expectedDnsName:row.dns_name,currentId:row.current_id,currentPeriodId:row.current_period_id,
     expectedFingerprintSha256:row.fingerprint_sha256,host:row.hostname,site:row.windows_site,
-    port:row.windows_port,sniHost:row.windows_sni_host,observedAt:row.captured_at,
-    ...(String(row.legacy_ref || "").includes("/iis_binding/") ? { expectedAddress:row.target_metadata.boundAddress } : {}) }));
+    port:row.windows_port,sniHost:row.windows_sni_host,observedAt:row.captured_at }));
 }
 
-module.exports = { reassociateWindowsStore, listIisReassociationCandidates, profileForExplicitIisReassociation };
+module.exports = { reassociateWindowsStore, listIisReassociationCandidates, profileForExplicitIisReassociation, rejectExplicitIpReassociation, EXPLICIT_IP_REASSOCIATION_REFUSED };

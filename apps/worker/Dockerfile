@@ -2,8 +2,8 @@ FROM node:22.23.5-alpine3.23
 
 # Explicit minimums stop stale build-cache layers from keeping older packages.
 RUN apk update && apk upgrade --no-cache \
-    && apk add --no-cache "libcrypto3>=3.5.9-r0" "libssl3>=3.5.9-r0" "zlib>=1.3.2-r1" \
-    && apk info --exists "libcrypto3>=3.5.9-r0" "libssl3>=3.5.9-r0" "zlib>=1.3.2-r1"
+    && apk add --no-cache "libcrypto3>=3.5.9-r1" "libssl3>=3.5.9-r1" "zlib>=1.3.2-r1" \
+    && apk info --exists "libcrypto3>=3.5.9-r1" "libssl3>=3.5.9-r1" "zlib>=1.3.2-r1"
 
 WORKDIR /app
 
@@ -19,6 +19,8 @@ ENV NODE_ENV=production
 
 # Copy workspace config, root package.json, and lockfile from repo root
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
+# The lockfile replaces glob 7 with this workspace shim.
+COPY tools/glob-legacy-sync ./tools/glob-legacy-sync
 
 # Copy workspace packages and the worker app. --chown instead of a later
 # `RUN chown -R /app`, which duplicated source + node_modules into a second

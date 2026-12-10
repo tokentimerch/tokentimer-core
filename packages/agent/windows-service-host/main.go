@@ -102,6 +102,14 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--check-native-amd64" {
+		if len(os.Args) != 2 || !probeNativeWindowsAMD64() {
+			os.Exit(1)
+		}
+		fmt.Println("windows-native-amd64-v1")
+		return
+	}
+
 	childArgs, env, err := parseHostLaunch(os.Args[1:], os.Environ())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tokentimer-agent-host: %v; usage: tokentimer-agent-host.exe [%s <origin>] <child-exe> [child-args...]\n", err, preparedServerFlag)
@@ -114,14 +122,26 @@ func main() {
 		os.Exit(1)
 	}
 
-	log := newHostLogger(os.Getenv("TOKENTIMER_AGENT_CONFIG_DIR"))
+	configDir := os.Getenv("TOKENTIMER_AGENT_CONFIG_DIR")
+	log := newHostLogger(configDir)
 	defer log.Close()
 	stopTimeout := resolveStopTimeout(os.Getenv)
 	host := newAgentHost(childArgs[0], childArgs[1:], env, log)
 
+	run, observed := os.LookupEnv(observationRunEnv)
 	if isService {
-		runAsService(host, stopTimeout, log)
+		handler := &tokenTimerAgentService{host: host, stopTimeout: stopTimeout, log: log}
+		if observed {
+			handler.openObservation = func() (serviceObservation, error) { return connectObservation(run) }
+			handler.observationRun = run
+			handler.observationDir = configDir
+		}
+		runAsService(handler)
 		return
+	}
+	if observed {
+		fmt.Fprintln(os.Stderr, "tokentimer-agent-host: required observation is supported only under SCM")
+		os.Exit(2)
 	}
 	os.Exit(runInteractive(host, stopTimeout, log))
 }

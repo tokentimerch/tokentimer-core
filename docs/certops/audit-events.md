@@ -62,7 +62,9 @@ included in the audit metadata.
 - **CERTOPS_RENEWAL_PROFILE_DERIVATION_DECLINED** metadata: `{ managedCertificateId, commonName, jobId, operation, agentId, derivationReason, reconciliationReason, detail, targetType }`.
 - **CERTOPS_RENEWAL_PROFILE_UPDATED** metadata: `{ profileId, profileName, issuerId, issuerName, previousIssuerName, changes }`.
 - **CERTOPS_MANAGEMENT_STARTED** / **CERTOPS_MANAGEMENT_STOPPED** identify the certificate and management period; new events also include the certificate name, fingerprint, renewal profile ID and automatic-renewal setting when available. Older events may contain only IDs.
-- **CERTOPS_WINDOWS_STORE_REASSOCIATED** identifies the previous and new registrations and periods, certificate name and fingerprint, agent, and renewal profile.
+- **CERTOPS_WINDOWS_STORE_REASSOCIATED** identifies the previous and new registrations and periods, certificate name, current and previous fingerprints, agent, and renewal profile. An explicit listener move also records `bindingAddress` and `previousBindingAddress`.
+- **CERTOPS_WINDOWS_IIS_UPDATE_ENABLED** metadata: `{ periodId, consumerId, site, port, sniHost, boundAddress, fingerprintSha256 }`.
+- **CERTOPS_WINDOWS_IIS_UPDATE_DISABLED** metadata: `{ consumerId, site, port, sniHost, boundAddress }`.
 - **CERTOPS_RENEWAL_PROFILE_DETACHED** metadata: `{ managedCertificateId, commonName, profileId, profileName, invalidatedIntents }`.
 - **CERTOPS_JOB_APPROVAL_GRANTED** metadata: `{ jobId, status, payloadHash, canonicalIntentHash, reason }` (`reason` present only when the approver supplied one).
 - **CERTOPS_JOB_APPROVAL_REJECTED** metadata: `{ jobId, status, reason }` (`reason` present only when the approver supplied one).

@@ -74,7 +74,10 @@ function unsupportedArmNotice(workflow,name){
 function validateWorkflow(workflow,name="workflow"){
   if(unsupportedArmNotice(workflow,name))return [];
   const errors=[];const fail=message=>errors.push(`${name}: ${message}`);
-  for(const issue of require("./certops-azure-scope-policy").validate(name,workflow))fail(issue);
+  const azurePolicy=require("./certops-azure-scope-policy");
+  const azureIssues=azurePolicy.validate(name,workflow);
+  for(const issue of azureIssues)fail(issue);
+  const retainedStorePrepare=name===azurePolicy.STORE_PREPARE&&azureIssues.length===0;
   if(/^certops-.*\.yml$/.test(name)&&!workflow.name?.startsWith("CertOps / "))fail("qualification workflow display name must use the CertOps / prefix");
   const events=typeof workflow.on==="string"?[workflow.on]:Object.keys(workflow.on||{});
   if(!events.length||events.some(event=>!["push","workflow_dispatch","schedule"].includes(event)))fail("qualification may run only trusted push, manual or cleanup schedule events");
@@ -216,17 +219,29 @@ function validateWorkflow(workflow,name="workflow"){
           step.if === "success()" && step.with?.path === require("./certops-azure-scope-policy").IIS_RECEIPT_PATH;
         const operatorUpload = name === require("./certops-azure-scope-policy").OPERATOR && id === "azure-operator" &&
           step.if === require("./certops-azure-scope-policy").OPERATOR_UPLOAD_IF;
+        const signedIisReceiverUpload = name === azurePolicy.IIS_RECEIVER && id === "receiver" && azureIssues.length === 0 &&
+          step.if === "success()" && step.with?.path === azurePolicy.IIS_RECEIVER_UPLOAD_PATH;
+        const storeReceiverUpload = name === "certops-adcs-store-private-receiver.yml" && id === "receiver" &&
+          azureIssues.length === 0;
+        const signedIisPreparationUpload = name === azurePolicy.ENTERPRISE_ADCS && id === "lab" && azureIssues.length === 0 &&
+          step.id === "iis-preparation" && step.if === azurePolicy.IIS_PREPARE_UPLOAD_IF &&
+          step.with?.path === "qualification-results/signed-iis-preparation.json";
         const earlyAdcsFailureUpload = name === "certops-enterprise-adcs-qualification.yml" && id === "lab" && step.if === "failure() && !inputs.debug_mode" && step.with?.path === "qualification-results/enterprise-adcs-real.json" && step["continue-on-error"] === true && step["timeout-minutes"] === 2 && steps.some(other => other !== step && other.uses?.startsWith("actions/upload-artifact@") && other.if === "always()" && other.with?.path === "qualification-results/enterprise-adcs-*.json");
         const vaultFailureUpload=(nativeCleanup||releaseCase)&&step.if==="failure()"&&step.with?.name===cleanupFailure&&step.with?.path===`qualification-results/${cleanupFailure}.json`;
         const exactReleaseUpload=(producesRelease&&candidateUpload(step))||(releaseCase&&releaseReceiptUpload(step));
         const azureCandidateUpload=name==="certops-azure-keyvault-qualification.yml"&&id==="preflight"&&step.id==="package"&&step.if==="inputs.final_package"&&step.with?.name==="azure-release-candidate"&&step.with?.path==="qualification-results/azure-release-candidate/";
-        if(step.if!=="always()"&&!sanitizedKeyVaultUpload&&!naturalExpiryUpload&&!imdsUpload&&!iisUpload&&!operatorUpload&&!earlyAdcsFailureUpload&&!vaultFailureUpload&&!exactReleaseUpload&&!azureCandidateUpload)fail(`${id} must preserve diagnostic reports after failure`);
+        if (step.if !== "always()" && !sanitizedKeyVaultUpload && !naturalExpiryUpload && !imdsUpload &&
+          !iisUpload && !operatorUpload && !storeReceiverUpload && !signedIisReceiverUpload &&
+          !signedIisPreparationUpload && !earlyAdcsFailureUpload && !vaultFailureUpload && !exactReleaseUpload &&
+          !azureCandidateUpload) {
+          fail(`${id} must preserve diagnostic reports after failure`);
+        }
         const artifact=String(step.with?.path||"");if(!artifact||artifact.split(/\r?\n/).some(line=>line&&(!/^((candidate\/)?qualification-results\/)/.test(line)||line.replace(/\\/g,"/").split("/").includes(".."))))fail(`${id} artifacts must stay in the sanitized report directory`);
       }
       if(typeof step.run==="string"&&/\$\{\{\s*(inputs\.|github\.event\.inputs\.)/.test(step.run))fail(`${id} manual inputs must be passed through environment or typed arguments, not interpolated into shell code`);
     }
     for(const [creates,destroys,label] of [[/docker compose[^\n]*\bup\b/,/docker compose[^\n]*\bdown\b/,"Compose"],[/kind create cluster/,/kind delete cluster/,"kind"],[/provision-lab\.ps1/,/remove-owned-lab\.ps1/,"Azure lab"]]){
-      if(creates.test(runs)&&!(label==="Azure lab"&&(retainedDay||retainedAdcsTtl||retainedCadence))&&!steps.some(step=>step.if==="always()"&&destroys.test(step.run||"")))fail(`${id} ${label} requires independent always cleanup`);
+      if(creates.test(runs)&&!(label==="Azure lab"&&(retainedDay||retainedAdcsTtl||retainedCadence||(retainedStorePrepare&&id==="prepare")))&&!steps.some(step=>step.if==="always()"&&destroys.test(step.run||"")))fail(`${id} ${label} requires independent always cleanup`);
     }
   }
   return errors;
