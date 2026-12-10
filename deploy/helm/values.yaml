@@ -173,6 +173,7 @@ worker:
   # Precedence: workspace DB settings > env vars here > code defaults.
   # Recipient verification stays off until RECIPIENT_VERIFICATION_MODE=enforce
   # or shadow. Set the same value on the API.
+  # Set AUTO_SYNC_MAX_ITEMS here to override saved auto-sync scan limits (integer 1–2000).
   env: {}
   # First-class tuning for the workers that raise and email operational incidents.
   # These values take precedence over matching keys in worker.env.

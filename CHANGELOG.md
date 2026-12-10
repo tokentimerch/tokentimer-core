@@ -9,10 +9,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Changed
-
-- **GitHub and GitLab auto-sync.** Scheduled scans now use the dashboard's default limit of 2,000.
-
 ## [0.21.0] - 2026-12-09
 
 ### Added
@@ -34,6 +30,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Observed certificate revocation.** Windows and Linux agents report leaf and issuing-CA revocation through OCSP and HTTP(S) CRLs, including delta CRLs. Unavailable checks retain the last verified finding. Managers can filter the observation history for a registration in certificate details. **Operator action:** allow the responder origins in `observedRevocation.allowedOrigins`. New installer configurations enable monitoring with an empty allowlist. Existing configurations without an `observedRevocation` block remain off. LDAP-only CRLs remain unsupported. Known revocation of a certificate or its issuing CA blocks certificate rollouts and CA trust distribution. Trust removal remains available. Upgrade agents and keep the control plane reachable for the final check before trust installation. See [agent configuration](docs/certops/agent/configuration.md) and [trust and key rotation](docs/certops/agent/trust-and-key-rotation.md).
 
 ### Changed
+
+- **GitHub and GitLab auto-sync.** Scheduled scans now use the dashboard limit of 2,000 by default. Set `AUTO_SYNC_MAX_ITEMS` through Helm or Compose to override saved limits across the deployment. See [Auto-sync](docs/AUTO_SYNC.md#enable-a-schedule).
 
 - **Certificate jobs and inventory.** Workspace managers can cancel eligible agent jobs in the job view. Pending distribution policy approvals stay on the distribution lifecycle and cannot be cancelled from the job view. If a real job may already have changed the host, the timeline flags the uncertain outcome for verification before retrying. A certificate can show several key places, such as the local agent, the OS store, and IIS. Distribution appears after the workspace has a published version and stays blank when every assigned host is current. Agents on those hosts retrieve and install the certificate. Sorting Renewal puts automatic renewal first. A certificate with no recorded key place stays with the certificates that are not automatic. **Operator guidance:** choose job timeline order under Preferences, Appearance. The browser remembers the choice. It is not stored on the server. See the [job timeline guide](docs/certops/executor-api.md#8-timeline-in-the-dashboard).
 

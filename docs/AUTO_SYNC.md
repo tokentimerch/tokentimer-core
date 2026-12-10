@@ -36,6 +36,8 @@ Use **Enable auto-sync**, give the configuration a recognizable name, then choos
 
 The worker's polling cadence (`WORKER_AUTO_SYNC_CRON` in Compose or `worker.cronjobs.autoSync.schedule` in Helm) determines when due configurations are checked. It is separate from each connection's own schedule. Confirm the configured worker is running.
 
+To set a deployment-wide scan limit for GitHub and GitLab auto-sync, set `AUTO_SYNC_MAX_ITEMS` in the Compose `.env` file or `worker.env.AUTO_SYNC_MAX_ITEMS` in Helm values. Use an integer from 1 to 2,000. A valid value overrides saved connection limits. With the setting unset or invalid, the worker uses the saved limit or 2,000 by default.
+
 Use **Manage auto-sync** to review or edit a saved connection. **Run now** requests a scan; repeated clicks while one is active coalesce into one later run. Disabled configurations do not run queued requests until enabled.
 
 ## Verify an update

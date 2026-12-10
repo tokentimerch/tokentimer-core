@@ -46,6 +46,21 @@ import {
 
 const DEFAULT_SCAN_MAX_ITEMS = 2000;
 
+function readConfiguredScanMaxItems() {
+  const value = process.env.AUTO_SYNC_MAX_ITEMS?.trim();
+  if (!value) return undefined;
+
+  const maxItems = Number(value);
+  if (/^\d+$/.test(value) && maxItems >= 1 && maxItems <= DEFAULT_SCAN_MAX_ITEMS) {
+    return maxItems;
+  }
+
+  logger.warn(`AUTO_SYNC_MAX_ITEMS must be an integer from 1 to ${DEFAULT_SCAN_MAX_ITEMS} and will be ignored`);
+  return undefined;
+}
+
+const configuredScanMaxItems = readConfiguredScanMaxItems();
+
 // Encryption helpers — must mirror systemSettings.js exactly
 const KDF_SALT = "tokentimer-settings-encryption";
 
@@ -298,6 +313,7 @@ async function runAutoSync() {
             : {};
           let scanUrl;
           let scanBody;
+          const maxItems = configuredScanMaxItems ?? (scan_params?.maxItems || DEFAULT_SCAN_MAX_ITEMS);
           const filterRules = Array.isArray(scan_params?.filterRules)
             ? scan_params.filterRules
             : undefined;
@@ -317,7 +333,7 @@ async function runAutoSync() {
                   deployKeys: true,
                   secrets: true,
                 },
-                maxItems: scan_params?.maxItems || DEFAULT_SCAN_MAX_ITEMS,
+                maxItems,
                 filterRules,
               };
               break;
@@ -327,7 +343,7 @@ async function runAutoSync() {
                 baseUrl: creds.baseUrl || "https://gitlab.com",
                 token: creds.token,
                 include: scan_params?.include || { tokens: true, keys: true },
-                maxItems: scan_params?.maxItems || DEFAULT_SCAN_MAX_ITEMS,
+                maxItems,
                 filters: gitlabFiltersForAutoSync(
                   scan_params?.filters,
                   cleanupObsolete,
