@@ -103,13 +103,22 @@ function verifyCurrentTag(env, gh = (args, message) => runCommand("gh", args, me
   if (current !== expected) {
     throw new Error("The current release tag does not match the verified commit. Stop and recover the original release.");
   }
-  if (env.EXPECTED_RELEASE_TAG_OBJECT) {
-    const name = ref.slice("refs/tags/".length);
-    const object = gh(["api", `repos/${repo}/git/ref/tags/${encodeURIComponent(name)}`, "--jq", ".object.sha"],
-      "Unable to resolve the release tag object.");
-    if (object !== env.EXPECTED_RELEASE_TAG_OBJECT) {
-      throw new Error("The release tag object changed after verification. Stop and recover the original release.");
-    }
+  const expectedTag = env.EXPECTED_RELEASE_TAG_OBJECT;
+  if (!commitPattern.test(expectedTag || "")) {
+    throw new Error("The original annotated release tag object is required before publication.");
+  }
+  const name = ref.slice("refs/tags/".length);
+  const getJson = (endpoint, message) => JSON.parse(gh(["api", endpoint], message));
+  const reference = getJson(`repos/${repo}/git/ref/tags/${encodeURIComponent(name)}`,
+    "Unable to resolve the release tag object.");
+  if (reference?.object?.type !== "tag" || reference.object.sha !== expectedTag) {
+    throw new Error("The release tag object changed or is not annotated. Stop and recover the original release.");
+  }
+  const tag = getJson(`repos/${repo}/git/tags/${expectedTag}`,
+    "Unable to verify the annotated release tag signature.");
+  if (tag?.sha !== expectedTag || tag.tag !== name || tag.object?.type !== "commit" || tag.object.sha !== expected ||
+      tag.verification?.verified !== true || tag.verification.reason !== "valid") {
+    throw new Error("The annotated release tag must identify the verified commit and have a valid GitHub signature.");
   }
 }
 
@@ -130,8 +139,9 @@ function requirePushCI(repo, commit, summary) {
 function verifyRelease(env) {
   const repo = releaseRepository(env.GITHUB_REPOSITORY);
   const commit = releaseCommit(env);
-  requirePushCI(repo, commit, env.GITHUB_STEP_SUMMARY);
   const tag = runCommand("git", ["rev-parse", "--verify", env.GITHUB_REF], "Unable to resolve the release tag object.");
+  verifyCurrentTag({ ...env, EXPECTED_RELEASE_COMMIT: commit, EXPECTED_RELEASE_TAG_OBJECT: tag });
+  requirePushCI(repo, commit, env.GITHUB_STEP_SUMMARY);
   if (env.GITHUB_OUTPUT) {
     const { prerelease } = releaseVersion(env.GITHUB_REF);
     appendFileSync(env.GITHUB_OUTPUT, `commit=${commit}\nprerelease=${prerelease}\ntag-object=${tag}\n`);

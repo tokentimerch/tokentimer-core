@@ -30,7 +30,8 @@ test("replacing the annotated tag with the same source commit blocks publication
     GITHUB_REPOSITORY: repository.full_name, GITHUB_REF: "refs/tags/v0.21.0-rc.2",
     EXPECTED_RELEASE_COMMIT: sourceSha, EXPECTED_RELEASE_TAG_OBJECT: "c".repeat(40),
   };
-  const gh = ([, endpoint]) => endpoint.includes("/commits/") ? sourceSha : "d".repeat(40);
+  const gh = ([, endpoint]) => endpoint.includes("/commits/") ? sourceSha :
+    JSON.stringify({ object: { type: "tag", sha: "d".repeat(40) } });
   assert.throws(() => verifyCurrentTag(env, gh), /tag object changed/);
 });
 
