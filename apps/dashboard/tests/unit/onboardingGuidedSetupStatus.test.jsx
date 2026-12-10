@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { ChakraProvider } from '@chakra-ui/react';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
@@ -174,20 +174,35 @@ describe('goal picker badges', () => {
     });
   });
 
-  it('shows a register hint beside the badge of a pick that carries one', () => {
+  it('shows the qualification hint for the selected CA goal', () => {
     withRegister([], () => {
       GUIDED_SETUP_STATUS.certops_adcs = entry(
         ['x'],
         'AD CS enrollment is qualified in 0.18.0. This guided setup has not been verified through a real enrollment yet.'
       );
-      wrap(<GoalStep ctx={makeCtx()} />);
-      const text = describedText(
-        screen.getByRole('radio', {
-          name: /Issue certificates from my Microsoft CA/,
-        })
+      wrap(<GoalStep ctx={makeCtx('certops_automate')} />);
+      const acme = screen.getByRole('radio', { name: /Issue and renew/ });
+      const adcs = screen.getByRole('radio', {
+        name: /Issue certificates from my Microsoft CA/,
+      });
+
+      expect(describedText(acme)).toContain(
+        'Windows Store walkthrough pending.'
       );
-      expect(text).toContain('AD CS enrollment is qualified in 0.18.0.');
-      expect(text).toContain(
+      expect(describedText(adcs)).toContain(CANDIDATE_BADGE);
+      expect(describedText(adcs)).not.toContain(
+        'AD CS enrollment is qualified'
+      );
+
+      fireEvent.click(adcs);
+
+      expect(describedText(acme)).not.toContain(
+        'Windows Store walkthrough pending.'
+      );
+      expect(describedText(adcs)).toContain(
+        'AD CS enrollment is qualified in 0.18.0.'
+      );
+      expect(describedText(adcs)).toContain(
         'This guided setup has not been verified through a real enrollment yet.'
       );
     });
@@ -451,12 +466,12 @@ describe('time and requirement hints', () => {
     const acme = describedText(
       screen.getByRole('radio', { name: /Issue and renew/ })
     );
-    expect(acme).toContain('Requires: a domain you control');
+    expect(acme).toContain('Requires a domain you control');
     expect(acme).toContain('DNS provider API token');
     const adcs = describedText(
       screen.getByRole('radio', { name: /Microsoft CA/ })
     );
-    expect(adcs).toContain('Requires: a domain-joined Windows Server');
+    expect(adcs).toContain('Requires a domain-joined Windows Server');
     expect(adcs).toContain('Enroll rights');
   });
 });

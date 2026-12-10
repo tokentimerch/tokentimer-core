@@ -137,15 +137,23 @@ export function GoalStep({ ctx, returnTo = null }) {
                   <Stack spacing={3}>
                     {inArea.map(goal => {
                       const candidate = isCandidate(goal);
-                      const hint = pickHint(goal.id);
-                      const scope = candidate
-                        ? untestedPlatformsNote(
-                            goal.id,
-                            goal.certopsObjective
-                              ? infrastructuresFor(goal.certopsObjective)
-                              : []
-                          )
-                        : '';
+                      const caChoice = [
+                        'certops_automate',
+                        'certops_adcs',
+                      ].includes(goal.id);
+                      const hint =
+                        !caChoice || choice === goal.id
+                          ? pickHint(goal.id)
+                          : '';
+                      const scope =
+                        candidate && !caChoice
+                          ? untestedPlatformsNote(
+                              goal.id,
+                              goal.certopsObjective
+                                ? infrastructuresFor(goal.certopsObjective)
+                                : []
+                            )
+                          : '';
                       const badgeId = `goal-${goal.id}-badge`;
                       const hintId = `goal-${goal.id}-hint`;
                       const scopeId = `goal-${goal.id}-scope`;
@@ -196,24 +204,34 @@ export function GoalStep({ ctx, returnTo = null }) {
                           </Tooltip>
                           <Text
                             id={`goal-${goal.id}-desc`}
-                            fontSize='xs'
-                            color={muted}
+                            fontSize={caChoice ? 'sm' : 'xs'}
+                            color={caChoice ? undefined : muted}
                             ml={6}
                           >
                             {goal.blocker?.remediation || goal.description}
                           </Text>
                           <Text
                             id={`goal-${goal.id}-meta`}
-                            fontSize='xs'
-                            color={muted}
+                            fontSize={caChoice ? 'sm' : 'xs'}
+                            color={caChoice ? undefined : muted}
                             ml={6}
                           >
-                            {[
-                              goal.needs ? `Requires: ${goal.needs}` : '',
-                              goal.time,
-                            ]
-                              .filter(Boolean)
-                              .join(' ')}
+                            {caChoice ? (
+                              <>
+                                <Box as='span' fontWeight='semibold'>
+                                  Requires
+                                </Box>{' '}
+                                {goal.needs}
+                                {goal.time ? ` · ${goal.time}` : ''}
+                              </>
+                            ) : (
+                              [
+                                goal.needs ? `Requires: ${goal.needs}` : '',
+                                goal.time,
+                              ]
+                                .filter(Boolean)
+                                .join(' ')
+                            )}
                           </Text>
                           {scope ? (
                             <Text

@@ -83,7 +83,7 @@ const WINDOWS_STORE_JOURNEY_UNTESTED = [
 ];
 
 const WINDOWS_STORE_HINT =
-  'The Windows Certificate Store only path is new in 0.21.0. Its guided run was not executed end to end, and the Store capabilities are natively qualified on Windows Server 2022 AMD64 only. The IIS-oriented guide keeps its earlier evidence.';
+  'Windows Store walkthrough pending. Native Store tested on Windows Server 2022 AMD64 only.';
 
 const VAULT_UNTESTED = [
   'Kubernetes auth through Vault Agent',
