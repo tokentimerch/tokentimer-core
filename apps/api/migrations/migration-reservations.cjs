@@ -56,6 +56,7 @@ const reservations = Object.freeze({
   131: "certops_deployment_destination_ownership",
   132: "certops_deployment_destination_observation",
   133: "certops_controller_destination_domain_fence",
+  134: "certops_destination_ownership_transition",
 });
 
 function validateMigrationReservations(migrations) {

@@ -228,6 +228,35 @@ func createBoundedApplianceRecord(parent registry.Key, trusted map[string]bool, 
 	return true, nil
 }
 
+// readApplianceIntentForOwner uses only the exact operation key and confirms
+// the stored execution intent and its original durable ownership.
+func readApplianceIntentForOwner(parent registry.Key, trusted map[string]bool, encodedLocator string, output io.Writer) error {
+	locatorBytes, err := base64.StdEncoding.Strict().DecodeString(encodedLocator)
+	var locator applianceLedgerRecord
+	if err != nil || len(locatorBytes) > applianceLedgerRecordLimit ||
+		base64.StdEncoding.EncodeToString(locatorBytes) != encodedLocator ||
+		json.Unmarshal(locatorBytes, &locator) != nil || !applianceDigest.MatchString(locator.OperationID) {
+		return applianceLedgerUnavailable
+	}
+	intentBytes, err := readApplianceRecordBytes(parent, trusted, "Intent-"+locator.OperationID, applianceLedgerRecordLimit)
+	var intent applianceLedgerRecord
+	if err != nil || json.Unmarshal(intentBytes, &intent) != nil {
+		return applianceLedgerUnavailable
+	}
+	intent.PlanSHA256 = ""
+	storedLocator, err := json.Marshal(intent)
+	if err != nil || !bytes.Equal(append(storedLocator, '\n'), locatorBytes) {
+		return applianceLedgerUnavailable
+	}
+	if _, err := confirmCheckpointOwner(parent, trusted, intentBytes); err != nil {
+		return applianceLedgerUnavailable
+	}
+	return json.NewEncoder(output).Encode(struct {
+		Status string `json:"status"`
+		Intent string `json:"intent"`
+	}{Status: "intent-found", Intent: base64.StdEncoding.EncodeToString(intentBytes)})
+}
+
 func runApplianceLedger(parent registry.Key, trusted map[string]bool, sddl string, input io.Reader, output io.Writer) error {
 	raw, err := io.ReadAll(io.LimitReader(input, 32769))
 	var request applianceLedgerRequest
@@ -249,6 +278,9 @@ func runApplianceLedger(parent registry.Key, trusted map[string]bool, sddl strin
 	}
 	if len(raw) > 4096 || request.Sequence != 0 || request.PreviousSHA256 != "" || request.Checkpoint != "" {
 		return applianceLedgerUnavailable
+	}
+	if request.Command == "intent-read-for-owner" {
+		return readApplianceIntentForOwner(parent, trusted, request.Record, output)
 	}
 	status := "ready"
 	if request.Command != "probe" || request.Record != "" {

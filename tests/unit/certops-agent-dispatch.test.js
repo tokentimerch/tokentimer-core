@@ -3597,7 +3597,9 @@ describe("agentDispatch.ingestResult", () => {
       return true;
     }
     assert.equal((await report(result, verifyExecutionReceipt)).status, "succeeded");
-    assert.deepEqual(row.result_metadata.deploymentDestinationExecution, {
+    const { confirmedEvidenceSha256, ...confirmedExecution } = row.result_metadata.deploymentDestinationExecution;
+    assert.match(confirmedEvidenceSha256, /^[a-f0-9]{64}$/);
+    assert.deepEqual(confirmedExecution, {
       version: 1, agentId: agent.agentId, claimId: job.claimId, receipt: executionReceipt,
     });
     assert.equal((await report(result, verifyExecutionReceipt)).duplicate, true);

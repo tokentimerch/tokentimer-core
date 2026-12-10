@@ -10,6 +10,7 @@ const INTENT_DIRECTORY = "deployment-destination-intents";
 const DIGEST = /^[a-f0-9]{64}$/;
 const WORKSPACE_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const JOB_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+const EXECUTION_INTENT_MAX_BYTES = 2048;
 const CHECKPOINT_MAX_BYTES = 16 * 1024;
 const CHECKPOINT_MAX_COUNT = 32;
 const CHECKPOINT_REPLY_MAX_BYTES = 4096 + CHECKPOINT_MAX_COUNT * (4 * Math.ceil(CHECKPOINT_MAX_BYTES / 3) + 3);
@@ -120,6 +121,26 @@ function createWindowsApplianceLedger(hostPath) {
       if (exchange("checkpoint-append", contents, {
         sequence, ...(previousSha256 ? { previousSha256 } : {}), checkpoint: bytes.toString("base64"),
       }) !== "checkpoint-created") throw unavailable();
+    },
+    readExecutionIntentForOwner(stateDir, ownerLocator) {
+      try {
+        const locator = executionOwnerLocator(stateDir, ownerLocator, broker);
+        if (Object.keys(ownerLocator).length !== Object.keys(locator).length) throw unavailable();
+        const encodedLocator = Buffer.from(JSON.stringify(locator) + "\n", "utf8");
+        const output = request("intent-read-for-owner", encodedLocator);
+        const reply = JSON.parse(output);
+        if (reply?.status !== "intent-found" || Object.keys(reply).length !== 2 || typeof reply.intent !== "string" ||
+            ![JSON.stringify(reply) + "\n", JSON.stringify(reply) + "\r\n"].includes(output)) throw unavailable();
+        const bytes = Buffer.from(reply.intent, "base64");
+        if (bytes.length < 1 || bytes.length > EXECUTION_INTENT_MAX_BYTES ||
+            bytes.toString("base64") !== reply.intent) throw unavailable();
+        const intent = JSON.parse(bytes.toString("utf8"));
+        if (!executionIntentRecord(stateDir, intent, broker).contents.equals(bytes) ||
+            !Object.keys(locator).every((field) => locator[field] === intent[field])) throw unavailable();
+        return Object.freeze(intent);
+      } catch {
+        throw unavailable();
+      }
     },
     readCheckpoints(stateDir, intent) {
       const { contents } = executionIntentRecord(stateDir, intent, broker);
@@ -317,16 +338,20 @@ function hasDestinationOwnership({ stateDir, workspaceId, observation, windowsLe
   }
 }
 
+function executionOwnerLocator(stateDir, locator, windowsLedger) {
+  const { version, workspaceId, agentId, ownerJobId, ownerClaimId, operationId, mutationDomainSha256 } = locator;
+  destinationHoldIdentity({ stateDir, workspaceId, jobId: ownerJobId, operation: locator, windowsLedger });
+  if (typeof agentId !== "string" || !JOB_ID.test(agentId)) throw unavailable();
+  return { version, workspaceId, agentId, ownerJobId, ownerClaimId, operationId, mutationDomainSha256 };
+}
+
 function executionIntentRecord(stateDir, intent, windowsLedger) {
-  const { version, workspaceId, agentId, ownerJobId, ownerClaimId,
-    operationId, mutationDomainSha256, planSha256 } = intent;
-  destinationHoldIdentity({ stateDir, workspaceId, jobId: ownerJobId, operation: intent, windowsLedger });
-  if (typeof agentId !== "string" || !JOB_ID.test(agentId) ||
-      typeof planSha256 !== "string" || !DIGEST.test(planSha256)) throw unavailable();
-  const record = { version, workspaceId, agentId, ownerJobId, ownerClaimId,
-    operationId, mutationDomainSha256, planSha256 };
+  const locator = executionOwnerLocator(stateDir, intent, windowsLedger);
+  const { planSha256 } = intent;
+  if (typeof planSha256 !== "string" || !DIGEST.test(planSha256)) throw unavailable();
+  const record = { ...locator, planSha256 };
   return {
-    stateDir, directory: INTENT_DIRECTORY, filename: operationId + ".json", windowsLedger,
+    stateDir, directory: INTENT_DIRECTORY, filename: record.operationId + ".json", windowsLedger,
     contents: Buffer.from(JSON.stringify(record) + "\n", "utf8"),
   };
 }

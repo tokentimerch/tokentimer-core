@@ -2,6 +2,7 @@
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const { createCertificateJob } = require("../../apps/api/services/certops/jobs");
 const { ingestResult } = require("../../apps/api/services/certops/agentDispatch");
 const { EXECUTE, VALIDATE, OBSERVE, assertDestinationObservationSource, prepareDestinationJob, assertDestinationExecutionSource,
@@ -11,6 +12,7 @@ const { EXECUTE, VALIDATE, OBSERVE, assertDestinationObservationSource, prepareD
 const { hashDeploymentDestinationValidation, hasMatchingDeploymentDestinationOperation,
   createDeploymentDestinationExecutionIntent, bindDeploymentDestinationExecutionReceipt,
   createDeploymentDestinationOperation, hashDeploymentDestinationObservation } = require("../../packages/contracts/certops/deployment-destination.cjs");
+const { canonicalizeJobPayload } = require("../../packages/contracts/certops/canonical-json.cjs");
 
 const workspaceId = "00000000-0000-4000-8000-000000000001";
 const assignedAgentId = "00000000-0000-4000-8000-000000000002";
@@ -28,6 +30,7 @@ const validation = {
   mutationDomainSha256: "e".repeat(64),
 };
 const unavailable = { code: "CERTOPS_DESTINATION_VALIDATION_UNAVAILABLE" };
+const digest = (value) => createHash("sha256").update(canonicalizeJobPayload(value)).digest("hex");
 
 function fixtures({ includeMutationDomain = true } = {}) {
   const claimId = "validation-claim-1";
@@ -307,7 +310,9 @@ test("reserves one canonical mutation domain across jobs, claims, aliases, agent
   }), invalid);
   assert.equal(verified, 0);
   const executionResult = await checkDestinationResult({ ...resultCheck, policy: writerPolicy });
-  assert.deepEqual(executionResult.deploymentDestinationExecution, {
+  const { confirmedEvidenceSha256, ...confirmedExecution } = executionResult.deploymentDestinationExecution;
+  assert.match(confirmedEvidenceSha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(confirmedExecution, {
     version: 1, agentId: wireAgentId, claimId, receipt: confirmed,
   });
   await checkDestinationResult({ ...resultCheck, policy: writerPolicy,
@@ -335,6 +340,172 @@ test("reserves one canonical mutation domain across jobs, claims, aliases, agent
   await assert.rejects(checkDestinationResult({
     client, agent, job: claimed, policy: resultPolicy, body: { nonce }, jobStatus: "blocked",
   }), unavailable);
+});
+
+test("handoff retains the original fence until a confirmed execution and fresh owner observation authorize the exact successor", async () => {
+  const { options } = fixtures();
+  const { payload } = await prepareDestinationJob(options, workspaceId, EXECUTE);
+  const ownerClaimId = "00000000-0000-4000-8000-000000000006";
+  const successorClaimId = "00000000-0000-4000-8000-000000000007";
+  const observationJobId = "00000000-0000-4000-8000-000000000008";
+  const observationClaimId = "00000000-0000-4000-8000-000000000009";
+  const successorJobId = "00000000-0000-4000-8000-00000000000a";
+  const successorAgentId = "00000000-0000-4000-8000-00000000000b";
+  const domain = validation.mutationDomainSha256;
+  const owner = { id: assignedAgentId, workspaceId, agentId: wireAgentId };
+  const successor = { id: successorAgentId, workspaceId, agentId: "agent.incoming" };
+  const approval = { payloadSha256: "a".repeat(64), intentSha256: "b".repeat(64) };
+  const nonce = "original-execution-claim-nonce";
+  const priorSigned = {
+    ...payload, agentId: wireAgentId, workspaceId, jobId: executeJobId, claimId: ownerClaimId, attemptId: ownerClaimId,
+    action: EXECUTE, mode: "real", nonce, deploymentDestinationApproval: approval,
+  };
+  const operation = createDeploymentDestinationOperation(priorSigned, domain);
+  priorSigned.deploymentDestinationOperation = operation;
+  const originalReceipt = bindDeploymentDestinationExecutionReceipt(priorSigned,
+    createDeploymentDestinationExecutionIntent(priorSigned), {
+      state: "confirmed", verifiedFingerprintSha256: scope.fingerprintSha256,
+      verifiedServiceRefs: ["admin-portal"], verificationSha256: "a".repeat(64),
+    });
+  const dispatch = {
+    operation,
+    authoritySha256: digest({ execution: payload.deploymentDestinationExecution, approval }),
+    bindingSha256: digest({ jobId: executeJobId, workspaceId, agentId: wireAgentId, claimId: ownerClaimId,
+      operation: EXECUTE, scope, nonce }),
+  };
+  const prior = {
+    id: executeJobId, operation: EXECUTE, payload, mode: "real", status: "running", lease_live: true,
+    claim_id: ownerClaimId, approved_payload_hash: approval.payloadSha256, approved_canonical_intent_hash: approval.intentSha256,
+    result_metadata: { deploymentDestinationDispatch: dispatch },
+  };
+  const observationScope = {
+    version: 1, operationId: operation.operationId, mutationDomainSha256: domain,
+    ownerJobId: executeJobId, ownerClaimId, validationJobId,
+    zoneRef: scope.zoneRef, destinationKind: scope.destinationKind, destinationRef: scope.destinationRef,
+  };
+  const observation = {
+    state: "observed", observedStateSha256: validation.observedStateSha256, affectedServiceRefs: ["admin-portal"],
+    verifiedFingerprintSha256: scope.fingerprintSha256,
+  };
+  const observationSigned = {
+    jobId: observationJobId, claimId: observationClaimId, agentId: wireAgentId, workspaceId,
+    deploymentDestinationObservation: observationScope,
+  };
+  const observationReceipt = { version: 1, observation,
+    bindingSha256: hashDeploymentDestinationObservation(observationSigned, observation) };
+  const nextScope = { ...scope, fingerprintSha256: "f".repeat(64), materialRevision: "revision-3" };
+  const successorReceipt = { version: 1, validation, bindingSha256: hashDeploymentDestinationValidation({
+    jobId: validationJobId, claimId: payload.deploymentDestinationExecution.validationClaimId, agentId: successor.agentId,
+    workspaceId, deploymentDestination: nextScope,
+  }, validation) };
+  const nextJob = {
+    id: successorJobId, operation: EXECUTE, mode: "real", status: "pending", attempt_count: 0, assigned_agent_id: successor.id,
+    requested_by_user_id: 41, approved_by_user_id: 42, approved_payload_hash: approval.payloadSha256,
+    approved_canonical_intent_hash: approval.intentSha256,
+    payload: { ...payload, deploymentDestination: nextScope, deploymentDestinationExecution: {
+      ...payload.deploymentDestinationExecution, receipt: successorReceipt, handoffObservationJobId: observationJobId,
+    } },
+  };
+  let row;
+  let updated = false;
+  let insertFailure = false;
+  let successorReserve;
+  const authorizeHandoffPhases = [];
+  const policy = {
+    ...options.deploymentDestinationPolicy,
+    resolveMutationDomain: () => domain,
+    authorizeOwnershipTransition(context) { authorizeHandoffPhases.push(context); return true; },
+  };
+  const client = { query(sql, params) {
+    if (sql.includes("pg_try_advisory_xact_lock")) return { rows: [{ locked: true }] };
+    if (sql.includes("JOIN certops_agents successor")) {
+      assert.deepEqual(params, [workspaceId, domain, successor.id, observationJobId, 900]);
+      assert.match(sql, /original.platform <> successor.platform/);
+      assert.match(sql, /prior.status = 'succeeded'/);
+      assert.match(sql, /prior.lease_expires_at <= clock_timestamp\(\)/);
+      assert.match(sql, /obs.completed_at >= prior.completed_at/);
+      assert.match(sql, /obs.completed_at > clock_timestamp\(\) - make_interval/);
+      return { rows: row && !updated ? [row] : [] };
+    }
+    if (sql.includes("UPDATE certops_deployment_destination_operations")) {
+      assert.deepEqual(params.slice(0, 3), [workspaceId, domain, operation.operationId]);
+      assert.match(sql, /superseded_by_operation_id IS NULL/);
+      updated = true;
+      return { rows: [{ operation_id: operation.operationId }] };
+    }
+    if (sql.includes("INSERT INTO certops_deployment_destination_operations")) {
+      assert.equal(updated, true);
+      if (insertFailure) throw new Error("constraint failure");
+      successorReserve = params;
+      return { rows: [] };
+    }
+    if (sql.includes("FROM certops_agents")) return { rows: [successor] };
+    if (sql.includes("validation_fresh")) return { rows: [{
+      id: validationJobId, claim_id: payload.deploymentDestinationExecution.validationClaimId, validation_fresh: true,
+      payload: { deploymentDestination: nextScope }, result_metadata: { deploymentDestinationValidation: {
+        version: 1, agentId: successor.agentId, claimId: payload.deploymentDestinationExecution.validationClaimId, receipt: successorReceipt,
+      } },
+    }] };
+    assert.match(sql, /SELECT operation_id FROM certops_deployment_destination_operations/);
+    return { rows: updated && sql.includes("superseded_by_operation_id IS NULL") ? [] : [{ operation_id: operation.operationId }] };
+  } };
+
+  const ingest = (job) => checkDestinationResult({ client, agent: owner, job, policy, jobStatus: "succeeded",
+    body: { nonce, deploymentDestinationExecutionReceipt: originalReceipt } });
+  const originalResult = await ingest(prior);
+  assert.match(originalResult.deploymentDestinationExecution.confirmedEvidenceSha256, /^[a-f0-9]{64}$/);
+  row = {
+    operation_id: operation.operationId, owner_job_id: executeJobId, owner_claim_id: ownerClaimId,
+    owner_agent_id: owner.id, owner_wire_id: owner.agentId, execution_payload: payload, execution_result: originalResult,
+    approved_payload_hash: approval.payloadSha256, approved_canonical_intent_hash: approval.intentSha256,
+    observation_claim_id: observationClaimId, observation_payload: { deploymentDestinationObservation: observationScope },
+    observation_result: { deploymentDestinationObservation: {
+      version: 1, claimId: observationClaimId, agentId: owner.agentId, receipt: observationReceipt,
+    } },
+  };
+
+  const args = { client, agent: successor, job: nextJob, policy, claimId: successorClaimId };
+  const queue = { ...options, client, assignedAgentId: successor.id, destinationHandoffObservationJobId: observationJobId };
+  await assert.rejects(prepareDestinationJob(queue, workspaceId, EXECUTE), unavailable);
+  const prepared = await prepareDestinationJob({ ...queue, deploymentDestinationPolicy: policy }, workspaceId, EXECUTE);
+  assert.deepEqual(prepared.payload, nextJob.payload);
+  await assertDestinationExecutionSource({ client, workspaceId, jobId: nextJob.id, assignedAgentId: successor.id,
+    agentId: successor.agentId, payload: prepared.payload });
+  assert.equal(await reserveDestinationOperation({ ...args, policy: { resolveMutationDomain: () => domain } }), null);
+  assert.equal(await reserveDestinationOperation({ ...args, job: { ...nextJob, approved_by_user_id: "41" } }), null);
+  row.execution_result = structuredClone(originalResult);
+  delete row.execution_result.deploymentDestinationExecution.confirmedEvidenceSha256;
+  assert.equal(await reserveDestinationOperation(args), null);
+  row.execution_result = originalResult;
+  for (const changed of [
+    { ...observation, verifiedFingerprintSha256: undefined },
+    { ...observation, verifiedFingerprintSha256: nextScope.fingerprintSha256 },
+    { ...observation, observedStateSha256: "f".repeat(64) },
+    { ...observation, affectedServiceRefs: ["wrong-portal"] },
+  ]) {
+    const evidence = Object.fromEntries(Object.entries(changed).filter(([, value]) => value !== undefined));
+    row.observation_result.deploymentDestinationObservation.receipt = { ...observationReceipt, observation: evidence,
+      bindingSha256: hashDeploymentDestinationObservation(observationSigned, evidence) };
+    assert.equal(await reserveDestinationOperation(args), null);
+  }
+  row.observation_result.deploymentDestinationObservation.receipt = { ...observationReceipt, bindingSha256: "f".repeat(64) };
+  assert.equal(await reserveDestinationOperation(args), null);
+  assert.equal(updated, false);
+  row.observation_result.deploymentDestinationObservation.receipt = observationReceipt;
+  insertFailure = true;
+  await assert.rejects(reserveDestinationOperation(args), /constraint failure/);
+  // The claim's owning transaction rolls back the failed reservation.
+  updated = false;
+  insertFailure = false;
+  const next = await reserveDestinationOperation(args);
+  assert.notEqual(next.operationId, operation.operationId);
+  assert.deepEqual(successorReserve.slice(0, 8), [workspaceId, domain, next.operationId, successorJobId,
+    successorClaimId, successor.id, operation.operationId, observationJobId]);
+  assert.match(successorReserve[8], /^[a-f0-9]{64}$/);
+  assert.equal(await reserveDestinationOperation(args), null);
+  await assert.rejects(assertDestinationOperationLease({ client, agent: owner, job: prior, policy }), unavailable);
+  assert.deepEqual(await ingest({ ...prior, status: "succeeded", lease_live: false, result_metadata: originalResult }), originalResult);
+  assert.deepEqual(authorizeHandoffPhases.map(({ phase }) => phase), ["queue", "claim", "claim"]);
 });
 
 test("observation uses the authenticated historical claim and persists only a bounded read-only receipt", async () => {

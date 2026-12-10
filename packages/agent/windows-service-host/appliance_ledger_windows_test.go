@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -165,6 +166,63 @@ func TestApplianceLedgerExclusiveReadbackAndTamperRefusal(t *testing.T) {
 	}
 }
 
+func TestApplianceLedgerReadIntentForOwnerRequiresDurableCustody(t *testing.T) {
+	_, key, trusted, sddl := newApplianceFixture(t)
+	owner, intent := applianceFixtureRecords(t)
+	var locator applianceLedgerRecord
+	if err := json.Unmarshal(intent, &locator); err != nil {
+		t.Fatal(err)
+	}
+	locator.PlanSHA256 = ""
+	contents, err := json.Marshal(locator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents = append(contents, '\n')
+	lookup := func(data []byte, want bool) {
+		t.Helper()
+		input, err := json.Marshal(applianceLedgerRequest{
+			Command: "intent-read-for-owner", Record: base64.StdEncoding.EncodeToString(data),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var output bytes.Buffer
+		err = runApplianceLedger(key, trusted, sddl, bytes.NewReader(input), &output)
+		if !want {
+			if !errors.Is(err, applianceLedgerUnavailable) || output.Len() != 0 {
+				t.Fatalf("lookup failed to refuse without a reply: %v", err)
+			}
+			return
+		}
+		var reply map[string]string
+		if err != nil || json.Unmarshal(output.Bytes(), &reply) != nil || len(reply) != 2 ||
+			reply["status"] != "intent-found" || reply["intent"] != base64.StdEncoding.EncodeToString(intent) {
+			t.Fatalf("lookup did not return the exact durable intent: %v", err)
+		}
+	}
+	seed := func(data []byte) {
+		t.Helper()
+		name, err := applianceRecordKey(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		created, err := createApplianceRecord(key, trusted, sddl, name, data)
+		if err != nil || !created {
+			t.Fatalf("lookup must have left the uninitialized record absent: %v", err)
+		}
+	}
+	lookup(contents, false)
+	seed(intent)
+	lookup(contents, false)
+	seed(owner)
+	lookup(contents, true)
+	lookup(bytes.Replace(contents, []byte("fixture-agent"), []byte("other-agent"), 1), false)
+	lookup(bytes.Replace(contents, []byte("execution-claim"), []byte("other-claim"), 1), false)
+	lookup(append([]byte(" "), contents...), false)
+	lookup(intent, false)
+}
+
 func TestApplianceLedgerOnlyOneWriterAndPartialStateFences(t *testing.T) {
 	_, key, trusted, sddl := newApplianceFixture(t)
 	owner, intent := applianceFixtureRecords(t)
@@ -241,6 +299,16 @@ assert.equal(storage.hasDestinationOwnership({ ...target, observation: { ...inte
 assert.equal(storage.persistDestinationExecutionIntent(stateDir, intent, windowsLedger), true);
 assert.equal(storage.persistDestinationExecutionIntent(stateDir, intent, windowsLedger), false);
 assert.deepEqual(storage.readDestinationExecutionIntent(stateDir, intent, windowsLedger), intent);
+const { planSha256: storedPlanSha256, ...locator } = intent;
+const recovered = windowsLedger.readExecutionIntentForOwner(stateDir, locator);
+assert.deepEqual(recovered, intent);
+assert.equal(Object.isFrozen(recovered), true);
+assert.throws(() => windowsLedger.readExecutionIntentForOwner(stateDir, {
+  ...locator, planSha256: storedPlanSha256,
+}), { code: "destination_execution_ownership_unavailable" });
+assert.throws(() => windowsLedger.readExecutionIntentForOwner(stateDir, {
+  ...locator, mutationDomainSha256: "d".repeat(64),
+}), { code: "destination_execution_ownership_unavailable" });
 assert.equal(storage.readDestinationExecutionIntent(stateDir, { ...intent, planSha256: "d".repeat(64) }, windowsLedger), null);
 const history = [];
 let previousSha256 = "";
@@ -252,7 +320,7 @@ for (let sequence = 1; sequence <= 32; sequence += 1) {
   history.push(bytes);
   previousSha256 = createHash("sha256").update(bytes).digest("hex");
 }
-assert.deepEqual(windowsLedger.readCheckpoints(stateDir, intent), history);
+assert.deepEqual(windowsLedger.readCheckpoints(stateDir, recovered), history);
 assert.throws(() => windowsLedger.appendCheckpoint(stateDir, intent, {
   sequence: 33, previousSha256, bytes: history.at(-1),
 }), { code: "destination_execution_ownership_unavailable" });

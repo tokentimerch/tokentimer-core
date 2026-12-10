@@ -2066,6 +2066,10 @@
             }
           ]
         },
+        "verifiedFingerprintSha256": {
+          "$ref": "#/definitions/deploymentDestination_sha256",
+          "description": "The same certificate fingerprint verified as served on every affected service. Required for ownership handoff."
+        },
         "affectedServiceRefs": {
           "type": "array",
           "minItems": 0,
@@ -2089,6 +2093,13 @@
           "observedStateSha256": {
             "$ref": "#/definitions/deploymentDestination_sha256"
           }
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "verifiedFingerprintSha256"
+          ]
         }
       }
     },

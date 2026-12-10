@@ -48,6 +48,7 @@ export function materialActionError(error) {
 }
 export function LocalStoreFields({
   provider,
+  issuerPlatform,
   address,
   setAddress,
   mount,
@@ -81,7 +82,11 @@ export function LocalStoreFields({
           <Input
             value={caFile}
             onChange={e => setCaFile(e.target.value)}
-            placeholder='/etc/tokentimer-agent/store-ca.pem'
+            placeholder={
+              issuerPlatform === 'win32'
+                ? 'C:\\ProgramData\\TokenTimerAgent\\state\\store-ca.pem'
+                : '/etc/tokentimer-agent/store-ca.pem'
+            }
           />
           <Text fontSize='xs' mt={1}>
             TLS trust: Use the store's CA certificate when the agent needs a
@@ -122,6 +127,7 @@ function MaterialStoreForm({ ctx }) {
   }, []);
   const agents = materialAgents(ctx);
   const issuer = agents.find(a => a.id === setup.issuerAgentId);
+  const issuerPlatform = issuer?.platform;
   const provider = materialProvider(setup.provider);
   const providerFact = ctx.capabilities?.items?.find(
     item => item.id === provider?.capability
@@ -159,6 +165,7 @@ function MaterialStoreForm({ ctx }) {
     groupId: setup.groupId,
     ...certificate,
     issuerAgentId: issuer?.wireAgentId,
+    issuerPlatform,
     consumerDeliveryMode: 'files',
   });
   const done = materialStoreSatisfied(ctx.summary, saved);
@@ -229,6 +236,7 @@ function MaterialStoreForm({ ctx }) {
         names,
         zone: saved.zone,
         dnsProvider: saved.dnsProvider || 'cloudflare',
+        ...(issuerPlatform === 'win32' ? { issuerPlatform } : {}),
         ...(saved.caEndpoint ? { caEndpoint: saved.caEndpoint } : {}),
       };
       // Persist the request identity before POST. A lost response reuses this
@@ -326,7 +334,14 @@ function MaterialStoreForm({ ctx }) {
             onChange={e => change('issuerAgentId', e.target.value)}
           >
             {agents.map(a => (
-              <option key={a.id} value={a.id}>
+              <option
+                key={a.id}
+                value={a.id}
+                disabled={
+                  a.platform === 'win32' &&
+                  agentRequirements(a, setup.provider).length > 0
+                }
+              >
                 {a.name || a.hostname || a.id} ({a.platform})
               </option>
             ))}
@@ -334,8 +349,8 @@ function MaterialStoreForm({ ctx }) {
         </FormControl>
         {!agents.length && (
           <StatusPanel status='warning'>
-            No agents are available. Register a Linux issuer in this workspace,
-            then refresh.
+            No agents are available. Register an issuing agent in this
+            workspace, then refresh.
           </StatusPanel>
         )}
         {issuer && requirements.length > 0 && (
@@ -545,6 +560,7 @@ function MaterialStoreForm({ ctx }) {
             <LocalStoreFields
               {...{
                 provider: setup.provider,
+                issuerPlatform,
                 address,
                 setAddress,
                 mount,
@@ -560,8 +576,10 @@ function MaterialStoreForm({ ctx }) {
                 ID: {setup.groupId || 'returned by the publication request'}.
               </Text>
               <Text>
-                <strong>Host protection:</strong> Use owner-only files and
-                directories. Configure the issuer's DNS credential file locally.
+                <strong>Host protection:</strong>{' '}
+                {issuerPlatform === 'win32'
+                  ? 'Restrict the token file and its directory to the Windows service identity and SYSTEM. Keep the existing acme.sh profile and DNS credential configuration.'
+                  : "Use owner-only files and directories. Configure the issuer's DNS credential file locally."}
               </Text>
             </VStack>
             {setup.provider === 'azure-key-vault' ? (

@@ -239,8 +239,8 @@ function buildJobPolicyDescriptor(job) {
  * @param {object} job signature-verified claimed job payload
  * @returns {object} policy jobDescriptor
  */
-const { publicationSession, executePinnedDeployment, reconcilePinnedDeployment, resolveBindingPolicy, withMaterialLock } = require("./material-store/lifecycle");
-const { readProtectedFile, resolveStore } = require("./material-store");
+const { withPublicationSession, executePinnedDeployment, reconcilePinnedDeployment, resolveBindingPolicy } = require("./material-store/lifecycle");
+const { readProtectedFile, resolveStore, UUID: MATERIAL_UUID } = require("./material-store");
 const {
   VALIDATE_DEPLOYMENT_DESTINATION,
   EXECUTE_DEPLOYMENT_DESTINATION,
@@ -448,6 +448,16 @@ const EXECUTABLE_JOB_ACTIONS = Object.freeze([
 const AGENT_TRUST_STORE_PREREQUISITES = resolveTrustStorePrerequisites();
 
 const ADCS_ENROLL_CAPABILITY = "adcs-enroll-v1";
+const WINDOWS_OPENBAO_PUBLICATION_CAPABILITY = "windows-openbao-publication-v1";
+const WINDOWS_OPENBAO_PUBLICATION_CAPABILITIES = [
+  "material-store-openbao-kv2-v1",
+  "certificate-publication-v1",
+  WINDOWS_OPENBAO_PUBLICATION_CAPABILITY,
+];
+const WINDOWS_OPENBAO_PUBLICATION_QUALIFIED = isWindows() &&
+  filterQualifiedCapabilities(WINDOWS_OPENBAO_PUBLICATION_CAPABILITIES).length === WINDOWS_OPENBAO_PUBLICATION_CAPABILITIES.length;
+const WINDOWS_MATERIAL_IIS_QUALIFIED = isWindows() &&
+  filterQualifiedCapabilities(["windows-material-iis-v1"]).length === 1;
 
 const AGENT_CANDIDATE_CAPABILITIES = Object.freeze(
   isWindows()
@@ -481,11 +491,14 @@ const AGENT_CANDIDATE_CAPABILITIES = Object.freeze(
  */
 const AGENT_DECLARED_CAPABILITIES = filterRuntimeQualifiedCapabilities(
   [...AGENT_CANDIDATE_CAPABILITIES, ...(process.platform === "linux" ||
-    process.platform === "win32" && filterQualifiedCapabilities(["windows-material-iis-v1"]).length === 1 ? [
+    WINDOWS_MATERIAL_IIS_QUALIFIED ? [
     "material-store-vault-kv2-v1", "material-store-openbao-kv2-v1", "material-store-azure-key-vault-v1",
     ...(process.platform === "linux" ? ["certificate-publication-v1", "deploy-from-store-v1"] : ["deploy-from-store-v1", "windows-material-iis-v1"]),
     "maintenance-calendar-v1",
     ...(process.platform === "linux" ? ["material-consumer-staging-v1", "material-cleanup-vault-kv2-v1", "material-cleanup-openbao-kv2-v1"] : []),
+  ] : []), ...(WINDOWS_OPENBAO_PUBLICATION_QUALIFIED ? [
+    ...WINDOWS_OPENBAO_PUBLICATION_CAPABILITIES.filter((capability) =>
+      !WINDOWS_MATERIAL_IIS_QUALIFIED || capability !== "material-store-openbao-kv2-v1"),
   ] : [])],
 );
 
@@ -2718,11 +2731,14 @@ async function executeJob({
     // not qualified material distribution.
     const requiredMaterialCapabilities = [];
     const { providerOf, providerCapability } = require("../vendor/contracts/material-provider.cjs");
-    const materialProviderCapability = providerCapability(providerOf(job.publication || job.materialDeployment || job.materialCleanup));
+    const materialProvider = providerOf(job.publication || job.materialDeployment || job.materialCleanup);
+    const materialProviderCapability = providerCapability(materialProvider);
+    const windowsPublication = isWindows() && Boolean(job.publication);
     if (job.publication) {
       requiredMaterialCapabilities.push(
         materialProviderCapability,
         "certificate-publication-v1",
+        ...(windowsPublication ? [WINDOWS_OPENBAO_PUBLICATION_CAPABILITY] : []),
       );
     }
     if (action === "deploy-from-store") {
@@ -2746,7 +2762,15 @@ async function executeJob({
       };
     }
     if (jobMode !== "dry_run" && (typeof claimId !== "string" || claimId.length === 0)) return {status:"blocked",errorMessage:"material_claim_required"};
-    if (process.platform !== "linux" && !(process.platform === "win32" && action === "deploy-from-store")) return { status: "blocked", errorMessage: "material_platform_unqualified" };
+    if (process.platform !== "linux" && !windowsPublication && !(isWindows() && action === "deploy-from-store")) return { status: "blocked", errorMessage: "material_platform_unqualified" };
+    // Windows publication uses exportable PEM from the ACME domain lane.
+    // Require a controller certificate UUID before building an NTFS key path.
+    if (windowsPublication && (materialProvider !== "openbao-kv2" || action !== "renew" ||
+        job.target?.type !== "domain" || job.keyMode !== "vault-managed" ||
+        resolveJobIssuerKind(job).kind !== "acme" || job.acmeKind !== "acme.sh" ||
+        typeof job.certificateId !== "string" || !MATERIAL_UUID.test(job.certificateId))) {
+      return { status: "blocked", errorMessage: "material_windows_policy_denied" };
+    }
     if (jobMode !== "dry_run" && execution.dryRun === true) return { status: "blocked", errorMessage: "material_local_dry_run_required" };
     const stateDir = resolveAgentStateDir(executionContext);
     const checkLease = async () => {
@@ -2777,15 +2801,14 @@ async function executeJob({
         },
       });
       if (action !== "renew") return { status: "blocked", errorMessage: "material_publication_action_invalid" };
-      const session = publicationSession({ job, stores: executionContext.materialStores, stateDir, keysDir: execution.keysDir });
-      return await withMaterialLock(path.join(stateDir, "material-locks"), `issuer:${job.workspaceId}:${job.publication.groupId}`, async () => {
+      return await withPublicationSession({ job, stores: executionContext.materialStores, stateDir, keysDir: execution.keysDir }, async (session) => {
         const recovered = await session.recover(checkLease);
         if (recovered) return recovered;
         if (executionContext.materialRecoveryOnly) { const error = new Error("material_issuance_uncertain"); error.code = "material_issuance_uncertain"; throw error; }
         await checkLease();
         session.start();
         return executeRenewJob({ job, jobId, policyEngine, client: claimBoundClient,
-          executionContext, log, leaseOpts, onBeforeMutation: markMutation, publication: session });
+          executionContext, log, leaseOpts, signal, onBeforeMutation: markMutation, publication: session });
       });
     } catch (error) {
       // These failures are raised by local configuration admission, before
@@ -3436,6 +3459,7 @@ async function executeRenewJob({
   let keyExisted = fs.existsSync(keyPath) && !custodyChoice.quarantined;
   let keyRotated = forceRotation || !keyExisted;
   let stagedKeyPath = keyPath;
+  let generatedRotationPath = null;
   if (custodyChoice.quarantined && custodyChoice.path) {
     stagedKeyPath = custodyChoice.path;
     keyRotated = true;
@@ -3449,6 +3473,7 @@ async function executeRenewJob({
     }
     const generated = generateKeyPairToFile(generateOpts);
     stagedKeyPath = generated.stagedKeyPath;
+    if (stagedKeyPath !== keyPath) generatedRotationPath = stagedKeyPath;
   }
 
   // Step 2: CSR, always signed with the key that will be deployed (staged on
@@ -3480,7 +3505,8 @@ async function executeRenewJob({
     }
     // Steps 4-6 are shared with the deploy action (possibly multi-target).
     certificatePem = issuance.certificatePem;
-    if (publication) publication.stage(certificatePem, readProtectedFile(stagedKeyPath), computeCertificateFingerprint(certificatePem), keyRotated);
+    if (publication) publication.stage(certificatePem, readProtectedFile(stagedKeyPath),
+      computeCertificateFingerprint(certificatePem), keyRotated, generatedRotationPath);
   } catch (err) {
     // Every *returned* failure above discards the staged key explicitly, but a
     // thrown one would skip it. An exception here (issuer crash, unreadable
@@ -3499,7 +3525,7 @@ async function executeRenewJob({
       if (gate?.ok === false) { const error = new Error("material_lease_unavailable"); error.code = "material_lease_unavailable"; throw error; }
     };
     const published = await publication.recover(checkLease);
-    if (stagedKeyPath !== keyPath) fs.rmSync(stagedKeyPath,{force:true});
+    if (custodyChoice.quarantined && stagedKeyPath !== keyPath) fs.rmSync(stagedKeyPath, { force: true });
     return published;
   }
 
