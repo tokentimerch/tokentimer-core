@@ -373,6 +373,69 @@ foreach ($file in (Get-ChildItem -Recurse -File -Force | Where-Object { $_.Exten
 if ($expected.Count) { throw "Missing signed files: $($expected.Keys -join ', ')" }
 'All Windows files match the release receipt.'`;
 
+export function buildWindowsPackageLinks() {
+  const base = `${AGENT_RELEASE_BASE}/v${AGENT_PACKAGE_VERSION}`;
+  const archive = `tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz`;
+  return [
+    { label: 'Agent archive', url: `${base}/${archive}` },
+    { label: 'SHA-256 checksum', url: `${base}/${archive}.sha256` },
+    {
+      label: 'Windows signature receipt',
+      url: `${base}/windows-authenticode.json`,
+    },
+  ];
+}
+
+/** Separate Windows steps, run in order in the same elevated PowerShell. */
+export function buildWindowsPackageSteps() {
+  const download = [
+    '& {',
+    "$ErrorActionPreference = 'Stop'",
+    '$global:TtArchiveVerified = $false; $global:TtSignatureVerified = $false; $global:TtDryRunPassed = $false',
+    `$Version = '${AGENT_PACKAGE_VERSION}'`,
+    `$Base = "${AGENT_RELEASE_BASE}/v$Version"`,
+    '$Archive = "tokentimer-agent-$Version.tgz"',
+    'Invoke-WebRequest "$Base/$Archive" -OutFile $Archive',
+    'Invoke-WebRequest "$Base/$Archive.sha256" -OutFile "$Archive.sha256"',
+    'Invoke-WebRequest "$Base/windows-authenticode.json" -OutFile windows-authenticode.json',
+    '}',
+  ].join('\n');
+  const verifyAndExtract = [
+    '& {',
+    "$ErrorActionPreference = 'Stop'",
+    '$global:TtArchiveVerified = $false; $global:TtSignatureVerified = $false; $global:TtDryRunPassed = $false',
+    `$Version = '${AGENT_PACKAGE_VERSION}'`,
+    '$Archive = "tokentimer-agent-$Version.tgz"',
+    String.raw`$Expected = ((Get-Content "$Archive.sha256" -Raw).Trim() -split '\s+')[0]`,
+    '$Actual = (Get-FileHash $Archive -Algorithm SHA256).Hash',
+    "if ($Expected -notmatch '^[a-fA-F0-9]{64}$' -or $Actual -ine $Expected) { throw 'Agent archive checksum mismatch' }",
+    '$receipt = Get-Content -LiteralPath windows-authenticode.json -Raw | ConvertFrom-Json',
+    "if ($receipt.status -ne 'passed' -or $receipt.archiveSha256 -ine $Actual -or $receipt.version -ne $Version) { throw 'Signature receipt does not match this archive' }",
+    '$ReceiptPath = (Resolve-Path -LiteralPath windows-authenticode.json).Path',
+    '$ReceiptHash = (Get-FileHash -LiteralPath $ReceiptPath -Algorithm SHA256).Hash',
+    "if (Test-Path package) { throw 'Use an empty folder; package already exists' }",
+    'tar -xzf $Archive',
+    "if ($LASTEXITCODE -ne 0) { throw 'Archive extraction failed; stop and inspect the folder' }",
+    'Set-Location package',
+    '$global:TtVerifiedPackage = (Get-Location).Path',
+    '$global:TtVerifiedReceipt = $ReceiptPath; $global:TtVerifiedReceiptHash = $ReceiptHash',
+    '$global:TtArchiveVerified = $true',
+    '}',
+  ].join('\n');
+  const authenticode = [
+    '& {',
+    "$ErrorActionPreference = 'Stop'",
+    '$global:TtSignatureVerified = $false; $global:TtDryRunPassed = $false',
+    "if (-not $TtArchiveVerified -or $TtVerifiedPackage -cne (Get-Location).Path) { throw 'Return to the exact package extracted by the archive check' }",
+    '$ReceiptPath = (Resolve-Path -LiteralPath ..\\windows-authenticode.json).Path',
+    "if ($ReceiptPath -ine $TtVerifiedReceipt -or (Get-FileHash -LiteralPath $ReceiptPath -Algorithm SHA256).Hash -ine $TtVerifiedReceiptHash) { throw 'The signature receipt changed; stop and repeat verification' }",
+    WINDOWS_AUTHENTICODE_CHECK,
+    '$global:TtSignatureVerified = $true',
+    '}',
+  ].join('\n');
+  return { download, verifyAndExtract, authenticode };
+}
+
 /**
  * Download, checksum, receipt check and extract the generic agent archive. The
  * Windows command is the generic signed archive only: the bundled package and
@@ -381,24 +444,7 @@ if ($expected.Count) { throw "Missing signed files: $($expected.Keys -join ', ')
  */
 export function buildPackageCommand(os) {
   if (os === 'windows') {
-    return [
-      `$Version = '${AGENT_PACKAGE_VERSION}'`,
-      `$Base = "${AGENT_RELEASE_BASE}/v$Version"`,
-      '$Archive = "tokentimer-agent-$Version.tgz"',
-      'Invoke-WebRequest "$Base/$Archive" -OutFile $Archive',
-      'Invoke-WebRequest "$Base/$Archive.sha256" -OutFile "$Archive.sha256"',
-      'Invoke-WebRequest "$Base/windows-authenticode.json" -OutFile windows-authenticode.json',
-      String.raw`$Expected = ((Get-Content "$Archive.sha256" -Raw).Trim() -split '\s+')[0]`,
-      '$Actual = (Get-FileHash $Archive -Algorithm SHA256).Hash',
-      "if ($Expected -notmatch '^[a-fA-F0-9]{64}$' -or $Actual -ine $Expected) { throw 'Agent archive checksum mismatch' }",
-      '$receipt = Get-Content -LiteralPath windows-authenticode.json -Raw | ConvertFrom-Json',
-      "if ($receipt.status -ne 'passed' -or $receipt.archiveSha256 -ine $Actual -or $receipt.version -ne $Version) { throw 'Signature receipt does not match this archive' }",
-      "if (Test-Path package) { throw 'Use an empty folder; package already exists' }",
-      'tar -xzf $Archive',
-      'Set-Location package',
-      '# Verify every Windows program and script against the receipt before use.',
-      WINDOWS_AUTHENTICODE_CHECK,
-    ].join('\n');
+    return Object.values(buildWindowsPackageSteps()).join('\n');
   }
   return [
     `VERSION="${AGENT_PACKAGE_VERSION}"`,

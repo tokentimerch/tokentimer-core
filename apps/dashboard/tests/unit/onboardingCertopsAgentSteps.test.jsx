@@ -150,14 +150,68 @@ describe('agent step', () => {
     ).toBe('https://docs.example/certops.agentPackage');
   });
 
-  it('gives Windows the same steps with its own folder and shell', () => {
+  it('presents the Windows checks, dry run and installation separately', () => {
     mount(AgentStep, makeCtx('certops_observe', windows, noAgents));
     const steps = screen.getByTestId('install-steps').textContent;
-    expect(steps).toMatch(/1\. On the server, download the (generic )?agent/);
-    expect(steps).toMatch(/2\. Extract it and open an elevated PowerShell/);
+    expect(steps).toMatch(/1\. Use an empty folder/);
+    expect(steps).toMatch(
+      /2\. Verify the archive and receipt before extraction/
+    );
+    expect(steps).toMatch(/3\. Check every Windows program and script/);
+    expect(steps).toMatch(/4\. Run the installer dry run/);
+    expect(steps).toMatch(/5\. Create a one-time bootstrap token/);
+    expect(steps).toMatch(/6\. Run the installation/);
     expect(steps).toMatch(/scripts\\install-agent\.ps1/);
-    expect(steps).toMatch(/4\. Run the install command/);
     expect(steps).not.toMatch(/--write-path/);
+    const links = within(
+      screen.getByTestId('windows-release-links')
+    ).getAllByRole('link');
+    expect(links).toHaveLength(3);
+    expect(links.map(link => link.getAttribute('href'))).toEqual([
+      `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz`,
+      `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz.sha256`,
+      `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/windows-authenticode.json`,
+    ]);
+    const alternative = screen
+      .getByText('Download with PowerShell instead')
+      .closest('details');
+    expect(alternative).not.toHaveAttribute('open');
+    expect(
+      within(alternative).getByRole('group', {
+        name: /Download the three release files/,
+        hidden: true,
+      })
+    ).toBeInTheDocument();
+    for (const [summary, label] of [
+      ['Show archive verification command', 'Verify the archive and extract'],
+      ['Show signature verification command', 'Verify Windows signatures'],
+    ]) {
+      const control = screen.getByText(summary);
+      const section = control.closest('details');
+      expect(section).not.toHaveAttribute('open');
+      fireEvent.click(control);
+      expect(section).toHaveAttribute('open');
+      expect(
+        within(section).getByRole('group', { name: new RegExp(label) })
+      ).toBeVisible();
+      expect(
+        within(section).getByRole('button', { name: `Copy ${label}` })
+      ).toBeVisible();
+    }
+    expect(
+      screen.getByRole('group', { name: /Dry-run command/ })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('group', { name: /Dry-run command/ })
+    ).toHaveTextContent('--dry-run');
+    expect(
+      screen.getByRole('group', { name: /Dry-run command/ })
+    ).toHaveTextContent('$TtSignatureVerified');
+    expect(
+      screen.getByRole('group', {
+        name: /Install command \(run as administrator\)/,
+      })
+    ).toHaveTextContent('$TtDryRunPassed');
   });
 
   it('says the token lasts 24 hours and what to do when it is lost', () => {
@@ -435,15 +489,19 @@ describe('bootstrap token slot inside step 3', () => {
     ['Linux', linux],
     ['Windows', windows],
   ])(
-    'puts the only token button inside step 3 with a marked placeholder (%s)',
-    (_name, certops) => {
+    'puts the only token button in the token step with a marked placeholder (%s)',
+    (name, certops) => {
       mount(AgentStep, makeCtx('certops_observe', certops, noAgents));
       const buttons = screen.getAllByRole('button', {
         name: /bootstrap token|one-time token/i,
       });
       expect(buttons).toHaveLength(1);
       const step = stepThree();
-      expect(step.textContent).toMatch(/3\. Create a one-time bootstrap token/);
+      expect(step.textContent).toMatch(
+        new RegExp(
+          `${name === 'Windows' ? 5 : 3}\\. Create a one-time bootstrap token`
+        )
+      );
       expect(step.contains(buttons[0])).toBe(true);
       expect(within(step).getByTestId('slot-placeholder').textContent).toBe(
         '<bootstrap token>'
@@ -457,6 +515,25 @@ describe('bootstrap token slot inside step 3', () => {
       expect(document.body.textContent).not.toMatch(/bottom of this card/);
     }
   );
+
+  it('keeps the Windows token out of install and dry-run commands', async () => {
+    createToken
+      .mockReset()
+      .mockResolvedValue({ plaintextToken: 'ttboot_hiddenvalue' });
+    mount(AgentStep, makeCtx('certops_observe', windows, noAgents));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Create bootstrap token' })
+    );
+    await screen.findByText('ttboot_hiddenvalue');
+    for (const label of [
+      /Dry-run command/,
+      /Install command \(run as administrator\)/,
+    ]) {
+      expect(
+        screen.getByRole('group', { name: label }).textContent
+      ).not.toContain('ttboot_hiddenvalue');
+    }
+  });
 
   it('replaces the placeholder with the token once and keeps the earlier steps', async () => {
     createToken
