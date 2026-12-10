@@ -23,6 +23,13 @@ function Get-CertOpsStoreRegistrationHours {
   $pin = $pins[$MediaSource]
   if($pin -and $pin.Contains('calibrationMediaReceiptSha256') -and
     $pin.calibrationMediaReceiptSha256 -ceq $MediaReceiptSha256){ return 8 }
+  # The integrated candidate keeps the four-hour lease until its own receipt exists.
+  $candidatePath = Join-Path $PSScriptRoot 'store-admitted-main-candidate.json'
+  if(Test-Path -LiteralPath $candidatePath){
+    $candidate = Get-Content -LiteralPath $candidatePath -Raw | ConvertFrom-Json -AsHashtable
+    if($candidate.candidateCommit -ceq $MediaSource -and $candidate.Contains('calibrationMediaReceiptSha256') -and
+      $candidate.calibrationMediaReceiptSha256 -ceq $MediaReceiptSha256){ return 8 }
+  }
   return 4
 }
 
@@ -124,18 +131,24 @@ function Assert-CertOpsStoreRegistrationScope {
   if(-not $Pending){Assert-CertOpsStoreRegistrationTime -Registration $Registration -Now ([DateTimeOffset]::UtcNow)}
 }
 
-function Read-CertOpsStoreMemberVmId {
-  param([System.Collections.IDictionary]$Registration)
-  $expectedId = "/subscriptions/$env:AZURE_SUBSCRIPTION_ID/resourceGroups/$($Registration.resourceGroup)/providers/Microsoft.Compute/virtualMachines/windows-agent"
-  $raw = az vm show --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $Registration.resourceGroup --name windows-agent --only-show-errors --query '{id:id,vmId:vmId,provisioningState:provisioningState,tags:tags}' -o json
+function Read-CertOpsOwnedLabVmId {
+  param([ValidateSet('domain-ca','windows-agent','control-plane')][string]$Machine,
+    [string]$ResourceGroup,[string]$CandidateSha,[string]$ExpiresAt)
+  $expectedId = "/subscriptions/$env:AZURE_SUBSCRIPTION_ID/resourceGroups/$ResourceGroup/providers/Microsoft.Compute/virtualMachines/$Machine"
+  $raw = az vm show --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $ResourceGroup --name $Machine --only-show-errors --query '{id:id,vmId:vmId,provisioningState:provisioningState,tags:tags}' -o json
   if($LASTEXITCODE){throw 'Could not reidentify the prepared Store member'}
   $vm = $raw | ConvertFrom-Json -DateKind String
   if($vm.id -ine $expectedId -or $vm.vmId -notmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
     $vm.provisioningState -cne 'Succeeded' -or $vm.tags.purpose -cne 'certops-adcs-qualification' -or
-    $vm.tags.candidateSha -cne $Registration.workflowCommit -or $vm.tags.expiresAt -cne $Registration.expiresAt){
+    $vm.tags.candidateSha -cne $CandidateSha -or $vm.tags.expiresAt -cne $ExpiresAt){
     throw 'Prepared Store member ownership or immutable VM ID could not be proven'
   }
   return $vm.vmId.ToLowerInvariant()
+}
+
+function Read-CertOpsStoreMemberVmId {
+  param([System.Collections.IDictionary]$Registration)
+  Read-CertOpsOwnedLabVmId -Machine windows-agent -ResourceGroup $Registration.resourceGroup -CandidateSha $Registration.workflowCommit -ExpiresAt $Registration.expiresAt
 }
 
 function Read-CertOpsStoreGuestReceipt {

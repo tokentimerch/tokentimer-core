@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { createHash, generateKeyPairSync, sign, X509Certificate } = require("node:crypto");
 const { once } = require("node:events");
-const { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = require("node:fs");
+const { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } = require("node:fs");
 const https = require("node:https");
 const { tmpdir } = require("node:os");
 const { dirname, join } = require("node:path");
@@ -14,6 +14,7 @@ const { createStoreCutCustodyHttpsServer, openStoreCutCustodyHttpsClient } =
 const { createStoreCollectorCheckpointRelay } = require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
 const { readSignedReview } = require("../infra/certops-adcs/store-native-proof-review.cjs");
 const { openStoreCalibrationRetainedFiles } = require("../infra/certops-adcs/store-calibration-retained-files.cjs");
+const { createCngReceiptDiagnostic } = require("../infra/certops-adcs/store-cng-receipt-diagnostic.cjs");
 
 const sources = ["ca", "cng", "etw", "security"];
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -178,6 +179,8 @@ test("rejects a wrong custody TLS leaf and a different CA-valid relay leaf befor
 test("durable calibration custody reopens separate native and terminal bytes after checkpoint failure",
   { skip: process.platform !== "linux" }, async t => {
     const binding = newLease();
+    const member = createCngReceiptDiagnostic("member", binding.observationRunId);
+    const controller = createCngReceiptDiagnostic("controller", binding.observationRunId);
     const owner = new AbortController();
     const directory = mkdtempSync(join(realpathSync.native(tmpdir()), "tt-calibration-evidence-"));
     chmodSync(directory, 0o700);
@@ -186,13 +189,18 @@ test("durable calibration custody reopens separate native and terminal bytes aft
       rmSync(directory, { recursive: true });
     });
     const signReadback = bytes => sign(null, bytes, authority.privateKey);
-    const storage = await openStoreCalibrationRetainedFiles({ directory, binding, storeId: spki(authority), signReadback });
+    const fileTrace = [], serverTrace = [], clientTrace = [];
+    const storage = await openStoreCalibrationRetainedFiles({ directory, binding, storeId: spki(authority), signReadback,
+      diagnostic: controller, trace: entry => fileTrace.push(entry) });
     const hosted = createStoreCutCustodyHttpsServer({ binding, signal: owner.signal, tlsIdentity: certificates.server,
       approvedRelayLeafSha256: leaf(certificates.relay.cert), ...common(), readers, retainedStore: storage.cuts,
-      calibrationStorage: storage, signReadback });
+      calibrationStorage: storage, signReadback, diagnostic: controller, trace: entry => serverTrace.push(entry),
+      retainControllerDiagnostic: (phase, signal) =>
+        storage.retainCngDiagnostic("controller", { ...controller.snapshot(), phase }, signal) });
     const origin = await listen(t, hosted.server);
     const custody = openStoreCutCustodyHttpsClient({ binding, signal: owner.signal, origin, tlsIdentity: certificates.relay,
-      approvedCustodyLeafSha256: leaf(certificates.server.cert), ...common(), calibration: true });
+      approvedCustodyLeafSha256: leaf(certificates.server.cert), ...common(), calibration: true,
+      diagnostic: member, trace: entry => clientTrace.push(entry) });
     t.after(() => { custody.close(); hosted.close(); });
     const options = { signal: owner.signal };
     const native = Buffer.from("exact startup bytes fixture");
@@ -200,6 +208,30 @@ test("durable calibration custody reopens separate native and terminal bytes aft
     const reopened = await custody.native.readBack({ receiptId: retained.receiptId, nonce: hash("fresh challenge"),
       maxBytes: 1024, ...options });
     assert.deepEqual(reopened.bytes, native);
+    const bookmark = wire({ Bookmark: "same starting cursor", RawXML: "", Record: null });
+    const delivery = { bytes: bookmark, contentSha256: hash(bookmark), ...options };
+    const cngReceipt = await custody.audit.cng.writeAndFlush(delivery);
+    const cngRequest = clientTrace.find(entry => entry.event === "sending");
+    assert.equal(cngRequest.contentSha256, delivery.contentSha256);
+    assert.ok(serverTrace.some(entry => entry.event === "decoded" && entry.nonce === cngRequest.nonce &&
+      entry.requestSha256 === cngRequest.requestSha256));
+    assert.deepEqual(fileTrace.filter(entry => entry.receiptId === cngReceipt.receiptId).map(entry => entry.step),
+      ["file-open", "file-write", "file-sync", "directory-open", "directory-sync"]);
+    await assert.rejects(custody.audit.cng.writeAndFlush(delivery), { step: "receipt-flush-no-response" });
+    const failedRequest = clientTrace.findLast(entry => entry.event === "sending");
+    assert.ok(serverTrace.some(entry => entry.event === "failed" && entry.nonce === failedRequest.nonce &&
+      entry.code === "EEXIST"));
+    const securityReceipt = await custody.audit.security.writeAndFlush(delivery);
+    assert.notEqual(cngReceipt.receiptId, securityReceipt.receiptId);
+    for (const [role, receipt] of [["cng", cngReceipt], ["security", securityReceipt]]) {
+      const readRequest = { receiptId: receipt.receiptId, nonce: hash("audit " + role), maxBytes: 1024, ...options };
+      assert.deepEqual((await custody.audit[role].readBack(readRequest)).bytes, bookmark);
+      assert.deepEqual(readFileSync(join(directory, "native-" + receipt.receiptId + ".bin")), bookmark);
+      await assert.rejects(storage.native.readBack(readRequest), /Original durable calibration bytes changed/);
+      const other = role === "cng" ? "security" : "cng";
+      await assert.rejects(storage.audit[other].readBack(readRequest), /Original durable calibration bytes changed/);
+    }
+    await assert.rejects(storage.audit.cng.writeAndFlush(delivery), { code: "EEXIST" });
     await custody.armReaders(readers, options);
     for (const source of sources) {
       const bytes = cut(binding, source);
@@ -217,6 +249,40 @@ test("durable calibration custody reopens separate native and terminal bytes aft
     assert.deepEqual(readFileSync(join(directory, "drainage-" + id + ".bin")), proof);
     assert.deepEqual(await custody.retention.readBack(id, options), { bytes: proof, signature: signReadback(proof) });
     await assert.rejects(custody.retention.readBack(id, options));
+
+    custody.close();
+    const reporterOptions = { binding, signal: owner.signal, origin, ...common(), calibration: true,
+      approvedCustodyLeafSha256: leaf(certificates.server.cert) };
+    const reporter = openStoreCutCustodyHttpsClient({ ...reporterOptions, tlsIdentity: certificates.relay });
+    const foreign = openStoreCutCustodyHttpsClient({ ...reporterOptions, tlsIdentity: certificates.other });
+    const wrongRun = openStoreCutCustodyHttpsClient({ ...reporterOptions, tlsIdentity: certificates.relay,
+      binding: { ...binding, observationRunId: "3".repeat(32) } });
+    t.after(() => { reporter.close(); foreign.close(); wrongRun.close(); });
+    const failure = { ...member.snapshot(), phase: "audit-readers" };
+    const memberFile = join(directory, "cng-diagnostic-member.json");
+    const controllerFile = join(directory, "cng-diagnostic-controller.json");
+    await assert.rejects(foreign.retainCngFailure(failure, owner.signal));
+    await assert.rejects(wrongRun.retainCngFailure(failure, owner.signal));
+    assert.throws(() => statSync(memberFile), { code: "ENOENT" });
+    assert.throws(() => statSync(controllerFile), { code: "ENOENT" });
+    await reporter.retainCngFailure(failure, owner.signal);
+    await assert.rejects(reporter.retainCngFailure({ ...failure, phase: "cleanup" }, owner.signal));
+    const controllerFailure = { ...controller.snapshot(), phase: "audit-readers" };
+    for (const [file, expected] of [[memberFile, failure], [controllerFile, controllerFailure]]) {
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      const kept = readFileSync(file, "utf8");
+      assert.deepEqual(JSON.parse(kept), expected);
+      assert.ok(!kept.includes("RawXML") && !kept.includes(hash(bookmark)));
+    }
+    assert.ok(failure.events.some(event => event.step === "post-failed"));
+    assert.ok(controllerFailure.events.some(event => event.step === "server-failed"));
+    assert.ok(controllerFailure.events.some(event => event.step === "durable"));
+    assert.ok(controllerFailure.events.some(event => event.step === "reopen-signed"));
+    assert.deepEqual(new Set(controllerFailure.events.filter(event => event.step === "request-envelope-validated")
+      .map(event => event.id)), new Set(failure.events.map(event => event.id)));
+    const expired = await openStoreCalibrationRetainedFiles({ directory, binding: { ...binding, expiresUnixMs: Date.now() - 1 },
+      storeId: spki(authority), signReadback });
+    await assert.rejects(expired.retainCngDiagnostic("member", failure, owner.signal), /lease elapsed/);
   });
 
 test("rejects foreign role, evidence, sequence and original process lifetime on the actual socket", async t => {
@@ -283,4 +349,43 @@ test("a never-completed off-host store operation revokes the client by the origi
   assert.equal(kit.originals.size, 0);
   assert.ok(kit.custody.signal.aborted);
   await assert.rejects(kit.custody.writeAndFlush(cut(kit.binding, "cng"), kit.options));
+});
+
+test("native audit write distinguishes local response and receipt failures over the pinned mTLS connection", async t => {
+  const binding = newLease();
+  const owner = new AbortController().signal;
+  const requestBytes = Buffer.from("synthetic native audit delivery");
+  const contentSha256 = hash(requestBytes);
+  const expected = [
+    "no-response", "http-status", "response-format", "response-proof", "write-reply", "window",
+  ];
+  for (const step of expected) {
+    await t.test(step, async t => {
+      const server = https.createServer({ ...certificates.server, requestCert: true, rejectUnauthorized: true, minVersion: "TLSv1.3" },
+        async (request, response) => {
+          const chunks = [];
+          for await (const chunk of request) chunks.push(chunk);
+          assert.equal(request.url, "/v1/store-native/write");
+          const { nonce, body } = JSON.parse(Buffer.concat(chunks));
+          assert.equal(body.auditSource, "cng");
+          assert.equal(body.contentSha256, contentSha256);
+          if (step === "no-response") return response.destroy();
+          if (step === "http-status") return response.writeHead(503).end();
+          if (step === "window") return;
+          const reply = { receiptId: hash("fixture receipt"), contentSha256, storeId: spki(authority), flushCompleted: false };
+          const claim = { schema: "certops-adcs-store-cut-transport-v1", binding, route: request.url, nonce,
+            host: null, requestSha256: hash(wire(body)), responseSha256: hash(wire(reply)) };
+          if (step === "response-proof") claim.nonce = hash("a previous unrelated request");
+          const envelope = step === "response-format" ? wire({ unexpected: true }) : wire({ reply, ...signed(claim) });
+          response.writeHead(200, { "content-type": "application/json", "content-length": envelope.length });
+          response.end(envelope);
+        });
+      const origin = await listen(t, server);
+      const custody = openStoreCutCustodyHttpsClient({ binding, signal: owner, origin, tlsIdentity: certificates.relay,
+        approvedCustodyLeafSha256: leaf(certificates.server.cert), ...common(), calibration: true });
+      t.after(() => custody.close());
+      await assert.rejects(custody.audit.cng.writeAndFlush({ bytes: requestBytes, contentSha256, signal: owner }),
+        error => error.step === "receipt-flush-" + step);
+    });
+  }
 });

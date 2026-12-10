@@ -37,6 +37,8 @@ test("receiver controls are bound to its exact manual protected job", () => {
     job => { job.env.STORE_PREPARE_RUN_ID = "12345"; },
     job => { job.steps[2].run = "az group create"; },
     job => { job.steps[3].with.path = "qualification-results/"; },
+    job => { job.steps[3].if = "always()"; },
+    job => { job.steps[4].if = "always()"; },
   ]) {
     const rejected = structuredClone(value);
     mutation(rejected.jobs.receiver);

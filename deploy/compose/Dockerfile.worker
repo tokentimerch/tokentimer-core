@@ -20,6 +20,8 @@ WORKDIR /app
 
 # Copy workspace config, root package.json, and lockfile
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
+# The lockfile replaces glob 7 with this workspace shim.
+COPY tools/glob-legacy-sync ./tools/glob-legacy-sync
 
 # Copy workspace packages and the worker app
 COPY packages ./packages

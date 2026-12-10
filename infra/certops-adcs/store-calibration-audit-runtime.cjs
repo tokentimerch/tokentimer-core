@@ -8,7 +8,8 @@ const path = require("node:path");
 const { PassThrough } = require("node:stream");
 const { beforeAbort } = require("./store-collector-checkpoint-relay.cjs");
 const { storeOperationDeadline } = require("./store-lease.cjs");
-const { openStoreCngObserverProcess, openStoreSecurityObserverProcess } = require("./store-security-observer-process.cjs");
+const { openStoreCngObserverProcess, openStoreSecurityObserverProcess, StoreAuditRetentionError, StoreAuditStartupError } =
+  require("./store-security-observer-process.cjs");
 const { createStoreCngCutSource, createStoreCngCutReader, createStoreSecurityCutSource, createStoreSecurityCutReader } =
   require("./store-security-cut-reader.cjs");
 
@@ -115,9 +116,11 @@ async function emitSecurityProbe({ nonce }, { signal }) {
 }
 
 async function openStoreCalibrationAuditSource({ source, config, roleRoot, mediaStage, roleSha256, binding, program, probe,
-  store, approvedStoreKeySha256, reviewerPublicKey, readerPublicKey, signCut, signal }) {
+  store, approvedStoreKeySha256, reviewerPublicKey, readerPublicKey, signCut, signal, trace, reportStep = () => {},
+  captureEarlyStartupPeer = false }) {
   const isCng = source === "cng";
   assert.ok(isCng || source === "security");
+  reportStep("role-launch");
   const { protectedBinding, baseline, roleSid } = config;
   const { lifetimeId, securityLogSha256: logIdentitySha256, securityBookmarkSha256: startingBookmarkSha256, nonce: startupNonce } =
     protectedBinding;
@@ -136,9 +139,11 @@ async function openStoreCalibrationAuditSource({ source, config, roleRoot, media
   try {
     const opening = AbortSignal.any([signal, AbortSignal.timeout(21000)]);
     const { original, identity } = await launched.ready(opening);
+    reportStep("reader-ready");
     port = open({ child: original, protectedBinding, startupProfile, binding: { ...scope, calibrationSha256: config.calibrationSha256 },
       roleSid, baseline, certreqImage: program.certreqImage, leaseExpiryUtc: new Date(observerDeadlineUnixMs).toISOString(), leaseSignal: signal,
-      store, approvedStoreKeySha256, emitProbe: emitSecurityProbe, ...(isCng && { emitCngProbe: probe.emitCngProbe }),
+      store, approvedStoreKeySha256, trace, captureEarlyStartupPeer, emitProbe: emitSecurityProbe,
+      ...(isCng && { emitCngProbe: probe.emitCngProbe }),
       async publishCalibration(observed, { signal }) {
         const endingSecurityCursor = { recordId: observed.throughRecordId, bookmarkSha256: observed.endingProbe.bookmarkSha256 };
         assert.equal(observed.originalStrictSubscription, true);
@@ -152,8 +157,11 @@ async function openStoreCalibrationAuditSource({ source, config, roleRoot, media
       },
     });
     await port.arm(protectedBinding, { signal: opening });
+    reportStep("cng-stimulus");
     await probe.emitStartup({ signal: opening });
+    reportStep("marker-stimulus");
     await emitSecurityProbe({ nonce: startupNonce }, { signal: opening });
+    reportStep("startup-evidence");
     const catchup = AbortSignal.any([signal, AbortSignal.timeout(AUDIT_STARTUP_CATCHUP_MS)]);
     const measured = await port.closeAndPublishWindow(protectedBinding, { signal: catchup });
     const options = { binding, lifetimeId, nativeBinding: { ...scope, calibrationSha256: config.calibrationSha256 },
@@ -165,7 +173,8 @@ async function openStoreCalibrationAuditSource({ source, config, roleRoot, media
       assert.ok(Object.hasOwn(originalSource.handlers, route));
       return originalSource.handlers[route](body, request);
     } });
-    return Object.freeze({ reader, identity,
+    return Object.freeze({ reader, identity, bindFailureDiagnostic: port.bindFailureDiagnostic,
+      ...(isCng && { armNamedCngCreation: port.reader.armNamedCngCreation }),
       async interrupt() {
         assert.equal(interrupted, false);
         interrupted = true;
@@ -181,8 +190,16 @@ async function openStoreCalibrationAuditSource({ source, config, roleRoot, media
       },
     });
   } catch (error) {
+    if (error instanceof StoreAuditRetentionError) reportStep(error.startupStep);
+    else if (error instanceof StoreAuditStartupError) reportStep(error.step);
     try { await launched.release(); }
     catch (releaseError) { throw new AggregateError([error, releaseError], "Original audit source setup and release failed"); }
+    if (error instanceof StoreAuditStartupError && port) {
+      // Keep abort immediate. The broker has drained both pipes before the
+      // diagnostic distinguishes a complete closed code from a generic fault.
+      const diagnostic = await port.startupPeerDiagnostic();
+      if (diagnostic) reportStep(diagnostic);
+    }
     throw error;
   }
 }

@@ -11,9 +11,11 @@ const {
   DEFAULT_MANIFEST_MODULE_PATH,
   loadQualifiedCapabilitiesManifest,
   filterQualifiedCapabilities,
+  filterRuntimeQualifiedCapabilities,
   _setManifestModulePathForTests,
   _resetQualifiedCapabilitiesCacheForTests,
 } = require("./index.js");
+const storePlatform = require("./store-platform.js");
 
 describe("qualified-capabilities manifest gate (ADR-0012 decision 14)", () => {
   it("names exactly the real-host-evidence-gated capability strings", () => {
@@ -64,9 +66,10 @@ describe("qualified-capabilities manifest gate (ADR-0012 decision 14)", () => {
     assert.deepEqual([...manifest.qualified].sort(), [...require("./qualified-capabilities.json").qualified].sort());
     assert.equal(manifest.qualified.includes("material-store-azure-key-vault-v1"),true);
     assert.equal(manifest.qualified.includes("windows-material-iis-v1"),false);
-    assert.equal(manifest.qualified.includes("windows-store-only-adcs-v1"), false);
-    assert.equal(manifest.qualified.includes("windows-store-only-acme-v1"), false);
-    assert.equal(manifest.qualified.includes("adcs-store-proof-only-v1"), false);
+    assert.equal(manifest.qualified.includes("windows-store-only-adcs-v1"), true);
+    assert.equal(manifest.qualified.includes("windows-store-only-acme-v1"), true);
+    assert.equal(manifest.qualified.includes("adcs-store-proof-only-v1"), true);
+    assert.equal(manifest.qualified.includes("windows-store-iis-consumers-v1"), true);
     assert.equal(manifest.qualified.includes("material-cleanup-vault-kv2-v1"),false);
     assert.equal(manifest.qualified.includes("material-cleanup-openbao-kv2-v1"),false);
     assert.equal(manifest.qualified.includes("material-consumer-staging-v1"),false);
@@ -116,6 +119,61 @@ describe("qualified-capabilities manifest gate (ADR-0012 decision 14)", () => {
     // qualified-capabilities.json).
     assert.match(DEFAULT_MANIFEST_MODULE_PATH, /qualified-capabilities\.generated\.js$/);
     assert.ok(fs.existsSync(DEFAULT_MANIFEST_MODULE_PATH));
+  });
+});
+
+describe("Windows Store runtime qualification", () => {
+  const storeCapabilities = [
+    "windows-store-only-adcs-v1",
+    "windows-store-only-acme-v1",
+    "windows-store-iis-consumers-v1",
+    "adcs-store-proof-only-v1",
+  ];
+
+  it("probes native AMD64 before advertising the shipped Store capabilities", (t) => {
+    const probe = t.mock.method(storePlatform, "isNativeWindowsAmd64", () => false);
+    const candidates = ["adcs-enroll-v1", ...storeCapabilities];
+    assert.deepEqual(filterRuntimeQualifiedCapabilities(candidates), ["adcs-enroll-v1"]);
+    assert.equal(probe.mock.callCount(), 1);
+    probe.mock.mockImplementation(() => true);
+    assert.deepEqual(filterRuntimeQualifiedCapabilities(candidates), candidates);
+  });
+
+  it("requires native AMD64 evidence for all four build-qualified Store capabilities", (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "store-runtime-qualification-"));
+    const manifest = path.join(dir, "qualified.cjs");
+    const qualified = ["adcs-enroll-v1", ...storeCapabilities];
+    fs.writeFileSync(manifest, "module.exports = " + JSON.stringify({ qualified }));
+    _setManifestModulePathForTests(manifest);
+    t.after(() => {
+      _resetQualifiedCapabilitiesCacheForTests();
+      fs.unlinkSync(manifest);
+      fs.rmdirSync(dir);
+    });
+    let hasNativeAmd64Proof = false;
+    t.mock.method(storePlatform, "isNativeWindowsAmd64", () => hasNativeAmd64Proof);
+    t.mock.method(require("../platform"), "isWindows", () => true);
+    const entrypoint = require.resolve("../index.js");
+    t.after(() => { delete require.cache[entrypoint]; });
+
+    assert.deepEqual(filterRuntimeQualifiedCapabilities(qualified), ["adcs-enroll-v1"]);
+    const unqualifiedAgent = require(entrypoint);
+    assert.deepEqual(unqualifiedAgent.resolveDeclaredCapabilities(false)
+      .filter((capability) => storeCapabilities.includes(capability)), []);
+    assert.equal(unqualifiedAgent.resolveClaimSupportedActions({ enabled: true }).includes("adcs-installation-proof"), false);
+    assert.equal(unqualifiedAgent.isStoreOnlyQualified({ issuerKind: "acme" }), false);
+    assert.equal(unqualifiedAgent.isStoreOnlyQualified({ issuerKind: "adcs" }), false);
+
+    hasNativeAmd64Proof = true;
+    delete require.cache[entrypoint];
+    assert.deepEqual(filterRuntimeQualifiedCapabilities(qualified), qualified);
+    const eligibleAgent = require(entrypoint);
+    assert.deepEqual(eligibleAgent.resolveDeclaredCapabilities(false)
+      .filter((capability) => storeCapabilities.includes(capability)), storeCapabilities);
+    assert.equal(eligibleAgent.resolveClaimSupportedActions({ enabled: true }).includes("adcs-installation-proof"), true);
+    assert.equal(eligibleAgent.resolveClaimSupportedActions({ enabled: false }).includes("adcs-installation-proof"), false);
+    assert.equal(eligibleAgent.isStoreOnlyQualified({ issuerKind: "acme" }), true);
+    assert.equal(eligibleAgent.isStoreOnlyQualified({ issuerKind: "adcs" }), true);
   });
 });
 

@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'store-noiis-prepare-guard.ps1')
 . (Join-Path $PSScriptRoot 'arm-operation.ps1')
 . (Join-Path $PSScriptRoot 'managed-campaign.ps1')
+. (Join-Path $PSScriptRoot 'store-calibration-receipt-refs.ps1')
 
 $stage = 'receiver-verification'
 $receipt = [ordered]@{scope='store-calibration-continuation-v1';qualificationPassed=$false;cleanupVerified=$false}
@@ -136,10 +137,53 @@ try {
       }
       $receipt.nativeFailurePhase = $phase
     }
+    if ($guestResult.ContainsKey('nativeAuditFailureStep')) {
+      $step = $guestResult.nativeAuditFailureStep
+      if ($receipt['nativeFailurePhase'] -cne 'audit-readers' -or $step -isnot [string] -or
+          $step -cnotmatch '\A(?:cng|security):(?:role-key|probe-ready|role-launch|reader-ready|cng-stimulus|marker-stimulus|startup-evidence|receipt-flush|receipt-readback|receipt-flush-no-response|receipt-flush-http-status|receipt-flush-response-format|receipt-flush-response-proof|receipt-flush-write-reply|receipt-flush-window|startup-child-error|startup-child-exit|startup-child-stderr|startup-child-stderr-before-delivery|startup-child-stderr-delivery-pending|startup-child-stderr-ack-written|startup-peer-broker|startup-peer-reader|startup-peer-input-unavailable|startup-peer-input-wire|startup-peer-event-signal|startup-peer-evt-next|startup-peer-evt-next-stale|startup-peer-evt-next-invalid-position|startup-peer-evt-next-access-denied|startup-peer-evt-next-invalid-handle|startup-peer-evt-next-invalid-parameter|startup-peer-evt-next-incomplete-result|startup-peer-event-render|startup-peer-event-validation|startup-peer-audit-transition|startup-peer-cursor|startup-peer-output-wire|startup-peer-deadline|startup-child-close|startup-framing|startup-catchup-timeout|startup-ending-ack|startup-create|startup-open|startup-publication|startup-cursor)\z') {
+        throw 'Invalid bounded member audit failure step'
+      }
+      $receipt.nativeAuditFailureStep = $step
+    }
+    if ($guestResult.ContainsKey('nativeEtwFailureStep')) {
+      $step = $guestResult.nativeEtwFailureStep
+      if ($receipt['nativeFailurePhase'] -cne 'etw' -or $step -isnot [string] -or
+          $step -cnotmatch '\A(?:role-config|file-guard|actor-spawn|actor-config|actor-ready|actor-pipes|bind-loss|bind-loss-wire|bind-loss-identity|bind-loss-pid|bind-loss-filetime|bind-loss-image|bind-loss-sid|bind-loss-broker|bind-loss-ancestry|bind-loss-trace|bind-loss-actor|bind-loss-timeout|bind-loss-ack|bind-loss-reader-ended|bind-loss-reader-deadline|bind-loss-reader-owner-ended|bind-loss-reader-broker-error|bind-loss-reader-broker-exit|bind-loss-reader-broker-close|bind-loss-reader-pipe-error|bind-loss-reader-protocol|bind-loss-reader-command-write|bind-loss-reader-ack-write|bind-loss-reader-receipt-flush|bind-loss-reader-receipt-readback|bind-loss-reader-stderr-ack-pending|bind-loss-reader-stderr-ack-written|bind-loss-reader-peer-broker|bind-loss-reader-peer-reader|bind-loss-reader-peer-input-unavailable|bind-loss-reader-peer-input-wire|bind-loss-reader-peer-event-signal|bind-loss-reader-peer-evt-next|bind-loss-reader-peer-evt-next-stale|bind-loss-reader-peer-evt-next-invalid-position|bind-loss-reader-peer-evt-next-access-denied|bind-loss-reader-peer-evt-next-invalid-handle|bind-loss-reader-peer-evt-next-invalid-parameter|bind-loss-reader-peer-evt-next-incomplete-result|bind-loss-reader-peer-event-render|bind-loss-reader-peer-event-validation|bind-loss-reader-peer-audit-transition|bind-loss-reader-peer-cursor|bind-loss-reader-peer-output-wire|bind-loss-reader-peer-deadline|process-trace-ready|process-trace-binding)\z') {
+        throw 'Invalid bounded member ETW failure step'
+      }
+      $receipt.nativeEtwFailureStep = $step
+    }
+    if ($guestResult.ContainsKey('nativeInstallationFailureStep')) {
+      $step = $guestResult.nativeInstallationFailureStep
+      if ($receipt['nativeFailurePhase'] -cne 'installation' -or $step -isnot [string] -or
+          $terminal.state -ceq 'Succeeded' -or $guestResult.stage -cne 'native-runtime' -or
+          $step -cnotmatch '\A(?:guard-held|scm-before|invoke|prepared|publication)\z') {
+        throw 'Unexpected bounded native Store installation failure step'
+      }
+      $receipt.nativeInstallationFailureStep = $step
+    }
+    if ($guestResult.ContainsKey('nativeInstallationRollbackFailureStep')) {
+      $step = $guestResult.nativeInstallationRollbackFailureStep
+      if ($receipt['nativeInstallationFailureStep'] -cnotmatch '\A(?:invoke|prepared|publication)\z' -or
+          $step -isnot [string] -or $step -cnotmatch '\A(?:drain|read-after)\z') {
+        throw 'Unexpected bounded native Store installation rollback failure step'
+      }
+      $receipt.nativeInstallationRollbackFailureStep = $step
+    }
     if ($terminal.state -ceq 'Succeeded' -and $terminal.exitCode -eq 0 -and $guestResult.stage -ceq 'complete' -and
         $receipt.cleanupVerified -and $receipt.commandLineAuditRestored -ceq $true -and
         $guestResult.evidenceSha256 -cmatch '^[a-f0-9]{64}$' -and
         $guestResult.evidenceReceiptId -cmatch '^[a-f0-9]{64}$') {
+      $nativeReceiptRefs = Read-StoreNativeReceiptRefs $guestResult.nativeReceiptRefs $guestResult.evidenceReceiptId $guestResult.evidenceSha256
+      if ($guestResult.ContainsKey('nativeObservationReadback')) {
+        $observed = Read-StoreNativeObservationReadback $guestResult.nativeObservationReadback $nativeReceiptRefs $guestResult.evidenceReceiptId $guestResult.evidenceSha256
+        $verifiedAt = [DateTimeOffset]::FromUnixTimeMilliseconds($observed.drainageVerifiedUnixMs)
+        $receipt.nativeObservationReadback = [ordered]@{
+          etwStartup=$observed.etwStartup
+          drainageVerifiedAt=$verifiedAt.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+        }
+      }
+      $receipt.nativeReceiptRefs = $nativeReceiptRefs
       $receipt.evidenceSha256 = $guestResult.evidenceSha256
       $receipt.evidenceReceiptId = $guestResult.evidenceReceiptId
       $receipt.qualificationPassed = $true
@@ -168,8 +212,9 @@ try {
     if ($requireEvidenceReopen -and -not $receipt.controllerEvidenceReopened) { $receipt.qualificationPassed = $false }
   }
   if ($sourceArchive -and (Test-Path -LiteralPath $sourceArchive -PathType Leaf)) { Remove-Item -LiteralPath $sourceArchive -Force }
+  if (-not $receipt.qualificationPassed) { $receipt.Remove('nativeReceiptRefs'); $receipt.Remove('nativeObservationReadback') }
   New-Item -ItemType Directory -Force qualification-results | Out-Null
-  $receipt | ConvertTo-Json -Compress | Set-Content -LiteralPath 'qualification-results/store-calibration-continuation.json'
+  $receipt | ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath 'qualification-results/store-calibration-continuation.json'
   if ($controllerId -and -not $receipt.controllerCleanupVerified) { throw 'Original controller cleanup could not be verified' }
   if ($requireEvidenceReopen -and -not $receipt.controllerEvidenceReopened) { throw 'Retained native proof could not be reopened on the original controller' }
 }

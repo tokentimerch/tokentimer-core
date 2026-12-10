@@ -64,6 +64,7 @@ function fixture(overrides = {}) {
     ...options, checkpointInput, checkpointOutput, signCut: raw => sign(null, raw, reader.privateKey),
   });
   const saved = new Map();
+  let startupOriginal;
   const calls = [];
   const scmProcess = { Pid: 75, CreatedFiletime: (birth - 1000n).toString(), Sid: sid, ImageSha256: sha256("services") };
   const window = {
@@ -78,7 +79,8 @@ function fixture(overrides = {}) {
       publicKey: retention.publicKey,
       readBack({ receiptId, nonce }) {
         calls.push("reopen startup");
-        const bytes = saved.get(receiptId);
+        const original = saved.get(receiptId);
+        const bytes = overrides.changedReadback ? Buffer.concat([original, Buffer.from(" ")]) : original;
         const proof = wire({ receiptId, storeId: pin(retention.publicKey), nonce, contentSha256: sha256(bytes) });
         return { bytes, signature: overrides.wrongReadback ? Buffer.alloc(64) : sign(null, proof, retention.privateKey) };
       },
@@ -96,7 +98,10 @@ function fixture(overrides = {}) {
       const bytes = wire({ ...challenge, event, matchedStarts: 1, lostEvents: 0, lostLogBuffers: 0, lostRealtimeBuffers: 0 });
       const signature = sign(null, bytes, native.privateKey);
       const envelope = wire({ bytes: bytes.toString("base64"), signature: signature.toString("base64") });
-      const retainedReceiptId = sha256(envelope);
+      const contentSha256 = sha256(envelope);
+      const retainedReceiptId = overrides.wrongReceiptId ? sha256("unrelated native receipt") :
+        sha256(wire({ stream: "native", binding, storeId: pin(retention.publicKey), contentSha256 }));
+      startupOriginal = { receiptId: retainedReceiptId, contentSha256 };
       saved.set(retainedReceiptId, envelope);
       return { bytes, signature, retainedReceiptId };
     },
@@ -105,11 +110,14 @@ function fixture(overrides = {}) {
     post: (route, request, context) => source.handlers[route](request, context) };
   const client = createStoreEtwCutReader(clientOptions);
   const context = { signal: new AbortController().signal };
-  return { request, client, clientOptions, calls, nativePackets, context, controller, source, retention, runtime };
+  return { request, client, clientOptions, calls, nativePackets, context, controller, source, retention, runtime,
+    get startupOriginal() { return startupOriginal; } };
 }
 
 test("the ETW cut preserves the original signed bytes and producer pin after the startup witness reopens", async () => {
-  const { request, client, calls, nativePackets, context, clientOptions } = fixture();
+  const run = fixture();
+  const { request, client, calls, nativePackets, context, clientOptions } = run;
+  assert.equal(client.startupReceipt, undefined);
   const { bytes, review } = await client.read(request, context);
   const evidence = JSON.parse(bytes);
   assert.equal(evidence.nativeSpkiSha256, clientOptions.nativeSpkiSha256);
@@ -121,6 +129,18 @@ test("the ETW cut preserves the original signed bytes and producer pin after the
   });
   assert.deepEqual(calls, ["original handles", "native startup", "reopen startup", "original handles"]);
   assert.equal(client.verifyEvidence(bytes, request, context), true);
+  assert.deepEqual(client.startupReceipt, run.startupOriginal);
+});
+
+test("a valid custody signature for an unrelated ID or altered bytes supplies no startup coordinates", async () => {
+  for (const [overrides, message] of [
+    [{ wrongReceiptId: true }, /receipt ID differs/],
+    [{ changedReadback: true }, /did not independently reopen/],
+  ]) {
+    const { client, request, context } = fixture(overrides);
+    await assert.rejects(client.read(request, context), message);
+    assert.equal(client.startupReceipt, undefined);
+  }
 });
 
 test("the actual checkpoint relay retains the ETW evidence on two successive cuts", async () => {

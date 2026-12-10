@@ -6,7 +6,7 @@ const path = require("node:path").win32;
 const { armStoreCollectorCheckpointRelay, beforeAbort, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { armStoreInstalledMediaWitness } = require("./store-installed-media-witness.cjs");
 const { readReviewKey } = require("./store-native-proof-review.cjs");
-const { bindOriginalStoreReadback, prepareOriginalStoreDrainage, verifyOriginalStoreDrainage } =
+const { bindOriginalStoreReadback, prepareOriginalStoreDrainage, readVerifiedOriginalStoreDrainage } =
   require("../../tests/e2e/helpers/certops-adcs-store-process-drainage");
 
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -31,7 +31,7 @@ function requireService(snapshot, expected, runningHost) {
 // operations for this preparation, and supplies the original live trace and
 // separate off-host retention. The product qualification guards are separate.
 async function calibrateInstalledStoreService({ selection, relayOptions, launchCollector, launchWitness,
-  expectedServiceCommand, installedApp, control, processTrace, retention, lossSource }) {
+  expectedServiceCommand, installedApp, control, processTrace, retention, lossSource, collectorRuntime }) {
   const binding = normalizeBinding(relayOptions.binding);
   const { archiveSha256: candidateArchiveSha256, captureId, observationRunId } = binding;
   assert.match(installedApp, /^[A-Za-z]:\\/);
@@ -68,6 +68,7 @@ async function calibrateInstalledStoreService({ selection, relayOptions, launchC
       "The collector and installed media witness must be distinct original processes");
     void relay.firstCheckpoint.then(host => { originalHost = host; }).catch(() => {});
     await beforeAbort(relay.signal, () => Promise.all([media.ready, relay.ready]));
+    await using collectorProcess = collectorRuntime && await collectorRuntime.hold(relay.processId, relay.signal);
     requireService(await beforeAbort(relay.signal, () => control.readService({ ...context, signal: relay.signal })), expected);
     relay.signal.throwIfAborted();
     startupAttempted = true;
@@ -81,6 +82,9 @@ async function calibrateInstalledStoreService({ selection, relayOptions, launchC
       "The SCM host differs from the collector's first verified client");
     requireService(await beforeAbort(relay.signal, () => control.readService({ ...context, signal: relay.signal })),
       expected, originalHost);
+    const runtimeTranscript = collectorProcess && await beforeAbort(relay.signal, () => relay.firstTranscript);
+    await collectorProcess?.confirm();
+    await collectorProcess?.release();
 
     const faultStartedFileTime = await beforeAbort(relay.signal, () => control.readNativeFileTime({ ...context, signal: relay.signal }));
     assert.match(faultStartedFileTime, FILETIME);
@@ -119,11 +123,40 @@ async function calibrateInstalledStoreService({ selection, relayOptions, launchC
     assert.match(receiptId, SHA256);
     const retained = await beforeAbort(lifetime, () => retention.readBack(receiptId, { signal: lifetime }));
     assert.ok(Buffer.isBuffer(retained.bytes) && retained.bytes.equals(raw), "Original drainage bytes were not reopened");
-    verifyOriginalStoreDrainage({ raw: retained.bytes, signature: retained.signature, evidenceSha256, ...proofBinding });
+    const reopened = readVerifiedOriginalStoreDrainage({
+      raw: retained.bytes, signature: retained.signature, evidenceSha256, ...proofBinding,
+    });
+    assert.deepEqual({ pid: reopened.host.pid, createdFileTime: reopened.host.createdFileTime }, originalHost,
+      "Signed drainage identifies another SCM host lifetime");
+    assert.deepEqual({ pid: reopened.worker.pid, createdFileTime: reopened.worker.createdFileTime },
+      { pid: pair.workerPid, createdFileTime: pair.workerCreatedFileTime },
+      "Signed drainage identifies another agent worker lifetime");
+    lifetime.throwIfAborted();
+    const drainageVerifiedAt = Date.now();
+    let nativeReceiptRefs;
+    if (collectorRuntime) {
+      const lossSignal = processTrace.lossSignalReceipt;
+      assert.ok(lossSignal && runtimeTranscript, "Original loss and runtime evidence required");
+      const runtime = await collectorRuntime.retain(runtimeTranscript, lifetime);
+      assert.ok(runtime, "Original collector runtime receipt required");
+      nativeReceiptRefs = Object.freeze({ lossSignal, runtime });
+    }
+    let nativeObservationReadback;
+    const etwReader = relayOptions.readers.etw;
+    if (nativeReceiptRefs && Object.hasOwn(etwReader, "startupReceipt")) {
+      const etwStartup = etwReader.startupReceipt;
+      assert.ok(etwStartup, "Independently reopened original ETW startup is required");
+      const lossDetectedUnixMs = Number(BigInt("0x" + lossFileTime) / 10000n - EPOCH_FILETIME_MS);
+      assert.ok(lossDetectedUnixMs < drainageVerifiedAt && drainageVerifiedAt < binding.expiresUnixMs,
+        "Drainage verification must follow the original loss within its lease");
+      nativeObservationReadback = Object.freeze({ etwStartup, lossDetectedUnixMs,
+        drainageVerifiedUnixMs: drainageVerifiedAt });
+    }
     requireService(await beforeAbort(lifetime, () => control.readService(context)), expected);
     assert.equal(await beforeAbort(lifetime, () => control.verifyIssuanceDisabled({ ...context, phase: "after" })), true);
     await media.release();
-    return Object.freeze({ scope: "store-service-loss-drainage", binding, sourceLost: lossSource, originalHost, receiptId, evidenceSha256 });
+    return Object.freeze({ scope: "store-service-loss-drainage", binding, sourceLost: lossSource, originalHost, receiptId, evidenceSha256,
+      ...(nativeReceiptRefs && { nativeReceiptRefs }), ...(nativeObservationReadback && { nativeObservationReadback }) });
   } catch (failure) {
     relay?.close(failure);
     const cleanup = AbortSignal.timeout(30000);

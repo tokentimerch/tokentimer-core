@@ -5,6 +5,7 @@ const { createHash } = require("node:crypto");
 const { addAbortListener } = require("node:events");
 const { beforeAbort, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { readReviewKey } = require("./store-native-proof-review.cjs");
+const { createProofOnlySourceRecorder } = require("./store-proof-only-source-attestation.cjs");
 
 const HASH = /^[a-f0-9]{64}$/;
 const ID = /^[a-f0-9]{32}$/;
@@ -158,6 +159,7 @@ function openStoreCalibrationCaReader({ child, auditBinding, binding, signal, pu
   const audit = openStoreCaAuditCutProcess({ child, binding: auditBinding, signal });
   const { lifetimeId } = auditBinding;
   const baselineSha256 = sha256(JSON.stringify({ scope: "controlled-store-calibration-ca-v1", binding, auditBinding }));
+  const recorder = createProofOnlySourceRecorder({ source: "ca", signCut, sourceKey: publicKey });
   let pending;
   let sequence = 0;
 
@@ -175,14 +177,16 @@ function openStoreCalibrationCaReader({ child, auditBinding, binding, signal, pu
         const active = AbortSignal.any([audit.signal, attempt]);
         const { bytes } = await audit.read({ nonce: request.challenge, signal: active });
         const observed = JSON.parse(bytes.toString("utf8"));
-        assert.ok(observed.records.every(record => !REQUEST_EVENTS.has(record.eventId)),
-          "Observed a CA request during the no-issuance calibration");
+        const requestEvents = observed.records.filter(record => REQUEST_EVENTS.has(record.eventId)).length;
+        assert.equal(requestEvents, 0, "Observed a CA request during the no-issuance calibration");
         const evidenceSha256 = sha256(bytes);
         const receipt = Buffer.from(JSON.stringify({ schema: "certops-adcs-store-source-cut-v1", ...request,
           evidenceSha256, lostRecords: 0 }));
         const signature = await beforeAbort(active, () => signCut(Buffer.from(receipt), { signal: active }));
         assert.ok(Buffer.isBuffer(signature) && signature.length === 64);
         active.throwIfAborted();
+        recorder.recordCut({ sequence: request.sequence, challenge: request.challenge, evidenceSha256,
+          observedAt: new Date().toISOString() });
         pending = { request, evidenceSha256 };
         return { bytes, review: { receiptBase64: receipt.toString("base64"), signatureBase64: signature.toString("base64") } };
       } catch (error) {
@@ -202,6 +206,11 @@ function openStoreCalibrationCaReader({ child, auditBinding, binding, signal, pu
         audit.close();
         throw error;
       }
+    },
+    attestOperationWindow(request, { signal: attempt } = {}) {
+      const active = attempt ? AbortSignal.any([audit.signal, attempt]) : audit.signal;
+      active.throwIfAborted();
+      return recorder.attestOperationWindow(request, { signal: active });
     },
   });
 }

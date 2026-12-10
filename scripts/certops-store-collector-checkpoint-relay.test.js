@@ -8,6 +8,7 @@ const { Readable, Writable } = require("node:stream");
 const { setTimeout: pause } = require("node:timers/promises");
 const { armStoreCollectorCheckpointRelay, createStoreCollectorCheckpointRelay, runStoreCollectorCheckpointRelay } =
   require("../infra/certops-adcs/store-collector-checkpoint-relay.cjs");
+const { createStoreCollectorRuntime } = require("../infra/certops-adcs/store-calibration-collector-runtime.cjs");
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const json = value => Buffer.from(JSON.stringify(value));
@@ -76,18 +77,29 @@ function fixture({ changeClaim, changeReadback, validate, delay, signWith } = {}
 test("relays two collector challenges only after independently verifying all four exact retained cuts", async () => {
   const { options, binding, reviewer, request, events } = fixture();
   const relay = createStoreCollectorCheckpointRelay(options);
-  const listening = json({ type: "listening", observationRunId: binding.observationRunId, captureId: binding.captureId });
+  const listening = Buffer.concat([json({ type: "listening", observationRunId: binding.observationRunId, captureId: binding.captureId }), Buffer.from(" ")]);
+  const firstRequest = Buffer.concat([json(request("first")), Buffer.from(" ")]);
   const output = Readable.from([listening.subarray(0, 12), Buffer.concat([listening.subarray(12), Buffer.from("\n")]),
-    Buffer.concat([json(request("first")), Buffer.from("\n")]),
+    Buffer.concat([firstRequest, Buffer.from("\n")]),
     Buffer.concat([json(request("second")), Buffer.from("\n")])]);
   const replies = [];
   const input = new Writable({ write(chunk, _, complete) {
     replies.push(JSON.parse(chunk));
     setTimeout(complete, 2);
   } });
-  await runStoreCollectorCheckpointRelay({ input, output, relay });
+  let originalListening, firstExchange;
+  await runStoreCollectorCheckpointRelay({ input, output, relay, onListening(bytes) { originalListening = bytes; },
+    onRelayed(host, exchange) {
+      if (exchange) {
+        assert.equal(firstExchange, undefined);
+        firstExchange = exchange;
+      }
+    },
+  });
   assert.ok(relay.signal.aborted);
   assert.equal(replies.length, 2);
+  assert.deepEqual(originalListening, listening);
+  assert.deepEqual(firstExchange, { request: firstRequest, reply: replies[0] });
   const receipts = replies.map(reply => {
     const raw = Buffer.from(reply.receipt, "base64");
     assert.equal(verify(null, raw, reviewer.publicKey, Buffer.from(reply.signature, "base64")), true);
@@ -101,6 +113,45 @@ test("relays two collector challenges only after independently verifying all fou
   for (let start = 0; start < events.length; start += 5) {
     assert.deepEqual(events.slice(start, start + 4).sort(), roles);
     assert.equal(events[start + 4], "sign");
+  }
+});
+
+test("a pipe transcript alone cannot produce a collector runtime receipt", async () => {
+  const { binding } = fixture();
+  const runtime = createStoreCollectorRuntime({ binding, image: "C:\\Qualification\\store-collector.exe",
+    collectorSha256: binding.collectorSha256, publisherLeafSha256: hash("publisher"),
+    assertProgramsHeld() { assert.fail("No held process"); },
+    store: { writeAndFlush() { assert.fail("No runtime receipt was admissible"); } },
+  });
+  await assert.rejects(runtime.retain({}, new AbortController().signal), /same-handle collector recheck/);
+});
+
+test("only the Store receipt challenge waits for the hold before forwarding the signed reply", async () => {
+  for (const failed of [false, true]) {
+    const { options, request, events } = fixture();
+    const original = request("receipt");
+    const relay = createStoreCollectorCheckpointRelay({ ...options, async beforeStoreReceiptReply({ host, signal }) {
+      assert.deepEqual(host, original.host);
+      signal.throwIfAborted();
+      assert.equal(events.at(-1), "sign");
+      await pause(1, undefined, { signal });
+      events.push("hold");
+      if (failed) throw new Error("Native hold refused");
+    } });
+    const check = async (kind, send) => {
+      const challenge = { ...original, challenge: kind + original.challenge.slice(2) };
+      await relay.respond(challenge, send);
+    };
+    await check("06", () => assert.ok(!events.includes("hold")));
+    await pause(2);
+    if (failed) {
+      await assert.rejects(check("08", () => assert.fail("Reply forwarded without a hold")), /Native hold refused/);
+      assert.equal(relay.signal.aborted, true);
+    } else {
+      await check("08", () => assert.equal(events.at(-1), "hold"));
+      assert.equal(relay.signal.aborted, false);
+      relay.close();
+    }
   }
 });
 

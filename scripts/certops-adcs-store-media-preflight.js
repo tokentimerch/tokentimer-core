@@ -5,6 +5,8 @@ const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const controllerPins = require("../infra/certops-adcs/store-noiis-controller-pins.json");
+const { isAdmittedMainCandidate, admittedMainCandidate } = require("../infra/certops-adcs/store-admitted-main-candidate.cjs");
 
 const REPOSITORY = "tokentimerch/tokentimer-core";
 const RECEIPT_LIMIT = 16384;
@@ -25,6 +27,70 @@ const SOURCES = Object.freeze({
     artifact: "windows-amd64-launcher-sealed-",
   },
 });
+// The original producer selects the standard IIS archive, and the reviewed
+// launcher dispatch selects product-adcs-iis with this package and policy.
+// Pin both signed outputs to those exact workflow bytes and original attempts.
+const IIS_RENEWAL = Object.freeze({
+  workflowCommit: "49e02c1a1ab96aa2a080e9126f79d7b172bfb0ff",
+  sourceCommit: "8c3d67c11d145e80e6bf3de423acc79a2766c088",
+  version: "0.21.0-rc.2",
+  policySha256: "41d2e8dbca9a070cb6682849fe3e1e7c2f3689b671476bcf82370ddda3f94734",
+  package: {
+    workflowSha256: "101e97dbb92f61c92489ce8ea00f74b7b5c4ffd0dfd77e818046c5ac6053bf87",
+    runId: "47304273760", attempt: "1", artifactId: "15826171507",
+    artifactDigest: "sha256:a20dcb6ec7074c9045bd7e867de48a077c192ff536fc0d1ca1332ae39fff1363",
+    sha256: "e5b721449372f6ccde05d28fb1de7a45ef814f1ac875e1dfb59e9367bce221f1",
+    receiptSha256: "06febb5970e65acd9b02f3fa4fb073d7413aa19fa4a4f420bcb371b56ad5cbc0",
+  },
+  launcher: {
+    workflowSha256: "d60987743241b2e5d2f4b0303841f34254172bf395b1f87e5819c1698a8ddc42",
+    runId: "47306060739", attempt: "1", artifactId: "15826748467",
+    artifactDigest: "sha256:b86600ffbe65000d5eb0d9b5e360e4bef980fa70fba714b6dc43453deff5e2d8",
+    sha256: "ca75ba126a205023177b81c197239df95dc73c163bce6fe29ba8456aae72fb86",
+    receiptSha256: "d805e1e5dcf1c4d3eca3091275c058e5a8324585614ef8d206d5541d5d4e7148",
+  },
+});
+
+const IIS_PRODUCT_RENEWAL = Object.freeze({
+  workflowCommit: "db5d14b3b48a6905268ce306741c2b993a217cc6",
+  sourceCommit: "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21",
+  version: "0.21.0-rc.2",
+  policySha256: "cd4bf2b92000ba979753a4a9f1d733bc58a1f4a12f10855a5fec7a8dd26b35ab",
+  issuerSha256: "bc309555fa42c563b8eebfb7117695c6bae89e4ba19c03cb721979a563a60929",
+  leafSha256: "aafb6fac969cb0dd4d6dbe0c3659726a1aade6a0f03b8de55034f82acdb8d0be",
+  package: {
+    workflowSha256: "aced12fd0d6ede40ddc189ae652985441ec22806f74913c0995ed4bd341b9335",
+    runId: "48161460313", attempt: "1", artifactId: "16219160362",
+    artifactDigest: "sha256:74030a21812eed971ce888fafe0f2a9d43583f620f1b574fa7c20e02c8c1b81a",
+    sha256: "9ac7761bac5b03cae029d7a96abb0df84a601d0f7078084b5d85c222c6a9dfc3",
+    receiptSha256: "1cb998597c7e8cf336a6956510a3e2a0e2108d125576c7c75ebafdd549634a8a",
+  },
+  launcher: {
+    workflowCommit: "fe49c37bec70f844f682daef764a1ef50f26e3ce",
+    workflowSha256: "b92c8adc82dfc8f97a9eb3a04aba150d0699524de7d2d4036a780dae564886a9",
+    runId: "48174172797", attempt: "1", artifactId: "16224176306",
+    artifactDigest: "sha256:60fa7603006381882c7371484f10c1cd048cd96c1b0ec30478717a4e28c32283",
+    sha256: "de2bdccc01bcb8d09a0bebd0e7516a992cf469cc3d4fe255638a9e4d0b8762f3",
+    receiptSha256: "273815fef58add60e6ee9e8daf9957f8214300453c9d164054d2d1348ca95f7c",
+  },
+});
+
+function hasIisRenewalCoordinates(type, receipt, renewal) {
+  const pin = renewal[type];
+  return receipt[type + "Run"] === pin.runId && receipt[type + "Attempt"] === pin.attempt &&
+    receipt[type + "ArtifactId"] === pin.artifactId && receipt[type + "ArtifactDigest"] === pin.artifactDigest &&
+    receipt[type + "Sha256"] === pin.sha256 && receipt[type + "ReceiptSha256"] === pin.receiptSha256;
+}
+
+function requireRenewedIisWorkflow(type, workflowBytes, receipt, version, renewal) {
+  assert.ok(version === renewal.version && receipt.sourceCommit === renewal.sourceCommit &&
+    receipt.policySha256 === renewal.policySha256 && receipt.packageWorkflowCommit === renewal.workflowCommit &&
+    (!renewal.issuerSha256 || receipt.issuerSha256 === renewal.issuerSha256 &&
+      receipt.packagePublisherLeafSha256 === renewal.leafSha256 && receipt.launcherPublisherLeafSha256 === renewal.leafSha256) &&
+    hasIisRenewalCoordinates("package", receipt, renewal) && (type === "package" || hasIisRenewalCoordinates(type, receipt, renewal)) &&
+    createHash("sha256").update(workflowBytes).digest("hex") === renewal[type].workflowSha256,
+  "IIS renewal differs from the exact reviewed product-adcs-iis " + type + " run");
+}
 
 function requireVerifiedGitHubCommit(read, sha) {
   const commit = read("commits/" + sha);
@@ -32,7 +98,7 @@ function requireVerifiedGitHubCommit(read, sha) {
     "GitHub did not verify an exact reviewed source or workflow commit");
 }
 
-function requireOfficialMedia(read, type, receipt, workflowCommit, now) {
+function requireOfficialMedia(read, type, receipt, workflowCommit, now, { standardIisVersion, reviewedAcmeRoute }) {
   const source = SOURCES[type];
   const runId = receipt[type + "Run"];
   const attempt = receipt[type + "Attempt"];
@@ -41,10 +107,62 @@ function requireOfficialMedia(read, type, receipt, workflowCommit, now) {
   const workflow = read("contents/" + workflowPath + "?ref=" + workflowCommit);
   assert.ok(workflow?.encoding === "base64" && typeof workflow.content === "string",
     "Exact signing workflow cannot be read");
-  const pinned = Buffer.from(workflow.content, "base64").toString("utf8")
-    .match(/^  PILOT_SOURCE: '([a-f0-9]{40})'$/gm);
-  assert.deepEqual(pinned, ["  PILOT_SOURCE: '" + receipt.sourceCommit + "'"],
-    "Signing workflow did not pin the exact reviewed package source");
+  const workflowBytes = Buffer.from(workflow.content, "base64");
+  const iisRenewal = standardIisVersion === undefined ? undefined : [IIS_RENEWAL, IIS_PRODUCT_RENEWAL].find(renewal =>
+    workflowCommit === renewal.workflowCommit || workflowCommit === renewal.launcher.workflowCommit);
+  const reviewedCalibration = controllerPins[receipt.sourceCommit]?.calibrationSigningWorkflows?.[type];
+  if (reviewedAcmeRoute) {
+    assert.equal(createHash("sha256").update(workflowBytes).digest("hex"), reviewedAcmeRoute[type + "WorkflowSha256"],
+      "ACME Store signing workflow differs from the reviewed route");
+    const workflowText = new TextDecoder("utf-8", { fatal: true }).decode(workflowBytes);
+    assert.match(workflowText, /^          - product-acme-store$/m);
+    assert.deepEqual(workflowText.match(/^  PILOT_VERSION:.*$/gm),
+      ["  PILOT_VERSION: '" + reviewedAcmeRoute.version + "'"]);
+    const acmeSourceMatches = workflowText.match(/^  PILOT_SOURCE:.*$/gm);
+    assert.ok(acmeSourceMatches?.length === 1 && (
+      acmeSourceMatches[0] === "  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || '" +
+        receipt.sourceCommit + "' }}" ||
+      acmeSourceMatches[0] === "  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || " +
+        "inputs.signing_route == 'product-acme-store' && '" + receipt.sourceCommit + "' || 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21' }}"
+    ), "ACME Store signing workflow did not pin the exact reviewed source");
+    assert.deepEqual(workflowText.match(/^  PILOT_QUALIFICATION_PROFILE:.*$/gm),
+      ["  PILOT_QUALIFICATION_PROFILE: ${{ inputs.signing_route == 'product-adcs-proof-only' && 'adcs-proof-only' || " +
+        "inputs.signing_route == 'product-acme-store' && 'acme-store' || 'adcs-iis' }}"]);
+    if (type === "launcher") {
+      assert.deepEqual(workflowText.match(/^  PILOT_LAUNCHER_MODE:.*$/gm), [
+        "  PILOT_LAUNCHER_MODE: ${{ inputs.signing_route == 'calibration' && 'store-calibration-publication' || 'standard' }}",
+      ]);
+    } else {
+      assert.deepEqual(workflowText.match(/^  PILOT_ACME_STORE_CAPABILITIES_SHA256:.*$/gm),
+        ["  PILOT_ACME_STORE_CAPABILITIES_SHA256: '" + reviewedAcmeRoute.qualificationCapabilitiesSha256 + "'"]);
+    }
+  } else if (standardIisVersion === undefined && reviewedCalibration?.commit === workflowCommit) {
+    assert.equal(createHash("sha256").update(workflowBytes).digest("hex"), reviewedCalibration.sha256,
+      "Store calibration signing workflow differs from the reviewed route");
+  } else if (iisRenewal) {
+    requireRenewedIisWorkflow(type, workflowBytes, receipt, standardIisVersion, iisRenewal);
+  } else {
+    const workflowText = workflowBytes.toString("utf8");
+    const literal = workflowText.match(/^  PILOT_SOURCE: '([a-f0-9]{40})'$/gm);
+    const expressed = workflowText.match(/^  PILOT_SOURCE:.*$/gm);
+    const productExpression = "  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && " +
+      "'40a91d891bd0453b1dd2a26971f5a2039cb24940' || '" + receipt.sourceCommit + "' }}";
+    const splitProductExpression = "  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && " +
+      "'40a91d891bd0453b1dd2a26971f5a2039cb24940' || inputs.signing_route == 'product-acme-store' && " +
+      "'ef2efc77e0fa97904f7077c3352820f9dbfb986b' || '" + receipt.sourceCommit + "' }}";
+    const pinnedLiteral = literal?.length === 1 && literal[0] === "  PILOT_SOURCE: '" + receipt.sourceCommit + "'";
+    const pinnedExpression = expressed?.length === 1 &&
+      (expressed[0] === productExpression || expressed[0] === splitProductExpression);
+    assert.ok(pinnedLiteral || pinnedExpression, "Signing workflow did not pin the exact reviewed package source");
+    if (standardIisVersion) {
+      const requireLiteral = (name, value) => assert.deepEqual(
+        workflowText.match(new RegExp("^  " + name + ":.*$", "gm")),
+        ["  " + name + ": '" + value + "'"], "Signing workflow did not pin the required " + name);
+      requireLiteral("PILOT_VERSION", standardIisVersion);
+      requireLiteral("PILOT_QUALIFICATION_PROFILE", "adcs-iis");
+      if (type === "launcher") requireLiteral("PILOT_LAUNCHER_MODE", "standard");
+    }
+  }
 
   const run = read("actions/runs/" + runId + "/attempts/" + attempt);
   assert.ok(String(run?.id) === runId && String(run?.run_attempt) === attempt &&
@@ -128,19 +246,29 @@ function publicCalibrationCustodyBase64(raw, receiptSha256, now = Date.now()) {
 
 function verifyMediaPreflight(raw, {
   receiptSha256, expectedSource, expectedWorkflow: expectedPackageWorkflow,
-  expectedLauncherWorkflow = expectedPackageWorkflow, read, now = Date.now(),
+  expectedLauncherWorkflow = expectedPackageWorkflow, read, now = Date.now(), standardIisVersion, reviewedAcmeRoute,
 }) {
   assert.match(expectedSource, SHA);
   assert.match(expectedPackageWorkflow, SHA);
   assert.match(expectedLauncherWorkflow, SHA);
+  assert.ok(!reviewedAcmeRoute || standardIisVersion === undefined, "Expected one reviewed signed-media profile");
+  if (reviewedAcmeRoute) {
+    assert.match(reviewedAcmeRoute.version, /^0\.21\.0(?:-rc\.[1-9][0-9]{0,3})?$/);
+    for (const field of ["packageWorkflowSha256", "launcherWorkflowSha256", "qualificationCapabilitiesSha256"]) {
+      assert.match(reviewedAcmeRoute[field], SHA256);
+    }
+  }
   const receipt = parseApprovedReceipt(raw, receiptSha256, now);
   const { packageWorkflowCommit, launcherWorkflowCommit } = receipt;
-  assert.equal(receipt.sourceCommit, expectedSource, "Signed media source differs from the reviewed candidate");
+  const signedSource = isAdmittedMainCandidate(expectedSource)
+    ? admittedMainCandidate().identities.productSource : expectedSource;
+  assert.equal(receipt.sourceCommit, signedSource, "Signed media source differs from the reviewed candidate");
   assert.equal(packageWorkflowCommit, expectedPackageWorkflow,
     "Custody package signing workflow differs from the reviewed main commit");
   assert.equal(launcherWorkflowCommit, expectedLauncherWorkflow,
     "Custody launcher signing workflow differs from the reviewed main commit");
   requireVerifiedGitHubCommit(read, expectedSource);
+  if (signedSource !== expectedSource) requireVerifiedGitHubCommit(read, signedSource);
   requireVerifiedGitHubCommit(read, packageWorkflowCommit);
   if (launcherWorkflowCommit !== packageWorkflowCommit) requireVerifiedGitHubCommit(read, launcherWorkflowCommit);
   return {
@@ -149,8 +277,8 @@ function verifyMediaPreflight(raw, {
     ...(packageWorkflowCommit === launcherWorkflowCommit ? { workflowCommit: packageWorkflowCommit } : {}),
     packageWorkflowCommit,
     launcherWorkflowCommit,
-    package: requireOfficialMedia(read, "package", receipt, packageWorkflowCommit, now),
-    launcher: requireOfficialMedia(read, "launcher", receipt, launcherWorkflowCommit, now),
+    package: requireOfficialMedia(read, "package", receipt, packageWorkflowCommit, now, { standardIisVersion, reviewedAcmeRoute }),
+    launcher: requireOfficialMedia(read, "launcher", receipt, launcherWorkflowCommit, now, { standardIisVersion, reviewedAcmeRoute }),
     policySha256: receipt.policySha256,
     issuerSha256: receipt.issuerSha256,
     publisherLeafSha256: receipt.packagePublisherLeafSha256,
@@ -194,7 +322,11 @@ function readOfficialReceipt(file, expectedSha256, label) {
 }
 
 function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherReceiptPath, packageStage, launcherPath,
-  requireCalibrationPublication = false, now = Date.now() }) {
+  requireCalibrationPublication = false, standardIisVersion, now = Date.now() }) {
+  if (standardIisVersion !== undefined) {
+    assert.equal(requireCalibrationPublication, false, "IIS requires the standard installation launcher");
+    assert.match(standardIisVersion, /^0\.21\.0(?:-rc\.[1-9][0-9]{0,3})?$/);
+  }
   const approved = parseApprovedReceipt(raw, receiptSha256, now);
   const pkg = readOfficialReceipt(packageReceiptPath, approved.packageReceiptSha256, "Package");
   const launcher = readOfficialReceipt(launcherReceiptPath, approved.launcherReceiptSha256, "Launcher");
@@ -202,7 +334,9 @@ function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherRec
   const calibrationArchive = requireCalibrationPublication &&
     /^(tokentimer-agent-(0\.21\.0(?:-rc\.[1-9][0-9]{0,3})?)-windows-amd64(?:-qualification-adcs-proof-only)?)\.tgz$/.exec(pkg.archive);
   if (requireCalibrationPublication) assert.ok(calibrationArchive, "The calibration requires a signed 0.21 Windows amd64 archive");
-  const archiveStem = calibrationArchive ? calibrationArchive[1] : PROTECTED_PACKAGE;
+  const archiveStem = standardIisVersion
+    ? "tokentimer-agent-" + standardIisVersion + "-windows-amd64"
+    : calibrationArchive ? calibrationArchive[1] : PROTECTED_PACKAGE;
   const exactArchive = archiveStem + ".tgz";
   assert.ok(pkg.sourceCommit === approved.sourceCommit && pkg.workflowCommit === approved.packageWorkflowCommit &&
     pkg.runId === approved.packageRun && pkg.runAttempt === approved.packageAttempt &&
@@ -220,6 +354,13 @@ function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherRec
     assert.equal(launcher.launcherMode, "store-calibration-publication",
       "The calibration requires the signed launcher with the original publication transaction");
   }
+  if (standardIisVersion) {
+    // For the standard pilot, neither official outer receipt adds opt-in fields.
+    assert.ok(!Object.hasOwn(launcher, "launcherMode") &&
+      !Object.hasOwn(launcher, "qualificationProfile") && !Object.hasOwn(pkg, "qualificationProfile"),
+    "IIS requires the standard launcher and adcs-iis archive");
+    assert.match(pkg.inventorySha256, SHA256);
+  }
   assert.match(pkg.cmsSha256, SHA256);
   assert.match(pkg.sbomSha256, SHA256);
   assert.ok(fs.lstatSync(packageStage).isDirectory(), "Expected a regular package staging directory");
@@ -229,6 +370,7 @@ function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherRec
     [path.join(packageStage, exactArchive), 128 << 20, approved.packageSha256],
     [path.join(packageStage, archiveStem + ".inventory.json.p7"), 8 << 20, pkg.cmsSha256],
     [path.join(packageStage, archiveStem + ".cdx.json"), 16 << 20, pkg.sbomSha256],
+    ...(standardIisVersion ? [[path.join(packageStage, archiveStem + ".inventory.json"), 16 << 20, pkg.inventorySha256]] : []),
     [path.join(packageStage, "launcher-policy.json"), RECEIPT_LIMIT, approved.policySha256],
     [launcherPath, 32 << 20, approved.launcherSha256],
   ]) {
@@ -237,7 +379,8 @@ function verifyStagedMedia(raw, { receiptSha256, packageReceiptPath, launcherRec
   return { scope: "adcs-named-store-staged-bytes", sourceCommit: approved.sourceCommit, custodyReceiptSha256: receiptSha256,
     packageSha256: approved.packageSha256, launcherSha256: approved.launcherSha256, policySha256: approved.policySha256,
     cmsSha256: pkg.cmsSha256, sbomSha256: pkg.sbomSha256,
-    ...(calibrationArchive && { archiveStem, packageVersion: calibrationArchive[2] }) };
+    ...(calibrationArchive && { archiveStem, packageVersion: calibrationArchive[2] }),
+    ...(standardIisVersion && { archiveStem, inventorySha256: pkg.inventorySha256 }) };
 }
 
 function readGitHubMetadata(apiPath, invoke = execFileSync) {
@@ -284,4 +427,5 @@ if (require.main === module) {
   try { main(process.argv.slice(2)); }
   catch (error) { process.stderr.write("Named Store media preflight refused: " + error.message.split("\n")[0] + "\n"); process.exitCode = 1; }
 }
-module.exports = { PROTECTED_PACKAGE, readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight, verifyStagedMedia };
+module.exports = { PROTECTED_PACKAGE, readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight, verifyStagedMedia,
+  measureRegularFile, parseApprovedReceipt, readOfficialReceipt };

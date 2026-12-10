@@ -7,7 +7,7 @@ const { addAbortListener } = require("node:events");
 const { readFile, stat } = require("node:fs/promises");
 const path = require("node:path");
 
-const { openStoreCalibrationCaReader } = require("./store-ca-audit-cut-process.cjs");
+const { openStoreCaAuditCutProcess, openStoreCalibrationCaReader } = require("./store-ca-audit-cut-process.cjs");
 const { beforeAbort, normalizeBinding, readStoreCollectorFrames, writeFrame } = require("./store-collector-checkpoint-relay.cjs");
 const { openStoreSecurityObserverProcess, openStoreCngObserverProcess } = require("./store-security-observer-process.cjs");
 
@@ -16,6 +16,7 @@ const CA_SOURCE_NAMES = Object.freeze([
   "ReadOnlyServiceStatus.cs", "NativeDatabaseIdentityLifetime.cs", "NativeCaServiceDatabaseLifetime.cs",
   "NativeAuditCursor.cs", "NativeAuditLogBounds.cs", "NativeCaContinuousAuditCut.cs",
 ]);
+const CA_READER_SCRIPT = "Read-NativeCaContinuousAuditCut.ps1";
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
 function filePath(value) {
@@ -132,12 +133,11 @@ async function startHeldReader({ files, command, args, signal, open }) {
 // Run on the original CA under its existing approved reader identity. The
 // preexisting producer independently checks its token, VM and original
 // CertSvc lifetime before it starts the two audit pipes.
-async function startStoreCaAuditReader({ scriptPath, scriptSha256, manifestPath, manifestSha256, auditBinding,
-  binding, signal, publicKey, signCut }) {
-  binding = normalizeBinding(binding);
+async function startHeldCaAuditReader({ scriptPath, scriptSha256, manifestPath, manifestSha256, auditBinding,
+  expiresUnixMs, signal }, open) {
   filePath(manifestPath);
   filePath(scriptPath);
-  assert.equal(path.win32.basename(scriptPath), "Read-NativeCaContinuousAuditCut.ps1");
+  assert.equal(path.win32.basename(scriptPath), CA_READER_SCRIPT);
   assert.match(manifestSha256, SHA256);
   signal.throwIfAborted();
   const ceiling = 32768;
@@ -151,7 +151,7 @@ async function startStoreCaAuditReader({ scriptPath, scriptSha256, manifestPath,
   assert.equal(String(role.floor), auditBinding.floor);
   assert.equal(role.pid, auditBinding.pid);
   assert.equal(String(role.creationFileTime), auditBinding.creationFileTime);
-  assert.equal(Date.parse(role.expiresUtc), binding.expiresUnixMs);
+  assert.equal(Date.parse(role.expiresUtc), expiresUnixMs);
   assert.deepEqual(Object.keys(role.sources).sort(), [...CA_SOURCE_NAMES].sort(), "Original CA sources are incomplete");
   const files = [
     { path: scriptPath, sha256: scriptSha256, maximumBytes: ceiling },
@@ -163,9 +163,22 @@ async function startStoreCaAuditReader({ scriptPath, scriptSha256, manifestPath,
   const command = path.win32.join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const { port: reader, release } = await startHeldReader({ files, command,
     args: ["-NoProfile", "-NonInteractive", "-File", scriptPath, "-RoleManifest", manifestPath, "-ExpectedManifestSha256", manifestSha256],
-    signal, open: (child, lifetime) => openStoreCalibrationCaReader({ child, auditBinding, binding, publicKey, signCut, signal: lifetime }),
+    signal, open,
   });
   return { reader, release };
+}
+
+async function startStoreCaAuditReader({ binding, publicKey, signCut, ...options }) {
+  binding = normalizeBinding(binding);
+  return startHeldCaAuditReader({ ...options, expiresUnixMs: binding.expiresUnixMs }, (child, signal) =>
+    openStoreCalibrationCaReader({ child, auditBinding: options.auditBinding, binding, publicKey, signCut, signal }));
+}
+
+// The admitted IIS caller verifies the role and token before opening this
+// read-only audit transport. It never uses the calibration's issuance slot.
+async function startSignedIisCaAuditCutReader(options) {
+  return startHeldCaAuditReader(options, (child, signal) =>
+    openStoreCaAuditCutProcess({ child, binding: options.auditBinding, signal }));
 }
 
 // Run under the admitted reader token. The original Go process verifies
@@ -183,4 +196,5 @@ async function startStoreAuditReader(openReader, { programPath, binarySha256, pu
 const startStoreSecurityAuditReader = options => startStoreAuditReader(openStoreSecurityObserverProcess, options);
 const startStoreCngAuditReader = options => startStoreAuditReader(openStoreCngObserverProcess, options);
 
-module.exports = { holdStoreNativeReaderFiles, startStoreCaAuditReader, startStoreSecurityAuditReader, startStoreCngAuditReader };
+module.exports = { CA_READER_SCRIPT, CA_SOURCE_NAMES, holdStoreNativeReaderFiles,
+  startStoreCaAuditReader, startSignedIisCaAuditCutReader, startStoreSecurityAuditReader, startStoreCngAuditReader };

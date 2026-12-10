@@ -473,6 +473,51 @@ it('keeps reassociation visible when an IIS binding hides the legacy store selec
   expect(await screen.findByText('Reassociate legacy')).toBeInTheDocument();
 });
 
+it('does not offer reassociation for a legacy IIS site and port registration', async () => {
+  const identity = {
+    identityId: 'identity-1',
+    fingerprintSha256: 'a'.repeat(64),
+    commonName: 'example.test',
+    locations: [],
+    sources: [
+      {
+        managedCertificateId: 'legacy-iis',
+        periodId: 'old',
+        source: 'agent_windows',
+        sourceRef: 'agent/host/iis_binding/Site:443',
+        currentIdentityId: 'identity-1',
+        renewalProfileId: 'profile',
+      },
+      {
+        managedCertificateId: 'explicit',
+        periodId: 'new',
+        source: 'agent_windows',
+        sourceRef: 'agent/host/iis_binding/Site:443@192.0.2.10',
+        currentIdentityId: 'identity-1',
+      },
+    ],
+  };
+  getIdentityMock.mockResolvedValue(identity);
+  getCertificateMock.mockImplementation(async (_, id) => ({
+    id,
+    fingerprintSha256: 'a'.repeat(64),
+  }));
+  render(
+    <ChakraProvider>
+      <CertificateIdentityDetailModal
+        workspaceId='workspace-1'
+        certificate={identity}
+        isOpen
+        onClose={vi.fn()}
+        canManage
+      />
+    </ChakraProvider>
+  );
+  await waitFor(() => expect(getIdentityMock).toHaveBeenCalled());
+  await screen.findAllByText(/Site:443/);
+  expect(screen.queryByText(/^Reassociate /)).not.toBeInTheDocument();
+});
+
 it('shows registration details and flags an existing dependent IIS profile', async () => {
   const identity = {
     identityId: 'identity-1',

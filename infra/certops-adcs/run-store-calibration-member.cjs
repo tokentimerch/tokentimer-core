@@ -1,5 +1,7 @@
 "use strict";
 
+const { createCngReceiptDiagnostic, isFailurePhase } = require("./store-cng-receipt-diagnostic.cjs");
+
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
@@ -10,9 +12,41 @@ const { openStoreCalibrationIssuanceHttpsClient } = require("./store-calibration
 const { openStoreCalibrationCaWinRmReader } = require("./store-calibration-ca-winrm.cjs");
 
 const ROLE_ROOT = "C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration";
-const FAILURE_PHASES = new Set([
-  "pre-admission", "github-receiver", "controller-tls", "media", "issuance", "ca-reader",
-  "audit-readers", "etw", "checkpoint-relay", "installation", "drainage", "cleanup",
+const ETW_FAILURE_STEPS = new Set([
+  "role-config", "file-guard", "actor-spawn", "actor-config", "actor-ready", "actor-pipes", "bind-loss",
+  "bind-loss-wire", "bind-loss-identity", "bind-loss-pid", "bind-loss-filetime", "bind-loss-image", "bind-loss-sid",
+  "bind-loss-broker", "bind-loss-ancestry", "bind-loss-trace", "bind-loss-actor", "bind-loss-timeout", "bind-loss-ack",
+  "bind-loss-reader-ended",
+  "bind-loss-reader-deadline", "bind-loss-reader-owner-ended", "bind-loss-reader-broker-error",
+  "bind-loss-reader-broker-exit", "bind-loss-reader-broker-close", "bind-loss-reader-pipe-error",
+  "bind-loss-reader-protocol", "bind-loss-reader-command-write", "bind-loss-reader-ack-write",
+  "bind-loss-reader-receipt-flush", "bind-loss-reader-receipt-readback",
+  "bind-loss-reader-stderr-ack-pending", "bind-loss-reader-stderr-ack-written",
+  "bind-loss-reader-peer-broker", "bind-loss-reader-peer-reader", "bind-loss-reader-peer-input-unavailable",
+  "bind-loss-reader-peer-input-wire", "bind-loss-reader-peer-event-signal", "bind-loss-reader-peer-evt-next",
+  "bind-loss-reader-peer-evt-next-stale", "bind-loss-reader-peer-evt-next-invalid-position",
+  "bind-loss-reader-peer-evt-next-access-denied", "bind-loss-reader-peer-evt-next-invalid-handle",
+  "bind-loss-reader-peer-evt-next-invalid-parameter", "bind-loss-reader-peer-evt-next-incomplete-result",
+  "bind-loss-reader-peer-event-render", "bind-loss-reader-peer-event-validation", "bind-loss-reader-peer-audit-transition",
+  "bind-loss-reader-peer-cursor", "bind-loss-reader-peer-output-wire", "bind-loss-reader-peer-deadline",
+  "process-trace-ready", "process-trace-binding",
+]);
+const AUDIT_FAILURE_STEPS = new Set([
+  "role-key", "probe-ready", "role-launch", "reader-ready", "cng-stimulus",
+  "marker-stimulus", "startup-evidence", "receipt-flush", "receipt-readback",
+  "receipt-flush-no-response", "receipt-flush-http-status", "receipt-flush-response-format",
+  "receipt-flush-response-proof", "receipt-flush-write-reply", "receipt-flush-window",
+  "startup-child-error", "startup-child-exit", "startup-child-stderr", "startup-child-stderr-before-delivery",
+  "startup-child-stderr-delivery-pending", "startup-child-stderr-ack-written",
+  "startup-peer-broker", "startup-peer-reader", "startup-peer-input-unavailable", "startup-peer-input-wire",
+  "startup-peer-event-signal", "startup-peer-evt-next",
+  "startup-peer-evt-next-stale", "startup-peer-evt-next-invalid-position",
+  "startup-peer-evt-next-access-denied", "startup-peer-evt-next-invalid-handle",
+  "startup-peer-evt-next-invalid-parameter", "startup-peer-evt-next-incomplete-result",
+  "startup-peer-event-render", "startup-peer-event-validation",
+  "startup-peer-audit-transition", "startup-peer-cursor", "startup-peer-output-wire", "startup-peer-deadline",
+  "startup-child-close", "startup-framing",
+  "startup-catchup-timeout", "startup-ending-ack", "startup-create", "startup-open", "startup-publication", "startup-cursor",
 ]);
 
 function readRegular(filename, sizeLimit) {
@@ -32,7 +66,8 @@ function readPublicMediaMetadata(route) {
   }));
 }
 
-async function main([metadataPath, roleRoot, stage], reportPhase) {
+async function main([metadataPath, roleRoot, stage, ...extra], reportPhase, startDiagnostic, registerDiagnosticRetention) {
+  assert.equal(extra.length, 0);
   assert.equal(process.platform, "win32");
   assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
   assert.equal(roleRoot, ROLE_ROOT);
@@ -78,6 +113,7 @@ async function main([metadataPath, roleRoot, stage], reportPhase) {
     controllerBinding, controllerCertificatePem, readIssuanceEvidence, issuancePublicKey, readMediaMetadata: readPublicMediaMetadata,
     reportPhase,
     async openNative(options) {
+      const diagnostic = startDiagnostic(options.binding.observationRunId);
       reportPhase("ca-reader");
       const caReader = await openStoreCalibrationCaWinRmReader({
         ...ca.reader, caVmId: metadata.caVmId, caEntrySha256: ca.entrySha256,
@@ -86,7 +122,8 @@ async function main([metadataPath, roleRoot, stage], reportPhase) {
       let runtime;
       try {
         runtime = await openStoreCalibrationRuntime({ ...options, roleRoot, controllerBinding, controllerCertificatePem, caReader,
-          memberVmId: prepared.memberVmId, packageStage: stage, sourceCommit: prepared.mediaSource, reportPhase });
+          memberVmId: prepared.memberVmId, packageStage: stage, sourceCommit: options.mediaSourceCommit ?? prepared.mediaSource,
+          diagnostic, registerDiagnosticRetention, reportPhase });
         assert.equal(typeof runtime.release, "function");
         return {
           ...runtime, caReader,
@@ -110,15 +147,44 @@ async function main([metadataPath, roleRoot, stage], reportPhase) {
   assert.deepEqual(result.calibrationApproval, approval);
   reportPhase("drainage");
   assert.equal(result.calibration.scope, "store-service-loss-drainage");
-  return { evidenceSha256: result.calibration.evidenceSha256, evidenceReceiptId: result.calibration.receiptId };
+  const { evidenceSha256, receiptId: evidenceReceiptId, nativeReceiptRefs, nativeObservationReadback } = result.calibration;
+  assert.ok(nativeReceiptRefs?.lossSignal && nativeReceiptRefs.runtime, "Original native receipt references required");
+  assert.ok(nativeObservationReadback, "Original native observation readback required");
+  return { evidenceSha256, evidenceReceiptId, nativeReceiptRefs, nativeObservationReadback };
 }
 
-if (require.main === module) {
+const INSTALLATION_FAILURE_STEPS = new Set(["guard-held", "scm-before", "invoke", "prepared", "publication"]);
+const INSTALLATION_ROLLBACK_FAILURE_STEPS = new Set(["drain", "read-after"]);
+
+function run(args) {
   let failurePhase = "pre-admission";
-  main(process.argv.slice(2), phase => {
-    if (FAILURE_PHASES.has(phase)) failurePhase = phase;
-  }).then(proof => process.stdout.write(JSON.stringify(proof) + "\n")).catch(() => {
-    process.stdout.write(`CERTOPS_STORE_MEMBER_EXECUTION_FAILED=${failurePhase}\n`);
-    process.exitCode = 1;
-  });
+  let failureDetail = "";
+  let rollbackFailureDetail = "";
+  let diagnostic;
+  let retainDiagnostic;
+  return main(args, (phase, source, step) => {
+    if (!isFailurePhase(phase)) return;
+    if (phase === "installation" && source === "rollback") {
+      if (failurePhase === phase && failureDetail && INSTALLATION_ROLLBACK_FAILURE_STEPS.has(step)) {
+        rollbackFailureDetail = `:${step}`;
+      }
+      return;
+    }
+    failurePhase = phase;
+    rollbackFailureDetail = "";
+    failureDetail = phase === "audit-readers" && (source === "cng" || source === "security") &&
+      AUDIT_FAILURE_STEPS.has(step) ? `:${source}:${step}` : "";
+    if (phase === "etw" && source === null && ETW_FAILURE_STEPS.has(step)) failureDetail = `:${step}`;
+    if (phase === "installation" && source === null && INSTALLATION_FAILURE_STEPS.has(step)) failureDetail = `:${step}`;
+  }, runId => diagnostic ??= createCngReceiptDiagnostic("member", runId), retain => { retainDiagnostic = retain; })
+    .then(proof => process.stdout.write(JSON.stringify(proof) + "\n")).catch(async () => {
+      if (diagnostic && retainDiagnostic) {
+        try { await retainDiagnostic({ ...diagnostic.snapshot(), phase: failurePhase }); }
+        catch { /* A diagnostic must not replace the original failure. */ }
+      }
+      process.stdout.write(`CERTOPS_STORE_MEMBER_EXECUTION_FAILED=${failurePhase}${failureDetail}${rollbackFailureDetail}\n`);
+      process.exitCode = 1;
+    });
 }
+
+if (require.main === module) void run(process.argv.slice(2));

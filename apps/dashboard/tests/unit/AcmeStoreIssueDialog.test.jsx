@@ -3,7 +3,10 @@ import { ChakraProvider } from '@chakra-ui/react';
 import { expect, it, vi } from 'vitest';
 import AcmeStoreIssueDialog from '../../src/components/certops/AcmeStoreIssueDialog.jsx';
 const mocks = vi.hoisted(() => ({ create: vi.fn() }));
-vi.mock('../../src/components/certops/certopsJobsApi', () => ({ createJob: mocks.create }));
+vi.mock('../../src/components/certops/certopsJobsApi', async importOriginal => ({
+  ...(await importOriginal()),
+  createJob: mocks.create,
+}));
 it('offers only qualified agents and reuses the idempotency key on retry', async () => {
   mocks.create.mockReset().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ job: { id: 'job-1' } });
   const agents = [{ id: 'qualified', name: 'Qualified', status: 'active', platform: 'win32', declaredCapabilities: ['windows-store-only-acme-v1', 'evidence-claim-binding-v1'] },

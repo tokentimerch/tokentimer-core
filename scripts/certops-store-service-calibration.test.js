@@ -216,6 +216,14 @@ test("installation requires original source and custody configuration and rolls 
   }, preparation), /All four original native readers/);
   assert.deepEqual(operations, []);
 
+  const phases = [];
+  const traceFailure = new Error("Original process trace did not arm");
+  await assert.rejects(prepareStoreCalibrationWithOriginalSources({
+    ...runtime, processTrace: { ...runtime.processTrace, ready: Promise.reject(traceFailure) },
+  }, { ...preparation, reportPhase: (...phase) => phases.push(phase) }), error => error === traceFailure);
+  assert.deepEqual(phases, [["checkpoint-relay"], ["etw", null, "process-trace-ready"]]);
+  assert.deepEqual(operations, []);
+
   const prepared = prepareStoreCalibrationWithOriginalSources(runtime, preparation);
   const refused = assert.rejects(prepared, /supervisor verified rollback/);
   const installerLifetime = await started.promise;
@@ -255,10 +263,56 @@ test("calibration releases media only after a deliberate source loss and indepen
     "flush", "reopen", "no issuance after"]);
 });
 
+test("instrumented calibration refuses missing loss or runtime receipt references", { timeout: 10000 }, async t => {
+  for (const missingLoss of [true, false]) {
+    const { options, events } = calibrationFixture(t);
+    if (!missingLoss) options.processTrace.lossSignalReceipt = { receiptId: "a".repeat(64), contentSha256: "b".repeat(64) };
+    options.collectorRuntime = {
+      async hold(pid) {
+        assert.ok(pid > 0);
+        return { confirm() {}, release() {}, [Symbol.asyncDispose]() {} };
+      },
+      async retain(transcript) {
+        assert.equal(missingLoss, false);
+        assert.ok(transcript.listening.length && transcript.request.length && transcript.reply.signature);
+      },
+    };
+    await assert.rejects(calibrateInstalledStoreService(options),
+      missingLoss ? /Original loss and runtime evidence required/ : /Original collector runtime receipt required/);
+    assert.equal(events.at(-1), "fallback stop");
+    assert.ok(!events.includes("no issuance after"));
+  }
+});
+
 test("an invalid collector ready frame leaves the service disabled", { timeout: 10000 }, async t => {
   const { options, events } = calibrationFixture(t, { wrongArming: true });
   await assert.rejects(calibrateInstalledStoreService(options), /listening|observationRunId/);
   assert.deepEqual(events, ["no issuance before"]);
+});
+
+test("the instrumented runtime measures drainage verification after the exact readback", { timeout: 10000 }, async t => {
+  const { options } = calibrationFixture(t);
+  const etwStartup = { receiptId: "1".repeat(64), contentSha256: "2".repeat(64) };
+  options.relayOptions.readers.etw.startupReceipt = etwStartup;
+  options.processTrace.lossSignalReceipt = { receiptId: "3".repeat(64), contentSha256: "4".repeat(64) };
+  let reopenedAt, retainStartedAt;
+  const reopen = options.retention.readBack;
+  options.retention.readBack = id => {
+    const proof = reopen(id);
+    reopenedAt = Date.now();
+    return proof;
+  };
+  options.collectorRuntime = {
+    async hold() { return { confirm() {}, release() {}, [Symbol.asyncDispose]() {} }; },
+    async retain() {
+      retainStartedAt = Date.now();
+      return { receiptId: "5".repeat(64), contentSha256: "6".repeat(64) };
+    },
+  };
+  const { nativeObservationReadback: observed } = await calibrateInstalledStoreService(options);
+  assert.deepEqual(observed.etwStartup, etwStartup);
+  assert.ok(observed.lossDetectedUnixMs < observed.drainageVerifiedUnixMs &&
+    reopenedAt <= observed.drainageVerifiedUnixMs && observed.drainageVerifiedUnixMs <= retainStartedAt);
 });
 
 test("a different original process, spontaneous loss or incomplete drainage fails calibration and invokes owned restoration", { timeout: 10000 }, async t => {

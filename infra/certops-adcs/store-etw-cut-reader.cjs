@@ -7,8 +7,10 @@ const { beforeAbort, checkpointHost, normalizeBinding } = require("./store-colle
 const { createOriginalStoreStartupVerifier } = require("./store-etw-startup-verifier.cjs");
 const { openProtectedEtwCheckpointWire } = require("./store-etw-checkpoint-wire.cjs");
 const { readReviewKey } = require("./store-native-proof-review.cjs");
+const { createProofOnlySourceRecorder } = require("./store-proof-only-source-attestation.cjs");
 
 const ROUTE = "/v1/store-etw-cut";
+const ATTEST_ROUTE = "/v1/store-etw-attest-window";
 const SHA256 = /^[a-f0-9]{64}$/;
 const ID = /^[a-f0-9]{32}$/;
 const GUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -90,7 +92,7 @@ function createEtwCutContract({ binding, memberVmId, nativeBinding, sessionGuid,
     const ended = Date.parse(Sample.QueryCompleted);
     assert.ok(Number.isFinite(started) && Number.isFinite(ended) && started <= ended && ended - started <= 750,
       "Original native ETW collection time is invalid");
-    return { bytes, signature };
+    return { bytes, signature, observedAt: new Date(ended).toISOString() };
   }
 
   return { nativeKey, readerKey, nativeSpkiSha256, lifetime, lifetimeId, requireRequest, verifyNative,
@@ -104,6 +106,7 @@ function createStoreEtwCutSource({ readNativeCheckpoint, signCut, ...options }) 
   assert.equal(typeof readNativeCheckpoint, "function");
   assert.equal(typeof signCut, "function");
   const contract = createEtwCutContract(options);
+  const recorder = createProofOnlySourceRecorder({ source: "etw", signCut, sourceKey: contract.readerKey });
   let sequence = 0;
   let pending = false;
 
@@ -116,14 +119,16 @@ function createStoreEtwCutSource({ readNativeCheckpoint, signCut, ...options }) 
       const { cut, nativeRequest } = contract.requireRequest(request);
       assert.equal(cut.sequence, sequence + 1, "Original ETW sequence changed");
       const packet = await beforeAbort(active, () => readNativeCheckpoint(nativeRequest, { signal: active }));
-      const { bytes, signature } = contract.verifyNative(packet, nativeRequest);
+      const { bytes, signature, observedAt } = contract.verifyNative(packet, nativeRequest);
       const evidence = wire({ nativeSpkiSha256: contract.nativeSpkiSha256, nativeBytes: bytes.toString("base64"),
         nativeSignature: signature.toString("base64") });
-      const receipt = wire({ schema: "certops-adcs-store-source-cut-v1", ...cut, evidenceSha256: hash(evidence), lostRecords: 0 });
+      const evidenceSha256 = hash(evidence);
+      const receipt = wire({ schema: "certops-adcs-store-source-cut-v1", ...cut, evidenceSha256, lostRecords: 0 });
       const signed = await beforeAbort(active, () => signCut(Buffer.from(receipt), { signal: active }));
       active.throwIfAborted();
       assert.ok(Buffer.isBuffer(signed) && signed.length === 64 && verify(null, receipt, contract.readerKey, signed),
         "ETW source cut signer differs from its approved key");
+      recorder.recordCut({ sequence: cut.sequence, challenge: cut.challenge, evidenceSha256, observedAt });
       sequence++;
       return { evidenceBase64: evidence.toString("base64"), receiptBase64: receipt.toString("base64"),
         signatureBase64: signed.toString("base64") };
@@ -135,7 +140,13 @@ function createStoreEtwCutSource({ readNativeCheckpoint, signCut, ...options }) 
     }
   }
 
-  return Object.freeze({ signal: contract.lifetime, handlers: { [ROUTE]: read } });
+  async function attestWindow(request, { signal }) {
+    const active = AbortSignal.any([contract.lifetime, signal]);
+    active.throwIfAborted();
+    return recorder.attestOperationWindow(request, { signal: active });
+  }
+
+  return Object.freeze({ signal: contract.lifetime, handlers: { [ROUTE]: read, [ATTEST_ROUTE]: attestWindow } });
 }
 
 // The admitted native role owns these inherited pipes and the original ETW launch.
@@ -162,15 +173,24 @@ function createStoreEtwCutReader({ post, startup, reviewerPublicKey, ...options 
   assert.equal(typeof post, "function");
   const contract = createEtwCutContract(options);
   const { nativeBinding, sessionGuid, readerPublicKey, baselineSha256 } = options;
+  const binding = normalizeBinding(options.binding);
   const { window, store, readStartupEvent, readOriginalHandles } = startup;
   assert.equal(window.sessionGuid, sessionGuid);
   assert.equal(window.controllerSha256, nativeBinding.ControllerIdentitySHA256);
   const keys = [contract.nativeKey, contract.readerKey, store.publicKey, readReviewKey(reviewerPublicKey)];
   assert.equal(new Set(keys.map(keyPin)).size, keys.length, "Native ETW, transport, retention and runtime reviewer roles must differ");
+  const storeId = keyPin(store.publicKey);
+  let startupReceipt;
   const verifyStartup = createOriginalStoreStartupVerifier({
     binding: { vmId: nativeBinding.VMID, captureId: nativeBinding.CaptureID, observationRunId: nativeBinding.RunID,
       candidateArchiveSha256: nativeBinding.CandidateSHA256 },
     window, signal: contract.lifetime, etwKey: contract.nativeKey, store, readStartupEvent, readOriginalHandles,
+    onVerified(receipt) {
+      const contentSha256 = receipt.contentSha256;
+      assert.equal(receipt.receiptId, hash(wire({ stream: "native", binding, storeId, contentSha256 })),
+        "Original ETW startup receipt ID differs from the retained native bytes");
+      startupReceipt = receipt;
+    },
   });
   let pending = false;
   let startedNonce;
@@ -229,8 +249,14 @@ function createStoreEtwCutReader({ post, startup, reviewerPublicKey, ...options 
     }
   }
 
+  async function attestOperationWindow(request, { signal } = {}) {
+    const active = signal ? signalFor(signal) : contract.lifetime;
+    active.throwIfAborted();
+    return beforeAbort(active, () => post(ATTEST_ROUTE, request, { signal: active }));
+  }
+
   return Object.freeze({ lifetimeId: contract.lifetimeId, signal: contract.lifetime, key: readerPublicKey,
-    baselineSha256, read, verifyEvidence });
+    baselineSha256, read, verifyEvidence, attestOperationWindow, get startupReceipt() { return startupReceipt; } });
 }
 
 module.exports = { createStoreEtwCutSource, openProtectedStoreEtwCutSource, createStoreEtwCutReader };

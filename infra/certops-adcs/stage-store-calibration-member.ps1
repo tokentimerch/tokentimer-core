@@ -8,6 +8,8 @@ $created = $false
 $auditPolicyParent = $null
 $auditPolicy = $null
 $ok = $false
+$nativeReceiptRefs = $null
+$nativeObservationReadback = $null
 $result = [ordered]@{stage=$stage;cleanupVerified=$false}
 
 function Read-StoreInstance([string]$Path) {
@@ -170,9 +172,20 @@ try {
     $nativeExitCode = $LASTEXITCODE
   } finally { $ErrorActionPreference = $previousPreference }
   if ($nativeExitCode -ne 0 -or $native.Count -ne 1) {
-    if ($nativeExitCode -ne 0 -and $native.Count -eq 1 -and $native[0] -is [string] -and
-        $native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=(pre-admission|github-receiver|controller-tls|media|issuance|ca-reader|audit-readers|etw|checkpoint-relay|installation|drainage|cleanup)\z') {
-      $result.nativeFailurePhase = $Matches[1]
+    if ($nativeExitCode -ne 0 -and $native.Count -eq 1 -and $native[0] -is [string]) {
+      if ($native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=(pre-admission|github-receiver|controller-tls|media|issuance|ca-reader|audit-readers|etw|checkpoint-relay|installation|drainage|cleanup)\z') {
+        $result.nativeFailurePhase = $Matches[1]
+      } elseif ($native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=audit-readers:((?:cng|security):(?:role-key|probe-ready|role-launch|reader-ready|cng-stimulus|marker-stimulus|startup-evidence|receipt-flush|receipt-readback|receipt-flush-no-response|receipt-flush-http-status|receipt-flush-response-format|receipt-flush-response-proof|receipt-flush-write-reply|receipt-flush-window|startup-child-error|startup-child-exit|startup-child-stderr|startup-child-stderr-before-delivery|startup-child-stderr-delivery-pending|startup-child-stderr-ack-written|startup-peer-broker|startup-peer-reader|startup-peer-input-unavailable|startup-peer-input-wire|startup-peer-event-signal|startup-peer-evt-next|startup-peer-evt-next-stale|startup-peer-evt-next-invalid-position|startup-peer-evt-next-access-denied|startup-peer-evt-next-invalid-handle|startup-peer-evt-next-invalid-parameter|startup-peer-evt-next-incomplete-result|startup-peer-event-render|startup-peer-event-validation|startup-peer-audit-transition|startup-peer-cursor|startup-peer-output-wire|startup-peer-deadline|startup-child-close|startup-framing|startup-catchup-timeout|startup-ending-ack|startup-create|startup-open|startup-publication|startup-cursor))\z') {
+        $result.nativeFailurePhase = 'audit-readers'
+        $result.nativeAuditFailureStep = $Matches[1]
+      } elseif ($native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=etw:(role-config|file-guard|actor-spawn|actor-config|actor-ready|actor-pipes|bind-loss|bind-loss-wire|bind-loss-identity|bind-loss-pid|bind-loss-filetime|bind-loss-image|bind-loss-sid|bind-loss-broker|bind-loss-ancestry|bind-loss-trace|bind-loss-actor|bind-loss-timeout|bind-loss-ack|bind-loss-reader-ended|bind-loss-reader-deadline|bind-loss-reader-owner-ended|bind-loss-reader-broker-error|bind-loss-reader-broker-exit|bind-loss-reader-broker-close|bind-loss-reader-pipe-error|bind-loss-reader-protocol|bind-loss-reader-command-write|bind-loss-reader-ack-write|bind-loss-reader-receipt-flush|bind-loss-reader-receipt-readback|bind-loss-reader-stderr-ack-pending|bind-loss-reader-stderr-ack-written|bind-loss-reader-peer-broker|bind-loss-reader-peer-reader|bind-loss-reader-peer-input-unavailable|bind-loss-reader-peer-input-wire|bind-loss-reader-peer-event-signal|bind-loss-reader-peer-evt-next|bind-loss-reader-peer-evt-next-stale|bind-loss-reader-peer-evt-next-invalid-position|bind-loss-reader-peer-evt-next-access-denied|bind-loss-reader-peer-evt-next-invalid-handle|bind-loss-reader-peer-evt-next-invalid-parameter|bind-loss-reader-peer-evt-next-incomplete-result|bind-loss-reader-peer-event-render|bind-loss-reader-peer-event-validation|bind-loss-reader-peer-audit-transition|bind-loss-reader-peer-cursor|bind-loss-reader-peer-output-wire|bind-loss-reader-peer-deadline|process-trace-ready|process-trace-binding)\z') {
+        $result.nativeFailurePhase = 'etw'
+        $result.nativeEtwFailureStep = $Matches[1]
+      } elseif ($native[0] -cmatch '\ACERTOPS_STORE_MEMBER_EXECUTION_FAILED=installation:(guard-held|scm-before|invoke|prepared|publication)(?::(drain|read-after))?\z') {
+        $result.nativeFailurePhase = 'installation'
+        $result.nativeInstallationFailureStep = $Matches[1]
+        if ($Matches.ContainsKey(2)) { $result.nativeInstallationRollbackFailureStep = $Matches[2] }
+      }
     }
     throw 'Original member execution failed'
   }
@@ -181,6 +194,11 @@ try {
   $proof = $native | ConvertFrom-Json
   if ($proof.evidenceSha256 -cnotmatch '^[a-f0-9]{64}$' -or $proof.evidenceReceiptId -cnotmatch '^[a-f0-9]{64}$') {
     throw 'Independently reopened native drainage result required'
+  }
+  . (Join-Path $source 'infra/certops-adcs/store-calibration-receipt-refs.ps1')
+  $nativeReceiptRefs = Read-StoreNativeReceiptRefs $proof.nativeReceiptRefs $proof.evidenceReceiptId $proof.evidenceSha256
+  if ($proof.PSObject.Properties.Name -ccontains 'nativeObservationReadback') {
+    $nativeObservationReadback = Read-StoreNativeObservationReadback $proof.nativeObservationReadback $nativeReceiptRefs $proof.evidenceReceiptId $proof.evidenceSha256
   }
   $result.evidenceSha256 = $proof.evidenceSha256
   $result.evidenceReceiptId = $proof.evidenceReceiptId
@@ -213,7 +231,11 @@ try {
     } catch { $result.cleanupVerified = $false }
   }
   $result.stage = if ($ok -and $result.cleanupVerified) { 'complete' } else { $stage }
-  $json = $result | ConvertTo-Json -Compress
+  if ($result.stage -ceq 'complete') {
+    $result.nativeReceiptRefs = $nativeReceiptRefs
+    if ($null -ne $nativeObservationReadback) { $result.nativeObservationReadback = $nativeObservationReadback }
+  }
+  $json = $result | ConvertTo-Json -Depth 4 -Compress
   Write-Output ('CERTOPS_STORE_CALIBRATION_RESULT=' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)))
 }
 if ($result.stage -cne 'complete') { exit 1 }

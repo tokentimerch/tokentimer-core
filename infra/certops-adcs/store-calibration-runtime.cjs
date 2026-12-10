@@ -12,6 +12,7 @@ const { openStoreCalibrationCngProbe } = require("./store-calibration-cng-probe.
 const { openStoreCalibrationAuditSource } = require("./store-calibration-audit-runtime.cjs");
 const { openStoreCalibrationEtwActor } = require("./store-calibration-etw-actor.cjs");
 const { openStoreCutCustodyHttpsClient } = require("./store-cut-custody-https.cjs");
+const { createStoreCollectorRuntime } = require("./store-calibration-collector-runtime.cjs");
 
 const ROLE_ROOT = "C:\\ProgramData\\TokenTimer\\CertOpsStoreCalibration";
 const SOURCES = ["ca", "cng", "etw", "security"];
@@ -63,13 +64,14 @@ function createSelection(role, binding, verifiedPrograms, readers, packageStage,
 
 async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms, programPaths, verifiedMedia, assertProgramsHeld,
   lossSource, signal, roleRoot, controllerBinding, controllerCertificatePem, memberVmId, packageStage, sourceCommit, caReader,
-  reportPhase = () => {} }) {
+  custodyPort = 3444, diagnostic, registerDiagnosticRetention = () => {}, reportPhase = () => {} }) {
   reportPhase("media");
   assert.equal(process.platform, "win32");
   assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
   assert.equal(roleRoot, ROLE_ROOT);
   binding = normalizeBinding(binding);
   signal.throwIfAborted();
+  assert.ok(Number.isInteger(custodyPort) && custodyPort >= 1024 && custodyPort <= 65535);
   assert.ok(lossSource === "cng" || lossSource === "security");
   assert.match(controllerBinding.nativeRoleSha256, SHA);
   const raw = readRoleFile(packageStage, "native-role.json", 65536);
@@ -97,8 +99,15 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
   const memberLifetime = AbortSignal.any([signal, own.signal]);
   const resources = [];
   const launchers = openStoreCalibrationLaunchers({ binding, programPaths, assertProgramsHeld, signal: memberLifetime });
-  const installationPort = openStoreCalibrationInstallationPort({ binding, launchInstallation: launchers.launchInstallation, signal: memberLifetime });
-  let closing;
+  const installationPort = openStoreCalibrationInstallationPort({
+    binding, launchInstallation: launchers.launchInstallation, signal: memberLifetime,
+    reportStep: (step, source = null) => reportPhase("installation", source, step),
+  });
+  let closing, selectedReaderDiagnostic, readerEndedDuringBind = false;
+  const reportEtwStep = step => {
+    if (step === "bind-loss-reader-ended") readerEndedDuringBind = true;
+    reportPhase("etw", null, step);
+  };
   function release() {
     return closing ??= (async () => {
       const failures = [];
@@ -119,34 +128,57 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
     reportPhase("controller-tls");
     const runtimeReviewer = roleSigner(roleRoot, "reviewer-ed25519.pem", role.reviewerPublicKey);
     const custodyOrigin = new URL(controllerBinding.apiOrigin);
-    custodyOrigin.port = "3444";
+    custodyOrigin.port = String(custodyPort);
     const cert = readRoleFile(roleRoot, "custody-relay.pem", 16384);
     assert.equal(hash(new X509Certificate(cert).raw), role.custody.relayLeafSha256);
     assert.equal(hash(new X509Certificate(controllerCertificatePem).raw), role.custody.serverLeafSha256);
-    const custody = openStoreCutCustodyHttpsClient({ binding, signal: memberLifetime, origin: custodyOrigin.origin,
+    const custodyOptions = { binding, origin: custodyOrigin.origin,
       tlsIdentity: { ca: controllerCertificatePem, cert, key: readRoleFile(roleRoot, "custody-relay-key.pem", 16384) },
       approvedCustodyLeafSha256: role.custody.serverLeafSha256, publicKey: role.custody.publicKey,
       approvedSignerSha256: role.custody.signerSpkiSha256, reviewerPublicKey: role.reviewerPublicKey,
-      readerPublicKeys: SOURCES.map(source => role.readerPublicKeys[source]), calibration: true });
+      readerPublicKeys: SOURCES.map(source => role.readerPublicKeys[source]), calibration: true };
+    const custody = openStoreCutCustodyHttpsClient({ ...custodyOptions, signal: memberLifetime, diagnostic });
     resources.push(custody.close);
+    const namedStorePhaseRetention = Object.freeze({ native: custody.native,
+      storeId: role.custody.signerSpkiSha256, signal: memberLifetime });
+    registerDiagnosticRetention(async snapshot => {
+      // The original runtime is already released when its caller reports failure.
+      const deadline = AbortSignal.timeout(1500);
+      const reporter = openStoreCutCustodyHttpsClient({ ...custodyOptions, signal: deadline });
+      try { await reporter.retainCngFailure(snapshot, deadline); }
+      finally { reporter.close(); }
+    });
 
     reportPhase("audit-readers");
     const audit = {};
     for (const source of ["cng", "security"]) {
+      const reportStep = step => reportPhase("audit-readers", source, step);
       const config = role.audit[source];
+      reportStep("role-key");
       const signer = roleSigner(roleRoot, source + "-ed25519.pem", role.readerPublicKeys[source]);
+      reportStep("probe-ready");
       const probe = await openStoreCalibrationCngProbe({ binding, startupNonce: config.protectedBinding.nonce,
         signal: memberLifetime, launchCngProbe: () => launchers.launchCngProbe(source) });
       resources.push(probe.release);
       audit[source] = await openStoreCalibrationAuditSource({ source, config, roleRoot, mediaStage: packageStage,
         roleSha256: controllerBinding.nativeRoleSha256,
         binding, program: { certreqImage: path.win32.join(process.env.SystemRoot, "System32", "certreq.exe") }, probe,
-        store: custody.native, approvedStoreKeySha256: role.custody.signerSpkiSha256, reviewerPublicKey: role.reviewerPublicKey,
-        readerPublicKey: role.readerPublicKeys[source], signCut: bytes => sign(null, bytes, signer), signal: memberLifetime });
+        store: custody.audit[source], approvedStoreKeySha256: role.custody.signerSpkiSha256, reviewerPublicKey: role.reviewerPublicKey,
+        readerPublicKey: role.readerPublicKeys[source], signCut: bytes => sign(null, bytes, signer), signal: memberLifetime,
+        trace: source === "cng" && diagnostic ? ({ event, deliverySha256, sequence, recordId, step }) => {
+          const phase = ({
+            "delivery-validated": "delivery-validated", "delivery-flushed": "write-verified",
+            "readback-verified": "reopen-verified", "ack-written": "ack-pipe-written",
+            "reader-next-delivery": "reader-next-delivery", "reader-startup-reply": "reader-startup-reply",
+            "delivery-failed": step === "receipt-readback" ? "readback-failed" : "flush-failed",
+          })[event];
+          if (phase) diagnostic.track("write", deliverySha256, sequence, recordId)?.(phase);
+        } : undefined,
+        reportStep });
       resources.push(audit[source].release);
     }
 
-    reportPhase("etw");
+    reportEtwStep("role-config");
     const etw = role.etw;
     assert.match(etw.lifetimeId, ID);
     assert.match(etw.controllerIdentitySha256, SHA);
@@ -171,13 +203,19 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
         publisherLeafSha256: etw.program.publisherLeafSha256, maximumBytes: 64 * 1024 * 1024 },
       signerSeed: seed, nativePublicKey: etw.nativePublicKey, readerPublicKey: role.readerPublicKeys.etw,
       reviewerPublicKey: role.reviewerPublicKey, signCut: bytes => sign(null, bytes, cutSigner),
-      approvedImageSha256: etw.serviceImageSha256, store: custody.native, signal: memberLifetime,
+      approvedImageSha256: etw.serviceImageSha256, store: custody.native, signal: memberLifetime, reportStep: reportEtwStep,
     });
     resources.push(etwActor.release);
     reportPhase("ca-reader");
     await beforeAbort(memberLifetime, () => caReader.ready);
-    reportPhase("etw");
-    await etwActor.bindLossReader(audit[lossSource].identity, { signal: AbortSignal.any([memberLifetime, AbortSignal.timeout(8000)]) });
+    const selectedReader = audit[lossSource];
+    selectedReaderDiagnostic = selectedReader.bindFailureDiagnostic;
+    reportEtwStep("process-trace-ready");
+    await beforeAbort(memberLifetime, () => etwActor.processTrace.ready);
+    reportEtwStep("bind-loss");
+    await etwActor.bindLossReader(selectedReader.identity, {
+      signal: AbortSignal.any([memberLifetime, AbortSignal.timeout(8000)]), readerSignal: selectedReader.reader.signal,
+    });
     const readers = Object.freeze({ ca: caReader, cng: audit.cng.reader, etw: etwActor.reader, security: audit.security.reader });
     reportPhase("controller-tls");
     await custody.armReaders(readers, { signal: memberLifetime });
@@ -188,13 +226,22 @@ async function openStoreCalibrationRuntime({ binding, programs: verifiedPrograms
         signCheckpoint: bytes => sign(null, bytes, runtimeReviewer), signal: memberLifetime },
       launchCollector: launchers.launchCollector, launchWitness: launchers.launchWitness,
       launchScmController: launchers.launchScmController, scmSignal: memberLifetime,
-      processTrace: etwActor.processTrace, retention: custody.retention,
+      processTrace: etwActor.processTrace, retention: custody.retention, namedStorePhaseRetention,
+      collectorRuntime: createStoreCollectorRuntime({ binding, image: programPaths.collector,
+        collectorSha256: verifiedPrograms.collector.binarySha256, publisherLeafSha256: verifiedPrograms.collector.publisherLeafSha256,
+        assertProgramsHeld, store: namedStorePhaseRetention.native }),
       interruptOriginalReader: command => etwActor.interruptOriginalReader(command, audit[lossSource].interrupt),
       release,
     });
   } catch (error) {
     try { await release(); }
     catch (releaseError) { throw new AggregateError([error, releaseError], "Original Store runtime setup and cleanup failed"); }
+    finally {
+      if (readerEndedDuringBind) {
+        const step = selectedReaderDiagnostic?.();
+        if (step) reportEtwStep("bind-loss-reader-" + step);
+      }
+    }
     throw error;
   }
 }

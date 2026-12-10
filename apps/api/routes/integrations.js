@@ -1103,11 +1103,11 @@ router.post(
       // anchors the instance so two self-hosted GitLab servers with
       // colliding numeric user/project/group ids never share a cleanup
       // scope.
-        result.cleanupEligible = false;
+      result.cleanupEligible = false;
       try {
         const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
         if (workspaceId && result.host && result.ownerKey) {
-            const subScopes = gitHostingCleanupSubScopes(result);
+          const subScopes = gitHostingCleanupSubScopes(result);
           const scan = await persistScan({
             request: req,
             workspaceId,
@@ -1121,10 +1121,10 @@ router.post(
                 ...(item.sourceKind === "gitlab-pat" && item.gitlab_pat_owned_by_principal === true
                   ? { gitlab_pat_owned_by_principal: true } : {}) },
             })),
-              subScopes,
+            subScopes,
           });
           result.scan_id = scan.scanId;
-            result.cleanupEligible = subScopes.some(isCompleteCleanupScope);
+          result.cleanupEligible = subScopes.some(isCompleteCleanupScope);
         }
       } catch (scanPersistErr) {
         logger.warn("GitLab scan persistence failed (cleanup will be unavailable for this scan)", {

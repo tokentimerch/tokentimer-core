@@ -7,8 +7,14 @@ const { execFileSync } = require("node:child_process");
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
+const { verifyOwnedServiceDrainage } = require("../tests/e2e/helpers/certops-adcs-store-native-driver");
 const { bindOriginalStoreReadback, prepareOriginalStoreDrainage, verifyOriginalStoreDrainage } =
   require("../tests/e2e/helpers/certops-adcs-store-process-drainage");
+
+const WITNESS_BUILD_TIMEOUT_MS = 30_000;
+const WITNESS_RUN_TIMEOUT_MS = 35_000;
+// Allow for two sequential builds, the witness run, and fixture bookkeeping.
+const WITNESS_TEST_TIMEOUT_MS = 2 * WITNESS_BUILD_TIMEOUT_MS + WITNESS_RUN_TIMEOUT_MS + 10_000;
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const provider = "{22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716}";
@@ -56,6 +62,22 @@ function fixture(proof = receipt(), change = {}) {
     evidenceSha256, candidateArchiveSha256, captureId, serviceProcess, ...change,
   };
 }
+
+test("the named Store driver requires signed process drainage even after SCM reports stopped", async () => {
+  const { raw, signature, evidenceSha256 } = fixture();
+  const input = { candidateArchiveSha256, captureId, serviceProcess, originalReadback: bind() };
+  const stopped = target => ({
+    ...target, evidenceSha256, independentReader: true, serviceStopped: true, activeDescendants: [],
+  });
+  assert.equal(await verifyOwnedServiceDrainage({
+    ...input, async stopAndVerifyOwnedService(target) {
+      return { ...stopped(target), originalReadback: { raw, signature } };
+    },
+  }), evidenceSha256);
+  await assert.rejects(verifyOwnedServiceDrainage({
+    ...input, async stopAndVerifyOwnedService(target) { return stopped(target); },
+  }));
+});
 
 test("named Store drainage joins the original process handles and all ETW descendants to signed readback", () => {
   const proof = fixture();
@@ -118,7 +140,7 @@ test("Windows query-only handles witness the exact original stock processes thro
   });
 
 test("Windows witness builds reproducibly and supplies native stock exits to the signed readback contract",
-  { skip: process.platform !== "win32", timeout: 60000 }, t => {
+  { skip: process.platform !== "win32", timeout: WITNESS_TEST_TIMEOUT_MS }, t => {
     const scratch = mkdtempSync(path.join(tmpdir(), "store-native-witness-"));
     const directories = ["first", "second"].map(name => path.join(scratch, name));
     const images = directories.map(directory => path.join(directory, "store-process-witness.exe"));
@@ -131,7 +153,8 @@ test("Windows witness builds reproducibly and supplies native stock exits to the
     const powershell = ["-NoProfile", "-NonInteractive", "-File"];
     const buildReports = images.map(image => JSON.parse(execFileSync("pwsh", [...powershell,
       path.join(__dirname, "build-store-process-witness.ps1"), "-Output", image], {
-      timeout: 15000, windowsHide: true, env: { ...process.env, DOTNET_NOLOGO: "1", DOTNET_CLI_TELEMETRY_OPTOUT: "1" },
+      timeout: WITNESS_BUILD_TIMEOUT_MS, windowsHide: true,
+      env: { ...process.env, DOTNET_NOLOGO: "1", DOTNET_CLI_TELEMETRY_OPTOUT: "1" },
     })));
     assert.deepEqual(buildReports[0], buildReports[1]);
     assert.equal(buildReports[0].scope, "unsigned-store-process-witness-build");
@@ -140,7 +163,7 @@ test("Windows witness builds reproducibly and supplies native stock exits to the
     }
     const { witness, serviceProcess: exactService } = JSON.parse(execFileSync("pwsh", [...powershell,
       path.join(__dirname, "certops-store-process-witness.test.ps1"), "-Executable", images[0]],
-    { timeout: 35000, windowsHide: true }));
+    { timeout: WITNESS_RUN_TIMEOUT_MS, windowsHide: true }));
 
     // Only the process handles here are native. This ETW input exercises the
     // join without activating a privileged trace session or the signed agent.

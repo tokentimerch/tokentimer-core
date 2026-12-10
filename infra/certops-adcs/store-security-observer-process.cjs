@@ -5,16 +5,47 @@ const { addAbortListener } = require("node:events");
 const { createHash, randomBytes, verify } = require("node:crypto");
 const { beforeAbort } = require("./store-collector-checkpoint-relay.cjs");
 const { machineCngOpenProbe } = require("./store-cng-checkpoint-probe.cjs");
+const { StoreAuditWriteError } = require("./store-calibration-retention.cjs");
 
 const SCOPE = "protected-security-observer-process-v1";
 const HASH = /^[a-f0-9]{64}$/;
 const RECORD = /^[1-9][0-9]{0,19}$/;
 const ID = /^[a-f0-9]{32}$/;
+const CONTAINER = /^tokentimer-enr-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const MAX_FRAME = 600 << 10;
 const MAX_DELIVERY_BYTES = 400 << 10;
+const MAX_STARTUP_DIAGNOSTIC = 96;
+const READER_TERMINATED = "protected Security observer terminated";
+const STARTUP_PEER_STEPS = new Map([
+  ["CERTOPS_STORE_AUDIT_ROLE_FAILED", "startup-peer-broker"],
+  [READER_TERMINATED, "startup-peer-reader"],
+  ...["input-unavailable", "input-wire", "event-signal", "evt-next", "evt-next-stale", "evt-next-invalid-position",
+    "evt-next-access-denied", "evt-next-invalid-handle", "evt-next-invalid-parameter", "evt-next-incomplete-result",
+    "event-render", "event-validation", "audit-transition", "cursor", "output-wire", "deadline"].map(code => [READER_TERMINATED + ": " + code, "startup-peer-" + code]),
+]);
 const originalChildren = new WeakSet();
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const decimalTime = (hex) => { assert.match(hex, /^[a-f0-9]{16}$/); return BigInt("0x" + hex).toString(); };
+
+class StoreAuditRetentionError extends Error {
+  constructor(step, cause) {
+    super(cause?.message, { cause });
+    this.step = step;
+    this.startupStep = step === "receipt-flush" && cause instanceof StoreAuditWriteError ? cause.step : step;
+  }
+}
+
+class StoreAuditStartupError extends Error {
+  constructor(step, cause) {
+    super("Original Security startup failed", { cause });
+    this.step = step;
+  }
+}
+
+function startupFailure(step, cause) {
+  if (cause instanceof StoreAuditRetentionError || cause instanceof StoreAuditStartupError) return cause;
+  return new StoreAuditStartupError(step, cause);
+}
 
 async function beforeStop(signal, operation) {
   const result = await beforeAbort(signal, operation);
@@ -26,7 +57,8 @@ async function beforeStop(signal, operation) {
 // protected identity. The launcher proves its image, role and lease and
 // supplies the approved benign probe and separately pinned retention role.
 function openStoreAuditObserverProcess(source, { child, protectedBinding, startupProfile, binding, roleSid, baseline,
-  certreqImage, leaseExpiryUtc, leaseSignal, store, approvedStoreKeySha256, publishCalibration, emitProbe }) {
+  certreqImage, leaseExpiryUtc, leaseSignal, store, approvedStoreKeySha256, publishCalibration, emitProbe, trace,
+  captureEarlyStartupPeer = false }) {
   const cng = source === "cng";
   protectedBinding = structuredClone(protectedBinding);
   startupProfile = structuredClone(startupProfile);
@@ -47,6 +79,7 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   assert.match(computer, /^[a-z0-9.-]{1,255}$/);
   assert.match(roleSid, /^S-1-[0-9]+(?:-[0-9]+)+$/);
   assert.match(floor, RECORD);
+  assert.equal(typeof baseline, "string", "Original Security bookmark must be wire text");
   assert.equal(digest(baseline), startingBookmarkSha256, "Original Security bookmark bytes differ");
   assert.match(logIdentitySha256, HASH);
   assert.equal(startupProfile.Nonce, startupNonce);
@@ -65,7 +98,8 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   originalChildren.add(child);
 
   const fail = new AbortController();
-  const lease = AbortSignal.any([leaseSignal, AbortSignal.timeout(remaining)]);
+  const deadline = AbortSignal.timeout(remaining);
+  const lease = AbortSignal.any([leaseSignal, deadline]);
   const signal = AbortSignal.any([lease, fail.signal]);
   const closed = new Promise((resolve) => child.once("close", (code, kill) => resolve({ code, kill })));
   const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -76,34 +110,91 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
   let expected;
   let retaining = false;
   let sequence = 0;
+  let armed = false;
+  let receivedDeliveries = 0;
+  let lastAckWritten = 0;
+  let previousDeliveryTrace, finalProbeTrace;
+  let captureStartupPeer = false;
+  let startupStderr = Buffer.alloc(0);
+  let captureBindPeer = false;
+  let bindStderr = Buffer.alloc(0);
+  let firstBindFailure;
+  let writingRetentionAck = false;
   let lastRecordId = BigInt(floor);
   let current = floor;
   let calibrationClosed = false;
+  let startupEstablished = false;
   let finalProbe;
   let idle;
+  let namedCreation;
   let drained = false;
 
-  function stop(error) {
+  function stop(error, step) {
     if (fail.signal.aborted) return;
+    if (startupEstablished) firstBindFailure = step;
     fail.abort(error);
     if (child.exitCode === null && child.signalCode === null) child.kill();
   }
-  const revoked = addAbortListener(lease, () => stop(lease.reason));
-  child.on("error", stop);
-  child.once("exit", () => { if (!drained) stop(new Error("Original Security child exited early")); });
-  child.stdin.on("error", stop);
-  child.stdout.on("error", stop);
-  child.stderr.on("error", stop);
-  child.stderr.on("data", () => stop(new Error("Original Security child fault")));
+  const revoked = addAbortListener(lease, () =>
+    stop(lease.reason, deadline.aborted && lease.reason === deadline.reason ? "deadline" : "owner-ended"));
+  const duringStartup = (step, error) => startupEstablished || idle ? error : startupFailure(step, error);
+  function markStartupPeerFailure() {
+    if (!signal.aborted && (armed || captureEarlyStartupPeer) && !startupEstablished && !idle &&
+        receivedDeliveries === lastAckWritten) captureStartupPeer = true;
+  }
+  function markBindPeerFailure() {
+    if (!signal.aborted && startupEstablished && !idle) captureBindPeer = true;
+  }
+  const childError = error => stop(duringStartup("startup-child-error", error), "broker-error");
+  const pipeError = error => stop(duringStartup("startup-child-error", error), "pipe-error");
+  child.on("error", childError);
+  child.once("exit", () => {
+    if (drained) return;
+    markStartupPeerFailure();
+    markBindPeerFailure();
+    stop(duringStartup("startup-child-exit", new Error("Original Security child exited early")), "broker-exit");
+  });
+  child.stdin.on("error", error => {
+    if (writingRetentionAck) stop(duringStartup("startup-child-error", error), "ack-write");
+    else pipeError(error);
+  });
+  child.stdout.on("error", pipeError);
+  child.stderr.on("error", pipeError);
+  child.stderr.on("data", (chunk) => {
+    markStartupPeerFailure();
+    markBindPeerFailure();
+    if (captureStartupPeer && startupStderr) {
+      startupStderr = Buffer.isBuffer(chunk) && startupStderr.length + chunk.length <= MAX_STARTUP_DIAGNOSTIC
+        ? Buffer.concat([startupStderr, chunk]) : undefined;
+    }
+    if (captureBindPeer && bindStderr) {
+      bindStderr = Buffer.isBuffer(chunk) && bindStderr.length + chunk.length <= MAX_STARTUP_DIAGNOSTIC
+        ? Buffer.concat([bindStderr, chunk]) : undefined;
+    }
+    let step = "startup-child-stderr";
+    if (armed) {
+      if (receivedDeliveries === 0) step = "startup-child-stderr-before-delivery";
+      else if (lastAckWritten < receivedDeliveries) step = "startup-child-stderr-delivery-pending";
+      else step = "startup-child-stderr-ack-written";
+    }
+    const bindStep = lastAckWritten < receivedDeliveries ? "stderr-ack-pending" : "stderr-ack-written";
+    stop(duringStartup(step, new Error("Original Security child fault")), bindStep);
+  });
   child.once("close", () => {
     revoked[Symbol.dispose]();
-    if (!drained) stop(new Error("Original Security child closed early"));
+    if (!drained) stop(duringStartup("startup-child-close", new Error("Original Security child closed early")), "broker-close");
   });
 
-  function send(kind, values = {}) {
+  function send(kind, values = {}, onWritten) {
     signal.throwIfAborted();
+    const isAck = kind === "retained";
+    if (isAck) writingRetentionAck = true;
     child.stdin.write(JSON.stringify({ scope: SCOPE, kind, lifetimeId, ...values }) + "\n",
-      (error) => { if (error) stop(error); });
+      (error) => {
+        if (isAck) writingRetentionAck = false;
+        if (error) stop(error, isAck ? "ack-write" : "command-write");
+        else onWritten?.();
+      });
   }
 
   function expect(kind, active, accept = (v) => v) {
@@ -160,15 +251,28 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
       }, cngProof, "Original 5061 differs from the approved absent machine-key Open");
     }
     retaining = true;
+    let retentionStep = "receipt-flush";
+    const started = performance.now();
+    const recordDelivery = (event, extra) => trace?.({ event, source, sequence: payload.sequence,
+      deliverySha256: payload.deliverySha256, elapsedMs: performance.now() - started, ...extra });
+    previousDeliveryTrace?.("reader-next-delivery", { nextSequence: payload.sequence });
+    previousDeliveryTrace = undefined;
+    const namedCng = cng && !calibrationClosed && record?.id === 5061 && record.fields.KeyName === expectedKey;
+    recordDelivery("delivery-validated", { eventId: record?.id, recordId: record?.recordId, ...(namedCng && { namedCng: true }) });
+    const active = AbortSignal.any([signal, AbortSignal.timeout(600)]);
     try {
-      const active = AbortSignal.any([signal, AbortSignal.timeout(600)]);
       const { receiptId, contentSha256 } = await flush(exact, payload.deliverySha256, active);
+      recordDelivery("delivery-flushed", { receiptId, contentSha256 });
+      retentionStep = "receipt-readback";
       const nonce = randomBytes(32).toString("hex");
       const recovered = await beforeStop(active, () => store.readBack({ receiptId, nonce, maxBytes: MAX_DELIVERY_BYTES, signal: active }));
       const proof = Buffer.from(JSON.stringify({ receiptId, storeId, nonce, contentSha256 }));
       assert.ok(Buffer.isBuffer(recovered?.bytes) && recovered.bytes.equals(exact) &&
         Buffer.isBuffer(recovered.signature) && recovered.signature.length === 64 && verify(null, proof, storeKey, recovered.signature),
       "Independent Security delivery readback differs");
+      recordDelivery("readback-verified", { receiptId });
+      retentionStep = undefined;
+      let namedReference;
       if (record) {
         lastRecordId = BigInt(record.recordId);
         const dataHash = { recordId: record.recordId, eventId: record.id, bookmarkSha256: digest(data.Bookmark),
@@ -184,6 +288,7 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
               record.fields.SubjectUserSid === "S-1-5-18") {
             assert.equal(finalProbe, undefined, "Original positive Security ending probe repeated");
             finalProbe = dataHash;
+            if (trace) finalProbeTrace = recordDelivery;
           }
           if (!cng && idle && record.fields.CommandLine === command(idle.nonce)) {
             assert.equal(idle.retained, undefined, "Original positive Security idle probe repeated");
@@ -195,10 +300,28 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
           idle.retained = dataHash;
           idle.cng = cngProof;
         }
+        if (namedCreation && record.id === 5061 && record.fields.KeyName === namedCreation.containerName &&
+          record.fields.Operation === "%%2481") {
+          assert.equal(namedCreation.reference, undefined, "Original named CNG creation was delivered twice");
+          namedReference = namedCreation.reference = Object.freeze({ receiptId, contentSha256 });
+        }
       }
       sequence++;
-      send("retained", { sequence, deliverySha256: payload.deliverySha256, receiptId });
+      if (trace) previousDeliveryTrace = recordDelivery;
+      send("retained", { sequence, deliverySha256: payload.deliverySha256, receiptId }, () => {
+        lastAckWritten = payload.sequence;
+        recordDelivery("ack-written", { receiptId });
+        if (namedReference) namedCreation.retained.resolve(namedReference);
+      });
       if (record && finalProbe?.recordId === record.recordId) startupRetained.resolve();
+    } catch (error) {
+      recordDelivery("delivery-failed", { step: error.step ?? retentionStep, code: error.code, kind: error.name });
+      if (retentionStep && !signal.aborted) {
+        const cause = retentionStep === "receipt-flush" && active.aborted ?
+          new StoreAuditWriteError("window", error) : error;
+        throw new StoreAuditRetentionError(retentionStep, cause);
+      }
+      throw error;
     } finally { retaining = false; }
   }
 
@@ -212,7 +335,12 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
         bytes = bytes.subarray(end + 1);
         assert.equal(scope, SCOPE);
         assert.equal(observed, lifetimeId);
-        if (kind === "retain") { void retain(payload).catch(stop); continue; }
+        if (kind === "retain") {
+          receivedDeliveries++;
+          void retain(payload).catch(error => stop(duringStartup("startup-framing", error),
+            error instanceof StoreAuditRetentionError ? error.step : "protocol"));
+          continue;
+        }
         assert.equal(kind, expected?.kind, "Unexpected reply from original Security process");
         const request = expected;
         const result = request.accept(payload);
@@ -220,21 +348,30 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
         if (kind === "drained") drained = true;
         request.resolve(result);
       }
-    } catch (error) { stop(error); }
+    } catch (error) { stop(duringStartup("startup-framing", error), "protocol"); }
   });
 
   const ready = expect("armed", AbortSignal.any([signal, AbortSignal.timeout(10000)]), (ack) => {
     assert.deepEqual(ack, { pid: child.pid, roleSid, floor });
+    armed = true;
     return true;
   });
   void ready.catch(stop);
   send("open", { roleSid, computer, certreqImage, baseline, floor, startupProfile, leaseExpiryUtc });
 
-  async function command(reply, kind, params, options, check) {
+  async function command(reply, kind, params, options, check, startupStep) {
     const active = AbortSignal.any([signal, options.signal]);
-    const result = expect(reply, active, check);
+    const result = expect(reply, active, startupStep ? payload => {
+      try { return check(payload); }
+      catch (error) { throw startupFailure(startupStep, error); }
+    } : check);
     void result.catch(() => {});
-    try { send(kind, params); return await result; } catch (error) { stop(error); throw error; }
+    try { send(kind, params); return await result; }
+    catch (error) {
+      const failure = startupStep ? startupFailure(startupStep, error) : error;
+      stop(failure);
+      throw failure;
+    }
   }
 
   async function arm(candidate, { signal: attempt }) {
@@ -255,18 +392,26 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
     const active = AbortSignal.any([signal, options.signal]);
     // The native subscription drains on its own. Request its boundary only
     // after the exact ending probe has been independently reopened.
-    await beforeStop(active, () => startupRetained.promise);
+    try { await beforeStop(active, () => startupRetained.promise); }
+    catch (error) {
+      if (!signal.aborted && options.signal.aborted && options.signal.reason?.name === "TimeoutError") {
+        throw startupFailure("startup-catchup-timeout", error);
+      }
+      throw error;
+    }
     const ended = await command("startup", "await-startup", {}, options, (reported) => {
       assert.ok(finalProbe && reported.eventId === 4688);
       const { time: _, ...expectedProbe } = finalProbe;
       assert.deepEqual(reported, expectedProbe);
+      finalProbeTrace?.("reader-startup-reply");
+      finalProbeTrace = undefined;
       return finalProbe;
-    });
+    }, "startup-ending-ack");
     const creates = startupEvents.filter((r) => r.record.fields.Operation === "%%2481" && r.record.fields.ReturnCode === "0x0");
-    assert.equal(creates.length, 1, "Original Security named Create event is ambiguous or absent");
+    if (creates.length !== 1) throw startupFailure("startup-create");
     const opens = startupEvents.filter((r) => BigInt(r.recordId) < BigInt(creates[0].recordId) &&
       r.record.fields.Operation === "%%2480" && r.record.fields.ReturnCode.toLowerCase() === "0x80090016");
-    assert.equal(opens.length, 1, "Original Security named Open failure is ambiguous or absent");
+    if (opens.length !== 1) throw startupFailure("startup-open");
     const row = ({ record, recordId, eventSha256, time }) => {
       const f = record.fields;
       return { eventId: 5061, providerGuid: record.provider, computer: record.computer.toLowerCase(),
@@ -277,16 +422,22 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
     };
     calibrationClosed = true;
     current = ended.recordId;
-    return beforeStop(active, () => publishCalibration({ logSha256: logIdentitySha256, startingBookmarkSha256,
-      startingRecordId: floor, throughRecordId: ended.recordId, originalStrictSubscription: true, lossCount: 0,
-      openFailure: row(opens[0]), create: row(creates[0]), endingProbe: { eventId: 4688,
-        providerGuid: "{54849625-5478-4994-a5ba-3e3b0328c30d}", computer, nonce: startupNonce,
-        recordId: ended.recordId, observedFileTime: ended.time, bookmarkSha256: ended.bookmarkSha256,
-        rawEventSha256: ended.eventSha256 } }, { signal: active }));
+    try {
+      return await beforeStop(active, () => publishCalibration({ logSha256: logIdentitySha256, startingBookmarkSha256,
+        startingRecordId: floor, throughRecordId: ended.recordId, originalStrictSubscription: true, lossCount: 0,
+        openFailure: row(opens[0]), create: row(creates[0]), endingProbe: { eventId: 4688,
+          providerGuid: "{54849625-5478-4994-a5ba-3e3b0328c30d}", computer, nonce: startupNonce,
+          recordId: ended.recordId, observedFileTime: ended.time, bookmarkSha256: ended.bookmarkSha256,
+          rawEventSha256: ended.eventSha256 } }, { signal: active }));
+    } catch (error) { throw startupFailure("startup-publication", error); }
   }
 
   async function requireCurrentCursor(cursor, options) {
-    return command("cursor", "require-cursor", cursor, options, (reply) => { assert.deepEqual(reply, cursor); return true; });
+    return command("cursor", "require-cursor", cursor, options, (reply) => {
+      assert.deepEqual(reply, cursor);
+      startupEstablished = true;
+      return true;
+    }, "startup-cursor");
   }
 
   async function readApprovedProbe({ challenge, afterRecordId, signal: attempt }) {
@@ -327,6 +478,24 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
     finally { idle = undefined; }
   }
 
+  // Watch one approved enrollment on the original CNG delivery pipe after
+  // startup. The result is only the audit side of the named CNG proof.
+  function armNamedCngCreation(containerName) {
+    signal.throwIfAborted();
+    assert.ok(cng && startupEstablished && !retaining && receivedDeliveries === lastAckWritten && !namedCreation,
+      "Original named CNG audit window is unavailable");
+    assert.match(containerName, CONTAINER);
+    const retained = Promise.withResolvers();
+    namedCreation = { containerName, retained };
+    return Object.freeze({
+      afterRecordId: lastRecordId.toString(),
+      async read({ signal: attempt }) {
+        assert.ok(attempt instanceof AbortSignal);
+        return beforeStop(AbortSignal.any([signal, attempt]), () => retained.promise);
+      },
+    });
+  }
+
   async function stopAndDrain(options) {
     try {
       if (!signal.aborted && !drained) await command("drained", "stop", {}, options, (ack) => assert.deepEqual(ack, { last: current }));
@@ -337,9 +506,28 @@ function openStoreAuditObserverProcess(source, { child, protectedBinding, startu
     } catch (error) { stop(error); throw error; }
   }
 
+  async function startupPeerDiagnostic() {
+    await closed;
+    if (!captureStartupPeer || !startupStderr) return undefined;
+    const line = startupStderr.toString("latin1");
+    if (!line.endsWith("\n")) return undefined;
+    return STARTUP_PEER_STEPS.get(line.replace(/\r?\n$/, ""));
+  }
+
+  function bindFailureDiagnostic() {
+    // The protected caller reads this after its existing cleanup so an exact
+    // peer line can finish draining without delaying the original abort.
+    if (captureBindPeer && bindStderr) {
+      const line = bindStderr.toString("latin1");
+      const known = line.endsWith("\n") && STARTUP_PEER_STEPS.get(line.replace(/\r?\n$/, ""));
+      if (known) return known.slice("startup-".length);
+    }
+    return firstBindFailure;
+  }
+
   const reader = Object.freeze({ signal, lifetimeId, logIdentitySha256, startingBookmarkSha256, requireCurrentCursor, readApprovedProbe,
-    ...(cng && { cngStartupNonce: startupNonce }) });
-  return Object.freeze({ reader, arm, closeAndPublishWindow, stopAndDrain });
+    ...(cng && { cngStartupNonce: startupNonce, armNamedCngCreation }) });
+  return Object.freeze({ reader, arm, closeAndPublishWindow, stopAndDrain, startupPeerDiagnostic, bindFailureDiagnostic });
 }
 
 function openStoreSecurityObserverProcess(options) {
@@ -350,4 +538,4 @@ function openStoreCngObserverProcess({ emitCngProbe, ...options }) {
   return openStoreAuditObserverProcess("cng", { ...options, emitProbe: emitCngProbe });
 }
 
-module.exports = { openStoreSecurityObserverProcess, openStoreCngObserverProcess };
+module.exports = { openStoreSecurityObserverProcess, openStoreCngObserverProcess, StoreAuditRetentionError, StoreAuditStartupError };

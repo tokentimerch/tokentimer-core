@@ -586,6 +586,34 @@ for (const method of ["vault-kv2-soft-delete", "openbao-kv2-soft-delete"]) {
   });
 }
 
+test("reports attach only a well-formed outbox correlation header", async () => {
+  const calls = stubFetch([{ status: 202, json: { accepted: true } }]);
+  const client = createProtocolClient({
+    serverUrl: "https://example.test",
+    agentId: "agent-1",
+    protocolVersion: "1.0.0",
+    getCredential: () => CREDENTIAL,
+  });
+  const passId = "a1".repeat(16);
+  const result = { jobId: "job-1", attemptId: "attempt-1", status: "succeeded" };
+  const evidence = {
+    jobId: "job-1",
+    evidenceItems: [{ eventType: "validation.passed", observedAt: "2026-07-24T00:00:00.000Z" }],
+  };
+
+  await client.reportEvidence(evidence, { outboxPassId: passId });
+  await client.reportResult(result, { outboxPassId: passId });
+  await client.reportEvidence(evidence, { outboxPassId: passId.toUpperCase() });
+  await client.reportResult(result);
+
+  const header = "x-certops-outbox-pass-id";
+  assert.deepEqual(calls.map(({ init }) => init.headers[header]), [passId, passId, undefined, undefined]);
+  assert.deepEqual(calls[0].parsedBody.body, calls[2].parsedBody.body);
+  assert.deepEqual(calls[1].parsedBody.body, calls[3].parsedBody.body);
+  assert.ok(calls.every(({ init }) => init.headers.authorization === `Bearer ${CREDENTIAL}`));
+  assert.ok(calls.every(({ parsedBody }) => !Object.hasOwn(parsedBody, "outboxPassId")));
+});
+
 test("reportResult: forwards claimId and nonce in the body when provided", async () => {
   const calls = stubFetch([{ status: 202, json: { accepted: true } }]);
 

@@ -94,10 +94,10 @@ public sealed class ProtectedRolePipeProcess : IDisposable
     public int Relay(Stream input, Stream output, Stream error, int remainingMs)
     {
         if (remainingMs < 1 || remainingMs > 14400000) throw new ArgumentException("bounded-audit-role-lease-required");
-        var fromChild = Output.BaseStream.CopyToAsync(output);
-        var errors = Error.BaseStream.CopyToAsync(error);
+        var fromChild = PumpAsync(Output.BaseStream, output);
+        var errors = PumpAsync(Error.BaseStream, error);
         Task.Run(async () => {
-            try { await input.CopyToAsync(Input.BaseStream).ConfigureAwait(false); }
+            try { await PumpAsync(input, Input.BaseStream).ConfigureAwait(false); }
             catch (IOException) {}
             finally {
                 try { Input.Dispose(); }
@@ -113,6 +113,17 @@ public sealed class ProtectedRolePipeProcess : IDisposable
         output.Flush();
         error.Flush();
         return unchecked((int)code);
+    }
+
+    private static async Task PumpAsync(Stream source, Stream destination)
+    {
+        byte[] buffer = new byte[4096];
+        int read;
+        while ((read = await source.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+        {
+            await destination.WriteAsync(buffer, 0, read).ConfigureAwait(false);
+            await destination.FlushAsync().ConfigureAwait(false);
+        }
     }
 
     private static Win32Exception Failure(string step)

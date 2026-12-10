@@ -43,7 +43,7 @@ function traceFixture(t, options = {}) {
   const input = new PassThrough();
   const output = new PassThrough();
   const signal = new AbortController().signal;
-  let requests = 0;
+  let requests = 0, originalFinalReceipt;
   input.on("data", chunk => {
     requests++;
     const request = JSON.parse(chunk.toString("utf8"));
@@ -67,6 +67,9 @@ function traceFixture(t, options = {}) {
     const claimed = Buffer.from(JSON.stringify(receipt));
     reply.receiptBase64 = claimed.toString("base64");
     reply.signatureBase64 = sign(null, claimed, keys.privateKey).toString("base64");
+    if (request.kind === "final") {
+      originalFinalReceipt = { receiptBase64: reply.receiptBase64, signatureBase64: reply.signatureBase64 };
+    }
     const frame = Buffer.from(JSON.stringify(reply) + "\n");
     output.write(frame.subarray(0, 19));
     if (request.kind === "final") output.end(frame.subarray(19));
@@ -79,15 +82,17 @@ function traceFixture(t, options = {}) {
     expectedComputer: anchor.computer, expectedSessionGuid: anchor.sessionGuid,
   });
   t.after(() => trace.close());
-  return { input, output, binding, trace, requestCount: () => requests,
-    final: () => trace.readFinalCut({ binding, lossFileTime: ft(300), signal }) };
+  return { input, output, binding, trace, requestCount: () => requests, originalFinalReceipt: () => originalFinalReceipt,
+    final: onAuthenticatedReceipt => trace.readFinalCut({ binding, lossFileTime: ft(300), signal, onAuthenticatedReceipt }) };
 }
 
 test("normal output EOF after the original final window leaves the trace live for Core drainage", async t => {
-  const { trace, binding, final, requestCount, output } = traceFixture(t);
+  const { trace, binding, final, requestCount, output, originalFinalReceipt } = traceFixture(t);
   const ready = await trace.ready;
   assert.deepEqual(ready, anchor);
-  const etw = await final();
+  let retained;
+  const etw = await final(receipt => { retained = receipt; });
+  assert.deepEqual(retained, originalFinalReceipt());
   assert.deepEqual(etw, goFixture());
   assert.equal(output.readableEnded, true);
   assert.equal(trace.signal.aborted, false);
@@ -124,7 +129,9 @@ test("no final proof survives altered original delivery, loss, or a rebinding to
   ]) {
     const { trace, final } = traceFixture(t, options);
     await trace.ready;
-    await assert.rejects(final());
+    let retained;
+    await assert.rejects(final(receipt => { retained = receipt; }));
+    assert.equal(retained, undefined);
     assert.equal(trace.signal.aborted, true);
   }
 });

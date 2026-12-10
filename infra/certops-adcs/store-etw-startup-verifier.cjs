@@ -29,7 +29,7 @@ function identity(value) {
 // SCM handle. The ETW reader and store use separately admitted roles. This
 // verifies their outputs and does not start an SCM service or collect ETW.
 function createOriginalStoreStartupVerifier({ binding, window, signal, etwKey, store,
-  readStartupEvent, readOriginalHandles }) {
+  readStartupEvent, readOriginalHandles, onVerified }) {
   const { vmId, captureId, observationRunId, candidateArchiveSha256 } = binding;
   assert.match(vmId, GUID);
   for (const id of [captureId, observationRunId]) assert.match(id, ID);
@@ -55,6 +55,7 @@ function createOriginalStoreStartupVerifier({ binding, window, signal, etwKey, s
   assert.ok(signal instanceof AbortSignal);
   for (const adapter of [readStartupEvent, readOriginalHandles]) assert.equal(typeof adapter, "function");
   assert.notEqual(readStartupEvent, readOriginalHandles);
+  assert.equal(typeof onVerified, "function");
 
   const own = new AbortController();
   let admitted;
@@ -115,16 +116,18 @@ function createOriginalStoreStartupVerifier({ binding, window, signal, etwKey, s
         "Original ETW event envelope, count or loss counters differ");
 
       const receiptId = receipt.retainedReceiptId;
-      assert.match(receiptId, /^[a-f0-9]{32,64}$/);
+      assert.match(receiptId, HASH);
       const envelope = json({ bytes: bytes.toString("base64"), signature: signature.toString("base64") });
+      const contentSha256 = hash(envelope);
       const readNonce = randomBytes(32).toString("hex");
       const saved = await beforeAbort(active, () => readBack({ receiptId, nonce: readNonce, maxBytes: MAX_BYTES, signal: active }));
       active.throwIfAborted();
       assert.ok(Buffer.isBuffer(saved?.bytes) && saved.bytes.equals(envelope) &&
         Buffer.isBuffer(saved.signature) && saved.signature.length === 64 &&
-        verify(null, json({ receiptId, storeId, nonce: readNonce, contentSha256: hash(envelope) }),
+        verify(null, json({ receiptId, storeId, nonce: readNonce, contentSha256 }),
           storeKey, saved.signature), "Original ETW receipt did not independently reopen");
       await checkHandles();
+      onVerified(Object.freeze({ receiptId, contentSha256 }));
       admitted = Object.freeze(originalHost);
       return true;
     } catch (error) {

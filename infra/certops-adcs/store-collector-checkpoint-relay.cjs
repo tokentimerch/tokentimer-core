@@ -24,7 +24,7 @@ function writeFrame(input, data) {
   });
 }
 
-async function* readStoreCollectorFrames(output, limit = MAX_FRAME_BYTES) {
+async function* readStoreCollectorFrames(output, limit = MAX_FRAME_BYTES, includeBytes = false) {
   let remaining = Buffer.alloc(0);
   for await (const chunk of output) {
     assert.ok(Buffer.isBuffer(chunk));
@@ -36,7 +36,8 @@ async function* readStoreCollectorFrames(output, limit = MAX_FRAME_BYTES) {
       remaining = Buffer.alloc(0);
       start = end + 1;
       const json = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      yield JSON.parse(json);
+      const value = JSON.parse(json);
+      yield includeBytes ? { value, bytes } : value;
     }
     const length = remaining.length + chunk.length - start;
     assert.ok(length < limit, "Collector relay frame exceeds its bound");
@@ -88,12 +89,13 @@ async function beforeAbort(signal, action) {
 // The protected runner supplies the original native readers, separate retained
 // evidence custody, the runtime review signer, and the independently approved
 // lease binding. No reply is produced from telemetry summaries alone.
-function createStoreCollectorCheckpointRelay({ binding, readers, custody, reviewerPublicKey, signCheckpoint, signal }) {
+function createStoreCollectorCheckpointRelay({ binding, readers, custody, reviewerPublicKey, signCheckpoint, signal, beforeStoreReceiptReply }) {
   binding = normalizeBinding(binding);
   const remaining = binding.expiresUnixMs - Date.now();
   assert.ok(remaining > 0 && remaining <= 8 * 60 * 60 * 1000, "Original Store lease required");
   assert.ok(signal instanceof AbortSignal);
   assert.equal(typeof signCheckpoint, "function");
+  if (beforeStoreReceiptReply !== undefined) assert.equal(typeof beforeStoreReceiptReply, "function");
   const reviewerKey = readReviewKey(reviewerPublicKey);
   assert.deepEqual(Object.keys(readers ?? {}).sort(), SOURCES, "All four original native readers are required");
   const sources = SOURCES.map(source => {
@@ -189,6 +191,12 @@ function createStoreCollectorCheckpointRelay({ binding, readers, custody, review
       requireCurrent();
       assert.ok(Buffer.isBuffer(signature) && signature.length === 64 && verify(null, payload, reviewerKey, signature),
         "Runtime signer differs from the protected reviewer");
+      // Operation 8 is the authenticated Windows host's actual Store receipt request.
+      if (beforeStoreReceiptReply && challenge.startsWith("08")) {
+        assert.equal(typeof sendReply, "function", "Live Store receipt reply channel required");
+        await beforeAbort(active, () => beforeStoreReceiptReply({ host, signal: active }));
+        requireCurrent();
+      }
       const reply = { receipt: payload.toString("base64"), signature: signature.toString("base64") };
       if (sendReply) {
         await beforeAbort(active, () => {
@@ -227,15 +235,15 @@ async function runStoreCollectorCheckpointRelay({ output, input, relay, onListen
   let listening = false;
   let replies = 0;
   try {
-    for await (const frame of readStoreCollectorFrames(output)) {
+    for await (const { value: frame, bytes } of readStoreCollectorFrames(output, undefined, true)) {
       signal.throwIfAborted();
       if (!listening) {
         assert.deepEqual(frame, { type: "listening", observationRunId: binding.observationRunId, captureId: binding.captureId });
         listening = true;
-        onListening();
+        onListening(bytes);
       } else {
-        await relay.respond(frame, response => writeFrame(input, wire(response)));
-        onRelayed(checkpointHost(frame.host));
+        const reply = await relay.respond(frame, response => writeFrame(input, wire(response)));
+        onRelayed(checkpointHost(frame.host), replies === 0 ? { request: bytes, reply } : undefined);
         replies++;
       }
     }
@@ -287,7 +295,9 @@ function armStoreCollectorCheckpointRelay({ launchCollector, selection, relayOpt
   assert.ok(child instanceof ChildProcess, "Original owned Store collector process required");
   const readiness = Promise.withResolvers();
   const firstCheckpoint = Promise.withResolvers();
+  const firstTranscript = Promise.withResolvers();
   const exited = Promise.withResolvers();
+  let listening;
   const stop = addAbortListener(relay.signal, () => {
     if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
   });
@@ -306,22 +316,32 @@ function armStoreCollectorCheckpointRelay({ launchCollector, selection, relayOpt
         "Live Store collector with owned pipes required");
       await beforeAbort(relay.signal, () => writeFrame(child.stdin, frame));
       await runStoreCollectorCheckpointRelay({
-        input: child.stdin, output: child.stdout, relay, onListening: () => readiness.resolve(relay.binding),
-        onRelayed: host => firstCheckpoint.resolve(host),
+        input: child.stdin, output: child.stdout, relay,
+        onListening(bytes) {
+          listening = bytes;
+          readiness.resolve(relay.binding);
+        },
+        onRelayed(host, first) {
+          if (!first) return;
+          firstTranscript.resolve({ listening, ...first });
+          firstCheckpoint.resolve(host);
+        },
       });
       relay.signal.throwIfAborted();
     } catch (error) {
       relay.close(error);
       readiness.reject(relay.signal.reason);
       firstCheckpoint.reject(relay.signal.reason);
+      firstTranscript.reject(relay.signal.reason);
       throw relay.signal.reason;
     }
   })();
   void readiness.promise.catch(() => {});
   void firstCheckpoint.promise.catch(() => {});
+  void firstTranscript.promise.catch(() => {});
   void finished.catch(() => {});
   return { processId: child.pid, signal: relay.signal, ready: readiness.promise, firstCheckpoint: firstCheckpoint.promise,
-    finished, exited: exited.promise, close: relay.close };
+    firstTranscript: firstTranscript.promise, finished, exited: exited.promise, close: relay.close };
 }
 
 module.exports = { createStoreCollectorCheckpointRelay, runStoreCollectorCheckpointRelay, armStoreCollectorCheckpointRelay,

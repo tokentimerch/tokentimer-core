@@ -27,6 +27,11 @@ on:
         type: boolean
         required: false
         default: false
+      prepare_acme_controller_measurement:
+        description: Measure the isolated controller for an active reviewed ACME pin (the 0.21.0 historical pin is retired)
+        type: boolean
+        required: false
+        default: false
 concurrency:
   group: certops-adcs-store-prepare-${{ github.run_id }}-${{ github.run_attempt }}
   cancel-in-progress: false
@@ -46,6 +51,7 @@ jobs:
       id-token: write
     outputs:
       registration: ${{ steps.register.outputs.registration }}
+      acme_custody_sha256: ${{ steps.controller.outputs.acme_custody_sha256 }}
     env:
       AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
@@ -59,10 +65,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify the exact candidate controller source before Azure login
+        id: controller
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           STORE_RECOVERY_INFRASTRUCTURE: ${{ inputs.prepare_recovery_infrastructure && '1' || '0' }}
+          STORE_ACME_CONTROLLER_MEASUREMENT: ${{ inputs.prepare_acme_controller_measurement && '1' || '0' }}
+          STORE_ACME_CUSTODY_BASE64: ${{ inputs.prepare_acme_controller_measurement && secrets.CERTOPS_ADCS_ACME_CONTROLLER_CUSTODY_RECEIPT_BASE64 || '' }}
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node infra/certops-adcs/store-noiis-controller-source.cjs
@@ -133,6 +142,8 @@ jobs:
       STORE_REGISTRATION_RECEIPT: ${{ needs.verify.outputs.receipt }}
       STORE_REGISTRATION_SHA256: ${{ needs.verify.outputs.receipt_sha256 }}
       STORE_RECOVERY_INFRASTRUCTURE: ${{ inputs.prepare_recovery_infrastructure && '1' || '0' }}
+      STORE_ACME_CONTROLLER_MEASUREMENT: ${{ inputs.prepare_acme_controller_measurement && '1' || '0' }}
+      STORE_ACME_VERIFIED_CUSTODY_SHA256: ${{ needs.register.outputs.acme_custody_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -14,6 +14,13 @@ const HASH = /^[a-f0-9]{64}$/;
 const hash = value => createHash("sha256").update(value).digest("hex");
 const wire = value => Buffer.from(JSON.stringify(value));
 
+class StoreAuditWriteError extends Error {
+  constructor(step, cause) {
+    super(cause?.message, { cause });
+    this.step = `receipt-flush-${step}`;
+  }
+}
+
 function decode(value, limit) {
   assert.ok(typeof value === "string" && value.length > 0 && value.length <= Math.ceil(limit / 3) * 4);
   const bytes = Buffer.from(value, "base64");
@@ -40,8 +47,16 @@ function originalDrainage(bytes, binding, originalHost) {
 
 function createStoreCalibrationRetentionRoutes({ binding, storage, key, storeId, signReadback, readOriginalHost }) {
   let final;
-  const native = storage.native;
   const drainage = storage.drainage;
+  function nativeStorage(body, fields) {
+    if (!Object.hasOwn(body, "auditSource")) {
+      flags(body, fields);
+      return storage.native;
+    }
+    flags(body, ["auditSource", ...fields]);
+    assert.ok(body.auditSource === "cng" || body.auditSource === "security", "Original audit source required");
+    return storage.audit[body.auditSource];
+  }
   function write(store, bytes, contentSha256, signal) {
     assert.equal(hash(bytes), contentSha256);
     return store.writeAndFlush({ bytes, contentSha256, signal }).then(receipt => {
@@ -65,11 +80,11 @@ function createStoreCalibrationRetentionRoutes({ binding, storage, key, storeId,
 
   return {
     [NATIVE_WRITE]: async (body, signal) => {
-      flags(body, ["bytes", "contentSha256"]);
+      const native = nativeStorage(body, ["bytes", "contentSha256"]);
       return { reply: await write(native, decode(body.bytes, NATIVE_LIMIT), body.contentSha256, signal), host: null };
     },
     [NATIVE_READ]: async (body, signal) => {
-      flags(body, ["maxBytes", "nonce", "receiptId"]);
+      const native = nativeStorage(body, ["maxBytes", "nonce", "receiptId"]);
       assert.ok(Number.isInteger(body.maxBytes) && body.maxBytes > 0 && body.maxBytes <= NATIVE_LIMIT);
       const { bytes, signature } = await read(native, body, signal);
       return { reply: { bytes: bytes.toString("base64"), signature: signature.toString("base64") }, host: null };
@@ -103,28 +118,38 @@ function createStoreCalibrationRetentionRoutes({ binding, storage, key, storeId,
 
 function openStoreCalibrationRetention({ binding, publicKey, key, storeId, post }) {
   let final;
-  const native = Object.freeze({
-    publicKey: key,
-    async writeAndFlush({ bytes, contentSha256, signal }) {
-      assert.equal(hash(bytes), contentSha256);
-      const { receiptId, ...remaining } = await post(NATIVE_WRITE, { bytes: bytes.toString("base64"), contentSha256 }, null, signal);
-      assert.match(receiptId, HASH);
-      assert.deepEqual(remaining, { contentSha256, storeId, flushCompleted: true });
-      return { receiptId, ...remaining };
-    },
-    async readBack({ receiptId, nonce, maxBytes, signal }) {
-      assert.match(receiptId, HASH);
-      assert.match(nonce, HASH);
-      assert.ok(Number.isInteger(maxBytes) && maxBytes > 0 && maxBytes <= NATIVE_LIMIT);
-      const reply = await post(NATIVE_READ, { receiptId, nonce, maxBytes }, null, signal);
-      flags(reply, ["bytes", "signature"]);
-      const bytes = decode(reply.bytes, maxBytes);
-      const signature = decode(reply.signature, 64);
-      assert.ok(signature.length === 64 && verify(null,
-        wire({ receiptId, storeId, nonce, contentSha256: hash(bytes) }), key, signature));
-      return { bytes, signature };
-    },
-  });
+  function nativeStorage(auditSource) {
+    const role = auditSource === undefined ? {} : { auditSource };
+    return Object.freeze({
+      publicKey: key,
+      async writeAndFlush({ bytes, contentSha256, signal }) {
+        assert.equal(hash(bytes), contentSha256);
+        const reply = await post(NATIVE_WRITE,
+          { ...role, bytes: bytes.toString("base64"), contentSha256 }, null, signal);
+        try {
+          const { receiptId, ...remaining } = reply;
+          assert.match(receiptId, HASH);
+          assert.deepEqual(remaining, { contentSha256, storeId, flushCompleted: true });
+          return { receiptId, ...remaining };
+        } catch (error) {
+          if (auditSource !== undefined) throw new StoreAuditWriteError("write-reply", error);
+          throw error;
+        }
+      },
+      async readBack({ receiptId, nonce, maxBytes, signal }) {
+        assert.match(receiptId, HASH);
+        assert.match(nonce, HASH);
+        assert.ok(Number.isInteger(maxBytes) && maxBytes > 0 && maxBytes <= NATIVE_LIMIT);
+        const reply = await post(NATIVE_READ, { ...role, receiptId, nonce, maxBytes }, null, signal);
+        flags(reply, ["bytes", "signature"]);
+        const bytes = decode(reply.bytes, maxBytes);
+        const signature = decode(reply.signature, 64);
+        assert.ok(signature.length === 64 && verify(null,
+          wire({ receiptId, storeId, nonce, contentSha256: hash(bytes) }), key, signature));
+        return { bytes, signature };
+      },
+    });
+  }
   const retention = Object.freeze({
     publicKey,
     async writeAndFlush(bytes, { signal }) {
@@ -150,7 +175,12 @@ function openStoreCalibrationRetention({ binding, publicKey, key, storeId, post 
       return { bytes, signature };
     },
   });
-  return { native, retention };
+  return {
+    native: nativeStorage(),
+    audit: Object.freeze({ cng: nativeStorage("cng"), security: nativeStorage("security") }),
+    retention,
+  };
 }
 
-module.exports = { FINAL_WRITE, FINAL_READ, FINAL_LIMIT, createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention };
+module.exports = { NATIVE_WRITE, NATIVE_READ, FINAL_WRITE, FINAL_READ, FINAL_LIMIT, StoreAuditWriteError,
+  createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention };
