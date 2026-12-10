@@ -27,6 +27,7 @@
     }
   },
   "40a91d891bd0453b1dd2a26971f5a2039cb24940": {
+    "preparationRejected": true,
     "pull": 920,
     "baseRef": "test/certops-signed-adcs-store-recovery",
     "baseCommit": "eedcd34b70aab65f0e32284fd3ec72daa728f482",
@@ -55,6 +56,7 @@
     }
   },
   "da11f446a1df11e8ce7903f5041f056120bce6b7": {
+    "preparationRejected": true,
     "pull": 947,
     "baseRef": "main",
     "baseCommit": "e1cebec0b832b7df14a1ff046da7b576a46c7eae",

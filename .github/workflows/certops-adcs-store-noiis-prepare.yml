@@ -28,7 +28,7 @@ on:
         required: false
         default: false
       prepare_acme_controller_measurement:
-        description: Measure the isolated controller for the pinned ACME pair without running a product scenario
+        description: Measure the isolated controller for an active reviewed ACME pin (the 0.21.0 historical pin is retired)
         type: boolean
         required: false
         default: false
