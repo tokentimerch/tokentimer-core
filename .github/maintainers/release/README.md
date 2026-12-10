@@ -5,9 +5,10 @@
 2. Dispatch **Sign and verify the Windows agent release** on `main` with that
    SHA. Approve `windows-agent-signing` and complete the
    [Windows verification before tagging](#verify-windows-files-before-tagging).
-3. Use the verified run's signed annotated tag commands; verify each signature
-   locally and confirm GitHub marks the tag verified before publication. For an RC, push its matching
-   RC tag and verify the images, chart and agent evidence in **Release**. For a
+3. Use the verified run's signed annotated tag commands. Verify each signature
+   locally and confirm GitHub marks the tag verified before publication. For an
+   RC, push its matching tag and verify the images, chart and agent evidence in
+   **Release**. For a
    stable release, push the beta first and verify the same evidence, then push
    the stable tag at the same SHA with the same artifact reference.
 4. For a stable release, verify the published artifacts, edit the description
