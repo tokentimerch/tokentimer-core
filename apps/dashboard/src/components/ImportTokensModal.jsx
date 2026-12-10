@@ -2170,6 +2170,7 @@ function ImportTokensModalContent({
   // Selected count for integration forms (reported by onSelectionChange)
   const [integrationSelectedCount, setIntegrationSelectedCount] =
     React.useState(0);
+  const [gitlabCleanupOnly, setGitlabCleanupOnly] = React.useState(false);
 
   // Reset bulk section and integration count when source changes
   React.useEffect(() => {
@@ -2178,6 +2179,7 @@ function ImportTokensModalContent({
     setBulkSection('');
     setBulkContactGroupIds([]);
     setIntegrationSelectedCount(0);
+    setGitlabCleanupOnly(false);
   }, [selectedSource]);
 
   // Note: We no longer pre-fill bulkSection with generic integration names
@@ -3612,6 +3614,7 @@ function ImportTokensModalContent({
                   hideDocs={hideDocs}
                   errorContent={!autoSyncManageMode ? renderErrorAlert() : null}
                   ref={gitlabFormRef}
+                  onCleanupOnlyChange={setGitlabCleanupOnly}
                   workspaceId={workspaceId}
                   onError={setError}
                   onScanSuccess={markScanVerified}
@@ -4249,10 +4252,13 @@ function ImportTokensModalContent({
                     onClick={() => importFromForm(gitlabFormRef.current)}
                     {...primaryButtonProps}
                     colorScheme='green'
-                    isDisabled={integrationSelectedCount === 0 || isImporting}
+                    isDisabled={
+                      (integrationSelectedCount === 0 && !gitlabCleanupOnly) ||
+                      isImporting
+                    }
                     isLoading={isImporting}
                   >
-                    Import selected
+                    {gitlabCleanupOnly ? 'Run cleanup' : 'Import selected'}
                   </Button>
                 ) : source === 'github' ? (
                   <Button

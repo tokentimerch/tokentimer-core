@@ -41,6 +41,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **GitLab inventory cleanup.** When the built-in filter excludes personal access tokens, cleanup preserves PAT inventory and can still clean up other eligible item types. Turn off the filter and run a fresh scan with the required GitLab permissions to clean up PATs.
+
 - **Weekly digest delivery.** A Monday run in the scheduler's timezone can deliver or retry a digest during the workspace's configured delivery window. See [worker schedules](apps/worker/queue-architecture.md#default-schedules).
 - **Integration discovery and cleanup.** GitLab and GitHub scans follow additional pages, including GitHub Actions secrets. Scopes with failed or invalid list results are ineligible for cleanup. Auto-sync retains existing associations when a requested scope is incomplete, and one-time imports skip cleanup when an item fails to import.
 - **Manual certificate renewals.** Retrying the same request in an open dialog returns the original job if it was already created.

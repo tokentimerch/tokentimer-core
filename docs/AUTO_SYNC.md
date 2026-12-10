@@ -127,6 +127,8 @@ Destructive cleanup is opt-in. Leave it off while changing filters or splitting 
 
 GitHub and GitLab keep assets under repositories, projects or groups the scan could no longer access. For one-time imports, read any cleanup warning before retrying. A fresh scan rechecks coverage.
 
+If **Exclude regular-user PATs** omits personal access tokens, GitLab cleanup keeps the PAT inventory and can still clean up other eligible item types. To clean up PATs, turn off the filter and run a fresh scan with the required GitLab permissions. If a one-time scan finds nothing in eligible scopes, enable cleanup and choose **Run cleanup**.
+
 **Disable auto-sync** deletes the selected configuration and detaches its associations; it does not blanket-delete inventory. Retained or manually adopted assets stay visible. Other configurations continue to protect their associated records. Inspect run/provenance history before deleting anything manually.
 
 ## Deployment activation and rollback

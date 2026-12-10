@@ -36,7 +36,7 @@ async function scan(run, items = [], complete = true) {
   const result = await persistScan({ workspaceId, provider: "gitlab",
     identityContext: { host: source.source_instance, ownerKey: source.source_owner_key },
     createdBy: userId, items: items.map(id => ({ sourceKind: source.source_kind, sourceObjectId: id, dimensions: {} })),
-    subScopes: [{ sourceKind: source.source_kind, dimensions: { gitLabPatCoverage: "all" }, complete }], request: {
+    subScopes: [{ sourceKind: source.source_kind, dimensions: { gitLabPatCoverage: "all" }, complete, gitLabPatCleanupVerified: complete }], request: {
       isWorkerCall: true, integrationScanStartedAt: new Date(), body: { auto_sync_run: runs.runContext(run.config) } } });
   run.context.scanId = result.scanId;
   return result.scanId;
@@ -380,7 +380,7 @@ describe("PostgreSQL auto-sync ownership and fencing", { concurrency: false }, (
   describe("GitLab PAT scanner cleanup safety", () => {
     const { gitlabPatFixture, pat } = require("../helpers/gitlab-pat-fixture");
 
-    async function discoverAndImport(run, fixture, options = {}) {
+    async function discoverAndImport(run, fixture, { filters, cleanupEnabled = true, ...options } = {}) {
       // A successful sibling scope must not authorize cleanup of inaccessible PATs.
       const scanned = await request(app)
         .post(`/api/v1/integrations/gitlab/scan?workspace_id=${workspaceId}`)
@@ -389,7 +389,7 @@ describe("PostgreSQL auto-sync ownership and fencing", { concurrency: false }, (
           ...fixture.options, ...options,
           include: { tokens: true, keys: true },
           filters: { includePATs: true, includeSSHKeys: true, includeGroupTokens: false,
-            includeProjectTokens: false, includeDeployTokens: false },
+            includeProjectTokens: false, includeDeployTokens: false, ...filters },
           auto_sync_run: runs.runContext(run.config),
         });
       assert.equal(scanned.status, 200, scanned.text);
@@ -405,7 +405,7 @@ describe("PostgreSQL auto-sync ownership and fencing", { concurrency: false }, (
         .send({
           items: result.items, scan_id: scanId,
           auto_sync_run: runs.runContext(run.config),
-          cleanup: { enabled: true, provider: "gitlab", scanId },
+          cleanup: { enabled: cleanupEnabled, provider: "gitlab", scanId },
         });
       assert.equal(reply.status, 201, JSON.stringify(reply.body));
       assert.equal(reply.body.error_count, 0, JSON.stringify(reply.body));
@@ -449,6 +449,55 @@ describe("PostgreSQL auto-sync ownership and fencing", { concurrency: false }, (
       await finish(adminRun);
     });
 
+    it("a successful filtered run retains PATs while cleaning other GitLab scopes", async (t) => {
+      const fixture = await gitlabPatFixture(t);
+      fixture.pats = [pat(42)];
+      let sshKeys = [{ id: 51, title: "Old key", expires_at: "2099-01-01" }];
+      fixture.routes.set("/api/v4/user/keys", () => ({ data: sshKeys }));
+      const first = await start(await configuration());
+      const initial = await discoverAndImport(first, fixture);
+      assert.equal(initial.imported.created_count, 2, JSON.stringify(initial.imported));
+      const trackedId = initial.imported.created.find(item => item.source_kind === "gitlab-pat").id;
+      const staleKeyId = initial.imported.created.find(item => item.source_kind === "gitlab-ssh-key").id;
+      await pool.query(`INSERT INTO alert_queue(user_id,token_id,alert_key,threshold_days,due_date,status)
+        VALUES ($1,$2,$3,7,'2099-01-01','pending')`, [userId, trackedId, crypto.randomUUID()]);
+      await pool.query(`INSERT INTO domain_monitors(workspace_id,token_id,created_by,url)
+        VALUES ($1,$2,$3,'https://pat-inventory.example.test')`, [workspaceId, trackedId, userId]);
+      await finish(first);
+
+      sshKeys = [];
+      const filters = { excludeUserPATs: true };
+      const noCleanup = await start(first.config);
+      const filteredImport = await discoverAndImport(noCleanup, fixture, { filters, cleanupEnabled: false });
+      assert.equal(filteredImport.scan.cleanupEligible, true);
+      assert.equal(filteredImport.imported.scan_complete, true);
+      assert.equal(filteredImport.imported.cleanup_complete, null);
+      assert.ok(await inventory(staleKeyId));
+      await finish(noCleanup);
+
+      const cleanup = await start(first.config);
+      const filteredCleanup = await discoverAndImport(cleanup, fixture, { filters });
+      const patSummary = filteredCleanup.scan.summary.find(scope => scope.sourceKind === "gitlab-pat");
+      assert.equal(patSummary.cleanupExcludedByUserPatFilter, true);
+      assert.equal(filteredCleanup.imported.scan_complete, true);
+      assert.equal(filteredCleanup.imported.cleanup_complete, true);
+      assert.equal(filteredCleanup.imported.deleted_count, 1);
+      assert.equal(await inventory(staleKeyId), undefined);
+      assert.ok(await inventory(trackedId));
+      for (const table of ["auto_sync_token_links", "alert_queue", "domain_monitors"]) {
+        assert.equal((await pool.query(`SELECT 1 FROM ${table} WHERE token_id=$1`, [trackedId])).rowCount, 1);
+      }
+      await finish(cleanup);
+
+      fixture.pats = [];
+      const unfiltered = await start(first.config);
+      const final = await discoverAndImport(unfiltered, fixture);
+      assert.equal(final.imported.cleanup_complete, true);
+      assert.equal(final.imported.deleted_count, 1);
+      assert.equal(await inventory(trackedId), undefined);
+      await finish(unfiltered);
+    });
+
     for (const mode of ["capped", "forbidden", "not-found", "later-page-failure", "rate-limited"]) {
       it(`retains tracked PAT B after an actual ${mode} scan, then cleans up after complete enumeration`, async (t) => {
         const fixture = await gitlabPatFixture(t);
@@ -464,14 +513,17 @@ describe("PostgreSQL auto-sync ownership and fencing", { concurrency: false }, (
         await finish(first);
 
         const next = await start(first.config);
-        if (mode === "forbidden" || mode === "not-found") {
+        let options;
+        if (mode === "capped") {
+          options = { maxItems: 1 };
+        } else if (mode === "forbidden" || mode === "not-found") {
           fixture.respond = () => ({ status: mode === "forbidden" ? 403 : 404 });
         } else if (mode === "later-page-failure" || mode === "rate-limited") {
           fixture.respond = ({ page }) => page === 1
             ? { data: [pat(41)] }
             : { status: mode === "rate-limited" ? 429 : 503 };
         }
-        const partial = await discoverAndImport(next, fixture, mode === "capped" ? { maxItems: 1 } : {});
+        const partial = await discoverAndImport(next, fixture, options);
         assert.equal(partial.scan.summary[0].complete, false);
         assert.equal(partial.imported.scan_complete, false, JSON.stringify(partial.imported));
         assert.equal(partial.imported.deleted_count, 0);
@@ -590,7 +642,7 @@ describe("PostgreSQL auto-sync ownership and fencing", { concurrency: false }, (
     const run=await start(await configuration());await scan(run,["42"]);
     const {token}=await imported(run);
     await pool.query("DELETE FROM auto_sync_token_links WHERE token_id=$1",[token.id]);
-    const manualScan=await persistScan({workspaceId,provider:"gitlab",identityContext:{host:source.source_instance,ownerKey:source.source_owner_key},items:[],subScopes:[{sourceKind:source.source_kind,dimensions:{gitLabPatCoverage:"all"},complete:true}]});
+    const manualScan=await persistScan({workspaceId,provider:"gitlab",identityContext:{host:source.source_instance,ownerKey:source.source_owner_key},items:[],subScopes:[{sourceKind:source.source_kind,dimensions:{gitLabPatCoverage:"all"},complete:true,gitLabPatCleanupVerified:true}]});
     const attaching=await pool.connect();await attaching.query("BEGIN");
     await attaching.query("SELECT id FROM tokens WHERE id=$1 FOR UPDATE",[token.id]);
     const cleaning=cleanupObsoleteTokens({workspaceId,actorUserId:userId,cleanup:{enabled:true,provider:"gitlab",scanId:manualScan.scanId}});

@@ -89,12 +89,22 @@ const PARENT_SCOPED_KINDS = new Set([
 function isCompleteCleanupScope(scope) {
   if (scope?.complete !== true) return false;
   if (scope.sourceKind === "gitlab-pat") {
-    return ["all", "own"].includes(scope.dimensions?.gitLabPatCoverage);
+    // Older scan records could claim PAT coverage while excluding live tokens.
+    return scope.gitLabPatCleanupExcludedByFilter !== true &&
+      scope.gitLabPatCleanupVerified === true &&
+      ["all", "own"].includes(scope.dimensions?.gitLabPatCoverage);
   }
   if (!PARENT_SCOPED_KINDS.has(scope.sourceKind)) return true;
   // Scans persisted before parent coverage was recorded cannot prove absence.
   const parents = scope.dimensions?.sourceObjectParentIds;
   return Array.isArray(parents) && parents.every(id => typeof id === "string" && /^[1-9]\d*$/.test(id));
+}
+
+function isCompleteAutoSyncScope(scope) {
+  // The built-in filter may intentionally omit PATs during a successful run.
+  // This scope contributes to run status but grants no deletion authority.
+  return isCompleteCleanupScope(scope) || (scope?.complete === true &&
+    scope.sourceKind === "gitlab-pat" && scope.gitLabPatCleanupExcludedByFilter === true);
 }
 
 // A sub-scope's dimension filter narrows which candidate tokens fall inside
@@ -307,4 +317,5 @@ module.exports = {
   cleanupObsoleteTokens,
   buildDimensionFilterSql,
   isCompleteCleanupScope,
+  isCompleteAutoSyncScope,
 };
