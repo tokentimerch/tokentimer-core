@@ -214,7 +214,9 @@ export default function IssueStep({ ctx }) {
   const priorStoreJob = storeOrder && !enrollment && priorJobId === job?.id;
   const view = priorStoreJob
     ? { tone: 'orange', label: 'Review existing job', active: false }
-    : storeOrder ? acmeStoreOrderView(storeKind) : issueView(job);
+    : storeOrder
+      ? acmeStoreOrderView(storeKind)
+      : issueView(job);
   const existingRequest =
     windows && restoreWindowsIssueRequest(saved.issueRequest);
   const resumeRequest = Boolean(existingRequest && !saved.issueJobId);
@@ -249,8 +251,11 @@ export default function IssueStep({ ctx }) {
 
   // The job detail also identifies a replay from before this guide session.
   const [queuedAt, setQueuedAt] = useState(null);
-  const detailJobId = job?.status === 'pending' ||
-    (storeOrder && !enrollment && ctx.session?.createdAt) ? job?.id : null;
+  const detailJobId =
+    job?.status === 'pending' ||
+    (storeOrder && !enrollment && ctx.session?.createdAt)
+      ? job?.id
+      : null;
   const sessionCreatedAt = ctx.session?.createdAt;
   useEffect(() => {
     let cancelled = false;
@@ -265,12 +270,18 @@ export default function IssueStep({ ctx }) {
         setQueuedAt(detail.queuedAt || detail.createdAt || null);
         const jobTime = Date.parse(detail.createdAt);
         const sessionTime = Date.parse(sessionCreatedAt);
-        if (Number.isFinite(jobTime) && Number.isFinite(sessionTime) && jobTime < sessionTime) {
+        if (
+          Number.isFinite(jobTime) &&
+          Number.isFinite(sessionTime) &&
+          jobTime < sessionTime
+        ) {
           setPriorJobId(detailJobId);
         }
       })
       .catch(() => {});
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [detailJobId, ctx.workspaceId, sessionCreatedAt]);
   const waitNotice = issueWaitNotice({ status: job?.status, since: queuedAt });
   useEffect(() => {
@@ -598,14 +609,17 @@ export default function IssueStep({ ctx }) {
         ) : null}
         {priorStoreJob ? (
           <StatusPanel status='warning' title='Review the existing request'>
-            This request returned a job created before this guide session. Review
-            the job and its installation evidence before continuing.
-            {' '}
+            This request returned a job created before this guide session.
+            Review the job and its installation evidence before continuing.{' '}
             <Link
               as={inRouter ? RouterLink : 'a'}
               {...(inRouter
-                ? { to: `/certops/jobs?workspace=${encodeURIComponent(ctx.workspaceId)}&job=${encodeURIComponent(job.id)}` }
-                : { href: `/certops/jobs?workspace=${encodeURIComponent(ctx.workspaceId)}&job=${encodeURIComponent(job.id)}` })}
+                ? {
+                    to: `/certops/jobs?workspace=${encodeURIComponent(ctx.workspaceId)}&job=${encodeURIComponent(job.id)}`,
+                  }
+                : {
+                    href: `/certops/jobs?workspace=${encodeURIComponent(ctx.workspaceId)}&job=${encodeURIComponent(job.id)}`,
+                  })}
             >
               Open the existing job
             </Link>
