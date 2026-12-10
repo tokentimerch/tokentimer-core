@@ -54,9 +54,10 @@ function verifyAcmeControllerCustody(env, reviewed, read) {
   });
 }
 
-function controllerPin(source) {
+function controllerPin(source, { historicalReceipt = false } = {}) {
   const pin = Object.hasOwn(pins, source) ? pins[source] : undefined;
-  assert.ok(!pin?.preparationRejected, "Superseded checkpoint source is not admitted for Store preparation");
+  assert.ok(!pin?.preparationRejected || (historicalReceipt && pin.preparationOnly === true),
+    "Superseded checkpoint source is not admitted for Store preparation");
   if (pin?.acmeMeasurement !== undefined) verifyAcmeMeasurementPin(pin);
   const candidate = calibrationSource(source);
   if (candidate) {

@@ -183,7 +183,8 @@ const hash = value => createHash("sha256").update(value).digest("hex");
 const parse = value => JSON.parse(utf8.decode(value));
 
 function verifyReceipts(registration, readiness, context, now) {
-  const pin = controllerPin(context.mediaSource);
+  // Read the original pin when checking retained preparation receipts.
+  const pin = controllerPin(context.mediaSource, { historicalReceipt: true });
   assert.deepEqual([...registration.keys()].sort(), ["store-noiis-registration.json", "store-noiis-registration.sha256"]);
   assert.deepEqual([...readiness.keys()].sort(), ["store-noiis-infrastructure.json", "store-noiis-member.json"]);
   const registrationBytes = registration.get("store-noiis-registration.json");

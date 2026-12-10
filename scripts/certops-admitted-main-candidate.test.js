@@ -9,7 +9,8 @@ const { tmpdir } = require("node:os");
 const { dirname, join } = require("node:path");
 const test = require("node:test");
 
-const { verifyControllerSource } = require("../infra/certops-adcs/store-noiis-controller-source.cjs");
+const { requireCalibrationMediaPin, verifyControllerSource } = require("../infra/certops-adcs/store-noiis-controller-source.cjs");
+const { reviewControllerSource } = require("../infra/certops-adcs/store-controller-source-review.cjs");
 const { readContext, verifyInputs, verifyReceipts } = require("../infra/certops-adcs/store-noiis-qualification-inputs.cjs");
 const { INACTIVE, admittedMainBatchReferences, admittedMainCandidate, requireAdmittedMainMedia } =
   require("../infra/certops-adcs/store-admitted-main-candidate.cjs");
@@ -191,7 +192,7 @@ test("historical source identities stay authoritative and the candidate records 
   assert.equal(controllerPins[batch.calibrationSource].baseCommit, batch.helperSource);
   assert.equal(Object.hasOwn(controllerPins, batch.productSource), false);
   assert.equal(Object.hasOwn(controllerPins[batch.collectorSource], "calibrationMediaReceiptSha256"), false);
-  assert.equal(reviewPins.selectedCalibrationSource, batch.calibrationSource);
+  assert.equal(reviewPins.selectedCalibrationSource, null);
   assert.equal(reviewPins.calibrationSources[batch.calibrationSource].pull, 920);
   assert.equal(Object.hasOwn(controllerPins, batch.candidateCommit), false);
   assert.equal(Object.hasOwn(reviewPins.calibrationSources, batch.candidateCommit), false);
@@ -228,6 +229,32 @@ test("historical source identities stay authoritative and the candidate records 
   assert.equal(readCommitObject(batch.candidateCommit + "^{tree}"), record.sourceTree);
   assert.equal(readCommitObject(batch.candidateCommit + ":apps/api"), record.apiTree);
   assert.equal(readCommitObject(batch.candidateCommit + ":packages"), record.packagesTree);
+});
+
+test("superseded PR pins cannot admit a new Store diagnostic run", async () => {
+  const unread = () => assert.fail("A retired source requested metadata");
+  const rejected = /Superseded checkpoint source is not admitted for Store preparation/;
+  for (const source of [batch.collectorSource, batch.calibrationSource]) {
+    const pin = controllerPins[source];
+    const digest = pin.acmeMeasurement?.receiptSha256 ?? pin.calibrationMediaReceiptSha256;
+    await assert.rejects(verifyControllerSource({
+      GITHUB_SHA: batch.workflowCommit, STORE_EXPECTED_SHA: batch.workflowCommit,
+      STORE_MEDIA_SOURCE: source, STORE_MEDIA_RECEIPT_SHA: digest, STORE_RECOVERY_INFRASTRUCTURE: "1",
+      STORE_ACME_CONTROLLER_MEASUREMENT: pin.acmeMeasurement ? "1" : "0",
+    }, unread, unread, unread), rejected);
+    const env = admittedEnv(record, receiver, { STORE_MEDIA_SOURCE: source, STORE_MEDIA_RECEIPT_SHA: digest });
+    assert.throws(() => readContext(env, receiver, "calibration-transfer"), rejected);
+  }
+  assert.throws(() => requireCalibrationMediaPin(batch.calibrationSource,
+    controllerPins[batch.calibrationSource].calibrationMediaReceiptSha256), rejected);
+
+  const workflow = ".github/workflows/certops-adcs-store-controller-review.yml";
+  await assert.rejects(reviewControllerSource({
+    GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: repository, GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REF: "refs/heads/main", GITHUB_WORKFLOW_REF: repository + "/" + workflow + "@refs/heads/main",
+    GITHUB_SHA: batch.workflowCommit, GITHUB_WORKFLOW_SHA: batch.workflowCommit,
+    STORE_REVIEWED_WORKFLOW_SHA: batch.workflowCommit, GITHUB_RUN_ID: "9", GITHUB_RUN_ATTEMPT: "1",
+  }, unread, "calibration-source"), /No controller calibration source is selected/);
 });
 
 test("a different receipt is refused before metadata or native evidence is read", async () => {

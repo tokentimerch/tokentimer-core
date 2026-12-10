@@ -68,7 +68,9 @@ Hierarchy, issuer reassignment, standalone CA feasibility, response-loss/journal
 
 ## Signed Windows Store recovery
 
-Release evidence for `windows-store-only-adcs-v1`, `adcs-store-proof-only-v1`, `windows-store-only-acme-v1`, and `windows-store-iis-consumers-v1` is the proportionate checklist in the [certificate lifecycle qualification guide](../../e2e-qualification.md#windows-store-capability-evidence). The calibration procedure above stays available for diagnostics. It is not a prerequisite for those four capabilities once that checklist is recorded. Runtime authorization, signature verification, claim fencing, and capability admission are unchanged.
+Release evidence for `windows-store-only-adcs-v1`, `adcs-store-proof-only-v1`, `windows-store-only-acme-v1`, and `windows-store-iis-consumers-v1` is the proportionate checklist in the [certificate lifecycle qualification guide](../../e2e-qualification.md#windows-store-capability-evidence). The separate calibration procedure is available for diagnostics with admitted main media. Runtime authorization, signature verification, claim fencing, and capability admission are unchanged.
+
+The Store preparation pins for [#947](https://github.com/tokentimerch/tokentimer-core/pull/947) and [#920](https://github.com/tokentimerch/tokentimer-core/pull/920), including #920's calibration-source review, are retired. The [controller pins](../../../../../infra/certops-adcs/store-noiis-controller-pins.json), [source-review records](../../../../../infra/certops-adcs/store-controller-source-review-pins.json), and [admitted main record](../../../../../infra/certops-adcs/store-admitted-main-candidate.json) retain the original commit and tree identities, CI runs, and custody digests. Use the admitted main record for the remaining diagnostic path.
 
 Use one four-hour disposable domain lab with a fresh Server 2022 AMD64 member without IIS. Bind the installed stock package, matching launcher and certificates to the approved custody receipts. The Store runner checks post-accept interruption first and then restarts a separate pending enrollment before approving and retrieving its original RequestId.
 

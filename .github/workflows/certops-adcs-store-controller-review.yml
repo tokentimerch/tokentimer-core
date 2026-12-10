@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       review_scope:
-        description: Historical review or the calibration source selected in the repository
+        description: Historical review or a separately approved calibration source selected in the repository (none selected for 0.21.0)
         type: choice
         required: true
         default: legacy
