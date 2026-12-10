@@ -176,6 +176,7 @@ describe('goal picker badges', () => {
 
   it('shows the qualification hint for the selected CA goal', () => {
     withRegister([], () => {
+      GUIDED_SETUP_STATUS.certops_automate = entry(['x'], 'ACME test hint');
       GUIDED_SETUP_STATUS.certops_adcs = entry(
         ['x'],
         'AD CS enrollment is qualified in 0.18.0. This guided setup has not been verified through a real enrollment yet.'
@@ -186,9 +187,7 @@ describe('goal picker badges', () => {
         name: /Issue certificates from my Microsoft CA/,
       });
 
-      expect(describedText(acme)).toContain(
-        'Windows Store walkthrough pending.'
-      );
+      expect(describedText(acme)).toContain('ACME test hint');
       expect(describedText(adcs)).toContain(CANDIDATE_BADGE);
       expect(describedText(adcs)).not.toContain(
         'AD CS enrollment is qualified'
@@ -196,9 +195,7 @@ describe('goal picker badges', () => {
 
       fireEvent.click(adcs);
 
-      expect(describedText(acme)).not.toContain(
-        'Windows Store walkthrough pending.'
-      );
+      expect(describedText(acme)).not.toContain('ACME test hint');
       expect(describedText(adcs)).toContain(
         'AD CS enrollment is qualified in 0.18.0.'
       );
@@ -220,17 +217,12 @@ describe('goal picker badges', () => {
 });
 
 describe('shipped register', () => {
-  it('labels only the Windows Store picks, and lists what was not covered', () => {
+  it('clears the completed Store warnings and lists what was not covered', () => {
     const unverified = Object.entries(GUIDED_SETUP_STATUS)
       .filter(([, item]) => !item.verified)
       .map(([key]) => key)
       .sort();
-    expect(unverified).toEqual([
-      'certops_adcs',
-      'certops_adcs:windows:store',
-      'certops_automate',
-      'certops_automate:windows:store',
-    ]);
+    expect(unverified).toEqual([]);
     for (const [key, item] of Object.entries(GUIDED_SETUP_STATUS)) {
       // A fully covered pick may list nothing.
       expect(Array.isArray(item.untested), key).toBe(true);
@@ -250,6 +242,9 @@ describe('shipped register', () => {
     expect(WINDOWS_STORE_EVIDENCE.guidedPath).toMatch(
       /end to end before 0\.21\.0/
     );
+    expect(WINDOWS_STORE_EVIDENCE.guidedStore).toMatch(
+      /ACME and AD CS.*private.*generic signed agent package/
+    );
     const native = WINDOWS_STORE_EVIDENCE.native.join(' ');
     expect(native).toMatch(/Windows Server 2022 AMD64/);
     expect(native).toMatch(
@@ -260,9 +255,11 @@ describe('shipped register', () => {
     );
     const adcs =
       GUIDED_SETUP_STATUS['certops_adcs:windows:store'].untested.join(' ');
-    expect(adcs).toMatch(/not run end to end/);
+    expect(adcs).toMatch(
+      /2019 and 2025, ARM64 and Linux Store runs are unexecuted/
+    );
     expect(GUIDED_SETUP_STATUS['certops_adcs'].untested.join(' ')).toMatch(
-      /unit and component tests only/
+      /IIS listener address in consent/
     );
     expect(GUIDED_SETUP_STATUS['certops_adcs'].untested.join(' ')).not.toMatch(
       /AD CS installation recovery actions/
@@ -300,9 +297,9 @@ describe('shipped register', () => {
       Object.keys(GOALS).length
     );
     const marked = Object.keys(GOALS).filter(id => isCandidatePick(id));
-    expect(marked.sort()).toEqual(['certops_adcs', 'certops_automate']);
+    expect(marked.sort()).toEqual([]);
     expect(screen.queryAllByText(CANDIDATE_BADGE)).toHaveLength(marked.length);
-    expect(screen.getAllByText(CANDIDATE_NOTE)).toHaveLength(1);
+    expect(screen.queryByText(CANDIDATE_NOTE)).toBeNull();
     expect(document.body.textContent).not.toMatch(
       /qualified in 0\.18\.0|Candidate/
     );
@@ -313,7 +310,7 @@ describe('shipped register', () => {
       if (!goal.certopsObjective) continue;
       const view = wrap(<ObjectiveStep ctx={makeCtx(id)} />);
       expect(screen.getAllByRole('radio').length, id).toBeGreaterThan(0);
-      const expectMarked = ['certops_adcs', 'certops_automate'].includes(id);
+      const expectMarked = false;
       if (expectMarked) {
         expect(
           screen.queryAllByText(CANDIDATE_BADGE).length,
@@ -563,18 +560,18 @@ describe('destination-aware Windows keys', () => {
     expect(pickKey('certops_automate', 'windows')).toBe(
       'certops_automate:windows'
     );
-    expect(isCandidatePick('certops_automate:windows:store')).toBe(true);
-    expect(isCandidatePick('certops_adcs:windows:store')).toBe(true);
+    expect(isCandidatePick('certops_automate:windows:store')).toBe(false);
+    expect(isCandidatePick('certops_adcs:windows:store')).toBe(false);
     expect(GUIDED_SETUP_STATUS['certops_automate:windows:store'].verified).toBe(
-      false
+      true
     );
     expect(GUIDED_SETUP_STATUS['certops_automate:windows'].verified).toBe(true);
     expect(GUIDED_SETUP_STATUS['certops_adcs:windows'].verified).toBe(true);
   });
 
-  it('marks a Windows card while its Store-only path is untested', () => {
-    expect(pickMarked('certops_automate', 'windows')).toBe(true);
-    expect(pickMarked('certops_adcs', 'windows')).toBe(true);
+  it('clears the Store warning from the completed Windows cards', () => {
+    expect(pickMarked('certops_automate', 'windows')).toBe(false);
+    expect(pickMarked('certops_adcs', 'windows')).toBe(false);
     // A goal without a Store-only path keeps its verified card.
     expect(pickMarked('certops_observe', 'windows')).toBe(false);
   });
