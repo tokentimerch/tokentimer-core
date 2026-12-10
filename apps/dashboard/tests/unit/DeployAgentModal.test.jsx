@@ -405,12 +405,20 @@ describe('DeployAgentModal', () => {
       ).toBeInTheDocument();
       expect(details.querySelector('pre').textContent).toBe(script);
     }
-    const dryRun = screen
-      .getByText('Dry-run command')
-      .parentElement.querySelector('pre').textContent;
-    const install = screen
-      .getByText('Install command')
-      .parentElement.querySelector('pre').textContent;
+    const dryRunBlock = screen.getByRole('group', {
+      name: 'Dry-run command (command)',
+    });
+    const installBlock = screen.getByRole('group', {
+      name: 'Install command (command)',
+    });
+    expect(
+      within(dryRunBlock).getByRole('button', { name: 'Copy Dry-run command' })
+    ).toBeInTheDocument();
+    expect(
+      within(installBlock).getByRole('button', { name: 'Copy Install command' })
+    ).toBeInTheDocument();
+    const dryRun = dryRunBlock.querySelector('pre').textContent;
+    const install = installBlock.querySelector('pre').textContent;
     for (const command of [dryRun, install]) {
       expect(command).toContain('.\\scripts\\install-agent.ps1');
       expect(command).toContain('--api-url');

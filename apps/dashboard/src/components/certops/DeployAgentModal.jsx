@@ -46,6 +46,7 @@ import {
 } from './certopsAgentsApi.js';
 import { useCertOpsCanManage } from './useCertOps.js';
 import { useCertOpsAgents } from './useCertOpsAgents.js';
+import { CopyBlock } from '../onboarding/blocks.jsx';
 import {
   buildWindowsInstallCommands,
   buildWindowsPackageSteps,
@@ -472,21 +473,17 @@ export default function DeployAgentModal({
                       Run the dry run and review its result. It does not use a
                       bootstrap token.
                     </Text>
-                    <CopyableCodeBlock
-                      code={windowsCommands.dryRun}
+                    <CopyBlock
                       label='Dry-run command'
-                      copyable
-                      monospace
+                      text={windowsCommands.dryRun}
                     />
                     <Text fontSize='sm'>
                       After the checks and dry run pass, create a token below
                       and run the installation command.
                     </Text>
-                    <CopyableCodeBlock
-                      code={windowsCommands.install}
+                    <CopyBlock
                       label='Install command'
-                      copyable
-                      monospace
+                      text={windowsCommands.install}
                     />
                   </>
                 ) : (
