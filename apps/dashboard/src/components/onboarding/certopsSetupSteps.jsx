@@ -28,13 +28,18 @@ import {
   mergeCertops,
   scopeCertops,
 } from './certopsScope.js';
-import { isCandidatePick, pickHint, pickKey } from './guidedSetupStatus.js';
+import { pickHint, pickKey, pickMarked } from './guidedSetupStatus.js';
 import {
   CANDIDATE_NOTE_ID,
   CandidateBadge,
   CandidateNote,
 } from './candidateMarks.jsx';
-import { INFRASTRUCTURES, infrastructuresFor } from './certopsMatrix.js';
+import {
+  INFRASTRUCTURES,
+  WINDOWS_DESTINATIONS,
+  infrastructuresFor,
+  windowsDestinationFor,
+} from './certopsMatrix.js';
 import ExistingAgentPick, { fittingAgents } from './ExistingAgentPick.jsx';
 import {
   DNS_PROVIDERS,
@@ -92,7 +97,7 @@ const DNS_PREREQUISITES = [
 const BEFORE_YOU_START = {
   automate: [
     ...DNS_PREREQUISITES,
-    'A web server on the host that will use the certificate (nginx, Apache or HAProxy on Linux, an IIS site on Windows) if you want it reloaded for you.',
+    'A web server on the host that will use the certificate (nginx, Apache or HAProxy on Linux). On Windows, an IIS site is needed only when the certificate is also bound to IIS.',
     STAGING_WARNING,
   ],
   vault: [
@@ -106,6 +111,47 @@ const BEFORE_YOU_START = {
     'A network route from that server to your Certification Authority.',
   ],
 };
+
+// The issuing intermediate and the root must be in the machine stores before
+// the agent can install the ACME certificate in LocalMachine\My.
+const WINDOWS_STORE_CHAIN_PREREQUISITES = [
+  'The issuing intermediate certificate in LocalMachine\\CA.',
+  'The root certificate in LocalMachine\\Root.',
+];
+
+/**
+ * Store-only or IIS, chosen explicitly by the operator. Store-only needs no
+ * IIS site or HTTPS binding, and automatic renewal is never switched on by it.
+ */
+export function WindowsDestinationChoice({ value, onChange, testId }) {
+  const { muted } = useDashboardTheme();
+  return (
+    <FormControl as='fieldset' data-testid={testId}>
+      <FormLabel as='legend' fontSize='sm'>
+        Where should the certificate go?
+      </FormLabel>
+      <RadioGroup value={value} onChange={onChange}>
+        <Stack spacing={2}>
+          {Object.entries(WINDOWS_DESTINATIONS).map(([id, option]) => (
+            <Radio
+              key={id}
+              value={id}
+              alignItems='flex-start'
+              data-testid={`destination-${id}`}
+            >
+              <Text as='span' fontSize='sm' fontWeight='semibold'>
+                {option.label}
+              </Text>
+              <Text as='span' display='block' fontSize='xs' color={muted}>
+                {option.description}
+              </Text>
+            </Radio>
+          ))}
+        </Stack>
+      </RadioGroup>
+    </FormControl>
+  );
+}
 
 const IIS_SITE_HELPER =
   'The name of an existing IIS site, as shown in IIS Manager. The certificate is bound to its HTTPS binding on the port beside it.';
@@ -159,8 +205,10 @@ export function ObjectiveStep({ ctx }) {
               'systemd, Node.js 22 or 24; web server only for service activation',
           }
         : {}),
-      candidate: isCandidatePick(key),
-      hint: pickHint(key),
+      candidate: pickMarked(ctx.session.intent?.goal, o.id),
+      hint:
+        pickHint(key) ||
+        pickHint(pickKey(ctx.session.intent?.goal, o.id, 'store')),
     };
   });
   const saved = certopsProgress(ctx);
@@ -308,6 +356,11 @@ export function ConfigStep({ ctx }) {
   const objective = goal?.certopsObjective || saved.objective || 'observe';
   const infra = saved.infrastructure || 'linux';
   const os = INFRASTRUCTURES[infra]?.platform === 'win32' ? 'windows' : 'linux';
+  // A session saved before this choice existed keeps the IIS path.
+  const [destination, setDestination] = useState(() =>
+    windowsDestinationFor(saved)
+  );
+  const storeOnly = os === 'windows' && destination === 'store';
   const [form, setForm] = useState({
     names: saved.names || '',
     zone: saved.zone || '',
@@ -432,6 +485,7 @@ export function ConfigStep({ ctx }) {
         dnsScopes: form.dnsScopes,
         directories: form.directories,
         revocationOrigins: form.revocationOrigins,
+        ...(os === 'windows' ? { windowsDestination: destination } : {}),
         configReviewed: true,
       });
     } catch (e) {
@@ -459,6 +513,7 @@ export function ConfigStep({ ctx }) {
           isDisabled={
             !result.ok ||
             (os === 'windows' &&
+              !storeOnly &&
               form.iisAddress.trim() &&
               !['*', '0.0.0.0'].includes(form.iisAddress.trim()) &&
               form.sniHost.trim())
@@ -645,6 +700,11 @@ export function ConfigStep({ ctx }) {
             </HStack>
             {os === 'windows' ? (
               <>
+                <WindowsDestinationChoice
+                  testId='windows-destination'
+                  value={destination}
+                  onChange={setDestination}
+                />
                 <FormControl
                   isRequired
                   isInvalid={shown('acmeClientPath').length > 0}
@@ -689,57 +749,81 @@ export function ConfigStep({ ctx }) {
                     ACME client above is a native program.
                   </Text>
                 </FormControl>
-                <HStack align='start' spacing={3} flexWrap='wrap'>
-                  <FormControl flex='1 1 200px'>
-                    <FormLabel fontSize='sm'>
-                      HTTPS binding (IIS site)
-                    </FormLabel>
-                    <Input
-                      size='sm'
-                      value={form.iisSite}
-                      onChange={set('iisSite')}
-                    />
-                    <Text fontSize='xs' mt={1} data-testid='iis-site-helper'>
-                      {IIS_SITE_HELPER}
+                {storeOnly ? (
+                  <VStack
+                    align='stretch'
+                    spacing={1}
+                    data-testid='store-only-prerequisites'
+                  >
+                    <Text fontSize='sm' fontWeight='semibold'>
+                      Before the first order
                     </Text>
-                  </FormControl>
-                  <FormControl flex='0 1 110px'>
-                    <FormLabel fontSize='sm'>Port</FormLabel>
-                    <Input
-                      size='sm'
-                      type='number'
-                      value={form.iisPort}
-                      onChange={set('iisPort')}
-                    />
-                  </FormControl>
-                  <FormControl flex='1 1 200px'>
-                    <FormLabel fontSize='sm'>IP address (optional)</FormLabel>
-                    <Input
-                      size='sm'
-                      value={form.iisAddress}
-                      onChange={set('iisAddress')}
-                    />
-                    <Text fontSize='xs' mt={1}>
-                      Leave blank for all IPv4 addresses. A specific IP requires
-                      a qualified Windows agent and cannot be combined with SNI.
+                    <Text fontSize='xs'>
+                      Store-only needs no IIS site and no HTTPS binding. Before
+                      the certificate can be installed, the Windows host needs:
                     </Text>
-                  </FormControl>
-                  <FormControl flex='1 1 200px'>
-                    <FormLabel fontSize='sm'>SNI host (optional)</FormLabel>
-                    <Input
-                      size='sm'
-                      value={form.sniHost}
-                      onChange={set('sniHost')}
-                    />
-                    <Text fontSize='xs' mt={1} data-testid='sni-helper'>
-                      The hostname clients ask for when several sites share this
-                      IP address and port. Leave it empty if unsure.
-                    </Text>
-                  </FormControl>
-                </HStack>
-                <Text fontSize='xs' data-testid='binding-note'>
-                  {BINDING_NOTE}
-                </Text>
+                    <UnorderedList fontSize='xs' spacing={1} ml={5}>
+                      {WINDOWS_STORE_CHAIN_PREREQUISITES.map(item => (
+                        <ListItem key={item}>{item}</ListItem>
+                      ))}
+                    </UnorderedList>
+                  </VStack>
+                ) : (
+                  <HStack align='start' spacing={3} flexWrap='wrap'>
+                    <FormControl flex='1 1 200px'>
+                      <FormLabel fontSize='sm'>
+                        HTTPS binding (IIS site)
+                      </FormLabel>
+                      <Input
+                        size='sm'
+                        value={form.iisSite}
+                        onChange={set('iisSite')}
+                      />
+                      <Text fontSize='xs' mt={1} data-testid='iis-site-helper'>
+                        {IIS_SITE_HELPER}
+                      </Text>
+                    </FormControl>
+                    <FormControl flex='0 1 110px'>
+                      <FormLabel fontSize='sm'>Port</FormLabel>
+                      <Input
+                        size='sm'
+                        type='number'
+                        value={form.iisPort}
+                        onChange={set('iisPort')}
+                      />
+                    </FormControl>
+                    <FormControl flex='1 1 200px'>
+                      <FormLabel fontSize='sm'>IP address (optional)</FormLabel>
+                      <Input
+                        size='sm'
+                        value={form.iisAddress}
+                        onChange={set('iisAddress')}
+                      />
+                      <Text fontSize='xs' mt={1}>
+                        Leave blank for all IPv4 addresses. A specific IP
+                        requires a qualified Windows agent and cannot be
+                        combined with SNI.
+                      </Text>
+                    </FormControl>
+                    <FormControl flex='1 1 200px'>
+                      <FormLabel fontSize='sm'>SNI host (optional)</FormLabel>
+                      <Input
+                        size='sm'
+                        value={form.sniHost}
+                        onChange={set('sniHost')}
+                      />
+                      <Text fontSize='xs' mt={1} data-testid='sni-helper'>
+                        The hostname clients ask for when several sites share
+                        this IP address and port. Leave it empty if unsure.
+                      </Text>
+                    </FormControl>
+                  </HStack>
+                )}
+                {storeOnly ? null : (
+                  <Text fontSize='xs' data-testid='binding-note'>
+                    {BINDING_NOTE}
+                  </Text>
+                )}
               </>
             ) : null}
             {os === 'linux' && objective !== 'vault' ? (

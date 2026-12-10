@@ -93,6 +93,32 @@ const EXECUTION_OPERATIONS = ['issue', 'renew', 'deploy', 'reload', 'revoke'];
 export const WINDOWS_ACME_PROFILE = 'acme-windows';
 
 /**
+ * Where a Windows certificate goes. `store` puts it in the machine store only,
+ * through the native Windows Store path, with no IIS site, binding or consumer.
+ * `iis` is the IIS-oriented path: the certificate is also bound to an existing
+ * HTTPS listener, which needs the IIS binding capability. The default is `iis`
+ * because it is the path existing Windows setups already follow; choosing the
+ * store-only path is an explicit operator decision.
+ */
+export const WINDOWS_DESTINATIONS = {
+  store: {
+    label: 'Windows Certificate Store only',
+    description:
+      'The certificate and its key are installed in the machine certificate store (LocalMachine\\My). No IIS site or HTTPS binding is needed, and automatic renewal stays off until you turn it on.',
+  },
+  iis: {
+    label: 'Windows Store with explicitly consented IIS consumers',
+    description:
+      'The certificate is installed in the machine store and bound to the IIS HTTPS listener you select here. Any other IIS binding updates only after you opt it in from the certificate details. Choose this only if an IIS site should receive the certificate.',
+  },
+};
+
+/** The destination a Windows setup uses. Missing or unknown values mean IIS. */
+export function windowsDestinationFor(saved) {
+  return saved?.windowsDestination === 'store' ? 'store' : 'iis';
+}
+
+/**
  * The command profile an agent must have declared at registration to claim
  * this goal's issuance orders, or null when none is needed. Profiles are only
  * reported at registration, so a missing one means a different agent setup.
@@ -113,11 +139,19 @@ export function commandProfileFor(objective, infrastructure) {
  * and a Vault consumer) the newest is not necessarily the one that can place
  * orders, so a live agent with the goal's command profile follows.
  */
-export function pickGoalAgent(items, objective, infrastructure, chosenId) {
+export function pickGoalAgent(
+  items,
+  objective,
+  infrastructure,
+  chosenId,
+  destination = 'iis'
+) {
   const list = candidateAgents(items, chosenId).filter(a =>
     agentOnPlatform(a, infrastructure)
   );
-  const served = list.find(a => agentServesSetup(a, objective, infrastructure));
+  const served = list.find(a =>
+    agentServesSetup(a, objective, infrastructure, destination)
+  );
   if (served) return served;
   const profile = commandProfileFor(objective, infrastructure);
   if (profile) {
@@ -207,16 +241,32 @@ export function candidateAgents(items, chosenId) {
   return list.filter(a => !agentExistedBefore(a));
 }
 
-/** Capabilities an agent must declare for this combination. */
-export function requiredCapabilities(objective, infrastructure) {
+/**
+ * Capabilities an agent must declare for this combination. The store-only
+ * destination needs the native store capability of its issuer, not the IIS
+ * binding; the IIS destination keeps the capabilities it always needed.
+ */
+export function requiredCapabilities(
+  objective,
+  infrastructure,
+  destination = 'iis'
+) {
   if (objective === 'observe') return [];
+  const store = destination === 'store' && infrastructure === 'windows';
   if (objective === 'automate') {
-    return infrastructure === 'windows'
-      ? ['windows-cert-store-v1', 'iis-binding-v1']
-      : [];
+    if (infrastructure !== 'windows') return [];
+    return store
+      ? ['windows-store-only-acme-v1', 'evidence-claim-binding-v1']
+      : ['windows-cert-store-v1', 'iis-binding-v1'];
   }
   if (objective === 'adcs') {
-    return ['windows-cert-store-v1', 'iis-binding-v1', 'adcs-enroll-v1'];
+    return store
+      ? [
+          'windows-store-only-adcs-v1',
+          'adcs-enroll-v1',
+          'evidence-claim-binding-v1',
+        ]
+      : ['windows-cert-store-v1', 'iis-binding-v1', 'adcs-enroll-v1'];
   }
   if (objective === 'vault') {
     // This is the issuer step, before the operator selects a material provider.
@@ -230,9 +280,14 @@ export function requiredCapabilities(objective, infrastructure) {
  * Compares what the agent declared with what the goal needs. Returns the
  * missing capabilities so the wizard can say exactly what is wrong.
  */
-export function capabilityGap(objective, infrastructure, declared = []) {
+export function capabilityGap(
+  objective,
+  infrastructure,
+  declared = [],
+  destination = 'iis'
+) {
   const have = new Set(declared);
-  return requiredCapabilities(objective, infrastructure).filter(
+  return requiredCapabilities(objective, infrastructure, destination).filter(
     c => !have.has(c)
   );
 }
@@ -261,10 +316,10 @@ export function agentsFor(agents, agent) {
  * Whether a goal needs anything from an agent beyond checking in. Observe
  * goals do not, so a live agent in the count is enough for them.
  */
-export function needsAgentFacts(objective, infrastructure) {
+export function needsAgentFacts(objective, infrastructure, destination) {
   return (
     Boolean(commandProfileFor(objective, infrastructure)) ||
-    requiredCapabilities(objective, infrastructure).length > 0
+    requiredCapabilities(objective, infrastructure, destination).length > 0
   );
 }
 
@@ -290,7 +345,12 @@ export function platformLabel(platform) {
  * system, the command profile and every capability the goal needs. Liveness
  * is not part of fitting (an offline agent still fits).
  */
-export function agentMismatch(agent, objective, infrastructure) {
+export function agentMismatch(
+  agent,
+  objective,
+  infrastructure,
+  destination = 'iis'
+) {
   if (!agent) return 'No agent';
   const platform = INFRASTRUCTURES[infrastructure]?.platform;
   if (!platform) return 'This setup does not use an agent';
@@ -305,7 +365,8 @@ export function agentMismatch(agent, objective, infrastructure) {
   const gap = capabilityGap(
     objective,
     infrastructure,
-    agent.declaredCapabilities
+    agent.declaredCapabilities,
+    destination
   );
   if (gap.length) {
     return `Missing ${gap.length === 1 ? 'capability' : 'capabilities'}: ${gap.join(', ')}`;
@@ -314,8 +375,13 @@ export function agentMismatch(agent, objective, infrastructure) {
 }
 
 /** Whether an agent row fits this setup, whether or not it is checking in. */
-export function agentFitsSetup(agent, objective, infrastructure) {
-  return agentMismatch(agent, objective, infrastructure) === null;
+export function agentFitsSetup(
+  agent,
+  objective,
+  infrastructure,
+  destination = 'iis'
+) {
+  return agentMismatch(agent, objective, infrastructure, destination) === null;
 }
 
 /** Whether a pick runs on an agent at all (Kubernetes uses a controller). */
@@ -328,11 +394,16 @@ export function usesAgent(infrastructure) {
  * The planner, the poll loop and the status card all use this one rule so
  * they cannot disagree. Other agents of the workspace never block it.
  */
-export function agentServesSetup(agent, objective, infrastructure) {
+export function agentServesSetup(
+  agent,
+  objective,
+  infrastructure,
+  destination = 'iis'
+) {
   return (
     Boolean(agent) &&
     agent.livenessState === 'live' &&
-    agentFitsSetup(agent, objective, infrastructure)
+    agentFitsSetup(agent, objective, infrastructure, destination)
   );
 }
 
@@ -342,13 +413,19 @@ export function agentServesSetup(agent, objective, infrastructure) {
  * summary without the agent list can only say how many are live, which
  * settles goals that ask nothing of the agent.
  */
-export function setupAgentReady(agents, objective, infrastructure, chosenId) {
+export function setupAgentReady(
+  agents,
+  objective,
+  infrastructure,
+  chosenId,
+  destination = 'iis'
+) {
   if ((agents?.live || 0) === 0) return false;
   if (!Array.isArray(agents.items)) {
-    return !needsAgentFacts(objective, infrastructure);
+    return !needsAgentFacts(objective, infrastructure, destination);
   }
   return candidateAgents(agents.items, chosenId).some(a =>
-    agentServesSetup(a, objective, infrastructure)
+    agentServesSetup(a, objective, infrastructure, destination)
   );
 }
 
@@ -358,12 +435,20 @@ export function setupAgentReady(agents, objective, infrastructure, chosenId) {
  * always among the agents the guide may use. Agents of another system are
  * never returned.
  */
-export function pickSetupAgent(items, objective, infrastructure, chosenId) {
+export function pickSetupAgent(
+  items,
+  objective,
+  infrastructure,
+  chosenId,
+  destination = 'iis'
+) {
   const onPlatform = candidateAgents(items, chosenId).filter(a =>
     agentOnPlatform(a, infrastructure)
   );
   return (
-    onPlatform.find(a => agentServesSetup(a, objective, infrastructure)) ||
+    onPlatform.find(a =>
+      agentServesSetup(a, objective, infrastructure, destination)
+    ) ||
     onPlatform.find(a => a.livenessState === 'live') ||
     onPlatform[0]
   );

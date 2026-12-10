@@ -6,6 +6,9 @@ api:
     SSO_PROVIDERS_BOOTSTRAP_FILE: /etc/tokentimer/sso/sso-providers.json
     # Set to "true" only after the IdP returns users to the login page.
     SSO_POST_LOGOUT_REDIRECT: "false"
+    # Leave empty so System Settings stays editable. Both policies default off.
+    SSO_ALLOW_AUTO_LINK_LOCAL_ACCOUNTS: ""
+    SSO_STRICT_MEMBERSHIP_SYNC: ""
   envFrom:
     - secretRef:
         name: tokentimer-sso

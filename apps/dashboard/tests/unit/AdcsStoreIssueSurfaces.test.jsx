@@ -89,7 +89,10 @@ function onboardingContext(agents = [agent]) {
     docs: () => [],
     refresh: vi.fn().mockResolvedValue(undefined),
     session: {
-      progress: { certops: { chosenIssuerId: issuer.id } },
+      // Store issuance is offered once the operator picks the Store destination.
+      progress: {
+        certops: { chosenIssuerId: issuer.id, windowsDestination: 'store' },
+      },
     },
     summary: {
       certops: {

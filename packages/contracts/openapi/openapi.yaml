@@ -9630,7 +9630,15 @@ paths:
                 properties:
                   items:
                     type: array
-                    items: { type: object, additionalProperties: true }
+                    items:
+                      type: object
+                      additionalProperties: true
+                      properties:
+                        currentJobId:
+                          type: string
+                          format: uuid
+                          nullable: true
+                          description: The enrollment's current job. Pass it as orphanedJobId to the recovery routes when jobStatus is orphaned_unknown_effect. Null when no job is bound.
                   pagination:
                     type: object
                     additionalProperties: true

@@ -17,6 +17,7 @@ import {
   agentsFor,
   effectiveInfrastructure,
   pickGoalAgent,
+  windowsDestinationFor,
 } from './certopsMatrix.js';
 import { certopsProgress, saveCertops } from './certopsSetupSteps.jsx';
 import { useSummaryPolling } from './useSummaryPolling.js';
@@ -70,7 +71,8 @@ export function ExecutionStep({ ctx }) {
     allAgents?.items,
     saved.objective,
     effectiveInfrastructure(saved.objective, saved.infrastructure),
-    saved.chosenAgentId
+    saved.chosenAgentId,
+    windowsDestinationFor(saved)
   );
   const agents = agentsFor(allAgents, agent);
   const [job, setJob] = useState(null);

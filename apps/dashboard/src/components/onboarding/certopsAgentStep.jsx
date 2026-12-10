@@ -27,6 +27,7 @@ import {
   pickSetupAgent,
   platformLabel,
   setupAgentReady,
+  windowsDestinationFor,
 } from './certopsMatrix.js';
 import {
   registrationNotesFor,
@@ -54,6 +55,7 @@ import { isValidControllerClusterId } from '../certops/certopsTokenScopeMeta.js'
 import AgentCheckIn from './AgentCheckIn.jsx';
 import { JobTimelineList } from './JobActivity.jsx';
 import { Callout, DetailsSection, StatusPanel, StatusTag } from './panels.jsx';
+import { AGENT_PACKAGE_VERSION } from './agentRelease.js';
 
 // Folds the install commands away when the operator reuses an agent.
 function FoldedInstall({ children }) {
@@ -91,8 +93,34 @@ function agentsSummaryControllers(ctx) {
   return certops && certops !== 'unknown' ? certops.controllers?.clusters : [];
 }
 
-/** First agent build that declares every capability the guide asks for. */
+/** First agent build that declares the capabilities of the earlier guides. */
 const CAPABILITY_AGENT_VERSION = '0.18.0';
+// The Windows Store capabilities ship with the agent this guide installs.
+const STORE_CAPABILITIES = [
+  'windows-store-only-adcs-v1',
+  'adcs-store-proof-only-v1',
+  'windows-store-only-acme-v1',
+  'windows-store-iis-consumers-v1',
+];
+
+/**
+ * Who declares the missing capabilities, in words: the Windows Store ones come
+ * from native Windows AMD64 agents of 0.21.0, the others from 0.18.0.
+ */
+function declarersFor(gap) {
+  const store = gap.filter(c => STORE_CAPABILITIES.includes(c));
+  const other = gap.filter(c => !STORE_CAPABILITIES.includes(c));
+  const parts = [];
+  if (other.length)
+    parts.push(
+      `Agent ${CAPABILITY_AGENT_VERSION} or later declares ${other.join(', ')}`
+    );
+  if (store.length)
+    parts.push(
+      `native Windows AMD64 agent ${AGENT_PACKAGE_VERSION} or later declares ${store.join(', ')}`
+    );
+  return parts.join('. ');
+}
 
 /**
  * Plain-language reading of one agent row, with the reason when unhealthy.
@@ -112,7 +140,7 @@ export function describeAgent(agent, gap = []) {
   }
   if (gap.length) {
     problems.push(
-      `Missing capabilities: ${gap.join(', ')}. Agent ${CAPABILITY_AGENT_VERSION} or later declares them. Upgrade this agent: run the install steps above again with that package (the installer keeps your config.json). It reports its capabilities at its next check-in.`
+      `Missing capabilities: ${gap.join(', ')}. ${declarersFor(gap)}. Upgrade this agent: run the install steps above again with that package (the installer keeps your config.json). It reports its capabilities at its next check-in.`
     );
   }
   return { healthy: problems.length === 0, problems };
@@ -186,10 +214,17 @@ export function AgentStep({ ctx }) {
   // Without a chosen agent the guide provisions a new one, so only agents
   // enrolled during this session count. With one, only that agent does.
   const chosenId = saved.chosenAgentId;
-  const target = pickSetupAgent(items, saved.objective, infra, chosenId);
+  const destination = windowsDestinationFor(saved);
+  const target = pickSetupAgent(
+    items,
+    saved.objective,
+    infra,
+    chosenId,
+    destination
+  );
   const chosen = chosenId ? items.find(a => a.id === chosenId) : null;
   const chosenMismatch = chosenId
-    ? agentMismatch(chosen, saved.objective, infra)
+    ? agentMismatch(chosen, saved.objective, infra, destination)
     : null;
 
   // Only Linux issuing needs installer options (the Vault issuer publishes to
@@ -283,7 +318,13 @@ export function AgentStep({ ctx }) {
 
   const poll = useCallback(() => ctx.refresh().catch(() => {}), [ctx]);
   // Same rule as the planner: keep watching until a usable agent exists.
-  const usableAgent = setupAgentReady(agents, saved.objective, infra, chosenId);
+  const usableAgent = setupAgentReady(
+    agents,
+    saved.objective,
+    infra,
+    chosenId,
+    destination
+  );
   const clusterReported = (agentsSummaryControllers(ctx) || []).some(
     c => !clusterId || c.clusterId === clusterId
   );
@@ -518,7 +559,12 @@ export function AgentStep({ ctx }) {
     commandError = e.message;
   }
   const gap = target
-    ? capabilityGap(saved.objective, infra, target.declaredCapabilities)
+    ? capabilityGap(
+        saved.objective,
+        infra,
+        target.declaredCapabilities,
+        destination
+      )
     : [];
   const verdict = target ? describeAgent(target, gap) : null;
   // Automation needs the certbot profile, which is only reported at

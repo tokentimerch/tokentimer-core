@@ -4,6 +4,7 @@ import { Checkbox, Text, VStack } from '@chakra-ui/react';
 import { DashboardActionButton } from '../DashboardPrimitives';
 import { useDashboardTheme } from '../../hooks/useDashboardTheme';
 import { createJob, getJob } from '../certops/certopsJobsApi.js';
+import { getAcmeStoreEnrollmentByJob } from '../certops/certopsEnrollmentsApi.js';
 import StepFrame from './StepFrame.jsx';
 import PrimaryButton from './PrimaryButton.jsx';
 import { CopyBlock } from './blocks.jsx';
@@ -11,6 +12,7 @@ import {
   agentsFor,
   effectiveInfrastructure,
   pickGoalAgent,
+  windowsDestinationFor,
 } from './certopsMatrix.js';
 import JobActivity from './JobActivity.jsx';
 import { Callout, FactsList, StatusPanel, StatusTag } from './panels.jsx';
@@ -91,6 +93,62 @@ export function issueView(job) {
   };
 }
 
+/**
+ * What the ACME store-only step shows for the installation of its order. The
+ * order can succeed before the certificate is installed (a later continuation
+ * job installs it), so only an enrollment in state installed completes it.
+ * `lookup` is the by-job response, or `error` when the lookup failed.
+ */
+export function acmeStoreStepView(lookup, error) {
+  if (error) {
+    // No enrollment row yet is progress, not a failure.
+    if (error?.response?.status === 404) {
+      return { kind: 'progress', state: '' };
+    }
+    return { kind: 'error', state: '' };
+  }
+  if (!lookup) return { kind: 'progress', state: '' };
+  const state = String(lookup.state || '');
+  // Uncertain: the install may have happened. Never complete, never retry here.
+  if (lookup.outcomeUncertain === true || state === 'uncertain') {
+    return { kind: 'recovery', state };
+  }
+  if (state === 'installed') return { kind: 'installed', state };
+  // Cancelled before any effect: safe to request again.
+  if (state === 'cancelled_no_effect') return { kind: 'retry', state };
+  return { kind: 'progress', state };
+}
+
+/** The issue job's view, replaced by the installation state for ACME store. */
+export function acmeStoreOrderView(kind) {
+  switch (kind) {
+    case 'installed':
+      return { tone: 'green', label: 'Installed', active: false, done: true };
+    case 'retry':
+      return {
+        tone: 'red',
+        label: 'Not installed',
+        active: false,
+        failed: true,
+      };
+    case 'recovery':
+      return {
+        tone: 'orange',
+        label: 'Needs review',
+        active: false,
+        recovery: true,
+      };
+    case 'error':
+      return { tone: 'orange', label: 'Checking installation', active: true };
+    default:
+      return {
+        tone: 'blue',
+        label: 'Installing in the Windows store',
+        active: true,
+      };
+  }
+}
+
 export function canRequestIssue({ agents, dryRun, saved }) {
   const missing = [];
   if (!(agents?.live > 0)) missing.push('a live agent');
@@ -110,14 +168,26 @@ export default function IssueStep({ ctx }) {
   const { muted } = useDashboardTheme();
   const saved = certopsProgress(ctx);
   const certops = ctx.summary?.certops;
+  const destination = windowsDestinationFor(saved);
   const agent = pickGoalAgent(
     certops?.agents?.items,
     saved.objective,
     effectiveInfrastructure(saved.objective, saved.infrastructure),
-    saved.chosenAgentId
+    saved.chosenAgentId,
+    destination
   );
   const job = certops?.issueJob;
-  const view = issueView(job);
+  // ACME store-only: an order that succeeded is not yet a certificate in the
+  // store. Its installation is read from the enrollment for this job.
+  const storeOrder =
+    saved.infrastructure === 'windows' &&
+    destination === 'store' &&
+    job?.status === 'succeeded' &&
+    job?.mode === 'real';
+  const [storeCheck, setStoreCheck] = useState(null);
+  const [storeNonce, setStoreNonce] = useState(0);
+  const storeKind = storeCheck?.kind || 'progress';
+  const view = storeOrder ? acmeStoreOrderView(storeKind) : issueView(job);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
@@ -128,6 +198,9 @@ export default function IssueStep({ ctx }) {
     saved,
   });
   const windows = saved.infrastructure === 'windows';
+  // The store-only order has no HTTPS listener: the certificate stays in the
+  // machine store, and nothing is bound or reloaded.
+  const storeOnly = windows && destination === 'store';
   const configPath = agentConfigPathFor(windows ? 'windows' : 'linux');
   const restartCommand = agentRestartCommandFor(windows ? 'windows' : 'linux');
   const names = (saved.names || '').split(/[\s,]+/).filter(Boolean);
@@ -167,6 +240,51 @@ export default function IssueStep({ ctx }) {
     return () => clearInterval(t);
   }, [view.active, refresh]);
 
+  // Same 5 second cadence as the job refresh above. Reading stops at installed,
+  // cancelled or uncertain; Check again starts it once more.
+  const storeJobId = storeOrder ? job.id : null;
+  useEffect(() => {
+    setStoreCheck(null);
+    if (!storeJobId || !ctx.workspaceId) return undefined;
+    let cancelled = false;
+    let timer = null;
+    const check = () => {
+      getAcmeStoreEnrollmentByJob(ctx.workspaceId, storeJobId)
+        .then(data => {
+          if (cancelled) return;
+          const next = acmeStoreStepView(data);
+          setStoreCheck(next);
+          if (next.kind === 'progress') timer = setTimeout(check, 5000);
+        })
+        .catch(err => {
+          if (cancelled) return;
+          const next = acmeStoreStepView(null, err);
+          setStoreCheck(next);
+          if (next.kind !== 'progress' && next.kind !== 'error') return;
+          timer = setTimeout(check, 5000);
+        });
+    };
+    check();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [storeJobId, ctx.workspaceId, storeNonce]);
+
+  // Only a verified installation is saved, and only for this job. The planner
+  // completes the ACME store-only journey from that record.
+  const storeInstalledJobId = storeKind === 'installed' ? storeJobId : null;
+  useEffect(() => {
+    if (
+      !storeInstalledJobId ||
+      saved.acmeStoreInstalledJobId === storeInstalledJobId
+    )
+      return;
+    saveCertops(ctx, { acmeStoreInstalledJobId: storeInstalledJobId }).catch(
+      () => {}
+    );
+  }, [storeInstalledJobId, saved.acmeStoreInstalledJobId]);
+
   const request = async () => {
     setBusy(true);
     setError('');
@@ -185,13 +303,16 @@ export default function IssueStep({ ctx }) {
           iisPort: saved.iisPort || 443,
           iisAddress: saved.iisAddress || '',
           sniHost: saved.sniHost || '',
+          destination,
           assignedAgentId: agent.id,
           idempotencyKey: issueIdempotencyKey({
             names,
             zone: saved.zone,
-            certPath: windows
-              ? `iis:${saved.iisSite || 'Default Web Site'}:${saved.iisPort || 443}${saved.iisAddress?.trim() && !['*', '0.0.0.0'].includes(saved.iisAddress.trim()) ? `@${saved.iisAddress.trim()}` : ''}`
-              : saved.certPath,
+            certPath: storeOnly
+              ? `store:My:${names[0] || ''}`
+              : windows
+                ? `iis:${saved.iisSite || 'Default Web Site'}:${saved.iisPort || 443}${saved.iisAddress?.trim() && !['*', '0.0.0.0'].includes(saved.iisAddress.trim()) ? `@${saved.iisAddress.trim()}` : ''}`
+                : saved.certPath,
             caEndpoint,
             reloadService: saved.reloadService || '',
             attempt,
@@ -223,9 +344,11 @@ export default function IssueStep({ ctx }) {
       kind='verify'
       title='Request your first certificate'
       description={
-        windows
-          ? 'The agent places one test order with the Let’s Encrypt staging CA, stores the result in the machine certificate store and binds it to your HTTPS listener.'
-          : 'The agent places one test order with the Let’s Encrypt staging CA and writes the result to the path you chose.'
+        storeOnly
+          ? 'The agent places one test order with the Let’s Encrypt staging CA and installs the result in the Windows machine certificate store. No IIS site is needed.'
+          : windows
+            ? 'The agent places one test order with the Let’s Encrypt staging CA, stores the result in the machine certificate store and binds it to your HTTPS listener.'
+            : 'The agent places one test order with the Let’s Encrypt staging CA and writes the result to the path you chose.'
       }
       docs={[
         ...ctx.docs('certops.dns', 'DNS providers'),
@@ -265,7 +388,10 @@ export default function IssueStep({ ctx }) {
           <DashboardActionButton
             leftIcon={<FiRefreshCw />}
             variant='outline'
-            onClick={() => refresh()}
+            onClick={() => {
+              if (storeOrder) setStoreNonce(n => n + 1);
+              refresh();
+            }}
           >
             Check again
           </DashboardActionButton>
@@ -285,16 +411,21 @@ export default function IssueStep({ ctx }) {
               value: names.join(', ') || 'No names saved yet',
             },
             { label: 'DNS provider', value: saved.dnsProvider },
-            windows
+            storeOnly
               ? {
-                  label: 'HTTPS binding',
-                  value: `${saved.iisSite || 'Default Web Site'}, port ${saved.iisPort || 443}`,
+                  label: 'Destination',
+                  value: 'Windows certificate store (LocalMachine\\My)',
                 }
-              : {
-                  label: 'Certificate file',
-                  value: saved.certPath,
-                  mono: true,
-                },
+              : windows
+                ? {
+                    label: 'HTTPS binding',
+                    value: `${saved.iisSite || 'Default Web Site'}, port ${saved.iisPort || 443}`,
+                  }
+                : {
+                    label: 'Certificate file',
+                    value: saved.certPath,
+                    mono: true,
+                  },
           ]}
         />
         {!gate.ok ? (
@@ -369,7 +500,15 @@ export default function IssueStep({ ctx }) {
             {job.errorCode ? ` (code: ${job.errorCode})` : ''}
           </StatusPanel>
         ) : null}
-        {view.failed && windows ? (
+        {view.failed && storeOnly ? (
+          <StatusPanel status='info' title='What to do next'>
+            Check the job log, then request again. The ACME client path must
+            exist on the host and the agent must be allowed to run it. The
+            issuing intermediate must be in LocalMachine\CA and the root in
+            LocalMachine\Root before the certificate can be installed.
+          </StatusPanel>
+        ) : null}
+        {view.failed && windows && !storeOnly ? (
           <StatusPanel status='info' title='What to do next'>
             Check the job log, then request again. The ACME client path and the
             HTTPS listener (usually an IIS site) must exist on the host, and the
@@ -383,6 +522,34 @@ export default function IssueStep({ ctx }) {
             the same file path is refused, the message names what holds it. You
             can retire that certificate, or choose a different file name in the
             same folder (go back to the configuration step), then request again.
+          </StatusPanel>
+        ) : null}
+        {storeOrder && storeKind === 'recovery' ? (
+          <StatusPanel
+            status='warning'
+            title='Installation needs review'
+            testId='acme-store-recovery'
+          >
+            The order succeeded, but the installation outcome is uncertain: the
+            certificate may already be in the Windows store. Open this
+            certificate in Certificate Management and use the recovery shown in
+            its details. Do not request again until that is resolved.
+          </StatusPanel>
+        ) : null}
+        {storeOrder && storeKind === 'retry' ? (
+          <StatusPanel
+            status='info'
+            title='The installation was cancelled'
+            testId='acme-store-retry'
+          >
+            The agent cancelled the installation before it changed the store, so
+            nothing was installed. Request again to retry.
+          </StatusPanel>
+        ) : null}
+        {storeOrder && storeKind === 'error' ? (
+          <StatusPanel status='warning' title='Installation not confirmed'>
+            The installation status could not be read. Check again; the order
+            itself is not repeated.
           </StatusPanel>
         ) : null}
         {view.noRetry ? (
@@ -399,10 +566,14 @@ export default function IssueStep({ ctx }) {
         ) : null}
         {view.done ? (
           <StatusPanel status='success' title='Certificate issued'>
-            {windows
-              ? `The certificate was issued and bound to the HTTPS binding ${saved.iisSite || 'Default Web Site'}.`
-              : `The certificate was issued and written to ${saved.certPath}, with its key in ${keyPathFor(saved.certPath)}.`}{' '}
-            Installing it into a web server and renewal are separate steps.
+            {storeOnly
+              ? 'The certificate and its key were installed in LocalMachine\\My. Automatic renewal is off. To turn it on, open this certificate in Certificate Management and choose Set up automatic renewal.'
+              : windows
+                ? `The certificate was issued and bound to the HTTPS binding ${saved.iisSite || 'Default Web Site'}.`
+                : `The certificate was issued and written to ${saved.certPath}, with its key in ${keyPathFor(saved.certPath)}.`}{' '}
+            {storeOnly
+              ? ''
+              : 'Installing it into a web server and renewal are separate steps.'}
           </StatusPanel>
         ) : null}
         {job?.id ? (
@@ -414,11 +585,13 @@ export default function IssueStep({ ctx }) {
         ) : null}
         <Callout kind='next' testId='issue-next'>
           <Text fontSize='sm' data-testid='reload-note'>
-            {windows
-              ? `The agent stores the certificate in the ${saved.iisStore || 'My'} machine store and binds it to the HTTPS binding ${saved.iisSite || 'Default Web Site'} (usually an IIS site) on port ${saved.iisPort || 443}, replacing the certificate currently bound there.`
-              : saved.reloadService
-                ? `After writing the certificate, the agent checks that ${reloadLabel} is running and then reloads it with systemctl. The unit's own reload tests the configuration as root, so a broken configuration is not loaded.`
-                : 'The certificate is written to the path above. Nothing is reloaded; you can choose a web server to reload in the configuration step.'}
+            {storeOnly
+              ? 'The agent stores the certificate and its key in the machine certificate store (LocalMachine\\My) and does not bind or reload anything.'
+              : windows
+                ? `The agent stores the certificate in the ${saved.iisStore || 'My'} machine store and binds it to the HTTPS binding ${saved.iisSite || 'Default Web Site'} (usually an IIS site) on port ${saved.iisPort || 443}, replacing the certificate currently bound there.`
+                : saved.reloadService
+                  ? `After writing the certificate, the agent checks that ${reloadLabel} is running and then reloads it with systemctl. The unit's own reload tests the configuration as root, so a broken configuration is not loaded.`
+                  : 'The certificate is written to the path above. Nothing is reloaded; you can choose a web server to reload in the configuration step.'}
           </Text>
           <Text fontSize='xs' color={muted} mt={2}>
             CA: {caEndpoint}. Staging certificates are not trusted by browsers;

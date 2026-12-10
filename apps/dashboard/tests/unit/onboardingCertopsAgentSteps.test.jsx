@@ -1,3 +1,8 @@
+import agentPackage from '../../../../packages/agent/package.json';
+import {
+  AGENT_NODE_RANGE,
+  AGENT_PACKAGE_VERSION,
+} from '../../src/components/onboarding/agentRelease.js';
 import {
   fireEvent,
   render,
@@ -78,26 +83,17 @@ describe('package download and verification', () => {
     expect(cmd.indexOf('sha256sum')).toBeLessThan(cmd.indexOf('tar -xzf'));
     expect(cmd).toMatch(/&&\s*\n\s*tar -xzf/);
     expect(cmd).toMatch(/cd package$/);
+    expect(cmd).toContain('VERSION="0.21.0"');
   });
 
-  it('verifies the SHA-256 before extracting (Windows)', () => {
+  it('verifies the SHA-256 and the signed-file receipt before extracting (Windows)', () => {
     const cmd = buildPackageCommand('windows');
     expect(cmd).toContain('tokentimer-agent-$Version.tgz');
-    expect(cmd).toContain(
-      'tokentimer-agent-$Version-windows-$Architecture.tgz'
-    );
-    expect(cmd).toContain("'AMD64' { 'amd64' } 'ARM64' { 'arm64' }");
-    expect(
-      cmd.indexOf(
-        "throw 'Bundled agent installation requires publisher verification"
-      )
-    ).toBeLessThan(cmd.indexOf('Invoke-WebRequest'));
-    expect(cmd).toContain("throw 'Unsupported Windows architecture'");
-    expect(cmd).toContain("if ($PackageType -ne 'legacy')");
-    expect(cmd).toContain('Get-FileHash $Archive -Algorithm SHA256');
-    expect(cmd).toContain("throw 'Agent archive checksum mismatch'");
+    expect(cmd).toContain('(Get-FileHash $Archive -Algorithm SHA256).Hash');
+    expect(cmd).toContain("'Agent archive checksum mismatch'");
+    expect(cmd).toContain('windows-authenticode.json');
     expect(cmd.indexOf('Get-FileHash')).toBeLessThan(cmd.indexOf('tar -xzf'));
-    expect(cmd).toMatch(/Set-Location package$/);
+    expect(cmd).toContain('Set-Location package');
   });
 
   it('carries no secret and no em dash', () => {
@@ -138,7 +134,7 @@ describe('agent step', () => {
   it('shows where the package comes from, how to verify it, and the order of the work (Linux)', () => {
     mount(AgentStep, makeCtx('certops_observe', linux, noAgents));
     const steps = screen.getByTestId('install-steps').textContent;
-    expect(steps).toMatch(/1\. On the server, download the agent package/);
+    expect(steps).toMatch(/1\. On the server, download the (generic )?agent/);
     expect(steps).toMatch(/checksum/);
     expect(steps).toMatch(/2\. Extract it/);
     expect(steps).toMatch(/3\. Create a one-time bootstrap token/);
@@ -157,7 +153,7 @@ describe('agent step', () => {
   it('gives Windows the same steps with its own folder and shell', () => {
     mount(AgentStep, makeCtx('certops_observe', windows, noAgents));
     const steps = screen.getByTestId('install-steps').textContent;
-    expect(steps).toMatch(/1\. On the server, download the agent package/);
+    expect(steps).toMatch(/1\. On the server, download the (generic )?agent/);
     expect(steps).toMatch(/2\. Extract it and open an elevated PowerShell/);
     expect(steps).toMatch(/scripts\\install-agent\.ps1/);
     expect(steps).toMatch(/4\. Run the install command/);
@@ -573,5 +569,23 @@ describe('bootstrap token name', () => {
     await waitFor(() => expect(createToken).toHaveBeenCalled());
     expect(createToken.mock.calls[0][1].name).toMatch(/^Setup guide \d{4}-/);
     expect(createToken.mock.calls[0][1].name).not.toMatch(/wizard/i);
+  });
+});
+
+describe('the guide follows the agent package', () => {
+  it('installs the same version as the agent package and its Node.js range', () => {
+    expect(AGENT_PACKAGE_VERSION).toBe(agentPackage.version);
+    expect(AGENT_NODE_RANGE).toBe(agentPackage.engines.node);
+    expect(AGENT_NODE_RANGE).toBe('>=22.0.0 <25.0.0');
+  });
+
+  it('gives the Windows and Linux commands that version, never a bundled archive', () => {
+    const win = buildPackageCommand('windows');
+    const lin = buildPackageCommand('linux');
+    expect(win).toContain(`$Version = '${AGENT_PACKAGE_VERSION}'`);
+    expect(lin).toContain(`VERSION="${AGENT_PACKAGE_VERSION}"`);
+    for (const cmd of [win, lin]) {
+      expect(cmd).not.toMatch(/-windows-(amd64|arm64)|bundled|launcher/i);
+    }
   });
 });

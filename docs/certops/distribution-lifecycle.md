@@ -10,7 +10,7 @@ Use matching API, worker and agent versions. Follow [Set up certificate distribu
 
 Open **Certificate Management → Distribution**, or select **Manage distribution** from a certificate's Deployments view. Add consumers using registered agents and customer-local deployment-profile aliases. Mark each consumer required or optional and configure its wave, activation method and verification policy. Disabling a binding does not release its agent/profile alias. A binding cannot be reassigned while its previous destination has live or uncertain work.
 
-Select a published version and request a rollout. Reviewers approve the exact version, consumer scope and policy in Jobs when required. Manual distribution is the default; approval requests and reviewed automatic distribution require explicit configuration. A change to the authorized scope, relevant membership or policy can require a new independent review.
+Select a published version and request a rollout. Reviewers approve the exact version, consumer scope and policy in Jobs when required. Manual distribution is the default; approval requests and reviewed automatic distribution require explicit configuration. A change to the authorized scope, relevant membership or policy can require a new independent review. A non-verification rollout of a known-revoked published version fails with `CERTOPS_ROLLOUT_VERSION_INVALID`.
 
 ## Maintenance and activation
 

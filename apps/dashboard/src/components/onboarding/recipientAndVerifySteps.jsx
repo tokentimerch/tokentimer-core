@@ -11,6 +11,7 @@ import PrimaryButton from './PrimaryButton.jsx';
 
 import { evaluateVerification, CHECK_STATUS } from './verification.js';
 import { certopsProgress } from './certopsSetupSteps.jsx';
+import { windowsDestinationFor } from './certopsMatrix.js';
 import { SUMMARY_POLL_MS, verifyNeedsPolling } from './useSummaryPolling.js';
 import { existingAssetStepIds } from './assetRefs.js';
 import { onboardingActions } from '../../utils/onboardingActions.js';
@@ -98,6 +99,7 @@ export function VerifyStep({ ctx }) {
             agentId: certopsSaved.chosenAgentId,
             issuerId: certopsSaved.chosenIssuerId,
             storeIssueJobId: certopsSaved.storeIssueJobId,
+            windowsDestination: windowsDestinationFor(certopsSaved),
             distributionId: certopsSaved.materialSetup
               ? certopsSaved.materialSetup.groupId
               : certopsSaved.chosenDistributionId || certopsSaved.groupId,

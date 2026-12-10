@@ -75,15 +75,23 @@ describe('adcsStatus', () => {
 describe('AdcsStep', () => {
   it('presents the store and IIS choices without claiming service activation', () => {
     show(ctxWith({ adcs: { issuers: [], profiles: 0 }, agents: [] }));
-    expect(screen.getByText(/installation does not activate a service/i)).toBeTruthy();
+    expect(
+      screen.getByText(/installation does not activate a service/i)
+    ).toBeTruthy();
     expect(screen.queryByText(/Still to do on your side/i)).toBeNull();
     expect(screen.getAllByText('To do')).toHaveLength(3);
   });
 
-  it('explains the IIS attachment and store issuance paths', () => {
+  it('asks where the certificate goes and explains both paths', () => {
     show(ctxWith({ adcs: { issuers: [], profiles: 0 }, agents: [] }));
-    expect(document.body.textContent).toMatch(/attach a renewal profile to the existing site certificate/i);
-    expect(document.body.textContent).toMatch(/request a certificate for the Windows store/i);
+    expect(screen.getByTestId('adcs-destination')).toBeTruthy();
+    expect(document.body.textContent).toMatch(
+      /Where should the certificate go/
+    );
+    expect(document.body.textContent).toMatch(/Windows Certificate Store only/);
+    expect(document.body.textContent).toMatch(
+      /explicitly consented IIS consumers/
+    );
   });
   it('shows the exact CA and template the issuer must match', () => {
     show(ctxWith({ adcs: { issuers: [], profiles: 0 } }));
@@ -97,7 +105,9 @@ describe('AdcsStep', () => {
     expect(screen.queryAllByText('To do')).toHaveLength(0);
     expect(screen.getAllByText('Done')).toHaveLength(3);
     // Even with everything present it must not claim enrollment works.
-    expect(screen.getByText(/installation does not activate a service/i)).toBeTruthy();
+    expect(
+      screen.getByText(/installation does not activate a service/i)
+    ).toBeTruthy();
   });
 
   it('keeps the agent row open when the agent lacks the capability', () => {
