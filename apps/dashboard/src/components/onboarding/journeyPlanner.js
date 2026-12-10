@@ -33,7 +33,7 @@ import {
   materialStoreSatisfied,
   materialConsumersSatisfied,
 } from './materialSetupModel.js';
-import { scopeCertops } from './certopsScope.js';
+import { scopeAcmeStoreIssuance, scopeCertops } from './certopsScope.js';
 import { GUIDED_IMPORT_STEPS } from './importFlow.js';
 
 export { GOALS, STEP_DEFS };
@@ -238,13 +238,22 @@ function certopsDone(stepId, { reality, progress, objective }) {
         certops?.agents?.items,
         objective || saved.objective,
         infra,
-        saved.chosenAgentId,
+        saved.chosenAgentId ||
+          (infra === 'windows' ? saved.dryRunRequestAgentId : null),
         windowsDestinationFor(saved)
       );
       const executionEnabled = Array.isArray(certops?.agents?.items)
         ? agentsFor(certops.agents, agent).executionEnabled === true
         : certops?.agents?.executionEnabled === true;
-      return executionEnabled && certops?.dryRun?.status === 'dry_run_complete';
+      const dryRun = certops?.dryRun;
+      const sameWindowsRun =
+        infra !== 'windows' ||
+        (saved.dryRunJobId === dryRun?.id && agent?.id === dryRun?.agentId);
+      return (
+        executionEnabled &&
+        sameWindowsRun &&
+        dryRun?.status === 'dry_run_complete'
+      );
     }
     case 'certops_first': {
       const goalObjective = objective || saved.objective;
@@ -261,10 +270,19 @@ function certopsDone(stepId, { reality, progress, objective }) {
           saved.infrastructure === 'windows' &&
           windowsDestinationFor(saved) === 'store'
         ) {
+          const enrollment = scopeAcmeStoreIssuance(certops, saved);
+          return (
+            enrollment?.installed === true &&
+            enrollment.outcomeUncertain !== true
+          );
+        }
+        if (saved.infrastructure === 'windows') {
+          const job = certops?.issueJob;
           return (
             ordered &&
-            Boolean(saved.acmeStoreInstalledJobId) &&
-            saved.acmeStoreInstalledJobId === certops.issueJob.id
+            saved.issueJobId === job.id &&
+            job.targetType === 'windows-iis' &&
+            (!saved.chosenAgentId || saved.chosenAgentId === job.agentId)
           );
         }
         return ordered;
@@ -310,7 +328,6 @@ function certopsDone(stepId, { reality, progress, objective }) {
           i => i.confirmed && i.safe && !issuerNeedsRecheck(i)
         ) &&
         (adcs?.profiles || 0) > 0 &&
-        (!saved.storeIssueJobId || storeIssue?.installed === true) &&
         issuerChosen
       );
     }

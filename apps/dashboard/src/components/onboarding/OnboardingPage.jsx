@@ -93,7 +93,7 @@ const FLOW = 'mega';
 
 // Follow-ups are suggestions, never incomplete items, and never repeat what
 // the user just did.
-export function nextSteps(goalId, certops, summary = null) {
+export function nextSteps(goalId, certops, summary = null, saved = {}) {
   const thresholds =
     'Adjust alert thresholds and the delivery window in workspace preferences.';
   // A real order that finished means the staging run is already done.
@@ -136,6 +136,12 @@ export function nextSteps(goalId, certops, summary = null) {
         'Set up renewal-failure alerts for the contact group.',
       ].filter(Boolean);
     case 'certops_adcs':
+      if (windowsDestinationFor(saved) === 'store') {
+        return [
+          'Check the installed certificate in Certificate Management.',
+          'Review available consumers and alert recipients for this certificate.',
+        ];
+      }
       return [
         'Attach the profile to your certificate in Certificate Management and watch the first enrollment there.',
         'Your setup is only proven once the first enrollment has completed against your CA.',
@@ -566,7 +572,8 @@ export function DoneCard({ ctx, guidedImportSteps = GUIDED_IMPORT_STEPS }) {
           ...nextSteps(
             ctx.session.intent?.goal,
             ctx.summary?.certops,
-            ctx.summary
+            ctx.summary,
+            saved
           ),
         ]}
       />

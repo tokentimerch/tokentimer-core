@@ -377,7 +377,7 @@ describe("Windows store certificate collision on PostgreSQL", function () {
     assert.equal((await db.query("SELECT count(*)::int AS n FROM audit_events WHERE workspace_id=$1 AND action='CERTOPS_WINDOWS_STORE_REASSOCIATED'",[workspaceId])).rows[0].n,0);
     assert.equal((await db.query("SELECT count(*)::int AS n FROM certops_windows_iis_renewal_consumers WHERE workspace_id=$1 AND automatic_update",[workspaceId])).rows[0].n,0);
   });
-  it("reassociates an IIS profile only to the freshly observed matching binding", async () => {
+  it("reassociates a paused IIS profile only to the freshly observed matching binding", async () => {
     const workspaceId = (await db.query("INSERT INTO workspaces(id,name,plan,created_by) VALUES(gen_random_uuid(),'IIS reassociation','oss',$1) RETURNING id", [userId])).rows[0].id;
     const agentId = `iis-reassociation-${randomUUID()}`;
     const agentRowId = (await db.query(`INSERT INTO certops_agents(workspace_id,agent_id,agent_version,protocol_version,credential_prefix,credential_hash,status,last_seen_at,declared_target_selectors)
@@ -429,6 +429,7 @@ describe("Windows store certificate collision on PostgreSQL", function () {
     await db.query('UPDATE certops_management_periods SET renewal_profile_id=$2,automation_enabled=TRUE WHERE id=$1',[period(wrongId),profileId]);
     await assert.rejects(reassociateWindowsStore(params),{code:'CERTOPS_WINDOWS_REASSOCIATION_REFUSED'});
     await db.query('UPDATE certops_management_periods SET renewal_profile_id=NULL,automation_enabled=FALSE WHERE id=$1',[period(wrongId)]);
+    await db.query('UPDATE certops_management_periods SET automation_enabled=FALSE WHERE id=$1', [period(legacyId)]);
     const result=await reassociateWindowsStore(params);
     assert.equal(result.managedCertificateId,currentId);
     const audit=(await db.query(`SELECT action,metadata FROM audit_events WHERE workspace_id=$1
@@ -436,19 +437,21 @@ describe("Windows store certificate collision on PostgreSQL", function () {
     const started=audit.find(row=>row.action==='CERTOPS_MANAGEMENT_STARTED' && row.metadata.periodId===result.periodId);
     assert.equal(started.metadata.managedCertificateId,currentId);
     assert.equal(started.metadata.renewalProfileId,profileId);
-    assert.equal(started.metadata.automationEnabled,true);
+    assert.equal(started.metadata.automationEnabled, false);
     assert.equal(started.metadata.fingerprintSha256,fingerprint);
     const stopped=audit.find(row=>row.action==='CERTOPS_MANAGEMENT_STOPPED' && row.metadata.periodId===period(legacyId));
     assert.equal(stopped.metadata.managedCertificateId,legacyId);
     assert.equal(stopped.metadata.renewalProfileId,profileId);
-    assert.equal(stopped.metadata.automationEnabled,true);
+    assert.equal(stopped.metadata.automationEnabled, false);
     const reassociated=audit.find(row=>row.action==='CERTOPS_WINDOWS_STORE_REASSOCIATED');
     assert.equal(reassociated.metadata.currentId,currentId);
     assert.equal(reassociated.metadata.legacyId,legacyId);
     assert.equal(reassociated.metadata.profileId,profileId);
     assert.equal(reassociated.metadata.fingerprintSha256,fingerprint);
-    const rows=(await db.query('SELECT managed_certificate_id,renewal_profile_id FROM certops_management_periods WHERE workspace_id=$1 AND ended_at IS NULL',[workspaceId])).rows;
-    assert.equal(rows.find(r=>r.managed_certificate_id===currentId).renewal_profile_id,profileId);
+    const rows=(await db.query('SELECT managed_certificate_id,renewal_profile_id,automation_enabled FROM certops_management_periods WHERE workspace_id=$1 AND ended_at IS NULL',[workspaceId])).rows;
+    const currentPeriod = rows.find(row => row.managed_certificate_id === currentId);
+    assert.equal(currentPeriod.renewal_profile_id, profileId);
+    assert.equal(currentPeriod.automation_enabled, false);
     assert.equal(rows.find(r=>r.managed_certificate_id===wrongId).renewal_profile_id,null);
     const listed = await listRenewalProfiles({ db, workspaceId });
     const moved = listed.items.find(item => item.id === profileId);

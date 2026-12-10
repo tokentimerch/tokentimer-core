@@ -2,12 +2,12 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { ChakraProvider } from '@chakra-ui/react';
 import { describe, expect, it, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
-import { getAcmeStoreEnrollmentByJob } from '../../src/components/certops/certopsEnrollmentsApi.js';
-import IssueStep, {
-  acmeStoreOrderView,
-  acmeStoreStepView,
-} from '../../src/components/onboarding/certopsIssueStep.jsx';
-import { ConfigStep } from '../../src/components/onboarding/certopsSetupSteps.jsx';
+import { createJob } from '../../src/components/certops/certopsJobsApi.js';
+import IssueStep from '../../src/components/onboarding/certopsIssueStep.jsx';
+import {
+  ConfigStep,
+  ObjectiveStep,
+} from '../../src/components/onboarding/certopsSetupSteps.jsx';
 import { describeAgent } from '../../src/components/onboarding/certopsAgentStep.jsx';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 import {
@@ -21,11 +21,22 @@ import {
   WINDOWS_ACME_PROFILE,
 } from '../../src/components/onboarding/certopsConfig.js';
 import { isStepSatisfied } from '../../src/components/onboarding/journeyPlanner.js';
-import { scopeCertops } from '../../src/components/onboarding/certopsScope.js';
+import {
+  scopeCertops,
+  stashWindowsIssueRequest,
+} from '../../src/components/onboarding/certopsScope.js';
 
-vi.mock('../../src/components/certops/certopsEnrollmentsApi.js', () => ({
-  getAcmeStoreEnrollmentByJob: vi.fn(),
+vi.mock('../../src/components/certops/certopsJobsApi.js', () => ({
+  createJob: vi.fn(),
+  getJob: vi.fn(),
 }));
+vi.mock(
+  '../../src/components/onboarding/approvalPolicy.jsx',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    useJobApprovalPolicy: () => ({ required: false }),
+  })
+);
 
 const WS = '045d89e4-3c97-4029-ab18-fa6f200ebe96';
 const docs = () => [];
@@ -291,64 +302,89 @@ describe('completion of store-only setups', () => {
     ).toBe(false);
   });
 
-  const acmeReality = status => ({
-    certops: { issueJob: { status, mode: 'real', id: 'job-2' } },
-  });
   const acmeProgress = {
     objective: 'automate',
     infrastructure: 'windows',
     windowsDestination: 'store',
+    chosenAgentId: 'agent-1',
+    issueJobId: 'job-2',
   };
+  const acmeReality = (
+    status,
+    enrollment = null,
+    targetType = 'windows-cert-store'
+  ) => ({
+    certops: {
+      issueJob: {
+        status,
+        mode: 'real',
+        id: 'job-2',
+        targetType,
+        agentId: 'agent-1',
+        certificateId: 'cert-2',
+      },
+      acmeStoreIssuance: enrollment,
+    },
+  });
+  const acmeInstalled = {
+    jobId: 'job-2',
+    agentId: 'agent-1',
+    certificateId: 'cert-2',
+    enrollmentId: 'enrollment-2',
+    installed: true,
+  };
+  const satisfied = (reality, certops = acmeProgress) =>
+    isStepSatisfied('certops_first', {
+      reality,
+      progress: { certops },
+      objective: 'automate',
+      goal: 'certops_automate',
+    });
 
-  it('ACME store-only does not complete from a succeeded order alone', () => {
-    // The continuation that installs the certificate may still be pending.
+  it('ACME store-only does not complete from an old marker and a succeeded order alone', () => {
     expect(
-      isStepSatisfied('certops_first', {
-        reality: acmeReality('succeeded'),
-        progress: { certops: acmeProgress },
-        objective: 'automate',
-        goal: 'certops_automate',
+      satisfied(acmeReality('succeeded'), {
+        ...acmeProgress,
+        acmeStoreInstalledJobId: 'job-2',
       })
     ).toBe(false);
   });
 
-  it('ACME store-only completes once the enrollment of this order is installed', () => {
+  it('a resumed ACME store session completes from the currently installed enrollment', () => {
     expect(
-      isStepSatisfied('certops_first', {
-        reality: acmeReality('succeeded'),
-        progress: {
-          certops: { ...acmeProgress, acmeStoreInstalledJobId: 'job-2' },
-        },
-        objective: 'automate',
-        goal: 'certops_automate',
-      })
+      satisfied(
+        acmeReality('succeeded', acmeInstalled),
+        JSON.parse(JSON.stringify(acmeProgress))
+      )
     ).toBe(true);
   });
 
-  it('a record for another order does not complete this one', () => {
+  it.each([
+    { jobId: 'other-job' },
+    { agentId: 'other-agent' },
+    { certificateId: 'other-certificate' },
+    { enrollmentId: null },
+    { installed: false },
+  ])('ACME requires exact evidence from its own enrollment (%s)', changes => {
     expect(
-      isStepSatisfied('certops_first', {
-        reality: acmeReality('succeeded'),
-        progress: {
-          certops: { ...acmeProgress, acmeStoreInstalledJobId: 'job-old' },
-        },
-        objective: 'automate',
-        goal: 'certops_automate',
-      })
+      satisfied(acmeReality('succeeded', { ...acmeInstalled, ...changes }))
     ).toBe(false);
   });
 
-  it('IIS ACME completion is unchanged by the installation record', () => {
+  it('IIS ACME completion requires its own job and target', () => {
+    const progress = { ...acmeProgress, windowsDestination: undefined };
+    expect(satisfied(acmeReality('succeeded', acmeInstalled), progress)).toBe(
+      false
+    );
     expect(
-      isStepSatisfied('certops_first', {
-        reality: acmeReality('succeeded'),
-        progress: {
-          certops: { objective: 'automate', infrastructure: 'windows' },
-        },
-        objective: 'automate',
-        goal: 'certops_automate',
-      })
+      satisfied(acmeReality('succeeded', null, 'windows-iis'), progress)
     ).toBe(true);
+    expect(
+      satisfied(acmeReality('succeeded', null, 'windows-iis'), {
+        ...progress,
+        issueJobId: 'other-job',
+      })
+    ).toBe(false);
   });
 
   it.each(['failed', 'orphaned_unknown_effect', 'pending', 'approved'])(
@@ -366,7 +402,7 @@ describe('completion of store-only setups', () => {
   );
 });
 
-describe('the configuration step offers both destinations', () => {
+describe('the configuration uses the selected destination', () => {
   const ctxFor = certops => {
     const session = {
       intent: { goal: 'certops_automate' },
@@ -407,21 +443,13 @@ describe('the configuration step offers both destinations', () => {
 
   it('preselects IIS for a session with no choice and shows the IIS fields', () => {
     mount(ctxFor(base));
-    expect(
-      screen.getByRole('radio', {
-        name: /explicitly consented IIS consumers/,
-      }).checked
-    ).toBe(true);
     expect(screen.getByText('HTTPS binding (IIS site)')).toBeTruthy();
     expect(screen.queryByTestId('store-only-prerequisites')).toBeNull();
   });
 
-  it('store-only hides IIS, names the certificate-store prerequisites and saves the choice', () => {
-    const ctx = ctxFor(base);
+  it('store-only hides IIS and names the certificate-store prerequisites', () => {
+    const ctx = ctxFor({ ...base, windowsDestination: 'store' });
     mount(ctx);
-    fireEvent.click(
-      screen.getByRole('radio', { name: /Windows Certificate Store only/ })
-    );
     expect(screen.queryByText('HTTPS binding (IIS site)')).toBeNull();
     const prereq = screen.getByTestId('store-only-prerequisites').textContent;
     expect(prereq).toMatch(/LocalMachine\\CA/);
@@ -431,36 +459,54 @@ describe('the configuration step offers both destinations', () => {
   });
 });
 
-describe('ACME store-only installation state', () => {
-  it('maps each enrollment state to exactly one outcome', () => {
-    expect(
-      acmeStoreStepView({ state: 'installed', outcomeUncertain: false }).kind
-    ).toBe('installed');
-    expect(
-      acmeStoreStepView({ state: 'installing', outcomeUncertain: false }).kind
-    ).toBe('progress');
-    expect(acmeStoreStepView({ state: 'cancelled_no_effect' }).kind).toBe(
-      'retry'
-    );
-    expect(acmeStoreStepView({ state: 'uncertain' }).kind).toBe('recovery');
-    // Installed but uncertain is never complete.
-    expect(
-      acmeStoreStepView({ state: 'installed', outcomeUncertain: true }).kind
-    ).toBe('recovery');
-    expect(acmeStoreStepView(null, { response: { status: 404 } }).kind).toBe(
-      'progress'
-    );
-    expect(acmeStoreStepView(null, { response: { status: 500 } }).kind).toBe(
-      'error'
-    );
-  });
-
-  it('never shows an installed order as done unless the enrollment is installed', () => {
-    expect(acmeStoreOrderView('progress').done).toBeUndefined();
-    expect(acmeStoreOrderView('recovery').done).toBeUndefined();
-    expect(acmeStoreOrderView('retry').failed).toBe(true);
-    expect(acmeStoreOrderView('installed').done).toBe(true);
-  });
+describe('Windows destination and agent reuse', () => {
+  it.each([
+    ['automate', ACME_STORE_CAPS],
+    ['adcs', ADCS_STORE_CAPS],
+  ])(
+    'selects the Store destination before offering a qualified %s agent',
+    async (objective, caps) => {
+      const saved = { objective, infrastructure: 'windows' };
+      const session = {
+        intent: { goal: 'certops_' + objective },
+        progress: { certops: saved },
+      };
+      const ctx = {
+        session,
+        workspaceId: WS,
+        docs,
+        summary: { certops: { agents: { items: [winAgent(caps)] } } },
+        refresh: vi.fn().mockResolvedValue(undefined),
+        controller: {
+          update: vi.fn(mutate =>
+            Promise.resolve(Object.assign(session, mutate(session)))
+          ),
+        },
+      };
+      render(
+        <ChakraProvider>
+          <DashboardThemeProvider>
+            <ObjectiveStep ctx={ctx} />
+          </DashboardThemeProvider>
+        </ChakraProvider>
+      );
+      expect(screen.getByTestId('no-fitting-agent')).toBeTruthy();
+      fireEvent.click(
+        screen.getByRole('radio', { name: /Windows Certificate Store only/ })
+      );
+      fireEvent.click(screen.getByText('My agent is already set up'));
+      fireEvent.change(screen.getByLabelText('Choose your agent'), {
+        target: { value: 'agent-1' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      await waitFor(() =>
+        expect(session.progress.certops).toMatchObject({
+          windowsDestination: 'store',
+          chosenAgentId: 'agent-1',
+        })
+      );
+    }
+  );
 });
 
 describe('issue step for ACME store-only', () => {
@@ -482,9 +528,25 @@ describe('issue step for ACME store-only', () => {
     dnsProvider: 'cloudflare',
     acmeClientPath: 'C:\\acme\\acme.sh',
     configReviewed: true,
+    issueJobId: 'job-1',
+    dryRunJobId: 'dry-1',
   };
-  const succeeded = { id: 'job-1', status: 'succeeded', mode: 'real' };
-  const ctxFor = (saved, job = succeeded) => {
+  const succeeded = {
+    id: 'job-1',
+    status: 'succeeded',
+    mode: 'real',
+    agentId: 'a1',
+    targetType: 'windows-cert-store',
+    certificateId: 'cert-1',
+  };
+  const storeFacts = {
+    jobId: 'job-1',
+    agentId: 'a1',
+    certificateId: 'cert-1',
+    enrollmentId: 'enrollment-1',
+    currentJobId: 'continuation-1',
+  };
+  const ctxFor = (saved, job = succeeded, enrollment = null) => {
     const session = {
       intent: { goal: 'certops_automate' },
       progress: { certops: saved },
@@ -503,8 +565,9 @@ describe('issue step for ACME store-only', () => {
             executionEnabled: true,
             items: [storeAgent],
           },
-          dryRun: { status: 'dry_run_complete' },
+          dryRun: { id: 'dry-1', agentId: 'a1', status: 'dry_run_complete' },
           issueJob: job,
+          acmeStoreIssuance: enrollment,
         },
       },
       controller: {
@@ -523,117 +586,145 @@ describe('issue step for ACME store-only', () => {
         </DashboardThemeProvider>
       </ChakraProvider>
     );
-  const lookup = value =>
-    getAcmeStoreEnrollmentByJob.mockReset().mockResolvedValue(value);
-
-  it('succeeded order with an installing enrollment is not complete', async () => {
-    lookup({
-      enrollmentId: 'e1',
-      state: 'installing',
-      outcomeUncertain: false,
+  it('succeeded order with an installing enrollment is not complete', () => {
+    const ctx = ctxFor(storeSaved, succeeded, {
+      ...storeFacts,
+      enrollmentState: 'installing',
     });
-    const ctx = ctxFor(storeSaved);
     mount(ctx);
-    await waitFor(() =>
-      expect(screen.getByText('Installing in the Windows store')).toBeTruthy()
-    );
-    expect(document.body.textContent).not.toContain('Certificate issued');
+    expect(screen.getByText('Installing in the Windows store')).toBeTruthy();
+    expect(screen.queryByText('Certificate issued')).toBeNull();
     expect(ctx.controller.update).not.toHaveBeenCalled();
-    expect(getAcmeStoreEnrollmentByJob).toHaveBeenCalledWith(WS, 'job-1');
   });
 
-  it('installed enrollment completes without IIS and without renewal', async () => {
-    lookup({ enrollmentId: 'e1', state: 'installed', outcomeUncertain: false });
-    const ctx = ctxFor(storeSaved);
+  it('installed enrollment completes without a session marker or IIS', () => {
+    const ctx = ctxFor(storeSaved, succeeded, {
+      ...storeFacts,
+      enrollmentState: 'installed',
+      installed: true,
+    });
     mount(ctx);
-    await waitFor(() =>
-      expect(screen.getByText('Certificate issued')).toBeTruthy()
-    );
+    expect(screen.getByText('Certificate issued')).toBeTruthy();
     expect(document.body.textContent).toContain('Automatic renewal is off');
     expect(document.body.textContent).not.toContain('HTTPS binding');
-    await waitFor(() =>
-      expect(ctx.session.progress.certops.acmeStoreInstalledJobId).toBe('job-1')
-    );
-    const planned = isStepSatisfied('certops_first', {
-      reality: { certops: { issueJob: succeeded } },
-      progress: { certops: ctx.session.progress.certops },
-      objective: 'automate',
-      goal: 'certops_automate',
-    });
-    expect(planned).toBe(true);
+    expect(ctx.controller.update).not.toHaveBeenCalled();
   });
 
-  it('cancelled_no_effect is not complete and offers a new request', async () => {
-    lookup({
-      enrollmentId: 'e1',
-      state: 'cancelled_no_effect',
-      outcomeUncertain: false,
-    });
-    const ctx = ctxFor(storeSaved);
-    mount(ctx);
-    await waitFor(() =>
-      expect(screen.getByTestId('acme-store-retry')).toBeTruthy()
+  it('cancelled_no_effect offers an explicit new request', () => {
+    mount(
+      ctxFor(storeSaved, succeeded, {
+        ...storeFacts,
+        enrollmentState: 'cancelled_no_effect',
+      })
     );
-    expect(document.body.textContent).not.toContain('Certificate issued');
+    expect(screen.getByTestId('acme-store-retry')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Request again' })).toBeTruthy();
-    expect(ctx.controller.update).not.toHaveBeenCalled();
   });
 
-  it('uncertain outcome is not complete and points to the certificate recovery', async () => {
-    lookup({
-      enrollmentId: 'e1',
-      state: 'uncertain',
-      outcomeUncertain: true,
-      recoveryAvailable: true,
+  it.each([true, false])(
+    'routes uncertain work to the current job and represents its recovery gate (%s)',
+    recoveryAvailable => {
+      mount(
+        ctxFor(
+          storeSaved,
+          { ...succeeded, status: 'orphaned_unknown_effect' },
+          {
+            ...storeFacts,
+            enrollmentState: 'uncertain',
+            outcomeUncertain: true,
+            recoveryAvailable,
+          }
+        )
+      );
+      const link = screen.getByRole('link', {
+        name: recoveryAvailable
+          ? 'Open the job to recover on the original agent'
+          : 'Review the installation job',
+      });
+      expect(link.getAttribute('href')).toBe(
+        '/certops/jobs?workspace=' + WS + '&job=continuation-1'
+      );
+      expect(screen.queryByText('Certificate issued')).toBeNull();
+      expect(
+        screen.queryByRole('button', { name: 'Request again' })
+      ).toBeNull();
+    }
+  );
+
+  it('an incomplete summary cannot make another request available for an existing job', () => {
+    mount(ctxFor(storeSaved, null));
+    expect(
+      screen.getByRole('button', { name: 'Check existing request' })
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: 'Request a staging certificate' })
+    ).toBeNull();
+  });
+
+  it('resubmits only the exact saved Windows request after an ambiguous response', async () => {
+    const body = buildIssueJob({
+      os: 'windows',
+      names: ['app.example.com'],
+      zone: 'example.com',
+      dnsProvider: 'cloudflare',
+      destination: 'store',
+      assignedAgentId: 'a1',
+      idempotencyKey: 'original-attempt',
     });
-    const ctx = ctxFor(storeSaved);
-    mount(ctx);
-    await waitFor(() =>
-      expect(screen.getByTestId('acme-store-recovery')).toBeTruthy()
+    createJob.mockReset().mockResolvedValue({ job: { id: 'adopted-job' } });
+    const ctx = ctxFor(
+      {
+        ...storeSaved,
+        issueJobId: null,
+        issueRequest: stashWindowsIssueRequest(body),
+      },
+      null
     );
-    expect(document.body.textContent).toContain('Certificate Management');
-    expect(document.body.textContent).not.toContain('Certificate issued');
-    expect(screen.queryByRole('button', { name: 'Request again' })).toBeNull();
-    expect(ctx.controller.update).not.toHaveBeenCalled();
+    mount(ctx);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Resume existing request' })
+    );
+    await waitFor(() =>
+      expect(ctx.session.progress.certops.issueJobId).toBe('adopted-job')
+    );
+    expect(createJob).toHaveBeenCalledExactlyOnceWith(WS, body);
+    expect(ctx.session.progress.certops.issueRequest).toBeNull();
   });
 
-  it('a 404 lookup is progress, not a crash and not complete', async () => {
-    getAcmeStoreEnrollmentByJob
-      .mockReset()
-      .mockRejectedValue({ response: { status: 404 } });
-    const ctx = ctxFor(storeSaved);
-    mount(ctx);
-    await waitFor(() =>
-      expect(screen.getByText('Installing in the Windows store')).toBeTruthy()
-    );
-    expect(document.body.textContent).not.toContain('Certificate issued');
-    expect(ctx.controller.update).not.toHaveBeenCalled();
-  });
+  it.each(['CERTOPS_JOB_INVALID', 'CERTOPS_ACME_STORE_INVALID'])(
+    'releases a fresh Windows request rejected by server validation (%s)',
+    async code => {
+      createJob.mockReset().mockRejectedValue({
+        response: {
+          status: 400,
+          data: { code, error: 'Fix the destination' },
+        },
+      });
+      const ctx = ctxFor({ ...storeSaved, issueJobId: null }, null);
+      mount(ctx);
+      fireEvent.click(screen.getByTestId('dryrun-ack'));
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Request a staging certificate' })
+      );
+      await screen.findByText('Fix the destination');
+      expect(ctx.session.progress.certops.issueRequest).toBeNull();
+      expect(ctx.session.progress.certops.issueJobId).toBeNull();
+    }
+  );
 
-  it('a failed lookup is not complete and says so', async () => {
-    getAcmeStoreEnrollmentByJob
-      .mockReset()
-      .mockRejectedValue({ response: { status: 500 } });
-    const ctx = ctxFor(storeSaved);
-    mount(ctx);
-    await waitFor(() =>
-      expect(screen.getByText('Installation not confirmed')).toBeTruthy()
+  it('IIS keeps completion independent of Store enrollment', () => {
+    mount(
+      ctxFor(
+        {
+          ...storeSaved,
+          windowsDestination: undefined,
+          iisSite: 'Default Web Site',
+          iisPort: 443,
+        },
+        { ...succeeded, targetType: 'windows-iis' }
+      )
     );
-    expect(document.body.textContent).not.toContain('Certificate issued');
-    expect(ctx.controller.update).not.toHaveBeenCalled();
-  });
-
-  it('IIS keeps its own completion and does not read the store enrollment', () => {
-    getAcmeStoreEnrollmentByJob.mockReset();
-    const ctx = ctxFor({
-      ...storeSaved,
-      windowsDestination: undefined,
-      iisSite: 'Default Web Site',
-      iisPort: 443,
-    });
-    mount(ctx);
-    expect(document.body.textContent).toContain('Certificate issued');
-    expect(getAcmeStoreEnrollmentByJob).not.toHaveBeenCalled();
+    expect(screen.getByText('Certificate issued')).toBeTruthy();
   });
 });
 

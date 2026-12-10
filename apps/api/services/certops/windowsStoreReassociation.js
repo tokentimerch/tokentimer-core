@@ -156,7 +156,7 @@ async function reassociateWindowsStore({ dbPool = pool, workspaceId, legacyId, c
         old.deployed_agent_id !== agentId || current.deployed_agent_id !== agentId ||
         current.fingerprint_sha256 !== expectedFingerprintSha256 || (!isIis && !current.source_ref.endsWith(`/sha256-${expectedFingerprintSha256}`)) ||
         current.key_mode !== "os-store-managed" || !String(current.key_reference || "").startsWith("winstore://LocalMachine/My/") ||
-        ["revoked", "decommissioned"].includes(current.status) || current.identity_status !== "active" || !old.renewal_profile_id || !old.automation_enabled ||
+        ["revoked", "decommissioned"].includes(current.status) || current.identity_status !== "active" || !old.renewal_profile_id ||
         current.renewal_profile_id || current.automation_enabled) refuse("The selected sources changed or do not identify the same agent and My store.");
     const dns = expectedDnsName.trim().toLowerCase();
     if (!(["windows-cert-store", "windows-iis"].includes(profile?.target?.type)) || profile.target.store !== "My" ||
@@ -234,7 +234,8 @@ async function reassociateWindowsStore({ dbPool = pool, workspaceId, legacyId, c
     await stopManagingSource({ client, workspaceId, periodId: legacyPeriodId, actorUserId });
     await stopManagingSource({ client, workspaceId, periodId: currentPeriodId, actorUserId });
     const replacement = await readdManagingSource({ client, workspaceId, managedCertificateId: currentId,
-      renewalProfileId: old.renewal_profile_id, automationEnabled: old.automation_enabled === true, actorUserId });
+      renewalProfileId: old.renewal_profile_id, automationEnabled: old.automation_enabled === true,
+      preservePausedProfile: true, actorUserId });
     if (explicitMove) await client.query(`UPDATE managed_certificates SET iis_reassociation_requires_absence=TRUE
       WHERE workspace_id=$1 AND id=ANY($2::uuid[])`, [workspaceId,[legacyId,currentId]]);
     await writeAudit({ client, actorUserId, subjectUserId: actorUserId,

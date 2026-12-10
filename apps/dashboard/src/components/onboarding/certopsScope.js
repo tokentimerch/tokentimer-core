@@ -6,7 +6,7 @@
 // reads its job ids from there. When another objective becomes active, the
 // previous one is parked under `byObjective` and restored on the way back.
 
-import { isSupported } from './certopsMatrix.js';
+import { isSupported, windowsDestinationFor } from './certopsMatrix.js';
 
 // Facts about the host or an in-flight token, not about a goal's steps.
 const HOST_KEYS = ['infrastructure', 'clusterId', 'tokenCreatedAt'];
@@ -70,6 +70,7 @@ const VARIANT_KEYS = [
   'directories',
   'acmeClientPath',
   'acmeShellPath',
+  'windowsDestination',
   'iisSite',
   'iisPort',
   'iisAddress',
@@ -93,7 +94,128 @@ const VARIANT_KEYS = [
   'storeIssueJobId',
   'issueAttempt',
   'issueReloadService',
+  'issueRequest',
+  'adcsStoreRequest',
+  'acmeStoreInstalledJobId',
 ];
+
+const WINDOWS_JOB_KEYS = ['dryRunJobId', 'issueJobId', 'storeIssueJobId'];
+
+export function windowsJobRefs(saved) {
+  return Object.fromEntries(
+    WINDOWS_JOB_KEYS.filter(key => saved[key]).map(key => [key, saved[key]])
+  );
+}
+
+export function changesWindowsSetup(
+  before,
+  infrastructure,
+  agentId,
+  destination
+) {
+  return (
+    before.infrastructure === 'windows' &&
+    (infrastructure !== before.infrastructure ||
+      (destination && destination !== windowsDestinationFor(before)) ||
+      (agentId !== undefined &&
+        (agentId || undefined) !== before.chosenAgentId))
+  );
+}
+
+/**
+ * Save the idempotent request before submission. Keep its fields shallow so an
+ * unresolved request can also be parked under another onboarding objective.
+ */
+export function stashWindowsIssueRequest(body) {
+  const { payload, ...job } = body;
+  const { target, sans, ...fields } = payload;
+  const { binding, ...destination } = target;
+  return { ...job, fields, destination, sans, ...(binding ? { binding } : {}) };
+}
+
+export function restoreWindowsIssueRequest(saved) {
+  if (!saved) return null;
+  const { fields, destination, binding, sans, ...job } = saved;
+  return {
+    ...job,
+    payload: {
+      ...fields,
+      target: { ...destination, ...(binding ? { binding } : {}) },
+      sans,
+    },
+  };
+}
+
+export function scopeAcmeStoreIssuance(certops, saved) {
+  const issue = certops?.acmeStoreIssuance;
+  const job = certops?.issueJob;
+  if (
+    saved.infrastructure === 'windows' &&
+    windowsDestinationFor(saved) === 'store' &&
+    saved.issueJobId &&
+    saved.issueJobId === job?.id &&
+    job.id === issue?.jobId &&
+    job.mode === 'real' &&
+    job.targetType === 'windows-cert-store' &&
+    job.agentId &&
+    job.agentId === issue.agentId &&
+    (!saved.chosenAgentId || saved.chosenAgentId === issue.agentId) &&
+    job.certificateId &&
+    job.certificateId === issue.certificateId &&
+    issue.enrollmentId
+  ) {
+    return issue;
+  }
+  return null;
+}
+
+const SETTLED = new Set([
+  'succeeded',
+  'failed',
+  'rejected',
+  'cancelled',
+  'dry_run_complete',
+  'blocked',
+]);
+
+export function windowsSetupWorkSettled(saved, certops) {
+  if (
+    (saved.issueRequest && !saved.issueJobId) ||
+    (saved.adcsStoreRequest && !saved.storeIssueJobId) ||
+    (saved.dryRunRequestKey && !saved.dryRunJobId)
+  ) {
+    return false;
+  }
+  const settled = (id, job) =>
+    !id || (job?.id === id && SETTLED.has(job.status));
+  const acme = scopeAcmeStoreIssuance(certops, saved);
+  const adcs = certops?.adcs?.storeIssuance;
+  const acmeSettled =
+    acme?.jobId === saved.issueJobId &&
+    ((acme?.installed === true && !acme.outcomeUncertain) ||
+      acme?.enrollmentState === 'cancelled_no_effect');
+  const adcsSettled =
+    adcs?.jobId === saved.storeIssueJobId &&
+    (adcs?.installed === true ||
+      [
+        'cancelled',
+        'refused',
+        'denied',
+        'abandoned',
+        'expired',
+        'rejected_invalid',
+        'validation_expired',
+      ].includes(adcs?.enrollmentState));
+  return (
+    settled(saved.dryRunJobId, certops?.dryRun) &&
+    (acmeSettled ||
+      (settled(saved.issueJobId, certops?.issueJob) &&
+        (!saved.issueJobId ||
+          certops?.issueJob?.targetType !== 'windows-cert-store' ||
+          (!acme && certops?.issueJob?.status !== 'succeeded')))) &&
+    (!saved.storeIssueJobId || adcsSettled)
+  );
+}
 
 /**
  * The value to store when the platform is chosen. Picking another platform
@@ -108,12 +230,65 @@ export function chooseInfrastructure(
   certops,
   objective,
   infrastructure,
-  agentId
+  agentId,
+  { destination, reviewedJobIds = [] } = {}
 ) {
   const before = scopeCertops(certops, objective);
-  const changed = before.infrastructure !== infrastructure;
+  const platformChanged = before.infrastructure !== infrastructure;
+  const windowsChanged = changesWindowsSetup(
+    before,
+    infrastructure,
+    agentId,
+    destination
+  );
   const next = mergeCertops(certops, objective, { objective, infrastructure });
-  if (changed) for (const key of VARIANT_KEYS) delete next[key];
+  if (platformChanged) for (const key of VARIANT_KEYS) delete next[key];
+  if (windowsChanged) {
+    const jobs = windowsJobRefs(before);
+    if (
+      Object.values(jobs).some(id => !reviewedJobIds.includes(id)) ||
+      (before.issueRequest && !before.issueJobId) ||
+      (before.adcsStoreRequest && !before.storeIssueJobId) ||
+      (before.dryRunRequestKey && !before.dryRunJobId)
+    ) {
+      throw new Error(
+        'Review the previous jobs on the destination step before changing this setup.'
+      );
+    }
+    if (Object.keys(jobs).length > 0) {
+      next.windowsJobHistory = [
+        ...(before.windowsJobHistory || []),
+        {
+          destination: windowsDestinationFor(before),
+          agentId: before.chosenAgentId || null,
+          issuerId: before.chosenIssuerId || null,
+          ...jobs,
+        },
+      ];
+    }
+    for (const key of [
+      'chosenAgentConfirmed',
+      'chosenIssuerConfirmed',
+      'configReviewed',
+      'executionAcknowledged',
+      'dryRunJobId',
+      'dryRunRequestKey',
+      'dryRunRequestAgentId',
+      'issueJobId',
+      'storeIssueJobId',
+      'issueReloadService',
+      'issueRequest',
+      'adcsStoreRequest',
+      'acmeStoreInstalledJobId',
+    ]) {
+      delete next[key];
+    }
+    // A new pick must get its own idempotency key, including when switching back.
+    if (before.issueJobId) next.issueAttempt = (before.issueAttempt || 1) + 1;
+  }
+  if (infrastructure === 'windows' && destination) {
+    next.windowsDestination = destination;
+  }
   if (
     agentId !== undefined &&
     (agentId || undefined) !== before.chosenAgentId
@@ -138,6 +313,11 @@ export function chooseIssuer(certops, objective, issuerId) {
   const before = scopeCertops(certops, objective);
   const next = mergeCertops(certops, objective, { objective });
   if ((issuerId || undefined) !== before.chosenIssuerId) {
+    if (before.storeIssueJobId || before.adcsStoreRequest) {
+      throw new Error(
+        'Review the previous Windows Store request before changing issuers.'
+      );
+    }
     delete next.chosenIssuerConfirmed;
     delete next.storeIssueJobId;
   }

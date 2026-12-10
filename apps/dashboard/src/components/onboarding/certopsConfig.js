@@ -973,6 +973,7 @@ export function issueIdempotencyKey({
   certPath,
   caEndpoint = LETS_ENCRYPT_STAGING,
   reloadService = '',
+  agentId,
   attempt = 1,
 }) {
   // The reload choice is part of the request: changing it must create a new
@@ -983,6 +984,7 @@ export function issueIdempotencyKey({
     certPath,
     caEndpoint,
     reloadService,
+    ...(agentId ? [agentId] : []),
   ].join('|');
   let hash = 5381;
   for (let i = 0; i < text.length; i += 1) {

@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { FiRefreshCw } from 'react-icons/fi';
-import { Checkbox, Text, VStack } from '@chakra-ui/react';
+import { Link as RouterLink, useInRouterContext } from 'react-router';
+import { Checkbox, Link, Text, VStack } from '@chakra-ui/react';
 import { DashboardActionButton } from '../DashboardPrimitives';
 import { useDashboardTheme } from '../../hooks/useDashboardTheme';
 import { createJob, getJob } from '../certops/certopsJobsApi.js';
-import { getAcmeStoreEnrollmentByJob } from '../certops/certopsEnrollmentsApi.js';
 import StepFrame from './StepFrame.jsx';
 import PrimaryButton from './PrimaryButton.jsx';
 import { CopyBlock } from './blocks.jsx';
@@ -27,6 +27,11 @@ import {
   RELOAD_SERVICES,
   STAGING_CA,
 } from './certopsConfig.js';
+import {
+  restoreWindowsIssueRequest,
+  scopeAcmeStoreIssuance,
+  stashWindowsIssueRequest,
+} from './certopsScope.js';
 import { certopsProgress, saveCertops } from './certopsSetupSteps.jsx';
 import {
   ApprovalPolicyNote,
@@ -165,6 +170,7 @@ export function canRequestIssue({ agents, dryRun, saved }) {
 }
 
 export default function IssueStep({ ctx }) {
+  const inRouter = useInRouterContext();
   const { muted } = useDashboardTheme();
   const saved = certopsProgress(ctx);
   const certops = ctx.summary?.certops;
@@ -173,38 +179,63 @@ export default function IssueStep({ ctx }) {
     certops?.agents?.items,
     saved.objective,
     effectiveInfrastructure(saved.objective, saved.infrastructure),
-    saved.chosenAgentId,
+    saved.chosenAgentId ||
+      (saved.infrastructure === 'windows' ? saved.dryRunRequestAgentId : null),
     destination
   );
-  const job = certops?.issueJob;
-  // ACME store-only: an order that succeeded is not yet a certificate in the
-  // store. Its installation is read from the enrollment for this job.
+  const windows = saved.infrastructure === 'windows';
+  const storeOnly = windows && destination === 'store';
+  const candidate = certops?.issueJob;
+  const expectedTarget = storeOnly ? 'windows-cert-store' : 'windows-iis';
+  const job =
+    !windows ||
+    (saved.issueJobId &&
+      candidate?.id === saved.issueJobId &&
+      candidate.targetType === expectedTarget &&
+      (!saved.chosenAgentId || candidate.agentId === saved.chosenAgentId))
+      ? candidate
+      : null;
+  const enrollment = scopeAcmeStoreIssuance(certops, saved);
   const storeOrder =
-    saved.infrastructure === 'windows' &&
-    destination === 'store' &&
-    job?.status === 'succeeded' &&
-    job?.mode === 'real';
-  const [storeCheck, setStoreCheck] = useState(null);
-  const [storeNonce, setStoreNonce] = useState(0);
-  const storeKind = storeCheck?.kind || 'progress';
+    storeOnly &&
+    (Boolean(enrollment) ||
+      (job?.status === 'succeeded' && job?.mode === 'real'));
+  const storeKind = acmeStoreStepView(
+    enrollment && {
+      state: enrollment.installed
+        ? 'installed'
+        : enrollment.enrollmentState === 'installed'
+          ? null
+          : enrollment.enrollmentState,
+      outcomeUncertain: enrollment.outcomeUncertain,
+    }
+  ).kind;
   const view = storeOrder ? acmeStoreOrderView(storeKind) : issueView(job);
+  const existingRequest =
+    windows && restoreWindowsIssueRequest(saved.issueRequest);
+  const resumeRequest = Boolean(existingRequest && !saved.issueJobId);
+  const missingJob = windows && Boolean(saved.issueJobId) && !job;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
   const { required: approvalRequired } = useJobApprovalPolicy(ctx.workspaceId);
   const gate = canRequestIssue({
     agents: agentsFor(certops?.agents, agent),
-    dryRun: certops?.dryRun,
+    dryRun:
+      !windows ||
+      (saved.dryRunJobId === certops?.dryRun?.id &&
+        agent?.id === certops?.dryRun?.agentId)
+        ? certops?.dryRun
+        : null,
     saved,
   });
-  const windows = saved.infrastructure === 'windows';
-  // The store-only order has no HTTPS listener: the certificate stays in the
-  // machine store, and nothing is bound or reloaded.
-  const storeOnly = windows && destination === 'store';
   const configPath = agentConfigPathFor(windows ? 'windows' : 'linux');
   const restartCommand = agentRestartCommandFor(windows ? 'windows' : 'linux');
   const names = (saved.names || '').split(/[\s,]+/).filter(Boolean);
-  const attempt = saved.issueAttempt || 1;
+  const attempt = Math.max(
+    saved.issueAttempt || 1,
+    (saved.windowsJobHistory?.length || 0) + 1
+  );
   const caEndpoint = saved.caEndpoint || STAGING_CA;
   const reloadLabel = RELOAD_SERVICES[saved.reloadService]?.label || '';
   // Orders made before this was recorded fall back to the current choice.
@@ -240,57 +271,13 @@ export default function IssueStep({ ctx }) {
     return () => clearInterval(t);
   }, [view.active, refresh]);
 
-  // Same 5 second cadence as the job refresh above. Reading stops at installed,
-  // cancelled or uncertain; Check again starts it once more.
-  const storeJobId = storeOrder ? job.id : null;
-  useEffect(() => {
-    setStoreCheck(null);
-    if (!storeJobId || !ctx.workspaceId) return undefined;
-    let cancelled = false;
-    let timer = null;
-    const check = () => {
-      getAcmeStoreEnrollmentByJob(ctx.workspaceId, storeJobId)
-        .then(data => {
-          if (cancelled) return;
-          const next = acmeStoreStepView(data);
-          setStoreCheck(next);
-          if (next.kind === 'progress') timer = setTimeout(check, 5000);
-        })
-        .catch(err => {
-          if (cancelled) return;
-          const next = acmeStoreStepView(null, err);
-          setStoreCheck(next);
-          if (next.kind !== 'progress' && next.kind !== 'error') return;
-          timer = setTimeout(check, 5000);
-        });
-    };
-    check();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [storeJobId, ctx.workspaceId, storeNonce]);
-
-  // Only a verified installation is saved, and only for this job. The planner
-  // completes the ACME store-only journey from that record.
-  const storeInstalledJobId = storeKind === 'installed' ? storeJobId : null;
-  useEffect(() => {
-    if (
-      !storeInstalledJobId ||
-      saved.acmeStoreInstalledJobId === storeInstalledJobId
-    )
-      return;
-    saveCertops(ctx, { acmeStoreInstalledJobId: storeInstalledJobId }).catch(
-      () => {}
-    );
-  }, [storeInstalledJobId, saved.acmeStoreInstalledJobId]);
-
   const request = async () => {
+    if (busy || missingJob) return;
     setBusy(true);
     setError('');
     try {
-      const res = await createJob(
-        ctx.workspaceId,
+      const requestBody =
+        existingRequest ||
         buildIssueJob({
           os: windows ? 'windows' : 'linux',
           names,
@@ -316,16 +303,76 @@ export default function IssueStep({ ctx }) {
             caEndpoint,
             reloadService: saved.reloadService || '',
             attempt,
+            ...(windows ? { agentId: agent.id } : {}),
           }),
-        })
-      );
+        });
+      const key = requestBody.idempotencyKey;
+      if (windows) {
+        await saveCertops(
+          ctx,
+          current => {
+            if (
+              current.infrastructure !== saved.infrastructure ||
+              windowsDestinationFor(current) !== destination ||
+              current.chosenAgentId !== saved.chosenAgentId ||
+              current.dryRunJobId !== saved.dryRunJobId ||
+              current.issueJobId ||
+              (current.issueRequest &&
+                current.issueRequest.idempotencyKey !== key)
+            ) {
+              throw new Error(
+                'The Windows setup changed. Review the current request before continuing.'
+              );
+            }
+            return { issueRequest: stashWindowsIssueRequest(requestBody) };
+          },
+          { refresh: false }
+        );
+      }
+      let res;
+      try {
+        res = await createJob(ctx.workspaceId, requestBody);
+      } catch (error) {
+        // A first submission rejected by validation cannot have run. Keep the
+        // original key if an earlier response was lost.
+        if (
+          windows &&
+          !resumeRequest &&
+          error?.response?.status === 400 &&
+          ['CERTOPS_JOB_INVALID', 'CERTOPS_ACME_STORE_INVALID'].includes(
+            error.response.data?.code
+          )
+        ) {
+          await saveCertops(
+            ctx,
+            current =>
+              current.issueRequest?.idempotencyKey === key &&
+              !current.issueJobId
+                ? { issueRequest: null }
+                : {},
+            { refresh: false }
+          );
+        }
+        throw error;
+      }
       const created = res.job || res;
-      await saveCertops(ctx, {
+      const result = {
         issueJobId: created.id,
-        // The outcome text names the server this order used, even if the
-        // configuration is edited afterwards.
         issueReloadService: windows ? '' : saved.reloadService || '',
-      });
+      };
+      await saveCertops(
+        ctx,
+        windows
+          ? current => {
+              if (current.issueRequest?.idempotencyKey !== key) {
+                throw new Error(
+                  'The request was saved in Jobs. Refresh the guide before continuing.'
+                );
+              }
+              return { ...result, issueRequest: null };
+            }
+          : result
+      );
     } catch (e) {
       // The server explains a taken path itself (409), so show it as is.
       setError(
@@ -337,7 +384,21 @@ export default function IssueStep({ ctx }) {
   };
 
   const askAgain = () =>
-    saveCertops(ctx, { issueJobId: null, issueAttempt: attempt + 1 });
+    saveCertops(ctx, {
+      issueJobId: null,
+      issueAttempt: attempt + 1,
+      ...(windows && job?.id
+        ? {
+            windowsJobHistory: [
+              ...(saved.windowsJobHistory || []),
+              { destination, agentId: job.agentId || null, issueJobId: job.id },
+            ],
+          }
+        : {}),
+    });
+  const recoveryLink = enrollment?.currentJobId
+    ? `/certops/jobs?workspace=${encodeURIComponent(ctx.workspaceId)}&job=${encodeURIComponent(enrollment.currentJobId)}`
+    : null;
 
   return (
     <StepFrame
@@ -355,13 +416,19 @@ export default function IssueStep({ ctx }) {
         ...ctx.docs('certops.agentConfig', 'Agent configuration'),
       ]}
       actions={
-        !job ? (
+        missingJob ? (
+          <DashboardActionButton variant='outline' onClick={() => refresh()}>
+            Check existing request
+          </DashboardActionButton>
+        ) : !job ? (
           <PrimaryButton
             onClick={request}
             isLoading={busy}
-            isDisabled={!gate.ok || !agent || !acknowledged}
+            isDisabled={!resumeRequest && (!gate.ok || !agent || !acknowledged)}
           >
-            Request a staging certificate
+            {resumeRequest
+              ? 'Resume existing request'
+              : 'Request a staging certificate'}
           </PrimaryButton>
         ) : view.failed ? (
           <DashboardActionButton
@@ -388,10 +455,7 @@ export default function IssueStep({ ctx }) {
           <DashboardActionButton
             leftIcon={<FiRefreshCw />}
             variant='outline'
-            onClick={() => {
-              if (storeOrder) setStoreNonce(n => n + 1);
-              refresh();
-            }}
+            onClick={() => refresh()}
           >
             Check again
           </DashboardActionButton>
@@ -530,10 +594,20 @@ export default function IssueStep({ ctx }) {
             title='Installation needs review'
             testId='acme-store-recovery'
           >
-            The order succeeded, but the installation outcome is uncertain: the
-            certificate may already be in the Windows store. Open this
-            certificate in Certificate Management and use the recovery shown in
-            its details. Do not request again until that is resolved.
+            <Text fontSize='sm'>
+              The certificate may already be in the Windows store. Review the
+              existing job before requesting another certificate.
+            </Text>
+            {recoveryLink ? (
+              <Link
+                as={inRouter ? RouterLink : 'a'}
+                {...(inRouter ? { to: recoveryLink } : { href: recoveryLink })}
+              >
+                {enrollment.recoveryAvailable
+                  ? 'Open the job to recover on the original agent'
+                  : 'Review the installation job'}
+              </Link>
+            ) : null}
           </StatusPanel>
         ) : null}
         {storeOrder && storeKind === 'retry' ? (

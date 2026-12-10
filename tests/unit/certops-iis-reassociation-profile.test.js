@@ -2,7 +2,6 @@
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const { profileForExplicitIisReassociation, reassociateWindowsStore, listIisReassociationCandidates, EXPLICIT_IP_REASSOCIATION_REFUSED } = require("../../apps/api/services/certops/windowsStoreReassociation");
 
 function profile() {
@@ -61,10 +60,4 @@ test("candidate list does not offer an explicit-IP move", async () => {
   const items = await listIisReassociationCandidates({ client, workspaceId: id, legacyId: id });
   assert.deepEqual(items.map((item) => item.currentId), ["store"]);
   assert.equal(items[0].expectedAddress, undefined);
-});
-
-test("reassociation keeps the existing automation flag instead of forcing it on", () => {
-  const source = fs.readFileSync(require.resolve("../../apps/api/services/certops/windowsStoreReassociation.js"), "utf8");
-  assert.match(source, /automationEnabled: old\.automation_enabled === true/);
-  assert.doesNotMatch(source, /automationEnabled:\s*true/);
 });

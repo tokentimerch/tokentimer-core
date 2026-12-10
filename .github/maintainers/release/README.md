@@ -15,6 +15,14 @@
 An RC uses its own signed archive at the matching RC package version.
 Prerelease tags publish versioned images and chart without a GitHub Release.
 
+## Update the guided install version
+
+When changing `packages/agent/package.json`, update `AGENT_PACKAGE_VERSION`
+and, if the Node.js engine range changes, `AGENT_NODE_RANGE` in
+[`agentRelease.js`](../../../apps/dashboard/src/components/onboarding/agentRelease.js).
+Run `pnpm --filter @tokentimer/dashboard exec vitest run tests/unit/onboardingCertopsAgentSteps.test.jsx`
+to check that both download commands match the package.
+
 ## Verify Windows files before tagging
 
 For every RC and stable candidate, require the independent Windows `verify`

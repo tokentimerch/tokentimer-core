@@ -80,7 +80,6 @@ const WINDOWS_STORE_JOURNEY_UNTESTED = [
   'Windows Certificate Store only for ACME: unit and component tests only, not run through the guide on a host',
   'ACME Store completion only after the installed enrollment is read: unit and component tests only',
   'The IIS listener address in consent: unit and wizard tests only, not run end to end',
-  'AD CS installation recovery actions in the dashboard: pending on a separate branch, not in this tree',
 ];
 
 const WINDOWS_STORE_HINT =
