@@ -176,17 +176,26 @@ test("release classification skips GitHub publication for every accepted prerele
   assert.equal(releaseVersion(`refs/tags/v1.2.3-${"a".repeat(123)}`), null);
 });
 
-test("release publication rechecks the current fully qualified tag against the verified commit", () => {
-  const publication = { GITHUB_REF: ref, GITHUB_REPOSITORY: repo, EXPECTED_RELEASE_COMMIT: sha };
-  verifyCurrentTag(publication, args => {
-    assert.deepEqual(args, ["api", `repos/${repo}/commits/refs%2Ftags%2Fv1.2.3-beta.1`, "--jq", ".sha"]);
-    return sha;
-  });
-  assert.throws(() => verifyCurrentTag(publication, () => otherCommit), /does not match the verified commit/);
-  assert.throws(() => verifyCurrentTag(publication, (_args, message) => {
-    throw new Error(message);
-  }), /Unable to resolve the current release tag/);
-  assert.throws(() => verifyCurrentTag({ ...publication, EXPECTED_RELEASE_COMMIT: "" }), /verified release tag and commit/);
+test("publication requires the exact verified signed annotated tag and commit", () => {
+  const publication = { GITHUB_REF: ref, GITHUB_REPOSITORY: repo,
+    EXPECTED_RELEASE_COMMIT: sha, EXPECTED_RELEASE_TAG_OBJECT: annotatedTag };
+  const response = (changes = {}) => ([, endpoint]) => {
+    if (endpoint.includes("/commits/")) return changes.commit || sha;
+    if (endpoint.includes("/git/ref/")) return JSON.stringify({ object: { type: changes.type || "tag", sha: changes.refSha || annotatedTag } });
+    return JSON.stringify({ sha: changes.tagSha || annotatedTag, tag: changes.name || "v1.2.3-beta.1",
+      object: { type: changes.targetType || "commit", sha: changes.target || sha },
+      verification: changes.verification || { verified: true, reason: "valid" } });
+  };
+  assert.doesNotThrow(() => verifyCurrentTag(publication, response()));
+  for (const changes of [
+    { commit: otherCommit }, { type: "commit" }, { refSha: otherCommit }, { tagSha: otherCommit },
+    { name: "v1.2.3" }, { targetType: "tag" }, { target: otherCommit },
+    { verification: { verified: false, reason: "unsigned" } },
+    { verification: { verified: false, reason: "invalid" } },
+    { verification: { verified: true, reason: "unknown_key" } },
+  ]) assert.throws(() => verifyCurrentTag(publication, response(changes)));
+  assert.throws(() => verifyCurrentTag({ ...publication, EXPECTED_RELEASE_TAG_OBJECT: "" }, response()), /original annotated/);
+  assert.throws(() => verifyCurrentTag({ ...publication, EXPECTED_RELEASE_COMMIT: "" }, response()), /verified release tag and commit/);
 });
 
 test("manual images preserve the exact SHA and safely namespace branch, tag and staging aliases", () => {
