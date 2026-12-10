@@ -329,7 +329,30 @@ export default function IssueStep({ ctx }) {
           { refresh: false }
         );
       }
-      const res = await createJob(ctx.workspaceId, requestBody);
+      let res;
+      try {
+        res = await createJob(ctx.workspaceId, requestBody);
+      } catch (error) {
+        // A first submission rejected by validation cannot have run. Keep the
+        // original key if an earlier response was lost.
+        if (
+          windows &&
+          !resumeRequest &&
+          error?.response?.status === 400 &&
+          error.response.data?.code === 'CERTOPS_JOB_INVALID'
+        ) {
+          await saveCertops(
+            ctx,
+            current =>
+              current.issueRequest?.idempotencyKey === key &&
+              !current.issueJobId
+                ? { issueRequest: null }
+                : {},
+            { refresh: false }
+          );
+        }
+        throw error;
+      }
       const created = res.job || res;
       const result = {
         issueJobId: created.id,
