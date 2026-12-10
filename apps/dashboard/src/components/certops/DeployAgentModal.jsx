@@ -46,6 +46,16 @@ import {
 } from './certopsAgentsApi.js';
 import { useCertOpsCanManage } from './useCertOps.js';
 import { useCertOpsAgents } from './useCertOpsAgents.js';
+import {
+  buildWindowsInstallCommands,
+  buildWindowsPackageSteps,
+} from '../onboarding/certopsConfig.js';
+import {
+  WindowsArchiveCheck,
+  WindowsPackageDownloads,
+  WindowsSignatureCheck,
+} from '../onboarding/WindowsPackagePreparation.jsx';
+import { AGENT_PACKAGE_VERSION } from '../onboarding/agentRelease.js';
 
 /** Poll cadence while waiting for the freshly installed agent to register. */
 const WAIT_POLL_INTERVAL_MS = 10000;
@@ -85,7 +95,7 @@ function defaultExpiryLocalValue() {
 function buildTokenlessInstallCommand({ apiUrl, workspaceId, os }) {
   if (os === 'windows') {
     return [
-      '.\\install-agent.ps1 `',
+      '.\\scripts\\install-agent.ps1 `',
       `  --api-url '${apiUrl}' \``,
       `  --workspace-id '${workspaceId}' \``,
       `  --trust-store`,
@@ -330,6 +340,10 @@ export default function DeployAgentModal({
     workspaceId: workspaceId || '<workspace-id>',
     os: targetOs,
   });
+  const windowsPackages =
+    targetOs === 'windows' ? buildWindowsPackageSteps() : null;
+  const windowsCommands =
+    targetOs === 'windows' ? buildWindowsInstallCommands(installCommand) : null;
 
   const hasUnacknowledgedSecret =
     Boolean(plaintextToken) && !secretAcknowledged;
@@ -432,25 +446,64 @@ export default function DeployAgentModal({
                   </Button>
                 </ButtonGroup>
                 {targetOs === 'windows' ? (
-                  <Text fontSize='sm' color={muted}>
-                    From an elevated (Administrator) PowerShell prompt (
-                    <Code fontSize='xs'>powershell.exe</Code> or{' '}
-                    <Code fontSize='xs'>pwsh</Code>), in the unpacked agent
-                    package's directory:
-                  </Text>
+                  <>
+                    <Text fontSize='sm' color={muted}>
+                      Use an empty folder owned by Administrators or SYSTEM,
+                      writable only by them, with no linked paths. Install
+                      machine-wide Node.js 22 or 24 from a protected location.
+                      Download all three TokenTimer {AGENT_PACKAGE_VERSION}{' '}
+                      files into that folder, then open elevated Windows
+                      PowerShell there.
+                    </Text>
+                    <WindowsPackageDownloads steps={windowsPackages} />
+                    <Text fontSize='sm'>
+                      Verify the archive and receipt before extraction. Stop if
+                      a check or extraction fails; use the same PowerShell
+                      session throughout.
+                    </Text>
+                    <WindowsArchiveCheck steps={windowsPackages} />
+                    <Text fontSize='sm'>
+                      Check every Windows program and script against the
+                      receipt, including its file digest, signer and
+                      Authenticode timestamp. Stop if any check fails.
+                    </Text>
+                    <WindowsSignatureCheck steps={windowsPackages} />
+                    <Text fontSize='sm'>
+                      Run the dry run and review its result. It does not use a
+                      bootstrap token.
+                    </Text>
+                    <CopyableCodeBlock
+                      code={windowsCommands.dryRun}
+                      label='Dry-run command'
+                      copyable
+                      monospace
+                    />
+                    <Text fontSize='sm'>
+                      After the checks and dry run pass, create a token below
+                      and run the installation command.
+                    </Text>
+                    <CopyableCodeBlock
+                      code={windowsCommands.install}
+                      label='Install command'
+                      copyable
+                      monospace
+                    />
+                  </>
                 ) : (
-                  <Text fontSize='sm' color={muted}>
-                    From the unpacked agent package directory (
-                    <Code fontSize='xs'>packages/agent/scripts</Code>) on a
-                    Linux host with Node 22+:
-                  </Text>
+                  <>
+                    <Text fontSize='sm' color={muted}>
+                      From the unpacked agent package directory (
+                      <Code fontSize='xs'>packages/agent/scripts</Code>) on a
+                      Linux host with Node 22+:
+                    </Text>
+                    <CopyableCodeBlock
+                      code={installCommand}
+                      label='Install command'
+                      copyable
+                      monospace
+                    />
+                  </>
                 )}
-                <CopyableCodeBlock
-                  code={installCommand}
-                  label='Install command'
-                  copyable
-                  monospace
-                />
                 <VStack align='stretch' spacing={1} fontSize='sm'>
                   <Text>
                     <Text as='span' fontWeight='semibold'>

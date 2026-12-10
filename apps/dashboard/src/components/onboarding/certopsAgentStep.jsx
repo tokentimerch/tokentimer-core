@@ -37,8 +37,8 @@ import {
   buildControllerValues,
   buildInstallCommand,
   buildPackageCommand,
-  buildWindowsPackageLinks,
   buildWindowsPackageSteps,
+  buildWindowsInstallCommands,
   agentConfigPathFor,
   agentRestartCommandFor,
   installerOptionsFor,
@@ -58,6 +58,11 @@ import AgentCheckIn from './AgentCheckIn.jsx';
 import { JobTimelineList } from './JobActivity.jsx';
 import { Callout, DetailsSection, StatusPanel, StatusTag } from './panels.jsx';
 import { AGENT_PACKAGE_VERSION } from './agentRelease.js';
+import {
+  WindowsArchiveCheck,
+  WindowsPackageDownloads,
+  WindowsSignatureCheck,
+} from './WindowsPackagePreparation.jsx';
 
 // Folds the install commands away when the operator reuses an agent.
 function FoldedInstall({ children }) {
@@ -561,10 +566,8 @@ export function AgentStep({ ctx }) {
     commandError = e.message;
   }
   const windowsPackages = os === 'windows' ? buildWindowsPackageSteps() : null;
-  const windowsGuard =
-    "if (-not $TtSignatureVerified -or $TtVerifiedPackage -cne (Get-Location).Path) { throw 'Complete the signature check in this folder first' }";
-  const windowsDryRun = `& {\n$ErrorActionPreference = 'Stop'\n${windowsGuard}\n$global:TtDryRunPassed = $false\n${command} --dry-run\nif ($LASTEXITCODE -ne 0) { throw 'Dry run failed; stop and review its output' }\n$global:TtDryRunPassed = $true\n}`;
-  const windowsInstall = `& {\n$ErrorActionPreference = 'Stop'\n${windowsGuard}\nif (-not $TtDryRunPassed) { throw 'Complete the dry run first' }\n${command}\n}`;
+  const { dryRun: windowsDryRun, install: windowsInstall } =
+    buildWindowsInstallCommands(command);
   const gap = target
     ? capabilityGap(
         saved.objective,
@@ -760,25 +763,7 @@ export function AgentStep({ ctx }) {
               }
             >
               {os === 'windows' ? (
-                <>
-                  <HStack
-                    flexWrap='wrap'
-                    spacing={3}
-                    data-testid='windows-release-links'
-                  >
-                    {buildWindowsPackageLinks().map(link => (
-                      <DocsLink key={link.url} href={link.url}>
-                        {link.label}
-                      </DocsLink>
-                    ))}
-                  </HStack>
-                  <DetailsSection summary='Download with PowerShell instead'>
-                    <CopyBlock
-                      label='Download the three release files'
-                      text={windowsPackages.download}
-                    />
-                  </DetailsSection>
-                </>
+                <WindowsPackageDownloads steps={windowsPackages} />
               ) : (
                 <CopyBlock
                   label='Download, verify and extract the agent package (replace <version>)'
@@ -801,23 +786,13 @@ export function AgentStep({ ctx }) {
                   n={2}
                   text='Verify the archive and receipt before extraction. Stop if a check or extraction fails; use the same PowerShell session throughout.'
                 >
-                  <DetailsSection summary='Show archive verification command'>
-                    <CopyBlock
-                      label='Verify the archive and extract'
-                      text={windowsPackages.verifyAndExtract}
-                    />
-                  </DetailsSection>
+                  <WindowsArchiveCheck steps={windowsPackages} />
                 </InstallStep>
                 <InstallStep
                   n={3}
                   text='Check every Windows program and script against the receipt, including its file digest, signer and Authenticode timestamp. Stop if any check fails.'
                 >
-                  <DetailsSection summary='Show signature verification command'>
-                    <CopyBlock
-                      label='Verify Windows signatures'
-                      text={windowsPackages.authenticode}
-                    />
-                  </DetailsSection>
+                  <WindowsSignatureCheck steps={windowsPackages} />
                 </InstallStep>
                 <InstallStep
                   n={4}

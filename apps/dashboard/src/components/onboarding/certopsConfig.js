@@ -436,6 +436,16 @@ export function buildWindowsPackageSteps() {
   return { download, verifyAndExtract, authenticode };
 }
 
+/** Keep both Windows entry points gated on the same verified package. */
+export function buildWindowsInstallCommands(command) {
+  const guard =
+    "if (-not $TtSignatureVerified -or $TtVerifiedPackage -cne (Get-Location).Path) { throw 'Complete the signature check in this folder first' }";
+  return {
+    dryRun: `& {\n$ErrorActionPreference = 'Stop'\n${guard}\n$global:TtDryRunPassed = $false\n${command} --dry-run\nif ($LASTEXITCODE -ne 0) { throw 'Dry run failed; stop and review its output' }\n$global:TtDryRunPassed = $true\n}`,
+    install: `& {\n$ErrorActionPreference = 'Stop'\n${guard}\nif (-not $TtDryRunPassed) { throw 'Complete the dry run first' }\n${command}\n}`,
+  };
+}
+
 /**
  * Download, checksum, receipt check and extract the generic agent archive. The
  * Windows command is the generic signed archive only: the bundled package and
