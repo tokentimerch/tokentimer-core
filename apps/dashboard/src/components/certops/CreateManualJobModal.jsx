@@ -30,7 +30,12 @@ import {
   useDashboardModalProps,
 } from '../DashboardModalFrame.jsx';
 import { useDashboardThemeColors } from '../../hooks/useDashboardTheme';
-import { CERTOPS_SUBJECT_TYPES, createJob } from './certopsJobsApi.js';
+import {
+  CERTOPS_SUBJECT_TYPES,
+  canIssueAcmeToWindowsStore,
+  createJob,
+} from './certopsJobsApi.js';
+import AcmeStoreIssueDialog from './AcmeStoreIssueDialog.jsx';
 import {
   createControllerProvisionIntent,
   getCertificate,
@@ -349,6 +354,7 @@ export default function CreateManualJobModal({
   onClose,
   onCreated,
   trustOp,
+  offerAcmeStoreIssue = false,
 }) {
   const {
     overlayProps,
@@ -415,6 +421,7 @@ export default function CreateManualJobModal({
   // mandatory on issue because the request has a side effect beyond the
   // job (the new inventory row) and must not be duplicated by a retry.
   const isIssue = operation === 'issue';
+  const isAcmeStoreIssue = operation === 'issue-windows-store';
 
   // A manual/bulk renew job's payload is validated against
   // RENEWAL_MANUAL_OVERRIDE_FIELDS in
@@ -927,6 +934,19 @@ export default function CreateManualJobModal({
     }
   };
 
+  if (isAcmeStoreIssue) {
+    return (
+      <AcmeStoreIssueDialog
+        isOpen={isOpen}
+        onClose={handleClose}
+        onBack={() => setOperation('')}
+        onCreated={onCreated}
+        workspaceId={workspaceId}
+        agents={agents}
+      />
+    );
+  }
+
   return (
     <Modal
       isOpen={isOpen}
@@ -1200,6 +1220,12 @@ export default function CreateManualJobModal({
                       {jobOperationLabel(op)}
                     </option>
                   ))}
+                  {offerAcmeStoreIssue &&
+                    agents.some(canIssueAcmeToWindowsStore) && (
+                      <option value='issue-windows-store'>
+                        Issue to Windows certificate store (ACME)
+                      </option>
+                    )}
                 </Select>
                 {isIssue ? (
                   <FormHelperText>

@@ -16,7 +16,7 @@ import {
   Stack,
   Text,
 } from '@chakra-ui/react';
-import { createJob } from './certopsJobsApi';
+import { createJob, canIssueAcmeToWindowsStore } from './certopsJobsApi';
 
 export default function AcmeStoreIssueDialog({
   isOpen,
@@ -24,6 +24,7 @@ export default function AcmeStoreIssueDialog({
   workspaceId,
   agents,
   onCreated,
+  onBack,
 }) {
   const [fields, setFields] = useState({
     agentId: '',
@@ -36,18 +37,16 @@ export default function AcmeStoreIssueDialog({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const key = useRef(null);
-  const eligible = agents.filter(
-    agent =>
-      agent.status === 'active' &&
-      agent.platform === 'win32' &&
-      agent.declaredCapabilities?.includes('windows-store-only-acme-v1') &&
-      agent.declaredCapabilities?.includes('evidence-claim-binding-v1')
-  );
+  const eligible = agents.filter(canIssueAcmeToWindowsStore);
+  const ready =
+    eligible.some(agent => agent.id === fields.agentId) &&
+    Object.values(fields).every(value => value.trim());
   const change = (name, value) => {
     key.current = null;
     setFields(current => ({ ...current, [name]: value }));
   };
   const submit = async () => {
+    if (!ready || busy) return;
     key.current ||= crypto.randomUUID();
     setBusy(true);
     setMessage('');
@@ -84,7 +83,7 @@ export default function AcmeStoreIssueDialog({
     }
   };
   return (
-    <Modal isOpen={isOpen} onClose={onClose}>
+    <Modal isOpen={isOpen} onClose={() => !busy && onClose()}>
       <ModalOverlay />
       <ModalContent>
         <ModalHeader>Issue to Windows certificate store</ModalHeader>
@@ -140,14 +139,19 @@ export default function AcmeStoreIssueDialog({
           </Stack>
         </ModalBody>
         <ModalFooter>
-          <Button variant='ghost' onClick={onClose}>
+          {onBack && (
+            <Button variant='ghost' onClick={onBack} isDisabled={busy}>
+              Back to job types
+            </Button>
+          )}
+          <Button variant='ghost' onClick={onClose} isDisabled={busy}>
             Close
           </Button>
           <Button
             colorScheme='blue'
             onClick={submit}
             isLoading={busy}
-            isDisabled={Object.values(fields).some(value => !value.trim())}
+            isDisabled={!ready}
           >
             Issue certificate
           </Button>

@@ -135,9 +135,49 @@ describe('no-op simulation', () => {
     renderModal();
     selectOperation('noop');
     expect(screen.getByLabelText('Execution mode').value).toBe('real');
-    fireEvent.change(screen.getByLabelText('Execution mode'), { target: { value: 'dry_run' } });
+    fireEvent.change(screen.getByLabelText('Execution mode'), {
+      target: { value: 'dry_run' },
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Create job' }));
-    await waitFor(() => expect(createJobMock).toHaveBeenCalledWith('ws-1', expect.objectContaining({ operation: 'noop', mode: 'dry_run' })));
+    await waitFor(() =>
+      expect(createJobMock).toHaveBeenCalledWith(
+        'ws-1',
+        expect.objectContaining({ operation: 'noop', mode: 'dry_run' })
+      )
+    );
+  });
+});
+
+describe('Windows certificate store issuance', () => {
+  it('offers the ACME form within manual job creation only for eligible agents', () => {
+    const { rerender } = renderModal({ offerAcmeStoreIssue: true });
+    const label = 'Issue to Windows certificate store (ACME)';
+    expect(
+      screen.queryByRole('option', { name: label })
+    ).not.toBeInTheDocument();
+    rerender(<></>);
+    useCertOpsAgentsMock.mockReturnValue({
+      agents: [
+        {
+          id: 'store-agent',
+          status: 'active',
+          platform: 'win32',
+          declaredCapabilities: [
+            'windows-store-only-acme-v1',
+            'evidence-claim-binding-v1',
+          ],
+        },
+      ],
+    });
+    renderModal({ offerAcmeStoreIssue: true });
+    expect(screen.getByRole('option', { name: label })).toBeInTheDocument();
+    selectOperation('issue-windows-store');
+    expect(screen.getByLabelText('Windows agent')).toBeInTheDocument();
+    expect(
+      screen.getByRole('option', { name: 'store-agent' })
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to job types' }));
+    expect(screen.getByLabelText(/^Operation/)).toBeInTheDocument();
   });
 });
 
