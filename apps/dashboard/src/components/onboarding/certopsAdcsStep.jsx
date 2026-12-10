@@ -6,17 +6,18 @@ import { DashboardActionButton } from '../DashboardPrimitives';
 import { useDashboardTheme } from '../../hooks/useDashboardTheme';
 import StepFrame from './StepFrame.jsx';
 import PrimaryButton from './PrimaryButton.jsx';
-import {
-  WindowsDestinationChoice,
-  certopsProgress,
-  saveCertops,
-} from './certopsSetupSteps.jsx';
+import { certopsProgress, saveCertops } from './certopsSetupSteps.jsx';
 import { WAIT_POLL_MS, useSummaryPolling } from './useSummaryPolling.js';
-import { chooseIssuer } from './certopsScope.js';
+import {
+  chooseIssuer,
+  restoreWindowsIssueRequest,
+  stashWindowsIssueRequest,
+} from './certopsScope.js';
 import { CopyBlock } from './blocks.jsx';
 import { agentConfigPathFor, agentRestartCommandFor } from './certopsConfig.js';
 import ExistingIssuerPick, { reusableIssuers } from './ExistingIssuerPick.jsx';
 import {
+  agentFitsSetup,
   agentOnPlatform,
   pickSetupAgent,
   windowsDestinationFor,
@@ -253,6 +254,7 @@ export default function AdcsStep({ ctx }) {
     agentDeclares: agents.some(
       a =>
         a.livenessState === 'live' &&
+        (!saved.chosenAgentId || saved.chosenAgentId === a.id) &&
         (a.declaredCapabilities || []).includes('adcs-enroll-v1')
     ),
   });
@@ -385,19 +387,9 @@ export default function AdcsStep({ ctx }) {
     Boolean(chosenIssuerId) && saved.chosenIssuerConfirmed === chosenIssuerId;
   const scopedIds = new Set((adcs?.issuers || []).map(i => i.id));
   const storeIssuance = scopeStoreIssuance(adcs, saved);
-  const storeAgentLive = agents.some(
-    a =>
-      a.livenessState === 'live' &&
-      (a.declaredCapabilities || []).includes('windows-store-only-adcs-v1')
-  );
-  const chooseDestination = async value => {
-    setChoiceError('');
-    try {
-      await saveCertops(ctx, { windowsDestination: value });
-    } catch (e) {
-      setChoiceError(e.message || 'Could not save your choice.');
-    }
-  };
+  const storeAgentLive =
+    chosen?.livenessState === 'live' &&
+    agentFitsSetup(chosen, 'adcs', 'windows', 'store');
   const certificatesPath = `/certops/certificates${ctx.workspaceId ? `?workspace=${encodeURIComponent(ctx.workspaceId)}` : ''}`;
 
   const issuerDisabled = blocker
@@ -435,7 +427,7 @@ export default function AdcsStep({ ctx }) {
           {chosenIssuerId && !confirmed ? (
             <PrimaryButton
               onClick={confirmIssuer}
-              isDisabled={!(status.issuer && status.profile)}
+              isDisabled={!(status.issuer && (storeOnly || status.profile))}
               data-testid='adcs-use-issuer'
             >
               Continue
@@ -446,10 +438,9 @@ export default function AdcsStep({ ctx }) {
     >
       <VStack align='stretch' spacing={3}>
         <StatusPanel status='info' title='What this guide can see'>
-          Prepare the issuer below. Then choose where the certificate goes: the
-          Windows certificate store only, or the store with IIS consumers. The
-          store-only path needs no IIS site. Follow the job to confirm the
-          result; installation does not activate a service or turn on renewal.
+          Prepare the issuer for the destination chosen at the start. Follow the
+          job to confirm the result. Store-only installation does not activate a
+          service or turn on renewal.
         </StatusPanel>
         {overdueMessage ? (
           <WorkerWarning testId='adcs-overdue-warning'>
@@ -476,17 +467,22 @@ export default function AdcsStep({ ctx }) {
               {choiceError}
             </StatusPanel>
           ) : null}
-          <ExistingIssuerPick
-            issuers={reusable}
-            ticked={reuseTicked && reusable.length > 0}
-            issuerId={chosenIssuerId}
-            onTick={on => {
-              setReuseTicked(on);
-              if (!on) saveIssuerChoice(null);
-            }}
-            onIssuer={saveIssuerChoice}
-          />
-          {!reuseTicked && reusable.length > 0 ? (
+          {!saved.storeIssueJobId && !saved.adcsStoreRequest ? (
+            <ExistingIssuerPick
+              issuers={reusable}
+              ticked={reuseTicked && reusable.length > 0}
+              issuerId={chosenIssuerId}
+              onTick={on => {
+                setReuseTicked(on);
+                if (!on) saveIssuerChoice(null);
+              }}
+              onIssuer={saveIssuerChoice}
+            />
+          ) : null}
+          {!reuseTicked &&
+          reusable.length > 0 &&
+          !saved.storeIssueJobId &&
+          !saved.adcsStoreRequest ? (
             <Text
               fontSize='xs'
               color={muted}
@@ -510,11 +506,6 @@ export default function AdcsStep({ ctx }) {
             onChanged={ctx.refresh}
           />
         </Row>
-        <WindowsDestinationChoice
-          testId='adcs-destination'
-          value={destination}
-          onChange={chooseDestination}
-        />
         <Row
           n={3}
           done={storeOnly ? storeIssuance?.installed === true : status.profile}
@@ -529,7 +520,7 @@ export default function AdcsStep({ ctx }) {
               : 'For IIS, choose the confirmed issuer, site binding and certificate name.'
           }
         >
-          {storeIssuance?.requested ? (
+          {storeOnly && storeIssuance?.requested ? (
             <StatusPanel
               status={storeIssuance.installed ? 'success' : 'info'}
               title={
@@ -548,28 +539,30 @@ export default function AdcsStep({ ctx }) {
               </PageLink>
             </StatusPanel>
           ) : null}
-          {storeOnly && !storeAgentLive && !storeIssueAttempt ? (
+          {storeOnly &&
+          !storeAgentLive &&
+          !storeIssueAttempt &&
+          !saved.adcsStoreRequest ? (
             <Text fontSize='xs' color={muted} data-testid='adcs-store-agent'>
               Waiting for a live Windows agent that declares
               windows-store-only-adcs-v1. Store-only needs that capability.
             </Text>
           ) : null}
-          {storeOnly || storeIssueAttempt ? (
-            storeOnly && storeAgentLive ? (
+          {storeOnly && !saved.storeIssueJobId ? (
+            storeIssueAttempt || saved.adcsStoreRequest ? (
+              <PrimaryButton onClick={() => setStoreIssueOpen(true)}>
+                Resume Windows store request
+              </PrimaryButton>
+            ) : storeAgentLive ? (
               <PrimaryButton
                 onClick={() => setStoreIssueOpen(true)}
                 isDisabled={
-                  !storeIssueAttempt &&
-                  (!status.issuer || Boolean(profileDisabled))
+                  !status.issuer ||
+                  Boolean(profileDisabled) ||
+                  (Boolean(chosenIssuerId) && !confirmed)
                 }
               >
-                {storeIssueAttempt
-                  ? 'Resume Windows store request'
-                  : 'Issue into Windows store'}
-              </PrimaryButton>
-            ) : storeIssueAttempt ? (
-              <PrimaryButton onClick={() => setStoreIssueOpen(true)}>
-                Resume Windows store request
+                Issue into Windows store
               </PrimaryButton>
             ) : null
           ) : null}
@@ -686,13 +679,55 @@ export default function AdcsStep({ ctx }) {
           }}
           workspaceId={ctx.workspaceId}
           issuers={issuers.filter(i => scopedIds.has(i.id))}
-          onCreated={async ({ job, agentId, issuerId }) => {
-            await saveCertops(ctx, {
-              storeIssueJobId: job.id,
-              chosenAgentId: agentId,
-              chosenAgentConfirmed: agentId,
-              chosenIssuerId: issuerId,
-              chosenIssuerConfirmed: issuerId,
+          requiredAgentId={chosen?.id}
+          pendingRequest={restoreWindowsIssueRequest(saved.adcsStoreRequest)}
+          onPrepared={body =>
+            saveCertops(
+              ctx,
+              current => {
+                if (
+                  windowsDestinationFor(current) !== 'store' ||
+                  current.chosenAgentId !== saved.chosenAgentId ||
+                  current.chosenIssuerId !== saved.chosenIssuerId ||
+                  current.storeIssueJobId ||
+                  (current.adcsStoreRequest &&
+                    current.adcsStoreRequest.idempotencyKey !==
+                      body.idempotencyKey)
+                ) {
+                  throw new Error(
+                    'The Windows setup changed. Review the current request before continuing.'
+                  );
+                }
+                return { adcsStoreRequest: stashWindowsIssueRequest(body) };
+              },
+              { refresh: false }
+            )
+          }
+          onRejected={body =>
+            saveCertops(
+              ctx,
+              current =>
+                current.adcsStoreRequest?.idempotencyKey === body.idempotencyKey
+                  ? { adcsStoreRequest: null }
+                  : {},
+              { refresh: false }
+            )
+          }
+          onCreated={async ({ job, agentId, issuerId, idempotencyKey }) => {
+            await saveCertops(ctx, current => {
+              if (current.adcsStoreRequest?.idempotencyKey !== idempotencyKey) {
+                throw new Error(
+                  'The request was saved in Jobs. Refresh the guide before continuing.'
+                );
+              }
+              return {
+                storeIssueJobId: job.id,
+                adcsStoreRequest: null,
+                chosenAgentId: agentId,
+                chosenAgentConfirmed: agentId,
+                chosenIssuerId: issuerId,
+                chosenIssuerConfirmed: issuerId,
+              };
             });
           }}
         />

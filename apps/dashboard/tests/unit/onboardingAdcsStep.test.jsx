@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ChakraProvider } from '@chakra-ui/react';
 import { describe, expect, it, vi } from 'vitest';
 import AdcsStep, {
@@ -82,17 +82,27 @@ describe('AdcsStep', () => {
     expect(screen.getAllByText('To do')).toHaveLength(3);
   });
 
-  it('asks where the certificate goes and explains both paths', () => {
-    show(ctxWith({ adcs: { issuers: [], profiles: 0 }, agents: [] }));
-    expect(screen.getByTestId('adcs-destination')).toBeTruthy();
-    expect(document.body.textContent).toMatch(
-      /Where should the certificate go/
+  it('lets an operator confirm a reused Store issuer without a renewal profile', async () => {
+    const ctx = ctxWith({
+      adcs: { issuers: [safe], profiles: 0 },
+      progress: { windowsDestination: 'store', chosenIssuerId: safe.id },
+    });
+    ctx.controller = {
+      update: vi.fn(mutate =>
+        Promise.resolve(Object.assign(ctx.session, mutate(ctx.session)))
+      ),
+    };
+    ctx.session.intent = { goal: 'certops_adcs' };
+    show(ctx);
+    const continueWithIssuer = screen.getByTestId('adcs-use-issuer');
+    expect(continueWithIssuer.disabled).toBe(false);
+    fireEvent.click(continueWithIssuer);
+    await waitFor(() =>
+      expect(ctx.session.progress.certops.chosenIssuerConfirmed).toBe(safe.id)
     );
-    expect(document.body.textContent).toMatch(/Windows Certificate Store only/);
-    expect(document.body.textContent).toMatch(
-      /explicitly consented IIS consumers/
-    );
+    expect(screen.queryByText('AD CS renewal profile created')).toBeNull();
   });
+
   it('shows the exact CA and template the issuer must match', () => {
     show(ctxWith({ adcs: { issuers: [], profiles: 0 } }));
     expect(

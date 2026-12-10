@@ -107,7 +107,7 @@ export const WINDOWS_DESTINATIONS = {
       'The certificate and its key are installed in the machine certificate store (LocalMachine\\My). No IIS site or HTTPS binding is needed, and automatic renewal stays off until you turn it on.',
   },
   iis: {
-    label: 'Windows Store with explicitly consented IIS consumers',
+    label: 'Windows Store with an IIS HTTPS binding',
     description:
       'The certificate is installed in the machine store and bound to the IIS HTTPS listener you select here. Any other IIS binding updates only after you opt it in from the certificate details. Choose this only if an IIS site should receive the certificate.',
   },

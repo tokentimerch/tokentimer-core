@@ -249,8 +249,8 @@ describe('shipped register', () => {
     expect(GUIDED_SETUP_STATUS['certops_adcs'].untested.join(' ')).toMatch(
       /unit and component tests only/
     );
-    expect(GUIDED_SETUP_STATUS['certops_adcs'].untested.join(' ')).toMatch(
-      /pending on a separate branch/
+    expect(GUIDED_SETUP_STATUS['certops_adcs'].untested.join(' ')).not.toMatch(
+      /AD CS installation recovery actions/
     );
   });
 

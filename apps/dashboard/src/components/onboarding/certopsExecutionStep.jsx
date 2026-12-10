@@ -71,7 +71,8 @@ export function ExecutionStep({ ctx }) {
     allAgents?.items,
     saved.objective,
     effectiveInfrastructure(saved.objective, saved.infrastructure),
-    saved.chosenAgentId,
+    saved.chosenAgentId ||
+      (saved.infrastructure === 'windows' ? saved.dryRunRequestAgentId : null),
     windowsDestinationFor(saved)
   );
   const agents = agentsFor(allAgents, agent);
@@ -97,7 +98,7 @@ export function ExecutionStep({ ctx }) {
       // The journey is planned from the workspace summary, so it has to be
       // re-read once the test job reaches its final state or the guide would
       // keep showing this step after it passed.
-      const current = latest.current;
+      const { current } = latest;
       if (
         next?.status === 'dry_run_complete' &&
         current.summary?.certops?.dryRun?.status !== 'dry_run_complete'
@@ -153,25 +154,61 @@ export function ExecutionStep({ ctx }) {
     setBusy(true);
     setError('');
     try {
+      const assignedAgentId =
+        (os === 'windows' && saved.dryRunRequestAgentId) || agent.id;
       const requestKey =
-        saved.dryRunRequestAgentId === agent.id && saved.dryRunRequestKey
+        saved.dryRunRequestAgentId === assignedAgentId && saved.dryRunRequestKey
           ? saved.dryRunRequestKey
-          : `wizard-dryrun-${agent.id}-${attemptId}`;
+          : `wizard-dryrun-${assignedAgentId}-${attemptId}`;
       // Save before submission: retries after a lost response recover the
       // same request, while Start over and another agent get a fresh key.
-      await saveCertops(ctx, {
+      const preparation = {
         dryRunRequestKey: requestKey,
-        dryRunRequestAgentId: agent.id,
-      });
+        dryRunRequestAgentId: assignedAgentId,
+      };
+      await saveCertops(
+        ctx,
+        os === 'windows'
+          ? current => {
+              if (
+                current.infrastructure !== saved.infrastructure ||
+                windowsDestinationFor(current) !==
+                  windowsDestinationFor(saved) ||
+                current.chosenAgentId !== saved.chosenAgentId ||
+                current.dryRunJobId ||
+                (current.dryRunRequestKey &&
+                  current.dryRunRequestKey !== requestKey)
+              ) {
+                throw new Error(
+                  'The Windows setup changed. Review its existing test job first.'
+                );
+              }
+              return preparation;
+            }
+          : preparation,
+        { refresh: false }
+      );
       const res = await createJob(
         ctx.workspaceId,
         buildDryRunJob({
-          assignedAgentId: agent.id,
+          assignedAgentId,
           idempotencyKey: requestKey,
         })
       );
       const created = res.job || res;
-      await saveCertops(ctx, { dryRunJobId: created.id });
+      await saveCertops(
+        ctx,
+        os === 'windows'
+          ? current => {
+              if (current.dryRunRequestKey !== requestKey) {
+                throw new Error(
+                  'The test job was saved in Jobs. Refresh the guide before continuing.'
+                );
+              }
+              return { dryRunJobId: created.id };
+            }
+          : { dryRunJobId: created.id }
+      );
     } catch (e) {
       setError(
         e?.response?.data?.error ||

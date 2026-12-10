@@ -1,6 +1,10 @@
 import { useState } from 'react';
+import { Link as RouterLink, useInRouterContext } from 'react-router';
+import { useAdcsStoreIssueAttempts } from '../certops/AdcsStoreIssueAttempts.jsx';
 import {
   Box,
+  Checkbox,
+  Link,
   FormControl,
   FormErrorMessage,
   FormLabel,
@@ -24,7 +28,10 @@ import { CopyBlock, ErrorText } from './blocks.jsx';
 import { GOALS } from './modules.js';
 import { ADCS_DRY_RUN_NOTE, buildAdcsConfig } from './adcsModel.js';
 import {
+  changesWindowsSetup,
   chooseInfrastructure,
+  windowsJobRefs,
+  windowsSetupWorkSettled,
   mergeCertops,
   scopeCertops,
 } from './certopsScope.js';
@@ -178,20 +185,35 @@ export function certopsProgress(ctx) {
   return scopeCertops(ctx.session.progress?.certops, certopsObjectiveFor(ctx));
 }
 
-export async function saveCertops(ctx, patch) {
+export async function saveCertops(ctx, patch, { refresh = true } = {}) {
   const objective = certopsObjectiveFor(ctx);
-  await ctx.controller.update(session => ({
-    progress: {
-      ...session.progress,
-      // Merge onto this objective's progress only. Another goal's flags are
-      // parked, not dropped, so coming back to it restores them.
-      certops: mergeCertops(session.progress?.certops, objective, patch),
-    },
-  }));
-  await ctx.refresh();
+  const result = await ctx.controller.update(session => {
+    const before = session.progress?.certops;
+    if (
+      typeof patch === 'function' &&
+      GOALS[session.intent?.goal]?.certopsObjective !== objective
+    ) {
+      throw new Error(
+        'The setup goal changed. Reopen the previous goal to resume its work.'
+      );
+    }
+    const changes =
+      typeof patch === 'function'
+        ? patch(scopeCertops(before, objective))
+        : patch;
+    return {
+      progress: {
+        ...session.progress,
+        certops: mergeCertops(before, objective, changes),
+      },
+    };
+  });
+  if (refresh) await ctx.refresh();
+  return result;
 }
 
 export function ObjectiveStep({ ctx }) {
+  const inRouter = useInRouterContext();
   const { muted } = useDashboardTheme();
   const goal = GOALS[ctx.session.intent?.goal];
   const objective = goal?.certopsObjective || 'observe';
@@ -218,17 +240,65 @@ export function ObjectiveStep({ ctx }) {
   const [agentId, setAgentId] = useState(saved.chosenAgentId || '');
   const [ticked, setTicked] = useState(Boolean(saved.chosenAgentId));
   const [error, setError] = useState('');
-  const fitting = fittingAgents(ctx, objective, infra);
+  const [destination, setDestination] = useState(
+    saved.infrastructure === 'windows' ? windowsDestinationFor(saved) : ''
+  );
+  const [reviewed, setReviewed] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const { attempt: adcsAttempt } = useAdcsStoreIssueAttempts(ctx.workspaceId);
+  const hasDestination =
+    infra === 'windows' && (objective === 'automate' || objective === 'adcs');
+  const fitting = fittingAgents(ctx, objective, infra, destination);
   const reuse = ticked && fitting.some(a => a.id === agentId);
+  const nextAgentId = reuse ? agentId : null;
+  const changesScope = changesWindowsSetup(
+    saved,
+    infra,
+    nextAgentId,
+    hasDestination ? destination : undefined
+  );
+  const jobRefs = Object.values(windowsJobRefs(saved));
+  const pendingAdcsAttempt =
+    objective === 'adcs' &&
+    (['pending', 'unknown'].includes(adcsAttempt?.status) ||
+      (adcsAttempt?.status === 'accepted' &&
+        adcsAttempt.job?.id !== saved.storeIssueJobId));
+  const jobsPath = id =>
+    `/certops/jobs?workspace=${encodeURIComponent(ctx.workspaceId)}&job=${encodeURIComponent(id)}`;
+  const requiresReview = changesScope && jobRefs.length > 0;
+  const unsettled =
+    changesScope &&
+    (pendingAdcsAttempt ||
+      !windowsSetupWorkSettled(saved, ctx.summary?.certops));
+  const pickDestination = value => {
+    setDestination(value);
+    setReviewed(false);
+  };
   const pickInfra = value => {
     if (value === infra) return;
     setInfra(value);
+    setDestination(value === 'windows' ? '' : destination);
+    setReviewed(false);
     setTicked(false);
     setAgentId('');
   };
 
   const save = async () => {
     try {
+      if (changesScope && (requiresReview || unsettled)) {
+        setChecking(true);
+        const current = await ctx.refresh();
+        if (
+          pendingAdcsAttempt ||
+          !reviewed ||
+          !windowsSetupWorkSettled(saved, current?.certops)
+        ) {
+          setError(
+            'Resolve the previous work in Jobs, then review it here before changing this setup.'
+          );
+          return;
+        }
+      }
       // Decided inside the write so a retry after a conflict sees the latest
       // platform, and the previous platform's step marks do not carry over.
       await ctx.controller.update(session => ({
@@ -238,7 +308,11 @@ export function ObjectiveStep({ ctx }) {
             session.progress?.certops,
             objective,
             infra,
-            reuse ? agentId : null
+            nextAgentId,
+            {
+              destination: hasDestination ? destination : undefined,
+              reviewedJobIds: reviewed ? jobRefs : [],
+            }
           ),
         },
       }));
@@ -249,6 +323,8 @@ export function ObjectiveStep({ ctx }) {
       ctx.onDone?.();
     } catch (e) {
       setError(e.message);
+    } finally {
+      setChecking(false);
     }
   };
 
@@ -261,7 +337,14 @@ export function ObjectiveStep({ ctx }) {
       actions={
         <PrimaryButton
           onClick={save}
-          isDisabled={!infra || (ticked && fitting.length > 0 && !reuse)}
+          isLoading={checking}
+          isDisabled={
+            !infra ||
+            (hasDestination && !destination) ||
+            (ticked && !reuse) ||
+            unsettled ||
+            (requiresReview && !reviewed)
+          }
         >
           Continue
         </PrimaryButton>
@@ -332,17 +415,60 @@ export function ObjectiveStep({ ctx }) {
             ))}
           </Stack>
         </RadioGroup>
+        {hasDestination ? (
+          <WindowsDestinationChoice
+            testId='windows-destination'
+            value={destination}
+            onChange={pickDestination}
+          />
+        ) : null}
+        {requiresReview || unsettled ? (
+          <VStack align='stretch' spacing={2}>
+            <Text fontSize='sm'>
+              Resolve previous work in Jobs before changing destination or
+              agent. Previous jobs will stay in the job history.
+            </Text>
+            {jobRefs.map(id => (
+              <Link
+                key={id}
+                as={inRouter ? RouterLink : 'a'}
+                {...(inRouter ? { to: jobsPath(id) } : { href: jobsPath(id) })}
+                data-testid='previous-windows-job'
+                fontSize='sm'
+              >
+                Open job {id}
+              </Link>
+            ))}
+            {unsettled ? (
+              <PrimaryButton onClick={() => ctx.refresh()}>
+                Check previous work
+              </PrimaryButton>
+            ) : (
+              <Checkbox
+                isChecked={reviewed}
+                onChange={e => setReviewed(e.target.checked)}
+              >
+                I reviewed the previous jobs and am ready to change this setup
+              </Checkbox>
+            )}
+          </VStack>
+        ) : null}
         <ExistingAgentPick
           ctx={ctx}
           objective={objective}
           infra={infra}
+          destination={destination}
           ticked={ticked}
           agentId={agentId}
           onTick={on => {
             setTicked(on);
+            setReviewed(false);
             if (!on) setAgentId('');
           }}
-          onAgent={setAgentId}
+          onAgent={id => {
+            setAgentId(id);
+            setReviewed(false);
+          }}
         />
       </VStack>
     </StepFrame>
@@ -356,10 +482,7 @@ export function ConfigStep({ ctx }) {
   const objective = goal?.certopsObjective || saved.objective || 'observe';
   const infra = saved.infrastructure || 'linux';
   const os = INFRASTRUCTURES[infra]?.platform === 'win32' ? 'windows' : 'linux';
-  // A session saved before this choice existed keeps the IIS path.
-  const [destination, setDestination] = useState(() =>
-    windowsDestinationFor(saved)
-  );
+  const destination = windowsDestinationFor(saved);
   const storeOnly = os === 'windows' && destination === 'store';
   const [form, setForm] = useState({
     names: saved.names || '',
@@ -485,7 +608,6 @@ export function ConfigStep({ ctx }) {
         dnsScopes: form.dnsScopes,
         directories: form.directories,
         revocationOrigins: form.revocationOrigins,
-        ...(os === 'windows' ? { windowsDestination: destination } : {}),
         configReviewed: true,
       });
     } catch (e) {
@@ -643,8 +765,8 @@ export function ConfigStep({ ctx }) {
               account.
             </Text>
             <Text fontSize='xs' data-testid='adcs-preparation-note'>
-              This prepares access to the CA. Choose the certificate destination
-              later when configuring issuance.
+              This prepares access to the CA for the certificate destination
+              selected in the first step.
             </Text>
           </>
         ) : (
@@ -700,11 +822,6 @@ export function ConfigStep({ ctx }) {
             </HStack>
             {os === 'windows' ? (
               <>
-                <WindowsDestinationChoice
-                  testId='windows-destination'
-                  value={destination}
-                  onChange={setDestination}
-                />
                 <FormControl
                   isRequired
                   isInvalid={shown('acmeClientPath').length > 0}
