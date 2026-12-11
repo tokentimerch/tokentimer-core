@@ -599,6 +599,28 @@ config:
   certopsSigningEncryptionKey: ""
   certopsRegistrationEncryptionKey: ""
 
+# -- Single sign-on (SSO) -------------------------------------------------------
+sso:
+  # Generate one API-only AES-256 keyring on install, preserving it via lookup
+  # on Helm upgrades. Disable for an externally mounted keyring file or
+  # when the keyring is already provided through api.envFrom.
+  autoGenerateKeyring: true
+  # Optional complete JSON keyring (primary and keys). Prefer existingSecret
+  # for GitOps and externally managed credentials.
+  secretsKeyring: ""
+  # Namespace Secret containing SSO_SECRETS_KEYRING (JSON).
+  existingSecret: ""
+  # Null/empty means no environment override; saved System Settings and
+  # runtime defaults apply. Explicit false is a valid override.
+  allowAutoLinkLocalAccounts: null
+  strictMembershipSync: null
+  configSyncIntervalMs: null
+  idpHttpTimeoutMs: null
+  allowPrivateIdpUrls: null
+  allowedIdpCidrs: ""
+  disableSingleLogout: null
+  postLogoutRedirect: null
+
 # -- SMTP (optional) ----------------------------------------------------------
 # Can also be configured after deployment via the admin System Settings UI.
 # Precedence: env vars here > System Settings DB (admin UI) > code defaults.

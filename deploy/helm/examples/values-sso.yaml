@@ -1,5 +1,8 @@
-# Supply sso-providers.json in the ConfigMap and the keyring and referenced
-# provider environment variables in the Secret, all in the API namespace.
+# Supply sso-providers.json in the ConfigMap and the referenced provider
+# environment variables in the Secret, all in the API namespace.
+# The chart generates the keyring by default; for GitOps or existing SSO data,
+# use sso.existingSecret with the original keyring or disable generation when
+# supplying it via api.envFrom / a mounted file.
 # Set enabled: true on at most one provider in the manifest.
 api:
   env:

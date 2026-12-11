@@ -2,6 +2,69 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "properties": {
+    "sso": {
+      "type": "object",
+      "properties": {
+        "autoGenerateKeyring": {
+          "type": "boolean"
+        },
+        "secretsKeyring": {
+          "type": "string"
+        },
+        "existingSecret": {
+          "type": "string"
+        },
+        "allowAutoLinkLocalAccounts": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "strictMembershipSync": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "configSyncIntervalMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 5000,
+          "maximum": 600000
+        },
+        "idpHttpTimeoutMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 5000,
+          "maximum": 120000
+        },
+        "allowPrivateIdpUrls": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "allowedIdpCidrs": {
+          "type": "string"
+        },
+        "disableSingleLogout": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "postLogoutRedirect": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
     "config": {
       "type": "object",
       "properties": {
