@@ -47,6 +47,10 @@ Sign in, check the inventory and workspace recipients, run the SMTP test, and in
 
 If you adopt a database with SSO, verify local administrator access and select a single enabled provider in **SSO Providers** if more than one is enabled. Verify sign-in through the selected provider before directing users to the new installation. See [changing providers](AUTHENTICATION.md#single-sign-on).
 
+### Weekly digest schedules
+
+**Operator action:** Existing workspaces default to Monday after upgrading. If a custom cron previously sent your digest on another day, open **Alert Preferences** in each affected workspace, select the previous **Weekly digest day**, and save. The worker now checks every 15 minutes by default (`*/15 * * * *`). If your deployment keeps an existing cron, adjust it as needed so a run falls inside the delivery window on the selected day. [Worker schedules](../apps/worker/queue-architecture.md#default-schedules)
+
 ## Recover a failed upgrade
 
 Stop and inspect migration and application logs. Reverting an image or running `helm rollback` does not undo database migrations. Use the release's recovery instructions and a matching database/configuration backup; do not start an older binary against a changed schema unless that transition is explicitly supported.

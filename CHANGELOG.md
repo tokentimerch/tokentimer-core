@@ -11,7 +11,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Workspaces can choose the weekly digest delivery day in **Alert Preferences**. Monday remains the default. Workers check hourly by default. [Worker schedules](apps/worker/queue-architecture.md#default-schedules)
+- Workspaces can choose the weekly digest delivery day in **Alert Preferences**. Monday remains the default. **Operator action:** If a custom cron previously sent on another day, select that day for each affected workspace after upgrading. [Upgrade guidance](docs/UPGRADE.md#weekly-digest-schedules)
 
 ## [0.21.0] - 2026-12-09
 
