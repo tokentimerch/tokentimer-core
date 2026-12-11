@@ -380,6 +380,64 @@ function useJobSubjectDisplay(job, { canOpenTrustAnchors = false } = {}) {
 /**
  * Scannable execution context shown when a job row is expanded.
  */
+function ApplianceExecutionEvidence({ job }) {
+  const { text } = useDashboardTheme();
+  if (job.operation !== 'execute-deployment-destination') return null;
+
+  if (job.status === 'orphaned_unknown_effect') {
+    return (
+      <SummaryCell label='Appliance distribution'>
+        <Text fontSize='sm' color={text}>
+          The appliance may have changed. Review the destination and confirm
+          what it serves before attempting distribution again.
+        </Text>
+      </SummaryCell>
+    );
+  }
+
+  const execution = job.resultMetadata?.deploymentDestinationExecution;
+  const receipt = execution?.receipt;
+  const outcome = receipt?.outcome;
+  const services = outcome?.verifiedServiceRefs;
+  const isDigest = value =>
+    typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  if (
+    job.status !== 'succeeded' ||
+    execution?.version !== 1 ||
+    receipt?.version !== 1 ||
+    outcome?.state !== 'confirmed' ||
+    !isDigest(outcome.verifiedFingerprintSha256) ||
+    !isDigest(outcome.verificationSha256) ||
+    !Array.isArray(services) ||
+    services.length < 1 ||
+    services.length > 8 ||
+    !services.every(
+      service =>
+        typeof service === 'string' &&
+        /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(service)
+    )
+  ) {
+    return null;
+  }
+
+  return (
+    <Box gridColumn={{ sm: '1 / -1' }}>
+      <SummaryCell label='Appliance distribution'>
+        <VStack align='stretch' spacing={1} color={text}>
+          <Text fontSize='sm' fontWeight='medium'>
+            Served certificate verified
+          </Text>
+          <Text fontSize='xs' overflowWrap='anywhere'>
+            Verified services {services.join(', ')}
+          </Text>
+          <Text fontSize='xs'>Certificate SHA-256 fingerprint</Text>
+          <CopyableId id={outcome.verifiedFingerprintSha256} />
+        </VStack>
+      </SummaryCell>
+    </Box>
+  );
+}
+
 export function JobExecutionSummary({ job, agentsById }) {
   const { workspaceId } = useWorkspace();
   const { muted, text } = useDashboardTheme();
@@ -407,7 +465,12 @@ export function JobExecutionSummary({ job, agentsById }) {
       : jobSubjectHref(job.subjectType, job.subjectId, workspaceId);
 
   const hasAny =
-    agentId || job.subjectId || job.source || attemptLabel || job.createdAt;
+    agentId ||
+    job.subjectId ||
+    job.source ||
+    attemptLabel ||
+    job.createdAt ||
+    job.operation === 'execute-deployment-destination';
   if (!hasAny) return null;
 
   return (
@@ -416,6 +479,7 @@ export function JobExecutionSummary({ job, agentsById }) {
       spacing={3}
       data-testid='job-execution-summary'
     >
+      <ApplianceExecutionEvidence job={job} />
       <SummaryCell label='Agent'>
         {agentId ? (
           <Box>

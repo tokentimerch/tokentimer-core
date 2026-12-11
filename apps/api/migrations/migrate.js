@@ -5471,6 +5471,36 @@ migrations.push({
   sql: fs.readFileSync(require("path").join(__dirname, "129-certops-acme-store-cancelled.sql"), "utf8"),
 });
 
+migrations.push({
+  version: 130,
+  name: "certops_deployment_destination_operations",
+  sql: fs.readFileSync(require("path").join(__dirname, "130-certops-deployment-destination-operations.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 131,
+  name: "certops_deployment_destination_ownership",
+  sql: fs.readFileSync(require("path").join(__dirname, "131-certops-deployment-destination-ownership.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 132,
+  name: "certops_deployment_destination_observation",
+  sql: fs.readFileSync(require("path").join(__dirname, "132-certops-deployment-destination-observation.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 133,
+  name: "certops_controller_destination_domain_fence",
+  sql: fs.readFileSync(require("path").join(__dirname, "133-certops-controller-destination-domain-fence.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 134,
+  name: "certops_destination_ownership_transition",
+  sql: fs.readFileSync(require("path").join(__dirname, "134-certops-destination-ownership-transition.sql"), "utf8"),
+});
+
 // Main may already contain v60 when PR #140's v58-v59 migrations arrive.
 // Apply by version rather than declaration position so each dependency exists.
 migrations.sort((a, b) => a.version - b.version);

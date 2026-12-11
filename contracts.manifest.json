@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "67a7e07ae25858448b4538faf922dfca480f59d1c3d86443d624bef6f4b3515d"
+          "sha256": "6ceee1f6df2a885d5b58acec3941e3e37121d086ac879e2ad32c60d58dc4ece1"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "67a7e07ae25858448b4538faf922dfca480f59d1c3d86443d624bef6f4b3515d"
+          "sha256": "6ceee1f6df2a885d5b58acec3941e3e37121d086ac879e2ad32c60d58dc4ece1"
         },
         {
           "id": "auth-route-compat-contract",
@@ -222,7 +222,7 @@
           "kind": "module",
           "path": "packages/contracts/certops/validate-signed-job.cjs",
           "status": "existing",
-          "sha256": "386489ed4a0441f66d992e534da0ae5c909213445ab088d1c5b9fab2d1d61666"
+          "sha256": "db3d9549708f43ac70c6749023936078d54fd5d5c966eaa2fdca7f9eec591b73"
         },
         {
           "id": "certops-evidence-schema",
@@ -253,7 +253,28 @@
           "kind": "schema",
           "path": "packages/contracts/certops/agent-protocol.schema.json",
           "status": "existing",
-          "sha256": "d5f5ba1c912753c667180c246b44893ab080c8976119388270aee0655ec9ad5d"
+          "sha256": "04c675a91798c2c47754423157798e1b0873fb8c3b3c8569bdc6c24d2f2cca1c"
+        },
+        {
+          "id": "certops-deployment-destination-schema",
+          "kind": "schema",
+          "path": "packages/contracts/certops/deployment-destination.schema.json",
+          "status": "existing",
+          "sha256": "88d3d3bc7ad4062495725cefaf2ec825deef76f6356ceb6e2e22b78825d196d2"
+        },
+        {
+          "id": "certops-deployment-destination-job-payload-schema",
+          "kind": "schema",
+          "path": "packages/contracts/certops/deployment-destination-job-payload.schema.json",
+          "status": "existing",
+          "sha256": "039b042c6d8dcee2e6dfb1e913cac8870eba99fc83f06b9ffb171633a6e1b26f"
+        },
+        {
+          "id": "certops-deployment-destination-binding",
+          "kind": "schema",
+          "path": "packages/contracts/certops/deployment-destination.cjs",
+          "status": "existing",
+          "sha256": "3f45474580fed538312641daa8166aee6c0d82bd914b4afa568715d347661a6d"
         },
         {
           "id": "certops-trust-job-payload-schema",

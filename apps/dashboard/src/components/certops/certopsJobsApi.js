@@ -41,6 +41,9 @@ export const CERTOPS_JOB_OPERATIONS = [
   'continue-enrollment',
   'adcs-preflight',
   'adcs-installation-proof',
+  'validate-deployment-destination',
+  'execute-deployment-destination',
+  'observe-deployment-destination',
 ];
 
 export const CERTOPS_JOB_CREATED_SINCE = [

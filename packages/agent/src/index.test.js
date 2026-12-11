@@ -17,6 +17,7 @@ const { EventEmitter } = require("node:events");
 
 const {
   handleClaimedJob,
+  runAgent,
   completedJobLeaseLossOutcome,
   UNVERIFIED_JOB_ID_PLACEHOLDER,
   buildExecutionContext,
@@ -94,6 +95,20 @@ it("preserves recovery after a completed AD CS or ACME store job loses its lease
   assert.strictEqual(completedJobLeaseLossOutcome({ action: "renew", target: { type: "windows-cert-store" } }, { status: "dry_run_complete" }, abort), abort);
   assert.strictEqual(completedJobLeaseLossOutcome({ action: "renew", target: { type: "windows-iis" } }, { status: "succeeded" }, abort), abort);
 });
+it("keeps a completed appliance job uncertain when its result loses the lease", () => {
+  const job = { action: "execute-deployment-destination" };
+  const abort = { status: "blocked", errorMessage: "lease lost" };
+  const outcome = {
+    status: "succeeded",
+    deploymentDestinationExecutionReceipt: { outcome: { state: "confirmed" } },
+  };
+  assert.deepEqual(completedJobLeaseLossOutcome(job, outcome, abort), {
+    status: "orphaned_unknown_effect",
+    errorMessage: "destination_execution_unknown_effect",
+  });
+  assert.strictEqual(completedJobLeaseLossOutcome(job, { status: "blocked" }, abort), abort);
+});
+
 const {
   markSideEffectReached,
   recordWindowsCngContainer,
@@ -834,6 +849,13 @@ describe("runWindowsDiscoveryScan", () => {
   });
 });
 
+it("refuses invalid destination receipt authority before agent startup", async () => {
+  await assert.rejects(runAgent([], { authorizeDestinationValidationReceipt: true }), {
+    name: "TypeError",
+    message: "Invalid destination validation receipt authority",
+  });
+});
+
 describe("registerIfNeeded", () => {
   let dir;
 
@@ -1241,6 +1263,48 @@ describe("observe-only claim policy (B3)", () => {
     // and capability-freshness gate are otherwise fully wired up.
     assert.ok(EXECUTABLE_JOB_ACTIONS.includes("distribute-trust"));
     assert.ok(EXECUTABLE_JOB_ACTIONS.includes("revoke-trust"));
+  });
+
+  it("advertises a composed appliance writer only with protected state in live mode", (t) => {
+    const { registerDeploymentDestinations } = require("./deployment-destinations");
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-destinations-"));
+    t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+    const registry = registerDeploymentDestinations([{
+      version: 1, destinationKind: "fixture-destination",
+      validate() {}, prepareExecution() {}, authorizeExecution() {}, execute() {},
+    }]);
+    const context = {
+      enabled: true,
+      execution: { dryRun: false },
+      deploymentDestinationRegistry: registry,
+      deploymentDestinationStateDir: fs.realpathSync(stateDir),
+    };
+    const action = "execute-deployment-destination";
+    assert.equal(resolveClaimSupportedActions(context).includes(action), process.platform === "linux");
+    assert(!resolveClaimSupportedActions({ ...context, execution: { dryRun: true } }).includes(action));
+    assert(!resolveClaimSupportedActions({ ...context, deploymentDestinationStateDir: null }).includes(action));
+    assert(!resolveClaimSupportedActions({ ...context, deploymentDestinationRegistry: registerDeploymentDestinations([]) }).includes(action));
+  });
+
+  it("rejects an unbranded Windows appliance ledger even when the registered adapter can write", {
+    skip: process.platform !== "win32",
+  }, () => {
+    const { registerDeploymentDestinations } = require("./deployment-destinations");
+    const action = "execute-deployment-destination";
+    let probeCalls = 0;
+    const registry = registerDeploymentDestinations([{
+      version: 1, destinationKind: "fixture-destination",
+      validate() {}, prepareExecution() {}, authorizeExecution() {}, execute() {},
+    }], {
+      windowsLedger: { probe() { probeCalls += 1; return true; } },
+    });
+    assert(!resolveClaimSupportedActions({
+      enabled: true,
+      execution: { dryRun: false },
+      deploymentDestinationRegistry: registry,
+      deploymentDestinationStateDir: path.join(os.tmpdir(), "tt-destination-state"),
+    }).includes(action));
+    assert.equal(probeCalls, 0);
   });
 
   it("never polls the claim endpoint when observe-only", () => {
@@ -7003,5 +7067,854 @@ describe("discovery scan ordering", () => {
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
+  });
+});
+
+describe("signed deployment destination lifecycle", () => {
+  let workDir;
+  let signingKey;
+
+  beforeEach(() => {
+    workDir = makeTempConfigDir();
+    signingKey = generateSigningKeyPair();
+  });
+
+  afterEach(() => {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  });
+
+  const destination = {
+    version: 1,
+    zoneRef: "zone-1",
+    destinationKind: "test-appliance",
+    destinationRef: "portal-1",
+    materialRef: "material-1",
+    materialRevision: "revision-2",
+    fingerprintSha256: "a".repeat(64),
+  };
+  const validation = {
+    configurationSha256: "b".repeat(64),
+    trustSha256: "c".repeat(64),
+    observedStateSha256: "d".repeat(64),
+    planSha256: "e".repeat(64),
+    affectedServiceRefs: ["portal-https"],
+    permittedEffects: ["replace-certificate"],
+  };
+
+  function signValidationJob(overrides = {}) {
+    const now = Date.now();
+    const job = {
+      schemaVersion: 1,
+      jobId: "validation-job-1",
+      workspaceId: "11111111-2222-4333-8444-555555555555",
+      agentId: TEST_BOUND_AGENT_ID,
+      action: "validate-deployment-destination",
+      mode: "real",
+      requestedAt: new Date(now).toISOString(),
+      issuedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + 60_000).toISOString(),
+      nonce: "validation-test-nonce-001",
+      signingKeyId: signingKey.signingKeyId,
+      claimId: "validation-claim-1",
+      attemptId: "validation-claim-1",
+      leaseExpiresAt: new Date(now + 60_000).toISOString(),
+      deploymentDestination: destination,
+      ...overrides,
+    };
+    job.signature = signJobPayload({ job, privateKeyPem: signingKey.privateKeyPem });
+    return job;
+  }
+
+  function signExecutionJob(overrides = {}, approvedValidation = validation) {
+    const { hashDeploymentDestinationValidation } = require("../../contracts/certops/deployment-destination.cjs");
+    const validatedJob = signValidationJob();
+    return signValidationJob({
+      action: "execute-deployment-destination",
+      jobId: "execution-job-1",
+      claimId: "execution-claim-1",
+      attemptId: "execution-claim-1",
+      nonce: "execution-test-nonce-001",
+      deploymentDestinationExecution: {
+        version: 1,
+        validationJobId: validatedJob.jobId,
+        validationClaimId: validatedJob.claimId,
+        receipt: {
+          version: 1,
+          validation: approvedValidation,
+          bindingSha256: hashDeploymentDestinationValidation(validatedJob, approvedValidation),
+        },
+      },
+      deploymentDestinationApproval: { payloadSha256: "1".repeat(64), intentSha256: "2".repeat(64) },
+      ...overrides,
+    });
+  }
+
+  function signOwnedExecutionJob(domain, overrides = {}, {
+    changeOwnership, includeApprovedDomain = true,
+  } = {}) {
+    const { createDeploymentDestinationOperation } = require("../../contracts/certops/deployment-destination.cjs");
+    const approved = includeApprovedDomain ? { ...validation, mutationDomainSha256: domain } : validation;
+    const job = signExecutionJob(overrides, approved);
+    const operation = createDeploymentDestinationOperation(job, domain);
+    job.deploymentDestinationOperation = changeOwnership ? changeOwnership(operation) : operation;
+    job.signature = signJobPayload({ job, privateKeyPem: signingKey.privateKeyPem });
+    return job;
+  }
+
+  function signObservationJob(owner, { history = {}, ...overrides } = {}) {
+    const operation = owner.deploymentDestinationOperation;
+    const job = signValidationJob({
+      action: "observe-deployment-destination",
+      jobId: "observation-job-1",
+      claimId: "observation-claim-1",
+      attemptId: "observation-claim-1",
+      nonce: "observation-test-nonce-001",
+      deploymentDestinationObservation: {
+        version: 1,
+        operationId: operation.operationId,
+        mutationDomainSha256: operation.mutationDomainSha256,
+        ownerJobId: owner.jobId,
+        ownerClaimId: operation.ownerClaimId,
+        validationJobId: owner.deploymentDestinationExecution.validationJobId,
+        zoneRef: destination.zoneRef,
+        destinationKind: destination.destinationKind,
+        destinationRef: destination.destinationRef,
+        ...history,
+      },
+      ...overrides,
+    });
+    delete job.deploymentDestination;
+    job.signature = signJobPayload({ job, privateKeyPem: signingKey.privateKeyPem });
+    return job;
+  }
+
+  function seedHistoricalOwner(owner) {
+    const { holdDestinationOwnership } = require("./deployment-destinations/ownership");
+    assert.equal(holdDestinationOwnership({
+      stateDir: workDir, workspaceId: owner.workspaceId, jobId: owner.jobId,
+      operation: owner.deploymentDestinationOperation,
+    }), true);
+    const holdDirectory = path.join(workDir, "deployment-destination-ownership");
+    const [filename] = fs.readdirSync(holdDirectory);
+    return path.join(holdDirectory, filename);
+  }
+
+  function setup({
+    validate, authorizeExecution, prepareExecution, execute, authorizeObservation, observe, dryRun = true,
+    targetSelectors = ["portal-1"], client = createRecordingClient(),
+  } = {}) {
+    const outboxDir = path.join(workDir, "outbox");
+    const config = {
+      execution: {
+        enabled: true,
+        dryRun,
+        outboxDir,
+        replayStorePath: path.join(workDir, "replay.json"),
+        clockDriftToleranceMs: 0,
+      },
+      pinnedSigningKey: {
+        signingKeyId: signingKey.signingKeyId,
+        publicKeyPem: signingKey.publicKeyPem,
+      },
+    };
+    const executionContext = buildExecutionContext({
+      config,
+      deploymentDestinationStateDir: workDir,
+      deploymentDestinations: validate
+        ? [{
+          version: 1, destinationKind: "test-appliance", validate, authorizeExecution, prepareExecution,
+          execute, authorizeObservation, observe,
+        }]
+        : [],
+    });
+    return {
+      outboxDir,
+      executionContext,
+      client,
+      run: (job, options = {}) => handleClaimedJob({
+        job,
+        executionContext,
+        client,
+        policyEngine: engineWith({}, { declaredTargetSelectors: targetSelectors }),
+        boundAgentId: TEST_BOUND_AGENT_ID,
+        log: silentLog,
+        ...options,
+      }),
+    };
+  }
+
+  it("persists a claim-bound receipt before delivery and can retransmit without revalidation", async () => {
+    const { hashDeploymentDestinationValidation } = require("../../contracts/certops/deployment-destination.cjs");
+    const job = signValidationJob();
+    let validationCalls = 0;
+    const { run, outboxDir, client, executionContext } = setup({
+      validate: async ({ scope, jobId, checkLease, signal }) => {
+        validationCalls += 1;
+        assert.deepEqual(scope, { ...destination, workspaceId: job.workspaceId, agentId: job.agentId });
+        assert(Object.isFrozen(scope));
+        assert.equal(jobId, job.jobId);
+        assert.equal(signal.aborted, false);
+        await checkLease();
+        return validation;
+      },
+    });
+    assert(resolveClaimSupportedActions(executionContext).includes(job.action));
+    const recordResult = client.reportResult;
+    client.reportResult = async () => { throw new Error("delivery unavailable"); };
+    assert.equal((await run(job)).status, "succeeded");
+    const [entry] = listOutboxEntries(outboxDir);
+    assert.equal(entry.result.claimId, job.claimId);
+    assert.deepEqual(entry.result.deploymentDestinationValidation, {
+      version: 1,
+      validation,
+      bindingSha256: hashDeploymentDestinationValidation(job, validation),
+    });
+    client.reportResult = recordResult;
+    await drainOutbox(outboxDir, client);
+    assert.equal(listOutboxEntries(outboxDir).length, 0);
+    assert.deepEqual(client.calls.reportResult[0].deploymentDestinationValidation, entry.result.deploymentDestinationValidation);
+    assert.equal(validationCalls, 1);
+  });
+
+  it("rejects a wrong agent, a tampered signature, and a destination outside local policy before adapter access", async () => {
+    let validationCalls = 0;
+    const { run, client } = setup({
+      validate: () => { validationCalls += 1; return validation; },
+      targetSelectors: [],
+    });
+    assert.equal((await run(signValidationJob(), { boundAgentId: "a-different-agent" })).status, "failed");
+    const altered = signValidationJob();
+    altered.deploymentDestination = { ...destination, materialRevision: "tampered" };
+    assert.equal((await run(altered)).status, "failed");
+    assert.equal((await run(signValidationJob())).status, "rejected");
+    assert.equal(client.calls.renewLease.length, 0);
+    assert.equal(validationCalls, 0);
+  });
+
+  it("does not advertise or execute validation without a trusted startup adapter", async () => {
+    const job = signValidationJob();
+    const { run, client, executionContext } = setup();
+    assert.equal(resolveClaimSupportedActions(executionContext).includes(job.action), false);
+    assert.equal((await run(job)).status, "blocked");
+    assert.equal(client.calls.reportResult[0].errorMessage, "destination_adapter_unavailable");
+  });
+
+  it("rejects extra signed fields even if the signature is valid", async () => {
+    let invoked = false;
+    const { run, client } = setup({ validate: () => { invoked = true; return validation; } });
+    const job = signValidationJob({
+      deploymentDestination: { ...destination, destinationRef: "https://untrusted.example" },
+    });
+    assert.equal((await run(job)).status, "blocked");
+    assert.equal(client.calls.reportResult[0].errorMessage, "destination_validation_scope_invalid");
+    assert.equal(client.calls.renewLease.length, 0);
+    assert.equal(invoked, false);
+  });
+
+  it("keeps invalid adapter output and thrown secrets out of public results", async () => {
+    const secret = "do-not-emit";
+    const { run, client } = setup({
+      validate: ({ scope }) => {
+        if (scope.materialRevision === "revision-3") throw new Error("password=" + secret);
+        return { ...validation, credential: secret };
+      },
+    });
+    assert.equal((await run(signValidationJob())).status, "blocked");
+    assert.equal((await run(signValidationJob({
+      nonce: "validation-test-nonce-002",
+      deploymentDestination: { ...destination, materialRevision: "revision-3" },
+    }))).status, "blocked");
+    assert.deepEqual(client.calls.reportResult.map((result) => result.errorMessage), [
+      "destination_validation_evidence_invalid",
+      "destination_validation_failed",
+    ]);
+    assert.equal(JSON.stringify(client.calls.reportResult).includes(secret), false);
+  });
+
+  it("uses bounded lease reuse for 482 read-only checks with delayed renewals", async () => {
+    const client = createRecordingClient();
+    const renew = client.renewLease;
+    client.renewLease = async (parameters) => {
+      await new Promise((resolve) => setTimeout(resolve, 75));
+      return renew(parameters);
+    };
+    const { run } = setup({
+      client,
+      validate: async ({ checkLease }) => {
+        for (let index = 0; index < 482; index += 1) await checkLease();
+        return validation;
+      },
+    });
+    assert.equal((await run(signValidationJob())).status, "succeeded");
+    assert.equal(client.calls.renewLease.length, 3, "initial claim, preflight start, and final receipt");
+    assert.equal(client.calls.reportResult.length, 1);
+  });
+
+  it("suppresses a receipt if the lease fails its final confirmation", async () => {
+    const client = createRecordingClient();
+    const renewLease = client.renewLease;
+    let renewals = 0;
+    client.renewLease = (parameters) => {
+      renewals += 1;
+      return renewals < 3 ? renewLease(parameters) : Promise.reject(new Error("lease unavailable"));
+    };
+    const { run } = setup({ validate: () => validation, client });
+    assert.equal((await run(signValidationJob())).status, "blocked");
+    assert.equal(renewals, 3);
+    assert.equal(client.calls.reportResult[0].deploymentDestinationValidation, undefined);
+  });
+
+  it("propagates shutdown and suppresses a receipt while validation is active", async () => {
+    const controller = new AbortController();
+    const { run, client } = setup({
+      validate: ({ signal }) => {
+        controller.abort();
+        assert.equal(signal.aborted, true);
+        return validation;
+      },
+    });
+    assert.equal((await run(signValidationJob(), { shutdownSignal: controller.signal })).status, "blocked");
+    assert.equal(client.calls.reportResult[0].errorMessage, "destination_validation_aborted");
+    assert.equal(client.calls.reportResult[0].deploymentDestinationValidation, undefined);
+  });
+
+  it("requires a distinct authentic validation, exact signed scope, and both approval hashes before adapter access", async () => {
+    let adapterCalls = 0;
+    const { run, client } = setup({
+      validate: () => validation,
+      authorizeExecution: () => { adapterCalls += 1; return true; },
+      prepareExecution: () => { adapterCalls += 1; return { validation }; },
+      dryRun: false,
+    });
+    const original = signExecutionJob();
+    const { deploymentDestinationExecution: execution } = original;
+    const invalidClaims = [
+      { deploymentDestinationApproval: null },
+      { deploymentDestinationApproval: { payloadSha256: "1".repeat(64) } },
+      { deploymentDestinationExecution: { ...execution, validationJobId: original.jobId } },
+      { deploymentDestinationExecution: { ...execution, validationClaimId: "other-claim" } },
+      { deploymentDestination: { ...destination, zoneRef: "zone-2" } },
+      { deploymentDestination: { ...destination, materialRevision: "revision-3" } },
+      { workspaceId: "99999999-2222-4333-8444-555555555555" },
+    ];
+    for (const claim of invalidClaims) assert.equal((await run(signExecutionJob(claim))).status, "blocked");
+    assert(client.calls.reportResult.every((result) => result.errorMessage === "destination_execution_scope_invalid"));
+    assert.equal(client.calls.renewLease.length, 0);
+    assert.equal(adapterCalls, 0);
+  });
+
+  it("does not advertise execution or invoke a prepared mutator without durable protection", async () => {
+    const phases = [];
+    let invoked = false;
+    const { run, client, executionContext } = setup({
+      validate: () => validation,
+      authorizeExecution: ({ scope, validationJobId, validation: approved }) => {
+        phases.push("authorize");
+        assert.equal(scope.destinationRef, destination.destinationRef);
+        assert.equal(validationJobId, "validation-job-1");
+        assert(Object.isFrozen(approved.permittedEffects));
+        return true;
+      },
+      prepareExecution: async ({ checkLease }) => {
+        phases.push("prepare");
+        await checkLease();
+        return { validation, execute: () => { invoked = true; } };
+      },
+      dryRun: false,
+    });
+    const job = signExecutionJob();
+    assert(!resolveClaimSupportedActions(executionContext).includes(job.action));
+    assert.equal((await run(job)).status, "blocked");
+    assert.equal(client.calls.reportResult[0].errorMessage, "destination_execution_protection_unavailable");
+    assert.deepEqual(phases, ["authorize", "prepare"]);
+    assert.equal(invoked, false);
+  });
+
+  it("refuses dry-run and denied local authority before material or network preflight", async () => {
+    let authorizationCalls = 0;
+    let preparations = 0;
+    const adapter = {
+      validate: () => validation,
+      authorizeExecution: () => { authorizationCalls += 1; return false; },
+      prepareExecution: () => { preparations += 1; return { validation }; },
+    };
+    const dry = setup(adapter);
+    assert.equal((await dry.run(signExecutionJob())).status, "blocked");
+    assert.equal(dry.client.calls.reportResult[0].errorMessage, "destination_execution_local_dry_run");
+    assert.equal(authorizationCalls, 0);
+    const denied = setup({ ...adapter, dryRun: false });
+    assert.equal((await denied.run(signExecutionJob({ nonce: "execution-test-nonce-002" }))).status, "blocked");
+    assert.equal(denied.client.calls.reportResult[0].errorMessage, "destination_execution_local_authorization_required");
+    assert.equal(authorizationCalls, 1);
+    assert.equal(preparations, 0);
+  });
+
+  it("refuses changed configuration, trust, scope of effects, or appliance state after approval", async () => {
+    let calls = 0;
+    const variants = [
+      { ...validation, configurationSha256: "c".repeat(64) },
+      { ...validation, trustSha256: "d".repeat(64) },
+      { ...validation, observedStateSha256: "e".repeat(64) },
+      { ...validation, permittedEffects: ["import-certificate"] },
+    ];
+    const { run, client } = setup({
+      validate: () => validation,
+      authorizeExecution: () => true,
+      prepareExecution: () => ({ validation: variants[calls++] }),
+      dryRun: false,
+    });
+    for (let index = 0; index < variants.length; index += 1) {
+      const job = signExecutionJob({ nonce: "execution-drift-test-nonce-" + index });
+      assert.equal((await run(job)).status, "blocked");
+    }
+    assert(client.calls.reportResult.every((result) => result.errorMessage === "destination_execution_validation_changed"));
+    assert.equal(calls, variants.length);
+  });
+
+  it("stops execution preflight after lease loss or shutdown even if authorization finishes", async () => {
+    const controller = new AbortController();
+    const client = createRecordingClient();
+    const renewLease = client.renewLease;
+    let renewals = 0;
+    client.renewLease = (parameters) => {
+      renewals += 1;
+      return renewals < 3 ? renewLease(parameters) : Promise.reject(new Error("lease unavailable"));
+    };
+    let prepared = false;
+    const adapter = {
+      validate: () => validation,
+      authorizeExecution: () => true,
+      prepareExecution: () => { prepared = true; return { validation }; },
+      dryRun: false,
+    };
+    const lost = setup({ ...adapter, client });
+    assert.equal((await lost.run(signExecutionJob())).status, "blocked");
+    assert.equal(client.calls.reportResult[0].errorMessage, "destination_execution_preflight_failed");
+    assert.equal(prepared, false);
+    const stopped = setup({
+      ...adapter,
+      authorizeExecution: () => {
+        controller.abort();
+        return true;
+      },
+    });
+    const job = signExecutionJob({ nonce: "execution-test-nonce-003" });
+    assert.equal((await stopped.run(job, { shutdownSignal: controller.signal })).status, "blocked");
+    assert.equal(stopped.client.calls.reportResult[0].errorMessage, "destination_execution_aborted");
+    assert.equal(prepared, false);
+  });
+
+  it("refuses mismatched local domains or signed ownership before acquiring a marker", async () => {
+    let calls = 0;
+    const domain = "1".repeat(64);
+    const { run, client } = setup({
+      validate: () => validation,
+      authorizeExecution: () => true,
+      prepareExecution: (request) => {
+        calls += 1;
+        assert.equal(request.mutationDomainSha256, undefined);
+        return { validation: { ...validation, mutationDomainSha256: domain }, mutationDomainSha256: "2".repeat(64) };
+      },
+      dryRun: false,
+    });
+    const tampered = signOwnedExecutionJob(domain, {}, {
+      changeOwnership: (operation) => ({ ...operation, ownerClaimId: "different-claim" }),
+    });
+    assert.equal((await run(tampered)).status, "blocked");
+    assert.equal(client.calls.reportResult[0].errorMessage, "destination_execution_scope_invalid");
+    const legacy = signOwnedExecutionJob(domain, { nonce: "ownership-legacy-receipt-nonce" }, {
+      includeApprovedDomain: false,
+    });
+    assert.equal((await run(legacy)).status, "blocked");
+    assert.equal(client.calls.reportResult[1].errorMessage, "destination_execution_scope_invalid");
+    assert.equal(client.calls.renewLease.length, 0);
+    assert.equal(calls, 0);
+    const job = signOwnedExecutionJob(domain, { nonce: "ownership-mismatch-nonce-002" });
+    assert.equal((await run(job)).status, "blocked");
+    assert.equal(client.calls.reportResult[2].errorMessage, "destination_execution_ownership_domain_mismatch");
+    assert.equal(calls, 1);
+    assert(!fs.existsSync(path.join(workDir, "deployment-destination-ownership")));
+  });
+
+  it("never acquires ownership after the final controller lease confirmation fails", async () => {
+    const domain = "1".repeat(64);
+    const client = createRecordingClient();
+    const renewLease = client.renewLease;
+    let renewals = 0;
+    client.renewLease = (parameters) => {
+      renewals += 1;
+      return renewals < 4 ? renewLease(parameters) : Promise.reject(new Error("lease lost"));
+    };
+    const { run } = setup({
+      client, dryRun: false,
+      validate: () => validation,
+      authorizeExecution: () => true,
+      prepareExecution: () => ({ validation: { ...validation, mutationDomainSha256: domain }, mutationDomainSha256: domain }),
+    });
+    assert.equal((await run(signOwnedExecutionJob(domain))).status, "blocked");
+    assert.equal(renewals, 4);
+    assert.equal(client.calls.reportResult[0].errorMessage, "destination_execution_preflight_failed");
+    assert(!fs.existsSync(path.join(workDir, "deployment-destination-ownership")));
+  });
+
+  it("holds the canonical domain after approval and retains it across reporting and agent restart", {
+    skip: process.platform !== "linux",
+  }, async () => {
+    const domain = "1".repeat(64);
+    let preflights = 0;
+    const adapter = {
+      validate: () => validation,
+      authorizeExecution: () => true,
+      prepareExecution: () => {
+        preflights += 1;
+        return {
+          validation: { ...validation, mutationDomainSha256: domain }, mutationDomainSha256: domain,
+          execute: () => assert.fail("owned preflight must not invoke mutation"),
+        };
+      },
+      dryRun: false,
+    };
+    const first = setup(adapter);
+    const job = signOwnedExecutionJob(domain);
+    assert(!resolveClaimSupportedActions(first.executionContext).includes(job.action));
+    const directory = path.join(workDir, "deployment-destination-ownership");
+    let markerAtFirstDelivery;
+    first.client.reportResult = async () => {
+      const [filename] = fs.readdirSync(directory);
+      markerAtFirstDelivery = fs.readFileSync(path.join(directory, filename), "utf8");
+      throw new Error("delivery unavailable");
+    };
+    assert.equal((await first.run(job)).status, "blocked");
+    const [pending] = listOutboxEntries(first.outboxDir);
+    assert.equal(pending.result.errorMessage, "destination_execution_ownership_held");
+    const [filename] = fs.readdirSync(directory);
+    const marker = path.join(directory, filename);
+    assert.deepEqual(JSON.parse(markerAtFirstDelivery), {
+      version: 1, workspaceId: job.workspaceId, jobId: job.jobId, ownerClaimId: job.claimId,
+      operationId: job.deploymentDestinationOperation.operationId, mutationDomainSha256: domain,
+    });
+
+    const next = setup(adapter);
+    await drainOutbox(next.outboxDir, next.client);
+    assert.deepEqual(next.client.calls.reportResult, [pending.result]);
+    assert.deepEqual(listOutboxEntries(next.outboxDir), []);
+    assert.equal(preflights, 1);
+    assert.equal(fs.readFileSync(marker, "utf8"), markerAtFirstDelivery);
+
+    const retry = signOwnedExecutionJob(domain, {
+      jobId: "after-restart", claimId: "new-claim", attemptId: "new-claim", nonce: "ownership-mismatch-nonce-003",
+    });
+    assert.equal((await next.run(retry)).status, "blocked");
+    assert.equal(next.client.calls.reportResult[1].errorMessage, "destination_execution_ownership_conflict");
+    const readOnly = signValidationJob({ nonce: "ownership-read-only-nonce-001" });
+    assert.equal((await next.run(readOnly)).status, "succeeded");
+    assert.equal(fs.readFileSync(marker, "utf8"), markerAtFirstDelivery);
+  });
+
+  it("persists a receipt through the signed appliance writer path and replays delivery only", {
+    skip: process.platform !== "linux",
+  }, async () => {
+    const { createDeploymentDestinationExecutionIntent, hasMatchingDeploymentDestinationExecutionReceipt } =
+      require("../../contracts/certops/deployment-destination.cjs");
+    const domain = "1".repeat(64);
+    const job = signOwnedExecutionJob(domain);
+    const intent = createDeploymentDestinationExecutionIntent(job);
+    let applied = 0;
+    const { run, outboxDir, client, executionContext } = setup({
+      dryRun: false,
+      validate: () => validation,
+      authorizeExecution: () => true,
+      prepareExecution: () => ({
+        validation: { ...validation, mutationDomainSha256: domain }, mutationDomainSha256: domain,
+      }),
+      async execute({ runEffect }) {
+        await runEffect("replace-certificate", () => {
+          assert(hasUnresolvedJournalForJob(workDir, job.jobId));
+          applied += 1;
+        });
+        return {
+          state: "confirmed",
+          verifiedFingerprintSha256: destination.fingerprintSha256,
+          verifiedServiceRefs: validation.affectedServiceRefs,
+          verificationSha256: "8".repeat(64),
+        };
+      },
+    });
+    assert(resolveClaimSupportedActions(executionContext).includes(job.action));
+    const report = client.reportResult;
+    client.reportResult = async () => { throw new Error("delivery unavailable"); };
+    const result = await run(job);
+    assert.equal(result.status, "succeeded");
+    const [entry] = listOutboxEntries(outboxDir);
+    assert.equal(entry.result.claimId, job.claimId);
+    assert(hasMatchingDeploymentDestinationExecutionReceipt(job, intent, entry.result.deploymentDestinationExecutionReceipt));
+    client.reportResult = report;
+    await drainOutbox(outboxDir, client);
+    assert.deepEqual(client.calls.reportResult, [entry.result]);
+    assert.deepEqual(listOutboxEntries(outboxDir), []);
+    assert.equal(applied, 1);
+  });
+
+  for (const state of ["confirmed", "unknown"]) {
+    it(`binds a synthetic ${state} receipt to persisted intent and replays its exact outbox result`, {
+      skip: process.platform !== "linux",
+    }, async () => {
+      const {
+        createDeploymentDestinationExecutionIntent,
+        bindDeploymentDestinationExecutionReceipt,
+        hasMatchingDeploymentDestinationExecutionReceipt,
+      } = require("../../contracts/certops/deployment-destination.cjs");
+      const { enqueueOutboxEntry } = require("./outbox");
+      const domain = "1".repeat(64);
+      const adapter = {
+        validate: () => validation,
+        authorizeExecution: () => true,
+        prepareExecution: () => ({
+          validation: { ...validation, mutationDomainSha256: domain },
+          mutationDomainSha256: domain,
+          execute: () => assert.fail("native preflight must never invoke mutation"),
+        }),
+        dryRun: false,
+      };
+      const original = setup(adapter);
+      const job = signOwnedExecutionJob(domain);
+      assert(!resolveClaimSupportedActions(original.executionContext).includes(job.action));
+      assert.equal((await original.run(job)).status, "blocked");
+      assert.equal(original.client.calls.reportResult[0].errorMessage, "destination_execution_ownership_held");
+
+      const holdDirectory = path.join(workDir, "deployment-destination-ownership");
+      const [filename] = fs.readdirSync(holdDirectory);
+      const holdPath = path.join(holdDirectory, filename);
+      const held = fs.readFileSync(holdPath, "utf8");
+
+      // The native path stops at the hold. This separate marker and both
+      // outcomes are synthetic, with no appliance callback or receiver.
+      const intent = createDeploymentDestinationExecutionIntent(job);
+      assert.equal(intent.version, 1);
+      assert.equal(createDeploymentDestinationExecutionIntent(signExecutionJob()), null);
+      const intentPath = path.join(workDir, "fixture-effect-intent.json");
+      const intentFd = fs.openSync(intentPath, "wx", 0o600);
+      try {
+        fs.writeFileSync(intentFd, JSON.stringify(intent));
+        fs.fsyncSync(intentFd);
+      } finally {
+        fs.closeSync(intentFd);
+      }
+      const stateFd = fs.openSync(workDir, "r");
+      try {
+        fs.fsyncSync(stateFd);
+      } finally {
+        fs.closeSync(stateFd);
+      }
+      assert.equal(fs.statSync(intentPath).mode & 0o777, 0o600);
+      const recorded = JSON.parse(fs.readFileSync(intentPath, "utf8"));
+      assert.deepEqual(recorded, intent);
+
+      const confirmed = {
+        state: "confirmed",
+        verifiedFingerprintSha256: destination.fingerprintSha256,
+        verifiedServiceRefs: validation.affectedServiceRefs,
+        verificationSha256: "8".repeat(64),
+      };
+      const unknown = { state: "unknown" };
+      for (const overridden of [
+        { verifiedFingerprintSha256: "9".repeat(64) },
+        { verifiedServiceRefs: ["different-service"] },
+        { verificationSha256: () => "8".repeat(64) },
+      ]) {
+        assert.equal(bindDeploymentDestinationExecutionReceipt(job, recorded, { ...confirmed, ...overridden }), null);
+      }
+      let fingerprintReads = 0;
+      const projected = bindDeploymentDestinationExecutionReceipt(job, recorded, {
+        ...confirmed,
+        get verifiedFingerprintSha256() {
+          fingerprintReads += 1;
+          return fingerprintReads === 1 ? confirmed.verifiedFingerprintSha256 : "9".repeat(64);
+        },
+      });
+      assert.equal(fingerprintReads, 1);
+      assert.deepEqual(projected.outcome, confirmed);
+      assert.equal(hasMatchingDeploymentDestinationExecutionReceipt(job, recorded, projected), true);
+      const changedOwner = {
+        ...job, claimId: "changed-claim", attemptId: "changed-claim",
+        deploymentDestinationOperation: {
+          ...job.deploymentDestinationOperation, ownerClaimId: "changed-claim",
+        },
+      };
+      const changedNonce = { ...job, nonce: "changed-execution-nonce-001" };
+      for (const changed of [changedOwner, changedNonce]) {
+        changed.signature = signJobPayload({ job: changed, privateKeyPem: signingKey.privateKeyPem });
+      }
+
+      const outcome = state === "confirmed" ? confirmed : unknown;
+      const status = state === "confirmed" ? "succeeded" : "orphaned_unknown_effect";
+      const receipt = bindDeploymentDestinationExecutionReceipt(job, recorded, outcome);
+      assert.equal(receipt.version, 1);
+      assert.match(receipt.intendedEffectSha256, /^[a-f0-9]{64}$/);
+      assert.match(receipt.bindingSha256, /^[a-f0-9]{64}$/);
+      assert.deepEqual(receipt.outcome, outcome);
+      assert.equal(hasMatchingDeploymentDestinationExecutionReceipt(job, recorded, receipt), true);
+      assert.equal(hasMatchingDeploymentDestinationExecutionReceipt(changedNonce, recorded, receipt), false);
+      assert.equal(hasMatchingDeploymentDestinationExecutionReceipt(changedOwner, recorded, receipt), false);
+      assert.equal(hasMatchingDeploymentDestinationExecutionReceipt(job, {
+        ...recorded, operationId: "9".repeat(64),
+      }, receipt), false);
+      assert.equal(hasMatchingDeploymentDestinationExecutionReceipt(job, recorded, {
+        ...receipt, outcome: { ...outcome, verificationSha256: "9".repeat(64) },
+      }), false);
+
+      const result = {
+        jobId: job.jobId, attemptId: job.attemptId, claimId: job.claimId, nonce: job.nonce,
+        status, deploymentDestinationExecutionReceipt: receipt,
+      };
+      enqueueOutboxEntry(original.outboxDir, { result });
+      assert.deepEqual(listOutboxEntries(original.outboxDir).map((entry) => entry.result), [result]);
+      const restarted = setup(adapter);
+      await drainOutbox(restarted.outboxDir, restarted.client);
+      assert.deepEqual(restarted.client.calls.reportResult, [result]);
+      assert.deepEqual(listOutboxEntries(restarted.outboxDir), []);
+      assert.equal(fs.readFileSync(holdPath, "utf8"), held);
+      assert.deepEqual(JSON.parse(fs.readFileSync(intentPath, "utf8")), recorded);
+    });
+  }
+
+  const historicalFacts = {
+    state: "observed", observedStateSha256: "6".repeat(64), affectedServiceRefs: ["portal-https"],
+  };
+
+  it("announces historical observation only with a registered independent observer", async () => {
+    const job = signObservationJob(signOwnedExecutionJob("5".repeat(64)));
+    const { run, client, executionContext } = setup({ validate: () => validation });
+    assert(!resolveClaimSupportedActions(executionContext).includes(job.action));
+    assert.equal((await run(job)).status, "blocked");
+    assert.equal(client.calls.reportResult[0].errorMessage, "destination_observation_adapter_unavailable");
+    assert.throws(() => setup({ validate: () => validation, observe: () => historicalFacts }), /independent local authorization/);
+  });
+
+  it("requires the exact historical claim and domain in a protected marker before observer access", {
+    skip: process.platform !== "linux",
+  }, async () => {
+    const domain = "5".repeat(64);
+    const owner = signOwnedExecutionJob(domain);
+    const { run, client } = setup({
+      validate: () => validation,
+      authorizeObservation: () => assert.fail("unproved owner must not reach local authorization"),
+      observe: () => assert.fail("unproved owner must not reach observer"),
+    });
+    assert.equal((await run(signObservationJob(owner, { agentId: "wrong-agent" }))).status, "failed");
+    const alias = signObservationJob(owner, { history: { ownerClaimId: "observation-claim-1" } });
+    assert.equal((await run(alias)).status, "blocked");
+    assert.equal(client.calls.reportResult[0].errorMessage, "destination_observation_scope_invalid");
+    assert.equal(client.calls.renewLease.length, 0);
+
+    const missing = signObservationJob(owner, { nonce: "observation-missing-marker-001" });
+    assert.equal((await run(missing)).status, "blocked");
+    assert.equal(client.calls.reportResult[1].errorMessage, "destination_observation_ownership_unavailable");
+    assert(!fs.existsSync(path.join(workDir, "deployment-destination-ownership")));
+
+    const marker = seedHistoricalOwner(owner);
+    const original = fs.readFileSync(marker, "utf8");
+    const scenarios = [
+      { ownerClaimId: "different-owner-claim" },
+      { operationId: "4".repeat(64) },
+      { mutationDomainSha256: "3".repeat(64) },
+    ];
+    for (const [index, history] of scenarios.entries()) {
+      const job = signObservationJob(owner, { history, nonce: "observation-wrong-marker-" + index });
+      assert.equal((await run(job)).status, "blocked");
+      assert.equal(client.calls.reportResult.at(-1).errorMessage, "destination_observation_ownership_unavailable");
+      assert.equal(fs.readFileSync(marker, "utf8"), original);
+    }
+
+    fs.writeFileSync(marker, "{");
+    const corrupt = signObservationJob(owner, { nonce: "observation-corrupt-marker-001" });
+    assert.equal((await run(corrupt)).status, "blocked");
+    assert.equal(client.calls.reportResult.at(-1).errorMessage, "destination_observation_ownership_unavailable");
+    assert.equal(fs.readFileSync(marker, "utf8"), "{");
+  });
+
+  it("transmits claim-bound observations without material, preserves the hold, and replays only delivery", {
+    skip: process.platform !== "linux",
+  }, async () => {
+    const { hashDeploymentDestinationObservation } = require("../../contracts/certops/deployment-destination.cjs");
+    const domain = "5".repeat(64);
+    const owner = signOwnedExecutionJob(domain);
+    const marker = seedHistoricalOwner(owner);
+    const original = fs.readFileSync(marker, "utf8");
+    const job = signObservationJob(owner);
+    let reads = 0;
+    let authorized = 0;
+    const { run, client, outboxDir, executionContext } = setup({
+      validate: () => assert.fail("observation does not validate material"),
+      authorizeExecution: () => assert.fail("observation does not require material-export authority"),
+      prepareExecution: () => assert.fail("observation does not prepare mutation"),
+      authorizeObservation: ({ scope }) => {
+        authorized += 1;
+        assert.equal(scope.mutationDomainSha256, undefined);
+        assert.equal(scope.validationJobId, owner.deploymentDestinationExecution.validationJobId);
+        assert.equal(scope.materialRef, undefined);
+        return domain;
+      },
+      observe: async ({ scope, checkLease, signal }) => {
+        reads += 1;
+        assert.deepEqual(scope, {
+          ...job.deploymentDestinationObservation, workspaceId: owner.workspaceId, agentId: owner.agentId,
+        });
+        assert(Object.isFrozen(scope));
+        assert.equal(signal.aborted, false);
+        await checkLease();
+        return historicalFacts;
+      },
+    });
+    assert(resolveClaimSupportedActions(executionContext).includes(job.action));
+    const reportResult = client.reportResult;
+    client.reportResult = async () => { throw new Error("delivery unavailable"); };
+    assert.equal((await run(job)).status, "succeeded");
+    const [pending] = listOutboxEntries(outboxDir);
+    assert.deepEqual(pending.result.deploymentDestinationObservationReceipt, {
+      version: 1,
+      observation: historicalFacts,
+      bindingSha256: hashDeploymentDestinationObservation(job, historicalFacts),
+    });
+    client.reportResult = reportResult;
+    await drainOutbox(outboxDir, client);
+    assert.deepEqual(client.calls.reportResult[0].deploymentDestinationObservationReceipt,
+      pending.result.deploymentDestinationObservationReceipt);
+    assert.deepEqual(listOutboxEntries(outboxDir), []);
+    assert.equal(reads, 1);
+    assert.equal(authorized, 2);
+    assert.equal(fs.readFileSync(marker, "utf8"), original);
+  });
+
+  it("blocks observation on local authorization revocation or cancellation without modifying the hold", {
+    skip: process.platform !== "linux",
+  }, async () => {
+    const domain = "5".repeat(64);
+    const owner = signOwnedExecutionJob(domain);
+    const marker = seedHistoricalOwner(owner);
+    const original = fs.readFileSync(marker, "utf8");
+    let reads = 0;
+    let checks = 0;
+    const controller = new AbortController();
+    const ordinary = {
+      validate: () => validation,
+      observe: () => { reads += 1; return historicalFacts; },
+    };
+    const revoked = setup({ ...ordinary, authorizeObservation: () => ++checks === 1 ? domain : null });
+    assert.equal((await revoked.run(signObservationJob(owner))).status, "blocked");
+    assert.equal(revoked.client.calls.reportResult[0].errorMessage, "destination_observation_local_authorization_required");
+    assert.equal(revoked.client.calls.reportResult[0].deploymentDestinationObservationReceipt, undefined);
+    const stale = setup({ ...ordinary, authorizeObservation: () => "4".repeat(64) });
+    assert.equal((await stale.run(signObservationJob(owner, { nonce: "observation-stale-policy-001" }))).status, "blocked");
+    assert.equal(stale.client.calls.reportResult[0].errorMessage, "destination_observation_local_authorization_required");
+    const stopped = setup({ ...ordinary, authorizeObservation: async () => {
+      controller.abort();
+      return domain;
+    } });
+    const cancelled = signObservationJob(owner, { nonce: "observation-cancel-nonce-001" });
+    assert.equal((await stopped.run(cancelled, { shutdownSignal: controller.signal })).status, "blocked");
+    assert.equal(stopped.client.calls.reportResult[0].errorMessage, "destination_observation_aborted");
+    assert.equal(reads, 1);
+    assert.equal(fs.readFileSync(marker, "utf8"), original);
   });
 });

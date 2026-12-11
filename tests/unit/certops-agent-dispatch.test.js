@@ -1319,6 +1319,112 @@ describe("agentDispatch.claimJobs", () => {
     }),
   };
 
+
+  it("reserves destination ownership in the same transaction as the signed claim", async () => {
+    const {
+      computeCanonicalIntentHash, computeJobPayloadApprovalHash,
+    } = require("../../apps/api/services/certops/jobApprovals");
+    const {
+      hasMatchingDeploymentDestinationOperation, hashDeploymentDestinationValidation,
+    } = require("../../packages/contracts/certops/deployment-destination.cjs");
+    const agent = agentFixture({ agentId: "wire-agent-id" });
+    const validationJobId = "00000000-0000-4000-8000-000000000030";
+    const validationClaimId = "00000000-0000-4000-8000-000000000031";
+    const deploymentDestination = {
+      version: 1, zoneRef: "zone-1", destinationKind: "test-appliance", destinationRef: "portal-1",
+      materialRef: "certificate-local", materialRevision: "revision-2", fingerprintSha256: "a".repeat(64),
+    };
+    const validation = {
+      configurationSha256: "a".repeat(64), trustSha256: "b".repeat(64), observedStateSha256: "c".repeat(64),
+      planSha256: "d".repeat(64), affectedServiceRefs: ["portal"], permittedEffects: ["replace-cert"],
+      mutationDomainSha256: "f".repeat(64),
+    };
+    const receipt = {
+      version: 1, validation, bindingSha256: hashDeploymentDestinationValidation({
+        workspaceId: agent.workspaceId, agentId: agent.agentId, jobId: validationJobId,
+        claimId: validationClaimId, deploymentDestination,
+      }, validation),
+    };
+    const payload = {
+      schemaVersion: 1, deploymentDestination,
+      deploymentDestinationExecution: { version: 1, validationJobId, validationClaimId, receipt },
+    };
+    const operation = "execute-deployment-destination";
+    const row = {
+      id: "00000000-0000-4000-8000-000000000032", workspace_id: agent.workspaceId, operation, executor_kind: "agent",
+      status: "pending", mode: "real", source: "api", attempt_count: 0, payload, assigned_agent_id: agent.id,
+      required_target_selector: deploymentDestination.destinationRef, requested_by_user_id: "requester",
+      approved_by_user_id: "approver", approved_at: new Date(),
+      approved_payload_hash: computeJobPayloadApprovalHash(payload),
+      approved_canonical_intent_hash: computeCanonicalIntentHash({
+        operation, assignedAgentId: agent.id, requiredTargetSelector: deploymentDestination.destinationRef, payload,
+      }),
+    };
+    const domain = "f".repeat(64);
+
+    for (const scenario of ["no-verifier", "conflict", "signing-failure", "success"]) {
+      let reserved;
+      let claimed = false;
+      const dbPool = createMockPool((sql, params) => {
+        if (sql.includes("SELECT last_sequence")) return { rows: [{ last_sequence: 0 }] };
+        if (sql.includes("SET last_seen_at = NOW()")) return { rows: [] };
+        if (sql.includes("SELECT declared_target_selectors")) {
+          return { rows: [{ declared_target_selectors: [deploymentDestination.destinationRef] }] };
+        }
+        if (sql.includes("FOR UPDATE SKIP LOCKED")) return { rows: [row] };
+        if (sql.includes("validation_fresh")) {
+          return { rows: [{
+            id: validationJobId, claim_id: validationClaimId, validation_fresh: true, payload: { deploymentDestination },
+            result_metadata: { deploymentDestinationValidation: { version: 1, agentId: agent.agentId, claimId: validationClaimId, receipt } },
+          }] };
+        }
+        if (sql.includes("pg_try_advisory_xact_lock")) return { rows: [{ locked: true }] };
+        if (sql.includes("INSERT INTO certops_deployment_destination_operations")) {
+          if (scenario === "conflict") return { rows: [] };
+          reserved = params;
+          return { rows: [{ operation_id: params[2] }] };
+        }
+        if (sql.includes("SET status = 'claimed'")) {
+          claimed = true;
+          assert.equal(params[3], reserved[4]);
+          assert.match(sql, /claim_id = \$4::uuid/);
+          return { rows: [{ ...row, status: "claimed", claim_id: params[3], attempt_count: 1,
+            lease_expires_at: new Date(Date.now() + 60_000), created_at: new Date(),
+          }] };
+        }
+        throw new Error(`unexpected query: ${sql}`);
+      });
+      const poll = () => claimJobs({
+        dbPool, agent, body: { supportedActions: [operation] }, env: { CERTOPS_AGENT_LOG_STORAGE_ENABLED: "false" },
+        deps: {
+          ...CLAIM_DEPS_BASE,
+          deploymentDestinationPolicy: {
+            authorize: () => true, resolveMutationDomain: () => domain,
+            verifyExecutionReceipt: scenario === "no-verifier" ? undefined : () => true,
+          },
+          signJobForDispatch({ job }) {
+            assert(claimed);
+            assert.deepEqual(job.deploymentDestinationOperation, {
+              version: 1, operationId: reserved[2], mutationDomainSha256: domain, ownerClaimId: job.claimId,
+            });
+            assert(hasMatchingDeploymentDestinationOperation(job));
+            if (scenario === "signing-failure") throw new Error("signing failed");
+            return job;
+          },
+        },
+      });
+      if (scenario === "signing-failure") {
+        await assert.rejects(poll(), /signing failed/);
+        assert.deepEqual(dbPool.state.transaction, ["BEGIN", "ROLLBACK"]);
+      } else {
+        const polled = await poll();
+        assert.equal(polled.jobs.length, scenario === "success" ? 1 : 0);
+        assert.equal(claimed, scenario === "success");
+        assert.deepEqual(dbPool.state.transaction, ["BEGIN", "COMMIT"]);
+      }
+    }
+  });
+
   it("derives the IIS reassociation guard from the registration rather than job payload", async () => {
     const target={type:"windows-iis",reference:"example.com",store:"My",binding:{site:"Default Web Site",port:443,address:"192.0.2.10"}};
     const row={id:42,workspace_id:WORKSPACE_A,operation:"renew",subject_type:"managed_certificate",subject_id:"cert-1",
@@ -2857,6 +2963,73 @@ describe("agentDispatch.renewJobLease", () => {
     );
   });
 
+  it("does not revive a destination lease that expires during policy revalidation", async () => {
+    const agent = agentFixture({ agentId: "agent-wire-42" });
+    const deploymentDestination = {
+      version: 1, zoneRef: "zone-1", destinationKind: "test-appliance", destinationRef: "portal-1",
+      materialRef: "material-local", materialRevision: "revision-1", fingerprintSha256: "a".repeat(64),
+    };
+    const row = {
+      id: "job-1", operation: "validate-deployment-destination", status: "running", mode: "real",
+      assigned_agent_id: agent.id, claimed_by_agent_id: agent.id, claim_id: "claim-1",
+      required_target_selector: deploymentDestination.destinationRef, lease_live: true,
+      payload: { deploymentDestination },
+    };
+    let revalidated = false;
+    const dbPool = createMockPool((sql) => {
+      if (sql.includes("FOR UPDATE")) return { rows: [row] };
+      assert.equal(revalidated, true);
+      assert.match(sql, /lease_expires_at = clock_timestamp\(\) \+ make_interval/);
+      assert.match(sql, /WHERE id = \$1 AND lease_expires_at > clock_timestamp\(\)/);
+      return { rows: [] };
+    });
+    await assert.rejects(renewJobLease({
+      dbPool, agent, jobId: row.id, claimId: row.claim_id,
+      deps: {
+        deploymentDestinationPolicy: { authorize() { revalidated = true; return true; } },
+        extendJobNonceExpiry: () => assert.fail("expired destination nonce must not be extended"),
+      },
+    }), { code: CERTOPS_AGENT_LEASE_INVALID });
+    assert.deepEqual(dbPool.state.transaction, ["BEGIN", "ROLLBACK"]);
+  });
+
+  it("requires independent current approval before extending a destination execution lease", async () => {
+    const agent = agentFixture({ id: "agent-row-1", agentId: "agent-wire-42" });
+    const row = {
+      id: "job-1", operation: "execute-deployment-destination", status: "running", mode: "real",
+      assigned_agent_id: agent.id, claimed_by_agent_id: agent.id, claim_id: "claim-1",
+      required_target_selector: "portal-1", lease_live: true, requested_by_user_id: "requester",
+      payload: { deploymentDestination: {
+        version: 1, zoneRef: "zone-1", destinationKind: "test-appliance", destinationRef: "portal-1",
+        materialRef: "material-local", materialRevision: "revision-2", fingerprintSha256: "a".repeat(64),
+      } },
+    };
+    const dbPool = createMockPool((sql) => {
+      if (sql.includes("FOR UPDATE")) return { rows: [row] };
+      throw new Error(`unexpected query: ${sql}`);
+    });
+    const renew = () => renewJobLease({
+      dbPool, agent, jobId: row.id, claimId: row.claim_id,
+      deps: { deploymentDestinationPolicy: { authorize(context) {
+        assert.equal(context.phase, "lease");
+        assert.equal(context.jobId, row.id);
+        assert.equal(context.requestedByUserId, row.requested_by_user_id);
+        assert.equal(context.approvedByUserId, row.approved_by_user_id ?? null);
+        return true;
+      }, verifyExecutionReceipt: () => true } },
+    });
+    const denied = { code: "CERTOPS_DESTINATION_VALIDATION_UNAVAILABLE" };
+    await assert.rejects(renew(), denied);
+    row.approved_at = new Date();
+    row.approved_by_user_id = row.requested_by_user_id;
+    await assert.rejects(renew(), denied);
+    row.approved_by_user_id = "independent-approver";
+    row.approved_payload_hash = "invalid";
+    row.approved_canonical_intent_hash = "invalid";
+    await assert.rejects(renew(), denied);
+    assert.equal(dbPool.state.queries.some(({ text }) => text.includes("UPDATE certificate_jobs")), false);
+  });
+
   it("rejects lease renew without claimId", async () => {
     await assert.rejects(
       renewJobLease({
@@ -3161,6 +3334,297 @@ describe("agentDispatch.ingestResult", () => {
       deps: { consumeNonce: async () => ({ consumed: true }) } }), /deployment receipt mismatch/);
     assert.equal(dbPool.state.queries.some(q => q.text.includes("UPDATE certificate_jobs")), false);
     assert.deepEqual(dbPool.state.transaction, ["BEGIN", "ROLLBACK"]);
+  });
+
+  it("persists a destination receipt from the exact authenticated claim, then checks terminal replay", async () => {
+    const { persistSignedDestinationDispatch } = require("../../apps/api/services/certops/deploymentDestinations");
+    const { hashDeploymentDestinationValidation } = require("../../packages/contracts/certops/deployment-destination.cjs");
+    const agent = agentFixture({ id: "agent-row-1", agentId: "agent-wire-42" });
+    const deploymentDestination = {
+      version: 1, zoneRef: "zone-1", destinationKind: "test-appliance", destinationRef: "portal-1",
+      materialRef: "certificate-local", materialRevision: "revision-2", fingerprintSha256: "a".repeat(64),
+    };
+    const validation = {
+      configurationSha256: "b".repeat(64), trustSha256: "c".repeat(64), observedStateSha256: "d".repeat(64),
+      planSha256: "e".repeat(64), affectedServiceRefs: ["admin-portal"], permittedEffects: ["replace-cert"],
+      mutationDomainSha256: "f".repeat(64),
+    };
+    const signed = {
+      jobId: "42", claimId: "claim-uuid-1", workspaceId: agent.workspaceId, agentId: agent.agentId,
+      action: "validate-deployment-destination", deploymentDestination,
+    };
+    const nonce = "current-claim-nonce-0001";
+    let dispatch;
+    await persistSignedDestinationDispatch({ signedJob: signed, nonce, client: { async query(sql, params) {
+      assert.match(sql, /claim_id = \$3/);
+      assert.equal(params[2], signed.claimId);
+      dispatch = JSON.parse(params[3]);
+      return { rows: [{ id: signed.jobId }] };
+    } } });
+    const makeReceipt = (evidence, identity = signed) => ({
+      version: 1, validation: evidence, bindingSha256: hashDeploymentDestinationValidation(identity, evidence),
+    });
+    const receipt = makeReceipt(validation);
+    let row = lockedJobRow({
+      operation: signed.action, source: "api", mode: "real", lease_live: true,
+      assigned_agent_id: agent.id, required_target_selector: deploymentDestination.destinationRef,
+      payload: { deploymentDestination }, result_metadata: { deploymentDestinationDispatch: dispatch },
+    });
+    let consumes = 0;
+    let policyChecks = 0;
+    let currentDomain = validation.mutationDomainSha256;
+    let expiresDuringCommit = false;
+    const dbPool = createMockPool((sql, params) => {
+      if (sql.includes("FOR UPDATE")) return { rows: [row] };
+      if (sql.includes("UPDATE certificate_jobs")) {
+        assert.match(sql, /WHERE id = \$1 AND lease_expires_at > clock_timestamp\(\)/);
+        if (expiresDuringCommit) return { rows: [] };
+        row = { ...row, status: params[1], completed_at: new Date(), result_metadata: JSON.parse(params[6]) };
+        return { rows: [row] };
+      }
+      throw new Error(`unexpected query: ${sql}`);
+    });
+    const report = (overrides = {}) => ingestResult({
+      dbPool, agent, body: resultBody({
+        nonce, status: "succeeded", errorMessage: null, deploymentDestinationValidation: receipt, ...overrides,
+      }),
+      deps: {
+        deploymentDestinationPolicy: { authorize({ phase, workspaceId, agentRowId, scope }) {
+          policyChecks += 1;
+          assert.equal(phase, "result");
+          assert.equal(workspaceId, agent.workspaceId);
+          assert.equal(agentRowId, agent.id);
+          assert.deepEqual(scope, deploymentDestination);
+          return true;
+        }, resolveMutationDomain: () => currentDomain },
+        consumeNonce() {
+          consumes += 1;
+          return row.status === "succeeded" ? { consumed: false, code: "CERTOPS_NONCE_REPLAYED" } : { consumed: true };
+        },
+      },
+    });
+    const invalid = { code: "CERTOPS_DESTINATION_VALIDATION_RECEIPT_INVALID" };
+    await assert.rejects(report({ nonce: "prior-claim-for-same-agent" }), invalid);
+    await assert.rejects(report({ deploymentDestinationValidation: makeReceipt(validation, { ...signed, agentId: agent.id }) }), invalid);
+    await assert.rejects(report({ deploymentDestinationValidation: null }), invalid);
+    await assert.rejects(report({ preflightResult: {} }), invalid);
+    row.lease_live = false;
+    await assert.rejects(report(), invalid);
+    assert.equal(consumes, 0);
+    assert.equal(policyChecks, 0);
+    row.lease_live = true;
+    currentDomain = "5".repeat(64);
+    await assert.rejects(report(), invalid);
+    assert.equal(consumes, 0);
+    currentDomain = validation.mutationDomainSha256;
+    expiresDuringCommit = true;
+    await assert.rejects(report(), { code: CERTOPS_AGENT_LEASE_INVALID });
+    assert.equal(dbPool.state.transaction.at(-1), "ROLLBACK");
+    assert.equal(row.result_metadata.deploymentDestinationValidation, undefined);
+    expiresDuringCommit = false;
+    assert.equal((await report()).status, "succeeded");
+    assert.deepEqual(row.result_metadata.deploymentDestinationValidation, {
+      version: 1, agentId: agent.agentId, claimId: signed.claimId, receipt,
+    });
+    assert.equal(row.result_metadata.deploymentDestinationDispatch.bindingSha256, dispatch.bindingSha256);
+    assert.equal(JSON.stringify(row.result_metadata).includes(nonce), false);
+    currentDomain = null;
+    assert.equal((await report()).duplicate, true);
+    await assert.rejects(report({ deploymentDestinationValidation: makeReceipt({ ...validation, planSha256: "f".repeat(64) }) }), invalid);
+    assert.equal(consumes, 3);
+    assert.equal(policyChecks, 3);
+  });
+
+  it("requires a composed verifier to commit a claim-bound destination write result", async () => {
+    const { EXECUTE, INVALID_RECEIPT, UNAVAILABLE, persistSignedDestinationDispatch } =
+      require("../../apps/api/services/certops/deploymentDestinations");
+    const {
+      bindDeploymentDestinationExecutionReceipt, createDeploymentDestinationExecutionIntent,
+      createDeploymentDestinationOperation, hashDeploymentDestinationValidation,
+    } = require("../../packages/contracts/certops/deployment-destination.cjs");
+    const { preflightDeploymentDestinationExecution, registerDeploymentDestinations } =
+      require("../../packages/agent/src/deployment-destinations");
+    const agent = agentFixture({
+      id: "agent-row-1", agentId: "agent-wire-42", workspaceId: "00000000-0000-4000-8000-000000000001",
+    });
+    const deploymentDestination = {
+      version: 1, zoneRef: "zone-1", destinationKind: "test-appliance", destinationRef: "portal-1",
+      materialRef: "certificate-local", materialRevision: "revision-2", fingerprintSha256: "a".repeat(64),
+    };
+    const domain = "f".repeat(64);
+    const validation = {
+      configurationSha256: "b".repeat(64), trustSha256: "c".repeat(64), observedStateSha256: "d".repeat(64),
+      planSha256: "e".repeat(64), affectedServiceRefs: ["admin-portal"], permittedEffects: ["replace-cert"],
+      mutationDomainSha256: domain,
+    };
+    const validationJobId = "prior-validation";
+    const validationClaimId = "prior-claim";
+    const receipt = {
+      version: 1, validation,
+      bindingSha256: hashDeploymentDestinationValidation({
+        jobId: validationJobId, claimId: validationClaimId, workspaceId: agent.workspaceId,
+        agentId: agent.agentId, deploymentDestination,
+      }, validation),
+    };
+    const issuedAt = new Date().toISOString();
+    const leaseExpiresAt = new Date(Date.now() + 60_000).toISOString();
+    const nonce = "execution-claim-nonce-0001";
+    const job = {
+      schemaVersion: 1, action: EXECUTE, jobId: "42", claimId: "claim-uuid-1", attemptId: "claim-uuid-1",
+      workspaceId: agent.workspaceId, agentId: agent.agentId, mode: "real",
+      issuedAt, requestedAt: issuedAt, leaseExpiresAt, expiresAt: leaseExpiresAt,
+      nonce, signingKeyId: "key-1", deploymentDestination,
+      deploymentDestinationExecution: { version: 1, validationJobId, validationClaimId, receipt },
+      deploymentDestinationApproval: { payloadSha256: "a".repeat(64), intentSha256: "b".repeat(64) },
+    };
+    const preflight = await preflightDeploymentDestinationExecution({
+      job, jobId: job.jobId, claimId: job.claimId, attemptId: job.attemptId,
+      registry: registerDeploymentDestinations([{
+        version: 1, destinationKind: deploymentDestination.destinationKind,
+        validate: () => assert.fail("execution must use its own preflight"),
+        authorizeExecution: () => true,
+        prepareExecution: () => ({
+          validation, execute: () => assert.fail("preflight must leave mutation disabled"),
+        }),
+      }]),
+      checkLease: () => Date.parse(leaseExpiresAt), dryRun: false,
+    });
+    assert.deepEqual(preflight, { status: "blocked", errorMessage: "destination_execution_protection_unavailable" });
+
+    const operation = createDeploymentDestinationOperation(job, domain);
+    const owner = [agent.workspaceId, domain, operation.operationId, job.jobId, job.claimId, agent.id];
+    const signedJob = { ...job, deploymentDestinationOperation: operation };
+    let dispatch;
+    await persistSignedDestinationDispatch({ signedJob, nonce, agentRowId: agent.id, client: { query(sql, params) {
+      if (sql.includes("FROM certops_deployment_destination_operations")) {
+        assert.deepEqual(params, owner);
+        return { rows: [{ operation_id: operation.operationId }] };
+      }
+      dispatch = JSON.parse(params[3]);
+      return { rows: [{ id: job.jobId }] };
+    } } });
+    assert.deepEqual(dispatch.operation, operation);
+    const liveClaim = lockedJobRow({
+      operation: EXECUTE, mode: "real", status: "running", lease_live: true, assigned_agent_id: agent.id,
+      payload: { deploymentDestination, deploymentDestinationExecution: job.deploymentDestinationExecution },
+      result_metadata: { deploymentDestinationDispatch: dispatch },
+      approved_payload_hash: job.deploymentDestinationApproval.payloadSha256,
+      approved_canonical_intent_hash: job.deploymentDestinationApproval.intentSha256,
+    });
+    let row = liveClaim;
+    let consumes = 0;
+    let writes = 0;
+    let holdExists = true;
+    const dbPool = createMockPool((sql, params) => {
+      if (sql.includes("FOR UPDATE")) return { rows: [row] };
+      if (sql.includes("FROM certops_deployment_destination_operations")) {
+        assert.match(sql, /FOR SHARE/);
+        assert.deepEqual(params.map(String), owner);
+        return { rows: holdExists ? [{ operation_id: operation.operationId }] : [] };
+      }
+      if (sql.includes("UPDATE certificate_jobs")) {
+        writes += 1;
+        row = { ...row, status: params[1], completed_at: new Date(), result_metadata: JSON.parse(params[6]) };
+        return { rows: [row] };
+      }
+      throw new Error(`unexpected query: ${sql}`);
+    });
+    const report = (result, verifyExecutionReceipt) => ingestResult({
+      dbPool, agent, body: resultBody({ nonce, errorMessage: null, ...result }),
+      deps: {
+        deploymentDestinationPolicy: { authorize: () => true, verifyExecutionReceipt },
+        consumeNonce() {
+          consumes += 1;
+          return row.completed_at ? { consumed: false, code: "CERTOPS_NONCE_REPLAYED" } : { consumed: true };
+        },
+      },
+    });
+
+    for (const status of ["succeeded", "dry_run_complete", "orphaned_unknown_effect", "awaiting_issuer"]) {
+      row = liveClaim;
+      await assert.rejects(report({ status }), { code: INVALID_RECEIPT });
+      row = { ...liveClaim, status, completed_at: new Date(), lease_live: false };
+      await assert.rejects(report({ status }), { code: INVALID_RECEIPT });
+    }
+    const confirmed = {
+      state: "confirmed", verifiedFingerprintSha256: deploymentDestination.fingerprintSha256,
+      verifiedServiceRefs: validation.affectedServiceRefs, verificationSha256: "1".repeat(64),
+    };
+    for (const [status, outcome] of [["succeeded", confirmed], ["orphaned_unknown_effect", { state: "unknown" }]]) {
+      const executionReceipt = { version: 1, intendedEffectSha256: "2".repeat(64), outcome, bindingSha256: "3".repeat(64) };
+      for (const candidate of [liveClaim, { ...liveClaim, status, completed_at: new Date(), lease_live: false },
+        { ...liveClaim, operation: "renew" }]) {
+        row = candidate;
+        await assert.rejects(report({ status, deploymentDestinationExecutionReceipt: executionReceipt }), { code: UNAVAILABLE });
+      }
+    }
+    row = { ...liveClaim, lease_live: false };
+    await assert.rejects(report(preflight), { code: INVALID_RECEIPT });
+    row = liveClaim;
+    holdExists = false;
+    await assert.rejects(report(preflight), { code: UNAVAILABLE });
+    holdExists = true;
+    assert.equal(consumes, 0);
+    assert.equal(writes, 0);
+
+    for (const outcome of [preflight, { status: "failed" }, { status: "rejected" }]) {
+      row = liveClaim;
+      assert.equal((await report(outcome)).status, outcome.status);
+      assert.deepEqual(row.result_metadata.deploymentDestinationDispatch.operation, operation);
+      assert.equal((await report(outcome)).duplicate, true);
+      await assert.rejects(report({ status: "succeeded" }), { code: INVALID_RECEIPT });
+      holdExists = false;
+      await assert.rejects(report(outcome), { code: UNAVAILABLE });
+      holdExists = true;
+    }
+    assert.equal(consumes, 6);
+    assert.equal(writes, 3);
+    assert.equal(dbPool.state.jobLogs.length, 3);
+
+    row = liveClaim;
+    const intent = createDeploymentDestinationExecutionIntent(signedJob);
+    const executionReceipt = bindDeploymentDestinationExecutionReceipt(signedJob, intent, confirmed);
+    assert.ok(executionReceipt);
+    const result = { status: "succeeded", deploymentDestinationExecutionReceipt: executionReceipt };
+    await assert.rejects(report(result, () => false), { code: INVALID_RECEIPT });
+    assert.equal(consumes, 6);
+    let verified = 0;
+    function verifyExecutionReceipt(context) {
+      verified += 1;
+      assert.deepEqual(context.intent, intent);
+      assert.deepEqual(context.scope, deploymentDestination);
+      assert.deepEqual(context.receipt, executionReceipt);
+      return true;
+    }
+    assert.equal((await report(result, verifyExecutionReceipt)).status, "succeeded");
+    const { confirmedEvidenceSha256, ...confirmedExecution } = row.result_metadata.deploymentDestinationExecution;
+    assert.match(confirmedEvidenceSha256, /^[a-f0-9]{64}$/);
+    assert.deepEqual(confirmedExecution, {
+      version: 1, agentId: agent.agentId, claimId: job.claimId, receipt: executionReceipt,
+    });
+    assert.equal((await report(result, verifyExecutionReceipt)).duplicate, true);
+    assert.equal(verified, 1);
+    assert.equal(consumes, 8);
+    assert.equal(writes, 4);
+    holdExists = false;
+    await assert.rejects(report(result, verifyExecutionReceipt), { code: UNAVAILABLE });
+    assert.equal(dbPool.state.queries.filter(({ text }) => /^(?:INSERT INTO|UPDATE|DELETE FROM) certops_deployment_destination_operations/.test(text.trim())).length, 0);
+  });
+
+  it("refuses deployment destination receipts on live and terminal claims before nonce replay", async () => {
+    for (const status of ["running", "succeeded"]) {
+      const dbPool = createMockPool((sql) => {
+        if (sql.includes("FOR UPDATE")) return { rows: [lockedJobRow({ status })] };
+        throw new Error(`unexpected query: ${sql}`);
+      });
+      await assert.rejects(ingestResult({
+        dbPool,
+        agent: agentFixture(),
+        body: resultBody({ status: "succeeded", deploymentDestinationValidation: {} }),
+        deps: { consumeNonce: async () => assert.fail("unsupported receipt reached nonce processing") },
+      }), { code: "CERTOPS_DESTINATION_VALIDATION_UNAVAILABLE" });
+      assert.deepEqual(dbPool.state.transaction, ["BEGIN", "ROLLBACK"]);
+    }
   });
 
   it("rejects a sequence regression after nonce consumption and rolls the whole transaction back", async () => {

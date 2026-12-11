@@ -239,11 +239,31 @@ function buildJobPolicyDescriptor(job) {
  * @param {object} job signature-verified claimed job payload
  * @returns {object} policy jobDescriptor
  */
-const { publicationSession, executePinnedDeployment, reconcilePinnedDeployment, resolveBindingPolicy, withMaterialLock } = require("./material-store/lifecycle");
-const { readProtectedFile, resolveStore } = require("./material-store");
+const { withPublicationSession, executePinnedDeployment, reconcilePinnedDeployment, resolveBindingPolicy } = require("./material-store/lifecycle");
+const { readProtectedFile, resolveStore, UUID: MATERIAL_UUID } = require("./material-store");
+const {
+  VALIDATE_DEPLOYMENT_DESTINATION,
+  EXECUTE_DEPLOYMENT_DESTINATION,
+  OBSERVE_DEPLOYMENT_DESTINATION,
+  isDeploymentDestinationAction,
+} = require("../vendor/contracts/deployment-destination.cjs");
+const {
+  isDeploymentDestinationValidationJob,
+  isDeploymentDestinationExecutionJob,
+  isDeploymentDestinationObservationJob,
+  observeDeploymentDestination,
+  preflightDeploymentDestinationExecution,
+  registerDeploymentDestinations,
+  validateDeploymentDestination,
+} = require("./deployment-destinations");
 
 function buildSignedJobPolicyDescriptor(job) {
   const descriptor = {};
+  if (isDeploymentDestinationAction(job?.action)) {
+    descriptor.targetSelector = job.action === OBSERVE_DEPLOYMENT_DESTINATION
+      ? job.deploymentDestinationObservation?.destinationRef
+      : job.deploymentDestination?.destinationRef;
+  }
   if (job?.target?.reference !== undefined) {
     descriptor.targetSelector = job.target.reference;
   }
@@ -428,6 +448,16 @@ const EXECUTABLE_JOB_ACTIONS = Object.freeze([
 const AGENT_TRUST_STORE_PREREQUISITES = resolveTrustStorePrerequisites();
 
 const ADCS_ENROLL_CAPABILITY = "adcs-enroll-v1";
+const WINDOWS_OPENBAO_PUBLICATION_CAPABILITY = "windows-openbao-publication-v1";
+const WINDOWS_OPENBAO_PUBLICATION_CAPABILITIES = [
+  "material-store-openbao-kv2-v1",
+  "certificate-publication-v1",
+  WINDOWS_OPENBAO_PUBLICATION_CAPABILITY,
+];
+const WINDOWS_OPENBAO_PUBLICATION_QUALIFIED = isWindows() &&
+  filterQualifiedCapabilities(WINDOWS_OPENBAO_PUBLICATION_CAPABILITIES).length === WINDOWS_OPENBAO_PUBLICATION_CAPABILITIES.length;
+const WINDOWS_MATERIAL_IIS_QUALIFIED = isWindows() &&
+  filterQualifiedCapabilities(["windows-material-iis-v1"]).length === 1;
 
 const AGENT_CANDIDATE_CAPABILITIES = Object.freeze(
   isWindows()
@@ -461,11 +491,14 @@ const AGENT_CANDIDATE_CAPABILITIES = Object.freeze(
  */
 const AGENT_DECLARED_CAPABILITIES = filterRuntimeQualifiedCapabilities(
   [...AGENT_CANDIDATE_CAPABILITIES, ...(process.platform === "linux" ||
-    process.platform === "win32" && filterQualifiedCapabilities(["windows-material-iis-v1"]).length === 1 ? [
+    WINDOWS_MATERIAL_IIS_QUALIFIED ? [
     "material-store-vault-kv2-v1", "material-store-openbao-kv2-v1", "material-store-azure-key-vault-v1",
     ...(process.platform === "linux" ? ["certificate-publication-v1", "deploy-from-store-v1"] : ["deploy-from-store-v1", "windows-material-iis-v1"]),
     "maintenance-calendar-v1",
     ...(process.platform === "linux" ? ["material-consumer-staging-v1", "material-cleanup-vault-kv2-v1", "material-cleanup-openbao-kv2-v1"] : []),
+  ] : []), ...(WINDOWS_OPENBAO_PUBLICATION_QUALIFIED ? [
+    ...WINDOWS_OPENBAO_PUBLICATION_CAPABILITIES.filter((capability) =>
+      !WINDOWS_MATERIAL_IIS_QUALIFIED || capability !== "material-store-openbao-kv2-v1"),
   ] : [])],
 );
 
@@ -517,9 +550,20 @@ const OBSERVE_ONLY_CLAIM_ACTIONS = Object.freeze([]);
  */
 function resolveClaimSupportedActions(executionContext) {
   if (executionContext !== null && executionContext !== undefined && executionContext.enabled === true) {
-    return AGENT_DECLARED_CAPABILITIES.includes("adcs-store-proof-only-v1")
+    const actions = AGENT_DECLARED_CAPABILITIES.includes("adcs-store-proof-only-v1")
       ? Object.freeze([...EXECUTABLE_JOB_ACTIONS, "adcs-installation-proof"])
       : EXECUTABLE_JOB_ACTIONS;
+    const { deploymentDestinationRegistry: destinations } = executionContext;
+    const canExecuteDestination = destinations?.hasWriters &&
+      executionContext.execution?.dryRun === false &&
+      destinations.hasProtectedState(executionContext.deploymentDestinationStateDir);
+    if (!destinations?.hasValidators && !destinations?.hasObservers && !canExecuteDestination) return actions;
+    return Object.freeze([
+      ...actions,
+      ...(destinations.hasValidators ? [VALIDATE_DEPLOYMENT_DESTINATION] : []),
+      ...(canExecuteDestination ? [EXECUTE_DEPLOYMENT_DESTINATION] : []),
+      ...(destinations.hasObservers ? [OBSERVE_DEPLOYMENT_DESTINATION] : []),
+    ]);
   }
   return OBSERVE_ONLY_CLAIM_ACTIONS;
 }
@@ -1627,6 +1671,10 @@ async function reportStepEvidence(client, jobId, items, claimId = null) {
 }
 
 function completedJobLeaseLossOutcome(job, outcome, heartbeatAbort) {
+  if (outcome?.status === "succeeded" && job?.action === EXECUTE_DEPLOYMENT_DESTINATION &&
+      outcome.deploymentDestinationExecutionReceipt?.outcome?.state === "confirmed") {
+    return { status: "orphaned_unknown_effect", errorMessage: "destination_execution_unknown_effect" };
+  }
   if (outcome?.status === "succeeded" && job?.target?.type === "windows-cert-store" &&
       ["renew", "continue-enrollment"].includes(job?.action)) {
     return { status: "orphaned_unknown_effect", keyRotated: null,
@@ -1695,6 +1743,7 @@ async function handleClaimedJob({
   client,
   executionContext = null,
   boundAgentId,
+  shutdownSignal,
   requireSignedAgentId = DEFAULT_REQUIRE_SIGNED_AGENT_ID,
   log = null,
 }) {
@@ -1708,6 +1757,7 @@ async function handleClaimedJob({
     executionContext,
     executionEnabled,
     boundAgentId,
+    shutdownSignal,
     requireSignedAgentId,
     log,
   });
@@ -1923,6 +1973,7 @@ async function handleSignedJob({
   executionContext,
   executionEnabled,
   boundAgentId,
+  shutdownSignal,
   requireSignedAgentId = DEFAULT_REQUIRE_SIGNED_AGENT_ID,
   log,
 }) {
@@ -2079,6 +2130,26 @@ async function handleSignedJob({
     return reportJobRejection({ ...rejectionArgs, verdict: windowVerdict });
   }
 
+  const invalidDestinationValidation =
+    job.action === VALIDATE_DEPLOYMENT_DESTINATION && !isDeploymentDestinationValidationJob(job);
+  const invalidDestinationExecution =
+    job.action === EXECUTE_DEPLOYMENT_DESTINATION && !isDeploymentDestinationExecutionJob(job);
+  const invalidDestinationObservation =
+    job.action === OBSERVE_DEPLOYMENT_DESTINATION && !isDeploymentDestinationObservationJob(job);
+  if (invalidDestinationValidation || invalidDestinationExecution || invalidDestinationObservation) {
+    const errorMessage = invalidDestinationObservation ? "destination_observation_scope_invalid"
+      : invalidDestinationExecution ? "destination_execution_scope_invalid" : "destination_validation_scope_invalid";
+    return persistAndTransmitOutcome({
+      outboxDir: resolvedOutboxDir,
+      client,
+      result: {
+        jobId, attemptId, claimId, nonce, status: "blocked",
+        errorMessage,
+      },
+      log,
+    });
+  }
+
   // 5. Agent-local policy (default deny; ADR-0002 local policy wins).
   const policyVerdict = policyEngine.evaluateJob(buildSignedJobPolicyDescriptor(job));
   if (!policyVerdict.allowed) {
@@ -2195,6 +2266,9 @@ async function handleSignedJob({
       retryableInterrupt: true,
       errorMessage: "Required observation lost; reconcile the durable enrollment before retrying",
     });
+    const executionSignals = [leaseHeartbeat.signal];
+    if (executionContext.observedAdmission) executionSignals.push(executionContext.observedAdmission);
+    if (isDeploymentDestinationAction(job.action) && shutdownSignal) executionSignals.push(shutdownSignal);
     let outcome;
     try {
       outcome = await withJobConsole(jobLogSession, () => executeJob({
@@ -2207,9 +2281,7 @@ async function handleSignedJob({
         leaseClient: client,
         leaseState,
         executionContext: materialRecoveryOnly ? { ...executionContext, materialRecoveryOnly: true } : executionContext,
-        signal: executionContext.observedAdmission
-          ? AbortSignal.any([leaseHeartbeat.signal, executionContext.observedAdmission])
-          : leaseHeartbeat.signal,
+        signal: executionSignals.length === 1 ? leaseHeartbeat.signal : AbortSignal.any(executionSignals),
         log,
         jobLog: jobLogSession?.logger,
       }));
@@ -2291,6 +2363,15 @@ async function handleSignedJob({
         ...(outcome.deploymentReceipt ? { deploymentReceipt: outcome.deploymentReceipt } : {}),
         ...(outcome.cleanupReceipt?{cleanupReceipt:outcome.cleanupReceipt}:{}),
         ...(outcome.reconciliationReceipt?{reconciliationReceipt:outcome.reconciliationReceipt}:{}),
+        ...(outcome.deploymentDestinationValidation
+          ? { deploymentDestinationValidation: outcome.deploymentDestinationValidation }
+          : {}),
+        ...(outcome.deploymentDestinationObservationReceipt
+          ? { deploymentDestinationObservationReceipt: outcome.deploymentDestinationObservationReceipt }
+          : {}),
+        ...(outcome.deploymentDestinationExecutionReceipt
+          ? { deploymentDestinationExecutionReceipt: outcome.deploymentDestinationExecutionReceipt }
+          : {}),
         // ADR-0014: awaiting_issuer (and other AD CS outcomes) carry enrollment
         // state; required by agent-protocol when status is awaiting_issuer.
         ...(outcome.enrollmentResult
@@ -2305,7 +2386,9 @@ async function handleSignedJob({
       log,
     });
 
-    if (stateDir && outcome && typeof outcome.status === "string" &&
+    const destinationRecoveryPending = job.action === EXECUTE_DEPLOYMENT_DESTINATION &&
+      outcome?.status !== "succeeded";
+    if (stateDir && outcome && typeof outcome.status === "string" && !destinationRecoveryPending &&
         !outcome.preserveObservedJournal && !executionContext.observedAdmission?.aborted) {
       try {
         clearJournalOnTerminal({
@@ -2449,7 +2532,7 @@ async function handleObserveOnlyJob({
  */
 function stepForAction(action) {
   if (action === "renew") return "acme";
-  if (action === "deploy") return "deploy";
+  if (action === "deploy" || action === EXECUTE_DEPLOYMENT_DESTINATION) return "deploy";
   if (action === "reload") return "reload";
   if (action === "distribute-trust" || action === "revoke-trust") return "trust";
   return "other";
@@ -2534,6 +2617,26 @@ async function executeJob({
       return { status: "dry_run_complete", keyRotated: null };
     }
     return { status: "succeeded", keyRotated: null };
+  }
+
+  if (isDeploymentDestinationAction(action)) {
+    const destinationJob = {
+      job, jobId, claimId, attemptId, signal,
+      registry: executionContext.deploymentDestinationRegistry,
+      stateDir: executionContext.deploymentDestinationStateDir,
+      clockOffsetMs: executionContext.clockEstimator?.getOffsetMs(),
+      checkLease: async () => {
+        const gate = await renewJobLeaseOrAbort({ ...leaseOpts, required: true });
+        if (!gate.ok) throw new Error("destination_job_lease_unavailable");
+        return Date.parse(gate.response?.leaseExpiresAt);
+      },
+    };
+    if (action === VALIDATE_DEPLOYMENT_DESTINATION) return validateDeploymentDestination(destinationJob);
+    if (action === OBSERVE_DEPLOYMENT_DESTINATION) return observeDeploymentDestination(destinationJob);
+    return preflightDeploymentDestinationExecution({
+      ...destinationJob, dryRun: execution.dryRun,
+      markMutation: journalCtx ? markMutation : undefined,
+    });
   }
 
   if (action === "adcs-preflight") {
@@ -2628,11 +2731,14 @@ async function executeJob({
     // not qualified material distribution.
     const requiredMaterialCapabilities = [];
     const { providerOf, providerCapability } = require("../vendor/contracts/material-provider.cjs");
-    const materialProviderCapability = providerCapability(providerOf(job.publication || job.materialDeployment || job.materialCleanup));
+    const materialProvider = providerOf(job.publication || job.materialDeployment || job.materialCleanup);
+    const materialProviderCapability = providerCapability(materialProvider);
+    const windowsPublication = isWindows() && Boolean(job.publication);
     if (job.publication) {
       requiredMaterialCapabilities.push(
         materialProviderCapability,
         "certificate-publication-v1",
+        ...(windowsPublication ? [WINDOWS_OPENBAO_PUBLICATION_CAPABILITY] : []),
       );
     }
     if (action === "deploy-from-store") {
@@ -2656,7 +2762,15 @@ async function executeJob({
       };
     }
     if (jobMode !== "dry_run" && (typeof claimId !== "string" || claimId.length === 0)) return {status:"blocked",errorMessage:"material_claim_required"};
-    if (process.platform !== "linux" && !(process.platform === "win32" && action === "deploy-from-store")) return { status: "blocked", errorMessage: "material_platform_unqualified" };
+    if (process.platform !== "linux" && !windowsPublication && !(isWindows() && action === "deploy-from-store")) return { status: "blocked", errorMessage: "material_platform_unqualified" };
+    // Windows publication uses exportable PEM from the ACME domain lane.
+    // Require a controller certificate UUID before building an NTFS key path.
+    if (windowsPublication && (materialProvider !== "openbao-kv2" || action !== "renew" ||
+        job.target?.type !== "domain" || job.keyMode !== "vault-managed" ||
+        resolveJobIssuerKind(job).kind !== "acme" || job.acmeKind !== "acme.sh" ||
+        typeof job.certificateId !== "string" || !MATERIAL_UUID.test(job.certificateId))) {
+      return { status: "blocked", errorMessage: "material_windows_policy_denied" };
+    }
     if (jobMode !== "dry_run" && execution.dryRun === true) return { status: "blocked", errorMessage: "material_local_dry_run_required" };
     const stateDir = resolveAgentStateDir(executionContext);
     const checkLease = async () => {
@@ -2687,15 +2801,14 @@ async function executeJob({
         },
       });
       if (action !== "renew") return { status: "blocked", errorMessage: "material_publication_action_invalid" };
-      const session = publicationSession({ job, stores: executionContext.materialStores, stateDir, keysDir: execution.keysDir });
-      return await withMaterialLock(path.join(stateDir, "material-locks"), `issuer:${job.workspaceId}:${job.publication.groupId}`, async () => {
+      return await withPublicationSession({ job, stores: executionContext.materialStores, stateDir, keysDir: execution.keysDir }, async (session) => {
         const recovered = await session.recover(checkLease);
         if (recovered) return recovered;
         if (executionContext.materialRecoveryOnly) { const error = new Error("material_issuance_uncertain"); error.code = "material_issuance_uncertain"; throw error; }
         await checkLease();
         session.start();
         return executeRenewJob({ job, jobId, policyEngine, client: claimBoundClient,
-          executionContext, log, leaseOpts, onBeforeMutation: markMutation, publication: session });
+          executionContext, log, leaseOpts, signal, onBeforeMutation: markMutation, publication: session });
       });
     } catch (error) {
       // These failures are raised by local configuration admission, before
@@ -3346,6 +3459,7 @@ async function executeRenewJob({
   let keyExisted = fs.existsSync(keyPath) && !custodyChoice.quarantined;
   let keyRotated = forceRotation || !keyExisted;
   let stagedKeyPath = keyPath;
+  let generatedRotationPath = null;
   if (custodyChoice.quarantined && custodyChoice.path) {
     stagedKeyPath = custodyChoice.path;
     keyRotated = true;
@@ -3359,6 +3473,7 @@ async function executeRenewJob({
     }
     const generated = generateKeyPairToFile(generateOpts);
     stagedKeyPath = generated.stagedKeyPath;
+    if (stagedKeyPath !== keyPath) generatedRotationPath = stagedKeyPath;
   }
 
   // Step 2: CSR, always signed with the key that will be deployed (staged on
@@ -3390,7 +3505,8 @@ async function executeRenewJob({
     }
     // Steps 4-6 are shared with the deploy action (possibly multi-target).
     certificatePem = issuance.certificatePem;
-    if (publication) publication.stage(certificatePem, readProtectedFile(stagedKeyPath), computeCertificateFingerprint(certificatePem), keyRotated);
+    if (publication) publication.stage(certificatePem, readProtectedFile(stagedKeyPath),
+      computeCertificateFingerprint(certificatePem), keyRotated, generatedRotationPath);
   } catch (err) {
     // Every *returned* failure above discards the staged key explicitly, but a
     // thrown one would skip it. An exception here (issuer crash, unreadable
@@ -3409,7 +3525,7 @@ async function executeRenewJob({
       if (gate?.ok === false) { const error = new Error("material_lease_unavailable"); error.code = "material_lease_unavailable"; throw error; }
     };
     const published = await publication.recover(checkLease);
-    if (stagedKeyPath !== keyPath) fs.rmSync(stagedKeyPath,{force:true});
+    if (custodyChoice.quarantined && stagedKeyPath !== keyPath) fs.rmSync(stagedKeyPath, { force: true });
     return published;
   }
 
@@ -7358,7 +7474,10 @@ function createCandidateAgentId(hostname = os.hostname(), pid = process.pid) {
  *   windowsKeySurvivorHelperPath: string|undefined,
  * }|null}
  */
-function buildExecutionContext({ config, acmeExecFileImpl, windowsExecFileImpl, windowsConnectImpl, windowsKeySurvivorHelperPath } = {}) {
+function buildExecutionContext({
+  config, acmeExecFileImpl, windowsExecFileImpl, windowsConnectImpl, windowsKeySurvivorHelperPath,
+  deploymentDestinations = [], deploymentDestinationStateDir, deploymentDestinationWindowsLedger,
+} = {}) {
   if (!config?.execution || config.execution.enabled !== true) {
     return null;
   }
@@ -7400,6 +7519,10 @@ function buildExecutionContext({ config, acmeExecFileImpl, windowsExecFileImpl, 
     acmeAccounts: config.acmeAccounts || null,
     materialStores: config.materialStores || null,
     materialBindings: config.materialBindings || null,
+    deploymentDestinationRegistry: registerDeploymentDestinations(deploymentDestinations, {
+      windowsLedger: deploymentDestinationWindowsLedger,
+    }),
+    deploymentDestinationStateDir,
     acmeExecFileImpl,
     windowsExecFileImpl,
     windowsConnectImpl,
@@ -7419,18 +7542,28 @@ function buildExecutionContext({ config, acmeExecFileImpl, windowsExecFileImpl, 
  *
  * @param {string[]} _argv CLI arguments (none supported yet; configuration
  *   is via config.json and TOKENTIMER_AGENT_* env vars)
- * @param {{ signal?: AbortSignal }} [options] optional external abort
- *   signal, used by tests to stop the loops deterministically
+ * @param {object} [options] trusted runtime composition
+ * @param {AbortSignal} [options.signal] aborts the polling loops
+ * @param {Function} [options.authorizeDestinationValidationReceipt] rechecks
+ *   customer-local authority before sending or retrying a validation receipt
  * @returns {Promise<void>}
  */
-async function runAgent(_argv, { signal: externalSignal } = {}) {
+async function runAgent(_argv, {
+  signal: externalSignal, deploymentDestinations, deploymentDestinationWindowsLedger,
+  authorizeDestinationValidationReceipt,
+} = {}) {
+  if (authorizeDestinationValidationReceipt !== undefined && typeof authorizeDestinationValidationReceipt !== "function") {
+    throw new TypeError("Invalid destination validation receipt authority");
+  }
   const admissionBinding = takeAdmissionBinding();
   const configDir = resolveConfigDir();
   const config = loadAgentConfig({ configDir });
 
   // Execution context (null in bootstrap/observe-only mode). Built before
   // any network call so a corrupted replay store fails startup immediately.
-  const executionContext = buildExecutionContext({ config });
+  const executionContext = buildExecutionContext({
+    config, deploymentDestinations, deploymentDestinationStateDir: configDir, deploymentDestinationWindowsLedger,
+  });
   const canRunWindowsMaintenance =
     process.platform === "win32" && executionContext?.execution.dryRun === false;
 
@@ -7538,6 +7671,7 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
       allowInsecureLocalHttp: config.allowInsecureLocalHttp,
       onServerDate,
       sequenceAllocator,
+      authorizeDestinationValidationReceipt,
       ...(admit ? { beforeClaim: () => admit("claim", controller.signal) } : {}),
     });
 
@@ -7735,6 +7869,7 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
               client,
               executionContext,
               boundAgentId: registeredAgentId,
+              shutdownSignal: controller.signal,
               requireSignedAgentId: config.requireSignedAgentId,
               log: (msg, details) => defaultAgentLogger.error(msg, details),
             });

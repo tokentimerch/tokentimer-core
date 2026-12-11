@@ -88,6 +88,20 @@ func parseHostLaunch(args, env []string) ([]string, []string, error) {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == applianceLedgerCommand {
+		if runInstalledApplianceLedger(os.Stdin, os.Stdout) != nil {
+			fmt.Fprintln(os.Stderr, applianceLedgerUnavailable)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == applianceLedgerInitializeCommand {
+		if initializeInstalledApplianceLedger() != nil {
+			fmt.Fprintln(os.Stderr, applianceLedgerUnavailable)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--check-native-amd64" {
 		if len(os.Args) != 2 || !probeNativeWindowsAMD64() {
 			os.Exit(1)
