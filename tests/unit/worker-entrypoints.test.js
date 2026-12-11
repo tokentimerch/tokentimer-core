@@ -80,7 +80,7 @@ describe("worker entrypoints", () => {
     const expectedCrons = {
       WORKER_DISCOVERY_CRON: "*/5 * * * *",
       WORKER_DELIVERY_CRON: "1/5 * * * *",
-      WORKER_WEEKLY_DIGEST_CRON: "0 * * * 1",
+      WORKER_WEEKLY_DIGEST_CRON: "0 * * * *",
       WORKER_AUTO_SYNC_CRON: "*/1 * * * *",
       WORKER_ENDPOINT_CHECK_CRON: "*/1 * * * *",
       WORKER_CERTOPS_CRON: "*/1 * * * *",

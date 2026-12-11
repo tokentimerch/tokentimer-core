@@ -57,7 +57,7 @@ describe("worker runner helpers", () => {
       delivery: "1/5 * * * *",
       "auto-sync": "*/1 * * * *",
       "endpoint-check": "*/1 * * * *",
-      "weekly-digest": "0 * * * 1",
+      "weekly-digest": "0 * * * *",
       certops: "*/1 * * * *",
     });
 

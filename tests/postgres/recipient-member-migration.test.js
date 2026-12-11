@@ -56,8 +56,9 @@ test("normal runner appends member verification to the released ledger and resta
     assert.equal(after.find(({ version }) => version === 126).name, "certops_adcs_receipt_deadline");
     assert.equal(after.find(row => row.version === 127).name, "auto_sync_creation_expiration");
     assert.equal(after.find(row => row.version === 128).name, "shared_sso_schema");
-    assert.equal(after.at(-1).version, 129);
-    assert.equal(after.at(-1).name, "certops_acme_store_cancelled");
+    assert.equal(after.find(row => row.version === 129).name, "certops_acme_store_cancelled");
+    assert.equal(after.at(-1).version, 136);
+    assert.equal(after.at(-1).name, "workspace_weekly_digest_day");
     assert.ok((await target.query("SELECT 1 FROM information_schema.columns WHERE table_name='users' AND column_name='recipient_verified_email'")).rowCount);
     assert.ok((await target.query("SELECT 1 FROM pg_trigger WHERE tgname='recipient_member_verification_preserve_revocation'")).rowCount);
     migrate();

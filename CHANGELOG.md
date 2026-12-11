@@ -9,9 +9,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Fixed
+### Added
 
-- Weekly digests honor custom schedules, including non-Monday runs. The default checks delivery windows hourly on Mondays, with weekly recipient deduplication.
+- Workspaces can choose the weekly digest delivery day in **Alert Preferences**. Monday remains the default. Workers check hourly by default. [Worker schedules](apps/worker/queue-architecture.md#default-schedules)
 
 ## [0.21.0] - 2026-12-09
 

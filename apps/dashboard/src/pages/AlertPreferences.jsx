@@ -13,6 +13,7 @@ import {
   FormControl,
   FormLabel,
   FormErrorMessage,
+  FormHelperText,
   Input,
   Button,
   Alert,
@@ -1006,6 +1007,7 @@ export default function AlertPreferences({
   const [dwStart, setDwStart] = useState('');
   const [dwEnd, setDwEnd] = useState('');
   const [dwTz, setDwTz] = useState('');
+  const [weeklyDigestDay, setWeeklyDigestDay] = useState(null);
   // Core (OSS): no group or member caps
   const groupCap = Infinity;
   const memberCap = Infinity;
@@ -1398,6 +1400,7 @@ export default function AlertPreferences({
         setDwStart('00:00');
         setDwEnd('23:59');
         setDwTz('UTC');
+        setWeeklyDigestDay(1);
         setContacts(TOUR_MOCK_WORKSPACE_CONTACTS);
         setRecipientVerificationMode(null);
         setEmailEnabled(true);
@@ -1416,6 +1419,7 @@ export default function AlertPreferences({
       try {
         setLoading(true);
         setGroupLoadError(false);
+        setWeeklyDigestDay(null);
         if (!workspaceId) {
           // No workspace selected yet; wait for shell workspace selector
           return;
@@ -1432,6 +1436,10 @@ export default function AlertPreferences({
         setDwStart(data.delivery_window_start || '00:00');
         setDwEnd(data.delivery_window_end || '23:59');
         setDwTz(data.delivery_window_tz || 'UTC');
+        const digestDay = data.weekly_digest_day;
+        if (Number.isInteger(digestDay) && digestDay >= 1 && digestDay <= 7) {
+          setWeeklyDigestDay(digestDay);
+        }
         // Load workspace contacts
         try {
           const contactsRes = await apiClient.get(
@@ -3332,6 +3340,27 @@ export default function AlertPreferences({
                     </Select>
                   </FormControl>
                 </Stack>
+                {weeklyDigestDay !== null && (
+                  <FormControl isDisabled={isViewer} mt={4}>
+                    <FormLabel>Weekly digest day</FormLabel>
+                    <Select
+                      value={weeklyDigestDay}
+                      onChange={e => setWeeklyDigestDay(Number(e.target.value))}
+                    >
+                      <option value={1}>Monday</option>
+                      <option value={2}>Tuesday</option>
+                      <option value={3}>Wednesday</option>
+                      <option value={4}>Thursday</option>
+                      <option value={5}>Friday</option>
+                      <option value={6}>Saturday</option>
+                      <option value={7}>Sunday</option>
+                    </Select>
+                    <FormHelperText>
+                      The digest day uses the scheduler timezone. Delivery hours
+                      use the workspace timezone above.
+                    </FormHelperText>
+                  </FormControl>
+                )}
                 <Alert status='info' size='sm' borderRadius='md' mt={5}>
                   <AlertIcon />
                   <AlertDescription fontSize='sm' lineHeight='1.45'>
@@ -3351,6 +3380,9 @@ export default function AlertPreferences({
                           delivery_window_start: dwStart || null,
                           delivery_window_end: dwEnd || null,
                           delivery_window_tz: dwTz || null,
+                          ...(weeklyDigestDay !== null && {
+                            weekly_digest_day: weeklyDigestDay,
+                          }),
                         });
                         showSuccess('Delivery window saved');
                       } catch (e) {
