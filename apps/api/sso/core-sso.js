@@ -54,12 +54,21 @@ function registerSsoSystemSettings() {
 }
 
 async function startSso({ passport, pool }) {
-  const { reconcileSsoProvidersFromEnv } = require("./bootstrap-from-env.js");
+  const { SsoBootstrapConfigurationError, reconcileSsoProvidersFromEnv } = require("./bootstrap-from-env.js");
   const preflight = await verifySsoHaSchema(pool, logger);
   if (!preflight.ok) throw new Error("SSO database preflight failed");
 
-  const boot = await reconcileSsoProvidersFromEnv(pool, { logger });
-  if (boot?.ok) logger.info("SSO bootstrap reconciled providers", { count: boot.count });
+  try {
+    const boot = await reconcileSsoProvidersFromEnv(pool, { logger });
+    if (boot?.ok) logger.info("SSO bootstrap reconciled providers", { count: boot.count });
+  } catch (err) {
+    if (err instanceof SsoBootstrapConfigurationError) {
+      logger.error(err.message, { code: err.code });
+    } else if (err.code === "sso_secrets_keyring_required") {
+      logger.error("SSO bootstrap requires a valid SSO_SECRETS_KEYRING or SSO_SECRETS_KEYRING_FILE.", { code: err.code });
+    }
+    throw err;
+  }
   warnIfEnvOnlySsoConfigured(logger);
 
   registerSsoSystemSettings();

@@ -12,6 +12,7 @@ const fs = require("fs");
 const {
   envPrefixFromSlug,
   detectSlugEnvCollisions,
+  validateSlug,
 } = require("./provider-config-schema.js");
 const {
   getProvider,
@@ -23,11 +24,43 @@ const {
 } = require("./provider-registry.js");
 const { bumpSsoConfigVersion } = require("./sso-config-version.js");
 
+class SsoBootstrapConfigurationError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
 function readManifestFile() {
   const path = String(process.env.SSO_PROVIDERS_BOOTSTRAP_FILE || "").trim();
   if (!path) return null;
-  const raw = fs.readFileSync(path, "utf8");
-  return JSON.parse(raw);
+
+  let raw;
+  try {
+    raw = fs.readFileSync(path, "utf8");
+  } catch {
+    throw new SsoBootstrapConfigurationError(
+      "bootstrap_manifest_unreadable",
+      "Cannot read SSO_PROVIDERS_BOOTSTRAP_FILE. Check that the manifest is mounted and readable by the API.",
+    );
+  }
+
+  let manifest;
+  try {
+    manifest = JSON.parse(raw);
+  } catch {
+    throw new SsoBootstrapConfigurationError(
+      "bootstrap_manifest_invalid",
+      "SSO_PROVIDERS_BOOTSTRAP_FILE must contain valid JSON.",
+    );
+  }
+  if (!Array.isArray(manifest?.providers)) {
+    throw new SsoBootstrapConfigurationError(
+      "bootstrap_manifest_invalid",
+      "SSO_PROVIDERS_BOOTSTRAP_FILE requires a providers array.",
+    );
+  }
+  return manifest;
 }
 
 /**
@@ -71,7 +104,7 @@ function resolveSecretEnvs(secretsMap) {
     if (!envKey) continue;
     const value = process.env[envKey];
     if (value == null || String(value).trim() === "") {
-      errors.push(`missing_env:${envKey}`);
+      errors.push(envKey);
       continue;
     }
     resolved[secretName] = String(value);
@@ -95,7 +128,7 @@ function applyPublicCertFromEnv(entry) {
     if (pem) {
       config.cert = pem;
     } else {
-      errors.push(`missing_env:${envKey || "cert_env"}`);
+      errors.push(envKey);
     }
     delete secrets.cert_env;
   }
@@ -109,9 +142,15 @@ async function upsertManifestProvider(pool, entry, meta = {}, txOpts = {}) {
   const { resolved: secrets, errors: secretErrors } = resolveSecretEnvs(secretsMap);
   const missingEnvs = [...certErrors, ...secretErrors];
   if (missingEnvs.length > 0) {
-    const err = new Error(missingEnvs.join(","));
-    err.code = "bootstrap_secret_missing";
-    throw err;
+    const provider = validateSlug(slug).ok ? `SSO provider "${slug}"` : "An SSO provider";
+    const names = missingEnvs.map((name) =>
+      /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : "(invalid variable name)",
+    );
+    throw new SsoBootstrapConfigurationError(
+      "bootstrap_secret_missing",
+      `${provider} is missing required environment variables: ${names.join(", ")}. ` +
+        "Set those variables in the API environment or remove the unused provider from the bootstrap manifest.",
+    );
   }
   const locked_fields = buildLockedFields({ ...entry, config }, secrets);
   const payload = {
@@ -185,9 +224,6 @@ async function reconcileSsoProvidersFromEnv(pool, opts = {}) {
   const manifest = readManifestFile();
   if (!manifest) {
     return { skipped: true, reason: "no_bootstrap_file" };
-  }
-  if (!Array.isArray(manifest.providers)) {
-    throw new Error("The SSO bootstrap manifest requires a providers array.");
   }
   const { providers } = manifest;
   const enabledEntries = providers.filter((entry) => entry.enabled === true);
@@ -272,6 +308,7 @@ async function reconcileSsoProvidersFromEnv(pool, opts = {}) {
 }
 
 module.exports = {
+  SsoBootstrapConfigurationError,
   readManifestFile,
   reconcileSsoProvidersFromEnv,
   buildLockedFields,

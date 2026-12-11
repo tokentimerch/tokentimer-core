@@ -18,7 +18,7 @@ config:
   adminEmail: "admin@tokentimer.local"
   adminName: "Test Admin"
   baseUrl: "http://tokentimer.local"
-  apiUrl: "http://tokentimer.local/api"
+  apiUrl: "http://tokentimer.local"
   alertThresholds: "30,14,7,1,0"
 
 # -- API: HPA + PDB + custom labels/annotations

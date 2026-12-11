@@ -186,11 +186,21 @@ for mode in disabled file inline; do
   esac
   assert_not_contains "${sso_custom}" 'SSO_SECRETS_KEYRING:' "${mode} does not generate keyring"
 done
-sso_policy="$(render_sso --set sso.allowAutoLinkLocalAccounts=false --set sso.strictMembershipSync=true --set sso.postLogoutRedirect=false --set sso.configSyncIntervalMs=45000 --show-only templates/api-deployment.yaml)"
+sso_policy="$(render_sso \
+  --set sso.allowAutoLinkLocalAccounts=false --set sso.strictMembershipSync=true \
+  --set sso.postLogoutRedirect=false --set sso.disableSingleLogout=true \
+  --set sso.configSyncIntervalMs=45000 --set sso.idpHttpTimeoutMs=20000 \
+  --set sso.allowPrivateIdpUrls=false --set-string sso.allowedIdpCidrs=192.0.2.0/24 \
+  --show-only templates/api-deployment.yaml)"
 assert_contains "${sso_policy}" $'name: SSO_ALLOW_AUTO_LINK_LOCAL_ACCOUNTS\n              value: "false"' "explicit false linking policy"
 assert_contains "${sso_policy}" $'name: SSO_STRICT_MEMBERSHIP_SYNC\n              value: "true"' "explicit strict policy"
 assert_contains "${sso_policy}" $'name: SSO_POST_LOGOUT_REDIRECT\n              value: "false"' "explicit false logout policy"
+assert_contains "${sso_policy}" $'name: SSO_DISABLE_SINGLE_LOGOUT\n              value: "true"' "disable IdP logout"
 assert_contains "${sso_policy}" $'name: SSO_CONFIG_SYNC_INTERVAL_MS\n              value: "45000"' "integer sync interval"
+assert_contains "${sso_policy}" $'name: SSO_IDP_HTTP_TIMEOUT_MS\n              value: "20000"' "integer IdP timeout"
+assert_contains "${sso_policy}" $'name: SSO_ALLOW_PRIVATE_IDP_URLS\n              value: "false"' "explicit false private IdP policy"
+assert_contains "${sso_policy}" $'name: SSO_ALLOWED_IDP_CIDRS\n              value: "192.0.2.0/24"' "specific private IdP network"
+
 sso_policy_override="$(render_sso --set sso.strictMembershipSync=true --set-string api.env.SSO_STRICT_MEMBERSHIP_SYNC=false --show-only templates/api-deployment.yaml)"
 assert_contains "${sso_policy_override}" $'name: SSO_STRICT_MEMBERSHIP_SYNC\n              value: "false"' "legacy api.env overrides SSO policy"
 if render_sso --set-string sso.secretsKeyring=invalid >/dev/null 2>&1; then

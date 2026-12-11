@@ -13,6 +13,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Standalone Helm installs generate an API-only SSO keyring and preserve it on upgrade. Keep the original keyring when upgrading an SSO installation. [Helm keyring setup](deploy/helm/README.md#sso-keyring)
 - New external PostgreSQL installs require the database password or an existing Secret.
+- SSO callback URLs work with API URLs ending in `/api`. Compose forwards optional SSO settings and provides separate OIDC and SAML bootstrap examples.
 
 ## [0.21.0] - 2026-12-09
 

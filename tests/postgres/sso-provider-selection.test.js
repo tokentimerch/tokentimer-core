@@ -205,10 +205,19 @@ it("retains the previous SAML certificate and locks when the replacement env is 
   assert.ok(before.locked_fields.includes("config.cert"));
 
   process.env[envName] = " ";
-  await assert.rejects(reconcileSsoProvidersFromEnv(pool, { logger: {} }), { code: "bootstrap_secret_missing" });
+  await assert.rejects(reconcileSsoProvidersFromEnv(pool, { logger: {} }), {
+    code: "bootstrap_secret_missing",
+    message: /SSO provider "saml-cert-env" is missing required environment variables: TT_TEST_SAML_SIGNING_CERT/,
+  });
   const after = await registry.getProvider(pool, slug);
   assert.deepEqual(after.config, before.config);
   assert.deepEqual(after.locked_fields, before.locked_fields);
+
+  await writeFile(manifestPath, "credential-looking malformed JSON");
+  await assert.rejects(reconcileSsoProvidersFromEnv(pool, { logger: {} }), {
+    code: "bootstrap_manifest_invalid",
+    message: "SSO_PROVIDERS_BOOTSTRAP_FILE must contain valid JSON.",
+  });
 });
 
 it("refuses GitOps bootstrap when the keyring cannot store manifest secrets", async (t) => {
