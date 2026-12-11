@@ -1,5 +1,14 @@
 # Create the provider ConfigMap and credentials Secret in the release namespace.
 # Enable at most one provider in the manifest. See ../README.md for keyring setup.
+
+# Uncomment the settings you want Helm to manage. Leave them unset to keep
+# saved System Settings for account linking and membership synchronization.
+# sso:
+#   # Register `${APP_URL}/login` as a post-logout redirect URI with the IdP first.
+#   postLogoutRedirect: true
+#   allowAutoLinkLocalAccounts: false
+#   strictMembershipSync: true
+
 api:
   env:
     SSO_PROVIDERS_BOOTSTRAP_FILE: /etc/tokentimer/sso/sso-providers.json
