@@ -85,6 +85,14 @@ function buildLockedFields(entry, resolvedSecrets) {
   return [...new Set(locked)];
 }
 
+function missingEnvReference(envKey, secretName) {
+  if (/^SSO_[A-Z0-9_]{1,120}$/.test(envKey)) return envKey;
+  // A malformed reference may contain a pasted credential. Name the field instead.
+  return ["client_secret", "cert_env", "decryption_key", "signing_key"].includes(secretName)
+    ? `secrets.${secretName}`
+    : "a field in secrets";
+}
+
 /**
  * Resolve manifest secrets map (secret_name -> env var name) from process.env.
  * Example: { client_secret: "SSO_AZURE_AD_OIDC_CLIENT_SECRET" } -> { client_secret: "<value>" }.
@@ -104,7 +112,7 @@ function resolveSecretEnvs(secretsMap) {
     if (!envKey) continue;
     const value = process.env[envKey];
     if (value == null || String(value).trim() === "") {
-      errors.push(envKey);
+      errors.push(missingEnvReference(envKey, secretName));
       continue;
     }
     resolved[secretName] = String(value);
@@ -128,7 +136,7 @@ function applyPublicCertFromEnv(entry) {
     if (pem) {
       config.cert = pem;
     } else {
-      errors.push(envKey);
+      errors.push(missingEnvReference(envKey, "cert_env"));
     }
     delete secrets.cert_env;
   }
@@ -143,13 +151,10 @@ async function upsertManifestProvider(pool, entry, meta = {}, txOpts = {}) {
   const missingEnvs = [...certErrors, ...secretErrors];
   if (missingEnvs.length > 0) {
     const provider = validateSlug(slug).ok ? `SSO provider "${slug}"` : "An SSO provider";
-    const names = missingEnvs.map((name) =>
-      /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : "(invalid variable name)",
-    );
     throw new SsoBootstrapConfigurationError(
       "bootstrap_secret_missing",
-      `${provider} is missing required environment variables: ${names.join(", ")}. ` +
-        "Set those variables in the API environment or remove the unused provider from the bootstrap manifest.",
+      `${provider} is missing required environment variables: ${missingEnvs.join(", ")}. ` +
+        "Check the environment variable references in the manifest and set the variables in the API environment.",
     );
   }
   const locked_fields = buildLockedFields({ ...entry, config }, secrets);
