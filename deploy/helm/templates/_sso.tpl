@@ -1,4 +1,34 @@
 {{/*
+Honor legacy keyrings from live envFrom sources, including a path to a mounted
+file. Read in pod order so a later source can override an earlier value.
+*/}}
+{{- define "tokentimer.hasSsoKeyringEnvFrom" -}}
+{{- $values := dict -}}
+{{- $namespace := .Release.Namespace -}}
+{{- $sources := list -}}
+{{- with .Values.config.existingSecret -}}
+  {{- $sources = append $sources (dict "secretRef" (dict "name" .)) -}}
+{{- end -}}
+{{- $sources = concat $sources (.Values.api.envFrom | default list) -}}
+{{- range $source := $sources -}}
+  {{- range $ref, $kind := dict "configMapRef" "ConfigMap" "secretRef" "Secret" -}}
+    {{- with index $source $ref -}}
+      {{- $resource := lookup "v1" $kind $namespace (tpl (.name | toString) $) -}}
+      {{- range $key := list "SSO_SECRETS_KEYRING" "SSO_SECRETS_KEYRING_FILE" -}}
+        {{- $data := $resource.data | default dict -}}
+        {{- if hasKey $data $key -}}
+          {{- $value := get $data $key -}}
+          {{- if eq $kind "Secret" -}}{{- $value = b64dec $value -}}{{- end -}}
+          {{- $_ := set $values $key (trim $value) -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if or $values.SSO_SECRETS_KEYRING $values.SSO_SECRETS_KEYRING_FILE -}}true{{- end -}}
+{{- end -}}
+
+{{/*
 SSO keyring mode. The default is an API-only Secret, loaded before legacy
 envFrom sources so an installation that already provides a keyring keeps it.
 Explicit chart-managed sources use a required secretKeyRef instead.
@@ -7,6 +37,10 @@ Explicit chart-managed sources use a required secretKeyRef instead.
 {{- $sso := .Values.sso | default dict -}}
 {{- $env := .Values.api.env | default dict -}}
 {{- $legacy := or (hasKey $env "SSO_SECRETS_KEYRING") (hasKey $env "SSO_SECRETS_KEYRING_FILE") -}}
+{{- $autoGenerate := .Chart.IsRoot -}}
+{{- if kindIs "bool" $sso.autoGenerateKeyring -}}
+  {{- $autoGenerate = $sso.autoGenerateKeyring -}}
+{{- end -}}
 {{- if and $sso.existingSecret $sso.secretsKeyring -}}
   {{- fail "sso.existingSecret and sso.secretsKeyring are mutually exclusive" -}}
 {{- end -}}
@@ -19,7 +53,7 @@ Explicit chart-managed sources use a required secretKeyRef instead.
 {{- if .Values.api.enabled -}}
   {{- if $sso.existingSecret -}}external
   {{- else if $sso.secretsKeyring -}}explicit
-  {{- else if and (eq $sso.autoGenerateKeyring true) (not $legacy) -}}generated
+  {{- else if and $autoGenerate (not $legacy) (not (include "tokentimer.hasSsoKeyringEnvFrom" .)) -}}generated
   {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -104,7 +138,7 @@ api.env values retain precedence over these convenience settings.
 {{- end -}}
 {{- $entries := list -}}
 {{- range $name, $value := $env -}}
-  {{- $entries = append $entries (dict "name" $name "value" (toString $value)) -}}
+  {{- $entries = append $entries (dict "name" $name "value" $value) -}}
 {{- end -}}
 {{- $mode := include "tokentimer.ssoKeyringMode" . -}}
 {{- if or (eq $mode "external") (eq $mode "explicit") -}}

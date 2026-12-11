@@ -603,10 +603,9 @@ config:
 
 # -- Single sign-on (SSO) -------------------------------------------------------
 sso:
-  # Generate one API-only AES-256 keyring on install, preserving it via lookup
-  # on Helm upgrades. Disable for an externally mounted keyring file or
-  # when the keyring is already provided through api.envFrom.
-  autoGenerateKeyring: true
+  # Null enables an API-only keyring for standalone installs. Set false
+  # to keep a legacy keyring when rendering without cluster access.
+  autoGenerateKeyring: null
   # Optional complete JSON keyring (primary and keys). Prefer existingSecret
   # for GitOps and externally managed credentials.
   secretsKeyring: ""

@@ -6,7 +6,10 @@
       "type": "object",
       "properties": {
         "autoGenerateKeyring": {
-          "type": "boolean"
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "secretsKeyring": {
           "type": "string"

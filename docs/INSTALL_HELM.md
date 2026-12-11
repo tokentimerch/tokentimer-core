@@ -98,7 +98,7 @@ Setting any `existingSecret` makes the chart stop emitting that group's generate
 
 > **Note**
 >
-> The chart auto-generates `SESSION_SECRET`, `DB_PASSWORD`, and `ADMIN_PASSWORD` (when `adminEmail` is set) if you do not provide them. Generated values are **preserved across `helm upgrade`**: the chart reads them back from the existing release Secret. Set explicit values or use `existingSecret` when you manage secrets externally, or when you render manifests with `helm template` (which cannot read the existing Secret back and therefore produces a new value on each render).
+> The chart generates and preserves `SESSION_SECRET`, `ADMIN_PASSWORD` (when bootstrapping an admin), and the bundled CloudNativePG password. For external PostgreSQL, supply its password or a Secret as described in [Secrets Management](../deploy/helm/README.md#secrets-management). For GitOps and upgrades with existing SSO data, see [SSO keyring setup](../deploy/helm/README.md#sso-keyring).
 
 > **CertOps requires two encryption keys in Kubernetes too**
 >

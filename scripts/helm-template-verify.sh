@@ -191,6 +191,8 @@ assert_contains "${sso_policy}" $'name: SSO_ALLOW_AUTO_LINK_LOCAL_ACCOUNTS\n    
 assert_contains "${sso_policy}" $'name: SSO_STRICT_MEMBERSHIP_SYNC\n              value: "true"' "explicit strict policy"
 assert_contains "${sso_policy}" $'name: SSO_POST_LOGOUT_REDIRECT\n              value: "false"' "explicit false logout policy"
 assert_contains "${sso_policy}" $'name: SSO_CONFIG_SYNC_INTERVAL_MS\n              value: "45000"' "integer sync interval"
+sso_policy_override="$(render_sso --set sso.strictMembershipSync=true --set-string api.env.SSO_STRICT_MEMBERSHIP_SYNC=false --show-only templates/api-deployment.yaml)"
+assert_contains "${sso_policy_override}" $'name: SSO_STRICT_MEMBERSHIP_SYNC\n              value: "false"' "legacy api.env overrides SSO policy"
 if render_sso --set-string sso.secretsKeyring=invalid >/dev/null 2>&1; then
   fail "invalid SSO keyring was accepted"
 fi
