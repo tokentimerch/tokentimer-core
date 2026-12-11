@@ -2,133 +2,111 @@
 
 ## Status
 
-Proposed (2026-12-02). This record scopes the first implementation of
+Proposed (2026-12-02). First step for
 [issuer connectors and revocation jobs](https://github.com/tokentimerch/tokentimer-core/issues/246).
 
 ## Context
 
-Core can inspect an ACME directory through the shared outbound policy and
-record verified revocation observations. The directory check reports whether
-the CA advertises revocation. Eligibility also requires proof that the issuing
-account can change the status of the selected leaf. The existing `revoke`
-operation is part of the job contract and the stock agent refuses to execute it.
+Core can check whether an ACME certificate authority (CA) supports revocation.
+Core also checks certificate status through OCSP or a revocation list (CRL).
+To request revocation, Core needs proof of which account issued the certificate.
+The stock agent refuses the existing `revoke` action.
 
 ## Decision
 
-### Limit eligibility to a proven issuing account
+### Start with certificates we can verify
 
-The first path covers active, file-based certificates issued on Linux by a
-TokenTimer agent using its existing Certbot ACME account. Require an issuance
-receipt from the authenticated issuing agent binding the registration, leaf
-fingerprint, issuer, directory, and an opaque reference to the actual account.
-The existing `eabRef` and `accountRef` fields select External Account Binding
-credentials. Store the issuing-account binding separately and keep the account
-signer on the agent. Select the leaf from the registered public certificate
-and verify its fingerprint before submission. Older registrations remain
-ineligible until issuance records this binding.
+Start with active, file-based certificates issued by a Linux TokenTimer agent
+using its Certbot account. Require a receipt from the authenticated issuing
+agent that links the registration, certificate fingerprint, issuer, ACME directory
+and a reference to the issuing account. Keep this reference separate from
+`eabRef` and `accountRef`, which select External Account Binding credentials.
+The signing key stays on the agent. Older registrations become eligible when
+a new issuance records the account.
 
-Use a distinct signed action, proposed as `revoke-from-issuer`, with an explicit
-qualified agent capability. Preserve the wire meaning and execution behavior
-of `revoke` and `revoke-trust`. Keep capability advertisement closed until a
-packaged agent passes qualification.
+Use a separate signed action, proposed as `revoke-from-issuer`. Keep the
+existing behavior of `revoke` and `revoke-trust`. Require a new agent
+capability and advertise it only after the packaged agent passes qualification.
 
-### Approve the exact request
+### Ask a second person to approve the exact certificate
 
-Offer the request from eligible certificate details. Explain missing issuance
-evidence or agent capability there, and apply the same eligibility at the API.
-Resolve the workspace, registration, fingerprint, issuer, directory, agent,
-and account binding into an immutable job intent. The request and approval use
-the existing workspace session permissions. Require a second authorized
-session user even when workspace Job approval is off or the installation
-offers solo confirmation. Bind approval to the displayed intent and recheck
-both users' current workspace authority before dispatch. Reuse signed
-dispatch and the claim, replay, cancellation, and lease boundaries. Dry runs
-may check eligibility and send no CA revocation request.
+Start from certificate details. Explain missing evidence or agent support
+there and enforce the same checks in the API. Record the workspace,
+registration, certificate fingerprint, issuer, directory, agent and account in a
+fixed request. Show the exact certificate and its known deployments. Warn
+that revocation can break service, including on deployments outside inventory.
 
-Use the existing lifecycle locking pattern to fence concurrent changes to
-the target and deduplicate requests for the same leaf in the workspace.
-Refuse dispatch if the registration or issuer binding changes after
-approval. Recheck the exact fingerprint, account, local policy, and holds
-under a freshly confirmed execution lease before submission. The approval
-review shows the exact leaf and known deployments and warns that revocation
-can interrupt service, including on consumers outside TokenTimer inventory.
+The requester and approver use workspace sessions. A different authorized
+user must approve, even when Job approval is off or solo confirmation is
+available. Approval applies to that exact request. Check both users'
+permissions again before dispatch. Use the existing signed job, claim and
+cancellation checks. Lock the target and block duplicate requests for the
+same certificate. If the registration or its link to the issuer changes, stop
+and get a new approval. Before sending, confirm the execution lease again.
+Check the public certificate's fingerprint, account, local policy and holds.
+A dry run only checks eligibility.
 
-### Enforce egress and retain evidence
+### Send once, then confirm the result
 
-Reuse the [shared outbound policy](https://github.com/tokentimerch/tokentimer-core/issues/233)
-for control-plane CA requests. At the execution hop, require the agent's CA
-allowlist and constrained HTTPS transport for directory, nonce, and
-revocation requests. For the first path, send these requests only to the
-approved directory origin and refuse redirects. A tool process must enforce
-the same boundary for its actual requests to qualify. Require noninteractive,
-account-key-only operation that leaves files, deployments, and renewal
-settings intact. Certbot's delete prompt and private-key fallback are outside
-the supported path.
+Apply the [shared outbound policy](https://github.com/tokentimerch/tokentimer-core/issues/233)
+to Core's CA requests. The agent must allowlist the approved directory's HTTPS
+origin. Directory, nonce and revocation requests stay on that origin and refuse
+redirects, including when a tool sends them. Use the account key without
+prompts. Leave certificate files, deployments and renewal settings intact.
+Exclude Certbot's delete prompt and the fallback to the certificate's private key.
 
-Track verification in a durable revocation record linked to the approval and
-submission job. Journal the intent before the CA call. The terminal job
-records the submission outcome. The revocation record tracks confirmation
-without reopening that job or using AD CS enrollment states. Deduplicate
-replayed results.
+Write the request to the agent journal before sending. End the job with the
+submission result and save confirmation in a separate database record linked
+to the job and approval. Keep the job closed and ignore duplicate results.
 
-Distinguish proved pre-send refusal, a definitive CA rejection, CA acceptance,
-and an unknown effect. An authenticated CA success or `alreadyRevoked`
-response starts verification. An authenticated `badNonce` response permits a
-bounded fresh-nonce retry within the same current claim before any ambiguous
-send. A timeout, crash, or lost acknowledgment once submission might have
-started switches the intent to observation only. Later cancellation or loss
-of authority halts new revocation requests for that intent. Observation
-requires current authority for the same scoped verifier.
+- Record refusals before sending and clear CA rejections separately.
+- An authenticated CA success or `alreadyRevoked` starts verification.
+- An authenticated `badNonce` allows a limited retry with a fresh nonce under
+  the same current claim, while the result of every previous send is known.
+- After a timeout, crash or missing reply where the request may have reached
+  the CA, only check status. Cancellation or loss of permission stops new sends.
 
-Reuse the existing OCSP/CRL verifier and signed reporting. Verify the original
-leaf and issuer from the intent even if a replacement is now active. Keep the
-CA response, observation, and requesting and approving identities distinct.
-Only fresh authenticated leaf-revoked evidence bound to that intent confirms
-it. Stale, unavailable, or issuer-only observations leave confirmation
-pending with a visible reason. Persist a bounded verification deadline with
-the intent. At the deadline, stop automatic polling and show an unresolved
-CA effect on the original request. Direct the operator to confirm status at
-the CA. Fresh evidence for that intent may resolve it without another revoke.
+Use the existing OCSP/CRL verifier and signed reports. The verifier needs
+current permission for the request. Check the original certificate and issuer
+even after replacement. Only fresh, authentic evidence that the certificate
+is revoked confirms the request. Keep the CA reply, observations and both
+users' identities separate. Explain when status evidence is missing, out of
+date or only about the issuer. At the saved deadline, stop automatic checks
+and tell the operator to confirm status with the CA. Fresh evidence can still
+resolve the request without sending it again.
 
-### Keep upgrades and recovery safe
+### Recover before sending again
 
-Old agents remain ineligible for the new action. On rollback, quiesce new
-submissions and preserve the database revocation records and agent journals
-before restoring matching software, configuration, and keys. A restored
-backup can predate a CA effect. Reconcile any submitted or uncertain intent
-with the CA before enabling submissions again.
+Old agents cannot claim the new action. Before rollback, stop new submissions
+and keep the database records and agent journals. Restore matching
+software, configuration and keys. A backup can predate the effect at the CA,
+so check submitted or uncertain requests with the CA before resuming.
 
 ## Alternatives considered
 
-- Extending legacy `revoke` would change the meaning that already deployed
-  agents and clients assign to the operation.
-- A control-plane signer would move issuer authority across the existing
-  custody boundary.
-- Treating CA acceptance as confirmation would hide delayed or unavailable
-  revocation status.
+- Reuse `revoke`. This would change the contract for existing agents and clients.
+- Sign at the control plane. This would move the issuing key off the agent.
+- Confirm revocation from the CA response alone. Status updates can arrive later
+  or be unavailable.
 
 ## Consequences
 
-Build and validate a single request, independent approval, and signed claim
-against disposable PostgreSQL. Exercise the agent against a local ACME fixture
-and reuse the signed OCSP/CRL fixtures for confirmation. Cover stale
-approvals and unproven targets, denied egress, dry run, duplicate delivery,
-CA rejection, lost acknowledgment, and deadline expiry. Walk operator
-recovery from the Jobs timeline to the matching CA evidence. Exercise
-upgrade with legacy registrations, old-agent claim refusal, and restoration
-after an uncertain submission. Qualify the exact packaged Linux agent before
-opening the capability.
+Test request, approval and signed dispatch on disposable PostgreSQL, with an
+installed Linux agent, a local ACME CA and signed OCSP/CRL fixtures. Cover
+invalid targets, stale permissions, blocked network requests, dry runs,
+duplicate delivery, CA rejection, lost replies and verification deadlines.
+Check old agents, upgrades and recovery from the Jobs timeline and backups.
 
-Step-ca, webhook issuers, other platforms and account adapters, and the
-replace-compromised and decommission workflows remain separate. Any later
-control-plane issuer credentials need their own versioned encryption and
-fail-closed boot and write checks. Keep hosted admission closed in the first
-release. Verify Enterprise entitlement, approval, and deployment composition
-before exposing the capability in that edition.
+Keep hosted access disabled for the first release. Check Enterprise
+entitlement, approvals and deployment before enabling it there. Step-ca,
+webhooks, other platforms and account adapters, replacement of compromised
+certificates and decommissioning are follow-ups.
+Any later issuer credentials held by Core need versioned encryption and
+startup and write checks that reject missing keys.
 
 See [ADR-0003](0003-certops-job-signing-and-replay-protection.md),
-[ADR-0009](0009-certops-durable-side-effects-and-alert-policy.md), and
-[ADR-0014](0014-certops-adcs-issuer-and-async-enrollment.md). See also
-[RFC 8555 revocation](https://www.rfc-editor.org/rfc/rfc8555.html#section-7.6),
-[nonce handling](https://www.rfc-editor.org/rfc/rfc8555.html#section-6.5), and
-[Certbot account and deletion behavior](https://eff-certbot.readthedocs.io/en/stable/using.html#revoking-certificates).
+[ADR-0009](0009-certops-durable-side-effects-and-alert-policy.md) and
+[ADR-0014](0014-certops-adcs-issuer-and-async-enrollment.md).
+See also RFC 8555 on [revocation](https://www.rfc-editor.org/rfc/rfc8555.html#section-7.6)
+and [nonces](https://www.rfc-editor.org/rfc/rfc8555.html#section-6.5), and
+[Certbot revocation](https://eff-certbot.readthedocs.io/en/stable/using.html#revoking-certificates).
