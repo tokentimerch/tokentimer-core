@@ -1,6 +1,6 @@
 // The agent package this guide installs. A test keeps this equal to
 // packages/agent/package.json, so the guide cannot drift from the release.
-export const AGENT_PACKAGE_VERSION = '0.21.0';
+export const AGENT_PACKAGE_VERSION = '0.21.1';
 
 // The Node.js range the agent declares in its engines field. Operators install
 // a supported major (22 or 24) that falls inside it.

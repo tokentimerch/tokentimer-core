@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-12-09 (Core 0.21.0, candidate cdf23e12).
+Last reviewed: 2026-12-11 (Core 0.21.1 candidate bc304c03).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -51,7 +51,9 @@ called stable while they are open.
   replace-compromised, decommission, and verify-revocation. Encrypted
   issuer credentials fail closed if the key is missing.
   The first increment validates ACME directories through the issuer API.
-  CA-backed revocation, step-ca and webhook connectors remain open.
+  The [proposed ACME revocation design](docs/adr/0018-certops-acme-ca-revocation.md)
+  covers Linux agents. CA-backed revocation, step-ca and webhook connectors
+  remain open.
 - **Operational diagnostics**
   ([#232](https://github.com/tokentimerch/tokentimer-core/issues/232)).
   Extend request correlation beyond certificate distribution to other worker

@@ -9,12 +9,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-11
+
 ### Fixed
 
 - Standalone Helm installs generate an API-only SSO keyring and preserve it on upgrade. Keep the original keyring when upgrading an SSO installation. [Helm keyring setup](deploy/helm/README.md#sso-keyring)
 - New external PostgreSQL installs require the database password or an existing Secret.
 - SSO callback URLs work with API URLs ending in `/api`. Compose forwards optional SSO settings and provides separate OIDC and SAML bootstrap examples.
 - Bulk alert retries use the authorized workspace.
+
+### Documentation
+
+- The Certificate Management setting and Vault rollout guide explain which actions require a different approver even when workspace Job approval is off. [Vault rollout guide](docs/certops/vault-first-distribution.md)
 
 ## [0.21.0] - 2026-12-09
 
