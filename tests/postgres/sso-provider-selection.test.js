@@ -207,7 +207,7 @@ it("retains the previous SAML certificate and locks when the replacement env is 
   process.env[envName] = " ";
   await assert.rejects(reconcileSsoProvidersFromEnv(pool, { logger: {} }), {
     code: "bootstrap_secret_missing",
-    message: /SSO provider "saml-cert-env" is missing required environment variables: secrets\.cert_env/,
+    message: "SSO bootstrap is missing required provider environment variables.",
   });
   const after = await registry.getProvider(pool, slug);
   assert.deepEqual(after.config, before.config);
@@ -231,11 +231,11 @@ it("reports a missing SSO environment reference without echoing a pasted credent
   });
   await assert.rejects(probe(standardReference), {
     code: "bootstrap_secret_missing",
-    message: /SSO_TT_TEST_MISSING_OIDC_SECRET/,
+    message: "SSO bootstrap is missing required provider environment variables.",
   });
   await assert.rejects(probe(pastedCredential), (err) => {
     assert.equal(err.code, "bootstrap_secret_missing");
-    assert.match(err.message, /secrets\.client_secret/);
+    assert.equal(err.message, "SSO bootstrap is missing required provider environment variables.");
     assert.ok(!err.message.includes(pastedCredential));
     return true;
   });
