@@ -231,7 +231,7 @@ worker:
     # Weekly Digest -- sends weekly token-expiry summaries
     weeklyDigest:
       enabled: true
-      schedule: "0 * * * *"
+      schedule: "*/15 * * * *"
       timeZone: "Etc/UTC"
       concurrencyPolicy: Forbid
       startingDeadlineSeconds: 300

@@ -93,17 +93,18 @@ the Helm CronJob schedules.
 |-----|--------------|--------------------------|---------------|
 | Alert Discovery | `*/5 * * * *` | `WORKER_DISCOVERY_CRON` | No |
 | Alert Delivery | `1/5 * * * *` | `WORKER_DELIVERY_CRON` | No |
-| Weekly Digest | `0 * * * *` | `WORKER_WEEKLY_DIGEST_CRON` | No |
+| Weekly Digest | `*/15 * * * *` | `WORKER_WEEKLY_DIGEST_CRON` | No |
 | Endpoint Check | `*/1 * * * *` | `WORKER_ENDPOINT_CHECK_CRON` | No |
 | Auto Sync | `*/1 * * * *` | `WORKER_AUTO_SYNC_CRON` | No |
 | CertOps Maintenance | `*/1 * * * *` | `WORKER_CERTOPS_CRON` | No |
 
-The scheduler checks hourly by default. Each workspace chooses a delivery day
+The scheduler checks every 15 minutes by default. Each workspace chooses a delivery day
 in **Alert Preferences** (Monday by default). The weekday and weekly
 deduplication use the scheduler timezone: `TZ` for Compose or
 `worker.cronjobs.weeklyDigest.timeZone` for Helm (UTC by default).
-The delivery window uses the workspace timezone. Custom schedules must run
-during the selected day and window. Changing the day preserves the current
+The delivery window uses the workspace timezone. Windows shorter than the
+check interval can be missed. Custom schedules must run during the selected
+day and window. Changing the day preserves the current
 week's delivery receipts.
 
 The runner also supports legacy interval mode for local testing or special
