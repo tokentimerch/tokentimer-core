@@ -28,7 +28,7 @@ Use a separate signed action, proposed as `revoke-from-issuer`. Keep the
 existing behavior of `revoke` and `revoke-trust`. Require a new agent
 capability and advertise it only after the packaged agent passes qualification.
 
-### Ask a second person to approve the exact certificate
+### Follow the workspace Job approval setting
 
 Start from certificate details. Explain missing evidence or agent support
 there and enforce the same checks in the API. Record the workspace,
@@ -36,15 +36,24 @@ registration, certificate fingerprint, issuer, directory, agent and account in a
 fixed request. Show the exact certificate and its known deployments. Warn
 that revocation can break service, including on deployments outside inventory.
 
-The requester and approver use workspace sessions. A different authorized
-user must approve, even when Job approval is off or solo confirmation is
-available. Approval applies to that exact request. Check both users'
-permissions again before dispatch. Use the existing signed job, claim and
-cancellation checks. Lock the target and block duplicate requests for the
-same certificate. If the registration or its link to the issuer changes, stop
-and get a new approval. Before sending, confirm the execution lease again.
-Check the public certificate's fingerprint, account, local policy and holds.
-A dry run only checks eligibility.
+Apply the workspace [Job approval](../CONFIGURATION.md#certops-job-approval)
+setting in the UI and API. The requester and any approver use authorized
+workspace sessions.
+
+- **On.** A different authorized user approves the exact request before dispatch.
+- **Off.** The requester can submit the job after reviewing the warning and
+  confirming the exact certificate.
+
+Before dispatch, check the setting and each user's permissions again. A change
+while the job is waiting clears the confirmation and any approval, even if the
+setting is changed back. The job waits for the requester to review and confirm
+it again. Apply the current setting to that confirmation.
+
+Use the existing signed job, claim and cancellation checks. Lock the target
+and block duplicate requests for the same certificate. If the registration or
+its link to the issuer changes, stop and require a new request. Before sending,
+confirm the execution lease again. Check the public certificate's fingerprint,
+account, local policy and holds. A dry run only checks eligibility.
 
 ### Send once, then confirm the result
 
@@ -57,7 +66,7 @@ Exclude Certbot's delete prompt and the fallback to the certificate's private ke
 
 Write the request to the agent journal before sending. End the job with the
 submission result and save confirmation in a separate database record linked
-to the job and approval. Keep the job closed and ignore duplicate results.
+to the job and any approval. Keep the job closed and ignore duplicate results.
 
 - Record refusals before sending and clear CA rejections separately.
 - An authenticated CA success or `alreadyRevoked` starts verification.
@@ -69,8 +78,8 @@ to the job and approval. Keep the job closed and ignore duplicate results.
 Use the existing OCSP/CRL verifier and signed reports. The verifier needs
 current permission for the request. Check the original certificate and issuer
 even after replacement. Only fresh, authentic evidence that the certificate
-is revoked confirms the request. Keep the CA reply, observations and both
-users' identities separate. Explain when status evidence is missing, out of
+is revoked confirms the request. Keep the CA reply, observations and the
+identity of each user separate. Explain when status evidence is missing, out of
 date or only about the issuer. At the saved deadline, stop automatic checks
 and tell the operator to confirm status with the CA. Fresh evidence can still
 resolve the request without sending it again.
@@ -91,16 +100,17 @@ so check submitted or uncertain requests with the CA before resuming.
 
 ## Consequences
 
-Test request, approval and signed dispatch on disposable PostgreSQL, with an
-installed Linux agent, a local ACME CA and signed OCSP/CRL fixtures. Cover
-invalid targets, stale permissions, blocked network requests, dry runs,
-duplicate delivery, CA rejection, lost replies and verification deadlines.
+Test both approval settings, a solo requester and a setting change before
+dispatch. Use disposable PostgreSQL, an installed Linux agent, a local ACME CA
+and signed OCSP/CRL fixtures. Cover invalid targets, stale permissions,
+blocked network requests, dry runs, duplicate delivery, CA rejection, lost
+replies and verification deadlines.
 Check old agents, upgrades and recovery from the Jobs timeline and backups.
 
 Keep hosted access disabled for the first release. Check Enterprise
-entitlement, approvals and deployment before enabling it there. Step-ca,
-webhooks, other platforms and account adapters, replacement of compromised
-certificates and decommissioning are follow-ups.
+entitlement, the approval setting and deployment before enabling it there.
+Step-ca, webhooks, other platforms and account adapters, replacement of
+compromised certificates and decommissioning are follow-ups.
 Any later issuer credentials held by Core need versioned encryption and
 startup and write checks that reject missing keys.
 
