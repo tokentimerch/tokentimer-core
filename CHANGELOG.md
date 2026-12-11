@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Weekly digests honor custom schedules, including non-Monday runs. The default checks delivery windows hourly on Mondays, with weekly recipient deduplication.
+
 ## [0.21.0] - 2026-12-09
 
 ### Added

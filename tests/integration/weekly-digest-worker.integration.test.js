@@ -53,13 +53,13 @@ describe("Weekly digest worker integration", function () {
     }
   });
 
-  it("respects the workspace delivery window and deduplicates Monday runs across UTC midnight", async () => {
+  it("respects the delivery window and sends once per week on Monday or a custom day", async () => {
     const weekStart = getWeekStartDateUtc();
     const closedMonday = new Date(`${weekStart}T22:00:00Z`);
     closedMonday.setUTCDate(closedMonday.getUTCDate() - 1);
     const openMonday = new Date(closedMonday.getTime() + 62 * 60_000);
-    const wednesday = new Date(`${weekStart}T00:02:00Z`);
-    wednesday.setUTCDate(wednesday.getUTCDate() + 2);
+    const nextTuesday = new Date(`${weekStart}T00:02:00Z`);
+    nextTuesday.setUTCDate(nextTuesday.getUTCDate() + 8);
     const runDigest = (time) =>
       TestUtils.runNode(
         "node",
@@ -120,13 +120,6 @@ describe("Weekly digest worker integration", function () {
       [workspaceId, contactGroupId],
     );
 
-    await runDigest(wednesday.toISOString());
-    const midweek = await TestUtils.execQuery(
-      "SELECT 1 FROM weekly_digest_recipient_log WHERE workspace_id = $1",
-      [workspaceId],
-    );
-    expect(midweek.rows).to.have.length(0);
-
     // 07:00 in Tokyo is outside the workspace window even though it has opened in Sydney.
     await runDigest(closedMonday.toISOString());
     const outsideWindow = await TestUtils.execQuery(
@@ -176,5 +169,24 @@ describe("Weekly digest worker integration", function () {
       [workspaceId, weekStart],
     );
     expect(secondClaim.rows[0].c).to.equal(1);
+
+    // A CronJob scheduled for Tuesday invokes the same one-shot entry point.
+    await runDigest(nextTuesday.toISOString());
+    const tuesdayRepeat = new Date(nextTuesday.getTime() + 30 * 60_000);
+    await runDigest(tuesdayRepeat.toISOString());
+
+    const sentWeeks = await TestUtils.execQuery(
+      `SELECT week_start_date::text AS week
+       FROM weekly_digest_recipient_log
+       WHERE workspace_id = $1 AND status = 'sent'
+       ORDER BY week_start_date`,
+      [workspaceId],
+    );
+    const nextWeek = new Date(`${weekStart}T00:00:00Z`);
+    nextWeek.setUTCDate(nextWeek.getUTCDate() + 7);
+    expect(sentWeeks.rows.map(({ week }) => week)).to.deep.equal([
+      weekStart,
+      nextWeek.toISOString().slice(0, 10),
+    ]);
   });
 });

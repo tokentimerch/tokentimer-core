@@ -797,7 +797,6 @@ export async function weeklyDigestJob() {
     digestCount = 0;
 
   const weekStartDate = getWeekStartDate(now);
-  const isMonday = now.getDay() === 1;
   const schedulerTimeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
   logger.info(
@@ -858,19 +857,17 @@ export async function weeklyDigestJob() {
       );
       if (digestGroups.length === 0) continue;
 
-      const admission = isMonday ? deliveryWindowAdmission(ws, now) : null;
-      if (admission?.invalidTimezone) {
+      const admission = deliveryWindowAdmission(ws, now);
+      if (admission.invalidTimezone) {
         logger.warn(`Invalid delivery_window_tz: ${ws.delivery_window_tz}, falling back to UTC`);
       }
-      const acceptedOnly = !isMonday || !admission.allowed;
+      const acceptedOnly = !admission.allowed;
 
       if (
         acceptedOnly &&
         !(await hasPendingAcceptedWeeklyDigests(client, ws.workspace_id, weekStartDate))
       ) {
-        if (admission) {
-          logger.info(`Skipping weekly digest for workspace ${ws.workspace_id}: outside delivery window`);
-        }
+        logger.info(`Skipping weekly digest for workspace ${ws.workspace_id}: outside delivery window`);
         skipped++;
         continue;
       }

@@ -93,16 +93,16 @@ the Helm CronJob schedules.
 |-----|--------------|--------------------------|---------------|
 | Alert Discovery | `*/5 * * * *` | `WORKER_DISCOVERY_CRON` | No |
 | Alert Delivery | `1/5 * * * *` | `WORKER_DELIVERY_CRON` | No |
-| Weekly Digest | `0 9 * * 1` | `WORKER_WEEKLY_DIGEST_CRON` | No |
+| Weekly Digest | `0 * * * 1` | `WORKER_WEEKLY_DIGEST_CRON` | No |
 | Endpoint Check | `*/1 * * * *` | `WORKER_ENDPOINT_CHECK_CRON` | No |
 | Auto Sync | `*/1 * * * *` | `WORKER_AUTO_SYNC_CRON` | No |
 | CertOps Maintenance | `*/1 * * * *` | `WORKER_CERTOPS_CRON` | No |
 
-A Monday run in the scheduler's timezone can send or retry weekly digests
-while the delivery window is open in each workspace's configured timezone.
+The default schedule tries every hour on Monday. A run on any configured
+day can deliver a digest while the workspace's delivery window is open.
 Compose uses `TZ` (UTC by default). Helm uses `worker.cronjobs.weeklyDigest.timeZone`
-(`Etc/UTC` by default). If a workspace window is closed at the scheduled time,
-another Monday run during that window can deliver the digest.
+(`Etc/UTC` by default). The scheduler's timezone also defines the week for
+recipient deduplication.
 
 The runner also supports legacy interval mode for local testing or special
 deployments: set a worker cron variable to `interval`, then configure the
