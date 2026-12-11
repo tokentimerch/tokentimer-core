@@ -33,14 +33,14 @@ async function verifySsoHaSchema(pool, logger) {
     try {
       const res = await pool.query(check.sql);
       if (res.rowCount === 0) missing.push(check.name);
-    } catch (err) {
-      missing.push(`${check.name} (${err.message})`);
+    } catch {
+      missing.push(check.name);
     }
   }
 
   if (missing.length > 0) {
     logger?.error?.(
-      "SSO HA schema incomplete — apply the current database migrations.",
+      "SSO HA schema check failed. Check the current database migrations and API database permissions.",
       { missing },
     );
     return { ok: false, missing };
@@ -65,7 +65,7 @@ function warnIfEnvOnlySsoConfigured(logger) {
       "UI or API changes to sso_providers bump sso_config_version for HA sync. " +
       "Update the manifest or provider rows and bump the version (or restart pods) after GitOps env changes.",
     {
-      bootstrapFile: manifest || null,
+      bootstrapConfigured: !!manifest,
       keyringConfigured: !!keyring,
     },
   );

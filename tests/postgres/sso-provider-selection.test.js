@@ -9,7 +9,7 @@ const { randomUUID } = require("node:crypto");
 const { Pool } = require("pg");
 const { MIGRATION_V1_SQL, MIGRATION_V2_SQL } = require("../../apps/api/migrations/sso-schema.js");
 const registry = require("../../apps/api/sso/provider-registry.js");
-const { reconcileSsoProvidersFromEnv } = require("../../apps/api/sso/bootstrap-from-env.js");
+const { reconcileSsoProvidersFromEnv, upsertManifestProvider } = require("../../apps/api/sso/bootstrap-from-env.js");
 
 const schema = "sso_provider_test_" + randomUUID().replaceAll("-", "");
 const connection = {
@@ -205,10 +205,41 @@ it("retains the previous SAML certificate and locks when the replacement env is 
   assert.ok(before.locked_fields.includes("config.cert"));
 
   process.env[envName] = " ";
-  await assert.rejects(reconcileSsoProvidersFromEnv(pool, { logger: {} }), { code: "bootstrap_secret_missing" });
+  await assert.rejects(reconcileSsoProvidersFromEnv(pool, { logger: {} }), {
+    code: "bootstrap_secret_missing",
+    message: "SSO bootstrap is missing required provider environment variables.",
+  });
   const after = await registry.getProvider(pool, slug);
   assert.deepEqual(after.config, before.config);
   assert.deepEqual(after.locked_fields, before.locked_fields);
+
+  await writeFile(manifestPath, "credential-looking malformed JSON");
+  await assert.rejects(reconcileSsoProvidersFromEnv(pool, { logger: {} }), {
+    code: "bootstrap_manifest_invalid",
+    message: "SSO_PROVIDERS_BOOTSTRAP_FILE must contain valid JSON.",
+  });
+});
+
+it("reports a missing SSO environment reference without echoing a pasted credential", async () => {
+  const standardReference = "SSO_TT_TEST_MISSING_OIDC_SECRET";
+  const pastedCredential = "examplePastedCredential1234567890";
+  const probe = (reference) => upsertManifestProvider(pool, {
+    slug: "env-reference",
+    type: "oidc",
+    config: oidc,
+    secrets: { client_secret: reference },
+  });
+  await assert.rejects(probe(standardReference), {
+    code: "bootstrap_secret_missing",
+    message: "SSO bootstrap is missing required provider environment variables.",
+  });
+  await assert.rejects(probe(pastedCredential), (err) => {
+    assert.equal(err.code, "bootstrap_secret_missing");
+    assert.equal(err.message, "SSO bootstrap is missing required provider environment variables.");
+    assert.ok(!err.message.includes(pastedCredential));
+    return true;
+  });
+  assert.equal(await registry.getProvider(pool, "env-reference"), null);
 });
 
 it("refuses GitOps bootstrap when the keyring cannot store manifest secrets", async (t) => {
