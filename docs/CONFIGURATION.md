@@ -548,7 +548,7 @@ a published compatibility guarantee.
 
 ### Job approval {#certops-job-approval}
 
-Workspace admins can require approval before every new job runs, regardless
+Workspace admins can require approval for new certificate jobs, regardless
 of the per-job checkbox. This is a workspace setting, not an env var.
 Fail-closed: the server reads `workspaces.certops_require_approval_always`
 at job creation, so omitting `requiresApproval` or passing `false` cannot
@@ -556,10 +556,10 @@ bypass it.
 
 | Setting | Description | Default | Scope |
 | ------- | ----------- | ------- | ----- |
-| `certOpsRequireApprovalAlways` | When on, every new certificate job starts `pending_approval`, including dashboard, machine API tokens, bulk renew, scheduled renewal, and trust-anchor distribute/revoke. The per-job approval checkbox cannot override it. | `false` | Workspace |
+| `certOpsRequireApprovalAlways` | When on, new certificate jobs start `pending_approval`, including jobs from the dashboard, machine API tokens, bulk or scheduled renewals, and trust-anchor distribute/revoke. Diagnostic smoke checks are exempt. | `false` | Workspace |
 
 Toggle it from **Certificate Management → Settings** under **Job approval** (badges
-**On** / **Off**; switch text **Require approval for every new job**), or via
+**On** / **Off**; switch label **Require workspace job approval**), or via
 `GET`/`PUT /api/v1/workspaces/:id/certops/settings` (admin-only for the
 `PUT`). It shares that endpoint with the pause/resume kill switch: a
 request that sets both together applies them as one transaction, so a
@@ -567,18 +567,23 @@ failure partway through leaves neither changed. Enabling or disabling it is
 audited (`CERTOPS_WORKSPACE_APPROVAL_POLICY_ENABLED` /
 `CERTOPS_WORKSPACE_APPROVAL_POLICY_DISABLED`).
 
-Leave **Job approval off** for unattended scheduled renewals. Enabling it also
-gates automation-created jobs: scheduling still happens, but execution waits
-for a different authorized user's approval. Vault rollout requests and their
-consumer deployment jobs follow the same workspace policy. A rollout can
-individually opt in with `requiresApproval: true`; `false` cannot override an
-enabled workspace policy. Turning the setting off affects new jobs and does
-not silently release existing jobs already waiting for approval.
+Leave **Job approval off** for unattended scheduled renewals and ordinary
+latest-version rollouts. A request can still opt in with
+`requiresApproval: true`. With the setting on, scheduled jobs wait for a
+different authorized user. Turning it off affects new jobs only.
 
-**Operator guidance for upgrades from 0.18.0:** if a Vault rollout is already
-waiting for approval and you want to proceed alone, cancel that pending job,
-leave workspace Job approval off, and submit a new rollout with a new
-`Idempotency-Key`. Reusing the old key returns the original gated request.
+Exact-version Vault/OpenBao cleanup, read-only reconciliation of an uncertain
+deployment, retained-version rollouts, disruptive or approval-required
+deployments, and enabling preauthorized automatic distribution require separate
+approval even when **Job approval** is off. Diagnostic transport smoke checks
+run in dry-run mode without job approval. See the
+[distribution lifecycle guide](certops/distribution-lifecycle.md) for details.
+
+**Operator guidance for upgrades from 0.18.0:** if an ordinary latest-version
+Vault rollout is already waiting for approval and you want to proceed alone,
+cancel that pending job, leave workspace Job approval off, and submit a new
+rollout with a new `Idempotency-Key`. Reusing the old key returns the original
+gated request.
 
 Vault publication and rollout are separate operations. A scheduled renewal can
 publish a new version, but publication alone does not request a rollout to
