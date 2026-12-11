@@ -162,13 +162,15 @@ worker:
 
 ### Secrets Management
 
-**SSO:** The chart generates a separate API-only Secret (`<fullname>-sso-keyring`) containing `SSO_SECRETS_KEYRING` by default. Helm reuses the complete keyring on upgrades using `lookup`. Back it up with the database and restore it before deploying against restored SSO data. Do not replace it to rotate credentials: use the keyring rotation procedure in [configuration](../../docs/CONFIGURATION.md#single-sign-on).
+**SSO:** The chart generates a separate API-only Secret (`<fullname>-sso-keyring`) containing `SSO_SECRETS_KEYRING` by default. Helm reuses the complete keyring on upgrades using `lookup`. Back it up with the database and restore it before deploying against restored SSO data. Back up the keyring before opting out of chart management, rolling back to a chart version that predates SSO keyring generation, or uninstalling. For upgrades using `--reuse-values` from charts without SSO values, explicitly set `sso.autoGenerateKeyring=true` (unless using a legacy keyring) or use `--reset-then-reuse-values`. Do not replace it to rotate credentials: use the keyring rotation procedure in [configuration](../../docs/CONFIGURATION.md#single-sign-on).
 
 - For GitOps/offline rendering, provision a stable namespace Secret with the key `SSO_SECRETS_KEYRING` and set `sso.existingSecret`. Offline `helm template` cannot look up an installed Secret and otherwise generates new key material on each render. Alternatively supply the complete JSON via `sso.secretsKeyring` securely.
 - Existing inline `api.env` and later `api.envFrom` sources retain precedence over the generated default. To keep a legacy externally supplied keyring (especially a file-based `SSO_SECRETS_KEYRING_FILE`), explicitly set `sso.autoGenerateKeyring: false` unless migrating the original keyring to `sso.existingSecret`. Never switch to a freshly generated keyring while retaining encrypted provider data.
 - `sso.*` exposes account linking, strict membership synchronization, IdP network policy, HTTP timeout, synchronization interval and logout controls. Unset settings retain dashboard/runtime defaults; `api.env` overrides these values. IdP-issued credentials and the provider bootstrap manifest remain operator-provisioned (see `examples/values-sso.yaml`).
 
-The chart generates a Kubernetes Secret with auto-generated values for `SESSION_SECRET`, `DB_PASSWORD`, `ADMIN_PASSWORD` (when `adminEmail` is set), and, when CertOps is enabled, `CERTOPS_SIGNING_ENCRYPTION_KEY` and `CERTOPS_REGISTRATION_ENCRYPTION_KEY`.
+The chart generates a Kubernetes Secret with auto-generated values for `SESSION_SECRET`, `DB_PASSWORD` (bundled CloudNativePG only), `ADMIN_PASSWORD` (when `adminEmail` is set), and, when CertOps is enabled, `CERTOPS_SIGNING_ENCRYPTION_KEY` and `CERTOPS_REGISTRATION_ENCRYPTION_KEY`.
+
+For external PostgreSQL, provide the actual database password or an existing Secret; upgrades can reuse the password already stored in the release Secret. The chart will not invent a password for an external database.
 
 Generated values are **not** regenerated on upgrade: each is read back from the existing release Secret via `lookup`, so `helm upgrade` preserves them. Set them explicitly if you manage secrets externally, or if you render manifests with `helm template` (which runs without cluster access and therefore cannot read the existing Secret back, producing a fresh value on every render).
 

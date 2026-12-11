@@ -62,7 +62,8 @@ Preserve the complete keyring, including previous keys used for decryption.
 randBytes already returns base64: do not encode its result again.
 */}}
 {{- define "tokentimer.ssoKeyring" -}}
-{{- $ring := .Values.sso.secretsKeyring -}}
+{{- $sso := .Values.sso | default dict -}}
+{{- $ring := $sso.secretsKeyring -}}
 {{- if not $ring -}}
   {{- $old := lookup "v1" "Secret" .Release.Namespace (include "tokentimer.ssoSecretName" .) -}}
   {{- if $old -}}

@@ -449,6 +449,8 @@ postgresql:
     existingSecret: ""
 
   # External PostgreSQL (when cloudnative.enabled = false).
+  # Supply the database's actual password or an existing Secret on first install;
+  # random passwords cannot authenticate against a pre-existing database.
   # existingSecret replaces all DB keys; must contain:
   #   DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, DB_SSL
   external:

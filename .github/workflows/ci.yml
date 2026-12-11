@@ -990,6 +990,21 @@ jobs:
         run: |
           kubectl rollout status deployment/tokentimer-api -n tokentimer --timeout=240s
 
+      - name: Verify SSO keyring survives Helm upgrade
+        run: |
+          set -euo pipefail
+          read_ring() {
+            kubectl get secret tokentimer-sso-keyring -n tokentimer -o jsonpath='{.data.SSO_SECRETS_KEYRING}'
+          }
+          before="$(read_ring)"
+          test -n "$before"
+          printf '%s' "$before" | base64 --decode | python3 -c 'import sys,json,base64; r=json.load(sys.stdin); assert r["primary"] in r["keys"]; assert all(len(base64.b64decode(k,validate=True)) == 32 for k in r["keys"].values())'
+          helm upgrade tokentimer ./deploy/helm --namespace tokentimer --reuse-values >/dev/null
+          kubectl rollout status deployment/tokentimer-api -n tokentimer --timeout=240s
+          test "$(read_ring)" = "$before"
+          actual="$(kubectl exec deployment/tokentimer-api -n tokentimer -- node -e 'process.stdout.write(Buffer.from(process.env.SSO_SECRETS_KEYRING || "").toString("base64"))')"
+          test "$actual" = "$before"
+
       - name: Smoke Test API Service
         run: |
           kubectl run smoke-test \

@@ -198,6 +198,14 @@ if render_sso --set sso.existingSecret=external-sso-keyring -f "${OUT}/sso-expli
   fail "conflicting SSO keyring sources were accepted"
 fi
 
+# External databases must use the real existing password, never a generated one.
+external_db_args=(--set postgresql.cloudnative.enabled=false --set postgresql.external.enabled=true --set postgresql.external.host=db.example.com)
+if render_sso "${external_db_args[@]}" >/dev/null 2>&1; then
+  fail "external PostgreSQL accepted a missing password"
+fi
+assert_contains "$(render_sso "${external_db_args[@]}" --set postgresql.external.password=ci-db-password)" 'DB_PASSWORD: "ci-db-password"' "external database supplied password"
+assert_contains "$(render_sso "${external_db_args[@]}" --set postgresql.external.existingSecret=external-db-credentials)" 'name: external-db-credentials' "external database existing Secret"
+
 component_blocks() {
   local rendered="$1"
   local kind="$2"

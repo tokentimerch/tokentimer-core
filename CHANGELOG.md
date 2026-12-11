@@ -12,6 +12,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **Helm SSO provisioning.** Core generates an API-only SSO encryption keyring and preserves it on Helm upgrades. Existing installations must retain their original keyring; GitOps/offline rendering should reference a stable external Secret. Global SSO settings are available under `sso.*` without locking unset settings.
+- **External PostgreSQL:** Require the real database password or an existing Secret instead of silently generating an unusable password on a new installation.
 
 ## [0.21.0] - 2026-12-09
 
