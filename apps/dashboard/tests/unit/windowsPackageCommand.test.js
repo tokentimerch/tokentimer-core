@@ -283,7 +283,7 @@ describe('Windows package command', () => {
     }
   );
 
-  windowsIt('downloads only the 0.21.0 generic archive and its receipt', () => {
+  windowsIt('downloads only the current generic archive and its receipt', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-pkg-'));
     const result = runPackageCommand(dir);
     const out = result.stdout + result.stderr;
