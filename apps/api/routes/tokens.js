@@ -268,26 +268,15 @@ router.get(
                       ? "tokens.imported_at ASC NULLS LAST, tokens.id ASC"
                       : "tokens.created_at DESC NULLS LAST, tokens.id DESC"; // created_desc default
 
-      // Build filters: either legacy user-owned or any workspace where user is member
-      // Performance optimization: Pre-fetch workspace IDs to avoid subquery in main token filter
-      const membershipRes = await pool.query(
-        "SELECT workspace_id FROM workspace_memberships WHERE user_id = $1",
-        [userId],
-      );
-      const userWorkspaceIds = membershipRes.rows.map((r) => r.workspace_id);
-
       let p = 2;
-      // Prefix columns with "tokens." to avoid ambiguity when LEFT JOINing domain_monitors
+      // Keep list visibility consistent with the token details route.
       const whereParts = [
-        userWorkspaceIds.length > 0
-          ? `(tokens.user_id = $1 OR tokens.workspace_id = ANY($2::uuid[]))`
-          : "tokens.user_id = $1",
+        `((tokens.workspace_id IS NULL AND tokens.user_id = $1) OR EXISTS (
+          SELECT 1 FROM workspace_memberships wm
+          WHERE wm.workspace_id = tokens.workspace_id AND wm.user_id = $1
+        ))`,
       ];
       const params = [userId];
-      if (userWorkspaceIds.length > 0) {
-        params.push(userWorkspaceIds);
-        p++;
-      }
       if (workspaceId) {
         whereParts.push(`tokens.workspace_id = $${p}`);
         params.push(workspaceId);
