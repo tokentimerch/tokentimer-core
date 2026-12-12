@@ -595,3 +595,45 @@ it("returns the committed provider and bounded warnings when post-commit status 
     .map((event) => event.metadata.secret_name), ["client_secret", "client_secret"]);
   assert.doesNotMatch(JSON.stringify(final.audits), /fixture-password|private diagnostic text/);
 });
+
+it("preserves saved provider policy when the manifest omits it", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "sso-bootstrap-policy-"));
+  const manifestPath = join(dir, "providers.json");
+  const previous = process.env.SSO_PROVIDERS_BOOTSTRAP_FILE;
+  process.env.SSO_PROVIDERS_BOOTSTRAP_FILE = manifestPath;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.SSO_PROVIDERS_BOOTSTRAP_FILE;
+    else process.env.SSO_PROVIDERS_BOOTSTRAP_FILE = previous;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const slug = "saved-provider-policy";
+  const entry = { slug, type: "oidc", config: oidc };
+  const claimMapping = { email: "work_email" };
+  const security = { strict_membership_sync: true, pkce: true };
+  await registry.createProvider(pool, {
+    ...entry,
+    claim_mapping: claimMapping,
+    security,
+  });
+
+  await writeFile(manifestPath, JSON.stringify({ providers: [entry] }));
+  await reconcileSsoProvidersFromEnv(pool, { logger: {} });
+  const preserved = await registry.getProvider(pool, slug);
+  assert.deepEqual(preserved.claim_mapping, claimMapping);
+  assert.deepEqual(preserved.security, security);
+
+  const override = { ...entry, security: { strict_membership_sync: false } };
+  await writeFile(manifestPath, JSON.stringify({ providers: [override] }));
+  await reconcileSsoProvidersFromEnv(pool, { logger: {} });
+  const changed = await registry.getProvider(pool, slug);
+  assert.deepEqual(changed.claim_mapping, claimMapping);
+  assert.deepEqual(changed.security, { strict_membership_sync: false, pkce: true });
+
+  const clear = { ...entry, claim_mapping: {}, security: {} };
+  await writeFile(manifestPath, JSON.stringify({ providers: [clear] }));
+  await reconcileSsoProvidersFromEnv(pool, { logger: {} });
+  const cleared = await registry.getProvider(pool, slug);
+  assert.deepEqual(cleared.claim_mapping, {});
+  assert.deepEqual(cleared.security, { pkce: true });
+});
