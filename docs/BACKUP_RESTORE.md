@@ -66,8 +66,13 @@ docker compose exec -T postgres psql -U tokentimer --dbname=tokentimer \
 ```
 
 Check that the import exited successfully, expected records and ownership are
-present, and the matching keys are configured. Then start only the API/workers
-that were running before maintenance:
+present, and the matching keys are configured. On a fresh VM,
+follow the [released-image startup](INSTALL_COMPOSE.md#compose-start) with the
+original release tag and the same Compose overrides. The `up -d --no-build`
+step creates the application containers after the import.
+
+For an existing installation, use the same Compose files and start only the
+API and workers that were running before maintenance:
 
 ```bash
 docker compose start api worker-discovery worker-delivery worker-weekly-digest \
