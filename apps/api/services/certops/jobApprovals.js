@@ -7,11 +7,11 @@
  * pending_approval and is invisible to the agent claim path (which only
  * selects status = 'pending'). Three invariants are enforced here:
  *
- * 1. Non-requester rule: the user recorded as requested_by_user_id cannot
- *    approve their own job. Jobs requested via API token carry a null
- *    requested_by_user_id and may be approved by any authorized member,
- *    unless the token maps to the same session user (both ids present and
- *    equal).
+ * 1. Independent approval normally requires someone other than the recorded
+ *    requester. A self-hosted deployment can opt into an explicit solo
+ *    confirmation for eligible jobs. The same human actor is recorded with
+ *    separate authority metadata. API-token and assistant jobs retain their
+ *    existing independent review requirements.
  * 2. Payload-hash binding: every approval records a SHA256 hash of the
  *    canonical job payload at approval time, using the exact same
  *    canonical-JSON module the job-signing service uses
@@ -45,6 +45,14 @@ const {
 } = require("../../utils/secretMaterial");
 const { writeAudit } = require("../audit");
 const {
+  SOLO_CONFIRMATION,
+  hasActiveJobApprover,
+  isLatestSoloRollout,
+  isSoloConfirmationEligible,
+  isSoloConfirmationEnabled,
+  loadSoloApprovalPolicy,
+} = require("./jobApprovalAuthority");
+const {
   CERTOPS_JOB_NOT_FOUND,
   appendCertificateJobLog,
   jobFromRow,
@@ -75,6 +83,7 @@ const CERTOPS_APPROVAL_REASON_INVALID = "CERTOPS_APPROVAL_REASON_INVALID";
 // approval window passed. The request is no longer something a person should
 // approve, and nothing about the job is changed by refusing.
 const CERTOPS_APPROVAL_REQUEST_STALE = "CERTOPS_APPROVAL_REQUEST_STALE";
+const CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE = "CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE";
 
 const MAX_APPROVAL_REASON_LENGTH = 1024;
 
@@ -110,6 +119,7 @@ const SAFE_APPROVAL_SELECT_FIELDS = `
   job_id,
   decision,
   approved_by_user_id,
+  approval_authority,
   payload_hash,
   canonical_intent_hash,
   reason,
@@ -131,6 +141,7 @@ function approvalFromRow(row) {
     jobId: row.job_id,
     decision: row.decision,
     approvedByUserId: row.approved_by_user_id ?? null,
+    ...(row.approval_authority ? { approvalAuthority: row.approval_authority } : {}),
     payloadHash: row.payload_hash ?? null,
     canonicalIntentHash: row.canonical_intent_hash ?? null,
     reason: row.reason ?? null,
@@ -345,11 +356,11 @@ function assertNonRequester(job, approverUserId) {
 
 async function loadJobForApproval(db, workspaceId, jobId, { lock = false } = {}) {
   const result = await db.query(
-    `SELECT id, workspace_id, operation, status, mode, payload,
+    `SELECT id, workspace_id, operation, status, mode, source, payload,
             subject_type, subject_id, enrollment_id, assigned_agent_id, required_target_selector,
             required_dns_provider, required_command_profile,
             requested_by_user_id, requested_by_api_token_id, requested_by_connection_id,
-            approved_by_user_id, approved_at, approved_payload_hash,
+            approved_by_user_id, approval_authority, approved_at, approved_payload_hash,
             approved_canonical_intent_hash
        FROM certificate_jobs
       WHERE workspace_id = $1
@@ -371,6 +382,7 @@ async function insertApprovalDecision(db, {
   jobId,
   decision,
   approvedByUserId = null,
+  approvalAuthority = null,
   payloadHash = null,
   canonicalIntentHash = null,
   reason = null,
@@ -383,9 +395,10 @@ async function insertApprovalDecision(db, {
        approved_by_user_id,
        payload_hash,
        canonical_intent_hash,
-       reason
+       reason,
+       approval_authority
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
      RETURNING ${SAFE_APPROVAL_SELECT_FIELDS}`,
     [
       workspaceId,
@@ -395,6 +408,7 @@ async function insertApprovalDecision(db, {
       payloadHash,
       canonicalIntentHash,
       reason,
+      approvalAuthority,
     ],
   );
   return approvalFromRow(result.rows[0]);
@@ -416,6 +430,7 @@ async function requestApprovalState(options) {
   const currentPayloadHash = computeJobPayloadApprovalHash(job.payload);
   const currentCanonicalIntentHash = computeCanonicalIntentHash(job);
   const approvalValid =
+    (!job.approvalAuthority || isSoloConfirmationEnabled(options.env)) &&
     (job.payload?.target?.type !== "windows-cert-store" || Boolean(job.adcsApprovalBinding && job.approvedCanonicalIntentHash)) &&
     job.approvedPayloadHash !== null &&
     job.approvedPayloadHash === currentPayloadHash &&
@@ -438,6 +453,7 @@ async function requestApprovalState(options) {
     status: job.status,
     awaitingApproval: job.status === "pending_approval",
     approvedByUserId: job.approvedByUserId,
+    ...(job.approvalAuthority ? { approvalAuthority: job.approvalAuthority } : {}),
     approvedAt: job.approvedAt,
     approvedPayloadHash: job.approvedPayloadHash,
     approvedCanonicalIntentHash: job.approvedCanonicalIntentHash ?? null,
@@ -449,7 +465,7 @@ async function requestApprovalState(options) {
 }
 
 /**
- * Approve a pending_approval job: enforce the non-requester rule, bind the
+ * Approve or explicitly confirm a pending_approval job, bind the
  * canonical payload hash, move the job to the claimable 'pending' status,
  * persist the decision ledger row, and append the approval.granted job-log
  * event. The status write is a compare-and-swap on pending_approval so a
@@ -460,21 +476,44 @@ async function requestApprovalState(options) {
  * because an approved-but-not-yet-claimable intermediate state has no
  * separate meaning in this per-job gate.
  */
+function computeSoloReviewHash(job, policyRevision) {
+  return crypto.createHash("sha256").update(JSON.stringify([
+    SOLO_CONFIRMATION, policyRevision, job.id, job.workspaceId, job.requestedByUserId,
+    job.source, job.mode, computeCanonicalIntentHash(job),
+  ])).digest("hex");
+}
+
 async function requestApprovalReview(options) {
   const db = options.client || pool;
   const job = await loadJobForApproval(db, normalizeWorkspaceId(options.workspaceId), normalizeRequiredId(options.jobId));
   const review = await require("../operator/approvalReview").buildAssistantApprovalReview({ db, job, intentHash: computeCanonicalIntentHash(job) });
-  return { jobId: job.id, review: review ? { ...review, canApprove: options.viewerUserId == null || String(job.requestedByUserId) !== String(options.viewerUserId) } : null };
+  const result = { jobId: job.id, review: review ? { ...review, canApprove: options.viewerUserId == null || String(job.requestedByUserId) !== String(options.viewerUserId) } : null };
+  if (!isSoloConfirmationEnabled(options.env)) return result;
+  const requiresStoreBinding = job.payload?.target?.type === "windows-cert-store";
+  if (requiresStoreBinding) job.adcsApprovalBinding = await loadStoreApprovalBinding(db, job);
+  const policyRevision = await loadSoloApprovalPolicy(db, job.workspaceId);
+  const canConfirm = policyRevision !== null && job.status === "pending_approval" &&
+    isSoloConfirmationEligible(job) && (!requiresStoreBinding || Boolean(job.adcsApprovalBinding)) &&
+    await hasActiveJobApprover(db, job.workspaceId, options.viewerUserId) && await isLatestSoloRollout(db, job);
+  return { ...result, soloReview: { canConfirm, reviewHash: canConfirm ? computeSoloReviewHash(job, policyRevision) : null } };
 }
 
-async function approveJob(options) {
+async function approveJob(options, { newlyCreatedJob = false } = {}) {
   const workspaceId = normalizeWorkspaceId(options.workspaceId);
   const jobId = normalizeRequiredId(options.jobId);
   const approverUserId = normalizeApproverUserId(options.approverUserId);
   const reason = normalizeReason(options.reason);
   const logAppender = options.logAppender || appendCertificateJobLog;
+  const solo = options.soloConfirm === true;
 
   return withDecisionTransaction(options, async (db) => {
+  const soloPolicyRevision = solo && isSoloConfirmationEnabled(options.env)
+    ? await loadSoloApprovalPolicy(db, workspaceId, { lock: true })
+    : null;
+  if (solo && (soloPolicyRevision === null ||
+      !await hasActiveJobApprover(db, workspaceId, approverUserId, { lock: true }))) {
+    throw serviceError("Solo confirmation requires an authorized operator and workspace Job approval off", CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE);
+  }
   const job = await loadJobForApproval(db, workspaceId, jobId, { lock: true });
   if (job.status !== "pending_approval") {
     throw serviceError(
@@ -482,7 +521,10 @@ async function approveJob(options) {
       CERTOPS_APPROVAL_JOB_NOT_PENDING_APPROVAL,
     );
   }
-  assertNonRequester(job, approverUserId);
+  if (solo && (!isSoloConfirmationEligible(job) || !await isLatestSoloRollout(db, job))) {
+    throw serviceError("This job still requires independent approval", CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE);
+  }
+  if (!solo) assertNonRequester(job, approverUserId);
   await assertOperatorRequestStillApprovable(db, job);
     if (job.requestedByConnectionId) {
       const { buildAssistantApprovalReview, REVIEW_REQUIRED, STALE } = require("../operator/approvalReview");
@@ -498,6 +540,9 @@ async function approveJob(options) {
     job.adcsApprovalBinding = await loadStoreApprovalBinding(db, job);
     if (!job.adcsApprovalBinding) throw serviceError("Machine-store enrollment binding is unavailable or invalid", CERTOPS_APPROVAL_STORE_ENROLLMENT_UNAVAILABLE);
   }
+  if (solo && !newlyCreatedJob && options.soloReviewHash !== computeSoloReviewHash(job, soloPolicyRevision)) {
+    throw serviceError("Review the current exact job before confirming it", "CERTOPS_APPROVAL_REVIEW_REQUIRED");
+  }
 
   // H6: approval binds against a fully resolved renewal profile snapshot in
   // the job payload, not a mutable certificate_profiles row reference.
@@ -507,6 +552,7 @@ async function approveJob(options) {
 
   const payloadHash = computeJobPayloadApprovalHash(job.payload);
   const canonicalIntentHash = computeCanonicalIntentHash(job);
+  const approvalAuthority = solo ? SOLO_CONFIRMATION : null;
 
   const updated = await db.query(
     `UPDATE certificate_jobs
@@ -515,6 +561,7 @@ async function approveJob(options) {
             approved_at = NOW(),
             approved_payload_hash = $4,
             approved_canonical_intent_hash = $5,
+            approval_authority = $17,
             queued_at = COALESCE(queued_at, NOW()),
             updated_at = NOW()
       WHERE workspace_id = $1
@@ -529,8 +576,8 @@ async function approveJob(options) {
         AND required_dns_provider IS NOT DISTINCT FROM $15
         AND required_command_profile IS NOT DISTINCT FROM $16
       RETURNING id, status, approved_by_user_id, approved_at,
-                approved_payload_hash, approved_canonical_intent_hash`,
-    [workspaceId, jobId, approverUserId, payloadHash, canonicalIntentHash, JSON.stringify(job.payload), job.mode || "real", job.operation, job.subjectType, job.subjectId, job.requestedByConnectionId, job.requestedByUserId, job.assignedAgentId ?? null, job.requiredTargetSelector ?? null, job.requiredDnsProvider ?? null, job.requiredCommandProfile ?? null],
+                approved_payload_hash, approved_canonical_intent_hash, approval_authority`,
+    [workspaceId, jobId, approverUserId, payloadHash, canonicalIntentHash, JSON.stringify(job.payload), job.mode || "real", job.operation, job.subjectType, job.subjectId, job.requestedByConnectionId, job.requestedByUserId, job.assignedAgentId ?? null, job.requiredTargetSelector ?? null, job.requiredDnsProvider ?? null, job.requiredCommandProfile ?? null, approvalAuthority],
   );
   const row = updated.rows[0];
   if (!row) {
@@ -546,6 +593,7 @@ async function approveJob(options) {
     jobId,
     decision: "approved",
     approvedByUserId: approverUserId,
+    approvalAuthority,
     payloadHash,
     canonicalIntentHash,
     reason,
@@ -569,6 +617,7 @@ async function approveJob(options) {
       payloadHash,
       canonicalIntentHash,
       approvedByUserId: String(approverUserId),
+      ...(solo ? { approvalAuthority } : {}),
     },
     createdByUserId: approverUserId,
   });
@@ -577,7 +626,7 @@ async function approveJob(options) {
     client: db,
     actorUserId: approverUserId,
     subjectUserId: approverUserId,
-    action: "CERTOPS_JOB_APPROVAL_GRANTED",
+    action: solo ? "CERTOPS_JOB_SOLO_CONFIRMED" : "CERTOPS_JOB_APPROVAL_GRANTED",
     targetType: "certificate_job",
     targetId: jobId,
     workspaceId,
@@ -586,6 +635,7 @@ async function approveJob(options) {
       status: row.status,
       payloadHash: row.approved_payload_hash,
       canonicalIntentHash: row.approved_canonical_intent_hash,
+      ...(solo ? { approvalAuthority } : {}),
       ...(reason ? { reason } : {}),
     },
   });
@@ -594,12 +644,34 @@ async function approveJob(options) {
     jobId: String(row.id),
     status: row.status,
     approvedByUserId: row.approved_by_user_id,
+    ...(solo ? { approvalAuthority } : {}),
     approvedAt: dateToIso(row.approved_at),
     payloadHash: row.approved_payload_hash,
     canonicalIntentHash: row.approved_canonical_intent_hash,
     approval,
   };
   });
+}
+
+async function confirmNewJob({ client, job, soloConfirm, actorUserId, env }) {
+  if (soloConfirm !== true) return job;
+  if (!isSoloConfirmationEnabled(env) || !actorUserId || !client) {
+    throw serviceError("Solo confirmation is unavailable for this request", CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE);
+  }
+  if (job.status !== "pending_approval") return job;
+  if (String(job.requestedByUserId) !== String(actorUserId)) {
+    throw serviceError("Only the requesting operator may confirm a job in one submission", CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE);
+  }
+  if (!isSoloConfirmationEligible(job) ||
+      await loadSoloApprovalPolicy(client, job.workspaceId, { lock: true }) === null ||
+      !await isLatestSoloRollout(client, job)) return job;
+  const decision = await approveJob({
+    client, workspaceId: job.workspaceId, jobId: job.id,
+    approverUserId: actorUserId, soloConfirm: true, env,
+  }, { newlyCreatedJob: true });
+  return { ...job, status: decision.status, approvedByUserId: decision.approvedByUserId,
+    approvedAt: decision.approvedAt, approvedPayloadHash: decision.payloadHash,
+    approvedCanonicalIntentHash: decision.canonicalIntentHash, approvalAuthority: decision.approvalAuthority };
 }
 
 /**
@@ -718,6 +790,7 @@ async function invalidateApprovalForClaim({
   jobId,
   staleHash,
   currentHash,
+  reason = "Job payload changed after approval; the approval hash no longer matches",
   logAppender = appendCertificateJobLog,
 }) {
   await client.query(
@@ -727,6 +800,7 @@ async function invalidateApprovalForClaim({
             approved_at = NULL,
             approved_payload_hash = NULL,
             approved_canonical_intent_hash = NULL,
+            approval_authority = NULL,
             updated_at = NOW()
       WHERE workspace_id = $1
         AND id = $2`,
@@ -740,8 +814,7 @@ async function invalidateApprovalForClaim({
     approvedByUserId: null,
     payloadHash: currentHash,
     canonicalIntentHash: null,
-    reason:
-      "Job payload changed after approval; the approval hash no longer matches",
+    reason,
   });
 
   await logAppender({
@@ -750,8 +823,8 @@ async function invalidateApprovalForClaim({
     jobId,
     eventType: "approval.invalidated",
     status: "pending_approval",
-    message:
-      "Approval voided: payload hash mismatch detected at claim time",
+    message: reason === "Job payload changed after approval; the approval hash no longer matches"
+      ? "Approval voided: payload hash mismatch detected at claim time" : reason,
     metadata: {
       staleApprovedPayloadHash: staleHash || null,
       currentPayloadHash: currentHash,
@@ -768,11 +841,13 @@ module.exports = {
   CERTOPS_APPROVAL_REASON_INVALID,
   CERTOPS_APPROVAL_REQUEST_STALE,
   CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN,
+  CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE,
   MAX_APPROVAL_REASON_LENGTH,
   approveJob,
   buildCanonicalExecutionIntent,
   computeCanonicalIntentHash,
   computeJobPayloadApprovalHash,
+  confirmNewJob,
   loadStoreApprovalBinding,
   invalidateApprovalForClaim,
   rejectJob,

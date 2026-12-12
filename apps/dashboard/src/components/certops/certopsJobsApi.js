@@ -263,10 +263,14 @@ export async function getApprovalReview(workspaceId, jobId, { signal } = {}) {
 export async function approveJob(
   workspaceId,
   jobId,
-  { reason, reviewHash } = {}
+  { reason, reviewHash, soloReviewHash } = {}
 ) {
   const body = {};
   if (reviewHash !== undefined) body.reviewHash = reviewHash;
+  if (soloReviewHash !== undefined) {
+    body.soloConfirm = true;
+    body.soloReviewHash = soloReviewHash;
+  }
   if (reason !== undefined) body.reason = reason;
   const res = await apiClient.post(
     `${workspaceBase(workspaceId)}/jobs/${encodeURIComponent(jobId)}/approve`,

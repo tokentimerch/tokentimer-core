@@ -4,7 +4,7 @@ Publish one certificate version and install it on Linux consumers. Choose file d
 
 ## Prepare
 
-Prepare a Vault or OpenBao KV v2 mount or an Azure Key Vault Secrets vault reachable over HTTPS. The issuing agent also needs CA and DNS access. Register consumers in **Connect and validate consumers**. Only service-reload delivery requires a web service. If Job approval is enabled, arrange another workspace manager. Keep one workspace throughout.
+Prepare a Vault or OpenBao KV v2 mount or an Azure Key Vault Secrets vault reachable over HTTPS. The issuing agent also needs CA and DNS access. Register consumers in **Connect and validate consumers**. Only service-reload delivery requires a web service. Check the [installation’s approval mode](../CONFIGURATION.md#job-approval) before you start. Keep one workspace throughout.
 
 **Operator action:** file-only delivery requires the matching API/worker migration 78 and updated consumer agents. Older agents reject the new `installed` policy before changing files; do not work around that by approving an empty reload command.
 
@@ -38,9 +38,14 @@ In **Connect and validate consumers**, select **First consumer** (use **Refresh 
 
 For a fresh consumer, use **Create a consumer bootstrap token** under **Register a new consumer**. Each host needs a separate single-use token; paste it at the installer's hidden prompt. Existing registered agents keep their identity and need no new token.
 
-Choose the **Published certificate version**, review **Maximum parallel deployments**, then choose **Deploy the selected version**. The request pins that exact version. Follow its timeline and each consumer's deployment/Agent output without leaving onboarding. A successful coordinator request alone does not prove installation. The guide reads back current desired/observed versions and the selected policy's evidence: **Certificate files installed on all selected consumers** for files, or **All selected consumers verified** after service reload/TLS checks.
+Choose the **Published certificate version** and **Maximum parallel deployments**. With solo confirmation enabled and workspace **Job approval** off, choose **Review rollout in Distribution**, check the version and destinations, then confirm. A different operator approves requests that require independent approval in **Jobs**.
 
-An ordinary latest-version rollout can start without a second user when workspace **Job approval** is off. When it is on, another authorized manager must approve the rollout in Jobs. The guide shows its current approval status. Check the [job approval exceptions](../CONFIGURATION.md#certops-job-approval) before rolling out retained versions or deploying to destinations with a separate approval requirement. Later publications remain manual by default. Use **Certificate Management → Distribution** to configure an approval request or explicitly reviewed automatic distribution. See the [lifecycle workflow](distribution-lifecycle.md).
+Follow each consumer's evidence. For file delivery, look for **Certificate
+files installed on all selected consumers**. For service reloads, look for
+**All selected consumers verified**. Review the [job approval exceptions](../CONFIGURATION.md#certops-job-approval) before requesting a retained version
+or deployment to a protected destination. Later publications remain manual
+by default. See the [distribution lifecycle guide](distribution-lifecycle.md)
+for settings and automatic rollout.
 
 To continue a pre-upgrade rollout, request a new rollout and obtain fresh approval if required. Changes to manager membership, workspace ownership, pause state or Job approval policy also require a new request; restoring the previous setting does not revive the old authorization. Existing deployment evidence is retained.
 

@@ -2477,14 +2477,16 @@ paths:
   /api/v1/workspaces/{id}/certops/jobs/{jobId}/approval-review:
     get:
       tags: [CertOps]
-      summary: Review an assistant-originated renewal before human approval
+      summary: Review the decision scope of a pending CertOps job
       operationId: reviewCertOpsJobApproval
       description: >-
         Session-only workspace manager/admin surface. Returns assistant origin,
         requester, advisory client label, connection and approval deadlines and
-        the complete public renewal snapshot. Does not grant approval. A null
-        review identifies an ordinary job. Accepted requests remain reviewable
-        after their preview submission deadline. Responses must not be cached.
+        the public renewal snapshot for assistant-originated jobs. A null
+        review identifies an ordinary job. Self-hosted solo mode may also
+        return the current operator's eligibility and exact decision binding.
+        Accepted assistant requests remain reviewable after their preview
+        submission deadline. Responses must not be cached.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - in: path
@@ -2506,6 +2508,17 @@ paths:
                   jobId:
                     type: string
                     format: uuid
+                  soloReview:
+                    type: object
+                    nullable: true
+                    additionalProperties: false
+                    properties:
+                      canConfirm:
+                        type: boolean
+                      reviewHash:
+                        type: string
+                        nullable: true
+                        pattern: '^[a-f0-9]{64}$'
                   review:
                     type: object
                     nullable: true
@@ -10447,9 +10460,10 @@ paths:
       operationId: approveCertOpsJob
       description: >-
         Grants the human approval a gated job needs before an agent can claim
-        it. Session-only manager surface (internal worker credentials are
-        rejected) with a non-requester rule: the user who requested the job
-        cannot approve it. The approval is bound to a canonical SHA256 hash of
+        it. This session-only manager surface normally requires a second
+        authorized person. A supported self-hosted deployment can allow an
+        eligible requester to confirm the exact job with solo review evidence.
+        The decision is bound to a canonical SHA256 hash of
         the job payload at decision time; if the payload changes afterwards
         the claim path voids the approval and returns the job to
         pending_approval. Available while the workspace kill switch is paused. Assistant jobs additionally
@@ -10475,6 +10489,13 @@ paths:
                   type: string
                   pattern: '^[a-f0-9]{64}$'
                   description: Required for assistant jobs; binds the displayed human review.
+                soloConfirm:
+                  type: boolean
+                  description: Explicit operator confirmation in self-hosted solo mode.
+                soloReviewHash:
+                  type: string
+                  pattern: '^[a-f0-9]{64}$'
+                  description: Binds solo confirmation of a pending job to its current review.
                 reason:
                   type: string
                   maxLength: 1024
@@ -10491,7 +10512,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: Caller lacks the manager role, is the job requester, or uses non-session credentials (CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN)
+          description: Caller lacks the appropriate role, session, or solo confirmation authority
           content:
             application/json:
               schema:
@@ -12946,7 +12967,9 @@ paths:
         Cloud additionally applies paid-plan and frozen-workspace policy. Public metadata only.
         The workspace Job approval policy applies. With approval off, the request freezes
         its intent and queues the rollout without a second user. With approval on or
-        requiresApproval true, a different authorized user must approve it first.
+        requiresApproval true, a different authorized user approves it by default.
+        On self-hosted installations with solo confirmation enabled, the requesting
+        operator can confirm the exact destination revisions in the same request.
       parameters:
         - in: header
           name: Idempotency-Key
@@ -12991,6 +13014,10 @@ paths:
                   type: boolean
                   default: false
                   description: Opt in to human approval for this rollout. False cannot override workspace Job approval.
+                soloConfirm:
+                  $ref: "#/components/schemas/CertOpsSoloConfirm"
+                expectedBindings:
+                  $ref: "#/components/schemas/CertOpsReviewedDistributionBindings"
       responses:
         '201':
           description: Public distribution metadata
@@ -13100,6 +13127,16 @@ paths:
           in: path
           required: true
           schema: { type: string, format: uuid }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                soloConfirm:
+                  $ref: "#/components/schemas/CertOpsSoloConfirm"
       responses:
         '200':
           description: Existing or newly requested reconciliation job
@@ -13561,8 +13598,7 @@ paths:
     post:
       tags:
         - CertOps
-      summary: Request independently approved exact-version customer-side Vault or OpenBao soft
-        deletion
+      summary: Request reviewed exact-version customer-side Vault or OpenBao soft deletion
       description: Administrator session only. Requires an active workspace, enabled
         non-report-only retention policy, an explicitly enabled runtime cleanup
         setting and a freshly declared qualified customer agent capability.
@@ -13605,10 +13641,11 @@ paths:
                 reauthorize:
                   type: boolean
                   default: false
+                soloConfirm:
+                  $ref: "#/components/schemas/CertOpsSoloConfirm"
       responses:
         "200":
-          description: Genuine pending approval or existing request metadata; never proof
-            of deletion
+          description: Pending, confirmed or existing request metadata; never proof of deletion
         "403":
           description: Administrator session required
         "409":
@@ -16644,6 +16681,27 @@ components:
           description: |
             Outstanding profile-derivation intents cancelled in the same
             transaction, so a detach cannot be undone by an in-flight setup.
+    CertOpsSoloConfirm:
+      type: boolean
+      default: false
+      description: Confirm this request as its authorized human requester when the self-hosted installation enables solo confirmation.
+    CertOpsReviewedDistributionBindings:
+      type: array
+      description: Complete set of destination revisions reviewed by the requesting operator. Required for solo confirmation of a rollout or automatic distribution.
+      items:
+        type: object
+        additionalProperties: false
+        required: [bindingId, authorizationRevision]
+        properties:
+          bindingId:
+            type: string
+            format: uuid
+          authorizationRevision:
+            oneOf:
+              - type: integer
+                minimum: 1
+              - type: string
+                pattern: '^[1-9][0-9]*$'
     CertOpsRenewalSetupRequest:
       type: object
       additionalProperties: false
@@ -16676,6 +16734,8 @@ components:
         requiresApproval:
           type: boolean
           default: false
+        soloConfirm:
+          $ref: "#/components/schemas/CertOpsSoloConfirm"
     CertOpsManagedCertificateListResponse:
       type: object
       additionalProperties: false
@@ -16842,6 +16902,13 @@ components:
         - createdAt
         - updatedAt
       properties:
+        soloConfirmationEligible:
+          type: boolean
+          description: Included in Jobs list items. Job origin permits solo confirmation. The deployment mode, current job status and viewer's approval role determine whether a confirmation is available.
+        approvalAuthority:
+          type: string
+          enum: [solo_confirmation]
+          description: Present when the requesting operator confirmed the job in solo mode.
         id:
           type: string
           format: uuid
@@ -16972,6 +17039,8 @@ components:
         either operation requires the certops.trust_anchor.manage permission rather
         than the workspace manager role that every other operation accepts."
       properties:
+        soloConfirm:
+          $ref: "#/components/schemas/CertOpsSoloConfirm"
         mode:
           type: string
           enum: [real, dry_run]
@@ -17096,6 +17165,8 @@ components:
           description: >-
             True makes every created job start at pending_approval, matching
             the per-job approval gate of single manual job creation.
+        soloConfirm:
+          $ref: "#/components/schemas/CertOpsSoloConfirm"
         idempotencyKey:
           type: string
           minLength: 1
@@ -17150,6 +17221,10 @@ components:
           type: string
           nullable: true
           description: SHA256 hex of the canonical job intent bound by this decision. Null on reject.
+        approvalAuthority:
+          type: string
+          enum: [solo_confirmation]
+          description: Present for audited solo confirmation.
         approval:
           type: object
           additionalProperties: false
@@ -17172,6 +17247,10 @@ components:
               type: integer
               format: int64
               nullable: true
+            approvalAuthority:
+              type: string
+              enum: [solo_confirmation]
+              description: Present for an audited solo confirmation.
             payloadHash:
               type: string
               nullable: true
@@ -17287,9 +17366,12 @@ components:
         certOpsRequireApprovalAlways:
           type: boolean
           description: >-
-            True when Job approval is on for this workspace. Every new job
-            starts `pending_approval` until a different workspace manager
-            approves it.
+            True when Job approval is on for this workspace. The effective
+            deployment mode determines who can confirm a pending job.
+        jobApprovalMode:
+          type: string
+          enum: [independent, solo_confirmation]
+          description: Effective deployment approval mode for authorized human operations.
         changed:
           type: boolean
           description: Present on updates; false means the requested state already existed and no transition audit was written.
@@ -17308,7 +17390,15 @@ components:
         - source
         - createdAt
         - updatedAt
+        - soloConfirmationEligible
       properties:
+        soloConfirmationEligible:
+          type: boolean
+          description: Job origin permits solo confirmation. The deployment mode, current job status and viewer's approval role determine whether a confirmation is available.
+        approvalAuthority:
+          type: string
+          enum: [solo_confirmation]
+          description: Present when the requesting operator confirmed the job in solo mode.
         canCancel:
           type: boolean
           description: The job has an active agent dispatch path eligible for operator cancellation.
@@ -20806,6 +20896,10 @@ components:
           type: integer
           minimum: 0
           maximum: 2147483647
+        soloConfirm:
+          $ref: "#/components/schemas/CertOpsSoloConfirm"
+        expectedBindings:
+          $ref: "#/components/schemas/CertOpsReviewedDistributionBindings"
     DistributionLifecycle_activationRequest:
       type: object
       additionalProperties: false

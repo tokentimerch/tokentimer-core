@@ -21,6 +21,7 @@ const {
   approveJobMock,
   rejectJobMock,
   getJobMock,
+  getApprovalReviewMock,
   listCertificatesMock,
   listCertificateTargetsMock,
   listWorkspaceCertificateInstancesMock,
@@ -46,6 +47,7 @@ const {
   approveJobMock: vi.fn(),
   rejectJobMock: vi.fn(),
   getJobMock: vi.fn(),
+  getApprovalReviewMock: vi.fn(),
   listCertificatesMock: vi.fn(),
   listCertificateTargetsMock: vi.fn(),
   listWorkspaceCertificateInstancesMock: vi.fn(),
@@ -74,6 +76,7 @@ vi.mock('../../src/components/certops/certopsJobsApi.js', async () => {
     approveJob: approveJobMock,
     rejectJob: rejectJobMock,
     getJob: getJobMock,
+    getApprovalReview: getApprovalReviewMock,
   };
 });
 
@@ -167,6 +170,7 @@ beforeEach(() => {
   approveJobMock.mockReset();
   rejectJobMock.mockReset();
   getJobMock.mockReset();
+  getApprovalReviewMock.mockReset();
   getJobMock.mockResolvedValue({
     job: job({ workspaceId: 'ws-1', status: 'pending_approval' }),
   });
@@ -601,6 +605,86 @@ describe('ExecutorJobsPanel approvals', () => {
       });
       expect(refresh).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('requires explicit, scoped confirmation before running the operator’s own held job', async () => {
+    const soloReviewHash = 'a'.repeat(64);
+    useCertOpsJobsMock.mockReturnValue(
+      jobsState({
+        jobs: [
+          {
+            ...pendingJob,
+            requestedByUserId: 42,
+            soloConfirmationEligible: true,
+          },
+        ],
+      })
+    );
+    getApprovalReviewMock.mockResolvedValue({
+      soloReview: { canConfirm: true, reviewHash: soloReviewHash },
+    });
+    approveJobMock.mockResolvedValue({ job: { id: 'job-1' } });
+
+    renderPanel({ currentUserId: 42, jobApprovalMode: 'solo_confirmation' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm execution' }));
+    const dialog = await screen.findByRole('dialog', {
+      name: /Confirm job execution/,
+    });
+    const confirm = within(dialog).getByRole('button', {
+      name: 'Confirm execution',
+    });
+    const acknowledgement = await within(dialog).findByRole('checkbox', {
+      name: 'I reviewed the exact job and authorize it to run.',
+    });
+    expect(confirm).toBeDisabled();
+    expect(approveJobMock).not.toHaveBeenCalled();
+
+    fireEvent.click(acknowledgement);
+    fireEvent.click(confirm);
+
+    await waitFor(() =>
+      expect(approveJobMock).toHaveBeenCalledWith('ws-1', 'job-1', {
+        reason: undefined,
+        soloReviewHash,
+      })
+    );
+  });
+
+  it('keeps independent approval for jobs excluded by server eligibility in solo mode', () => {
+    useCertOpsJobsMock.mockReturnValue(
+      jobsState({
+        jobs: [
+          {
+            ...pendingJob,
+            requestedByConnectionId: 'assistant',
+            soloConfirmationEligible: false,
+          },
+          {
+            ...pendingJob,
+            id: 'machine-job',
+            requestedByApiTokenId: 'token',
+            soloConfirmationEligible: false,
+          },
+          {
+            ...pendingJob,
+            id: 'controller-job',
+            source: 'controller_provisioning',
+            requestedByUserId: 9,
+            soloConfirmationEligible: false,
+          },
+        ],
+      })
+    );
+
+    renderPanel({ jobApprovalMode: 'solo_confirmation' });
+
+    const approvals = screen.getAllByRole('button', { name: 'Approve' });
+    expect(approvals).toHaveLength(3);
+    for (const approve of approvals) expect(approve).toBeEnabled();
+    expect(
+      screen.queryByRole('button', { name: 'Confirm execution' })
+    ).not.toBeInTheDocument();
   });
 
   it('rejects a job through the confirm modal', async () => {

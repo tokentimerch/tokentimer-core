@@ -84,6 +84,56 @@ beforeEach(() => {
 });
 
 describe('Vault jobs stay in onboarding', () => {
+  it('carries the selected solo rollout into Distribution without submitting a job', async () => {
+    const context = ctx();
+    context.session.progress.certops.vaultConsumers = [
+      {
+        agentId: first.id,
+        bindingId: BINDING,
+        deploymentProfileRef: 'nginx-public',
+        confirmedRevision: 2,
+      },
+    ];
+    api.readDistribution.mockResolvedValue({
+      versions: [
+        {
+          id: 'selected-version',
+          state: 'published',
+          provider_version: '4',
+          valid_to: '2099-01-01T00:00:00Z',
+        },
+      ],
+      consumers: [
+        {
+          binding_id: BINDING,
+          assigned_agent_id: first.id,
+          binding_state: 'active',
+          authorization_revision: 2,
+          deployment_profile_ref: 'nginx-public',
+          verification_policy: 'trust',
+        },
+      ],
+    });
+
+    wrap(<VaultRolloutGuide {...props(context)} soloConfirmation />);
+    await screen.findByRole('option', { name: /Provider version 4/ });
+    fireEvent.change(
+      await screen.findByLabelText('Published certificate version'),
+      {
+        target: { value: 'selected-version' },
+      }
+    );
+    const review = await screen.findByRole('link', {
+      name: 'Review rollout in Distribution',
+    });
+
+    expect(review).toHaveAttribute(
+      'href',
+      `/certops/distribution?workspace=${WS}&group=${GROUP}&version=selected-version&parallel=1`
+    );
+    expect(api.requestRollout).not.toHaveBeenCalled();
+  });
+
   it('reuses a passed issuer check without offering the same send action again', async () => {
     const context = ctx();
     context.session.progress.certops.dryRunJobId = 'setup-check';

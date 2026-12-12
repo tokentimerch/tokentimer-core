@@ -203,6 +203,8 @@ async function putPolicy({
   policy,
   expectedRevision,
   actorUserId,
+  soloConfirm = false,
+  expectedBindings,
   dbPool,
 }) {
   workspaceId = material.normalizeDistributionId(workspaceId);
@@ -243,6 +245,9 @@ async function putPolicy({
     }
     if (policy.mode !== "manual" && !scope.bindings.length)
       fail("CERTOPS_ROLLOUT_POLICY_INVALID", 422);
+    if (policy.mode === "preauthorized" && soloConfirm) {
+      require("./jobApprovalAuthority").assertReviewedDistributionBindings(expectedBindings, scope.bindings);
+    }
     const row = (
       await client.query(
         `INSERT INTO certops_distribution_policies(workspace_id,group_id,policy,scope_hash,configured_by_user_id)
@@ -279,7 +284,8 @@ async function putPolicy({
         [workspaceId, groupId, job.id],
       );
       row.approval_job_id = job.id;
-      await notifyApproval(client, workspaceId, job);
+      const confirmed = await require("./jobApprovals").confirmNewJob({ client, job, soloConfirm, actorUserId });
+      await notifyApproval(client, workspaceId, confirmed);
     }
     await client.query(
       `INSERT INTO certops_distribution_schedules(workspace_id,group_id) VALUES($1,$2)
@@ -311,6 +317,8 @@ function approvalMatches(job, policy) {
     job.approved_payload_hash &&
     job.approved_by_user_id &&
     job.approved_at &&
+    !job.approval_authority &&
+    require("./jobApprovalAuthority").isRecordedApprovalAuthorityCurrent(job) &&
     ["pending", "succeeded"].includes(job.status) &&
     computeJobPayloadApprovalHash(job.payload) === job.approved_payload_hash &&
     intent.groupId === policy.group_id &&

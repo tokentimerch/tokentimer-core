@@ -5471,6 +5471,12 @@ migrations.push({
   sql: fs.readFileSync(require("path").join(__dirname, "129-certops-acme-store-cancelled.sql"), "utf8"),
 });
 
+migrations.push({
+  version: 134,
+  name: "certops_solo_approval_authority",
+  sql: fs.readFileSync(require("path").join(__dirname, "134-certops-solo-approval-authority.sql"), "utf8"),
+});
+
 // Main may already contain v60 when PR #140's v58-v59 migrations arrive.
 // Apply by version rather than declaration position so each dependency exists.
 migrations.sort((a, b) => a.version - b.version);

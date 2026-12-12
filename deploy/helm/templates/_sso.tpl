@@ -116,7 +116,7 @@ api.env values retain precedence over these convenience settings.
 */}}
 {{- define "tokentimer.ssoApiEnv" -}}
 {{- $sso := .Values.sso | default dict -}}
-{{- $env := deepCopy (.Values.api.env | default dict) -}}
+{{- $env := omit (deepCopy (.Values.api.env | default dict)) "CERTOPS_DISABLE_JOB_APPROVALS" -}}
 {{- $mapping := dict
   "allowAutoLinkLocalAccounts" "SSO_ALLOW_AUTO_LINK_LOCAL_ACCOUNTS"
   "strictMembershipSync" "SSO_STRICT_MEMBERSHIP_SYNC"

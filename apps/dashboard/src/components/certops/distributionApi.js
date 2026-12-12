@@ -27,11 +27,18 @@ export const distributionApi = {
   cleanup: async (workspaceId, groupId, body) =>
     (await apiClient.post(`${groupRoot(workspaceId, groupId)}/cleanups`, body))
       .data,
-  policy: async (workspaceId, groupId, policy, expectedRevision) =>
+  policy: async (
+    workspaceId,
+    groupId,
+    policy,
+    expectedRevision,
+    { soloConfirm, expectedBindings } = {}
+  ) =>
     (
       await apiClient.put(`${groupRoot(workspaceId, groupId)}/policy`, {
         policy,
         expectedRevision,
+        ...(soloConfirm ? { soloConfirm, expectedBindings } : {}),
       })
     ).data,
   emergency: async (workspaceId, groupId, bindingId, body) =>
@@ -83,11 +90,11 @@ export const distributionApi = {
         {}
       )
     ).data,
-  reconcile: async (workspaceId, jobId) =>
+  reconcile: async (workspaceId, jobId, { soloConfirm } = {}) =>
     (
       await apiClient.post(
         `${root(workspaceId)}/distribution-jobs/${encodeURIComponent(jobId)}/reconciliation`,
-        {}
+        soloConfirm ? { soloConfirm } : {}
       )
     ).data,
 };

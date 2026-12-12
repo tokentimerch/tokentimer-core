@@ -94,11 +94,12 @@ export default function ApprovalDecisionModal({
       cancelled = true;
       controller.abort();
     };
-  }, [isOpen, workspaceId, jobId, scopeKey]);
+  }, [isOpen, workspaceId, jobId, scopeKey, reload]);
   const [reviewState, setReviewState] = useState(null);
   const [acknowledged, setAcknowledged] = useState(false);
   const [now, setNow] = useState(Date.now());
   const assistant = Boolean(job?.requestedByConnectionId);
+  const confirming = decision === 'confirm';
 
   const reviewKey = JSON.stringify([
     workspaceId,
@@ -110,14 +111,19 @@ export default function ApprovalDecisionModal({
   useEffect(() => {
     setReviewState(null);
     setAcknowledged(false);
-    if (!isOpen || !assistant || !workspaceId || !job?.id) return;
+    if (!isOpen || (!assistant && !confirming) || !workspaceId || !job?.id)
+      return;
     const controller = new AbortController();
     getApprovalReview(workspaceId, job.id, { signal: controller.signal })
       .then(result => {
         if (!controller.signal.aborted)
           setReviewState(
-            result.review
-              ? { key: reviewKey, review: result.review }
+            (!assistant || result.review) && (!confirming || result.soloReview)
+              ? {
+                  key: reviewKey,
+                  review: result.review,
+                  soloReview: result.soloReview,
+                }
               : { key: reviewKey, error: true }
           );
       })
@@ -126,7 +132,7 @@ export default function ApprovalDecisionModal({
           setReviewState({ key: reviewKey, error: true });
       });
     return () => controller.abort();
-  }, [isOpen, assistant, workspaceId, job?.id, reviewKey, reload]);
+  }, [isOpen, assistant, confirming, workspaceId, job?.id, reviewKey, reload]);
 
   useEffect(() => {
     if (!isOpen || !assistant) return;
@@ -142,7 +148,7 @@ export default function ApprovalDecisionModal({
     }
   }, [isOpen, jobId, workspaceId, reviewKey]);
 
-  const approving = decision === 'approve';
+  const approving = decision === 'approve' || confirming;
   const currentScope = scopeState?.key === scopeKey ? scopeState : null;
   const scopeJob = currentScope?.job;
   const loadingScope = !currentScope || currentScope.loading;
@@ -151,6 +157,10 @@ export default function ApprovalDecisionModal({
     approving && (!scopeJob || !cleanupScopeAvailable(scopeJob));
   const currentState = reviewState?.key === reviewKey ? reviewState : null;
   const review = currentState?.review;
+  const soloReview = currentState?.soloReview;
+  const soloReviewValid =
+    soloReview?.canConfirm === true &&
+    /^[a-f0-9]{64}$/.test(soloReview.reviewHash || '');
   const reviewValid =
     review?.canApprove === true &&
     /^[a-f0-9]{64}$/.test(review?.reviewHash || '') &&
@@ -160,7 +170,10 @@ export default function ApprovalDecisionModal({
     new Date(review.approvalExpiresAt).getTime() > now &&
     (review.connection?.expiresAt === null ||
       new Date(review.connection?.expiresAt).getTime() > now);
-  const approvalBlocked = assistant && (!reviewValid || !acknowledged);
+  const approvalBlocked =
+    (assistant && !reviewValid) ||
+    (confirming && !soloReviewValid) ||
+    ((assistant || confirming) && !acknowledged);
 
   const handleClose = () => {
     if (submitting) return;
@@ -177,11 +190,17 @@ export default function ApprovalDecisionModal({
       return;
     setSubmitting(true);
     try {
-      const accepted = await onDecide(
-        reason.trim() || undefined,
-        approving && assistant ? review.reviewHash : undefined
-      );
-      if (assistant && accepted === false) {
+      const decisionReason = reason.trim() || undefined;
+      const approvalReviewHash =
+        approving && assistant ? review.reviewHash : undefined;
+      const accepted = confirming
+        ? await onDecide(
+            decisionReason,
+            approvalReviewHash,
+            soloReview.reviewHash
+          )
+        : await onDecide(decisionReason, approvalReviewHash);
+      if ((assistant || confirming) && accepted === false) {
         setReviewState({ key: reviewKey, error: true });
         setAcknowledged(false);
       }
@@ -206,7 +225,11 @@ export default function ApprovalDecisionModal({
       >
         <ModalHeader {...headerProps}>
           <DashboardModalTitle>
-            {approving ? 'Approve job' : 'Reject job'}
+            {confirming
+              ? 'Confirm job execution'
+              : approving
+                ? 'Approve job'
+                : 'Reject job'}
           </DashboardModalTitle>
           <DashboardModalDescription>
             {approving
@@ -217,16 +240,21 @@ export default function ApprovalDecisionModal({
         <ModalCloseButton {...closeButtonProps} isDisabled={submitting} />
         <ModalBody {...bodyProps} overflowY='auto'>
           <VStack align='stretch' spacing={3}>
-            {assistant && !currentState ? (
-              <Text role='status'>Loading assistant approval review…</Text>
+            {(assistant || confirming) && !currentState ? (
+              <Text role='status'>
+                {confirming
+                  ? 'Loading confirmation review…'
+                  : 'Loading assistant approval review…'}
+              </Text>
             ) : null}
-            {assistant && currentState?.error ? (
+            {(assistant || confirming) && currentState?.error ? (
               <Alert status='warning' borderRadius='md' alignItems='flex-start'>
                 <AlertIcon />
                 <Box flex='1'>
                   <Text fontSize='sm'>
-                    The assistant review could not load. Approval is
-                    unavailable; you can still reject this job.
+                    {confirming
+                      ? 'The confirmation review could not load. Retry before confirming.'
+                      : 'The assistant review could not load. Approval is unavailable; you can still reject this job.'}
                   </Text>
                   <Button
                     {...outlineButtonProps}
@@ -274,13 +302,23 @@ export default function ApprovalDecisionModal({
                 or its review is incomplete. Request a fresh preview.
               </Text>
             ) : null}
-            {assistant && approving && reviewValid ? (
+            {confirming && soloReview?.canConfirm === false ? (
+              <Text role='alert'>
+                This job is unavailable for solo confirmation. Refresh Jobs to
+                review its current state.
+              </Text>
+            ) : null}
+            {approving &&
+            (assistant || confirming) &&
+            (!assistant || reviewValid) &&
+            (!confirming || soloReviewValid) ? (
               <Checkbox
                 isChecked={acknowledged}
                 onChange={event => setAcknowledged(event.target.checked)}
               >
-                I reviewed this request and its renewal settings and
-                destinations.
+                {confirming
+                  ? 'I reviewed the exact job and authorize it to run.'
+                  : 'I reviewed this request and its renewal settings and destinations.'}
               </Checkbox>
             ) : null}
             {job ? (
@@ -348,9 +386,15 @@ export default function ApprovalDecisionModal({
               jobNotPending ||
               (approving && approvalBlocked)
             }
-            loadingText={approving ? 'Approving' : 'Rejecting'}
+            loadingText={
+              confirming ? 'Confirming' : approving ? 'Approving' : 'Rejecting'
+            }
           >
-            {approving ? 'Approve' : 'Reject'}
+            {confirming
+              ? 'Confirm execution'
+              : approving
+                ? 'Approve'
+                : 'Reject'}
           </Button>
         </ModalFooter>
       </DashboardModalFrame>

@@ -370,7 +370,9 @@ export default function CreateManualJobModal({
   const { agents } = useCertOpsAgents();
   const { clusters: controllerClusters } = useCertOpsControllerClusters();
   const isWorkspaceAdmin = useCertOpsIsWorkspaceAdmin();
-  const { certOpsRequireApprovalAlways } = useCertOpsWorkspaceKillSwitch();
+  const { certOpsRequireApprovalAlways, jobApprovalMode } =
+    useCertOpsWorkspaceKillSwitch();
+  const soloConfirmation = jobApprovalMode === 'solo_confirmation';
   const isTrustOp = Boolean(trustOp?.anchorId);
   const isDistributeTrust = trustOp?.operation === 'distribute-trust';
   const [operation, setOperation] = useState('');
@@ -821,6 +823,14 @@ export default function CreateManualJobModal({
     }
   };
 
+  const confirmOnCreate =
+    soloConfirmation &&
+    certOpsRequireApprovalAlways === true &&
+    !isControllerIssue;
+  const createJobLabel = isTrustOp
+    ? `${jobOperationLabel(trustOp.operation)} anchor`
+    : 'Create job';
+
   const handleSubmit = async () => {
     if (!canSubmit) return;
     setSubmitting(true);
@@ -833,9 +843,13 @@ export default function CreateManualJobModal({
           agentId: trustResolvedAgentId,
           owner: trustResolvedOwner,
           idempotencyKey: idempotencyKey.trim(),
+          ...(confirmOnCreate ? { soloConfirm: true } : {}),
         };
         // Same approval gate as the manual-job path (checkbox + workspace kill-switch).
-        if (requiresApproval || certOpsRequireApprovalAlways === true) {
+        if (
+          !soloConfirmation &&
+          (requiresApproval || certOpsRequireApprovalAlways === true)
+        ) {
           trustBody.requiresApproval = true;
         }
         const result = await createJob(workspaceId, trustBody);
@@ -887,6 +901,7 @@ export default function CreateManualJobModal({
         return;
       }
       const body = { operation };
+      if (confirmOnCreate) body.soloConfirm = true;
       if (operation === 'noop' && jobMode === 'dry_run') body.mode = 'dry_run';
       if (!isIssue && subjectType) body.subjectType = subjectType;
       if (!isIssue && subjectId.trim()) body.subjectId = subjectId.trim();
@@ -898,7 +913,8 @@ export default function CreateManualJobModal({
           : JSON.parse(payloadText || '{}');
       if (Object.keys(payload).length) body.payload = payload;
       const effectiveRequiresApproval =
-        requiresApproval || certOpsRequireApprovalAlways === true;
+        !soloConfirmation &&
+        (requiresApproval || certOpsRequireApprovalAlways === true);
       if (effectiveRequiresApproval) body.requiresApproval = true;
       if (operation === 'renew' && !body.idempotencyKey) {
         const intent = JSON.stringify(body);
@@ -914,8 +930,8 @@ export default function CreateManualJobModal({
       showSuccess(
         'Job created',
         job?.id
-          ? effectiveRequiresApproval
-            ? `Job ID: ${truncateId(job.id)} (awaiting approval)`
+          ? job.status === 'pending_approval' || effectiveRequiresApproval
+            ? `Job ID: ${truncateId(job.id)} (${soloConfirmation ? 'awaiting confirmation' : 'awaiting approval'})`
             : `Job ID: ${truncateId(job.id)}`
           : undefined
       );
@@ -1162,28 +1178,32 @@ export default function CreateManualJobModal({
                   specific retry key.
                 </FormHelperText>
               </FormControl>
-              <FormControl>
-                <Checkbox
-                  size='sm'
-                  isChecked={
-                    requiresApproval || certOpsRequireApprovalAlways === true
-                  }
-                  isDisabled={certOpsRequireApprovalAlways === true}
-                  onChange={event => setRequiresApproval(event.target.checked)}
-                >
-                  <Text as='span' fontSize='sm'>
-                    Require approval before this job can run
-                  </Text>
-                </Checkbox>
-                <FormHelperText>
-                  {certOpsRequireApprovalAlways
-                    ? 'Your workspace requires approval for all jobs.'
-                    : 'The job starts at "Pending approval" instead of ' +
-                      'claimable; an authorized workspace member other ' +
-                      'than you must approve it before an agent can pick ' +
-                      'it up.'}
-                </FormHelperText>
-              </FormControl>
+              {!soloConfirmation && (
+                <FormControl>
+                  <Checkbox
+                    size='sm'
+                    isChecked={
+                      requiresApproval || certOpsRequireApprovalAlways === true
+                    }
+                    isDisabled={certOpsRequireApprovalAlways === true}
+                    onChange={event =>
+                      setRequiresApproval(event.target.checked)
+                    }
+                  >
+                    <Text as='span' fontSize='sm'>
+                      Require approval before this job can run
+                    </Text>
+                  </Checkbox>
+                  <FormHelperText>
+                    {certOpsRequireApprovalAlways
+                      ? 'Your workspace requires approval for all jobs.'
+                      : 'The job starts at "Pending approval" instead of ' +
+                        'claimable; an authorized workspace member other ' +
+                        'than you must approve it before an agent can pick ' +
+                        'it up.'}
+                  </FormHelperText>
+                </FormControl>
+              )}
             </VStack>
           ) : (
             <VStack align='stretch' spacing={4}>
@@ -1509,7 +1529,7 @@ export default function CreateManualJobModal({
                       : 'Optional. Reusing a key returns the existing job instead of creating a duplicate.'}
                 </FormHelperText>
               </FormControl>
-              {isControllerIssue ? null : (
+              {isControllerIssue || soloConfirmation ? null : (
                 <FormControl
                   isInvalid={payloadMode === 'json' && Boolean(payloadError)}
                 >
@@ -1763,9 +1783,9 @@ export default function CreateManualJobModal({
           >
             {isControllerIssue
               ? 'Create provisioning intent'
-              : isTrustOp
-                ? `${jobOperationLabel(trustOp.operation)} anchor`
-                : 'Create job'}
+              : confirmOnCreate
+                ? `Confirm and ${createJobLabel.toLowerCase()}`
+                : createJobLabel}
           </Button>
         </ModalFooter>
       </DashboardModalFrame>

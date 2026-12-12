@@ -117,6 +117,23 @@ describe("CertOps job projection approval attribution", () => {
     assert.equal(approved.approvedByDisplayName, "Alice Admin");
   });
 
+  it("reports server-derived solo eligibility on job summaries and details", () => {
+    const pending = { status: "pending_approval" };
+    for (const [origin, eligible] of [
+      [{ source: "api" }, true],
+      [{ source: "control-plane" }, true],
+      [{ source: "automation" }, true],
+      [{ source: "controller_provisioning" }, false],
+      [{ source: "agent" }, false],
+      [{ requestedByApiTokenId: "machine" }, false],
+      [{ requestedByConnectionId: "assistant" }, false],
+    ]) {
+      const job = claimedJob({ ...pending, ...origin });
+      assert.equal(jobSummary(job).soloConfirmationEligible, eligible);
+      assert.equal(jobDetail(job).soloConfirmationEligible, eligible);
+    }
+  });
+
   it("jobSummary surfaces null approvedByUserId/approvedAt rather than dropping the keys", () => {
     const pending = jobSummary(
       claimedJob({

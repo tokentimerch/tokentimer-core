@@ -29,7 +29,7 @@ async function context(client,workspaceId,groupId,{forClaim=false}={}){
   const scope=await lifecycle.authorizationScope(client,workspaceId,group,policy.policy);
   return {group,policy,scope};
 }
-async function requestCleanup({workspaceId,groupId,materialVersionId,actorUserId,expectedRevision,reauthorize=false}){
+async function requestCleanup({workspaceId,groupId,materialVersionId,actorUserId,expectedRevision,reauthorize=false,soloConfirm=false}){
   materialVersionId=material.normalizeDistributionId(materialVersionId);
   return require("./distributionOperations").transaction(async client=>{
     const {group,policy,scope}=await context(client,workspaceId,groupId);
@@ -57,9 +57,10 @@ async function requestCleanup({workspaceId,groupId,materialVersionId,actorUserId
       assignedAgentId:group.issuer_agent_id,requestedByUserId:actorUserId,requiresApproval:true,mode:"real",source:"api",idempotencyKey:`material-cleanup:${id}:${crypto.randomUUID()}`,
       payload:{schemaVersion:1,keyMode:"vault-managed",target:{type:"endpoint",reference:group.id},materialCleanup:intent}});
     await client.query("UPDATE certops_material_cleanups SET job_id=$3 WHERE workspace_id=$1 AND id=$2",[workspaceId,id,job.id]);
-    await lifecycle.notifyApproval(client,workspaceId,job);
+    const confirmed=await require("./jobApprovals").confirmNewJob({client,job,soloConfirm,actorUserId});
+    await lifecycle.notifyApproval(client,workspaceId,confirmed);
     await writeAudit({client,workspaceId,actorUserId,action:existing?"CERTOPS_MATERIAL_CLEANUP_REAUTHORIZED":"CERTOPS_MATERIAL_CLEANUP_REQUESTED",targetType:"certops_material_cleanup",targetId:id,metadata:{cleanupId:id,groupId:group.id,materialVersionId,jobId:job.id,previousJobId:existing?.job_id || null,policyRevision:policy.revision}});
-    return {cleanupId:id,jobId:job.id,status:job.status,state:existing?.state || "planned",duplicate:false};
+    return {cleanupId:id,jobId:job.id,status:confirmed.status,state:existing?.state || "planned",duplicate:false};
   });
 }
 async function resolveCleanupDefaults({client,workspaceId,operation,subjectId,payload,assignedAgentId,jobId,forClaim=false}){
@@ -81,6 +82,7 @@ async function resolveCleanupDefaults({client,workspaceId,operation,subjectId,pa
   if(jobId){
     const job=(await client.query("SELECT * FROM certificate_jobs WHERE workspace_id=$1 AND id=$2",[workspaceId,jobId])).rows[0];
     if(!job?.approved_by_user_id || !job.approved_at || !job.approved_payload_hash ||
+      (job.approval_authority || !require("./jobApprovalAuthority").isRecordedApprovalAuthorityCurrent(job)) ||
       require("./jobApprovals").computeJobPayloadApprovalHash(job.payload)!==job.approved_payload_hash ||
       require("./jobApprovals").computeCanonicalIntentHash({operation:job.operation,subjectType:job.subject_type,subjectId:job.subject_id,payload:job.payload})!==job.approved_canonical_intent_hash)fail("CERTOPS_MATERIAL_CLEANUP_APPROVAL_REQUIRED");
     if(request.state==="planned" && job.mode!=="dry_run"){

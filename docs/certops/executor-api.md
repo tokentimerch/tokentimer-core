@@ -21,9 +21,8 @@ goes stale.
 Machine tokens are scoped API keys for non-human callers (scripts, CI jobs,
 certbot/ACME hooks). Create one from the dashboard: workspace manager or
 admin role, `/certops/settings` page (Settings tab), "Machine API tokens" panel.
-The same Settings tab holds the **Job approval** workspace setting
-(`certOpsRequireApprovalAlways`); that is not an env var. See
-`docs/CONFIGURATION.md`.
+The same Settings tab holds the [workspace Job approval setting](../CONFIGURATION.md#job-approval)
+(`certOpsRequireApprovalAlways`).
 
 - Format: `ttx_<id>_<secret>` (`apps/api/services/certops/apiTokens.js`).
 - The plaintext token is shown exactly once, in the create-token response.
@@ -327,11 +326,10 @@ links where available. See
 Use **Timeline order** under Preferences, Appearance, to switch between **Oldest first**
 and **Newest first**. The browser remembers the choice. It is not stored on the server.
 The jobs list and **Agent output** keep their own order.
-A job sitting at `pending_approval` shows inline **Approve**/**Reject**
-buttons on its row (manager/admin only, via `ApprovalDecisionModal.jsx` inside
-`apps/dashboard/src/pages/certops/CertOpsJobs.jsx`); see the
-approval policy enforced by the API: the requester cannot approve their own
-request; approval releases eligible work and rejection prevents execution.
+In **Jobs**, workspace managers and admins can review held jobs. A different
+authorized operator chooses **Approve** in independent mode. Eligible jobs
+offer **Confirm execution** when [solo confirmation](../CONFIGURATION.md#job-approval)
+is enabled. **Reject** is available in either mode.
 
 Workspace managers and admins can choose **Cancel job** for an agent job that
 is awaiting approval, assigned to an agent, or already held by an agent. The

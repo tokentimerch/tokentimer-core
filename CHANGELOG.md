@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Solo CertOps confirmation.** Self-hosted installations can enable solo confirmation for eligible certificate jobs when workspace **Job approval** is off. It defaults to off. [Configuration](docs/CONFIGURATION.md#certops-job-approval)
+
 ## [0.21.1] - 2026-12-11
 
 ### Fixed

@@ -141,7 +141,7 @@ async function workspaceAuthority(client, workspaceId, scope, job, requester) {
       !job.approved_canonical_intent_hash ||
       !active.has(String(job.requested_by_user_id)) ||
       !active.has(String(job.approved_by_user_id)) ||
-      String(job.requested_by_user_id) === String(job.approved_by_user_id) ||
+      (job.approval_authority || !require("./jobApprovalAuthority").isRecordedApprovalAuthorityCurrent(job)) ||
       approvals.computeJobPayloadApprovalHash(job.payload) !==
         job.approved_payload_hash ||
       canonical !== job.approved_canonical_intent_hash
@@ -151,7 +151,7 @@ async function workspaceAuthority(client, workspaceId, scope, job, requester) {
   return workspace;
 }
 
-function requestReconciliation({ workspaceId, jobId, actorUserId }) {
+function requestReconciliation({ workspaceId, jobId, actorUserId, soloConfirm = false }) {
   if (!actorUserId) fail("CERTOPS_RECONCILIATION_AUTHORITY_STALE");
   return require("./distributionOperations").transaction(async (client) => {
     await assertDistributionPolicy({ client, workspaceId });
@@ -220,7 +220,7 @@ function requestReconciliation({ workspaceId, jobId, actorUserId }) {
       targetId: job.id,
       metadata: { originalJobId: snapshot.old.id, reconciliationJobId: job.id },
     });
-    return job;
+    return require("./jobApprovals").confirmNewJob({ client, job, soloConfirm, actorUserId });
   });
 }
 

@@ -1,4 +1,5 @@
 import { Switch } from '@chakra-ui/react';
+import { useOutletContext } from 'react-router';
 import { showError, showSuccess } from '../../utils/toast.js';
 import { DashboardPanel, DashboardPanelHeader } from '../DashboardPrimitives';
 import {
@@ -12,17 +13,19 @@ import {
   useCertOpsWorkspaceKillSwitch,
 } from './useCertOps.js';
 
-function JobApprovalPolicyRow() {
+function JobApprovalPolicyRow({ controller }) {
   const isAdmin = useCertOpsIsWorkspaceAdmin();
   const {
     certOpsRequireApprovalAlways,
+    jobApprovalMode,
     loading,
     error,
     saving,
     setRequireApprovalAlways,
-  } = useCertOpsWorkspaceKillSwitch();
+  } = controller;
   const resolved =
     !loading && !error && certOpsRequireApprovalAlways !== undefined;
+  const soloConfirmation = resolved && jobApprovalMode === 'solo_confirmation';
   const handleToggle = async event => {
     const next = event.target.checked;
     try {
@@ -45,6 +48,12 @@ function JobApprovalPolicyRow() {
       description='When on, new certificate jobs, including scheduled renewals, wait for a different approver.'
       note={
         <>
+          {soloConfirmation && (
+            <>
+              An authorized operator can confirm eligible jobs when Job approval
+              is off.{' '}
+            </>
+          )}
           Exact-version cleanup, reconciliation, retained-version rollouts,
           disruptive or approval-required deployments, and enabling automatic
           distribution still need approval when off. Diagnostic smoke checks run
@@ -55,19 +64,24 @@ function JobApprovalPolicyRow() {
         </>
       }
       status={
-        <CertOpsBadge
-          colorScheme={
-            resolved && certOpsRequireApprovalAlways ? 'blue' : 'gray'
-          }
-        >
-          {!resolved
-            ? error
-              ? 'Unavailable'
-              : 'Checking…'
-            : certOpsRequireApprovalAlways
-              ? 'On'
-              : 'Off'}
-        </CertOpsBadge>
+        <>
+          <CertOpsBadge
+            colorScheme={
+              resolved && certOpsRequireApprovalAlways ? 'blue' : 'gray'
+            }
+          >
+            {!resolved
+              ? error
+                ? 'Unavailable'
+                : 'Checking…'
+              : certOpsRequireApprovalAlways
+                ? 'On'
+                : 'Off'}
+          </CertOpsBadge>
+          {soloConfirmation ? (
+            <CertOpsBadge colorScheme='blue'>Solo confirmation</CertOpsBadge>
+          ) : null}
+        </>
       }
       showDivider
     >
@@ -84,7 +98,14 @@ function JobApprovalPolicyRow() {
   );
 }
 
+function LocalJobApprovalPolicyRow() {
+  const controller = useCertOpsWorkspaceKillSwitch();
+  return <JobApprovalPolicyRow controller={controller} />;
+}
+
 export default function CertOpsWorkspaceControls({ children }) {
+  const controller = useOutletContext()?.killSwitch;
+
   return (
     <DashboardPanel id='workspace-controls'>
       <DashboardPanelHeader
@@ -93,7 +114,11 @@ export default function CertOpsWorkspaceControls({ children }) {
       />
       <SettingsActionList>
         {children}
-        <JobApprovalPolicyRow />
+        {controller ? (
+          <JobApprovalPolicyRow controller={controller} />
+        ) : (
+          <LocalJobApprovalPolicyRow />
+        )}
         <AssistantWorkspacePolicyRow />
       </SettingsActionList>
     </DashboardPanel>

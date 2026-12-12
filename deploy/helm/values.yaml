@@ -564,6 +564,8 @@ config:
   # false to disable the /certops API surface and worker monitor bridge.
   # Precedence: this value > System Settings DB > code default (disabled).
   certopsEnabled: true
+  # Self-hosted solo confirmation. Applies to the API and CertOps worker.
+  certopsDisableJobApprovals: false
   # Cleanup also requires qualified agents and group/local opt-in.
   certopsMaterialCleanupEnabled: false
   certopsDistributionSchedulerEnabled: true

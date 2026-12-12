@@ -147,6 +147,9 @@
         "certopsEnabled": {
           "type": "boolean"
         },
+        "certopsDisableJobApprovals": {
+          "type": "boolean"
+        },
         "certopsMaterialCleanupEnabled": {
           "type": "boolean"
         },

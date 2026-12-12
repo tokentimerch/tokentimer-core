@@ -1,8 +1,7 @@
 # Configuration Reference
 
-Environment variables for TokenTimer Core, plus one CertOps workspace
-setting that is not an env var (`certOpsRequireApprovalAlways`; see
-[Job approval](#certops-job-approval)).
+Environment variables for TokenTimer Core and the CertOps
+[workspace Job approval setting](#certops-job-approval).
 
 Start with [Configuration basics](CONFIGURATION_BASICS.md) for precedence, SMTP, restarts, and recovery keys. This page remains the exhaustive variable reference.
 
@@ -548,42 +547,30 @@ a published compatibility guarantee.
 
 ### Job approval {#certops-job-approval}
 
-Workspace admins can require approval for new certificate jobs, regardless
-of the per-job checkbox. This is a workspace setting, not an env var.
-Fail-closed: the server reads `workspaces.certops_require_approval_always`
-at job creation, so omitting `requiresApproval` or passing `false` cannot
-bypass it.
+Workspace admins set **Job approval** under **Certificate Management → Settings**.
+When on, new certificate jobs, including scheduled renewals, wait for a different
+authorized approver. This takes precedence over the per-job setting. Changing
+the setting requires a fresh decision on unclaimed jobs whose authorization
+is no longer valid.
 
-| Setting | Description | Default | Scope |
-| ------- | ----------- | ------- | ----- |
-| `certOpsRequireApprovalAlways` | When on, new certificate jobs start `pending_approval`, including jobs from the dashboard, machine API tokens, bulk or scheduled renewals, and trust-anchor distribute/revoke. Diagnostic smoke checks are exempt. | `false` | Workspace |
+**Solo confirmation (self-hosted, off by default).** Set
+`CERTOPS_DISABLE_JOB_APPROVALS=true` for the Compose API and CertOps worker, or
+`config.certopsDisableJobApprovals: true` in Helm. When workspace **Job approval**
+is off, review eligible jobs and choose **Confirm execution**. Assistant,
+machine-token, and controller requests keep their established approval rules.
+Exact-version cleanup, reconciliation, retained-version rollouts, disruptive or
+approval-required deployments, and enabling automatic distribution require a
+different approver. Diagnostic smoke checks run without approval.
 
-Toggle it from **Certificate Management → Settings** under **Job approval** (badges
-**On** / **Off**; switch label **Require workspace job approval**), or via
-`GET`/`PUT /api/v1/workspaces/:id/certops/settings` (admin-only for the
-`PUT`). It shares that endpoint with the pause/resume kill switch: a
-request that sets both together applies them as one transaction, so a
-failure partway through leaves neither changed. Enabling or disabling it is
-audited (`CERTOPS_WORKSPACE_APPROVAL_POLICY_ENABLED` /
-`CERTOPS_WORKSPACE_APPROVAL_POLICY_DISABLED`).
+The settings API is `GET`/`PUT /api/v1/workspaces/:id/certops/settings`. The
+workspace setting defaults to `false`. Administrators can update it with the
+pause switch in one transaction. Changes are audited as
+`CERTOPS_WORKSPACE_APPROVAL_POLICY_ENABLED` or
+`CERTOPS_WORKSPACE_APPROVAL_POLICY_DISABLED`.
 
-Leave **Job approval off** for unattended scheduled renewals and ordinary
-latest-version rollouts. A request can still opt in with
-`requiresApproval: true`. With the setting on, scheduled jobs wait for a
-different authorized user. Turning it off affects new jobs only.
-
-Exact-version Vault/OpenBao cleanup, read-only reconciliation of an uncertain
-deployment, retained-version rollouts, disruptive or approval-required
-deployments, and enabling preauthorized automatic distribution require separate
-approval even when **Job approval** is off. Diagnostic transport smoke checks
-run in dry-run mode without job approval. See the
-[distribution lifecycle guide](certops/distribution-lifecycle.md) for details.
-
-**Operator guidance for upgrades from 0.18.0:** if an ordinary latest-version
-Vault rollout is already waiting for approval and you want to proceed alone,
-cancel that pending job, leave workspace Job approval off, and submit a new
-rollout with a new `Idempotency-Key`. Reusing the old key returns the original
-gated request.
+**Operator guidance:** to replace an ordinary pending rollout, cancel it and
+submit a fresh request with a new `Idempotency-Key`. Reusing the old key returns
+the original job.
 
 Vault publication and rollout are separate operations. A scheduled renewal can
 publish a new version, but publication alone does not request a rollout to
