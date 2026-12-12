@@ -39,6 +39,7 @@ test("retirement preview upgrades through PagerDuty recovery and survives restar
       "auto_sync_creation_expiration",
       "shared_sso_schema",
       "certops_acme_store_cancelled",
+      ...registry.filter(row=>row.name==="certops_solo_approval_authority").map(row=>row.name),
       "workspace_weekly_digest_day",
     ]);
     await runMigrations();

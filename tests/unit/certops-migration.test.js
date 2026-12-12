@@ -10,8 +10,11 @@ const { migrations, validateMigrationHistory } = require(
   path.resolve(__dirname, "../../apps/api/migrations/migrate.js"),
 );
 
-// Concurrent CertOps migrations own these canonical versions.
-const companionVersions = [130, 131, 132, 133, 134, 135];
+const soloApproval = migrations.some(({ version, name }) =>
+  version === 134 && name === "certops_solo_approval_authority");
+const soloVersions = soloApproval ? [134] : [];
+// Unapplied companion reservations do not create migration rows.
+const companionVersions = [130, 131, 132, 133, 134, 135].filter((version) => !soloVersions.includes(version));
 
 it("preserves the Store-only provider preview through its receipt deadline", () => {
   const { composeMigrations } = require("../../apps/api/migrations/compose-migrations");
@@ -22,7 +25,7 @@ it("preserves the Store-only provider preview through its receipt deadline", () 
     94, 95, 96, 97, 98, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 126];
   const preview = previewVersions.map((version, index) => ({ version: 78 + index, name: names.get(version) }));
   const recorded = [...base, ...preview];
-  const added = [118, 119, 120, 121, 122, 123, 124, 125, 127, 128, 129, 136].map((version, index) => ({ version: 119 + index, name: names.get(version) }));
+  const added = [118, 119, 120, 121, 122, 123, 124, 125, 127, 128, 129, ...soloVersions, 136].map((version, index) => ({ version: 119 + index, name: names.get(version) }));
   const expected = [...recorded, ...added];
   validateMigrationHistory(recorded);
   assert.deepEqual(identities(composeMigrations(migrations, recorded)), expected);
@@ -108,7 +111,7 @@ describe("operational notifications migration", () => {
     assert.match(migrations.find(entry => entry.version === 72).sql, /fk_certificate_profiles_issuer/);
     assert.deepEqual(
       migrations.map((entry) => entry.version),
-      [...Array.from({ length: 129 }, (_, index) => index + 1), 136],
+      [...Array.from({ length: 129 }, (_, index) => index + 1), ...soloVersions, 136],
     );
     assert.equal(migrations.find(entry => entry.version === 73).name, "certops_job_alert_context");
     assert.match(migrations.find(entry => entry.version === 72).sql, /ON DELETE SET NULL \(issuer_id\)/);

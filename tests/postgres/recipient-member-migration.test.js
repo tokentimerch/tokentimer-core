@@ -41,7 +41,7 @@ test("normal runner appends member verification and weekly digest settings to th
     const before = (await target.query("SELECT * FROM migrations ORDER BY version")).rows;
     assert.equal(before.at(-1).version, 109);
     assert.equal(before.at(-1).name, "certops_period_creator_delete");
-    migrate(136);
+    migrate(130);
     const released = (await target.query("SELECT * FROM migrations ORDER BY version")).rows;
     assert.equal(released.at(-1).version, 129);
 

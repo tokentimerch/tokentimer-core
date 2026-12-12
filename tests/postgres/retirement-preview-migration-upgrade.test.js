@@ -12,6 +12,7 @@ const { composeMigrations } = require("../../apps/api/migrations/compose-migrati
 
 test("an applied retirement preview upgrades and replays without rewriting its ledger", async () => {
   const full = migrations.slice();
+  const soloApproval = full.some(({ name }) => name === "certops_solo_approval_authority");
   try {
     assert.equal((await pool.query("SELECT to_regclass('public.migrations') AS name")).rows[0].name, null);
     const retirement = full.find((entry) => entry.name === "certops_retirement_dossiers");
@@ -44,7 +45,8 @@ test("an applied retirement preview upgrades and replays without rewriting its l
       { version: 127, name: "auto_sync_creation_expiration" },
       { version: 128, name: "shared_sso_schema" },
       { version: 129, name: "certops_acme_store_cancelled" },
-      { version: 130, name: "workspace_weekly_digest_day" },
+      ...(soloApproval ? [{ version: 130, name: "certops_solo_approval_authority" }] : []),
+      { version: soloApproval ? 131 : 130, name: "workspace_weekly_digest_day" },
     ]);
     await runMigrations();
     assert.deepEqual((await pool.query("SELECT * FROM migrations ORDER BY version")).rows, upgraded);
