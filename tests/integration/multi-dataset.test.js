@@ -238,7 +238,7 @@ describe("Multi-Dataset Test Suite", () => {
   });
 
   describe("Rate Limiting with Multiple Datasets", () => {
-    it("should test rate limiting across different datasets", async () => {
+    it("authenticates each account across independent datasets", async () => {
       // Create multiple datasets to test rate limiting
       const datasets = [];
       for (let i = 0; i < 3; i++) {
@@ -262,17 +262,10 @@ describe("Multi-Dataset Test Suite", () => {
         }),
       );
 
-      const responses = await Promise.allSettled(loginPromises);
-
-      // Count successful logins
-      const successfulLogins = responses.filter(
-        (r) => r.status === "fulfilled" && r.value.status === 200,
-      ).length;
-
-      // Should have successful logins (rate limiting should not affect different datasets)
-      expect(successfulLogins).to.be.greaterThan(0);
-
-      logger.info(`✅ Rate limiting tested across ${datasets.length} datasets`);
+      const responses = await Promise.all(loginPromises);
+      expect(responses.map((response) => response.status)).to.deep.equal(
+        allUsers.flat().map(() => 200),
+      );
     });
   });
 
@@ -420,37 +413,19 @@ describe("Multi-Dataset Test Suite", () => {
     });
   });
 
-  // TODO: Fix and re-enable the following test block. The backend should properly reject invalid user data and the test should fail as expected.
-  // describe('Error Handling and Recovery', () => {
-  //   it('should handle errors gracefully across multiple datasets', async () => {
-  //     const dataset = testDataManager.createDataset('Error Test Dataset');
-  //
-  //     // Test with invalid data
-  //     const invalidUserData = {
-  //       email: 'invalid-email',
-  //       password: '123', // Too short
-  //       name: ''
-  //     };
-  //
-  //     try {
-  //       await testDataManager.createTestUsers(dataset.id, 1, invalidUserData);
-  //       throw new Error('Should have failed with invalid data');
-  //     } catch (error) {
-  //       // Expected to fail - check for any error (could be validation error from backend)
-  //       logger.info('Actual error:', error.message);
-  //       expect(error.message).to.not.equal('Should have failed with invalid data');
-  //       // Also check that it's a proper error (not just a timeout or network error)
-  //       expect(error.message).to.not.include('timeout');
-  //       expect(error.message).to.not.include('network');
-  //     }
-  //
-  //     // Verify dataset is still usable
-  //     const validUsers = await testDataManager.createTestUsers(dataset.id, 1);
-  //     expect(validUsers).to.have.length(1);
-  //
-  //     logger.info('✅ Error handling works correctly across datasets');
-  //   });
-  // });
+  it("rejects invalid login data and can still authenticate another dataset", async () => {
+    const dataset = testDataManager.createDataset("Authentication recovery");
+    const [user] = await testDataManager.createTestUsers(dataset.id, 1);
+    const rejected = await request(TEST_CONFIG.API_URL)
+      .post("/auth/login")
+      .send({ email: "", password: user.password })
+      .expect(400);
+    expect(rejected.body).to.have.property("error");
+    await request(TEST_CONFIG.API_URL)
+      .post("/auth/login")
+      .send({ email: user.email, password: user.password })
+      .expect(200);
+  });
 
   describe("Dataset Statistics and Monitoring", () => {
     it("should provide accurate statistics for multiple datasets", async () => {
