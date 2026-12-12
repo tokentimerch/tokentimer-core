@@ -498,7 +498,7 @@ router.get(
         `SELECT ws.alert_thresholds, ws.webhook_urls, ws.email_alerts_enabled, ws.slack_alerts_enabled, ws.webhooks_alerts_enabled,
                 ws.whatsapp_alerts_enabled,
                 ws.delivery_window_start, ws.delivery_window_end, ws.delivery_window_tz,
-                ws.contact_groups, ws.default_contact_group_id, w.plan
+                ws.weekly_digest_day, ws.contact_groups, ws.default_contact_group_id, w.plan
            FROM workspace_settings ws
            JOIN workspaces w ON w.id = ws.workspace_id
           WHERE ws.workspace_id = $1`,
@@ -528,6 +528,7 @@ router.get(
         delivery_window_start: row.delivery_window_start || null,
         delivery_window_end: row.delivery_window_end || null,
         delivery_window_tz: row.delivery_window_tz || null,
+        weekly_digest_day: row.weekly_digest_day ?? 1,
         contact_groups: Array.isArray(row.contact_groups)
           ? row.contact_groups.map((g) => {
               if (Array.isArray(g.webhook_names)) return g;
@@ -582,7 +583,17 @@ router.put(
         delivery_window_start,
         delivery_window_end,
         delivery_window_tz,
+        weekly_digest_day,
       } = req.body || {};
+      const hasWeeklyDigestDay = Object.hasOwn(req.body || {}, "weekly_digest_day");
+      if (
+        hasWeeklyDigestDay &&
+        (!Number.isInteger(weekly_digest_day) || weekly_digest_day < 1 || weekly_digest_day > 7)
+      ) {
+        return res.status(400).json({
+          error: "Invalid weekly_digest_day. Use an integer from 1 (Monday) to 7 (Sunday).",
+        });
+      }
 
       // Ensure settings row exists, with defaults for delivery window if creating
       await pool.query(
@@ -718,6 +729,11 @@ router.put(
         }
         fields.push(`delivery_window_tz = $${p++}`);
         params.push(tzValue);
+      }
+
+      if (hasWeeklyDigestDay) {
+        fields.push(`weekly_digest_day = $${p++}`);
+        params.push(weekly_digest_day);
       }
 
       // Contact groups validation and caps

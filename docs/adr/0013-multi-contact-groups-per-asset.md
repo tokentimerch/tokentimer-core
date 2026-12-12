@@ -348,7 +348,7 @@ group tables.
      or webhooks.
    - A failed send leaves `status = 'pending'`, increments
      `attempt_count`, and clears or expires the lease so a later pass
-     can reclaim on another Monday run during the workspace's delivery window.
+     can reclaim during the workspace's chosen digest day and delivery window.
      A later run can finalize a recorded provider acceptance even after the
      recipient stops being routed. Extra runs are safe since `sent` rows are
      never reclaimed.

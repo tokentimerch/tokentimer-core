@@ -797,7 +797,7 @@ export async function weeklyDigestJob() {
     digestCount = 0;
 
   const weekStartDate = getWeekStartDate(now);
-  const isMonday = now.getDay() === 1;
+  const schedulerWeekday = now.getDay() || 7;
   const schedulerTimeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
   logger.info(
@@ -838,6 +838,7 @@ export async function weeklyDigestJob() {
          ws.default_contact_group_id,
          ws.alert_thresholds,
          ws.webhook_urls,
+         ws.weekly_digest_day,
          ws.delivery_window_start,
          ws.delivery_window_end,
          ws.delivery_window_tz
@@ -858,11 +859,12 @@ export async function weeklyDigestJob() {
       );
       if (digestGroups.length === 0) continue;
 
-      const admission = isMonday ? deliveryWindowAdmission(ws, now) : null;
+      const isDeliveryDay = schedulerWeekday === (ws.weekly_digest_day ?? 1);
+      const admission = isDeliveryDay ? deliveryWindowAdmission(ws, now) : null;
       if (admission?.invalidTimezone) {
         logger.warn(`Invalid delivery_window_tz: ${ws.delivery_window_tz}, falling back to UTC`);
       }
-      const acceptedOnly = !isMonday || !admission.allowed;
+      const acceptedOnly = !admission?.allowed;
 
       if (
         acceptedOnly &&

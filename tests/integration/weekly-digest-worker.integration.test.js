@@ -53,13 +53,18 @@ describe("Weekly digest worker integration", function () {
     }
   });
 
-  it("respects the workspace delivery window and deduplicates Monday runs across UTC midnight", async () => {
+  it("checks the selected delivery day and window without resending after a day change", async () => {
     const weekStart = getWeekStartDateUtc();
-    const closedMonday = new Date(`${weekStart}T22:00:00Z`);
+    const closedMonday = new Date(`${weekStart}T22:45:00Z`);
     closedMonday.setUTCDate(closedMonday.getUTCDate() - 1);
-    const openMonday = new Date(closedMonday.getTime() + 62 * 60_000);
-    const wednesday = new Date(`${weekStart}T00:02:00Z`);
-    wednesday.setUTCDate(wednesday.getUTCDate() + 2);
+    const openMonday = new Date(closedMonday.getTime() + 15 * 60_000);
+    const tuesday = new Date(openMonday);
+    tuesday.setUTCDate(tuesday.getUTCDate() + 1);
+    const nextTuesday = new Date(tuesday);
+    nextTuesday.setUTCDate(nextTuesday.getUTCDate() + 7);
+    const nextWeek = new Date(`${weekStart}T00:00:00Z`);
+    nextWeek.setUTCDate(nextWeek.getUTCDate() + 7);
+    const nextWeekStart = nextWeek.toISOString().slice(0, 10);
     const runDigest = (time) =>
       TestUtils.runNode(
         "node",
@@ -78,7 +83,7 @@ describe("Weekly digest worker integration", function () {
          delivery_window_end,
          delivery_window_tz
        )
-       VALUES ($1, $2::jsonb, $3, $4::jsonb, '08:00', '10:00', 'Asia/Tokyo')
+       VALUES ($1, $2::jsonb, $3, $4::jsonb, '13:00', '13:20', 'Pacific/Honolulu')
        ON CONFLICT (workspace_id) DO UPDATE SET
          contact_groups = EXCLUDED.contact_groups,
          default_contact_group_id = EXCLUDED.default_contact_group_id,
@@ -120,14 +125,7 @@ describe("Weekly digest worker integration", function () {
       [workspaceId, contactGroupId],
     );
 
-    await runDigest(wednesday.toISOString());
-    const midweek = await TestUtils.execQuery(
-      "SELECT 1 FROM weekly_digest_recipient_log WHERE workspace_id = $1",
-      [workspaceId],
-    );
-    expect(midweek.rows).to.have.length(0);
-
-    // 07:00 in Tokyo is outside the workspace window even though it has opened in Sydney.
+    // 12:45 Sunday in Honolulu is outside the window even though the scheduler is on Monday in Sydney.
     await runDigest(closedMonday.toISOString());
     const outsideWindow = await TestUtils.execQuery(
       "SELECT 1 FROM weekly_digest_recipient_log WHERE workspace_id = $1",
@@ -159,7 +157,7 @@ describe("Weekly digest worker integration", function () {
     expect(firstClaim.rows[0].recipient_key).to.not.equal(testUser.email);
 
     // Skip is the recipient claim row, not weekly_digest_log.
-    await runDigest(`${weekStart}T00:02:00Z`);
+    await runDigest(new Date(openMonday.getTime() + 15 * 60_000).toISOString());
 
     const secondRun = await TestUtils.execQuery(
       `SELECT COUNT(*)::int AS c
@@ -176,5 +174,42 @@ describe("Weekly digest worker integration", function () {
       [workspaceId, weekStart],
     );
     expect(secondClaim.rows[0].c).to.equal(1);
+
+    // A Tuesday worker run cannot start a digest while Monday is selected.
+    await runDigest(nextTuesday.toISOString());
+    const wrongDay = await TestUtils.execQuery(
+      `SELECT 1 FROM weekly_digest_recipient_log
+       WHERE workspace_id = $1 AND week_start_date = $2`,
+      [workspaceId, nextWeekStart],
+    );
+    expect(wrongDay.rows).to.have.length(0);
+
+    await TestUtils.execQuery(
+      "UPDATE workspace_settings SET weekly_digest_day = 2 WHERE workspace_id = $1",
+      [workspaceId],
+    );
+    // A new day in a week already sent must still use the existing receipt.
+    await runDigest(tuesday.toISOString());
+    await runDigest(nextTuesday.toISOString());
+    const tuesdayRepeat = new Date(nextTuesday.getTime() + 15 * 60_000);
+    await runDigest(tuesdayRepeat.toISOString());
+
+    const sentWeeks = await TestUtils.execQuery(
+      `SELECT week_start_date::text AS week
+       FROM weekly_digest_recipient_log
+       WHERE workspace_id = $1 AND status = 'sent'
+       ORDER BY week_start_date`,
+      [workspaceId],
+    );
+    expect(sentWeeks.rows.map(({ week }) => week)).to.deep.equal([
+      weekStart,
+      nextWeekStart,
+    ]);
+    const sends = await TestUtils.execQuery(
+      `SELECT COUNT(*)::int AS c FROM audit_events
+       WHERE workspace_id = $1 AND action = 'WEEKLY_DIGEST_SENT'`,
+      [workspaceId],
+    );
+    expect(sends.rows[0].c).to.equal(2);
   });
 });

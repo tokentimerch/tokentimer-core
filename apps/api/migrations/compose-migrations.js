@@ -13,6 +13,9 @@ const EXPIRATION = "auto_sync_creation_expiration";
 const OBSERVED_REVOCATION = "certops_observed_revocation";
 const ADCS_RECEIPT_DEADLINE = "certops_adcs_receipt_deadline";
 const ADCS_PREFLIGHT_INDEX = "certops_adcs_preflight_lookup_index";
+const LAST_PREVIEW_BASE_VERSION = 129;
+const SOLO_APPROVAL = "certops_solo_approval_authority";
+const WEEKLY_DIGEST_DAY = "workspace_weekly_digest_day";
 const storePreviewMigrations = [
   "store_issuance_explicit_renewal_consent",
   "certops_acme_store_enrollment_identity",
@@ -203,6 +206,18 @@ function composeMigrations(migrations, recorded = []) {
     .slice()
     .sort((a, b) => a.version - b.version);
   const byName = new Map(extensions.map((entry) => [entry.name, entry]));
+  const solo = byName.get(SOLO_APPROVAL);
+  const digest = byName.get(WEEKLY_DIGEST_DAY);
+  const appliedSolo = rows.find((row) => row.name === SOLO_APPROVAL);
+  const appliedDigest = rows.find((row) => row.name === WEEKLY_DIGEST_DAY);
+  const knownSoloReservation = solo?.version === 134 && extensions.every((entry) =>
+    entry === solo || entry.version <= LAST_PREVIEW_BASE_VERSION || entry.version >= 136);
+  // Preserve the digest-first preview only for the independent solo schema.
+  if (knownSoloReservation && digest?.version === 136 && appliedDigest &&
+      (!appliedSolo || appliedSolo.version > appliedDigest.version)) {
+    extensions.splice(extensions.indexOf(solo), 1);
+    extensions.splice(extensions.indexOf(digest) + 1, 0, solo);
+  }
   const ssoPreview = composeSsoPreview(migrations, recorded, tail, extensions, byName);
   if (ssoPreview) return ssoPreview;
   // A reviewed #714 preview may have applied its index before PagerDuty
@@ -327,10 +342,18 @@ function composeMigrations(migrations, recorded = []) {
   // that exact ledger while placing only unapplied definitions afterward.
   let priorOrder = null;
   if (priorMcp) {
+    // The solo-only MCP preview could place its one new migration among the
+    // older independent schemas. Preserve that reviewed placement on upgrades.
+    const soloInPreview = knownSoloReservation && appliedSolo && rows.some(({ name, version }) =>
+      version > appliedSolo.version && byName.get(name)?.version <= LAST_PREVIEW_BASE_VERSION);
+    const fromPreview = ({ name, version }) =>
+      version <= LAST_PREVIEW_BASE_VERSION || (name === SOLO_APPROVAL && soloInPreview);
     for (const append of [priorAppend, priorAppendWithAuthority]) {
       for (let length = 0; length <= append.length; length++) {
         const appliedAppend = append.slice(0, length);
-        const remaining = reviewExtensions.map((entry) => entry.name).filter((name) => !priorMcpNames.includes(name) && !appliedAppend.includes(name));
+        const pending = reviewExtensions.filter(({ name }) => !priorMcpNames.includes(name) && !appliedAppend.includes(name));
+        const remaining = pending.filter(fromPreview).map(({ name }) => name);
+        const later = pending.filter((entry) => !fromPreview(entry)).map(({ name }) => name);
         const lifecycle = new Set([
           "certops_distribution_lifecycle", "certops_distribution_incident_delivery",
           "certops_stable_consumer_discovery", "certops_material_cleanup",
@@ -359,7 +382,7 @@ function composeMigrations(migrations, recorded = []) {
             return [...earlier.slice(0, cut), ...companions, ...earlier.slice(cut), ...afterStore, ...omitted];
           }));
         for (const tail of [[...independent, ...companions], remaining, ...historicalOrders, ...preStoreOrders]) {
-          priorOrder = reviewedFeatureOrders([...priorMcpNames, ...appliedAppend, ...tail], rows)
+          priorOrder = reviewedFeatureOrders([...priorMcpNames, ...appliedAppend, ...tail, ...later], rows)
             .find((names) => rows.every((row, index) =>
               row.name === names[index] && row.version === (priorMcpVersions[index] ?? 97 + index - priorMcpVersions.length))) || null;
           if (priorOrder) break;

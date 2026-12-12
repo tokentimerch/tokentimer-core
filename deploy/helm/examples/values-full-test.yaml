@@ -68,7 +68,7 @@ worker:
       schedule: "*/5 * * * *"
     weeklyDigest:
       enabled: true
-      schedule: "0 9 * * 1"
+      schedule: "*/15 * * * *"
     endpointCheck:
       enabled: true
       schedule: "*/1 * * * *"
@@ -324,7 +324,7 @@ monitoring:
               summary: "No weekly-digest metrics in 3h"
               description: >-
                 No runner heartbeat observed for weekly-digest in the last
-                3 hours (expected to run every hour)
+                3 hours (expected to run every 15 minutes)
           - alert: TokenTimerWeeklyDigestLastRunStale
             expr: (time() - weekly_digest_last_run_timestamp{worker="weekly-digest"}) > 10800
             for: 30m
@@ -334,7 +334,7 @@ monitoring:
               summary: "Weekly digest last run is stale"
               description: >-
                 Weekly digest last run timestamp is older than 3 hours
-                (job should run every hour at :02)
+                (expected to run every 15 minutes)
           - alert: TokenTimerWeeklyDigestLastRunFailed
             expr: weekly_digest_last_run_success{worker="weekly-digest"} == 0
             for: 5m
