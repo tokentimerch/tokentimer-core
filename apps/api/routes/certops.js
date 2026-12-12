@@ -1552,7 +1552,7 @@ function workspacePauseStateResponse(state) {
     certOpsEnabled: state.certOpsEnabled,
     certOpsActive: state.certOpsActive,
     certOpsRequireApprovalAlways: state.certOpsRequireApprovalAlways === true,
-    jobApprovalMode: getJobApprovalMode(),
+    jobApprovalMode: state.certOpsRequireApprovalAlways === false ? getJobApprovalMode() : "independent",
     ...(typeof state.changed === "boolean" ? { changed: state.changed } : {}),
   };
 }

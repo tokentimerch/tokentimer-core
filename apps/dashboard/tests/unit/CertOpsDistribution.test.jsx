@@ -84,12 +84,12 @@ describe('Distribution Management',()=>{
     expect(api.reconcile).not.toHaveBeenCalled();
     expect(screen.getByText(/A different authorized operator must approve it/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'Confirm'}));
-    await waitFor(()=>expect(api.reconcile).toHaveBeenCalledWith('workspace','original-job',undefined));
+    await waitFor(()=>expect(api.reconcile).toHaveBeenCalledWith('workspace','original-job'));
     expect(await screen.findByRole('link',{name:'Review the inspection in Jobs'})).toHaveAttribute('href',expect.stringContaining('inspection-job'));
     expect(api.retry).not.toHaveBeenCalled();expect(api.rollout).not.toHaveBeenCalled();
     expect(screen.queryByText('Review a retired destination')).not.toBeInTheDocument();
   });
-  it('sends a confirmed read-only reconciliation for the exact original job in solo mode', async () => {
+  it('requests independent review for read-only reconciliation in solo mode', async () => {
     data.consumers[0].latest_deployment = {
       jobId: 'original-job',
       jobStatus: 'rejected',
@@ -105,14 +105,12 @@ describe('Distribution Management',()=>{
         name: 'Request read-only reconciliation',
       })
     );
-    expect(screen.getByText(/inspection of deployment original-job/)).toBeInTheDocument();
+    expect(screen.getByText(/A different authorized operator must approve it/)).toBeInTheDocument();
     expect(api.reconcile).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     await waitFor(() =>
-      expect(api.reconcile).toHaveBeenCalledWith('workspace', 'original-job', {
-        soloConfirm: true,
-      })
+      expect(api.reconcile).toHaveBeenCalledWith('workspace', 'original-job')
     );
   });
   it('does not offer reconciliation without an uncertain terminal original job or write access',async()=>{
@@ -300,14 +298,14 @@ describe('Distribution Management',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Confirm'}));await screen.findByText(/Request created. Review and approve/);
     expect(api.rollout).toHaveBeenCalledWith('workspace','group',expect.objectContaining({materialVersionId:retained,requiresApproval:true,verificationOnly:false}),expect.any(String));
   });
-  it('sends a solo rollback only after confirming the version and destination revision', async () => {
+  it('submits a solo rollout of the latest version after exact destination review', async () => {
     api.rollout.mockResolvedValue({ status: 'pending' });
     page({ jobApprovalMode: 'solo_confirmation' });
     fireEvent.change(await screen.findByLabelText('Exact published version'), {
-      target: { value: retained },
+      target: { value: latest },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Review rollback' }));
-    expect(screen.getByText(`Confirm deployment of exact version ${retained}`, {
+    fireEvent.click(screen.getByRole('button', { name: 'Review rollout' }));
+    expect(screen.getByText(`Confirm deployment of exact version ${latest}`, {
       exact: false,
     })).toBeInTheDocument();
     expect(api.rollout).not.toHaveBeenCalled();
@@ -318,7 +316,7 @@ describe('Distribution Management',()=>{
         'workspace',
         'group',
         expect.objectContaining({
-          materialVersionId: retained,
+          materialVersionId: latest,
           verificationOnly: false,
           soloConfirm: true,
           expectedBindings: [{ bindingId: 'binding', authorizationRevision: 2 }],
@@ -337,19 +335,19 @@ describe('Distribution Management',()=>{
       jobApprovalMode: 'solo_confirmation',
       initialEntries: [{
         pathname: '/',
-        search: `?group=group&version=${retained}&parallel=3`,
+        search: `?group=group&version=${latest}&parallel=3`,
         state: {
           rolloutReview: {
             workspaceId: 'workspace',
             groupId: 'group',
-            materialVersionId: retained,
+            materialVersionId: latest,
             maxParallel: 3,
           },
         },
       }],
     });
     const dialog = await screen.findByRole('alertdialog', {
-      name: 'Confirm retained-version rollback',
+      name: 'Request certificate rollout',
     });
     expect(within(dialog).getByText(/Deploy to up to 3 destinations/)).toBeInTheDocument();
     expect(api.rollout).not.toHaveBeenCalled();
@@ -359,7 +357,7 @@ describe('Distribution Management',()=>{
         'workspace',
         'group',
         expect.objectContaining({
-          materialVersionId: retained,
+          materialVersionId: latest,
           maxParallel: 3,
           expectedBindings: [{ bindingId: 'binding', authorizationRevision: 2 }],
           soloConfirm: true,
@@ -387,7 +385,7 @@ describe('Distribution Management',()=>{
         },
       }],
     });
-    expect(await screen.findByRole('button', { name: 'Review rollback' })).toBeEnabled();
+    expect(await screen.findByRole('button', { name: 'Request rollback approval' })).toBeEnabled();
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(api.rollout).not.toHaveBeenCalled();
   });
@@ -501,7 +499,7 @@ describe('Distribution Management',()=>{
     fireEvent.change(mode,{target:{value:'approval_request'}});fireEvent.click(screen.getByRole('button',{name:'Save distribution policy'}));
     await waitFor(()=>expect(api.policy).toHaveBeenCalledWith('workspace','group',expect.objectContaining({mode:'approval_request'}),0));
   });
-  it('confirms an automatic rollout policy against the reviewed destination revisions', async () => {
+  it('creates an independent approval request for automatic rollout even in solo mode', async () => {
     const authorizationExpiresAt = '2026-12-09T18:00:00Z';
     page({ jobApprovalMode: 'solo_confirmation' });
     await openView('Policy');
@@ -513,20 +511,12 @@ describe('Distribution Management',()=>{
       target: { value: authorizationExpiresAt },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save distribution policy' }));
-    expect(await screen.findByText('Confirm automatic distribution')).toBeInTheDocument();
-    expect(api.policy).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     await waitFor(() =>
       expect(api.policy).toHaveBeenCalledWith(
         'workspace',
         'group',
         expect.objectContaining({ mode: 'preauthorized', authorizationExpiresAt }),
-        0,
-        {
-          soloConfirm: true,
-          expectedBindings: [{ bindingId: 'binding', authorizationRevision: 2 }],
-        }
+        0
       )
     );
   });
@@ -578,7 +568,7 @@ describe('Distribution Management',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Confirm'}));await screen.findByText(/Cleanup approval requested in Jobs. Nothing has been deleted/);
     expect(api.cleanup).toHaveBeenCalledWith('workspace','group',{materialVersionId:retained,expectedRevision:1,reauthorize:false});
   });
-  it('confirms one exact cleanup version and policy revision in solo mode', async () => {
+  it('requests independent approval for exact cleanup in solo mode', async () => {
     data.policy = { revision: 1, policy: structuredClone(policy) };
     api.retention.mockResolvedValue({
       cleanupAvailable: true,
@@ -587,8 +577,8 @@ describe('Distribution Management',()=>{
     page({ jobApprovalMode: 'solo_confirmation' });
     await openView('Policy');
     fireEvent.click(screen.getByRole('button', { name: 'Preview retained versions' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Review exact-version cleanup' }));
-    expect(screen.getByText(new RegExp(`soft deletion of material version ${retained}`))).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Request cleanup approval' }));
+    expect(screen.getByText(new RegExp(`soft delete only material version ${retained}`))).toBeInTheDocument();
     expect(api.cleanup).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
@@ -597,7 +587,6 @@ describe('Distribution Management',()=>{
         materialVersionId: retained,
         expectedRevision: 1,
         reauthorize: false,
-        soloConfirm: true,
       })
     );
   });

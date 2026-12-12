@@ -142,7 +142,7 @@ test("a solo-confirmed exact rollout authorizes bound children at creation, retr
     else process.env[key] = previous;
   });
   process.env[key] = "true";
-  const f = await fixture({ requireApproval: true });
+  const f = await fixture({ requireApproval: false });
   const app = rolloutTestApp(f.actor);
   const path = `/api/v1/workspaces/${f.workspaceId}/certops/distribution-groups/${f.groupId}/rollouts`;
   const payload = { materialVersionId: f.materialVersionId, soloConfirm: true };
@@ -205,6 +205,53 @@ test("a solo-confirmed exact rollout authorizes bound children at creation, retr
   assert.equal(held.status, "pending_approval");
   const evidence = (await pool.query("SELECT stage FROM certops_consumer_deployments WHERE job_id=$1", [child.id])).rows[0];
   assert.equal(evidence.stage, "orphaned_unknown_effect");
+});
+
+test("workspace Job approval revokes a queued solo rollout and a different operator can approve a fresh request", async t => {
+  const key = "CERTOPS_DISABLE_JOB_APPROVALS";
+  const previous = process.env[key];
+  process.env[key] = "true";
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+  const f = await fixture({ requireApproval: false });
+  const app = rolloutTestApp(f.actor);
+  const workspacePath = `/api/v1/workspaces/${f.workspaceId}/certops`;
+  const rolloutPath = `${workspacePath}/distribution-groups/${f.groupId}/rollouts`;
+  const payload = {
+    materialVersionId: f.materialVersionId,
+    soloConfirm: true,
+    expectedBindings: [{ bindingId: f.bindingId, authorizationRevision: 1 }],
+  };
+  const { body: solo } = await request(app).post(rolloutPath).send(payload).expect(201);
+  assert.equal(solo.approvalAuthority, "solo_confirmation");
+
+  const { body: settings } = await request(app).put(`${workspacePath}/settings`)
+    .send({ certOpsRequireApprovalAlways: true }).expect(200);
+  assert.equal(settings.jobApprovalMode, "independent");
+  const { rows: [stored] } = await pool.query(
+    "SELECT status, approval_authority FROM certificate_jobs WHERE id = $1",
+    [solo.id],
+  );
+  assert.deepEqual(stored, { status: "pending_approval", approval_authority: null });
+  const stale = await operations.transaction(client => operations.processDistributionIntent({
+    client,
+    row: { workspace_id: f.workspaceId, event_type: "distribution_approval_granted" },
+    payload: { jobId: solo.id },
+  }));
+  assert.equal(stale.queued, false);
+
+  const { body: held } = await request(app).post(rolloutPath).send(payload).expect(201);
+  assert.equal(held.status, "pending_approval");
+  assert.equal(held.approvalAuthority, undefined);
+  const decision = await request(rolloutTestApp(f.approver))
+    .post(`${workspacePath}/jobs/${held.id}/approve`).send({}).expect(200);
+  assert.equal(String(decision.body.approvedByUserId), String(f.approver));
+  assert.equal(decision.body.approvalAuthority, undefined);
+  await request(app).put(`${workspacePath}/settings`).send({ certOpsRequireApprovalAlways: false }).expect(200);
+  const { rows } = await pool.query("SELECT status FROM certificate_jobs WHERE id = $1", [solo.id]);
+  assert.equal(rows[0].status, "pending_approval");
 });
 
 test("agent/profile collisions return a conflict and preserve disabled binding history",async()=>{

@@ -19,11 +19,15 @@ function allowsInstalledComposition() {
     path.resolve("compatibility.manifest.json"),
   ]);
   for (const filename of manifests) {
+    let composed = false;
     try {
-      const manifest = JSON.parse(fs.readFileSync(filename, "utf8"));
-      if (manifest.repo !== "tokentimer-enterprise") return false;
+      JSON.parse(fs.readFileSync(filename, "utf8"));
+      composed = true;
+      const packagePath = path.join(path.dirname(filename), "package.json");
+      const packageName = JSON.parse(fs.readFileSync(packagePath, "utf8")).name;
+      if (packageName !== "@tokentimer/enterprise") return false;
     } catch (error) {
-      if (error?.code !== "ENOENT") return false;
+      if (composed || error?.code !== "ENOENT") return false;
     }
   }
   return true;
@@ -45,8 +49,34 @@ function isSoloConfirmationEnabled(env) {
 }
 
 function isSoloConfirmationEligible(job) {
+  const payload = job.payload;
   return !job.requestedByConnectionId && !job.requestedByApiTokenId &&
-    ["api", "automation", "control-plane"].includes(job.source);
+    ["api", "automation", "control-plane"].includes(job.source) &&
+    !["protocol_smoke", "cleanup-from-store", "reconcile-from-store"].includes(job.operation) &&
+    !payload?.distributionPolicyApproval && !payload?.materialDeployment &&
+    !payload?.distributionRollout?.bindings?.some(
+      binding => binding.activationPolicy?.requiresApproval || binding.activationPolicy?.disruptive,
+    );
+}
+
+async function loadSoloApprovalPolicy(client, workspaceId, { lock = false } = {}) {
+  const { rows: [workspace] } = await client.query(
+    `SELECT certops_manual_rollout_revision FROM workspaces
+      WHERE id = $1 AND certops_require_approval_always = false${lock ? " FOR SHARE" : ""}`,
+    [workspaceId],
+  );
+  return workspace ? String(workspace.certops_manual_rollout_revision) : null;
+}
+
+async function isLatestSoloRollout(client, job) {
+  const rollout = job.payload?.distributionRollout;
+  if (!rollout || rollout.verificationOnly) return true;
+  const result = await client.query(
+    `SELECT 1 FROM certops_distribution_groups
+      WHERE workspace_id = $1 AND id = $2 AND latest_material_version_id = $3`,
+    [job.workspaceId, rollout.groupId, rollout.materialVersionId],
+  );
+  return result.rowCount > 0;
 }
 
 function isRecordedApprovalAuthorityCurrent(job, env) {
@@ -94,4 +124,6 @@ module.exports = {
   isRecordedApprovalAuthorityCurrent,
   isSoloConfirmationEligible,
   isSoloConfirmationEnabled,
+  isLatestSoloRollout,
+  loadSoloApprovalPolicy,
 };

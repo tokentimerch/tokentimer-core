@@ -128,7 +128,7 @@ describe('CertOpsSettings job approval policy', () => {
       certOpsPaused: false,
       killSwitch: {
         certOpsPaused: false,
-        certOpsRequireApprovalAlways: true,
+        certOpsRequireApprovalAlways: false,
         jobApprovalMode: 'solo_confirmation',
         loading: false,
         error: '',
@@ -140,15 +140,15 @@ describe('CertOpsSettings job approval policy', () => {
     renderPage();
 
     expect(screen.getByText('Solo confirmation')).toBeInTheDocument();
-    expect(screen.getByText('On')).toBeInTheDocument();
+    expect(screen.getByText('Off')).toBeInTheDocument();
     expect(
-      screen.getByText(/Turn it off before enabling automatic distribution/)
+      screen.getByText(/authorized operator can confirm eligible jobs/)
     ).toBeInTheDocument();
-    const workspaceSwitch = screen.getByLabelText('Workspace Job approval');
-    expect(workspaceSwitch).toBeChecked();
+    const workspaceSwitch = screen.getByLabelText('Require workspace job approval');
+    expect(workspaceSwitch).not.toBeChecked();
     fireEvent.click(workspaceSwitch);
     await waitFor(() =>
-      expect(setRequireApprovalAlways).toHaveBeenCalledWith(false)
+      expect(setRequireApprovalAlways).toHaveBeenCalledWith(true)
     );
     expect(useCertOpsWorkspaceKillSwitchMock).not.toHaveBeenCalled();
   });

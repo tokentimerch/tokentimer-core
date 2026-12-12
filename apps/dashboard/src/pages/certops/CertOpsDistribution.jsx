@@ -506,9 +506,9 @@ function PolicyForm({
           </Field>
         </SimpleGrid>
         <Text fontSize='sm'>
-          {soloConfirmation
-            ? 'Confirm the standing authorization before enabling automatic rollouts. Changes to destinations, revisions, activation policy or workspace authorization invalidate it.'
-            : 'Reviewed automatic rollout creates a policy approval in Jobs. Changes to destinations, revisions, activation policy or workspace authorization invalidate that approval. Mandatory workspace approval still applies.'}
+          Enabling automatic rollout creates an independent policy approval in
+          Jobs. Changes to destinations, revisions, activation policy or
+          workspace authorization invalidate it.
         </Text>
         <Text
           as='h3'
@@ -1337,6 +1337,15 @@ function Management({
   const reviewDestinations = data.consumers.filter(
     consumer => consumer.binding_state === 'active'
   );
+  const canConfirmRollout =
+    soloConfirmation &&
+    !workspaceApprovalRequired &&
+    !retained &&
+    !reviewDestinations.some(
+      consumer =>
+        consumer.activation_policy?.requiresApproval ||
+        consumer.activation_policy?.disruptive
+    );
   const expectedBindings = reviewDestinations.map(consumer => ({
     bindingId: consumer.binding_id,
     authorizationRevision: consumer.authorization_revision,
@@ -1410,7 +1419,7 @@ function Management({
         maxParallel: rolloutParallel,
         verificationOnly,
         requiresApproval: !verificationOnly && retained,
-        ...(!verificationOnly && soloConfirmation
+        ...(!verificationOnly && canConfirmRollout
           ? {
               soloConfirm: true,
               expectedBindings,
@@ -1432,9 +1441,7 @@ function Management({
       },
       result => {
         if (result?.status === 'pending_approval') {
-          return soloConfirmation
-            ? 'Request created. Review and confirm execution in Jobs.'
-            : 'Request created. Review and approve the exact version in Jobs.';
+          return 'Request created. Review and approve the exact version in Jobs.';
         }
         if (verificationOnly) {
           return 'Verification requested. It checks the certificate already installed on each destination and does not deploy a new one.';
@@ -1448,11 +1455,9 @@ function Management({
   const reviewRollout = () =>
     confirm(
       retained
-        ? soloConfirmation
-          ? 'Confirm retained-version rollback'
-          : 'Request retained-version rollback'
+        ? 'Request retained-version rollback'
         : 'Request certificate rollout',
-      soloConfirmation ? (
+      canConfirmRollout ? (
         <Stack spacing={2}>
           <Text>
             Confirm deployment of exact version {selectedVersion} to these
@@ -1749,10 +1754,8 @@ function Management({
                           onClick={reviewRollout}
                         >
                           {retained
-                            ? soloConfirmation
-                              ? 'Review rollback'
-                              : 'Request rollback approval'
-                            : soloConfirmation
+                            ? 'Request rollback approval'
+                            : canConfirmRollout
                               ? 'Review rollout'
                               : 'Request rollout'}
                         </DashboardActionButton>
@@ -2340,22 +2343,15 @@ function Management({
                                           isDisabled={disabled}
                                           onClick={() =>
                                             confirm(
-                                              soloConfirmation
-                                                ? 'Confirm read-only reconciliation'
-                                                : 'Request read-only reconciliation',
-                                              soloConfirmation
-                                                ? `Confirm a fresh inspection of deployment ${consumer.latest_deployment.jobId} on its original agent. The inspection does not install material or reload services.`
-                                                : 'Request a fresh inspection of the original deployment on its assigned agent. A different authorized operator must approve it. The inspection does not install material, reload services or treat newer deployment evidence as proof of the original operation.',
+                                              'Request read-only reconciliation',
+                                              'Request a fresh inspection of the original deployment on its assigned agent. A different authorized operator must approve it. The inspection does not install material, reload services or treat newer deployment evidence as proof of the original operation.',
                                               () =>
                                                 run(
                                                   () =>
                                                     distributionApi.reconcile(
                                                       workspaceId,
                                                       consumer.latest_deployment
-                                                        .jobId,
-                                                      soloConfirmation
-                                                        ? { soloConfirm: true }
-                                                        : undefined
+                                                        .jobId
                                                     ),
                                                   result => (
                                                     <Text as='span'>
@@ -3039,40 +3035,6 @@ function Management({
                       soloConfirmation={soloConfirmation}
                       workspaceApprovalRequired={workspaceApprovalRequired}
                       onSave={(policy, revision) => {
-                        if (
-                          soloConfirmation &&
-                          !workspaceApprovalRequired &&
-                          policy.mode === 'preauthorized'
-                        ) {
-                          confirm(
-                            'Confirm automatic distribution',
-                            <Stack spacing={2}>
-                              <Text>
-                                Authorize automatic rollouts under this policy
-                                until {policy.authorizationExpiresAt}. The
-                                policy can deploy to {policy.maxParallel}{' '}
-                                destinations at a time.
-                              </Text>
-                              {destinationReview}
-                            </Stack>,
-                            () =>
-                              run(
-                                () =>
-                                  distributionApi.policy(
-                                    workspaceId,
-                                    groupId,
-                                    policy,
-                                    revision,
-                                    {
-                                      soloConfirm: true,
-                                      expectedBindings,
-                                    }
-                                  ),
-                                'Automatic distribution authorization submitted. Check its current state in Jobs.'
-                              )
-                          );
-                          return;
-                        }
                         return run(
                           () =>
                             distributionApi.policy(
@@ -3178,12 +3140,8 @@ function Management({
                             }
                             onClick={() =>
                               confirm(
-                                soloConfirmation
-                                  ? 'Confirm exact-version cleanup'
-                                  : 'Request cleanup approval',
-                                soloConfirmation
-                                  ? `Authorize soft deletion of material version ${value.id} in the customer-controlled store. The permanent fence prevents later rollout reuse once execution is authorized.`
-                                  : `Request independent approval to soft delete only material version ${value.id} in the customer-controlled Vault. Protected versions cannot be deleted. A permanent fence prevents later rollout reuse once execution is authorized.`,
+                                'Request cleanup approval',
+                                `Request independent approval to soft delete only material version ${value.id} in the customer-controlled store. Protected versions cannot be deleted. A permanent fence prevents later rollout reuse once execution is authorized.`,
                                 () =>
                                   run(
                                     async () => {
@@ -3198,9 +3156,6 @@ function Management({
                                             reauthorize: Boolean(
                                               value.cleanup_id
                                             ),
-                                            ...(soloConfirmation
-                                              ? { soloConfirm: true }
-                                              : {}),
                                           }
                                         );
                                       setRetention(null);
@@ -3211,18 +3166,14 @@ function Management({
                                         ? 'Authority changed. Refresh and request a new exact-version review.'
                                         : result.status === 'pending_approval'
                                           ? 'Cleanup approval requested in Jobs. Nothing has been deleted.'
-                                          : soloConfirmation
-                                            ? 'Cleanup request submitted. Inspect the job evidence for its outcome.'
-                                            : 'Cleanup request already exists. Inspect the original job evidence.'
+                                          : 'Cleanup request already exists. Inspect the original job evidence.'
                                   )
                               )
                             }
                           >
                             {value.cleanup_id
                               ? 'Request fresh cleanup review'
-                              : soloConfirmation
-                                ? 'Review exact-version cleanup'
-                                : 'Request cleanup approval'}
+                              : 'Request cleanup approval'}
                           </Button>
                         ) : null}
                       </Box>

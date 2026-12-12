@@ -403,6 +403,7 @@ async function setWorkspaceCertOpsRequireApprovalAlways({
         WHERE id = $2`,
       [requireApproval, workspace.id],
     );
+    if (requireApproval) await returnUnclaimedSoloJobsToReview(client, workspace.id);
 
     const state = stateFromRow({
       workspaceId: workspace.id,
@@ -488,6 +489,7 @@ async function createManualCertificateJob({
       workspaceId: workspace.id,
       source: "api",
       client,
+      ...(soloConfirm && jobOptions.operation !== "protocol_smoke" && { requiresApproval: true }),
       workspaceRequiresApprovalAlways:
         workspace.certops_require_approval_always === true,
       returnOutcome: true,
@@ -550,6 +552,27 @@ async function createManualCertificateJob({
  * write) rolls back every column this call would have touched, so the
  * caller's error response always matches a workspace that changed nothing.
  */
+async function returnUnclaimedSoloJobsToReview(client, workspaceId) {
+  const { SOLO_CONFIRMATION } = require("./jobApprovalAuthority");
+  const { computeJobPayloadApprovalHash, invalidateApprovalForClaim } = require("./jobApprovals");
+  const { rows } = await client.query(
+    `SELECT id, approved_payload_hash, payload FROM certificate_jobs
+      WHERE workspace_id = $1 AND status = 'pending' AND approval_authority = $2
+      ORDER BY id FOR UPDATE`,
+    [workspaceId, SOLO_CONFIRMATION],
+  );
+  for (const job of rows) {
+    await invalidateApprovalForClaim({
+      client,
+      workspaceId,
+      jobId: job.id,
+      staleHash: job.approved_payload_hash,
+      currentHash: computeJobPayloadApprovalHash(job.payload),
+      reason: "Workspace Job approval now requires a different approver.",
+    });
+  }
+}
+
 async function setWorkspaceCertOpsSettings({
   workspaceId,
   certOpsPaused,
@@ -632,6 +655,7 @@ async function setWorkspaceCertOpsSettings({
         });
       }
       if (approvalChanged) {
+        if (nextRequireApproval) await returnUnclaimedSoloJobsToReview(client, workspace.id);
         await auditWriter({
           client,
           actorUserId,

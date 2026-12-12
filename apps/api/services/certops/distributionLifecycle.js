@@ -317,6 +317,7 @@ function approvalMatches(job, policy) {
     job.approved_payload_hash &&
     job.approved_by_user_id &&
     job.approved_at &&
+    !job.approval_authority &&
     require("./jobApprovalAuthority").isRecordedApprovalAuthorityCurrent(job) &&
     ["pending", "succeeded"].includes(job.status) &&
     computeJobPayloadApprovalHash(job.payload) === job.approved_payload_hash &&

@@ -104,9 +104,14 @@ describe("self-hosted solo confirmation", () => {
   const env = { CERTOPS_DISABLE_JOB_APPROVALS: "true" };
 
   function approvalFixture({ authorized = true, jobFields = {} } = {}) {
+    const workspace = { approvalRequired: false, revision: 1 };
     const row = jobRow({ operation: "deploy", source: "api", ...jobFields });
     const logCalls = [];
     const client = createMockDb((sql, params) => {
+      if (sql.includes("SELECT certops_manual_rollout_revision FROM workspaces")) {
+        return { rows: workspace.approvalRequired ? [] : [{ certops_manual_rollout_revision: workspace.revision }] };
+      }
+      if (sql.includes("FROM certops_distribution_groups")) return { rowCount: 0 };
       if (sql.includes("FROM workspaces w")) return { rowCount: authorized ? 1 : 0 };
       if (sql.includes("FROM certificate_jobs")) return { rows: [row] };
       if (sql.includes("UPDATE certificate_jobs")) return { rows: [{
@@ -120,7 +125,7 @@ describe("self-hosted solo confirmation", () => {
       if (sql.includes("INSERT INTO audit_events")) return { rows: [] };
       throw new Error(`unexpected query: ${sql}`);
     });
-    return { row, client, logCalls, params: {
+    return { row, workspace, client, logCalls, params: {
       client, workspaceId: WORKSPACE_A, jobId: JOB_ID, approverUserId: 7,
       viewerUserId: 7, soloConfirm: true, logAppender: noopLogAppender(logCalls), env,
     } };
@@ -143,7 +148,7 @@ describe("self-hosted solo confirmation", () => {
     const read = fs.readFileSync;
     t.mock.method(fs, "readFileSync", (filename, ...options) =>
       String(filename).endsWith("compatibility.manifest.json")
-        ? '{"repo":"tokentimer-cloud"}' : read(filename, ...options));
+        ? '{}' : read(filename, ...options));
     assert.equal(getJobApprovalMode({ ...env, TT_MODE: "oss", TT_DEPLOYMENT: "self-hosted" }), "independent");
   });
 
@@ -175,12 +180,37 @@ describe("self-hosted solo confirmation", () => {
       approvalFixture({ jobFields: { requested_by_api_token_id: "machine" } }),
       approvalFixture({ jobFields: { requested_by_connection_id: "assistant" } }),
       approvalFixture({ jobFields: { source: "agent" } }),
+      approvalFixture({ jobFields: { operation: "cleanup-from-store" } }),
+      approvalFixture({ jobFields: { operation: "reconcile-from-store" } }),
+      approvalFixture({ jobFields: { payload: { distributionPolicyApproval: {} } } }),
+      approvalFixture({ jobFields: { payload: { distributionRollout: {
+        bindings: [{ activationPolicy: { disruptive: true } }],
+      } } } }),
+      approvalFixture({ jobFields: { payload: { distributionRollout: {
+        groupId: "g", materialVersionId: "retained", bindings: [],
+      } } } }),
     ]) {
       await assert.rejects(approveJob(fixture.params), { code: CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE });
       assert.equal(fixture.client.state.queries.some(q => q.text.includes("UPDATE certificate_jobs")), false);
     }
     const off = approvalFixture();
     await assert.rejects(approveJob({ ...off.params, env: {} }), { code: CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE });
+  });
+
+  it("requires a fresh decision after workspace approval changes even when it is switched off again", async () => {
+    const { client, params, workspace } = approvalFixture();
+    const review = await requestApprovalReview(params);
+    const original = { ...params, soloReviewHash: review.soloReview.reviewHash };
+    workspace.approvalRequired = true;
+    workspace.revision++;
+    assert.equal((await requestApprovalReview(params)).soloReview.canConfirm, false);
+    await assert.rejects(approveJob(original), { code: CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE });
+    workspace.approvalRequired = false;
+    workspace.revision++;
+    await assert.rejects(approveJob(original), { code: "CERTOPS_APPROVAL_REVIEW_REQUIRED" });
+    assert.equal(client.state.queries.some(q => q.text.includes("UPDATE certificate_jobs")), false);
+    const current = await requestApprovalReview(params);
+    assert.equal((await approveJob({ ...params, soloReviewHash: current.soloReview.reviewHash })).approvalAuthority, "solo_confirmation");
   });
 
   it("confirms only the requesting operator's newly created guarded job", async () => {
@@ -711,7 +741,7 @@ describe("agentDispatch.claimJobs approval-hash guard", () => {
     };
   }
 
-  for (const scenario of ["disabled", "approver removed"]) {
+  for (const scenario of ["disabled", "approver removed", "workspace requires independent approval"]) {
     it(`returns a solo-confirmed job to review when authority is ${scenario}`, async () => {
       const payload = { domain: "example.com" };
       const dbPool = createMockPool((sql) => {
@@ -729,7 +759,13 @@ describe("agentDispatch.claimJobs approval-hash guard", () => {
       const env = scenario === "disabled" ? {} : { CERTOPS_DISABLE_JOB_APPROVALS: "true" };
       const result = await claimJobs({
         dbPool, agent: agentFixture(), body: { maxJobs: 1, supportedActions: ["reload"] }, env,
-        deps: { ...CLAIM_DEPS_BASE, invalidateApprovalForClaim: async options => invalidations.push(options) },
+        deps: {
+          ...CLAIM_DEPS_BASE,
+          lockWorkspaceForCertOpsSideEffect: async () => ({
+            certops_require_approval_always: scenario === "workspace requires independent approval",
+          }),
+          invalidateApprovalForClaim: async options => invalidations.push(options),
+        },
       });
       assert.deepEqual(result.jobs, []);
       assert.equal(invalidations.length, 1);

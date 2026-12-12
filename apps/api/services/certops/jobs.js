@@ -2,7 +2,7 @@
 
 const crypto = require("node:crypto");
 const { pool } = require("../../db/database");
-const { isSoloConfirmationEnabled, SOLO_CONFIRMATION } = require("./jobApprovalAuthority");
+const { SOLO_CONFIRMATION } = require("./jobApprovalAuthority");
 const {
   assertNoUnredactedGenericSecretMaterial,
   containsPrivateKeyMaterial,
@@ -2039,12 +2039,8 @@ async function createCertificateJob(options) {
   // true is OR'd in, but an explicit false cannot override a true DB value.
   // protocol_smoke is exempt by the same by-construction exclusion as every
   // other approval-flow concept.
-  const soloRoutineJob = isSoloConfirmationEnabled(options.env) &&
-    !options.requestedByApiTokenId && !options.requestedByConnectionId &&
-    options.source === "automation" && operation === "renew";
   const workspaceForcesApproval =
     operation !== "protocol_smoke" &&
-    !soloRoutineJob &&
     (await resolveWorkspaceRequiresApprovalAlways(
       db,
       workspaceId,

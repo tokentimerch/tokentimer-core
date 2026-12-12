@@ -1406,7 +1406,8 @@ async function claimJobs({
       agentKind,
     };
     for (const row of selected.rows) {
-      if (row.approval_authority && (!isRecordedApprovalAuthorityCurrent(row, env) ||
+      if (row.approval_authority && (workspace?.certops_require_approval_always === true ||
+          !isRecordedApprovalAuthorityCurrent(row, env) ||
           !await hasActiveJobApprover(client, row.workspace_id, row.approved_by_user_id))) {
         if (row.status === "pending") {
           await invalidateApproval({

@@ -141,7 +141,7 @@ async function workspaceAuthority(client, workspaceId, scope, job, requester) {
       !job.approved_canonical_intent_hash ||
       !active.has(String(job.requested_by_user_id)) ||
       !active.has(String(job.approved_by_user_id)) ||
-      !require("./jobApprovalAuthority").isRecordedApprovalAuthorityCurrent(job) ||
+      (job.approval_authority || !require("./jobApprovalAuthority").isRecordedApprovalAuthorityCurrent(job)) ||
       approvals.computeJobPayloadApprovalHash(job.payload) !==
         job.approved_payload_hash ||
       canonical !== job.approved_canonical_intent_hash

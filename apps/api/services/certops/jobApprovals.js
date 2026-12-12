@@ -44,7 +44,14 @@ const {
   redactGenericSecrets,
 } = require("../../utils/secretMaterial");
 const { writeAudit } = require("../audit");
-const { SOLO_CONFIRMATION, hasActiveJobApprover, isSoloConfirmationEligible, isSoloConfirmationEnabled } = require("./jobApprovalAuthority");
+const {
+  SOLO_CONFIRMATION,
+  hasActiveJobApprover,
+  isLatestSoloRollout,
+  isSoloConfirmationEligible,
+  isSoloConfirmationEnabled,
+  loadSoloApprovalPolicy,
+} = require("./jobApprovalAuthority");
 const {
   CERTOPS_JOB_NOT_FOUND,
   appendCertificateJobLog,
@@ -469,9 +476,9 @@ async function requestApprovalState(options) {
  * because an approved-but-not-yet-claimable intermediate state has no
  * separate meaning in this per-job gate.
  */
-function computeSoloReviewHash(job) {
+function computeSoloReviewHash(job, policyRevision) {
   return crypto.createHash("sha256").update(JSON.stringify([
-    SOLO_CONFIRMATION, job.id, job.workspaceId, job.requestedByUserId,
+    SOLO_CONFIRMATION, policyRevision, job.id, job.workspaceId, job.requestedByUserId,
     job.source, job.mode, computeCanonicalIntentHash(job),
   ])).digest("hex");
 }
@@ -484,10 +491,11 @@ async function requestApprovalReview(options) {
   if (!isSoloConfirmationEnabled(options.env)) return result;
   const requiresStoreBinding = job.payload?.target?.type === "windows-cert-store";
   if (requiresStoreBinding) job.adcsApprovalBinding = await loadStoreApprovalBinding(db, job);
-  const canConfirm = job.status === "pending_approval" && isSoloConfirmationEligible(job) &&
-    (!requiresStoreBinding || Boolean(job.adcsApprovalBinding)) &&
-    await hasActiveJobApprover(db, job.workspaceId, options.viewerUserId);
-  return { ...result, soloReview: { canConfirm, reviewHash: canConfirm ? computeSoloReviewHash(job) : null } };
+  const policyRevision = await loadSoloApprovalPolicy(db, job.workspaceId);
+  const canConfirm = policyRevision !== null && job.status === "pending_approval" &&
+    isSoloConfirmationEligible(job) && (!requiresStoreBinding || Boolean(job.adcsApprovalBinding)) &&
+    await hasActiveJobApprover(db, job.workspaceId, options.viewerUserId) && await isLatestSoloRollout(db, job);
+  return { ...result, soloReview: { canConfirm, reviewHash: canConfirm ? computeSoloReviewHash(job, policyRevision) : null } };
 }
 
 async function approveJob(options, { newlyCreatedJob = false } = {}) {
@@ -499,9 +507,12 @@ async function approveJob(options, { newlyCreatedJob = false } = {}) {
   const solo = options.soloConfirm === true;
 
   return withDecisionTransaction(options, async (db) => {
-  if (solo && (!isSoloConfirmationEnabled(options.env) ||
+  const soloPolicyRevision = solo && isSoloConfirmationEnabled(options.env)
+    ? await loadSoloApprovalPolicy(db, workspaceId, { lock: true })
+    : null;
+  if (solo && (soloPolicyRevision === null ||
       !await hasActiveJobApprover(db, workspaceId, approverUserId, { lock: true }))) {
-    throw serviceError("Solo confirmation requires an authorized human operator and an enabled self-hosted deployment", CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE);
+    throw serviceError("Solo confirmation requires an authorized operator and workspace Job approval off", CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE);
   }
   const job = await loadJobForApproval(db, workspaceId, jobId, { lock: true });
   if (job.status !== "pending_approval") {
@@ -510,7 +521,7 @@ async function approveJob(options, { newlyCreatedJob = false } = {}) {
       CERTOPS_APPROVAL_JOB_NOT_PENDING_APPROVAL,
     );
   }
-  if (solo && !isSoloConfirmationEligible(job)) {
+  if (solo && (!isSoloConfirmationEligible(job) || !await isLatestSoloRollout(db, job))) {
     throw serviceError("This job still requires independent approval", CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE);
   }
   if (!solo) assertNonRequester(job, approverUserId);
@@ -529,7 +540,7 @@ async function approveJob(options, { newlyCreatedJob = false } = {}) {
     job.adcsApprovalBinding = await loadStoreApprovalBinding(db, job);
     if (!job.adcsApprovalBinding) throw serviceError("Machine-store enrollment binding is unavailable or invalid", CERTOPS_APPROVAL_STORE_ENROLLMENT_UNAVAILABLE);
   }
-  if (solo && !newlyCreatedJob && options.soloReviewHash !== computeSoloReviewHash(job)) {
+  if (solo && !newlyCreatedJob && options.soloReviewHash !== computeSoloReviewHash(job, soloPolicyRevision)) {
     throw serviceError("Review the current exact job before confirming it", "CERTOPS_APPROVAL_REVIEW_REQUIRED");
   }
 
@@ -651,6 +662,9 @@ async function confirmNewJob({ client, job, soloConfirm, actorUserId, env }) {
   if (String(job.requestedByUserId) !== String(actorUserId)) {
     throw serviceError("Only the requesting operator may confirm a job in one submission", CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE);
   }
+  if (!isSoloConfirmationEligible(job) ||
+      await loadSoloApprovalPolicy(client, job.workspaceId, { lock: true }) === null ||
+      !await isLatestSoloRollout(client, job)) return job;
   const decision = await approveJob({
     client, workspaceId: job.workspaceId, jobId: job.id,
     approverUserId: actorUserId, soloConfirm: true, env,

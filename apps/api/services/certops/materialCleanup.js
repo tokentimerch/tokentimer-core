@@ -82,7 +82,7 @@ async function resolveCleanupDefaults({client,workspaceId,operation,subjectId,pa
   if(jobId){
     const job=(await client.query("SELECT * FROM certificate_jobs WHERE workspace_id=$1 AND id=$2",[workspaceId,jobId])).rows[0];
     if(!job?.approved_by_user_id || !job.approved_at || !job.approved_payload_hash ||
-      !require("./jobApprovalAuthority").isRecordedApprovalAuthorityCurrent(job) ||
+      (job.approval_authority || !require("./jobApprovalAuthority").isRecordedApprovalAuthorityCurrent(job)) ||
       require("./jobApprovals").computeJobPayloadApprovalHash(job.payload)!==job.approved_payload_hash ||
       require("./jobApprovals").computeCanonicalIntentHash({operation:job.operation,subjectType:job.subject_type,subjectId:job.subject_id,payload:job.payload})!==job.approved_canonical_intent_hash)fail("CERTOPS_MATERIAL_CLEANUP_APPROVAL_REQUIRED");
     if(request.state==="planned" && job.mode!=="dry_run"){

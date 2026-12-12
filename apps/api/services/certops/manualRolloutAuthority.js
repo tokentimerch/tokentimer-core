@@ -1,6 +1,6 @@
 "use strict";
 
-const { isRecordedApprovalAuthorityCurrent } = require("./jobApprovalAuthority");
+const { isLatestSoloRollout, isRecordedApprovalAuthorityCurrent } = require("./jobApprovalAuthority");
 
 function stale() {
   const error = new Error("Rollout authority changed; request a new rollout");
@@ -32,6 +32,8 @@ async function assertManualRolloutAuthority(client, workspaceId, groupId, approv
     const approvals = require("./jobApprovals");
     if (!job.approved_at || job.approved_by_user_id == null ||
         !authorized.has(String(job.approved_by_user_id)) ||
+        (job.approval_authority && (workspace.certops_require_approval_always ||
+          !await isLatestSoloRollout(client, { workspaceId, payload: job.payload }))) ||
         !isRecordedApprovalAuthorityCurrent(job) ||
         approvals.computeJobPayloadApprovalHash(job.payload) !== job.approved_payload_hash ||
         approvals.computeCanonicalIntentHash({ operation: job.operation, subjectType: job.subject_type,

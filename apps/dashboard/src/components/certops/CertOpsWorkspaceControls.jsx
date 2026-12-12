@@ -49,7 +49,10 @@ function JobApprovalPolicyRow({ controller }) {
       note={
         <>
           {soloConfirmation && (
-            <>An authorized operator can confirm eligible jobs when Job approval is off. </>
+            <>
+              An authorized operator can confirm eligible jobs when Job approval
+              is off.{' '}
+            </>
           )}
           Exact-version cleanup, reconciliation, retained-version rollouts,
           disruptive or approval-required deployments, and enabling automatic
@@ -88,11 +91,7 @@ function JobApprovalPolicyRow({ controller }) {
           isChecked={certOpsRequireApprovalAlways === true}
           isDisabled={saving}
           onChange={handleToggle}
-          aria-label={
-            soloConfirmation
-              ? 'Workspace Job approval'
-              : 'Require approval for every new job'
-          }
+          aria-label='Require workspace job approval'
         />
       ) : null}
     </SettingsActionRow>

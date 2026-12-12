@@ -518,7 +518,7 @@
           "kind": "module",
           "path": "apps/dashboard/src/components/certops/CertOpsWorkspaceControls.jsx",
           "status": "existing",
-          "sha256": "0d2df181f82ff11500fdabee127c6d7938700265016c59de82d049bef9925bf3"
+          "sha256": "34035d177349078240c8583f6f4391fe4d22262ff7b63e8d14604243df8ed2c5"
         },
         {
           "id": "mcp-inventory-tools-schema",
