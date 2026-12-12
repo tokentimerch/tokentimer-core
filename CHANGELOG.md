@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Provider sync diagnostics.** Open a failed or partial run for recovery guidance. Give your administrator the Run ID to correlate the scan or import request with worker logs. See [Auto-sync](docs/AUTO_SYNC.md).
+
 ## [0.21.1] - 2026-12-11
 
 ### Fixed

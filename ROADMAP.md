@@ -56,8 +56,9 @@ called stable while they are open.
   remain open.
 - **Operational diagnostics**
   ([#232](https://github.com/tokentimerch/tokentimer-core/issues/232)).
-  Extend request correlation beyond certificate distribution to other worker
-  paths and give operators clearer next actions for more kinds of failure.
+  Correlate provider scan and import requests with the Run ID and show recovery
+  guidance for failed and partial runs. Extend correlation and recovery
+  guidance to additional worker paths.
 
 ---
 
