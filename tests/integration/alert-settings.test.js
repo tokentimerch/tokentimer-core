@@ -14,7 +14,7 @@ describe("Alert Settings API", function () {
     const u = await TestUtils.createAuthenticatedUser();
     user = u;
     cookie = u.cookie;
-    workspaceId = await TestUtils.ensureTestWorkspace(cookie);
+    workspaceId = await TestUtils.ensureDedicatedTestWorkspace(cookie, "Alert settings");
   });
 
   after(async () => {
