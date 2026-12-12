@@ -40,6 +40,7 @@ function startTlsProxy(upstreamPort, observe) {
       observe?.(req);
       const upstream = http.request({
         host: "127.0.0.1", port: upstreamPort, path: req.url, method: req.method,
+      agent: false, // The fixture pauses its event loop while managing IdP containers.
         headers: { ...req.headers, "x-forwarded-proto": "https" },
       }, (response) => {
         res.writeHead(response.statusCode, response.headers);
