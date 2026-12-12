@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-12-02 (Core 0.21.0-rc.2, main 40794936).
+Last reviewed: 2026-12-11 (Core 0.21.1 candidate bc304c03).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -51,12 +51,14 @@ called stable while they are open.
   replace-compromised, decommission, and verify-revocation. Encrypted
   issuer credentials fail closed if the key is missing.
   The first increment validates ACME directories through the issuer API.
-  CA-backed revocation, step-ca and webhook connectors remain open.
+  The [proposed ACME revocation design](docs/adr/0018-certops-acme-ca-revocation.md)
+  covers Linux agents. CA-backed revocation, step-ca and webhook connectors
+  remain open.
 - **Operational diagnostics**
   ([#232](https://github.com/tokentimerch/tokentimer-core/issues/232)).
-  Certificate distribution has request correlation. Provider sync correlation is prepared for the following release.
-  Extend it to other worker paths and give operators clearer next actions
-  for more kinds of failure.
+  Correlate provider scan and import requests with the Run ID and show recovery
+  guidance for failed and partial runs. Extend correlation and recovery
+  guidance to additional worker paths.
 
 ---
 
@@ -100,19 +102,23 @@ does not promise a version or add a v1.0.0 gate.
   and workspace-manager invitations require separate scope and edition
   decisions. See the [shipped Core interface](packages/mcp/README.md).
 - **Incident response and escalation**
-  ([#503](https://github.com/tokentimerch/tokentimer-core/issues/503)):
-  owner/backup thresholds, acknowledgement, delivery fallback and external
-  incident lifecycle are distinct outcomes.
-  PagerDuty expiration incidents ([PR #496](https://github.com/tokentimerch/tokentimer-core/pull/496))
-  with resolution after verified renewal or confirmed certificate retirement
-  and audited manager ACK/Resolve actions, alongside distribution incidents ([PR #498](https://github.com/tokentimerch/tokentimer-core/pull/498))
-  are active increments, not completion of the entire umbrella.
+  ([#503](https://github.com/tokentimerch/tokentimer-core/issues/503)).
+  Core 0.19.0 shipped PagerDuty expiration incident correlation and audited
+  acknowledgement and resolution. Core 0.20.0 added distribution verification
+  incidents and recovery. Owner and backup routing, acknowledgement escalation,
+  delivery fallback and broader ticketing remain open.
+  [Core 0.19.0](https://github.com/tokentimerch/tokentimer-core/releases/tag/v0.19.0)
+  and [Core 0.20.0](https://github.com/tokentimerch/tokentimer-core/releases/tag/v0.20.0).
 - **Windows service certificates beyond IIS**
   ([#504](https://github.com/tokentimerch/tokentimer-core/issues/504)):
   service discovery, typed connectors, controlled activation and fleet
   operations build on shipped Windows/IIS and AD CS support.
-  AD CS and ACME issuance, renewal, and recovery without IIS still require
-  native qualification on the exact signed Windows package.
+  Core 0.21.0 qualifies `windows-store-only-adcs-v1`, `adcs-store-proof-only-v1`,
+  `windows-store-only-acme-v1`, and `windows-store-iis-consumers-v1` on
+  Windows Server 2022 AMD64. Server 2019, Server 2025, ARM64, and Linux remain
+  unexecuted. The ACME Store normal path was advertised on the generic package
+  and executed on the qualification profile package. Multi-source calibration
+  remains available for diagnostics and is not that gate.
   Distribution provides consumer discovery and lifecycle groundwork. Other
   service connectors and unsupported activation methods remain separate work.
 - **Windows agent with a bundled runtime**

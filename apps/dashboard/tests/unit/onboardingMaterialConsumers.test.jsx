@@ -477,6 +477,7 @@ describe('Connect and validate consumers', () => {
   );
   it('keeps Windows gated despite all advertised connector capabilities', () => {
     const ctx = materialContext();
+    ctx.docs = vi.fn(ctx.docs);
     Object.assign(ctx.summary.certops.agents.items[1], {
       platform: 'win32',
       declaredCapabilities: [
@@ -490,6 +491,10 @@ describe('Connect and validate consumers', () => {
     fireEvent.change(screen.getByLabelText('Consumer destination'), {
       target: { value: 'win32' },
     });
+    expect(ctx.docs).toHaveBeenCalledWith(
+      'certops.installWindows',
+      'Install a consumer agent'
+    );
     expect(
       screen.getByText(
         'Windows/IIS shared import is implemented but production-gated'

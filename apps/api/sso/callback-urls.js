@@ -11,8 +11,14 @@ function normalizeBaseUrl(url) {
 }
 
 function apiBase() {
+  // Older Helm examples pointed API_URL at the REST prefix. Auth routes
+  // are siblings of /api, including when both sit under a reverse-proxy mount.
+  const configured = normalizeBaseUrl(process.env.API_URL).replace(
+    /^(https?:\/\/[^/?#]+(?:\/[^/?#]+)*)\/api$/,
+    "$1",
+  );
   return (
-    normalizeBaseUrl(process.env.API_URL) ||
+    configured ||
     normalizeBaseUrl(process.env.APP_URL) ||
     "http://localhost:4000"
   );

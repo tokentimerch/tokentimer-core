@@ -183,10 +183,15 @@ test("signed cleanup dispatcher recovers an interrupted provider delete without 
 
   assert.match((await dispatch()).report.errorMessage, /has not qualified/);
   assert.equal(f.requests.length, 0);
-  t.mock.method(require("../capabilities"), "filterQualifiedCapabilities", (candidates) => {
-    const qualified = filterQualifiedCapabilities(candidates);
-    return candidates.includes(capability) ? [...qualified, capability] : qualified;
-  });
+  // The runtime filter calls its own qualification function, so mocking the
+  // export never adds this gated capability. Point the manifest seam at a
+  // copy that names it, then reload the agent entrypoint.
+  const capabilities = require("../capabilities");
+  const released = require("../capabilities/qualified-capabilities.generated").qualified;
+  const manifestPath = path.join(f.options.stateDir, "qualified.cjs");
+  fs.writeFileSync(manifestPath, "module.exports = " + JSON.stringify({ qualified: [...released, capability] }));
+  capabilities._setManifestModulePathForTests(manifestPath);
+  t.after(() => capabilities._resetQualifiedCapabilitiesCacheForTests());
   delete require.cache[modulePath];
   dispatcher = require(modulePath);
 

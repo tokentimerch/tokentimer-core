@@ -9,9 +9,14 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { VERSION: NODE_VERSION, RUNTIMES } = require("../packages/agent/scripts/windows-runtime-package");
+const { VERSION: NODE_VERSION, RUNTIMES, WINDOWS_STORE_QUALIFICATION_PROFILES } =
+  require("../packages/agent/scripts/windows-runtime-package");
+const { renderGeneratedModule } = require("../packages/agent/scripts/build-qualified-capabilities");
 
 const ARCHITECTURES = { amd64: 0x8664, arm64: 0xaa64 };
+const OPT_IN_PROFILES = new Set(["adcs-proof-only", "acme-store"]);
+const CAPABILITY_MANIFEST = "src/capabilities/qualified-capabilities.json";
+const GENERATED_CAPABILITIES = "src/capabilities/qualified-capabilities.generated.js";
 const MODULE_PATHS = {
   "tokentimer-agent-host": "github.com/tokentimerch/tokentimer-core/packages/agent/windows-service-host",
   "tokentimer-adcs-chain": "tokentimer-adcs-chain",
@@ -32,16 +37,51 @@ function expectsRevocationHelpers(sourcePackage) {
 
 function parseArgs(argv) {
   const options = {};
-  const allowed = new Set(["archive", "go-version", "source-sha", "out"]);
+  const required = ["archive", "go-version", "source-sha", "out"];
+  const allowed = new Set([...required, "qualification-profile"]);
   for (let i = 0; i < argv.length; i += 2) {
     const name = argv[i]?.replace(/^--/, "");
     assert.ok(argv[i]?.startsWith("--") && allowed.has(name) && argv[i + 1] && !argv[i + 1].startsWith("--") && !options[name], "Expected each --option exactly once with a value");
     options[name] = argv[i + 1];
   }
-  for (const name of allowed) assert.ok(options[name], "Missing --" + name);
+  for (const name of required) assert.ok(options[name], "Missing --" + name);
   assert.match(options["go-version"], /^1\.\d+\.\d+$/, "Expected an exact stable Go patch version");
   assert.match(options["source-sha"], /^[a-f0-9]{40}$/, "Expected a full source SHA");
+  if (options["qualification-profile"]) {
+    assert.ok(OPT_IN_PROFILES.has(options["qualification-profile"]), "Expected an explicit Store qualification profile");
+  }
   return options;
+}
+
+function runtimeArchitecture(archive, version, expectedProfile) {
+  const name = path.basename(archive);
+  if (expectedProfile === undefined) {
+    assert.ok(!/-windows-(?:amd64|arm64)-qualification-/.test(name),
+      "A Store qualification archive requires an explicit reviewed profile");
+    return /-windows-(amd64|arm64)\.tgz$/.exec(name)?.[1] || null;
+  }
+  assert.ok(OPT_IN_PROFILES.has(expectedProfile), "Expected an explicit Store qualification profile");
+  assert.match(version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "Expected an exact source version");
+  assert.equal(name, `tokentimer-agent-${version}-windows-amd64-qualification-${expectedProfile}.tgz`,
+    "Archive must match the reviewed profile, source version and amd64 architecture");
+  return "amd64";
+}
+
+function qualificationCapabilitiesSha256(expectedProfile, baseline, manifest, generated) {
+  assert.ok(OPT_IN_PROFILES.has(expectedProfile), "Expected an explicit Store qualification profile");
+  const profileCapabilities = WINDOWS_STORE_QUALIFICATION_PROFILES[expectedProfile];
+  const storeCapabilities = new Set(Object.values(WINDOWS_STORE_QUALIFICATION_PROFILES).flat());
+  assert.ok(Array.isArray(baseline) && Array.isArray(profileCapabilities),
+    "Source manifest must list capabilities");
+  const qualified = [
+    ...baseline.filter(capability => !storeCapabilities.has(capability)),
+    ...profileCapabilities,
+  ];
+  assert.deepEqual(JSON.parse(manifest), { qualified }, "Capability manifest differs from the reviewed profile");
+  assert.deepEqual(generated, Buffer.from(renderGeneratedModule(qualified)),
+    "Generated capabilities differ from the reviewed profile");
+  // The independent inventory verifiers bind these same two exact file hashes.
+  return sha256(`${sha256(manifest)}\n${sha256(generated)}\n`);
 }
 
 function assertBinaryEntries(entries, runtimeArch = null, includeRevocationHelpers = false) {
@@ -125,12 +165,13 @@ function main(argv = process.argv.slice(2)) {
   assert.equal(process.env.GOTOOLCHAIN, "local", "GOTOOLCHAIN=local is required to forbid automatic toolchain selection");
   assert.equal(run("go", ["env", "GOVERSION"]).trim(), "go" + options["go-version"], "Inspector is not the pinned Go toolchain");
   const archive = path.resolve(options.archive);
-  const runtimeMatch = /-windows-(amd64|arm64)\.tgz$/.exec(archive);
-  const runtimeArch = runtimeMatch?.[1] || null;
-  const entries = run("tar", ["-tzf", archive]).trim().split(/\r?\n/);
   const sourcePackage = JSON.parse(run("git", ["show", "HEAD:packages/agent/package.json"]));
+  const expectedProfile = options["qualification-profile"];
+  const runtimeArch = runtimeArchitecture(archive, sourcePackage.version, expectedProfile);
+  const entries = run("tar", ["-tzf", archive]).trim().split(/\r?\n/);
   const binaries = assertBinaryEntries(entries, runtimeArch, expectsRevocationHelpers(sourcePackage));
-  assertPackageFlavor(JSON.parse(run("tar", ["-xOzf", archive, "package/package.json"])), runtimeArch);
+  const packageMetadata = JSON.parse(run("tar", ["-xOzf", archive, "package/package.json"]));
+  assertPackageFlavor(packageMetadata, runtimeArch);
   const installer = run("tar", ["-xOzf", archive, "package/scripts/install-agent.ps1"]);
   // The retained 0.20.0 producer predates the marker. Only an exact match to
   // the producer's Git blob may take the legacy path.
@@ -141,6 +182,15 @@ function main(argv = process.argv.slice(2)) {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tt-agent-native-verify-"));
   try {
     const receipt = { schemaVersion: 1, status: "passed", archive: path.basename(archive), archiveSha256: sha256(fs.readFileSync(archive)), sourceSha: options["source-sha"], goVersion: "go" + options["go-version"], goToolchain: "local", builtAtRun: process.env.GITHUB_RUN_ID || null, verifiedAt: new Date().toISOString(), binaries: [] };
+    if (expectedProfile) {
+      assert.equal(packageMetadata.name, sourcePackage.name, "Packaged agent name differs from the source");
+      assert.equal(packageMetadata.version, sourcePackage.version, "Packaged agent version differs from the source");
+      const baseline = JSON.parse(run("git", ["show", `HEAD:packages/agent/${CAPABILITY_MANIFEST}`])).qualified;
+      const manifest = run("tar", ["-xOzf", archive, "package/" + CAPABILITY_MANIFEST], true);
+      const generated = run("tar", ["-xOzf", archive, "package/" + GENERATED_CAPABILITIES], true);
+      receipt.qualificationProfile = expectedProfile;
+      receipt.qualificationCapabilitiesSha256 = qualificationCapabilitiesSha256(expectedProfile, baseline, manifest, generated);
+    }
     if (process.env.TT_AGENT_PRODUCER_ATTEMPT) {
       assert.match(process.env.TT_AGENT_PRODUCER_ATTEMPT, /^[1-9][0-9]*$/, "Invalid native package producer attempt");
       receipt.builtAtAttempt = process.env.TT_AGENT_PRODUCER_ATTEMPT;
@@ -179,4 +229,5 @@ function main(argv = process.argv.slice(2)) {
 if (require.main === module) {
   try { main(); } catch (error) { process.stderr.write(error.message + "\n"); process.exitCode = 1; }
 }
-module.exports = { parseArgs, assertBinaryEntries, assertPackageFlavor, assertInstallerFlavor, assertPeArchitecture, parseBuildInfo, expectsRevocationHelpers, EXPECTED_BINARIES, REVOCATION_BINARIES, MODULE_PATHS };
+module.exports = { parseArgs, runtimeArchitecture, qualificationCapabilitiesSha256, assertBinaryEntries, assertPackageFlavor,
+  assertInstallerFlavor, assertPeArchitecture, parseBuildInfo, expectsRevocationHelpers, EXPECTED_BINARIES, REVOCATION_BINARIES, MODULE_PATHS };

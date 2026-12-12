@@ -53,6 +53,8 @@ import {
 } from './editionModules.js';
 import { clearGoal, skipStep } from './sessionTransitions.js';
 import { scopeCertops } from './certopsScope.js';
+import { scopeAdcs, scopeStoreIssuance } from './adcsModel.js';
+import { windowsDestinationFor } from './certopsMatrix.js';
 import { scopeDistribution } from './distributionModel.js';
 import { resolveNavigation } from './stepNavigation.js';
 import {
@@ -78,6 +80,7 @@ import { MaterialStoreStep } from './materialStoreStep.jsx';
 import { MaterialConsumerStep } from './materialConsumerStep.jsx';
 import AdcsStep from './certopsAdcsStep.jsx';
 import { resolveApiBaseUrl } from '../../utils/resolveApiBaseUrl.js';
+import { STAGING_CA } from './certopsConfig.js';
 
 // Agents reach the API from outside the browser, so a relative API base
 // resolves to the page origin.
@@ -91,7 +94,7 @@ const FLOW = 'mega';
 
 // Follow-ups are suggestions, never incomplete items, and never repeat what
 // the user just did.
-export function nextSteps(goalId, certops, summary = null) {
+export function nextSteps(goalId, certops, summary = null, saved = {}) {
   const thresholds =
     'Adjust alert thresholds and the delivery window in workspace preferences.';
   // A real order that finished means the staging run is already done.
@@ -125,15 +128,25 @@ export function nextSteps(goalId, certops, summary = null) {
       ];
     case 'certops_automate':
       return [
-        issued
-          ? 'Add a real DNS provider for your own domain and switch to the production CA. The staging certificate is not trusted by browsers.'
-          : 'Issue your first certificate with the staging CA, then switch to the production CA.',
+        saved.caEndpoint && saved.caEndpoint !== STAGING_CA
+          ? issued
+            ? 'Review the issued certificate and renewal settings for your configured ACME CA.'
+            : 'Issue your first certificate with your configured ACME CA.'
+          : issued
+            ? 'Add a real DNS provider for your own domain and switch to the production CA. The staging certificate is not trusted by browsers.'
+            : 'Issue your first certificate with the staging CA, then switch to the production CA.',
         issued
           ? 'Check renewals in the Certificates page: the issued certificate is listed there.'
           : null,
         'Set up renewal-failure alerts for the contact group.',
       ].filter(Boolean);
     case 'certops_adcs':
+      if (windowsDestinationFor(saved) === 'store') {
+        return [
+          'Check the installed certificate in Certificate Management.',
+          'Review available consumers and alert recipients for this certificate.',
+        ];
+      }
       return [
         'Attach the profile to your certificate in Certificate Management and watch the first enrollment there.',
         'Your setup is only proven once the first enrollment has completed against your CA.',
@@ -492,8 +505,20 @@ export function DoneCard({ ctx, guidedImportSteps = GUIDED_IMPORT_STEPS }) {
     )?.items?.some(
       item => item.id === distributionId && item.completed === true
     );
+  // A store-only certificate that the store check verified is not hedged.
+  const storeInstalled =
+    goal?.certopsObjective === 'adcs' &&
+    windowsDestinationFor(saved) === 'store' &&
+    Boolean(saved.storeIssueJobId) &&
+    scopeStoreIssuance(
+      scopeAdcs(ctx.summary?.certops?.adcs, saved.chosenIssuerId),
+      saved
+    )?.installed === true;
   const unverified =
-    goal?.doneUnverified === true && !vaultVerified && !vaultFilesInstalled;
+    goal?.doneUnverified === true &&
+    !vaultVerified &&
+    !vaultFilesInstalled &&
+    !storeInstalled;
   const restart = async () => {
     await ctx.controller.update(session => ({
       intent: { ...session.intent, goal: '' },
@@ -511,6 +536,20 @@ export function DoneCard({ ctx, guidedImportSteps = GUIDED_IMPORT_STEPS }) {
           'Your certificate was published to your material store and its distribution has current verification evidence. Review each consumer in the certificate details, and verify the live service independently.') ||
         (vaultFilesInstalled &&
           'Your certificate was published to your material store and its files were installed on the selected consumers. File-only delivery confirms installation. Use a service rollout to verify live TLS.') ||
+        (storeInstalled &&
+          'Your certificate and its key are installed in the Windows certificate store. IIS was not used. Automatic renewal is off. To turn it on, open this certificate in Certificate Management and choose Set up automatic renewal.') ||
+        (goal?.certopsObjective === 'automate' &&
+          saved.caEndpoint &&
+          saved.caEndpoint !== STAGING_CA &&
+          (windows && windowsDestinationFor(saved) === 'store'
+            ? 'Your agent requested a certificate from the configured ACME CA and installed it in the Windows certificate store. IIS was not used. Automatic renewal is off. To turn it on, open this certificate in Certificate Management and choose Set up automatic renewal.'
+            : windows
+              ? 'Your agent requested a certificate from the configured ACME CA and bound it to an HTTPS listener (IIS).'
+              : 'Your agent issued a certificate from the configured ACME CA.')) ||
+        (windows &&
+          goal?.certopsObjective === 'automate' &&
+          windowsDestinationFor(saved) === 'store' &&
+          'Your agent requested a staging certificate and installed it in the Windows certificate store. IIS was not used. Automatic renewal is off. To turn it on, open this certificate in Certificate Management and choose Set up automatic renewal.') ||
         (windows && goal?.doneTextWindows) ||
         (modalImport && goal.doneTextModal) ||
         goal?.doneText ||
@@ -546,7 +585,8 @@ export function DoneCard({ ctx, guidedImportSteps = GUIDED_IMPORT_STEPS }) {
           ...nextSteps(
             ctx.session.intent?.goal,
             ctx.summary?.certops,
-            ctx.summary
+            ctx.summary,
+            saved
           ),
         ]}
       />

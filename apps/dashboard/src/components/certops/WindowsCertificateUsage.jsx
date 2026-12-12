@@ -12,6 +12,13 @@ import { useState } from 'react';
 
 // The observation's server-generated source reference is scoped to the agent
 // and host. A matching fingerprint alone is not enough to join two servers.
+export function bindingLabel(binding) {
+  const parts = [`${binding.site}:${binding.port}`];
+  if (binding.address) parts.push(String(binding.address));
+  if (binding.sniHost) parts.push(binding.sniHost);
+  return parts.join(' · ');
+}
+
 export function windowsUsageGroups(sources, identityId) {
   const groups = new Map();
   for (const source of sources || []) {
@@ -181,8 +188,7 @@ export default function WindowsCertificateUsage({
                   <HStack justify='space-between' align='start'>
                     <Box>
                       <Text fontSize='sm' fontWeight='medium'>
-                        {binding.site}:{binding.port}
-                        {binding.sniHost ? ` · ${binding.sniHost}` : ''}
+                        {bindingLabel(binding)}
                       </Text>
                     </Box>
                     <Checkbox
@@ -196,7 +202,7 @@ export default function WindowsCertificateUsage({
                       onChange={event =>
                         onToggle?.(group, binding, event.target.checked)
                       }
-                      aria-label={`Automatically update ${binding.site}:${binding.port}${binding.sniHost ? ` ${binding.sniHost}` : ''}`}
+                      aria-label={`Automatically update ${bindingLabel(binding)}`}
                     >
                       Update after renewal
                     </Checkbox>

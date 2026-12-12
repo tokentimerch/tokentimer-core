@@ -1,4 +1,4 @@
-name: Sign and verify the Windows Store collector
+name: Sign and verify Windows Store calibration programs
 
 on:
   workflow_dispatch:
@@ -8,18 +8,33 @@ on:
         required: true
         type: string
       unsigned_sha256:
-        description: SHA-256 of the independently reviewed reproducible unsigned collector
+        description: SHA-256 of the independently reviewed reproducible unsigned PE
         required: true
         type: string
+      component:
+        description: Reviewed program to sign
+        type: choice
+        default: collector
+        options:
+          - collector
+          - iisCollector
+          - scmController
+          - processWitness
+          - securityObserver
+          - etwReader
 
 permissions: {}
 
 concurrency:
-  group: windows-store-collector-signing-${{ github.sha }}
+  group: windows-store-collector-signing-${{ github.sha }}-${{ inputs.component }}
   cancel-in-progress: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  REVIEWED_STORE_HELPER_SOURCE: 'eedcd34b70aab65f0e32284fd3ec72daa728f482'
+  REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256: 'eea1760cd3ec18663084e26a342328b398248d55cc4d32611900fdc6878421f4'
+  REVIEWED_IIS_PRODUCT_SOURCE: 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'
+  REVIEWED_IIS_PRODUCT_ARCHIVE_SHA256: '9ac7761bac5b03cae029d7a96abb0df84a601d0f7078084b5d85c222c6a9dfc3'
 
 jobs:
   build:
@@ -30,6 +45,7 @@ jobs:
       contents: read
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      iis-build-attempt: ${{ steps.collector-build.outputs.iis-build-attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,9 +56,12 @@ jobs:
           go-version: '1.26.11'
           cache: false
       - name: Build and check the exact approved unsigned collector
+        id: collector-build
+        if: inputs.component == 'collector' || inputs.component == 'iisCollector'
         working-directory: packages/agent/reference/verified-extraction
         env:
           GH_TOKEN: ${{ github.token }}
+          STORE_COMPONENT: ${{ inputs.component }}
           STORE_UNSIGNED_SHA256: ${{ inputs.unsigned_sha256 }}
           GOTOOLCHAIN: local
           GOOS: windows
@@ -55,19 +74,106 @@ jobs:
           $verified = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA" --jq '.commit.verification.verified'
           if ($LASTEXITCODE -ne 0 -or $verified -cne 'true') { throw 'Verified signed collector commit required' }
           Remove-Item Env:GH_TOKEN
-          go test -tags reviewedrecoveryexperiment -run '^Test(StoreCheckpointVerifier|StoreObservationPipe|StoreWitness)' . ./cmd/store-installed-observer
+          $tags = 'reviewedrecoveryexperiment'
+          $tests = '^Test(StoreCheckpointVerifier|StoreObservationPipe|StoreWitness)'
+          if ($env:STORE_COMPONENT -ceq 'iisCollector') {
+            if ($env:STORE_UNSIGNED_SHA256 -cne $env:REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256) {
+              throw 'Unsigned IIS collector differs from the reviewed PE pin'
+            }
+            $tags = 'reviewedrecoveryexperiment,reviewediisobservation'
+            $tests = '^Test(SignedIIS|StoreCheckpointVerifier|StoreObservationPipe|StoreMediaWitness)'
+          }
+          go test -tags $tags -run $tests . ./cmd/store-installed-observer
           if ($LASTEXITCODE -ne 0) { throw 'Collector controls failed' }
           $file = Join-Path $env:RUNNER_TEMP 'store-collector.exe'
           if (Test-Path -LiteralPath $file) { throw 'Collector output already exists' }
-          go build -trimpath -buildvcs=false -ldflags=-buildid= -tags reviewedrecoveryexperiment -o $file ./cmd/store-installed-observer
+          go build -trimpath -buildvcs=false -ldflags=-buildid= -tags $tags -o $file ./cmd/store-installed-observer
           if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -cne $env:STORE_UNSIGNED_SHA256) {
             throw 'Build differs from the independently reviewed collector'
           }
+          if ($env:STORE_COMPONENT -ceq 'iisCollector') {
+            "iis-build-attempt=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+          }
+      - name: Build and check the exact approved unsigned reader
+        if: inputs.component == 'securityObserver' || inputs.component == 'etwReader'
+        working-directory: packages/agent/reference/verified-extraction
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_COMPONENT: ${{ inputs.component }}
+          STORE_UNSIGNED_SHA256: ${{ inputs.unsigned_sha256 }}
+          GOTOOLCHAIN: local
+          GOOS: windows
+          GOARCH: amd64
+          GOAMD64: v1
+          CGO_ENABLED: '0'
+        run: |
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
+              $env:STORE_UNSIGNED_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
+              $env:STORE_COMPONENT -cnotin @('securityObserver','etwReader')) { throw 'Exact Store reader review inputs required' }
+          $verified = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA" --jq '.commit.verification.verified'
+          if ($LASTEXITCODE -ne 0 -or $verified -cne 'true') { throw 'Verified signed reader commit required' }
+          Remove-Item Env:GH_TOKEN
+          $cmd = if ($env:STORE_COMPONENT -ceq 'securityObserver') { './cmd/security-observer-reader' } else { './cmd/protected-etw-store-reader' }
+          if ($env:STORE_COMPONENT -ceq 'securityObserver') {
+            go test -count=1 $cmd
+            if ($LASTEXITCODE -ne 0) { throw 'Store reader controls failed' }
+          }
+          $file = Join-Path $env:RUNNER_TEMP 'store-reader.exe'
+          if (Test-Path -LiteralPath $file) { throw 'Reader output already exists' }
+          go build -trimpath -buildvcs=false -ldflags=-buildid= -tags reviewedrecoveryexperiment,storequalificationcontrol -o $file $cmd
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -cne $env:STORE_UNSIGNED_SHA256) {
+            throw 'Build differs from the independently reviewed reader'
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.component == 'scmController' || inputs.component == 'processWitness'
+        with:
+          ref: ${{ env.REVIEWED_STORE_HELPER_SOURCE }}
+          path: reviewed-store-helper
+          persist-credentials: false
+      - name: Prepare the independently reviewed witness compiler
+        if: inputs.component == 'processWitness'
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP 'store-witness-sdk'
+          $zip = Join-Path $env:RUNNER_TEMP 'store-witness-sdk.zip'
+          $sha512 = 'f7083e2fef2f5c93c7d899cdf047f5c88626603ad0fdddf1f176820b74a32e3fcfb2402aef49406765ac8f160b5b48a714f09db2cce0ed04575f71dc6a49eaed'
+          Invoke-WebRequest -Uri 'https://builds.dotnet.microsoft.com/dotnet/Sdk/7.0.101/dotnet-sdk-7.0.101-win-x64.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA512).Hash.ToLowerInvariant() -cne $sha512) { throw 'Witness SDK checksum mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $sdk
+          $sdk >> $env:GITHUB_PATH
+      - name: Build and check the exact approved unsigned helper
+        if: inputs.component == 'scmController' || inputs.component == 'processWitness'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_COMPONENT: ${{ inputs.component }}
+          STORE_UNSIGNED_SHA256: ${{ inputs.unsigned_sha256 }}
+          GOTOOLCHAIN: local
+          GOOS: windows
+          GOARCH: amd64
+          GOAMD64: v1
+          CGO_ENABLED: '0'
+        run: |
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
+              $env:STORE_UNSIGNED_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or $env:STORE_COMPONENT -cnotin @('scmController','processWitness')) {
+            throw 'Exact Store helper review inputs required'
+          }
+          if ($env:REVIEWED_STORE_HELPER_SOURCE -cnotmatch '^[a-f0-9]{40}$' -or
+              (git -C reviewed-store-helper rev-parse HEAD) -cne $env:REVIEWED_STORE_HELPER_SOURCE) {
+            throw 'Exact reviewed Store helper checkout required'
+          }
+          foreach ($sha in @($env:GITHUB_SHA, $env:REVIEWED_STORE_HELPER_SOURCE)) {
+            $verified = gh api "repos/$env:GITHUB_REPOSITORY/commits/$sha" --jq '.commit.verification.verified'
+            if ($LASTEXITCODE -ne 0 -or $verified -cne 'true') { throw 'Verified signed workflow and helper commits required' }
+          }
+          Remove-Item Env:GH_TOKEN
+          $root = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'store-helper-unsigned')).FullName
+          ./reviewed-store-helper/scripts/build-store-calibration-helper.ps1 -Role $env:STORE_COMPONENT -SourceCommit $env:REVIEWED_STORE_HELPER_SOURCE -OutputDirectory $root
+          $null = ./scripts/windows-store-calibration-helper-receipt.ps1 -Role $env:STORE_COMPONENT -SourceCommit $env:REVIEWED_STORE_HELPER_SOURCE `
+            -UnsignedPeSha256 $env:STORE_UNSIGNED_SHA256 -Directory $root
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
-          name: certops-store-collector-unsigned-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/store-collector.exe
+          name: certops-store-${{ inputs.component }}-unsigned-attempt-${{ github.run_attempt }}
+          path: ${{ (inputs.component == 'collector' || inputs.component == 'iisCollector') && format('{0}/store-collector.exe', runner.temp) || (inputs.component == 'securityObserver' || inputs.component == 'etwReader') && format('{0}/store-reader.exe', runner.temp) || format('{0}/store-helper-unsigned/', runner.temp) }}
           if-no-files-found: error
           retention-days: 1
 
@@ -86,6 +192,8 @@ jobs:
       publisher-leaf: ${{ steps.receipt.outputs.publisher-leaf }}
       profile-eku: ${{ steps.receipt.outputs.profile-eku }}
       issuer-sha256: ${{ steps.receipt.outputs.issuer-sha256 }}
+      unsigned-build-sha256: ${{ steps.bind.outputs.unsigned-build-sha256 }}
+      iis-build-attempt: ${{ steps.bind.outputs.iis-build-attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,9 +207,36 @@ jobs:
       - name: Bind the signing step to the approved unmodified PE
         id: bind
         env:
+          STORE_COMPONENT: ${{ inputs.component }}
           STORE_UNSIGNED_SHA256: ${{ inputs.unsigned_sha256 }}
+          IIS_BUILD_ATTEMPT: ${{ needs.build.outputs.iis-build-attempt }}
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'store-collector-signing'
+          if ($env:STORE_COMPONENT -cin @('securityObserver','etwReader')) {
+            $files = @(Get-ChildItem -LiteralPath $root -Force)
+            if ($files.Count -ne 1 -or $files[0] -isnot [IO.FileInfo] -or $files[0].Name -cne 'store-reader.exe' -or
+                ($files[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                (Get-FileHash -LiteralPath $files[0].FullName).Hash.ToLowerInvariant() -cne $env:STORE_UNSIGNED_SHA256 -or
+                (Get-AuthenticodeSignature -LiteralPath $files[0].FullName).Status -ne 'NotSigned') {
+              throw 'Unsafe Store reader signing input'
+            }
+            "file=$($files[0].FullName)" >> $env:GITHUB_OUTPUT
+            "artifact-path=$($files[0].FullName)" >> $env:GITHUB_OUTPUT
+            return
+          }
+          if ($env:STORE_COMPONENT -cnotin @('collector','iisCollector')) {
+            $checked = ./scripts/windows-store-calibration-helper-receipt.ps1 -Role $env:STORE_COMPONENT -SourceCommit $env:REVIEWED_STORE_HELPER_SOURCE `
+              -UnsignedPeSha256 $env:STORE_UNSIGNED_SHA256 -Directory $root
+            "file=$($checked.path)" >> $env:GITHUB_OUTPUT
+            "unsigned-build-sha256=$($checked.unsignedBuildSha256)" >> $env:GITHUB_OUTPUT
+            "artifact-path=$root/" >> $env:GITHUB_OUTPUT
+            return
+          }
+          if ($env:STORE_COMPONENT -ceq 'iisCollector' -and
+              ($env:STORE_UNSIGNED_SHA256 -cne $env:REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256 -or
+               $env:IIS_BUILD_ATTEMPT -cne $env:GITHUB_RUN_ATTEMPT)) {
+            throw 'Unsigned IIS collector differs from the reviewed signer pin or current attempt'
+          }
           $files = @(Get-ChildItem -LiteralPath $root -Force)
           if ($files.Count -ne 1 -or $files[0] -isnot [IO.FileInfo] -or $files[0].Name -cne 'store-collector.exe' -or
               ($files[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -or
@@ -110,12 +245,17 @@ jobs:
             throw 'Unsafe Store collector signing input'
           }
           "file=$($files[0].FullName)" >> $env:GITHUB_OUTPUT
+          "artifact-path=$($files[0].FullName)" >> $env:GITHUB_OUTPUT
+          if ($env:STORE_COMPONENT -ceq 'iisCollector') {
+            "unsigned-build-sha256=$env:STORE_UNSIGNED_SHA256" >> $env:GITHUB_OUTPUT
+            "iis-build-attempt=$env:IIS_BUILD_ATTEMPT" >> $env:GITHUB_OUTPUT
+          }
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_SIGNING_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_SIGNING_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SIGNING_SUBSCRIPTION_ID }}
-      - name: Authenticode sign the exact Store collector
+      - name: Authenticode sign the exact Store PE
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
@@ -153,8 +293,8 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
-          name: certops-store-collector-signer-output-attempt-${{ github.run_attempt }}
-          path: ${{ steps.bind.outputs.file }}
+          name: certops-store-${{ inputs.component }}-signer-output-attempt-${{ github.run_attempt }}
+          path: ${{ steps.bind.outputs.artifact-path }}
           if-no-files-found: error
           retention-days: 1
 
@@ -176,7 +316,12 @@ jobs:
           path: ${{ runner.temp }}/store-collector-verified
           digest-mismatch: error
       - name: Independently verify the exact Authenticode archive input
+        if: inputs.component == 'collector' || inputs.component == 'iisCollector'
         env:
+          STORE_COMPONENT: ${{ inputs.component }}
+          STORE_UNSIGNED_BUILD: ${{ needs.sign.outputs.unsigned-build-sha256 }}
+          STORE_UNSIGNED_INPUT: ${{ inputs.unsigned_sha256 }}
+          IIS_BUILD_ATTEMPT: ${{ needs.sign.outputs.iis-build-attempt }}
           STORE_COLLECTOR_SHA256: ${{ needs.sign.outputs.sha256 }}
           STORE_COLLECTOR_PUBLISHER: ${{ needs.sign.outputs.publisher-leaf }}
           TT_SIGNING_PROFILE_EKU: ${{ needs.sign.outputs.profile-eku }}
@@ -188,11 +333,67 @@ jobs:
           $receipt = ./scripts/verify-windows-store-collector.ps1 -Path $files[0].FullName `
             -ExpectedSha256 $env:STORE_COLLECTOR_SHA256 -PublisherLeafSha256 $env:STORE_COLLECTOR_PUBLISHER
           [IO.File]::WriteAllText((Join-Path $root 'authenticode.json'), $receipt, [Text.UTF8Encoding]::new($false))
+          if ($env:STORE_COMPONENT -ceq 'iisCollector') {
+            if ($env:STORE_UNSIGNED_BUILD -cne $env:REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256 -or
+                $env:STORE_UNSIGNED_INPUT -cne $env:REVIEWED_IIS_COLLECTOR_UNSIGNED_SHA256 -or
+                $env:IIS_BUILD_ATTEMPT -cne $env:GITHUB_RUN_ATTEMPT -or
+                $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or (git rev-parse HEAD) -cne $env:GITHUB_SHA) {
+              throw 'Exact IIS collector source, unsigned signer measurement and current attempt required'
+            }
+            $build = [ordered]@{
+              scope = 'windows-signed-iis-collector-build-v1'
+              sourceCommit = $env:GITHUB_SHA
+              workflowCommit = $env:GITHUB_WORKFLOW_SHA
+              runId = $env:GITHUB_RUN_ID
+              runAttempt = $env:GITHUB_RUN_ATTEMPT
+              productSourceCommit = $env:REVIEWED_IIS_PRODUCT_SOURCE
+              productArchiveSha256 = $env:REVIEWED_IIS_PRODUCT_ARCHIVE_SHA256
+              unsignedPeSha256 = $env:STORE_UNSIGNED_BUILD
+              signedPeSha256 = $env:STORE_COLLECTOR_SHA256
+              publisherLeafSha256 = $env:STORE_COLLECTOR_PUBLISHER
+            } | ConvertTo-Json -Compress
+            [IO.File]::WriteAllText((Join-Path $root 'iis-collector-build.json'), $build, [Text.UTF8Encoding]::new($false))
+          }
+      - name: Independently verify the signed Store reader
+        if: inputs.component == 'securityObserver' || inputs.component == 'etwReader'
+        env:
+          STORE_READER_SHA256: ${{ needs.sign.outputs.sha256 }}
+          STORE_READER_PUBLISHER: ${{ needs.sign.outputs.publisher-leaf }}
+          TT_SIGNING_PROFILE_EKU: ${{ needs.sign.outputs.profile-eku }}
+          TT_SIGNING_ISSUER_SHA256: ${{ needs.sign.outputs.issuer-sha256 }}
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'store-collector-verified'
+          $files = @(Get-ChildItem -LiteralPath $root -Force)
+          if ($files.Count -ne 1 -or $files[0].Name -cne 'store-reader.exe') { throw 'Unexpected reader signing output' }
+          Import-Module ./scripts/windows-release-authenticode.psm1
+          $receipt = Confirm-ReleaseAuthenticodeSignature -Path $files[0].FullName `
+            -PublisherProfileEku $env:TT_SIGNING_PROFILE_EKU -PublisherIssuerSha256 $env:TT_SIGNING_ISSUER_SHA256
+          if ($receipt.sha256 -cne $env:STORE_READER_SHA256 -or $receipt.publisherSha256 -cne $env:STORE_READER_PUBLISHER) {
+            throw 'Store reader Authenticode readback differs from the signed binary'
+          }
+          [IO.File]::WriteAllText((Join-Path $root 'authenticode.json'), ($receipt | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+      - name: Independently verify and bind the signed helper receipt
+        if: inputs.component == 'scmController' || inputs.component == 'processWitness'
+        env:
+          STORE_COMPONENT: ${{ inputs.component }}
+          STORE_UNSIGNED_PE: ${{ inputs.unsigned_sha256 }}
+          STORE_UNSIGNED_BUILD: ${{ needs.sign.outputs.unsigned-build-sha256 }}
+          STORE_SIGNED_PE: ${{ needs.sign.outputs.sha256 }}
+          STORE_PUBLISHER: ${{ needs.sign.outputs.publisher-leaf }}
+          TT_SIGNING_PROFILE_EKU: ${{ needs.sign.outputs.profile-eku }}
+          TT_SIGNING_ISSUER_SHA256: ${{ needs.sign.outputs.issuer-sha256 }}
+        run: |
+          if ($env:STORE_SIGNED_PE -cnotmatch '^[a-f0-9]{64}$' -or $env:STORE_UNSIGNED_BUILD -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'The independent Store helper check requires the signer measurements'
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'store-collector-verified'
+          ./scripts/windows-store-calibration-helper-receipt.ps1 -Role $env:STORE_COMPONENT -SourceCommit $env:REVIEWED_STORE_HELPER_SOURCE `
+            -UnsignedPeSha256 $env:STORE_UNSIGNED_PE -UnsignedBuildSha256 $env:STORE_UNSIGNED_BUILD `
+            -SignedPeSha256 $env:STORE_SIGNED_PE -PublisherLeafSha256 $env:STORE_PUBLISHER `
+            -ProfileEku $env:TT_SIGNING_PROFILE_EKU -IssuerSha256 $env:TT_SIGNING_ISSUER_SHA256 -Directory $root
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: certops-store-collector-signed-attempt-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/store-collector-verified/store-collector.exe
-            ${{ runner.temp }}/store-collector-verified/authenticode.json
+          name: certops-store-${{ inputs.component }}-signed-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/store-collector-verified/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: ${{ (inputs.component == 'collector' || inputs.component == 'iisCollector') && 1 || 3 }}

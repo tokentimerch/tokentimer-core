@@ -2,8 +2,9 @@ FROM node:22.23.5-alpine3.23
 
 # Explicit minimums stop stale build-cache layers from keeping older packages.
 RUN apk update && apk upgrade --no-cache \
-    && apk add --no-cache "libcrypto3>=3.5.9-r1" "libssl3>=3.5.9-r1" "zlib>=1.4-r0" \
-    && apk info --exists "libcrypto3>=3.5.9-r1" "libssl3>=3.5.9-r1" "zlib>=1.4-r0"
+    && apk add --no-cache "libcrypto3>=3.5.10-r0" "libssl3>=3.5.10-r0" "zlib>=1.4-r0" \
+    && apk info --exists "libcrypto3>=3.5.10-r0" "libssl3>=3.5.10-r0" "zlib>=1.4-r0" \
+        "busybox>=1.37.0-r31" "busybox-binsh>=1.37.0-r31" "ssl_client>=1.37.0-r31"
 
 WORKDIR /app
 
@@ -15,6 +16,8 @@ RUN addgroup -g 1001 -S tokentimer \
 ENV NODE_ENV=production
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
+# The lockfile replaces glob 7 with this workspace shim.
+COPY tools/glob-legacy-sync ./tools/glob-legacy-sync
 # Only the controller's one workspace dependency belongs in this runtime
 # image. Copying every workspace package would retain unrelated manifests and
 # make image inventory/scanning describe code the controller cannot execute.

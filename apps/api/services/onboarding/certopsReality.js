@@ -5,6 +5,7 @@
 // disagree. Returns null when the caller cannot see it or CertOps is off, and
 // callers must treat null as "unknown", never as "nothing installed".
 
+const { lookupAcmeStoreRecoveryByJob } = require("../certops/acmeStorePersistence");
 const { listAgents } = require("../certops/agentRegistry");
 const { consumerMatrix } = require("../certops/materialDistribution");
 const { hasFreshCapability } = require("../certops/agentJobEligibility");
@@ -216,11 +217,12 @@ async function loadJobStatus(pool, workspaceId, jobId) {
   if (typeof jobId !== "string" || !/^[0-9a-f-]{36}$/i.test(jobId)) return null;
   const { rows } = await pool.query(
     `SELECT j.id, j.operation, j.status, j.mode, j.error_code, j.error_message,
+            j.assigned_agent_id, j.payload->'target'->>'type' AS target_type,
             mc.status AS certificate_status, mc.id AS certificate_id,
             mc.token_id AS certificate_token_id
        FROM certificate_jobs j
        LEFT JOIN managed_certificates mc
-         ON j.subject_type = 'managed_certificate' AND mc.id::text = j.subject_id
+         ON mc.workspace_id = j.workspace_id AND j.subject_type = 'managed_certificate' AND mc.id::text = j.subject_id
       WHERE j.workspace_id = $1 AND j.id = $2`,
     [workspaceId, jobId],
   );
@@ -229,6 +231,8 @@ async function loadJobStatus(pool, workspaceId, jobId) {
   return {
     id: row.id,
     operation: row.operation,
+    agentId: row.assigned_agent_id || null,
+    targetType: row.target_type || null,
     status: row.status,
     mode: row.mode,
     errorCode: row.error_code || null,
@@ -238,6 +242,55 @@ async function loadJobStatus(pool, workspaceId, jobId) {
     certificateId: row.certificate_id || null,
     // Set once the issued certificate has an inventory token to carry groups.
     tokenId: row.certificate_token_id ?? null,
+  };
+}
+
+/** Current installation evidence for the original Windows Store order. */
+async function loadAcmeStoreIssuance(pool, workspaceId, { job, agentId, since }) {
+  if (
+    job?.operation !== "issue" ||
+    job.mode !== "real" ||
+    job.targetType !== "windows-cert-store" ||
+    !job.agentId ||
+    (agentId && job.agentId !== agentId)
+  ) return null;
+
+  const { rows } = await pool.query(
+    `SELECT e.id, e.agent_id, e.certificate_id, e.state, e.current_job_id,
+            current_job.status AS current_job_status,
+            (mc.status = 'active' AND mc.fingerprint_sha256 = e.fingerprint_sha256) AS material_matches
+       FROM certops_acme_store_enrollments e
+       JOIN certificate_jobs original ON original.workspace_id=e.workspace_id AND original.id=e.original_job_id
+       JOIN certificate_jobs current_job ON current_job.workspace_id=e.workspace_id AND current_job.id=e.current_job_id
+       JOIN managed_certificates mc ON mc.workspace_id=e.workspace_id AND mc.id=e.certificate_id
+      WHERE e.workspace_id=$1 AND e.original_job_id=$2::uuid
+        AND e.agent_id=$3::uuid AND original.assigned_agent_id=e.agent_id
+        AND original.subject_type='managed_certificate' AND original.subject_id=e.certificate_id::text
+        AND original.operation='issue' AND original.mode='real'
+        AND original.payload->'target'->>'type'='windows-cert-store'
+        AND original.payload->'target'->>'store'='My'
+        AND current_job.assigned_agent_id=e.agent_id
+        AND current_job.subject_type=original.subject_type AND current_job.subject_id=original.subject_id
+        AND current_job.mode='real'
+        AND (current_job.id=original.id OR current_job.operation='continue-enrollment')
+        AND ($4::timestamptz IS NULL OR original.created_at >= $4::timestamptz)`,
+    [workspaceId, job.id, job.agentId, since],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const recovery = row.current_job_status === "orphaned_unknown_effect"
+    ? await lookupAcmeStoreRecoveryByJob({ client: pool, workspaceId, jobId: row.current_job_id })
+    : null;
+  return {
+    jobId: job.id,
+    currentJobId: row.current_job_id,
+    agentId: row.agent_id,
+    enrollmentId: row.id,
+    certificateId: row.certificate_id,
+    enrollmentState: row.state,
+    installed: row.state === "installed" && row.material_matches === true && row.current_job_status === "succeeded",
+    outcomeUncertain: row.state === "uncertain" || recovery?.outcomeUncertain === true,
+    recoveryAvailable: recovery?.recoveryAvailable === true,
   };
 }
 
@@ -617,6 +670,7 @@ async function loadCertopsReality(
     dryRunJobId,
     issueJobId,
     storeIssueJobId,
+    windowsDestination,
     publishJobId,
     chosenAgentId,
     adcsIssuerId,
@@ -645,6 +699,9 @@ async function loadCertopsReality(
   });
   const dryRun = await loadJobStatus(pool, workspaceId, dryRunJobId);
   const issueJob = await loadJobStatus(pool, workspaceId, issueJobId);
+  const acmeStoreIssuance = windowsDestination === "store"
+    ? await loadAcmeStoreIssuance(pool, workspaceId, { job: issueJob, agentId: chosenAgentId, since })
+    : null;
   const publishJob = await loadJobStatus(pool, workspaceId, publishJobId);
   const adcs = await loadAdcsReality(pool, workspaceId, { since, issueJobId: storeIssueJobId, agentId: chosenAgentId, issuerId: adcsIssuerId });
   const sessionCertificates = await loadSessionCertificates(pool, workspaceId, {
@@ -669,6 +726,7 @@ async function loadCertopsReality(
     distribution,
     dryRun,
     issueJob,
+    acmeStoreIssuance,
     sessionCertificates,
     observedCertificates: observed,
     certificates: {
@@ -688,6 +746,7 @@ module.exports = {
   loadOutboxBacklog,
   loadOverdueEnrollments,
   loadJobStatus,
+  loadAcmeStoreIssuance,
   loadSessionCertificates,
   loadObservedCertificates,
   EXECUTION_OPERATIONS,

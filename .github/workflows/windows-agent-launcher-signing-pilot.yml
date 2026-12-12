@@ -7,6 +7,17 @@ on:
         description: Exact reviewed Core main workflow commit
         required: true
         type: string
+      signing_route:
+        description: Reviewed launcher source, qualification and build mode
+        required: true
+        type: choice
+        default: calibration
+        options:
+          - calibration
+          - product-adcs-proof-only
+          - product-adcs-iis
+          - product-acme-store
+          - product-store-publication
       package_workflow_sha:
         description: Exact main commit from the verified package pilot
         required: true
@@ -39,7 +50,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PILOT_SOURCE: '12f570fdc8fc617c821a422ae0e189f916ba46c2'
+  PILOT_SIGNING_ROUTE: ${{ inputs.signing_route }}
+  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || inputs.signing_route == 'product-acme-store' && 'ef2efc77e0fa97904f7077c3352820f9dbfb986b' || 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21' }}
+  PILOT_VERSION: '0.21.0-rc.2'
+  PILOT_QUALIFICATION_PROFILE: ${{ inputs.signing_route == 'product-adcs-proof-only' && 'adcs-proof-only' || inputs.signing_route == 'product-acme-store' && 'acme-store' || 'adcs-iis' }}
+  # Each reviewed route fixes the build mode.
+  PILOT_LAUNCHER_MODE: ${{ (inputs.signing_route == 'calibration' || inputs.signing_route == 'product-store-publication') && 'store-calibration-publication' || 'standard' }}
   PACKAGE_WORKFLOW_SHA: ${{ inputs.package_workflow_sha }}
   PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
   PACKAGE_RUN_ATTEMPT: ${{ inputs.package_run_attempt }}
@@ -49,7 +65,9 @@ env:
 
 jobs:
   build:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha
+    if: >-
+      github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha &&
+      (inputs.signing_route == 'calibration' || inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis' || inputs.signing_route == 'product-acme-store' || inputs.signing_route == 'product-store-publication')
     permissions:
       actions: read
       contents: read
@@ -73,6 +91,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ((git -C reviewed rev-parse HEAD) -cne $env:GITHUB_SHA -or
+              $env:PILOT_SIGNING_ROUTE -cnotin @('calibration','product-adcs-proof-only','product-adcs-iis','product-acme-store','product-store-publication') -or
               $env:PACKAGE_WORKFLOW_SHA -cnotmatch '^[a-f0-9]{40}$' -or
               $env:PACKAGE_RUN_ID -cnotmatch '^[1-9][0-9]{0,18}$' -or
               $env:PACKAGE_RUN_ATTEMPT -cnotmatch '^[1-9][0-9]{0,18}$' -or
@@ -139,7 +158,7 @@ jobs:
               $file = "v0.28.0.$extension"
               Invoke-WebRequest -Uri "https://proxy.golang.org/golang.org/x/sys/@v/$file" -OutFile (Join-Path $module $file) -MaximumRedirection 2 -TimeoutSec 120
           }
-          $stage = & ./reviewed/scripts/windows-signing-pilot-launcher.ps1 -PolicyPath (Join-Path $env:PREPARE_STAGE 'launcher-policy.json') -ExpectedPolicySha256 $env:LAUNCHER_POLICY_SHA256 -SourceCheckout ./source -SourceSigningPolicy ./reviewed/scripts/windows-signing-pilot-source.allowed-signers -GoArchive $goArchive -OfflineModuleCache $moduleCache -StageParent $env:RUNNER_TEMP
+          $stage = & ./reviewed/scripts/windows-signing-pilot-launcher.ps1 -PolicyPath (Join-Path $env:PREPARE_STAGE 'launcher-policy.json') -ExpectedPolicySha256 $env:LAUNCHER_POLICY_SHA256 -SourceCheckout ./source -SourceSigningPolicy ./reviewed/scripts/windows-signing-pilot-source.allowed-signers -GoArchive $goArchive -OfflineModuleCache $moduleCache -StageParent $env:RUNNER_TEMP -LauncherMode $env:PILOT_LAUNCHER_MODE
           & ./reviewed/scripts/windows-signing-pilot-launcher-custody.ps1 -Operation RecordBuild -Stage $stage
           "path=$stage" >> $env:GITHUB_OUTPUT
 
@@ -155,7 +174,9 @@ jobs:
           retention-days: 1
 
   sign-launcher:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha
+    if: >-
+      github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha &&
+      (inputs.signing_route == 'calibration' || inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis' || inputs.signing_route == 'product-acme-store' || inputs.signing_route == 'product-store-publication')
     needs: build
     environment: windows-agent-signing
     permissions:
@@ -242,4 +263,4 @@ jobs:
             ${{ steps.stage.outputs.path }}/sealed/windows-amd64-launcher.zip.age
             ${{ steps.stage.outputs.path }}/sealed/receipt.json
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7

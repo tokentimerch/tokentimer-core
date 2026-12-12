@@ -6,7 +6,7 @@ const { collectorReviewKeySha256 } = require("./store-collector-review.cjs");
 const { readSignedReview, verifyNativeObservations } = require("./store-native-proof-review.cjs");
 
 const CALIBRATION_SCHEMA = "certops-adcs-store-collector-calibration-v1";
-const TRIAL_SCHEMA = "certops-adcs-native-store-collector-review-v1";
+const TRIAL_SCHEMA = "certops-adcs-native-store-collector-review-v2";
 const DIGEST = /^[a-f0-9]{64}$/;
 const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
@@ -61,17 +61,21 @@ function verifyCollectorCalibration({ envelope, submission, collector, collector
   return { sha256: receiptSha256(envelope), reviewed, expiresAt };
 }
 
-function verifyCollectorTrialReview({ envelope, calibration, nativePublicKey, now = Date.now() }) {
+function verifyCollectorTrialReview({ envelope, calibration, prepared, collectorSha256, nativePublicKey, now = Date.now() }) {
+  assert.equal(Date.parse(prepared.expiresAt), Date.parse(calibration.expiresAt), "Trial preparation differs from the calibration lease");
   assert.ok(now < Date.parse(calibration.expiresAt), "Trial review requires the original protected lease");
   const review = readReceipt(envelope, nativePublicKey);
   assert.deepEqual(Object.keys(review).sort(), ["calibrationSha256", "installation", "noIis", "postAcceptance",
-    "replay", "replayCheckpoint", "reviewedAt", "schema"]);
+    "recoveryCompletion", "replay", "replayCheckpoint", "reviewedAt", "schema"]);
   assert.equal(review.schema, TRIAL_SCHEMA);
   assert.equal(review.calibrationSha256, calibration.sha256);
   const reviewed = timestamp(review.reviewedAt);
   assert.ok(reviewed <= now);
   verifyNativeObservations(review, calibration.reviewed, reviewed);
-  assert.ok(review.postAcceptance.observedAt < review.replay.committed.observedAt,
+  const { verifyStoreRecoveryCompletion } = require("./store-recovery-completion.cjs");
+  const recoveryCompleted = verifyStoreRecoveryCompletion({ readback: review.recoveryCompletion, prepared,
+    collectorSha256, nativePublicKey, postAcceptance: review.postAcceptance, reviewed });
+  assert.ok(recoveryCompleted < timestamp(review.replay.committed.observedAt),
     "Post-acceptance recovery must finish before post-commit replay");
   const checkpoint = review.replayCheckpoint;
   assert.deepEqual(Object.keys(checkpoint).sort(), ["acknowledgementFailedAt", "attemptIdentitySha256", "receiptSha256"]);

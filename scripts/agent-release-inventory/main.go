@@ -27,8 +27,11 @@ import (
 const maxArchiveBytes = 128 << 20
 const maxExpandedBytes = 256 << 20
 const maxFiles = 20000
+const qualificationManifest = "package/src/capabilities/qualified-capabilities.json"
+const generatedQualification = "package/src/capabilities/qualified-capabilities.generated.js"
 
 var sourcePattern = regexp.MustCompile(`^[a-f0-9]{40}$`)
+var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$`)
 var segmentPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
@@ -49,6 +52,44 @@ type inventory struct {
 	Archive       artifact `json:"archive"`
 	SBOM          artifact `json:"sbom"`
 	Files         []entry  `json:"files"`
+}
+
+type qualificationPolicy struct {
+	profile            string
+	capabilitiesSHA256 string
+}
+
+func (policy qualificationPolicy) archiveSuffix(arch string) (string, error) {
+	if policy == (qualificationPolicy{}) {
+		return "", nil
+	}
+	if (policy.profile != "adcs-proof-only" && policy.profile != "acme-store") ||
+		arch != "amd64" || !digestPattern.MatchString(policy.capabilitiesSHA256) {
+		return "", errors.New("Store qualification requires a reviewed amd64 profile and capability digest")
+	}
+	return "-qualification-" + policy.profile, nil
+}
+
+func (policy qualificationPolicy) verifyCapabilities(files []entry) error {
+	if policy.profile == "" {
+		return nil
+	}
+	var manifestSHA, generatedSHA string
+	for _, file := range files {
+		if file.Size > 0 {
+			switch file.Path {
+			case qualificationManifest:
+				manifestSHA = file.SHA256
+			case generatedQualification:
+				generatedSHA = file.SHA256
+			}
+		}
+	}
+	if manifestSHA == "" || generatedSHA == "" ||
+		checksum([]byte(manifestSHA+"\n"+generatedSHA+"\n")) != policy.capabilitiesSHA256 {
+		return errors.New("archive capability files differ from the reviewed qualification digest")
+	}
+	return nil
 }
 
 type sbomHash struct {
@@ -284,11 +325,15 @@ func listFiles(compressed []byte) ([]entry, error) {
 	return files, nil
 }
 
-func build(archiveName string, compressed, sbom []byte, sbomName, version, arch, source string) (inventory, error) {
+func build(archiveName string, compressed, sbom []byte, sbomName, version, arch, source string, qualification qualificationPolicy) (inventory, error) {
 	if !sourcePattern.MatchString(source) || !versionPattern.MatchString(version) || (arch != "amd64" && arch != "arm64") {
 		return inventory{}, errors.New("invalid candidate metadata")
 	}
-	expected := fmt.Sprintf("tokentimer-agent-%s-windows-%s.tgz", version, arch)
+	suffix, err := qualification.archiveSuffix(arch)
+	if err != nil {
+		return inventory{}, err
+	}
+	expected := fmt.Sprintf("tokentimer-agent-%s-windows-%s%s.tgz", version, arch, suffix)
 	if archiveName != expected || path.Base(sbomName) != sbomName || !segmentPattern.MatchString(sbomName) || len(sbomName) > 255 {
 		return inventory{}, errors.New("invalid artifact name")
 	}
@@ -335,6 +380,9 @@ func build(archiveName string, compressed, sbom []byte, sbomName, version, arch,
 	if err != nil {
 		return inventory{}, err
 	}
+	if err := qualification.verifyCapabilities(files); err != nil {
+		return inventory{}, err
+	}
 	if err := verifyRequiredFiles(files, arch); err != nil {
 		return inventory{}, err
 	}
@@ -355,15 +403,17 @@ func main() {
 	version := flag.String("version", "", "agent release version")
 	arch := flag.String("architecture", "", "amd64 or arm64")
 	source := flag.String("source-commit", "", "full source commit SHA")
+	profile := flag.String("qualification-profile", "", "reviewed Store qualification profile")
+	capabilities := flag.String("qualification-capabilities-sha256", "", "capability file digest from the reviewed native package check")
 	output := flag.String("out", "", "new inventory output file")
 	flag.Parse()
-	if err := run(*archive, *sbom, *version, *arch, *source, *output); err != nil {
+	if err := run(*archive, *sbom, *version, *arch, *source, *output, qualificationPolicy{*profile, *capabilities}); err != nil {
 		fmt.Fprintln(os.Stderr, "agent-release-inventory:", err)
 		os.Exit(1)
 	}
 }
 
-func run(archive, sbom, version, arch, source, output string) error {
+func run(archive, sbom, version, arch, source, output string, qualification qualificationPolicy) error {
 	if archive == "" || sbom == "" || output == "" {
 		return errors.New("archive, sbom and out are required")
 	}
@@ -408,7 +458,7 @@ func run(archive, sbom, version, arch, source, output string) error {
 	if err != nil {
 		return err
 	}
-	v, err := build(path.Base(strings.ReplaceAll(archive, "\\", "/")), a, b, path.Base(strings.ReplaceAll(sbom, "\\", "/")), version, arch, source)
+	v, err := build(path.Base(strings.ReplaceAll(archive, "\\", "/")), a, b, path.Base(strings.ReplaceAll(sbom, "\\", "/")), version, arch, source, qualification)
 	if err != nil {
 		return err
 	}

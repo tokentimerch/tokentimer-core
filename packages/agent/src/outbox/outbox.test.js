@@ -99,6 +99,98 @@ describe("outbox", () => {
     assert.equal(listOutboxEntries(outboxDir).length, 0);
   });
 
+  it("shares one transient correlation ID across a marked delivery", async () => {
+    const result = { jobId: "job-1", attemptId: "a1", status: "succeeded" };
+    const evidence = [{ jobId: "job-1", evidenceItems: [] }, { jobId: "job-1", evidenceItems: [] }];
+    const entry = enqueueOutboxEntry(outboxDir, {
+      id: "outbox-correlated-1", result, evidence, outboxCorrelationScope: "adcs-store",
+    });
+    const filePath = path.join(outboxDir, `${entry.id}.json`);
+    const before = fs.readFileSync(filePath, "utf8");
+    const [persisted] = listOutboxEntries(outboxDir);
+    const calls = [];
+    const client = {
+      reportEvidence: (body, options) => { calls.push({ body, options }); },
+      reportResult: (body, options) => { calls.push({ body, options }); },
+    };
+
+    await transmitOutboxEntry(persisted, client);
+    await transmitOutboxEntry(persisted, client);
+    assert.deepEqual(calls.map(({ body }) => body), [...evidence, result, ...evidence, result]);
+    const firstId = calls[0].options.outboxPassId;
+    const secondId = calls[3].options.outboxPassId;
+    assert.match(firstId, /^[a-f0-9]{32}$/);
+    assert.match(secondId, /^[a-f0-9]{32}$/);
+    assert.notEqual(firstId, secondId);
+    assert.deepEqual(calls.map(({ options }) => options.outboxPassId),
+      [firstId, firstId, firstId, secondId, secondId, secondId]);
+    assert.ok(!Object.hasOwn(persisted, "outboxPassId"));
+    assert.equal(fs.readFileSync(filePath, "utf8"), before);
+  });
+
+  it("observes a bounded correlated pass before delivery without waiting for the sink", async () => {
+    const jobId = "12345678-1234-4123-8123-123456789abc";
+    const attemptId = "22345678-1234-4123-8123-123456789abc";
+    const calls = [];
+    enqueueOutboxEntry(outboxDir, {
+      result: { jobId, attemptId, status: "succeeded", errorMessage: "body is not logged" },
+      evidence: [{ jobId, evidenceItems: [] }],
+      outboxCorrelationScope: "adcs-store",
+    });
+
+    const result = await drainOutbox(outboxDir, {
+      reportEvidence: (_body, options) => { calls.push(["evidence", options.outboxPassId]); },
+      reportResult: (_body, options) => { calls.push(["result", options.outboxPassId]); },
+    }, {
+      onTransmissionStart: facts => {
+        calls.push(["start", facts]);
+        return Promise.reject(new Error("sink failed"));
+      },
+    });
+
+    const passId = calls[1][1];
+    assert.match(passId, /^[a-f0-9]{32}$/);
+    assert.deepEqual(calls, [
+      ["start", { jobId, attemptId, outboxPassId: passId }],
+      ["evidence", passId],
+      ["result", passId],
+    ]);
+    assert.equal(result.transmitted, 1);
+    assert.equal(listOutboxEntries(outboxDir).length, 0);
+  });
+
+  it("leaves unmarked, unrecognized and result-only deliveries unchanged", async () => {
+    const result = { jobId: "job-1", attemptId: "a1", status: "succeeded" };
+    const evidence = { jobId: "job-1", evidenceItems: [] };
+    for (const scope of [undefined, "other", "adcs-store"]) {
+      const entry = enqueueOutboxEntry(outboxDir, {
+        result, evidence: scope === "adcs-store" ? [] : [evidence], outboxCorrelationScope: scope,
+      });
+      const calls = [];
+      await transmitOutboxEntry(entry, {
+        reportEvidence: (...args) => { calls.push(args); },
+        reportResult: (...args) => { calls.push(args); },
+      });
+      assert.deepEqual(calls, scope === "adcs-store" ? [[result]] : [[evidence], [result]]);
+    }
+  });
+
+  it("keeps the original entry size limit when qualification metadata will not fit", () => {
+    const input = {
+      id: "outbox-correlation-size-limit",
+      createdAt: "2026-11-28T12:00:00.000Z",
+      result: { jobId: "job-1", attemptId: "a1", status: "succeeded", detail: "" },
+      evidence: [{ jobId: "job-1", evidenceItems: [] }],
+    };
+    const bytesWithoutDetail = Buffer.byteLength(JSON.stringify(input)) + 1;
+    input.result.detail = "x".repeat(512 * 1024 - bytesWithoutDetail);
+
+    const persisted = enqueueOutboxEntry(outboxDir, { ...input, outboxCorrelationScope: "adcs-store" });
+
+    assert.deepEqual(persisted, input);
+    assert.deepEqual(listOutboxEntries(outboxDir), [input]);
+  });
+
   it("leaves the entry on disk when transmission fails so retries stay idempotent", async () => {
     enqueueOutboxEntry(outboxDir, {
       id: "outbox-fail-1",

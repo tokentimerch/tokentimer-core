@@ -143,11 +143,9 @@ export const GOALS = {
     doneTextWindows:
       'Your agent requested a staging certificate and bound it to an HTTPS listener (IIS).',
     label: 'Issue and renew certificates automatically',
-    description:
-      'Use an agent to request, install and renew certificates (ACME).',
-    needs:
-      "a domain you control, a DNS provider API token and a web server. The first certificate comes from the Let's Encrypt staging CA, so browsers do not trust it.",
-    time: 'Needs a server, about 20 min',
+    description: 'Request, install and renew certificates with ACME.',
+    needs: 'a domain you control and a DNS provider API token',
+    time: 'About 20 min',
     // Command profiles are only reported when the agent registers, so the
     // configuration comes first.
     steps: [
@@ -170,10 +168,10 @@ export const GOALS = {
     doneUnverified: true,
     label: 'Issue certificates from my Microsoft CA (AD CS)',
     description:
-      'A domain-joined Windows agent enrolls certificates for an HTTPS listener (IIS) from your private CA.',
+      'Enroll certificates from your Microsoft CA into the Windows store or an IIS listener.',
     needs:
-      'a domain-joined Windows Server (not a domain controller), Enroll rights on the certificate template and a network route to your CA.',
-    time: 'Needs a server, about 20 min',
+      'a domain-joined Windows Server, template Enroll rights and access to your CA',
+    time: 'About 20 min',
     // The rule must exist before the agent registers, as for ACME profiles.
     steps: [
       'certops_objective',

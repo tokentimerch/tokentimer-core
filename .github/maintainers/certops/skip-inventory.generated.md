@@ -26,8 +26,8 @@ Total skips found: 213
 | `packages/agent/scripts/installer-revocation-default.test.js` | 57 | Windows installer writes the requested default only to a new config | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-smoke.test.js` | 223 | selects the protected bundled root and refuses an occupied legacy or bundled slot | it(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-smoke.test.js` | 461 | reaches Running and survives a Stop-Service / Start-Service cycle | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `packages/agent/scripts/pack-release.test.js` | 228 | tracks install-agent.sh as executable in git (mode 100755) | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `packages/agent/scripts/pack-release.test.js` | 237 | assertExecutableEntries rejects a tarball whose installer lost the exec bit | dynamic (this.skip() / t.skip()) | `platform` |
+| `packages/agent/scripts/pack-release.test.js` | 229 | tracks install-agent.sh as executable in git (mode 100755) | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `packages/agent/scripts/pack-release.test.js` | 238 | assertExecutableEntries rejects a tarball whose installer lost the exec bit | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/scripts/windows-node-preflight.test.js` | 9 | checks external Node trust before any runtime probe | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/windows-service-ca.test.js` | 32 | Windows service CA arguments | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/windows-upgrade-recovery.test.js` | 130 | restores the original application after a process dies between renames | test(..., { skip }) option-object | `platform` |
@@ -84,7 +84,7 @@ Total skips found: 213
 | `packages/agent/src/discovery/windows.test.js` | 568 | unions binding-referenced stores and resolves a duplicate thumbprint in the binding's declared store | it(..., { skip }) option-object | `prerequisite` |
 | `packages/agent/src/discovery/windows.test.js` | 622 | reports an http.sys binding with no matching IIS site as http_sys, not iis_binding | it(..., { skip }) option-object | `prerequisite` |
 | `packages/agent/src/discovery/windows.test.js` | 710 | reports real subjectAltNames end-to-end from the certificate's raw bytes | it(..., { skip }) option-object | `prerequisite` |
-| `packages/agent/src/index.test.js` | 4424 | refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/index.test.js` | 4458 | refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/issuers/adcs-enrollment-reconcile.test.js` | 420 | skips E_ACCESSDENIED and denied probes so a later unique match can attach | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/issuers/adcs-enrollment.test.js` | 170 | pins a CA cert under stateDir/adcs-ca and refuses a pin mismatch | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/keys/keys.test.js` | 180 | sets 0600 on the key file and 0700 on the parent dir on non-win32 | it(..., { skip }) option-object | `platform` |
@@ -194,17 +194,17 @@ Total skips found: 213
 | `tests/e2e/certops-unmanaged-discovery-e2e.test.js` | 30 | quota-blocked real filesystem discovery preserves unmanaged visibility | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/e2e/helpers/certops-acme-ca-watch.test.js` | 31 | real Windows process exit aborts the dedicated watcher without claiming coverage | test(..., { skip }) option-object | `platform` |
 | `tests/e2e/helpers/certops-acme-ca-watch.test.js` | 46 | real watcher interruption aborts the run while its target stays alive | test(..., { skip }) option-object | `platform` |
-| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 143 | incomplete capture or CA baseline prevents key generation and orders | test(..., { skip }) option-object | `platform` |
-| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 173 | failed capture drainage is reported alongside the original refusal | test(..., { skip }) option-object | `platform` |
-| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 202 | the CA baseline is taken before either native issue attempt | test(..., { skip }) option-object | `platform` |
-| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 256 | partially initialized capture is drained before refusing to issue | test(..., { skip }) option-object | `platform` |
-| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 284 | invalid fault checkpoints do not restart the agent | test(..., { skip }) option-object | `platform` |
-| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 323 | preparation cannot create native operations or replace either observation | test(..., { skip }) option-object | `platform` |
-| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 359 | a CA start failure drains both observers and preserves all cleanup errors | test(..., { skip }) option-object | `platform` |
-| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 409 | evidence readback or flush failure blocks issue or recovery without saving secrets | test(..., { skip }) option-object | `platform` |
-| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 467 | a native capture start failure is drained and recorded | test(..., { skip }) option-object | `platform` |
-| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 502 | drainage refuses late activity and reused evidence receipts | test(..., { skip }) option-object | `platform` |
-| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 614 | undrained in-flight action retains observers and requires intervention | test(..., { skip }) option-object | `platform` |
+| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 158 | incomplete capture or CA baseline prevents key generation and orders | test(..., { skip }) option-object | `platform` |
+| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 188 | failed capture drainage is reported alongside the original refusal | test(..., { skip }) option-object | `platform` |
+| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 217 | the CA baseline is taken before either native issue attempt | test(..., { skip }) option-object | `platform` |
+| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 271 | partially initialized capture is drained before refusing to issue | test(..., { skip }) option-object | `platform` |
+| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 299 | invalid fault checkpoints do not restart the agent | test(..., { skip }) option-object | `platform` |
+| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 338 | preparation cannot create native operations or replace either observation | test(..., { skip }) option-object | `platform` |
+| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 374 | a CA start failure drains both observers and preserves all cleanup errors | test(..., { skip }) option-object | `platform` |
+| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 424 | evidence readback or flush failure blocks issue or recovery without saving secrets | test(..., { skip }) option-object | `platform` |
+| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 482 | a native capture start failure is drained and recorded | test(..., { skip }) option-object | `platform` |
+| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 517 | drainage refuses late activity and reused evidence receipts | test(..., { skip }) option-object | `platform` |
+| `tests/e2e/helpers/certops-acme-store-native-qualification.test.js` | 638 | undrained in-flight action retains observers and requires intervention | test(..., { skip }) option-object | `platform` |
 | `tests/e2e/material-providers-real.test.js` | 80 | real KV v2: AppRole, ACLs, rotation, exact versions, CAS and uncertain writes | test(..., { skip }) option-object | `prerequisite` |
 | `tests/e2e/material-providers-real.test.js` | 244 | real Azure Key Vault Secrets: publication, recovery and exact immutable retrieval | test(..., { skip }) option-object | `prerequisite` |
 | `tests/e2e/windows-material-custody-real.test.js` | 10 | native Windows existing-key custody and association reject unsafe reuse without mutation | test(..., { skip }) option-object | `platform` |

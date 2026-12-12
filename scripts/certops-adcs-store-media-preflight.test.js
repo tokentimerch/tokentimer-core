@@ -2,12 +2,12 @@
 
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
-const { spawnSync } = require("node:child_process");
+const { execFileSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight,
+const { PROTECTED_PACKAGE, readGitHubMetadata, publicCalibrationCustodyBase64, verifyMediaPreflight,
   verifyStagedMedia } = require("./certops-adcs-store-media-preflight");
 
 const candidate = "a".repeat(40);
@@ -43,11 +43,11 @@ test("CLI keeps full metadata and the existing buffer for signing workflow looku
   }), response);
 });
 
-function fixture({ launcherWorkflow = workflow } = {}) {
+function fixture({ source = candidate, packageWorkflow = workflow, launcherWorkflow = packageWorkflow } = {}) {
   const receipt = {
-    channel: "windows-amd64-fresh-install-lab-only", sourceCommit: candidate,
-    ...(launcherWorkflow === workflow ? { workflowCommit: workflow } : {
-      packageWorkflowCommit: workflow, launcherWorkflowCommit: launcherWorkflow,
+    channel: "windows-amd64-fresh-install-lab-only", sourceCommit: source,
+    ...(launcherWorkflow === packageWorkflow ? { workflowCommit: packageWorkflow } : {
+      packageWorkflowCommit: packageWorkflow, launcherWorkflowCommit: launcherWorkflow,
     }),
     policySha256: "c".repeat(64), issuerSha256: "1".repeat(64),
     packagePublisherLeafSha256: "2".repeat(64), launcherPublisherLeafSha256: "2".repeat(64),
@@ -58,26 +58,26 @@ function fixture({ launcherWorkflow = workflow } = {}) {
     launcherSha256: "b".repeat(64), launcherReceiptSha256: "c".repeat(64),
   };
   const responses = new Map();
-  for (const sha of [candidate, workflow, launcherWorkflow]) {
+  for (const sha of [source, packageWorkflow, launcherWorkflow]) {
     responses.set("commits/" + sha, { sha, commit: { verification: { verified: true } } });
   }
-  for (const [path, sha] of [[packagePath, workflow], [launcherPath, launcherWorkflow]]) {
+  for (const [path, sha] of [[packagePath, packageWorkflow], [launcherPath, launcherWorkflow]]) {
     responses.set("contents/" + path + "?ref=" + sha,
-      { encoding: "base64", content: Buffer.from("env:\n  PILOT_SOURCE: '" + candidate + "'\n").toString("base64") });
+      { encoding: "base64", content: Buffer.from("env:\n  PILOT_SOURCE: '" + source + "'\n").toString("base64") });
   }
   const job = { head_repository: { full_name: "tokentimerch/tokentimer-core" }, head_branch: "main",
     event: "workflow_dispatch", status: "completed", conclusion: "success" };
-  responses.set("actions/runs/100/attempts/2", { ...job, head_sha: workflow, id: 100, run_attempt: 2, path: packagePath });
+  responses.set("actions/runs/100/attempts/2", { ...job, head_sha: packageWorkflow, id: 100, run_attempt: 2, path: packagePath });
   responses.set("actions/runs/200/attempts/1", { ...job, head_sha: launcherWorkflow, id: 200, run_attempt: 1,
     path: launcherPath + "@refs/heads/main" });
   responses.set("actions/artifacts/300", { id: 300, workflow_run: { id: 100 },
     name: "windows-amd64-pilot-sealed-2", expired: false, expires_at: "2030-01-02T00:00:00Z", digest: receipt.packageArtifactDigest });
   responses.set("actions/artifacts/400", { id: 400, workflow_run: { id: 200 },
     name: "windows-amd64-launcher-sealed-1", expired: false, expires_at: "2030-01-02T00:00:00Z", digest: receipt.launcherArtifactDigest });
-  function verify({ approvedDigest, expectedSource = candidate, expectedWorkflow = workflow, expectedLauncherWorkflow } = {}) {
+  function verify({ approvedDigest, expectedSource = source, expectedWorkflow = packageWorkflow, expectedLauncherWorkflow, standardIisVersion } = {}) {
     const raw = Buffer.from(JSON.stringify(receipt));
     return verifyMediaPreflight(raw, { receiptSha256: approvedDigest ?? createHash("sha256").update(raw).digest("hex"),
-      expectedSource, expectedWorkflow, expectedLauncherWorkflow, read: (path) => responses.get(path), now });
+      expectedSource, expectedWorkflow, expectedLauncherWorkflow, standardIisVersion, read: (path) => responses.get(path), now });
   }
   return { verify, receipt, responses };
 }
@@ -94,6 +94,39 @@ test("exports only the exact public custody metadata and refuses duplicate or pr
       { message: "The approved custody receipt is unsafe for public calibration dispatch" });
   }
   assert.throws(() => publicCalibrationCustodyBase64(raw, "0".repeat(64), now), /unsafe for public/);
+});
+
+test("verifies the reviewed calibration workflow bytes and refuses changes on either signing route", () => {
+  const source = "40a91d891bd0453b1dd2a26971f5a2039cb24940";
+  const pins = require("../infra/certops-adcs/store-noiis-controller-pins.json");
+  const reviewed = pins[source].calibrationSigningWorkflows;
+  const { verify, responses } = fixture({
+    source, packageWorkflow: reviewed.package.commit, launcherWorkflow: reviewed.launcher.commit,
+  });
+  const workflows = [[packagePath, reviewed.package], [launcherPath, reviewed.launcher]];
+  for (const [workflowPath, pin] of workflows) {
+    const root = path.join(__dirname, "..");
+    const present = spawnSync("git", ["cat-file", "-e", pin.commit + "^{commit}"], { cwd: root });
+    if (present.status !== 0) {
+      const fetched = spawnSync("git", ["fetch", "--depth", "1", "origin", pin.commit], {
+        cwd: root, encoding: "utf8", timeout: 120000,
+      });
+      assert.equal(fetched.status, 0, fetched.stderr || fetched.error?.message);
+    }
+    const bytes = execFileSync("git", ["show", pin.commit + ":" + workflowPath], { cwd: root });
+    const endpoint = "contents/" + workflowPath + "?ref=" + pin.commit;
+    responses.set(endpoint, { encoding: "base64", content: bytes.toString("base64") });
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), pin.sha256);
+  }
+  const verifyReviewed = () => verify({ expectedLauncherWorkflow: reviewed.launcher.commit });
+  assert.equal(verifyReviewed().launcherWorkflowCommit, reviewed.launcher.commit);
+  for (const [workflowPath, pin] of workflows) {
+    const response = responses.get("contents/" + workflowPath + "?ref=" + pin.commit);
+    const original = response.content;
+    response.content = Buffer.concat([Buffer.from(original, "base64"), Buffer.from("\n")]).toString("base64");
+    assert.throws(verifyReviewed, /Store calibration signing workflow differs from the reviewed route/);
+    response.content = original;
+  }
 });
 
 test("independently verifies exact protected package and launcher coordinates as metadata only", () => {
@@ -135,6 +168,42 @@ test("refuses a sealed package or launcher outside GitHub retention", () => {
       assert.throws(() => verify(), /no valid retention deadline/);
     }
   }
+});
+
+test("accepts the product expression and the candidate's matching agent source", () => {
+  const product = "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21";
+  const candidateCommit = "79febee43b605785aea76bdaa16ec203bbd9d19b";
+  const { verify, responses } = fixture({ source: product, packageWorkflow: workflow, launcherWorkflow: newerWorkflow });
+  const expression = "env:\n  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && " +
+    "'40a91d891bd0453b1dd2a26971f5a2039cb24940' || '" + product + "' }}\n";
+  for (const [file, sha] of [[packagePath, workflow], [launcherPath, newerWorkflow]]) {
+    responses.set("contents/" + file + "?ref=" + sha,
+      { encoding: "base64", content: Buffer.from(expression).toString("base64") });
+  }
+  responses.set("commits/" + candidateCommit, { sha: candidateCommit, commit: { verification: { verified: true } } });
+  assert.equal(verify({ expectedSource: candidateCommit, expectedLauncherWorkflow: newerWorkflow }).sourceCommit, product);
+  const forged = expression.replace(product, "0".repeat(40));
+  responses.set("contents/" + packagePath + "?ref=" + workflow,
+    { encoding: "base64", content: Buffer.from(forged).toString("base64") });
+  assert.throws(() => verify({ expectedSource: candidateCommit, expectedLauncherWorkflow: newerWorkflow }), /did not pin/);
+});
+
+test("keeps non-IIS Store verification off the IIS product renewal pin when sharing the package workflow commit", () => {
+  const product = "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21";
+  const sharedPackageWorkflow = "db5d14b3b48a6905268ce306741c2b993a217cc6";
+  const { verify, responses } = fixture({ source: product, packageWorkflow: sharedPackageWorkflow, launcherWorkflow: newerWorkflow });
+  const expression = "env:\n  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && " +
+    "'40a91d891bd0453b1dd2a26971f5a2039cb24940' || '" + product + "' }}\n";
+  for (const [file, sha] of [[packagePath, sharedPackageWorkflow], [launcherPath, newerWorkflow]]) {
+    responses.set("contents/" + file + "?ref=" + sha,
+      { encoding: "base64", content: Buffer.from(expression).toString("base64") });
+  }
+  const output = verify({ expectedWorkflow: sharedPackageWorkflow, expectedLauncherWorkflow: newerWorkflow });
+  assert.equal(output.sourceCommit, product);
+  assert.equal(output.packageWorkflowCommit, sharedPackageWorkflow);
+  assert.throws(() => verify({
+    expectedWorkflow: sharedPackageWorkflow, expectedLauncherWorkflow: newerWorkflow, standardIisVersion: "0.21.0-rc.2",
+  }), /IIS renewal differs/);
 });
 
 test("refuses a wrong source pin, plausible alternate run and mismatching artifact", () => {
@@ -270,6 +339,26 @@ test("staged mode refuses another package and unapproved official receipt bytes"
   f.signedLauncher.packageArtifactId = f.receipt.packageArtifactId;
   f.pkg.archive = "other.tgz";
   assert.throws(() => f.verify(f.pinReceipts()), /differs from the approved signed package/);
+});
+
+test("calibration binds 0.21 media to the native publication launcher and rejects the historical pair", (t) => {
+  const fixture = stagedFixture(t);
+  const options = { requireCalibrationPublication: true };
+  assert.throws(() => fixture.verify(undefined, options), /requires a signed 0\.21/);
+  const stem = "tokentimer-agent-0.21.0-rc.2-windows-amd64-qualification-adcs-proof-only";
+  for (const suffix of [".tgz", ".cdx.json", ".inventory.json.p7"]) {
+    fs.renameSync(path.join(fixture.pins.packageStage, PROTECTED_PACKAGE + suffix), path.join(fixture.pins.packageStage, stem + suffix));
+  }
+  fixture.pkg.archive = stem + ".tgz";
+  fixture.pinReceipts();
+  assert.throws(() => fixture.verify(undefined, options), /requires the signed launcher/);
+  fixture.signedLauncher.launcherMode = "store-preparation";
+  assert.throws(() => fixture.verify(fixture.pinReceipts(), options), /requires the signed launcher/);
+  fixture.signedLauncher.launcherMode = "store-calibration-publication";
+  const verified = fixture.verify(fixture.pinReceipts(), options);
+  assert.equal(verified.launcherSha256, fixture.receipt.launcherSha256);
+  assert.equal(verified.archiveStem, stem);
+  assert.equal(verified.packageVersion, "0.21.0-rc.2");
 });
 
 test("staged mode refuses changed launcher inputs, package policy and an unbounded receipt", (t) => {

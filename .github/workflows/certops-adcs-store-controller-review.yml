@@ -7,6 +7,14 @@ on:
         description: Exact reviewed Core main commit containing this workflow
         required: true
         type: string
+      review_scope:
+        description: Historical review or a separately approved calibration source selected in the repository (none selected for 0.21.0)
+        type: choice
+        required: true
+        default: legacy
+        options:
+          - legacy
+          - calibration-source
 
 permissions:
   contents: read
@@ -28,10 +36,32 @@ jobs:
         with:
           node-version: '24.22.3'
       - name: Verify exact controller source and CI
+        id: source
         env:
           STORE_REVIEWED_WORKFLOW_SHA: ${{ inputs.reviewed_workflow_sha }}
           STORE_CONTROLLER_REVIEW_TOKEN: ${{ github.token }}
+          STORE_CONTROLLER_REVIEW_SCOPE: ${{ inputs.review_scope }}
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          node infra/certops-adcs/store-controller-source-review.cjs
+          case "$STORE_CONTROLLER_REVIEW_SCOPE" in
+            legacy)
+              node infra/certops-adcs/store-controller-source-review.cjs
+              ;;
+            calibration-source)
+              proof="$RUNNER_TEMP/store-controller-calibration-source-review.json"
+              node infra/certops-adcs/store-controller-source-review.cjs --calibration-source > "$proof"
+              source="$(jq -er '.sourceCommit | select(test("^[a-f0-9]{40}$"))' "$proof")"
+              mkdir -p qualification-results
+              mv -- "$proof" qualification-results/store-controller-calibration-source-review.json
+              printf 'source-sha=%s\n' "$source" >> "$GITHUB_OUTPUT"
+              ;;
+            *) exit 1 ;;
+          esac
+      - name: Retain the independent calibration source receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: certops-store-controller-calibration-source-${{ steps.source.outputs.source-sha }}-attempt-${{ github.run_attempt }}
+          path: qualification-results/store-controller-calibration-source-review.json
+          if-no-files-found: ignore

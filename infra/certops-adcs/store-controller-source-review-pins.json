@@ -1,0 +1,17 @@
+{
+  "selectedCalibrationSource": null,
+  "calibrationSources": {
+    "40a91d891bd0453b1dd2a26971f5a2039cb24940": {
+      "pull": 920,
+      "headRef": "feat/store-product-review-021",
+      "baseCommit": "eedcd34b70aab65f0e32284fd3ec72daa728f482",
+      "baseRef": "test/certops-signed-adcs-store-recovery",
+      "sourceTree": "c2fea8e5ab1615bb57cdd3cb3da172b50ed56e75",
+      "appsTree": "2494be5b7d9f0a470e86a1489fad5da00a86df07",
+      "apiTree": "3e27f36fb1017ecd3b6022baf623765405c16bfa",
+      "packagesTree": "b6feac3df99385e652254949141e0f18711ad702",
+      "ciRun": 46922065148,
+      "imageBuildJob": 143614285386
+    }
+  }
+}
