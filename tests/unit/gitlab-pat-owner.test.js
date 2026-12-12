@@ -470,6 +470,44 @@ test("non-admin PAT owners require an explicit current-user ID match", async () 
   assertComplete(result);
 });
 
+test("admin scans that filter regular-user PATs do not authorize PAT cleanup", async () => {
+  const fixture = scanner({
+    users: [
+      { id: 1, username: "scanner-admin", is_admin: true },
+      { id: 2, username: "regular-user", is_admin: false },
+    ],
+    pats: [pat(10, 1), pat(11, 2)],
+  });
+
+  const unfiltered = await fixture.scan();
+  assert.equal(unfiltered.gitLabPatCoverage, "all");
+
+  const filtered = await fixture.scan({ filters: { ...filters, excludeUserPATs: true } });
+  assert.deepEqual(filtered.items.map(item => item.sourceObjectId), ["10"]);
+  assert.equal(filtered.summary[0].skippedUserPATs, 1);
+  assert.equal(filtered.summary[0].cleanupExcludedByUserPatFilter, true);
+  assertComplete(filtered);
+  assert.equal(filtered.gitLabPatCoverage, undefined);
+});
+
+test("filtered non-admin scans authorize PAT cleanup only if they scan the principal's PATs", async () => {
+  const options = { filters: { ...filters, excludeUserPATs: true } };
+  const regularUser = scanner({ admin: false, username: "regular-user", pats: [pat(10, 1)] });
+  const filtered = await regularUser.scan(options);
+  assert.deepEqual(filtered.items, []);
+  assertComplete(filtered);
+  assert.equal(filtered.summary[0].cleanupExcludedByUserPatFilter, true);
+  assert.equal(filtered.gitLabPatCoverage, undefined);
+  assert.equal(regularUser.calls.some(call => call.pathname === "/api/v4/personal_access_tokens"), false);
+
+  const serviceUser = scanner({ admin: false, username: "deploy-bot", pats: [pat(10, 1)] });
+  const scanned = await serviceUser.scan(options);
+  assert.deepEqual(scanned.items.map(item => item.sourceObjectId), ["10"]);
+  assertComplete(scanned);
+  assert.equal(scanned.gitLabPatCoverage, "own");
+  assert.equal(scanned.summary[0].cleanupExcludedByUserPatFilter, undefined);
+});
+
 test("non-admin missing username stays empty and an old PAT endpoint adds no inferred owner", async () => {
   const missingName = scanner({ admin: false, username: null, pats: [pat(10, 1)] });
   assert.equal((await missingName.scan()).items[0].owner_username, null);

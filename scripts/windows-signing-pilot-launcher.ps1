@@ -7,12 +7,51 @@ param(
     [Parameter(Mandatory,ParameterSetName='Build')][string]$OfflineModuleCache,
     [Parameter(Mandatory,ParameterSetName='Build')][string]$StageParent,
     [Parameter(ParameterSetName='Build')][string]$SourceSigningPolicy,
+    [Parameter(ParameterSetName='Build')][ValidateSet('standard','store-preparation','store-calibration-publication',IgnoreCase=$false)][string]$LauncherMode = 'standard',
     [Parameter(Mandatory,ParameterSetName='Validate')][switch]$ValidatePolicy,
     [Parameter(ParameterSetName='Validate')][string]$InspectLauncherPath
 )
 
 $ErrorActionPreference = 'Stop'
-$sourceCommit = '12f570fdc8fc617c821a422ae0e189f916ba46c2'
+$sourceCommit = '40a91d891bd0453b1dd2a26971f5a2039cb24940'
+$pilotVersion = if ($env:PILOT_VERSION) { $env:PILOT_VERSION } else { '0.20.0' }
+if ($pilotVersion -cnotin @('0.20.0','0.21.0-rc.2','0.21.0')) { throw 'Exact reviewed pilot version required' }
+. (Join-Path $PSScriptRoot 'windows-signing-pilot-package.ps1')
+$selection = Get-PilotPackageSelection $pilotVersion $env:PILOT_QUALIFICATION_PROFILE
+$routeCapabilitiesSha256 = $null
+if ($env:PILOT_SIGNING_ROUTE) {
+    $expectedProfile = 'adcs-iis'
+    $expectedMode = 'store-calibration-publication'
+    switch -CaseSensitive ($env:PILOT_SIGNING_ROUTE) {
+        'calibration' {}
+        'product-adcs-proof-only' {
+            $sourceCommit = 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'
+            $expectedProfile = 'adcs-proof-only'
+            $expectedMode = 'standard'
+        }
+        'product-adcs-iis' {
+            $sourceCommit = 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'
+            $expectedMode = 'standard'
+        }
+        'product-acme-store' {
+            $sourceCommit = 'ef2efc77e0fa97904f7077c3352820f9dbfb986b'
+            $expectedProfile = 'acme-store'
+            $expectedMode = 'standard'
+            $routeCapabilitiesSha256 = 'eb38f7e468647683886bd4e3b4dd1fe60e2b80231545760b6a0bcb24f5a947e0'
+        }
+        'product-store-publication' {
+            $sourceCommit = 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'
+            $expectedMode = 'store-calibration-publication'
+        }
+        default { throw 'Unknown reviewed launcher signing route' }
+    }
+    if ($env:PILOT_SOURCE -cne $sourceCommit -or $pilotVersion -cne '0.21.0-rc.2' -or
+        $selection.Profile -cne $expectedProfile -or $env:PILOT_LAUNCHER_MODE -cne $expectedMode -or
+        ($PSCmdlet.ParameterSetName -eq 'Build' -and $LauncherMode -cne $expectedMode)) {
+        throw 'Source, profile, version or build mode differs from the reviewed launcher route'
+    }
+}
+if ($selection.OptIn -and $env:PILOT_SOURCE -cne $sourceCommit) { throw 'Wrong reviewed opt-in launcher source' }
 $goVersion = 'go1.26.11'
 $goArchiveSha256 = '71ae086f0137e665f855a811cc119152b6a783e0bbc1b906e709f46d80141eb0'
 $modulePath = 'packages/agent/reference/verified-extraction'
@@ -38,6 +77,7 @@ function Read-Policy([string]$Path) {
     try {
         $keys = @('publisherLeafSha256','upstreamRuntimePublisherLeafSha256','installerSha256',
             'sourceCommit','version','architecture','publisherNotAfterUtc','firstPartyLeaves')
+        if ($selection.OptIn) { $keys += Get-PilotLauncherQualificationFields }
         $fields = @($document.RootElement.EnumerateObject())
         if ($fields.Count -ne $keys.Count -or (Compare-Object $keys @($fields.Name) -CaseSensitive)) {
             throw 'Unexpected launcher policy fields'
@@ -47,11 +87,21 @@ function Read-Policy([string]$Path) {
             if ($key -eq 'firstPartyLeaves') { continue }
             $policy[$key] = $document.RootElement.GetProperty($key).GetString()
         }
-        if ($policy.sourceCommit -cne $sourceCommit -or $policy.version -cne '0.20.0' -or $policy.architecture -cne 'amd64' -or
+        if ($policy.sourceCommit -cne $sourceCommit -or $policy.version -cne $pilotVersion -or $policy.architecture -cne 'amd64' -or
             @(@('publisherLeafSha256','upstreamRuntimePublisherLeafSha256','installerSha256') | Where-Object {
                 $policy[$_] -cnotmatch $hashPattern
             }).Count -ne 0) {
             throw 'Policy does not target the exact reviewed amd64 pilot'
+        }
+        if ($selection.OptIn -and ($policy.qualificationProfile -cne $selection.Profile -or
+            $policy.archive -cne $selection.Archive -or
+            @(@('qualificationCapabilitiesSha256','archiveSha256','inventorySha256','cmsSha256') | Where-Object {
+                $policy[$_] -cnotmatch $hashPattern
+            }).Count -ne 0)) {
+            throw 'Policy does not target the exact reviewed Store qualification archive and inventory'
+        }
+        if ($routeCapabilitiesSha256 -and $policy.qualificationCapabilitiesSha256 -cne $routeCapabilitiesSha256) {
+            throw 'ACME Store capabilities differ from the reviewed launcher route'
         }
         $expectedPaths = @(
             'scripts/install-agent.ps1','src/acme/windows-command.ps1','src/windows-material/connector.ps1',
@@ -87,6 +137,10 @@ $trust = [ordered]@{
     qualifiedSourceCommit = $policy.sourceCommit
     qualifiedVersion = $policy.version
     qualifiedArchitecture = $policy.architecture
+}
+if ($selection.OptIn) {
+    $trust.qualifiedArchiveName = $policy.archive
+    $trust.qualifiedManifestSHA256 = $policy.cmsSha256
 }
 
 function Assert-LauncherImage([string]$Path) {
@@ -124,8 +178,14 @@ if ($SourceSigningPolicy) {
     $allowedSigners = (Resolve-Path -LiteralPath $SourceSigningPolicy).Path
     $gitOptions += @('-c',"gpg.ssh.allowedSignersFile=$allowedSigners")
 }
-& git @gitOptions verify-commit $sourceCommit
-if ($LASTEXITCODE -ne 0) { throw 'Exact launcher source signature is not verified locally' }
+$githubKey = Join-Path $PSScriptRoot 'github-commit-signing.asc'
+$expectedFingerprint = '968479A1AFF927E37D1A566BB5690EEEBB952194'
+& gpg --batch --import $githubKey
+if ($LASTEXITCODE -ne 0) { throw 'Could not import the reviewed GitHub commit signing key' }
+$verify = & git @gitOptions verify-commit --raw $sourceCommit 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -or ($verify -match 'VALIDSIG' -and $verify -notmatch ('VALIDSIG ' + $expectedFingerprint + '\b'))) {
+    throw 'Exact launcher source signature is not verified locally'
+}
 $files = @(git --no-replace-objects -C $checkout ls-tree -r $sourceCommit -- $modulePath)
 if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0 -or @($files | Where-Object {
     $_ -cnotmatch '^100644 blob [a-f0-9]{40}\tpackages/agent/reference/verified-extraction/[A-Za-z0-9_./-]+$'
@@ -218,6 +278,18 @@ $null = Invoke-OfflineGo @('mod','download','golang.org/x/sys')
 $null = Invoke-OfflineGo @('mod','verify')
 if ((Get-Sha256 $goSum) -cne $goSumSha256) { throw 'Dependency verification changed the signed Go checksums' }
 $flags = ($trust.GetEnumerator() | ForEach-Object { "-X main.$($_.Key)=$($_.Value)" }) -join ' '
+if ($LauncherMode -cne 'standard') {
+    # From the locally verified archive of the exact signed package source.
+    $leaseSource = Join-Path $module 'cmd/agent-launcher/store_preparation_lease_windows.go'
+    if (!(Test-Path -LiteralPath $leaseSource -PathType Leaf)) {
+        throw 'The exact package source has no Store preparation launcher lease'
+    }
+    if ($LauncherMode -ceq 'store-preparation') {
+        $flags += ' -X main.storePreparationLeaseBuild=true'
+    } else {
+        $flags += ' -X main.storePreparationLeaseBuild=qualification-native-publication'
+    }
+}
 $output = Join-Path $stage $launcherName
 $null = Invoke-OfflineGo @('build','-mod=readonly','-trimpath','-buildvcs=false','-ldflags',$flags,'-o',$output,'./cmd/agent-launcher')
 $build = Invoke-OfflineGo @('version','-m',$output)
@@ -227,8 +299,20 @@ if ($build -cnotmatch "(?m)^.+: $([regex]::Escape($goVersion))\r?$" -or
     throw 'Offline build differs from the expected launcher module and target'
 }
 Assert-LauncherImage $output
+if ($LauncherMode -cne 'standard' -or $selection.OptIn) {
+    # The Go linker ignores unknown -X names. Require its backing string for
+    # the scoped launcher variable in this exact output, without execution.
+    $symbols = Invoke-OfflineGo @('tool','nm',$output)
+    if ($LauncherMode -cne 'standard' -and $symbols -cnotmatch '(?m)^\s*[a-f0-9]+\s+R main\.storePreparationLeaseBuild\.str\r?$') {
+        throw 'The offline launcher did not link the Store preparation build marker'
+    }
+    if ($selection.OptIn -and ($symbols -cnotmatch '(?m)^\s*[a-f0-9]+\s+R main\.qualifiedArchiveName\.str\r?$' -or
+        $symbols -cnotmatch '(?m)^\s*[a-f0-9]+\s+R main\.qualifiedManifestSHA256\.str\r?$')) {
+        throw 'The offline launcher did not link the exact qualification archive and CMS pins'
+    }
+}
 
-[ordered]@{
+$receipt = [ordered]@{
     sourceCommit = $sourceCommit
     launcherModuleTree = (git --no-replace-objects -C $checkout rev-parse "${sourceCommit}:$modulePath")
     version = $policy.version
@@ -239,5 +323,10 @@ Assert-LauncherImage $output
     goVersion = $goVersion
     goArchiveSha256 = $goArchiveSha256
     publisherNotAfterUtc = $policy.publisherNotAfterUtc
-} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'unsigned-launcher-receipt.json') -Encoding utf8NoBOM
+}
+if ($LauncherMode -cne 'standard') { $receipt.launcherMode = $LauncherMode }
+if ($selection.OptIn) {
+    foreach ($field in (Get-PilotLauncherQualificationFields)) { $receipt[$field] = $policy[$field] }
+}
+$receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'unsigned-launcher-receipt.json') -Encoding utf8NoBOM
 $stage

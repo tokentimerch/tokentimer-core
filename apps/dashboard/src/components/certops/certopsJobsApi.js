@@ -301,3 +301,12 @@ export async function cancelJob(workspaceId, jobId) {
   );
   return res.data;
 }
+
+export function canIssueAcmeToWindowsStore(agent) {
+  return (
+    agent.status === 'active' &&
+    agent.platform === 'win32' &&
+    agent.declaredCapabilities?.includes('windows-store-only-acme-v1') &&
+    agent.declaredCapabilities?.includes('evidence-claim-binding-v1')
+  );
+}

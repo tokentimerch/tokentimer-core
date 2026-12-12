@@ -9,7 +9,7 @@ $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($installer, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw 'Installer syntax errors' }
 $names = @('Assert-ProtectedIntentDirectory','Test-FreshPathExists','Assert-FreshInstallDirectoryAccess',
-    'Assert-FreshInstallParents','Assert-BundledFreshMachine','New-BundledFreshInstallRoot','Activate-StagedPackage')
+    'Assert-FreshInstallParents','Assert-BundledFreshMachine','Assert-FreshAgentServiceRegistry','New-BundledFreshInstallRoot','Activate-StagedPackage')
 foreach ($name in $names) {
     $definitions = @($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name}, $true))
     if ($definitions.Count -ne 1) { throw "Missing unique product function: $name" }
@@ -25,6 +25,8 @@ Add-Type -TypeDefinition $declaration[0].Value
 $LegacyInstallRoot = 'C:\ProgramData\TokenTimerAgent'
 $InstallParent = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
 $InstallRoot = Join-Path $InstallParent 'TokenTimerAgent'
+$BundledInstallRoot = $InstallRoot
+$script:StoreObservationStageOnly = $false
 $ServiceName = 'TokenTimerAgent'
 $AppDir = Join-Path $InstallRoot 'app'; $StateDir = Join-Path $InstallRoot 'state'
 $script:AuthorizedLauncherTransaction = 'synthetic-owned-transaction'
@@ -118,6 +120,14 @@ if ($script:nativeCalls -ne 1) { throw 'existing root reached creation' }
 $script:rootCreated = $false; $script:scenario = 'create-race'
 Check 'raced root is not adopted' $false { New-BundledFreshInstallRoot }
 if ($script:rootCreated) { throw 'raced root was adopted' }
+$script:StoreObservationStageOnly = $true
+$script:scenario = 'scm-error'
+Check 'private staging does not query CIM' $true { Assert-BundledFreshMachine }
+$script:scenario = 'registry-generation'
+Check 'private staging refuses a reserved service generation' $false { Assert-BundledFreshMachine }
+$script:scenario = 'existing-root'
+Check 'private staging refuses an occupied real install root' $false { Assert-BundledFreshMachine }
+$script:StoreObservationStageOnly = $false
 $script:scenario = 'populated-root'
 Check 'unexpected root content' $false { New-BundledFreshInstallRoot }
 $script:scenario = ''; $script:rootCreated = $true

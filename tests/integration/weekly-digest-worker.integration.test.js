@@ -1,4 +1,5 @@
 const { TestUtils, expect } = require("./setup");
+const { withFixedClock } = require("../helpers/fixed-clock");
 
 function getWeekStartDateUtc() {
   const now = new Date();
@@ -52,7 +53,21 @@ describe("Weekly digest worker integration", function () {
     }
   });
 
-  it("selects digest candidates and records one digest per week", async () => {
+  it("respects the workspace delivery window and deduplicates Monday runs across UTC midnight", async () => {
+    const weekStart = getWeekStartDateUtc();
+    const closedMonday = new Date(`${weekStart}T22:00:00Z`);
+    closedMonday.setUTCDate(closedMonday.getUTCDate() - 1);
+    const openMonday = new Date(closedMonday.getTime() + 62 * 60_000);
+    const wednesday = new Date(`${weekStart}T00:02:00Z`);
+    wednesday.setUTCDate(wednesday.getUTCDate() + 2);
+    const runDigest = (time) =>
+      TestUtils.runNode(
+        "node",
+        ["src/weekly-digest-runner.js"],
+        "apps/worker",
+        withFixedClock({ ...process.env, NODE_ENV: "test", TZ: "Australia/Sydney" }, time),
+      );
+
     await TestUtils.execQuery(
       `INSERT INTO workspace_settings (
          workspace_id,
@@ -63,7 +78,7 @@ describe("Weekly digest worker integration", function () {
          delivery_window_end,
          delivery_window_tz
        )
-       VALUES ($1, $2::jsonb, $3, $4::jsonb, '00:00', '23:59', 'UTC')
+       VALUES ($1, $2::jsonb, $3, $4::jsonb, '08:00', '10:00', 'Asia/Tokyo')
        ON CONFLICT (workspace_id) DO UPDATE SET
          contact_groups = EXCLUDED.contact_groups,
          default_contact_group_id = EXCLUDED.default_contact_group_id,
@@ -105,17 +120,22 @@ describe("Weekly digest worker integration", function () {
       [workspaceId, contactGroupId],
     );
 
-    await TestUtils.runNode(
-      "node",
-      ["src/weekly-digest-runner.js"],
-      "apps/worker",
-      {
-        ...process.env,
-        NODE_ENV: "test",
-      },
+    await runDigest(wednesday.toISOString());
+    const midweek = await TestUtils.execQuery(
+      "SELECT 1 FROM weekly_digest_recipient_log WHERE workspace_id = $1",
+      [workspaceId],
     );
+    expect(midweek.rows).to.have.length(0);
 
-    const weekStart = getWeekStartDateUtc();
+    // 07:00 in Tokyo is outside the workspace window even though it has opened in Sydney.
+    await runDigest(closedMonday.toISOString());
+    const outsideWindow = await TestUtils.execQuery(
+      "SELECT 1 FROM weekly_digest_recipient_log WHERE workspace_id = $1",
+      [workspaceId],
+    );
+    expect(outsideWindow.rows).to.have.length(0);
+
+    await runDigest(openMonday.toISOString());
     const firstRun = await TestUtils.execQuery(
       `SELECT tokens_count
        FROM weekly_digest_log
@@ -139,15 +159,7 @@ describe("Weekly digest worker integration", function () {
     expect(firstClaim.rows[0].recipient_key).to.not.equal(testUser.email);
 
     // Skip is the recipient claim row, not weekly_digest_log.
-    await TestUtils.runNode(
-      "node",
-      ["src/weekly-digest-runner.js"],
-      "apps/worker",
-      {
-        ...process.env,
-        NODE_ENV: "test",
-      },
-    );
+    await runDigest(`${weekStart}T00:02:00Z`);
 
     const secondRun = await TestUtils.execQuery(
       `SELECT COUNT(*)::int AS c

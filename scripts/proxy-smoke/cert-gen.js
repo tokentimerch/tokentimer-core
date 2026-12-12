@@ -175,7 +175,7 @@ function buildExtensions({ dnsNames, ipAddresses }) {
  * Generate a minimal self-signed RSA/SHA-256 X.509v3 certificate for local
  * test fixtures only. Not for any production or shipped code path.
  *
- * @param {{ commonName?: string, dnsNames?: string[], ipAddresses?: string[], days?: number }} [options]
+ * @param {{ commonName?: string, dnsNames?: string[], ipAddresses?: string[], days?: number, expiresUnixMs?: number }} [options]
  * @returns {{ certPem: string, keyPem: string }}
  */
 function generateSelfSignedCert({
@@ -183,6 +183,7 @@ function generateSelfSignedCert({
   dnsNames = ["localhost"],
   ipAddresses = ["127.0.0.1"],
   days = 2,
+  expiresUnixMs,
 } = {}) {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", {
     modulusLength: 2048,
@@ -192,7 +193,10 @@ function generateSelfSignedCert({
 
   const now = new Date();
   const notBefore = new Date(now.getTime() - 5 * 60 * 1000);
-  const notAfter = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+  if (expiresUnixMs !== undefined && (!Number.isSafeInteger(expiresUnixMs) || expiresUnixMs <= now.getTime())) {
+    throw new RangeError("The fixture certificate requires a future expiry");
+  }
+  const notAfter = new Date(expiresUnixMs ?? now.getTime() + days * 24 * 60 * 60 * 1000);
 
   const serial = crypto.randomBytes(8);
   serial[0] &= 0x7f;

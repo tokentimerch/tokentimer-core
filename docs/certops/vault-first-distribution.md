@@ -38,9 +38,14 @@ In **Connect and validate consumers**, select **First consumer** (use **Refresh 
 
 For a fresh consumer, use **Create a consumer bootstrap token** under **Register a new consumer**. Each host needs a separate single-use token; paste it at the installer's hidden prompt. Existing registered agents keep their identity and need no new token.
 
-Choose the **Published certificate version** and **Maximum parallel deployments**. In solo mode, choose **Review rollout in Distribution**, check the selected version and destinations, then choose **Confirm**. In independent mode, choose **Deploy the selected version**. A different operator approves any held request in **Jobs**.
+Choose the **Published certificate version** and **Maximum parallel deployments**. With solo confirmation enabled and workspace **Job approval** off, choose **Review rollout in Distribution**, check the version and destinations, then confirm. A different operator approves requests that require independent approval in **Jobs**.
 
-Follow the rollout and each consumer’s evidence. For files, look for **Certificate files installed on all selected consumers**. For a service reload, look for **All selected consumers verified**. Later publications remain manual by default. Set up automatic distribution in **Certificate Management → Distribution** using the [lifecycle workflow](distribution-lifecycle.md).
+Follow each consumer's evidence. For file delivery, look for **Certificate
+files installed on all selected consumers**. For service reloads, look for
+**All selected consumers verified**. Review the [job approval exceptions](../CONFIGURATION.md#certops-job-approval) before requesting a retained version
+or deployment to a protected destination. Later publications remain manual
+by default. See the [distribution lifecycle guide](distribution-lifecycle.md)
+for settings and automatic rollout.
 
 To continue a pre-upgrade rollout, request a new rollout and obtain fresh approval if required. Changes to manager membership, workspace ownership, pause state or Job approval policy also require a new request; restoring the previous setting does not revive the old authorization. Existing deployment evidence is retained.
 

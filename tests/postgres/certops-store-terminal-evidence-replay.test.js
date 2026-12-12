@@ -4,6 +4,7 @@ const root = path.resolve(__dirname, "../..");
 const { Pool } = require("pg");
 const dispatch = require("../../apps/api/services/certops/agentDispatch");
 const observations = require("../../apps/api/services/certops/agentObservations");
+const { recordStoreOutboxReceipt, resultPayload } = require("../../apps/api/services/certops/storeOutboxReceipts");
 const containerName = "tt-store-replay-" + crypto.randomUUID();
 let container, pool;
 function docker(args) { const result = cp.spawnSync("docker", args, { encoding: "utf8", timeout: 120000 }); assert.equal(result.status, 0, result.stderr || String(result.error)); return result.stdout.trim(); }
@@ -40,4 +41,95 @@ test("production evidence ingestion then terminal replay does not write twice", 
   assert.equal((await observations.persistAgentJobEvidenceBatch(args)).duplicate, true);
   for (const changed of [{ ...evidence, summary: "different" }, { ...evidence, observedAt: "2026-11-27T15:00:01Z" }, { ...evidence, evidenceId: "missing" }, { ...evidence, metadata: [{ name: "step", value: "adcs.expected-identity" }] }, { ...evidence, metadata: [...evidence.metadata, { name: "__proto__", value: "added" }] }]) await assert.rejects(observations.persistAgentJobEvidenceBatch({ ...args, evidenceItems: [changed] }));
   assert.equal(Number((await pool.query("SELECT count(*) AS n FROM certificate_evidence WHERE job_id=$1", [jobId])).rows[0].n), 1);
+}, { timeout: 30000 });
+
+test("native Store receipt correlation persists only committed fixture decisions", async () => {
+  const storeJobId = crypto.randomUUID();
+  const storeClaimId = crypto.randomUUID();
+  const firstPass = "a".repeat(32);
+  const retryPass = "b".repeat(32);
+  const storeEvidence = {
+    ...evidence, evidenceId: "store-verify:evidence",
+    metadata: [{ name: "step", value: "store-verify" }],
+  };
+  const result = {
+    jobId: storeJobId, claimId: storeClaimId, nonce: crypto.randomBytes(24).toString("hex"),
+    status: "succeeded", keyRotated: false,
+  };
+  const target = { type: "windows-cert-store", reference: "app.example.test", store: "My" };
+  const { id: issuerId } = (await pool.query(
+    "INSERT INTO certificate_issuers(workspace_id,kind,name,current_version) VALUES($1,'adcs','Fixture CA',1) RETURNING id",
+    [workspaceId],
+  )).rows[0];
+  const snapshot = Buffer.from("{}");
+  const { id: enrollmentId } = (await pool.query(
+    `INSERT INTO certificate_enrollments(workspace_id,certificate_id,issuer_id,issuer_version,
+       agent_id,state,snapshot_bytes,snapshot_sha256,deploy_target,attempt)
+     VALUES($1,$2,$3,1,$4,'installing',$5,$6,$7::jsonb,1) RETURNING id`,
+    [workspaceId, certificateId, issuerId, agentId, snapshot, crypto.createHash("sha256").update(snapshot).digest("hex"), JSON.stringify(target)],
+  )).rows[0];
+  await pool.query(
+    `INSERT INTO certificate_jobs(id,workspace_id,subject_type,subject_id,operation,status,mode,
+       assigned_agent_id,claimed_by_agent_id,claim_id,attempt_count,lease_expires_at,payload,enrollment_id)
+     VALUES($1,$2,'managed_certificate',$3,'issue','running','real',$4,$4,$5,2,
+       now()+interval '5 minutes',$6::jsonb,$7)`,
+    [storeJobId, workspaceId, certificateId, agentId, storeClaimId, JSON.stringify({ target }), enrollmentId],
+  );
+  const storeArgs = { ...args, jobId: storeJobId, claimId: storeClaimId, evidenceItems: [storeEvidence] };
+  assert.equal((await observations.persistAgentJobEvidenceBatch({ ...storeArgs, outboxPassId: firstPass })).evidenceCount, 1);
+  assert.equal((await observations.persistAgentJobEvidenceBatch({ ...storeArgs, outboxPassId: "c".repeat(32) })).evidenceCount, 1);
+
+  const auditRows = async () => (await pool.query(
+    `SELECT id, metadata FROM audit_events WHERE workspace_id=$1
+      AND action='CERTOPS_ADCS_STORE_OUTBOX_RECEIPT' AND metadata->>'jobId'=$2 ORDER BY id`,
+    [workspaceId, storeJobId],
+  )).rows;
+  const resultReceipt = {
+    agent, jobId: storeJobId, claimId: storeClaimId, attemptCount: 2,
+    passId: firstPass, kind: "result", payload: resultPayload(result), duplicate: false,
+  };
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await recordStoreOutboxReceipt({ ...resultReceipt, client });
+    assert.equal((await auditRows()).length, 1);
+    await client.query("ROLLBACK");
+    assert.equal((await auditRows()).length, 1);
+    await client.query("BEGIN");
+    // Model an already committed successful terminal result with fixture data.
+    await client.query("UPDATE certificate_jobs SET status='succeeded',completed_at=now(),lease_expires_at=NULL WHERE id=$1", [storeJobId]);
+    await client.query(
+      "INSERT INTO certops_consumed_nonces(nonce,job_id,workspace_id,issued_to_agent_id,expires_at,consumed_at) VALUES($1,$2,$3,$4,now()+interval '1 minute',now())",
+      [result.nonce, storeJobId, workspaceId, agentId],
+    );
+    await recordStoreOutboxReceipt({ ...resultReceipt, client });
+    await client.query("COMMIT");
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+  }
+
+  assert.equal((await observations.persistAgentJobEvidenceBatch({ ...storeArgs, outboxPassId: retryPass })).duplicate, true);
+  const duplicateResult = (body, outboxPassId) => dispatch.ingestResult({
+    dbPool: pool, agent, body, outboxPassId,
+    deps: { assertCurrentAgentCredential: async () => {} },
+  });
+  assert.equal((await duplicateResult(result, retryPass)).duplicate, true);
+  assert.equal((await duplicateResult({ ...result, keyRotated: true }, "d".repeat(32))).duplicate, true);
+  const firstRows = await auditRows();
+  assert.deepEqual(firstRows.map(({ metadata }) => [metadata.kind, metadata.duplicate]), [
+    ["evidence", false], ["result", false], ["evidence", true], ["result", true],
+  ]);
+  assert.ok(firstRows.every(({ metadata }) => metadata.attemptSha256 === firstRows[0].metadata.attemptSha256));
+  for (const [original, retry] of [[firstRows[0], firstRows[2]], [firstRows[1], firstRows[3]]]) {
+    assert.equal(retry.metadata.originalAuditId, String(original.id));
+    assert.equal(retry.metadata.payloadSha256, original.metadata.payloadSha256);
+    assert.equal(retry.metadata.passId, retryPass);
+  }
+  for (let index = 0; index < 10; index++) {
+    const pass = index.toString(16).padStart(32, "0");
+    assert.equal((await duplicateResult(result, pass)).duplicate, true);
+  }
+  assert.equal((await auditRows()).filter(({ metadata }) => metadata.kind === "result").length, 9);
+  assert.equal(Number((await pool.query("SELECT count(*) AS n FROM certificate_evidence WHERE job_id=$1", [storeJobId])).rows[0].n), 1);
 }, { timeout: 30000 });

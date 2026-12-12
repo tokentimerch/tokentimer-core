@@ -3,29 +3,42 @@
 const assert = require("node:assert/strict");
 const { createHash, createPrivateKey, sign } = require("node:crypto");
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
+const { HISTORICAL_COLLECTOR_SOURCE, requireCalibrationMediaPin } = require("./store-noiis-controller-source.cjs");
+const { storeLeaseCreatedAt } = require("./store-lease.cjs");
 const artifactZip = require("../../scripts/certops-artifact-zip.cjs");
 
-const SOURCE = "12f570fdc8fc617c821a422ae0e189f916ba46c2";
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const ID = /^[1-9][0-9]{0,15}$/;
-const LEASE_MS = 4 * 60 * 60 * 1000;
 const SCHEMA = "certops-adcs-store-collector-submission-v1";
+const CALIBRATION_SCHEMA = "certops-adcs-store-calibration-collector-submission-v1";
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+
+function checkPreparationSource(schema, source, mediaReceiptSha256) {
+  if (schema === CALIBRATION_SCHEMA) {
+    assert.match(source, SHA);
+    requireCalibrationMediaPin(source, mediaReceiptSha256);
+  } else {
+    assert.equal(schema, SCHEMA);
+    assert.equal(source, HISTORICAL_COLLECTOR_SOURCE);
+  }
+}
 
 // Review of the submission is read-only. The protected key authenticates the
 // independent Windows Authenticode readback and reviewed procedure. Live role
 // identity, continuous capture and process exit must be proven in the lab.
-function preparationBinding(prepared) {
+function preparationBinding(prepared, schema) {
   assert.equal(prepared.scope, "store-preparation-inputs-only");
-  assert.equal(prepared.mediaSource, SOURCE);
-  assert.equal(prepared.controller.sourceCommit, SOURCE);
+  checkPreparationSource(schema, prepared.mediaSource, prepared.custodyDigest);
+  assert.equal(prepared.controller.sourceCommit, prepared.mediaSource);
+  if (prepared.leaseCreatedAt !== undefined) assert.equal(schema, CALIBRATION_SCHEMA);
   return {
-    sourceCommit: SOURCE,
+    sourceCommit: prepared.mediaSource,
     workflowCommit: prepared.prepareWorkflowSha,
     runId: prepared.prepareRunId,
     attempt: prepared.prepareAttempt,
     expiresAt: prepared.expiresAt,
+    ...(prepared.leaseCreatedAt !== undefined && { leaseCreatedAt: prepared.leaseCreatedAt }),
     memberVmIdSha256: hash(prepared.memberVmId),
     registrationSha256: prepared.registrationDigest,
     preparationSha256: prepared.preparationDigest,
@@ -37,13 +50,14 @@ function preparationBinding(prepared) {
 
 function checkPublicSubmission(review) {
   assert.deepEqual(Object.keys(review).sort(), ["collector", "observedAt", "preparation", "schema"]);
-  assert.equal(review.schema, SCHEMA);
   const { preparation, collector } = review;
   assert.deepEqual(Object.keys(preparation).sort(), [
     "apiContainerId", "apiImageId", "attempt", "expiresAt", "mediaReceiptSha256", "memberVmIdSha256",
     "preparationSha256", "registrationSha256", "runId", "sourceCommit", "workflowCommit",
-  ]);
-  assert.equal(preparation.sourceCommit, SOURCE);
+    ...(preparation.leaseCreatedAt !== undefined ? ["leaseCreatedAt"] : []),
+  ].sort());
+  checkPreparationSource(review.schema, preparation.sourceCommit, preparation.mediaReceiptSha256);
+  if (preparation.leaseCreatedAt !== undefined) assert.equal(review.schema, CALIBRATION_SCHEMA);
   assert.match(preparation.workflowCommit, SHA);
   assert.match(preparation.runId, ID);
   assert.match(preparation.attempt, ID);
@@ -61,7 +75,8 @@ function checkPublicSubmission(review) {
   ]);
   assert.equal(collector.principalSid, "S-1-5-18");
   for (const value of [collector.sourceCommit, collector.signingWorkflowCommit]) assert.match(value, SHA);
-  assert.notEqual(collector.sourceCommit, SOURCE, "Collector source must be reviewed separately");
+  assert.ok(collector.sourceCommit !== HISTORICAL_COLLECTOR_SOURCE && collector.sourceCommit !== preparation.sourceCommit,
+    "Collector source must be reviewed separately");
   assert.equal(collector.sourceCommit, collector.signingWorkflowCommit, "The signing workflow must build that exact reviewed source");
   for (const value of [collector.runId, collector.runAttempt, collector.artifactId]) assert.match(value, ID);
   for (const field of ["artifactZipSha256", "binarySha256", "publisherLeafSha256",
@@ -69,17 +84,26 @@ function checkPublicSubmission(review) {
   return { ...collector, observed };
 }
 
-function checkSubmission(review, prepared, now) {
+function checkSubmission(review, prepared, now, schema) {
+  assert.equal(review.schema, schema, "Collector submission belongs to a different review scope");
   const collector = checkPublicSubmission(review);
-  assert.deepEqual(review.preparation, preparationBinding(prepared));
+  assert.deepEqual(review.preparation, preparationBinding(prepared, schema));
   const expires = Date.parse(prepared.expiresAt);
-  assert.ok(expires - LEASE_MS <= collector.observed && collector.observed <= now && now < expires,
+  assert.ok(storeLeaseCreatedAt(prepared) <= collector.observed && collector.observed <= now && now < expires,
     "Collector readback must belong to the active protected lease");
   return collector;
 }
 
 function verifyCollectorSubmission({ prepared, now = Date.now(), ...signedReview }) {
-  return checkSubmission(readSignedReview(signedReview), prepared, now);
+  return checkSubmission(readSignedReview(signedReview), prepared, now, SCHEMA);
+}
+
+function submissionSchema(source) {
+  return source === HISTORICAL_COLLECTOR_SOURCE ? SCHEMA : CALIBRATION_SCHEMA;
+}
+
+function verifyCalibrationCollectorSubmission({ prepared, now = Date.now(), ...signedReview }) {
+  return checkSubmission(readSignedReview(signedReview), prepared, now, submissionSchema(prepared.mediaSource));
 }
 
 function verifyCollectorArtifact(artifact, run, collector, repoId, now = Date.now()) {
@@ -137,10 +161,11 @@ function prepareCollectorSubmission({ prepared, build, archive, procedure, now =
   assert.ok(procedure.length > 0, "Reviewed LocalSystem procedure is required");
   const files = artifactZip.read(archive);
   assert.deepEqual([...files.keys()].sort(), ["authenticode.json", "store-collector.exe"]);
+  const schema = submissionSchema(prepared.mediaSource);
   const review = {
-    schema: SCHEMA,
+    schema,
     observedAt: new Date(now).toISOString(),
-    preparation: preparationBinding(prepared),
+    preparation: preparationBinding(prepared, schema),
     collector: {
       ...build,
       principalSid: "S-1-5-18",
@@ -149,7 +174,7 @@ function prepareCollectorSubmission({ prepared, build, archive, procedure, now =
       authenticodeReadbackSha256: hash(files.get("authenticode.json")),
     },
   };
-  verifyCollectorArchive(files, checkSubmission(review, prepared, now));
+  verifyCollectorArchive(files, checkSubmission(review, prepared, now, schema));
   return Buffer.from(JSON.stringify(review) + "\n", "utf8");
 }
 
@@ -175,12 +200,12 @@ function signApprovedCollectorReview({ receipt, expectedReceiptSha256, privateKe
   const review = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(receipt));
   const { observed } = checkPublicSubmission(review);
   const expires = Date.parse(review.preparation.expiresAt);
-  assert.ok(expires - LEASE_MS <= observed && observed <= now && now < expires,
+  assert.ok(storeLeaseCreatedAt(review.preparation) <= observed && observed <= now && now < expires,
     "Collector submission requires the original live lease");
   const key = createPrivateKey({ key: privateKeyDer, format: "der", type: "pkcs8" });
   assert.equal(key.asymmetricKeyType, "ed25519");
   return packageCollectorReview({ receipt, signature: sign(null, receipt, key), publicKey, expectedKeySha256 });
 }
 
-module.exports = { verifyCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive,
+module.exports = { verifyCollectorSubmission, verifyCalibrationCollectorSubmission, verifyCollectorArtifact, verifyCollectorArchive,
   prepareCollectorSubmission, collectorReviewKeySha256, packageCollectorReview, signApprovedCollectorReview };

@@ -31,7 +31,9 @@ function JobApprovalPolicyRow({ controller }) {
     try {
       await setRequireApprovalAlways(next);
       showSuccess(
-        next ? 'Workspace Job approval is on' : 'Workspace Job approval is off'
+        next
+          ? 'Workspace job approval is now on'
+          : 'Workspace job approval is now off'
       );
     } catch (failure) {
       showError(
@@ -43,17 +45,20 @@ function JobApprovalPolicyRow({ controller }) {
   return (
     <SettingsActionRow
       label='Job approval'
-      description={
-        soloConfirmation
-          ? 'This installation lets an authorized operator confirm eligible jobs.'
-          : 'Require a different approver before new jobs can run.'
-      }
+      description='When on, new certificate jobs, including scheduled renewals, wait for a different approver.'
       note={
-        soloConfirmation
-          ? 'Workspace Job approval still governs assistant and machine-token requests. Turn it off before enabling automatic distribution.'
-          : isAdmin
-            ? 'Applies to all job sources. Scheduled renewals also wait for approval when enabled.'
-            : 'Only workspace admins can enable or disable job approval.'
+        <>
+          {soloConfirmation && (
+            <>An authorized operator can confirm eligible jobs when Job approval is off. </>
+          )}
+          Exact-version cleanup, reconciliation, retained-version rollouts,
+          disruptive or approval-required deployments, and enabling automatic
+          distribution still need approval when off. Diagnostic smoke checks run
+          without approval.
+          {!isAdmin && (
+            <> Only workspace admins can enable or disable job approval.</>
+          )}
+        </>
       }
       status={
         <>

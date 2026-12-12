@@ -10,30 +10,62 @@ function Assert-CertOpsArmUri {
   }
 }
 function Invoke-CertOpsArmRequest {
-  param([uri]$Uri,[string]$Method,[string]$Body,[string]$SubscriptionId,[scriptblock]$RefreshAuthentication)
+  param([uri]$Uri,[string]$Method,[string]$Body,[string]$SubscriptionId,[scriptblock]$RefreshAuthentication,
+    [DateTimeOffset]$SubmissionDeadline=[DateTimeOffset]::MaxValue,
+    [DateTimeOffset]$RequestDeadline=[DateTimeOffset]::MaxValue,
+    [ValidateRange(1,13)][int]$MaxSubmissionAttempts=13)
   Assert-CertOpsArmUri $Uri $SubscriptionId
   $token=$null
+  $runCommandSubmission=($Method -eq 'POST' -and $Uri.AbsolutePath -match '/providers/Microsoft\.Compute/virtualMachines/[^/]+/runCommand$')
+  $submissionUncertain=$false
   try {
     $request=@{Uri=$Uri;Method=$Method;Headers=@{};TimeoutSec=60;MaximumRedirection=0;ErrorAction='Stop';UseBasicParsing=$true}
     if($Body){$request.Body=$Body;$request.ContentType='application/json'}
     # GET polls may be retried. A Run Command POST is retried only when Azure
     # explicitly rejects it with HTTP 409 before accepting the action; uncertain
     # responses and all other submissions are never replayed.
-    $runCommandSubmission=($Method -eq 'POST' -and $Uri.AbsolutePath -match '/providers/Microsoft\.Compute/virtualMachines/[^/]+/runCommand$')
-    $maxAttempts=if($Method -eq 'GET'){8}elseif($runCommandSubmission){13}else{1}
+    $maxAttempts=if($Method -eq 'GET'){8}elseif($runCommandSubmission){$MaxSubmissionAttempts}else{1}
     for($attempt=1;$attempt -le $maxAttempts;$attempt++){
+      if($runCommandSubmission -and [DateTimeOffset]::UtcNow -ge $SubmissionDeadline){throw 'Lab ARM submission deadline expired'}
+      if($Method -eq 'GET' -and [DateTimeOffset]::UtcNow -ge $RequestDeadline){throw 'Lab ARM polling deadline expired'}
       # A network retry can outlive the token acquired for the first attempt.
       # Refresh at every read boundary, including a rejected authentication.
       & $RefreshAuthentication | ForEach-Object { Write-Host $_ }
+      if($runCommandSubmission -and [DateTimeOffset]::UtcNow -ge $SubmissionDeadline){throw 'Lab ARM submission deadline expired'}
+      if($Method -eq 'GET' -and [DateTimeOffset]::UtcNow -ge $RequestDeadline){throw 'Lab ARM polling deadline expired'}
       $token=az account get-access-token --subscription $SubscriptionId --query accessToken --output tsv --only-show-errors
       if($LASTEXITCODE -ne 0 -or -not $token){throw 'Could not obtain fresh lab ARM access token'}
+      if($runCommandSubmission){
+        $remaining=($SubmissionDeadline-[DateTimeOffset]::UtcNow).TotalSeconds
+        if($remaining -lt 1){throw 'Lab ARM submission deadline expired'}
+        $request.TimeoutSec=[int][Math]::Min([double]60,[Math]::Floor($remaining))
+      }
+      if($Method -eq 'GET'){
+        $remaining=($RequestDeadline-[DateTimeOffset]::UtcNow).TotalSeconds
+        if($remaining -lt 1){throw 'Lab ARM polling deadline expired'}
+        $request.TimeoutSec=[int][Math]::Min([double]60,[Math]::Floor($remaining))
+      }
       $request.Headers.Authorization="Bearer $token"
-      try { return (Invoke-WebRequest @request) } catch {
+      try {
+        if($runCommandSubmission){$submissionUncertain=$true}
+        $response=Invoke-WebRequest @request
+        if($Method -eq 'GET' -and [DateTimeOffset]::UtcNow -ge $RequestDeadline){throw 'Lab ARM polling deadline expired'}
+        return $response
+      } catch {
         $httpStatus=if($_.Exception.Response){[int]$_.Exception.Response.StatusCode}else{0}
+        if($runCommandSubmission -and $httpStatus -eq 409){$submissionUncertain=$false}
+        if($Method -eq 'GET' -and [DateTimeOffset]::UtcNow -ge $RequestDeadline){throw 'Lab ARM polling deadline expired'}
         $transient=if($Method -eq 'GET'){($httpStatus -eq 0 -or $httpStatus -eq 401 -or $httpStatus -eq 408 -or $httpStatus -eq 429 -or $httpStatus -ge 500)}else{($runCommandSubmission -and $httpStatus -eq 409)}
         if($attempt -lt $maxAttempts -and $transient){
           if($Method -eq 'GET'){Write-Host ("CERTOPS_ARM_POLL_RETRY={0}:{1}" -f $attempt,$httpStatus)}else{Write-Host ("CERTOPS_ARM_BUSY_RETRY={0}" -f $attempt)}
-          Start-Sleep -Seconds ([Math]::Min(30,5*$attempt))
+          $delay=[Math]::Min(30,5*$attempt)
+          if($runCommandSubmission -and ($SubmissionDeadline-[DateTimeOffset]::UtcNow).TotalSeconds -le $delay){
+            throw 'Lab ARM busy until submission deadline; cleanup could not be verified'
+          }
+          if($Method -eq 'GET' -and ($RequestDeadline-[DateTimeOffset]::UtcNow).TotalSeconds -le $delay){
+            throw 'Lab ARM polling deadline expired'
+          }
+          Start-Sleep -Seconds $delay
           continue
         }
         if($httpStatus -ge 100 -and $httpStatus -le 599){Write-Host ("CERTOPS_ARM_HTTP_FAILURE={0}:{1}" -f $Method,$httpStatus)}
@@ -47,6 +79,9 @@ function Invoke-CertOpsArmRequest {
         throw $requestFailure
       }
     }
+  } catch {
+    if($runCommandSubmission -and -not $submissionUncertain){$_.Exception.Data['CertOpsArmNotSubmitted']=$true}
+    throw
   } finally { $token=$null }
 }
 function ConvertFrom-CertOpsArmJson([string]$Content) {
@@ -60,17 +95,25 @@ function Invoke-CertOpsArmOperation {
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F-]{36}$')][string]$SubscriptionId,
     [ValidateSet('POST','PUT')][string]$Method='POST',[string]$Body,
     [scriptblock]$RefreshAuthentication={},
+    [DateTimeOffset]$SubmissionDeadline=[DateTimeOffset]::MaxValue,
+    [DateTimeOffset]$ObservationDeadline=[DateTimeOffset]::MaxValue,
+    [ValidateRange(1,13)][int]$MaxSubmissionAttempts=13,
     [ValidateRange(60,7200)][int]$TimeoutSeconds=3600,
     [ValidateRange(1,30)][int]$PollSeconds=10
   )
   $started=[DateTimeOffset]::UtcNow
   $deadline=$started.AddSeconds($TimeoutSeconds)
+  if($ObservationDeadline -lt $deadline){$deadline=$ObservationDeadline}
+  if($deadline -lt $SubmissionDeadline){$SubmissionDeadline=$deadline}
   $lastProgress=0
-  $response=Invoke-CertOpsArmRequest $Uri $Method $Body $SubscriptionId $RefreshAuthentication
+  $response=Invoke-CertOpsArmRequest $Uri $Method $Body $SubscriptionId $RefreshAuthentication -SubmissionDeadline $SubmissionDeadline -MaxSubmissionAttempts $MaxSubmissionAttempts
+  if([DateTimeOffset]::UtcNow -ge $deadline){throw 'Lab ARM operation timed out; action was not resubmitted'}
   if($response.StatusCode -notin 200,201,202,204){throw 'Unexpected lab ARM submission status'}
   if($response.StatusCode -in 200,204){
     if(-not $response.Content){return $null}
-    return (ConvertFrom-CertOpsArmJson $response.Content)
+    $result=ConvertFrom-CertOpsArmJson $response.Content
+    if([DateTimeOffset]::UtcNow -ge $deadline){throw 'Lab ARM operation timed out; action was not resubmitted'}
+    return $result
   }
   $location=[string](@($response.Headers['Location'])[0])
   $poll=[string](@($response.Headers['Azure-AsyncOperation'])[0])
@@ -82,12 +125,14 @@ function Invoke-CertOpsArmOperation {
     $delay=$PollSeconds
     $retry=0
     if([int]::TryParse([string](@($response.Headers['Retry-After'])[0]),[ref]$retry) -and $retry -gt 0){$delay=[Math]::Min(30,$retry)}
+    if(($deadline-[DateTimeOffset]::UtcNow).TotalSeconds -le $delay){break}
     Start-Sleep -Seconds $delay
     # A new CLI/token exchange is used on every GET. A long-running CLI poller
     # would retain the original five-minute GitHub federation assertion.
-    $response=Invoke-CertOpsArmRequest ([uri]$poll) 'GET' '' $SubscriptionId $RefreshAuthentication
+    $response=Invoke-CertOpsArmRequest ([uri]$poll) 'GET' '' $SubscriptionId $RefreshAuthentication -RequestDeadline $deadline
     if($response.StatusCode -notin 200,202,204){throw 'Unexpected lab ARM polling status'}
     $result=ConvertFrom-CertOpsArmJson $response.Content
+    if([DateTimeOffset]::UtcNow -ge $deadline){throw 'Lab ARM operation timed out; action was not resubmitted'}
     $elapsed=[int]([DateTimeOffset]::UtcNow-$started).TotalSeconds
     if($elapsed-$lastProgress -ge 60){Write-Host ('CERTOPS_ARM_PENDING_SECONDS='+$elapsed);$lastProgress=$elapsed}
     $status=if($result){[string]$result.status}else{''}
@@ -199,7 +244,10 @@ function Invoke-CertOpsVmRunCommand {
     [Parameter(Mandatory)][ValidatePattern('^tt-certops-[0-9]+-[0-9]+$')][string]$ResourceGroup,
     [Parameter(Mandatory)][ValidateSet('domain-ca','windows-agent','control-plane','offline-root','destination-ca')][string]$Machine,
     [Parameter(Mandatory)][string]$Script,[string[]]$Parameters=@(),
-    [scriptblock]$RefreshAuthentication={},[int]$TimeoutSeconds=3600,[int]$PollSeconds=10
+    [scriptblock]$RefreshAuthentication={},[int]$TimeoutSeconds=3600,[int]$PollSeconds=10,
+    [DateTimeOffset]$SubmissionDeadline=[DateTimeOffset]::MaxValue,
+    [DateTimeOffset]$ObservationDeadline=[DateTimeOffset]::MaxValue,
+    [ValidateRange(1,13)][int]$MaxSubmissionAttempts=13
   )
   $commandId=if($Machine -eq 'control-plane'){'RunShellScript'}else{'RunPowerShellScript'}
   $items=@(foreach($parameter in $Parameters){
@@ -213,7 +261,11 @@ function Invoke-CertOpsVmRunCommand {
   }
   $body=@{commandId=$commandId;script=@($Script);parameters=$items}|ConvertTo-Json -Depth 12 -Compress
   $uri="https://management.azure.com/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroup/providers/Microsoft.Compute/virtualMachines/$Machine/runCommand?api-version=2024-07-01"
-  $result=Invoke-CertOpsArmOperation -Uri $uri -SubscriptionId $SubscriptionId -Body $body -RefreshAuthentication $RefreshAuthentication -TimeoutSeconds $TimeoutSeconds -PollSeconds $PollSeconds
+  $operationArgs=@{Uri=$uri;SubscriptionId=$SubscriptionId;Body=$body;RefreshAuthentication=$RefreshAuthentication;TimeoutSeconds=$TimeoutSeconds;PollSeconds=$PollSeconds}
+  if($PSBoundParameters.ContainsKey('SubmissionDeadline')){$operationArgs.SubmissionDeadline=$SubmissionDeadline}
+  if($PSBoundParameters.ContainsKey('ObservationDeadline')){$operationArgs.ObservationDeadline=$ObservationDeadline}
+  if($PSBoundParameters.ContainsKey('MaxSubmissionAttempts')){$operationArgs.MaxSubmissionAttempts=$MaxSubmissionAttempts}
+  $result=Invoke-CertOpsArmOperation @operationArgs
   if(-not $result -or -not $result.PSObject.Properties['value']){throw 'Guest operation completed without a result receipt'}
   return $result
 }

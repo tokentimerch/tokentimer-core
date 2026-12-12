@@ -1,7 +1,7 @@
 # Configuration Reference
 
 Environment variables for TokenTimer Core and the CertOps
-[workspace Job approval setting](#job-approval).
+[workspace Job approval setting](#certops-job-approval).
 
 Start with [Configuration basics](CONFIGURATION_BASICS.md) for precedence, SMTP, restarts, and recovery keys. This page remains the exhaustive variable reference.
 
@@ -276,7 +276,7 @@ Vault scans.
 
 ### Minimum policy
 
-The AppRole token needs at least:
+Grant the scan token the permissions for the engines you scan.
 
 ```hcl
 path "sys/mounts" {
@@ -294,16 +294,16 @@ path "secret/data/*" {
 path "pki/certs" {
   capabilities = ["list"]
 }
-
-path "pki/cert/*" {
-  capabilities = ["read"]
-}
 ```
 
-Adjust mount paths to match the engines you scan. KV v2 uses `metadata/`
-and `data/` prefixes. TokenTimer **lists** KV metadata and **GETs** KV v2
-secret data (and PKI public certificate PEM) in memory to discover expiry
-and type; it does **not persist** secret values or private keys.
+Adjust the mount names to match your deployment. The scanner reads
+`sys/mounts` to discover engines. The `secret/metadata/*` rule allows
+listing the KV v2 mount root and its subfolders. For PKI, TokenTimer lists
+stored serials on `pki/certs` and fetches public certificates by serial
+from `pki/cert/:serial`, which Vault and OpenBao expose without authentication.
+
+TokenTimer processes KV v2 secret data and public certificates in memory
+to discover expiry and type. It retains only the resulting metadata.
 
 ### Custom auth mount
 
@@ -353,11 +353,12 @@ insufficient.
 
 To manage provider secrets in the dashboard, give every API replica the same `SSO_SECRETS_KEYRING_FILE` or `SSO_SECRETS_KEYRING`. The JSON shape is `{"primary":"k1","keys":{"k1":"<base64 key>"}}`. Generate 32 random bytes per key. Store the keyring separately from the database and restrict access to the API identity.
 
-- **Compose.** For dashboard setup, put `SSO_SECRETS_KEYRING` in the deployment's `.env` and recreate the API. For file-based bootstrap, copy `sso-providers.example.json` beside the Compose file as `sso-providers.json`. Remove the inline keyring, put the keyring in `secrets/sso-keyring.json`, and set the referenced provider secrets and SAML certificate in `secrets/sso.env`. Add the SSO override to the install command. [Compose override](../deploy/compose/docker-compose.sso.yml)
-- **Helm.** For dashboard setup, put `SSO_SECRETS_KEYRING` in a namespace Secret and reference it via `api.envFrom`. For bootstrap, mount the manifest ConfigMap and add the referenced secrets to the same Secret. Supply the example values alongside your deployment values. [Helm values](../deploy/helm/examples/values-sso.yaml)
-- **Bootstrap limit.** Set `enabled: true` on at most one manifest entry. Core rejects a manifest with multiple enabled providers at startup. To recover an adopted database with multiple enabled providers through GitOps, name one of the currently enabled providers as the only enabled entry and make sure a local administrator can sign in.
+- **Compose.** For dashboard setup, set `SSO_SECRETS_KEYRING` in the deployment's `.env` and recreate the API. For file bootstrap, copy the [OIDC example](../deploy/compose/sso-providers.example.json) or the [SAML example](../deploy/compose/sso-providers.saml.example.json) to `sso-providers.json` beside the Compose file. Use `secrets/sso-keyring.json` in place of the inline keyring, and put the selected example's referenced variables in `secrets/sso.env` before starting with the [SSO override](../deploy/compose/docker-compose.sso.yml).
+- **Helm.** See [SSO keyring setup](../deploy/helm/README.md#sso-keyring). For bootstrap, use the [example values](../deploy/helm/examples/values-sso.yaml) to mount the provider manifest and supply the referenced IdP credentials.
+- **Bootstrap.** Supply the referenced environment variables for every listed provider, including disabled entries. Set `enabled: true` on at most one manifest entry. Core rejects a manifest with multiple enabled providers at startup. To recover an adopted database with multiple enabled providers through GitOps, name one of the currently enabled providers as the only enabled entry and make sure a local administrator can sign in.
 - **Network.** The API blocks private IdP addresses by default. Set `SSO_ALLOWED_IDP_CIDRS` to the intended IPv4 CIDRs in the Compose `.env` or Helm `api.env`. If the shared outbound policy is enabled, also add each IdP host to `OUTBOUND_ALLOWLIST`. Discovery and metadata requests then connect directly to the validated endpoint. Recreate the API containers or roll out the pods after changing the settings.
 - **Logout and secrets.** Set `SSO_POST_LOGOUT_REDIRECT=true` in the Compose `.env` or Helm `api.env` only after the IdP is registered to return users to `${APP_URL}/login`. File-based bootstrap refuses the provider when `SSO_SECRETS_KEYRING` or `SSO_SECRETS_KEYRING_FILE` cannot store a manifest secret. Dashboard edits keep the provider and warn instead.
+- **Linking and strict sync.** `SSO_ALLOW_AUTO_LINK_LOCAL_ACCOUNTS` and `SSO_STRICT_MEMBERSHIP_SYNC` default off. Forward them from the Compose `.env` or Helm `api.env` the same way as the other SSO settings. Leave them empty or unset so System Settings stays editable. Setting either value forces that policy on every API replica. See [authentication](AUTHENTICATION.md#single-sign-on).
 - **First administrator.** Keep the local bootstrap enabled for recovery. To skip it on a fresh SSO-only installation, bootstrap one working provider with `config.bootstrap_admin_groups` set to groups emitted for the intended administrator. Sign in and verify access to System Settings before inviting users.
 - **Rotation and rollback.** Distribute the new key to all replicas while retaining the old key. Switch the primary, restart the API and run `node apps/api/scripts/rotate-sso-secrets.js` inside the API container. Keep old keys with backups that need them. Before adopting an existing database, back up PostgreSQL, the manifest, external secret references and matching keyring together. To roll back, stop writers and restore that set with the previous images.
 
@@ -544,42 +545,32 @@ a published compatibility guarantee.
 | `TT_AGENT_LOG_STREAM` | Set to `off` on an agent to stop it streaming console lines even when the server offers a stream. Job execution and results are unaffected either way. | unset (stream when offered) | Agent |
 | `CERTOPS_AGENT_REQUIRE_SIGNED_AGENT_ID` | Agent-side flag governing only the compatibility decoder's tolerance for a signed job whose `agentId` is **missing** entirely (ADR-0012 decision 3). It has zero effect on a job whose `agentId` is present but does not match this agent's own id: a mismatch always fails closed, regardless of this flag's value, and is logged/counted as a distinct mismatch-observability event an operator can alert on (never conflated with the generic "signature verification failed" log line). It also has zero effect on the control-plane producer schema, which requires `agentId` unconditionally. By default (`true`), a signed job missing `agentId` fails closed with a distinct incompatibility error rather than a generic verification failure. Set to `false` (env var or config.json) as a **temporary rollback** only while this agent still talks to a control plane that has not finished emitting `agentId` on every signed dispatch; while overridden, the decoder tolerates absence and proceeds. The `agent-id-binding-v1` capability is advertised only from this flag's effective runtime value, never from its compiled-in default: overriding to `false` withdraws the capability on the agent's next heartbeat, and removing the override (or setting it back to `true`) restores it on the next heartbeat after that, with no agent restart required either way. **Sunset:** this flag and the absence-tolerant decoder branch it gates are a temporary rollout bridge, not a permanent option, and are expected to be removed entirely in a later release once no fleet still needs the override back to `false`. | `true` | Agent |
 
-### Job approval
+### Job approval {#certops-job-approval}
 
-Workspace admins manage **Job approval** in **Certificate Management →
-Settings**. It defaults to Off. In the default independent approval mode,
-turning it on holds new certificate jobs, including scheduled renewals, for
-another authorized operator. A job can also request its own review.
-Turning the workspace setting off leaves existing held jobs waiting for a
-decision. Diagnostic smoke checks run without approval.
-
-| Setting | Description | Default | Scope |
-| ------- | ----------- | ------- | ----- |
-| `certOpsRequireApprovalAlways` | Stored workspace requirement. `requiresApproval: false` on an individual request cannot override it. | `false` | Workspace |
-
-The settings API is `GET`/`PUT /api/v1/workspaces/:id/certops/settings`.
-An administrator can update approval and pause together in one transaction.
-Policy changes are audited as `CERTOPS_WORKSPACE_APPROVAL_POLICY_ENABLED` or
-`CERTOPS_WORKSPACE_APPROVAL_POLICY_DISABLED`.
+Workspace admins set **Job approval** under **Certificate Management → Settings**.
+When on, new certificate jobs, including scheduled renewals, wait for a different
+authorized approver. This takes precedence over the per-job setting. Changing
+the setting requires a fresh decision on unclaimed jobs whose authorization
+is no longer valid.
 
 **Solo confirmation (self-hosted, off by default).** Set
-`CERTOPS_DISABLE_JOB_APPROVALS=true` in Compose `.env`, or
-`config.certopsDisableJobApprovals: true` in Helm. For direct installs, use
-the environment variable on the API and CertOps worker. Roll out both
-components, then check for **Solo confirmation** in Settings. Review guarded
-work and confirm it yourself. For eligible held jobs, choose **Confirm
-execution** in **Jobs**. Ordinary scheduled renewals can run unattended even
-with workspace approval on.
-Assistant, machine-token, and controller jobs keep their approval rules. Set
-**Workspace Job approval** to Off before enabling automatic distribution.
-Turning off solo confirmation requires a fresh decision before an unclaimed
-solo-confirmed job can run.
+`CERTOPS_DISABLE_JOB_APPROVALS=true` for the Compose API and CertOps worker, or
+`config.certopsDisableJobApprovals: true` in Helm. When workspace **Job approval**
+is off, review eligible jobs and choose **Confirm execution**. Assistant,
+machine-token, and controller requests keep their established approval rules.
+Exact-version cleanup, reconciliation, retained-version rollouts, disruptive or
+approval-required deployments, and enabling automatic distribution require a
+different approver. Diagnostic smoke checks run without approval.
 
-**Operator guidance for upgrades from 0.18.0:** for an ordinary latest-version
-Vault rollout still waiting for approval, confirm it in Jobs if solo
-confirmation is available. With independent approval and workspace Job
-approval off, you can instead cancel it and submit a new rollout with a new
-`Idempotency-Key`. Reusing the old key returns the original gated request.
+The settings API is `GET`/`PUT /api/v1/workspaces/:id/certops/settings`. The
+workspace setting defaults to `false`. Administrators can update it with the
+pause switch in one transaction. Changes are audited as
+`CERTOPS_WORKSPACE_APPROVAL_POLICY_ENABLED` or
+`CERTOPS_WORKSPACE_APPROVAL_POLICY_DISABLED`.
+
+**Operator guidance:** to replace an ordinary pending rollout, cancel it and
+submit a fresh request with a new `Idempotency-Key`. Reusing the old key returns
+the original job.
 
 Vault publication and rollout are separate operations. A scheduled renewal can
 publish a new version, but publication alone does not request a rollout to

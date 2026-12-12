@@ -29,7 +29,7 @@ Confirm migrations exited successfully and every long-running service is healthy
 
 ## Kubernetes
 
-Review the target chart's values and release notes, keeping your own secrets and configuration:
+Review the target chart's values and release notes. Keep your deployment settings and secrets in the values file. Update or remove custom image tags and digests for the API, dashboard, and workers so they match the target release. Helm can report a successful upgrade with old images when you use `--reuse-values`.
 
 ```bash
 read -r -p 'Target Core chart version: ' CORE_CHART_VERSION
@@ -39,7 +39,7 @@ kubectl rollout status deployment/tokentimer-api -n tokentimer
 kubectl get jobs,cronjobs -n tokentimer
 ```
 
-Check the migration Job and all six worker CronJobs. New CronJob specifications apply to subsequent Jobs. Existing pods retain environment values until restarted; see [Configuration basics](CONFIGURATION_BASICS.md#restart).
+Check that the API, dashboard, and six worker CronJobs reference the target images. The API runs migrations at startup. Check its logs if the rollout fails. CronJob changes apply to subsequent Jobs.
 
 ## Verify the result
 

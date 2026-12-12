@@ -949,13 +949,12 @@ function IdentityDetailSession({
             ? sourceOptions
                 .filter(
                   source =>
+                    // A legacy site:port IIS registration would need an
+                    // explicit-IP move, which is not a supported path.
                     source.renewalProfileId &&
-                    (String(source.sourceRef || '').includes(
+                    String(source.sourceRef || '').includes(
                       '/windows_store/'
-                    ) ||
-                      /\/iis_binding\/[^/]+:\d+$/.test(
-                        String(source.sourceRef || '')
-                      )) &&
+                    ) &&
                     !isEndedSource(source)
                 )
                 .map(source => (

@@ -3,11 +3,14 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const { createRequire } = require("node:module");
+const { mkdtemp, rm, rmdir, writeFile } = require("node:fs/promises");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
 const request = require("supertest");
 const apiRequire = createRequire(require.resolve("../../apps/api/package.json"));
 const express = apiRequire("express");
 const passport = apiRequire("passport");
-const { mountSsoRoutes } = require("../../apps/api/sso/core-sso.js");
+const { mountSsoRoutes, startSso } = require("../../apps/api/sso/core-sso.js");
 
 function appWithProviders(rows) {
   const app = express();
@@ -119,4 +122,57 @@ it("keeps SSO metadata audit failures generic while retaining fetch diagnostics"
   assert.deepEqual(unexpectedFetch.body, { error: "Fetch failed", code: "fetch_failed" });
   assert.equal(writeAudit.mock.callCount(), 1);
   assert.doesNotMatch(JSON.stringify(logError.mock.calls.map((call) => call.arguments)), /synthetic/);
+});
+
+it("reports a missing bootstrap binding without logging manifest contents", async (t) => {
+  const { logger } = require("../../apps/api/utils/logger");
+  const logInfo = t.mock.method(logger, "info", () => {});
+  const logError = t.mock.method(logger, "error", () => {});
+  const marker = "SSO_SYNTHETIC_BOOTSTRAP_VALUE";
+  const directory = await mkdtemp(join(tmpdir(), "sso-startup-logging-"));
+  const manifestPath = join(directory, "providers.json");
+  const previous = process.env.SSO_PROVIDERS_BOOTSTRAP_FILE;
+  const previousBinding = process.env[marker];
+  t.after(async () => {
+    if (previous === undefined) delete process.env.SSO_PROVIDERS_BOOTSTRAP_FILE;
+    else process.env.SSO_PROVIDERS_BOOTSTRAP_FILE = previous;
+    if (previousBinding !== undefined) process.env[marker] = previousBinding;
+    await rm(manifestPath, { force: true });
+    await rmdir(directory);
+  });
+  delete process.env[marker];
+  process.env.SSO_PROVIDERS_BOOTSTRAP_FILE = manifestPath;
+  await writeFile(manifestPath, JSON.stringify({
+    providers: [{
+      slug: "synthetic-provider-value",
+      type: "oidc",
+      secrets: { client_secret: marker },
+    }],
+  }));
+  const client = {
+    query: async (sql) => ({ rows: sql.includes("pg_try_advisory_lock") ? [{ ok: true }] : [] }),
+    release: () => {},
+  };
+  const pool = {
+    query: async () => ({ rowCount: 1 }),
+    connect: async () => client,
+  };
+  await assert.rejects(startSso({ pool }), { code: "bootstrap_secret_missing" });
+
+  const messages = JSON.stringify(
+    [...logError.mock.calls, ...logInfo.mock.calls].map((call) => call.arguments),
+  );
+  assert.doesNotMatch(messages, /SSO_SYNTHETIC_BOOTSTRAP_VALUE|synthetic-provider-value/);
+  assert.match(messages, /secrets bindings in SSO_PROVIDERS_BOOTSTRAP_FILE/);
+  assert.match(messages, /API environment/);
+});
+
+it("reports SSO preflight failures without logging the database exception", async (t) => {
+  const { logger } = require("../../apps/api/utils/logger");
+  const logError = t.mock.method(logger, "error", () => {});
+  const pool = { query: async () => { throw new Error("synthetic database exception text"); } };
+  await assert.rejects(startSso({ pool }), /SSO database preflight failed/);
+  const messages = JSON.stringify(logError.mock.calls.map((call) => call.arguments));
+  assert.doesNotMatch(messages, /synthetic database exception text/);
+  assert.match(messages, /system_settings\.sso_config_version/);
 });

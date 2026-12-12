@@ -186,9 +186,13 @@ function createOrderObserver({ authority, upstreamDirectory }) {
         assert.ok(Buffer.isBuffer(bytes) && bytes.length > 0);
         const leaf = new crypto.X509Certificate(bytes);
         const fingerprintSha256 = crypto.createHash("sha256").update(leaf.raw).digest("hex");
-        const order = orders.get(certificatePaths.get(selected.path));
+        const finalize = certificatePaths.get(selected.path);
+        const order = orders.get(finalize);
         assert.ok(!order.fingerprintSha256 || order.fingerprintSha256 === fingerprintSha256);
         order.fingerprintSha256 = fingerprintSha256;
+        order.leaf = leaf;
+        return { orderId: crypto.createHash("sha256").update(finalize).digest("hex"),
+          identifiers: [...order.identifiers], fingerprintSha256 };
       }
     },
     // This counts orders containing the DNS name even if they contain extra
@@ -201,6 +205,16 @@ function createOrderObserver({ authority, upstreamDirectory }) {
         finalized: Boolean(order.certificatePath && order.fingerprintSha256),
         fingerprintSha256: order.fingerprintSha256,
       }));
+    },
+    readIssuedLeaf({ dnsName, orderId, fingerprintSha256 }) {
+      const matches = [...orders.entries()].filter(([, order]) => order.identifiers.has(dnsName));
+      assert.equal(matches.length, 1, "Expected one original ACME order");
+      const [[finalize, order]] = matches;
+      assert.equal(order.identifiers.size, 1, "Expected one owned ACME DNS identifier");
+      assert.equal(orderId, crypto.createHash("sha256").update(finalize).digest("hex"));
+      assert.equal(fingerprintSha256, order.fingerprintSha256);
+      assert.equal(order.leaf?.checkHost(dnsName, { subject: "never", wildcards: false }), dnsName);
+      return order.leaf.toString();
     },
     refusal(finalizePath) {
       const order = orders.get(finalizePath);
@@ -253,7 +267,15 @@ async function startOwnedAcmeProxy({
   privateKeyPem,
   upstreamDirectory,
   upstreamCaPem,
+  fixtureSignal,
+  issuedCertificateOutageFor,
+  port = 0,
 }) {
+  fixtureSignal?.throwIfAborted();
+  assert.ok(Number.isInteger(port) && port >= 0 && port <= 65535);
+  if (issuedCertificateOutageFor !== undefined) {
+    assert.match(issuedCertificateOutageFor, /^tt-acme-[a-f0-9]{24}(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\.test$/);
+  }
   endpoint(upstreamDirectory);
   const leaf = new crypto.X509Certificate(certificatePem);
   assert.ok(leaf.checkPrivateKey(crypto.createPrivateKey(privateKeyPem)));
@@ -286,6 +308,8 @@ async function startOwnedAcmeProxy({
     closed = false,
     failed = false,
     activeRequests = 0;
+  let issuedCertificate = null, certificateDeliveryRestored = false, refusedAtUnixMs;
+  let refusedIssuedCertificate = 0, deliveredIssuedCertificate = 0;
   const server = https.createServer(
     { cert: certificatePem, key: privateKeyPem },
     (request, response) => {
@@ -308,6 +332,7 @@ async function startOwnedAcmeProxy({
     failed = true;
   });
   async function handle(request, response) {
+    fixtureSignal?.throwIfAborted();
     const selected = route({
       authority: request.headers.host,
       expectedAuthority: authority,
@@ -316,6 +341,7 @@ async function startOwnedAcmeProxy({
       upstreamDirectory,
     });
     const body = await readBounded(request);
+    fixtureSignal?.throwIfAborted();
     counters.received++;
     perStage[selected.stage].received++;
     if (badNonceArmed && selected.stage === "new-order") {
@@ -325,6 +351,7 @@ async function startOwnedAcmeProxy({
         const upstream = https.request(new URL(selected.upstreamOrigin), {
           path: "/nonce-plz", method: "HEAD", headers: { host: selected.host },
           ca: upstreamCaPem, rejectUnauthorized: true, timeout: 15000, agent: false,
+          signal: fixtureSignal,
         }, reply => {
           reply.resume();
           if (reply.statusCode !== 200 && reply.statusCode !== 204) return reject(new Error("Owned nonce retrieval failed"));
@@ -336,6 +363,7 @@ async function startOwnedAcmeProxy({
         upstream.once("timeout", () => upstream.destroy(new Error("Owned nonce retrieval timed out")));
         upstream.end();
       });
+      fixtureSignal?.throwIfAborted();
       assert.ok(typeof nonce === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(nonce));
       counters.controlledBadNonceResponses++;
       response.writeHead(400, { "content-type": "application/problem+json", "replay-nonce": nonce })
@@ -406,10 +434,12 @@ async function startOwnedAcmeProxy({
           rejectUnauthorized: true,
           timeout: 15000,
           agent: false,
+          signal: fixtureSignal,
         },
         (reply) => {
           readBounded(reply)
             .then((bytes) => {
+              fixtureSignal?.throwIfAborted();
               const status = reply.statusCode;
               assert.ok(
                 Number.isInteger(status) && status >= 200 && status <= 599,
@@ -444,7 +474,28 @@ async function startOwnedAcmeProxy({
                 counters.readyOrders++;
               if (status === 200 && selected.path.startsWith("/certZ/"))
                 counters.issuedResponses++;
-              orderObserver.observe(selected, status, parsed, { location: reply.headers.location, bytes });
+              const issued = orderObserver.observe(selected, status, parsed, { location: reply.headers.location, bytes });
+              if (issued?.identifiers.includes(issuedCertificateOutageFor)) {
+                assert.equal(issued.identifiers.length, 1, "Certificate cut requires the single owned DNS identifier");
+                const certificate = new crypto.X509Certificate(bytes);
+                assert.equal(certificate.checkHost(issuedCertificateOutageFor, { subject: "never", wildcards: false }),
+                  issuedCertificateOutageFor, "Issued certificate does not match the owned DNS identifier");
+                const identity = { orderId: issued.orderId, fingerprintSha256: issued.fingerprintSha256 };
+                if (issuedCertificate) assert.deepEqual(identity, issuedCertificate, "Issued certificate identity changed");
+                else issuedCertificate = identity;
+                if (!certificateDeliveryRestored) {
+                  response.once("finish", () => {
+                    refusedIssuedCertificate++;
+                    refusedAtUnixMs ??= Date.now();
+                  });
+                  response.writeHead(503, { "content-type": "application/problem+json", "retry-after": "0",
+                    ...(reply.headers["replay-nonce"] ? { "replay-nonce": reply.headers["replay-nonce"] } : {}) });
+                  response.end('{"type":"urn:ietf:params:acme:error:serverInternal","detail":"Owned certificate delivery unavailable"}');
+                  resolve();
+                  return;
+                }
+                response.once("finish", () => { deliveredIssuedCertificate++; });
+              }
               if (
                 selected.stage === "directory" &&
                 status === 200 &&
@@ -497,7 +548,7 @@ async function startOwnedAcmeProxy({
   }
   await new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
+    server.listen({ port, host: "127.0.0.1", exclusive: true }, () => {
       server.removeListener("error", reject);
       authority = `127.0.0.1:${server.address().port}`;
       orderObserver = createOrderObserver({ authority, upstreamDirectory });
@@ -506,6 +557,17 @@ async function startOwnedAcmeProxy({
   });
   return {
     directory: `https://${authority}/dir`,
+    restoreIssuedCertificateDelivery() {
+      assert.ok(issuedCertificateOutageFor && !closed && !failed && !certificateDeliveryRestored && refusedIssuedCertificate > 0,
+        "A verified certificate delivery refusal is required");
+      fixtureSignal?.throwIfAborted();
+      certificateDeliveryRestored = true;
+    },
+    issuedCertificateDelivery() {
+      assert.ok(issuedCertificateOutageFor && !closed && !failed, "Owned certificate delivery evidence is unavailable");
+      fixtureSignal?.throwIfAborted();
+      return { ...issuedCertificate, refusedIssuedCertificate, deliveredIssuedCertificate, certificateDeliveryRestored, refusedAtUnixMs };
+    },
     armBadNonceOnce() {
       assert.equal(closed, false);
       assert.equal(failure, null);
@@ -532,7 +594,7 @@ async function startOwnedAcmeProxy({
           ...counters,
           perStage,
           lastRefusedFinalize,
-          transportFailed: failed,
+          transportFailed: failed || Boolean(fixtureSignal?.aborted),
           activeRequests,
           activeConnections: sockets.size,
           activeUpstreamRequests: upstreamRequests.size,
@@ -541,8 +603,12 @@ async function startOwnedAcmeProxy({
     },
     ordersForDns(dnsName) {
       assert.equal(closed, false);
-      assert.equal(failed, false, "ACME proxy transport failed");
+      assert.ok(!failed && !fixtureSignal?.aborted, "ACME proxy transport failed");
       return orderObserver.ordersForDns(dnsName);
+    },
+    readIssuedLeaf(identity) {
+      assert.ok(!closed && !failed && !fixtureSignal?.aborted, "Original ACME leaf observation ended");
+      return orderObserver.readIssuedLeaf(identity);
     },
     async close() {
       assert.equal(closed, false);
@@ -550,12 +616,9 @@ async function startOwnedAcmeProxy({
       const drained = [...sockets, ...upstreamRequests].map(
         (resource) =>
           new Promise((resolve) => {
-            if (resource.closed === true) {
-              resolve();
-              return;
-            }
+            // Tracked resources leave the sets only when their close event fires.
             resource.once("close", resolve);
-            resource.destroy();
+            if (resource.closed !== true) resource.destroy();
           }),
       );
       drained.push(

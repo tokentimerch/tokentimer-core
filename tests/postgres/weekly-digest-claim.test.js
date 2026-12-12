@@ -171,6 +171,34 @@ test("a stale digest worker cannot release or complete another worker's claim", 
   }
 });
 
+test("a legacy UTC-week delivery counts only for the local Monday on which it was sent", async () => {
+  const digest = await import(digestHref);
+  const workspace = await pool.query("INSERT INTO workspaces (name) VALUES ('Workspace') RETURNING id");
+  const input = {
+    workspaceId: workspace.rows[0].id,
+    weekStartDate: "2026-12-07",
+    timeZone: "Australia/Sydney",
+    channel: "email",
+    recipientKey: "legacy@example.test",
+    tokensCount: 1,
+    leaseMs: 60000,
+  };
+  const legacyWeek = "2026-11-30";
+  await pool.query(
+    `INSERT INTO weekly_digest_recipient_log (workspace_id, week_start_date, channel, recipient_key, status, updated_at)
+     VALUES ($1, $2, 'email', $3, 'sent', '2026-12-06T22:00:00Z')`,
+    [input.workspaceId, legacyWeek, digest.hashDigestRecipientKey(input.recipientKey)],
+  );
+  assert.equal(await digest.claimWeeklyDigestRecipient(pool, input), null);
+
+  await pool.query(
+    `UPDATE weekly_digest_recipient_log SET updated_at = '2026-11-30T10:00:00Z'
+      WHERE workspace_id = $1 AND week_start_date = $2`,
+    [input.workspaceId, legacyWeek],
+  );
+  assert.ok(await digest.claimWeeklyDigestRecipient(pool, input));
+});
+
 test("a lost digest claim is not counted and a recorded acceptance is not sent again", async () => {
   const digest = await import(digestHref);
   const workspace = await pool.query("INSERT INTO workspaces (name) VALUES ('Workspace') RETURNING id");
@@ -231,7 +259,14 @@ test("a lost digest claim is not counted and a recorded acceptance is not sent a
       "UPDATE weekly_digest_recipient_log SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE claim_token = $1",
       [acceptedOwner.claim_token],
     );
-    const nextOwner = await digest.claimWeeklyDigestRecipient(client, claimInput);
+    assert.equal(await digest.hasPendingAcceptedWeeklyDigests(client, workspaceId, claimInput.weekStartDate), true);
+    const fresh = await digest.claimWeeklyDigestRecipient(client, {
+      ...claimInput,
+      recipientKey: "fresh@example.com",
+      acceptedOnly: true,
+    });
+    assert.equal(fresh, null);
+    const nextOwner = await digest.claimWeeklyDigestRecipient(client, { ...claimInput, acceptedOnly: true });
     assert.ok(nextOwner.provider_accepted_at);
     const staleFinish = await digest.finalizeWeeklyDigestDelivery(client, {
       ...claimInput,

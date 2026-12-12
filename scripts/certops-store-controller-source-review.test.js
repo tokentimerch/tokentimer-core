@@ -78,17 +78,20 @@ function records() {
   };
 }
 
-test("review stays protected and has only the three read-only steps", () => {
+test("review stays protected and limits dispatch to the historical review or repository-selected calibration source", () => {
   const yaml = createRequire(require.resolve("../node_modules/mocha/package.json"))("js-yaml");
   const config = yaml.load(readFileSync(join(__dirname, "../.github/workflows", workflow), "utf8"));
   assert.deepEqual(validateWorkflow(config, workflow), []);
   assert.deepEqual(Object.keys(config).sort(), ["jobs", "name", "on", "permissions"]);
   assert.deepEqual(Object.keys(config.on), ["workflow_dispatch"]);
   const inputs = config.on.workflow_dispatch.inputs;
-  assert.deepEqual(Object.keys(inputs), ["reviewed_workflow_sha"]);
+  assert.deepEqual(Object.keys(inputs), ["reviewed_workflow_sha", "review_scope"]);
   assert.equal(inputs.reviewed_workflow_sha.required, true);
   assert.equal(inputs.reviewed_workflow_sha.type, "string");
   assert.equal(inputs.reviewed_workflow_sha.default, undefined);
+  assert.equal(inputs.review_scope.type, "choice");
+  assert.equal(inputs.review_scope.default, "legacy");
+  assert.deepEqual(inputs.review_scope.options, ["legacy", "calibration-source"]);
   assert.deepEqual(config.permissions, { actions: "read", contents: "read" });
   assert.deepEqual(config.jobs, {
     review: {
@@ -101,13 +104,42 @@ test("review stays protected and has only the three read-only steps", () => {
         { uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1", with: { "node-version": "24.22.3" } },
         {
           name: "Verify exact controller source and CI",
+          id: "source",
           env: {
             STORE_REVIEWED_WORKFLOW_SHA: "${{ inputs.reviewed_workflow_sha }}",
             STORE_CONTROLLER_REVIEW_TOKEN: "${{ github.token }}",
+            STORE_CONTROLLER_REVIEW_SCOPE: "${{ inputs.review_scope }}",
           },
           shell: "bash",
-          run: 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"\nnode infra/certops-adcs/store-controller-source-review.cjs\n',
+          run: [
+            'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
+            'case "$STORE_CONTROLLER_REVIEW_SCOPE" in',
+            "  legacy)",
+            "    node infra/certops-adcs/store-controller-source-review.cjs",
+            "    ;;",
+            "  calibration-source)",
+            '    proof="$RUNNER_TEMP/store-controller-calibration-source-review.json"',
+            '    node infra/certops-adcs/store-controller-source-review.cjs --calibration-source > "$proof"',
+            `    source="$(jq -er '.sourceCommit | select(test("^[a-f0-9]{40}$"))' "$proof")"`,
+            "    mkdir -p qualification-results",
+            '    mv -- "$proof" qualification-results/store-controller-calibration-source-review.json',
+            `    printf 'source-sha=%s\\n' "$source" >> "$GITHUB_OUTPUT"`,
+            "    ;;",
+            "  *) exit 1 ;;",
+            "esac",
+            "",
+          ].join("\n"),
         },
+        {
+          name: "Retain the independent calibration source receipt",
+          if: "always()",
+          uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+          with: {
+            name: "certops-store-controller-calibration-source-${{ steps.source.outputs.source-sha }}-attempt-${{ github.run_attempt }}",
+            path: "qualification-results/store-controller-calibration-source-review.json",
+            "if-no-files-found": "ignore",
+          },
+        }
       ],
     },
   });
@@ -196,6 +228,7 @@ test("rejects foreign, mutable or unreviewed workflow contexts before reading an
 
 test("rejects changed provenance, an incomplete build or a different tree", async () => {
   for (const [change, expected] of [
+    [data => { data["/pulls/882"].state = "closed"; }, /Candidate review is closed/],
     [data => { data["/pulls/882"].base.sha = "b".repeat(40); }, /Candidate base changed/],
     [data => { data["/pulls/882"].head.sha = "b".repeat(40); }, /Candidate head changed/],
     [data => { data[`/commits/${source}`].commit.verification.verified = false; }, /Candidate signature/],

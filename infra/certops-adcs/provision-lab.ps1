@@ -7,7 +7,7 @@ param([Parameter(Mandatory)][ValidatePattern('^tt-certops-[0-9]+-[0-9]+$')][stri
   [ValidateSet(4,8)][int]$Hours = 4,
   [ValidateSet('2019','2022','2025')][string]$WindowsVersion = '2022',
   [ValidateSet('en-US','de-DE','fr-FR')][string]$Language = 'en-US',
-  [ValidateSet('comprehensive','operator-acceptance')][string]$QualificationScope = 'comprehensive',
+  [ValidateSet('comprehensive','operator-acceptance','signed-iis-prepare')][string]$QualificationScope = 'comprehensive',
   [ValidateSet('0','1')][string]$DebugMode = '0',
   [ValidateSet('0','1')][string]$ContinueOnFailure = '1',
   [ValidateSet('0','1')][string]$ResponseLossExperiment = '0',
@@ -33,6 +33,18 @@ $ErrorActionPreference = 'Stop'
 if($JournalPhaseExperiment -in @('accepted-before-bind','bound-before-complete')){throw 'Accepted-install experiment is disabled: active observation-loss interruption and atomic descendant containment are not qualified'}
 . (Join-Path $PSScriptRoot 'arm-operation.ps1')
 . (Join-Path $PSScriptRoot 'report-error.ps1')
+$prepareSignedIis = $QualificationScope -ceq 'signed-iis-prepare'
+if ($prepareSignedIis) {
+  if ($HierarchyRole -ne 'root' -or $Shard -ne 'all' -or $JournalPhaseExperiment -ne 'none' -or
+      '1' -in @($ResponseLossExperiment,$PendingElapsedQualification,$IssuerReassignment,$Retention24hPrepare,
+        $AdcsTtl24hPrepare,$RetentionCadencePrepare,$BundledWindowsRuntime,$StoreNoIisPrepare,$StoreRecoveryInfrastructure,$DebugMode)) {
+    throw 'Signed IIS preparation requires the isolated plain root CA and member'
+  }
+  . (Join-Path $PSScriptRoot 'signed-iis-preparation.ps1')
+  . (Join-Path $PSScriptRoot 'store-noiis-prepare-guard.ps1')
+  . (Join-Path $PSScriptRoot 'Invoke-SignedIisOrigin.ps1')
+  $null = Read-CertOpsIisJanitorProof $ResourceGroup
+}
 if($QualificationScope -eq 'operator-acceptance' -and ($ResponseLossExperiment -ne '0' -or $JournalPhaseExperiment -ne 'none')){throw 'Operator acceptance cannot include fault experiments'}
 # A diagnostic shard runs a subset of the plain comprehensive journeys in its own lab. It is never release evidence.
 if($Shard -ne 'all' -and ($QualificationScope -ne 'comprehensive' -or $HierarchyRole -ne 'root' -or $PendingElapsedQualification -ne '0' -or $IssuerReassignment -ne '0' -or $ResponseLossExperiment -ne '0' -or $JournalPhaseExperiment -ne 'none' -or $Retention24hPrepare -ne '0' -or $AdcsTtl24hPrepare -ne '0' -or $RetentionCadencePrepare -ne '0')){throw 'A diagnostic shard only applies to the plain comprehensive scope'}
@@ -52,24 +64,74 @@ $storeGuestReceipt = $null
 $storeControllerTlsSha256 = $null
 $storeController = $null
 $storeControllerPin = $null
+$storeAcmeControllerSource = $null
+$storeAcmeMeasurement = $env:STORE_ACME_CONTROLLER_MEASUREMENT -ceq '1'
+if($storeAcmeMeasurement -and ($StoreNoIisPrepare -ne '1' -or $StoreRecoveryInfrastructure -ne '1')){
+  throw 'ACME controller measurement requires the isolated Store recovery preparation'
+}
+$storeCalibrationControllerSource = $null
 $storeDeploymentScope = @()
 if($StoreNoIisPrepare -eq '1'){
-  if($Hours -ne 4 -or $WindowsVersion -ne '2022' -or $Language -ne 'en-US' -or
+  if($WindowsVersion -ne '2022' -or $Language -ne 'en-US' -or
     $QualificationScope -ne 'comprehensive' -or $HierarchyRole -ne 'root' -or $Shard -ne 'all' -or
     $JournalPhaseExperiment -ne 'none' -or
     '1' -in @($IssuerReassignment,$PendingElapsedQualification,$Retention24hPrepare,$AdcsTtl24hPrepare,
       $RetentionCadencePrepare,$ResponseLossExperiment,$BundledWindowsRuntime,$DebugMode)){
-    throw 'Store preparation requires the isolated four-hour Server 2022 en-US profile'
+    throw 'Store preparation requires the isolated Server 2022 en-US profile'
   }
   . (Join-Path $PSScriptRoot 'store-noiis-prepare-guard.ps1')
   $storeRegistration = Read-CertOpsStoreRegistration -Path $StoreRegistrationReceipt -ExpectedSha256 $StoreRegistrationSha256 -ResourceGroup $ResourceGroup -Location $Location
+  $storeLeaseHours = ([DateTimeOffset]$storeRegistration.expiresAt - [DateTimeOffset]$storeRegistration.createdAt).TotalHours
+  if($PSBoundParameters.ContainsKey('Hours') -and $Hours -ne $storeLeaseHours){
+    throw 'Store preparation must use the original registered lease duration'
+  }
+  $Hours = [int]$storeLeaseHours
   $controllerPins = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'store-noiis-controller-pins.json') -Raw | ConvertFrom-Json -AsHashtable
   $storeControllerPin = $controllerPins[$storeRegistration.mediaSourceCommit]
   if($storeControllerPin -and $storeControllerPin['preparationRejected']){
     throw 'Superseded checkpoint source is not admitted for Store preparation'
   }
+  $acmePin = $storeControllerPin -and $storeControllerPin.Contains('acmeMeasurement')
+  if($storeAcmeMeasurement -ne $acmePin){throw 'Exact reviewed ACME measurement pin and explicit mode are required'}
+  if($storeAcmeMeasurement){
+    $approved = $storeControllerPin.acmeMeasurement.receiptSha256
+    if($storeControllerPin.schema -cne 'certops-adcs-store-controller-v2' -or
+      $storeControllerPin.preparationOnly -isnot [bool] -or !$storeControllerPin.preparationOnly -or
+      $storeControllerPin.Contains('calibrationMediaReceiptSha256') -or
+      $storeRegistration.mediaSourceCommit -cnotmatch '^[a-f0-9]{40}$' -or
+      $approved -cnotmatch '^[a-f0-9]{64}$' -or
+      $approved -cne $storeRegistration.mediaReceiptSha256 -or
+      $approved -cne $env:STORE_ACME_VERIFIED_CUSTODY_SHA256){
+      throw 'ACME controller measurement requires the approved pair from the protected registration'
+    }
+    $storeAcmeControllerSource = $storeRegistration.mediaSourceCommit
+  }
+  $sourcePolicy = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'store-controller-source-review-pins.json') -Raw | ConvertFrom-Json -AsHashtable
+  $calibrationPin = $sourcePolicy.calibrationSources[$storeRegistration.mediaSourceCommit]
+  $hasFinalPin = $storeControllerPin -and $storeControllerPin.Contains('calibrationMediaReceiptSha256')
+  if($calibrationPin -or $hasFinalPin){
+    if(!$calibrationPin -or !$hasFinalPin -or $storeControllerPin.schema -cne 'certops-adcs-store-controller-v2' -or
+      $storeControllerPin.preparationOnly -isnot [bool] -or !$storeControllerPin.preparationOnly -or
+      $storeControllerPin.calibrationMediaReceiptSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+      $storeControllerPin.calibrationMediaReceiptSha256 -cne $storeRegistration.mediaReceiptSha256 -or
+      $storeControllerPin.apiTree -cne $calibrationPin.apiTree -or $storeControllerPin.packagesTree -cne $calibrationPin.packagesTree){
+      throw 'Calibration controller requires its final repository pin and exact media custody'
+    }
+    $storeCalibrationControllerSource = $storeRegistration.mediaSourceCommit
+    if($storeCalibrationControllerSource -cnotmatch '^[a-f0-9]{40}$'){throw 'Invalid pinned calibration controller source'}
+  }
   if($storeControllerPin -and $StoreRecoveryInfrastructure -ne '1'){
     throw 'Exact candidate requires recovery infrastructure for controller measurement'
+  }
+  $admittedController = $null
+  $admittedFile = Join-Path $PSScriptRoot 'store-admitted-main-candidate.json'
+  if(Test-Path -LiteralPath $admittedFile){
+    $admitted = Get-Content -LiteralPath $admittedFile -Raw | ConvertFrom-Json
+    if($admitted.admission -ceq 'ready' -and $admitted.candidateCommit -ceq $storeRegistration.mediaSourceCommit -and
+      $admitted.calibrationMediaReceiptSha256 -ceq $storeRegistration.mediaReceiptSha256){
+      if($storeControllerPin){throw 'Admitted main candidate cannot replace a historical controller pin'}
+      $admittedController = $admitted
+    }
   }
   $storeDeploymentScope = @('--subscription',$env:AZURE_SUBSCRIPTION_ID)
 } elseif($StoreRecoveryInfrastructure -eq '1' -or $PSBoundParameters.ContainsKey('StoreRegistrationReceipt') -or $PSBoundParameters.ContainsKey('StoreRegistrationSha256')){
@@ -115,9 +177,16 @@ function Get-StoreBoundedStageTimeout([int]$TimeoutSeconds) {
   if($remaining -lt 1){throw 'The Store recovery preparation lease expired'}
   return [int][Math]::Min($TimeoutSeconds,$remaining)
 }
+function Get-SignedIisPreparationStageTimeout([int]$TimeoutSeconds) {
+  $expiry=[DateTimeOffset]::ParseExact($expiresAt,'o',[Globalization.CultureInfo]::InvariantCulture)
+  $remaining=[Math]::Floor(($expiry.AddMinutes(-30)-[DateTimeOffset]::UtcNow).TotalSeconds)
+  if($remaining -lt 60){throw 'No time in the original IIS preparation lease before its acceptance reserve'}
+  return [int][Math]::Min($TimeoutSeconds,$remaining)
+}
 function Invoke-Stage([string]$Machine, [string]$Script, [string]$Marker, [string[]]$Parameters = @()) {
   $stageTimeout=if([IO.Path]::GetFileName($Script) -ceq 'domain-ca.ps1'){900}else{3600}
   if($StoreRecoveryInfrastructure -eq '1'){$stageTimeout=Get-StoreBoundedStageTimeout $stageTimeout}
+  if($prepareSignedIis){$stageTimeout=Get-SignedIisPreparationStageTimeout $stageTimeout}
   if($Marker -eq 'CERTOPS_STAGE=real-enterprise-adcs-tests-passed' -and $Shard -eq 'all'){
     . (Join-Path $PSScriptRoot 'managed-campaign.ps1')
     $response=Invoke-CertOpsManagedCampaign -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup -Location $Location -Script ([IO.File]::ReadAllText($Script)) -Parameters $Parameters -RefreshAuthentication ${function:Refresh-LabAuthentication}
@@ -148,6 +217,11 @@ function Invoke-Stage([string]$Machine, [string]$Script, [string]$Marker, [strin
   foreach($field in @('CERTOPS_ROOT_CERT','CERTOPS_SUBORDINATE_REQUEST','CERTOPS_SUBORDINATE_CERT','CERTOPS_STORE_NOIIS_RECEIPT')){
     $match=[regex]::Match($message,"(?m)^$field=([A-Za-z0-9+/=]+)\s*$")
     if($match.Success){$publicStageData[$field]=$match.Groups[1].Value}
+  }
+  if($prepareSignedIis -and $Marker -ceq 'CERTOPS_STAGE=protected-signed-iis-acceptance-runtime'){
+    $runtimeReceipts=[regex]::Matches($message,'(?m)^CERTOPS_IIS_RUNTIME=([A-Za-z0-9+/=]{4,2048})[\t ]*\r?$')
+    if($runtimeReceipts.Count -ne 1){throw 'The bounded IIS runtime receipt is missing or ambiguous'}
+    $publicStageData.CERTOPS_IIS_RUNTIME=$runtimeReceipts[0].Groups[1].Value
   }
   # Only allowlisted stage receipts are emitted; raw guest output is excluded.
   Write-Output $Marker
@@ -200,11 +274,35 @@ function Start-ControlPlane() {
   Refresh-LabAuthentication
   $timeout=3600
   if($StoreRecoveryInfrastructure -eq '1'){$timeout=Get-StoreBoundedStageTimeout $timeout}
-  $measureController=$storeRegistration -and $StoreRecoveryInfrastructure -eq '1' -and $storeControllerPin
+  if($prepareSignedIis){$timeout=Get-SignedIisPreparationStageTimeout $timeout}
+  $measureController=$storeRegistration -and $StoreRecoveryInfrastructure -eq '1' -and ($storeControllerPin -or $admittedController)
   $controllerSource=if($measureController){$storeRegistration.mediaSourceCommit}else{$candidateSha}
   $parameters=@("candidate=$controllerSource","journal_phase=$JournalPhaseExperiment","adcs_ttl24h=$AdcsTtl24hPrepare")
   if($measureController){$parameters+='controller_measure=1'}
-  $response=Invoke-CertOpsVmRunCommand -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup -Machine control-plane -Script ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'control-plane.sh'))) -Parameters $parameters -TimeoutSeconds $timeout -RefreshAuthentication ${function:Refresh-LabAuthentication}
+  $controllerScript = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'control-plane.sh'))
+  if($storeCalibrationControllerSource){
+    $marker = '__TT_PINNED_STORE_CALIBRATION_SOURCE__'
+    if(!$measureController -or $controllerSource -cne $storeCalibrationControllerSource -or
+      [regex]::Matches($controllerScript, [regex]::Escape($marker)).Count -ne 1){
+      throw 'Approved calibration controller script binding is missing or ambiguous'
+    }
+    $controllerScript = $controllerScript.Replace($marker, $storeCalibrationControllerSource)
+  } elseif($admittedController){
+    $marker = '__TT_PINNED_STORE_CALIBRATION_SOURCE__'
+    if(!$measureController -or $controllerSource -cne $admittedController.candidateCommit -or
+      [regex]::Matches($controllerScript, [regex]::Escape($marker)).Count -ne 1){
+      throw 'Approved admitted controller script binding is missing or ambiguous'
+    }
+    $controllerScript = $controllerScript.Replace($marker, $admittedController.candidateCommit)
+  } elseif($storeAcmeControllerSource){
+    $marker = '__TT_PINNED_STORE_CALIBRATION_SOURCE__'
+    if(!$measureController -or $controllerSource -cne $storeAcmeControllerSource -or
+      [regex]::Matches($controllerScript, [regex]::Escape($marker)).Count -ne 1){
+      throw 'Approved ACME controller script binding is missing or ambiguous'
+    }
+    $controllerScript = $controllerScript.Replace($marker, $storeAcmeControllerSource)
+  }
+  $response=Invoke-CertOpsVmRunCommand -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup -Machine control-plane -Script $controllerScript -Parameters $parameters -TimeoutSeconds $timeout -RefreshAuthentication ${function:Refresh-LabAuthentication}
   $message = ($response.value | ForEach-Object message) -join "`n"
   if (-not $message.Contains('CERTOPS_STAGE=private-https-control-plane-running')) {
     if($measureController){
@@ -220,13 +318,17 @@ function Start-ControlPlane() {
       $controllerBytes=[Convert]::FromBase64String($controllerMatches[0].Groups[1].Value)
       $controller=[Text.UTF8Encoding]::new($false,$true).GetString($controllerBytes) | ConvertFrom-Json -AsHashtable -DateKind String
     } catch { throw 'Invalid controller measurement' }
+    $expectedSchema = if($admittedController){$admittedController.controllerSchema}else{$storeControllerPin.schema}
+    $expectedApiTree = if($admittedController){$admittedController.apiTree}else{$storeControllerPin.apiTree}
+    $expectedPackagesTree = if($admittedController){$admittedController.packagesTree}else{$storeControllerPin.packagesTree}
+    $requireContainer = [bool]$admittedController -or [bool]$storeControllerPin['preparationOnly']
     $controllerKeys=@('schema','sourceCommit','apiTree','packagesTree','apiImageId')
-    if($storeControllerPin['preparationOnly']){$controllerKeys+='apiContainerId'}
+    if($requireContainer){$controllerKeys+='apiContainerId'}
     if($controller -isnot [System.Collections.IDictionary] -or (Compare-Object $controllerKeys @($controller.Keys) -CaseSensitive) -or
       ($controllerKeys | Where-Object { $controller[$_] -isnot [string] }) -or
-      $controller.schema -cne $storeControllerPin.schema -or $controller.sourceCommit -cne $controllerSource -or
-      $controller.apiTree -cne $storeControllerPin.apiTree -or $controller.packagesTree -cne $storeControllerPin.packagesTree -or
-      ($storeControllerPin['preparationOnly'] -and $controller.apiContainerId -cnotmatch '^[a-f0-9]{64}$') -or
+      $controller.schema -cne $expectedSchema -or $controller.sourceCommit -cne $controllerSource -or
+      $controller.apiTree -cne $expectedApiTree -or $controller.packagesTree -cne $expectedPackagesTree -or
+      ($requireContainer -and $controller.apiContainerId -cnotmatch '^[a-f0-9]{64}$') -or
       $controller.apiImageId -cnotmatch '^sha256:[a-f0-9]{64}$'){throw 'Controller measurement does not match the approved source'}
     $script:storeController=$controller
   }
@@ -277,7 +379,74 @@ try {
     Invoke-Stage 'offline-root' (Join-Path $PSScriptRoot 'hierarchy-root.ps1') 'CERTOPS_STAGE=subordinate-signed-root-offline' @('Action=sign',"RequestBase64=$($publicStageData.CERTOPS_SUBORDINATE_REQUEST)")
     if(-not $publicStageData.CERTOPS_SUBORDINATE_CERT){throw 'Signed subordinate public certificate missing'}
     Invoke-Stage 'domain-ca' (Join-Path $PSScriptRoot 'hierarchy-subordinate.ps1') 'CERTOPS_STAGE=enterprise-subordinate-service-running' @("DomainPassword=$password","RootCertificateBase64=$($publicStageData.CERTOPS_ROOT_CERT)","SubordinateCertificateBase64=$($publicStageData.CERTOPS_SUBORDINATE_CERT)")
-  }else{Invoke-Stage 'domain-ca' (Join-Path $PSScriptRoot 'domain-ca.ps1') 'CERTOPS_STAGE=enterprise-ca-service-running' @("DomainPassword=$password")}
+  }else{
+    $caParameters=@("DomainPassword=$password")
+    if($storeRegistration -and $StoreRecoveryInfrastructure -eq '1'){$caParameters+='StoreAudit=1'}
+    Invoke-Stage 'domain-ca' (Join-Path $PSScriptRoot 'domain-ca.ps1') 'CERTOPS_STAGE=enterprise-ca-service-running' $caParameters
+  }
+  if ($prepareSignedIis) {
+    $created = $createdAt.ToString('o')
+    Assert-CertOpsIisPreparationGroup $ResourceGroup $Location $created $expiresAt
+    $caVmId = Read-CertOpsOwnedLabVmId -Machine domain-ca -ResourceGroup $ResourceGroup -CandidateSha $candidateSha -ExpiresAt $expiresAt
+    $memberVmId = Read-CertOpsOwnedLabVmId -Machine windows-agent -ResourceGroup $ResourceGroup -CandidateSha $candidateSha -ExpiresAt $expiresAt
+    if ([guid]$caVmId -eq [guid]::Empty -or [guid]$memberVmId -eq [guid]::Empty -or $caVmId -ceq $memberVmId) {
+      throw 'Signed IIS preparation requires the two distinct immutable VM identities'
+    }
+    Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'domain-member.ps1') 'CERTOPS_STAGE=member-joined-reboot-required' @("DomainPassword=$password",'IisMode=required')
+    Restart-LabMachine 'windows-agent'
+    Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'domain-verify.ps1') 'CERTOPS_STAGE=domain-member-ca-rpc-verified' @('HierarchyRole=root')
+    foreach ($node in @('domain-ca','windows-agent')) {
+      Invoke-Stage $node (Join-Path $PSScriptRoot 'language-verify.ps1') 'CERTOPS_STAGE=installed-language-verified' @("Language=$Language")
+    }
+    $iisTemplatePath=Join-Path $env:RUNNER_TEMP ("certops-iis-templates-{0}.ps1" -f [Guid]::NewGuid().ToString('N'))
+    try {
+      New-TemplateStageScript (Join-Path $PSScriptRoot 'templates.ps1') (Join-Path $PSScriptRoot 'safety-cases.json') $iisTemplatePath
+      Invoke-Stage 'domain-ca' $iisTemplatePath 'CERTOPS_STAGE=isolated-template-matrix-published' @("DomainPassword=$password")
+    } finally { Remove-Item -LiteralPath $iisTemplatePath -Force -ErrorAction SilentlyContinue }
+    Start-ControlPlane
+    Refresh-LabAuthentication
+    $browserResponse=Invoke-CertOpsVmRunCommand -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup -Machine control-plane -Script ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'browser-control-plane.sh'))) -Parameters @("candidate=$candidateSha") -TimeoutSeconds (Get-SignedIisPreparationStageTimeout 3600) -RefreshAuthentication ${function:Refresh-LabAuthentication}
+    if(-not (($browserResponse.value | ForEach-Object message) -join [Environment]::NewLine).Contains('CERTOPS_STAGE=private-same-origin-dashboard-ready')){throw 'Private IIS browser dashboard bootstrap failed'}
+    $receipts.Add('CERTOPS_STAGE=private-same-origin-dashboard-ready')
+    $apiPublic=[Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:RUNNER_TEMP 'certops-api-public.pem')))
+    Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'windows-tools.ps1') 'CERTOPS_STAGE=isolated-candidate-windows-tools-built' @("CandidateSha=$candidateSha","ApiPublicPemBase64=$apiPublic","WindowsVersion=$WindowsVersion",'SignedIisRuntimeOnly=1')
+    Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'browser-windows-tools.ps1') 'CERTOPS_STAGE=locked-domain-browser-ready' @("CandidateSha=$candidateSha",'SignedIisRuntimeOnly=1')
+    $iisRuntimeParameters=@("DomainPassword=$password","ResourceGroup=$ResourceGroup","SubscriptionId=$env:AZURE_SUBSCRIPTION_ID",
+      "CandidateSha=$candidateSha","MemberVmId=$memberVmId","LeaseCreatedAt=$created","LeaseExpiresAt=$expiresAt")
+    Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'signed-iis/Protect-SignedIisAcceptanceRuntime.ps1') 'CERTOPS_STAGE=protected-signed-iis-acceptance-runtime' $iisRuntimeParameters
+    $runtimeProof=[Convert]::FromBase64String($publicStageData.CERTOPS_IIS_RUNTIME)
+    $runtimeReceipt=[Text.UTF8Encoding]::new($false,$true).GetString($runtimeProof) | ConvertFrom-Json -AsHashtable -DateKind String
+    $expectedGroup="/subscriptions/$env:AZURE_SUBSCRIPTION_ID/resourceGroups/$ResourceGroup"
+    $proofFields=@('scope','resourceGroupSha256','memberVmIdSha256','workflowCommit','expiresAt','tlsSha256',
+      'runtimeSha256','browserRuntimeSha256','serviceAbsent','officerProtected')
+    if($runtimeReceipt -isnot [System.Collections.IDictionary] -or $runtimeReceipt.Count -ne $proofFields.Count -or
+       @($runtimeReceipt.Keys | Where-Object { $_ -cnotin $proofFields }).Count -or
+       $runtimeReceipt.scope -cne 'signed-iis-acceptance-runtime-v1' -or $runtimeReceipt.workflowCommit -cne $candidateSha -or
+       $runtimeReceipt.expiresAt -cne $expiresAt -or $runtimeReceipt.serviceAbsent -isnot [bool] -or !$runtimeReceipt.serviceAbsent -or
+       $runtimeReceipt.officerProtected -isnot [bool] -or !$runtimeReceipt.officerProtected -or
+       $runtimeReceipt.resourceGroupSha256 -cne [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($expectedGroup))).ToLowerInvariant() -or
+       $runtimeReceipt.memberVmIdSha256 -cne [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($memberVmId))).ToLowerInvariant() -or
+       @('tlsSha256','runtimeSha256','browserRuntimeSha256').Where({$runtimeReceipt[$_] -cnotmatch '^[a-f0-9]{64}$'}).Count){
+      throw 'Public IIS runtime receipt differs from the original member, controller or lease'
+    }
+    $controllerTls=[Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPem([IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP 'certops-api-public.pem')))
+    try {
+      if($runtimeReceipt.tlsSha256 -cne $controllerTls.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256).ToLowerInvariant()){
+        throw 'Public IIS runtime receipt does not bind the prepared controller TLS certificate'
+      }
+    } finally { $controllerTls.Dispose() }
+    if((Read-CertOpsOwnedLabVmId -Machine windows-agent -ResourceGroup $ResourceGroup -CandidateSha $candidateSha -ExpiresAt $expiresAt) -cne $memberVmId){
+      throw 'The original IIS member was replaced during runtime preparation'
+    }
+    $origin = Invoke-CertOpsSignedIisOrigin -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -ResourceGroup $ResourceGroup `
+      -PrepareRunId $env:GITHUB_RUN_ID -PrepareAttempt $env:GITHUB_RUN_ATTEMPT -CandidateSha $candidateSha `
+      -CaVmId $caVmId -MemberVmId $memberVmId -LeaseCreatedAt $created -LeaseExpiresAt $expiresAt `
+      -RefreshAuthentication ${function:Refresh-LabAuthentication}
+    Assert-CertOpsIisPreparationGroup $ResourceGroup $Location $created $expiresAt
+    Write-CertOpsIisPreparationReceipt $ResourceGroup $Location $created $expiresAt $origin
+    Write-Output ('CERTOPS_IIS_RUNTIME_SHA256=' + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($runtimeProof)).ToLowerInvariant())
+    return
+  }
   if($storeRegistration){
     $originalVmId = Read-CertOpsStoreMemberVmId -Registration $storeRegistration
     Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'domain-member.ps1') 'CERTOPS_STAGE=member-joined-reboot-required' @("DomainPassword=$password",'IisMode=absent')
@@ -406,7 +575,7 @@ try {
       if($storeControllerTlsSha256){$storeReport.controllerTlsCertificateSha256 = $storeControllerTlsSha256}
       if($storeController){$storeReport.controller = $storeController}
       $storeReport | ConvertTo-Json -Depth 5 | Set-Content 'qualification-results/store-noiis-infrastructure.json'
-  } else {
+  } elseif (!$prepareSignedIis) {
     @{ candidateSha=$candidateSha; scope='disposable-enterprise-adcs-infrastructure'; qualificationScope=$QualificationScope; status=$reportStatus; resourceGroup=$ResourceGroup; expiresAt=$expiresAt; scenarioReport=$scenarioReport; hierarchyRole=$HierarchyRole; noncoverage=@('CMC renewal','Additional uncertainty fault variants','Retention and adoption'); stages=@($receipts) } | ConvertTo-Json -Depth 6 | Set-Content 'qualification-results/enterprise-adcs-infrastructure.json'
   }
   Remove-Item -LiteralPath $parameterPath -Force -ErrorAction SilentlyContinue

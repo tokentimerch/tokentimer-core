@@ -53,6 +53,32 @@ func signStoreCheckpoint(t *testing.T, checkpoint storeCheckpoint, key ed25519.P
 	return raw, ed25519.Sign(key, raw)
 }
 
+func TestStoreCheckpointVerifierAcceptsTheEightHourStoreLease(t *testing.T) {
+	_, key, checkpoint, challenge := storeCheckpointFixture(t)
+	baselines := make(map[string]string)
+	for _, source := range checkpoint.Sources {
+		baselines[source.Source] = source.PreviousSHA
+	}
+	now := time.Now()
+	checkpoint.Binding.ExpiresUnixMs = now.Add(8 * time.Hour).UnixMilli()
+	public := key.Public().(ed25519.PublicKey)
+	verifier, err := NewStoreCheckpointVerifier(checkpoint.Binding, public, baselines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, signed := signStoreCheckpoint(t, checkpoint, key)
+	if err := verifier.verifyAt(checkpoint.Host, challenge, raw, signed, now); err != nil {
+		t.Fatal(err)
+	}
+	if verifier.binding.ExpiresUnixMs != checkpoint.Binding.ExpiresUnixMs {
+		t.Fatal("the verifier replaced the original Store expiry")
+	}
+	checkpoint.Binding.ExpiresUnixMs = now.Add(8*time.Hour + time.Minute).UnixMilli()
+	if _, err := NewStoreCheckpointVerifier(checkpoint.Binding, public, baselines); err == nil {
+		t.Fatal("an expiry above eight hours was accepted")
+	}
+}
+
 func TestStoreCheckpointVerifierAcceptsOnlyTheCurrentAuthenticatedChain(t *testing.T) {
 	v, key, checkpoint, challenge := storeCheckpointFixture(t)
 	now := time.UnixMilli(checkpoint.IssuedMs)

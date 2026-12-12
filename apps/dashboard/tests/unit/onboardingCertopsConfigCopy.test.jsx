@@ -315,6 +315,30 @@ describe('ACME configuration form', () => {
     expect(steps.join(' ')).not.toMatch(/adds the server address/);
   });
 
+  it('offers protected folder creation and preserves an existing Windows agent', () => {
+    mount(
+      <ConfigStep
+        ctx={makeCtx('certops_automate', {
+          ...winAcme,
+          windowsDestination: 'store',
+          names: 'www.example.com',
+          zone: 'example.com',
+          dnsProvider: 'cloudflare',
+          acmeClientPath: 'C:\\acme\\acme.sh',
+        })}
+      />
+    );
+    expect(
+      screen.getByText(/do not replace it or run this command/i)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('group', {
+        name: /Create protected folders.*new installation only/i,
+      })
+    ).toBeInTheDocument();
+    expect(document.body.textContent).toContain('CreateDirectory($root, $acl)');
+  });
+
   it('rewrites the description without registration jargon', () => {
     mount(<ConfigStep ctx={makeCtx('certops_automate', linuxAcme)} />);
     const text = document.body.textContent;

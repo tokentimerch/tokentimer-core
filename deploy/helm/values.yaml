@@ -25,7 +25,7 @@ api:
   image:
     registry: ""
     repository: tokentimer-core-api
-    tag: "0.21.0-rc.2"  # align with Chart.appVersion; release workflow updates this per tag
+    tag: "0.21.1"  # align with Chart.appVersion; release workflow updates this per tag
     digest: ""    # takes precedence over tag; pin from release-manifest.json for reproducible deploys (:latest is not the source of truth)
     pullPolicy: IfNotPresent
 
@@ -118,7 +118,7 @@ dashboard:
   image:
     registry: ""
     repository: tokentimer-core-dashboard
-    tag: "0.21.0-rc.2"  # align with Chart.appVersion; release workflow updates this per tag
+    tag: "0.21.1"  # align with Chart.appVersion; release workflow updates this per tag
     digest: ""
     pullPolicy: IfNotPresent
 
@@ -165,7 +165,7 @@ worker:
   image:
     registry: ""
     repository: tokentimer-core-worker
-    tag: "0.21.0-rc.2"  # align with Chart.appVersion; release workflow updates this per tag
+    tag: "0.21.1"  # align with Chart.appVersion; release workflow updates this per tag
     digest: ""
     pullPolicy: IfNotPresent
 
@@ -173,6 +173,7 @@ worker:
   # Precedence: workspace DB settings > env vars here > code defaults.
   # Recipient verification stays off until RECIPIENT_VERIFICATION_MODE=enforce
   # or shadow. Set the same value on the API.
+  # Set AUTO_SYNC_MAX_ITEMS here to override saved auto-sync scan limits (integer 1–2000).
   env: {}
   # First-class tuning for the workers that raise and email operational incidents.
   # These values take precedence over matching keys in worker.env.
@@ -231,6 +232,7 @@ worker:
     weeklyDigest:
       enabled: true
       schedule: "0 9 * * 1"
+      timeZone: "Etc/UTC"
       concurrencyPolicy: Forbid
       startingDeadlineSeconds: 300
       successfulJobsHistoryLimit: 5
@@ -318,7 +320,7 @@ certops:
     image:
       registry: ""
       repository: tokentimer-core-k8s-controller
-      tag: "0.21.0-rc.2"  # align with Chart.appVersion; release workflow updates this per tag
+      tag: "0.21.1"  # align with Chart.appVersion; release workflow updates this per tag
       digest: ""
       pullPolicy: IfNotPresent
 
@@ -447,6 +449,8 @@ postgresql:
     existingSecret: ""
 
   # External PostgreSQL (when cloudnative.enabled = false).
+  # Supply the database's actual password or an existing Secret on first install;
+  # random passwords cannot authenticate against a pre-existing database.
   # existingSecret replaces all DB keys; must contain:
   #   DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, DB_SSL
   external:
@@ -598,6 +602,27 @@ config:
   #   openssl rand -hex 32
   certopsSigningEncryptionKey: ""
   certopsRegistrationEncryptionKey: ""
+
+# -- Single sign-on (SSO) -------------------------------------------------------
+sso:
+  # Null enables an API-only keyring for standalone installs. Set false
+  # to keep a legacy keyring when rendering without cluster access.
+  autoGenerateKeyring: null
+  # Optional complete JSON keyring (primary and keys). Prefer existingSecret
+  # for GitOps and externally managed credentials.
+  secretsKeyring: ""
+  # Namespace Secret containing SSO_SECRETS_KEYRING (JSON).
+  existingSecret: ""
+  # Null/empty means no environment override; saved System Settings and
+  # runtime defaults apply. Explicit false is a valid override.
+  allowAutoLinkLocalAccounts: null
+  strictMembershipSync: null
+  configSyncIntervalMs: null
+  idpHttpTimeoutMs: null
+  allowPrivateIdpUrls: null
+  allowedIdpCidrs: ""
+  disableSingleLogout: null
+  postLogoutRedirect: null
 
 # -- SMTP (optional) ----------------------------------------------------------
 # Can also be configured after deployment via the admin System Settings UI.

@@ -1,5 +1,7 @@
 "use strict";
 
+const { OUTBOX_PASS_HEADER, readOutboxPassId } = require("../services/certops/storeOutboxReceipts");
+
 /**
  * CertOps agent machine routes (ADR-0002/0003):
  *   POST /api/v1/certops/agent/register     (bootstrap-token auth)
@@ -603,6 +605,7 @@ async function iisConsentHandler(req, res, options = {}) {
 async function resultsHandler(req, res, options = {}) {
   try {
     const messageType = req.body?.messageType;
+    const outboxPassId = readOutboxPassId(req.headers?.[OUTBOX_PASS_HEADER]);
     if (messageType === "iis-absence-proof") {
       const envelope = validateEnvelope(req.body, "iis-absence-proof");
       const body = assertValidAgentProtocolEnvelope(envelope, "iis-absence-proof");
@@ -655,6 +658,7 @@ async function resultsHandler(req, res, options = {}) {
         jobId: body.jobId,
         claimId: body.claimId ?? body.attemptId ?? null,
         evidenceItems: body.evidenceItems,
+        ...(outboxPassId ? { outboxPassId } : {}),
         deps: {
           enforceAgentSequence:
             options.enforceAgentSequence || enforceAgentSequence,
@@ -675,6 +679,7 @@ async function resultsHandler(req, res, options = {}) {
       agent: req.certopsAgent,
       envelope,
       body: { ...body, claimId: body.claimId ?? body.attemptId },
+      ...(outboxPassId ? { outboxPassId } : {}),
       deps: options.resultDeps,
     });
     return res.status(200).json(result);
