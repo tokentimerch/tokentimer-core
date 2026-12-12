@@ -44,9 +44,11 @@ jobs:
         with:
           node-version: "24"
           cache: "pnpm"
+          cache-dependency-path: tests/performance/pnpm-lock.yaml
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install Artillery from the lockfile
+        working-directory: tests/performance
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Start test environment
         run: |
@@ -65,7 +67,6 @@ jobs:
           SUSTAINED: ${{ inputs.sustained_duration }}
           RATE: ${{ inputs.arrival_rate }}
         run: |
-          pnpm add -g artillery
           cat > load-test.yml << EOF
           config:
             target: 'http://localhost:4000'
@@ -90,7 +91,7 @@ jobs:
                       password: "password123"
                       name: "Test User"
           EOF
-          artillery run load-test.yml --output artillery-report.json
+          pnpm --dir tests/performance exec artillery run "$GITHUB_WORKSPACE/load-test.yml" --output "$GITHUB_WORKSPACE/artillery-report.json"
 
       - name: Generate performance report
         run: |
