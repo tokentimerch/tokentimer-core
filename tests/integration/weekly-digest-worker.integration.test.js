@@ -55,10 +55,10 @@ describe("Weekly digest worker integration", function () {
 
   it("checks the selected delivery day and window without resending after a day change", async () => {
     const weekStart = getWeekStartDateUtc();
-    const closedMonday = new Date(`${weekStart}T22:00:00Z`);
+    const closedMonday = new Date(`${weekStart}T22:45:00Z`);
     closedMonday.setUTCDate(closedMonday.getUTCDate() - 1);
-    const openMonday = new Date(closedMonday.getTime() + 62 * 60_000);
-    const tuesday = new Date(`${weekStart}T00:02:00Z`);
+    const openMonday = new Date(closedMonday.getTime() + 15 * 60_000);
+    const tuesday = new Date(openMonday);
     tuesday.setUTCDate(tuesday.getUTCDate() + 1);
     const nextTuesday = new Date(tuesday);
     nextTuesday.setUTCDate(nextTuesday.getUTCDate() + 7);
@@ -83,7 +83,7 @@ describe("Weekly digest worker integration", function () {
          delivery_window_end,
          delivery_window_tz
        )
-       VALUES ($1, $2::jsonb, $3, $4::jsonb, '13:00', '15:00', 'Pacific/Honolulu')
+       VALUES ($1, $2::jsonb, $3, $4::jsonb, '13:00', '13:20', 'Pacific/Honolulu')
        ON CONFLICT (workspace_id) DO UPDATE SET
          contact_groups = EXCLUDED.contact_groups,
          default_contact_group_id = EXCLUDED.default_contact_group_id,
@@ -125,7 +125,7 @@ describe("Weekly digest worker integration", function () {
       [workspaceId, contactGroupId],
     );
 
-    // 12:00 Sunday in Honolulu is outside the window even though the scheduler is on Monday in Sydney.
+    // 12:45 Sunday in Honolulu is outside the window even though the scheduler is on Monday in Sydney.
     await runDigest(closedMonday.toISOString());
     const outsideWindow = await TestUtils.execQuery(
       "SELECT 1 FROM weekly_digest_recipient_log WHERE workspace_id = $1",
@@ -157,7 +157,7 @@ describe("Weekly digest worker integration", function () {
     expect(firstClaim.rows[0].recipient_key).to.not.equal(testUser.email);
 
     // Skip is the recipient claim row, not weekly_digest_log.
-    await runDigest(`${weekStart}T00:02:00Z`);
+    await runDigest(new Date(openMonday.getTime() + 15 * 60_000).toISOString());
 
     const secondRun = await TestUtils.execQuery(
       `SELECT COUNT(*)::int AS c
@@ -191,7 +191,7 @@ describe("Weekly digest worker integration", function () {
     // A new day in a week already sent must still use the existing receipt.
     await runDigest(tuesday.toISOString());
     await runDigest(nextTuesday.toISOString());
-    const tuesdayRepeat = new Date(nextTuesday.getTime() + 30 * 60_000);
+    const tuesdayRepeat = new Date(nextTuesday.getTime() + 15 * 60_000);
     await runDigest(tuesdayRepeat.toISOString());
 
     const sentWeeks = await TestUtils.execQuery(

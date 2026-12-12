@@ -7,7 +7,7 @@ const { spawnSync } = require("node:child_process");
 const { test } = require("node:test");
 const { Pool } = require("pg");
 
-test("normal runner appends member verification to the released ledger and restarts unchanged", { timeout: 120000 }, async () => {
+test("normal runner appends member verification and weekly digest settings to the released ledger", { timeout: 120000 }, async () => {
   const database = `recipient_member_${randomUUID().replaceAll("-", "")}_test`;
   const connection = {
     host: process.env.RV_TEST_DB_HOST || "127.0.0.1",
@@ -26,10 +26,10 @@ test("normal runner appends member verification to the released ledger and resta
   delete env.DB_SSL;
   delete env.PGSSLROOTCERT;
   delete env.DATABASE_URL;
-  function migrate(beforeMember = false) {
+  function migrate(nextVersion) {
     const source = `
       const m = require(${JSON.stringify(entry)});
-      ${beforeMember ? "m.migrations.splice(m.migrations.findIndex(row => row.version >= 110));" : ""}
+      ${nextVersion ? "m.migrations.splice(m.migrations.findIndex(row => row.version >= " + nextVersion + "));" : ""}
       m.runMigrations().then(() => process.exit(0), e => { console.error(e); process.exit(1); });
     `;
     const result = spawnSync(process.execPath, ["-e", source], { env, encoding: "utf8", timeout: 45000, maxBuffer: 8 * 1024 * 1024 });
@@ -37,12 +37,38 @@ test("normal runner appends member verification to the released ledger and resta
   }
   try {
     await admin.query(`CREATE DATABASE ${database}`);
-    migrate(true);
+    migrate(110);
     const before = (await target.query("SELECT * FROM migrations ORDER BY version")).rows;
     assert.equal(before.at(-1).version, 109);
     assert.equal(before.at(-1).name, "certops_period_creator_delete");
+    migrate(136);
+    const released = (await target.query("SELECT * FROM migrations ORDER BY version")).rows;
+    assert.equal(released.at(-1).version, 129);
+
+    const { rows: [owner] } = await target.query(
+      "INSERT INTO users (email, display_name, password_hash) VALUES ($1, $2, $3) RETURNING id",
+      ["digest-owner@example.test", "Digest Owner", "fixture-hash"],
+    );
+    const workspaceId = randomUUID();
+    await target.query("INSERT INTO workspaces (id, name, created_by) VALUES ($1, $2, $3)", [workspaceId, "Digest", owner.id]);
+    await target.query(
+      "INSERT INTO workspace_settings (workspace_id, delivery_window_tz) VALUES ($1, $2)",
+      [workspaceId, "Europe/Zurich"],
+    );
+
     migrate();
     const after = (await target.query("SELECT * FROM migrations ORDER BY version")).rows;
+    assert.deepEqual(after.slice(0, released.length), released);
+    const readSettings = async () => (await target.query(
+      "SELECT weekly_digest_day, delivery_window_tz FROM workspace_settings WHERE workspace_id = $1",
+      [workspaceId],
+    )).rows[0];
+    assert.deepEqual(await readSettings(), { weekly_digest_day: 1, delivery_window_tz: "Europe/Zurich" });
+    await assert.rejects(
+      target.query("UPDATE workspace_settings SET weekly_digest_day = 8 WHERE workspace_id = $1", [workspaceId]),
+      { code: "23514" },
+    );
+    await target.query("UPDATE workspace_settings SET weekly_digest_day = 7 WHERE workspace_id = $1", [workspaceId]);
     assert.deepEqual(after.slice(0, before.length), before);
     assert.equal(after.find(row => row.version === 110).name, "recipient_member_verification");
     assert.equal(after.find(row => row.version === 111).name, "auto_sync_owner_username");
@@ -63,6 +89,7 @@ test("normal runner appends member verification to the released ledger and resta
     assert.ok((await target.query("SELECT 1 FROM pg_trigger WHERE tgname='recipient_member_verification_preserve_revocation'")).rowCount);
     migrate();
     assert.deepEqual((await target.query("SELECT * FROM migrations ORDER BY version")).rows, after);
+    assert.equal((await readSettings()).weekly_digest_day, 7);
   } finally {
     await target.end();
     await admin.query(`DROP DATABASE IF EXISTS ${database}`);

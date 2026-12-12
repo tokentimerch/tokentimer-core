@@ -83,7 +83,7 @@ describe('package download and verification', () => {
     expect(cmd.indexOf('sha256sum')).toBeLessThan(cmd.indexOf('tar -xzf'));
     expect(cmd).toMatch(/&&\s*\n\s*tar -xzf/);
     expect(cmd).toMatch(/cd package$/);
-    expect(cmd).toContain('VERSION="0.21.0"');
+    expect(cmd).toContain('VERSION="0.21.1"');
   });
 
   it('verifies the SHA-256 and the signed-file receipt before extracting (Windows)', () => {
