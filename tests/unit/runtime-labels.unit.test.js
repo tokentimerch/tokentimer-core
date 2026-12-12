@@ -1,5 +1,6 @@
 "use strict";
 
+const { describe, it, beforeEach, afterEach } = require("node:test");
 const { expect } = require("chai");
 const {
   getRuntimeLabels,

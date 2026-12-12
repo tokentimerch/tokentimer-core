@@ -1,3 +1,4 @@
+const { after, beforeEach, describe, it } = require("node:test");
 const { expect } = require("chai");
 const Module = require("module");
 const path = require("path");
