@@ -44,6 +44,7 @@ test("an applied retirement preview upgrades and replays without rewriting its l
       { version: 127, name: "auto_sync_creation_expiration" },
       { version: 128, name: "shared_sso_schema" },
       { version: 129, name: "certops_acme_store_cancelled" },
+      { version: 130, name: "workspace_weekly_digest_day" },
     ]);
     await runMigrations();
     assert.deepEqual((await pool.query("SELECT * FROM migrations ORDER BY version")).rows, upgraded);

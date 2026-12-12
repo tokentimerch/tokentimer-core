@@ -330,7 +330,11 @@ function composeMigrations(migrations, recorded = []) {
     for (const append of [priorAppend, priorAppendWithAuthority]) {
       for (let length = 0; length <= append.length; length++) {
         const appliedAppend = append.slice(0, length);
-        const remaining = reviewExtensions.map((entry) => entry.name).filter((name) => !priorMcpNames.includes(name) && !appliedAppend.includes(name));
+        const pending = reviewExtensions.filter(({ name }) => !priorMcpNames.includes(name) && !appliedAppend.includes(name));
+        // Preserve the reviewed previews' ordering before appending the digest schema and later migrations.
+        const digestVersion = byName.get("workspace_weekly_digest_day")?.version ?? Infinity;
+        const remaining = pending.filter(({ version }) => version < digestVersion).map(({ name }) => name);
+        const later = pending.filter(({ version }) => version >= digestVersion).map(({ name }) => name);
         const lifecycle = new Set([
           "certops_distribution_lifecycle", "certops_distribution_incident_delivery",
           "certops_stable_consumer_discovery", "certops_material_cleanup",
@@ -359,7 +363,7 @@ function composeMigrations(migrations, recorded = []) {
             return [...earlier.slice(0, cut), ...companions, ...earlier.slice(cut), ...afterStore, ...omitted];
           }));
         for (const tail of [[...independent, ...companions], remaining, ...historicalOrders, ...preStoreOrders]) {
-          priorOrder = reviewedFeatureOrders([...priorMcpNames, ...appliedAppend, ...tail], rows)
+          priorOrder = reviewedFeatureOrders([...priorMcpNames, ...appliedAppend, ...tail, ...later], rows)
             .find((names) => rows.every((row, index) =>
               row.name === names[index] && row.version === (priorMcpVersions[index] ?? 97 + index - priorMcpVersions.length))) || null;
           if (priorOrder) break;

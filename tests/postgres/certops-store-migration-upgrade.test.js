@@ -119,6 +119,7 @@ test("upgrades a real main database with PagerDuty recovery at migration 114 and
       [127, "auto_sync_creation_expiration"],
       [128, "shared_sso_schema"],
       [129, "certops_acme_store_cancelled"],
+      [136, "workspace_weekly_digest_day"],
     ]);
     const preserved = await client.query("SELECT version,name,executed_at FROM migrations WHERE version <= 114 ORDER BY version");
     assert.deepEqual(preserved.rows, before);
@@ -164,7 +165,7 @@ const iis = ["certops_windows_iis_consent", "certops_material_adcs_operation_uni
   "certops_iis_absence_proofs", "certops_enrollment_jobs_index"];
 const rotationsAndPreflight = ["agent_credential_rotations", "agent_credential_rotation_ack",
   "certops_adcs_preflight_lookup_index"];
-const tail = ["auto_sync_creation_expiration", "shared_sso_schema", "certops_acme_store_cancelled"];
+const tail = ["auto_sync_creation_expiration", "shared_sso_schema", "certops_acme_store_cancelled", "workspace_weekly_digest_day"];
 
 for (const [history, applied, remaining] of [
   ["recovery-first", [recovery], [...store, ...iis, observedRevocation, ...rotationsAndPreflight, receiptDeadline, ...tail]],
