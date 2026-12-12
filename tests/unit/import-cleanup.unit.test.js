@@ -12,6 +12,8 @@ const assert = require("node:assert");
 const {
   KNOWN_PROVIDERS,
   validateCleanupRequest,
+  isCompleteCleanupScope,
+  isCompleteAutoSyncScope,
   buildDimensionFilterSql,
 } = require("../../apps/api/services/importCleanup");
 
@@ -106,6 +108,49 @@ describe("importCleanup.validateCleanupRequest", () => {
         "vault",
       ].sort(),
     );
+  });
+});
+
+describe("importCleanup.isCompleteCleanupScope", () => {
+  it("counts deliberately excluded PATs as scanned without permitting cleanup", () => {
+    const excluded = {
+      sourceKind: "gitlab-pat",
+      complete: true,
+      gitLabPatCleanupExcludedByFilter: true,
+    };
+    assert.strictEqual(isCompleteAutoSyncScope(excluded), true);
+    assert.strictEqual(isCompleteCleanupScope(excluded), false);
+    assert.strictEqual(isCompleteAutoSyncScope({ ...excluded, complete: false }), false);
+    assert.strictEqual(isCompleteAutoSyncScope({ ...excluded, gitLabPatCleanupExcludedByFilter: undefined }), false);
+    assert.strictEqual(isCompleteAutoSyncScope({ ...excluded, sourceKind: "gitlab-project-token" }), false);
+    assert.strictEqual(isCompleteCleanupScope({ ...excluded, gitLabPatCleanupVerified: true,
+      dimensions: { gitLabPatCoverage: "all" } }), false);
+  });
+
+  it("requires verified GitLab PAT coverage before allowing cleanup", () => {
+    for (const coverage of ["own", "all"]) {
+      const legacyScope = {
+        sourceKind: "gitlab-pat",
+        dimensions: { gitLabPatCoverage: coverage },
+        complete: true,
+      };
+      assert.strictEqual(isCompleteCleanupScope(legacyScope), false);
+      assert.strictEqual(isCompleteCleanupScope({
+        ...legacyScope,
+        gitLabPatCleanupVerified: true,
+      }), true);
+    }
+
+    assert.strictEqual(isCompleteCleanupScope({
+      sourceKind: "gitlab-pat",
+      dimensions: {},
+      complete: true,
+    }), false);
+    assert.strictEqual(isCompleteCleanupScope({
+      sourceKind: "gitlab-project-token",
+      dimensions: { sourceObjectParentIds: ["42"] },
+      complete: true,
+    }), true);
   });
 });
 

@@ -1,7 +1,7 @@
 //go:build reviewedrecoveryexperiment
 
-// This read-only witness runs beside a protected Store qualification driver.
-// It holds the installed payload while the driver controls the service.
+// This witness holds the installed payload while the qualification driver
+// controls the service.
 package main
 
 import (
@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"time"
 
+	"golang.org/x/sys/windows"
 	observer "tokentimer-verified-extraction"
 )
 
@@ -116,13 +117,13 @@ func run(input io.Reader, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	witness, err := observer.ArmStoreInstalledMedia(observer.Candidate{
+	witness, err := armSelectedMedia(selected, observer.Candidate{
 		CMS: cms, SBOM: sbom, Archive: archive,
 		ArchiveName: filepath.Base(selected.Archive), SBOMName: filepath.Base(selected.SBOM),
 		PublisherPin: selected.PublisherPin, RuntimePublisherPin: selected.RuntimePublisherPin,
 		InstallerSHA256: selected.InstallerSHA256, SourceCommit: selected.SourceCommit,
 		Version: selected.Version, Architecture: "amd64",
-	}, selected.ArchiveSHA256, selected.PreparedOrigin, selected.ObservationRun)
+	})
 	if err != nil {
 		return err
 	}
@@ -153,7 +154,38 @@ func run(input io.Reader, output io.Writer) error {
 		return err
 	}
 	request = command{}
-	if err = readFrame(scanner, &request); err != nil || request.Type != "await-exits" || !fileTime.MatchString(request.LossFileTime) {
+	if err = readFrame(scanner, &request); err != nil {
+		return err
+	}
+	if request == (command{Type: "hold-receipt"}) {
+		user, tokenErr := windows.GetCurrentProcessToken().GetTokenUser()
+		if os.Getenv("CERTOPS_ADCS_DISPOSABLE_LAB") != "1" || tokenErr != nil ||
+			user.User.Sid == nil || !user.User.Sid.IsWellKnown(windows.WinLocalSystemSid) {
+			return fmt.Errorf("protected disposable Store receipt hold required")
+		}
+		if err = witness.HoldOriginalStoreReceipt(); err != nil {
+			return err
+		}
+		for {
+			if err = encoder.Encode(struct {
+				Type string `json:"type"`
+				observer.StoreMediaProcessPair
+			}{"receipt-held", pair}); err != nil {
+				return err
+			}
+			request = command{}
+			if err = readFrame(scanner, &request); err != nil {
+				return err
+			}
+			if request != (command{Type: "confirm-receipt-hold"}) {
+				break
+			}
+			if err = witness.ConfirmOriginalStoreReceiptHold(); err != nil {
+				return err
+			}
+		}
+	}
+	if request.Type != "await-exits" || !fileTime.MatchString(request.LossFileTime) {
 		return fmt.Errorf("Store observation loss time required")
 	}
 	loss, err := strconv.ParseUint(request.LossFileTime, 16, 64)

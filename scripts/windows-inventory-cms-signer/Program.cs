@@ -15,9 +15,16 @@ try
 
     string stage = RequireEnvironment("PILOT_STAGE");
     string version = RequireEnvironment("PILOT_VERSION");
-    if (!Path.IsPathFullyQualified(stage) || !Regex.IsMatch(version, @"\A[0-9]+\.[0-9]+\.[0-9]+\z"))
+    if (!Path.IsPathFullyQualified(stage) || version is not ("0.20.0" or "0.21.0-rc.2" or "0.21.0"))
         throw new InvalidOperationException("Expected the verified Windows package stage and version.");
-    string inventoryPath = Path.Combine(stage, $"tokentimer-agent-{version}-windows-amd64.inventory.json");
+    string qualificationProfile = Environment.GetEnvironmentVariable("PILOT_QUALIFICATION_PROFILE") ?? "";
+    string suffix = qualificationProfile switch
+    {
+        "" or "adcs-iis" => "",
+        "adcs-proof-only" or "acme-store" when version != "0.20.0" => $"-qualification-{qualificationProfile}",
+        _ => throw new InvalidOperationException("Expected an exact reviewed Windows Store qualification profile.")
+    };
+    string inventoryPath = Path.Combine(stage, $"tokentimer-agent-{version}-windows-amd64{suffix}.inventory.json");
     string output = inventoryPath + ".p7";
     byte[] inventoryPin = ParseHash(RequireEnvironment("PILOT_INVENTORY_SHA256"));
     byte[] publisherPin = ParseHash(args[0]);

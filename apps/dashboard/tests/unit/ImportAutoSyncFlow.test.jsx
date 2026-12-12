@@ -229,6 +229,42 @@ describe.each(['gitlab', 'github'])(
       );
       expect(enable()).toBeDisabled();
     }, AUTO_SYNC_FLOW_TIMEOUT);
+    if (provider === 'gitlab') {
+      it(
+        'blocks cleanup changes during an empty scan and requires a new auto-sync scan',
+        async () => {
+          await addAnother();
+          const eligible = { ...result, cleanupEligible: true };
+          scan().mockResolvedValueOnce(eligible);
+          fireEvent.click(scanButton());
+          await waitFor(() => expect(enable()).toBeEnabled());
+          let finish;
+          scan().mockImplementationOnce(
+            () =>
+              new Promise(resolve => {
+                finish = resolve;
+              })
+          );
+          fireEvent.click(scanButton());
+          await waitFor(() => expect(finish).toBeTypeOf('function'));
+          const cleanupToggle = screen.getByRole('checkbox', {
+            name: /Remove previously imported/,
+          });
+          expect(cleanupToggle).toBeDisabled();
+          await act(async () => {
+            finish(eligible);
+            await Promise.resolve();
+          });
+          await waitFor(() => expect(scanButton()).toBeEnabled());
+          fireEvent.click(cleanupToggle);
+          expect(enable()).toBeDisabled();
+          expect(
+            screen.getByRole('button', { name: 'Run cleanup' })
+          ).toBeEnabled();
+        },
+        AUTO_SYNC_FLOW_TIMEOUT
+      );
+    }
     // These multi-step provider flows include several asynchronous renders;
     // allow coverage instrumentation without relaxing any per-step assertion.
     it('requires a fresh scan after credentials or scope change and after failed or stale scans', async () => {

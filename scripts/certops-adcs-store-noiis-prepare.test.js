@@ -11,6 +11,7 @@ const infra = path.resolve(__dirname, '../infra/certops-adcs');
 const guard = path.join(infra, 'store-noiis-prepare-guard.ps1');
 const files = ['provision-lab.ps1', 'store-noiis-prepare-guard.ps1', 'store-noiis-clean-member.ps1', 'store-noiis-registration.ps1'];
 const controllerPins = require('../infra/certops-adcs/store-noiis-controller-pins.json');
+const calibrationSource = '40a91d891bd0453b1dd2a26971f5a2039cb24940';
 const checkpointSource = '12f570fdc8fc617c821a422ae0e189f916ba46c2';
 const supersededSource = '15afd51dcc6386f19635094723c5c1c526823d82';
 const uuid = '11111111-1111-1111-1111-111111111111';
@@ -179,7 +180,7 @@ test('rejects expired, stale and extended registrations', () => {
     expiresAt: '2026-11-16T15:00:00.000Z',
   } }, /fresh independent readback/);
   refused({ receipt: { observedAt: new Date(Date.now() - 180000).toISOString() } }, /fresh independent readback/);
-  refused({ receipt: { expiresAt: new Date(Date.now() + 5 * 3600000).toISOString() } }, /four-hour lease/);
+  refused({ receipt: { expiresAt: new Date(Date.now() + 5 * 3600000).toISOString() } }, /approved lease/);
 });
 
 test('rejects a foreign group, modified ownership or deployment/resource preexistence', () => {
@@ -215,7 +216,7 @@ test('default Store preparation stops before templates and every Store mode stop
 
 function simulateRegistration(mode, options = {}) {
   const temp = fs.mkdtempSync(path.join(fixtureRoot, 'tt-store-registration-test-'));
-  const { receipt, group } = fixture();
+  const { receipt, group } = fixture({ receipt: options.receipt });
   const { observedAt, cleanupClientSha256, workflowOwnedGroupVerified, independentExpiryVerified, janitorRunId, janitorCommit, ...registered } = receipt;
   const output = path.join(temp, 'outputs.txt');
   const trace = path.join(temp, 'trace.txt');
@@ -232,7 +233,8 @@ function simulateRegistration(mode, options = {}) {
       .map((name) => ({ name, status: 'completed', conclusion: 'success' })),
     ...options.cleanupJob,
   };
-  for (const file of [files[1], files[3]]) fs.copyFileSync(path.join(infra, file), path.join(temp, file));
+  for (const file of [files[1], files[3], 'store-noiis-controller-pins.json'])
+    fs.copyFileSync(path.join(infra, file), path.join(temp, file));
   fs.writeFileSync(path.join(temp, 'assert-lab-capacity.ps1'), '');
   fs.writeFileSync(path.join(temp, 'arm-operation.ps1'), String.raw`
       function Invoke-CertOpsArmRequest {
@@ -252,6 +254,11 @@ function simulateRegistration(mode, options = {}) {
     const result = ps(String.raw`
       $ErrorActionPreference='Stop'
       $global:registered = $env:TT_GROUP | ConvertFrom-Json -DateKind String
+      $global:janitorReplyIndex = 0
+      function Start-Sleep {
+        param($Seconds)
+        Add-Content -LiteralPath $env:TT_TRACE -Value "wait $Seconds"
+      }
       function git {
         $global:LASTEXITCODE = 0
         if(($args -join ' ') -cne 'rev-parse HEAD'){throw 'Unexpected git operation'}
@@ -267,7 +274,25 @@ function simulateRegistration(mode, options = {}) {
             return @{id=46;state=$env:TT_JANITOR_STATE}|ConvertTo-Json -Compress
           }
           '/actions/runs/9876$' { return $env:TT_MANUAL_RUN }
-          '/actions/runs/9876/attempts/2/jobs$' { return $env:TT_MANUAL_ATTEMPT }
+          '/actions/runs/9876/attempts/2/jobs$' {
+            if($env:TT_MANUAL_ATTEMPT_ERRORS){
+              $errors = $env:TT_MANUAL_ATTEMPT_ERRORS -split ','
+              if($global:janitorReplyIndex -lt $errors.Count){
+                $status = $errors[$global:janitorReplyIndex]
+                $global:janitorReplyIndex++
+                Add-Content -LiteralPath $env:TT_TRACE -Value "janitor read $status"
+                if($status -ceq 'empty'){
+                  $projection = $env:TT_MANUAL_ATTEMPT | ConvertFrom-Json -AsHashtable
+                  $projection.jobs[0].steps = @()
+                  return $projection | ConvertTo-Json -Depth 8 -Compress
+                }
+                $global:LASTEXITCODE = 1
+                return "gh: Server Error (HTTP $status)"
+              }
+              Add-Content -LiteralPath $env:TT_TRACE -Value 'janitor read success'
+            }
+            return $env:TT_MANUAL_ATTEMPT
+          }
           '/runs\?' {
             return @{id=6789;head_sha=('f'*40);event='schedule';status='completed';conclusion='success';head_branch='main';
               updated_at=[DateTimeOffset]::UtcNow.AddMinutes(-5).ToString('o')}|ConvertTo-Json -Compress
@@ -297,6 +322,7 @@ function simulateRegistration(mode, options = {}) {
       TT_JANITOR_STATE: options.janitor ?? 'active',
       TT_MANUAL_RUN: JSON.stringify(manualRun),
       TT_MANUAL_ATTEMPT: JSON.stringify({ total_count: 1, jobs: [cleanupJob] }),
+      TT_MANUAL_ATTEMPT_ERRORS: (options.manualAttemptErrors ?? []).join(','),
       STORE_MANUAL_JANITOR_RUN_ID: options.manualRunId ?? '',
       STORE_GROUP: receipt.resourceGroup, STORE_LOCATION: receipt.location,
       STORE_EXPECTED_SHA: env.GITHUB_SHA, STORE_MEDIA_SOURCE: receipt.mediaSourceCommit,
@@ -355,6 +381,21 @@ test('independent cleanup identity reads only group expiry and pins the exact re
   assert.deepEqual(disabled.output, []);
 });
 
+test('eight-hour origin is admitted only for the exact pinned Store calibration media', () => {
+  const media = { mediaSourceCommit: calibrationSource,
+    mediaReceiptSha256: controllerPins[calibrationSource].calibrationMediaReceiptSha256 };
+  const registered = simulateRegistration('register', { receipt: media });
+  assert.equal(registered.result.status, 0, registered.result.stderr);
+  const lease = JSON.parse(registered.output[0].slice('registration='.length));
+  assert.equal(Date.parse(lease.expiresAt) - Date.parse(lease.createdAt), 8 * 3600000);
+  const original = { ...media, createdAt: lease.createdAt, expiresAt: lease.expiresAt,
+    observedAt: new Date().toISOString() };
+  passed(exercise({ receipt: original }));
+  refused({ receipt: { ...original, mediaReceiptSha256: 'c'.repeat(64) } }, /approved lease/);
+  refused({ receipt: { ...original, mediaSourceCommit: checkpointSource } }, /approved lease/);
+  refused({ receipt: { ...original, expiresAt: new Date(Date.parse(lease.expiresAt) + 1000).toISOString() } }, /approved lease/);
+});
+
 test('the exact fresh manual janitor attempt yields the same independently pinned registration', () => {
   const { result, trace, output } = simulateRegistration('verify', { manualRunId: '9876' });
   assert.equal(result.status, 0, result.stderr);
@@ -365,6 +406,30 @@ test('the exact fresh manual janitor attempt yields the same independently pinne
   assert.equal(receipt.janitorRunId, '9876');
   assert.equal(receipt.janitorCommit, env.GITHUB_SHA);
   assert.equal(receipt.cleanupClientSha256, sha256(cleanup));
+});
+
+test('the exact manual janitor attempt retries transient GitHub failures with a bounded delay', () => {
+  const retry = simulateRegistration('verify', { manualRunId: '9876', manualAttemptErrors: [502, 503] });
+  assert.equal(retry.result.status, 0, retry.result.stderr);
+  assert.deepEqual(retry.trace, ['account show', 'janitor read 502', 'wait 1', 'janitor read 503', 'wait 2',
+    'janitor read success', 'group show']);
+  assert.equal(JSON.parse(retry.output[0].slice('receipt='.length)).janitorRunId, '9876');
+
+  const delayedSteps = simulateRegistration('verify', { manualRunId: '9876', manualAttemptErrors: ['empty'] });
+  assert.equal(delayedSteps.result.status, 0, delayedSteps.result.stderr);
+  assert.deepEqual(delayedSteps.trace, ['account show', 'janitor read empty', 'wait 1', 'janitor read success', 'group show']);
+
+  for (const [failed, expected] of [
+    [[502, 502, 502, 502], ['janitor read 502', 'wait 1', 'janitor read 502', 'wait 2',
+      'janitor read 502', 'wait 4', 'janitor read 502']],
+    [[403], ['janitor read 403']],
+  ]) {
+    const refused = simulateRegistration('verify', { manualRunId: '9876', manualAttemptErrors: failed });
+    assert.notEqual(refused.result.status, 0);
+    assert.match(refused.result.stderr, /Could not read the selected manual expiry janitor attempt/);
+    assert.deepEqual(refused.trace, ['account show', ...expected]);
+    assert.deepEqual(refused.output, []);
+  }
 });
 
 test('manual janitor proof fails closed for foreign, stale, skipped or malformed evidence', () => {
@@ -384,7 +449,8 @@ test('manual janitor proof fails closed for foreign, stale, skipped or malformed
     const { result, trace, output } = simulateRegistration('verify', { manualRunId: '9876', ...options });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, expected);
-    assert.deepEqual(trace, ['account show']);
+    const waits = options.cleanupJob?.steps?.length === 0 ? ['wait 1', 'wait 2', 'wait 4'] : [];
+    assert.deepEqual(trace, ['account show', ...waits]);
     assert.deepEqual(output, []);
   }
 });
@@ -405,7 +471,8 @@ test('protected workflow requires independent proof before any VM path and keeps
   assert.doesNotMatch(verify, /provision-lab\.ps1/);
   assert.match(prepare, /needs: \[register, verify\]/);
   assert.match(prepare, /needs\.verify\.outputs\.receipt_sha256/);
-  assert.match(prepare, /provision-lab\.ps1 .* -Hours 4 -WindowsVersion 2022 .* -StoreNoIisPrepare 1/);
+  assert.match(prepare, /provision-lab\.ps1 .* -WindowsVersion 2022 .* -StoreNoIisPrepare 1/);
+  assert.doesNotMatch(prepare, /provision-lab\.ps1 .* -Hours /);
   assert.match(cleanup, /if: always\(\) && needs\.verify\.result == 'success' && needs\.prepare\.result != 'success' && needs\.prepare\.outputs\.cleanup_activation != ''/);
   assert.match(cleanup, /path: qualification-results\/enterprise-adcs-cleanup\.json/);
   assert.match(verify, /qualification-results\/store-noiis-registration\.sha256/);
@@ -416,7 +483,7 @@ test('protected workflow requires independent proof before any VM path and keeps
 function simulatePreparation(preexistingDeployment, replaceMember = false, {
   recoveryInfra = false, missingFinalReceipt = false, mediaSource = 'b'.repeat(40),
   controllerReceipt = 'valid', controllerFailure = '', controllerOverrides = {},
-  calibrationMode = '',
+  calibrationMode = '', acmeMode = '', admittedMode = false,
 } = {}) {
   const temp = fs.mkdtempSync(path.join(fixtureRoot, 'tt-store-prepare-test-'));
   const { receipt, group } = fixture({ receipt: { mediaSourceCommit: mediaSource } });
@@ -443,6 +510,12 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
       fs.writeFileSync(path.join(temp, 'store-noiis-controller-pins.json'), JSON.stringify(fixturePins));
     }
   }
+  if (acmeMode) {
+    const { apiTree, packagesTree } = controllerPins[checkpointSource];
+    fixturePins[mediaSource] = { schema: 'certops-adcs-store-controller-v2', apiTree, packagesTree,
+      preparationOnly: true, acmeMeasurement: { receiptSha256: receipt.mediaReceiptSha256 } };
+    fs.writeFileSync(path.join(temp, 'store-noiis-controller-pins.json'), JSON.stringify(fixturePins));
+  }
   for (const stub of ['assert-lab-capacity.ps1','report-error.ps1','login-oidc.ps1']) {
     fs.writeFileSync(path.join(temp, stub), '');
   }
@@ -457,7 +530,7 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
     fs.writeFileSync(path.join(temp, 'templates.ps1'), 'CERTOPS_STAGE=isolated-template-matrix-published');
     fs.writeFileSync(path.join(temp, 'safety-cases.json'), '{}');
     fs.writeFileSync(path.join(temp, 'control-plane.sh'), 'CERTOPS_STAGE=private-https-control-plane-running' +
-      (calibrationMode ? '\n__TT_PINNED_STORE_CALIBRATION_SOURCE__' : ''));
+      (calibrationMode || acmeMode || admittedMode ? '\n__TT_PINNED_STORE_CALIBRATION_SOURCE__' : ''));
   }
   fs.writeFileSync(path.join(temp, 'arm-operation.ps1'), String.raw`
     function Invoke-CertOpsArmOperation {
@@ -511,12 +584,22 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
     }
   `);
   const bytes = JSON.stringify(receipt);
+  const admittedTrees = { apiTree: '1'.repeat(40), packagesTree: '2'.repeat(40) };
+  if (admittedMode) {
+    fs.writeFileSync(path.join(temp, 'store-admitted-main-candidate.json'), JSON.stringify({
+      admission: 'ready', candidateCommit: mediaSource, calibrationMediaReceiptSha256: receipt.mediaReceiptSha256,
+      controllerSchema: 'certops-adcs-store-controller-v2', ...admittedTrees,
+    }));
+  }
   const pin = fixturePins[mediaSource];
-  const measured = Boolean(pin?.schema && recoveryInfra);
+  const measured = Boolean((pin?.schema && recoveryInfra) || (admittedMode && recoveryInfra));
   const controller = measured && controllerReceipt !== 'missing' ? Buffer.from(JSON.stringify({
-    schema: pin.schema, sourceCommit: controllerReceipt === 'wrong-source' ? 'e'.repeat(40) : mediaSource,
-    apiTree: pin.apiTree, packagesTree: pin.packagesTree, apiImageId: 'sha256:' + 'a'.repeat(64),
-    ...(pin.preparationOnly && { apiContainerId: 'b'.repeat(64) }),
+    schema: admittedMode ? 'certops-adcs-store-controller-v2' : pin.schema,
+    sourceCommit: controllerReceipt === 'wrong-source' ? 'e'.repeat(40) : mediaSource,
+    apiTree: admittedMode ? admittedTrees.apiTree : pin.apiTree,
+    packagesTree: admittedMode ? admittedTrees.packagesTree : pin.packagesTree,
+    apiImageId: 'sha256:' + 'a'.repeat(64),
+    ...((admittedMode || pin.preparationOnly) && { apiContainerId: 'b'.repeat(64) }),
     ...controllerOverrides,
   })).toString('base64') : '';
   fs.writeFileSync(file, bytes);
@@ -554,7 +637,10 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
       TT_DIGEST: sha256(bytes), TT_GROUP: JSON.stringify(group), GITHUB_OUTPUT: output,
       TT_VM: JSON.stringify(vm), TT_REPLACE_VM: String(replaceMember), TT_GUEST: Buffer.from(guest).toString('base64'),
       TT_INFRA: recoveryInfra ? '1' : '0', TT_PEM: controllerPem, TT_MISSING_FINAL: String(missingFinalReceipt),
-      TT_CALIBRATION: calibrationMode ? '1' : '0',
+      TT_CALIBRATION: calibrationMode || acmeMode || admittedMode ? '1' : '0',
+      STORE_ACME_CONTROLLER_MEASUREMENT: acmeMode && acmeMode !== 'disabled' ? '1' : '0',
+      STORE_ACME_VERIFIED_CUSTODY_SHA256: acmeMode === 'verified' ? receipt.mediaReceiptSha256 :
+        acmeMode === 'foreign' ? 'a'.repeat(64) : '',
       TT_CONTROLLER_REQUIRED: String(measured),
       TT_CONTROLLER_FAILURE: controllerFailure,
       TT_CONTROLLER_SOURCE: measured ? mediaSource : env.GITHUB_SHA,
@@ -624,6 +710,21 @@ test('recovery preparation cannot replay the first clean-member receipt after co
   assert.equal(report.status, 'failed');
   assert.equal(report.memberReadinessSha256, null);
   assert.equal(report.controllerTlsCertificateSha256, undefined);
+});
+
+test('admitted candidate recovery records the measured controller for that receipt', () => {
+  const source = '3'.repeat(40);
+  const { result, report, trace } = simulatePreparation(false, false, {
+    recoveryInfra: true, mediaSource: source, admittedMode: true,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(trace.includes('candidate=' + source + ',journal_phase=none,adcs_ttl24h=0,controller_measure=1'));
+  assert.deepEqual(report.controller, {
+    schema: 'certops-adcs-store-controller-v2', sourceCommit: source,
+    apiTree: '1'.repeat(40), packagesTree: '2'.repeat(40),
+    apiImageId: 'sha256:' + 'a'.repeat(64), apiContainerId: 'b'.repeat(64),
+  });
+  assert.equal(report.agentInstalledByPreparation, false);
 });
 
 test('exact candidate recovery records the measured controller and leaves the agent absent', () => {
@@ -702,6 +803,25 @@ test('calibration preparation materializes only the final pinned source and cust
     { recoveryInfra: true, mediaSource: source, calibrationMode: 'final' });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(report.controller.sourceCommit, source);
+  assert.equal(report.agentInstalledByPreparation, false);
+});
+
+test('ACME preparation measures the stock controller only after the same approved pair was verified', () => {
+  const source = '9'.repeat(40);
+  for (const acmeMode of ['disabled', 'missing', 'foreign']) {
+    const { result, trace } = simulatePreparation(false, false, { recoveryInfra: true, mediaSource: source, acmeMode });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /ACME measurement pin|approved pair from the protected registration/);
+    assert.ok(!trace.includes('deployment group create'));
+  }
+  const { result, report, trace, receipt } = simulatePreparation(false, false,
+    { recoveryInfra: true, mediaSource: source, acmeMode: 'verified' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(trace.includes('candidate=' + source + ',journal_phase=none,adcs_ttl24h=0,controller_measure=1'));
+  assert.equal(report.controller.sourceCommit, source);
+  assert.match(report.controller.apiContainerId, /^[a-f0-9]{64}$/);
+  assert.equal(report.mediaReceiptSha256, receipt.mediaReceiptSha256);
+  assert.equal(report.qualificationPassed, false);
   assert.equal(report.agentInstalledByPreparation, false);
 });
 

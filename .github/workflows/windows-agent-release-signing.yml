@@ -244,6 +244,8 @@ jobs:
           if ($env:TT_AGENT_VERSION -notlike '*-*') {
             "Create the rehearsal tag first. Use the stable tag command after the rehearsal succeeds." >> $env:GITHUB_STEP_SUMMARY
             "" >> $env:GITHUB_STEP_SUMMARY
-            "    git tag -a ${tag}-beta.1 $env:GITHUB_SHA -m '$annotation'" >> $env:GITHUB_STEP_SUMMARY
+            "    git tag -s ${tag}-beta.1 $env:GITHUB_SHA -m '$annotation'" >> $env:GITHUB_STEP_SUMMARY
+            "    git tag -v ${tag}-beta.1" >> $env:GITHUB_STEP_SUMMARY
           }
-          "    git tag -a $tag $env:GITHUB_SHA -m '$annotation'" >> $env:GITHUB_STEP_SUMMARY
+          "    git tag -s $tag $env:GITHUB_SHA -m '$annotation'" >> $env:GITHUB_STEP_SUMMARY
+          "    git tag -v $tag" >> $env:GITHUB_STEP_SUMMARY

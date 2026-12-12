@@ -1,0 +1,40 @@
+{
+  "scope": "store-ca-reader-source-bytes-v1",
+  "files": [
+    {
+      "filename": "ReadOnlyServiceStatus.cs",
+      "sha256": "8c095638ffbd2268821540ebedd3ce0dbaa639515114013268055dfc5d1f894f",
+      "sourceNote": "canvas-f8c641ac4b784ae953342034b423a766eae108fd"
+    },
+    {
+      "filename": "NativeDatabaseIdentityLifetime.cs",
+      "sha256": "c0771541e44deadd90b8559680c4a79e6d63511c11188a2bf2f33699c2afc79d",
+      "sourceNote": "canvas-f8c641ac4b784ae953342034b423a766eae108fd"
+    },
+    {
+      "filename": "NativeCaServiceDatabaseLifetime.cs",
+      "sha256": "4b700c0764dbb983c1bab4d1615a17ad381b84308dcb207ac844d1454db7ba45",
+      "sourceNote": "canvas-f8c641ac4b784ae953342034b423a766eae108fd"
+    },
+    {
+      "filename": "NativeAuditCursor.cs",
+      "sha256": "a45ffea940a95bfe65434ab6972abe7eb6faa4480714f5fe734e536d5ebb692a",
+      "sourceNote": "new-0.21.0"
+    },
+    {
+      "filename": "NativeAuditLogBounds.cs",
+      "sha256": "fe66142652ae2679c7f07a36a38773c0038ccefee900fea491e8205d672b0716",
+      "sourceNote": "canvas-f8c641ac4b784ae953342034b423a766eae108fd"
+    },
+    {
+      "filename": "NativeCaContinuousAuditCut.cs",
+      "sha256": "258cb2f3d3ed5c51eb77da305237901251054c8cb44c943d5dcea66b137c4374",
+      "sourceNote": "new-0.21.0"
+    },
+    {
+      "filename": "Read-NativeCaContinuousAuditCut.ps1",
+      "sha256": "771a69a0d38cd38b52b015c56bfe1349ede43a24bd904c0dd3898d5374ef6a58",
+      "sourceNote": "new-0.21.0"
+    }
+  ]
+}

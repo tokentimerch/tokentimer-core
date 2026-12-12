@@ -959,10 +959,11 @@ router.post(
   async (req, res) => {
     try {
       const requestedWorkspaceId = req.body?.workspace_id;
-      const workspaceId = requestedWorkspaceId ? req.workspace.id : null;
+      const workspaceId = requestedWorkspaceId ? req.workspace?.id : null;
       if (
         requestedWorkspaceId &&
-        String(requestedWorkspaceId).trim().toLowerCase() !== workspaceId
+        (typeof requestedWorkspaceId !== "string" ||
+          requestedWorkspaceId.trim().toLowerCase() !== workspaceId)
       ) {
         return res.status(400).json({
           error: "Workspace scopes must match",

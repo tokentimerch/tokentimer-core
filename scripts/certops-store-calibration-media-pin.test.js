@@ -87,7 +87,8 @@ const futurePin = { pull, baseRef, baseCommit, headRef, ciRun, apiTree, packages
 const modules = [
   "store-noiis-controller-source.cjs", "store-native-proof-review.cjs", "store-collector-review.cjs",
   "store-collector-native-review.cjs", "store-calibration-admission.cjs", "store-noiis-qualification-inputs.cjs",
-  "store-controller-source-review.cjs",
+  "store-controller-source-review.cjs", "store-lease.cjs", "store-admitted-main-candidate.cjs",
+  "store-admitted-main-candidate.json",
 ];
 
 function isolatedRepository(t, fixturePins, sourcePolicy = { selectedCalibrationSource: future,
@@ -184,8 +185,25 @@ test("checked-in pins keep exact historical collector evidence and refuse unpinn
   assert.equal(readContext(env(oldSource, receiver, true), receiver, "calibration-transfer").mediaSource, oldSource);
 });
 
-test("no free source selector can produce calibration proof without a repository selection", async () => {
-  await assert.rejects(reviewControllerSource(proofEnvironment({ STORE_CONTROLLER_REVIEW_SOURCE: future }),
+test("the installed Windows member checks the calibration pin before it can install anything",
+  { skip: process.platform !== "win32" }, async t => {
+    const { runAdmittedStoreCalibration } = require(relative + "store-calibration-member.cjs");
+    const previous = process.env.CERTOPS_ADCS_DISPOSABLE_LAB;
+    process.env.CERTOPS_ADCS_DISPOSABLE_LAB = "1";
+    t.after(() => {
+      if (previous === undefined) delete process.env.CERTOPS_ADCS_DISPOSABLE_LAB;
+      else process.env.CERTOPS_ADCS_DISPOSABLE_LAB = previous;
+    });
+    const { prepared, signed: { receiptBase64, signatureBase64 } } = fixture(future, calibratedSchema);
+    await assert.rejects(runAdmittedStoreCalibration({
+      prepared, collectorSubmission: { receiptBase64, signatureBase64 }, keys: { collector: publicPem },
+      signal: new AbortController().signal,
+    }), /source is not pinned/);
+  });
+
+test("no free source selector can produce calibration proof without a repository selection", async t => {
+  const { sourceReview } = isolatedRepository(t, pins, { selectedCalibrationSource: null, calibrationSources: {} });
+  await assert.rejects(sourceReview(proofEnvironment({ STORE_CONTROLLER_REVIEW_SOURCE: future }),
     () => assert.fail("Read metadata for an unpinned source"), "calibration-source"), /repository allowlist/);
 });
 
@@ -247,6 +265,41 @@ test("an exact calibration pin requires its signed schema, original preparation 
       expected: nativeSource,
     });
   }
+});
+
+test("calibration collector review uses the registered eight-hour origin without widening historical evidence", t => {
+  const { collector } = isolatedRepository(t, { ...pins, [future]: futurePin });
+  const { prepared, receipt } = fixture(future, calibratedSchema);
+  prepared.leaseCreatedAt = "2026-11-30T12:00:00Z";
+  receipt.preparation.leaseCreatedAt = prepared.leaseCreatedAt;
+  receipt.observedAt = "2026-11-30T12:00:00.000Z";
+  const check = (value, verifiedPreparation = prepared) =>
+    collector.verifyCalibrationCollectorSubmission({ ...signed(value), prepared: verifiedPreparation });
+  assert.equal(check(receipt).observed, Date.parse(prepared.leaseCreatedAt));
+  assert.throws(() => check({ ...receipt, observedAt: "2026-11-30T11:59:59.999Z" }), /active protected lease/);
+  const swappedOrigin = { ...receipt, preparation: { ...receipt.preparation, leaseCreatedAt: "2026-11-30T12:01:00Z" } };
+  assert.throws(() => check(swappedOrigin));
+  assert.throws(() => check(receipt, { ...prepared, leaseCreatedAt: undefined }));
+  const historical = fixture(oldSource, legacySchema);
+  assert.throws(() => collector.verifyCollectorSubmission({ ...signed({ ...historical.receipt, observedAt: receipt.observedAt }),
+    prepared: historical.prepared }), /active protected lease/);
+});
+
+test("pinned calibration has a read-only result review separate from transfer and trials", async t => {
+  const { inputs } = isolatedRepository(t, { ...pins, [future]: futurePin });
+  const { signed: { receiptBase64, signatureBase64 } } = fixture(future, calibratedSchema);
+  const review = { receiptBase64, signatureBase64 };
+  const standardEnv = env(future, standard, false, { STORE_COLLECTOR_REVIEW: JSON.stringify(review) });
+  assert.equal(inputs.readContext(standardEnv).calibrationReadback, true);
+  assert.throws(() => inputs.readContext({ ...standardEnv, STORE_MEDIA_RECEIPT_SHA: digest("8") }),
+    /differs from its repository pin/);
+  assert.throws(() => inputs.readContext({ ...standardEnv, STORE_NATIVE_REVIEW_RECEIPT: "fixture" }),
+    /cannot verify native evidence/);
+  assert.throws(() => inputs.readContext(env(future, receiver, false, { STORE_COLLECTOR_REVIEW: "fixture" }), receiver),
+    /requires the protected calibration receiver or a read-only collector review/);
+  await assert.rejects(inputs.verifyInputs({ ...standardEnv,
+    STORE_COLLECTOR_REVIEW: JSON.stringify({ ...review, calibration: {}, trials: {} }),
+  }), /Trial receipts require a separately authorized campaign/);
 });
 
 test("a future pin preserves source review and rejects wrong custody before preparation metadata reads", async t => {

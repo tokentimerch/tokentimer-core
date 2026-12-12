@@ -33,13 +33,14 @@ if($Mode -eq 'register'){
   $exists = az group exists --subscription $env:AZURE_SUBSCRIPTION_ID --name $resourceGroup --only-show-errors
   if($LASTEXITCODE -or $exists -cne 'false'){throw 'Store registration must use an unused workflow-owned group name'}
   $created = [DateTimeOffset]::UtcNow
+  $leaseHours = Get-CertOpsStoreRegistrationHours -MediaSource $env:STORE_MEDIA_SOURCE -MediaReceiptSha256 $env:STORE_MEDIA_RECEIPT_SHA
   $registration = [ordered]@{
     schema='certops-adcs-store-registration-v1';resourceGroup=$resourceGroup;
     subscriptionSha256=(Get-CertOpsStoreHash $env:AZURE_SUBSCRIPTION_ID);location=$env:STORE_LOCATION;
     workflowCommit=$env:GITHUB_SHA;runId=$env:GITHUB_RUN_ID;runAttempt=$env:GITHUB_RUN_ATTEMPT;
     mediaSourceCommit=$env:STORE_MEDIA_SOURCE;mediaReceiptSha256=$env:STORE_MEDIA_RECEIPT_SHA;
     registrationNonce=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant();
-    createdAt=$created.ToString('o');expiresAt=$created.AddHours(4).ToString('o');
+    createdAt=$created.ToString('o');expiresAt=$created.AddHours($leaseHours).ToString('o');
     provisionClientSha256=(Get-CertOpsStoreHash $env:AZURE_CLIENT_ID)
   }
   # A registration is not cleanup-eligible until Azure confirms 201 Created
@@ -110,14 +111,29 @@ if($manualRunId){
     $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or [string]$run.run_attempt -cnotmatch '^[1-9][0-9]*$'){
     throw 'Manual expiry janitor run is not successful on the exact reviewed main commit'
   }
-  $raw = gh api "$runPath/attempts/$($run.run_attempt)/jobs" --jq '{total_count,jobs:[.jobs[]|{name,head_sha,status,conclusion,completed_at,steps:[.steps[]|{name,status,conclusion}]}]}'
-  if($LASTEXITCODE -or -not $raw){throw 'Could not read the selected manual expiry janitor attempt'}
-  $attempt = $raw | ConvertFrom-Json -DateKind String
-  $jobs = @($attempt.jobs)
-  if($attempt.total_count -ne 1 -or $jobs.Count -ne 1 -or $jobs[0].name -cne 'cleanup' -or
-    $jobs[0].head_sha -cne $env:GITHUB_SHA -or $jobs[0].status -cne 'completed' -or $jobs[0].conclusion -cne 'success'){
-    throw 'Manual expiry janitor cleanup job did not succeed'
+  $jobsPath = "$runPath/attempts/$($run.run_attempt)/jobs"
+  $jobsQuery = '{total_count,jobs:[.jobs[]|{name,head_sha,status,conclusion,completed_at,steps:[.steps[]|{name,status,conclusion}]}]}'
+  $attempt = $null
+  $validJob = $false
+  for($read = 0; $read -lt 4; $read++){
+    $reply = @(gh api $jobsPath --jq $jobsQuery 2>&1)
+    if($LASTEXITCODE -eq 0){
+      $raw = ($reply | Where-Object { $_ -is [string] }) -join "`n"
+      $attempt = if($raw){$raw | ConvertFrom-Json -DateKind String}
+      $jobs = @($attempt.jobs)
+      $validJob = $attempt.total_count -eq 1 -and $jobs.Count -eq 1 -and $jobs[0].name -ceq 'cleanup' -and
+        $jobs[0].head_sha -ceq $env:GITHUB_SHA -and $jobs[0].status -ceq 'completed' -and $jobs[0].conclusion -ceq 'success'
+      # A completed job can be visible before its steps are available.
+      if(!$validJob -or $jobs[0].steps.Count -gt 0){break}
+    } else {
+      $attempt = $null
+      $transient = $reply | Where-Object { "$_" -match '^gh: .* \(HTTP (429|500|502|503|504)\)$' } | Select-Object -First 1
+      if(!$transient){break}
+    }
+    if($read -lt 3){Start-Sleep -Seconds (1 -shl $read)}
   }
+  if(-not $attempt){throw 'Could not read the selected manual expiry janitor attempt'}
+  if(!$validJob){throw 'Manual expiry janitor cleanup job did not succeed'}
   $job = $jobs[0]
   foreach($stepName in @('Authenticate isolated lab subscription with OIDC','Remove only expired owned qualification groups')){
     $steps = @($job.steps | Where-Object { $_.name -ceq $stepName })

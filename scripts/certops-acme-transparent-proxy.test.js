@@ -148,11 +148,28 @@ test("independent proxy counts every order containing the run DNS and attributes
   const pem = fs.readFileSync(path.join(__dirname, "../tests/fixtures/certops-public-observation.txt"));
   observer.observe(h.route(request("/certZ/one")), 200, null, { bytes: pem });
   const rows = observer.ordersForDns("run.example.test");
+  assert.throws(() => observer.readIssuedLeaf({ dnsName: "run.example.test", ...rows[0] }), /one original ACME order/);
   assert.equal(rows.filter(row => row.finalized).length, 1);
   assert.equal(rows[0].fingerprintSha256, crypto.createHash("sha256").update(new crypto.X509Certificate(pem).raw).digest("hex"));
   assert.notEqual(rows[0].orderId, rows[1].orderId);
   assert.throws(() => observer.ordersForDns("run.example.test/foreign"));
   assert.throws(() => observer.observe(h.route(request("/my-order/two")), 200, { status: "valid", certificate: "https://127.0.0.1:14443/certZ/one" }));
+});
+
+test("held readback resolves the exact public leaf from one original order", () => {
+  const observer = h.createOrderObserver({ authority: request("/dir").authority, upstreamDirectory: request("/dir").upstreamDirectory });
+  const pem = fs.readFileSync(path.join(__dirname, "../packages/agent/src/verify/fixtures/leaf.crt.pem"));
+  const dnsName = "valid.example.com";
+  observer.observe(h.route(request("/order-plz")), 201, {
+    finalize: "https://127.0.0.1:14443/finalize-order/one",
+    authorizations: ["https://127.0.0.1:14443/authZ/one"], identifiers: [{ type: "dns", value: dnsName }],
+  }, { location: "https://127.0.0.1:14443/my-order/one" });
+  observer.observe(h.route(request("/my-order/one")), 200, { status: "valid", certificate: "https://127.0.0.1:14443/certZ/one" });
+  observer.observe(h.route(request("/certZ/one")), 200, null, { bytes: pem });
+  const identity = { dnsName, ...observer.ordersForDns(dnsName)[0] };
+  assert.equal(observer.readIssuedLeaf(identity), new crypto.X509Certificate(pem).toString());
+  assert.throws(() => observer.readIssuedLeaf({ ...identity, orderId: "0".repeat(64) }));
+  assert.throws(() => observer.readIssuedLeaf({ ...identity, fingerprintSha256: "0".repeat(64) }));
 });
 
 test("an uncertain forwarded order response cannot be counted as no order", () => {

@@ -1,4 +1,5 @@
 name: "CertOps / Prepare private Store media receiver"
+run-name: ${{ startsWith(inputs.calibration_transfer_bundle, 'acme-store:') && format('Store receiver / ACME {0}', inputs.calibration_manifest_sha256) || inputs.calibration_manifest_sha256 && format('Store receiver / calibration {0}', inputs.calibration_manifest_sha256) || 'Store private receiver' }}
 on:
   workflow_dispatch:
     inputs:
@@ -35,7 +36,11 @@ on:
         type: string
         required: true
       calibration_transfer_bundle:
-        description: Optional signed calibration admission, collector submission and sealed-media custody receipt
+        description: 'Calibration bundle or acme-store: followed by the approved public ACME request and custody metadata'
+        type: string
+        required: false
+      calibration_manifest_sha256:
+        description: SHA-256 of the approved calibration bundle or the original ACME request bytes
         type: string
         required: false
 permissions:
@@ -64,6 +69,7 @@ jobs:
       STORE_MEDIA_SOURCE: ${{ inputs.media_source_sha }}
       STORE_MEDIA_RECEIPT_SHA: ${{ inputs.media_receipt_sha256 }}
       STORE_CALIBRATION_TRANSFER_BUNDLE: ${{ inputs.calibration_transfer_bundle }}
+      STORE_CALIBRATION_MANIFEST_SHA256: ${{ inputs.calibration_manifest_sha256 }}
       STORE_CALIBRATION_ADMISSION_PUBLIC_KEY: ${{ vars.CERTOPS_ADCS_CALIBRATION_ADMISSION_PUBLIC_KEY }}
       STORE_COLLECTOR_REVIEW_PUBLIC_KEY: ${{ vars.CERTOPS_ADCS_COLLECTOR_REVIEW_PUBLIC_KEY }}
       STORE_NATIVE_REVIEW_PUBLIC_KEY: ${{ vars.CERTOPS_ADCS_NATIVE_REVIEW_PUBLIC_KEY }}
@@ -80,8 +86,18 @@ jobs:
       - name: Prepare the private receiver in the original registered lab
         shell: pwsh
         run: ./infra/certops-adcs/provision-store-media-receiver.ps1
+      - name: Publish only the ACME preparation projections
+        if: success() && startsWith(inputs.calibration_transfer_bundle, 'acme-store:')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: disposable-store-private-receiver-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            qualification-results/store-private-media-receiver.json
+            qualification-results/store-acme-member-bootstrap-public.json
+          if-no-files-found: error
+          retention-days: 1
       - name: Preserve the sanitized receiver receipt
-        if: always()
+        if: always() && !startsWith(inputs.calibration_transfer_bundle, 'acme-store:')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: disposable-store-private-receiver-${{ github.run_id }}-${{ github.run_attempt }}

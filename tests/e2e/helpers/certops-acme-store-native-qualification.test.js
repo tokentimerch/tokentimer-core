@@ -27,6 +27,21 @@ test("a rejection without a reason still aborts and drains the action", async ()
   assert.equal(drains, 1);
 });
 
+test("coverage loss before the scheduled action prevents dispatch", async () => {
+  const observation = new AbortController();
+  let submissions = 0;
+  let drains = 0;
+  const run = runObservedAction({
+    abortAndDrainAction: async () => { drains++; return { drained: true }; },
+  }, observation.signal, () => { submissions++; }, {});
+  observation.abort(new Error("original observer disconnected"));
+
+  await assert.rejects(run, error => error instanceof AggregateError &&
+    /Observation coverage lost/.test(error.message) && error.preserveObservers === false);
+  assert.equal(submissions, 0);
+  assert.equal(drains, 1);
+});
+
 // Unit-test adapter: the real fixture must create its observer without
 // side effects and return matching independently verified drainage evidence.
 function withCaLifecycle(fixture) {
@@ -576,6 +591,15 @@ test("drainage refuses late activity and reused evidence receipts", { skip: proc
 
 test("the real qualification entry point remains closed", async () => {
   await assert.rejects(qualifyCrashRecovery(), /not qualified/);
+});
+
+test("a LocalSystem string, drained flag, or caller-built snapshot is not a live read", async () => {
+  await assert.rejects(qualifyCrashRecovery({ nativeIdentity: "LocalSystem" }), /not qualified/);
+  await assert.rejects(qualifyCrashRecovery({ nativeProcessDrained: true }), /not qualified/);
+  await assert.rejects(qualifyCrashRecovery({
+    nativeIdentity: "LocalSystem", nativeProcessDrained: true,
+    scm: { state: "Stopped", startType: "Disabled", pid: 0, createdFileTime: null },
+  }), /not qualified/);
 });
 
 test("observation loss interrupts and drains the in-flight action", async () => {

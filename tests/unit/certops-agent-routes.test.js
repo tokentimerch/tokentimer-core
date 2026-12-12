@@ -551,6 +551,32 @@ describe("Results handler", () => {
     assert.equal(seenClaimId, "claim-1");
   });
 
+  it("passes a well-formed outbox tag only to job evidence and result handlers", async () => {
+    const outboxPassId = "e".repeat(32);
+    const cases = [
+      { type: "evidence", body: { jobId: "42", evidenceItems: [{ evidenceId: "ev", eventType: "validation.passed", observedAt: "2026-07-22T10:00:00.000Z" }] } },
+      { type: "result", body: { jobId: "42", attemptId: "claim-1", nonce: "nonce-dispatch-01", status: "succeeded" } },
+    ];
+    for (const { type, body } of cases) {
+      for (const tag of [outboxPassId, "invalid"]) {
+        const res = createResponse();
+        const seen = [];
+        const handle = async (options) => {
+          seen.push(options.outboxPassId);
+          return { ok: true, evidenceCount: 1, duplicate: true };
+        };
+        await _test.resultsHandler({
+          certopsAgent: agentFixture(),
+          headers: { "x-certops-outbox-pass-id": tag },
+          body: envelope(type, body),
+        }, res, { persistAgentJobEvidenceBatch: handle, ingestResult: handle });
+        assert.equal(res.statusCode, 200);
+        assert.deepEqual(seen, [tag === outboxPassId ? outboxPassId : undefined]);
+        if (type === "evidence") assert.deepEqual(res.body, { ok: true, evidenceCount: 1 });
+      }
+    }
+  });
+
   it("evidence path appends lock-free without an ingestResult transition", async () => {
     const res = createResponse();
     const batchCalls = [];

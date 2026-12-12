@@ -11,10 +11,11 @@ const { spawnSync } = require("node:child_process");
 const TOOLING_TIMEOUT_MS = 12 * 60 * 1000;
 function discover(root = path.resolve(__dirname, "..")) {
   const files = fs.readdirSync(path.join(root, "scripts"))
-    .filter(file => /^certops-.*\.test\.js$/.test(file))
+    .filter(file => /^certops-.*\.test\.(?:js|cjs)$/.test(file))
     .map(file => `scripts/${file}`).sort();
   assert.ok(files.length > 0, "No qualification framework tests discovered");
-  return ["packages/agent/scripts/host-gate.test.js", ...files];
+  return ["packages/agent/scripts/host-gate.test.js", ...files,
+    "tests/e2e/helpers/certops-acme-store-capture-join.test.js"];
 }
 function concurrency(value = process.env.TEST_CONCURRENCY) {
   if (value === undefined || value === "") return Math.min(4, os.availableParallelism());

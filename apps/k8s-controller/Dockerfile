@@ -16,6 +16,8 @@ RUN addgroup -g 1001 -S tokentimer \
 ENV NODE_ENV=production
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
+# The lockfile replaces glob 7 with this workspace shim.
+COPY tools/glob-legacy-sync ./tools/glob-legacy-sync
 # Only the controller's one workspace dependency belongs in this runtime
 # image. Copying every workspace package would retain unrelated manifests and
 # make image inventory/scanning describe code the controller cannot execute.

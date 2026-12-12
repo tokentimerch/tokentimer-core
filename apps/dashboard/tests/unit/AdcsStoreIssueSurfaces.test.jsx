@@ -15,6 +15,7 @@ import {
 } from '../../src/components/certops/AdcsStoreIssueAttempts.jsx';
 import RenewalProfilesPanel from '../../src/components/certops/RenewalProfilesPanel.jsx';
 import AdcsStep from '../../src/components/onboarding/certopsAdcsStep.jsx';
+import { restoreWindowsIssueRequest } from '../../src/components/onboarding/certopsScope.js';
 
 const { createJob, listAgents, listIssuers } = vi.hoisted(() => ({
   createJob: vi.fn(),
@@ -83,18 +84,34 @@ const agent = {
   ],
 };
 
-function onboardingContext(agents = [agent]) {
+function onboardingContext(agents = [agent], certops = {}) {
+  const session = {
+    intent: { goal: 'certops_adcs' },
+    progress: {
+      certops: {
+        objective: 'adcs',
+        infrastructure: 'windows',
+        chosenIssuerId: issuer.id,
+        chosenIssuerConfirmed: issuer.id,
+        windowsDestination: 'store',
+        ...certops,
+      },
+    },
+  };
   return {
     workspaceId: 'workspace-1',
     docs: () => [],
     refresh: vi.fn().mockResolvedValue(undefined),
-    session: {
-      progress: { certops: { chosenIssuerId: issuer.id } },
+    session,
+    controller: {
+      update: vi.fn(mutate =>
+        Promise.resolve(Object.assign(session, mutate(session)))
+      ),
     },
     summary: {
       certops: {
         agents: { items: agents },
-        adcs: { issuers: [issuer], profiles: 1 },
+        adcs: { issuers: [issuer], profiles: 0 },
       },
     },
   };
@@ -191,4 +208,39 @@ it('shares the original request with the other surface in the same account', asy
   await submitFrom('Issue from Microsoft CA');
   rerender(show(<AdcsStep ctx={onboardingContext([])} />));
   await resumeFrom('Resume Windows store request');
+});
+
+it('resumes the same AD CS request after the account provider and guide are remounted', async () => {
+  const original = onboardingContext();
+  const { unmount } = render(show(<AdcsStep ctx={original} />));
+  await submitFrom('Issue into Windows store');
+  const request = JSON.parse(
+    JSON.stringify(original.session.progress.certops.adcsStoreRequest)
+  );
+  expect(restoreWindowsIssueRequest(request)).toEqual(
+    createJob.mock.calls[0][1]
+  );
+  unmount();
+
+  const resumed = onboardingContext([], { adcsStoreRequest: request });
+  render(show(<AdcsStep ctx={resumed} />));
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Resume Windows store request' })
+  );
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.click(
+    dialog.getByRole('button', { name: 'Retry original request' })
+  );
+  await dialog.findByText(/Issuance requested/);
+  expect(createJob.mock.calls[1]).toEqual([
+    'workspace-1',
+    restoreWindowsIssueRequest(request),
+    expect.anything(),
+  ]);
+  await waitFor(() =>
+    expect(resumed.session.progress.certops).toMatchObject({
+      storeIssueJobId: 'job-1',
+      adcsStoreRequest: null,
+    })
+  );
 });

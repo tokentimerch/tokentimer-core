@@ -45,14 +45,21 @@ test("native identity, key custody, recovery and inventory proof are required", 
 
 test("qualification uses one fresh DNS name and checks CA before and after recovery", async () => {
   const p = immediate(), calls = [];
-  const proof = await qualifyImmediateStoreRecovery({
+  const hooks = {
     inspectAndInterrupt: async ({ dnsName }) => { calls.push(["fault", dnsName]); return p.fault; },
-    caObserver: async ({ dnsName }) => { calls.push(["ca", dnsName]); return p.caAtFault; },
+    caObserver: async ({ dnsName, fault }) => { assert.equal(fault, p.fault); calls.push(["ca", dnsName]); return p.caAtFault; },
     restartAndRecover: async ({ dnsName }) => { calls.push(["recover", dnsName]); return p.recovered; },
     readInventory: async ({ dnsName }) => { calls.push(["inventory", dnsName]); return p.inventory; },
-  });
+  };
+  const proof = await qualifyImmediateStoreRecovery(hooks);
   assert.deepEqual(calls.map(([name]) => name), ["fault", "ca", "recover", "ca", "inventory"]);
   assert.ok(calls.every(([, name]) => name === proof.dnsName));
+  calls.length = 0;
+  await assert.rejects(qualifyImmediateStoreRecovery({ ...hooks, dnsName: "foreign.example.test" }), /scoped qualification DNS name/);
+  assert.deepEqual(calls, []);
+  const reviewed = await qualifyImmediateStoreRecovery({ ...hooks, dnsName: p.dnsName });
+  assert.equal(reviewed.dnsName, p.dnsName);
+  assert.ok(calls.every(([, name]) => name === p.dnsName));
 });
 
 test("pending approval resumes the same recorded RequestId and key", () => {

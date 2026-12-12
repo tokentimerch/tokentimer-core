@@ -14,6 +14,7 @@ const { readContext, assertVerifiedCommit, verifyRun, verifyArtifact, verifyRece
   require("../infra/certops-adcs/store-noiis-qualification-inputs.cjs");
 const { verifyCollectorSubmission } = require("../infra/certops-adcs/store-collector-review.cjs");
 const { main: collectorSubmission } = require("./certops-store-collector-submission");
+const controllerPins = require("../infra/certops-adcs/store-noiis-controller-pins.json");
 
 const now = Date.parse("2026-10-01T11:00:00Z");
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -26,6 +27,7 @@ const context = {
 const group = "tt-certops-100-2";
 const expires = "2026-10-01T14:00:00.1234567+00:00";
 const checkpoint = "12f570fdc8fc617c821a422ae0e189f916ba46c2";
+const calibrationSource = "40a91d891bd0453b1dd2a26971f5a2039cb24940";
 const superseded = "15afd51dcc6386f19635094723c5c1c526823d82";
 const recoverySteps = [
   "CERTOPS_STAGE=protected-store-registration-and-expiry-read-back",
@@ -134,6 +136,42 @@ test("intake accepts only the exact protected main dispatch and reviewed source 
   assert.doesNotThrow(() => assertVerifiedCommit({ sha: context.prepareSha, commit: { verification: { verified: true } } }, context.prepareSha));
   assert.throws(() => assertVerifiedCommit({ sha: context.workflowSha, commit: { verification: { verified: true } } }, context.prepareSha));
   assert.throws(() => assertVerifiedCommit({ sha: context.prepareSha, commit: { verification: { verified: false } } }, context.prepareSha));
+});
+
+test("the live continuation entry refuses a receiver without completed success", async t => {
+  const continuation = ".github/workflows/certops-adcs-store-calibration.yml";
+  const repository = "tokentimerch/tokentimer-core";
+  const manifest = JSON.stringify({
+    admission: {},
+    collectorSubmission: { receiptBase64: "e30=", signatureBase64: "AA==" },
+    custodyReceiptBase64: "e30=",
+  });
+  const run = {
+    id: 200, run_attempt: 1,
+    repository: { id: 1198826052 }, head_repository: { id: 1198826052 },
+    path: ".github/workflows/certops-adcs-store-private-receiver.yml",
+    event: "workflow_dispatch", head_branch: "main", head_sha: context.workflowSha,
+    status: "in_progress", conclusion: null,
+  };
+  t.mock.method(globalThis, "fetch", async url => {
+    const route = "https://api.github.com/repos/" + repository + "/actions/runs/200";
+    assert.ok(url === route || url === route + "/approvals", "Do not fetch receiver artifacts before successful approval");
+    return Response.json(url === route ? run : []);
+  });
+  const env = {
+    ...workflowEnv(),
+    GITHUB_WORKFLOW_REF: repository + "/" + continuation + "@refs/heads/main",
+    GITHUB_RUN_ID: "201",
+    GITHUB_RUN_ATTEMPT: "1",
+    STORE_RECEIVER_RUN_ID: "200",
+    STORE_RECEIVER_ARTIFACT_ID: "202",
+    STORE_RECEIVER_RECEIPT_SHA256: "e".repeat(64),
+    STORE_CALIBRATION_TRANSFER_BUNDLE: manifest,
+    STORE_CALIBRATION_MANIFEST_SHA256: hash(manifest),
+  };
+  await assert.rejects(verifyInputs(env, continuation, "calibration-continuation"), /receiver has not finished/);
+  Object.assign(run, { status: "completed", conclusion: "failure" });
+  await assert.rejects(verifyInputs(env, continuation, "calibration-continuation"), /receiver did not succeed/);
 });
 
 test("exact prepare attempt requires separate successful evidence for registration, verification and preparation", () => {
@@ -284,6 +322,23 @@ const checkpointReadiness = {
   },
 };
 
+test("receiver and continuation retain the exact origin of a pinned eight-hour calibration", () => {
+  const pin = controllerPins[calibrationSource];
+  const exact = { ...context, mediaSource: calibrationSource, custodyDigest: pin.calibrationMediaReceiptSha256 };
+  const expiresAt = "2026-10-01T18:00:00.1234567+00:00";
+  const readiness = { ...checkpointReadiness, expiresAt, controller: {
+    ...checkpointReadiness.controller, sourceCommit: calibrationSource, apiTree: pin.apiTree, packagesTree: pin.packagesTree,
+  } };
+  const prepared = verifyReceipts(...preparation({ registration: { expiresAt }, readiness }, exact), exact, now);
+  assert.equal(prepared.leaseCreatedAt, "2026-10-01T10:00:00.1234567+00:00");
+  assert.equal(prepared.expiresAt, expiresAt);
+  const mismatched = { ...exact, custodyDigest: "0".repeat(64) };
+  assert.throws(() => verifyReceipts(...preparation({ registration: { expiresAt }, readiness }, mismatched), mismatched, now),
+    /Unapproved Store registration duration/);
+  assert.throws(() => verifyReceipts(...preparation({ registration: { expiresAt } }), context, now),
+    /Unapproved Store registration duration/);
+});
+
 test("checkpoint measurement binds the running API identity, lease and media with a clean member", () => {
   const exact = checkpointContext;
   const readiness = checkpointReadiness;
@@ -325,6 +380,24 @@ function zipFixture(files) {
   const input = JSON.stringify(Object.fromEntries([...files].map(([name, bytes]) => [name, bytes.toString("base64")])));
   return execFileSync(process.platform === "win32" ? "python" : "python3", ["-c", script], { input, timeout: 10000 });
 }
+
+test("ACME controller intake exposes the registered lease origin without extending it", () => {
+  const source = "da11f446a1df11e8ce7903f5041f056120bce6b7";
+  const pin = controllerPins[source];
+  const origin = { ...context, mediaSource: source, custodyDigest: pin.acmeMeasurement.receiptSha256 };
+  const controller = { schema: pin.schema, sourceCommit: source, apiTree: pin.apiTree,
+    packagesTree: pin.packagesTree, apiContainerId: "8".repeat(64), apiImageId: "sha256:" + "9".repeat(64) };
+  const readiness = { status: "store-noiis-recovery-infrastructure-prepared",
+    controllerTlsCertificateSha256: "7".repeat(64), stages: recoverySteps, controller };
+  const [registration, result] = preparation({ readiness }, origin);
+  const record = JSON.parse(registration.get("store-noiis-registration.json"));
+  const proof = verifyReceipts(registration, result, origin, now);
+  assert.equal(proof.leaseCreatedAt, record.createdAt);
+  assert.equal(proof.expiresAt, record.expiresAt);
+  const [longer, longerResult] = preparation({ readiness,
+    registration: { createdAt: "2026-10-01T06:00:00.1234567+00:00" } }, origin);
+  assert.throws(() => verifyReceipts(longer, longerResult, origin, now), /Unapproved Store registration duration/);
+});
 
 test("collector custodian can prepare, fingerprint and package the exact signed bytes without exposing private inputs", async t => {
   const directory = mkdtempSync(join(tmpdir(), "store-collector-submission-"));
