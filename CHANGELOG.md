@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Alert requeue diagnostics.** Control Center shows a request reference after requeuing eligible alerts. Use it to trace the delivery outcome. See [Verify an alert](docs/FIRST_ASSET.md#4-verify-an-alert).
+
 ## [0.21.1] - 2026-12-11
 
 ### Fixed

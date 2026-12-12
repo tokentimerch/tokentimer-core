@@ -46,6 +46,7 @@
       "id": "diagnostics",
       "title": "Operational diagnostics",
       "issue": 232,
+      "implementationPr": 913,
       "edition": "core",
       "horizon": "pre-v1",
       "inRoadmap": true,

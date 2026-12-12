@@ -534,7 +534,7 @@ export function useControlCenterData(initialWorkspaceId = '') {
             workspace => workspace.id === selectedWorkspaceId
           )
         ? 'Manager or admin access is required for this workspace.'
-        : 'Requeue failed or plan-limit blocked alerts for this workspace';
+        : 'Requeue eligible failed or blocked alerts for this workspace';
 
   const requeueAlerts = useCallback(async () => {
     if (!canRequeue || requeueInFlightRef.current) return;
@@ -550,11 +550,14 @@ export function useControlCenterData(initialWorkspaceId = '') {
         workspaceId: targetWorkspaceId,
       });
       const count = Number(result?.updated || 0);
+      const requestReference = result?.requestReference
+        ? ` Request reference ${result.requestReference}.`
+        : '';
       setRequeueState({
         workspaceId: targetWorkspaceId,
         pending: false,
         message: count
-          ? `Requeued ${count} alert${count === 1 ? '' : 's'}.`
+          ? `Requeued ${count} alert${count === 1 ? '' : 's'}.${requestReference}`
           : 'No eligible alerts to requeue.',
       });
       if (selectedWorkspaceRef.current === targetWorkspaceId)

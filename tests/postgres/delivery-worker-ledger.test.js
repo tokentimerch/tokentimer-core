@@ -755,7 +755,7 @@ for (const channel of ["email", "whatsapp"]) {
 }
 
 
-test("bulk requeue retries a repaired webhook without resending its successful sibling", async () => {
+test("bulk requeue retries a repaired webhook without resending its successful sibling", async (t) => {
   migrate();
   const fixture = await createWorkspace("bulk-webhook-retry", {
     contact: {}, group: { webhook_names: ["Good", "Repair"] },
@@ -773,6 +773,8 @@ test("bulk requeue retries a repaired webhook without resending its successful s
     return { success: true, status: 200 };
   };
   const { deliveryWorkerJob } = await import("../../apps/worker/src/delivery-worker.js");
+  const { logger } = await import("../../apps/worker/src/logger.js");
+  const info = t.mock.method(logger, "info");
   const run = () => deliveryWorkerJob({ closePool: false, incidentEmailSender: async () => ({ success: true }), webhookSender });
   await run();
   const blocked = await loadAlert(alertId);
@@ -796,6 +798,16 @@ test("bulk requeue retries a repaired webhook without resending its successful s
   const resolved = await loadAlert(alertId);
   assert.equal(resolved.status, "sent");
   assert.deepEqual(hits, { good: 1, repair: 2 });
+  assert.deepEqual(
+    info.mock.calls
+      .filter(({ arguments: [message, fields] }) =>
+        message === "Alert delivery status saved" && fields.alertId === alertId)
+      .map(({ arguments: [, fields] }) => fields),
+    [
+      { alertId, status: "partial" },
+      { alertId, status: "sent" },
+    ],
+  );
   const partialAuditAfterRetry = await pool.query(
     `SELECT COUNT(*)::int AS n FROM audit_events
       WHERE workspace_id = $1 AND target_id = $2 AND action = 'ALERT_PARTIAL_SUCCESS'`,

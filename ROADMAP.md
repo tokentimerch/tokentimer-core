@@ -59,6 +59,9 @@ called stable while they are open.
   Extend request correlation beyond certificate distribution to other worker
   paths and give operators clearer next actions for more kinds of failure.
 
+  Bulk alert requeue correlation is prepared for the next release
+  ([#913](https://github.com/tokentimerch/tokentimer-core/pull/913)).
+
 ---
 
 ## v1.0.0 -- RBAC and role model cleanup

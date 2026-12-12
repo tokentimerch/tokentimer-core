@@ -44,6 +44,8 @@ Saving an asset does not send an alert immediately. The discovery worker queues 
 
 Open **Control Center → Workspace alerting**. **Eligibility** explains whether a threshold is due; **Queue** and **Activity** explain delivery after it is queued. Check the sample asset's own alert history too.
 
+After correcting a delivery failure, a workspace manager or admin can choose **Queue → Requeue blocked/failed**. If alerts are requeued, share the request reference with your administrator to trace the API request and delivery worker logs. Check **Activity** for the delivery outcome.
+
 **Success:** history records a successful delivery and the email reaches your inbox. A healthy API, a due asset, or a pending queue row alone is not an end-to-end result.
 
 If it does not arrive:

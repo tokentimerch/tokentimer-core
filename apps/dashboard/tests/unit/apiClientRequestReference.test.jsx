@@ -23,6 +23,32 @@ beforeEach(() => {
 });
 
 describe('API error request references', () => {
+  it('keeps the verified reference on a successful requeue', async () => {
+    const { default: apiClient, alertAPI } =
+      await import('../../src/utils/apiClient.js');
+    const post = vi.spyOn(apiClient, 'post');
+    post
+      .mockResolvedValueOnce({
+        data: { updated: 2 },
+        headers: { 'X-Request-Id': id },
+      })
+      .mockResolvedValueOnce({
+        data: { updated: 1 },
+        headers: { 'X-Request-Id': 'unexpected-value' },
+      });
+    try {
+      await expect(
+        alertAPI.requeueAlerts({ workspaceId: 'ws-1' })
+      ).resolves.toEqual({
+        updated: 2,
+        requestReference: id,
+      });
+      await expect(alertAPI.requeueAlerts()).resolves.toEqual({ updated: 1 });
+    } finally {
+      post.mockRestore();
+    }
+  });
+
   it('refreshes an explicitly expired diagnostics CSRF token once and preserves privacy settings', async () => {
     const {
       default: apiClient,
