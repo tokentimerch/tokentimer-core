@@ -1670,42 +1670,61 @@ it('keeps a v2 store renewal choice when its hostname is unavailable', async () 
   ).toBeInTheDocument();
 });
 
-it('detects rotation on focus without replacing the inspected identity', async () => {
-  const identity = {
-    identityId: 'snap',
-    commonName: 'example.test',
-    fingerprintSha256: 'aaa',
-    locations: [],
-    sources: [{ managedCertificateId: 'managed', currentIdentityId: 'snap' }],
-  };
-  getIdentityMock.mockResolvedValue(identity);
-  windowsMock.mockResolvedValue({ groups: [] });
-  getCertificateMock.mockResolvedValue({
-    certificate: { id: 'managed', fingerprintSha256: 'aaa' },
-  });
-  render(
-    <ChakraProvider>
-      <CertificateIdentityDetailModal
-        workspaceId='ws'
-        certificate={identity}
-        canManage
-        isOpen
-      />
-    </ChakraProvider>
-  );
-  const latest = () => detailsModalMock.mock.calls.at(-1)[0];
-  await waitFor(() =>
-    expect(latest().currentRegistration.registration?.fingerprintSha256).toBe(
-      'aaa'
-    )
-  );
-  getCertificateMock.mockResolvedValue({
-    certificate: { id: 'managed', fingerprintSha256: 'bbb' },
-  });
-  fireEvent.focus(window);
-  await waitFor(() => expect(latest().currentRegistration.changed).toBe(true));
-  expect(latest().currentRegistration.registration.fingerprintSha256).toBe(
-    'bbb'
-  );
-  expect(latest().certOps.certificate.fingerprintSha256).toBe('aaa');
-});
+it.each(['focus', 'visibilitychange', 'pageshow', 'timer'])(
+  'detects rotation on %s without replacing the inspected identity',
+  async event => {
+    const identity = {
+      identityId: 'snap',
+      commonName: 'example.test',
+      fingerprintSha256: 'aaa',
+      locations: [],
+      sources: [{ managedCertificateId: 'managed', currentIdentityId: 'snap' }],
+    };
+    getIdentityMock.mockResolvedValue(identity);
+    windowsMock.mockResolvedValue({ groups: [] });
+    getCertificateMock.mockResolvedValue({
+      certificate: { id: 'managed', fingerprintSha256: 'aaa' },
+    });
+    const poll = vi.spyOn(window, 'setInterval');
+    const { unmount } = render(
+      <ChakraProvider>
+        <CertificateIdentityDetailModal
+          workspaceId='ws'
+          certificate={identity}
+          canManage
+          isOpen
+        />
+      </ChakraProvider>
+    );
+    const latest = () => detailsModalMock.mock.calls.at(-1)[0];
+    await waitFor(() =>
+      expect(latest().currentRegistration.registration?.fingerprintSha256).toBe(
+        'aaa'
+      )
+    );
+    getCertificateMock.mockResolvedValue({
+      certificate: { id: 'managed', fingerprintSha256: 'bbb' },
+    });
+    if (event === 'timer') {
+      const tick = poll.mock.calls.find(([, ms]) => ms === 15000)[0];
+      act(() => tick());
+    } else {
+      fireEvent(
+        event === 'visibilitychange' ? document : window,
+        new Event(event)
+      );
+    }
+    await waitFor(() =>
+      expect(latest().currentRegistration.changed).toBe(true)
+    );
+    expect(latest().currentRegistration.registration.fingerprintSha256).toBe(
+      'bbb'
+    );
+    expect(latest().certOps.certificate.fingerprintSha256).toBe('aaa');
+    unmount();
+    poll.mockRestore();
+    const count = getCertificateMock.mock.calls.length;
+    fireEvent(document, new Event('visibilitychange'));
+    expect(getCertificateMock).toHaveBeenCalledTimes(count);
+  }
+);

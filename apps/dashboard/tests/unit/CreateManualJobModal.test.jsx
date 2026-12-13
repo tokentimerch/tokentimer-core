@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
+import { iisRenewalDestination } from '../../src/components/certops/certopsRenewalApi.js';
 import { ChakraProvider } from '@chakra-ui/react';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
@@ -69,9 +70,13 @@ vi.mock('../../src/components/certops/certopsApi.js', async () => {
   };
 });
 
-vi.mock('../../src/components/certops/certopsRenewalApi.js', () => ({
-  getRenewalProfile: getRenewalProfileMock,
-}));
+vi.mock(
+  '../../src/components/certops/certopsRenewalApi.js',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    getRenewalProfile: getRenewalProfileMock,
+  })
+);
 
 function renderModal(props = {}) {
   return render(
@@ -1109,6 +1114,54 @@ describe('renewal review', () => {
       assignedAgentId: 'agent-1',
     });
     expect(createJobMock.mock.calls[0][1].payload).toBeUndefined();
+  });
+  it.each([false, true])(
+    'reviews the IIS binding and blocks a changed port (%s)',
+    async changed => {
+      const binding = { site: 'Web', port: 443, sniHost: 'www.example.test' };
+      const target = { type: 'windows-iis', store: 'My', binding };
+      const profile = {
+        id: 'profile',
+        renewalProfile: { target, deploymentTargets: [target] },
+      };
+      const iis = {
+        ...registration,
+        source: 'agent_issuance',
+        deployedCertPath: null,
+      };
+      const iisKey = iisRenewalDestination(profile).key;
+      if (changed) binding.port = 8443;
+      getRenewalProfileMock.mockResolvedValue(profile);
+      getCertificateMock.mockResolvedValue({ certificate: iis });
+      renderModal({ renewalTarget: { ...iis, iisKey } });
+      expect(
+        await screen.findByText(/Target · IIS · Web:.*www.example.test/)
+      ).toBeInTheDocument();
+      const create = screen.getByRole('button', { name: 'Create job' });
+      if (changed) expect(create).toBeDisabled();
+      else expect(create).toBeEnabled();
+      expect(createJobMock).not.toHaveBeenCalled();
+    }
+  );
+  it('rejects AD CS, incomplete or ambiguous destinations for the shortcut', () => {
+    const t = {
+      type: 'windows-iis',
+      binding: { site: 'Web', port: 443, address: '192.0.2.1' },
+    };
+    const plan = { target: t, deploymentTargets: [t] };
+    expect(
+      iisRenewalDestination({ issuerId: 'issuer', renewalProfile: plan })
+    ).toBeNull();
+    for (const p of [
+      { ...plan, deploymentTargets: [t, t] },
+      {
+        ...plan,
+        target: { ...t, binding: { ...t.binding, address: '192.0.2.2' } },
+      },
+      { deploymentTargets: [{ type: 'windows-iis' }] },
+    ]) {
+      expect(iisRenewalDestination({ renewalProfile: p })).toBeNull();
+    }
   });
   it('refuses a stale registration even if the name still matches', async () => {
     getCertificateMock.mockResolvedValue({

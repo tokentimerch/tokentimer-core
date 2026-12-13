@@ -187,9 +187,20 @@ function useCurrentRegistration(workspaceId, id, fingerprint) {
       .catch(() => {
         if (!signal.aborted) setResult({ id, workspaceId, error: true });
       });
-    window.addEventListener('focus', reload);
+    // Returning to a browser tab does not always focus its window. Also
+    // cover jobs completed elsewhere while this detail stays visible.
+    const refreshVisible = () => {
+      if (!document.hidden) reload();
+    };
+    window.addEventListener('focus', refreshVisible);
+    window.addEventListener('pageshow', refreshVisible);
+    document.addEventListener('visibilitychange', refreshVisible);
+    const timer = window.setInterval(refreshVisible, 15000);
     return () => {
-      window.removeEventListener('focus', reload);
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshVisible);
+      window.removeEventListener('pageshow', refreshVisible);
+      document.removeEventListener('visibilitychange', refreshVisible);
       controller.abort();
     };
   }, [workspaceId, id, fingerprint, revision]);

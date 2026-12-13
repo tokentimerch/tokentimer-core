@@ -11,7 +11,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Managers can open **Renew** from an eligible local deployment and review the certificate, assigned agent, destinations and reload services before creating the job. Check each HTTPS hostname separately to confirm the certificate clients receive.
+- Managers can open **Renew** from eligible local deployments and review the agent, IIS binding or file paths and reload services before submitting. Windows Store settings are separate from agent issuance. Check each HTTPS hostname separately to confirm the certificate clients receive.
 
 ### Fixed
 

@@ -600,8 +600,8 @@ export default function CertificateDetailsModal({
             </VStack>
           ) : currentRegistration?.error ? (
             <Text role='alert' mt={2} fontSize='sm' fontWeight='normal'>
-              Could not verify the current fingerprint. Reopen this certificate
-              to retry.
+              Could not verify the current fingerprint. Retrying while this
+              certificate is visible.
             </Text>
           ) : null}
         </ModalHeader>

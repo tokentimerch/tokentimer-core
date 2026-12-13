@@ -43,7 +43,11 @@ import {
   listCertificateTargets,
   listWorkspaceCertificateInstances,
 } from './certopsApi.js';
-import { getRenewalProfile } from './certopsRenewalApi.js';
+import {
+  getRenewalProfile,
+  iisRenewalDestination,
+} from './certopsRenewalApi.js';
+import { bindingLabel } from './WindowsCertificateUsage.jsx';
 import {
   jobOperationLabel,
   subjectTypeLabel,
@@ -354,6 +358,7 @@ export default function CreateManualJobModal({
   onClose,
   onCreated,
   renewalTarget,
+  renewalUnavailable = false,
   trustOp,
   offerAcmeStoreIssue = false,
 }) {
@@ -740,7 +745,12 @@ export default function CreateManualJobModal({
   const agent = assignableAgents.find(item => item.id === assignedAgentId);
   const targetChanged =
     renewalTarget &&
-    (workspaceId !== renewalTarget.workspaceId ||
+    (renewalUnavailable ||
+      workspaceId !== renewalTarget.workspaceId ||
+      (renewalTarget.iisKey &&
+        (reviewed?.source !== 'agent_issuance' ||
+          iisRenewalDestination(currentReview?.profile)?.key !==
+            renewalTarget.iisKey)) ||
       !reviewed ||
       reviewed.id !== renewalTarget.id ||
       reviewed.status !== 'active' ||
@@ -1261,7 +1271,11 @@ export default function CreateManualJobModal({
                   {destinations.map((target, index) => (
                     <Text key={index}>
                       Target ·{' '}
-                      {target.certPath || target.reference || target.type}
+                      {target.type === 'windows-iis' &&
+                      target.binding?.site &&
+                      target.binding.port
+                        ? `IIS · ${bindingLabel(target.binding)}`
+                        : target.certPath || target.reference || target.type}
                       {target.reloadService
                         ? ` · Reload ${target.reloadService}`
                         : ''}
