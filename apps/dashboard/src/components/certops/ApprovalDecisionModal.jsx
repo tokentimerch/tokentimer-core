@@ -30,9 +30,11 @@ import {
 } from './certopsJobsFormat';
 import JobApprovalScope, {
   cleanupScopeAvailable,
+  RenewalTargetSummary,
 } from './JobApprovalScope.jsx';
 import AssistantApprovalReview from './AssistantApprovalReview.jsx';
 import { getJob, getApprovalReview } from './certopsJobsApi.js';
+import { formatAgentLabel } from './certopsAgentLabel.js';
 
 /**
  * Confirm dialog for approving or rejecting a job at `pending_approval`.
@@ -43,6 +45,7 @@ export default function ApprovalDecisionModal({
   isOpen,
   onClose,
   job,
+  agentsById,
   decision,
   onDecide,
   workspaceId,
@@ -302,7 +305,19 @@ export default function ApprovalDecisionModal({
                 to retry.
               </Text>
             ) : (
-              <JobApprovalScope job={scopeJob} />
+              <>
+                {scopeJob.operation === 'renew' &&
+                scopeJob.payload?.renewalProfile ? (
+                  <RenewalTargetSummary
+                    plan={scopeJob.payload.renewalProfile}
+                    agentLabel={formatAgentLabel(
+                      scopeJob.assignedAgentId,
+                      agentsById
+                    )}
+                  />
+                ) : null}
+                <JobApprovalScope job={scopeJob} />
+              </>
             )}
             {jobNotPending ? (
               <Text role='alert' fontSize='sm'>

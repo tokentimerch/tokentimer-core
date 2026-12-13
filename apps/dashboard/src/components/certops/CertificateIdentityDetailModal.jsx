@@ -800,6 +800,16 @@ function IdentityDetailSession({
     issuer: detail.issuer,
   };
 
+  // The last attempt belongs to the selected registration. Never replace
+  // the inspected certificate or its schedule with the new identity's data.
+  const liveRenewal = current.registration?.renewal;
+  if (liveRenewal?.lastRenewJobStatus !== undefined) {
+    certificateFacts.renewal = {
+      ...certificateFacts.renewal,
+      lastRenewJobStatus: liveRenewal.lastRenewJobStatus,
+    };
+  }
+
   const locations = detail.locations || [];
   const previousObservationCount = locations.reduce(
     (total, location) => total + (location.previousObservationCount || 0),

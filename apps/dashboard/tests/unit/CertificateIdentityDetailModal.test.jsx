@@ -1675,6 +1675,7 @@ it.each(['focus', 'visibilitychange', 'pageshow', 'timer'])(
   async event => {
     const identity = {
       identityId: 'snap',
+      renewal: { state: 'auto', lastRenewJobStatus: 'pending_approval' },
       commonName: 'example.test',
       fingerprintSha256: 'aaa',
       locations: [],
@@ -1683,7 +1684,11 @@ it.each(['focus', 'visibilitychange', 'pageshow', 'timer'])(
     getIdentityMock.mockResolvedValue(identity);
     windowsMock.mockResolvedValue({ groups: [] });
     getCertificateMock.mockResolvedValue({
-      certificate: { id: 'managed', fingerprintSha256: 'aaa' },
+      certificate: {
+        id: 'managed',
+        fingerprintSha256: 'aaa',
+        renewal: { lastRenewJobStatus: 'running' },
+      },
     });
     const poll = vi.spyOn(window, 'setInterval');
     const { unmount } = render(
@@ -1702,8 +1707,15 @@ it.each(['focus', 'visibilitychange', 'pageshow', 'timer'])(
         'aaa'
       )
     );
+    expect(latest().certOps.certificate.renewal.lastRenewJobStatus).toBe(
+      'running'
+    );
     getCertificateMock.mockResolvedValue({
-      certificate: { id: 'managed', fingerprintSha256: 'bbb' },
+      certificate: {
+        id: 'managed',
+        fingerprintSha256: 'bbb',
+        renewal: { lastRenewJobStatus: 'succeeded' },
+      },
     });
     if (event === 'timer') {
       const tick = poll.mock.calls.find(([, ms]) => ms === 15000)[0];
@@ -1721,6 +1733,10 @@ it.each(['focus', 'visibilitychange', 'pageshow', 'timer'])(
       'bbb'
     );
     expect(latest().certOps.certificate.fingerprintSha256).toBe('aaa');
+    expect(latest().certOps.certificate.renewal).toMatchObject({
+      state: 'auto',
+      lastRenewJobStatus: 'succeeded',
+    });
     unmount();
     poll.mockRestore();
     const count = getCertificateMock.mock.calls.length;

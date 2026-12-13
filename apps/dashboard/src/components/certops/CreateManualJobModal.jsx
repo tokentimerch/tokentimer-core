@@ -47,7 +47,7 @@ import {
   getRenewalProfile,
   iisRenewalDestination,
 } from './certopsRenewalApi.js';
-import { bindingLabel } from './WindowsCertificateUsage.jsx';
+import { RenewalTargetSummary } from './JobApprovalScope.jsx';
 import {
   jobOperationLabel,
   subjectTypeLabel,
@@ -736,12 +736,6 @@ export default function CreateManualJobModal({
   }, [reviewKey, certificateId, workspaceId]);
 
   const reviewed = currentReview?.certificate;
-  const plan = currentReview?.profile?.renewalProfile;
-  const destinations = plan?.deploymentTargets?.length
-    ? plan.deploymentTargets
-    : plan?.target
-      ? [plan.target]
-      : [];
   const agent = assignableAgents.find(item => item.id === assignedAgentId);
   const targetChanged =
     renewalTarget &&
@@ -1248,53 +1242,18 @@ export default function CreateManualJobModal({
               {isRenew &&
               currentReview?.state === 'allowed' &&
               reviewed?.commonName ? (
-                <VStack
-                  align='stretch'
-                  spacing={1}
-                  p={3}
-                  borderWidth='1px'
-                  borderRadius='md'
-                  fontSize='sm'
-                  overflowWrap='anywhere'
-                  role='status'
-                  bg='dashboard.bg.nested'
-                >
-                  <Text fontWeight='semibold'>Renew {reviewed.commonName}</Text>
-                  <Text>
-                    Agent ·{' '}
-                    {agent
+                <RenewalTargetSummary
+                  commonName={reviewed.commonName}
+                  targetChanged={targetChanged}
+                  plan={currentReview.profile?.renewalProfile}
+                  agentLabel={
+                    agent
                       ? agent.name || agent.hostname || agentSelectLabel(agent)
                       : assignedAgentId
                         ? 'Selected agent unavailable'
-                        : 'Any eligible agent'}
-                  </Text>
-                  {destinations.map((target, index) => (
-                    <Text key={index}>
-                      Target ·{' '}
-                      {target.type === 'windows-iis' &&
-                      target.binding?.site &&
-                      target.binding.port
-                        ? `IIS · ${bindingLabel(target.binding)}`
-                        : target.certPath || target.reference || target.type}
-                      {target.reloadService
-                        ? ` · Reload ${target.reloadService}`
-                        : ''}
-                    </Text>
-                  ))}
-                  {!destinations.length ? (
-                    <Text>
-                      {plan?.publicationDestination
-                        ? 'Publish to the configured store'
-                        : 'No deployment target shown. Check the renewal profile.'}
-                    </Text>
-                  ) : null}
-                  {targetChanged ? (
-                    <Text color='orange.500'>
-                      The registration changed or its agent is unavailable.
-                      Reopen the certificate before renewing.
-                    </Text>
-                  ) : null}
-                </VStack>
+                        : ''
+                  }
+                />
               ) : (
                 <Alert status='info' variant='subtle' borderRadius='md'>
                   <AlertIcon boxSize={4} />
