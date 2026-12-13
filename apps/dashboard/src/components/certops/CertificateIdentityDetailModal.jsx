@@ -3,7 +3,14 @@ import CertOpsBadge, {
   ObservedRevocationBadge,
   hasObservedRevocationContext,
 } from './CertOpsBadge.jsx';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 import {
   Alert,
   AlertDescription,
@@ -161,6 +168,47 @@ export default function CertificateIdentityDetailModal(props) {
   return <IdentityDetailSession key={scope} {...props} />;
 }
 
+// A renewal moves the registration to a different immutable certificate.
+// Keep the inspected snapshot intact, including unsaved edits and history.
+function useCurrentRegistration(workspaceId, id, fingerprint) {
+  const [result, setResult] = useState(null);
+  const [revision, reload] = useReducer(n => n + 1, 0);
+  useEffect(() => {
+    if (!id || !workspaceId || !fingerprint) return undefined;
+    const controller = new AbortController();
+    const { signal } = controller;
+    getCertificate(workspaceId, id, { signal })
+      .then(({ certificate }) => {
+        if (signal.aborted) return;
+        if (certificate?.id !== id || !certificate.fingerprintSha256)
+          throw new Error('Unavailable');
+        setResult({ id, workspaceId, certificate });
+      })
+      .catch(() => {
+        if (!signal.aborted) setResult({ id, workspaceId, error: true });
+      });
+    window.addEventListener('focus', reload);
+    return () => {
+      window.removeEventListener('focus', reload);
+      controller.abort();
+    };
+  }, [workspaceId, id, fingerprint, revision]);
+  const current =
+    result?.id === id && result?.workspaceId === workspaceId ? result : null;
+  const normalize = value => value.replace(/:/g, '').toLowerCase();
+  const changed = Boolean(
+    current?.certificate &&
+    fingerprint &&
+    normalize(current.certificate.fingerprintSha256) !== normalize(fingerprint)
+  );
+  return {
+    registration: current?.certificate,
+    error: current?.error,
+    changed,
+    reload,
+  };
+}
+
 function IdentityDetailSession({
   workspaceId,
   certificate,
@@ -168,6 +216,7 @@ function IdentityDetailSession({
   onClose,
   canManage,
   onChanged,
+  onOpenCurrent,
   focusDeployments = false,
 }) {
   const certificateKey = certificate?.identityId || certificate?.id || null;
@@ -629,6 +678,18 @@ function IdentityDetailSession({
     }
   };
 
+  const activeRegistration = currentSourceOptions.find(
+    source =>
+      source.managedCertificateId === selectedManagedId &&
+      (!detail?.identityId || source.currentIdentityId === detail.identityId)
+  );
+  const current = useCurrentRegistration(
+    workspaceId,
+    isOpen && canManage && activeRegistration && !busy
+      ? selectedManagedId
+      : null,
+    detail?.fingerprintSha256
+  );
   const displayToken = useMemo(
     () =>
       token || {
@@ -1320,6 +1381,8 @@ function IdentityDetailSession({
       compactTableSections
       propertyValueRows
       titleOverride={detail.commonName || detail.name}
+      currentRegistration={current}
+      onOpenCurrent={onOpenCurrent}
       identityPanel={identityPanel}
     />
   );

@@ -1,5 +1,7 @@
 import {
   Fragment,
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -27,7 +29,7 @@ import {
   Tr,
   VStack,
 } from '@chakra-ui/react';
-import { Link as RouterLink } from 'react-router';
+import { Link as RouterLink, useOutletContext } from 'react-router';
 import { Truck } from 'lucide-react';
 import apiClient from '../../utils/apiClient';
 import Section from '../DashboardDetailsSection.jsx';
@@ -735,12 +737,69 @@ function GroupDeployments({
   );
 }
 
+const ManualJob = lazy(() => import('./CreateManualJobModal.jsx'));
+
+function LocalDeployment({ workspaceId, registration, onRefresh }) {
+  const { certOpsPaused, killSwitchResolved } = useOutletContext() || {};
+  const [target, setTarget] = useState(null);
+  const canRenew =
+    registration.status === 'active' &&
+    registration.profileId &&
+    registration.deployedAgentId &&
+    !registration.issuerId &&
+    ['agent_issuance', 'agent_filesystem'].includes(registration.source);
+  return (
+    <>
+      <Section
+        title='Local deployment'
+        enclosed
+        headerAction={
+          canRenew ? (
+            <Button
+              size='sm'
+              variant='outline'
+              isDisabled={certOpsPaused || !killSwitchResolved}
+              onClick={() => setTarget({ ...registration, workspaceId })}
+            >
+              Renew
+            </Button>
+          ) : null
+        }
+      >
+        <SectionBody>
+          <Text fontSize='sm' overflowWrap='anywhere'>
+            Recorded certificate path · {registration.deployedCertPath}
+          </Text>
+          <Text fontSize='sm'>
+            Live TLS is not checked here. Verify the certificate served by each
+            hostname.
+          </Text>
+        </SectionBody>
+      </Section>
+      {target ? (
+        <Suspense fallback={<Text role='status'>Loading renewal…</Text>}>
+          <ManualJob
+            isOpen
+            renewalTarget={target}
+            onClose={() => {
+              setTarget(null);
+              onRefresh?.();
+            }}
+          />
+        </Suspense>
+      ) : null}
+    </>
+  );
+}
+
 export default function CertificateDeployments({
   workspaceId,
   managedCertificateId,
   identityId,
   isOpen,
   focus = false,
+  registration,
+  onRefresh,
 }) {
   const scope =
     isOpen && workspaceId && (managedCertificateId || identityId)
@@ -782,6 +841,9 @@ export default function CertificateDeployments({
         : groups.length === 1
           ? groups[0].id
           : '';
+  const showLocal = Boolean(
+    registration?.deployedCertPath && registration.id === managedCertificateId
+  );
   const group = groups.find(g => g.id === selected);
   const sectionRef = useRef(null);
   const focusSection = useCallback(() => {
@@ -793,6 +855,14 @@ export default function CertificateDeployments({
   }, [focus, loaded, focusSection]);
   return (
     <Box ref={sectionRef}>
+      {showLocal ? (
+        <LocalDeployment
+          key={scope}
+          workspaceId={workspaceId}
+          registration={registration}
+          onRefresh={onRefresh}
+        />
+      ) : null}
       <Section
         title='Distribution'
         icon={Truck}
@@ -842,7 +912,11 @@ export default function CertificateDeployments({
               Loading distribution…
             </Text>
           ) : state.data && !groups.length ? (
-            <Text fontSize='sm'>Not distributed</Text>
+            <Text fontSize='sm'>
+              {showLocal
+                ? 'No distribution groups for this certificate.'
+                : 'Not distributed'}
+            </Text>
           ) : (
             <>
               {groups.length > 1 ? (

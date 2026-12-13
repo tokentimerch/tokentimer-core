@@ -1048,3 +1048,74 @@ describe('CreateManualJobModal operation and subject pairing', () => {
     ).not.toBeDisabled();
   });
 });
+
+describe('renewal review', () => {
+  const registration = {
+    workspaceId: 'ws-1',
+    id: 'afa5c684-58c2-4cd8-bb4c-dfcab954f923',
+    status: 'active',
+    commonName: '*.example.test',
+    profileId: 'profile',
+    deployedAgentId: 'agent-1',
+    fingerprintSha256: 'a'.repeat(64),
+  };
+
+  beforeEach(() => {
+    useCertOpsAgentsMock.mockReturnValue({
+      agents: [{ id: 'agent-1', name: 'web-host', status: 'active' }],
+    });
+    getCertificateMock.mockResolvedValue({ certificate: registration });
+    getRenewalProfileMock.mockResolvedValue({
+      id: 'profile',
+      renewalProfile: {
+        deploymentTargets: [
+          {
+            certPath: '/etc/tls/live.pem',
+            reloadService: 'nginx',
+            keyPath: '/secret/key',
+          },
+          { certPath: '/etc/tls/other.pem' },
+        ],
+      },
+    });
+  });
+
+  it('pins the selected registration without copying deployment fields into the job', async () => {
+    createJobMock.mockResolvedValue({ job: { id: 'job-1' } });
+    const onCreated = vi.fn();
+    listAgentJobLogMock.mockResolvedValue({
+      items: [],
+      hasMore: false,
+      logsComplete: true,
+      jobStatus: 'succeeded',
+      streams: [],
+      linesVisible: true,
+    });
+    renderModal({ renewalTarget: registration, onCreated });
+    expect(await screen.findByText('Renew *.example.test')).toBeInTheDocument();
+    expect(screen.getByText(/live.pem.*Reload nginx/)).toBeInTheDocument();
+    expect(screen.getByText(/other.pem/)).toBeInTheDocument();
+    expect(screen.queryByText(/secret\/key/)).toBeNull();
+    expect(screen.getByLabelText(/^Agent/)).toBeDisabled();
+    expect(screen.getByLabelText(/^Subject ID/)).toBeDisabled();
+    expect(createJobMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Create job' }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(2));
+    expect(createJobMock).toHaveBeenCalledTimes(1);
+    expect(createJobMock.mock.calls[0][1]).toMatchObject({
+      operation: 'renew',
+      subjectId: registration.id,
+      subjectType: 'managed_certificate',
+      assignedAgentId: 'agent-1',
+    });
+    expect(createJobMock.mock.calls[0][1].payload).toBeUndefined();
+  });
+  it('refuses a stale registration even if the name still matches', async () => {
+    getCertificateMock.mockResolvedValue({
+      certificate: { ...registration, fingerprintSha256: 'b'.repeat(64) },
+    });
+    renderModal({ renewalTarget: registration });
+    expect(await screen.findByText(/registration changed/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create job' })).toBeDisabled();
+  });
+});

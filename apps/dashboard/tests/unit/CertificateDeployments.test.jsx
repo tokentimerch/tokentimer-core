@@ -621,3 +621,27 @@ it('formats exact policy durations and keeps freshness policy expiry distinct fr
   expect(freshnessDeadline(c)).toBe(Date.parse('2026-10-20T00:00:00Z'));
   expect(verificationDeadline(c)).toBe(Date.parse('2026-10-19T12:00:00Z'));
 });
+
+it('separates a recorded path from distribution and live TLS, with no shortcut while pause state is unresolved', async () => {
+  mockData([], []);
+  const registration = {
+    id: 'cert-a',
+    profileId: 'profile-a',
+    deployedAgentId: 'agent-a',
+    source: 'agent_issuance',
+    status: 'active',
+    deployedCertPath: '/etc/tls/site.pem',
+  };
+  const { rerender } = render(view({ registration }));
+  expect(
+    await screen.findByText('No distribution groups for this certificate.')
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText(/Recorded certificate path.*site.pem/)
+  ).toBeInTheDocument();
+  expect(screen.getByText(/Live TLS is not checked/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Renew' })).toBeDisabled();
+  rerender(view({ registration, managedCertificateId: 'another' }));
+  expect(screen.queryByText(/site.pem/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Renew' })).toBeNull();
+});

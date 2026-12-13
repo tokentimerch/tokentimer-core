@@ -8,6 +8,7 @@ import AutoSyncProvenance from '../AutoSyncProvenance.jsx';
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import {
   Box,
+  Button,
   Grid,
   HStack,
   Input,
@@ -248,6 +249,8 @@ export default function CertificateDetailsModal({
   identityId,
   focusDeployments = false,
   identityPanel,
+  currentRegistration,
+  onOpenCurrent,
   showObservedLocations = true,
   titleOverride,
 }) {
@@ -562,6 +565,45 @@ export default function CertificateDetailsModal({
               ) : null
             }
           />
+          {currentRegistration?.changed ? (
+            <VStack
+              align='stretch'
+              role='status'
+              mt={2}
+              p={2}
+              bg='dashboard.bg.nested'
+              borderWidth='1px'
+              borderRadius='md'
+              fontSize='sm'
+              fontWeight='normal'
+            >
+              <Text fontWeight='semibold'>
+                The selected registration now uses a different certificate.
+              </Text>
+              <Text overflowWrap='anywhere'>
+                Current SHA-256 ·{' '}
+                {currentRegistration.registration.fingerprintSha256}
+              </Text>
+              <Text>The details below belong to the earlier certificate.</Text>
+              {onOpenCurrent ? (
+                <Button
+                  size='sm'
+                  alignSelf='start'
+                  isDisabled={isEditing}
+                  onClick={() =>
+                    onOpenCurrent(currentRegistration.registration.id)
+                  }
+                >
+                  Open current certificate
+                </Button>
+              ) : null}
+            </VStack>
+          ) : currentRegistration?.error ? (
+            <Text role='alert' mt={2} fontSize='sm' fontWeight='normal'>
+              Could not verify the current fingerprint. Reopen this certificate
+              to retry.
+            </Text>
+          ) : null}
         </ModalHeader>
         <ModalCloseButton {...closeButtonProps} top={{ base: 3, md: 3 }} />
 
@@ -1021,7 +1063,16 @@ export default function CertificateDetailsModal({
                           : 'dashboard.modal.muted'
                       }
                     >
-                      {hasValue(token.notes) ? token.notes : 'No notes added.'}
+                      {/^Imported by CertOps agent issuance\. Fingerprint: [\da-f]{64}\./i.test(
+                        token.notes
+                      )
+                        ? token.notes.replace(
+                            'Fingerprint:',
+                            'Fingerprint at import (historical):'
+                          )
+                        : hasValue(token.notes)
+                          ? token.notes
+                          : 'No notes added.'}
                     </Text>
                   )}
                 </Box>
@@ -1037,6 +1088,12 @@ export default function CertificateDetailsModal({
                 }
                 identityId={identityId || certificate?.identityId}
                 isOpen={isOpen}
+                registration={
+                  !isEditing && !currentRegistration?.changed
+                    ? currentRegistration?.registration
+                    : undefined
+                }
+                onRefresh={currentRegistration?.reload}
                 focus={focusDeployments}
               />
             ) : null}

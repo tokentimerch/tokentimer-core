@@ -82,7 +82,7 @@ vi.mock('../../src/components/certops/IisReassociation.jsx', () => ({
 }));
 
 beforeEach(() => {
-  getCertificateMock.mockReset();
+  getCertificateMock.mockReset().mockResolvedValue({ certificate: null });
   windowsMock.mockReset();
   windowsMock.mockResolvedValue({ groups: [] });
   toggleWindowsMock.mockReset().mockResolvedValue({});
@@ -1668,4 +1668,44 @@ it('keeps a v2 store renewal choice when its hostname is unavailable', async () 
   expect(
     screen.getByRole('option', { name: /Windows store copy/ })
   ).toBeInTheDocument();
+});
+
+it('detects rotation on focus without replacing the inspected identity', async () => {
+  const identity = {
+    identityId: 'snap',
+    commonName: 'example.test',
+    fingerprintSha256: 'aaa',
+    locations: [],
+    sources: [{ managedCertificateId: 'managed', currentIdentityId: 'snap' }],
+  };
+  getIdentityMock.mockResolvedValue(identity);
+  windowsMock.mockResolvedValue({ groups: [] });
+  getCertificateMock.mockResolvedValue({
+    certificate: { id: 'managed', fingerprintSha256: 'aaa' },
+  });
+  render(
+    <ChakraProvider>
+      <CertificateIdentityDetailModal
+        workspaceId='ws'
+        certificate={identity}
+        canManage
+        isOpen
+      />
+    </ChakraProvider>
+  );
+  const latest = () => detailsModalMock.mock.calls.at(-1)[0];
+  await waitFor(() =>
+    expect(latest().currentRegistration.registration?.fingerprintSha256).toBe(
+      'aaa'
+    )
+  );
+  getCertificateMock.mockResolvedValue({
+    certificate: { id: 'managed', fingerprintSha256: 'bbb' },
+  });
+  fireEvent.focus(window);
+  await waitFor(() => expect(latest().currentRegistration.changed).toBe(true));
+  expect(latest().currentRegistration.registration.fingerprintSha256).toBe(
+    'bbb'
+  );
+  expect(latest().certOps.certificate.fingerprintSha256).toBe('aaa');
 });

@@ -9,6 +9,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Managers can open **Renew** from an eligible local deployment and review the certificate, assigned agent, destinations and reload services before creating the job. Check each HTTPS hostname separately to confirm the certificate clients receive.
+
+### Fixed
+
+- Returning to an open certificate after rotation shows the current fingerprint and a link to the new certificate. The original import fingerprint is labeled as historical.
+- The Jobs list refreshes when the agent log finishes, even while the job dialog stays open.
+
 ## [0.21.1] - 2026-12-11
 
 ### Fixed

@@ -353,6 +353,7 @@ export default function CreateManualJobModal({
   isOpen,
   onClose,
   onCreated,
+  renewalTarget,
   trustOp,
   offerAcmeStoreIssue = false,
 }) {
@@ -370,18 +371,25 @@ export default function CreateManualJobModal({
   const { agents } = useCertOpsAgents();
   const { clusters: controllerClusters } = useCertOpsControllerClusters();
   const isWorkspaceAdmin = useCertOpsIsWorkspaceAdmin();
-  const { certOpsRequireApprovalAlways } = useCertOpsWorkspaceKillSwitch();
+  const { certOpsRequireApprovalAlways, certOpsPaused } =
+    useCertOpsWorkspaceKillSwitch();
   const isTrustOp = Boolean(trustOp?.anchorId);
   const isDistributeTrust = trustOp?.operation === 'distribute-trust';
-  const [operation, setOperation] = useState('');
+  const [operation, setOperation] = useState(renewalTarget ? 'renew' : '');
   const [jobMode, setJobMode] = useState('real');
   const [executor, setExecutor] = useState('agent');
-  const [subjectType, setSubjectType] = useState('');
-  const [subjectId, setSubjectId] = useState('');
-  const [adcsRenewalState, setAdcsRenewalState] = useState('idle');
+  const [subjectType, setSubjectType] = useState(
+    renewalTarget ? 'managed_certificate' : ''
+  );
+  const [subjectId, setSubjectId] = useState(
+    renewalTarget ? renewalTarget.id : ''
+  );
+  const [review, setReview] = useState(null);
   const [idempotencyKey, setIdempotencyKey] = useState('');
   const renewalIntent = useRef(null);
-  const [assignedAgentId, setAssignedAgentId] = useState('');
+  const [assignedAgentId, setAssignedAgentId] = useState(
+    renewalTarget ? renewalTarget.deployedAgentId : ''
+  );
   const [payloadMode, setPayloadMode] = useState('fields');
   const [payloadText, setPayloadText] = useState('');
   const [payloadError, setPayloadError] = useState('');
@@ -670,40 +678,77 @@ export default function CreateManualJobModal({
     };
   }, [isOpen, subjectType, workspaceId]);
 
+  // Keep the review scoped to the exact lookup. A changed ID must not
+  // briefly inherit the previous certificate's approval to submit.
+  const certificateId = subjectId.trim();
+  const reviewKey =
+    isOpen &&
+    isRenew &&
+    subjectType === 'managed_certificate' &&
+    MANAGED_CERTIFICATE_ID_PATTERN.test(certificateId)
+      ? JSON.stringify([workspaceId, certificateId])
+      : null;
+  const currentReview = reviewKey && review?.key === reviewKey ? review : null;
+  const adcsRenewalState = reviewKey
+    ? currentReview?.state || 'checking'
+    : 'idle';
   useEffect(() => {
-    const certificateId = subjectId.trim();
-    const shouldCheck =
-      isOpen &&
-      isRenew &&
-      subjectType === 'managed_certificate' &&
-      MANAGED_CERTIFICATE_ID_PATTERN.test(certificateId);
-    if (!shouldCheck) {
-      setAdcsRenewalState('idle');
-      return undefined;
-    }
-    let cancelled = false;
+    setReview(null);
+    if (!reviewKey) return undefined;
     const controller = new AbortController();
-    setAdcsRenewalState('checking');
-    getCertificate(workspaceId, certificateId, { signal: controller.signal })
+    const { signal } = controller;
+    getCertificate(workspaceId, certificateId, { signal })
       .then(async data => {
-        const profileId = data?.certificate?.profileId;
-        if (!profileId) return false;
-        const profile = await getRenewalProfile(workspaceId, profileId, {
-          signal: controller.signal,
-        });
-        return Boolean(profile?.issuerId);
-      })
-      .then(blocked => {
-        if (!cancelled) setAdcsRenewalState(blocked ? 'blocked' : 'allowed');
+        const certificate = data?.certificate;
+        if (
+          !certificate ||
+          (certificate.id && certificate.id !== certificateId)
+        )
+          throw new Error('Certificate mismatch');
+        const profile = certificate.profileId
+          ? await getRenewalProfile(workspaceId, certificate.profileId, {
+              signal,
+            })
+          : null;
+        if (
+          certificate.profileId &&
+          (!profile || (profile.id && profile.id !== certificate.profileId))
+        )
+          throw new Error('Profile mismatch');
+        if (!signal.aborted)
+          setReview({
+            key: reviewKey,
+            certificate,
+            profile,
+            state: profile?.issuerId ? 'blocked' : 'allowed',
+          });
       })
       .catch(() => {
-        if (!cancelled) setAdcsRenewalState('unavailable');
+        if (!signal.aborted)
+          setReview({ key: reviewKey, state: 'unavailable' });
       });
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [isOpen, isRenew, subjectType, subjectId, workspaceId]);
+    return () => controller.abort();
+  }, [reviewKey, certificateId, workspaceId]);
+
+  const reviewed = currentReview?.certificate;
+  const plan = currentReview?.profile?.renewalProfile;
+  const destinations = plan?.deploymentTargets?.length
+    ? plan.deploymentTargets
+    : plan?.target
+      ? [plan.target]
+      : [];
+  const agent = assignableAgents.find(item => item.id === assignedAgentId);
+  const targetChanged =
+    renewalTarget &&
+    (workspaceId !== renewalTarget.workspaceId ||
+      !reviewed ||
+      reviewed.id !== renewalTarget.id ||
+      reviewed.status !== 'active' ||
+      reviewed.profileId !== renewalTarget.profileId ||
+      reviewed.deployedCertPath !== renewalTarget.deployedCertPath ||
+      reviewed.fingerprintSha256 !== renewalTarget.fingerprintSha256 ||
+      reviewed.deployedAgentId !== assignedAgentId ||
+      !agent);
 
   const subjectPairComplete =
     (!subjectType || Boolean(subjectId.trim())) &&
@@ -751,6 +796,8 @@ export default function CreateManualJobModal({
     : Boolean(operation) &&
       Boolean(workspaceId) &&
       !submitting &&
+      !targetChanged &&
+      certOpsPaused !== true &&
       adcsRenewalState !== 'checking' &&
       adcsRenewalState !== 'blocked' &&
       adcsRenewalState !== 'unavailable' &&
@@ -977,6 +1024,7 @@ export default function CreateManualJobModal({
               workspaceId={workspaceId}
               jobId={createdJobId}
               title='Agent output'
+              onComplete={onCreated}
               maxHeight='360px'
             />
           ) : isTrustOp ? (
@@ -1187,18 +1235,67 @@ export default function CreateManualJobModal({
             </VStack>
           ) : (
             <VStack align='stretch' spacing={4}>
-              <Alert status='info' variant='subtle' borderRadius='md'>
-                <AlertIcon boxSize={4} />
-                <AlertDescription fontSize='sm'>
-                  The job is recorded with source &quot;api&quot; and appears at
-                  the start of the job&apos;s history.
-                </AlertDescription>
-              </Alert>
+              {isRenew &&
+              currentReview?.state === 'allowed' &&
+              reviewed?.commonName ? (
+                <VStack
+                  align='stretch'
+                  spacing={1}
+                  p={3}
+                  borderWidth='1px'
+                  borderRadius='md'
+                  fontSize='sm'
+                  overflowWrap='anywhere'
+                  role='status'
+                  bg='dashboard.bg.nested'
+                >
+                  <Text fontWeight='semibold'>Renew {reviewed.commonName}</Text>
+                  <Text>
+                    Agent ·{' '}
+                    {agent
+                      ? agent.name || agent.hostname || agentSelectLabel(agent)
+                      : assignedAgentId
+                        ? 'Selected agent unavailable'
+                        : 'Any eligible agent'}
+                  </Text>
+                  {destinations.map((target, index) => (
+                    <Text key={index}>
+                      Target ·{' '}
+                      {target.certPath || target.reference || target.type}
+                      {target.reloadService
+                        ? ` · Reload ${target.reloadService}`
+                        : ''}
+                    </Text>
+                  ))}
+                  {!destinations.length ? (
+                    <Text>
+                      {plan?.publicationDestination
+                        ? 'Publish to the configured store'
+                        : 'No deployment target shown. Check the renewal profile.'}
+                    </Text>
+                  ) : null}
+                  {targetChanged ? (
+                    <Text color='orange.500'>
+                      The registration changed or its agent is unavailable.
+                      Reopen the certificate before renewing.
+                    </Text>
+                  ) : null}
+                </VStack>
+              ) : (
+                <Alert status='info' variant='subtle' borderRadius='md'>
+                  <AlertIcon boxSize={4} />
+                  <AlertDescription fontSize='sm'>
+                    The job is recorded with source &quot;api&quot; and appears
+                    at the start of the job&apos;s history.
+                  </AlertDescription>
+                </Alert>
+              )}
               <FormControl isRequired>
                 <FormLabel fontSize='sm'>Operation</FormLabel>
                 <Select
                   size='sm'
                   placeholder='Select an operation'
+                  isDisabled={Boolean(renewalTarget)}
                   value={operation}
                   onChange={handleOperationChange}
                 >
@@ -1400,6 +1497,7 @@ export default function CreateManualJobModal({
                     <Select
                       size='sm'
                       placeholder='No subject'
+                      isDisabled={Boolean(renewalTarget)}
                       value={subjectType}
                       onChange={event => {
                         setSubjectType(event.target.value);
@@ -1426,6 +1524,7 @@ export default function CreateManualJobModal({
                     <FormLabel fontSize='sm'>Subject ID</FormLabel>
                     <Input
                       size='sm'
+                      isDisabled={Boolean(renewalTarget)}
                       value={subjectId}
                       onChange={event => setSubjectId(event.target.value)}
                       maxLength={SUBJECT_ID_MAX_LENGTH}
@@ -1476,6 +1575,7 @@ export default function CreateManualJobModal({
                   <Select
                     size='sm'
                     placeholder='Any eligible agent (default)'
+                    isDisabled={Boolean(renewalTarget)}
                     value={assignedAgentId}
                     onChange={event => setAssignedAgentId(event.target.value)}
                   >
@@ -1485,11 +1585,18 @@ export default function CreateManualJobModal({
                       </option>
                     ))}
                   </Select>
-                  <FormHelperText>
-                    Optional. Leave unset to let any agent whose declared
-                    selectors/profiles/DNS providers match claim the job first;
-                    pin to one agent to force a specific host to run it.
-                  </FormHelperText>
+                  {renewalTarget ? (
+                    <FormHelperText>
+                      Pinned to the agent on this registration.
+                    </FormHelperText>
+                  ) : (
+                    <FormHelperText>
+                      Optional. Leave unset to let any agent whose declared
+                      selectors/profiles/DNS providers match claim the job
+                      first; pin to one agent to force a specific host to run
+                      it.
+                    </FormHelperText>
+                  )}
                 </FormControl>
               )}
               <FormControl isRequired={isIssue}>
