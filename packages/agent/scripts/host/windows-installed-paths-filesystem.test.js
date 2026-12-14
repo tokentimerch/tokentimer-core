@@ -204,6 +204,34 @@ Remove-Item -LiteralPath $script:AppStaging;
 $assign=@($ast.FindAll({param($n)$n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -ceq '$script:IsUpgrade'},$true));
 if($assign.Count-ne 1){throw 'Exact upgrade branch absent'};
 if(!(& ([scriptblock]::Create($assign[0].Right.Extent.Text)))){throw 'Literal upgrade not detected'};
+$state=Join-Path $AppDir 'state'
+$siblingState=Join-Path '${q(sibling)}' 'state'
+$null=[IO.Directory]::CreateDirectory($state)
+$null=[IO.Directory]::CreateDirectory($siblingState)
+foreach($file in @(
+  @{Name='config.json'; Source='configTmp'; Destination='configPath'},
+  @{Name='bootstrap.env'; Source='bootstrapEnvTmp'; Destination='bootstrapEnvPath'}
+)){
+  $destination=Join-Path $state $file.Name
+  $source=$destination+'.tmp'
+  $siblingDestination=Join-Path $siblingState $file.Name
+  $siblingSource=$siblingDestination+'.tmp'
+  [IO.File]::WriteAllText($source,'owned fixture')
+  [IO.File]::WriteAllText($siblingSource,'wildcard sibling fixture')
+  Set-Variable -Name $file.Source -Value $source
+  Set-Variable -Name $file.Destination -Value $destination
+  $sourceVariable='$'+$file.Source
+  $moves=@($ast.FindAll({param($n)
+    $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ceq 'Move-Item' -and
+    $n.CommandElements.Extent.Text -ccontains $sourceVariable
+  },$true))
+  if($moves.Count -ne 1){throw 'Exact installer state-file move absent'}
+  & ([scriptblock]::Create($moves[0].Extent.Text))
+  if([IO.File]::Exists($source) -or ![IO.File]::Exists($destination) -or
+     [IO.File]::ReadAllText($destination) -cne 'owned fixture'){throw 'Installer did not publish the literal state file'}
+  if([IO.File]::Exists($siblingDestination) -or ![IO.File]::Exists($siblingSource) -or
+     [IO.File]::ReadAllText($siblingSource) -cne 'wildcard sibling fixture'){throw 'Installer moved the wildcard sibling'}
+}
 $remove=@($ast.FindAll({param($n)$n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName()-ceq 'Invoke-Step' -and $n.CommandElements.Count-eq 3 -and $n.CommandElements[1].Extent.Text-ceq '"Remove-Item -Recurse -Force $AppDir"'},$true));
 if($remove.Count-ne 1){throw 'Exact filesystem uninstall block absent'};
 & $remove[0].CommandElements[2].ScriptBlock.GetScriptBlock();
