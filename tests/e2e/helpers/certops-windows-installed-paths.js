@@ -2,7 +2,8 @@
  * Qualification notes: installed-unicode-paths
  * Shared setup, dispatch and evidence rules: .github/maintainers/certops/e2e-qualification.md.
  * Run genuine public signed ACME/CNG/IIS journey under exclusive root with spaces,é,[literal]; adapter
- * changes only installer root. Independently decode SCM/live child via CommandLineToArgvW; require
+ * changes installer root and the fixture redirects ACME home/config-home to a protected root.
+ * Independently decode SCM/live child via CommandLineToArgvW; require
  * exact host/Node/entry/state/SYSTEM ancestry and candidate bytes. Node retains external path. Bound
  * real claim/evidence/native custody/IIS/trusted TLS to registered agent; do not publish
  * paths/PIDs/argv/credentials. Historical upgrade runs separately first under ASCII root, completes
@@ -12,8 +13,8 @@
  * wildcard-lookalike sibling, without service/certificate operations.
  */
 "use strict";
-/** Real installed-service path qualification. The parent changes only its owned
- * installer root, then executes the original registration/issuance journey.
+/** Real installed-service path qualification. The parent changes its owned
+ * installer root and the fixture's ACME working paths before the real journey.
  * This is not canonical default-root or relocated-state qualification. Native
  * observations remain private; the public proof contains bounded facts only. */
 const assert = require("node:assert/strict");
@@ -67,9 +68,11 @@ function createOwnedRoot(parent, historicalSupportingOnly = false) {
 }
 // The installed journey needs a root whose ancestors, directories and package
 // bytes are eligible for execution by the elevated generic installer.
-function createProtectedOwnedRoot(powershell, installer, historicalSupportingOnly = false) {
+function createProtectedOwnedRoot(powershell, installer, historicalSupportingOnly = false, { acmeScratch = false } = {}) {
   assert.equal(typeof historicalSupportingOnly, "boolean");
-  const prefix = historicalSupportingOnly ? "certops-historical-supporting-" : PREFIX;
+  assert.equal(typeof acmeScratch, "boolean");
+  assert.ok(!acmeScratch || !historicalSupportingOnly);
+  const prefix = acmeScratch ? "certops-acme-" : historicalSupportingOnly ? "certops-historical-supporting-" : PREFIX;
   const name = prefix + crypto.randomBytes(8).toString("hex");
   const encode = (value) => Buffer.from(value, "utf8").toString("base64");
   const script = [
@@ -87,7 +90,7 @@ function createProtectedOwnedRoot(powershell, installer, historicalSupportingOnl
     "$script:SystemSid = 'S-1-5-18'",
     "$script:AdministratorsSid = 'S-1-5-32-544'",
     "$script:TrustedInstallerSid = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'",
-    "$root = Join-Path (Get-NativeProgramFiles) $name",
+    acmeScratch ? "$root = Join-Path ($env:SystemDrive + '\\') $name" : "$root = Join-Path (Get-NativeProgramFiles) $name",
     "Assert-TrustedInstallAncestors -Path $root",
     "$security = [Security.AccessControl.DirectorySecurity]::new()",
     "$security.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')",
@@ -98,7 +101,7 @@ function createProtectedOwnedRoot(powershell, installer, historicalSupportingOnl
   const root = JSON.parse(powershell(script));
   assert.ok(path.isAbsolute(root) && path.basename(root) === name && fs.lstatSync(root).isDirectory(),
     "Protected install fixture root must match the issued name");
-  return { root, identity: identity(root), historicalSupportingOnly };
+  return { root, identity: identity(root), historicalSupportingOnly, ...(acmeScratch ? { acmeScratch: true } : {}) };
 }
 
 function stageQualificationNode(root, source = process.execPath) {
@@ -175,7 +178,9 @@ function assertOwnedRoot(receipt) {
       path
         .basename(receipt.root)
         .startsWith(
-          receipt.historicalSupportingOnly
+          receipt.acmeScratch === true
+            ? "certops-acme-"
+            : receipt.historicalSupportingOnly
             ? "certops-historical-supporting-"
             : PREFIX,
         ),

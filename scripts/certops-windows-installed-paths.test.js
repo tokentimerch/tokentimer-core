@@ -68,6 +68,24 @@ test("protected install root uses the native allocator and keeps its owned path 
   }
 });
 
+test("ACME scratch root uses the protected native allocator and retains its identity", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tt-acme-root-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const receipt = helper.createProtectedOwnedRoot((script) => {
+    const [, encoded] = script.match(/^\$name = .*FromBase64String\('([^']+)'\)/m);
+    const name = Buffer.from(encoded, "base64").toString("utf8");
+    assert.match(name, /^certops-acme-[a-f0-9]{16}$/);
+    assert.match(script, /Join-Path \(\$env:SystemDrive/);
+    assert.match(script, /New-FreshInstallDirectoryNative -Directory \$root/);
+    assert.match(script, /Assert-TrustedInstallAccess -Path \$root -MutationMask 0 -PackageRoot/);
+    const root = path.join(temporary, name); fs.mkdirSync(root); return JSON.stringify(root);
+  }, "installer.ps1", false, { acmeScratch: true });
+  assert.equal(helper.assertOwnedRoot(receipt), true);
+  fs.renameSync(receipt.root, receipt.root + "-old"); fs.mkdirSync(receipt.root);
+  assert.throws(() => helper.assertOwnedRoot(receipt));
+  assert.throws(() => helper.createProtectedOwnedRoot(() => "", "installer.ps1", true, { acmeScratch: true }));
+});
+
 test("installer adapters change only the owned root in staged generic and historical scripts", (t) => {
   const generic = fs.readFileSync(path.join(__dirname, "../packages/agent/scripts/install-agent.ps1"), "utf8");
   const historical = '\uFEFF$InstallRoot = "C:\\ProgramData\\TokenTimerAgent"\r\nWrite-Output $InstallRoot\r\n';

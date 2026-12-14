@@ -233,6 +233,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
   assert.equal(fs.existsSync(installedPathProofPath),false,"Refuse stale Unicode installed-path proof");
   const configDir = path.join(workDir, "state"); fs.mkdirSync(configDir);
   let outputPrivacy, keyReuseRefusalProof, installedIisRefusalProof, installedCrashProof;
+  let acmeRoot, removeOwnedAcmeRoot;
   const ownedIisRefusalShadows=[];
   const crashProofPath=path.join(repoRoot,"qualification-results",`windows-native-crash-${process.env.CERTOPS_WINDOWS_KEY_PROFILE || "rsa-2048"}.json`);assert.equal(fs.existsSync(crashProofPath),false,"Refuse stale installed crash proof");
   const installedIisRefusalProofPath=path.join(repoRoot,"qualification-results",`windows-installed-iis-refusal-${process.env.CERTOPS_WINDOWS_KEY_PROFILE || "rsa-2048"}.json`);assert.equal(fs.existsSync(installedIisRefusalProofPath),false,"Refuse stale installed IIS refusal proof");
@@ -294,7 +295,9 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     // Leave headroom below the shared machine-route limiter for discovery, logs and results.
     const nativeAcmeArgs=[acmeSh,"--insecure","--accountemail","certops@example.test"];
     if(aliveGraceOnly)commandBarrier=aliveCommand.createCommandBarrier({root:workDir,program:bash,args:nativeAcmeArgs,ownedResources:ownedAliveCommands});
-    outputPrivacy=await require("./helpers/certops-windows-output-privacy").prepareOutputPrivacy(workDir,commandBarrier?commandBarrier.argv[0]:bash,commandBarrier?commandBarrier.argv.slice(1):nativeAcmeArgs,baseUrl);
+    acmeRoot=installedPaths.createProtectedOwnedRoot(ps,path.join(repoRoot,"packages/agent/scripts/install-agent.ps1"),false,{acmeScratch:true});
+    removeOwnedAcmeRoot=registerOwnedCleanupRoot(acmeRoot.root);
+    outputPrivacy=await require("./helpers/certops-windows-output-privacy").prepareOutputPrivacy(workDir,commandBarrier?commandBarrier.argv[0]:bash,commandBarrier?commandBarrier.argv.slice(1):nativeAcmeArgs,baseUrl,{acmeRoot:acmeRoot.root});
     if(aliveGraceOnly)resultGateway=await require("./helpers/certops-acme-result-outage").startResultOutageGateway({upstreamUrl:outputPrivacy.agentUrl});
     fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify({ serverUrl: resultGateway?resultGateway.agentUrl:outputPrivacy.agentUrl, agentId, allowInsecureLocalHttp: true, ...(aliveGraceOnly?{}:{pollIntervalMs:2000}), heartbeatIntervalMs: 5000, windowsDiscovery: { enabled: !aliveGraceOnly, intervalMs: 5000, stores: ["My"] }, declaredTargetSelectors: [domain, adoptionDomain], declaredCommandProfileNames: ["qualification-acmesh"], execution: { enabled: true, dryRun: false }, policy: { allowedPaths: [workDir], allowedCommands: { "qualification-acmesh": { argv: outputPrivacy.argv } }, allowedCaEndpoints: [caEndpoint.href], allowedDnsZones: ["example.test"], allowedDnsProviders: ["pebble-challtestsrv"] }, dnsProviders: { "pebble-challtestsrv": { credentialsFile }, zoneProviderMap: { "example.test": "pebble-challtestsrv" } }, dnsPropagation: { resolvers: [process.env.CERTOPS_PEBBLE_DNS_RESOLVER], checkAuthoritative: false, intervalMs: 500, timeoutMs: 30000 } }));
     const platform = require(path.join(repoRoot, "packages/agent/src/platform"));
@@ -981,7 +984,17 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     for (const jobId of ownedJobs) for (const table of ["certificate_evidence", "certops_agent_job_log", "certificate_job_log", "certificate_jobs"]) await cleanup(() => pool.query(`DELETE FROM ${table} WHERE workspace_id=$1 AND ${table === "certificate_jobs" ? "id" : "job_id"}=$2`, [workspaceId, jobId]));
     if (certificateId) await cleanup(() => pool.query("DELETE FROM managed_certificates WHERE workspace_id=$1 AND id=$2", [workspaceId, certificateId]));
     if (publicSession) await cleanup(async () => { assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM certificate_jobs WHERE requested_by_user_id=$1",[publicSession.userId])).rows[0].count,0,"Retain owned actor until all requesting jobs are removed"); await publicSession.cleanup(); if (publicIssuanceFacts) publicIssuanceFacts.ownedActorCleanup = true; });
-    await cleanup(async () => { assert.notEqual(spawnSync("sc.exe", ["query", "TokenTimerAgent"]).status, 0, "retain owned files while a service remains"); removeOwnedRootAfterNativeCleanup(); });
+    await cleanup(async () => {
+      assert.notEqual(spawnSync("sc.exe", ["query", "TokenTimerAgent"]).status, 0, "retain owned files while a service remains");
+      if(acmeRoot){
+        installedPaths.assertOwnedRoot(acmeRoot);
+        const encoded=Buffer.from(acmeRoot.root,"utf8").toString("base64");
+        const released=ps(`$root=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}'));$p=@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($root,[StringComparison]::OrdinalIgnoreCase) -ge 0 });$p.Count -eq 0`);
+        assert.equal(released,"True","Preserve ACME state while an owned process may still use it");
+        removeOwnedAcmeRoot();
+      }
+      removeOwnedRootAfterNativeCleanup();
+    });
     if(stoppedOfflineOnly&&!journeyFailure&&errors.length===0){
       stoppedOfflineResult.facts.exactOwnedCleanupCompleted=true;
       require("./helpers/certops-windows-stop-offline-proof").verifyProof(stoppedOfflineResult.facts);

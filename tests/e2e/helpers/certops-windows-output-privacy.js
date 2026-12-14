@@ -5,12 +5,18 @@
  * this helper verifies intentional output withholding, not live forwarding of
  * child console lines. Reports contain only bounded public counts/booleans. */
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto"),http=require("node:http");
-async function prepareOutputPrivacy(workDir,program,args,upstreamUrl){
+async function prepareOutputPrivacy(workDir,program,args,upstreamUrl,{acmeRoot}={}){
  const startedAt=new Date().toISOString();
  const upstreamOrigin=new URL(upstreamUrl);assert.equal(upstreamOrigin.protocol,"http:");assert.equal(upstreamOrigin.hostname,"127.0.0.1");assert.equal(upstreamOrigin.pathname,"/");assert.equal(upstreamOrigin.search,"");assert.equal(upstreamOrigin.hash,"");assert.equal(upstreamOrigin.username,"");assert.equal(upstreamOrigin.password,"");const upstreamPort=Number(upstreamOrigin.port);assert.ok(Number.isInteger(upstreamPort)&&upstreamPort>=1&&upstreamPort<=65535);
  const directory=path.join(workDir,"native-output-receipts");fs.mkdirSync(directory);
  require("../../../packages/agent/src/platform").applyRestrictivePermissions(directory,{kind:"directory"});
  const recipe={runId:crypto.randomBytes(16).toString("hex"),receiptDirectory:directory,bearer:`ttagent_${crypto.randomBytes(32).toString("hex")}`,password:crypto.randomBytes(32).toString("hex"),pemPayload:crypto.randomBytes(48).toString("base64")};
+ if(acmeRoot){
+  const info=fs.lstatSync(acmeRoot,{bigint:true});assert.ok(info.isDirectory()&&!info.isSymbolicLink()&&info.ino>0n);assert.doesNotMatch(acmeRoot,/\s/);
+  const home=path.join(acmeRoot,"home");const dnsapi=path.join(home,"dnsapi");fs.mkdirSync(dnsapi,{recursive:true});
+  fs.copyFileSync(path.resolve(__dirname,"../../../packages/agent/bin/dns_certops.sh"),path.join(dnsapi,"dns_certops.sh"),fs.constants.COPYFILE_EXCL);
+  recipe.acmeRoot=acmeRoot;recipe.acmeRootIdentity=`${info.dev}:${info.ino}`;recipe.acmeHome=home;
+ }
  const recipePath=path.join(workDir,"native-output-recipe.json");fs.writeFileSync(recipePath,JSON.stringify(recipe),{flag:"wx",mode:0o600});
  require("../../../packages/agent/src/platform").applyRestrictivePermissions(recipePath,{kind:"file"});
  const transport={inspectedUploads:0,secretsObserved:false,oversizedUpload:false};
@@ -80,7 +86,7 @@ async function verifyOutputPrivacy({pool,workspaceId,jobId,configDir,proof,waitU
  for(const value of [proof.recipe.bearer,proof.recipe.password,proof.recipe.pemPayload,"-----BEGIN PRIVATE KEY-----"]){assert.equal(persisted.includes(value),false,"Native child material reached persisted API evidence/log/result");assert.equal(localLogs.some(log=>log.includes(value)),false,"Native child material reached the SCM host console");}
  // Source identity and public observations are handed to the parent report;
  // recipe values, raw console output and native receipt contents stay local.
- const sources=["tests/e2e/helpers/certops-windows-output-child.js","tests/e2e/helpers/certops-windows-output-privacy.js","tests/e2e/windows-real-journey.js"].map(file=>({file,sha256:crypto.createHash("sha256").update(fs.readFileSync(path.resolve(__dirname,"../../..",file))).digest("hex")}));
+ const sources=["tests/e2e/helpers/certops-windows-output-child.js","tests/e2e/helpers/certops-windows-output-privacy.js","tests/e2e/windows-real-journey.js","packages/agent/bin/dns_certops.sh"].map(file=>({file,sha256:crypto.createHash("sha256").update(fs.readFileSync(path.resolve(__dirname,"../../..",file))).digest("hex")}));
  Object.assign(gate.report,{fixtureSources:sources,actualNativeIdentity:"LocalSystem",actualStdoutAndStderrEmission:true,actualDelegatedSuccess:true,actualAcmeSuccessLogObserved:true,childOutputPolicy:"captured-and-withheld-not-live-forwarded",actualHttpUploadsSecretFree:true,httpUploadCount:proof.transport.inspectedUploads,persistedLogsEvidenceResultsSecretFree:true,scmConsoleSecretFree:true,receiptCount:receipts.length,jobLogCount:logs.length,evidenceCount:evidence.length,nativeCertificateOutcome:"parent-independent-CNG-IIS-trusted-TLS"});
  },{evidenceLevel:"e2e",oracle:"actual installed SYSTEM child emission and delegated ACME success, transparent real HTTP inspection, persisted logs/evidence/results and native SCM console absence; parent independent CNG/IIS/TLS"});
  await gate.finish({requiredScenarios:["windows-native-child-output-withheld"]});return gate.report;
@@ -94,7 +100,7 @@ function verifyPrivacyReport(report,{expectedSha=process.env.GITHUB_SHA}={}){
  for(const field of ["actualStdoutAndStderrEmission","actualDelegatedSuccess","actualAcmeSuccessLogObserved","actualHttpUploadsSecretFree","persistedLogsEvidenceResultsSecretFree","scmConsoleSecretFree"])assert.equal(report[field],true);
  assert.ok(report.receiptCount<=32);
  for(const field of ["receiptCount","jobLogCount","evidenceCount","httpUploadCount"])assert.ok(Number.isInteger(report[field])&&report[field]>0&&report[field]<=10000);
- for(const file of ["tests/e2e/helpers/certops-windows-output-child.js","tests/e2e/helpers/certops-windows-output-privacy.js","tests/e2e/windows-real-journey.js"]){const actual=report.fixtureSources.filter(source=>source.file===file);assert.equal(actual.length,1);assert.equal(actual[0].sha256,crypto.createHash("sha256").update(fs.readFileSync(path.resolve(__dirname,"../../..",file))).digest("hex"));}
+ for(const file of ["tests/e2e/helpers/certops-windows-output-child.js","tests/e2e/helpers/certops-windows-output-privacy.js","tests/e2e/windows-real-journey.js","packages/agent/bin/dns_certops.sh"]){const actual=report.fixtureSources.filter(source=>source.file===file);assert.equal(actual.length,1);assert.equal(actual[0].sha256,crypto.createHash("sha256").update(fs.readFileSync(path.resolve(__dirname,"../../..",file))).digest("hex"));}
  return true;
 }
 module.exports={prepareOutputPrivacy,verifyOutputPrivacy,verifyPrivacyReport};
