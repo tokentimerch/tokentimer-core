@@ -122,17 +122,17 @@ Total skips found: 213
 | `packages/mcp/src/credentialStore.test.js` | 343 | rejects a symbolic link and a missing file | it(..., { skip }) option-object | `platform` |
 | `tests/e2e/certops-adcs-gates-api-e2e.test.js` | 17 | unqualified AD CS onboarding and dispatch gates through real API | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/e2e/certops-agent-alert-e2e.test.js` | 16 | agent alert governance persists policy and rejects foreign groups and unauthorized roles | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 486 | happy path: register, heartbeat, claim, verify, result, idempotent duplicate ack | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 602 | tamper: mutating a signed field fails agent-side verification | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 616 | bootstrap token reuse is rejected with 401 | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 634 | bad agent credential is rejected with 401 | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 650 | retired agent gets 410 on heartbeat, claim, and results | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 685 | workspace kill switch blocks claims with 409 | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 708 | evidence is accepted; private key material is rejected with 422 | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 750 | second claim returns no jobs while the lease is held | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 772 | lease reaper defers, then requeues once the claiming agent goes silent | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 834 | lease reaper fails an expired job with exhausted retry budget | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 889 | sequence enforcement: monotonic accepted, regression 409, re-register resets the generation, sequence-less accepted | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 495 | happy path: register, heartbeat, claim, verify, result, idempotent duplicate ack | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 611 | tamper: mutating a signed field fails agent-side verification | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 625 | bootstrap token reuse is rejected with 401 | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 643 | bad agent credential is rejected with 401 | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 659 | retired agent gets 410 on heartbeat, claim, and results | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 694 | workspace kill switch blocks claims with 409 | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 717 | evidence is accepted; private key material is rejected with 422 | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 759 | second claim returns no jobs while the lease is held | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 781 | lease reaper defers, then requeues once the claiming agent goes silent | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 843 | lease reaper fails an expired job with exhausted retry budget | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 898 | sequence enforcement: monotonic accepted, regression 409, re-register resets the generation, sequence-less accepted | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/e2e/certops-agent-lease-api-e2e.test.js` | 18 | active claim force retirement fences real agent HTTP | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/e2e/certops-agent-log-boundaries-e2e.test.js` | 18 | agent log size and ownership boundaries through real API | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/e2e/certops-agent-log-order-e2e.test.js` | 18 | actual agent telemetry ordering, conflict and final closure | dynamic (this.skip() / t.skip()) | `prerequisite` |
