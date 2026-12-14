@@ -87,6 +87,28 @@ test("native qualification retains only recognized public error codes", (t) => {
   assert.deepEqual(read().failure, { errorClass: "Error", errorCode: "ETIMEDOUT" });
 });
 
+test("installer preflight exposes only recognized categories, never native stderr", (t) => {
+  const { installerFailureCode } = require("../e2e/windows-real-journey");
+  const sensitive = "ttboot_synthetic C:\\private\\fixture";
+  const cases = [
+    ["use a verified package extracted into a protected directory (" + sensitive + ")", "ERR_WINDOWS_INSTALL_SOURCE_PREFLIGHT"],
+    ["packaged Node runtime validation failed (" + sensitive + ")", "ERR_WINDOWS_INSTALL_RUNTIME_PREFLIGHT"],
+    ["installation preflight refused; " + sensitive, "ERR_WINDOWS_INSTALL_ROOT_PREFLIGHT"],
+    ["other " + sensitive, "ERR_WINDOWS_INSTALL_FAILED"],
+  ];
+  for (const [message, code] of cases) {
+    const { checkpoint, read, readText } = fixture(t);
+    checkpoint.advance("candidate-pack");
+    checkpoint.advance("scm-install");
+    const failure = new Error(sensitive);
+    failure.code = installerFailureCode("install-agent: ERROR: " + message + "\r\n");
+    checkpoint.fail(failure);
+    assert.deepEqual(read().failure, { errorClass: "Error", errorCode: code });
+    assert.ok(!readText().includes("ttboot_synthetic"));
+    assert.ok(!readText().includes("private"));
+  }
+});
+
 test("the failure recorder never evaluates an injected error-code getter", (t) => {
   const { checkpoint, read } = fixture(t);
   const failure = new Error("unserialized diagnostics");

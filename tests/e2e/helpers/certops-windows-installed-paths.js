@@ -64,6 +64,42 @@ function createOwnedRoot(parent, historicalSupportingOnly = false) {
   );
   return { root, identity: identity(root), historicalSupportingOnly };
 }
+// The installed journey needs a root whose ancestors, directories and package
+// bytes are eligible for execution by the elevated generic installer.
+function createProtectedOwnedRoot(powershell, installer, historicalSupportingOnly = false) {
+  assert.equal(typeof historicalSupportingOnly, "boolean");
+  const prefix = historicalSupportingOnly ? "certops-historical-supporting-" : PREFIX;
+  const name = prefix + crypto.randomBytes(8).toString("hex");
+  const encode = (value) => Buffer.from(value, "utf8").toString("base64");
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encode(installer) + "'))",
+    "$name = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encode(name) + "'))",
+    "$tokens = $null; $errors = $null",
+    "$ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$tokens, [ref]$errors)",
+    "if ($errors.Count) { throw 'Install root prerequisites could not be read' }",
+    "foreach ($functionName in @('Get-NativeProgramFiles', 'Get-UnlinkedInstallItem', 'Assert-TrustedInstallAccess', 'Assert-TrustedInstallAncestors', 'New-FreshInstallDirectoryNative')) {",
+    "  $definition = @($ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $functionName}, $false))",
+    "  if ($definition.Count -ne 1) { throw 'Install root prerequisite is missing or ambiguous' }",
+    "  . ([scriptblock]::Create($definition[0].Extent.Text))",
+    "}",
+    "$script:SystemSid = 'S-1-5-18'",
+    "$script:AdministratorsSid = 'S-1-5-32-544'",
+    "$script:TrustedInstallerSid = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'",
+    "$root = Join-Path (Get-NativeProgramFiles) $name",
+    "Assert-TrustedInstallAncestors -Path $root",
+    "$security = [Security.AccessControl.DirectorySecurity]::new()",
+    "$security.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')",
+    "New-FreshInstallDirectoryNative -Directory $root -Descriptor $security.GetSecurityDescriptorBinaryForm()",
+    "Assert-TrustedInstallAccess -Path $root -MutationMask 0 -PackageRoot",
+    "ConvertTo-Json -InputObject $root -Compress",
+  ].join("\n");
+  const root = JSON.parse(powershell(script));
+  assert.ok(path.isAbsolute(root) && path.basename(root) === name && fs.lstatSync(root).isDirectory(),
+    "Protected install fixture root must match the issued name");
+  return { root, identity: identity(root), historicalSupportingOnly };
+}
+
 function assertOwnedRoot(receipt) {
   assert.ok(
     receipt &&
@@ -269,6 +305,7 @@ module.exports = {
   FLAGS,
   REQUIRED_SOURCES,
   createOwnedRoot,
+  createProtectedOwnedRoot,
   assertOwnedRoot,
   runHistoricalThenCurrent,
   observationScript,

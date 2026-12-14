@@ -18,6 +18,34 @@ function withInstallerPackage(t, source, manifest = {}) {
   return { fixture, original };
 }
 
+test("protected install root uses the native allocator and keeps its owned path identity", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tt-windows-protected-root-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  for (const historical of [false, true]) {
+    const receipt = helper.createProtectedOwnedRoot((script) => {
+      const [, encoded] = script.match(/^\$name = .*FromBase64String\('([^']+)'\)/m);
+      const name = Buffer.from(encoded, "base64").toString("utf8");
+      assert.ok(name.startsWith(historical ? "certops-historical-supporting-" : helper.PREFIX));
+      let previous = script.indexOf("$root =");
+      for (const command of [
+        "Join-Path (Get-NativeProgramFiles) $name",
+        "Assert-TrustedInstallAncestors -Path $root",
+        "New-FreshInstallDirectoryNative -Directory $root",
+        "Assert-TrustedInstallAccess -Path $root -MutationMask 0 -PackageRoot",
+      ]) {
+        const current = script.indexOf(command);
+        assert.ok(current >= 0 && current > previous);
+        previous = current;
+      }
+      const root = path.join(temporary, name);
+      fs.mkdirSync(root);
+      return JSON.stringify(root);
+    }, path.join(temporary, "product installer.ps1"), historical);
+    assert.equal(receipt.historicalSupportingOnly, historical);
+    assert.equal(helper.assertOwnedRoot(receipt), true);
+  }
+});
+
 test("installer adapters change only the owned root in staged generic and historical scripts", (t) => {
   const generic = fs.readFileSync(path.join(__dirname, "../packages/agent/scripts/install-agent.ps1"), "utf8");
   const historical = '\uFEFF$InstallRoot = "C:\\ProgramData\\TokenTimerAgent"\r\nWrite-Output $InstallRoot\r\n';
