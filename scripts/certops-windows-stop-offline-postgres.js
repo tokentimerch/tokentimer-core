@@ -161,6 +161,26 @@ async function selectPostgresBin(root, hostedBin) {
   return bin;
 }
 
+function initializeData(bin, data) {
+  assert.ok(!fs.existsSync(data), "Owned PostgreSQL initdb data directory must be absent");
+  const quote = (value) => "'" + value.replaceAll("'", "''") + "'";
+  // The earlier hosted fixture invoked initdb through pwsh and let it create
+  // the data directory. Do not take initdb's pre-existing-directory ACL path.
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$PSNativeCommandUseErrorActionPreference = $false",
+    "& " + quote(path.join(bin, "initdb.exe")) + " -D " + quote(data) +
+      " -U postgres -A trust --encoding=UTF8 *> $null",
+    "exit $LASTEXITCODE",
+  ].join("\n");
+  run("initdb", "pwsh.exe", [
+    "-NoProfile",
+    "-NonInteractive",
+    "-EncodedCommand",
+    Buffer.from(script, "utf16le").toString("base64"),
+  ], { ignoreOutput: true });
+}
+
 async function setup() {
   assert.equal(process.platform, "win32");
   assert.equal(process.arch, "x64");
@@ -174,14 +194,12 @@ async function setup() {
     data = path.join(root, "data");
   assert.equal(fs.existsSync(root), false);
   fs.mkdirSync(root);
-  fs.mkdirSync(data);
   const r = {
     schemaVersion: 1,
     nonce,
     root,
     data,
     rootIdentity: identity(root),
-    dataIdentity: identity(data),
     bin: await selectPostgresBin(root, process.env.PGBIN),
   };
   // No cleanup environment is published until initdb/start and independent SQL,
@@ -194,18 +212,10 @@ async function setup() {
     "0",
   );
   assert.deepEqual(identity(root), r.rootIdentity);
-  assert.deepEqual(identity(data), r.dataIdentity);
-  run("initdb", exe("initdb"), [
-    "-D",
-    data,
-    "-U",
-    "postgres",
-    "-A",
-    "trust",
-    "--encoding=UTF8",
-  ]);
+  initializeData(r.bin, data);
   assert.deepEqual(identity(root), r.rootIdentity);
-  assert.deepEqual(identity(data), r.dataIdentity);
+  assert.equal(fs.lstatSync(data).isDirectory(), true);
+  r.dataIdentity = identity(data);
   // The Windows server can inherit pg_ctl's captured pipes and keep Node
   // waiting after pg_ctl exits. The server has its own private log file.
   run(
@@ -364,5 +374,6 @@ module.exports = {
   validateArguments,
   cleanupScript,
   selectPostgresBin,
+  initializeData,
   run,
 };
