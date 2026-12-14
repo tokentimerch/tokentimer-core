@@ -218,6 +218,12 @@ jobs:
         run: |
           node scripts/certops-qualification-catalog.js
           pnpm run check:certops:skip-qualification
+      - name: Verify installed Store media witness controls (supporting only)
+        working-directory: packages/agent/reference/verified-extraction
+        run: >-
+          go test -tags reviewedrecoveryexperiment
+          -run '^Test(StoreMediaWitness|StoreWitness|StoreCheckpointVerifier|StoreObservationPipe|LockedInstalledInventory|AuthenticatedActiveVerifier|CapturedChildRequiresStableAssociation|ProcessSnapshotBindsChildCreation)'
+          . ./cmd/store-installed-observer
       - name: Expose shipped Git OpenSSL and fail if missing
         shell: pwsh
         run: |

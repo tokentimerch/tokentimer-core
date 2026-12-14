@@ -15,19 +15,95 @@ const SOURCE_SHA = /^[a-f0-9]{40}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 const OWNER = /^tt-core-delta-[a-f0-9]{24}$/;
 const hash = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
+const packageMetadata = (directory) => JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"));
 
 function parseArgs(argv) {
-  const allowed = new Set(["archive", "archive-sha256", "source-sha", "out"]);
+  const required = ["archive", "archive-sha256", "source-sha", "out"];
+  const allowed = new Set([...required, "source-root", "pilot-inventory-sha256"]);
   const options = {};
   for (let i = 0; i < argv.length; i += 2) {
     const name = argv[i]?.replace(/^--/, "");
     assert.ok(argv[i]?.startsWith("--") && allowed.has(name) && argv[i + 1] && !argv[i + 1].startsWith("--") && !options[name], "Expected each --option once with a value");
     options[name] = argv[i + 1];
   }
-  for (const name of allowed) assert.ok(options[name], "Missing --" + name);
+  for (const name of required) assert.ok(options[name], "Missing --" + name);
   assert.match(options["source-sha"], SOURCE_SHA);
   assert.match(options["archive-sha256"], SHA256);
+  if (options["pilot-inventory-sha256"]) assert.match(options["pilot-inventory-sha256"], SHA256);
   return options;
+}
+
+function selectAgentSource(options, harnessRoot, command) {
+  const sourceRoot = fs.realpathSync.native(path.resolve(options["source-root"] || harnessRoot));
+  const git = (args) => command("git", args, { cwd: sourceRoot });
+  assert.equal(fs.realpathSync.native(git(["rev-parse", "--show-toplevel"])), sourceRoot,
+    "Selected package source must be the root of its own checkout");
+  assert.equal(git(["rev-parse", "HEAD"]), options["source-sha"], "Package source commit differs");
+  assert.equal(git(["diff", "--name-only", "HEAD", "--", "packages/agent"]), "", "Package source checkout differs");
+  return path.join(sourceRoot, "packages/agent");
+}
+
+function verifyPackagedSource(packageRoot, sourceAgentRoot) {
+  const packed = packageMetadata(packageRoot);
+  const original = packageMetadata(sourceAgentRoot);
+  assert.equal(original.name, "@tokentimer/agent");
+  assert.equal(packed.name, original.name);
+  assert.ok(typeof original.version === "string" && original.version.length > 0);
+  assert.equal(packed.version, original.version, "Candidate package version differs from the pinned source");
+  let matchedFiles = 0;
+  const walk = (relative = "") => {
+    for (const entry of fs.readdirSync(path.join(packageRoot, relative), { withFileTypes: true })) {
+      const name = path.join(relative, entry.name);
+      if (entry.isDirectory()) {
+        walk(name);
+      } else if (/\.(?:js|cjs|mjs|json|ps1|sh)$/.test(name)) {
+        assert.equal(hash(fs.readFileSync(path.join(packageRoot, name))), hash(fs.readFileSync(path.join(sourceAgentRoot, name))),
+          "Packaged source mismatch: " + name);
+        matchedFiles++;
+      }
+    }
+  };
+  walk();
+  assert.ok(matchedFiles > 50);
+  return { matchedPackageSourceFiles: matchedFiles, version: packed.version };
+}
+
+function verifyPilotInventory(archive, inputDirectory, original, options, command) {
+  assert.equal(original.name, "@tokentimer/agent");
+  assert.match(original.version, /^\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?$/);
+  const stem = `tokentimer-agent-${original.version}-windows-amd64`;
+  assert.equal(path.basename(archive), stem + ".tgz", "Expected the AD CS/IIS Windows amd64 pilot archive");
+  const inventory = path.join(inputDirectory, stem + ".inventory.json");
+  const expected = options["pilot-inventory-sha256"];
+  assert.match(expected, SHA256);
+
+  // The publisher-bound inventory covers the exact archive, including the
+  // generated capability profile, bundled runtime and signed PowerShell bytes.
+  const digest = command("python", ["-B", path.join(__dirname, "windows-release-artifact-binding.py"),
+    "--archive", archive, "--archive-sha256", options["archive-sha256"], "--sbom", path.join(inputDirectory, stem + ".cdx.json"),
+    "--inventory", inventory, "--version", original.version, "--architecture", "amd64", "--source-commit", options["source-sha"]]);
+  assert.equal(digest, expected, "Candidate pilot inventory digest mismatch");
+  const script = `
+$ErrorActionPreference = 'Stop'
+Import-Module -Name $env:TT_IIS_INVENTORY_VERIFIER
+$proofParameters = @{
+    InventoryPath = $env:TT_IIS_INVENTORY
+    SignaturePath = "$env:TT_IIS_INVENTORY.p7"
+    ExpectedInventorySha256 = $env:TT_IIS_INVENTORY_SHA256
+    PublisherProfileEku = $env:TT_SIGNING_PROFILE_EKU
+    PublisherIssuerSha256 = $env:TT_SIGNING_ISSUER_SHA256
+}
+Confirm-WindowsInventoryCms @proofParameters | ConvertTo-Json -Compress
+`;
+  const env = { ...process.env, TT_IIS_INVENTORY_VERIFIER: path.join(__dirname, "windows-inventory-cms.psm1"),
+    TT_IIS_INVENTORY: inventory, TT_IIS_INVENTORY_SHA256: expected };
+  const proof = JSON.parse(command("pwsh.exe", ["-NoProfile", "-NonInteractive",
+    "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { env }));
+  assert.equal(proof.InventorySha256, expected, "Publisher CMS verified a different inventory");
+  assert.ok(env.TT_SIGNING_PROFILE_EKU);
+  assert.equal(proof.ProfileEku, env.TT_SIGNING_PROFILE_EKU);
+  assert.ok(Number.isFinite(Date.parse(proof.Timestamp)), "Publisher CMS did not verify a timestamp");
+  return { inventorySha256: expected, publisherTimestamp: proof.Timestamp };
 }
 
 function assertOwnedState(state, directory) {
@@ -182,11 +258,12 @@ async function reservePort() {
   return port;
 }
 
-async function inspectTls({ port, certificatePem, expectedFingerprint, servername, owner }) {
+async function inspectTls({ port, certificatePem, expectedFingerprint, servername, owner, signal }) {
   return new Promise((resolve, reject) => {
     // Trust only the locally created fixture for this request. The connection
     // stays on loopback; servername retains normal certificate hostname checks.
-    const request = https.get({ host: "127.0.0.1", port, path: "/index.html", ca: certificatePem, servername, rejectUnauthorized: true, agent: false, timeout: 15000 }, (response) => {
+    const request = https.get({ host: "127.0.0.1", port, path: "/index.html", ca: certificatePem, servername, rejectUnauthorized: true,
+      agent: false, timeout: 15000, signal, headers: { Host: servername + ":" + port } }, (response) => {
       try {
         assert.equal(response.socket.authorized, true, "TLS fixture certificate was not verified");
         const peer = response.socket.getPeerCertificate();
@@ -213,11 +290,11 @@ async function main(argv = process.argv.slice(2)) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), owner + "-"));
   const manifest = path.join(directory, "owned-resources.json");
   let state = { owner, site: owner, pool: owner, store: "TokenTimerSmoke" + owner.slice("tt-core-delta-".length), directory, port: await reservePort(), certificates: [], siteCreated: false, poolCreated: false, storeCreated: false, allowIisRemoval: false, protectedThumbprints: [] };
-  const receipt = { schemaVersion: 1, scope: "windows-iis-wildcard-and-san-store-discovery", sourceSha: options["source-sha"], archiveSha256: options["archive-sha256"], startedAt: new Date().toISOString(), status: "failed", checks: [], notQualifiedByThisRun: ["AD CS or domain authentication", "Windows service install/upgrade", "arm64 execution", "other Windows versions or languages", "system trust-store or public-CA validation", "network evidence ingestion", "whole-release qualification"] };
+  const receipt = { schemaVersion: 1, scope: "windows-iis-wildcard-and-san-store-discovery", sourceSha: options["source-sha"], archiveSha256: options["archive-sha256"], harnessSha256: hash(fs.readFileSync(__filename)), startedAt: new Date().toISOString(), status: "failed", checks: [], notQualifiedByThisRun: ["AD CS or domain authentication", "Windows service install/upgrade", "arm64 execution", "other Windows versions or languages", "system trust-store or public-CA validation", "network evidence ingestion", "whole-release qualification"] };
   const saveState = () => { assertOwnedState(state, directory); fs.writeFileSync(manifest, JSON.stringify(state), { mode: 0o600 }); };
   const readState = () => { state = JSON.parse(fs.readFileSync(manifest, "utf8").replace(/^\uFEFF/, "")); assertOwnedState(state, directory); return state; };
-  function command(file, args, { timeout = 120000, env = process.env } = {}) {
-    const result = spawnSync(file, args, { cwd: root, encoding: "utf8", timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env });
+  function command(file, args, { timeout = 120000, env = process.env, cwd = root } = {}) {
+    const result = spawnSync(file, args, { cwd, encoding: "utf8", timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env });
     assert.ok(!result.error && result.status === 0, path.basename(file) + " failed: " + String(result.error?.message || result.stderr || result.stdout).slice(-2500));
     return result.stdout.trim();
   }
@@ -230,27 +307,41 @@ async function main(argv = process.argv.slice(2)) {
   async function check(name, fn) {
     const evidence = await fn(); receipt.checks.push({ name, status: "passed", evidence }); process.stdout.write("PASS " + name + "\n"); return evidence;
   }
-  let iis, discovery, lock;
+  let iis, discovery, lock, sourceAgentRoot;
   try {
     saveState();
-    const archive = path.resolve(options.archive);
+    const inputArchive = path.resolve(options.archive);
     await check("selected-source-and-actual-package", () => {
-      assert.equal(command("git", ["rev-parse", "HEAD"]), options["source-sha"]);
-      assert.equal(command("git", ["diff", "--name-only", "HEAD", "--", "packages/agent"]), "");
-      assert.equal(hash(fs.readFileSync(archive)), options["archive-sha256"], "Candidate archive checksum mismatch");
+      sourceAgentRoot = selectAgentSource(options, root, command);
+      const bytes = fs.readFileSync(inputArchive);
+      assert.equal(hash(bytes), options["archive-sha256"], "Candidate archive checksum mismatch");
+      const archive = path.join(directory, path.basename(inputArchive));
+      fs.writeFileSync(archive, bytes, { flag: "wx", mode: 0o600 });
+      const original = packageMetadata(sourceAgentRoot);
+      const pilot = options["pilot-inventory-sha256"] &&
+        verifyPilotInventory(archive, path.dirname(inputArchive), original, options, command);
       assertArchivePaths(command("tar", ["-tzf", archive]).split(/\r?\n/), command("tar", ["-tvzf", archive]).split(/\r?\n/));
       command("tar", ["-xzf", archive, "-C", directory]);
       const packageRoot = path.join(directory, "package");
-      const pkg = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8"));
-      assert.equal(pkg.name, "@tokentimer/agent"); assert.equal(pkg.version, "0.18.0");
-      let matchedFiles = 0;
-      const walk = (relative = "") => { for (const entry of fs.readdirSync(path.join(packageRoot, relative), { withFileTypes: true })) { const name = path.join(relative, entry.name); if (entry.isDirectory()) walk(name); else if (/\.(?:js|cjs|mjs|json|ps1|sh)$/.test(name)) { assert.equal(hash(fs.readFileSync(path.join(packageRoot, name))), hash(fs.readFileSync(path.join(root, "packages/agent", name))), "Packaged source mismatch: " + name); matchedFiles++; } } };
-      walk(); assert.ok(matchedFiles > 50);
+      let matched;
+      if (pilot) {
+        assert.deepEqual(packageMetadata(packageRoot), { ...original, windowsBundledRuntime: true });
+        const capabilityFile = "src/capabilities/qualified-capabilities.json";
+        const readQualified = (root) => JSON.parse(fs.readFileSync(path.join(root, capabilityFile), "utf8")).qualified;
+        const storeCapabilities = new Set(["windows-store-only-adcs-v1", "adcs-store-proof-only-v1",
+          "windows-store-only-acme-v1", "windows-store-iis-consumers-v1"]);
+        const base = readQualified(sourceAgentRoot).filter((capability) => !storeCapabilities.has(capability));
+        assert.deepEqual(readQualified(packageRoot), [...base,
+          "windows-store-only-adcs-v1", "windows-store-iis-consumers-v1"], "Expected the exact AD CS/IIS pilot profile");
+        matched = { version: original.version, signedPilotInventory: pilot };
+      } else {
+        matched = verifyPackagedSource(packageRoot, sourceAgentRoot);
+      }
       iis = require(path.join(packageRoot, "src/windows-iis"));
       discovery = require(path.join(packageRoot, "src/windows-discovery"));
-      return { matchedPackageSourceFiles: matchedFiles, version: pkg.version };
+      return matched;
     });
-    const publicPem = fs.readFileSync(path.join(root, "packages/agent/src/verify/fixtures/san-only.crt.pem"), "utf8");
+    const publicPem = fs.readFileSync(path.join(sourceAgentRoot, "src/verify/fixtures/san-only.crt.pem"), "utf8");
     const publicCertificate = new crypto.X509Certificate(publicPem);
     assert.ok(!publicCertificate.subject, "Fixture is not SAN-only");
     state.sanThumbprint = publicCertificate.fingerprint.replace(/:/g, "").toUpperCase();
@@ -346,5 +437,5 @@ async function main(argv = process.argv.slice(2)) {
   return receipt;
 }
 
-module.exports = { parseArgs, assertOwnedState, assertArchivePaths, assertOwnedObservation, inspectTls };
+module.exports = { parseArgs, selectAgentSource, verifyPackagedSource, verifyPilotInventory, assertOwnedState, assertArchivePaths, assertOwnedObservation, inspectTls };
 if (require.main === module) main().catch((error) => { console.error(error.message); process.exitCode = 1; });

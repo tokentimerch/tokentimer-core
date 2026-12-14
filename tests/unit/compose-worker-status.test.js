@@ -14,7 +14,7 @@ const bash = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" 
 const slash = (value) => value.replace(/\\/g, "/");
 
 function runController({ state = { Status: "exited", ExitCode: 1 },
-  suiteExit = 0, listFailure = false, empty = false, service = "worker-endpoint-check" } = {}) {
+  securityExit = 0, suiteExit = 0, listFailure = false, empty = false, service = "worker-endpoint-check" } = {}) {
   const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "core-compose-worker-"));
   try {
     for (const directory of ["scripts/lib", "deploy/compose"]) {
@@ -59,7 +59,8 @@ node() {
     */scripts/lib/compose-worker-status.js)
       NODE_OPTIONS="--require=\\\"$TT_FIXTURE_PRELOAD\\\"" "$TT_FIXTURE_NODE" "$@" ;;
     scripts/run-unit-tests.js) return 0 ;;
-    scripts/run-integration-suite.js) return "$TT_FIXTURE_SUITE_EXIT" ;;
+    scripts/test-http-security.cjs) echo security >> "$TT_FIXTURE_EVENTS"; return "$TT_FIXTURE_SECURITY_EXIT" ;;
+    scripts/run-integration-suite.js) echo integration >> "$TT_FIXTURE_EVENTS"; return "$TT_FIXTURE_SUITE_EXIT" ;;
     -e) return 0 ;;
     *) echo "Unexpected node command: $1" >&2; return 99 ;;
   esac
@@ -81,6 +82,8 @@ curl() { return 0; }
         TT_FIXTURE_EVENTS: slash(events),
         TT_FIXTURE_INSPECTION: slash(inspection),
         TT_FIXTURE_ID: id,
+        TT_TEST_SUITE: "core",
+        TT_FIXTURE_SECURITY_EXIT: String(securityExit),
         TT_FIXTURE_SUITE_EXIT: String(suiteExit),
         TT_FIXTURE_LIST_FAILURE: listFailure ? "1" : "0",
         TT_FIXTURE_EMPTY: empty ? "1" : "0",
@@ -107,6 +110,15 @@ test("the actual Bash controller fails a fatal worker after successful suites an
   assert.ok(result.events.indexOf("inspect") < result.events.lastIndexOf("cleanup"));
   assert.match(result.stdout, /Combined\s+:/);
 });
+
+test("the actual controller propagates an HTTP security failure and cleans up", () => {
+  const result = runController({ securityExit: 8 });
+  assert.equal(result.status, 8, result.stdout + result.stderr);
+  assert.ok(result.events.includes("security"));
+  assert.ok(!result.events.includes("integration"));
+  assert.equal(result.events.at(-1), "cleanup");
+});
+
 
 test("the actual Bash controller preserves suite failures and cleanup when inspection fails", () => {
   const result = runController({ suiteExit: 7, listFailure: true });

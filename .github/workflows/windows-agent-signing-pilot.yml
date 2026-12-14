@@ -11,6 +11,16 @@ on:
         description: Exact approved Windows agent source commit
         required: true
         type: string
+      signing_route:
+        description: Reviewed package source and qualification pair
+        required: true
+        type: choice
+        default: calibration
+        options:
+          - calibration
+          - product-adcs-proof-only
+          - product-adcs-iis
+          - product-acme-store
 
 permissions: {}
 
@@ -19,8 +29,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PILOT_SOURCE: '7210c90396547f6595d68a3d6d7c7de74f9da8be'
-  PILOT_VERSION: '0.20.0'
+  PILOT_SIGNING_ROUTE: ${{ inputs.signing_route }}
+  PILOT_SOURCE: ${{ inputs.signing_route == 'calibration' && '40a91d891bd0453b1dd2a26971f5a2039cb24940' || inputs.signing_route == 'product-acme-store' && 'ef2efc77e0fa97904f7077c3352820f9dbfb986b' || 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21' }}
+  PILOT_VERSION: '0.21.0-rc.2'
+  # Each source/profile pair is fixed by the reviewed workflow commit.
+  PILOT_QUALIFICATION_PROFILE: ${{ inputs.signing_route == 'product-adcs-proof-only' && 'adcs-proof-only' || inputs.signing_route == 'product-acme-store' && 'acme-store' || 'adcs-iis' }}
+  PILOT_ACME_STORE_CAPABILITIES_SHA256: 'eb38f7e468647683886bd4e3b4dd1fe60e2b80231545760b6a0bcb24f5a947e0'
   PILOT_NODE_VERSION: '24.22.3'
   PILOT_GO_VERSION: '1.26.11'
   PILOT_NODE_ZIP_HASH: 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f'
@@ -29,13 +43,19 @@ env:
 
 jobs:
   build:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == '7210c90396547f6595d68a3d6d7c7de74f9da8be'
+    if: >-
+      github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha &&
+      ((inputs.signing_route == 'calibration' && inputs.reviewed_source_sha == '40a91d891bd0453b1dd2a26971f5a2039cb24940') ||
+      (inputs.signing_route == 'product-acme-store' && inputs.reviewed_source_sha == 'ef2efc77e0fa97904f7077c3352820f9dbfb986b') ||
+      ((inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis') &&
+      inputs.reviewed_source_sha == 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'))
     permissions:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
       archive_sha256: ${{ steps.package.outputs.sha256 }}
+      qualification_capabilities_sha256: ${{ steps.package.outputs.qualification_capabilities_sha256 }}
       artifact_id: ${{ steps.artifact.outputs.artifact-id }}
     steps:
       - name: Require the exact signed Core source
@@ -44,12 +64,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          case "$PILOT_SIGNING_ROUTE" in
+            calibration|product-adcs-proof-only|product-adcs-iis|product-acme-store) ;;
+            *) echo "Unsupported reviewed signing route" >&2; exit 1 ;;
+          esac
           gh api "repos/$GITHUB_REPOSITORY/commits/$PILOT_SOURCE" |
             jq -e --arg expected "$PILOT_SOURCE" '.sha == $expected and .commit.verification.verified == true' >/dev/null
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.PILOT_SOURCE }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.PILOT_QUALIFICATION_PROFILE != 'adcs-iis'
+        with:
+          ref: ${{ github.sha }}
+          path: reviewed-tooling
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -68,6 +98,21 @@ jobs:
           test "$(git rev-parse HEAD)" = "$PILOT_SOURCE"
           test "$(go env GOVERSION)" = "go$PILOT_GO_VERSION"
           test "$(node -p "require('./packages/agent/package.json').version")" = "$PILOT_VERSION"
+          suffix=
+          verifier=scripts/verify-agent-native-package.js
+          profile_args=()
+          case "$PILOT_QUALIFICATION_PROFILE" in
+            adcs-iis) pack_args=(--windows-store-iis-qualification) ;;
+            adcs-proof-only|acme-store)
+              test "$PILOT_VERSION" != 0.20.0
+              test "$(git -C reviewed-tooling rev-parse HEAD)" = "$GITHUB_SHA"
+              suffix="-qualification-$PILOT_QUALIFICATION_PROFILE"
+              pack_args=(--windows-store-qualification "$PILOT_QUALIFICATION_PROFILE")
+              profile_args=(--qualification-profile "$PILOT_QUALIFICATION_PROFILE")
+              verifier=reviewed-tooling/scripts/verify-agent-native-package.js
+              ;;
+            *) echo "Unsupported reviewed Windows qualification profile" >&2; exit 1 ;;
+          esac
           runtime="$RUNNER_TEMP/node-runtime"
           mkdir -m 700 "$runtime"
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
@@ -86,19 +131,20 @@ jobs:
             curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
               "https://nodejs.org/dist/v$PILOT_NODE_VERSION/$file" -o "$runtime/$file"
           done
-          node packages/agent/scripts/pack-release.js --out-dir "$RUNNER_TEMP/agent-build" --windows-runtime-dir "$runtime" --windows-store-iis-qualification
+          node packages/agent/scripts/pack-release.js --out-dir "$RUNNER_TEMP/agent-build" --windows-runtime-dir "$runtime" "${pack_args[@]}"
           # The full packer also rebuilds these tracked Linux binaries. The pilot
           # transfers the Windows archive only. Restore the unrelated build outputs
           # before the provenance check verifies the unchanged source checkout.
           git restore --source="$PILOT_SOURCE" --worktree -- \
             packages/agent/bin/tokentimer-observed-revocation-linux-amd64 \
             packages/agent/bin/tokentimer-observed-revocation-linux-arm64
-          name="tokentimer-agent-$PILOT_VERSION-windows-amd64.tgz"
+          name="tokentimer-agent-$PILOT_VERSION-windows-amd64$suffix.tgz"
           output="$RUNNER_TEMP/windows-pilot-unsigned"
           mkdir -m 700 "$output"
           archive="$output/$name"
           mv "$RUNNER_TEMP/agent-build/$name" "$archive"
-          # Bind the capability profile before the same-run signing handoff.
+          # The historical archive name carries the AD CS/IIS profile only.
+          if [[ "$PILOT_QUALIFICATION_PROFILE" == adcs-iis ]]; then
           node - "$archive" <<'NODE'
           const assert = require("node:assert/strict");
           const { execFileSync } = require("node:child_process");
@@ -111,14 +157,27 @@ jobs:
           assert.deepEqual(JSON.parse(read("qualified-capabilities.json")).qualified, expected);
           assert.equal(read("qualified-capabilities.generated.js"), renderGeneratedModule(expected));
           NODE
-          node scripts/verify-agent-native-package.js --archive "$archive" --go-version "$PILOT_GO_VERSION" \
-            --source-sha "$PILOT_SOURCE" --out "$output/native-provenance.json"
+          fi
+          TT_AGENT_PRODUCER_ATTEMPT="${suffix:+$GITHUB_RUN_ATTEMPT}" node "$verifier" --archive "$archive" --go-version "$PILOT_GO_VERSION" \
+            --source-sha "$PILOT_SOURCE" --out "$output/native-provenance.json" "${profile_args[@]}"
           digest=$(sha256sum "$archive" | cut -d ' ' -f 1)
+          capability_pin=
+          if [[ -n "$suffix" ]]; then
+            capability_pin=$(jq -er --arg profile "$PILOT_QUALIFICATION_PROFILE" --arg sha "$digest" \
+              'select(.qualificationProfile == $profile and .archiveSha256 == $sha) |
+               .qualificationCapabilitiesSha256 | select(test("^[a-f0-9]{64}$"))' "$output/native-provenance.json")
+          fi
+          if [[ "$PILOT_SIGNING_ROUTE" == product-acme-store && "$capability_pin" != "$PILOT_ACME_STORE_CAPABILITIES_SHA256" ]]; then
+            echo 'ACME Store capabilities differ from the reviewed qualification profile' >&2
+            exit 1
+          fi
           jq -n --arg source "$PILOT_SOURCE" --arg workflow "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
             --arg attempt "$GITHUB_RUN_ATTEMPT" --arg name "$name" --arg sha "$digest" \
-            '{sourceCommit:$source,workflowCommit:$workflow,runId:$run,runAttempt:$attempt,archive:$name,sha256:$sha}' \
+            --arg profile "$PILOT_QUALIFICATION_PROFILE" --arg capabilities "$capability_pin" \
+            '{sourceCommit:$source,workflowCommit:$workflow,runId:$run,runAttempt:$attempt,archive:$name,sha256:$sha}
+             | if $capabilities == "" then . else . + {qualificationProfile:$profile,qualificationCapabilitiesSha256:$capabilities} end' \
             > "$output/producer.json"
-          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          printf 'sha256=%s\narchive_name=%s\nqualification_capabilities_sha256=%s\n' "$digest" "$name" "$capability_pin" >> "$GITHUB_OUTPUT"
 
       - name: Transfer only unsigned amd64 input and provenance
         id: artifact
@@ -126,14 +185,19 @@ jobs:
         with:
           name: windows-pilot-unsigned-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/windows-pilot-unsigned/tokentimer-agent-0.20.0-windows-amd64.tgz
+            ${{ runner.temp }}/windows-pilot-unsigned/${{ steps.package.outputs.archive_name }}
             ${{ runner.temp }}/windows-pilot-unsigned/producer.json
             ${{ runner.temp }}/windows-pilot-unsigned/native-provenance.json
           if-no-files-found: error
           retention-days: 1
 
   sign-amd64:
-    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha && inputs.reviewed_source_sha == '7210c90396547f6595d68a3d6d7c7de74f9da8be'
+    if: >-
+      github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_main_sha &&
+      ((inputs.signing_route == 'calibration' && inputs.reviewed_source_sha == '40a91d891bd0453b1dd2a26971f5a2039cb24940') ||
+      (inputs.signing_route == 'product-acme-store' && inputs.reviewed_source_sha == 'ef2efc77e0fa97904f7077c3352820f9dbfb986b') ||
+      ((inputs.signing_route == 'product-adcs-proof-only' || inputs.signing_route == 'product-adcs-iis') &&
+      inputs.reviewed_source_sha == 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'))
     needs: build
     environment: windows-agent-signing
     permissions:
@@ -145,6 +209,7 @@ jobs:
       GOPROXY: 'off'
       PILOT_UNSIGNED_SHA256: ${{ needs.build.outputs.archive_sha256 }}
       PILOT_UNSIGNED_ARTIFACT: ${{ needs.build.outputs.artifact_id }}
+      PILOT_QUALIFICATION_CAPABILITIES_SHA256: ${{ needs.build.outputs.qualification_capabilities_sha256 }}
       PILOT_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
       PILOT_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
       PILOT_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
@@ -228,4 +293,4 @@ jobs:
             ${{ steps.stage.outputs.path }}/sealed/windows-amd64-pilot.zip.age
             ${{ steps.stage.outputs.path }}/sealed/receipt.json
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7

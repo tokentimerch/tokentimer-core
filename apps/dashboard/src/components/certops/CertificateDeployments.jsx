@@ -1,5 +1,7 @@
 import {
   Fragment,
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -27,8 +29,13 @@ import {
   Tr,
   VStack,
 } from '@chakra-ui/react';
-import { Link as RouterLink } from 'react-router';
+import { Link as RouterLink, useOutletContext } from 'react-router';
 import { Truck } from 'lucide-react';
+import {
+  getRenewalProfile,
+  iisRenewalDestination,
+} from './certopsRenewalApi.js';
+import { bindingLabel } from './WindowsCertificateUsage.jsx';
 import apiClient from '../../utils/apiClient';
 import Section from '../DashboardDetailsSection.jsx';
 import CopyableId from '../CopyableId.jsx';
@@ -735,12 +742,115 @@ function GroupDeployments({
   );
 }
 
+const ManualJob = lazy(() => import('./CreateManualJobModal.jsx'));
+
+function LocalDeployment({ workspaceId, registration, onRefresh }) {
+  const { certOpsPaused, killSwitchResolved } = useOutletContext() || {};
+  const [target, setTarget] = useState(null);
+  const eligible =
+    registration?.status === 'active' &&
+    registration.profileId &&
+    registration.deployedAgentId &&
+    !registration.issuerId &&
+    ['agent_issuance', 'agent_filesystem'].includes(registration.source);
+  const profileId =
+    eligible &&
+    !registration.deployedCertPath &&
+    registration.source === 'agent_issuance'
+      ? registration.profileId
+      : null;
+  const [review, setReview] = useState(null);
+  useEffect(() => {
+    setReview(null);
+    if (!profileId) return undefined;
+    const controller = new AbortController();
+    const { signal } = controller;
+    getRenewalProfile(workspaceId, profileId, { signal })
+      .then(profile => {
+        if (signal.aborted || profile?.id !== profileId) return;
+        setReview({ profileId, destination: iisRenewalDestination(profile) });
+      })
+      .catch(() => {
+        if (!signal.aborted) setReview({ profileId, error: true });
+      });
+    return () => controller.abort();
+  }, [workspaceId, profileId]);
+  const iis =
+    profileId && review?.profileId === profileId ? review.destination : null;
+  const showLocal = registration?.deployedCertPath || iis;
+  return (
+    <>
+      {profileId && review?.profileId === profileId && review.error ? (
+        <Text role='status'>
+          Could not check the local renewal profile. Reopen the certificate to
+          retry.
+        </Text>
+      ) : null}
+      {showLocal ? (
+        <Section
+          title='Local deployment'
+          enclosed
+          headerAction={
+            eligible ? (
+              <Button
+                size='sm'
+                variant='outline'
+                isDisabled={certOpsPaused || !killSwitchResolved}
+                onClick={() =>
+                  setTarget({ ...registration, workspaceId, iisKey: iis?.key })
+                }
+              >
+                Renew
+              </Button>
+            ) : null
+          }
+        >
+          <SectionBody>
+            <Text fontSize='sm' overflowWrap='anywhere'>
+              {iis
+                ? `IIS binding · ${bindingLabel(iis.binding)}`
+                : `Recorded certificate path · ${registration.deployedCertPath}`}
+            </Text>
+            <Text fontSize='sm'>
+              Live TLS is not checked here. Verify the certificate served by
+              each hostname.
+            </Text>
+          </SectionBody>
+        </Section>
+      ) : null}
+      {target ? (
+        <Suspense fallback={<Text role='status'>Loading renewal…</Text>}>
+          <ManualJob
+            isOpen
+            renewalTarget={target}
+            renewalUnavailable={
+              !eligible ||
+              !showLocal ||
+              registration.fingerprintSha256 !== target.fingerprintSha256 ||
+              registration.profileId !== target.profileId ||
+              registration.deployedAgentId !== target.deployedAgentId ||
+              certOpsPaused ||
+              !killSwitchResolved
+            }
+            onClose={() => {
+              setTarget(null);
+              onRefresh?.();
+            }}
+          />
+        </Suspense>
+      ) : null}
+    </>
+  );
+}
+
 export default function CertificateDeployments({
   workspaceId,
   managedCertificateId,
   identityId,
   isOpen,
   focus = false,
+  registration,
+  onRefresh,
 }) {
   const scope =
     isOpen && workspaceId && (managedCertificateId || identityId)
@@ -793,26 +903,57 @@ export default function CertificateDeployments({
   }, [focus, loaded, focusSection]);
   return (
     <Box ref={sectionRef}>
+      {/* Keep the job output mounted when the registration rotates mid-stream. */}
+      {scope && managedCertificateId ? (
+        <LocalDeployment
+          key={scope}
+          workspaceId={workspaceId}
+          registration={
+            registration?.id === managedCertificateId ? registration : null
+          }
+          onRefresh={onRefresh}
+        />
+      ) : null}
       <Section
-        title='Deployments'
+        title='Distribution'
         icon={Truck}
         enclosed
         headerAction={
-          <DeploymentHelp
-            label='Refresh status'
-            text={refreshStatusHelp}
-            busy={state.loading || state.refreshing}
-            onAction={() => {
-              state.refresh();
-              setRevision(r => r + 1);
-            }}
-          />
+          <HStack spacing={1} flexShrink={0}>
+            {group ? (
+              <Button
+                as={RouterLink}
+                to={`/certops/distribution?workspace=${encodeURIComponent(workspaceId)}&group=${encodeURIComponent(group.id)}`}
+                size='xs'
+                variant='outline'
+                h='28px'
+                px={2.5}
+                fontSize='xs'
+                fontWeight='semibold'
+                borderColor='dashboard.modal.border'
+                color='dashboard.modal.muted'
+                _hover={{ bg: 'dashboard.modal.border' }}
+              >
+                Manage
+              </Button>
+            ) : null}
+            <DeploymentHelp
+              label='Refresh status'
+              text={refreshStatusHelp}
+              busy={state.loading || state.refreshing}
+              onAction={() => {
+                state.refresh();
+                onRefresh?.();
+                setRevision(r => r + 1);
+              }}
+            />
+          </HStack>
         }
       >
         <SectionBody>
           {state.error ? (
             <Text role='alert' fontSize='xs'>
-              Deployment information unavailable.{' '}
+              Distribution information unavailable.{' '}
               {state.data
                 ? 'Showing the last known data. Current state is unconfirmed.'
                 : 'Check your access and refresh to try again.'}
@@ -820,10 +961,14 @@ export default function CertificateDeployments({
           ) : null}
           {state.loading ? (
             <Text role='status' fontSize='sm'>
-              Loading deployments…
+              Loading distribution…
             </Text>
           ) : state.data && !groups.length ? (
-            <Text fontSize='sm'>Not distributed</Text>
+            <Text fontSize='sm'>
+              {registration && registration.id === managedCertificateId
+                ? 'No distribution groups for this certificate.'
+                : 'Not distributed'}
+            </Text>
           ) : (
             <>
               {groups.length > 1 ? (
@@ -850,13 +995,6 @@ export default function CertificateDeployments({
               ) : null}
               {group ? (
                 <Box>
-                  <Link
-                    as={RouterLink}
-                    color='blue.500'
-                    to={`/certops/distribution?workspace=${encodeURIComponent(workspaceId)}&group=${encodeURIComponent(group.id)}`}
-                  >
-                    Manage distribution
-                  </Link>
                   <GroupDeployments
                     key={`${scope}/${group.id}`}
                     workspaceId={workspaceId}

@@ -43,6 +43,8 @@ RUN subfinder -version
 RUN corepack enable && corepack prepare pnpm@11.28.8 --activate
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
+# The lockfile replaces glob 7 with this workspace shim.
+COPY tools/glob-legacy-sync ./tools/glob-legacy-sync
 COPY --chown=nodejs:nodejs packages ./packages
 COPY --chown=nodejs:nodejs apps/api ./apps/api
 

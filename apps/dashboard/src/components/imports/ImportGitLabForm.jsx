@@ -102,6 +102,7 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
     extractQuotaFromError,
     contactGroups,
     onSelectionChange,
+    onCleanupOnlyChange,
     afterFilterRules = null,
     autoSyncManageMode = false,
     initialScanParams = null,
@@ -145,7 +146,17 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
   const [cleanupObsolete, setCleanupObsolete] = React.useState(false);
   // The backend-authoritative scan record cleanup is driven from.
   const [lastScanId, setLastScanId] = React.useState(null);
+  const [cleanupEligible, setCleanupEligible] = React.useState(false);
   const [previewReady, setPreviewReady] = React.useState(false);
+  const canRunCleanupOnly =
+    !autoSyncManageMode &&
+    previewReady &&
+    !isScanning &&
+    cleanupObsolete &&
+    !gitlabIncludeRevoked &&
+    lastScanId !== null &&
+    cleanupEligible &&
+    gitlabItems.length === 0;
 
   // Restore persisted rules from auto-sync scan_params
   React.useEffect(() => {
@@ -198,8 +209,13 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
     onSelectionChange && onSelectionChange(selectedRowsGitlab.size);
   }, [selectedRowsGitlab.size, onSelectionChange]);
 
+  React.useEffect(() => {
+    onCleanupOnlyChange?.(canRunCleanupOnly);
+  }, [canRunCleanupOnly, onCleanupOnlyChange]);
+
   const doGitlabScan = async () => {
     const scanTicket = beginScanVerification();
+    const autoSyncTicket = beginAutoSyncVerification();
     if (!workspaceId) {
       onError && onError('Please select a workspace first.');
       return;
@@ -244,6 +260,7 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
       setGitlabSummary(Array.isArray(res?.summary) ? res.summary : []);
       setFilterSummary(res?.filterSummary || null);
       setLastScanId(res?.scan_id || null);
+      setCleanupEligible(res?.cleanupEligible === true);
       try {
         localStorage.setItem('tt_gitlab_baseurl', gitlabBaseUrl);
       } catch (_) {}
@@ -256,12 +273,14 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
       if (!isScanCurrent(scanTicket)) return;
       setGitlabDuplicates(dups);
       completeScanVerification(scanTicket);
+      completeAutoSyncVerification(autoSyncTicket);
     } catch (e) {
       if (!isScanCurrent(scanTicket)) return;
       setGitlabItems([]);
       setGitlabSummary([]);
       setFilterSummary(null);
       setLastScanId(null);
+      setCleanupEligible(false);
       if (isQuotaExceededError && isQuotaExceededError(e)) {
         onError && onError(formatQuotaError ? formatQuotaError(e) : e?.message);
       } else {
@@ -332,6 +351,12 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
           section: bulkSection || item.section || null,
           ...canonicalContactGroupFields(bulkContactGroupIds),
         }));
+      if (selected.length === 0 && !canRunCleanupOnly) {
+        onFailure?.(
+          'Select items to import or enable cleanup for an eligible empty scan.'
+        );
+        return;
+      }
       if (!workspaceId) {
         onFailure?.('Please select a workspace first.');
         return;
@@ -361,7 +386,7 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
     }
   };
 
-  const getCredentials = () => ({
+  const getCredentials = ({ includeCleanup = true } = {}) => ({
     credentials: {
       baseUrl: gitlabBaseUrl || 'https://gitlab.com',
       token: gitlabToken,
@@ -381,7 +406,7 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
         includeRevoked: gitlabIncludeRevoked,
       },
       filterRules: sanitizeFilterRules(filterRules),
-      cleanupObsolete,
+      ...(includeCleanup ? { cleanupObsolete } : {}),
     },
   });
   const { beginScanVerification, completeScanVerification, isScanCurrent } =
@@ -390,13 +415,12 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
         workspaceId,
         scanContext,
         filterRules,
-        payload: getCredentials(),
+        payload: getCredentials({ includeCleanup: false }),
         rawBaseUrl: gitlabBaseUrl,
       },
       provider: 'gitlab',
-      onScanSuccess: provider => {
+      onScanSuccess: () => {
         setPreviewReady(true);
-        onScanSuccess?.(provider);
       },
       onScanInvalidated: () => {
         setPreviewReady(false);
@@ -407,9 +431,27 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
         setSelectedRowsGitlab(new Set());
         setGitlabDuplicates(new Set());
         setLastScanId(null);
-        onScanInvalidated?.();
+        setCleanupEligible(false);
       },
     });
+
+  // Auto-sync approval includes the cleanup choice, while manual cleanup can
+  // opt in after a completed scan without discarding its eligible scope.
+  const {
+    beginScanVerification: beginAutoSyncVerification,
+    completeScanVerification: completeAutoSyncVerification,
+  } = useScanVerification({
+    identity: {
+      workspaceId,
+      scanContext,
+      filterRules,
+      payload: getCredentials(),
+      rawBaseUrl: gitlabBaseUrl,
+    },
+    provider: 'gitlab',
+    onScanSuccess,
+    onScanInvalidated,
+  });
 
   React.useImperativeHandle(ref, () => ({
     importSelected: importGitlabSelected,
@@ -582,9 +624,15 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
                 colorScheme='red'
                 isDisabled={!lastScanId}
               >
-                Remove previously imported items missing from this scan,
-                including items excluded by filters
+                Remove previously imported items missing from this scan
               </Checkbox>
+              {gitlabSummary.some(s => s.cleanupExcludedByUserPatFilter) ? (
+                <Text fontSize='xs' color={helpTextColor} pl={6}>
+                  This scan excluded regular-user PATs, so personal access token
+                  cleanup is skipped. Turn off the filter and scan again with
+                  the required GitLab permissions to clean up PATs.
+                </Text>
+              ) : null}
               {!lastScanId ? (
                 <Text fontSize='xs' color={helpTextColor} pl={6}>
                   Run a scan first; cleanup is driven by the backend's record of
@@ -620,9 +668,10 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
                   _dark={{ color: 'red.100', bg: 'red.900' }}
                 >
                   <strong>Permanent deletion:</strong> Permanently deletes
-                  previously imported tokens missing from this scan, regardless
-                  of selections below. Only fully scanned item types are
-                  eligible. This cannot be undone.
+                  previously imported items missing from eligible scopes,
+                  including items excluded by custom filter rules. Only fully
+                  scanned item types are eligible. Selections below do not limit
+                  cleanup. This cannot be undone.
                 </Text>
               ) : null}
             </VStack>

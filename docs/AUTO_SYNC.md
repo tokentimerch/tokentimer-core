@@ -36,6 +36,8 @@ Use **Enable auto-sync**, give the configuration a recognizable name, then choos
 
 The worker's polling cadence (`WORKER_AUTO_SYNC_CRON` in Compose or `worker.cronjobs.autoSync.schedule` in Helm) determines when due configurations are checked. It is separate from each connection's own schedule. Confirm the configured worker is running.
 
+To set a deployment-wide scan limit for GitHub and GitLab auto-sync, set `AUTO_SYNC_MAX_ITEMS` in the Compose `.env` file or `worker.env.AUTO_SYNC_MAX_ITEMS` in Helm values. Use an integer from 1 to 2,000. A valid value overrides saved connection limits. With the setting unset or invalid, the worker uses the saved limit or 2,000 by default.
+
 Use **Manage auto-sync** to review or edit a saved connection. **Run now** requests a scan; repeated clicks while one is active coalesce into one later run. Disabled configurations do not run queued requests until enabled.
 
 ## Verify an update
@@ -43,6 +45,8 @@ Use **Manage auto-sync** to review or edit a saved connection. **Run now** reque
 1. Open the selected configuration's run history. Check completion, partial/error status and separate created/updated counts. **Earlier runs** loads older results.
 2. Inspect the same inventory record after a provider-side metadata change and successful run. Match its source identity, not just a name. Two previews are not evidence of a persisted update.
 3. In asset details, review **Auto-sync** ownership/configuration and association history where present. Manual assets without sync provenance have no such section.
+
+If a run fails or is partial, open **View details** for the failure reason and next action. Give your administrator the **Run ID**. The auto-sync worker logs pair it with a separate API request reference for each scan or import response, when available.
 
 Overlapping configurations may discover one provider identity and share its inventory record. Changing a name or schedule preserves the configuration. Changing credentials, scope or scan settings supersedes active work and queues a replacement when enabled.
 
@@ -98,7 +102,7 @@ no single asset owner. These metrics retain their low-cardinality labels.
 
 ### Optional configuration and asset labels
 
-- Apply migrations through 115 with matching API/dashboard code; aggregate counters stay unchanged.
+- Apply the target release’s full migration set, including migration 127, with matching API, worker, and dashboard code. Aggregate counters stay unchanged.
 - System Settings → Auto-sync independently overrides metrics/labels and monitoring group, locking integration controls. Otherwise, integrations retain their choices.
 - Environment wins: `AUTO_SYNC_METRICS_ENABLED=true/false`, optional `AUTO_SYNC_METRICS_LABELS` (CSV or `none`), and independent `AUTO_SYNC_METRICS_MONITORING_GROUP`. Empty restores saved values; `AUTO_SYNC_METRICS_EXTRA_LABELS` optionally restricts asset labels.
 - Helm: `monitoring.metrics.autoSyncEnabled`, `autoSyncLabels`, `autoSyncMonitoringGroup` (under `tokentimer` in Enterprise). Available labels are listed beside these settings.
@@ -115,7 +119,7 @@ no single asset owner. These metrics retain their low-cardinality labels.
 ### Asset expiration labels
 
 - For one connection, allow **Asset expiration** in **System Settings → Auto-sync** with **Override integration metrics** off. Then enable additional metrics and select it on the connection. For all connections, select it in the system override. Helm can allow it through `monitoring.metrics.extraLabels`.
-- The label records a date or UTC timestamp for newly created assets with a verified source expiry. Core supports GitLab. Enterprise adds AWS ACM, Azure Key Vault, Entra ID, GCP and Vault.
+- The label records a date or UTC timestamp for newly created assets with a verified source expiry. Core records it for GitLab, AWS ACM, Azure Key Vault, Entra ID, GCP Secret Manager, GCP Certificate Manager, Compute Engine SSL certificates, and Vault PKI and KV. A GCP secret whose version expiry could not be read is stored without an expiration label.
 - After a new creation, verify `expiration` on `auto_sync_last_creation_timestamp_seconds` in Grafana. Allow and select `asset_name` to show names. The bundled critical rule also requires `monitoring_group=critical`.
 - Use an instant query, retain `expiration` in `max by (...)`, and use a query or threshold alert condition. Preview `{{ $labels.expiration }}` in the rule annotation. [Grafana annotation templates](https://grafana.com/docs/grafana/latest/alerting/alerting-rules/templates/reference/#labels).
 
@@ -124,6 +128,8 @@ no single asset owner. These metrics retain their low-cardinality labels.
 Destructive cleanup is opt-in. Leave it off while changing filters or splitting configurations. If any requested scope is incomplete, auto-sync can import the assets it found, marks the run partial, and keeps existing associations. One-time imports clean up only fully scanned scopes and only after all selected assets import successfully. Another configuration's association prevents deletion, and manually owned inventory survives detachment.
 
 GitHub and GitLab keep assets under repositories, projects or groups the scan could no longer access. For one-time imports, read any cleanup warning before retrying. A fresh scan rechecks coverage.
+
+If **Exclude regular-user PATs** omits personal access tokens, GitLab cleanup keeps the PAT inventory and can still clean up other eligible item types. To clean up PATs, turn off the filter and run a fresh scan with the required GitLab permissions. If a one-time scan finds nothing in eligible scopes, enable cleanup and choose **Run cleanup**.
 
 **Disable auto-sync** deletes the selected configuration and detaches its associations; it does not blanket-delete inventory. Retained or manually adopted assets stay visible. Other configurations continue to protect their associated records. Inspect run/provenance history before deleting anything manually.
 

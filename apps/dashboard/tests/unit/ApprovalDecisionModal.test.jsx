@@ -87,6 +87,7 @@ async function show(
           onClose={vi.fn()}
           workspaceId='review-workspace'
           job={{ id: 'review-job', operation, payload }}
+          agentsById={new Map([['agent-1', { name: 'web-01' }]])}
           decision={decision}
           onDecide={onDecide}
         />
@@ -456,4 +457,71 @@ describe('immutable distribution approval review', () => {
       expect(dialog.getByRole('alert')).toBeInTheDocument();
     }
   );
+});
+
+describe('renewal decisions', () => {
+  const load = renewalProfile => async () => ({
+    job: {
+      id: 'review-job',
+      workspaceId: 'review-workspace',
+      operation: 'renew',
+      assignedAgentId: 'agent-1',
+      status: 'pending_approval',
+      payload: { renewalProfile },
+    },
+  });
+
+  it('shows the assigned agent and the IIS binding from the fetched job only', async () => {
+    const target = {
+      type: 'windows-iis',
+      reference: 'site.example.test',
+      binding: { site: 'Public', port: 443, sniHost: 'www.example.test' },
+    };
+    const dialog = await show(
+      { renewalProfile: { target: { reference: 'stale.example.test' } } },
+      {
+        operation: 'renew',
+        load: load({
+          target,
+          deploymentTargets: [target],
+          ca: { accountRef: 'internal-account' },
+        }),
+      }
+    );
+    expect(dialog.getByText('Renew site.example.test')).toBeInTheDocument();
+    expect(dialog.getByText(/Agent · web-01/)).toBeInTheDocument();
+    expect(
+      dialog.getByText('Target · IIS · Public:443 · www.example.test')
+    ).toBeInTheDocument();
+    expect(
+      dialog.queryByText(/internal-account|stale.example.test/)
+    ).toBeNull();
+  });
+
+  it('shows each file and reload service when rejecting a wildcard job', async () => {
+    const dialog = await show(
+      {},
+      {
+        operation: 'renew',
+        decision: 'reject',
+        load: load({
+          target: { reference: '*.example.test' },
+          deploymentTargets: [
+            {
+              certPath: '/tls/site.pem',
+              reloadService: 'nginx',
+              keyPath: 'private-key',
+            },
+            { certPath: '/tls/api.pem' },
+          ],
+        }),
+      }
+    );
+    expect(dialog.getByText('Renew *.example.test')).toBeInTheDocument();
+    expect(
+      dialog.getByText('Target · /tls/site.pem · Reload nginx')
+    ).toBeInTheDocument();
+    expect(dialog.getByText('Target · /tls/api.pem')).toBeInTheDocument();
+    expect(dialog.queryByText(/private-key/)).toBeNull();
+  });
 });

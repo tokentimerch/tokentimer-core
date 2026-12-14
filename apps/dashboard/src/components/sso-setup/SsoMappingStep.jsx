@@ -45,7 +45,7 @@ export default function SsoMappingStep({ ctx, reviewing = false }) {
     <StepFrame
       kind='ui'
       title='Map groups to roles'
-      description='Bind identity provider groups to TokenTimer roles. Roles are reconciled on every SSO sign-in.'
+      description='Bind identity provider groups to TokenTimer roles. Mappings apply on sign-in. Strict membership sync is off until you enable it, so unmatched roles stay.'
       docs={ssoDocs(ctx)}
       actions={
         reviewing || done ? null : (

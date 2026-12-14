@@ -898,7 +898,12 @@ describe('windows ACME configuration', () => {
   it('warns a Windows reader with an installed agent to keep its agentId line', () => {
     const windows = buildPreseedSteps({ os: 'windows', config: {} });
     expect(windows.steps.join(' ')).toMatch(/agentId/);
-    expect(windows.steps.join(' ')).toMatch(/refuses to start/);
+    expect(windows.steps.join(' ')).toMatch(/do not replace/i);
+    expect(windows.prepareCommand).toMatch(/CreateDirectory\(\$root, \$acl\)/);
+    expect(windows.prepareCommand).toMatch(
+      /O:BAG:BAD:P\(A;OICI;FA;;;SY\)\(A;OICI;FA;;;BA\)/
+    );
+    expect(windows.prepareCommand).toMatch(/ReparsePoint/);
   });
 
   it('warns a Linux reader with an installed agent to keep its agentId line', () => {

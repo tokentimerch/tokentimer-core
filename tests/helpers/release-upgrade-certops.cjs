@@ -4,13 +4,13 @@ const { randomUUID } = require("node:crypto");
 
 // Seed only a uniquely owned disposable database before applying new migrations.
 // Public PEM-like test data is never used to claim native trust installation.
-async function seedCertOpsUpgrade(client) {
+async function seedCertOpsUpgrade(client, version) {
   const workspaceId = randomUUID();
   const user = (await client.query("INSERT INTO users(email,display_name,password_hash,email_verified) VALUES($1,'Release upgrade fixture','synthetic-no-login',true) RETURNING id", [`release-${workspaceId}@example.test`])).rows[0];
   await client.query("INSERT INTO workspaces(id,name,created_by) VALUES($1,'Release upgrade fixture',$2)", [workspaceId, user.id]);
   await client.query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'admin')", [workspaceId,user.id]);
   const bootstrap = (await client.query("INSERT INTO certops_agent_bootstrap_tokens(workspace_id,name,token_prefix,token_hash,expires_at) VALUES($1,'Release fixture',$2,repeat('a',64),'2035-01-01') RETURNING id", [workspaceId,`ttboot_${randomUUID().replaceAll('-','').slice(0,16)}`])).rows[0];
-  const agent = (await client.query("INSERT INTO certops_agents(workspace_id,agent_id,agent_version,protocol_version,credential_prefix,credential_hash,bootstrap_token_id) VALUES($1,$2,'0.18.2','1.0.0',$3,repeat('b',64),$4) RETURNING id", [workspaceId,`release-${randomUUID()}`,`ttagent_${randomUUID().replaceAll('-','').slice(0,16)}`,bootstrap.id])).rows[0];
+  const agent = (await client.query("INSERT INTO certops_agents(workspace_id,agent_id,agent_version,protocol_version,credential_prefix,credential_hash,bootstrap_token_id) VALUES($1,$2,$3,'1.0.0',$4,repeat('b',64),$5) RETURNING id", [workspaceId,`release-${randomUUID()}`,version,`ttagent_${randomUUID().replaceAll('-','').slice(0,16)}`,bootstrap.id])).rows[0];
   const certificate = (await client.query("INSERT INTO managed_certificates(workspace_id,status,fingerprint_sha256) VALUES($1,'active',repeat('c',64)) RETURNING id", [workspaceId])).rows[0];
   const job = (await client.query("INSERT INTO certificate_jobs(workspace_id,operation,status,source,assigned_agent_id) VALUES($1,'noop','pending','api',$2) RETURNING id", [workspaceId,agent.id])).rows[0];
   const anchor = (await client.query("INSERT INTO certops_trust_anchors(workspace_id,name,pem,anchor_type,fingerprint_sha256) VALUES($1,'Release fixture public anchor',$2,'root',repeat('d',64)) RETURNING id", [workspaceId,"-----BEGIN CERTIFICATE-----\nUHVibGljIHVwZ3JhZGUgZml4dHVyZQ==\n-----END CERTIFICATE-----"])).rows[0];

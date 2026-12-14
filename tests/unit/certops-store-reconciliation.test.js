@@ -83,9 +83,17 @@ test("first issuance recovery preserves the original job identity for both store
         assert.deepEqual(params, operation === "adcs-installation-proof"
           ? ["workspace", "recovery", "agent", "certificate", "enrollment", "a".repeat(64)]
           : ["workspace", "recovery", "agent", "certificate", "a".repeat(64)]);
-        assert.match(sql, /original\.assigned_agent_id/);
-        assert.match(sql, /original\.subject_id/);
-        assert.match(sql, /original\.subject_type='managed_certificate'/);
+        if (operation === "adcs-installation-proof") {
+          assert.match(sql, /observed\.subject_type='managed_certificate' AND observed\.subject_id=\$4::text/);
+          assert.match(sql, /original\.assigned_agent_id=observed\.assigned_agent_id/);
+          assert.match(sql, /original\.subject_type=observed\.subject_type AND original\.subject_id=observed\.subject_id/);
+          assert.match(sql, /original\.management_period_id IS NOT DISTINCT FROM observed\.management_period_id/);
+          assert.match(sql, /original\.certificate_identity_id IS NOT DISTINCT FROM observed\.certificate_identity_id/);
+        } else {
+          assert.match(sql, /original\.assigned_agent_id=e\.agent_id/);
+          assert.match(sql, /original\.subject_type='managed_certificate'/);
+          assert.match(sql, /original\.subject_id=\$4::text/);
+        }
         return { rows: [{ id: "original-issue", operation: "issue", certificate_identity_id: null }] };
       }
       assert.match(sql, /INSERT INTO certops_issuance_job_identities/);

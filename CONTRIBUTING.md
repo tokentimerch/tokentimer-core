@@ -44,6 +44,10 @@ For workflow changes, use the same [Actionlint 1.7.12](https://github.com/rhysd/
 
 A maintainer may use `workflow_dispatch` for a validation run only when the selected code/ref has already been reviewed and is considered trusted. It must not be used to execute unreviewed contributor code.
 
+The default Docker integration run also checks CSRF and login throttling in a
+disposable API process. With the test stack running, use
+`node scripts/test-http-security.cjs` to rerun that fixture.
+
 After a change is merged, the push CI run on `main` remains the authoritative post-merge validation and must be green before a release.
 
 ### Maintainer documentation

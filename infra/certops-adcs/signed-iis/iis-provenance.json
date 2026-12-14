@@ -1,0 +1,95 @@
+{
+  "schema": "certops-signed-iis-provenance-index-v1",
+  "authority": "Recorded pins and local measurements only; this index does not grant approval or admission.",
+  "signingProfileObservation": {
+    "workflowCommit": "82de33ffb34d1e7bb73f1a1f99e130f8574b0f17",
+    "environment": "windows-agent-signing",
+    "profileEku": "1.3.6.1.4.1.311.97.535276256.465549240.620995232.62959730",
+    "codeSigningEku": "1.3.6.1.5.5.7.3.3",
+    "status": "Environment value observed on 2026-12-07; not proof of a historical or future signature."
+  },
+  "iisProductMedia": {
+    "sourceCommit": "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21",
+    "profile": "product-adcs-iis",
+    "version": "0.21.0-rc.2",
+    "architecture": "windows-amd64",
+    "packageWorkflowCommit": "db5d14b3b48a6905268ce306741c2b993a217cc6",
+    "launcherWorkflowCommit": "fe49c37bec70f844f682daef764a1ef50f26e3ce",
+    "packageWorkflowSha256": "aced12fd0d6ede40ddc189ae652985441ec22806f74913c0995ed4bd341b9335",
+    "launcherWorkflowSha256": "b92c8adc82dfc8f97a9eb3a04aba150d0699524de7d2d4036a780dae564886a9",
+    "archiveSha256": "9ac7761bac5b03cae029d7a96abb0df84a601d0f7078084b5d85c222c6a9dfc3",
+    "launcherSha256": "de2bdccc01bcb8d09a0bebd0e7516a992cf469cc3d4fe255638a9e4d0b8762f3",
+    "policySha256": "cd4bf2b92000ba979753a4a9f1d733bc58a1f4a12f10855a5fec7a8dd26b35ab",
+    "publisherLeafSha256": "aafb6fac969cb0dd4d6dbe0c3659726a1aade6a0f03b8de55034f82acdb8d0be",
+    "publisherIssuerSha256": "bc309555fa42c563b8eebfb7117695c6bae89e4ba19c03cb721979a563a60929",
+    "runtimePublisherSha256": "0291c110bfd8fd8a2d048ca5cb39490fd718714b9cbfa3e1ff8b9cfb2d8521bc",
+    "installerSha256": "acd4badb9e0a2eb056ddf4ad1bf85e6b8341eb8b03dbdaa749e97cee5f68df93"
+  },
+  "legacyIisMedia": {
+    "sourceCommit": "8c3d67c11d145e80e6bf3de423acc79a2766c088",
+    "workflowCommit": "49e02c1a1ab96aa2a080e9126f79d7b172bfb0ff",
+    "version": "0.21.0-rc.2",
+    "policySha256": "41d2e8dbca9a070cb6682849fe3e1e7c2f3689b671476bcf82370ddda3f94734",
+    "packageWorkflowSha256": "101e97dbb92f61c92489ce8ea00f74b7b5c4ffd0dfd77e818046c5ac6053bf87",
+    "launcherWorkflowSha256": "d60987743241b2e5d2f4b0303841f34254172bf395b1f87e5819c1698a8ddc42",
+    "archiveSha256": "e5b721449372f6ccde05d28fb1de7a45ef814f1ac875e1dfb59e9367bce221f1",
+    "launcherSha256": "ca75ba126a205023177b81c197239df95dc73c163bce6fe29ba8456aae72fb86",
+    "status": "Distinct historical media; not interchangeable with the pinned IIS collector media."
+  },
+  "adcsStoreReceiptRecovery": {
+    "sourceCommit": "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21",
+    "profile": "adcs-proof-only",
+    "status": "Store receipt-hold source aligned to the reviewed 0.21 product media source for v3 recovery admission."
+  },
+  "pinnedIisCollector": {
+    "runId": "48190131108",
+    "runAttempt": "1",
+    "artifactId": "16230692567",
+    "artifactZipSha256": "7c387e45be3a18746fa4f34b0ed81b4832184bca47d83a08484c1040f249f842",
+    "signingWorkflowCommit": "fcd1c59ca404ccf3d62b13cc2912b5d9cb0ac248",
+    "signingWorkflowSha256": "e38c0510cd8c5bf698f011117741a3c25cf781580d6829f552c2b8806aea385f",
+    "binarySha256": "25669b5b03c3b04cef2ba5cf59fa30085c5ebf047d0e180edf328674d138b328",
+    "unsignedPeSha256": "eea1760cd3ec18663084e26a342328b398248d55cc4d32611900fdc6878421f4",
+    "authenticodeReadbackSha256": "7ad1921622ee69be08d24e55abb597497447be132c3998cbcb75fe5d31888256",
+    "publisherLeafSha256": "aafb6fac969cb0dd4d6dbe0c3659726a1aade6a0f03b8de55034f82acdb8d0be",
+    "publisherIssuerSha256": "bc309555fa42c563b8eebfb7117695c6bae89e4ba19c03cb721979a563a60929",
+    "productPublisherLeafSha256": "aafb6fac969cb0dd4d6dbe0c3659726a1aade6a0f03b8de55034f82acdb8d0be",
+    "productPublisherIssuerSha256": "bc309555fa42c563b8eebfb7117695c6bae89e4ba19c03cb721979a563a60929",
+    "buildSha256": "e465ec61b9425f20ca2ede276770ad18eed45268feaa73bdbafc707cd5723bc9",
+    "windowsProofSha256": "a6e723209919ca22b3a17f79a9d761fd475d8d92901e9cb68682bb345e7b42e7",
+    "mediaSource": "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21",
+    "archiveSha256": "9ac7761bac5b03cae029d7a96abb0df84a601d0f7078084b5d85c222c6a9dfc3"
+  },
+  "candidateCollector": {
+    "sourceCommit": "ab51605894e314bb7796157cb1d816023c0456b8",
+    "reviewBaseCommit": "908bb4fbed38243729cc7150f82fb7ccf4e991fc",
+    "reviewPath": "packages/agent/reference/verified-extraction",
+    "reviewDiffSha256": "70094184e892d72b3102f991f8648747aef904c25ed96f9969918711d3374ec3",
+    "toolchain": "go1.26.11 windows/amd64",
+    "buildTags": "reviewedrecoveryexperiment,reviewediisobservation",
+    "buildFlags": ["-trimpath", "-buildvcs=false", "-ldflags=-buildid="],
+    "target": "./cmd/store-installed-observer",
+    "goos": "windows",
+    "goarch": "amd64",
+    "goamd64": "v1",
+    "cgoEnabled": "0",
+    "localUnsignedPeSha256": "eea1760cd3ec18663084e26a342328b398248d55cc4d32611900fdc6878421f4",
+    "status": "Local measurement only. Not independently reviewed, signed, published or admitted."
+  },
+  "candidateStoreCollector": {
+    "sourceCommit": "ab51605894e314bb7796157cb1d816023c0456b8",
+    "toolchain": "go1.26.11 windows/amd64",
+    "buildTags": "reviewedrecoveryexperiment",
+    "localUnsignedPeSha256": "dfa489a2e3debe52edad44d464663ced744a671e8760e4d234d9634d08525de5",
+    "status": "Local measurement only. Not independently reviewed, signed, published or admitted."
+  },
+  "transition": [
+    "Review the complete verified-extraction diff and independently reproduce the unsigned PE from the exact reviewed source.",
+    "Integrate only the reviewed collector dependencies and independently verified unsigned pin into windows-store-collector-signing.yml on protected main; retain the separate IIS product source and archive pins.",
+    "After approval, use the signed, verified main workflow commit and exact unsigned pin to produce a new signed artifact and iis-collector-build.json; independently verify Authenticode, normalized PE and Windows proof.",
+    "Update the complete tuple in verify-signed-iis-observer-collector.cjs from verified run, attempt, artifact, ZIP, PE, build receipt, Authenticode and Windows proof measurements. Update the artifact lookup in open-signed-iis-receiver.cjs if its contract changes. Keep all retention, identity and fail-closed checks.",
+    "Use fresh, live preparation and product custody receipts. Rebuild and explicitly reapprove the exact manifest through verify-signed-iis-transfer-approval.cjs and open-signed-iis-receiver.cjs.",
+    "Regenerate the receiver, sealed handoff and intake records through verify-signed-iis-member-handoff.cjs and prepare-signed-iis-intake.cjs; bind the new observer record and PE digests before run-signed-iis-native-bridge.cjs.",
+    "Separately qualify the intended native journey. No historical media, receipt, local measurement or nativeAdmission=false record is silently promoted."
+  ]
+}

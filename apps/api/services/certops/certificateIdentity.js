@@ -354,7 +354,48 @@ async function listCertificateIdentities({
       certificate: "display_name",
       status: "display_status",
       source: "source",
-      keyLocality: "key_mode",
+      // Place name for the stored custody mode. Scan-only places such as IIS
+      // are not columns on this row, so they stay out of the order.
+      keyLocality: `CASE
+        WHEN open_period_id IS NULL THEN NULL
+        WHEN key_mode IN ('agent-local', 'proxy-agent-local') THEN 'Local agent'
+        WHEN key_mode = 'os-store-managed' THEN 'OS store'
+        WHEN key_mode = 'vault-managed' THEN 'Vault'
+        WHEN key_mode = 'hsm-managed' THEN 'HSM'
+        WHEN key_mode = 'cert-manager-managed' THEN 'cert-manager'
+        WHEN key_mode = 'appliance-managed' THEN 'Appliance'
+        ELSE NULL
+      END`,
+      // 0 groups certificates the renewal badge can show as automatic.
+      // Incomplete profile details can still disagree with that badge.
+      renewal: `CASE
+        WHEN open_period_id IS NULL
+          OR profile_id IS NULL
+          OR not_after IS NULL
+          OR display_status IN ('revoked', 'decommissioned', 'provisioning')
+          OR managed_status IN ('revoked', 'decommissioned')
+          OR key_mode IS NULL
+          OR key_mode NOT IN ('agent-local', 'proxy-agent-local', 'os-store-managed', 'vault-managed')
+          THEN 1
+        WHEN EXISTS (
+          SELECT 1 FROM certificate_profiles cp
+          WHERE cp.workspace_id = workspace_id AND cp.id = profile_id
+            AND LOWER(COALESCE(cp.status, '')) IN ('disabled', 'archived')
+        ) THEN 1
+        WHEN key_mode = 'vault-managed' AND NOT EXISTS (
+          SELECT 1 FROM certificate_profiles cp
+          WHERE cp.workspace_id = workspace_id AND cp.id = profile_id
+            AND cp.public_metadata->'renewalProfile'->'publicationDestination' IS NOT NULL
+        ) THEN 1
+        WHEN NOT EXISTS (
+          SELECT 1 FROM certops_management_periods period
+          WHERE period.workspace_id = workspace_id
+            AND period.managed_certificate_id = managed_id
+            AND period.ended_at IS NULL
+            AND period.automation_enabled IS TRUE
+        ) THEN 1
+        ELSE 0
+      END`,
       created: "created_at",
     },
     defaultOrderBy: "not_after ASC NULLS LAST, kind ASC, id ASC",
@@ -1449,6 +1490,7 @@ async function readdManagingSource({
   actorUserId = null,
   client = pool,
   openPeriodReason = "already_managed",
+  preservePausedProfile = false,
 }) {
   if (!UUID_PATTERN.test(String(managedCertificateId || "")))
     fail("CERTOPS_CERTIFICATE_NOT_FOUND", "Certificate source not found");
@@ -1494,7 +1536,8 @@ async function readdManagingSource({
         "Select a renewal profile for automation",
       );
     }
-    if (!automationEnabled && renewalProfileId) {
+    // A reassociation can carry an already attached profile forward in its paused state.
+    if (!automationEnabled && renewalProfileId && !preservePausedProfile) {
       fail(
         "CERTOPS_MANAGEMENT_CONFIG_INVALID",
         "Disable automation with no renewal profile selected",
@@ -1547,6 +1590,12 @@ async function readdManagingSource({
       workspaceId,
       identity.rows[0]?.id || null,
     ]);
+    // With no open period, the legacy profile sync trigger cannot override the explicit automation state.
+    await tx.query(
+      `UPDATE managed_certificates SET profile_id = $3, updated_at = NOW()
+      WHERE workspace_id = $1 AND id = $2`,
+      [workspaceId, managedCertificateId, renewalProfileId || null],
+    );
     const inserted = await tx.query(
       `INSERT INTO certops_management_periods(
       workspace_id, managed_certificate_id, current_identity_id, renewal_profile_id,
@@ -1559,11 +1608,6 @@ async function readdManagingSource({
         automationEnabled,
         actorUserId,
       ],
-    );
-    await tx.query(
-      `UPDATE managed_certificates SET profile_id = $3, updated_at = NOW()
-      WHERE workspace_id = $1 AND id = $2`,
-      [workspaceId, managedCertificateId, renewalProfileId || null],
     );
     await tx.query(
       `INSERT INTO audit_events(actor_user_id, subject_user_id, action,

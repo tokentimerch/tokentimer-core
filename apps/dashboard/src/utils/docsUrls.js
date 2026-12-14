@@ -17,6 +17,7 @@ export const IMPORT_DOCS = {
   github: `${SELF_HOSTED_DOCS_BASE}/integrations/github`,
   gitlab: `${SELF_HOSTED_DOCS_BASE}/integrations/gitlab`,
   vault: `${SELF_HOSTED_DOCS_BASE}/integrations/vault`,
+  openbao: `${SELF_HOSTED_DOCS_BASE}/integrations/openbao`,
   aws: `${SELF_HOSTED_DOCS_BASE}/integrations/aws`,
   azureKeyVault: `${SELF_HOSTED_DOCS_BASE}/integrations/azure-key-vault`,
   entraId: `${SELF_HOSTED_DOCS_BASE}/integrations/entra-id`,

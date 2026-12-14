@@ -140,7 +140,12 @@
             "type": "object", "additionalProperties": false,
             "required": ["address", "store", "site", "port"],
             "properties": {
-              "address": { "const": "*" }, "store": { "const": "My" },
+              "address": {
+                "anyOf": [
+                  { "const": "*" },
+                  { "type": "string", "minLength": 2, "maxLength": 45, "pattern": "^[0-9A-Fa-f:.]+$" }
+                ]
+              }, "store": { "const": "My" },
               "site": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9 _.:-]+$" },
               "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
               "sniHost": { "type": "string", "minLength": 1, "maxLength": 253, "pattern": "^[A-Za-z0-9.-]+$" }

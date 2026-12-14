@@ -229,3 +229,91 @@ test("manual qualification cannot bypass the trusted main reference",()=>{
   assert.ok(validateWorkflow(workflow,name).length);
  }
 });
+
+test("no-IIS preparation retains only the independently verified run and bounds failure cleanup", () => {
+ const fs=require("node:fs"),path=require("node:path");
+ const yaml=require("node:module").createRequire(require.resolve("../node_modules/mocha/package.json"))("js-yaml");
+ const name="certops-adcs-store-noiis-prepare.yml";
+ const workflow=yaml.load(fs.readFileSync(path.resolve(__dirname,"../.github/workflows",name),"utf8"));
+ const azure=require("./certops-azure-scope-policy");
+ assert.ok(azure.PROVISION.includes(name));
+ assert.deepEqual(azure.validate(name,workflow),[]);
+ assert.deepEqual(validateWorkflow(workflow,name),[]);
+ const altered=[
+  ["untrusted trigger",w=>w.on.schedule=[{cron:"0 * * * *"}]],
+  ["mutable target",w=>w.jobs.register.steps[0].with.ref="untrusted"],
+  ["default working directory",w=>w.defaults={run:{"working-directory":"other"}}],
+  ["shared cleanup queue",w=>w.concurrency.group="certops-retention24h-owned-azure-lifecycle"],
+  ["untrusted resource scope",w=>w.env.STORE_GROUP="shared"],
+  ["verification role",w=>w.jobs.verify.environment="certops-adcs-lab"],
+  ["required manual proof",w=>w.on.workflow_dispatch.inputs.manual_janitor_run_id.required=true],
+  ["default manual proof",w=>w.on.workflow_dispatch.inputs.manual_janitor_run_id.default="1234"],
+  ["default recovery infrastructure",w=>w.on.workflow_dispatch.inputs.prepare_recovery_infrastructure.default=true],
+  ["default ACME controller measurement",w=>w.on.workflow_dispatch.inputs.prepare_acme_controller_measurement.default=true],
+  ["constant recovery selector",w=>w.jobs.prepare.env.STORE_RECOVERY_INFRASTRUCTURE="1"],
+  ["recovery selector outside preparation",w=>w.jobs.register.env.STORE_RECOVERY_INFRASTRUCTURE=w.jobs.prepare.env.STORE_RECOVERY_INFRASTRUCTURE],
+  ["substituted manual proof",w=>w.jobs.verify.env.STORE_MANUAL_JANITOR_RUN_ID="1234"],
+  ["manual proof outside verify",w=>w.jobs.prepare.env.STORE_MANUAL_JANITOR_RUN_ID=w.jobs.verify.env.STORE_MANUAL_JANITOR_RUN_ID],
+  ["missing admission",w=>w.jobs.register.steps.splice(1,1)],
+  ["admission after login",w=>{const s=w.jobs.register.steps;[s[1],s[2]]=[s[2],s[1]];}],
+  ["altered admission command",w=>w.jobs.register.steps[1].run="node other.js"],
+  ["admission selector",w=>w.jobs.register.steps[1].env.STORE_RECOVERY_INFRASTRUCTURE="1"],
+  ["substituted ACME opt-in",w=>w.jobs.prepare.env.STORE_ACME_CONTROLLER_MEASUREMENT="1"],
+  ["unconditional ACME custody",w=>w.jobs.register.steps[1].env.STORE_ACME_CUSTODY_BASE64="${{ secrets.CERTOPS_ADCS_ACME_CONTROLLER_CUSTODY_RECEIPT_BASE64 }}"],
+  ["ACME custody outside admission",w=>w.jobs.prepare.env.STORE_ACME_CUSTODY_BASE64=w.jobs.register.steps[1].env.STORE_ACME_CUSTODY_BASE64],
+  ["raw ACME custody as output",w=>w.jobs.register.outputs.acme_custody_sha256="${{ steps.controller.outputs.acme_custody_base64 }}"],
+  ["unverified ACME digest",w=>w.jobs.prepare.env.STORE_ACME_VERIFIED_CUSTODY_SHA256="${{ inputs.media_receipt_sha256 }}"],
+  ["missing admission token",w=>delete w.jobs.register.steps[1].env.GH_TOKEN],
+  ["elevated admission token",w=>w.jobs.register.steps[1].env.GH_TOKEN="${{ secrets.ADMIN_TOKEN }}"],
+  ["write access",w=>w.jobs.register.permissions.actions="write"],
+  ["extra permissions",w=>w.jobs.register.permissions["pull-requests"]="read"],
+  ["verification mutation",w=>w.jobs.verify.steps[2].run=w.jobs.register.steps[3].run],
+  ["failure evidence",w=>delete w.jobs.verify.steps[3].if],
+  ["registration evidence path",w=>w.jobs.verify.steps[3].with.path="qualification-results/"],
+  ["successful verify without evidence",w=>w.jobs.verify.steps[3].with["if-no-files-found"]="warn"],
+  ["registration handoff",w=>w.jobs.prepare.needs=["register"]],
+  ["untrusted approval digest",w=>w.jobs.prepare.env.STORE_REGISTRATION_SHA256="test"],
+  ["overridden registered duration",w=>w.jobs.prepare.steps[2].run=w.jobs.prepare.steps[2].run.replace("-WindowsVersion 2022","-Hours 8 -WindowsVersion 2022")],
+  ["unsupported preparation mode",w=>w.jobs.prepare.steps[2].run=w.jobs.prepare.steps[2].run.replace("-StoreNoIisPrepare 1","-StoreNoIisPrepare 0")],
+  ["unbounded preparation",w=>w.jobs.prepare["timeout-minutes"]=181],
+  ["cleanup of successful preparations",w=>w.jobs["cleanup-failed"].if=w.jobs["cleanup-failed"].if.replace(" != 'success'"," == 'success'")],
+  ["cleanup without exact activation equality",w=>w.jobs["cleanup-failed"].if=w.jobs["cleanup-failed"].if.replace(" && needs.prepare.outputs.cleanup_activation == needs.verify.outputs.receipt_sha256","")],
+  ["cleanup for another owner",w=>w.jobs["cleanup-failed"].env.STORE_REGISTRATION="foreign"],
+  ["cleanup evidence",w=>delete w.jobs["cleanup-failed"].steps[3].if],
+ ];
+ for(const id of ["register","verify","prepare","cleanup-failed"])altered.push([id+" main guard",w=>w.jobs[id].if="always()"]);
+ for(const [description,change] of altered){
+  const candidate=structuredClone(workflow);
+  change(candidate);
+  assert.ok(azure.validate(name,candidate).length,description);
+  assert.ok(validateWorkflow(candidate,name).length,description);
+ }
+ const unrelated=validateWorkflow(workflow,"certops-unrelated-paid-lab.yml");
+ assert.ok(unrelated.some(error=>error.includes("lifecycle inventory")));
+ assert.ok(unrelated.some(error=>error.includes("independent always cleanup")));
+});
+
+
+test("controller admission sends only authenticated GET requests to the fixed Core repository", async t => {
+ const {main}=require("../infra/certops-adcs/store-noiis-controller-source.cjs");
+ const source="64cbed03a2b6186f40f5da4373e1b6e1920b8076", repo={full_name:"tokentimerch/tokentimer-core"};
+ const records={
+  "/pulls/873":{state:"open",base:{repo,ref:"main"},head:{repo,ref:"feat/core-021-adcs-observer-candidate",sha:source}},
+  ["/commits/"+source]:{sha:source,commit:{verification:{verified:true}}},
+  "/actions/runs/46278667099":{id:46278667099,run_attempt:1,repository:repo,head_repository:repo,head_branch:"feat/core-021-adcs-observer-candidate",head_sha:source,path:".github/workflows/ci.yml",status:"completed",conclusion:"success"},
+ };
+ const calls=[];
+ t.mock.method(globalThis,"fetch",async (url,options)=>{
+  const prefix="https://api.github.com/repos/tokentimerch/tokentimer-core";
+  assert.ok(url.startsWith(prefix)); const route=url.slice(prefix.length);
+  assert.ok(Object.hasOwn(records,route)); assert.equal(options.redirect,"error");
+  assert.equal(options.method,"GET");
+  assert.equal(options.headers.Authorization,"Bearer fixture-job-token");
+  calls.push(route); return {ok:true,json:async()=>records[route]};
+ });
+ const env={STORE_MEDIA_SOURCE:source,STORE_RECOVERY_INFRASTRUCTURE:"1",GITHUB_SHA:"a".repeat(40),STORE_EXPECTED_SHA:"a".repeat(40)};
+ await assert.rejects(main(env),/GitHub job token is required/);
+ assert.equal(calls.length,0);
+ await main({...env,GH_TOKEN:"fixture-job-token"});
+ assert.deepEqual(calls.sort(),Object.keys(records).sort());
+});

@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const { withFixedClock } = require("../helpers/fixed-clock");
 const { expect, request, TestEnvironment, TestUtils } = require("./setup");
 
 const BASE = process.env.TEST_API_URL || "http://localhost:4000";
@@ -546,16 +547,18 @@ describe("Retired certificate alerts against PostgreSQL", function () {
       [workspaceId],
     );
 
+    const weekStart = weekStartDateUtc();
     await TestUtils.runNode(
       "node",
       ["src/weekly-digest-runner.js"],
       "apps/worker",
-      {
+      withFixedClock({
         ...process.env,
+        TZ: "UTC",
         NODE_ENV: "test",
         SMTP_HOST: process.env.SMTP_HOST || "localhost",
         SMTP_PORT: process.env.SMTP_PORT || "1025",
-      },
+      }, `${weekStart}T09:02:00Z`),
     );
 
     const logged = await TestUtils.execQuery(
@@ -564,7 +567,7 @@ describe("Retired certificate alerts against PostgreSQL", function () {
         WHERE workspace_id = $1
           AND contact_group_id = $2
           AND week_start_date = $3`,
-      [workspaceId, digestGroupId, weekStartDateUtc()],
+      [workspaceId, digestGroupId, weekStart],
     );
     expect(logged.rows).to.have.length(1);
     expect(Number(logged.rows[0].tokens_count)).to.equal(1);

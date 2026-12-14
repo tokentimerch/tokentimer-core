@@ -154,6 +154,34 @@ describe('CertificateDetailsModal', () => {
     updateTokenMock.mockReset();
   });
 
+  it('compares complete SHA-256 values locally and discards input when closed', () => {
+    renderModal();
+    const button = screen.getByRole('button', { name: 'Compare SHA-256' });
+    fireEvent.click(button);
+    const input = screen.getByLabelText('Observed SHA-256 fingerprint');
+    fireEvent.change(input, { target: { value: 'a'.repeat(40) } });
+    expect(screen.getByText(/Enter all 64/)).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: 'a'.repeat(63) + 'b' } });
+    expect(screen.getByText('Fingerprints do not match')).toBeInTheDocument();
+    fireEvent.change(input, {
+      target: { value: Array(32).fill('AA').join(':') },
+    });
+    expect(screen.getByText('Exact match')).toBeInTheDocument();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(screen.getByLabelText('Observed SHA-256 fingerprint')).toHaveValue(
+      ''
+    );
+  });
+
+  it('omits the comparison when there is no complete certificate fingerprint', () => {
+    const partial = { fingerprintSha256: 'a'.repeat(40) };
+    renderModal({ certificate: partial, certOps: { certificate: partial } });
+    expect(
+      screen.queryByRole('button', { name: 'Compare SHA-256' })
+    ).toBeNull();
+  });
+
   it('shows observation history without current locations when history exists', async () => {
     apiClient.get.mockImplementation(url =>
       Promise.resolve({
@@ -215,7 +243,92 @@ describe('CertificateDetailsModal', () => {
     expect(screen.getByText('Valid from')).toBeInTheDocument();
   });
 
-  it('orders key locality before renewal and renewal-path badges', () => {
+  it('shows the schedule and last attempt once in the header and explains the timing below', () => {
+    const renewal = {
+      ...certificate.renewal,
+      lastRenewJobStatus: 'succeeded',
+      deferredReason: 'ca_capacity',
+    };
+    renderModal({ certOps: { certificate: { ...certificate, renewal } } });
+    const header = screen
+      .getByRole('heading', { name: token.name })
+      .closest('.chakra-modal__header');
+    expect(header).toContainElement(screen.getByText(/^Auto-renews from /));
+    expect(header).toContainElement(
+      screen.getByText('Last renewal: Succeeded')
+    );
+    expect(header).toContainElement(screen.getByText('At CA capacity'));
+    const operations = screen
+      .getByRole('heading', { name: 'Certificate operations' })
+      .closest('section');
+    expect(operations).toHaveTextContent(
+      'Renewal is attempted automatically from 21 days before expiry.'
+    );
+  });
+
+  it('keeps a workspace pause visible in the summary', () => {
+    const renewal = { ...certificate.renewal, workspacePaused: true };
+    renderModal({ certOps: { certificate: { ...certificate, renewal } } });
+    expect(
+      screen.getByRole('region', { name: 'Important summary' })
+    ).toHaveTextContent('Auto-renew on (workspace paused)');
+  });
+
+  it.each([undefined, { verdict: 'not_configured' }])(
+    'keeps an unchecked observation in collapsed diagnostics only (%j)',
+    observedRevocation => {
+      renderModal({
+        certOps: { certificate: { ...certificate, observedRevocation } },
+      });
+      const diagnostics = screen.getByTestId('certificate-diagnostics');
+      expect(diagnostics).not.toHaveAttribute('open');
+      expect(diagnostics).toContainElement(
+        screen.getByText('Revocation not checked')
+      );
+      expect(screen.getByText('Active')).toBeVisible();
+    }
+  );
+
+  it('keeps an unchecked result accessible without a fingerprint or managed ID', () => {
+    renderModal({ certOps: { certificate: { revocationObservable: true } } });
+    expect(screen.getByTestId('certificate-diagnostics')).toHaveTextContent(
+      'Revocation not checked'
+    );
+  });
+
+  const revoked = {
+    verdict: 'revoked',
+    chainStatus: 'valid',
+    checkedAt: new Date(Date.now() - 60000).toISOString(),
+    validUntil: new Date(Date.now() + 600000).toISOString(),
+  };
+
+  it.each([
+    [revoked, 'Revoked'],
+    [{ ...revoked, verdict: 'issuer_revoked' }, 'CA revoked'],
+    [
+      { verdict: 'not_configured', lastVerified: revoked },
+      'Last known revoked',
+    ],
+    [{ verdict: 'unknown' }, 'Revocation unknown'],
+    [{ chainStatus: 'invalid' }, 'Chain untrusted'],
+    [{ ...revoked, verdict: 'good' }, 'Revocation checked'],
+    [{ verdict: 'disabled' }, 'Revocation disabled'],
+  ])(
+    'keeps the observation %j in the header as %s',
+    (observedRevocation, label) => {
+      renderModal({ certOps: { certificate: { observedRevocation } } });
+      const header = screen
+        .getByRole('heading', { name: token.name })
+        .closest('.chakra-modal__header');
+      expect(header).toContainElement(screen.getByText(label));
+      expect(
+        screen.queryByText('Revocation not checked')
+      ).not.toBeInTheDocument();
+    }
+  );
+
+  it('keeps renewal badges in the header and private key in the body', () => {
     renderModal({
       certOps: {
         certificate: {
@@ -229,13 +342,14 @@ describe('CertificateDetailsModal', () => {
       .getByRole('heading', { name: token.name })
       .closest('.chakra-modal__header');
     const text = header.textContent;
-    expect(text.indexOf('Agent-local')).toBeGreaterThan(text.indexOf('Active'));
-    expect(text.indexOf('Agent-local')).toBeLessThan(
-      text.indexOf('No auto-renewal')
+    expect(text).not.toContain('Agent-local');
+    expect(text.indexOf('No auto-renewal')).toBeGreaterThan(
+      text.indexOf('Active')
     );
     expect(text.indexOf('No auto-renewal')).toBeLessThan(
       text.indexOf('Renewal path')
     );
+    expect(screen.getAllByText('Key locality').length).toBeGreaterThan(0);
   });
 
   it('shows the full CSR reference beside its source without a workflow action', () => {
@@ -335,7 +449,7 @@ describe('CertificateDetailsModal', () => {
       screen.queryByRole('button', { name: 'Certificate actions' })
     ).not.toBeInTheDocument();
     expect(screen.getByText('Enabled')).toBeInTheDocument();
-    expect(screen.getAllByText('Agent-local').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Local agent').length).toBeGreaterThan(0);
     expect(
       screen.getByRole('heading', { name: 'Basic information' })
     ).toBeInTheDocument();

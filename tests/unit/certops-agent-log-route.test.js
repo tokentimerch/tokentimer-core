@@ -71,6 +71,20 @@ describe("CertOps agent job log read route", () => {
     assert.equal(res.body.streams[0].claimId, undefined);
   });
 
+  it("keeps the claim-time reason visible without disclosing the claim or log text", async () => {
+    const stream = { attempt: 2, status: "disabled", streamingEnabled: false, disabledReason: "capability_stale" };
+    const handler = createAgentJobLogReadHandler({
+      agentJobLogReader: async () => ({
+        items: [{ message: "private" }],
+        streams: [{ ...stream, claimId: "lease-secret" }],
+      }),
+    });
+    const res = fakeRes();
+    await handler(request("viewer"), res);
+    assert.deepEqual(JSON.parse(JSON.stringify(res.body)).streams, [stream]);
+    assert.deepEqual(res.body.items, []);
+  });
+
   it("returns lines to a workspace manager", async () => {
     const calls = [];
     const handler = createAgentJobLogReadHandler({ agentJobLogReader: leakyReader(calls) });

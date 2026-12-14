@@ -134,15 +134,41 @@ describe('issuers a session may use', () => {
 
 describe('Connect your Microsoft CA in the planner', () => {
   it('keeps a requested store issuance open until its own installation is verified', () => {
-    const selection = saved({ chosenIssuerId: ISSUER_B, chosenIssuerConfirmed: ISSUER_B, chosenAgentId: 'ag1', storeIssueJobId: 'j1' });
-    const issue = { jobId: 'j1', agentId: 'ag1', issuerId: ISSUER_B, requested: true, installed: false };
-    const check = (i, s = selection) => isStepSatisfied('certops_adcs', { reality: { ...reality([fresh()]),
-      certops: { ...reality([fresh()]).certops, adcs: { ...reality([fresh()]).certops.adcs, storeIssuance: i } } },
-      progress: { certops: s }, objective: 'adcs', goal: 'certops_adcs' });
+    const selection = saved({
+      chosenIssuerId: ISSUER_B,
+      chosenIssuerConfirmed: ISSUER_B,
+      chosenAgentId: 'ag1',
+      storeIssueJobId: 'j1',
+      windowsDestination: 'store',
+    });
+    const issue = {
+      jobId: 'j1',
+      agentId: 'ag1',
+      issuerId: ISSUER_B,
+      requested: true,
+      installed: false,
+    };
+    const check = (i, s = selection) =>
+      isStepSatisfied('certops_adcs', {
+        reality: {
+          ...reality([fresh()]),
+          certops: {
+            ...reality([fresh()]).certops,
+            adcs: { ...reality([fresh()]).certops.adcs, storeIssuance: i },
+          },
+        },
+        progress: { certops: s },
+        objective: 'adcs',
+        goal: 'certops_adcs',
+      });
     expect(check(issue)).toBe(false);
     expect(check({ ...issue, installed: true })).toBe(true);
-    expect(check({ ...issue, installed: true, agentId: 'different' })).toBe(false);
-    expect(check({ ...issue, installed: true, issuerId: ISSUER_A })).toBe(false);
+    expect(check({ ...issue, installed: true, agentId: 'different' })).toBe(
+      false
+    );
+    expect(check({ ...issue, installed: true, issuerId: ISSUER_A })).toBe(
+      false
+    );
     expect(check(null)).toBe(false);
   });
   it('stays open when the only issuer was there before the session', () => {
@@ -227,23 +253,29 @@ describe('the issuer choice', () => {
     ).toBeUndefined();
   });
 
-  it('drops a store issue when its issuer, agent or platform changes', () => {
+  it('requires review before changing the agent or platform for a Store issue', () => {
     const picked = {
       ...saved(),
+      windowsDestination: 'store',
       chosenIssuerId: ISSUER_A,
       chosenAgentId: 'a',
       storeIssueJobId: 'job',
     };
     expect(chooseIssuer(picked, 'adcs', ISSUER_A).storeIssueJobId).toBe('job');
-    expect(
-      chooseIssuer(picked, 'adcs', ISSUER_B).storeIssueJobId
-    ).toBeUndefined();
-    expect(
-      chooseInfrastructure(picked, 'adcs', 'windows', 'b').storeIssueJobId
-    ).toBeUndefined();
-    expect(
-      chooseInfrastructure(picked, 'adcs', 'linux').storeIssueJobId
-    ).toBeUndefined();
+    expect(() => chooseIssuer(picked, 'adcs', ISSUER_B)).toThrow(/review/i);
+    for (const [infrastructure, agent] of [
+      ['windows', 'b'],
+      ['linux', null],
+    ]) {
+      expect(() =>
+        chooseInfrastructure(picked, 'adcs', infrastructure, agent)
+      ).toThrow(/review/i);
+      const next = chooseInfrastructure(picked, 'adcs', infrastructure, agent, {
+        reviewedJobIds: ['job'],
+      });
+      expect(next.storeIssueJobId).toBeUndefined();
+      expect(next.windowsJobHistory[0].storeIssueJobId).toBe('job');
+    }
   });
 
   it('is reset when the pick changes', () => {
@@ -438,7 +470,9 @@ describe('Connect your Microsoft CA merged instructions', () => {
   it('runs the post-pin check in the guide and blocks profile setup until it passes', () => {
     show(ctxFor([fresh({ checkedAfterPin: false })]));
     const panel = screen.getByTestId('adcs-issuer-recheck');
-    expect(panel).toHaveTextContent('Renewal needs a safe check from the last 24 hours');
+    expect(panel).toHaveTextContent(
+      'Renewal needs a safe check from the last 24 hours'
+    );
     expect(
       screen.getByRole('button', { name: 'Run post-pin check' })
     ).toBeEnabled();

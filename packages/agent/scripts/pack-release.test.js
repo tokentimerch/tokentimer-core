@@ -26,12 +26,13 @@ describe("pack-release (H10)", () => {
     if (outDir) fs.rmSync(outDir, { recursive: true, force: true });
   });
 
-  it("builds a versioned tarball and matching sha256 sidecar", () => {
-    outDir = fs.mkdtempSync(
-      path.join(os.tmpdir(), "tokentimer-agent-release-"),
-    );
+  it("builds a versioned tarball and matching sha256 sidecar", (t) => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "tokentimer agent-release-"));
+    t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+    const outDir = path.join(scratch, "output");
     const result = main([`--out-dir=${outDir}`]);
     assert.equal(result.version, expectedVersion);
+    assert.equal(path.dirname(result.tarballPath), outDir);
     assert.ok(fs.existsSync(result.tarballPath));
     assert.ok(fs.existsSync(result.checksumPath));
     assert.match(

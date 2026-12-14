@@ -1,0 +1,18 @@
+{
+  "providers": [
+    {
+      "slug": "keycloak-saml",
+      "type": "saml",
+      "displayName": "Keycloak SAML",
+      "enabled": true,
+      "config": {
+        "issuer": "https://tokentimer.example.com/saml",
+        "entry_point": "https://idp.example.com/realms/internal/protocol/saml",
+        "validate_in_response_to": "always"
+      },
+      "secrets": {
+        "cert_env": "SSO_KEYCLOAK_SAML_CERT"
+      }
+    }
+  ]
+}

@@ -29,6 +29,8 @@ const { fsyncDirectorySync } = require("../platform/durability.js");
 const OUTBOX_DIR_NAME = "outbox";
 const DEAD_LETTER_DIR_NAME = "dead-letter";
 const ENTRY_FILE_SUFFIX = ".json";
+const ADCS_STORE_CORRELATION_SCOPE = "adcs-store";
+const JOB_ATTEMPT_UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const MAX_ENTRY_BYTES = 512 * 1024;
 
 // A transmission failure's real cause (transient network blip vs a
@@ -217,6 +219,15 @@ function validateEntry(entry) {
   return entry;
 }
 
+function serializeEntry(entry) {
+  const serialized = `${JSON.stringify(entry)}\n`;
+  if (entry.outboxCorrelationScope !== ADCS_STORE_CORRELATION_SCOPE ||
+      Buffer.byteLength(serialized, "utf8") <= MAX_ENTRY_BYTES) return serialized;
+  // Qualification metadata must not reduce the existing result/evidence limit.
+  delete entry.outboxCorrelationScope;
+  return `${JSON.stringify(entry)}\n`;
+}
+
 /**
  * Persists an outcome+evidence entry BEFORE any network transmission.
  * @param {string} outboxDir
@@ -225,6 +236,7 @@ function validateEntry(entry) {
  *   createdAt?: string,
  *   result: object,
  *   evidence?: object[],
+ *   outboxCorrelationScope?: "adcs-store",
  * }} partial
  * @returns {{ id: string, createdAt: string, result: object, evidence: object[] }}
  */
@@ -239,8 +251,11 @@ function enqueueOutboxEntry(outboxDir, partial) {
     createdAt: partial.createdAt || new Date().toISOString(),
     result: partial.result,
     evidence: Array.isArray(partial.evidence) ? partial.evidence : [],
+    ...(partial.outboxCorrelationScope === ADCS_STORE_CORRELATION_SCOPE
+      ? { outboxCorrelationScope: ADCS_STORE_CORRELATION_SCOPE }
+      : {}),
   });
-  const serialized = `${JSON.stringify(entry)}\n`;
+  const serialized = serializeEntry(entry);
   if (Buffer.byteLength(serialized, "utf8") > MAX_ENTRY_BYTES) {
     throw new Error(
       `tokentimer-agent: outbox entry exceeds ${MAX_ENTRY_BYTES} bytes`,
@@ -382,7 +397,7 @@ function quarantineOutboxEntry(outboxDir, id, nowMs = Date.now()) {
     const parsed = JSON.parse(raw);
     if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
       const stamped = { ...parsed, quarantinedAt: new Date(nowMs).toISOString() };
-      const serialized = `${JSON.stringify(stamped)}\n`;
+      const serialized = serializeEntry(stamped);
       if (Buffer.byteLength(serialized, "utf8") <= MAX_ENTRY_BYTES) {
         writeFileAtomically(source, serialized, 0o600);
       }
@@ -414,14 +429,30 @@ function quarantineOutboxEntry(outboxDir, id, nowMs = Date.now()) {
  *
  * @param {object} entry
  * @param {{ reportEvidence: Function, reportResult: Function }} client
+ * @param {{ onTransmissionStart?: (facts: object) => void }} [options]
  * @returns {Promise<void>}
  */
-async function transmitOutboxEntry(entry, client) {
+async function transmitOutboxEntry(entry, client, options) {
   const validated = validateEntry(entry);
-  for (const evidenceBody of validated.evidence) {
-    await client.reportEvidence(evidenceBody);
+  const transportOptions = [];
+  if (validated.outboxCorrelationScope === ADCS_STORE_CORRELATION_SCOPE && validated.evidence.length > 0) {
+    try {
+      const outboxPassId = crypto.randomBytes(16).toString("hex");
+      transportOptions.push(Object.freeze({ outboxPassId }));
+      const { jobId, attemptId } = validated.result;
+      const onTransmissionStart = options?.onTransmissionStart;
+      if (typeof onTransmissionStart === "function" &&
+          [jobId, attemptId].every(id => typeof id === "string" && JOB_ATTEMPT_UUID.test(id))) {
+        Promise.resolve(onTransmissionStart({ jobId, attemptId, outboxPassId })).catch(() => {});
+      }
+    } catch {
+      // An unavailable diagnostic ID or sink must not block delivery.
+    }
   }
-  await client.reportResult(validated.result);
+  for (const evidenceBody of validated.evidence) {
+    await client.reportEvidence(evidenceBody, ...transportOptions);
+  }
+  await client.reportResult(validated.result, ...transportOptions);
 }
 
 /**
@@ -465,7 +496,7 @@ function recordTransmissionFailure(outboxDir, entry, err, nowMs) {
     lastErrorMessage: err && typeof err.message === "string" ? err.message.slice(0, 500) : "unknown error",
     nextRetryAt: new Date(nowMs + computeRetryBackoffMs(priorAttempts)).toISOString(),
   };
-  const serialized = `${JSON.stringify(updated)}\n`;
+  const serialized = serializeEntry(updated);
   if (Buffer.byteLength(serialized, "utf8") > MAX_ENTRY_BYTES) return updated;
   try {
     writeFileAtomically(entryPath(outboxDir, entry.id), serialized, 0o600);
@@ -570,6 +601,7 @@ function defaultIsPermanentFailure(err) {
  * @param {{ reportEvidence: Function, reportResult: Function }} client
  * @param {{
  *   onError?: (err: Error, entry: object) => void,
+ *   onTransmissionStart?: (facts: object) => void,
  *   now?: () => number,
  *   isPermanent?: (err: Error, updatedEntry: object) => boolean,
  * }} [options]
@@ -578,7 +610,7 @@ function defaultIsPermanentFailure(err) {
 async function drainOutbox(
   outboxDir,
   client,
-  { onError, now = () => Date.now(), isPermanent = defaultIsPermanentFailure } = {},
+  { onError, onTransmissionStart, now = () => Date.now(), isPermanent = defaultIsPermanentFailure } = {},
 ) {
   const pending = listOutboxEntries(outboxDir);
   const nowMs = now();
@@ -597,7 +629,7 @@ async function drainOutbox(
       continue;
     }
     try {
-      await transmitOutboxEntry(entry, client);
+      await transmitOutboxEntry(entry, client, { onTransmissionStart });
       acknowledgeOutboxEntry(outboxDir, entry.id);
       transmitted += 1;
       remaining -= 1;

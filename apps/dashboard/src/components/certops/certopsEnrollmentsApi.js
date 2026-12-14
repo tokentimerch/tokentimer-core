@@ -49,6 +49,22 @@ export async function confirmIssuerKey(workspaceId, issuerId, body) {
   return res.data;
 }
 
+/**
+ * The ACME Windows store enrollment created by an issue job, read from the
+ * server. Rejects with the HTTP error (404 when no enrollment exists yet).
+ */
+export async function getAcmeStoreEnrollmentByJob(
+  workspaceId,
+  jobId,
+  { signal } = {}
+) {
+  const res = await apiClient.get(
+    `${workspaceBase(workspaceId)}/acme-store-enrollments/by-job/${encodeURIComponent(jobId)}`,
+    { signal }
+  );
+  return res.data;
+}
+
 export async function listEnrollments(
   workspaceId,
   { signal, limit, offset } = {}
@@ -81,6 +97,43 @@ export async function abandonEnrollment(workspaceId, enrollmentId) {
   await apiClient.post(
     `${workspaceBase(workspaceId)}/enrollments/${encodeURIComponent(enrollmentId)}/abandon`
   );
+}
+
+// Installation retry takes an empty JSON object; the server rejects a missing
+// or non-empty body.
+export async function retryEnrollmentInstallation(workspaceId, enrollmentId) {
+  const res = await apiClient.post(
+    `${workspaceBase(workspaceId)}/enrollments/${encodeURIComponent(enrollmentId)}/retry-installation`,
+    {}
+  );
+  return res.data;
+}
+
+// Proof-only inspection on the original agent. Does not reinstall.
+export async function recoverEnrollmentInstallationProof(
+  workspaceId,
+  enrollmentId,
+  { orphanedJobId, reason }
+) {
+  const res = await apiClient.post(
+    `${workspaceBase(workspaceId)}/enrollments/${encodeURIComponent(enrollmentId)}/recover-installation-proof`,
+    { orphanedJobId, reason }
+  );
+  return res.data;
+}
+
+// Continuation that retrieves and installs on the original agent after an
+// unknown-effect job. Requires explicit acknowledgement.
+export async function recoverEnrollment(
+  workspaceId,
+  enrollmentId,
+  { orphanedJobId, reason, acknowledgeUnknownEffect }
+) {
+  const res = await apiClient.post(
+    `${workspaceBase(workspaceId)}/enrollments/${encodeURIComponent(enrollmentId)}/recover`,
+    { orphanedJobId, reason, acknowledgeUnknownEffect }
+  );
+  return res.data;
 }
 
 export const ENROLLMENT_STATE_LABELS = {

@@ -3,17 +3,100 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
+const fs = require("node:fs");
 const https = require("node:https");
+const os = require("node:os");
 const path = require("node:path");
-const { parseArgs, assertOwnedState, assertArchivePaths, assertOwnedObservation, inspectTls } = require("./rehearse-windows-boundaries");
+const { parseArgs, selectAgentSource, verifyPackagedSource, verifyPilotInventory,
+  assertOwnedState, assertArchivePaths, assertOwnedObservation, inspectTls } = require("./rehearse-windows-boundaries");
 
 test("Windows boundary smoke requires independently supplied archive and source identities", () => {
   const args = ["--archive", "candidate.tgz", "--archive-sha256", "a".repeat(64), "--source-sha", "b".repeat(40), "--out", "receipt.json"];
   assert.equal(parseArgs(args)["archive-sha256"], "a".repeat(64));
   assert.throws(() => parseArgs(args.slice(0, 2)), /Missing/);
   assert.throws(() => parseArgs([...args, "--archive", "other.tgz"]));
+  assert.equal(parseArgs([...args, "--source-root", "other-checkout"])["source-root"], "other-checkout");
+  assert.throws(() => parseArgs([...args, "--source-root", "one", "--source-root", "two"]));
+  assert.throws(() => parseArgs([...args, "--pilot-inventory-sha256", "untrusted"]));
   const invalid = [...args]; invalid[3] = "not-a-checksum";
   assert.throws(() => parseArgs(invalid));
+});
+
+test("the explicit package source is checked for its exact Git root, commit and agent files", () => {
+  const explicit = fs.realpathSync.native(path.dirname(__dirname));
+  const sourceSha = "b".repeat(40);
+  const options = { "source-root": explicit, "source-sha": sourceSha };
+  const commands = (toplevel, head, diff) => (file, args, { cwd }) => {
+    assert.equal(file, "git");
+    assert.equal(cwd, explicit);
+    if (args.includes("--show-toplevel")) return toplevel;
+    if (args[0] === "rev-parse") return head;
+    assert.deepEqual(args, ["diff", "--name-only", "HEAD", "--", "packages/agent"]);
+    return diff;
+  };
+  assert.equal(selectAgentSource(options, __dirname, commands(explicit, sourceSha, "")), path.join(explicit, "packages/agent"));
+  assert.throws(() => selectAgentSource(options, __dirname, commands(__dirname, sourceSha, "")), /root of its own checkout/);
+  assert.throws(() => selectAgentSource(options, __dirname, commands(explicit, "c".repeat(40), "")), /commit differs/);
+  assert.throws(() => selectAgentSource(options, __dirname, commands(explicit, sourceSha, "packages/agent/src/windows-iis.js")), /checkout differs/);
+});
+
+test("a packaged RC is checked against the exact source manifest and code bytes", (t) => {
+  const temporary = fs.realpathSync.native(os.tmpdir());
+  const fixture = fs.mkdtempSync(path.join(temporary, "tt-iis-package-source-"));
+  t.after(() => {
+    const owned = fs.realpathSync.native(fixture);
+    assert.equal(path.dirname(owned), temporary);
+    assert.ok(path.basename(owned).startsWith("tt-iis-package-source-"));
+    fs.rmSync(owned, { recursive: true });
+  });
+  const packed = path.join(fixture, "packed");
+  const original = path.join(fixture, "source");
+  const manifest = { name: "@tokentimer/agent", version: "0.21.0-rc.2" };
+  for (const directory of [packed, original]) {
+    fs.mkdirSync(directory);
+    fs.writeFileSync(path.join(directory, "package.json"), JSON.stringify(manifest));
+    for (let index = 0; index < 51; index++) fs.writeFileSync(path.join(directory, `source-${index}.js`), "module.exports = {};\n");
+  }
+  assert.deepEqual(verifyPackagedSource(packed, original), { matchedPackageSourceFiles: 52, version: manifest.version });
+  fs.writeFileSync(path.join(packed, "package.json"), JSON.stringify({ ...manifest, version: "0.18.0" }));
+  assert.throws(() => verifyPackagedSource(packed, original), /version differs from the pinned source/);
+  fs.writeFileSync(path.join(packed, "package.json"), JSON.stringify(manifest));
+  fs.writeFileSync(path.join(packed, "source-1.js"), "module.exports = null;\n");
+  assert.throws(() => verifyPackagedSource(packed, original), /Packaged source mismatch/);
+});
+
+test("the signed RC requires the exact archive inventory and publisher proof", (t) => {
+  const previousEku = process.env.TT_SIGNING_PROFILE_EKU;
+  process.env.TT_SIGNING_PROFILE_EKU = "1.3.6.1.4.1.311.97.1.1.1";
+  t.after(() => {
+    if (previousEku === undefined) delete process.env.TT_SIGNING_PROFILE_EKU;
+    else process.env.TT_SIGNING_PROFILE_EKU = previousEku;
+  });
+  const metadata = { name: "@tokentimer/agent", version: "0.21.0-rc.2" };
+  const stem = "tokentimer-agent-0.21.0-rc.2-windows-amd64";
+  const inputDirectory = path.resolve("reviewed candidate");
+  const archive = path.resolve("private snapshot", stem + ".tgz");
+  const options = { "archive-sha256": "a".repeat(64), "source-sha": "b".repeat(40), "pilot-inventory-sha256": "c".repeat(64) };
+  const signedAt = "2026-12-02T00:00:00.000Z";
+  const simulate = (bindingDigest, cmsDigest) => (file, args, { env } = {}) => {
+    if (file === "python") {
+      assert.deepEqual(args.slice(2), ["--archive", archive, "--archive-sha256", options["archive-sha256"],
+        "--sbom", path.join(inputDirectory, stem + ".cdx.json"), "--inventory", path.join(inputDirectory, stem + ".inventory.json"),
+        "--version", metadata.version, "--architecture", "amd64", "--source-commit", options["source-sha"]]);
+      return bindingDigest;
+    }
+    assert.equal(file, "pwsh.exe");
+    assert.equal(env.TT_IIS_INVENTORY, path.join(inputDirectory, stem + ".inventory.json"));
+    assert.equal(env.TT_IIS_INVENTORY_SHA256, options["pilot-inventory-sha256"]);
+    return JSON.stringify({ InventorySha256: cmsDigest, ProfileEku: env.TT_SIGNING_PROFILE_EKU, Timestamp: signedAt });
+  };
+  const digest = options["pilot-inventory-sha256"];
+  assert.deepEqual(verifyPilotInventory(archive, inputDirectory, metadata, options, simulate(digest, digest)),
+    { inventorySha256: digest, publisherTimestamp: signedAt });
+  assert.throws(() => verifyPilotInventory(archive, inputDirectory, metadata, options, simulate("d".repeat(64), digest)), /inventory digest mismatch/);
+  assert.throws(() => verifyPilotInventory(archive, inputDirectory, metadata, options, simulate(digest, "d".repeat(64))), /different inventory/);
+  assert.throws(() => verifyPilotInventory(archive.replace("-amd64", "-arm64"), inputDirectory, metadata, options, simulate(digest, digest)),
+    /Expected the AD CS\/IIS Windows amd64 pilot archive/);
 });
 
 test("native cleanup identity cannot escape its unique site, pool, store or directory", () => {

@@ -58,8 +58,35 @@ async function startSso({ passport, pool }) {
   const preflight = await verifySsoHaSchema(pool, logger);
   if (!preflight.ok) throw new Error("SSO database preflight failed");
 
-  const boot = await reconcileSsoProvidersFromEnv(pool, { logger });
-  if (boot?.ok) logger.info("SSO bootstrap reconciled providers", { count: boot.count });
+  try {
+    const boot = await reconcileSsoProvidersFromEnv(pool, { logger });
+    if (boot?.ok) logger.info("SSO bootstrap reconciled providers", { count: boot.count });
+  } catch (err) {
+    switch (err?.code) {
+      case "bootstrap_manifest_unreadable":
+        logger.error("Cannot read SSO_PROVIDERS_BOOTSTRAP_FILE. Check that the manifest is mounted and readable by the API.", { code: "bootstrap_manifest_unreadable" });
+        break;
+      case "bootstrap_manifest_invalid":
+        logger.error("SSO_PROVIDERS_BOOTSTRAP_FILE must contain valid JSON with a providers array.", { code: "bootstrap_manifest_invalid" });
+        break;
+      case "bootstrap_secret_missing":
+        logger.error(
+          "SSO bootstrap is missing required provider environment variables. Check the secrets bindings in SSO_PROVIDERS_BOOTSTRAP_FILE and set the referenced variables in the API environment.",
+          { code: "bootstrap_secret_missing" },
+        );
+        break;
+      case "sso_secrets_keyring_required":
+        logger.error("SSO bootstrap requires a valid SSO_SECRETS_KEYRING or SSO_SECRETS_KEYRING_FILE.", { code: "sso_secrets_keyring_required" });
+        break;
+      case "active_provider_exists":
+        logger.error("Core allows one active SSO provider. Set enabled: true for at most one provider in the bootstrap manifest.", { code: "active_provider_exists" });
+        break;
+      case "slug_env_collision":
+        logger.error("SSO provider slugs map to the same environment prefix. Use distinct slugs in the bootstrap manifest.", { code: "slug_env_collision" });
+        break;
+    }
+    throw err;
+  }
   warnIfEnvOnlySsoConfigured(logger);
 
   registerSsoSystemSettings();

@@ -211,6 +211,7 @@
           "preserves the latest revocation and last verified result across late or older-agent observations",
           "replaces a prior good result when policy is removed or disabled, while preserving history",
           "fails closed on malformed observations and accepts revisionless revocations",
+          "preserves verified revocation until a fresh good result arrives",
           "retains unmanaged agent revocation and exposes it without topology access",
           "does not hide an unchecked or revoked location behind a good location",
           "projects a revoked issuing CA by exact fingerprint and retains it after an unavailable check",
@@ -618,6 +619,7 @@
         "file": "certops-agent-job-logs.test.js",
         "names": [
           "opens the stream inside the claim and leaves the signed job untouched",
+          "keeps the original log decision after the agent refreshes its capabilities",
           "answers a retried batch with the stored ack and never charges it twice",
           "never overspends the shared daily quota under concurrent ingest",
           "runs claims, ingest, reaper closes and both sweeps concurrently without deadlocking",

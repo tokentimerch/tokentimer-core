@@ -9,12 +9,17 @@ const http = require("node:http");
 const https = require("node:https");
 const tls = require("node:tls");
 const { setTimeout: delay } = require("node:timers/promises");
+const {
+  serializeCanonical,
+} = require("../../../packages/contracts/certops/canonical-json.cjs");
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const ROUTE =
   /^\/api\/v1\/certops\/agent\/(?:register|heartbeat|jobs\/(?:claim|results|[a-f0-9-]{36}\/(?:lease|logs)))$/;
 const RESULT = "/api/v1/certops/agent/jobs/results";
 const CLAIM = "/api/v1/certops/agent/jobs/claim";
 const MAX_BYTES = 1048576;
+const ORIGINAL_CONTROLLER_IP = "10.64.0.6";
+const AGENT = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 function upstreamIdentity(value, certificateBytes) {
   const url = new URL(value);
@@ -35,12 +40,55 @@ function upstreamIdentity(value, certificateBytes) {
   return { hostname: url.hostname, port, certificate };
 }
 
+function readSelectedClaim(bytes, selectedJobId) {
+  const { jobs } = JSON.parse(bytes.toString("utf8"));
+  assert.ok(Array.isArray(jobs) && jobs.length <= 1);
+  if (jobs.length === 0) return null;
+
+  const envelope = jobs[0];
+  let job = envelope;
+  if (envelope?.envelopeVersion === 2) {
+    assert.ok(typeof envelope.signatureB64 === "string" && envelope.signatureB64);
+    assert.equal(typeof envelope.payloadB64, "string");
+    const payload = Buffer.from(envelope.payloadB64, "base64");
+    assert.equal(payload.toString("base64"), envelope.payloadB64);
+    job = JSON.parse(payload.toString("utf8"));
+  } else {
+    assert.ok(envelope?.envelopeVersion === undefined || envelope.envelopeVersion === 1);
+    assert.ok(typeof envelope?.signature === "string" && envelope.signature);
+  }
+  // The gateway reads the identity from the pinned API. The member still
+  // verifies the signature and receives the untouched response below.
+  assert.equal(job?.jobId, selectedJobId);
+  assert.match(job.claimId, UUID);
+  return job;
+}
+
+function readCommittedResultTime(bytes, jobId) {
+  const result = JSON.parse(bytes.toString("utf8"));
+  assert.equal(result.ok, true);
+  assert.equal(result.jobId, jobId);
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.duplicate, undefined);
+  assert.ok(Number.isFinite(Date.parse(result.completedAt)));
+  return result.completedAt;
+}
+
 async function startOwnedResultGateway({
   upstreamUrl,
   upstreamCertificate,
+  proofIngress,
   onCreated,
 }) {
   const target = upstreamIdentity(upstreamUrl, upstreamCertificate);
+  if (proofIngress !== undefined) {
+    assert.equal(target.hostname, ORIGINAL_CONTROLLER_IP, "Exact original controller identity is required");
+    assert.equal(target.certificate.checkIP(ORIGINAL_CONTROLLER_IP), ORIGINAL_CONTROLLER_IP, "Original controller IP SAN is required");
+    assert.match(proofIngress.workspace, UUID);
+    assert.match(proofIngress.wireAgentId, AGENT);
+    assert.ok(proofIngress.signal instanceof AbortSignal);
+    proofIngress.signal.throwIfAborted();
+  }
   assert.equal(
     typeof onCreated,
     "function",
@@ -52,6 +100,8 @@ async function startOwnedResultGateway({
     claimId = null,
     seenClaimId = null,
     delivery = false;
+  let verifyClaim = null,
+    claimInFlight = false;
   let listening = false,
     closed = false,
     closing,
@@ -59,6 +109,7 @@ async function startOwnedResultGateway({
   let refusedResults = 0,
     forwardedResults = 0,
     mismatchedResults = 0;
+  let postCommit = null;
   const server = http.createServer(
     { maxHeaderSize: 16384 },
     (request, response) => {
@@ -80,7 +131,8 @@ async function startOwnedResultGateway({
         failed ||
         requests.size >= 64 ||
         request.method !== "POST" ||
-        !ROUTE.test(request.url)
+        !ROUTE.test(request.url) ||
+        (proofIngress && (proofIngress.signal.aborted || (request.url !== CLAIM && request.url !== RESULT)))
       ) {
         response.writeHead(404).end();
         return;
@@ -107,8 +159,48 @@ async function startOwnedResultGateway({
           return;
         }
         const bytes = Buffer.concat(chunks);
+        if (proofIngress) {
+          try {
+            proofIngress.signal.throwIfAborted();
+            const envelope = JSON.parse(bytes.toString("utf8"));
+            assert.equal(envelope.workspaceId, proofIngress.workspace);
+            assert.equal(envelope.agentId, proofIngress.wireAgentId);
+            assert.ok(request.url === CLAIM ? envelope.messageType === "claim" :
+              envelope.messageType === "evidence" || envelope.messageType === "result");
+            if (request.url === RESULT) {
+              assert.ok(selected && claimId);
+              assert.equal(envelope.body?.jobId, selected);
+              assert.equal(envelope.body?.claimId, claimId);
+            }
+          } catch {
+            response.writeHead(409).end();
+            return;
+          }
+        }
+        const holdClaim = request.url === CLAIM && verifyClaim !== null;
+        if (holdClaim) {
+          if (claimInFlight || claimId || closed || failed) {
+            response.writeHead(503).end();
+            return;
+          }
+          try {
+            const envelope = JSON.parse(bytes.toString("utf8"));
+            assert.equal(envelope.messageType, "claim");
+            assert.equal(envelope.body?.maxJobs ?? 1, 1);
+          } catch {
+            response.writeHead(409).end();
+            return;
+          }
+          claimInFlight = true;
+        }
         let matching = false;
+        let holdAcknowledgement = false;
+        let outboxPassId = null;
         if (request.url === RESULT) {
+          if (verifyClaim && !postCommit) {
+            response.writeHead(503).end();
+            return;
+          }
           let envelope;
           try {
             envelope = JSON.parse(bytes.toString("utf8"));
@@ -134,7 +226,44 @@ async function startOwnedResultGateway({
               return;
             }
             seenClaimId = envelope.body.claimId;
-            if (!delivery) {
+            if (postCommit) {
+              if (verifyClaim) {
+                const { OUTBOX_PASS_HEADER, readOutboxPassId } = require("../../../apps/api/services/certops/storeOutboxReceipts");
+                outboxPassId = readOutboxPassId(request.headers[OUTBOX_PASS_HEADER]);
+                if (!outboxPassId) {
+                  response.writeHead(409).end();
+                  return;
+                }
+              }
+              if (envelope.body.status !== "succeeded") {
+                mismatchedResults++;
+                response.writeHead(409).end();
+                return;
+              }
+              let resultSha256;
+              try {
+                resultSha256 = crypto
+                  .createHash("sha256")
+                  .update(serializeCanonical(envelope.body))
+                  .digest("hex");
+              } catch {
+                response.writeHead(409).end();
+                return;
+              }
+              if (
+                postCommit.resultSha256 &&
+                resultSha256 !== postCommit.resultSha256
+              ) {
+                mismatchedResults++;
+                response.writeHead(409).end();
+                return;
+              }
+              if (!postCommit.resultSha256) {
+                postCommit.resultSha256 = resultSha256;
+                holdAcknowledgement = true;
+              }
+            }
+            if (!delivery && !holdAcknowledgement) {
               refusedResults++;
               response
                 .writeHead(503, { "content-type": "application/json" })
@@ -155,7 +284,7 @@ async function startOwnedResultGateway({
         delete headers["transfer-encoding"];
         const outgoing = https.request(
           {
-            hostname: target.hostname,
+            hostname: proofIngress ? "127.0.0.1" : target.hostname,
             port: target.port,
             path: request.url,
             method: "POST",
@@ -164,7 +293,7 @@ async function startOwnedResultGateway({
             ca: upstreamCertificate,
             rejectUnauthorized: true,
             checkServerIdentity(host, certificate) {
-              const error = tls.checkServerIdentity(host, certificate);
+              const error = tls.checkServerIdentity(proofIngress ? ORIGINAL_CONTROLLER_IP : host, certificate);
               if (error) return error;
               if (!certificate.raw?.equals(target.certificate.raw))
                 return new Error("Owned API certificate identity mismatch");
@@ -172,28 +301,83 @@ async function startOwnedResultGateway({
           },
           (incoming) => {
             let received = 0;
+            const heldChunks = [];
             if (
               incoming.headers["content-encoding"] &&
               incoming.headers["content-encoding"] !== "identity"
             ) {
+              if (holdClaim) failed = true;
               incoming.destroy();
               response.writeHead(502).end();
               return;
             }
-            if (matching && incoming.statusCode === 200) forwardedResults++;
-            response.writeHead(incoming.statusCode, {
-              "content-type":
-                incoming.headers["content-type"] || "application/json",
+            const responseHeaders = {
+              "content-type": incoming.headers["content-type"] || "application/json",
               ...(incoming.headers.date ? { date: incoming.headers.date } : {}),
-            });
+            };
+            if (!holdAcknowledgement && !holdClaim) {
+              if (matching && incoming.statusCode === 200) forwardedResults++;
+              response.writeHead(incoming.statusCode, responseHeaders);
+            }
             incoming.on("data", (chunk) => {
               received += chunk.length;
               if (received > MAX_BYTES) {
                 incoming.destroy();
                 response.destroy();
-              } else response.write(chunk);
+              } else if (holdClaim || (holdAcknowledgement && outboxPassId)) heldChunks.push(chunk);
+              else if (!holdAcknowledgement) response.write(chunk);
             });
-            incoming.once("end", () => response.end());
+            incoming.once("end", async () => {
+              if (holdClaim) {
+                try {
+                  assert.equal(incoming.statusCode, 200);
+                  const reply = Buffer.concat(heldChunks);
+                  const job = readSelectedClaim(reply, selected);
+                  if (job) await verifyClaim(job);
+                  proofIngress?.signal.throwIfAborted();
+                  assert.ok(incoming.complete && !response.destroyed && !closed && !failed);
+                  if (job) {
+                    resource.bindClaim(job.claimId);
+                    resource.armPostCommitAcknowledgementLoss();
+                  }
+                  response.writeHead(incoming.statusCode, responseHeaders).end(reply);
+                  claimInFlight = false;
+                } catch {
+                  failed = true;
+                  if (!response.destroyed) response.writeHead(409).end();
+                }
+                return;
+              }
+              if (!holdAcknowledgement) {
+                response.end();
+                return;
+              }
+              if (
+                incoming.statusCode !== 200 ||
+                !incoming.complete ||
+                response.destroyed
+              ) {
+                response.destroy();
+                return;
+              }
+              let completedAt;
+              if (outboxPassId) {
+                try {
+                  completedAt = readCommittedResultTime(Buffer.concat(heldChunks), selected);
+                } catch {
+                  response.destroy();
+                  return;
+                }
+              }
+              postCommit.receipt = Object.freeze({
+                jobId: selected,
+                claimId,
+                resultSha256: postCommit.resultSha256,
+                upstreamStatus: incoming.statusCode,
+                ...(outboxPassId && { outboxPassId, completedAt }),
+              });
+              postCommit.response = response;
+            });
             incoming.once("error", () => response.destroy());
           },
         );
@@ -201,11 +385,16 @@ async function startOwnedResultGateway({
         outgoing.once("close", () => requests.delete(outgoing));
         outgoing.setTimeout(15000, () => outgoing.destroy());
         outgoing.once("error", () => {
+          if (holdClaim) failed = true;
           if (!response.headersSent && !response.destroyed)
             response.writeHead(502).end();
           else response.destroy();
         });
         response.once("close", () => {
+          if (holdClaim && !response.writableFinished) failed = true;
+          if (holdAcknowledgement && !postCommit.acknowledgementLost) {
+            failed = true;
+          }
           if (!outgoing.destroyed) outgoing.destroy();
         });
         outgoing.end(bytes); // Exact original signed transport bytes.
@@ -220,16 +409,26 @@ async function startOwnedResultGateway({
   server.on("error", () => {
     failed = true;
   });
+  function select(jobId) {
+    proofIngress?.signal.throwIfAborted();
+    assert.match(jobId, UUID);
+    assert.equal(selected, null);
+    assert.equal(closed, false);
+    selected = jobId;
+  }
   const resource = {
     get agentUrl() {
       assert.equal(listening, true);
       return `http://127.0.0.1:${server.address().port}`;
     },
     selectJob(jobId) {
-      assert.match(jobId, UUID);
-      assert.equal(selected, null);
-      assert.equal(closed, false);
-      selected = jobId;
+      assert.equal(proofIngress, undefined, "Protected ingress requires the post-commit claim checkpoint");
+      select(jobId);
+    },
+    selectPostCommitJob(jobId, verifyCommittedClaim) {
+      assert.equal(typeof verifyCommittedClaim, "function");
+      select(jobId);
+      verifyClaim = verifyCommittedClaim;
     },
     bindClaim(value) {
       assert.match(value, UUID);
@@ -238,12 +437,40 @@ async function startOwnedResultGateway({
       if (seenClaimId) assert.equal(value, seenClaimId);
       claimId = value;
     },
+    armPostCommitAcknowledgementLoss() {
+      assert.ok(
+        selected && claimId && !seenClaimId && !delivery && !closed && !failed,
+      );
+      assert.equal(postCommit, null);
+      postCommit = {
+        resultSha256: null,
+        receipt: null,
+        response: null,
+        acknowledgementLost: false,
+      };
+    },
+    postCommitResponse() {
+      return !failed && !closed ? postCommit?.receipt ?? null : null;
+    },
+    losePostCommitAcknowledgement(receipt) {
+      // The caller reads the original database commit before dropping its response.
+      assert.ok(
+        postCommit?.response &&
+          !postCommit.response.destroyed &&
+          !postCommit.acknowledgementLost &&
+          !closed &&
+          !failed,
+      );
+      assert.equal(receipt, postCommit.receipt);
+      postCommit.acknowledgementLost = true;
+      postCommit.response.destroy();
+    },
     restoreDelivery() {
       assert.ok(
         selected &&
           claimId &&
           seenClaimId === claimId &&
-          refusedResults > 0 &&
+          (postCommit ? postCommit.acknowledgementLost : refusedResults > 0) &&
           !closed &&
           !failed,
       );

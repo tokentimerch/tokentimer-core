@@ -16,7 +16,7 @@ it("keeps job-detail cancellation unavailable for managed enrollment and distrib
     assignedAgentId: "fixture-agent",
   };
   assert.equal(canCancelCertOpsJob(job), true);
-  for (const field of ["publication", "materialDeployment", "materialCleanup", "materialReconciliation", "distributionRollout"]) {
+  for (const field of ["publication", "materialDeployment", "materialCleanup", "materialReconciliation", "distributionRollout", "distributionPolicyApproval"]) {
     assert.equal(canCancelCertOpsJob({ ...job, payload: { [field]: {} } }), false);
   }
 

@@ -830,12 +830,13 @@ export default function SsoProviderWizard({
                 <VStack align='stretch' spacing={3}>
                   <Callout kind='next'>
                     {embedded ? (
-                      'The next step maps IdP groups to roles. New SSO users follow your installation’s workspace access settings until mappings apply.'
+                      'The next step maps IdP groups to roles. Until mappings apply, an unmapped user can join Default, or the only workspace, as Manager. Strict sync stays off until you enable it.'
                     ) : (
                       <>
                         Enabling sign-in opens Group → Role mappings for this
-                        provider. Until you add mappings, new SSO users follow
-                        your installation’s workspace access settings.
+                        provider. Until you add mappings, an unmapped user can
+                        join Default, or the only workspace, as Manager. Strict
+                        sync stays off until you enable it.
                       </>
                     )}
                   </Callout>

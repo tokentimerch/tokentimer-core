@@ -40,6 +40,7 @@ function startTlsProxy(upstreamPort, observe) {
       observe?.(req);
       const upstream = http.request({
         host: "127.0.0.1", port: upstreamPort, path: req.url, method: req.method,
+      agent: false, // The fixture pauses its event loop while managing IdP containers.
         headers: { ...req.headers, "x-forwarded-proto": "https" },
       }, (response) => {
         res.writeHead(response.statusCode, response.headers);
@@ -244,8 +245,14 @@ async function verifySamlLogoutWithConcurrentRead({
       const deadline = Date.now() + 10000;
       let waiting = false;
       do {
+        // The holder transaction can retain a stale pg_stat_activity snapshot
+        // that omits an API backend connected after the first poll.
         const { rows } = await db.query(
-          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS waiting",
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_locks
+             WHERE locktype = 'relation' AND relation = 'workspaces'::regclass
+               AND NOT granted AND $1 = ANY(pg_blocking_pids(pid))
+           ) AS waiting`,
           [pid],
         );
         waiting = rows[0].waiting;

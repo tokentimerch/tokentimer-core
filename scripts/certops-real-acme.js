@@ -10,10 +10,12 @@ const path = require("node:path");
 const https = require("node:https");
 const net = require("node:net");
 const dgram = require("node:dgram");
+const { setTimeout: delay } = require("node:timers/promises");
 const { spawn, spawnSync } = require("node:child_process");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const { verify } = require("./certops-stack-report");
+const { preserveAcmeContinuationOutcome } = require("../infra/certops-adcs/store-acme-outcome.cjs");
 const required = require("../tests/e2e/agent-protocol-required-tests.json").requiredTests;
 const journey = "real ACME: agent discovers public files registers claims issues renews deploys and persists independently verified certificate evidence";
 async function portAvailable(port) {
@@ -36,12 +38,13 @@ function probeHttpsReady(endpoint, ca) {
     request.on("error", () => resolve(false)); request.on("timeout", () => request.destroy());
   });
 }
-async function ready(url, ca) {
+async function ready(url, ca, signal) {
   const deadline = Date.now() + 30000;
   while (Date.now() < deadline) {
+    signal.throwIfAborted();
     const ok = await probeHttpsReady(url, ca);
     if (ok) return;
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await delay(250, undefined, { signal });
   }
   throw new Error("Disposable Pebble fixture did not become ready");
 }
@@ -49,28 +52,63 @@ function pebbleEnvironment(source, deterministicNonces) {
   assert.equal(typeof deterministicNonces, "boolean");
   return { ...source, PEBBLE_VA_NOSLEEP: "1", PEBBLE_AUTHZREUSE: "0", PEBBLE_VA_ALWAYS_VALID: "0", ...(deterministicNonces ? { PEBBLE_WFE_NONCEREJECT: "0" } : {}) };
 }
-async function withPebble(run, { deterministicNonces = false } = {}) {
+function writeProtectedPebbleTls(cert, key, original) {
+  original.assertHeld();
+  const { generateSelfSignedCert } = require("./proxy-smoke/cert-gen");
+  const { certPem, keyPem } = generateSelfSignedCert({ expiresUnixMs: original.expiresUnixMs });
+  const leaf = new crypto.X509Certificate(certPem);
+  assert.equal(leaf.ca, false);
+  assert.equal(leaf.subjectAltName, "DNS:localhost, IP Address:127.0.0.1");
+  assert.ok(leaf.verify(leaf.publicKey) && leaf.checkPrivateKey(crypto.createPrivateKey(keyPem)),
+    "The owned Pebble TLS identity or key differs");
+  const expiry = Date.parse(leaf.validTo);
+  assert.ok(expiry > Date.now() && expiry <= original.expiresUnixMs, "Pebble TLS validity exceeds its original lease");
+  original.assertHeld();
+  fs.writeFileSync(cert, certPem, { flag: "wx", mode: 0o600 });
+  fs.writeFileSync(key, keyPem, { flag: "wx", mode: 0o600 });
+}
+async function withPebble(run, { deterministicNonces = false, protectedWindowsStartup } = {}) {
   assert.equal(typeof run, "function");
   assert.equal(typeof deterministicNonces, "boolean");
+  const original = protectedWindowsStartup === undefined ? undefined :
+    await require("../infra/certops-adcs/store-acme-pebble-startup.cjs").prepareAcmePebbleStartup(protectedWindowsStartup);
   for (const port of [14000, 15000, 8053, 8055]) await portAvailable(port);
   await udpAvailable(8053);
-  assert.equal(spawnSync("openssl", ["version"]).status, 0, "Missing OpenSSL prerequisite");
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "certops-pebble-"));
+  if (original) original.assertHeld();
+  else assert.equal(spawnSync("openssl", ["version"]).status, 0, "Missing OpenSSL prerequisite");
+  const directory = fs.mkdtempSync(path.join(original?.privateRunDirectory ?? os.tmpdir(), "certops-pebble-"));
   const children = [];
+  const lifetime = new AbortController();
+  let signal = original ? AbortSignal.any([lifetime.signal, original.signal]) : lifetime.signal;
   const eabRequired = process.env.CERTOPS_REAL_ACME_EAB === "required";
-  let primaryError;
+  let primaryError, held;
   try {
     const cert = path.join(directory, "localhost.pem"); const key = path.join(directory, "localhost.key");
-    assert.equal(spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"], { stdio: "ignore" }).status, 0);
+    if (original) writeProtectedPebbleTls(cert, key, original);
+    else assert.equal(spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"], { stdio: "ignore" }).status, 0);
     const config = path.join(directory, "pebble.json");
     const eab = { eabKid: `qualification-${crypto.randomBytes(12).toString("hex")}`, eabHmacKey: crypto.randomBytes(32).toString("base64url") };
     const eabFile = path.join(directory, "eab-account.json");
     if (eabRequired) fs.writeFileSync(eabFile, JSON.stringify(eab), { mode: 0o600 });
     fs.writeFileSync(config, JSON.stringify({ pebble: { listenAddress: "127.0.0.1:14000", managementListenAddress: "127.0.0.1:15000", certificate: cert, privateKey: key, httpPort: 5002, tlsPort: 5001, ocspResponderURL: "", externalAccountBindingRequired: eabRequired, ...(eabRequired ? { externalAccountMACKeys: { [eab.eabKid]: eab.eabHmacKey } } : {}), profiles: { default: { description: "Qualification short-lived certificate", validityPeriod: 518400 } } } }), { mode: 0o600 });
-    children.push(spawn("pebble-challtestsrv", ["-management", "127.0.0.1:8055", "-dns01", "127.0.0.1:8053", "-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", "", "-defaultIPv6", ""], { stdio: "ignore" }));
-    children.push(spawn("pebble", ["-config", config, "-strict", "-dnsserver", "127.0.0.1:8053"], { stdio: "ignore", env: pebbleEnvironment(process.env, deterministicNonces) }));
-    for (const child of children) child.on("error", () => {});
-    await ready("https://127.0.0.1:14000/dir", fs.readFileSync(cert));
+    function launch(command, args, options, name) {
+      original?.assertHeld();
+      const child = spawn(command, args, options);
+      children.push(child);
+      child.on("error", () => lifetime.abort(new Error("Owned " + name + " process failed")));
+      child.once("exit", () => lifetime.abort(new Error("Owned " + name + " process exited")));
+      return child;
+    }
+    const challenge = launch(original?.challengeImage ?? "pebble-challtestsrv",
+      ["-management", "127.0.0.1:8055", "-dns01", "127.0.0.1:8053", "-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", "", "-defaultIPv6", ""],
+      { stdio: "ignore" }, "Pebble DNS-01 challenge server");
+    const ca = launch(original?.caImage ?? "pebble", ["-config", config, "-strict", "-dnsserver", "127.0.0.1:8053"],
+      { stdio: "ignore", env: pebbleEnvironment(process.env, deterministicNonces) }, "Pebble CA");
+    if (original) {
+      held = await original.hold({ caPid: ca.pid, challengePid: challenge.pid, childLifetime: signal });
+      signal = held.signal;
+    }
+    await ready("https://127.0.0.1:14000/dir", fs.readFileSync(cert), signal);
     const actualDirectory = await new Promise((resolve, reject) => {
       const request = https.get("https://127.0.0.1:14000/dir", { ca: fs.readFileSync(cert), timeout: 10000 }, (response) => {
         if (response.statusCode !== 200) { response.resume(); reject(new Error("Actual fixture ACME directory unavailable")); return; }
@@ -93,8 +131,15 @@ async function withPebble(run, { deterministicNonces = false } = {}) {
     });
     assert.equal(new (require("node:crypto").X509Certificate)(issuerRoot).ca, true);
     const rootPath = path.join(directory, "issuer-root.pem"); fs.writeFileSync(rootPath, issuerRoot);
-    return await run({ CERTOPS_PEBBLE_DIRECTORY: "https://127.0.0.1:14000/dir", CERTOPS_PEBBLE_DNS_API: "http://127.0.0.1:8055", CERTOPS_PEBBLE_DNS_RESOLVER: "127.0.0.1:8053", CERTOPS_PEBBLE_ISSUER_ROOT: rootPath, CERTOPS_PEBBLE_HTTPS_CERT: cert, ...(eabRequired ? { CERTOPS_PEBBLE_EAB_FILE: eabFile } : {}) });
-  } catch(error) { primaryError=error;throw error; } finally {
+    const startupReceipt = held && await held.verifyBeforeCallback();
+    // Consumers bind to the original child lifetimes and, on Windows, the readback actors.
+    signal.throwIfAborted();
+    const fixture = { CERTOPS_PEBBLE_DIRECTORY: "https://127.0.0.1:14000/dir", CERTOPS_PEBBLE_DNS_API: "http://127.0.0.1:8055", CERTOPS_PEBBLE_DNS_RESOLVER: "127.0.0.1:8053", CERTOPS_PEBBLE_ISSUER_ROOT: rootPath, CERTOPS_PEBBLE_HTTPS_CERT: cert, ...(eabRequired ? { CERTOPS_PEBBLE_EAB_FILE: eabFile } : {}) };
+    const result = held ? await run(fixture, signal, Object.freeze({ startupReceipt })) : await run(fixture, signal);
+    if (held) signal.throwIfAborted();
+    return result;
+  } catch(error) { primaryError=preserveAcmeContinuationOutcome(error);throw primaryError; } finally {
+    lifetime.abort(new Error("Owned Pebble fixture scope ended"));
     const exited=child=>child.exitCode !== null || child.signalCode !== null;
     const awaitExit=child=>new Promise((resolve,reject)=>{
       if(exited(child)){resolve();return;}
@@ -109,8 +154,9 @@ async function withPebble(run, { deterministicNonces = false } = {}) {
       assert.ok(exited(child),"Owned Pebble fixture process remains alive");
     }));
     const errors=stopped.filter(result=>result.status === "rejected").map(result=>result.reason);
+    try{await held?.release();}catch(error){errors.push(error);}
     try{fs.rmSync(directory,{recursive:true,force:true});}catch(error){errors.push(error);}
-    if(errors.length)throw new AggregateError([...(primaryError?[primaryError]:[]),...errors],"Owned Pebble fixture or journey cleanup failed");
+    if(errors.length)throw preserveAcmeContinuationOutcome(new AggregateError([...(primaryError?[primaryError]:[]),...errors],"Owned Pebble fixture or journey cleanup failed"));
   }
 }
 module.exports = { withPebble, probeHttpsReady, pebbleEnvironment };

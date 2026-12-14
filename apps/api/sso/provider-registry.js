@@ -310,6 +310,7 @@ async function createProvider(pool, payload, meta = {}, opts = {}) {
         opts.secretChanges,
       );
     }
+    throwIfBootstrapDroppedSecrets(opts, skippedSecrets);
     if (!opts.skipVersionBump) {
       await bumpSsoConfigVersion(client);
     }
@@ -357,6 +358,14 @@ async function applySecrets(client, row, secrets, userId, lockedFields, secretCh
     secretChanges?.set.push(name);
   }
   return skipped;
+}
+
+function throwIfBootstrapDroppedSecrets(opts, skipped) {
+  if (!opts.failOnSkippedSecrets || skipped.length === 0) return;
+  const err = new Error("SSO secret storage is not configured");
+  err.code = "sso_secrets_keyring_required";
+  err.status = 500;
+  throw err;
 }
 
 /**
@@ -496,6 +505,7 @@ async function updateProvider(pool, slug, payload, meta = {}, opts = {}) {
         if (removed.rowCount) opts.secretChanges?.cleared.push(name);
       }
     }
+    throwIfBootstrapDroppedSecrets(opts, skippedSecrets);
     if (!opts.skipVersionBump) {
       await bumpSsoConfigVersion(client);
     }

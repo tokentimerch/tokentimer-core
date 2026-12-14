@@ -1120,7 +1120,7 @@ describe("continue-enrollment recovery executor", () => {
     "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n";
   const leafPem = "-----BEGIN CERTIFICATE-----\nLEAF\n-----END CERTIFICATE-----\n";
 
-  async function seedEnrollment(stateDir, enrollmentId, states, csrSpkiSha256 = "c".repeat(64), snapshotExtra = {}) {
+  async function seedEnrollment(stateDir, enrollmentId, states, csrSpkiSha256 = "c".repeat(64), snapshotExtra = {}, requestId = 40) {
     const caPem = fs.readFileSync(
       path.join(__dirname, "verify", "fixtures", "selfsigned.crt.pem"),
     );
@@ -1178,7 +1178,7 @@ describe("continue-enrollment recovery executor", () => {
         state: "issued",
         ...journalBase,
         leafSha256,
-        requestId: 40,
+        ...(requestId === null ? {} : { requestId }),
       });
     }
     if (states === "installing" || states === "installed") {
@@ -1298,6 +1298,49 @@ describe("continue-enrollment recovery executor", () => {
     });
   });
 
+  it("records the current Store acceptance claim before journal finalization", async () => {
+    const enrollmentId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6";
+    for (const requestId of [40, null]) await withState(enrollmentId, async (stateDir) => {
+      const target = { type: "windows-cert-store", reference: "app.example.com", store: "My" };
+      const destinationSha256 = crypto.createHash("sha256").update(JSON.stringify(target)).digest("hex");
+      const csrSpkiSha256 = "c".repeat(64);
+      const fingerprintSha256 = "a".repeat(64);
+      const seed = await seedEnrollment(stateDir, enrollmentId, "issued", csrSpkiSha256, {
+        destinationType: "windows-cert-store", destinationSha256, predecessorFingerprintSha256: null,
+      }, requestId);
+      const jobId = "continuation-job";
+      const claimId = "continuation-claim";
+      const observations = [];
+      const beforeStoreReceiptWrite = () => true;
+      const executors = executorsFor(stateDir, {
+        reportAdcsExpectedIdentity: async () => {},
+        logStoreAcceptance: (observation) => {
+          const { journal } = readEnrollmentJournal(stateDir, enrollmentId);
+          assert.equal(journal.state, "installing");
+          assert.equal(journal.installStep, "accept");
+          observations.push(observation);
+        },
+        runWindowsIisDeployTail: options => {
+          assert.strictEqual(options.beforeStoreReceiptWrite, beforeStoreReceiptWrite);
+          assert.deepEqual(options.storeAcceptanceContext, { attempt: 1, snapshotSha256: seed.journalBase.snapshotSha256,
+            csrSpkiSha256, requestId: requestId ?? undefined });
+          options.onStoreAcceptanceVerified(fingerprintSha256);
+          return { status: "succeeded" };
+        },
+      });
+      const result = await executors.executeWindowsIisContinueEnrollmentJob({
+        job: { ...seed.job, target }, jobId, client: {}, leaseOpts: { claimId },
+        executionContext: contextFor(seed, { adcsRunDecision6ValidationImpl: async () => ({ ok: true }), beforeStoreReceiptWrite }),
+      });
+      assert.equal(result.status, "succeeded");
+      assert.deepEqual(observations, [{ jobId, claimId, enrollmentId, attempt: 1, ...(requestId === null ? {} : { requestId }),
+        csrSpkiSha256, destinationSha256, fingerprintSha256 }]);
+      const { journal } = readEnrollmentJournal(stateDir, enrollmentId);
+      assert.equal(journal.state, "installed");
+      assert.equal(journal.installStep, "complete");
+    });
+  });
+
   it("re-proves installed store state for the new claim and never repeats acceptance", async () => {
     const enrollmentId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4";
     await withState(enrollmentId, async (stateDir) => {
@@ -1308,17 +1351,25 @@ describe("continue-enrollment recovery executor", () => {
         destinationType: "windows-cert-store", destinationSha256, predecessorFingerprintSha256: null,
       });
       seed.job.target = target;
+      const beforeStoreReceiptWrite = () => true;
       for (const status of ["succeeded", "failed"]) {
         let called = 0;
         const executors = executorsFor(stateDir, { runWindowsIisDeployTail: async options => {
           called++;
           assert.equal(options.storeRecovery, true);
+          assert.equal(options.onStoreAcceptanceVerified, undefined);
+          assert.equal(options.storeAcceptanceContext, undefined);
+          assert.strictEqual(options.beforeStoreReceiptWrite, beforeStoreReceiptWrite);
           assert.equal(options.storeEnrollmentId, enrollmentId);
           assert.equal(options.storeDestinationSha256, destinationSha256);
           await assert.rejects(options.onInstallStep("accept"), /cannot repeat/);
           return { status, ...(status === "failed" ? { errorMessage: "certificate or protected key mismatch" } : {}) };
         } });
-        const missingHelpers = contextFor(seed, { adcsHelperPath: path.join(stateDir, "missing-helper.exe"), adcsCaCertPath: path.join(stateDir, "missing-ca.cer") });
+        const missingHelpers = contextFor(seed, {
+          adcsHelperPath: path.join(stateDir, "missing-helper.exe"),
+          adcsCaCertPath: path.join(stateDir, "missing-ca.cer"),
+          beforeStoreReceiptWrite,
+        });
         const result = await executors.executeWindowsIisContinueEnrollmentJob({ job: seed.job, jobId: "recovery-job",
           client: {}, executionContext: missingHelpers, log: () => {}, onBeforeMutation: () => {} });
         assert.equal(result.status, status);

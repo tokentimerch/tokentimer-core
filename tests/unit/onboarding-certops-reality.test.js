@@ -4,6 +4,7 @@ const {
   summarizeAgents,
   loadCertopsReality,
   loadAdcsReality,
+  loadAcmeStoreIssuance,
   loadControllerReality,
   loadDistributionReality,
   loadOutboxBacklog,
@@ -119,6 +120,62 @@ describe("summarizeAgents", () => {
     assert.equal(item.pinnedSigningKeyId, undefined);
     assert.equal(item.credential, undefined);
     assert.equal(item.hostname, "web-01");
+  });
+});
+
+describe("loadAcmeStoreIssuance", () => {
+  const workspaceId = "aa97a089-82b7-40f6-b962-26f3d209760b";
+  const agentId = "ae43252e-da0f-43b2-b35d-f226efc2f03a";
+  const job = {
+    id: "c93bd869-a00d-413d-aa67-a8f90db4d69a",
+    operation: "issue",
+    mode: "real",
+    targetType: "windows-cert-store",
+    agentId,
+  };
+  const since = "2026-12-10T06:00:00.000Z";
+
+  it("does not adopt other destinations, agents or dry runs", async () => {
+    const pool = { query: () => assert.fail("unrelated jobs must not query enrollment") };
+    for (const changes of [
+      { targetType: "windows-iis" },
+      { agentId: "another-agent" },
+      { mode: "dry_run" },
+      { operation: "renew" },
+    ]) {
+      assert.equal(await loadAcmeStoreIssuance(pool, workspaceId, {
+        job: { ...job, ...changes }, agentId, since,
+      }), null);
+    }
+  });
+
+  it("requires verified installation evidence tied to the successful current job", async () => {
+    for (const [state, currentJobStatus, materialMatches, installed] of [
+      ["installing", "running", true, false],
+      ["installed", "running", true, false],
+      ["installed", "succeeded", false, false],
+      ["installed", "succeeded", true, true],
+    ]) {
+      const pool = {
+        query: async (sql, params) => {
+          assert.deepEqual(params, [workspaceId, job.id, agentId, since]);
+          assert.match(sql, /e\.original_job_id=\$2::uuid/);
+          assert.match(sql, /current_job\.assigned_agent_id=e\.agent_id/);
+          return { rows: [{
+            id: "enrollment-1", state, agent_id: agentId, certificate_id: "certificate-1",
+            current_job_id: "continuation-1", current_job_status: currentJobStatus,
+            material_matches: materialMatches,
+          }] };
+        },
+      };
+      const facts = await loadAcmeStoreIssuance(pool, workspaceId, { job, agentId, since });
+      assert.deepEqual(facts, {
+        jobId: job.id, currentJobId: "continuation-1", agentId,
+        enrollmentId: "enrollment-1", certificateId: "certificate-1",
+        enrollmentState: state, installed,
+        outcomeUncertain: false, recoveryAvailable: false,
+      });
+    }
   });
 });
 

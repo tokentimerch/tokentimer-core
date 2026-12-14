@@ -166,7 +166,11 @@ describe('Windows issuance and AD CS step copy', () => {
   it('softens the failure hint and the success text', () => {
     const failed = mount(
       IssueStep,
-      makeCtx('certops_automate', windows(), summary({ status: 'failed' }))
+      makeCtx(
+        'certops_automate',
+        windows({ issueJobId: 'iis-job' }),
+        summary({ id: 'iis-job', targetType: 'windows-iis', status: 'failed' })
+      )
     );
     expect(failed.container.textContent).toMatch(
       /HTTPS listener \(usually an IIS site\) must exist/
@@ -176,8 +180,13 @@ describe('Windows issuance and AD CS step copy', () => {
       IssueStep,
       makeCtx(
         'certops_automate',
-        windows(),
-        summary({ status: 'succeeded', mode: 'real' })
+        windows({ issueJobId: 'iis-job' }),
+        summary({
+          id: 'iis-job',
+          targetType: 'windows-iis',
+          status: 'succeeded',
+          mode: 'real',
+        })
       )
     );
     expect(done.container.textContent).toMatch(
@@ -197,13 +206,14 @@ describe('Windows issuance and AD CS step copy', () => {
     );
   });
 
-  it('shows the store option and reports installation without claiming service activation', () => {
+  it('reports a tracked install without offering duplicate issuance or claiming service activation', () => {
     const { container } = mount(
       AdcsStep,
       makeCtx(
         'certops_adcs',
         windows({
           objective: 'adcs',
+          windowsDestination: 'store',
           storeIssueJobId: 'job',
           chosenAgentId: 'agent',
           chosenIssuerId: 'issuer',
@@ -238,10 +248,10 @@ describe('Windows issuance and AD CS step copy', () => {
         }
       )
     );
-    expect(screen.getByText('Issue into Windows store')).toBeInTheDocument();
+    expect(
+      screen.queryByText('Issue into Windows store')
+    ).not.toBeInTheDocument();
     expect(container.textContent).toMatch(/Installed in Windows store/);
-    expect(container.textContent).toMatch(
-      /Service activation and automatic renewal are separate steps/
-    );
+    expect(container.textContent).toMatch(/Service activation is separate/);
   });
 });

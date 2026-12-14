@@ -1074,9 +1074,8 @@ test("mandatory campaign and baseline fail closed outside a trusted configured r
   const qualified =
     require("../packages/agent/src/capabilities/qualified-capabilities.json").qualified;
   assert.equal(qualified.includes("windows-material-iis-v1"), false);
-  const final = require("./certops-azure-keyvault-package.cjs").CAPABILITIES;
-  assert.ok(JSON.stringify(qualified) === JSON.stringify(final) ||
-    JSON.stringify(qualified) === JSON.stringify(final.slice(0, -1)));
+  const catalog = require("./certops-azure-keyvault-package.cjs");
+  assert.equal(catalog.sourceMatchesReviewedCapabilities(qualified), true);
 });
 
 test("final Azure package workflow preserves immutable identity, pre-credential scanning and scoped collection", () => {
@@ -1100,24 +1099,27 @@ test("final Azure package workflow preserves immutable identity, pre-credential 
     assert.ok(validate(changed).length, mutate.toString());
   }
   const release = workflow("release.yml").jobs["pack-agent"].steps;
-  const guard = release.findIndex(step => step.name === "Require exact qualified 0.20.0 agent bytes");
   const upload = release.findIndex(step => step.id === "upload-agent" &&
     step.with?.name?.startsWith("agent-release-attempt-"));
-  assert.ok(guard >= 0 && guard < upload);
-  assert.equal(release[guard].if, "github.ref == 'refs/tags/v0.20.0' || startsWith(github.ref, 'refs/tags/v0.20.0-')");
-  assert.equal(release[guard].env.QUALIFIED_AGENT_SHA256, "${{ vars.CORE_0200_QUALIFIED_AGENT_SHA256 }}");
-  assert.match(release[guard].run, /certops-azure-keyvault-package\.cjs verify-release/);
-  const acceptance = release.findIndex(step => step.id === "accepted-agent");
-  const pack = release.findIndex(step => step.name === "Pack agent release tarball");
-  assert.ok(acceptance >= 0 && acceptance < pack && pack < guard);
-  assert.equal(release[acceptance].if, release[guard].if);
-  assert.match(release[acceptance].run, /certops-agent-acceptance\.cjs .* agent-dist$/);
-  assert.equal(release[pack].if, "steps.accepted-agent.outcome == 'skipped'");
+  const signed = release.findIndex(step => step.id === "signed-agent");
+  const download = release.findIndex(step => step.name === "Download the exact verified generic agent archive");
+  const receipt = release.findIndex(step => step.name === "Require the final archive's Windows signature evidence");
+  assert.ok(signed >= 0 && signed < download && download < receipt && receipt < upload);
+  assert.equal(release[signed].if, undefined);
+  assert.equal(release[download].with["artifact-ids"], "${{ steps.signed-agent.outputs.artifact-id }}");
+  assert.equal(release[download].with["digest-mismatch"], "error");
+  assert.equal(release[receipt].if, undefined);
+  assert.equal(release.some(step => step.run?.includes("pack-release.js")), false);
   assert.deepEqual(workflow("release.yml").jobs["build-and-push-docker"].needs, ["verify-provenance", "pack-agent"]);
   assert.equal(workflow("release.yml").jobs["pack-agent"].needs, "verify-provenance");
   assert.equal(workflow("release.yml").jobs["build-helm-chart"].needs, "verify-provenance");
   assert.equal(workflow("release.yml").jobs["pack-agent"].env.GOFLAGS, "-buildvcs=false");
-  assert.match(release.find(step => step.name === "Pack agent release tarball").run, /test "\$\(npm --version\)" = 11\.19\.1/);
+  const producer = workflow("windows-agent-release-signing.yml").jobs;
+  assert.match(producer.build.steps.find(step => step.id === "archive").run, /test "\$\(npm --version\)" = 11\.19\.1/);
+  assert.match(producer.build.if, /github\.ref == 'refs\/heads\/main'/);
+  assert.equal(producer.sign.environment, "windows-agent-signing");
+  assert.deepEqual(producer.verify.needs, ["build", "sign"]);
+  assert.equal(producer.verify.permissions["id-token"], undefined);
 });
 test("offline fault-boundary contract preserves TLS and only loses successful owned responses", async (t) => {
   const https = require("node:https"),

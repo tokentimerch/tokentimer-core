@@ -1,12 +1,12 @@
 import CertOpsBadge from './CertOpsBadge.jsx';
 import {
   Box,
+  Button,
   Divider,
   Flex,
   HStack,
   Icon,
   IconButton,
-  Select,
   Spinner,
   Text,
   Tooltip,
@@ -22,7 +22,9 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useMemo } from 'react';
+import { getJob } from './certopsJobsApi.js';
+import { useTimelineOrder, NEWEST_FIRST } from './timelineOrderPreference.js';
 import { useDashboardTheme } from '../../hooks/useDashboardTheme';
 import CopyableId from '../CopyableId.jsx';
 import {
@@ -50,48 +52,6 @@ import { indexAgentsByAnyId } from './certopsAgentLabel.js';
 import { truncationSummary } from './certopsPagination.js';
 
 const REDACTION_TOOLTIP = 'Sensitive values were removed before storage.';
-const ORDER_PREFERENCE_KEY = 'tt_certops_timeline_order';
-const OLDEST_FIRST = 'oldest-first';
-const NEWEST_FIRST = 'newest-first';
-let sessionOrder;
-
-function readTimelineOrder() {
-  if (sessionOrder) return sessionOrder;
-  try {
-    if (window.localStorage.getItem(ORDER_PREFERENCE_KEY) === NEWEST_FIRST) {
-      return NEWEST_FIRST;
-    }
-  } catch {
-    // Storage can be unavailable in private or restricted browsing.
-  }
-  return OLDEST_FIRST;
-}
-
-function subscribeToTimelineOrder(notify) {
-  const onStorage = event => {
-    if (event.key === ORDER_PREFERENCE_KEY || event.key === null) notify();
-  };
-  window.addEventListener('storage', onStorage);
-  window.addEventListener(ORDER_PREFERENCE_KEY, notify);
-  return () => {
-    window.removeEventListener('storage', onStorage);
-    window.removeEventListener(ORDER_PREFERENCE_KEY, notify);
-  };
-}
-
-function setTimelineOrder(order) {
-  try {
-    if (order === NEWEST_FIRST) {
-      window.localStorage.setItem(ORDER_PREFERENCE_KEY, order);
-    } else {
-      window.localStorage.removeItem(ORDER_PREFERENCE_KEY);
-    }
-    sessionOrder = undefined;
-  } catch {
-    sessionOrder = order;
-  }
-  window.dispatchEvent(new Event(ORDER_PREFERENCE_KEY));
-}
 
 /** Marker diameter; spine is centered through this column. */
 const TIMELINE_MARKER = 24;
@@ -238,7 +198,15 @@ function TimelineItem({
     entry.metadata?.jobStatusTransitionIgnoredReason === 'terminal_regression';
   const IconCmp = isLateReport ? AlertTriangle : timelineIcon(item.kind, type);
   const scheme = isLateReport ? 'gray' : timelineIconColor(item.kind, type);
-  const title = isEvidence ? evidenceTypeLabel(type) : eventTypeLabel(type);
+  const soloConfirmation =
+    !isEvidence &&
+    type === 'approval.granted' &&
+    entry.metadata?.approvalAuthority === 'solo_confirmation';
+  const title = isEvidence
+    ? evidenceTypeLabel(type)
+    : soloConfirmation
+      ? 'Execution confirmed'
+      : eventTypeLabel(type);
   const timestamp = formatDateTime(
     isEvidence ? entry.observedAt || entry.createdAt : entry.createdAt
   );
@@ -329,7 +297,11 @@ function TimelineItem({
         ) : null}
         {decidedByName ? (
           <Text fontSize='xs' color={muted}>
-            {type === 'job.cancelled' ? 'Cancelled by' : 'Decided by'}{' '}
+            {type === 'job.cancelled'
+              ? 'Cancelled by'
+              : soloConfirmation
+                ? 'Confirmed by'
+                : 'Decided by'}{' '}
             {decidedByName}
           </Text>
         ) : null}
@@ -338,6 +310,170 @@ function TimelineItem({
         </Text>
       </VStack>
     </Flex>
+  );
+}
+
+// Poll only the selected job, not every row or the entire evidence history.
+// Refresh the timeline on transitions so starting a claim mounts the live console.
+function useAgentProgress(
+  job,
+  workspaceId,
+  jobId,
+  refresh,
+  refreshAgents,
+  onJobChanged
+) {
+  useEffect(() => {
+    if (
+      !workspaceId ||
+      !jobId ||
+      job?.id !== jobId ||
+      (job.workspaceId && job.workspaceId !== workspaceId) ||
+      job.executorKind !== 'agent' ||
+      job.needsOperatorReconciliation ||
+      ![
+        'pending_approval',
+        'approved',
+        'pending',
+        'claimed',
+        'running',
+      ].includes(job.status)
+    )
+      return undefined;
+
+    const controller = new AbortController();
+    let timer;
+    let reading = false;
+    let lastContactCheck = Date.now();
+    async function check() {
+      if (reading || controller.signal.aborted || document.hidden) return;
+      reading = true;
+      clearTimeout(timer);
+      try {
+        const { job: next } = await getJob(workspaceId, jobId, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (
+          next?.id !== jobId ||
+          (next.workspaceId && next.workspaceId !== workspaceId) ||
+          next.status !== job.status ||
+          next.scheduledFor !== job.scheduledFor ||
+          next.nextAttemptAt !== job.nextAttemptAt ||
+          next.claimedByAgentId !== job.claimedByAgentId ||
+          next.attemptCount !== job.attemptCount ||
+          next.assignedAgentId !== job.assignedAgentId ||
+          next.needsOperatorReconciliation !== job.needsOperatorReconciliation
+        ) {
+          refresh();
+          onJobChanged?.();
+          return;
+        }
+        if (
+          job.assignedAgentId &&
+          !job.startedAt &&
+          Date.now() - lastContactCheck >= 30000
+        ) {
+          lastContactCheck = Date.now();
+          refreshAgents?.();
+        }
+      } catch {
+        // Re-read through the normal path so a revoked grant or deleted job
+        // cannot leave the old details visible.
+        if (!controller.signal.aborted) refresh();
+      } finally {
+        reading = false;
+        if (!controller.signal.aborted && !document.hidden)
+          timer = setTimeout(check, 5000);
+      }
+    }
+    if (!document.hidden) timer = setTimeout(check, 5000);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [job, workspaceId, jobId, refresh, refreshAgents, onJobChanged]);
+}
+
+function AgentPickup({ job, agent, onRefresh }) {
+  const { muted, border, dashboard } = useDashboardTheme();
+  const approval = job.status === 'pending_approval';
+  const eligibleAt = Math.max(
+    ...[job.scheduledFor, job.nextAttemptAt].map(
+      value => Date.parse(value) || 0
+    )
+  );
+  const scheduled = eligibleAt > Date.now();
+  const stale = agent?.livenessState === 'stale';
+  const retired = agent?.livenessState === 'retired';
+  const live =
+    agent?.livenessState === 'live' &&
+    Number.isFinite(Date.parse(agent.lastSeenAt));
+  const contact = !job.assignedAgentId
+    ? 'No fixed agent'
+    : retired
+      ? 'Agent retired'
+      : stale
+        ? 'Contact overdue'
+        : live
+          ? 'Recent contact'
+          : 'Contact unknown';
+  const action = approval
+    ? 'Agent output can start after approval and pickup.'
+    : scheduled
+      ? 'The agent can pick up this job when the scheduled time arrives.'
+      : retired || stale
+        ? 'Check the assigned agent’s status in Agents.'
+        : 'Agent output can start once an eligible agent picks up the job.';
+
+  return (
+    <Box borderWidth='1px' borderColor={border} borderRadius='md' p={4}>
+      <Flex justify='space-between' align='center' gap={2} wrap='wrap'>
+        <Text fontSize='sm' fontWeight='semibold'>
+          {approval
+            ? 'Waiting for approval'
+            : scheduled
+              ? 'Scheduled for pickup'
+              : 'Waiting for pickup'}
+        </Text>
+        <Button type='button' size='xs' variant='outline' onClick={onRefresh}>
+          Refresh status
+        </Button>
+      </Flex>
+      <Flex role='status' gap={5} wrap='wrap' my={3}>
+        {[
+          ...(job.queuedAt ? [['Queued', job.queuedAt]] : []),
+          ...(job.approvedAt ? [['Approval recorded', job.approvedAt]] : []),
+          ...(scheduled
+            ? [['Eligible from', new Date(eligibleAt).toISOString()]]
+            : []),
+          [contact, agent?.lastSeenAt],
+        ].map(([title, time]) => (
+          <Box key={title}>
+            <Text
+              fontSize='sm'
+              color={
+                title === contact && (stale || retired)
+                  ? dashboard.state.warning
+                  : undefined
+              }
+            >
+              {title}
+            </Text>
+            {time ? (
+              <Text fontSize='xs' color={muted}>
+                {formatDateTime(time)}
+              </Text>
+            ) : null}
+          </Box>
+        ))}
+      </Flex>
+      <Text fontSize='sm' color={muted}>
+        {action}
+      </Text>
+    </Box>
   );
 }
 
@@ -357,16 +493,12 @@ export default function EvidenceTimeline({
   const { workspaceId } = useWorkspace();
   const canManage = useCertOpsCanManage();
   const { muted, border, dashboard } = useDashboardTheme();
-  const order = useSyncExternalStore(
-    subscribeToTimelineOrder,
-    readTimelineOrder,
-    () => OLDEST_FIRST
-  );
+  const order = useTimelineOrder();
   const failureBg = dashboard.callout.dangerSurface;
   const failureBorder = dashboard.callout.dangerBorder;
   const waitingBg = dashboard.callout.warningSurface;
   const waitingBorder = dashboard.callout.warningBorder;
-  const { agents } = useCertOpsAgents();
+  const { agents, refresh: refreshAgents } = useCertOpsAgents();
   const agentsById = useMemo(() => indexAgentsByAnyId(agents), [agents]);
   const {
     job,
@@ -378,6 +510,14 @@ export default function EvidenceTimeline({
     error,
     refresh,
   } = useCertOpsJobTimeline(jobId, refreshToken);
+  useAgentProgress(
+    loading || error ? null : job,
+    workspaceId,
+    jobId,
+    refresh,
+    refreshAgents,
+    onJobChanged
+  );
 
   if (
     loading ||
@@ -430,6 +570,13 @@ export default function EvidenceTimeline({
   ].filter(Boolean);
 
   const showStandaloneHeader = !embedded;
+  const waitingForPickup =
+    job.executorKind === 'agent' &&
+    job.attemptCount === 0 &&
+    !job.startedAt &&
+    !job.claimedByAgentId &&
+    !job.needsOperatorReconciliation &&
+    ['pending_approval', 'approved', 'pending'].includes(job.status);
   const timelineBody =
     items.length === 0 ? (
       <Text fontSize='sm' color={muted}>
@@ -567,30 +714,24 @@ export default function EvidenceTimeline({
       ) : null}
 
       <Divider borderColor={border} opacity={0.85} />
-      {items.length > 0 ? (
-        <HStack as='label' alignSelf='flex-end' spacing={2}>
-          <Text as='span' fontSize='xs' color={muted}>
-            Timeline order
-          </Text>
-          <Select
-            size='sm'
-            w='auto'
-            value={order}
-            onChange={event => setTimelineOrder(event.target.value)}
-          >
-            <option value={OLDEST_FIRST}>Oldest first (default)</option>
-            <option value={NEWEST_FIRST}>Newest first</option>
-          </Select>
-        </HStack>
+      {waitingForPickup ? (
+        <AgentPickup
+          job={job}
+          agent={agentsById.get(job.assignedAgentId)}
+          onRefresh={() => {
+            refresh();
+            refreshAgents?.();
+          }}
+        />
       ) : null}
-      {timelineBody}
+      {items.length || !waitingForPickup ? timelineBody : null}
 
       {truncationNotes.length > 0 ? (
         <Text fontSize='xs' color={muted}>
           {truncationNotes.join(' · ')}
         </Text>
       ) : null}
-      {workspaceId && jobId ? (
+      {workspaceId && jobId && !waitingForPickup ? (
         <>
           <Divider borderColor={border} opacity={0.85} />
           <AgentShellConsole

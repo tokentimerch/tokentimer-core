@@ -2,7 +2,11 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { parseArgs, assertBinaryEntries, assertPackageFlavor, assertInstallerFlavor, assertPeArchitecture, parseBuildInfo, expectsRevocationHelpers, EXPECTED_BINARIES, REVOCATION_BINARIES, MODULE_PATHS } = require("./verify-agent-native-package");
+const { createHash } = require("node:crypto");
+const { parseArgs, runtimeArchitecture, qualificationCapabilitiesSha256, assertBinaryEntries, assertPackageFlavor,
+  assertInstallerFlavor, assertPeArchitecture, parseBuildInfo, expectsRevocationHelpers, EXPECTED_BINARIES,
+  REVOCATION_BINARIES, MODULE_PATHS } = require("./verify-agent-native-package");
+const { renderGeneratedModule } = require("../packages/agent/scripts/build-qualified-capabilities");
 const HOST_MODULE = MODULE_PATHS["tokentimer-agent-host"];
 
 const buildInfo = (version = "1.26.10", arch = "amd64", goos = "windows") =>
@@ -16,6 +20,50 @@ test("native gate requires exact patch and source provenance", () => {
     assert.throws(() => parseArgs(invalid), /exact stable Go patch/);
   }
   assert.throws(() => parseArgs(args.filter((_, index) => index !== 4 && index !== 5)), /source-sha/);
+  assert.equal(parseArgs([...args, "--qualification-profile", "acme-store"])["qualification-profile"], "acme-store");
+  assert.throws(() => parseArgs([...args, "--qualification-profile", "adcs-iis"]), /explicit Store qualification/);
+});
+
+test("only an exact reviewed qualification profile admits its amd64 archive name and source version", () => {
+  const version = "0.21.0-rc.2";
+  const normal = `tokentimer-agent-${version}-windows-amd64.tgz`;
+  assert.equal(runtimeArchitecture(normal, version), "amd64");
+  assert.equal(runtimeArchitecture(normal.replace("amd64", "arm64"), version), "arm64");
+  for (const profile of ["adcs-proof-only", "acme-store"]) {
+    const archive = normal.replace(".tgz", `-qualification-${profile}.tgz`);
+    assert.equal(runtimeArchitecture(archive, version, profile), "amd64");
+    assert.throws(() => runtimeArchitecture(archive, version), /explicit reviewed profile/);
+    assert.throws(() => runtimeArchitecture(archive, "0.21.0", profile), /source version/);
+    assert.throws(() => runtimeArchitecture(archive.replace("amd64", "arm64"), version, profile), /amd64/);
+    assert.throws(() => runtimeArchitecture(normal, version, profile), /reviewed profile/);
+    assert.throws(() => runtimeArchitecture(archive, version, "adcs-iis"), /explicit Store qualification/);
+    assert.throws(() => runtimeArchitecture(archive, version, profile === "acme-store" ? "adcs-proof-only" : "acme-store"),
+      /reviewed profile/);
+  }
+});
+
+test("the profile proof binds both the exact capability manifest and the generated JavaScript", () => {
+  const baseline = ["iis-binding-v1"];
+  const cases = {
+    "adcs-proof-only": ["windows-store-only-adcs-v1", "adcs-store-proof-only-v1"],
+    "acme-store": ["windows-store-only-acme-v1"],
+  };
+  const sha = input => createHash("sha256").update(input).digest("hex");
+  for (const [profile, added] of Object.entries(cases)) {
+    const qualified = [...baseline, ...added];
+    const manifest = Buffer.from(JSON.stringify({ qualified }));
+    const generated = Buffer.from(renderGeneratedModule(qualified));
+    assert.equal(qualificationCapabilitiesSha256(profile, baseline, manifest, generated),
+      sha(`${sha(manifest)}\n${sha(generated)}\n`));
+    assert.equal(qualificationCapabilitiesSha256(profile, qualified, manifest, generated),
+      sha(`${sha(manifest)}\n${sha(generated)}\n`));
+    assert.throws(() => qualificationCapabilitiesSha256(profile, baseline, manifest, Buffer.from("module.exports = {};")),
+      /Generated capabilities differ/);
+    assert.throws(() => qualificationCapabilitiesSha256(profile, baseline, Buffer.from('{"qualified":[]}'), generated),
+      /Capability manifest differs/);
+    assert.throws(() => qualificationCapabilitiesSha256(profile === "acme-store" ? "adcs-proof-only" : "acme-store",
+      baseline, manifest, generated), /Capability manifest differs/);
+  }
 });
 
 test("archive gate refuses missing, duplicated or unexpected executable entries", () => {

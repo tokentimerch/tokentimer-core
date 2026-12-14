@@ -105,15 +105,16 @@ function verifyImmediateRecovery({ dnsName, caAtFault, caAfter, fault, recovered
 // this coordinator supplies a unique request identity and independent CA
 // observations around the recovery. No result is a release qualification
 // until a real no-IIS driver is wired and run on the candidate artifact.
-async function qualifyImmediateStoreRecovery({ inspectAndInterrupt, restartAndRecover, readInventory, caObserver = observeCaRequest }) {
+async function qualifyImmediateStoreRecovery({ dnsName = createRunDnsName(), inspectAndInterrupt, restartAndRecover,
+  readInventory, caObserver = observeCaRequest }) {
   for (const fn of [inspectAndInterrupt, restartAndRecover, readInventory, caObserver]) {
     assert.equal(typeof fn, "function");
   }
-  const dnsName = createRunDnsName();
+  assert.match(dnsName, DNS, "Each run needs its own scoped qualification DNS name");
   const fault = await inspectAndInterrupt({ dnsName });
-  const caAtFault = await caObserver({ dnsName, fingerprintSha256: fault.fingerprintSha256 });
+  const caAtFault = await caObserver({ dnsName, fingerprintSha256: fault.fingerprintSha256, fault });
   const recovered = await restartAndRecover({ dnsName, fault });
-  const caAfter = await caObserver({ dnsName, fingerprintSha256: fault.fingerprintSha256 });
+  const caAfter = await caObserver({ dnsName, fingerprintSha256: fault.fingerprintSha256, fault });
   const inventory = await readInventory({ dnsName, fault, recovered });
   verifyImmediateRecovery({ dnsName, caAtFault, caAfter, fault, recovered, inventory });
   return { dnsName, caAtFault, caAfter, fault, recovered, inventory };

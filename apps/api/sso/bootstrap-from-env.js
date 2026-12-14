@@ -9,10 +9,7 @@
  */
 
 const fs = require("fs");
-const {
-  envPrefixFromSlug,
-  detectSlugEnvCollisions,
-} = require("./provider-config-schema.js");
+const { detectSlugEnvCollisions } = require("./provider-config-schema.js");
 const {
   getProvider,
   createProvider,
@@ -23,11 +20,43 @@ const {
 } = require("./provider-registry.js");
 const { bumpSsoConfigVersion } = require("./sso-config-version.js");
 
+class SsoBootstrapConfigurationError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
 function readManifestFile() {
   const path = String(process.env.SSO_PROVIDERS_BOOTSTRAP_FILE || "").trim();
   if (!path) return null;
-  const raw = fs.readFileSync(path, "utf8");
-  return JSON.parse(raw);
+
+  let raw;
+  try {
+    raw = fs.readFileSync(path, "utf8");
+  } catch {
+    throw new SsoBootstrapConfigurationError(
+      "bootstrap_manifest_unreadable",
+      "Cannot read SSO_PROVIDERS_BOOTSTRAP_FILE. Check that the manifest is mounted and readable by the API.",
+    );
+  }
+
+  let manifest;
+  try {
+    manifest = JSON.parse(raw);
+  } catch {
+    throw new SsoBootstrapConfigurationError(
+      "bootstrap_manifest_invalid",
+      "SSO_PROVIDERS_BOOTSTRAP_FILE must contain valid JSON.",
+    );
+  }
+  if (!Array.isArray(manifest?.providers)) {
+    throw new SsoBootstrapConfigurationError(
+      "bootstrap_manifest_invalid",
+      "SSO_PROVIDERS_BOOTSTRAP_FILE requires a providers array.",
+    );
+  }
+  return manifest;
 }
 
 /**
@@ -58,25 +87,25 @@ function buildLockedFields(entry, resolvedSecrets) {
  * cert_env is handled separately in applyPublicCertFromEnv and must not appear here.
  *
  * @param {object} secretsMap
- * @returns {{ resolved: Record<string,string>, errors: string[] }}
+ * @returns {{ resolved: Record<string,string>, missing: boolean }}
  */
 function resolveSecretEnvs(secretsMap) {
   const resolved = {};
-  const errors = [];
+  let missing = false;
   if (!secretsMap || typeof secretsMap !== "object") {
-    return { resolved, errors };
+    return { resolved, missing };
   }
   for (const [secretName, envVar] of Object.entries(secretsMap)) {
     const envKey = String(envVar || "").trim();
     if (!envKey) continue;
     const value = process.env[envKey];
     if (value == null || String(value).trim() === "") {
-      errors.push(`missing_env:${envKey}`);
+      missing = true;
       continue;
     }
     resolved[secretName] = String(value);
   }
-  return { resolved, errors };
+  return { resolved, missing };
 }
 
 /**
@@ -88,25 +117,30 @@ function resolveSecretEnvs(secretsMap) {
 function applyPublicCertFromEnv(entry) {
   const config = { ...(entry.config || {}) };
   const secrets = { ...(entry.secrets || {}) };
-  if (secrets.cert_env) {
-    const pem = process.env[String(secrets.cert_env).trim()];
-    if (pem && String(pem).trim()) {
-      config.cert = String(pem).trim();
+  let missing = false;
+  if (Object.hasOwn(secrets, "cert_env")) {
+    const envKey = String(secrets.cert_env ?? "").trim();
+    const pem = envKey && process.env[envKey]?.trim();
+    if (pem) {
+      config.cert = pem;
+    } else {
+      missing = true;
     }
     delete secrets.cert_env;
   }
-  return { config, secrets };
+  return { config, secrets, missing };
 }
 
 async function upsertManifestProvider(pool, entry, meta = {}, txOpts = {}) {
   const slug = entry.slug;
   const existing = await getProvider(txOpts.dbClient || pool, slug);
-  const { config, secrets: secretsMap } = applyPublicCertFromEnv(entry);
-  const { resolved: secrets, errors: secretErrors } = resolveSecretEnvs(secretsMap);
-  if (secretErrors.length > 0) {
-    const err = new Error(secretErrors.join(","));
-    err.code = "bootstrap_secret_missing";
-    throw err;
+  const { config, secrets: secretsMap, missing: missingCertificate } = applyPublicCertFromEnv(entry);
+  const { resolved: secrets, missing: missingSecret } = resolveSecretEnvs(secretsMap);
+  if (missingCertificate || missingSecret) {
+    throw new SsoBootstrapConfigurationError(
+      "bootstrap_secret_missing",
+      "SSO bootstrap is missing required provider environment variables.",
+    );
   }
   const locked_fields = buildLockedFields({ ...entry, config }, secrets);
   const payload = {
@@ -117,11 +151,15 @@ async function upsertManifestProvider(pool, entry, meta = {}, txOpts = {}) {
     selectForSignIn: txOpts.selectForSignIn === true,
     sortOrder: entry.sort_order ?? 100,
     config,
-    claim_mapping: entry.claim_mapping || {},
-    security: entry.security || {},
     locked_fields,
     secrets,
   };
+  if (Object.hasOwn(entry, "claim_mapping")) {
+    payload.claim_mapping = entry.claim_mapping || {};
+  }
+  if (Object.hasOwn(entry, "security")) {
+    payload.security = entry.security || {};
+  }
   const registryOpts = {
     dbClient: txOpts.dbClient,
     skipVersionBump: txOpts.skipVersionBump,
@@ -129,6 +167,9 @@ async function upsertManifestProvider(pool, entry, meta = {}, txOpts = {}) {
     // The bootstrap owns the fields it locks; locks only guard UI/API edits.
     // Without this the upsert rejects its own secrets with field_locked.
     bypassLocks: true,
+    // Dashboard saves warn and keep the provider. GitOps must not report
+    // success after the keyring dropped a manifest secret.
+    failOnSkippedSecrets: true,
   };
   if (existing) {
     return updateProvider(pool, slug, payload, meta, registryOpts);
@@ -178,22 +219,18 @@ async function reconcileSsoProvidersFromEnv(pool, opts = {}) {
   if (!manifest) {
     return { skipped: true, reason: "no_bootstrap_file" };
   }
-  if (!Array.isArray(manifest.providers)) {
-    throw new Error("The SSO bootstrap manifest requires a providers array.");
-  }
   const { providers } = manifest;
   const enabledEntries = providers.filter((entry) => entry.enabled === true);
   if (enabledEntries.length > 1) {
     const err = new Error("Core allows one active SSO provider. Set enabled: true for at most one OIDC or SAML provider in the bootstrap manifest.");
     err.code = "active_provider_exists";
-    logger.error?.(err.message);
     throw err;
   }
   const [configuredProvider] = enabledEntries;
   const slugs = providers.map((p) => p.slug);
   const collision = detectSlugEnvCollisions(slugs);
   if (!collision.ok) {
-    const err = new Error(`slug_env_collision:${collision.slugs.join(",")}`);
+    const err = new Error("SSO bootstrap provider slugs map to the same environment prefix.");
     err.code = "slug_env_collision";
     throw err;
   }
@@ -237,8 +274,6 @@ async function reconcileSsoProvidersFromEnv(pool, opts = {}) {
         (a, b) => Number(a.enabled === true) - Number(b.enabled === true),
       );
       for (const entry of ordered) {
-        const prefix = envPrefixFromSlug(entry.slug);
-        logger.info?.("SSO bootstrap upsert", { slug: entry.slug, prefix });
         await upsertManifestProvider(pool, entry, {}, txOpts);
       }
 

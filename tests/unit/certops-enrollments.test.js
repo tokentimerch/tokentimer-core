@@ -1616,6 +1616,7 @@ describe("enrollment rows", () => {
               issuer_name: "Issuing CA",
               revalidation_required: true,
               current_version: 2,
+              current_job_id: JOB_ID,
             }],
           };
         }
@@ -1634,6 +1635,23 @@ describe("enrollment rows", () => {
     assert.equal(enrollments.items[0].operatorRequestId, 77);
     assert.equal(enrollments.items[0].snapshotStale, true);
     assert.equal(enrollments.items[0].template, "TokenTimerWebServer");
+    assert.equal(enrollments.items[0].currentJobId, JOB_ID);
+  });
+
+  it("lists currentJobId as null when no job is bound", async () => {
+    const db = {
+      async query(sql) {
+        if (sql.includes("FROM certificate_enrollments e")) {
+          assert.match(sql, /e.current_job_id/);
+          return { rows: [{ id: ENROLLMENT, state: "requested", attempt: 0, snapshot_bytes: freezeSnapshot(snapshotInput()).bytes,
+            issuer_id: ISSUER, issuer_version: 1, current_version: 1, issuer_name: "Issuing CA", current_job_id: null }] };
+        }
+        if (sql.includes("count(*)")) return { rows: [{ n: 1 }] };
+        throw new Error(sql);
+      },
+    };
+    const page = await listEnrollments({ client: db, workspaceId: WORKSPACE });
+    assert.equal(page.items[0].currentJobId, null);
   });
 
   it("normalizes a negative list limit to 1", async () => {

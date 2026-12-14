@@ -453,7 +453,6 @@ async function scanGCP({
           await Promise.all(
             batch.map(async (secret) => {
               if (items.length >= maxItems) return;
-              const secretExpiration = secret.expireTime || secret.expiration?.expireTime;
               const secretName = secret.name.split("/").pop();
 
               // Get enabled versions to check expiration
@@ -517,7 +516,7 @@ async function scanGCP({
                   category: "key_secret",
                   type: "secret",
                   expiration: expiresAt ? formatDateYmd(expiresAt) : null,
-                  metric_expiration: secretExpiration,
+                  metric_expiration: expiresAt ? expiresAt.toISOString() : null,
                   location: `gcp:${projectId}/secrets/${secretName}`,
                   created_at: secret.createTime || null,
                   updated_at: secret.updateTime || null,
@@ -542,7 +541,7 @@ async function scanGCP({
                   category: "key_secret",
                   type: "secret",
                   expiration: null,
-                  metric_expiration: secretExpiration,
+                  metric_expiration: null,
                   location: `gcp:${projectId}/secrets/${secretName}`,
                   created_at: secret.createTime || null,
                   updated_at: secret.updateTime || null,

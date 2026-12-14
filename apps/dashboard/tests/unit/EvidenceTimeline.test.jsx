@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -10,6 +11,7 @@ import { MemoryRouter } from 'react-router';
 import { ChakraProvider } from '@chakra-ui/react';
 
 import EvidenceTimeline from '../../src/components/certops/EvidenceTimeline.jsx';
+import { setTimelineOrder } from '../../src/components/certops/timelineOrderPreference.js';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
 const {
@@ -18,6 +20,7 @@ const {
   getCertificateMock,
   listTrustAnchorsMock,
   cancelJobMock,
+  getJobProgressMock,
   showWarningMock,
 } = vi.hoisted(() => ({
   useCertOpsJobTimelineMock: vi.fn(),
@@ -32,6 +35,7 @@ const {
   getCertificateMock: vi.fn(),
   listTrustAnchorsMock: vi.fn(),
   cancelJobMock: vi.fn(),
+  getJobProgressMock: vi.fn(),
   showWarningMock: vi.fn(),
 }));
 
@@ -44,7 +48,7 @@ vi.mock('../../src/components/certops/useCertOpsAgents.js', () => ({
 }));
 
 vi.mock('../../src/components/certops/AgentShellConsole.jsx', () => ({
-  default: () => null,
+  default: () => <span>Console mounted</span>,
 }));
 
 vi.mock(
@@ -52,6 +56,7 @@ vi.mock(
   async importOriginal => ({
     ...(await importOriginal()),
     cancelJob: cancelJobMock,
+    getJob: getJobProgressMock,
   })
 );
 
@@ -125,6 +130,7 @@ describe('EvidenceTimeline', () => {
     getCertificateMock.mockReset();
     listTrustAnchorsMock.mockReset();
     cancelJobMock.mockReset();
+    getJobProgressMock.mockReset();
     showWarningMock.mockReset();
     getCertificateMock.mockResolvedValue({
       certificate: { commonName: 'app.example.com' },
@@ -139,6 +145,151 @@ describe('EvidenceTimeline', () => {
       refresh: vi.fn(),
     });
   });
+
+  it('resumes the console after pickup without an operator refresh', async () => {
+    vi.useFakeTimers();
+    try {
+      const queued = baseJob({
+        status: 'approved',
+        executorKind: 'agent',
+        assignedAgentId: 'edge',
+        attemptCount: 0,
+      });
+      const running = { ...queued, status: 'running', attemptCount: 1 };
+      const refresh = vi.fn();
+      const changed = vi.fn();
+      const timeline = { job: queued, logEntries: [], evidence: [], refresh };
+      useCertOpsJobTimelineMock.mockReturnValue(timeline);
+      useCertOpsAgentsMock.mockReturnValue({
+        agents: [{ id: 'edge', livenessState: 'live', lastSeenAt: null }],
+        refresh: vi.fn(),
+      });
+      getJobProgressMock.mockResolvedValue({ job: running });
+      const view = renderWithProviders(
+        <EvidenceTimeline jobId='job-1' onJobChanged={changed} />
+      );
+      expect(screen.getByText('Contact unknown')).toBeInTheDocument();
+      expect(screen.queryByText('Console mounted')).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(changed).toHaveBeenCalledOnce();
+      view.unmount();
+      useCertOpsJobTimelineMock.mockReturnValue({ ...timeline, job: running });
+      const active = renderWithProviders(<EvidenceTimeline jobId='job-1' />);
+      expect(screen.getByText('Console mounted')).toBeInTheDocument();
+      active.unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000);
+      });
+      expect(getJobProgressMock).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not overlap reads or refresh a job after leaving its workspace', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolve;
+      getJobProgressMock.mockReturnValue(
+        new Promise(done => {
+          resolve = done;
+        })
+      );
+      const refresh = vi.fn();
+      useCertOpsJobTimelineMock.mockReturnValue({
+        job: baseJob({
+          status: 'pending',
+          executorKind: 'agent',
+          attemptCount: 0,
+        }),
+        logEntries: [],
+        evidence: [],
+        refresh,
+      });
+      const view = renderWithProviders(<EvidenceTimeline jobId='job-1' />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+      expect(getJobProgressMock).toHaveBeenCalledOnce();
+      view.unmount();
+      await act(async () => {
+        resolve({ job: baseJob() });
+      });
+      expect(refresh).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes approval and agent contact without opening a stream before pickup', () => {
+    const refresh = vi.fn();
+    const refreshAgents = vi.fn();
+    useCertOpsAgentsMock.mockReturnValue({
+      agents: [
+        {
+          id: 'row',
+          agentId: 'edge',
+          livenessState: 'stale',
+          lastSeenAt: '2026-09-18T08:12:00Z',
+        },
+      ],
+      refresh: refreshAgents,
+    });
+    useCertOpsJobTimelineMock.mockReturnValue({
+      job: baseJob({
+        status: 'pending_approval',
+        executorKind: 'agent',
+        assignedAgentId: 'edge',
+        attemptCount: 0,
+      }),
+      logEntries: [],
+      evidence: [],
+      refresh,
+    });
+    renderWithProviders(<EvidenceTimeline jobId='job-1' />);
+    expect(screen.getByText('Waiting for approval')).toBeInTheDocument();
+    expect(screen.getByText('Contact overdue')).toBeInTheDocument();
+    expect(screen.queryByText('Console mounted')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(refreshAgents).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [{}, 'Waiting for pickup'],
+    [{ scheduledFor: '2099-01-01T00:00:00Z' }, 'Scheduled for pickup'],
+    [{ attemptCount: 1 }, 'Console mounted'],
+    [{ status: 'claimed' }, 'Console mounted'],
+    [{ needsOperatorReconciliation: true }, 'Console mounted'],
+    [{ executorKind: 'controller' }, 'Console mounted'],
+  ])(
+    'preserves output outside the initial agent queue (%j)',
+    (override, expected) => {
+      useCertOpsJobTimelineMock.mockReturnValue({
+        job: baseJob({
+          status: 'approved',
+          executorKind: 'agent',
+          attemptCount: 0,
+          ...override,
+        }),
+        logEntries: [
+          {
+            id: 'entry',
+            eventType: 'approval.granted',
+            message: 'Decision received',
+            createdAt: '2026-09-18T08:12:00Z',
+          },
+        ],
+        evidence: [],
+      });
+      renderWithProviders(<EvidenceTimeline jobId='job-1' />);
+      expect(screen.getByText(expected)).toBeInTheDocument();
+      expect(screen.getByText('Decision received')).toBeInTheDocument();
+    }
+  );
 
   it('shows a loading spinner while the timeline is loading', () => {
     useCertOpsJobTimelineMock.mockReturnValue({
@@ -291,8 +442,9 @@ describe('EvidenceTimeline', () => {
         )
         .map(node => node.textContent);
     const { unmount } = renderWithProviders(<EvidenceTimeline jobId='job-1' />);
-    const selector = screen.getByRole('combobox', { name: 'Timeline order' });
-    expect(selector).toHaveValue('oldest-first');
+    expect(
+      screen.queryByRole('combobox', { name: 'Timeline order' })
+    ).not.toBeInTheDocument();
     expect(visibleOrder()).toEqual([
       'Undated event',
       'First start',
@@ -302,7 +454,7 @@ describe('EvidenceTimeline', () => {
     const initialAttempt = screen.getByText('Attempt 2').closest('div');
     expect(initialAttempt.parentElement).toHaveTextContent('Second start');
 
-    fireEvent.change(selector, { target: { value: 'newest-first' } });
+    act(() => setTimelineOrder('newest-first'));
     expect(visibleOrder()).toEqual([
       'Deployment evidence',
       'Second start',
@@ -330,12 +482,8 @@ describe('EvidenceTimeline', () => {
       error: '',
     });
     renderWithProviders(<EvidenceTimeline jobId='job-2' refreshToken={1} />);
-    const secondSelector = screen.getByRole('combobox', {
-      name: 'Timeline order',
-    });
-    expect(secondSelector).toHaveValue('newest-first');
     expect(visibleOrder()[0]).toBe('Newly received event');
-    fireEvent.change(secondSelector, { target: { value: 'oldest-first' } });
+    act(() => setTimelineOrder('oldest-first'));
     expect(visibleOrder().at(-1)).toBe('Newly received event');
     expect(window.localStorage.getItem('tt_certops_timeline_order')).toBeNull();
   });

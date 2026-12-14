@@ -1,4 +1,4 @@
-# CI preflight only: this does not qualify an archive or authorize publication.
+# Verify the files in the signing stage before packaging.
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'windows-signing-chain-cache.ps1')
 $profile = $env:TT_SIGNING_PROFILE_EKU
@@ -8,16 +8,21 @@ if ($profile -notmatch '^1\.3\.6\.1\.4\.1\.311\.97\.(?:[0-9]+\.){2,}[0-9]+$' -or
     throw 'Independently configured publisher profile and issuer pin are required'
 }
 $paths = @($env:TT_SIGNING_FILES -split "`n" | ForEach-Object { $_.TrimEnd("`r") } | Where-Object { $_ })
-if ($env:TT_SIGNING_ARCHITECTURE -cnotin @('amd64', 'arm64') -or $env:TT_SIGNING_NODE_EXPECTED -cnotmatch '^[a-f0-9]{64}$' -or
-    $env:TT_SIGNING_NODE_SHA256 -cne $env:TT_SIGNING_NODE_EXPECTED) { throw 'Upstream runtime pin unavailable' }
+if ($env:TT_SIGNING_ARCHITECTURE -cnotin @('generic', 'amd64', 'arm64')) { throw 'Invalid signing stage architecture' }
 $selector = Join-Path $PSScriptRoot 'windows-signing-targets.cjs'
 $expected = @(node -e 'for (const file of require(process.argv[1]).collect(process.argv[2], process.argv[3])) console.log(file);' $selector $env:TT_SIGNING_PACKAGE_ROOT $env:TT_SIGNING_ARCHITECTURE)
 if ($LASTEXITCODE -ne 0 -or $expected.Count -eq 0 -or $paths.Count -ne $expected.Count) { throw 'Unexpected signing target count' }
 for ($i = 0; $i -lt $paths.Count; $i++) {
     if ($paths[$i] -cne $expected[$i]) { throw 'Signing targets differ from the verified package stage' }
 }
-$runtime = Join-Path $env:TT_SIGNING_PACKAGE_ROOT "runtime/$($env:TT_SIGNING_ARCHITECTURE)/node.exe"
-if ((Get-FileHash -LiteralPath $runtime -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TT_SIGNING_NODE_EXPECTED) { throw 'Third-party runtime changed during signing' }
+if ($env:TT_SIGNING_ARCHITECTURE -cne 'generic') {
+    $runtime = Join-Path $env:TT_SIGNING_PACKAGE_ROOT "runtime/$($env:TT_SIGNING_ARCHITECTURE)/node.exe"
+    if ($env:TT_SIGNING_NODE_EXPECTED -cnotmatch '^[a-f0-9]{64}$' -or
+        $env:TT_SIGNING_NODE_SHA256 -cne $env:TT_SIGNING_NODE_EXPECTED -or
+        (Get-FileHash -LiteralPath $runtime -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TT_SIGNING_NODE_EXPECTED) {
+        throw 'Third-party runtime does not match the independent pin'
+    }
+}
 foreach ($file in $paths) {
     $signature = Get-AuthenticodeSignature -LiteralPath $file -ErrorAction Stop
     if ($signature.Status -ne 'Valid' -or -not $signature.SignerCertificate -or -not $signature.TimeStamperCertificate) {
@@ -36,6 +41,14 @@ foreach ($file in $paths) {
                 if ($hash -ceq $issuerPin) { $matched = $true }
             }
         } finally { $sha.Dispose() }
-        if (-not $matched) { throw 'Publisher issuer does not match the independent pin' }
+        if (-not $matched) {
+            $observed = @(
+                for ($i = 0; $i -lt $chain.ChainElements.Count; $i++) {
+                    $element = $chain.ChainElements[$i].Certificate
+                    '{0}:{1}:{2}' -f $i, $element.GetCertHashString('SHA256').ToLowerInvariant(), $element.Subject
+                }
+            ) -join ' | '
+            throw "Publisher issuer does not match the independent pin ($observed)"
+        }
     } finally { $chain.Dispose() }
 }

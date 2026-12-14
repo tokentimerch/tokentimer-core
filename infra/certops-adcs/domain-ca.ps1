@@ -3,11 +3,12 @@ Install/configure the enterprise CA on the freshly provisioned qualification dom
 only by provision-lab.ps1 with a temporary forest credential; creates actual CA service/material,
 not simulated certutil output.
 #>
-param([Parameter(Mandatory)][string]$DomainPassword,[ValidateSet('root','subordinate')][string]$HierarchyRole='root',[ValidateRange(60,900)][int]$StageTimeoutSeconds=600,[switch]$BootstrapWorker)
+param([Parameter(Mandatory)][string]$DomainPassword,[ValidateSet('root','subordinate')][string]$HierarchyRole='root',[ValidateRange(60,900)][int]$StageTimeoutSeconds=600,[ValidateSet('0','1')][string]$StoreAudit='0',[switch]$BootstrapWorker)
 $ErrorActionPreference = 'Stop'
+if($StoreAudit -eq '1' -and $HierarchyRole -ne 'root'){throw 'Store audit requires the dedicated laboratory root CA'}
 # Run the bounded bootstrap in an owned process. Stop-Job can itself block on
 # stalled remoting/servicing; the parent must retain an enforceable deadline.
-function Invoke-CaBootstrapProcess([string]$Script,[string]$Password,[string]$Role,[int]$Seconds,[int]$GraceSeconds=30){
+function Invoke-CaBootstrapProcess([string]$Script,[string]$Password,[string]$Role,[int]$Seconds,[int]$GraceSeconds=30,[string]$StoreAudit='0'){
  # A worker can leave a background job holding the output pipe open after exit.
  # Keep its entire process tree owned, including when this launcher is stopped.
  $ownedJob=$null
@@ -109,7 +110,7 @@ public sealed class CertOpsCaOwnedJob : IDisposable {
  }
  $start=[Diagnostics.ProcessStartInfo]::new()
  $start.FileName=Join-Path $PSHOME $(if($env:OS -eq 'Windows_NT'){'powershell.exe'}else{'pwsh'})
- $command='$ErrorActionPreference="Stop"; $phase="input"; try {$reader=[IO.StreamReader]::new([Console]::OpenStandardInput(),[Text.Encoding]::UTF8,$true); $raw=$reader.ReadToEnd(); $phase="json"; $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($raw))|ConvertFrom-Json; $raw=$null; $phase="worker"; & $p.Script -DomainPassword $p.Password -HierarchyRole $p.Role -StageTimeoutSeconds $p.Seconds -BootstrapWorker; exit 0} catch {$kind=$_.Exception.GetType().Name; if($kind -cnotmatch "^[A-Za-z][A-Za-z0-9]{0,79}$"){$kind="Exception"}; [Console]::Out.WriteLine("CERTOPS_CA_PROCESS_ERROR="+$phase+":"+$kind+":"+$_.Exception.HResult); exit 1}'
+ $command='$ErrorActionPreference="Stop"; $phase="input"; try {$reader=[IO.StreamReader]::new([Console]::OpenStandardInput(),[Text.Encoding]::UTF8,$true); $raw=$reader.ReadToEnd(); $phase="json"; $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($raw))|ConvertFrom-Json; $raw=$null; $phase="worker"; $audit=@{}; if($p.StoreAudit -eq "1"){$audit.StoreAudit="1"}; & $p.Script -DomainPassword $p.Password -HierarchyRole $p.Role -StageTimeoutSeconds $p.Seconds -BootstrapWorker @audit; exit 0} catch {$kind=$_.Exception.GetType().Name; if($kind -cnotmatch "^[A-Za-z][A-Za-z0-9]{0,79}$"){$kind="Exception"}; [Console]::Out.WriteLine("CERTOPS_CA_PROCESS_ERROR="+$phase+":"+$kind+":"+$_.Exception.HResult); exit 1}'
  $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
  $start.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand '+$encoded
  $start.UseShellExecute=$false;$start.CreateNoWindow=$true
@@ -124,7 +125,7 @@ public sealed class CertOpsCaOwnedJob : IDisposable {
   # The temporary forest password goes through a pipe, never command arguments.
   # ASCII framing survives OEM writers; the worker detects a UTF-8/UTF-16 BOM
   # on the binary pipe before decoding the UTF-8 JSON, including Unicode paths.
-  $json=@{Script=$Script;Password=$Password;Role=$Role;Seconds=$Seconds}|ConvertTo-Json -Compress
+  $json=@{Script=$Script;Password=$Password;Role=$Role;Seconds=$Seconds;StoreAudit=$StoreAudit}|ConvertTo-Json -Compress
   $process.StandardInput.WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)))
   $json=$null
   $process.StandardInput.Close()
@@ -154,7 +155,7 @@ public sealed class CertOpsCaOwnedJob : IDisposable {
  }
 }
 if(-not $BootstrapWorker){
- try{Invoke-CaBootstrapProcess -Script $PSCommandPath -Password $DomainPassword -Role $HierarchyRole -Seconds $StageTimeoutSeconds}
+ try{Invoke-CaBootstrapProcess -Script $PSCommandPath -Password $DomainPassword -Role $HierarchyRole -Seconds $StageTimeoutSeconds -StoreAudit $StoreAudit}
  catch{
   $stage='membership'
   try{$r=Get-Content 'C:\ttqualification\domain-ca-stage.json' -Raw|ConvertFrom-Json;if($r.stage -in @('membership','directory-ready','remoting-setup','directory-officer','role-install','ca-configure','service-check')){$stage=$r.stage}}catch{}
@@ -203,8 +204,8 @@ try{
  Invoke-CaBoundedLocalJob -ScriptBlock $prepare -Arguments @($stageFile) -TimeoutSeconds ([Math]::Min(120,$remaining))
 $credential = [PSCredential]::new('TTQUAL\ttqualification', (ConvertTo-SecureString $DomainPassword -AsPlainText -Force))
 $sessionOption=New-PSSessionOption -OpenTimeout 30000 -OperationTimeout 60000
-$job=Invoke-Command -ComputerName localhost -Credential $credential -SessionOption $sessionOption -AsJob -ArgumentList $DomainPassword,$HierarchyRole,$stageFile -ScriptBlock {
-  param([string]$DomainPassword,[string]$HierarchyRole,[string]$StageFile)
+$job=Invoke-Command -ComputerName localhost -Credential $credential -SessionOption $sessionOption -AsJob -ArgumentList $DomainPassword,$HierarchyRole,$stageFile,$StoreAudit -ScriptBlock {
+  param([string]$DomainPassword,[string]$HierarchyRole,[string]$StageFile,[string]$StoreAudit)
   $ErrorActionPreference = 'Stop'
   function Set-CaStage([string]$Stage){
     @{stage=$Stage;status='running';updatedAt=[DateTimeOffset]::UtcNow.ToString('o')}|ConvertTo-Json|Set-Content -LiteralPath $StageFile
@@ -232,6 +233,18 @@ if($HierarchyRole -eq 'subordinate'){
   return
 }
 Install-AdcsCertificationAuthority -CAType EnterpriseRootCA -CACommonName 'TTQualificationRoot' -CryptoProviderName 'RSA#Microsoft Software Key Storage Provider' -KeyLength 2048 -HashAlgorithmName SHA256 -ValidityPeriod Years -ValidityPeriodUnits 1 -Force | Out-Null
+if($StoreAudit -eq '1'){
+  & auditpol.exe /set '/subcategory:{0CCE9221-69AE-11D9-BED3-505054503030}' /success:enable /failure:enable | Out-Null
+  if($LASTEXITCODE -ne 0){throw 'Unable to configure Certification Services auditing'}
+  & certutil.exe -setreg 'CA\AuditFilter' 127 | Out-Null
+  if($LASTEXITCODE -ne 0){throw 'Unable to configure the dedicated CA audit filter'}
+  Restart-Service CertSvc -ErrorAction Stop
+  $config='HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration'
+  if((Get-ItemPropertyValue -LiteralPath $config -Name Active) -cne 'TTQualificationRoot' -or
+     (Get-ItemPropertyValue -LiteralPath "$config\TTQualificationRoot" -Name AuditFilter) -ne 127){
+    throw 'Dedicated CA audit filter readback failed'
+  }
+}
 Set-CaStage 'service-check'
 if ((Get-Service CertSvc).Status -ne 'Running') { throw 'Enterprise CA service is not running' }
 Write-Output 'CERTOPS_STAGE=enterprise-ca-service-running'

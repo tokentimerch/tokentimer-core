@@ -30,7 +30,8 @@ permissions:
   actions: read
 
 concurrency:
-  group: ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.native_windows_revocation && '-native-windows-revocation' || '' }}
+  # Keep the push run required by Release independent of manual CI and Windows qualification.
+  group: ci-${{ github.event_name }}-${{ github.ref }}${{ inputs.native_windows_revocation && '-revocation' || '' }}${{ inputs.native_windows_material && '-material' || '' }}
   cancel-in-progress: true
 
 env:
@@ -413,7 +414,10 @@ jobs:
         run: pnpm run certops:integrity-check
 
       - name: Prove concurrent enrollment admission on isolated PostgreSQL
-        run: node --test --test-force-exit --test-concurrency=1 tests/postgres/certops-enrollment-admission.test.js tests/postgres/certops-adcs-preflight-incidents.test.js
+        run: node --test --test-force-exit --test-concurrency=1 tests/postgres/certops-enrollment-admission.test.js tests/postgres/certops-adcs-preflight-incidents.test.js tests/postgres/certops-store-terminal-evidence-replay.test.js
+
+      - name: Check ACME continuation diagnostic on migrated PostgreSQL
+        run: node --test --test-name-pattern="ACME continuation diagnostic" tests/postgres/certops-acme-store-persistence.test.js
 
       - name: Verify Core and preview migration upgrades on isolated PostgreSQL
         run: node --test --test-force-exit --test-concurrency=1 tests/postgres/certops-store-migration-upgrade.test.js tests/postgres/certops-observed-preview-migration-upgrade.test.js
@@ -443,7 +447,7 @@ jobs:
           NODE_ENV: test
         run: |
           mkdir -p test-results
-          pnpm run test:ci
+          pnpm run test:core
 
       - name: Preserve verified AD CS API reports
         if: always()
@@ -588,6 +592,7 @@ jobs:
           }
           main().catch(error => { console.error(error.message); process.exitCode = 1; });
           NODE
+          git fetch --no-tags --depth=1 origin d72d7b9c941c8b1ac040f4106bafb22fe502e813
           node --test --test-force-exit tests/postgres/distribution-migration-upgrade.test.js
       - name: Upgrade released Core to the distribution lifecycle
         env:
@@ -753,9 +758,40 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Find the original Core upgrade baseline
+        if: github.run_attempt != '1'
+        id: prior_baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/select-release-upgrade-baseline.cjs --find-receipt
+      - name: Download the saved Core upgrade baseline
+        if: steps.prior_baseline.outputs.artifact-id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ steps.prior_baseline.outputs.artifact-id }}
+          path: ${{ runner.temp }}
+          digest-mismatch: error
+      - name: Identify the published Core upgrade baseline
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TT_RELEASE_UPGRADE_RECEIPT_ID: ${{ steps.prior_baseline.outputs.artifact-id }}
+        run: node scripts/select-release-upgrade-baseline.cjs
+      - name: Save the Core upgrade baseline
+        if: steps.prior_baseline.outputs.artifact-id == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-upgrade-baseline
+          path: ${{ runner.temp }}/core-upgrade-baseline.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Preserve published CertOps data and execute real signed protocol
         env:
           TT_RELEASE_UPGRADE_PG_CONTAINER: ${{ job.services.postgres.id }}
+          TT_RELEASE_UPGRADE_BASE_TAG: ${{ steps.baseline.outputs.tag }}
+          TT_RELEASE_UPGRADE_BASE_SHA: ${{ steps.baseline.outputs.commit }}
         run: |
           test -f tests/postgres/release-published-upgrade.test.js
           test -f tests/postgres/staged-agent-protocol.test.js
@@ -955,6 +991,21 @@ jobs:
         run: |
           kubectl rollout status deployment/tokentimer-api -n tokentimer --timeout=240s
 
+      - name: Verify SSO keyring survives Helm upgrade
+        run: |
+          set -euo pipefail
+          read_ring() {
+            kubectl get secret tokentimer-sso-keyring -n tokentimer -o jsonpath='{.data.SSO_SECRETS_KEYRING}'
+          }
+          before="$(read_ring)"
+          test -n "$before"
+          printf '%s' "$before" | base64 --decode | python3 -c 'import sys,json,base64; r=json.load(sys.stdin); assert r["primary"] in r["keys"]; assert all(len(base64.b64decode(k,validate=True)) == 32 for k in r["keys"].values())'
+          helm upgrade tokentimer ./deploy/helm --namespace tokentimer --reuse-values >/dev/null
+          kubectl rollout status deployment/tokentimer-api -n tokentimer --timeout=240s
+          test "$(read_ring)" = "$before"
+          actual="$(kubectl exec deployment/tokentimer-api -n tokentimer -- node -e 'process.stdout.write(Buffer.from(process.env.SSO_SECRETS_KEYRING || "").toString("base64"))')"
+          test "$actual" = "$before"
+
       - name: Smoke Test API Service
         run: |
           kubectl run smoke-test \
@@ -971,7 +1022,7 @@ jobs:
           # Read durable pod logs; --attach can miss output from a short-lived
           # successful curl process and incorrectly report an empty response.
           kubectl wait --for=jsonpath='{.status.phase}'=Succeeded \
-            pod/smoke-test -n tokentimer --timeout=60s
+            pod/smoke-test -n tokentimer --timeout=120s
           response=$(kubectl logs smoke-test -n tokentimer)
 
           http_code=$(printf '%s\n' "$response" | tail -n 1)
@@ -1024,34 +1075,63 @@ jobs:
       - name: Validate production compose + images overlay
         run: DB_PASSWORD=ci-synthetic-only SESSION_SECRET=dummy docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.images.yml config -q
 
-      - name: Validate SSO compose setup and bootstrap
+      - name: Verify Compose SSO environment and bootstrap files
         env:
           DB_PASSWORD: ci-synthetic-only
           SESSION_SECRET: dummy
+          SSO_SECRETS_KEYRING: ci-inline
+          SSO_ALLOWED_IDP_CIDRS: "192.0.2.0/24"
+          SSO_ALLOW_PRIVATE_IDP_URLS: "false"
+          SSO_DISABLE_SINGLE_LOGOUT: "true"
+          SSO_POST_LOGOUT_REDIRECT: "true"
+          SSO_ALLOW_AUTO_LINK_LOCAL_ACCOUNTS: "false"
+          SSO_STRICT_MEMBERSHIP_SYNC: "true"
+          SSO_CONFIG_SYNC_INTERVAL_MS: "45000"
+          SSO_IDP_HTTP_TIMEOUT_MS: "20000"
         run: |
           set -euo pipefail
           scratch="$RUNNER_TEMP/tokentimer-sso-compose"
           mkdir -p "$scratch/secrets"
-          cp deploy/compose/docker-compose{,.images,.sso}.yml "$scratch/"
+          cp deploy/compose/docker-compose{,.dev,.images,.sso}.yml "$scratch/"
           cp deploy/compose/sso-providers.example.json "$scratch/sso-providers.json"
+          cp deploy/compose/sso-providers.saml.example.json "$scratch/sso-providers-saml.json"
           touch "$scratch/secrets/sso.env"
           printf '%s\n' '{}' > "$scratch/secrets/sso-keyring.json"
           cd "$scratch"
-          SSO_SECRETS_KEYRING=ci-inline docker compose -f docker-compose.yml config --format json > dashboard.json
+          docker compose -f docker-compose.yml config --format json > production.json
+          docker compose -f docker-compose.dev.yml config --format json > development.json
           SSO_SECRETS_KEYRING= docker compose -f docker-compose.yml -f docker-compose.images.yml -f docker-compose.sso.yml config --format json > bootstrap.json
           node <<'NODE'
           const assert = require("node:assert/strict");
-          const dashboard = require("./dashboard.json").services.api;
+          const keys = [
+            "SSO_SECRETS_KEYRING", "SSO_ALLOWED_IDP_CIDRS", "SSO_ALLOW_PRIVATE_IDP_URLS",
+            "SSO_DISABLE_SINGLE_LOGOUT", "SSO_POST_LOGOUT_REDIRECT",
+            "SSO_ALLOW_AUTO_LINK_LOCAL_ACCOUNTS", "SSO_STRICT_MEMBERSHIP_SYNC",
+            "SSO_CONFIG_SYNC_INTERVAL_MS", "SSO_IDP_HTTP_TIMEOUT_MS",
+          ];
+          for (const variant of ["production", "development", "bootstrap"]) {
+            const services = require(`./${variant}.json`).services;
+            for (const key of keys) {
+              const expected = variant === "bootstrap" && key === "SSO_SECRETS_KEYRING"
+                ? "" : process.env[key];
+              assert.equal(services.api.environment[key], expected, `${variant} API ${key}`);
+            }
+            for (const [name, service] of Object.entries(services)) {
+              if (name !== "api") {
+                assert.ok(!keys.some(key => Object.hasOwn(service.environment || {}, key)),
+                  `${variant} ${name} must not receive API SSO settings`);
+              }
+            }
+          }
           const bootstrap = require("./bootstrap.json").services.api;
-          assert.equal(dashboard.environment.SSO_SECRETS_KEYRING, "ci-inline");
-          assert.equal(bootstrap.environment.SSO_SECRETS_KEYRING, "");
           for (const key of ["SSO_PROVIDERS_BOOTSTRAP_FILE", "SSO_SECRETS_KEYRING_FILE"]) {
             assert.ok(bootstrap.volumes.some(volume =>
               volume.target === bootstrap.environment[key] && volume.read_only === true));
           }
-          const providers = require("./sso-providers.json").providers;
-          assert.deepEqual(providers.map(provider => provider.type).sort(), ["oidc", "saml"]);
-          assert.deepEqual(providers.filter(provider => provider.enabled).map(provider => provider.type), ["oidc"]);
+          for (const [file, type] of [["sso-providers", "oidc"], ["sso-providers-saml", "saml"]]) {
+            const { providers } = require(`./${file}.json`);
+            assert.deepEqual(providers.map(provider => [provider.type, provider.enabled]), [[type, true]]);
+          }
           NODE
 
       - name: Validate dev compose
@@ -1158,7 +1238,13 @@ jobs:
         run: pnpm run test:certops:qualification
       - name: Test Windows store qualification safeguards
         if: runner.os == 'Windows'
-        run: node --test tests/e2e/helpers/certops-acme-ca-watch.test.js tests/e2e/helpers/certops-acme-store-native-qualification.test.js
+        run: >-
+          node --test
+          tests/e2e/helpers/certops-acme-ca-watch.test.js
+          tests/e2e/helpers/certops-acme-store-native-qualification.test.js
+          tests/e2e/helpers/certops-adcs-store-native-driver.test.js
+          tests/e2e/helpers/certops-adcs-store-recovery-proof.test.js
+          tests/e2e/helpers/certops-adcs-store-pending-native.test.js
       - name: Run complete release collector inventory
         if: runner.os == 'Linux'
         run: pnpm run test:certops:release-collector

@@ -35,6 +35,14 @@ const REQUIRED_CAPABILITIES = [
   'evidence-claim-binding-v1',
 ];
 
+const DEFINITIVE_ISSUANCE_REJECTIONS = new Map([
+  [400, 'CERTOPS_JOB_INVALID'],
+  [402, 'PLAN_FEATURE_REQUIRED'],
+  [403, 'INSUFFICIENT_ROLE'],
+  [409, 'CERTOPS_WORKSPACE_PAUSED'],
+  [503, 'CERTOPS_WORKSPACE_STATE_UNAVAILABLE'],
+]);
+
 export default function AdcsStoreIssueDialog(props) {
   const state = useAdcsStoreIssueAttempts(props.workspaceId);
   return (
@@ -52,14 +60,18 @@ function WorkspaceStoreIssueDialog({
   workspaceId,
   issuers,
   onCreated,
+  requiredAgentId,
+  pendingRequest,
+  onPrepared,
+  onRejected,
   attempts,
-  attempt,
+  attempt: activeAttempt,
 }) {
   const modal = useDashboardModalProps();
   const inRouter = useInRouterContext();
   const [agents, setAgents] = useState([]);
   const [issuerId, setIssuerId] = useState('');
-  const [agentId, setAgentId] = useState('');
+  const [agentId, setAgentId] = useState(requiredAgentId || '');
   const [name, setName] = useState('');
   const [extraNames, setExtraNames] = useState('');
   const [ticket, setTicket] = useState('');
@@ -67,6 +79,9 @@ function WorkspaceStoreIssueDialog({
   const [keySize, setKeySize] = useState('2048');
   const [error, setError] = useState('');
   const view = useRef(null);
+  const attempt =
+    activeAttempt ||
+    (pendingRequest && { body: pendingRequest, status: 'unknown' });
   const hasAttempt = Boolean(attempt);
   const busy = attempt?.status === 'pending';
   const job = attempt?.job;
@@ -101,6 +116,7 @@ function WorkspaceStoreIssueDialog({
 
   const eligible = agents.filter(
     agent =>
+      (!requiredAgentId || agent.id === requiredAgentId) &&
       agent.status === 'active' &&
       agent.livenessState === 'live' &&
       agent.platform === 'win32' &&
@@ -125,7 +141,7 @@ function WorkspaceStoreIssueDialog({
   };
   const submit = async () => {
     if (!view.current || !attempts || !workspaceId) return;
-    const previous = attempts.get(workspaceId);
+    const previous = attempts.get(workspaceId) || attempt;
     if (previous ? previous.status !== 'unknown' : !canSubmit) return;
     const submittedView = view.current;
     setError('');
@@ -163,6 +179,13 @@ function WorkspaceStoreIssueDialog({
     }
     const controller = new AbortController();
     attempts.set(workspaceId, { body, status: 'pending', controller });
+    try {
+      await onPrepared?.(body);
+    } catch (error) {
+      attempts.set(workspaceId, previous || null);
+      if (view.current === submittedView) setError(error.message);
+      return;
+    }
     let result;
     try {
       result = await createJob(workspaceId, body, {
@@ -171,7 +194,21 @@ function WorkspaceStoreIssueDialog({
       if (!result?.job?.id) throw new Error('The server returned no job.');
     } catch (err) {
       const { status, data } = err?.response ?? {};
-      if (!previous && status === 400 && data?.code === 'CERTOPS_JOB_INVALID') {
+      if (
+        !previous &&
+        data?.code &&
+        DEFINITIVE_ISSUANCE_REJECTIONS.get(status) === data.code
+      ) {
+        try {
+          await onRejected?.(body);
+        } catch (error) {
+          attempts.set(workspaceId, {
+            body,
+            status: 'unknown',
+            error: error.message,
+          });
+          return;
+        }
         attempts.set(workspaceId, null);
         if (view.current === submittedView) {
           setError(data.error || 'Check the request and try again.');
@@ -192,6 +229,7 @@ function WorkspaceStoreIssueDialog({
           job: result.job,
           agentId: body.assignedAgentId,
           issuerId: body.payload.issuerId,
+          idempotencyKey: body.idempotencyKey,
         });
       } catch {
         // A refresh failure does not change the accepted job.

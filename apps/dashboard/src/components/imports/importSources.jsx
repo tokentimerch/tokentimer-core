@@ -13,6 +13,7 @@ export const IMPORT_SOURCE_LOGOS = {
   azure: '/Branding/vendor-logos/azure.svg',
   'azure-ad': '/Branding/vendor-logos/azure.svg',
   gcp: '/Branding/vendor-logos/google-cloud-icon.png',
+  openbao: '/Branding/vendor-logos/openbao.png',
 };
 
 // Both Azure sources share one logo, so a small badge tells them apart.

@@ -6,9 +6,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 & (Join-Path $PSScriptRoot 'windows-signing-pilot-stage.ps1') -RunnerTemp $env:RUNNER_TEMP -VerifyStage $Stage
+. (Join-Path $PSScriptRoot 'windows-signing-pilot-package.ps1')
 
-$archiveName = "tokentimer-agent-$($env:PILOT_VERSION)-windows-amd64.tgz"
-$stem = [IO.Path]::GetFileNameWithoutExtension($archiveName)
+$selection = Get-PilotPackageSelection $env:PILOT_VERSION $env:PILOT_QUALIFICATION_PROFILE
+$archiveName = $selection.Archive
+$stem = $selection.Stem
 $incoming = Join-Path $Stage 'unsigned'
 $unsigned = Join-Path $incoming $archiveName
 $files = Join-Path $Stage 'files'
@@ -54,9 +56,17 @@ function Read-SmallJson([string]$Path) {
 
 if ($env:PILOT_SOURCE -cnotmatch '^[a-f0-9]{40}$' -or $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$' -or
     $env:GITHUB_RUN_ID -cnotmatch '^[0-9]+$' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[0-9]+$' -or
-    $env:PILOT_VERSION -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or
+    $env:PILOT_VERSION -cnotin @('0.20.0','0.21.0-rc.2','0.21.0') -or
     $env:PILOT_UNSIGNED_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or $env:PILOT_UNSIGNED_ARTIFACT -cnotmatch '^[0-9]+$') {
     throw 'Invalid exact-run producer context'
+}
+$capabilitiesSha = $env:PILOT_QUALIFICATION_CAPABILITIES_SHA256
+$qualificationArgs = @()
+if ($selection.OptIn) {
+    if ($capabilitiesSha -cnotmatch '^[a-f0-9]{64}$') { throw 'Expected the exact same-run PE capability digest' }
+    $qualificationArgs = @('--qualification-profile', $selection.Profile, '--qualification-capabilities-sha256', $capabilitiesSha)
+} elseif ($capabilitiesSha) {
+    throw 'The historical AD CS/IIS pilot does not accept an opt-in capability digest'
 }
 
 $archiveArgs = @(
@@ -66,10 +76,10 @@ $archiveArgs = @(
 $archiveScript = 'windows-signing-pilot-archive.py'
 $targetsModule = Join-Path $PSScriptRoot 'windows-signing-targets.cjs'
 function Test-PilotBinding([string]$Digest) {
-    Invoke-PilotPython 'windows-release-artifact-binding.py' @(
+    Invoke-PilotPython 'windows-release-artifact-binding.py' (@(
         '--archive', $archive, '--archive-sha256', $Digest, '--sbom', $sbom, '--inventory', $inventory,
         '--version', $env:PILOT_VERSION, '--architecture', 'amd64', '--source-commit', $env:PILOT_SOURCE
-    )
+    ) + $qualificationArgs)
 }
 
 function Get-CertificateSha([Security.Cryptography.X509Certificates.X509Certificate2]$Certificate) {
@@ -123,7 +133,15 @@ switch ($Operation) {
             $native.builtAtRun -cne $env:GITHUB_RUN_ID -or @($native.binaries).Count -ne 9) {
             throw 'Unsigned candidate provenance does not match this exact run and reviewed source'
         }
+        Assert-PilotQualificationReceipt $producer $selection $capabilitiesSha
+        Assert-PilotQualificationReceipt $native $selection $capabilitiesSha
+        if ($selection.OptIn -and $native.builtAtAttempt -cne $env:GITHUB_RUN_ATTEMPT) {
+            throw 'Opt-in native package proof must come from the exact producer attempt'
+        }
         Invoke-PilotPython $archiveScript (@('extract') + $archiveArgs)
+        if ($selection.OptIn) {
+            Assert-PilotStagedQualification (Join-Path $files 'package/src/capabilities') $capabilitiesSha
+        }
         $binaryPaths = & node -e 'console.log(JSON.stringify(require(process.argv[1]).OWNED.filter(x => x.endsWith(".exe")).map(x => "package/" + x)));' $targetsModule
         if ($LASTEXITCODE -ne 0) { throw 'Could not derive trusted helper inventory' }
         $approvedPaths = @(($binaryPaths | ConvertFrom-Json)) + @('package/runtime/amd64/node.exe')
@@ -153,7 +171,7 @@ switch ($Operation) {
         Push-Location (Join-Path $PSScriptRoot 'agent-release-inventory')
         try {
             & go run . --archive $archive --sbom $sbom --version $env:PILOT_VERSION --architecture amd64 `
-                --source-commit $env:PILOT_SOURCE --out $inventory
+                --source-commit $env:PILOT_SOURCE --out $inventory @qualificationArgs
             if ($LASTEXITCODE -ne 0) { throw 'Could not generate immutable pilot inventory' }
         } finally {
             Pop-Location
@@ -291,7 +309,7 @@ switch ($Operation) {
         if ((Get-Sha $runtime) -cne $env:PILOT_NODE_EXE_HASH) { throw 'Signed workflow changed the upstream runtime' }
         $runtimePublisher = Get-TimestampedSigner $runtime
         $launcherPolicy = Join-Path $Stage 'launcher-policy.json'
-        [ordered]@{
+        $launcherPolicyData = [ordered]@{
             publisherLeafSha256 = $publisherSha
             upstreamRuntimePublisherLeafSha256 = Get-CertificateSha $runtimePublisher
             installerSha256 = Get-Sha (Join-Path $packageRoot 'scripts/install-agent.ps1')
@@ -300,7 +318,16 @@ switch ($Operation) {
             architecture = 'amd64'
             publisherNotAfterUtc = $publisher.NotAfter.ToUniversalTime().ToString('o')
             firstPartyLeaves = $leaves
-        } | ConvertTo-Json -Depth 3 -Compress | Set-Content -LiteralPath $launcherPolicy -Encoding utf8NoBOM
+        }
+        if ($selection.OptIn) {
+            $launcherPolicyData.qualificationProfile = $selection.Profile
+            $launcherPolicyData.qualificationCapabilitiesSha256 = $capabilitiesSha
+            $launcherPolicyData.archive = $archiveName
+            $launcherPolicyData.archiveSha256 = $digest
+            $launcherPolicyData.inventorySha256 = $proof.InventorySha256
+            $launcherPolicyData.cmsSha256 = Get-Sha $signature
+        }
+        $launcherPolicyData | ConvertTo-Json -Depth 3 -Compress | Set-Content -LiteralPath $launcherPolicy -Encoding utf8NoBOM
 
         $plaintext = Join-Path $Stage 'windows-amd64-pilot.zip'
         Compress-Archive -LiteralPath @($archive, $checksum, $sbom, $inventory, $signature, $nativeReceipt, $launcherPolicy) -DestinationPath $plaintext
@@ -312,7 +339,7 @@ switch ($Operation) {
             throw 'Pilot transfer encryption did not produce a ciphertext file'
         }
         Remove-Item -LiteralPath $plaintext
-        [ordered]@{
+        $receipt = [ordered]@{
             sourceCommit = $env:PILOT_SOURCE
             workflowCommit = $env:GITHUB_SHA
             runId = $env:GITHUB_RUN_ID
@@ -326,11 +353,19 @@ switch ($Operation) {
             inventorySha256 = $proof.InventorySha256
             cmsSha256 = Get-Sha $signature
             launcherPolicySha256 = Get-Sha $launcherPolicy
+            launcherPolicyBase64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($launcherPolicy))
             encryptedHandoffSha256 = Get-Sha $ciphertext
             verifiedTimestampUtc = $proof.Timestamp
             architecture = 'amd64'
             disposition = 'lab-only'
             launcherRequiredBeforeInstallation = $true
-        } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $sealed 'receipt.json') -Encoding utf8NoBOM
+        }
+        if ($selection.OptIn) {
+            $receipt.qualificationProfile = $selection.Profile
+            $receipt.qualificationCapabilitiesSha256 = $capabilitiesSha
+        }
+        $receiptPath = Join-Path $sealed 'receipt.json'
+        $receipt | ConvertTo-Json -Compress | Set-Content -LiteralPath $receiptPath -Encoding utf8NoBOM
+        if ((Get-Item -LiteralPath $receiptPath).Length -gt 16KB) { throw 'Package receipt exceeds the launcher custody limit' }
     }
 }

@@ -263,10 +263,14 @@ export async function getApprovalReview(workspaceId, jobId, { signal } = {}) {
 export async function approveJob(
   workspaceId,
   jobId,
-  { reason, reviewHash } = {}
+  { reason, reviewHash, soloReviewHash } = {}
 ) {
   const body = {};
   if (reviewHash !== undefined) body.reviewHash = reviewHash;
+  if (soloReviewHash !== undefined) {
+    body.soloConfirm = true;
+    body.soloReviewHash = soloReviewHash;
+  }
   if (reason !== undefined) body.reason = reason;
   const res = await apiClient.post(
     `${workspaceBase(workspaceId)}/jobs/${encodeURIComponent(jobId)}/approve`,
@@ -296,4 +300,13 @@ export async function cancelJob(workspaceId, jobId) {
     `${workspaceBase(workspaceId)}/jobs/${encodeURIComponent(jobId)}/cancel`
   );
   return res.data;
+}
+
+export function canIssueAcmeToWindowsStore(agent) {
+  return (
+    agent.status === 'active' &&
+    agent.platform === 'win32' &&
+    agent.declaredCapabilities?.includes('windows-store-only-acme-v1') &&
+    agent.declaredCapabilities?.includes('evidence-claim-binding-v1')
+  );
 }

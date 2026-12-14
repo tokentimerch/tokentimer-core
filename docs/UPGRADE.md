@@ -29,7 +29,7 @@ Confirm migrations exited successfully and every long-running service is healthy
 
 ## Kubernetes
 
-Review the target chart's values and release notes, keeping your own secrets and configuration:
+Review the target chart's values and release notes. Keep your deployment settings and secrets in the values file. Update or remove custom image tags and digests for the API, dashboard, and workers so they match the target release. Helm can report a successful upgrade with old images when you use `--reuse-values`.
 
 ```bash
 read -r -p 'Target Core chart version: ' CORE_CHART_VERSION
@@ -39,13 +39,17 @@ kubectl rollout status deployment/tokentimer-api -n tokentimer
 kubectl get jobs,cronjobs -n tokentimer
 ```
 
-Check the migration Job and all six worker CronJobs. New CronJob specifications apply to subsequent Jobs. Existing pods retain environment values until restarted; see [Configuration basics](CONFIGURATION_BASICS.md#restart).
+Check that the API, dashboard, and six worker CronJobs reference the target images. The API runs migrations at startup. Check its logs if the rollout fails. CronJob changes apply to subsequent Jobs.
 
 ## Verify the result
 
 Sign in, check the inventory and workspace recipients, run the SMTP test, and inspect discovery/delivery worker results. Follow [First asset and alert check](FIRST_ASSET.md) when verifying the full notification path. If you use CertOps, confirm agent compatibility and renewal state before scheduling real work.
 
 If you adopt a database with SSO, verify local administrator access and select a single enabled provider in **SSO Providers** if more than one is enabled. Verify sign-in through the selected provider before directing users to the new installation. See [changing providers](AUTHENTICATION.md#single-sign-on).
+
+### Weekly digest schedules
+
+**Operator action:** Existing workspaces default to Monday after upgrading. If a custom cron previously sent your digest on another day, select the previous **Weekly digest day** in **Alert Preferences**. The worker checks hourly by default. For narrower windows, set `WORKER_WEEKLY_DIGEST_CRON` in Compose or `worker.cronjobs.weeklyDigest.schedule` in Helm to `*/15 * * * *` and make sure a check falls inside the window. [Worker schedules](../apps/worker/queue-architecture.md#default-schedules)
 
 ## Recover a failed upgrade
 
