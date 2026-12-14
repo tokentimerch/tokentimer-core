@@ -9,6 +9,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Managers can open **Renew** from eligible local deployments and review the agent, IIS binding or file paths and reload services before submitting. Approvers see the domain, assigned agent and destinations recorded on the renewal job. Windows Store settings are separate from agent issuance. Check each HTTPS hostname separately to confirm the certificate clients receive.
+
+### Fixed
+
+- Open certificate details refresh the last renewal status even after rotation. Follow **Open current certificate** to inspect the new fingerprint. The original import fingerprint is labeled as historical.
+- The Jobs list refreshes when the agent log finishes, even while the job dialog stays open.
+
 ## [0.21.1] - 2026-12-11
 
 ### Fixed

@@ -8,6 +8,7 @@ import AutoSyncProvenance from '../AutoSyncProvenance.jsx';
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import {
   Box,
+  Button,
   Grid,
   HStack,
   Input,
@@ -62,6 +63,8 @@ import {
   AMBIGUOUS_CERTIFICATE_LINK_MESSAGE,
   formatDate,
   keyLocalityPlaces,
+  observedRevocationDescriptor,
+  revocationNeedsAttention,
   renewalDescriptor,
   sourceLabel,
 } from './certopsFormat.js';
@@ -184,6 +187,7 @@ function DetailRow({
 // Collapsed by default; lives at the end of Certificate operations.
 function CertificateDiagnostics({
   certificate,
+  uncheckedRevocation,
   workspaceId,
   tableStyle,
   propertyValueStyle,
@@ -204,6 +208,11 @@ function CertificateDiagnostics({
         Advanced certificate diagnostics
       </Box>
       <Box sx={{ '& > [data-detail-row]:last-of-type': { borderBottom: 0 } }}>
+        {uncheckedRevocation ? (
+          <DetailRow label='Revocation' {...rowProps}>
+            <ObservedRevocationBadge result={certificate.observedRevocation} />
+          </DetailRow>
+        ) : null}
         {hasValue(certificate?.fingerprintSha256) ? (
           <DetailRow label='SHA-256 fingerprint' {...rowProps}>
             <CopyableId
@@ -248,6 +257,8 @@ export default function CertificateDetailsModal({
   identityId,
   focusDeployments = false,
   identityPanel,
+  currentRegistration,
+  onOpenCurrent,
   showObservedLocations = true,
   titleOverride,
 }) {
@@ -344,23 +355,32 @@ export default function CertificateDetailsModal({
     token?.contacts,
     token?.renewal_url
   );
-  const hasCertificateOperations = hasAnyValue(
-    certificate?.keyMode,
-    certificate?.keyReference,
-    hasRenewalData ? certificate?.renewal : null,
-    certificate?.source,
-    certificate?.sourceRef,
-    certificate?.serialNumber,
-    publicKey,
-    certificate?.signatureAlgorithm,
-    sans,
-    certificate?.fingerprintSha256,
-    certificate?.id
-  );
-  const hasDiagnostics = hasAnyValue(
-    certificate?.fingerprintSha256,
-    certificate?.id
-  );
+  const lifecycleStatus = certificate?.lifecycleStatus || certificate?.status;
+  const observation = certificate?.observedRevocation;
+  const hasRevocation = hasObservedRevocationContext(certificate);
+  // An unconfigured agent can still report a previously verified revocation.
+  const uncheckedRevocation =
+    hasRevocation &&
+    (!observation ||
+      (observation.verdict === 'not_configured' &&
+        !revocationNeedsAttention(observedRevocationDescriptor(observation))));
+  const showRevocation = hasRevocation && !uncheckedRevocation;
+  const hasDiagnostics =
+    uncheckedRevocation ||
+    hasAnyValue(certificate?.fingerprintSha256, certificate?.id);
+  const hasCertificateOperations =
+    hasDiagnostics ||
+    hasAnyValue(
+      certificate?.keyMode,
+      certificate?.keyReference,
+      hasRenewalData ? certificate?.renewal : null,
+      certificate?.source,
+      certificate?.sourceRef,
+      certificate?.serialNumber,
+      publicKey,
+      certificate?.signatureAlgorithm,
+      sans
+    );
   const hasObservedLocations = Array.isArray(instances) && instances.length > 0;
   const expiryColor =
     expiry.scheme === 'red'
@@ -405,8 +425,10 @@ export default function CertificateDetailsModal({
     hasRenewalData
       ? {
           label: 'Auto-renewal',
-          value: renewal.state === 'auto' ? 'Enabled' : renewal.label,
-          help: renewal.state === 'auto' ? renewal.label : undefined,
+          value:
+            renewal.state === 'auto' && !renewal.isWarning
+              ? 'Enabled'
+              : renewal.label,
         }
       : null,
     hasKeyLocality
@@ -517,8 +539,9 @@ export default function CertificateDetailsModal({
             badgeLabel={categoryLabel}
             badgeColorScheme='blue'
             statusBadges={
+              showRevocation ||
               hasAnyValue(
-                certificate?.status,
+                lifecycleStatus,
                 hasRenewalData ? certificate?.renewal : null,
                 certificate?.renewalPathState &&
                   certificate.renewalPathState !== 'healthy'
@@ -526,13 +549,11 @@ export default function CertificateDetailsModal({
                   : null
               ) ? (
                 <>
-                  {certificate ? (
+                  {lifecycleStatus ? (
                     <CertificateLifecycleBadge certificate={certificate} />
                   ) : null}
-                  {hasObservedRevocationContext(certificate) ? (
-                    <ObservedRevocationBadge
-                      result={certificate.observedRevocation}
-                    />
+                  {showRevocation ? (
+                    <ObservedRevocationBadge result={observation} />
                   ) : null}
                   {hasRenewalData ? (
                     <RenewalBadge renewal={certificate.renewal} />
@@ -562,6 +583,45 @@ export default function CertificateDetailsModal({
               ) : null
             }
           />
+          {currentRegistration?.changed ? (
+            <VStack
+              align='stretch'
+              role='status'
+              mt={2}
+              p={2}
+              bg='dashboard.bg.nested'
+              borderWidth='1px'
+              borderRadius='md'
+              fontSize='sm'
+              fontWeight='normal'
+            >
+              <Text fontWeight='semibold'>
+                The selected registration now uses a different certificate.
+              </Text>
+              <Text overflowWrap='anywhere'>
+                Current SHA-256 ·{' '}
+                {currentRegistration.registration.fingerprintSha256}
+              </Text>
+              <Text>The details below belong to the earlier certificate.</Text>
+              {onOpenCurrent ? (
+                <Button
+                  size='sm'
+                  alignSelf='start'
+                  isDisabled={isEditing}
+                  onClick={() =>
+                    onOpenCurrent(currentRegistration.registration.id)
+                  }
+                >
+                  Open current certificate
+                </Button>
+              ) : null}
+            </VStack>
+          ) : currentRegistration?.error ? (
+            <Text role='alert' mt={2} fontSize='sm' fontWeight='normal'>
+              Could not verify the current fingerprint. Retrying while this
+              certificate is visible.
+            </Text>
+          ) : null}
         </ModalHeader>
         <ModalCloseButton {...closeButtonProps} top={{ base: 3, md: 3 }} />
 
@@ -912,6 +972,7 @@ export default function CertificateDetailsModal({
                   hasDiagnostics ? (
                     <CertificateDiagnostics
                       certificate={certificate}
+                      uncheckedRevocation={uncheckedRevocation}
                       workspaceId={
                         isViewer || identityPanel
                           ? null
@@ -936,16 +997,9 @@ export default function CertificateDetailsModal({
                 ) : null}
                 {hasRenewalData ? (
                   <DetailRow label='Automatic renewal'>
-                    <VStack align='start' spacing={1}>
-                      <RenewalBadge renewal={certificate.renewal} />
-                      <RenewalScheduleFacts
-                        renewal={certificate.renewal}
-                        placement='detail'
-                      />
-                      <Text fontSize='xs' color='dashboard.modal.muted'>
-                        {renewal.help}
-                      </Text>
-                    </VStack>
+                    <Text fontSize='xs' color='dashboard.modal.muted'>
+                      {renewal.help}
+                    </Text>
                   </DetailRow>
                 ) : null}
                 {hasAnyValue(certificate?.source, certificate?.sourceRef) ? (
@@ -1021,7 +1075,16 @@ export default function CertificateDetailsModal({
                           : 'dashboard.modal.muted'
                       }
                     >
-                      {hasValue(token.notes) ? token.notes : 'No notes added.'}
+                      {/^Imported by CertOps agent issuance\. Fingerprint: [\da-f]{64}\./i.test(
+                        token.notes
+                      )
+                        ? token.notes.replace(
+                            'Fingerprint:',
+                            'Fingerprint at import (historical):'
+                          )
+                        : hasValue(token.notes)
+                          ? token.notes
+                          : 'No notes added.'}
                     </Text>
                   )}
                 </Box>
@@ -1037,6 +1100,12 @@ export default function CertificateDetailsModal({
                 }
                 identityId={identityId || certificate?.identityId}
                 isOpen={isOpen}
+                registration={
+                  !isEditing && !currentRegistration?.changed
+                    ? currentRegistration?.registration
+                    : undefined
+                }
+                onRefresh={currentRegistration?.reload}
                 focus={focusDeployments}
               />
             ) : null}

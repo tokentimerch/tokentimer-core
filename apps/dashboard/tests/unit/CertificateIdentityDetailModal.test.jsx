@@ -82,7 +82,7 @@ vi.mock('../../src/components/certops/IisReassociation.jsx', () => ({
 }));
 
 beforeEach(() => {
-  getCertificateMock.mockReset();
+  getCertificateMock.mockReset().mockResolvedValue({ certificate: null });
   windowsMock.mockReset();
   windowsMock.mockResolvedValue({ groups: [] });
   toggleWindowsMock.mockReset().mockResolvedValue({});
@@ -157,6 +157,33 @@ it('allows an operator to opt a qualified binding into Store renewal', async () 
     )
   );
   await waitFor(() => expect(checkbox).toBeChecked());
+});
+
+it('passes the agent revocation context to the detail view without repeating it in registrations', async () => {
+  const identity = {
+    identityId: 'identity-1',
+    commonName: 'example.test',
+    source: 'agent_windows',
+    sources: [],
+    locations: [],
+  };
+  getIdentityMock.mockResolvedValue(identity);
+  render(
+    <ChakraProvider>
+      <CertificateIdentityDetailModal
+        workspaceId='ws'
+        certificate={identity}
+        isOpen
+        canManage={false}
+      />
+    </ChakraProvider>
+  );
+  await waitFor(() =>
+    expect(
+      detailsModalMock.mock.lastCall[0].certOps.certificate.revocationObservable
+    ).toBe(true)
+  );
+  expect(screen.queryByText('Revocation not checked')).not.toBeInTheDocument();
 });
 
 it('does not request Windows renewal details for a reader', async () => {
@@ -1669,3 +1696,78 @@ it('keeps a v2 store renewal choice when its hostname is unavailable', async () 
     screen.getByRole('option', { name: /Windows store copy/ })
   ).toBeInTheDocument();
 });
+
+it.each(['focus', 'visibilitychange', 'pageshow', 'timer'])(
+  'detects rotation on %s without replacing the inspected identity',
+  async event => {
+    const identity = {
+      identityId: 'snap',
+      renewal: { state: 'auto', lastRenewJobStatus: 'pending_approval' },
+      commonName: 'example.test',
+      fingerprintSha256: 'aaa',
+      locations: [],
+      sources: [{ managedCertificateId: 'managed', currentIdentityId: 'snap' }],
+    };
+    getIdentityMock.mockResolvedValue(identity);
+    windowsMock.mockResolvedValue({ groups: [] });
+    getCertificateMock.mockResolvedValue({
+      certificate: {
+        id: 'managed',
+        fingerprintSha256: 'aaa',
+        renewal: { lastRenewJobStatus: 'running' },
+      },
+    });
+    const poll = vi.spyOn(window, 'setInterval');
+    const { unmount } = render(
+      <ChakraProvider>
+        <CertificateIdentityDetailModal
+          workspaceId='ws'
+          certificate={identity}
+          canManage
+          isOpen
+        />
+      </ChakraProvider>
+    );
+    const latest = () => detailsModalMock.mock.calls.at(-1)[0];
+    await waitFor(() =>
+      expect(latest().currentRegistration.registration?.fingerprintSha256).toBe(
+        'aaa'
+      )
+    );
+    expect(latest().certOps.certificate.renewal.lastRenewJobStatus).toBe(
+      'running'
+    );
+    getCertificateMock.mockResolvedValue({
+      certificate: {
+        id: 'managed',
+        fingerprintSha256: 'bbb',
+        renewal: { lastRenewJobStatus: 'succeeded' },
+      },
+    });
+    if (event === 'timer') {
+      const tick = poll.mock.calls.find(([, ms]) => ms === 15000)[0];
+      act(() => tick());
+    } else {
+      fireEvent(
+        event === 'visibilitychange' ? document : window,
+        new Event(event)
+      );
+    }
+    await waitFor(() =>
+      expect(latest().currentRegistration.changed).toBe(true)
+    );
+    expect(latest().currentRegistration.registration.fingerprintSha256).toBe(
+      'bbb'
+    );
+    expect(latest().certOps.certificate.fingerprintSha256).toBe('aaa');
+    expect(latest().certOps.certificate.renewal).toMatchObject({
+      state: 'auto',
+      lastRenewJobStatus: 'succeeded',
+    });
+    unmount();
+    poll.mockRestore();
+    const count = getCertificateMock.mock.calls.length;
+    fireEvent(document, new Event('visibilitychange'));
+    expect(getCertificateMock).toHaveBeenCalledTimes(count);
+  }
+);
