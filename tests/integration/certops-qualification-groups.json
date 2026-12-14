@@ -619,6 +619,7 @@
         "file": "certops-agent-job-logs.test.js",
         "names": [
           "opens the stream inside the claim and leaves the signed job untouched",
+          "keeps the original log decision after the agent refreshes its capabilities",
           "answers a retried batch with the stored ack and never charges it twice",
           "never overspends the shared daily quota under concurrent ingest",
           "runs claims, ingest, reaper closes and both sweeps concurrently without deadlocking",

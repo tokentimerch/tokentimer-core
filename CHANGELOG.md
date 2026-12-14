@@ -9,6 +9,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Provider sync diagnostics.** Open a failed or partial run for recovery guidance. Give your administrator the Run ID to correlate the scan or import request with worker logs. See [Auto-sync](docs/AUTO_SYNC.md).
+- Workspaces can choose the weekly digest delivery day in **Alert Preferences**. Monday remains the default, and the worker checks hourly. **Operator action:** If a custom cron previously sent on another day, select that day for each affected workspace after upgrading. [Upgrade guidance](docs/UPGRADE.md#weekly-digest-schedules)
+- **Solo CertOps confirmation.** Self-hosted installations can enable solo confirmation for eligible certificate jobs when workspace **Job approval** is off. It defaults to off. [Configuration](docs/CONFIGURATION.md#certops-job-approval)
+- **Alert requeue diagnostics.** Control Center shows a request reference after requeuing eligible alerts. Use it to trace the delivery outcome. See [Verify an alert](docs/FIRST_ASSET.md#4-verify-an-alert).
+- Compare a certificate’s SHA-256 fingerprint in the browser. Jobs show approval, scheduling and agent contact before the first pickup.
+- Managers can open **Renew** from eligible local deployments and review the agent, IIS binding or file paths and reload services before submitting. Approvers see the domain, assigned agent and destinations recorded on the renewal job. Windows Store settings are separate from agent issuance. Check each HTTPS hostname separately to confirm the certificate clients receive.
+
+### Fixed
+
+- Token inventory results, totals, and filters respect current workspace membership. Removing a member revokes access to that workspace inventory.
+- SSO bootstrap preserves saved claim mapping and provider security settings when the manifest omits them. Explicit replacements and resets still apply.
+- Open certificate details refresh the last renewal status even after rotation. Follow **Open current certificate** to inspect the new fingerprint. The original import fingerprint is labeled as historical.
+- The Jobs list refreshes when the agent log finishes, even while the job dialog stays open.
+- Restarted CertOps agents refresh their capabilities before claiming work so the first job can stream logs. Job output explains when streaming was unavailable because the capability was missing or stale.
+
 ## [0.21.1] - 2026-12-11
 
 ### Fixed

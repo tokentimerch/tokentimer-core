@@ -8,6 +8,8 @@ A registered agent reuses its stored credential and `agentId` on restart. Supply
 
 Configuration changes do not require a replacement registration. After restart, authenticated heartbeats publish the configured command-profile names, including an explicit empty list to remove stale profiles. Observe-only agents publish no supported execution operations and never claim jobs. Setting `TT_AGENT_LOG_STREAM=off` withdraws the log-stream capability while retaining the registered identity and credential.
 
+After a restart the agent waits for a successful heartbeat before claiming jobs. If jobs stay pending, check heartbeat errors in the agent service log. Job output distinguishes an outdated heartbeat from an agent that did not advertise streaming. A later heartbeat cannot recover output from an attempt that started with streaming disabled.
+
 A retired identity cannot register again with a new bootstrap token: the control plane returns `CERTOPS_AGENT_REGISTRATION_CONFLICT` without consuming that token or overwriting working state. A replacement needs a new `agentId` and separate protected state. Coordinate any installed Windows service handoff and custody migration separately; registering an independent replacement process does not transfer the predecessor's jobs, journals, or keys.
 
 ## Recover a failed job

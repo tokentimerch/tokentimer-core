@@ -1552,7 +1552,17 @@ describe("agentDispatch.claimJobs", () => {
     assert.deepEqual(dbPool.state.transaction, ["BEGIN", "COMMIT"]);
   });
 
-  it("returns log stream offers for capable, incapable, and storage-off agents", async () => {
+  it("distinguishes stale log capabilities from a missing declaration", () => {
+    const caps = { declared_capabilities: JSON.stringify([JOB_LOG_STREAM_CAPABILITY]) };
+    const stale = { streamingEnabled: false, disabledReason: "capability_stale" };
+    assert.deepEqual(dispatchTest.logStreamPolicy(caps, {}), stale);
+    assert.deepEqual(dispatchTest.logStreamPolicy({ ...caps, capabilities_updated_at: "invalid" }, {}), stale);
+    assert.deepEqual(dispatchTest.logStreamPolicy({ declared_capabilities: [] }, {}), {
+      streamingEnabled: false, disabledReason: "capability_not_declared",
+    });
+  });
+
+  it("returns log stream offers for fresh, stale, incapable, and storage-off agents", async () => {
     const cases = [
       {
         label: "capable",
@@ -1565,7 +1575,19 @@ describe("agentDispatch.claimJobs", () => {
         expectOpenSavepoint: true,
       },
       {
+        label: "stale",
+        capabilityRows: {
+          declared_capabilities: [JOB_LOG_STREAM_CAPABILITY],
+          capabilities_updated_at: new Date(0).toISOString(),
+        },
+        env: {},
+        expectEnabled: false,
+        expectOpenSavepoint: true,
+        reason: "capability_stale",
+      },
+      {
         label: "incapable",
+        reason: "capability_not_declared",
         capabilityRows: {},
         env: {},
         expectEnabled: false,
@@ -1648,6 +1670,10 @@ describe("agentDispatch.claimJobs", () => {
       assert.equal(result.jobs.length, 1, testCase.label);
       assert.equal(result.logStreams.length, 1, testCase.label);
       assert.equal(result.logStreams[0].enabled, testCase.expectEnabled, testCase.label);
+      assert.equal(Object.hasOwn(result.logStreams[0], "disabledReason"), false);
+      const insert = dbPool.state.queries.find(q => q.text.includes("INSERT INTO certops_agent_log_stream"));
+      assert.equal(Boolean(insert), testCase.expectOpenSavepoint, testCase.label);
+      if (insert) assert.equal(insert.params[6], testCase.reason ?? null, testCase.label);
       assert.equal(
         dbPool.state.queries.some((q) => q.text === "SAVEPOINT agent_log_stream"),
         testCase.expectOpenSavepoint,

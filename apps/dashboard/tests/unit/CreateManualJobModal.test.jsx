@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
+import { iisRenewalDestination } from '../../src/components/certops/certopsRenewalApi.js';
 import { ChakraProvider } from '@chakra-ui/react';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
@@ -11,6 +12,7 @@ const {
   useCertOpsAgentsMock,
   useCertOpsControllerClustersMock,
   useCertOpsIsWorkspaceAdminMock,
+  useCertOpsWorkspaceKillSwitchMock,
   createJobMock,
   createControllerProvisionIntentMock,
   listAgentJobLogMock,
@@ -21,6 +23,7 @@ const {
   useCertOpsAgentsMock: vi.fn(),
   useCertOpsControllerClustersMock: vi.fn(),
   useCertOpsIsWorkspaceAdminMock: vi.fn(),
+  useCertOpsWorkspaceKillSwitchMock: vi.fn(),
   createJobMock: vi.fn(),
   createControllerProvisionIntentMock: vi.fn(),
   listAgentJobLogMock: vi.fn(),
@@ -42,9 +45,7 @@ vi.mock('../../src/components/certops/useCertOpsControllerClusters.js', () => ({
 
 vi.mock('../../src/components/certops/useCertOps.js', () => ({
   useCertOpsIsWorkspaceAdmin: useCertOpsIsWorkspaceAdminMock,
-  useCertOpsWorkspaceKillSwitch: () => ({
-    certOpsRequireApprovalAlways: false,
-  }),
+  useCertOpsWorkspaceKillSwitch: useCertOpsWorkspaceKillSwitchMock,
 }));
 
 vi.mock('../../src/components/certops/certopsJobsApi.js', async () => {
@@ -69,9 +70,13 @@ vi.mock('../../src/components/certops/certopsApi.js', async () => {
   };
 });
 
-vi.mock('../../src/components/certops/certopsRenewalApi.js', () => ({
-  getRenewalProfile: getRenewalProfileMock,
-}));
+vi.mock(
+  '../../src/components/certops/certopsRenewalApi.js',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    getRenewalProfile: getRenewalProfileMock,
+  })
+);
 
 function renderModal(props = {}) {
   return render(
@@ -127,9 +132,32 @@ beforeEach(() => {
     refresh: vi.fn(),
   });
   useCertOpsIsWorkspaceAdminMock.mockReturnValue(true);
+  useCertOpsWorkspaceKillSwitchMock.mockReturnValue({
+    certOpsRequireApprovalAlways: false,
+  });
 });
 
 describe('no-op simulation', () => {
+  it('confirms a workspace-gated manual job with one explicit submission in solo mode', async () => {
+    useCertOpsWorkspaceKillSwitchMock.mockReturnValue({
+      certOpsRequireApprovalAlways: true,
+      jobApprovalMode: 'solo_confirmation',
+    });
+    createJobMock.mockResolvedValue({ job: { id: 'job-1', status: 'pending' } });
+    renderModal();
+    selectOperation('noop');
+
+    expect(createJobMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm and create job' }));
+
+    await waitFor(() =>
+      expect(createJobMock).toHaveBeenCalledWith(
+        'ws-1',
+        expect.objectContaining({ operation: 'noop', soloConfirm: true })
+      )
+    );
+  });
+
   it('submits the signed dry-run mode as a job field', async () => {
     createJobMock.mockResolvedValue({ job: { id: 'job-1' } });
     renderModal();
@@ -1046,5 +1074,124 @@ describe('CreateManualJobModal operation and subject pairing', () => {
     expect(
       screen.getByRole('button', { name: 'Create job' })
     ).not.toBeDisabled();
+  });
+});
+
+describe('renewal review', () => {
+  const registration = {
+    workspaceId: 'ws-1',
+    id: 'afa5c684-58c2-4cd8-bb4c-dfcab954f923',
+    status: 'active',
+    commonName: '*.example.test',
+    profileId: 'profile',
+    deployedAgentId: 'agent-1',
+    fingerprintSha256: 'a'.repeat(64),
+  };
+
+  beforeEach(() => {
+    useCertOpsAgentsMock.mockReturnValue({
+      agents: [{ id: 'agent-1', name: 'web-host', status: 'active' }],
+    });
+    getCertificateMock.mockResolvedValue({ certificate: registration });
+    getRenewalProfileMock.mockResolvedValue({
+      id: 'profile',
+      renewalProfile: {
+        deploymentTargets: [
+          {
+            certPath: '/etc/tls/live.pem',
+            reloadService: 'nginx',
+            keyPath: '/secret/key',
+          },
+          { certPath: '/etc/tls/other.pem' },
+        ],
+      },
+    });
+  });
+
+  it('pins the selected registration without copying deployment fields into the job', async () => {
+    createJobMock.mockResolvedValue({ job: { id: 'job-1' } });
+    const onCreated = vi.fn();
+    listAgentJobLogMock.mockResolvedValue({
+      items: [],
+      hasMore: false,
+      logsComplete: true,
+      jobStatus: 'succeeded',
+      streams: [],
+      linesVisible: true,
+    });
+    renderModal({ renewalTarget: registration, onCreated });
+    expect(await screen.findByText('Renew *.example.test')).toBeInTheDocument();
+    expect(screen.getByText(/live.pem.*Reload nginx/)).toBeInTheDocument();
+    expect(screen.getByText(/other.pem/)).toBeInTheDocument();
+    expect(screen.queryByText(/secret\/key/)).toBeNull();
+    expect(screen.getByLabelText(/^Agent/)).toBeDisabled();
+    expect(screen.getByLabelText(/^Subject ID/)).toBeDisabled();
+    expect(createJobMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Create job' }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(2));
+    expect(createJobMock).toHaveBeenCalledTimes(1);
+    expect(createJobMock.mock.calls[0][1]).toMatchObject({
+      operation: 'renew',
+      subjectId: registration.id,
+      subjectType: 'managed_certificate',
+      assignedAgentId: 'agent-1',
+    });
+    expect(createJobMock.mock.calls[0][1].payload).toBeUndefined();
+  });
+  it.each([false, true])(
+    'reviews the IIS binding and blocks a changed port (%s)',
+    async changed => {
+      const binding = { site: 'Web', port: 443, sniHost: 'www.example.test' };
+      const target = { type: 'windows-iis', store: 'My', binding };
+      const profile = {
+        id: 'profile',
+        renewalProfile: { target, deploymentTargets: [target] },
+      };
+      const iis = {
+        ...registration,
+        source: 'agent_issuance',
+        deployedCertPath: null,
+      };
+      const iisKey = iisRenewalDestination(profile).key;
+      if (changed) binding.port = 8443;
+      getRenewalProfileMock.mockResolvedValue(profile);
+      getCertificateMock.mockResolvedValue({ certificate: iis });
+      renderModal({ renewalTarget: { ...iis, iisKey } });
+      expect(
+        await screen.findByText(/Target · IIS · Web:.*www.example.test/)
+      ).toBeInTheDocument();
+      const create = screen.getByRole('button', { name: 'Create job' });
+      if (changed) expect(create).toBeDisabled();
+      else expect(create).toBeEnabled();
+      expect(createJobMock).not.toHaveBeenCalled();
+    }
+  );
+  it('rejects AD CS, incomplete or ambiguous destinations for the shortcut', () => {
+    const t = {
+      type: 'windows-iis',
+      binding: { site: 'Web', port: 443, address: '192.0.2.1' },
+    };
+    const plan = { target: t, deploymentTargets: [t] };
+    expect(
+      iisRenewalDestination({ issuerId: 'issuer', renewalProfile: plan })
+    ).toBeNull();
+    for (const p of [
+      { ...plan, deploymentTargets: [t, t] },
+      {
+        ...plan,
+        target: { ...t, binding: { ...t.binding, address: '192.0.2.2' } },
+      },
+      { deploymentTargets: [{ type: 'windows-iis' }] },
+    ]) {
+      expect(iisRenewalDestination({ renewalProfile: p })).toBeNull();
+    }
+  });
+  it('refuses a stale registration even if the name still matches', async () => {
+    getCertificateMock.mockResolvedValue({
+      certificate: { ...registration, fingerprintSha256: 'b'.repeat(64) },
+    });
+    renderModal({ renewalTarget: registration });
+    expect(await screen.findByText(/registration changed/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create job' })).toBeDisabled();
   });
 });
