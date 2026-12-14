@@ -22,23 +22,43 @@ const run = {
   error_count: 1,
   error: 'One project was inaccessible',
 };
-it('shows structured history with separate outcomes and inventory columns', () => {
+it.each(['schedule', 'scheduled'])(
+  'shows structured history for a %s run',
+  trigger => {
+    render(
+      <ChakraProvider>
+        <AutoSyncRecentRuns runs={[{ ...run, trigger }]} />
+      </ChakraProvider>
+    );
+    expect(
+      screen.getByRole('table', { name: 'Recent auto-sync runs' })
+    ).toBeVisible();
+    expect(
+      screen.getByRole('columnheader', { name: 'Detached' })
+    ).toBeVisible();
+    expect(screen.getByText('Partial')).toBeVisible();
+    expect(screen.getByText('Scheduled · 12 found')).toBeVisible();
+    expect(
+      screen.queryByText('One project was inaccessible')
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Details for/ }));
+    expect(screen.getByText('One project was inaccessible')).toBeVisible();
+    expect(
+      screen.getByText(/Review scan scope and import errors/)
+    ).toHaveTextContent('Share the Run ID with your administrator');
+  }
+);
+it('shows a recovery action for a failed run without a saved error', () => {
   render(
     <ChakraProvider>
-      <AutoSyncRecentRuns runs={[run]} />
+      <AutoSyncRecentRuns runs={[{ ...run, status: 'failed', error: null }]} />
     </ChakraProvider>
   );
-  expect(
-    screen.getByRole('table', { name: 'Recent auto-sync runs' })
-  ).toBeVisible();
-  expect(screen.getByRole('columnheader', { name: 'Detached' })).toBeVisible();
-  expect(screen.getByText('Partial')).toBeVisible();
-  expect(screen.getByText('Scheduled · 12 found')).toBeVisible();
-  expect(
-    screen.queryByText('One project was inaccessible')
-  ).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /Details for/ }));
-  expect(screen.getByText('One project was inaccessible')).toBeVisible();
+  expect(screen.getByText('Run ID: run')).toBeVisible();
+  expect(
+    screen.getByText(/Review provider access, saved credentials/)
+  ).toBeVisible();
 });
 it('hides previous history while the selected configuration is loading', () => {
   render(
@@ -122,6 +142,7 @@ it('opens saved details for successful runs without an error', () => {
   );
   fireEvent.click(screen.getByRole('button', { name: /Details for/ }));
   expect(screen.getByText('Run ID: run')).toBeVisible();
+  expect(screen.queryByText(/Share the Run ID/)).not.toBeInTheDocument();
   expect(screen.getByText(/Generation: 7/)).toBeVisible();
   expect(screen.getByText(/cleanup obsolete: false/)).toBeVisible();
   expect(screen.getByRole('button', { name: /Details for/ })).toHaveAttribute(
