@@ -6,6 +6,62 @@ const test = require("node:test"),
   os = require("node:os"),
   path = require("node:path");
 const helper = require("../tests/e2e/helpers/certops-windows-installed-paths");
+const { writeOwnedInstallerAdapter } = require("../tests/e2e/windows-real-journey");
+
+function withInstallerPackage(t, source, manifest = {}) {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "tt-windows-adapter-"));
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(fixture, "scripts"));
+  fs.writeFileSync(path.join(fixture, "package.json"), JSON.stringify(manifest));
+  const original = path.join(fixture, "scripts/install-agent.ps1");
+  fs.writeFileSync(original, source);
+  return { fixture, original };
+}
+
+test("installer adapters change only the owned root in staged generic and historical scripts", (t) => {
+  const generic = fs.readFileSync(path.join(__dirname, "../packages/agent/scripts/install-agent.ps1"), "utf8");
+  const historical = '\uFEFF$InstallRoot = "C:\\ProgramData\\TokenTimerAgent"\r\nWrite-Output $InstallRoot\r\n';
+  const ownedRoot = "C:\\fixture\\Unicode \u00e9 apostrophe' dollar$&";
+  for (const [isHistorical, source, variable] of [
+    [false, generic, "$LegacyInstallRoot"],
+    [true, historical, "$InstallRoot"],
+  ]) {
+    const { fixture, original } = withInstallerPackage(t, source);
+    const staged = writeOwnedInstallerAdapter(fixture, ownedRoot, { historical: isHistorical });
+    const expected = source.replace(/^\uFEFF/, "").replace(
+      variable + ' = "C:\\ProgramData\\TokenTimerAgent"',
+      () => variable + " = 'C:\\fixture\\Unicode \u00e9 apostrophe'' dollar$&'",
+    );
+    assert.equal(fs.readFileSync(staged, "utf8"), "\uFEFF" + expected);
+    assert.deepEqual(fs.readFileSync(original), Buffer.from(source));
+    assert.throws(() => writeOwnedInstallerAdapter(fixture, ownedRoot, { historical: isHistorical }), { code: "EEXIST" });
+  }
+});
+
+test("installer adapter refuses unsupported, ambiguous and bundled fixtures before writing", (t) => {
+  const selector = "$script:RequiresBundledRuntime = $false";
+  const fixed = '$LegacyInstallRoot = "C:\\ProgramData\\TokenTimerAgent"';
+  const generic = selector + "\n" + fixed + "\n";
+  const duplicate = generic + "  $legacyinstallroot = 'other'\n";
+  const cases = [
+    [generic, undefined, true, /Unexpected installer runtime selector/],
+    [selector, undefined, false, /exactly one installer fixture root/],
+    [duplicate, undefined, false, /exactly one installer fixture root/],
+    [generic.replace("C:", "D:"), undefined, false, /Unexpected installer fixture root/],
+    [generic.replace("$false", "$true"), undefined, false, /Expected the generic installer runtime/],
+    [generic + selector, undefined, false, /Unexpected installer runtime selector/],
+    [generic, { windowsBundledRuntime: {} }, false, /Expected an unbundled Windows qualification package/],
+  ];
+  for (const [source, manifest, historical, failure] of cases) {
+    const { fixture } = withInstallerPackage(t, source, manifest);
+    assert.throws(() => writeOwnedInstallerAdapter(fixture, "C:\\fixture", { historical }), failure);
+    assert.ok(!fs.existsSync(path.join(fixture, "scripts/qualification-install.ps1")));
+  }
+  const { fixture } = withInstallerPackage(t, generic);
+  fs.mkdirSync(path.join(fixture, "runtime"));
+  assert.throws(() => writeOwnedInstallerAdapter(fixture, "C:\\fixture"), /Expected an unbundled Windows qualification package/);
+});
+
 test("historical supporting cleanup precedes current qualification and failures preserve sequence", async () => {
   for (const failure of [null, "supporting", "current"]) {
     const environment = {

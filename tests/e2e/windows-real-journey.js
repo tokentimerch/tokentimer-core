@@ -34,6 +34,33 @@ function assertAllCleanupSafe() {
   assert.equal(unresolvedOwnedRoots.size, 0, "Preserve database ownership after unresolved Windows native cleanup");
 }
 
+function writeOwnedInstallerAdapter(packageRoot, ownedRoot, { historical = false } = {}) {
+  assert.ok(path.win32.isAbsolute(ownedRoot), "Expected an absolute Windows fixture root");
+  const manifest = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8"));
+  assert.ok(!Object.hasOwn(manifest, "windowsBundledRuntime") && !fs.existsSync(path.join(packageRoot, "runtime")),
+    "Expected an unbundled Windows qualification package");
+
+  const original = path.join(packageRoot, "scripts/install-agent.ps1");
+  const source = fs.readFileSync(original, "utf8").replace(/^\uFEFF/, "");
+  const runtimeFlag = [...source.matchAll(/^[ \t]*\$script:RequiresBundledRuntime[ \t]*=[^\r\n]*/gim)];
+  assert.equal(runtimeFlag.length, historical ? 0 : 1, "Unexpected installer runtime selector");
+  if (!historical) {
+    assert.ok(runtimeFlag[0][0] === "$script:RequiresBundledRuntime = $false", "Expected the generic installer runtime");
+  }
+  const variable = historical ? "$InstallRoot" : "$LegacyInstallRoot";
+  const assignments = historical
+    ? /^[ \t]*\$InstallRoot[ \t]*=[^\r\n]*/gim
+    : /^[ \t]*\$LegacyInstallRoot[ \t]*=[^\r\n]*/gim;
+  const matches = [...source.matchAll(assignments)];
+  assert.equal(matches.length, 1, "Expected exactly one installer fixture root");
+  assert.ok(matches[0][0] === variable + ' = "C:\\ProgramData\\TokenTimerAgent"', "Unexpected installer fixture root");
+
+  const staged = path.join(packageRoot, "scripts/qualification-install.ps1");
+  const replacement = variable + " = '" + ownedRoot.replace(/'/g, "''") + "'";
+  fs.writeFileSync(staged, "\uFEFF" + source.replace(assignments, () => replacement), { flag: "wx" });
+  return staged;
+}
+
 function nativeCommandEnvironment(file, additions = {}) {
   const env = { ...process.env, ...additions };
   if (path.basename(file).toLowerCase() === "powershell.exe") for (const name of Object.keys(env)) if (name.toLowerCase() === "psmodulepath") delete env[name];
@@ -257,12 +284,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     if (historicalSupportingOnly) { assert.equal(fs.existsSync(reportDirectory), false, "Refuse prior historical supporting output directory"); fs.mkdirSync(reportDirectory, { recursive: false }); }
     else fs.mkdirSync(reportDirectory, { recursive: true });
     fs.writeFileSync(path.join(reportDirectory, `windows-candidate-${process.env.CERTOPS_WINDOWS_KEY_PROFILE || "rsa-2048"}.json`), JSON.stringify(publicPackageEvidence));
-    checkpoint?.advance("scm-install");
-    const installerSource = fs.readFileSync(path.join(candidateRoot, "scripts/install-agent.ps1"), "utf8");
-    const fixedRoot = '$InstallRoot = "C:\\ProgramData\\TokenTimerAgent"';
-    assert.ok(installerSource.includes(fixedRoot));
-    installerFixture = path.join(candidateRoot, "scripts/qualification-install.ps1");
-    fs.writeFileSync(installerFixture, "\uFEFF" + installerSource.replace(fixedRoot, `$InstallRoot = '${workDir.replace(/'/g, "''")}'`));
+    installerFixture = writeOwnedInstallerAdapter(candidateRoot, workDir);
     let initialInstaller = installerFixture;
     let initialHost = host;
     let historicalEvidence;
@@ -290,10 +312,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
         require(path.join(repoRoot, "packages/agent/scripts/host/package-fixture")).verifyPeArchitecture(helper, arch === "amd64" ? 0x8664 : 0xaa64);
         assert.equal(crypto.createHash("sha256").update(fs.readFileSync(helper)).digest("hex"), historicalEvidence.helpers[arch]);
       }
-      const historicalInstallerSource = fs.readFileSync(path.join(historicalRoot, "scripts/install-agent.ps1"), "utf8");
-      assert.ok(historicalInstallerSource.includes(fixedRoot));
-      initialInstaller = path.join(historicalRoot, "scripts/qualification-install.ps1");
-      fs.writeFileSync(initialInstaller, "\uFEFF" + historicalInstallerSource.replace(fixedRoot, `$InstallRoot = '${workDir.replace(/'/g, "''")}'`));
+      initialInstaller = writeOwnedInstallerAdapter(historicalRoot, workDir, { historical: true });
       initialHost = path.join(historicalRoot, "bin/tokentimer-agent-host-amd64.exe");
     }
     werSnapshot = readWerPolicy();
@@ -305,6 +324,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     fs.writeFileSync(path.join(workDir, "installer-ownership.json"), JSON.stringify({ service: "TokenTimerAgent", root: workDir, wer: werSnapshot }));
     serviceOwned = true;
     werTouched = initialInstaller !== installerFixture;
+    checkpoint?.advance("scm-install");
     const installed = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", initialInstaller,
       "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
     { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: plaintextToken }) });
@@ -954,3 +974,4 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
 };
 module.exports.assertAllCleanupSafe = assertAllCleanupSafe;
 module.exports.registerOwnedCleanupRoot = registerOwnedCleanupRoot;
+module.exports.writeOwnedInstallerAdapter = writeOwnedInstallerAdapter;
