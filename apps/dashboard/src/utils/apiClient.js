@@ -1002,7 +1002,10 @@ export const alertAPI = {
         payload
       );
       showSuccessMessage(`Requeued ${response?.data?.updated || 0} alerts`);
-      return response.data;
+      const requestReference = getRequestReference(response.headers);
+      return requestReference
+        ? { ...response.data, requestReference }
+        : response.data;
     } catch (error) {
       throw new Error(handleApiError(error));
     }
