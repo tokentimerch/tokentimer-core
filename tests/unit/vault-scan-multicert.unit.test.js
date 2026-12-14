@@ -1,5 +1,6 @@
 "use strict";
 
+const { after, before, describe, it } = require("node:test");
 const { expect } = require("chai");
 const net = require("net");
 const path = require("path");
