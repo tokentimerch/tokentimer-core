@@ -159,6 +159,33 @@ it('allows an operator to opt a qualified binding into Store renewal', async () 
   await waitFor(() => expect(checkbox).toBeChecked());
 });
 
+it('passes the agent revocation context to the detail view without repeating it in registrations', async () => {
+  const identity = {
+    identityId: 'identity-1',
+    commonName: 'example.test',
+    source: 'agent_windows',
+    sources: [],
+    locations: [],
+  };
+  getIdentityMock.mockResolvedValue(identity);
+  render(
+    <ChakraProvider>
+      <CertificateIdentityDetailModal
+        workspaceId='ws'
+        certificate={identity}
+        isOpen
+        canManage={false}
+      />
+    </ChakraProvider>
+  );
+  await waitFor(() =>
+    expect(
+      detailsModalMock.mock.lastCall[0].certOps.certificate.revocationObservable
+    ).toBe(true)
+  );
+  expect(screen.queryByText('Revocation not checked')).not.toBeInTheDocument();
+});
+
 it('does not request Windows renewal details for a reader', async () => {
   const identity = {
     identityId: 'identity-1',

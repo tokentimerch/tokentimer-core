@@ -1,6 +1,5 @@
 import CertOpsBadge, {
   CertificateLifecycleBadge,
-  ObservedRevocationBadge,
   hasObservedRevocationContext,
 } from './CertOpsBadge.jsx';
 import {
@@ -790,7 +789,7 @@ function IdentityDetailSession({
     lifecycleStatus: detail.lifecycleStatus,
     lifecycleDisplay: detail.lifecycleDisplay,
     observedRevocation: detail.observedRevocation,
-    revocationObservable: detail.revocationObservable,
+    revocationObservable: hasObservedRevocationContext(detail),
     status:
       detail.lifecycleStatus && detail.lifecycleStatus !== 'active'
         ? detail.lifecycleStatus
@@ -839,9 +838,6 @@ function IdentityDetailSession({
         </CertOpsBadge>
         {detail.lifecycleDisplay ? (
           <CertificateLifecycleBadge certificate={detail} />
-        ) : null}
-        {hasObservedRevocationContext(detail) ? (
-          <ObservedRevocationBadge result={detail.observedRevocation} />
         ) : null}
       </HStack>
       {detail.visibilityUnknown ? (
