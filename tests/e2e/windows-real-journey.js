@@ -87,6 +87,34 @@ function command(program, args) {
   return result.stdout.trim();
 }
 function ps(script) { return command("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); ${script}`]); }
+function fixtureSniSelector(domain, port) {
+  assert.match(domain, /^certops-(?:adopt-)?[a-f0-9]{12}\.example\.test$/);
+  assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
+  return `${domain}:${port}`;
+}
+function fixtureSniEndpointExists(runPowerShell, domain, port) {
+  const endpoint = fixtureSniSelector(domain, port);
+  const state = runPowerShell([
+    `& netsh.exe http show sslcert hostnameport=${endpoint} | Out-Null`,
+    "$status=$LASTEXITCODE",
+    "if($status -eq 0){'present';exit 0}",
+    "if($status -ne 1){throw 'Cannot query fixture SNI endpoint'}",
+    // A scoped failure alone does not establish absence. Require a successful inventory
+    // and compare the exact endpoint value without relying on localized netsh labels.
+    "$bindings=@(& netsh.exe http show sslcert)",
+    "if($LASTEXITCODE -ne 0 -or $bindings.Count -eq 0){throw 'Cannot query HTTP.sys bindings'}",
+    `if($bindings -match ('(?:^|[^a-z0-9.-])'+[regex]::Escape('${endpoint}')+'\\s*$')){throw 'Inconsistent fixture SNI endpoint state'}`,
+    "'absent';exit 0",
+  ].join("; "));
+  assert.match(state, /^(present|absent)$/);
+  return state === "present";
+}
+function removeFixtureSniEndpoint(domain, port) {
+  const endpoint = fixtureSniSelector(domain, port);
+  if (!fixtureSniEndpointExists(ps, domain, port)) return;
+  command("netsh.exe", ["http", "delete", "sslcert", `hostnameport=${endpoint}`]);
+  assert.equal(fixtureSniEndpointExists(ps, domain, port), false, "Owned SNI endpoint remains");
+}
 async function waitUntil(check, timeout = 180000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) { const result = await check(); if (result) return result; await new Promise((resolve) => setTimeout(resolve, 500)); }
@@ -397,7 +425,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     }
     if (historicalSupportingOnly) { assert.ok(historicalEvidence, "Historical subrun requires verified historical bytes"); return; }
     checkpoint?.advance("adoption");
-    if(!aliveGraceOnly&&!failedRollbackOnly)await require("./windows-adoption-retention-journey")({ pool, baseUrl, workspaceId, agentId, configDir, workDir, repoRoot, domain: adoptionDomain, keyProfile, caEndpoint: caEndpoint.href, caRoots: roots.map(root => root.pem), ps, command });
+    if(!aliveGraceOnly&&!failedRollbackOnly)await require("./windows-adoption-retention-journey")({ pool, baseUrl, workspaceId, agentId, configDir, workDir, repoRoot, domain: adoptionDomain, keyProfile, caEndpoint: caEndpoint.href, caRoots: roots.map(root => root.pem), ps, command, assertSniEndpointAbsent: (host, port) => assert.equal(fixtureSniEndpointExists(ps, host, port), false, "Foreign SNI endpoint"), removeFixtureSniEndpoint });
     checkpoint?.advance("journey");
     publicSession = await require("./helpers/certops-api-fixture").createApiFixture(baseUrl);
     const publicAdmission = require("./helpers/certops-windows-public-issuance");
@@ -913,7 +941,10 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     });
     if (!werTouched && werSnapshot) await cleanup(async () => { assert.deepEqual(readWerPolicy(), werSnapshot, "Candidate lifecycle must preserve operator WER policy"); });
     await cleanup(async () => { for (const response of heldResponses) response.destroy(); dnsProxy.closeAllConnections(); await new Promise((resolve) => dnsProxy.close(resolve)); });
-    if (siteOwned) await cleanup(async () => { ps(`Import-Module WebAdministration; if (Test-Path 'IIS:\\Sites\\${site}') { Remove-Website -Name '${site}' }; & netsh.exe http show sslcert hostnameport=${domain}:${port} | Out-Null; if ($LASTEXITCODE -eq 0) { & netsh.exe http delete sslcert hostnameport=${domain}:${port} | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'Owned binding cleanup failed' } }`); });
+    if (siteOwned) await cleanup(async () => {
+      ps(`Import-Module WebAdministration; if (Test-Path 'IIS:\\Sites\\${site}') { Remove-Website -Name '${site}' }`);
+      removeFixtureSniEndpoint(domain, port);
+    });
     // A lost HTTP response may precede tracking the actual admitted job. Recover
     // only this run's exact public idempotency identity before native cleanup.
     if(publicIssueInput)await cleanup(async()=>{const rows=(await pool.query("SELECT id,subject_id FROM certificate_jobs WHERE workspace_id=$1 AND idempotency_key=$2",[workspaceId,publicIssueInput.body.idempotencyKey])).rows;assert.ok(rows.length<=1);for(const row of rows){if(!ownedJobs.includes(row.id))ownedJobs.push(row.id);if(certificateId)assert.equal(row.subject_id,certificateId);else certificateId=row.subject_id;}});
