@@ -59,7 +59,7 @@ async function fetchPem(endpoint) {
   });
 }
 
-module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, userId, createBootstrap, repoRoot, runNamedScenario, historicalSupportingOnly = false }) {
+module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, userId, createBootstrap, repoRoot, runNamedScenario, checkpoint, historicalSupportingOnly = false }) {
   const stoppedOfflineOnly=process.env.CERTOPS_WINDOWS_STOP_OFFLINE_REQUIRED === "1";
   const aliveGraceOnly=process.env.CERTOPS_WINDOWS_ALIVE_GRACE_REQUIRED === "1";
   const failedRollbackOnly=process.env.CERTOPS_WINDOWS_FAILED_ROLLBACK_REQUIRED === "1";
@@ -77,7 +77,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     // Fully drain the historical ASCII-root supporting migration before the
     // mandatory current-candidate Unicode-root journey. Never rewrite old bytes.
     return require("./helpers/certops-windows-installed-paths").runHistoricalThenCurrent(
-      (supporting) => qualifyWindows({ pool, baseUrl, workspaceId, userId, createBootstrap, repoRoot, runNamedScenario, historicalSupportingOnly: supporting }),
+      (supporting) => qualifyWindows({ pool, baseUrl, workspaceId, userId, createBootstrap, repoRoot, runNamedScenario, checkpoint: supporting ? undefined : checkpoint, historicalSupportingOnly: supporting }),
     );
   }
   const keyProfiles = { "rsa-2048": { keyAlgorithm: "rsa", keySize: 2048 }, "rsa-3072": { keyAlgorithm: "rsa", keySize: 3072 }, "rsa-4096": { keyAlgorithm: "rsa", keySize: 4096 }, "ec-p256": { keyAlgorithm: "ecdsa", keySize: 256 }, "ec-p384": { keyAlgorithm: "ecdsa", keySize: 384 } };
@@ -236,6 +236,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     // Run the exact freshly packed candidate bytes, rather than resolving
     // runtime modules from the checkout. The source packer has no signing
     // authority; this proves candidate completeness, not release provenance.
+    checkpoint?.advance("candidate-pack");
     const packaged = require(path.join(repoRoot, "packages/agent/scripts/pack-release")).main(["--out-dir", path.join(workDir, "release-package")]);
     const checkedArchiveDigest = require(path.join(repoRoot, "packages/agent/scripts/host/package-fixture")).verifyArchiveDigest(packaged.tarballPath, packaged.checksumPath);
     const packageDirectory = path.join(workDir, "candidate-package");
@@ -256,6 +257,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     if (historicalSupportingOnly) { assert.equal(fs.existsSync(reportDirectory), false, "Refuse prior historical supporting output directory"); fs.mkdirSync(reportDirectory, { recursive: false }); }
     else fs.mkdirSync(reportDirectory, { recursive: true });
     fs.writeFileSync(path.join(reportDirectory, `windows-candidate-${process.env.CERTOPS_WINDOWS_KEY_PROFILE || "rsa-2048"}.json`), JSON.stringify(publicPackageEvidence));
+    checkpoint?.advance("scm-install");
     const installerSource = fs.readFileSync(path.join(candidateRoot, "scripts/install-agent.ps1"), "utf8");
     const fixedRoot = '$InstallRoot = "C:\\ProgramData\\TokenTimerAgent"';
     assert.ok(installerSource.includes(fixedRoot));
@@ -307,6 +309,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
     { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: plaintextToken }) });
     assert.equal(installed.status, 0, "checked candidate product installer failed on owned root");
+    checkpoint?.advance("scm-activation");
     if (!werTouched) assert.deepEqual(readWerPolicy(), werSnapshot, "Candidate installer must preserve existing WER policy");
     if (process.env.CERTOPS_WER_EXPERIMENTAL_PROBE === "1") {
       const probe = await require(path.join(repoRoot, "packages/agent/scripts/host/wer-abort-probe")).probeWerCustomDump({ workDir, powershell: ps });
@@ -314,10 +317,13 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     }
     assert.equal(crypto.createHash("sha256").update(fs.readFileSync(path.join(workDir, "app/bin/tokentimer-agent-host-amd64.exe"))).digest("hex"),
       crypto.createHash("sha256").update(fs.readFileSync(initialHost)).digest("hex"), "product installer must activate the checked native helper bytes");
+    checkpoint?.advance("enrollment");
     await waitUntil(async () => (await pool.query("SELECT 1 FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2 AND retired_at IS NULL", [workspaceId, agentId])).rows.length);
+    checkpoint?.advance("scm-identity");
     const identity = JSON.parse(ps("$s=Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\"; $p=Get-CimInstance Win32_Process -Filter \"ProcessId=$($s.ProcessId)\"; $owner=Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid; [pscustomobject]@{state=$s.State; ownerSid=$owner.Sid} | ConvertTo-Json -Compress"));
     assert.equal(identity.state, "Running");
     assert.equal(identity.ownerSid, "S-1-5-18", "real service host must execute as LocalSystem");
+    checkpoint?.advance("bootstrap-scrub");
     const environmentAfterRegistration = command("reg.exe", ["query", "HKLM\\SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent", "/v", "Environment"]);
     assert.equal(/TOKENTIMER_AGENT_BOOTSTRAP_TOKEN(?:=|_ID=)/.test(environmentAfterRegistration), false, "bootstrap credentials must be scrubbed after registration");
     if (historicalEvidence) {
@@ -350,7 +356,9 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       } });
     }
     if (historicalSupportingOnly) { assert.ok(historicalEvidence, "Historical subrun requires verified historical bytes"); return; }
+    checkpoint?.advance("adoption");
     if(!aliveGraceOnly&&!failedRollbackOnly)await require("./windows-adoption-retention-journey")({ pool, baseUrl, workspaceId, agentId, configDir, workDir, repoRoot, domain: adoptionDomain, keyProfile, caEndpoint: caEndpoint.href, caRoots: roots.map(root => root.pem), ps, command });
+    checkpoint?.advance("journey");
     publicSession = await require("./helpers/certops-api-fixture").createApiFixture(baseUrl);
     const publicAdmission = require("./helpers/certops-windows-public-issuance");
     const input = publicIssueInput = publicAdmission.buildPublicWindowsIssue({ workspaceId, keyProfile, domain, site, port, caEndpoint: caEndpoint.href });
@@ -808,9 +816,11 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     assert.ok(fs.existsSync(path.join(configDir, "config.json")), "product uninstaller must preserve operator state");
     const outputPrivacyReport=await require("./helpers/certops-windows-output-privacy").verifyOutputPrivacy({pool,workspaceId,jobId:job.id,configDir,proof:outputPrivacy,waitUntil,ps,keyProfile});
     fs.mkdirSync("qualification-results",{recursive:true});fs.writeFileSync(`qualification-results/windows-output-privacy-${process.env.CERTOPS_WINDOWS_KEY_PROFILE||"rsa-2048"}.json`,JSON.stringify(outputPrivacyReport));
+    checkpoint?.advance("cleanup");
 
   } catch (error) {
     journeyFailure = error;
+    checkpoint?.fail(error);
     throw error;
   } finally {
     // Startup can fail after native holder creation but before its caller gets
