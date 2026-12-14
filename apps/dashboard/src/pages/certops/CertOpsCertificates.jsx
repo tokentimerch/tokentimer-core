@@ -417,6 +417,12 @@ export default function CertOpsCertificates() {
       return false;
     return true;
   });
+  const exactName = filters.q?.trim().toLowerCase();
+  if (exactName) {
+    // Keep the server order within each group on this page.
+    const exact = item => Number(item.commonName?.toLowerCase() === exactName);
+    visibleCertificates.sort((a, b) => exact(b) - exact(a));
+  }
   const hasPublishedVersion = useWorkspacePublishedVersion(
     enabled ? workspaceId : null
   );
@@ -536,7 +542,7 @@ export default function CertOpsCertificates() {
             items.find(
               item =>
                 String(item.fingerprintSha256 || '').toLowerCase() ===
-                  String(fingerprint).toLowerCase() || matchesManagedId(item)
+                String(fingerprint).toLowerCase()
             ) || identityFromManagedCert(cert);
         } else {
           identity =
@@ -1395,6 +1401,15 @@ export default function CertOpsCertificates() {
         }}
         workspaceId={workspaceId}
         certificate={detailsTarget}
+        onOpenCurrent={id => {
+          const params = new URLSearchParams(location.search);
+          params.set('certificateId', id);
+          navigate(
+            { pathname: location.pathname, search: params.toString() },
+            { replace: true }
+          );
+          refresh();
+        }}
         canManage={canManage}
         onChanged={refresh}
       />

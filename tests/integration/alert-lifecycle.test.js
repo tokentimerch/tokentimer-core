@@ -238,6 +238,27 @@ describe("Alert lifecycle APIs", function () {
       .expect(404);
   });
 
+  it("rejects conflicting requeue workspace scopes without changing the queue", async () => {
+    const loadQueueRows = async () =>
+      (
+        await client.query(
+          "SELECT * FROM alert_queue WHERE id IN ($1, $2) ORDER BY id",
+          [alertA, alertB],
+        )
+      ).rows;
+    const before = await loadQueueRows();
+
+    const response = await request(BASE)
+      .post("/api/alert-queue/requeue")
+      .query({ workspace_id: workspaceA })
+      .set("Cookie", manager.cookie)
+      .send({ workspace_id: workspaceB })
+      .expect(400);
+
+    expect(response.body.code).to.equal("INVALID_WORKSPACE_ID");
+    expect(await loadQueueRows()).to.deep.equal(before);
+  });
+
   it("does not fabricate history from current stale-import or retired eligibility", async () => {
     for (const tokenId of [staleToken, retiredToken]) {
       const response = await request(BASE)

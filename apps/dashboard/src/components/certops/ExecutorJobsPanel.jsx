@@ -601,6 +601,7 @@ export default function ExecutorJobsPanel({
         onClose={() => setDecisionTarget(null)}
         workspaceId={workspaceId}
         job={decisionTarget?.job}
+        agentsById={agentsById}
         decision={decisionTarget?.decision}
         onDecide={handleDecision}
       />
