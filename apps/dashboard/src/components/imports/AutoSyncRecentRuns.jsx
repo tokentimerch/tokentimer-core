@@ -145,7 +145,7 @@ export default function AutoSyncRecentRuns({
                         <Text fontSize='xs' color={muted} mt={1}>
                           {run.trigger === 'manual'
                             ? 'Manual'
-                            : run.trigger === 'scheduled'
+                            : ['schedule', 'scheduled'].includes(run.trigger)
                               ? 'Scheduled'
                               : run.trigger || 'Unknown trigger'}{' '}
                           · {count(run.discovered_count)} found

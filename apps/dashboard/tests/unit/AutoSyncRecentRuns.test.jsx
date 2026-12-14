@@ -22,27 +22,32 @@ const run = {
   error_count: 1,
   error: 'One project was inaccessible',
 };
-it('shows structured history with separate outcomes and inventory columns', () => {
-  render(
-    <ChakraProvider>
-      <AutoSyncRecentRuns runs={[run]} />
-    </ChakraProvider>
-  );
-  expect(
-    screen.getByRole('table', { name: 'Recent auto-sync runs' })
-  ).toBeVisible();
-  expect(screen.getByRole('columnheader', { name: 'Detached' })).toBeVisible();
-  expect(screen.getByText('Partial')).toBeVisible();
-  expect(screen.getByText('Scheduled · 12 found')).toBeVisible();
-  expect(
-    screen.queryByText('One project was inaccessible')
-  ).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: /Details for/ }));
-  expect(screen.getByText('One project was inaccessible')).toBeVisible();
-  expect(
-    screen.getByText(/Review scan scope and import errors/)
-  ).toHaveTextContent('Share the Run ID with your administrator');
-});
+it.each(['schedule', 'scheduled'])(
+  'shows structured history for a %s run',
+  trigger => {
+    render(
+      <ChakraProvider>
+        <AutoSyncRecentRuns runs={[{ ...run, trigger }]} />
+      </ChakraProvider>
+    );
+    expect(
+      screen.getByRole('table', { name: 'Recent auto-sync runs' })
+    ).toBeVisible();
+    expect(
+      screen.getByRole('columnheader', { name: 'Detached' })
+    ).toBeVisible();
+    expect(screen.getByText('Partial')).toBeVisible();
+    expect(screen.getByText('Scheduled · 12 found')).toBeVisible();
+    expect(
+      screen.queryByText('One project was inaccessible')
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Details for/ }));
+    expect(screen.getByText('One project was inaccessible')).toBeVisible();
+    expect(
+      screen.getByText(/Review scan scope and import errors/)
+    ).toHaveTextContent('Share the Run ID with your administrator');
+  }
+);
 it('shows a recovery action for a failed run without a saved error', () => {
   render(
     <ChakraProvider>
