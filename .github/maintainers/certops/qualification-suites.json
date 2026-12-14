@@ -5412,7 +5412,8 @@
     "windows-native-child-output-privacy": [
       "tests/e2e/helpers/certops-windows-output-child.js",
       "tests/e2e/helpers/certops-windows-output-privacy.js",
-      "tests/e2e/windows-real-journey.js"
+      "tests/e2e/windows-real-journey.js",
+      "packages/agent/bin/dns_certops.sh"
     ],
     "linux-systemd-reapply": [
       "packages/agent/scripts/install-agent.sh",
