@@ -9,6 +9,8 @@ const test = require('node:test');
 
 const infra = path.resolve(__dirname, '../infra/certops-adcs');
 const guard = path.join(infra, 'store-noiis-prepare-guard.ps1');
+const platformFile = 'store-noiis-platforms.json';
+const platforms = require('../infra/certops-adcs/store-noiis-platforms.json');
 const files = ['provision-lab.ps1', 'store-noiis-prepare-guard.ps1', 'store-noiis-clean-member.ps1', 'store-noiis-registration.ps1'];
 const controllerPins = require('../infra/certops-adcs/store-noiis-controller-pins.json');
 const calibrationSource = '40a91d891bd0453b1dd2a26971f5a2039cb24940';
@@ -26,6 +28,7 @@ const env = {
   GITHUB_SHA: 'a'.repeat(40),
   GITHUB_RUN_ID: '1234',
   GITHUB_RUN_ATTEMPT: '2',
+  STORE_WINDOWS_VERSION: '2022',
   AZURE_SUBSCRIPTION_ID: uuid,
   AZURE_CLIENT_ID: provision,
 };
@@ -51,7 +54,9 @@ const ps = (text, values = {}, cwd) => {
 function fixture(options = {}) {
   const now = Date.now();
   const receipt = Object.assign({
-    schema: 'certops-adcs-store-registration-v1',
+    schema: 'certops-adcs-store-registration-v2',
+    windowsVersion: '2022',
+    language: 'en-US',
     resourceGroup: 'tt-certops-1234-2',
     subscriptionSha256: sha256(uuid),
     location: 'swedencentral',
@@ -123,7 +128,7 @@ function exercise(options = {}) {
           default { throw "Unexpected Azure call in offline receipt validation" }
         }
       }
-      $r = Read-CertOpsStoreRegistration -Path $env:TT_FILE -ExpectedSha256 $env:TT_SHA -ResourceGroup 'tt-certops-1234-2' -Location 'swedencentral'
+      $r = Read-CertOpsStoreRegistration -Path $env:TT_FILE -ExpectedSha256 $env:TT_SHA -ResourceGroup 'tt-certops-1234-2' -Location 'swedencentral' -WindowsVersion $env:STORE_WINDOWS_VERSION
       Assert-CertOpsStoreRegistrationScope -Registration $r
       Write-Output 'ready-for-provision-only'
     `, values);
@@ -166,6 +171,16 @@ test('old or foreign workflow, altered digest and different run fail before depl
   refused({ env: { GITHUB_WORKFLOW_REF: env.GITHUB_WORKFLOW_REF.replace('/main', '/old') } }, /Protected Store preparation/);
   refused({ digest: 'e'.repeat(64) }, /receipt digest mismatch/);
   refused({ receipt: { runAttempt: '1' } }, /not bound to this exact owned run/);
+});
+
+test('the registered platform must match the dispatcher selection before any VM deployment', () => {
+  for (const windowsVersion of ['2019', '2022', '2025']) {
+    passed(exercise({ receipt: { windowsVersion }, env: { STORE_WINDOWS_VERSION: windowsVersion } }));
+  }
+  refused({ receipt: { windowsVersion: '2019' } }, /registration platform differs/);
+  refused({ receipt: { windowsVersion: 2022 } }, /registration platform differs/);
+  refused({ receipt: { language: 'de-DE' } }, /registration platform differs/);
+  refused({ env: { STORE_WINDOWS_VERSION: '2026' } }, /Supported Store member versions/);
 });
 
 test('requires a distinct cleanup principal and proof of its expiry and workflow ownership', () => {
@@ -233,7 +248,7 @@ function simulateRegistration(mode, options = {}) {
       .map((name) => ({ name, status: 'completed', conclusion: 'success' })),
     ...options.cleanupJob,
   };
-  for (const file of [files[1], files[3], 'store-noiis-controller-pins.json'])
+  for (const file of [files[1], files[3], platformFile, 'store-noiis-controller-pins.json'])
     fs.copyFileSync(path.join(infra, file), path.join(temp, file));
   fs.writeFileSync(path.join(temp, 'assert-lab-capacity.ps1'), '');
   fs.writeFileSync(path.join(temp, 'arm-operation.ps1'), String.raw`
@@ -471,7 +486,9 @@ test('protected workflow requires independent proof before any VM path and keeps
   assert.doesNotMatch(verify, /provision-lab\.ps1/);
   assert.match(prepare, /needs: \[register, verify\]/);
   assert.match(prepare, /needs\.verify\.outputs\.receipt_sha256/);
-  assert.match(prepare, /provision-lab\.ps1 .* -WindowsVersion 2022 .* -StoreNoIisPrepare 1/);
+  assert.match(wf, /options: \['2019', '2022', '2025'\]/);
+  assert.match(wf, /STORE_WINDOWS_VERSION: \$\{\{ inputs\.windows_version \}\}/);
+  assert.match(prepare, /provision-lab\.ps1 .* -WindowsVersion \$env:STORE_WINDOWS_VERSION .* -StoreNoIisPrepare 1/);
   assert.doesNotMatch(prepare, /provision-lab\.ps1 .* -Hours /);
   assert.match(cleanup, /if: always\(\) && needs\.verify\.result == 'success' && needs\.prepare\.result != 'success' && needs\.prepare\.outputs\.cleanup_activation != ''/);
   assert.match(cleanup, /path: qualification-results\/enterprise-adcs-cleanup\.json/);
@@ -484,19 +501,21 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
   recoveryInfra = false, missingFinalReceipt = false, mediaSource = 'b'.repeat(40),
   controllerReceipt = 'valid', controllerFailure = '', controllerOverrides = {},
   calibrationMode = '', acmeMode = '', admittedMode = false,
+  windowsVersion = '2022', registeredVersion = windowsVersion, guestOverrides = {},
 } = {}) {
   const temp = fs.mkdtempSync(path.join(fixtureRoot, 'tt-store-prepare-test-'));
-  const { receipt, group } = fixture({ receipt: { mediaSourceCommit: mediaSource } });
+  const { receipt, group } = fixture({ receipt: { mediaSourceCommit: mediaSource, windowsVersion: registeredVersion } });
   const file = path.join(temp, 'registration.json');
   const trace = path.join(temp, 'trace.txt');
   const output = path.join(temp, 'activation.txt');
   const memberId = '44444444-4444-4444-4444-444444444444';
-  const guest = JSON.stringify({scope:'store-noiis-clean-member-readiness',windowsBuild:'20348',architecture:'x64',
-    localSystem:true,ownedDomain:true,iisAbsent:true,agentServiceAbsent:true,caRpcPing:true});
+  const guest = JSON.stringify({scope:'store-noiis-clean-member-readiness',windowsBuild:platforms.builds[windowsVersion],
+    language:'en-US',architecture:'x64',localSystem:true,ownedDomain:true,iisAbsent:true,agentServiceAbsent:true,caRpcPing:true,
+    ...guestOverrides});
   const controllerPem = fs.readFileSync(path.resolve(__dirname, '../packages/agent/src/verify/fixtures/selfsigned.crt.pem'), 'utf8');
   const vm = {id:group.id + '/providers/Microsoft.Compute/virtualMachines/windows-agent',
     vmId:memberId,provisioningState:'Succeeded',tags:group.tags};
-  const repoFiles = [files[0], files[1], 'store-noiis-controller-pins.json', 'store-controller-source-review-pins.json'];
+  const repoFiles = [files[0], files[1], platformFile, 'store-noiis-controller-pins.json', 'store-controller-source-review-pins.json'];
   for (const name of repoFiles) fs.copyFileSync(path.join(infra, name), path.join(temp, name));
   const fixturePins = { ...controllerPins };
   if (calibrationMode) {
@@ -576,6 +595,9 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
       }
       Add-Content -LiteralPath $env:TT_TRACE -Value $Script
       if($Script -ceq 'CERTOPS_STAGE=store-noiis-clean-member-ready'){
+        if($Parameters.Count -ne 1 -or $Parameters[0] -cne ('ExpectedWindowsBuild=' + $env:TT_BUILD)){
+          throw 'Unexpected guest readiness platform parameters'
+        }
         $global:guestReads++
         if($global:guestReads -eq 2 -and $env:TT_MISSING_FINAL -eq 'true'){return @{value=@(@{message=$Script})}}
         return @{value=@(@{message=$Script},@{message=('CERTOPS_STORE_NOIIS_RECEIPT=' + $env:TT_GUEST)})}
@@ -619,6 +641,10 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
           'deployment group create' {
             $i=[array]::IndexOf($args,'--subscription')
             if($i -lt 0 -or $args[$i+1] -cne $env:AZURE_SUBSCRIPTION_ID){throw 'No pinned subscription'}
+            $p=[array]::IndexOf($args,'--parameters')
+            if($p -lt 0){throw 'Expected deployment parameters'}
+            $parameters=Get-Content -LiteralPath $args[$p+1].Substring(1) -Raw | ConvertFrom-Json
+            if($parameters.windowsVersion.value -cne $env:STORE_WINDOWS_VERSION){throw 'Wrong member image selector'}
           }
           'deployment group show' { return 'Succeeded' }
           'vm get-instance-view' { return 'ProvisioningState/succeeded' }
@@ -631,8 +657,9 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
           default { throw 'Unexpected Azure call in preparation' }
         }
       }
-      & $env:TT_PROVISION -ResourceGroup 'tt-certops-1234-2' -Location 'swedencentral' -StoreNoIisPrepare 1 -StoreRegistrationReceipt $env:TT_FILE -StoreRegistrationSha256 $env:TT_DIGEST -StoreRecoveryInfrastructure $env:TT_INFRA
+      & $env:TT_PROVISION -ResourceGroup 'tt-certops-1234-2' -Location 'swedencentral' -WindowsVersion $env:STORE_WINDOWS_VERSION -StoreNoIisPrepare 1 -StoreRegistrationReceipt $env:TT_FILE -StoreRegistrationSha256 $env:TT_DIGEST -StoreRecoveryInfrastructure $env:TT_INFRA
     `, {
+      STORE_WINDOWS_VERSION: windowsVersion, TT_BUILD: platforms.builds[windowsVersion],
       RUNNER_TEMP: temp, TT_PROVISION: path.join(temp, files[0]), TT_TRACE: trace, TT_FILE: file,
       TT_DIGEST: sha256(bytes), TT_GROUP: JSON.stringify(group), GITHUB_OUTPUT: output,
       TT_VM: JSON.stringify(vm), TT_REPLACE_VM: String(replaceMember), TT_GUEST: Buffer.from(guest).toString('base64'),
@@ -669,6 +696,31 @@ test('mocked prepare-only flow works without a collector and never stages or sta
   assert.equal(report.status, 'store-noiis-infrastructure-prepared');
   assert.equal(report.qualificationPassed, false);
   assert.equal(report.agentInstalledByPreparation, false);
+});
+
+test('2019 and 2025 use the selected member image and require matching observed no-IIS platform evidence', () => {
+  for (const windowsVersion of ['2019', '2025']) {
+    const { result, report } = simulatePreparation(false, false, { windowsVersion, recoveryInfra: true });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(report.windowsVersion, windowsVersion);
+    assert.equal(report.windowsBuild, platforms.builds[windowsVersion]);
+    assert.equal(report.language, 'en-US');
+    assert.equal(report.qualificationPassed, false);
+  }
+  for (const guestOverrides of [{ windowsBuild: '20348' }, { language: 'de-DE' }, { iisAbsent: false }, { agentServiceAbsent: false }]) {
+    const { result, report } = simulatePreparation(false, false, { windowsVersion: '2025', guestOverrides });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Store member readiness receipt differs/);
+    assert.equal(report.qualificationPassed, false);
+  }
+  const differentRegistration = simulatePreparation(false, false, { windowsVersion: '2019', registeredVersion: '2022' });
+  assert.match(differentRegistration.result.stderr, /Store registration platform differs/);
+  assert.deepEqual(differentRegistration.trace, []);
+  const diagnostic = simulatePreparation(false, false, {
+    windowsVersion: '2025', recoveryInfra: true, mediaSource: checkpointSource,
+  });
+  assert.match(diagnostic.result.stderr, /Pinned diagnostic Store preparation requires the original Windows Server 2022/);
+  assert.deepEqual(diagnostic.trace, []);
 });
 
 test('uncertain prior resource reconciliation stops actual provision entry before Bicep or guest activity', () => {

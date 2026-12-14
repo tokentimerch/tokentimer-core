@@ -72,15 +72,16 @@ if($storeAcmeMeasurement -and ($StoreNoIisPrepare -ne '1' -or $StoreRecoveryInfr
 $storeCalibrationControllerSource = $null
 $storeDeploymentScope = @()
 if($StoreNoIisPrepare -eq '1'){
-  if($WindowsVersion -ne '2022' -or $Language -ne 'en-US' -or
+  if($Language -cne 'en-US' -or
     $QualificationScope -ne 'comprehensive' -or $HierarchyRole -ne 'root' -or $Shard -ne 'all' -or
     $JournalPhaseExperiment -ne 'none' -or
     '1' -in @($IssuerReassignment,$PendingElapsedQualification,$Retention24hPrepare,$AdcsTtl24hPrepare,
       $RetentionCadencePrepare,$ResponseLossExperiment,$BundledWindowsRuntime,$DebugMode)){
-    throw 'Store preparation requires the isolated Server 2022 en-US profile'
+    throw 'Store preparation requires the isolated Windows Server AMD64 en-US profile'
   }
   . (Join-Path $PSScriptRoot 'store-noiis-prepare-guard.ps1')
-  $storeRegistration = Read-CertOpsStoreRegistration -Path $StoreRegistrationReceipt -ExpectedSha256 $StoreRegistrationSha256 -ResourceGroup $ResourceGroup -Location $Location
+  $storePlatform = Get-CertOpsStorePlatform -WindowsVersion $WindowsVersion
+  $storeRegistration = Read-CertOpsStoreRegistration -Path $StoreRegistrationReceipt -ExpectedSha256 $StoreRegistrationSha256 -ResourceGroup $ResourceGroup -Location $Location -WindowsVersion $WindowsVersion
   $storeLeaseHours = ([DateTimeOffset]$storeRegistration.expiresAt - [DateTimeOffset]$storeRegistration.createdAt).TotalHours
   if($PSBoundParameters.ContainsKey('Hours') -and $Hours -ne $storeLeaseHours){
     throw 'Store preparation must use the original registered lease duration'
@@ -132,6 +133,9 @@ if($StoreNoIisPrepare -eq '1'){
       if($storeControllerPin){throw 'Admitted main candidate cannot replace a historical controller pin'}
       $admittedController = $admitted
     }
+  }
+  if($WindowsVersion -cne '2022' -and ($storeControllerPin -or $calibrationPin -or $admittedController)){
+    throw 'Pinned diagnostic Store preparation requires the original Windows Server 2022 member'
   }
   $storeDeploymentScope = @('--subscription',$env:AZURE_SUBSCRIPTION_ID)
 } elseif($StoreRecoveryInfrastructure -eq '1' -or $PSBoundParameters.ContainsKey('StoreRegistrationReceipt') -or $PSBoundParameters.ContainsKey('StoreRegistrationSha256')){
@@ -451,10 +455,10 @@ try {
     $originalVmId = Read-CertOpsStoreMemberVmId -Registration $storeRegistration
     Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'domain-member.ps1') 'CERTOPS_STAGE=member-joined-reboot-required' @("DomainPassword=$password",'IisMode=absent')
     Restart-LabMachine 'windows-agent'
-    Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'store-noiis-clean-member.ps1') 'CERTOPS_STAGE=store-noiis-clean-member-ready'
+    Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'store-noiis-clean-member.ps1') 'CERTOPS_STAGE=store-noiis-clean-member-ready' @(('ExpectedWindowsBuild=' + $storePlatform.windowsBuild))
     $preparedVmId = Read-CertOpsStoreMemberVmId -Registration $storeRegistration
     if($preparedVmId -cne $originalVmId){throw 'Prepared Store member was replaced during guest readiness readback'}
-    $storeGuestReceipt = Read-CertOpsStoreGuestReceipt -Encoded $publicStageData.CERTOPS_STORE_NOIIS_RECEIPT
+    $storeGuestReceipt = Read-CertOpsStoreGuestReceipt -Encoded $publicStageData.CERTOPS_STORE_NOIIS_RECEIPT -Platform $storePlatform
     $storeMemberVmId = $preparedVmId
     if($StoreRecoveryInfrastructure -eq '0'){
       $reportStatus = 'store-noiis-infrastructure-prepared'
@@ -470,11 +474,11 @@ try {
   if($storeRegistration){
     $storeGuestReceipt = $null
     $publicStageData.Remove('CERTOPS_STORE_NOIIS_RECEIPT')
-    Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'store-noiis-clean-member.ps1') 'CERTOPS_STAGE=store-noiis-clean-member-ready'
+    Invoke-Stage 'windows-agent' (Join-Path $PSScriptRoot 'store-noiis-clean-member.ps1') 'CERTOPS_STAGE=store-noiis-clean-member-ready' @(('ExpectedWindowsBuild=' + $storePlatform.windowsBuild))
     if((Read-CertOpsStoreMemberVmId -Registration $storeRegistration) -cne $storeMemberVmId){
       throw 'Prepared Store member was replaced during recovery infrastructure setup'
     }
-    $storeGuestReceipt = Read-CertOpsStoreGuestReceipt -Encoded $publicStageData.CERTOPS_STORE_NOIIS_RECEIPT
+    $storeGuestReceipt = Read-CertOpsStoreGuestReceipt -Encoded $publicStageData.CERTOPS_STORE_NOIIS_RECEIPT -Platform $storePlatform
     $pem = [IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP 'certops-api-public.pem'))
     $leaf = [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPem($pem)
     try {
@@ -569,6 +573,7 @@ try {
     if($storeGuestReceipt){[IO.File]::WriteAllBytes((Join-Path (Resolve-Path 'qualification-results') 'store-noiis-member.json'),$storeGuestReceipt.bytes)}
       $storeReport = @{scope='store-noiis-infrastructure-preparation';status=$reportStatus;resourceGroup=$ResourceGroup;
       memberName='windows-agent';memberVmId=$storeMemberVmId;memberReadinessSha256=$storeGuestReceipt.sha256;
+      windowsVersion=$storePlatform.windowsVersion;windowsBuild=$storePlatform.windowsBuild;language=$storePlatform.language;
       workflowCommit=$candidateSha;sourceCommit=$storeRegistration.mediaSourceCommit;
       mediaReceiptSha256=$storeRegistration.mediaReceiptSha256;registrationSha256=$StoreRegistrationSha256;
         expiresAt=$expiresAt;qualificationPassed=$false;agentInstalledByPreparation=$false;stages=@($receipts)}
