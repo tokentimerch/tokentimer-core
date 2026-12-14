@@ -1,4 +1,66 @@
 import { Box, Text, VStack } from '@chakra-ui/react';
+import { bindingLabel } from './WindowsCertificateUsage.jsx';
+
+// The request shows the current profile. A decision uses the job's frozen
+// profile instead, even if the registration has since changed.
+export function RenewalTargetSummary({
+  plan,
+  commonName,
+  agentLabel,
+  targetChanged,
+}) {
+  const targets =
+    Array.isArray(plan?.deploymentTargets) && plan.deploymentTargets.length
+      ? plan.deploymentTargets
+      : plan?.target
+        ? [plan.target]
+        : [];
+  const name = commonName || plan?.target?.reference || targets[0]?.reference;
+  return (
+    <VStack
+      role='status'
+      aria-label='Renewal details'
+      align='stretch'
+      spacing={1}
+      p={3}
+      borderWidth='1px'
+      borderRadius='md'
+      fontSize='sm'
+      overflowWrap='anywhere'
+      bg='dashboard.bg.nested'
+    >
+      <Text fontWeight='semibold'>
+        {name ? `Renew ${name}` : 'Renew certificate'}
+      </Text>
+      <Text>Agent · {agentLabel || 'Any eligible agent'}</Text>
+      {plan?.publicationDestination ? (
+        <Text>Publish to the configured store</Text>
+      ) : targets.length ? (
+        targets.map((target, index) => (
+          <Text key={index}>
+            Target ·{' '}
+            {target.type === 'windows-iis' &&
+            target.binding?.site &&
+            target.binding.port
+              ? `IIS · ${bindingLabel(target.binding)}`
+              : target.type === 'windows-cert-store' && target.store
+                ? `Windows Certificate Store · ${target.store}`
+                : target.certPath || target.reference || target.type}
+            {target.reloadService ? ` · Reload ${target.reloadService}` : ''}
+          </Text>
+        ))
+      ) : (
+        <Text>No deployment target shown. Check the renewal profile.</Text>
+      )}
+      {targetChanged ? (
+        <Text color='orange.500'>
+          The registration changed or its agent is unavailable. Reopen the
+          certificate before renewing.
+        </Text>
+      ) : null}{' '}
+    </VStack>
+  );
+}
 
 // Project only public review fields. Never render an arbitrary job payload or
 // spread a nested object: future execution fields may contain local-only data.

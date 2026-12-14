@@ -5,8 +5,10 @@
 2. Dispatch **Sign and verify the Windows agent release** on `main` with that
    SHA. Approve `windows-agent-signing` and complete the
    [Windows verification before tagging](#verify-windows-files-before-tagging).
-3. Use the verified run's annotated tag commands. For an RC, push its matching
-   RC tag and verify the images, chart and agent evidence in **Release**. For a
+3. Use the verified run's signed annotated tag commands. Verify each signature
+   locally and confirm GitHub marks the tag verified before publication. For an
+   RC, push its matching tag and verify the images, chart and agent evidence in
+   **Release**. For a
    stable release, push the beta first and verify the same evidence, then push
    the stable tag at the same SHA with the same artifact reference.
 4. For a stable release, verify the published artifacts, edit the description
@@ -14,6 +16,14 @@
 
 An RC uses its own signed archive at the matching RC package version.
 Prerelease tags publish versioned images and chart without a GitHub Release.
+
+## Update the guided install version
+
+When changing `packages/agent/package.json`, update `AGENT_PACKAGE_VERSION`
+and, if the Node.js engine range changes, `AGENT_NODE_RANGE` in
+[`agentRelease.js`](../../../apps/dashboard/src/components/onboarding/agentRelease.js).
+Run `pnpm --filter @tokentimer/dashboard exec vitest run tests/unit/onboardingCertopsAgentSteps.test.jsx`
+to check that both download commands match the package.
 
 ## Verify Windows files before tagging
 

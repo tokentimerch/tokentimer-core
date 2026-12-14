@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
-const { createHash, generateKeyPairSync, randomBytes, sign } = require("node:crypto");
+const { createHash, generateKeyPairSync, randomBytes, sign, verify } = require("node:crypto");
 const { once } = require("node:events");
 const fs = require("node:fs/promises");
 const os = require("node:os");
@@ -10,7 +10,11 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { openStoreSecurityObserverProcess, openStoreCngObserverProcess, StoreAuditRetentionError, StoreAuditStartupError } =
   require("../infra/certops-adcs/store-security-observer-process.cjs");
+const { StoreAuditWriteError } = require("../infra/certops-adcs/store-calibration-retention.cjs");
 const { formatSecurityProbe } = require("../infra/certops-adcs/store-calibration-audit-runtime.cjs");
+const { createStoreNamedCngAuditPublisher } = require("../infra/certops-adcs/store-named-cng-audit-publisher.cjs");
+const { storeEnrollmentLockId } = require("../packages/agent/src/issuers/acme-store-journal.js");
+const { buildEnrollmentContainerName } = require("../packages/agent/src/windows-cert-store");
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const securityGuid = "{54849625-5478-4994-a5ba-3e3b0328c30d}";
@@ -35,8 +39,23 @@ test("calibration frames the exact benign Windows marker for the original audit 
   }
 });
 
+// The Windows 2025 runner misses the 600ms flush budget when these disk readers overlap.
+let diskReaders = Promise.resolve();
+const diskGates = new WeakMap();
+
 async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false, backlog = 0, failedFlush, startupFailure,
-  leaseAgeMs = 60000, afterStartup = {}, memoryRetention = false } = {}) {
+  leaseAgeMs = 60000, afterStartup = {}, memoryRetention = false, traceEvent, captureEarlyStartupPeer, baselineAsBuffer = false } = {}) {
+  let gate = diskGates.get(t);
+  if (!gate) {
+    let releaseDisk;
+    const finished = new Promise(resolve => { releaseDisk = resolve; });
+    const previous = diskReaders;
+    diskReaders = finished;
+    t.after(releaseDisk);
+    gate = previous;
+    diskGates.set(t, gate);
+  }
+  await gate;
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-security-reader-proof-"));
   t.after(async () => {
     for (const name of await fs.readdir(dir)) {
@@ -132,6 +151,7 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
     rl.on('line',line=>{
       const f=JSON.parse(line);
       if(f.kind==='open'){
+        if(typeof f.baseline!=='string')process.exit(7);
         cfg=f;
         const common={SubjectUserSid:'S-1-5-18',ProviderName:'Microsoft Software Key Storage Provider',
           KeyName:'tokentimer-audit-calibration-'+cfg.startupProfile.Nonce,KeyType:'%%2499'};
@@ -174,6 +194,14 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
       if(notice.ordinaryDelivery===true){
         retain({Bookmark:'bookmark 96',RawXML:'',Record:null},()=>{});return;
       }
+      if(notice.namedCngCreation){
+        const { keyName, recordId }=notice.namedCngCreation;
+        const creation=data(5061,recordId,{KeyName:keyName,SubjectUserSid:'S-1-5-18',
+          ProviderName:'Microsoft Software Key Storage Provider',KeyType:'%%2499',Operation:'%%2481',
+          ReturnCode:'0x0',AlgorithmName:'RSA',Keywords:'0x8020000000000000'});
+        retain(creation,()=>process.send('named-create-retained'));
+        return;
+      }
       if(notice.finishFixture===true){
         rl.close();process.stdin.unref();process.disconnect();return;
       }
@@ -186,7 +214,8 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
   const ended = new Promise((resolve) => child.once("close", resolve));
   t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill(); await ended; });
   const owner = new AbortController();
-  const options = { signal: AbortSignal.timeout(8000) };
+  // Real disk flushes across 12+ backlog frames on Windows 2025 CI exceed 8s.
+  const options = { signal: AbortSignal.timeout(30000) };
   const backlogRetained = backlog ? once(child, "message", options).then(([notice]) => {
     assert.equal(notice, "backlog-retained");
   }) : undefined;
@@ -208,9 +237,9 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
   };
   const open = cng ? openStoreCngObserverProcess : openStoreSecurityObserverProcess;
   const source = open({ child, protectedBinding, startupProfile: cng ? { ...startupProfile, CNGCheckpointProbes: true } : startupProfile,
-    binding, roleSid, baseline,
+    binding, roleSid, baseline: baselineAsBuffer ? Buffer.from(baseline) : baseline,
     certreqImage: "C:\\Windows\\System32\\certreq.exe", leaseExpiryUtc: new Date(Date.now() + leaseAgeMs).toISOString(),
-    leaseSignal: owner.signal, approvedStoreKeySha256: storeId,
+    leaseSignal: owner.signal, approvedStoreKeySha256: storeId, trace: traceEvent, captureEarlyStartupPeer,
     store: corruptReadback ? { ...store, readBack: async args => {
       const result = await store.readBack(args);
       return corruptReadback === "signature" ? { ...result, signature: Buffer.alloc(64) } :
@@ -228,16 +257,89 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
       child.send({ nonce: challenge.nonce });
     },
   });
-  return { options, source, readBack, published: () => published, backlogRetained, flushStarted: flushStarted.promise,
+  return { options, source, store, readBack, published: () => published, backlogRetained, flushStarted: flushStarted.promise,
     releaseStartup: () => child.send({ releaseStartup: true }), startupRequests: () => startupRequests,
     peerStderr: value => child.stderr.emit("data", Buffer.from(value)),
     peerStdout: value => child.stdout.emit("data", Buffer.from(value)),
     ordinaryDelivery: () => child.send({ ordinaryDelivery: true }),
+    emitNamedCngCreation: (keyName, recordId) => child.send({ namedCngCreation: { keyName, recordId } }),
+    async waitNamedCngAck() {
+      const [notice] = await once(child, "message", options);
+      assert.equal(notice, "named-create-retained");
+    },
     finishFixture: () => child.send({ finishFixture: true }),
     markStartupComplete: () => { startupComplete = true; },
     peerExit: () => child.emit("exit", 1, null),
     failStartup: () => child.send({ failStartup: true }) };
 }
+
+const acmeContainer = jobId => buildEnrollmentContainerName(storeEnrollmentLockId(jobId));
+
+async function establishNamedCngReader(t, afterStartup = {}) {
+  const run = await setup(t, false, { cng: true, memoryRetention: true, afterStartup });
+  const { source, options } = run;
+  await source.arm(protectedBinding, options);
+  await source.closeAndPublishWindow(protectedBinding, options);
+  const cursor = { recordId: "95", bookmarkSha256: sha("bookmark 95") };
+  await source.reader.requireCurrentCursor(cursor, options);
+  run.markStartupComplete();
+  return run;
+}
+
+test("the Canvas delivery wire hands the original ACME container audit bytes to the independent publisher", async t => {
+  const run = await establishNamedCngReader(t);
+  const name = acmeContainer("11223344-0000-4000-8000-000000000009");
+  const other = acmeContainer("11223344-0000-4000-8000-000000000010");
+  const { reader } = run.source;
+  const capture = reader.armNamedCngCreation(name);
+  assert.throws(() => reader.armNamedCngCreation(other), /window is unavailable/);
+  assert.equal(capture.afterRecordId, "95");
+
+  const unrelatedAck = run.waitNamedCngAck();
+  run.emitNamedCngCreation(other, "96");
+  await unrelatedAck;
+  const observed = capture.read(run.options);
+  run.emitNamedCngCreation(name, "97");
+  const reference = await observed;
+  const originalBytes = await run.readBack(reference.receiptId, run.options);
+  assert.equal(sha(originalBytes), reference.contentSha256);
+  const original = JSON.parse(originalBytes);
+  assert.equal(original.Record.recordId, "97");
+  assert.equal(original.Record.fields.KeyName, name);
+
+  const owner = new AbortController();
+  const auditKey = generateKeyPairSync("ed25519");
+  const callsKey = generateKeyPairSync("ed25519");
+  const pem = key => key.export({ type: "spki", format: "pem" });
+  const nativeBinding = { archiveSha256: binding.candidateSha256, collectorSha256: "a".repeat(64),
+    preparationSha256: "b".repeat(64), observationRunId: binding.runId, captureId: binding.captureId,
+    expiresUnixMs: Date.now() + 60000 };
+  const publisher = createStoreNamedCngAuditPublisher({ binding: nativeBinding, lifetimeId, computer, signal: owner.signal,
+    readerSignal: reader.signal, store: run.store, auditPublicKey: pem(auditKey.publicKey), callsPublicKey: pem(callsKey.publicKey),
+    signAudit: bytes => sign(null, bytes, auditKey.privateKey) });
+  const scope = { binding: nativeBinding, lifetimeId, computer, containerName: name, afterRecordId: capture.afterRecordId,
+    challenge: "c".repeat(64), previousSha256: "d".repeat(64), sequence: 1 };
+  const { audit, auditSignature } = await publisher.publish(scope, reference, run.options);
+  assert.equal(verify(null, audit, auditKey.publicKey, auditSignature), true);
+  assert.deepEqual(JSON.parse(audit), { schema: "certops-adcs-store-named-cng-security-v1", scope,
+    eventXml: Buffer.from(original.RawXML).toString("base64"), bookmark: Buffer.from(original.Bookmark).toString("base64") });
+
+  const ended = once(reader.signal, "abort", run.options);
+  run.emitNamedCngCreation(name, "98");
+  await ended;
+  await assert.rejects(capture.read(run.options), /delivered twice/);
+  assert.equal(publisher.signal.aborted, true);
+});
+
+test("a named CNG delivery reference requires the original retained acknowledgement", async t => {
+  const run = await establishNamedCngReader(t, { delivery: "ack" });
+  const name = acmeContainer("11223344-0000-4000-8000-000000000011");
+  const capture = run.source.reader.armNamedCngCreation(name);
+  const refused = assert.rejects(capture.read(run.options), /fixture-private-detail/);
+  run.emitNamedCngCreation(name, "96");
+  await refused;
+  assert.equal(run.source.reader.signal.aborted, true);
+});
 
 test("separates only closed peer codes after immediate pre-delivery abort and both streams close", async t => {
   for (const [line, diagnostic, exitFirst] of [
@@ -271,6 +373,23 @@ test("separates only closed peer codes after immediate pre-delivery abort and bo
     assert.equal(run.startupRequests(), 0);
     assert.equal(run.published(), undefined);
   }
+});
+
+test("captures only recognized pre-arm stderr in direct diagnostics", async t => {
+  for (const [captureEarlyStartupPeer, line, expected] of [
+    [true, "protected Security observer terminated: input-wire\n", "startup-peer-input-wire"],
+    [false, "protected Security observer terminated: input-wire\n", undefined],
+    [true, "fixture-private-detail\n", undefined],
+  ]) {
+    const run = await setup(t, false, { cng: true, captureEarlyStartupPeer });
+    run.peerStderr(line);
+    assert.equal(run.source.reader.signal.aborted, true);
+    assert.equal(await run.source.startupPeerDiagnostic(), expected);
+  }
+});
+
+test("rejects matching bookmark bytes that cannot encode as native wire text", async t => {
+  await assert.rejects(setup(t, false, { cng: true, baselineAsBuffer: true }), /bookmark must be wire text/);
 });
 
 test("reports only a bounded first post-startup cause of the original reader ending", async t => {
@@ -364,12 +483,14 @@ test("cancelled backlog catch-up refuses startup without an exact retained marke
 });
 
 test("a stopped pre-marker prefix keeps child, framing and catch-up failures distinct", async t => {
+  // Classification only. Disk flush latency can spend the 600ms receipt window
+  // and report retention before the injected child, framing, or catch-up failure.
   for (const [failure, expected] of [
     ["exit", "startup-child-exit"], ["stderr", "startup-child-stderr-ack-written"],
     ["framing", "startup-framing"], ["timeout", "startup-catchup-timeout"],
   ]) {
     const { source, options, backlogRetained, startupRequests, published, failStartup } =
-      await setup(t, false, { backlog: failure === "exit" ? 131 : 1, startupFailure: failure });
+      await setup(t, false, { backlog: failure === "exit" ? 131 : 1, startupFailure: failure, memoryRetention: true });
     await source.arm(protectedBinding, options);
     const timeout = new AbortController();
     const pending = source.closeAndPublishWindow(protectedBinding, { signal: AbortSignal.any([options.signal, timeout.signal]) });
@@ -478,16 +599,36 @@ test("a failed first write is distinguished from readback and never publishes a 
   const { source, options, published, startupRequests } = await setup(t, false, { cng: true, failedFlush });
   await source.arm(protectedBinding, options);
   await assert.rejects(source.closeAndPublishWindow(protectedBinding, options), error =>
-    error instanceof StoreAuditRetentionError && error.step === "receipt-flush" && error.cause === failedFlush);
+    error instanceof StoreAuditRetentionError && error.step === "receipt-flush" &&
+    error.startupStep === "receipt-flush" && error.cause === failedFlush);
+  assert.equal(startupRequests(), 0);
+  assert.equal(published(), undefined);
+  assert.equal(source.reader.signal.aborted, true);
+});
+
+test("the CNG startup diagnostic preserves the original reader failure category and never acknowledges a failed flush", async t => {
+  const failedFlush = new StoreAuditWriteError("http-status", new Error("fixture private response"));
+  const { source, options, published, startupRequests } = await setup(t, false, { cng: true, failedFlush });
+  await source.arm(protectedBinding, options);
+  await assert.rejects(source.closeAndPublishWindow(protectedBinding, options), error =>
+    error instanceof StoreAuditRetentionError && error.step === "receipt-flush" &&
+    error.startupStep === "receipt-flush-http-status" && error.cause === failedFlush);
   assert.equal(startupRequests(), 0);
   assert.equal(published(), undefined);
   assert.equal(source.reader.signal.aborted, true);
 });
 
 test("independent CNG child advances only on its armed absent machine-key Open", async t => {
-  const { source, options, readBack } = await setup(t, false, { cng: true });
+  const timeline = [];
+  const { source, options, readBack } = await setup(t, false, { cng: true, traceEvent: event => timeline.push(event) });
   await source.arm(protectedBinding, options);
   await source.closeAndPublishWindow(protectedBinding, options);
+  const confirmed = timeline.find(event => event.event === "reader-startup-reply");
+  assert.ok(confirmed);
+  const sameDelivery = timeline.filter(event => event.deliverySha256 === confirmed.deliverySha256).map(event => event.event);
+  assert.ok(sameDelivery.indexOf("ack-written") >= 0);
+  assert.ok(sameDelivery.indexOf("reader-startup-reply") > sameDelivery.indexOf("ack-written"));
+  assert.ok(timeline.some(event => event.event === "reader-next-delivery" && event.nextSequence === event.sequence + 1));
   assert.equal(source.reader.cngStartupNonce, calibrationNonce);
   const nonce = "e".repeat(64);
   const probe = await source.reader.readApprovedProbe({ challenge: { nonce }, afterRecordId: "95", ...options });

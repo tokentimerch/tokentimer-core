@@ -23,19 +23,32 @@ after(async () => {
   if (container) { const info = JSON.parse(docker(["inspect", container]))[0]; assert.equal(info.Name, "/" + name); assert.equal(info.Config.Labels["tokentimer.test"], "acme-store-persistence"); docker(["rm", "--force", "--volumes", container]); }
 });
 
-test("persisted ACME state accepts only the current owner claim and idempotent receipts", async () => {
+async function seedAcmeStoreAttempt() {
   const user = (await pool.query("INSERT INTO users(email,email_original,display_name,password_hash,auth_method,email_verified) VALUES($1::text,$1::text,'ACME','x','local',true) RETURNING id", [randomUUID() + "@example.test"])).rows[0].id;
   const workspaceId = randomUUID(), certificateId = randomUUID(), agentId = randomUUID(), otherAgent = randomUUID(), jobId = randomUUID(), claimId = randomUUID(), enrollmentId = randomUUID();
   await pool.query("INSERT INTO workspaces(id,name,created_by,plan) VALUES($1,'ACME',$2,'oss')", [workspaceId, user]);
   await pool.query("INSERT INTO managed_certificates(id,workspace_id,common_name) VALUES($1,$2,'app.example.com')", [certificateId, workspaceId]);
-  const agentPublicId = "one-" + randomUUID();
-  for (const [agent, publicId] of [[agentId, agentPublicId], [otherAgent, "two-" + randomUUID()]]) await pool.query("INSERT INTO certops_agents(id,workspace_id,agent_id,name,agent_version,protocol_version,credential_prefix,credential_hash,status) VALUES($1,$2,$3,'ACME','1','1.0.0',$4,$5,'active')", [agent, workspaceId, publicId, "ttagent_" + randomBytes(8).toString("hex"), randomBytes(32).toString("hex")]);
+  const { generateAgentCredential } = require("../../apps/api/services/certops/agentCredentials");
+  const agents = [
+    { id: agentId, publicId: "one-" + randomUUID(), credential: generateAgentCredential() },
+    { id: otherAgent, publicId: "two-" + randomUUID(), credential: generateAgentCredential() },
+  ];
+  for (const { id, publicId, credential } of agents) {
+    await pool.query("INSERT INTO certops_agents(id,workspace_id,agent_id,name,agent_version,protocol_version,credential_prefix,credential_hash,status) VALUES($1,$2,$3,'ACME','1','1.0.0',$4,$5,'active')",
+      [id, workspaceId, publicId, credential.credentialPrefix, credential.credentialHash]);
+  }
+  const agentPublicId = agents[0].publicId;
   await pool.query("UPDATE managed_certificates SET status='provisioning',source='agent_issuance',key_mode='os-store-managed',deployed_agent_id=$2 WHERE id=$1", [certificateId, agentId]);
   const target = { type: "windows-cert-store", reference: "app.example.com", store: "My" };
   const payload = { target, caEndpoint: "https://acme.example.com/directory", commandRef: "certbot-csr", dnsProvider: "provider", dnsZone: "example.com", sans: ["app.example.com"], keyAlgorithm: "rsa", keySize: 2048 };
   await pool.query("INSERT INTO certificate_jobs(id,workspace_id,subject_type,subject_id,operation,status,assigned_agent_id,claimed_by_agent_id,claim_id,lease_expires_at,payload) VALUES($1,$2,'managed_certificate',$3,'issue','running',$4,$4,$5,NOW()+INTERVAL '5 minutes',$6::jsonb)", [jobId, workspaceId, certificateId, agentId, claimId, JSON.stringify(payload)]);
   const request = { workspaceId, certificateId, agentId, agentPublicId, jobId, target, caEndpoint: payload.caEndpoint, commandRef: payload.commandRef,
     dnsProvider: payload.dnsProvider, dnsZone: payload.dnsZone, dnsNames: payload.sans, keyAlgorithm: "rsa-2048", acmeKind: "certbot", issuanceMode: "issue", predecessorFingerprintSha256: null };
+  return { workspaceId, agentId, otherAgent, agents, agentPublicId, jobId, claimId, enrollmentId, request };
+}
+
+test("persisted ACME state accepts only the current owner claim and idempotent receipts", async () => {
+  const { workspaceId, agentId, otherAgent, agentPublicId, jobId, claimId, enrollmentId, request } = await seedAcmeStoreAttempt();
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -88,6 +101,195 @@ test("persisted ACME state accepts only the current owner claim and idempotent r
   await assert.rejects(persistAgentJobEvidenceBatch(batch), { code: "CERTOPS_AGENT_RETIRED" });
   assert.equal(advanced, false);
 }, { timeout: 120000 });
+
+async function prepareIssuedCheckpoint(t, { onIssued, windowMs = 5_000, wrongCoverage = false }) {
+  const { createRequire } = require("node:module");
+  const apiRequire = createRequire(require.resolve("../../apps/api/package.json"));
+  const express = apiRequire("express");
+  const { createCertOpsAgentRouter } = require("../../apps/api/routes/certops-agent");
+  const { createAgentCredentialAuth } = require("../../apps/api/middleware/agent-auth");
+  const { createProtocolClient } = require("../../packages/agent/src/protocol");
+  const { buildAcmeStoreReceiptEvidence } = require("../../packages/agent/src/issuers/acme-store-journal");
+  const { createAcmeStoreIssuedCheckpoint } = require("../helpers/acme-store-issued-checkpoint");
+  const { workspaceId, agentId, agents, jobId, claimId, enrollmentId, request } = await seedAcmeStoreAttempt();
+  const dnsName = request.dnsNames[0];
+  const coverageId = randomBytes(16).toString("hex");
+  const orderId = randomBytes(32).toString("hex");
+  const fingerprintSha256 = randomBytes(32).toString("hex");
+  const csrSpkiSha256 = randomBytes(32).toString("hex");
+  const csrSha256 = randomBytes(32).toString("hex");
+  const containerName = require("../../apps/api/services/certops/acmeStoreContract").containerForJob(jobId);
+  const writer = await pool.connect();
+  let requestSha256;
+  try {
+    await writer.query("BEGIN");
+    ({ requestSha256 } = await persistence.createAcmeStoreEnrollmentTx({ client: writer, enrollmentId, request }));
+    for (const state of ["prepared", "submitting"]) {
+      await persistence.applyAcmeStoreReceiptTx({
+        client: writer,
+        workspaceId,
+        enrollmentId,
+        authenticatedAgentRowId: agentId,
+        claimId,
+        receiptId: randomUUID(),
+        evidence: { agentId, jobId, claimId, enrollmentId, requestSha256, containerName, state, csrSha256, csrSpkiSha256 },
+      });
+    }
+    await writer.query("COMMIT");
+  } catch (error) {
+    await writer.query("ROLLBACK");
+    throw error;
+  } finally {
+    writer.release();
+  }
+
+  const { Pool } = require("pg");
+  const readOnlyPool = new Pool({
+    host: "127.0.0.1", port: Number(process.env.DB_PORT), database: process.env.DB_NAME, user: process.env.DB_USER,
+    password: process.env.DB_PASSWORD, options: "-c default_transaction_read_only=on",
+  });
+  t.after(() => readOnlyPool.end());
+  assert.equal((await readOnlyPool.query("SHOW transaction_read_only")).rows[0].transaction_read_only, "on");
+  const fixture = { workspaceId, agentId, enrollmentId, jobId, claimId, requestSha256, dnsName, coverageId };
+  const checkpoint = createAcmeStoreIssuedCheckpoint({
+    fixture, readOnlyPool, onIssued, windowMs,
+    // Only the CA observation is a fixture. The route, client, credential,
+    // ordering, claim, ACME receipt and other-pool readbacks are real.
+    observeCa: async ({ dnsName: observedDnsName }) => ({
+      source: "isolated-ca-proxy", dnsName: observedDnsName,
+      coverageId: wrongCoverage ? randomBytes(16).toString("hex") : coverageId,
+      coverageComplete: true, ordersForDns: 1, finalizedOrdersForDns: 1, orderId, fingerprintSha256,
+    }),
+  });
+  t.after(checkpoint.close);
+  const app = express();
+  app.use(express.json());
+  app.use(createCertOpsAgentRouter({
+    dbPool: pool,
+    credentialAuthMiddleware: createAgentCredentialAuth({ client: pool }),
+    persistAgentJobEvidenceBatch: checkpoint.persistAgentJobEvidenceBatch,
+  }));
+  const server = await new Promise((resolve, reject) => {
+    const listener = app.listen(0, "127.0.0.1", () => resolve(listener));
+    listener.once("error", reject);
+  });
+  t.after(() => new Promise((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  }));
+
+  const receiptId = randomUUID();
+  const item = buildAcmeStoreReceiptEvidence({
+    receiptId, enrollmentId, requestSha256, containerName, state: "issued",
+    csrSha256, csrSpkiSha256, leafSpkiSha256: csrSpkiSha256, fingerprintSha256,
+  }, claimId);
+  const clients = agents.map(({ publicId, credential }) => createProtocolClient({
+    serverUrl: "http://127.0.0.1:" + server.address().port, agentId: publicId, protocolVersion: "1.0.0",
+    getCredential: () => credential.plaintextCredential, allowInsecureLocalHttp: true, requestTimeoutMs: 4_000,
+  }));
+  const body = { jobId, claimId, evidenceItems: [item] };
+  const { storeCalibrationDatabaseSha256 } = require("../../infra/certops-adcs/store-calibration-issuance-check.cjs");
+  const { openAcmeIssuedCommitReader } = require("../../infra/certops-adcs/store-acme-restart-readbacks.cjs");
+  const { rows: [backend] } = await readOnlyPool.query(`SELECT current_database() AS backend_database,
+    inet_server_addr()::text AS backend_address, inet_server_port() AS backend_port,
+    (EXTRACT(EPOCH FROM pg_postmaster_start_time()) * 1000000)::bigint::text AS backend_started`);
+  const readCommit = openAcmeIssuedCommitReader(readOnlyPool, storeCalibrationDatabaseSha256(backend));
+  const commitIdentity = { workspaceId, agentRowId: agentId, jobId, claimId, enrollmentId, receiptId, requestSha256,
+    containerName, clientEvidenceId: item.evidenceId, fingerprintSha256 };
+  const readIssuedCommit = (changes = {}) => readCommit({ ...commitIdentity,
+    evidenceSha256: "a".repeat(64), ...changes }, AbortSignal.timeout(5000));
+  const readState = async () => (await readOnlyPool.query(`
+    SELECT e.state, count(r.receipt_id)::int AS receipts
+    FROM certops_acme_store_enrollments e
+    LEFT JOIN certops_acme_store_receipts r ON r.enrollment_id=e.id AND r.receipt_id=$2
+    WHERE e.id=$1 GROUP BY e.state`, [enrollmentId, receiptId])).rows[0];
+  return { clients, body, fixture, orderId, fingerprintSha256, receiptId, csrSpkiSha256, readState, readIssuedCommit, commitIdentity };
+}
+
+test("the real ACME evidence route holds its issued acknowledgement after an exact independent commit read", async t => {
+  const arrived = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let calls = 0;
+  let observationSignal;
+  const run = await prepareIssuedCheckpoint(t, {
+    onIssued: (observation, signal) => {
+      calls++;
+      observationSignal = signal;
+      arrived.resolve(observation);
+      return release.promise;
+    },
+  });
+  const [owner, foreignAgent] = run.clients;
+  await assert.rejects(foreignAgent.reportEvidence(run.body), { status: 400 });
+  await assert.rejects(owner.reportEvidence({ ...run.body, claimId: randomUUID() }), { status: 400 });
+  const original = run.body.evidenceItems[0];
+  const invalidContainer = {
+    ...original, metadata: original.metadata.map(field =>
+      field.name === "containerName" ? { ...field, value: "foreign-container" } : field),
+  };
+  await assert.rejects(owner.reportEvidence({ ...run.body, evidenceItems: [invalidContainer] }));
+  assert.deepEqual(await run.readState(), { state: "submitting", receipts: 0 });
+  await assert.rejects(run.readIssuedCommit(), /independently committed/);
+  let acknowledged = false;
+  const response = owner.reportEvidence(run.body).then(value => {
+    acknowledged = true;
+    return value;
+  });
+  try {
+    const observation = await Promise.race([
+      arrived.promise,
+      response.then(() => assert.fail("The real ACK escaped before observation")),
+    ]);
+    const { requestSha256: _requestSha256, ...identity } = run.fixture;
+    assert.deepEqual(observation, {
+      ...identity, receiptId: run.receiptId, orderId: run.orderId,
+      fingerprintSha256: run.fingerprintSha256, csrSpkiSha256: run.csrSpkiSha256,
+    });
+    assert.deepEqual(await run.readState(), { state: "issued", receipts: 1 });
+    const { commitObservedAtUnixMs, ...committed } = await run.readIssuedCommit();
+    assert.ok(commitObservedAtUnixMs <= Date.now());
+    assert.deepEqual(committed, { ...run.commitIdentity, state: "issued" });
+    await assert.rejects(run.readIssuedCommit({ claimId: randomUUID() }), /independently committed/);
+    assert.equal(acknowledged, false);
+  } finally {
+    release.resolve();
+  }
+  assert.deepEqual(await response, { ok: true, evidenceCount: 1 });
+  assert.equal(observationSignal.aborted, false);
+  await owner.reportEvidence(run.body);
+  const otherReceipt = {
+    ...original, metadata: original.metadata.map(field =>
+      field.name === "receiptId" ? { ...field, value: randomUUID() } : field),
+  };
+  await assert.rejects(owner.reportEvidence({ ...run.body, evidenceItems: [otherReceipt] }), { status: 400 });
+  assert.equal(calls, 1);
+  assert.deepEqual(await run.readState(), { state: "issued", receipts: 1 });
+}, { timeout: 15_000 });
+
+test("a foreign CA observation cannot release the ACME checkpoint or record a second receipt", async t => {
+  const run = await prepareIssuedCheckpoint(t, { wrongCoverage: true, onIssued: () => assert.fail("Foreign CA coverage") });
+  await assert.rejects(run.clients[0].reportEvidence(run.body), { status: 500 });
+  assert.deepEqual(await run.readState(), { state: "issued", receipts: 1 });
+  await run.clients[0].reportEvidence(run.body);
+  assert.deepEqual(await run.readState(), { state: "issued", receipts: 1 });
+}, { timeout: 15_000 });
+
+test("the ACME observation window expires with the issued receipt still recoverable", async t => {
+  let reached = false;
+  let aborted = false;
+  const run = await prepareIssuedCheckpoint(t, {
+    windowMs: 1_000,
+    onIssued: (_observation, signal) => {
+      reached = true;
+      return new Promise(resolve => signal.addEventListener("abort", () => { aborted = true; resolve(); }, { once: true }));
+    },
+  });
+  await assert.rejects(run.clients[0].reportEvidence(run.body), { status: 500 });
+  assert.ok(reached && aborted);
+  assert.deepEqual(await run.readState(), { state: "issued", receipts: 1 });
+  await run.clients[0].reportEvidence(run.body);
+  assert.deepEqual(await run.readState(), { state: "issued", receipts: 1 });
+}, { timeout: 15_000 });
 
 test("internal ACME store first issue atomically binds owner, enrollment and replay", async () => {
   const user = (await pool.query("INSERT INTO users(email,email_original,display_name,password_hash,auth_method,email_verified) VALUES($1::text,$1::text,'ACME','x','local',true) RETURNING id", [randomUUID() + "@example.test"])).rows[0].id;
@@ -212,6 +414,196 @@ async function createRecoveryFixture() {
   const recover = overrides => tx(client => persistence.continueAcmeStoreEnrollmentTx({ client, ...options, ...overrides }));
   return { workspaceId, agentId, otherAgentId, user, first, enrollment, tx, recover };
 }
+
+test("ACME continuation diagnostic reads committed migrated state without authorizing resumption", { timeout: 120000 }, async t => {
+  const { Pool } = require("pg");
+  const { readAcmeContinuationCommit } = require("../../infra/certops-adcs/store-acme-continuation-readback.cjs");
+  const { storeCalibrationDatabaseSha256 } = require("../../infra/certops-adcs/store-calibration-issuance-check.cjs");
+  const { workspaceId, agentId, user, first, enrollment } = await createRecoveryFixture();
+  const reason = "Continue the original ACME Store enrollment after protected native interruption";
+  const reconciliationReason = "lease_expired_after_side_effect_window_agent_unresponsive";
+  await pool.query("UPDATE workspaces SET certops_require_approval_always=true WHERE id=$1", [workspaceId]);
+  await pool.query(`UPDATE certificate_jobs SET status='orphaned_unknown_effect',needs_operator_reconciliation=true,
+    claim_id=NULL,claimed_by_agent_id=NULL,lease_expires_at=NULL,completed_at=NOW(),
+    error_code='effects_unknown',reconciliation_reason=$2 WHERE id=$1`, [first.job.id, reconciliationReason]);
+  await pool.query(`INSERT INTO certificate_job_log(workspace_id,job_id,event_type,status,metadata)
+    VALUES($1,$2,'job.failed','orphaned_unknown_effect',$3::jsonb)`, [workspaceId, first.job.id,
+    JSON.stringify({ sweep: "lease-reaper", outcome: "orphaned_unknown_effect", errorCode: "effects_unknown", reconciliationReason })]);
+  await pool.query("CREATE ROLE acme_diagnostic_reader LOGIN PASSWORD 'isolated-reader-only'");
+  await pool.query("GRANT SELECT ON certops_acme_store_enrollments,certops_agents,certificate_jobs,certificate_job_log,audit_events TO acme_diagnostic_reader");
+  const readOnlyPool = new Pool({ host: "127.0.0.1", port: Number(process.env.DB_PORT),
+    database: process.env.DB_NAME, user: "acme_diagnostic_reader", password: "isolated-reader-only" });
+  t.after(() => readOnlyPool.end());
+  await assert.rejects(readOnlyPool.query("UPDATE certificate_jobs SET status='pending'"), { code: "42501" });
+  const source = (await readOnlyPool.query(`SELECT current_database() AS backend_database,
+    inet_server_addr()::text AS backend_address, inet_server_port() AS backend_port,
+    (EXTRACT(EPOCH FROM pg_postmaster_start_time()) * 1000000)::bigint::text AS backend_started`)).rows[0];
+  const input = { readOnlyPool, workspaceId, enrollmentId: enrollment.id, originalJobId: first.job.id,
+    agentRowId: agentId, requestSha256: enrollment.request_sha256, actorUserId: user,
+    databaseSha256: storeCalibrationDatabaseSha256(source), signal: new AbortController().signal };
+  const unknown = changes => assert.rejects(readAcmeContinuationCommit({ ...input, ...changes }),
+    { code: "ACME_CONTINUATION_OUTCOME_UNKNOWN" });
+  const writer = await pool.connect();
+  let jobId;
+  try {
+    for (const finish of ["ROLLBACK", "COMMIT"]) {
+      await writer.query("BEGIN");
+      const result = await persistence.continueAcmeStoreEnrollmentTx({ client: writer, workspaceId,
+        enrollmentId: enrollment.id, orphanedJobId: first.job.id, actorUserId: user,
+        reason, acknowledgeUnknownEffect: true });
+      jobId = result.jobId;
+      await unknown();
+      await writer.query(finish);
+      if (finish === "ROLLBACK") await unknown();
+    }
+  } finally {
+    await writer.query("ROLLBACK").catch(() => {});
+    writer.release();
+  }
+  const expected = status => ({ state: "diagnostic-observation", jobId, jobStatus: status,
+    resumeAuthorized: false, qualificationPassed: false });
+  assert.deepEqual(await readAcmeContinuationCommit(input), expected("pending_approval"));
+  for (const status of ["pending", "claimed", "running", "failed"]) {
+    await pool.query(`UPDATE certificate_jobs SET status=$2,claim_id=$3,claimed_by_agent_id=$4,
+      lease_expires_at=CASE WHEN $3::uuid IS NULL THEN NULL ELSE NOW()+interval '5 minutes' END WHERE id=$1`,
+    [jobId, status, ["claimed", "running"].includes(status) ? randomUUID() : null,
+      ["claimed", "running"].includes(status) ? agentId : null]);
+    assert.deepEqual(await readAcmeContinuationCommit(input), expected(status));
+  }
+  await unknown({ actorUserId: user + 100000 });
+  await unknown({ requestSha256: "b".repeat(64) });
+  await unknown({ databaseSha256: "c".repeat(64) });
+  await pool.query("UPDATE certificate_jobs SET requested_by_user_id=NULL WHERE id=$1", [jobId]);
+  await unknown();
+  await pool.query("UPDATE certificate_jobs SET requested_by_user_id=$2 WHERE id=$1", [jobId, user]);
+  await pool.query("UPDATE certificate_jobs SET payload=jsonb_set(payload,'{dnsZone}','\"other.example\"') WHERE id=$1", [jobId]);
+  await unknown();
+  await pool.query("UPDATE certificate_jobs SET payload=(SELECT payload FROM certificate_jobs WHERE id=$2) WHERE id=$1",
+    [jobId, first.job.id]);
+  assert.deepEqual(await readAcmeContinuationCommit(input), expected("failed"));
+  const originalPayload = (await pool.query("SELECT payload FROM certificate_jobs WHERE id=$1", [first.job.id])).rows[0].payload;
+  for (const [field, value] of [
+    ["dnsZone", "other.example"], ["caEndpoint", "https://other.example/directory"],
+    ["commandRef", "other-command"], ["dnsProvider", "other-provider"], ["sans", ["other.example"]],
+    ["target", { type: "windows-cert-store", store: "My", reference: "other.example.com" }],
+    ["keyAlgorithm", "ecdsa"], ["keySize", 3072], ["keyMode", "other"], ["acmeKind", "acme.sh"], ["preferredChain", "other"],
+    ["eabRef", "other"], ["accountRef", "other"], ["keyRotation", false],
+  ]) {
+    await pool.query("UPDATE certificate_jobs SET payload=jsonb_set(payload,ARRAY[$3],$4::jsonb) WHERE id IN ($1,$2)",
+      [first.job.id, jobId, field, JSON.stringify(value)]);
+    await unknown();
+    await pool.query("UPDATE certificate_jobs SET payload=$3::jsonb WHERE id IN ($1,$2)",
+      [first.job.id, jobId, JSON.stringify(originalPayload)]);
+  }
+
+  const claimId = randomUUID();
+  await pool.query(`UPDATE certificate_jobs SET status='running',claim_id=$2,claimed_by_agent_id=$3,
+    lease_expires_at=NOW()+interval '5 minutes' WHERE id=$1`, [jobId, claimId, agentId]);
+  const evidence = { agentId, jobId, enrollmentId: enrollment.id, claimId, containerName: enrollment.container_name,
+    requestSha256: enrollment.request_sha256, csrSha256: "a".repeat(64), csrSpkiSha256: "b".repeat(64) };
+  for (const [state, extra] of [
+    ["prepared", {}], ["submitting", {}],
+    ["issued", { leafSpkiSha256: evidence.csrSpkiSha256, fingerprintSha256: "c".repeat(64) }],
+    ["installing", { fingerprintSha256: "c".repeat(64) }],
+    ["installed", { fingerprintSha256: "c".repeat(64), store: "LocalMachine\\My",
+      keyPossessionVerified: true, machineKey: true, nonExportable: true }],
+  ]) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await persistence.applyAcmeStoreReceiptTx({ client, workspaceId, enrollmentId: enrollment.id,
+        authenticatedAgentRowId: agentId, claimId, receiptId: randomUUID(), evidence: { ...evidence, state, ...extra } });
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  }
+  await pool.query("UPDATE certificate_jobs SET status='succeeded' WHERE id=$1", [jobId]);
+  await pool.query(`UPDATE certificate_jobs SET needs_operator_reconciliation=false,
+    reconciliation_reason='installation_verified_by_acme_continuation',
+    result_metadata=jsonb_build_object('reconciliationJobId',$2::text) WHERE id=$1`, [first.job.id, jobId]);
+  await unknown();
+  await pool.query(`UPDATE certificate_jobs SET needs_operator_reconciliation=true,
+    reconciliation_reason=$2,result_metadata='{}'::jsonb WHERE id=$1`, [first.job.id, reconciliationReason]);
+  const reconciliation = await pool.connect();
+  try {
+    await reconciliation.query("BEGIN");
+    await persistence.reconcileAcmeStoreRecoveryTx({ client: reconciliation, workspaceId, jobId, agentId });
+    await reconciliation.query("COMMIT");
+  } catch (error) {
+    await reconciliation.query("ROLLBACK");
+    throw error;
+  } finally { reconciliation.release(); }
+  const original = (await pool.query(`SELECT needs_operator_reconciliation,reconciliation_reason,result_metadata
+    FROM certificate_jobs WHERE id=$1`, [first.job.id])).rows[0];
+  assert.equal(original.needs_operator_reconciliation, false);
+  assert.equal(original.reconciliation_reason, "installation_verified_by_acme_continuation");
+  assert.equal(original.result_metadata.reconciliationJobId, jobId);
+  assert.equal((await pool.query(`SELECT 1 FROM audit_events WHERE workspace_id=$1
+    AND action='CERTOPS_ACME_STORE_RECOVERY_RECONCILED'`, [workspaceId])).rowCount, 1);
+  assert.deepEqual(await readAcmeContinuationCommit(input), expected("succeeded"));
+
+  const waitingPool = new Pool({ host: "127.0.0.1", port: Number(process.env.DB_PORT),
+    database: process.env.DB_NAME, user: "acme_diagnostic_reader", password: "isolated-reader-only", max: 1 });
+  const held = await waitingPool.connect();
+  let heldReleased = false;
+  t.after(() => { if (!heldReleased) held.release(true); return waitingPool.end(); });
+  const heldPid = (await held.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+  const waitingController = new AbortController();
+  const waitingRead = readAcmeContinuationCommit({ ...input, readOnlyPool: waitingPool, signal: waitingController.signal });
+  waitingRead.catch(() => {});
+  for (let i = 0; i < 50 && waitingPool.waitingCount === 0; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(waitingPool.waitingCount, 1);
+  waitingController.abort();
+  await assert.rejects(waitingRead, { code: "ACME_CONTINUATION_OUTCOME_UNKNOWN" });
+  assert.equal(waitingPool.waitingCount, 1);
+  held.release();
+  heldReleased = true;
+  for (let i = 0; i < 100 && waitingPool.totalCount !== 0; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(waitingPool.totalCount, 0, "late acquisition must be destroyed");
+  const replacement = await waitingPool.connect();
+  assert.notEqual((await replacement.query("SELECT pg_backend_pid() AS pid")).rows[0].pid, heldPid);
+  replacement.release();
+
+  const controller = new AbortController(), started = Promise.withResolvers();
+  let backendPid;
+  const delayedPool = { async connect() {
+    const client = await readOnlyPool.connect();
+    backendPid = (await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    return {
+      query(query) {
+        if (typeof query === "string") return client.query(query);
+        started.resolve();
+        return client.query("SELECT pg_sleep(30)");
+      },
+      release: destroy => client.release(destroy),
+    };
+  } };
+  const interrupted = readAcmeContinuationCommit({ ...input, readOnlyPool: delayedPool, signal: controller.signal });
+  await started.promise;
+  let sleeping = false;
+  for (let i = 0; i < 50 && !sleeping; i++) {
+    sleeping = (await pool.query("SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND wait_event='PgSleep'", [backendPid])).rowCount > 0;
+    if (!sleeping) await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(sleeping, true);
+  const abortAt = performance.now();
+  controller.abort();
+  await assert.rejects(interrupted, { code: "ACME_CONTINUATION_OUTCOME_UNKNOWN" });
+  const returnedMs = performance.now() - abortAt;
+  let active = true;
+  for (let i = 0; i < 70 && active; i++) {
+    active = (await pool.query("SELECT 1 FROM pg_stat_activity WHERE pid=$1", [backendPid])).rowCount > 0;
+    if (active) await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.equal(active, false, "aborted backend must terminate within the server timeout");
+  t.diagnostic(`abort: caller returned in ${Math.round(returnedMs)} ms; backend exited in ${Math.round(performance.now() - abortAt)} ms`);
+  await pool.query(`INSERT INTO audit_events(actor_user_id,workspace_id,action,target_type,metadata)
+    SELECT actor_user_id,workspace_id,action,target_type,metadata FROM audit_events
+    WHERE workspace_id=$1 AND action='CERTOPS_ACME_STORE_RECOVERY_REQUESTED'`, [workspaceId]);
+  await unknown();
+});
 
 test("orphan continuation is acknowledged, atomic and pinned to the original owner", async () => {
   const { workspaceId, agentId, otherAgentId, first, enrollment, tx, recover } = await createRecoveryFixture();

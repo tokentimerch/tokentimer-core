@@ -6,10 +6,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -29,6 +32,30 @@ func TestStoreMediaWitnessRequiresExactApprovedArchive(t *testing.T) {
 	candidate := Candidate{SourceCommit: "12f570fdc8fc617c821a422ae0e189f916ba46c2", Architecture: "amd64"}
 	if witness, err := ArmStoreInstalledMedia(candidate, sha, "", strings.Repeat("a", 32)); witness != nil || err == nil {
 		t.Fatal("armed without approved archive bytes")
+	}
+}
+
+func TestStoreMediaWitnessAdmitsOnlyReviewedRecoveryAndCheckpointSources(t *testing.T) {
+	run := strings.Repeat("a", 32)
+	sha := strings.Repeat("b", 64)
+	for _, source := range []string{
+		"4d73f8d5459ce76fa7a3611d403b0a223ca8d3ac",
+		"0000000000000000000000000000000000000000",
+		"40a91d891bd0453b1dd2a26971f5a2039cb24940",
+	} {
+		witness, err := ArmStoreInstalledMedia(Candidate{SourceCommit: source, Architecture: "amd64"}, sha, "", run)
+		if witness != nil || err == nil || err.Error() != "reviewed Store checkpoint candidate required" {
+			t.Fatalf("historical or foreign source %s admitted: %v", source, err)
+		}
+	}
+	for _, source := range []string{adcsReceiptRecoverySource, "12f570fdc8fc617c821a422ae0e189f916ba46c2"} {
+		witness, err := ArmStoreInstalledMedia(Candidate{SourceCommit: source, Architecture: "amd64"}, sha, "", run)
+		if witness != nil || err == nil || err.Error() == "reviewed Store checkpoint candidate required" {
+			t.Fatalf("reviewed source %s blocked at the candidate gate: %v", source, err)
+		}
+	}
+	if adcsReceiptRecoverySource != "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21" {
+		t.Fatal("AD CS receipt-hold source drifted from the reviewed product media")
 	}
 }
 
@@ -85,6 +112,69 @@ func TestStoreMediaWitnessRejectsStaleRunsAndUnboundExits(t *testing.T) {
 	}
 	if _, err := witness.ReadStopped(context.Background(), 12); err == nil {
 		t.Fatal("unbound exits accepted")
+	}
+	if witness.HoldOriginalStoreReceipt() == nil || witness.ConfirmOriginalStoreReceiptHold() == nil {
+		t.Fatal("unbound receipt hold accepted")
+	}
+}
+
+func TestStoreWitnessNativeHoldStopsOwnedChild(t *testing.T) {
+	const childEnv = "TT_STORE_NATIVE_HOLD_TEST_CHILD=1"
+	if os.Getenv("TT_STORE_NATIVE_HOLD_TEST_CHILD") == "1" {
+		_, _ = os.Stdout.Write([]byte{'r'})
+		var input [1]byte
+		if _, err := io.ReadFull(os.Stdin, input[:]); err == nil {
+			_, _ = os.Stdout.Write(input[:])
+		}
+		os.Exit(0)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStoreWitnessNativeHoldStopsOwnedChild$")
+	cmd.Env = append(os.Environ(), childEnv)
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	var ready [1]byte
+	if _, err := io.ReadFull(output, ready[:]); err != nil || ready[0] != 'r' {
+		t.Fatalf("owned child not ready: %v", err)
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_SUSPEND_RESUME|windows.SYNCHRONIZE, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	if err := suspendStoreProcessHandle(h); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := input.Write([]byte{'x'}); err != nil {
+		t.Fatal(err)
+	}
+	returned := make(chan error, 1)
+	go func() {
+		var response [1]byte
+		_, err := io.ReadFull(output, response[:])
+		returned <- err
+	}()
+	select {
+	case err := <-returned:
+		t.Fatalf("held child ran or exited before interruption: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if state, err := windows.WaitForSingleObject(h, 0); err != nil || state != uint32(windows.WAIT_TIMEOUT) {
+		t.Fatalf("held child is not live: %d, %v", state, err)
 	}
 }
 

@@ -6,7 +6,7 @@ const path = require("node:path").win32;
 const { armStoreCollectorCheckpointRelay, beforeAbort, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { armStoreInstalledMediaWitness } = require("./store-installed-media-witness.cjs");
 const { readReviewKey } = require("./store-native-proof-review.cjs");
-const { bindOriginalStoreReadback, prepareOriginalStoreDrainage, verifyOriginalStoreDrainage } =
+const { bindOriginalStoreReadback, prepareOriginalStoreDrainage, readVerifiedOriginalStoreDrainage } =
   require("../../tests/e2e/helpers/certops-adcs-store-process-drainage");
 
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -123,7 +123,15 @@ async function calibrateInstalledStoreService({ selection, relayOptions, launchC
     assert.match(receiptId, SHA256);
     const retained = await beforeAbort(lifetime, () => retention.readBack(receiptId, { signal: lifetime }));
     assert.ok(Buffer.isBuffer(retained.bytes) && retained.bytes.equals(raw), "Original drainage bytes were not reopened");
-    verifyOriginalStoreDrainage({ raw: retained.bytes, signature: retained.signature, evidenceSha256, ...proofBinding });
+    const reopened = readVerifiedOriginalStoreDrainage({
+      raw: retained.bytes, signature: retained.signature, evidenceSha256, ...proofBinding,
+    });
+    assert.deepEqual({ pid: reopened.host.pid, createdFileTime: reopened.host.createdFileTime }, originalHost,
+      "Signed drainage identifies another SCM host lifetime");
+    assert.deepEqual({ pid: reopened.worker.pid, createdFileTime: reopened.worker.createdFileTime },
+      { pid: pair.workerPid, createdFileTime: pair.workerCreatedFileTime },
+      "Signed drainage identifies another agent worker lifetime");
+    lifetime.throwIfAborted();
     const drainageVerifiedAt = Date.now();
     let nativeReceiptRefs;
     if (collectorRuntime) {

@@ -16,7 +16,7 @@ const pkgPath = path.join(repoRoot, "package.json");
 // name -> { major: expected version } ; major "*" means any major.
 // Keep in sync with the overrides block in pnpm-workspace.yaml.
 const REQUIRED_PINS = {
-  glob: { 9: "14.0.6", 10: "14.0.6", 11: "14.0.6", 12: "14.0.6", 13: "14.0.6", 14: "14.0.6" },
+  glob: { 7: "forbidden", 8: "forbidden", 9: "14.0.6", 10: "14.0.6", 11: "14.0.6", 12: "14.0.6", 13: "14.0.6", 14: "14.0.6" },
   tar: { "*": "7.5.7" },
   "fast-xml-builder": { "*": "1.3.2" },
   "fast-xml-parser": { "*": "5.12.1" },
@@ -89,6 +89,10 @@ for (const [name, pins] of Object.entries(REQUIRED_PINS)) {
     const expected = pins[major] ?? pins["*"];
     if (expected === undefined) {
       continue; // major not covered by a pin
+    }
+    if (expected === "forbidden") {
+      problems.push(`${name}@${version} is inside a vulnerable range and must not resolve`);
+      continue;
     }
     if (version !== expected) {
       problems.push(`${name}@${version} resolved in lockfile but override requires ${expected}`);

@@ -55,11 +55,12 @@ test("the profile proof binds both the exact capability manifest and the generat
     const generated = Buffer.from(renderGeneratedModule(qualified));
     assert.equal(qualificationCapabilitiesSha256(profile, baseline, manifest, generated),
       sha(`${sha(manifest)}\n${sha(generated)}\n`));
+    assert.equal(qualificationCapabilitiesSha256(profile, qualified, manifest, generated),
+      sha(`${sha(manifest)}\n${sha(generated)}\n`));
     assert.throws(() => qualificationCapabilitiesSha256(profile, baseline, manifest, Buffer.from("module.exports = {};")),
       /Generated capabilities differ/);
     assert.throws(() => qualificationCapabilitiesSha256(profile, baseline, Buffer.from('{"qualified":[]}'), generated),
       /Capability manifest differs/);
-    assert.throws(() => qualificationCapabilitiesSha256(profile, qualified, manifest, generated), /no Store qualification capabilities/);
     assert.throws(() => qualificationCapabilitiesSha256(profile === "acme-store" ? "adcs-proof-only" : "acme-store",
       baseline, manifest, generated), /Capability manifest differs/);
   }

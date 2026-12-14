@@ -113,3 +113,48 @@ it('keeps separate Store owners per agent even for the same wildcard certificate
   ).toHaveLength(2);
   expect(screen.getByText('server-02 › LocalMachine\\My')).toBeInTheDocument();
 });
+it('shows the observed listener address so same-site bindings stay distinct', () => {
+  const onToggle = vi.fn();
+  show({
+    onToggle,
+    groups: [
+      {
+        ...group,
+        bindings: [
+          { ...binding, targetId: 'first', address: '192.0.2.10' },
+          {
+            ...binding,
+            targetId: 'second',
+            address: '192.0.2.11',
+            sniHost: 'www.example.test',
+          },
+          { ...binding, targetId: 'plain' },
+        ],
+      },
+    ],
+  });
+  expect(screen.getByText('Site:443 · 192.0.2.10')).toBeInTheDocument();
+  expect(
+    screen.getByText('Site:443 · 192.0.2.11 · www.example.test')
+  ).toBeInTheDocument();
+  expect(screen.getByText('Site:443')).toBeInTheDocument();
+  fireEvent.click(
+    screen.getByRole('checkbox', {
+      name: 'Automatically update Site:443 · 192.0.2.10',
+    })
+  );
+  expect(onToggle).toHaveBeenCalledWith(
+    expect.objectContaining({ periodId: 'period' }),
+    expect.objectContaining({ targetId: 'first', address: '192.0.2.10' }),
+    true
+  );
+});
+
+it('scopes the unconfigured status to the Windows Store profile', () => {
+  show({});
+  expect(screen.getByText('No Store profile assigned')).toBeInTheDocument();
+  expect(
+    screen.getByText(/agent issuance profile can update IIS independently/)
+  ).toBeInTheDocument();
+  expect(screen.queryByText('Not configured')).toBeNull();
+});

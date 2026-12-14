@@ -483,7 +483,7 @@ test('protected workflow requires independent proof before any VM path and keeps
 function simulatePreparation(preexistingDeployment, replaceMember = false, {
   recoveryInfra = false, missingFinalReceipt = false, mediaSource = 'b'.repeat(40),
   controllerReceipt = 'valid', controllerFailure = '', controllerOverrides = {},
-  calibrationMode = '', acmeMode = '',
+  calibrationMode = '', acmeMode = '', admittedMode = false,
 } = {}) {
   const temp = fs.mkdtempSync(path.join(fixtureRoot, 'tt-store-prepare-test-'));
   const { receipt, group } = fixture({ receipt: { mediaSourceCommit: mediaSource } });
@@ -530,7 +530,7 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
     fs.writeFileSync(path.join(temp, 'templates.ps1'), 'CERTOPS_STAGE=isolated-template-matrix-published');
     fs.writeFileSync(path.join(temp, 'safety-cases.json'), '{}');
     fs.writeFileSync(path.join(temp, 'control-plane.sh'), 'CERTOPS_STAGE=private-https-control-plane-running' +
-      (calibrationMode || acmeMode ? '\n__TT_PINNED_STORE_CALIBRATION_SOURCE__' : ''));
+      (calibrationMode || acmeMode || admittedMode ? '\n__TT_PINNED_STORE_CALIBRATION_SOURCE__' : ''));
   }
   fs.writeFileSync(path.join(temp, 'arm-operation.ps1'), String.raw`
     function Invoke-CertOpsArmOperation {
@@ -584,12 +584,22 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
     }
   `);
   const bytes = JSON.stringify(receipt);
+  const admittedTrees = { apiTree: '1'.repeat(40), packagesTree: '2'.repeat(40) };
+  if (admittedMode) {
+    fs.writeFileSync(path.join(temp, 'store-admitted-main-candidate.json'), JSON.stringify({
+      admission: 'ready', candidateCommit: mediaSource, calibrationMediaReceiptSha256: receipt.mediaReceiptSha256,
+      controllerSchema: 'certops-adcs-store-controller-v2', ...admittedTrees,
+    }));
+  }
   const pin = fixturePins[mediaSource];
-  const measured = Boolean(pin?.schema && recoveryInfra);
+  const measured = Boolean((pin?.schema && recoveryInfra) || (admittedMode && recoveryInfra));
   const controller = measured && controllerReceipt !== 'missing' ? Buffer.from(JSON.stringify({
-    schema: pin.schema, sourceCommit: controllerReceipt === 'wrong-source' ? 'e'.repeat(40) : mediaSource,
-    apiTree: pin.apiTree, packagesTree: pin.packagesTree, apiImageId: 'sha256:' + 'a'.repeat(64),
-    ...(pin.preparationOnly && { apiContainerId: 'b'.repeat(64) }),
+    schema: admittedMode ? 'certops-adcs-store-controller-v2' : pin.schema,
+    sourceCommit: controllerReceipt === 'wrong-source' ? 'e'.repeat(40) : mediaSource,
+    apiTree: admittedMode ? admittedTrees.apiTree : pin.apiTree,
+    packagesTree: admittedMode ? admittedTrees.packagesTree : pin.packagesTree,
+    apiImageId: 'sha256:' + 'a'.repeat(64),
+    ...((admittedMode || pin.preparationOnly) && { apiContainerId: 'b'.repeat(64) }),
     ...controllerOverrides,
   })).toString('base64') : '';
   fs.writeFileSync(file, bytes);
@@ -627,7 +637,7 @@ function simulatePreparation(preexistingDeployment, replaceMember = false, {
       TT_DIGEST: sha256(bytes), TT_GROUP: JSON.stringify(group), GITHUB_OUTPUT: output,
       TT_VM: JSON.stringify(vm), TT_REPLACE_VM: String(replaceMember), TT_GUEST: Buffer.from(guest).toString('base64'),
       TT_INFRA: recoveryInfra ? '1' : '0', TT_PEM: controllerPem, TT_MISSING_FINAL: String(missingFinalReceipt),
-      TT_CALIBRATION: calibrationMode || acmeMode ? '1' : '0',
+      TT_CALIBRATION: calibrationMode || acmeMode || admittedMode ? '1' : '0',
       STORE_ACME_CONTROLLER_MEASUREMENT: acmeMode && acmeMode !== 'disabled' ? '1' : '0',
       STORE_ACME_VERIFIED_CUSTODY_SHA256: acmeMode === 'verified' ? receipt.mediaReceiptSha256 :
         acmeMode === 'foreign' ? 'a'.repeat(64) : '',
@@ -700,6 +710,21 @@ test('recovery preparation cannot replay the first clean-member receipt after co
   assert.equal(report.status, 'failed');
   assert.equal(report.memberReadinessSha256, null);
   assert.equal(report.controllerTlsCertificateSha256, undefined);
+});
+
+test('admitted candidate recovery records the measured controller for that receipt', () => {
+  const source = '3'.repeat(40);
+  const { result, report, trace } = simulatePreparation(false, false, {
+    recoveryInfra: true, mediaSource: source, admittedMode: true,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(trace.includes('candidate=' + source + ',journal_phase=none,adcs_ttl24h=0,controller_measure=1'));
+  assert.deepEqual(report.controller, {
+    schema: 'certops-adcs-store-controller-v2', sourceCommit: source,
+    apiTree: '1'.repeat(40), packagesTree: '2'.repeat(40),
+    apiImageId: 'sha256:' + 'a'.repeat(64), apiContainerId: 'b'.repeat(64),
+  });
+  assert.equal(report.agentInstalledByPreparation, false);
 });
 
 test('exact candidate recovery records the measured controller and leaves the agent absent', () => {

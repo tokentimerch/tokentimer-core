@@ -621,3 +621,57 @@ it('formats exact policy durations and keeps freshness policy expiry distinct fr
   expect(freshnessDeadline(c)).toBe(Date.parse('2026-10-20T00:00:00Z'));
   expect(verificationDeadline(c)).toBe(Date.parse('2026-10-19T12:00:00Z'));
 });
+
+it('separates a recorded path from distribution and live TLS, with no shortcut while pause state is unresolved', async () => {
+  mockData([], []);
+  const registration = {
+    id: 'cert-a',
+    profileId: 'profile-a',
+    deployedAgentId: 'agent-a',
+    source: 'agent_issuance',
+    status: 'active',
+    deployedCertPath: '/etc/tls/site.pem',
+  };
+  const { rerender } = render(view({ registration }));
+  expect(
+    await screen.findByText('No distribution groups for this certificate.')
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText(/Recorded certificate path.*site.pem/)
+  ).toBeInTheDocument();
+  expect(screen.getByText(/Live TLS is not checked/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Renew' })).toBeDisabled();
+  rerender(view({ registration, managedCertificateId: 'another' }));
+  expect(screen.queryByText(/site.pem/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Renew' })).toBeNull();
+});
+
+it('looks up the IIS profile for an active issuance without a file path and clears it on selection change', async () => {
+  const binding = { site: 'Portal', port: 8443, sniHost: 'www.example.test' };
+  const target = { type: 'windows-iis', store: 'My', binding };
+  const profile = {
+    id: 'profile-iis',
+    renewalProfile: { target, deploymentTargets: [target] },
+  };
+  get.mockImplementation(async url => ({
+    data: url.endsWith('/profiles/profile-iis') ? profile : { groups: [] },
+  }));
+  const registration = {
+    id: 'cert-a',
+    profileId: profile.id,
+    deployedAgentId: 'agent-a',
+    source: 'agent_issuance',
+    status: 'active',
+    deployedCertPath: null,
+  };
+  const { rerender } = render(view({ registration }));
+  expect(
+    await screen.findByText(/IIS binding · Portal:8443 · www.example.test/)
+  ).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Renew' })).toBeDisabled();
+  rerender(
+    view({ registration: { ...registration, source: 'agent_windows' } })
+  );
+  expect(screen.queryByRole('button', { name: 'Renew' })).toBeNull();
+  expect(screen.queryByText(/IIS binding ·/)).toBeNull();
+});

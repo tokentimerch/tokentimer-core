@@ -13,6 +13,7 @@
 
 const { pool } = require("../../db/database");
 const { assertCurrentAgentCredential } = require("./agentCredentialFence");
+const { getAdcsStoreOutboxEvidenceStep, isAdcsStoreOutboxJob, recordStoreOutboxReceipt, resultPayload } = require("./storeOutboxReceipts");
 const crypto = require("node:crypto");
 const {
   consumeBootstrapToken,
@@ -2826,6 +2827,7 @@ async function ingestResult({
   agent,
   envelope = {},
   body = {},
+  outboxPassId = null,
   deps = {},
 } = {}) {
   const consume = deps.consumeNonce || consumeNonce;
@@ -2873,6 +2875,11 @@ async function ingestResult({
         CERTOPS_AGENT_JOB_NOT_FOUND,
       );
     }
+
+    const receipt = outboxPassId && jobStatus === "succeeded" && isAdcsStoreOutboxJob(job)
+      ? { client, agent, jobId: job.id, claimId: job.claim_id, attemptCount: job.attempt_count,
+          passId: outboxPassId, kind: "result", payload: resultPayload(body) }
+      : null;
 
     // Ownership re-proof: the reporting agent must still hold this claim.
     if (
@@ -2963,6 +2970,7 @@ async function ingestResult({
             require("./materialDistribution").hashIntent(body.reconciliationReceipt)!==job.result_metadata.reconciliationReceiptHash)
             throw serviceError("Replayed reconciliation receipt differs from committed proof","CERTOPS_RECONCILIATION_RECEIPT_MISMATCH");
         }
+        if (receipt) await recordStoreOutboxReceipt({ ...receipt, duplicate: true });
         return {
           ok: true,
           jobId: String(job.id),
@@ -3467,6 +3475,7 @@ async function ingestResult({
       });
     }
 
+    if (receipt) await recordStoreOutboxReceipt({ ...receipt, duplicate: false });
     return {
       ok: true,
       jobId: String(row.id),
@@ -3502,9 +3511,11 @@ async function assertEvidenceClaimOwnership({
   jobId,
   claimId = null,
   allowTerminalStoreReplay = false,
+  includeOutboxScope = false,
 } = {}) {
   const result = await dbPool.query(
     `SELECT claimed_by_agent_id, claim_id, attempt_count, operation, payload, status, completed_at,
+            mode, enrollment_id,
             (lease_expires_at > clock_timestamp()) AS lease_live
        FROM certificate_jobs
       WHERE id = $1
@@ -3532,12 +3543,15 @@ async function assertEvidenceClaimOwnership({
       CERTOPS_AGENT_CLAIM_OWNERSHIP_MISMATCH,
     );
   }
+  const outboxStep = getAdcsStoreOutboxEvidenceStep(row);
+  const outboxScope = includeOutboxScope && outboxStep ? { adcsStoreOutboxEvidenceStep: outboxStep } : {};
   if (row.payload?.target?.type === "windows-cert-store") {
     if (!claimId || !row.claim_id) {
       throw serviceError("Store installation evidence requires the current claim", CERTOPS_AGENT_CLAIM_OWNERSHIP_MISMATCH);
     }
     if (allowTerminalStoreReplay === true && row.status === "succeeded" && row.completed_at) {
-      return { claimId: row.claim_id, attemptCount: row.attempt_count, terminalReplayOnly: true };
+      return { claimId: row.claim_id, attemptCount: row.attempt_count, terminalReplayOnly: true,
+        ...(outboxStep === "adcs-proof-only" && { adcsProofOnly: true }), ...outboxScope };
     }
     if (!["claimed", "running"].includes(row.status) || row.lease_live !== true) {
       throw serviceError("Store installation claim has expired", CERTOPS_AGENT_LEASE_INVALID);
@@ -3548,6 +3562,7 @@ async function assertEvidenceClaimOwnership({
     attemptCount: Number.isSafeInteger(row.attempt_count)
       ? row.attempt_count
       : null,
+    ...outboxScope,
   };
 }
 

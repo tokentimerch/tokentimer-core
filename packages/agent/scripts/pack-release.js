@@ -209,6 +209,7 @@ function parseArgs(argv) {
   let windowsRuntimeDir;
   let windowsStoreQualification;
   let linuxOnly = false;
+  const qualificationProfiles = Object.keys(WINDOWS_STORE_QUALIFICATION_PROFILES).join(", ");
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--out-dir") {
@@ -231,7 +232,7 @@ function parseArgs(argv) {
       if (windowsStoreQualification !== undefined) throw new Error("Select one Windows Store qualification profile");
       const profile = arg === "--windows-store-iis-qualification" ? "adcs-iis" : argv[++i];
       if (!Object.hasOwn(WINDOWS_STORE_QUALIFICATION_PROFILES, profile)) {
-        throw new Error("--windows-store-qualification requires adcs-iis, adcs-proof-only, or acme-store");
+        throw new Error(`--windows-store-qualification requires ${qualificationProfiles}`);
       }
       windowsStoreQualification = profile;
     } else if (arg === "--linux-only") {
@@ -239,7 +240,7 @@ function parseArgs(argv) {
     } else if (arg === "-h" || arg === "--help") {
       process.stdout.write("Usage: node scripts/pack-release.js [--out-dir DIR] " +
         "[--windows-runtime-dir DIR [--windows-store-qualification PROFILE] | --linux-only]\n" +
-        "Windows Store qualification profiles (AMD64 only): adcs-iis, adcs-proof-only, acme-store\n");
+        `Windows Store qualification profiles (AMD64 only): ${qualificationProfiles}\n`);
       process.exit(0);
     } else {
       throw new Error(`unknown argument: ${arg}`);

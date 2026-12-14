@@ -6,6 +6,7 @@ const { createHash, generateKeyPairSync, sign } = require("node:crypto");
 const { verifyNativeReview } = require("../infra/certops-adcs/store-native-proof-review.cjs");
 const { verifyCollectorCalibration, verifyCollectorTrialReview } =
   require("../infra/certops-adcs/store-collector-native-review.cjs");
+const { retainStoreRecoveryCompletion } = require("../infra/certops-adcs/store-recovery-completion.cjs");
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const digest = value => value.repeat(64);
@@ -128,21 +129,124 @@ test("collector calibration requires an independent signed readback of the exact
   }
 });
 
-test("collector trial review requires both verdicts after calibration and a separately observed post-commit failure", () => {
+function recoveryCompletionFixture(postAcceptance, collectorSha256) {
+  const signer = generateKeyPairSync("ed25519");
+  const sha = value => createHash("sha256").update(value).digest("hex");
+  const storeId = sha(signer.publicKey.export({ format: "der", type: "spki" }));
+  const clock = value => Date.parse("2026-11-29T" + value + ":00.000Z");
+  const filetime = value => (BigInt(clock(value)) * 10000n + 116444736000000000n).toString(16).padStart(16, "0");
+  const binding = { archiveSha256: digest("e"), collectorSha256, preparationSha256: prepared.preparationDigest,
+    observationRunId: "1".repeat(32), captureId: "7".repeat(32), expiresUnixMs: Date.parse(prepared.expiresAt) };
+  const original = { observationRunId: binding.observationRunId, sha256: digest("6"),
+    host: { pid: 1, createdFileTime: filetime("05:26"), exitedFileTime: filetime("05:31") },
+    worker: { pid: 2, createdFileTime: filetime("05:27"), exitedFileTime: filetime("05:31") } };
+  const recovery = { observationRunId: "3".repeat(32), sha256: digest("8"),
+    host: { pid: 3, createdFileTime: filetime("05:35"), exitedFileTime: filetime("05:58") },
+    worker: { pid: 4, createdFileTime: filetime("05:36"), exitedFileTime: filetime("05:58") } };
+  const enrollmentId = "11111111-1111-1111-1111-111111111111";
+  const jobId = "22222222-2222-2222-2222-222222222222";
+  const recoveryJobId = "33333333-3333-3333-3333-333333333333";
+  const { certificateSha256, csrSha256, commonCsrLeafKeySpkiSha256: spkiSha256 } = postAcceptance.accepted;
+  const dnsName = "certops-adcs-0123456789abcdef-store.example.test";
+  const ca = { requestId: 42, subjectRequestCount: 1, fingerprintSha256: certificateSha256, serialNumber: "b7" };
+  const containerName = "tokentimer-enr-" + enrollmentId;
+  const result = { dnsName, caAtFault: ca, caAfter: { ...ca },
+    fault: { enrollmentId, jobId, nativeIdentity: "LocalSystem", observedPostAccept: true, nativeProcessDrained: true,
+      store: "LocalMachine\\My", iisBindingTouched: false, hasPrivateKey: true, nonExportable: true, machineKey: true,
+      containerName, fingerprintSha256: certificateSha256, csrSpkiSha256: spkiSha256, leafSpkiSha256: spkiSha256,
+      keySpkiSha256: spkiSha256, requestId: null },
+    recovered: { containerName, fingerprintSha256: certificateSha256, csrSpkiSha256: spkiSha256,
+      newSubmissions: 0, newKeys: 0, repeatedAccepts: 0 },
+    inventory: { provisioningRegistrations: 1, promotions: 1, fingerprintSha256: certificateSha256, serviceVerified: false } };
+  const member = { candidateSha256: binding.archiveSha256, fingerprintSha256: certificateSha256 };
+  function phase(phase, fields, label) {
+    const bytes = Buffer.from(JSON.stringify({ schema: 1, phase, ...member, ...fields }));
+    return { bytes, receiptId: digest(label), sha256: sha(bytes) };
+  }
+  // Use the field order returned by the real phase recorder.
+  const inventoryReadback = phase("inventory", { enrollmentId, jobId, promotions: 1 }, "1");
+  const terminalReadback = phase("observations-drained", {
+    dnsName, captureId: binding.captureId, initialObservationRunId: original.observationRunId,
+    observationRunId: recovery.observationRunId, serviceDrainageSha256: recovery.sha256, requestId: "42",
+    submissions: 1, keygens: 1, accepts: 1,
+  }, "2");
+  const verifiedCa = { requestId: 42, afterObservedUnixMs: clock("05:57"),
+    before: { receiptId: digest("3"), contentSha256: digest("a") },
+    after: { receiptId: digest("4"), contentSha256: digest("b") } };
+  postAcceptance.sources = { ca: verifiedCa.after.contentSha256, controller: inventoryReadback.sha256, member: terminalReadback.sha256 };
+  const caManifestSha256 = digest("9");
+  const requestIdentitySha256 = sha(JSON.stringify({ caManifestSha256, requestId: 42 }));
+  postAcceptance.accepted.requestIdentitySha256 = requestIdentitySha256;
+  postAcceptance.recovered.requestIdentitySha256 = requestIdentitySha256;
+  let written;
+  const calls = [];
+  function signStorage(bytes, nonce, receiptId) {
+    return sign(null, Buffer.from(JSON.stringify({ receiptId, storeId, nonce, contentSha256: sha(bytes) })), signer.privateKey);
+  }
+  const retention = {
+    async writeAndFlush({ bytes, contentSha256 }) {
+      calls.push("write");
+      assert.equal(sha(bytes), contentSha256);
+      written = Buffer.from(bytes);
+      return { receiptId: digest("5"), contentSha256, storeId, flushCompleted: true };
+    },
+    async readBack({ receiptId, nonce, maxBytes }) {
+      calls.push("read");
+      assert.ok(written.length <= maxBytes);
+      return { bytes: written, signature: signStorage(written, nonce, receiptId) };
+    },
+  };
+  const args = { binding, verifiedCa, caIdentity: { requestId: 42, csrSha256, spkiSha256, certificateSha256 },
+    caManifestSha256, result, recoveryJobId, inventoryReadback, terminalReadback, original, recovery,
+    nativeRetention: { storeId, publicKey: signer.publicKey, signal: new AbortController().signal, retention },
+    now: () => clock("05:59") };
+  function changeReadback(readback, mutate) {
+    const value = JSON.parse(Buffer.from(readback.bytesBase64, "base64"));
+    mutate(value);
+    const bytes = Buffer.from(JSON.stringify(value));
+    return { ...readback, bytesBase64: bytes.toString("base64"),
+      signatureBase64: signStorage(bytes, readback.nonce, readback.receiptId).toString("base64") };
+  }
+  return { args, calls, changeReadback };
+}
+
+test("recovery completion cannot be retained without the verified CA, inventory and drain identities", async () => {
+  const f = recoveryCompletionFixture(summary().postAcceptance, digest("f"));
+  for (const overrides of [
+    { verifiedCa: { ...f.args.verifiedCa, requestId: 43 } },
+    { verifiedCa: { ...f.args.verifiedCa, afterObservedUnixMs: f.args.now() + 1000 } },
+    { inventoryReadback: { ...f.args.inventoryReadback, bytes: Buffer.from("{}") } },
+    { recovery: { ...f.args.recovery, sha256: digest("0") } },
+    { original: { ...f.args.original, observationRunId: "9".repeat(32) } },
+    { now: () => Date.parse("2026-11-29T05:57:30.000Z") },
+  ]) {
+    await assert.rejects(retainStoreRecoveryCompletion({ ...f.args, ...overrides }));
+    assert.deepEqual(f.calls, []);
+  }
+  await retainStoreRecoveryCompletion(f.args);
+  assert.deepEqual(f.calls, ["write", "read"]);
+});
+
+test("collector trial review orders replay using the exact authenticated recovery completion readback", async () => {
   const { review, input } = calibrationFixture();
   const calibration = verifyCollectorCalibration({ ...input, envelope: envelope(review) });
   const { installation, noIis, postAcceptance, replay } = summary();
+  const f = recoveryCompletionFixture(postAcceptance, input.collector.binarySha256);
   const trials = {
-    schema: "certops-adcs-native-store-collector-review-v1", calibrationSha256: calibration.sha256,
+    schema: "certops-adcs-native-store-collector-review-v2", calibrationSha256: calibration.sha256,
     reviewedAt: "2026-11-29T06:05:00.000Z", installation, noIis, postAcceptance, replay,
+    recoveryCompletion: await retainStoreRecoveryCompletion(f.args),
     replayCheckpoint: { receiptSha256: digest("7"), attemptIdentitySha256: replay.committed.attemptIdentitySha256,
       acknowledgementFailedAt: "2026-11-29T06:00:00.500Z" },
   };
-  const verify = review => verifyCollectorTrialReview({ envelope: envelope(review), calibration,
+  const verify = review => verifyCollectorTrialReview({ envelope: envelope(review), calibration, prepared,
+    collectorSha256: input.collector.binarySha256,
     nativePublicKey: input.nativePublicKey, now });
   assert.doesNotThrow(() => verify(trials));
   for (const mutate of [
     value => { delete value.postAcceptance; }, value => { delete value.replay; },
+    value => { delete value.recoveryCompletion; },
+    value => { value.schema = "certops-adcs-native-store-collector-review-v1"; },
     value => { value.calibrationSha256 = digest("0"); },
     value => { value.postAcceptance.observedAt = "2026-11-29T05:05:00.000Z"; },
     value => { value.postAcceptance.observedAt = "2026-11-29T06:02:00.000Z"; },
@@ -152,9 +256,25 @@ test("collector trial review requires both verdicts after calibration and a sepa
     value => { value.replayCheckpoint.attemptIdentitySha256 = digest("0"); },
     value => { value.replayCheckpoint.acknowledgementFailedAt = "2026-11-29T05:59:59.999Z"; },
     value => { value.replayCheckpoint.acknowledgementFailedAt = value.replay.resent.observedAt; },
+    value => { value.recoveryCompletion.nonce = digest("0"); },
+    value => { value.recoveryCompletion.bytesBase64 += "\n"; },
   ]) {
     const changed = structuredClone(trials);
     mutate(changed);
+    assert.throws(() => verify(changed));
+  }
+  for (const mutate of [
+    value => { value.completedAt = "2026-11-29T06:00:00.000Z"; },
+    value => { value.completedAt = "2026-11-29T06:00:00.200Z"; },
+    value => { value.binding.preparationSha256 = digest("0"); },
+    value => { value.binding.expiresUnixMs += 1000; },
+    value => { value.binding.collectorSha256 = digest("0"); },
+    value => { value.original.observationRunId = value.recovery.observationRunId; },
+    value => { value.recovery.host.createdFileTime = value.original.host.createdFileTime; },
+    value => { value.target.requestId = 43; },
+    value => { value.sources.inventory = value.sources.caAfter; },
+  ]) {
+    const changed = { ...trials, recoveryCompletion: f.changeReadback(trials.recoveryCompletion, mutate) };
     assert.throws(() => verify(changed));
   }
 });

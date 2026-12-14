@@ -14,6 +14,13 @@ const HASH = /^[a-f0-9]{64}$/;
 const hash = value => createHash("sha256").update(value).digest("hex");
 const wire = value => Buffer.from(JSON.stringify(value));
 
+class StoreAuditWriteError extends Error {
+  constructor(step, cause) {
+    super(cause?.message, { cause });
+    this.step = `receipt-flush-${step}`;
+  }
+}
+
 function decode(value, limit) {
   assert.ok(typeof value === "string" && value.length > 0 && value.length <= Math.ceil(limit / 3) * 4);
   const bytes = Buffer.from(value, "base64");
@@ -117,11 +124,17 @@ function openStoreCalibrationRetention({ binding, publicKey, key, storeId, post 
       publicKey: key,
       async writeAndFlush({ bytes, contentSha256, signal }) {
         assert.equal(hash(bytes), contentSha256);
-        const { receiptId, ...remaining } = await post(NATIVE_WRITE,
+        const reply = await post(NATIVE_WRITE,
           { ...role, bytes: bytes.toString("base64"), contentSha256 }, null, signal);
-        assert.match(receiptId, HASH);
-        assert.deepEqual(remaining, { contentSha256, storeId, flushCompleted: true });
-        return { receiptId, ...remaining };
+        try {
+          const { receiptId, ...remaining } = reply;
+          assert.match(receiptId, HASH);
+          assert.deepEqual(remaining, { contentSha256, storeId, flushCompleted: true });
+          return { receiptId, ...remaining };
+        } catch (error) {
+          if (auditSource !== undefined) throw new StoreAuditWriteError("write-reply", error);
+          throw error;
+        }
       },
       async readBack({ receiptId, nonce, maxBytes, signal }) {
         assert.match(receiptId, HASH);
@@ -169,4 +182,5 @@ function openStoreCalibrationRetention({ binding, publicKey, key, storeId, post 
   };
 }
 
-module.exports = { FINAL_WRITE, FINAL_READ, FINAL_LIMIT, createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention };
+module.exports = { NATIVE_WRITE, NATIVE_READ, FINAL_WRITE, FINAL_READ, FINAL_LIMIT, StoreAuditWriteError,
+  createStoreCalibrationRetentionRoutes, openStoreCalibrationRetention };

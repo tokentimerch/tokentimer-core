@@ -36,6 +36,8 @@ Use **Enable auto-sync**, give the configuration a recognizable name, then choos
 
 The worker's polling cadence (`WORKER_AUTO_SYNC_CRON` in Compose or `worker.cronjobs.autoSync.schedule` in Helm) determines when due configurations are checked. It is separate from each connection's own schedule. Confirm the configured worker is running.
 
+To set a deployment-wide scan limit for GitHub and GitLab auto-sync, set `AUTO_SYNC_MAX_ITEMS` in the Compose `.env` file or `worker.env.AUTO_SYNC_MAX_ITEMS` in Helm values. Use an integer from 1 to 2,000. A valid value overrides saved connection limits. With the setting unset or invalid, the worker uses the saved limit or 2,000 by default.
+
 Use **Manage auto-sync** to review or edit a saved connection. **Run now** requests a scan; repeated clicks while one is active coalesce into one later run. Disabled configurations do not run queued requests until enabled.
 
 ## Verify an update
@@ -124,6 +126,8 @@ no single asset owner. These metrics retain their low-cardinality labels.
 Destructive cleanup is opt-in. Leave it off while changing filters or splitting configurations. If any requested scope is incomplete, auto-sync can import the assets it found, marks the run partial, and keeps existing associations. One-time imports clean up only fully scanned scopes and only after all selected assets import successfully. Another configuration's association prevents deletion, and manually owned inventory survives detachment.
 
 GitHub and GitLab keep assets under repositories, projects or groups the scan could no longer access. For one-time imports, read any cleanup warning before retrying. A fresh scan rechecks coverage.
+
+If **Exclude regular-user PATs** omits personal access tokens, GitLab cleanup keeps the PAT inventory and can still clean up other eligible item types. To clean up PATs, turn off the filter and run a fresh scan with the required GitLab permissions. If a one-time scan finds nothing in eligible scopes, enable cleanup and choose **Run cleanup**.
 
 **Disable auto-sync** deletes the selected configuration and detaches its associations; it does not blanket-delete inventory. Retained or manually adopted assets stay visible. Other configurations continue to protect their associated records. Inspect run/provenance history before deleting anything manually.
 

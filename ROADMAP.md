@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-12-02 (Core 0.21.0-rc.2, main 40794936).
+Last reviewed: 2026-12-11 (Core 0.21.1 candidate bc304c03).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -51,7 +51,9 @@ called stable while they are open.
   replace-compromised, decommission, and verify-revocation. Encrypted
   issuer credentials fail closed if the key is missing.
   The first increment validates ACME directories through the issuer API.
-  CA-backed revocation, step-ca and webhook connectors remain open.
+  The [proposed ACME revocation design](docs/adr/0018-certops-acme-ca-revocation.md)
+  covers Linux agents. CA-backed revocation, step-ca and webhook connectors
+  remain open.
 - **Operational diagnostics**
   ([#232](https://github.com/tokentimerch/tokentimer-core/issues/232)).
   Extend request correlation beyond certificate distribution to other worker
@@ -110,8 +112,12 @@ does not promise a version or add a v1.0.0 gate.
   ([#504](https://github.com/tokentimerch/tokentimer-core/issues/504)):
   service discovery, typed connectors, controlled activation and fleet
   operations build on shipped Windows/IIS and AD CS support.
-  AD CS and ACME issuance, renewal, and recovery without IIS still require
-  native qualification on the exact signed Windows package.
+  Core 0.21.0 qualifies `windows-store-only-adcs-v1`, `adcs-store-proof-only-v1`,
+  `windows-store-only-acme-v1`, and `windows-store-iis-consumers-v1` on
+  Windows Server 2022 AMD64. Server 2019, Server 2025, ARM64, and Linux remain
+  unexecuted. The ACME Store normal path was advertised on the generic package
+  and executed on the qualification profile package. Multi-source calibration
+  remains available for diagnostics and is not that gate.
   Distribution provides consumer discovery and lifecycle groundwork. Other
   service connectors and unsupported activation methods remain separate work.
 - **Windows agent with a bundled runtime**

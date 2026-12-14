@@ -83,19 +83,21 @@ describe('CertOpsSettings job approval policy', () => {
     renderPage();
     expect(screen.getByText('Quickstart card')).toBeInTheDocument();
   });
-  it('shows the always-require-approval control and explains every creation path', () => {
+  it('explains workspace job approval and the independent gates', () => {
     renderPage();
 
     expect(screen.getByText('Job approval')).toBeInTheDocument();
     expect(
-      screen.getByText(/Require a different approver before new jobs can run/)
+      screen.getByText(/scheduled renewals, wait for a different approver/)
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/Scheduled renewals also wait for approval/)
+      screen.getByText(/Exact-version cleanup, reconciliation/)
     ).toBeInTheDocument();
-    expect(screen.getByText(/Applies to all job sources/)).toBeInTheDocument();
     expect(
-      screen.getByLabelText('Require approval for every new job')
+      screen.getByText(/Diagnostic smoke checks run without approval/)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText('Require workspace job approval')
     ).toBeInTheDocument();
   });
 
@@ -108,11 +110,11 @@ describe('CertOpsSettings job approval policy', () => {
     expect(screen.getByText('Off')).toBeInTheDocument();
     expect(
       screen.getByText(
-        'Only workspace admins can enable or disable job approval.'
+        /Only workspace admins can enable or disable job approval/
       )
     ).toBeInTheDocument();
     expect(
-      screen.queryByLabelText('Require approval for every new job')
+      screen.queryByLabelText('Require workspace job approval')
     ).not.toBeInTheDocument();
   });
 
@@ -127,9 +129,7 @@ describe('CertOpsSettings job approval policy', () => {
     });
 
     renderPage();
-    fireEvent.click(
-      screen.getByLabelText('Require approval for every new job')
-    );
+    fireEvent.click(screen.getByLabelText('Require workspace job approval'));
 
     await waitFor(() => {
       expect(setRequireApprovalAlways).toHaveBeenCalledWith(true);

@@ -44,7 +44,7 @@ Certificate issuance requires a separate connection permission and workspace swi
 
 Similar inventory means records with the same type and category; it does not establish duplicates. Contact, webhook and group creation require separate permissions and previews; they do not verify delivery channels or use Job approval. Creating a contact does not send a verification invitation. When verification is enforced, the response reports each destination’s status. Arrange recipient confirmation in TokenTimer when required, and respect opt-outs and suppression. Webhook previews hide destination paths and routing keys, but the assistant receives them as input; use a trusted client. Alert delivery can begin when the webhook is used. Member invitations grant viewer access only and follow the workspace's manual-invitation policy.
 
-Member invitations require separate permission and grant viewer access by email only. Existing users gain access immediately; new users receive an invitation. Check the reported email status if delivery is failed or unknown.
+Member invitations require separate permission and grant viewer access by email only. Immediate membership applies only to a proven local mailbox. Any other address receives a sign-in invitation, or an account-creation invitation when no account exists. Check the reported email status if delivery is failed or unknown.
 
 Choose **Read-only** (default) or **Read-write**, then select each required action separately. Selecting **Read-only** clears write permissions. A manager role does not automatically grant writes. Run `tt_whoami` to check the workspace and permissions. Write
 tools need `TOKENTIMER_MCP_ENABLE_WRITES=true` plus their explicit

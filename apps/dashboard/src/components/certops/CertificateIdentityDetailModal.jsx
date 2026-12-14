@@ -1,9 +1,15 @@
 import CertOpsBadge, {
   CertificateLifecycleBadge,
-  ObservedRevocationBadge,
   hasObservedRevocationContext,
 } from './CertOpsBadge.jsx';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 import {
   Alert,
   AlertDescription,
@@ -161,6 +167,58 @@ export default function CertificateIdentityDetailModal(props) {
   return <IdentityDetailSession key={scope} {...props} />;
 }
 
+// A renewal moves the registration to a different immutable certificate.
+// Keep the inspected snapshot intact, including unsaved edits and history.
+function useCurrentRegistration(workspaceId, id, fingerprint) {
+  const [result, setResult] = useState(null);
+  const [revision, reload] = useReducer(n => n + 1, 0);
+  useEffect(() => {
+    if (!id || !workspaceId || !fingerprint) return undefined;
+    const controller = new AbortController();
+    const { signal } = controller;
+    getCertificate(workspaceId, id, { signal })
+      .then(({ certificate }) => {
+        if (signal.aborted) return;
+        if (certificate?.id !== id || !certificate.fingerprintSha256)
+          throw new Error('Unavailable');
+        setResult({ id, workspaceId, certificate });
+      })
+      .catch(() => {
+        if (!signal.aborted) setResult({ id, workspaceId, error: true });
+      });
+    // Returning to a browser tab does not always focus its window. Also
+    // cover jobs completed elsewhere while this detail stays visible.
+    const refreshVisible = () => {
+      if (!document.hidden) reload();
+    };
+    window.addEventListener('focus', refreshVisible);
+    window.addEventListener('pageshow', refreshVisible);
+    document.addEventListener('visibilitychange', refreshVisible);
+    const timer = window.setInterval(refreshVisible, 15000);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshVisible);
+      window.removeEventListener('pageshow', refreshVisible);
+      document.removeEventListener('visibilitychange', refreshVisible);
+      controller.abort();
+    };
+  }, [workspaceId, id, fingerprint, revision]);
+  const current =
+    result?.id === id && result?.workspaceId === workspaceId ? result : null;
+  const normalize = value => value.replace(/:/g, '').toLowerCase();
+  const changed = Boolean(
+    current?.certificate &&
+    fingerprint &&
+    normalize(current.certificate.fingerprintSha256) !== normalize(fingerprint)
+  );
+  return {
+    registration: current?.certificate,
+    error: current?.error,
+    changed,
+    reload,
+  };
+}
+
 function IdentityDetailSession({
   workspaceId,
   certificate,
@@ -168,6 +226,7 @@ function IdentityDetailSession({
   onClose,
   canManage,
   onChanged,
+  onOpenCurrent,
   focusDeployments = false,
 }) {
   const certificateKey = certificate?.identityId || certificate?.id || null;
@@ -629,6 +688,18 @@ function IdentityDetailSession({
     }
   };
 
+  const activeRegistration = currentSourceOptions.find(
+    source =>
+      source.managedCertificateId === selectedManagedId &&
+      (!detail?.identityId || source.currentIdentityId === detail.identityId)
+  );
+  const current = useCurrentRegistration(
+    workspaceId,
+    isOpen && canManage && activeRegistration && !busy
+      ? selectedManagedId
+      : null,
+    detail?.fingerprintSha256
+  );
   const displayToken = useMemo(
     () =>
       token || {
@@ -718,7 +789,7 @@ function IdentityDetailSession({
     lifecycleStatus: detail.lifecycleStatus,
     lifecycleDisplay: detail.lifecycleDisplay,
     observedRevocation: detail.observedRevocation,
-    revocationObservable: detail.revocationObservable,
+    revocationObservable: hasObservedRevocationContext(detail),
     status:
       detail.lifecycleStatus && detail.lifecycleStatus !== 'active'
         ? detail.lifecycleStatus
@@ -727,6 +798,16 @@ function IdentityDetailSession({
     fingerprintSha256: detail.fingerprintSha256,
     issuer: detail.issuer,
   };
+
+  // The last attempt belongs to the selected registration. Never replace
+  // the inspected certificate or its schedule with the new identity's data.
+  const liveRenewal = current.registration?.renewal;
+  if (liveRenewal?.lastRenewJobStatus !== undefined) {
+    certificateFacts.renewal = {
+      ...certificateFacts.renewal,
+      lastRenewJobStatus: liveRenewal.lastRenewJobStatus,
+    };
+  }
 
   const locations = detail.locations || [];
   const previousObservationCount = locations.reduce(
@@ -757,9 +838,6 @@ function IdentityDetailSession({
         </CertOpsBadge>
         {detail.lifecycleDisplay ? (
           <CertificateLifecycleBadge certificate={detail} />
-        ) : null}
-        {hasObservedRevocationContext(detail) ? (
-          <ObservedRevocationBadge result={detail.observedRevocation} />
         ) : null}
       </HStack>
       {detail.visibilityUnknown ? (
@@ -949,13 +1027,12 @@ function IdentityDetailSession({
             ? sourceOptions
                 .filter(
                   source =>
+                    // A legacy site:port IIS registration would need an
+                    // explicit-IP move, which is not a supported path.
                     source.renewalProfileId &&
-                    (String(source.sourceRef || '').includes(
+                    String(source.sourceRef || '').includes(
                       '/windows_store/'
-                    ) ||
-                      /\/iis_binding\/[^/]+:\d+$/.test(
-                        String(source.sourceRef || '')
-                      )) &&
+                    ) &&
                     !isEndedSource(source)
                 )
                 .map(source => (
@@ -1321,6 +1398,8 @@ function IdentityDetailSession({
       compactTableSections
       propertyValueRows
       titleOverride={detail.commonName || detail.name}
+      currentRegistration={current}
+      onOpenCurrent={onOpenCurrent}
       identityPanel={identityPanel}
     />
   );

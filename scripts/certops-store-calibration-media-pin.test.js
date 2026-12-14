@@ -87,7 +87,8 @@ const futurePin = { pull, baseRef, baseCommit, headRef, ciRun, apiTree, packages
 const modules = [
   "store-noiis-controller-source.cjs", "store-native-proof-review.cjs", "store-collector-review.cjs",
   "store-collector-native-review.cjs", "store-calibration-admission.cjs", "store-noiis-qualification-inputs.cjs",
-  "store-controller-source-review.cjs", "store-lease.cjs",
+  "store-controller-source-review.cjs", "store-lease.cjs", "store-admitted-main-candidate.cjs",
+  "store-admitted-main-candidate.json",
 ];
 
 function isolatedRepository(t, fixturePins, sourcePolicy = { selectedCalibrationSource: future,

@@ -29,6 +29,8 @@ For a private API CA, set `caBundlePath` in the agent configuration. `--ca-bundl
 
 Write your policy first, then run the installer: it keeps an existing `config.json` and only creates one when absent. Command profile names and target selectors are read when the agent starts, so prepare them before the first registration. With a loopback `http` API address, pass `--allow-insecure-local-http` and also add `"allowInsecureLocalHttp": true` to a hand-written `config.json`. For an already enrolled agent, follow [unattended Windows upgrades](operations.md#unattended-windows-upgrades).
 
+For a new installation, use the setup guide's elevated PowerShell folder command before saving the policy. It creates `C:\ProgramData\TokenTimerAgent` and `state` with protected Administrators/SYSTEM access and refuses existing or linked paths. If either already exists, preserve its configuration and state; follow [Windows configuration maintenance](../windows-maintenance.md) rather than recreating or replacing it.
+
 Save `config.json` and any DNS credentials file as UTF-8 without a byte order mark. Windows PowerShell 5.1 `Set-Content -Encoding utf8` adds one and the agent refuses the file. Use Notepad, or `[IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding($false)))`.
 
 Windows state is protected with `icacls` ACLs. Local Administrators can access and edit `config.json`; credential files remain restricted to the agent identity and SYSTEM. A failed permission check stops the operation.

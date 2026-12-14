@@ -381,8 +381,17 @@ describe('certops_first completion', () => {
   });
 
   it('requires a succeeded real issue job on Windows too, since the wizard now builds it', () => {
-    const p = { certops: { objective: 'automate', infrastructure: 'windows' } };
-    const withJob = issueJob => ({ certificates: { observed: 1 }, issueJob });
+    const p = {
+      certops: {
+        objective: 'automate',
+        infrastructure: 'windows',
+        issueJobId: 'iis-job',
+      },
+    };
+    const withJob = issueJob => ({
+      certificates: { observed: 1 },
+      issueJob: { ...issueJob, id: 'iis-job', targetType: 'windows-iis' },
+    });
     // An observed certificate alone could predate the order.
     expect(done(p, { certificates: { observed: 1 } })).toBe(false);
     expect(done(p, withJob({ status: 'succeeded', mode: 'real' }))).toBe(true);

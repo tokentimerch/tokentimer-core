@@ -6,6 +6,7 @@ const {
   snapshotWindowsIisConsumers,
   authorizeWindowsIisConsumer,
   assertIndependentIisTarget,
+  listWindowsRenewal,
 } = require("../../apps/api/services/certops/windowsIisConsent");
 const {
   formatBindingSelector,
@@ -241,4 +242,31 @@ test("explicit source with missing address metadata never becomes wildcard", asy
   );
   assert.deepEqual(await snapshot(f), []);
   assert.equal(await authorize(f), false);
+});
+test("renewal list includes the observed listener address for each binding", async () => {
+  const owner = {
+    period_id: "period", managed_certificate_id: "store", renewal_profile_id: "profile", automation_enabled: false,
+    fingerprint_sha256: fp, profile_name: "Store", registration_kind: "observed", agent_id: "agent",
+    public_agent_id: "public", agent_status: "active", last_seen_at: now, created_at: now, hostname: "server-01",
+    declared_capabilities: ["windows-store-iis-consumers-v1"], capabilities_updated_at: now,
+    profile_metadata: { renewalProfile: { target: { type: "windows-cert-store", store: "My" } } },
+  };
+  const binding = (id, address) => ({
+    id, windows_site: "Site", windows_port: 443, windows_sni_host: address ? null : "www.example.test",
+    windows_store: "My", public_metadata: address ? { boundAddress: address } : {},
+    managed_certificate_id: `iis-${id}`, observed_fingerprint_sha256: fp, presence_state: "confirmed_present",
+    captured_at: now, consumer_id: null, automatic_update: false, conflict: false, last_result: null,
+  });
+  const client = { query: async (sql) => {
+    if (sql.includes("windows_site")) return { rows: [binding("first", "192.0.2.10"), binding("second", "192.0.2.11"), binding("sni", null)] };
+    if (sql.includes("period_id")) return { rows: [owner] };
+    if (sql.includes("DISTINCT mc.id")) return { rows: [] };
+    throw new Error(sql.slice(0, 80));
+  } };
+  const listed = await listWindowsRenewal({ client, workspaceId: "workspace", identityId: "identity" });
+  assert.deepEqual(listed.groups[0].bindings.map((item) => [item.targetId, item.address, item.sniHost, item.canEnable]), [
+    ["first", "192.0.2.10", null, true],
+    ["second", "192.0.2.11", null, true],
+    ["sni", null, "www.example.test", true],
+  ]);
 });

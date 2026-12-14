@@ -89,12 +89,13 @@ async function beforeAbort(signal, action) {
 // The protected runner supplies the original native readers, separate retained
 // evidence custody, the runtime review signer, and the independently approved
 // lease binding. No reply is produced from telemetry summaries alone.
-function createStoreCollectorCheckpointRelay({ binding, readers, custody, reviewerPublicKey, signCheckpoint, signal }) {
+function createStoreCollectorCheckpointRelay({ binding, readers, custody, reviewerPublicKey, signCheckpoint, signal, beforeStoreReceiptReply }) {
   binding = normalizeBinding(binding);
   const remaining = binding.expiresUnixMs - Date.now();
   assert.ok(remaining > 0 && remaining <= 8 * 60 * 60 * 1000, "Original Store lease required");
   assert.ok(signal instanceof AbortSignal);
   assert.equal(typeof signCheckpoint, "function");
+  if (beforeStoreReceiptReply !== undefined) assert.equal(typeof beforeStoreReceiptReply, "function");
   const reviewerKey = readReviewKey(reviewerPublicKey);
   assert.deepEqual(Object.keys(readers ?? {}).sort(), SOURCES, "All four original native readers are required");
   const sources = SOURCES.map(source => {
@@ -190,6 +191,12 @@ function createStoreCollectorCheckpointRelay({ binding, readers, custody, review
       requireCurrent();
       assert.ok(Buffer.isBuffer(signature) && signature.length === 64 && verify(null, payload, reviewerKey, signature),
         "Runtime signer differs from the protected reviewer");
+      // Operation 8 is the authenticated Windows host's actual Store receipt request.
+      if (beforeStoreReceiptReply && challenge.startsWith("08")) {
+        assert.equal(typeof sendReply, "function", "Live Store receipt reply channel required");
+        await beforeAbort(active, () => beforeStoreReceiptReply({ host, signal: active }));
+        requireCurrent();
+      }
       const reply = { receipt: payload.toString("base64"), signature: signature.toString("base64") };
       if (sendReply) {
         await beforeAbort(active, () => {

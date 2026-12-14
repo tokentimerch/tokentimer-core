@@ -1490,6 +1490,7 @@ async function readdManagingSource({
   actorUserId = null,
   client = pool,
   openPeriodReason = "already_managed",
+  preservePausedProfile = false,
 }) {
   if (!UUID_PATTERN.test(String(managedCertificateId || "")))
     fail("CERTOPS_CERTIFICATE_NOT_FOUND", "Certificate source not found");
@@ -1535,7 +1536,8 @@ async function readdManagingSource({
         "Select a renewal profile for automation",
       );
     }
-    if (!automationEnabled && renewalProfileId) {
+    // A reassociation can carry an already attached profile forward in its paused state.
+    if (!automationEnabled && renewalProfileId && !preservePausedProfile) {
       fail(
         "CERTOPS_MANAGEMENT_CONFIG_INVALID",
         "Disable automation with no renewal profile selected",
@@ -1588,6 +1590,12 @@ async function readdManagingSource({
       workspaceId,
       identity.rows[0]?.id || null,
     ]);
+    // With no open period, the legacy profile sync trigger cannot override the explicit automation state.
+    await tx.query(
+      `UPDATE managed_certificates SET profile_id = $3, updated_at = NOW()
+      WHERE workspace_id = $1 AND id = $2`,
+      [workspaceId, managedCertificateId, renewalProfileId || null],
+    );
     const inserted = await tx.query(
       `INSERT INTO certops_management_periods(
       workspace_id, managed_certificate_id, current_identity_id, renewal_profile_id,
@@ -1600,11 +1608,6 @@ async function readdManagingSource({
         automationEnabled,
         actorUserId,
       ],
-    );
-    await tx.query(
-      `UPDATE managed_certificates SET profile_id = $3, updated_at = NOW()
-      WHERE workspace_id = $1 AND id = $2`,
-      [workspaceId, managedCertificateId, renewalProfileId || null],
     );
     await tx.query(
       `INSERT INTO audit_events(actor_user_id, subject_user_id, action,

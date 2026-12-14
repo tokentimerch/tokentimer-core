@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ChakraProvider } from '@chakra-ui/react';
 import { describe, expect, it, vi } from 'vitest';
 import AdcsStep, {
@@ -75,16 +75,34 @@ describe('adcsStatus', () => {
 describe('AdcsStep', () => {
   it('presents the store and IIS choices without claiming service activation', () => {
     show(ctxWith({ adcs: { issuers: [], profiles: 0 }, agents: [] }));
-    expect(screen.getByText(/installation does not activate a service/i)).toBeTruthy();
+    expect(
+      screen.getByText(/installation does not activate a service/i)
+    ).toBeTruthy();
     expect(screen.queryByText(/Still to do on your side/i)).toBeNull();
     expect(screen.getAllByText('To do')).toHaveLength(3);
   });
 
-  it('explains the IIS attachment and store issuance paths', () => {
-    show(ctxWith({ adcs: { issuers: [], profiles: 0 }, agents: [] }));
-    expect(document.body.textContent).toMatch(/attach a renewal profile to the existing site certificate/i);
-    expect(document.body.textContent).toMatch(/request a certificate for the Windows store/i);
+  it('lets an operator confirm a reused Store issuer without a renewal profile', async () => {
+    const ctx = ctxWith({
+      adcs: { issuers: [safe], profiles: 0 },
+      progress: { windowsDestination: 'store', chosenIssuerId: safe.id },
+    });
+    ctx.controller = {
+      update: vi.fn(mutate =>
+        Promise.resolve(Object.assign(ctx.session, mutate(ctx.session)))
+      ),
+    };
+    ctx.session.intent = { goal: 'certops_adcs' };
+    show(ctx);
+    const continueWithIssuer = screen.getByTestId('adcs-use-issuer');
+    expect(continueWithIssuer.disabled).toBe(false);
+    fireEvent.click(continueWithIssuer);
+    await waitFor(() =>
+      expect(ctx.session.progress.certops.chosenIssuerConfirmed).toBe(safe.id)
+    );
+    expect(screen.queryByText('AD CS renewal profile created')).toBeNull();
   });
+
   it('shows the exact CA and template the issuer must match', () => {
     show(ctxWith({ adcs: { issuers: [], profiles: 0 } }));
     expect(
@@ -97,7 +115,9 @@ describe('AdcsStep', () => {
     expect(screen.queryAllByText('To do')).toHaveLength(0);
     expect(screen.getAllByText('Done')).toHaveLength(3);
     // Even with everything present it must not claim enrollment works.
-    expect(screen.getByText(/installation does not activate a service/i)).toBeTruthy();
+    expect(
+      screen.getByText(/installation does not activate a service/i)
+    ).toBeTruthy();
   });
 
   it('keeps the agent row open when the agent lacks the capability', () => {

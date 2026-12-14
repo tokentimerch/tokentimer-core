@@ -30,7 +30,12 @@ import {
   useDashboardModalProps,
 } from '../DashboardModalFrame.jsx';
 import { useDashboardThemeColors } from '../../hooks/useDashboardTheme';
-import { CERTOPS_SUBJECT_TYPES, createJob } from './certopsJobsApi.js';
+import {
+  CERTOPS_SUBJECT_TYPES,
+  canIssueAcmeToWindowsStore,
+  createJob,
+} from './certopsJobsApi.js';
+import AcmeStoreIssueDialog from './AcmeStoreIssueDialog.jsx';
 import {
   createControllerProvisionIntent,
   getCertificate,
@@ -38,7 +43,11 @@ import {
   listCertificateTargets,
   listWorkspaceCertificateInstances,
 } from './certopsApi.js';
-import { getRenewalProfile } from './certopsRenewalApi.js';
+import {
+  getRenewalProfile,
+  iisRenewalDestination,
+} from './certopsRenewalApi.js';
+import { RenewalTargetSummary } from './JobApprovalScope.jsx';
 import {
   jobOperationLabel,
   subjectTypeLabel,
@@ -348,7 +357,10 @@ export default function CreateManualJobModal({
   isOpen,
   onClose,
   onCreated,
+  renewalTarget,
+  renewalUnavailable = false,
   trustOp,
+  offerAcmeStoreIssue = false,
 }) {
   const {
     overlayProps,
@@ -364,18 +376,25 @@ export default function CreateManualJobModal({
   const { agents } = useCertOpsAgents();
   const { clusters: controllerClusters } = useCertOpsControllerClusters();
   const isWorkspaceAdmin = useCertOpsIsWorkspaceAdmin();
-  const { certOpsRequireApprovalAlways } = useCertOpsWorkspaceKillSwitch();
+  const { certOpsRequireApprovalAlways, certOpsPaused } =
+    useCertOpsWorkspaceKillSwitch();
   const isTrustOp = Boolean(trustOp?.anchorId);
   const isDistributeTrust = trustOp?.operation === 'distribute-trust';
-  const [operation, setOperation] = useState('');
+  const [operation, setOperation] = useState(renewalTarget ? 'renew' : '');
   const [jobMode, setJobMode] = useState('real');
   const [executor, setExecutor] = useState('agent');
-  const [subjectType, setSubjectType] = useState('');
-  const [subjectId, setSubjectId] = useState('');
-  const [adcsRenewalState, setAdcsRenewalState] = useState('idle');
+  const [subjectType, setSubjectType] = useState(
+    renewalTarget ? 'managed_certificate' : ''
+  );
+  const [subjectId, setSubjectId] = useState(
+    renewalTarget ? renewalTarget.id : ''
+  );
+  const [review, setReview] = useState(null);
   const [idempotencyKey, setIdempotencyKey] = useState('');
   const renewalIntent = useRef(null);
-  const [assignedAgentId, setAssignedAgentId] = useState('');
+  const [assignedAgentId, setAssignedAgentId] = useState(
+    renewalTarget ? renewalTarget.deployedAgentId : ''
+  );
   const [payloadMode, setPayloadMode] = useState('fields');
   const [payloadText, setPayloadText] = useState('');
   const [payloadError, setPayloadError] = useState('');
@@ -415,6 +434,7 @@ export default function CreateManualJobModal({
   // mandatory on issue because the request has a side effect beyond the
   // job (the new inventory row) and must not be duplicated by a retry.
   const isIssue = operation === 'issue';
+  const isAcmeStoreIssue = operation === 'issue-windows-store';
 
   // A manual/bulk renew job's payload is validated against
   // RENEWAL_MANUAL_OVERRIDE_FIELDS in
@@ -663,40 +683,76 @@ export default function CreateManualJobModal({
     };
   }, [isOpen, subjectType, workspaceId]);
 
+  // Keep the review scoped to the exact lookup. A changed ID must not
+  // briefly inherit the previous certificate's approval to submit.
+  const certificateId = subjectId.trim();
+  const reviewKey =
+    isOpen &&
+    isRenew &&
+    subjectType === 'managed_certificate' &&
+    MANAGED_CERTIFICATE_ID_PATTERN.test(certificateId)
+      ? JSON.stringify([workspaceId, certificateId])
+      : null;
+  const currentReview = reviewKey && review?.key === reviewKey ? review : null;
+  const adcsRenewalState = reviewKey
+    ? currentReview?.state || 'checking'
+    : 'idle';
   useEffect(() => {
-    const certificateId = subjectId.trim();
-    const shouldCheck =
-      isOpen &&
-      isRenew &&
-      subjectType === 'managed_certificate' &&
-      MANAGED_CERTIFICATE_ID_PATTERN.test(certificateId);
-    if (!shouldCheck) {
-      setAdcsRenewalState('idle');
-      return undefined;
-    }
-    let cancelled = false;
+    setReview(null);
+    if (!reviewKey) return undefined;
     const controller = new AbortController();
-    setAdcsRenewalState('checking');
-    getCertificate(workspaceId, certificateId, { signal: controller.signal })
+    const { signal } = controller;
+    getCertificate(workspaceId, certificateId, { signal })
       .then(async data => {
-        const profileId = data?.certificate?.profileId;
-        if (!profileId) return false;
-        const profile = await getRenewalProfile(workspaceId, profileId, {
-          signal: controller.signal,
-        });
-        return Boolean(profile?.issuerId);
-      })
-      .then(blocked => {
-        if (!cancelled) setAdcsRenewalState(blocked ? 'blocked' : 'allowed');
+        const certificate = data?.certificate;
+        if (
+          !certificate ||
+          (certificate.id && certificate.id !== certificateId)
+        )
+          throw new Error('Certificate mismatch');
+        const profile = certificate.profileId
+          ? await getRenewalProfile(workspaceId, certificate.profileId, {
+              signal,
+            })
+          : null;
+        if (
+          certificate.profileId &&
+          (!profile || (profile.id && profile.id !== certificate.profileId))
+        )
+          throw new Error('Profile mismatch');
+        if (!signal.aborted)
+          setReview({
+            key: reviewKey,
+            certificate,
+            profile,
+            state: profile?.issuerId ? 'blocked' : 'allowed',
+          });
       })
       .catch(() => {
-        if (!cancelled) setAdcsRenewalState('unavailable');
+        if (!signal.aborted)
+          setReview({ key: reviewKey, state: 'unavailable' });
       });
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [isOpen, isRenew, subjectType, subjectId, workspaceId]);
+    return () => controller.abort();
+  }, [reviewKey, certificateId, workspaceId]);
+
+  const reviewed = currentReview?.certificate;
+  const agent = assignableAgents.find(item => item.id === assignedAgentId);
+  const targetChanged =
+    renewalTarget &&
+    (renewalUnavailable ||
+      workspaceId !== renewalTarget.workspaceId ||
+      (renewalTarget.iisKey &&
+        (reviewed?.source !== 'agent_issuance' ||
+          iisRenewalDestination(currentReview?.profile)?.key !==
+            renewalTarget.iisKey)) ||
+      !reviewed ||
+      reviewed.id !== renewalTarget.id ||
+      reviewed.status !== 'active' ||
+      reviewed.profileId !== renewalTarget.profileId ||
+      reviewed.deployedCertPath !== renewalTarget.deployedCertPath ||
+      reviewed.fingerprintSha256 !== renewalTarget.fingerprintSha256 ||
+      reviewed.deployedAgentId !== assignedAgentId ||
+      !agent);
 
   const subjectPairComplete =
     (!subjectType || Boolean(subjectId.trim())) &&
@@ -744,6 +800,8 @@ export default function CreateManualJobModal({
     : Boolean(operation) &&
       Boolean(workspaceId) &&
       !submitting &&
+      !targetChanged &&
+      certOpsPaused !== true &&
       adcsRenewalState !== 'checking' &&
       adcsRenewalState !== 'blocked' &&
       adcsRenewalState !== 'unavailable' &&
@@ -927,7 +985,7 @@ export default function CreateManualJobModal({
     }
   };
 
-  return (
+  const manualJobDialog = (
     <Modal
       isOpen={isOpen}
       onClose={handleClose}
@@ -970,6 +1028,7 @@ export default function CreateManualJobModal({
               workspaceId={workspaceId}
               jobId={createdJobId}
               title='Agent output'
+              onComplete={onCreated}
               maxHeight='360px'
             />
           ) : isTrustOp ? (
@@ -1180,18 +1239,36 @@ export default function CreateManualJobModal({
             </VStack>
           ) : (
             <VStack align='stretch' spacing={4}>
-              <Alert status='info' variant='subtle' borderRadius='md'>
-                <AlertIcon boxSize={4} />
-                <AlertDescription fontSize='sm'>
-                  The job is recorded with source &quot;api&quot; and appears at
-                  the start of the job&apos;s history.
-                </AlertDescription>
-              </Alert>
+              {isRenew &&
+              currentReview?.state === 'allowed' &&
+              reviewed?.commonName ? (
+                <RenewalTargetSummary
+                  commonName={reviewed.commonName}
+                  targetChanged={targetChanged}
+                  plan={currentReview.profile?.renewalProfile}
+                  agentLabel={
+                    agent
+                      ? agent.name || agent.hostname || agentSelectLabel(agent)
+                      : assignedAgentId
+                        ? 'Selected agent unavailable'
+                        : ''
+                  }
+                />
+              ) : (
+                <Alert status='info' variant='subtle' borderRadius='md'>
+                  <AlertIcon boxSize={4} />
+                  <AlertDescription fontSize='sm'>
+                    The job is recorded with source &quot;api&quot; and appears
+                    at the start of the job&apos;s history.
+                  </AlertDescription>
+                </Alert>
+              )}
               <FormControl isRequired>
                 <FormLabel fontSize='sm'>Operation</FormLabel>
                 <Select
                   size='sm'
                   placeholder='Select an operation'
+                  isDisabled={Boolean(renewalTarget)}
                   value={operation}
                   onChange={handleOperationChange}
                 >
@@ -1200,6 +1277,12 @@ export default function CreateManualJobModal({
                       {jobOperationLabel(op)}
                     </option>
                   ))}
+                  {offerAcmeStoreIssue &&
+                    agents.some(canIssueAcmeToWindowsStore) && (
+                      <option value='issue-windows-store'>
+                        Issue to Windows certificate store (ACME)
+                      </option>
+                    )}
                 </Select>
                 {isIssue ? (
                   <FormHelperText>
@@ -1387,6 +1470,7 @@ export default function CreateManualJobModal({
                     <Select
                       size='sm'
                       placeholder='No subject'
+                      isDisabled={Boolean(renewalTarget)}
                       value={subjectType}
                       onChange={event => {
                         setSubjectType(event.target.value);
@@ -1413,6 +1497,7 @@ export default function CreateManualJobModal({
                     <FormLabel fontSize='sm'>Subject ID</FormLabel>
                     <Input
                       size='sm'
+                      isDisabled={Boolean(renewalTarget)}
                       value={subjectId}
                       onChange={event => setSubjectId(event.target.value)}
                       maxLength={SUBJECT_ID_MAX_LENGTH}
@@ -1463,6 +1548,7 @@ export default function CreateManualJobModal({
                   <Select
                     size='sm'
                     placeholder='Any eligible agent (default)'
+                    isDisabled={Boolean(renewalTarget)}
                     value={assignedAgentId}
                     onChange={event => setAssignedAgentId(event.target.value)}
                   >
@@ -1472,11 +1558,18 @@ export default function CreateManualJobModal({
                       </option>
                     ))}
                   </Select>
-                  <FormHelperText>
-                    Optional. Leave unset to let any agent whose declared
-                    selectors/profiles/DNS providers match claim the job first;
-                    pin to one agent to force a specific host to run it.
-                  </FormHelperText>
+                  {renewalTarget ? (
+                    <FormHelperText>
+                      Pinned to the agent on this registration.
+                    </FormHelperText>
+                  ) : (
+                    <FormHelperText>
+                      Optional. Leave unset to let any agent whose declared
+                      selectors/profiles/DNS providers match claim the job
+                      first; pin to one agent to force a specific host to run
+                      it.
+                    </FormHelperText>
+                  )}
                 </FormControl>
               )}
               <FormControl isRequired={isIssue}>
@@ -1757,5 +1850,22 @@ export default function CreateManualJobModal({
         </ModalFooter>
       </DashboardModalFrame>
     </Modal>
+  );
+
+  return (
+    <>
+      {!isAcmeStoreIssue && manualJobDialog}
+      {offerAcmeStoreIssue && (
+        <AcmeStoreIssueDialog
+          key={workspaceId}
+          isOpen={isOpen && isAcmeStoreIssue}
+          onClose={handleClose}
+          onBack={() => setOperation('')}
+          onCreated={onCreated}
+          workspaceId={workspaceId}
+          agents={agents}
+        />
+      )}
+    </>
   );
 }

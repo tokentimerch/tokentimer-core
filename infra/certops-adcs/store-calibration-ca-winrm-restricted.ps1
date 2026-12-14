@@ -1,12 +1,19 @@
 param(
   [Parameter(Mandatory)][guid]$ExpectedCaVmId,
-  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedEntrySha256
+  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedEntrySha256,
+  [ValidatePattern('(?-i:^[a-f0-9]{64}$)')][string]$ProductManifestSha256,
+  [ValidateSet('recover-issued','approve-pending')][string]$ProductScenario = 'recover-issued',
+  [ValidatePattern('^[A-Za-z0-9+/]{1,2048}={0,2}$')][string]$RestartBindingBase64
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false,$true)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false,$true)
-. (Join-Path $PSScriptRoot 'store-calibration-ca-restricted-commands.ps1')
+if ($ProductManifestSha256) {
+  . (Join-Path $PSScriptRoot 'store-controlled-ca-recovery-restricted-commands.ps1')
+} else {
+  . (Join-Path $PSScriptRoot 'store-calibration-ca-restricted-commands.ps1')
+}
 $root = 'C:\ProgramData\TokenTimer\CertOpsStoreCalibration'
 $session = $null
 $binding = $null
@@ -26,14 +33,22 @@ function Invoke-OriginalCaCommand([string]$Operation,[string]$Ready='',[string]$
 }
 
 try {
+  if ($ProductScenario -cnotin @('recover-issued','approve-pending') -or
+      ($ProductScenario -ceq 'approve-pending' -and !$ProductManifestSha256)) { throw 'Original pending CA manifest required' }
   if ($env:CERTOPS_ADCS_DISPOSABLE_LAB -cne '1' -or (Get-CimInstance Win32_ComputerSystem).Domain -ine 'lab.certops.test') {
     throw 'Original isolated qualification member required'
   }
-  $descriptorPath = Join-Path $root 'ca-endpoint-binding.json'
-  $descriptor = Get-Item -LiteralPath $descriptorPath -Force
-  if ($descriptor.PSIsContainer -or ($descriptor.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-      $descriptor.Length -gt 8192 -or $descriptor.Length -lt 10) { throw 'Original restricted CA descriptor required' }
-  $data = Get-Content -LiteralPath $descriptorPath -Raw | ConvertFrom-Json
+  if ($RestartBindingBase64) {
+    if ($ProductManifestSha256) { throw 'Fresh restricted CA role is audit-only' }
+    $data = [Text.UTF8Encoding]::new($false,$true).GetString(
+      [Convert]::FromBase64String($RestartBindingBase64)) | ConvertFrom-Json
+  } else {
+    $descriptorPath = Join-Path $root 'ca-endpoint-binding.json'
+    $descriptor = Get-Item -LiteralPath $descriptorPath -Force
+    if ($descriptor.PSIsContainer -or ($descriptor.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $descriptor.Length -gt 8192 -or $descriptor.Length -lt 10) { throw 'Original restricted CA descriptor required' }
+    $data = Get-Content -LiteralPath $descriptorPath -Raw | ConvertFrom-Json
+  }
   $binding = @{
     caVmId = [string]$data.caVmId; entrySha256 = [string]$data.entrySha256; preparationSha256 = [string]$data.preparationSha256
     memberMachineSid = [string]$data.memberMachineSid; lifetimeId = [string]$data.lifetimeId
@@ -52,7 +67,12 @@ try {
   [Console]::WriteLine($native)
   [Console]::Out.Flush()
   while ($null -ne ($request = [Console]::ReadLine())) {
-    $response = Invoke-OriginalCaCommand 'Read' $ready $request
+    if ($ProductManifestSha256 -and $request.StartsWith('{"scope":', [StringComparison]::Ordinal)) {
+      $response = Invoke-StoreCaRecoveryExportFrame -OriginalSession $session -Binding $binding `
+        -ManifestSha256 $ProductManifestSha256 -Frame $request -ProductScenario $ProductScenario
+    } else {
+      $response = Invoke-OriginalCaCommand 'Read' $ready $request
+    }
     if ($response.Length -lt 2 -or $response.Length -gt 45000 -or $response[0] -cne '{' -or $response -match '[\r\n]') {
       throw 'Invalid original CA response frame'
     }

@@ -5,13 +5,13 @@ package verifiedextraction
 import "errors"
 
 const (
-	iisMediaSource            = "da11f446a1df11e8ce7903f5041f056120bce6b7"
+	iisMediaSource            = "fa5bb7c94632d85caafa0fbdfd310c4de13b0e21"
 	iisArchiveName            = "tokentimer-agent-0.21.0-rc.2-windows-amd64.tgz"
 	iisSBOMName               = "tokentimer-agent-0.21.0-rc.2-windows-amd64.cdx.json"
-	iisArchiveSHA256          = "5d52206372b09e083c393471e481ec9d2c5c9fb1d4a81d2ae9573d68fdb4c964"
-	iisPublisherSHA256        = "108dfe580a6ed95aa48f9d3e41cf3a1ff9cca596084cb81dfb4882a810e4f024"
+	iisArchiveSHA256          = "9ac7761bac5b03cae029d7a96abb0df84a601d0f7078084b5d85c222c6a9dfc3"
+	iisPublisherSHA256        = "aafb6fac969cb0dd4d6dbe0c3659726a1aade6a0f03b8de55034f82acdb8d0be"
 	iisRuntimePublisherSHA256 = "0291c110bfd8fd8a2d048ca5cb39490fd718714b9cbfa3e1ff8b9cfb2d8521bc"
-	iisInstallerSHA256        = "03856105b6ac002953985a8e1e17f2cfaef4c4cb71b6269f30c7fc26e28fe06f"
+	iisInstallerSHA256        = "acd4badb9e0a2eb056ddf4ad1bf85e6b8341eb8b03dbdaa749e97cee5f68df93"
 	iisPrivateOrigin          = "https://10.64.0.6"
 )
 

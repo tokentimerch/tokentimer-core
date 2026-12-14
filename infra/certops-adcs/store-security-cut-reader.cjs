@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { createHash, randomBytes, verify } = require("node:crypto");
 const { beforeAbort, checkpointHost, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 const { readReviewKey } = require("./store-native-proof-review.cjs");
+const { createProofOnlySourceRecorder } = require("./store-proof-only-source-attestation.cjs");
 const { machineCngOpenProbe } = require("./store-cng-checkpoint-probe.cjs");
 
 const HASH = /^[a-f0-9]{64}$/;
@@ -97,6 +98,7 @@ async function createStoreAuditCutSource(source, { reader, verifyStartup, signCu
   let previous = contract.start;
   let ordinal = 1;
   let reading = false;
+  const recorder = createProofOnlySourceRecorder({ source, signCut, sourceKey: contract.sourceKey });
 
   async function read(value, { signal }) {
     const active = AbortSignal.any([contract.lifetime, signal]);
@@ -109,10 +111,13 @@ async function createStoreAuditCutSource(source, { reader, verifyStartup, signCu
         challenge: { nonce }, afterRecordId: previous.recordId, signal: active,
       }));
       const { bytes, cursor } = contract.verifyProbe(probe, nonce, previous);
-      const receipt = wire({ schema: "certops-adcs-store-source-cut-v1", ...request, evidenceSha256: hash(bytes), lostRecords: 0 });
+      const evidenceSha256 = hash(bytes);
+      const receipt = wire({ schema: "certops-adcs-store-source-cut-v1", ...request, evidenceSha256, lostRecords: 0 });
       const signature = await beforeAbort(active, () => signCut(Buffer.from(receipt), { signal: active }));
       assert.ok(Buffer.isBuffer(signature) && signature.length === 64 && verify(null, receipt, contract.sourceKey, signature),
         "Security transport signer differs from the protected role");
+      recorder.recordCut({ sequence: request.sequence, challenge: request.challenge, evidenceSha256,
+        observedAt: new Date().toISOString() });
       previous = cursor;
       ordinal++;
       return { evidenceBase64: bytes.toString("base64"), receiptBase64: receipt.toString("base64"),
@@ -125,7 +130,19 @@ async function createStoreAuditCutSource(source, { reader, verifyStartup, signCu
     }
   }
 
-  return Object.freeze({ signal: contract.lifetime, handlers: { ["/v1/store-" + source + "-cut"]: read } });
+  async function attestWindow(request, { signal }) {
+    const active = AbortSignal.any([contract.lifetime, signal]);
+    active.throwIfAborted();
+    return recorder.attestOperationWindow(request, { signal: active });
+  }
+
+  return Object.freeze({
+    signal: contract.lifetime,
+    handlers: {
+      ["/v1/store-" + source + "-cut"]: read,
+      ["/v1/store-" + source + "-attest-window"]: attestWindow,
+    },
+  });
 }
 
 // The relay reads the Security role over its pinned transport and reopens the
@@ -194,8 +211,14 @@ function createStoreAuditCutReader(source, { post, store, reviewerPublicKey, ...
     }
   }
 
+  async function attestOperationWindow(request, { signal } = {}) {
+    const active = signal ? AbortSignal.any([contract.lifetime, signal]) : contract.lifetime;
+    active.throwIfAborted();
+    return beforeAbort(active, () => post("/v1/store-" + source + "-attest-window", request, { signal: active }));
+  }
+
   return Object.freeze({ lifetimeId: options.lifetimeId, key: options.readerPublicKey, signal: contract.lifetime,
-    baselineSha256: contract.baselineSha256, read, verifyEvidence });
+    baselineSha256: contract.baselineSha256, read, verifyEvidence, attestOperationWindow });
 }
 
 const createStoreSecurityCutSource = options => createStoreAuditCutSource("security", options);

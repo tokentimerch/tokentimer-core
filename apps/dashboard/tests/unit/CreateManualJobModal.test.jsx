@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
+import { iisRenewalDestination } from '../../src/components/certops/certopsRenewalApi.js';
 import { ChakraProvider } from '@chakra-ui/react';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
@@ -69,9 +70,13 @@ vi.mock('../../src/components/certops/certopsApi.js', async () => {
   };
 });
 
-vi.mock('../../src/components/certops/certopsRenewalApi.js', () => ({
-  getRenewalProfile: getRenewalProfileMock,
-}));
+vi.mock(
+  '../../src/components/certops/certopsRenewalApi.js',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    getRenewalProfile: getRenewalProfileMock,
+  })
+);
 
 function renderModal(props = {}) {
   return render(
@@ -135,11 +140,95 @@ describe('no-op simulation', () => {
     renderModal();
     selectOperation('noop');
     expect(screen.getByLabelText('Execution mode').value).toBe('real');
-    fireEvent.change(screen.getByLabelText('Execution mode'), { target: { value: 'dry_run' } });
+    fireEvent.change(screen.getByLabelText('Execution mode'), {
+      target: { value: 'dry_run' },
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Create job' }));
-    await waitFor(() => expect(createJobMock).toHaveBeenCalledWith('ws-1', expect.objectContaining({ operation: 'noop', mode: 'dry_run' })));
+    await waitFor(() =>
+      expect(createJobMock).toHaveBeenCalledWith(
+        'ws-1',
+        expect.objectContaining({ operation: 'noop', mode: 'dry_run' })
+      )
+    );
   });
 });
+
+describe('Windows certificate store issuance', () => {
+  it('offers the ACME form within manual job creation only for eligible agents', () => {
+    const { rerender } = renderModal({ offerAcmeStoreIssue: true });
+    const label = 'Issue to Windows certificate store (ACME)';
+    expect(
+      screen.queryByRole('option', { name: label })
+    ).not.toBeInTheDocument();
+    rerender(<></>);
+    useCertOpsAgentsMock.mockReturnValue({
+      agents: [
+        {
+          id: 'store-agent',
+          status: 'active',
+          platform: 'win32',
+          declaredCapabilities: [
+            'windows-store-only-acme-v1',
+            'evidence-claim-binding-v1',
+          ],
+        },
+      ],
+    });
+    renderModal({ offerAcmeStoreIssue: true });
+    expect(screen.getByRole('option', { name: label })).toBeInTheDocument();
+    selectOperation('issue-windows-store');
+    expect(screen.getByLabelText('Windows agent')).toBeInTheDocument();
+    expect(
+      screen.getByRole('option', { name: 'store-agent' })
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to job types' }));
+    expect(screen.getByLabelText(/^Operation/)).toBeInTheDocument();
+  });
+});
+
+it.each(['Back to job types', 'Close'])(
+  'reuses the same Store issuance request after a lost response and %s',
+  async exitLabel => {
+    useCertOpsAgentsMock.mockReturnValue({
+      agents: [
+        {
+          id: 'store-agent',
+          status: 'active',
+          platform: 'win32',
+          declaredCapabilities: [
+            'windows-store-only-acme-v1',
+            'evidence-claim-binding-v1',
+          ],
+        },
+      ],
+    });
+    createJobMock
+      .mockRejectedValueOnce(new Error('Response lost'))
+      .mockResolvedValueOnce({ job: { id: 'same-job' } });
+    renderModal({ offerAcmeStoreIssue: true });
+    selectOperation('issue-windows-store');
+    for (const [field, value] of [
+      ['Windows agent', 'store-agent'],
+      ['DNS name', 'store.example.com'],
+      ['ACME directory URL', 'https://acme.example.com/directory'],
+      ['Allowed command name', 'acme-windows'],
+      ['DNS provider', 'dns-demo'],
+      ['DNS zone', 'example.com'],
+    ]) {
+      fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Issue certificate' }));
+    await screen.findByText('Could not create the issuance job.');
+    fireEvent.click(
+      screen.getByRole('button', { name: exitLabel, exact: true })
+    );
+    selectOperation('issue-windows-store');
+    expect(screen.getByLabelText('DNS name')).toHaveValue('store.example.com');
+    fireEvent.click(screen.getByRole('button', { name: 'Issue certificate' }));
+    await screen.findByText(/Issuance job same-job created/);
+    expect(createJobMock.mock.calls[1]).toEqual(createJobMock.mock.calls[0]);
+  }
+);
 
 describe('CreateManualJobModal executor toggle', () => {
   it('does not show an Executor control for a non-issue operation', () => {
@@ -962,5 +1051,124 @@ describe('CreateManualJobModal operation and subject pairing', () => {
     expect(
       screen.getByRole('button', { name: 'Create job' })
     ).not.toBeDisabled();
+  });
+});
+
+describe('renewal review', () => {
+  const registration = {
+    workspaceId: 'ws-1',
+    id: 'afa5c684-58c2-4cd8-bb4c-dfcab954f923',
+    status: 'active',
+    commonName: '*.example.test',
+    profileId: 'profile',
+    deployedAgentId: 'agent-1',
+    fingerprintSha256: 'a'.repeat(64),
+  };
+
+  beforeEach(() => {
+    useCertOpsAgentsMock.mockReturnValue({
+      agents: [{ id: 'agent-1', name: 'web-host', status: 'active' }],
+    });
+    getCertificateMock.mockResolvedValue({ certificate: registration });
+    getRenewalProfileMock.mockResolvedValue({
+      id: 'profile',
+      renewalProfile: {
+        deploymentTargets: [
+          {
+            certPath: '/etc/tls/live.pem',
+            reloadService: 'nginx',
+            keyPath: '/secret/key',
+          },
+          { certPath: '/etc/tls/other.pem' },
+        ],
+      },
+    });
+  });
+
+  it('pins the selected registration without copying deployment fields into the job', async () => {
+    createJobMock.mockResolvedValue({ job: { id: 'job-1' } });
+    const onCreated = vi.fn();
+    listAgentJobLogMock.mockResolvedValue({
+      items: [],
+      hasMore: false,
+      logsComplete: true,
+      jobStatus: 'succeeded',
+      streams: [],
+      linesVisible: true,
+    });
+    renderModal({ renewalTarget: registration, onCreated });
+    expect(await screen.findByText('Renew *.example.test')).toBeInTheDocument();
+    expect(screen.getByText(/live.pem.*Reload nginx/)).toBeInTheDocument();
+    expect(screen.getByText(/other.pem/)).toBeInTheDocument();
+    expect(screen.queryByText(/secret\/key/)).toBeNull();
+    expect(screen.getByLabelText(/^Agent/)).toBeDisabled();
+    expect(screen.getByLabelText(/^Subject ID/)).toBeDisabled();
+    expect(createJobMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Create job' }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(2));
+    expect(createJobMock).toHaveBeenCalledTimes(1);
+    expect(createJobMock.mock.calls[0][1]).toMatchObject({
+      operation: 'renew',
+      subjectId: registration.id,
+      subjectType: 'managed_certificate',
+      assignedAgentId: 'agent-1',
+    });
+    expect(createJobMock.mock.calls[0][1].payload).toBeUndefined();
+  });
+  it.each([false, true])(
+    'reviews the IIS binding and blocks a changed port (%s)',
+    async changed => {
+      const binding = { site: 'Web', port: 443, sniHost: 'www.example.test' };
+      const target = { type: 'windows-iis', store: 'My', binding };
+      const profile = {
+        id: 'profile',
+        renewalProfile: { target, deploymentTargets: [target] },
+      };
+      const iis = {
+        ...registration,
+        source: 'agent_issuance',
+        deployedCertPath: null,
+      };
+      const iisKey = iisRenewalDestination(profile).key;
+      if (changed) binding.port = 8443;
+      getRenewalProfileMock.mockResolvedValue(profile);
+      getCertificateMock.mockResolvedValue({ certificate: iis });
+      renderModal({ renewalTarget: { ...iis, iisKey } });
+      expect(
+        await screen.findByText(/Target · IIS · Web:.*www.example.test/)
+      ).toBeInTheDocument();
+      const create = screen.getByRole('button', { name: 'Create job' });
+      if (changed) expect(create).toBeDisabled();
+      else expect(create).toBeEnabled();
+      expect(createJobMock).not.toHaveBeenCalled();
+    }
+  );
+  it('rejects AD CS, incomplete or ambiguous destinations for the shortcut', () => {
+    const t = {
+      type: 'windows-iis',
+      binding: { site: 'Web', port: 443, address: '192.0.2.1' },
+    };
+    const plan = { target: t, deploymentTargets: [t] };
+    expect(
+      iisRenewalDestination({ issuerId: 'issuer', renewalProfile: plan })
+    ).toBeNull();
+    for (const p of [
+      { ...plan, deploymentTargets: [t, t] },
+      {
+        ...plan,
+        target: { ...t, binding: { ...t.binding, address: '192.0.2.2' } },
+      },
+      { deploymentTargets: [{ type: 'windows-iis' }] },
+    ]) {
+      expect(iisRenewalDestination({ renewalProfile: p })).toBeNull();
+    }
+  });
+  it('refuses a stale registration even if the name still matches', async () => {
+    getCertificateMock.mockResolvedValue({
+      certificate: { ...registration, fingerprintSha256: 'b'.repeat(64) },
+    });
+    renderModal({ renewalTarget: registration });
+    expect(await screen.findByText(/registration changed/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create job' })).toBeDisabled();
   });
 });

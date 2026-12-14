@@ -126,6 +126,35 @@ test("a pipe transcript alone cannot produce a collector runtime receipt", async
   await assert.rejects(runtime.retain({}, new AbortController().signal), /same-handle collector recheck/);
 });
 
+test("only the Store receipt challenge waits for the hold before forwarding the signed reply", async () => {
+  for (const failed of [false, true]) {
+    const { options, request, events } = fixture();
+    const original = request("receipt");
+    const relay = createStoreCollectorCheckpointRelay({ ...options, async beforeStoreReceiptReply({ host, signal }) {
+      assert.deepEqual(host, original.host);
+      signal.throwIfAborted();
+      assert.equal(events.at(-1), "sign");
+      await pause(1, undefined, { signal });
+      events.push("hold");
+      if (failed) throw new Error("Native hold refused");
+    } });
+    const check = async (kind, send) => {
+      const challenge = { ...original, challenge: kind + original.challenge.slice(2) };
+      await relay.respond(challenge, send);
+    };
+    await check("06", () => assert.ok(!events.includes("hold")));
+    await pause(2);
+    if (failed) {
+      await assert.rejects(check("08", () => assert.fail("Reply forwarded without a hold")), /Native hold refused/);
+      assert.equal(relay.signal.aborted, true);
+    } else {
+      await check("08", () => assert.equal(events.at(-1), "hold"));
+      assert.equal(relay.signal.aborted, false);
+      relay.close();
+    }
+  }
+});
+
 test("loss, altered source binding, failed native validation and changed readback permanently revoke the relay", async () => {
   for (const changes of [
     { changeClaim: (source, claim) => source === "cng" ? { ...claim, lostRecords: 1 } : claim },

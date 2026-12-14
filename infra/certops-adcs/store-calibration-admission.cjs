@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const { readReviewKey, readSignedReview } = require("./store-native-proof-review.cjs");
 const { storeLeaseCreatedAt } = require("./store-lease.cjs");
+const { admittedMainCandidate, isAdmittedMainCandidate } = require("./store-admitted-main-candidate.cjs");
 
 const SCHEMA = "certops-adcs-store-calibration-admission-v1";
 const CONTROLLED_SCHEMA = "certops-adcs-store-controlled-calibration-request-v1";
@@ -102,7 +103,9 @@ function verifyCalibrationRequest(permit, schema, { prepared, collector, collect
 
 // The manifest is a reviewed request. The member checks the protected run
 // again before it can use the same bytes for installation.
-async function verifyCalibrationApproval({ manifest, digest, runId, attempt, repoId, workflowCommit }, read, completed) {
+async function verifyProtectedReceiverApproval({ manifest, digest, runId, attempt, repoId, workflowCommit }, read, completed, profile) {
+  assert.ok(profile === "calibration" || profile === "acme-store");
+  const title = profile === "calibration" ? "Store receiver / calibration " : "Store receiver / ACME ";
   assert.match(digest, DIGEST);
   assert.equal(sha256(manifest), digest, "Controlled calibration manifest bytes changed");
   assert.match(runId, /^[1-9][0-9]{0,15}$/);
@@ -125,7 +128,7 @@ async function verifyCalibrationApproval({ manifest, digest, runId, attempt, rep
   } else {
     assert.equal(run.status, "in_progress");
   }
-  assert.equal(run.display_title, "Store receiver / calibration " + digest);
+  assert.equal(run.display_title, title + digest);
   assert.ok(Array.isArray(approvals));
   const reviewer = approvals.filter(review => review.environments.some(environment => environment.name === "certops-adcs-lab"));
   assert.equal(reviewer.length, 1, "An explicit certops-adcs-lab approval is required");
@@ -135,7 +138,7 @@ async function verifyCalibrationApproval({ manifest, digest, runId, attempt, rep
 }
 
 function verifyProtectedCalibrationApproval(binding, read) {
-  return verifyCalibrationApproval(binding, read, false);
+  return verifyProtectedReceiverApproval(binding, read, false, "calibration");
 }
 
 async function readPublicReceiverMetadata(route, signal) {
@@ -151,9 +154,25 @@ async function verifyCompletedCalibrationTransfer({ manifest, digest, runId, wor
   read = readPublicReceiverMetadata) {
   signal.throwIfAborted();
   const transfer = readCalibrationTransfer(manifest, true);
-  const approval = await verifyCalibrationApproval({ manifest, digest, runId, workflowCommit,
-    attempt: "1", repoId: CORE_REPOSITORY_ID }, route => read(route, signal), true);
+  const approval = await verifyProtectedReceiverApproval({ manifest, digest, runId, workflowCommit,
+    attempt: "1", repoId: CORE_REPOSITORY_ID }, route => read(route, signal), true, "calibration");
   return { ...transfer, approval };
+}
+
+async function verifyAcmeReceiverApproval({ request, digest, runId, workflowCommit, signal }, read, completed) {
+  signal.throwIfAborted();
+  const approval = await verifyProtectedReceiverApproval({ manifest: request, digest, runId, workflowCommit,
+    attempt: "1", repoId: CORE_REPOSITORY_ID }, route => read(route, signal), completed, "acme-store");
+  signal.throwIfAborted();
+  return approval;
+}
+
+function verifyProtectedAcmeReceiverApproval(binding, read) {
+  return verifyAcmeReceiverApproval(binding, read, false);
+}
+
+function verifyCompletedAcmeReceiverApproval(binding, read) {
+  return verifyAcmeReceiverApproval(binding, read, true);
 }
 
 function verifyControlledCalibrationRequest(permit, binding) {
@@ -187,7 +206,12 @@ function verifyStoreCalibrationControllerBinding(permit, binding) {
 
 function verifyStoreCalibrationMedia(permit, media) {
   assert.equal(media.scope, "adcs-named-store-media-metadata");
-  assert.equal(media.sourceCommit, permit.preparation.sourceCommit);
+  const preparedSource = permit.preparation.sourceCommit;
+  if (media.sourceCommit !== preparedSource) {
+    const productSource = isAdmittedMainCandidate(preparedSource) && admittedMainCandidate().identities.productSource;
+    assert.equal(media.sourceCommit, productSource,
+      "Signed media source is not the approved product source for the admitted candidate");
+  }
   assert.equal(media.custodyReceiptSha256, permit.preparation.mediaReceiptSha256);
   const expected = permit.media;
   assert.equal(media.packageWorkflowCommit, expected.packageWorkflowCommit);
@@ -198,4 +222,5 @@ function verifyStoreCalibrationMedia(permit, media) {
 
 module.exports = { admissionEnvelope, verifyStoreCalibrationAdmission, verifyStoreCalibrationMedia,
   verifyProtectedCalibrationApproval, verifyControlledCalibrationRequest, verifyCompletedCalibrationTransfer, readCalibrationTransfer,
+  verifyProtectedAcmeReceiverApproval, verifyCompletedAcmeReceiverApproval,
   storeCalibrationControllerBindingSha256, verifyStoreCalibrationControllerBinding };

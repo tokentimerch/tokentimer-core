@@ -68,7 +68,7 @@ export default function IisReassociation({ workspaceId, sourceId, onChanged }) {
           {candidates.map(item => (
             <option key={item.currentId} value={item.currentId}>
               {item.host} · {item.site}:{item.port}
-              {item.expectedAddress ? ` · ${item.expectedAddress}` : ''} ·{' '}
+              {item.sniHost ? ` · ${item.sniHost}` : ''} ·{' '}
               {item.expectedFingerprintSha256}
             </option>
           ))}
@@ -78,8 +78,8 @@ export default function IisReassociation({ workspaceId, sourceId, onChanged }) {
         <>
           <Text fontSize='sm'>
             Confirm {current.site}:{current.port}
-            {current.expectedAddress ? ` at ${current.expectedAddress}` : ''},
-            DNS {current.expectedDnsName}, SHA-256{' '}
+            {current.sniHost ? ` (${current.sniHost})` : ''}, DNS{' '}
+            {current.expectedDnsName}, SHA-256{' '}
             {current.expectedFingerprintSha256}. The profile retains its current
             enabled or disabled state.
           </Text>

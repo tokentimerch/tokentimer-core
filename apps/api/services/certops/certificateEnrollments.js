@@ -1626,7 +1626,7 @@ async function listEnrollments({ client, workspaceId, limit = 50, offset = 0 }) 
       `SELECT e.id, e.state, e.attempt, e.snapshot_bytes, e.operator_request_id,
               e.request_id, e.last_error_code, e.issuer_id, e.issuer_version,
               e.certificate_id, e.updated_at, i.name AS issuer_name,
-              i.revalidation_required, i.current_version,
+              i.revalidation_required, i.current_version, e.current_job_id,
               j.status AS job_status, j.error_code AS job_error_code,
               left(j.error_message, 180) AS job_error_message
          FROM certificate_enrollments e
@@ -1662,6 +1662,8 @@ async function listEnrollments({ client, workspaceId, limit = 50, offset = 0 }) 
         revalidationRequired: row.revalidation_required === true,
         certificateId: row.certificate_id,
         updatedAt: row.updated_at,
+        // The enrollment's own current job. Recovery routes take it as orphanedJobId.
+        currentJobId: row.current_job_id || null,
         jobStatus: row.job_status || null,
         jobErrorCode: row.job_error_code || null,
         jobErrorMessage: row.job_error_message || null,

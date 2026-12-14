@@ -12,10 +12,10 @@ export function workspaceAgents(ctx) {
 }
 
 /** The workspace agents that fit this pick, whether or not they are online. */
-export function fittingAgents(ctx, objective, infra) {
+export function fittingAgents(ctx, objective, infra, destination = 'iis') {
   if (!usesAgent(infra)) return [];
   return (workspaceAgents(ctx) || []).filter(
-    agent => !agentMismatch(agent, objective, infra)
+    agent => !agentMismatch(agent, objective, infra, destination)
   );
 }
 
@@ -44,6 +44,7 @@ export default function ExistingAgentPick({
   ctx,
   objective,
   infra,
+  destination = 'iis',
   ticked,
   agentId,
   onTick,
@@ -57,7 +58,7 @@ export default function ExistingAgentPick({
 
   const rows = items.map(agent => ({
     agent,
-    reason: agentMismatch(agent, objective, infra),
+    reason: agentMismatch(agent, objective, infra, destination),
   }));
   const fitting = rows.filter(r => !r.reason);
   const picked = fitting.find(r => r.agent.id === agentId)?.agent;

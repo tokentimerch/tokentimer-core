@@ -116,7 +116,7 @@ function verifyDescendantExits(window, expected, host, worker) {
 // The signer is pinned by the protected adapter that reopens the original
 // native records off-host. The original ETW session binding comes from arming,
 // before either process starts, and cannot be supplied by the exit receipt.
-function verifyOriginalStoreDrainage({ raw, signature, key, trace, evidenceSha256,
+function readVerifiedOriginalStoreDrainage({ raw, signature, key, trace, evidenceSha256,
   candidateArchiveSha256, captureId, serviceProcess }) {
   assert.ok(Buffer.isBuffer(raw) && raw.length > 0 && raw.length <= MAX_BYTES);
   assert.ok(Buffer.isBuffer(signature) && signature.length === 64);
@@ -125,7 +125,13 @@ function verifyOriginalStoreDrainage({ raw, signature, key, trace, evidenceSha25
   assert.ok(verify(null, raw, key, signature), "Original process drainage readback signature is invalid");
   const proof = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
   checkOriginalStoreDrainage(proof, { trace, candidateArchiveSha256, captureId, serviceProcess });
-  return evidenceSha256;
+  const lifetime = ({ pid, createdFileTime, exitedFileTime }) => Object.freeze({ pid, createdFileTime, exitedFileTime });
+  return Object.freeze({ sha256: evidenceSha256, observationRunId: proof.observationRunId,
+    host: lifetime(proof.handles.host), worker: lifetime(proof.handles.worker) });
+}
+
+function verifyOriginalStoreDrainage(options) {
+  return readVerifiedOriginalStoreDrainage(options).sha256;
 }
 
 function checkOriginalStoreDrainage(proof, { trace, candidateArchiveSha256, captureId, serviceProcess }) {
@@ -166,4 +172,5 @@ function prepareOriginalStoreDrainage({ witness, etw, ...binding }) {
   return raw;
 }
 
-module.exports = { bindOriginalStoreReadback, prepareOriginalStoreDrainage, verifyOriginalStoreDrainage };
+module.exports = { bindOriginalStoreReadback, prepareOriginalStoreDrainage, readVerifiedOriginalStoreDrainage,
+  verifyOriginalStoreDrainage };

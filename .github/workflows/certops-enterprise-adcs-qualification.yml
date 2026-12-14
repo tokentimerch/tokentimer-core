@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       qualification_scope:
-        description: Comprehensive scenarios or installed operator journey only
+        description: Native scenarios, installed operator journey, or signed IIS preparation
         type: choice
-        options: ['comprehensive', 'operator-acceptance']
+        options: ['comprehensive', 'operator-acceptance', 'signed-iis-prepare']
         default: comprehensive
       location:
         description: Azure region available to the lab subscription
@@ -65,6 +65,7 @@ jobs:
       SHARD: ${{ inputs.shard }}
       QUALIFICATION_SCOPE: ${{ inputs.qualification_scope }}
       FAULT_PROFILE: ${{ inputs.fault_profile }}
+      DEBUG_MODE: ${{ inputs.debug_mode && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,10 +76,45 @@ jobs:
       - name: Plan the lab matrix
         id: plan
         # The resource group must stay tt-certops-<run>-<number>, so a shard encodes its slot in the number.
-        run: node scripts/certops-adcs-shard-plan.js >> "$GITHUB_OUTPUT"
-  lab:
+        run: |
+          if [[ "$QUALIFICATION_SCOPE" == 'signed-iis-prepare' ]]; then
+            [[ "$SHARD" == 'all' && "$FAULT_PROFILE" == 'none' && "$DEBUG_MODE" == '0' ]]
+          fi
+          node scripts/certops-adcs-shard-plan.js >> "$GITHUB_OUTPUT"
+  iis-janitor:
     needs: plan
-    if: github.ref == 'refs/heads/main' && vars.CERTOPS_ADCS_LAB_ENABLED == 'true'
+    if: github.ref == 'refs/heads/main' && vars.CERTOPS_ADCS_LAB_ENABLED == 'true' && github.repository == 'tokentimerch/tokentimer-core' && inputs.qualification_scope == 'signed-iis-prepare'
+    runs-on: ubuntu-latest
+    environment: certops-adcs-cleanup
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      proof: ${{ steps.verify.outputs.proof }}
+      sha256: ${{ steps.verify.outputs.sha256 }}
+    env:
+      LAB_GROUP: tt-certops-${{ github.run_id }}-${{ github.run_attempt }}
+      QUALIFICATION_SCOPE: ${{ inputs.qualification_scope }}
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Authenticate independent stock cleanup identity
+        shell: pwsh
+        run: ./infra/certops-adcs/login-oidc.ps1
+      - name: Verify stock expiry cleanup without mutation
+        id: verify
+        shell: pwsh
+        run: |
+          . ./infra/certops-adcs/signed-iis-preparation.ps1
+          Write-CertOpsIisJanitorProof $env:LAB_GROUP
+  lab:
+    needs: [plan, iis-janitor]
+    if: github.ref == 'refs/heads/main' && vars.CERTOPS_ADCS_LAB_ENABLED == 'true' && !cancelled() && needs.plan.result == 'success' && (inputs.qualification_scope != 'signed-iis-prepare' || needs.iis-janitor.result == 'success')
     runs-on: ubuntu-latest
     environment: certops-adcs-lab
     timeout-minutes: 300
@@ -98,6 +134,8 @@ jobs:
       WINDOWS_LANGUAGE: ${{ inputs.language }}
       FAULT_PROFILE: ${{ inputs.fault_profile }}
       QUALIFICATION_SCOPE: ${{ inputs.qualification_scope }}
+      IIS_JANITOR_PROOF: ${{ needs.iis-janitor.outputs.proof }}
+      IIS_JANITOR_PROOF_SHA256: ${{ needs.iis-janitor.outputs.sha256 }}
       DEBUG_MODE: ${{ inputs.debug_mode && '1' || '0' }}
       CONTINUE_ON_FAILURE: ${{ inputs.continue_on_failure && '1' || '0' }}
       CERTOPS_WINDOWS_LANGUAGE_ASSETS: ${{ secrets.CERTOPS_WINDOWS_LANGUAGE_ASSETS }}
@@ -117,6 +155,7 @@ jobs:
         shell: pwsh
         run: ./infra/certops-adcs/login-oidc.ps1
       - name: Provision isolated domain CA control plane and member and execute real scenarios
+        id: provision
         shell: pwsh
         run: |
           $responseLoss = if($env:FAULT_PROFILE -eq 'response-loss'){'1'}else{'0'}
@@ -133,7 +172,7 @@ jobs:
         if: inputs.qualification_scope == 'operator-acceptance'
         run: node scripts/certops-agent-package.js verify-operator-scope qualification-results/enterprise-adcs-infrastructure.json qualification-results/enterprise-adcs-package-acceptance.json
       - name: Verify production worker startup and graceful drainage
-        if: matrix.shard == 'all' || matrix.shard == 'issuance'
+        if: inputs.qualification_scope != 'signed-iis-prepare' && (matrix.shard == 'all' || matrix.shard == 'issuance')
         run: node scripts/certops-adcs-worker-deployment-report.js qualification-results/enterprise-adcs-acceptance-worker.json
       - name: Verify observed journal fault without release promotion
         if: inputs.fault_profile == 'submitting' || inputs.fault_profile == 'issued' || inputs.fault_profile == 'installing'
@@ -141,6 +180,27 @@ jobs:
       - name: Verify lost response without release promotion
         if: inputs.fault_profile == 'response-loss'
         run: node scripts/certops-adcs-response-loss-report.js qualification-results/enterprise-adcs-response-loss-experimental.json
+      - name: Publish the exact signed IIS preparation receipt
+        if: success() && inputs.qualification_scope == 'signed-iis-prepare'
+        id: iis-preparation
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: disposable-signed-iis-preparation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qualification-results/signed-iis-preparation.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Authorize only the verified IIS preparation handoff
+        if: success() && inputs.qualification_scope == 'signed-iis-prepare'
+        id: iis-handoff
+        shell: pwsh
+        env:
+          IIS_ORIGIN_ARTIFACT_ID: ${{ steps.iis-preparation.outputs.artifact-id }}
+          IIS_ORIGIN_ARTIFACT_DIGEST: ${{ steps.iis-preparation.outputs.artifact-digest }}
+          IIS_ORIGIN_RECEIPT_SHA256: ${{ steps.provision.outputs.receipt_sha256 }}
+        run: |
+          ./infra/certops-adcs/login-oidc.ps1
+          . ./infra/certops-adcs/signed-iis-preparation.ps1
+          Write-CertOpsIisPreparationHandoff $env:LAB_GROUP
       - name: Mark failed diagnostic run for lab retention
         # failure() is only valid in step conditions, so the decision is handed to teardown through the job env.
         if: failure() && inputs.debug_mode
@@ -156,11 +216,21 @@ jobs:
           path: qualification-results/enterprise-adcs-real.json
           if-no-files-found: ignore
       - name: Destroy owned temporary resources
-        # Only a failed diagnostic run keeps its lab; the script verifies the expiry tag so the hourly janitor
-        # still removes it. Every other run is torn down.
+        # A prepared IIS lease requires exact successful handoff. The historical
+        # failed-diagnostic handling stays exclusive to the existing modes.
         if: always()
         shell: pwsh
-        run: ./infra/certops-adcs/remove-owned-lab.ps1 -ResourceGroup $env:LAB_GROUP -HoldForDiagnosis $(if($env:HOLD_FOR_DIAGNOSIS -eq '1'){'1'}else{'0'})
+        env:
+          IIS_HANDOFF_OK: ${{ job.status == 'success' && steps.iis-handoff.outcome == 'success' && '1' || '0' }}
+          IIS_HANDOFF: ${{ steps.iis-handoff.outputs.handoff }}
+          IIS_EXPECTED_HANDOFF: ${{ format('{0}:{1}:{2}', steps.provision.outputs.receipt_sha256, steps.iis-preparation.outputs.artifact-id, steps.iis-preparation.outputs.artifact-digest) }}
+        run: |
+          if ($env:QUALIFICATION_SCOPE -ceq 'signed-iis-prepare' -and $env:IIS_HANDOFF_OK -ceq '1' -and
+              $env:IIS_HANDOFF -cmatch '^[a-f0-9]{64}:[1-9][0-9]*:[a-f0-9]{64}$' -and $env:IIS_HANDOFF -ceq $env:IIS_EXPECTED_HANDOFF) {
+            Write-Output 'Verified signed IIS preparation retained until its original expiry'
+            return
+          }
+          ./infra/certops-adcs/remove-owned-lab.ps1 -ResourceGroup $env:LAB_GROUP -HoldForDiagnosis $(if($env:QUALIFICATION_SCOPE -cne 'signed-iis-prepare' -and $env:HOLD_FOR_DIAGNOSIS -eq '1'){'1'}else{'0'})
       - name: Preserve infrastructure scope receipts only
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

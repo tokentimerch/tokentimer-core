@@ -11,6 +11,9 @@ import { MemoryRouter } from 'react-router';
 import { ChakraProvider } from '@chakra-ui/react';
 
 import DeployAgentModal from '../../src/components/certops/DeployAgentModal.jsx';
+import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
+import { AGENT_PACKAGE_VERSION } from '../../src/components/onboarding/agentRelease.js';
+import { buildWindowsPackageSteps } from '../../src/components/onboarding/certopsConfig.js';
 
 const {
   useWorkspaceMock,
@@ -65,9 +68,11 @@ vi.mock('../../src/utils/apiClient', async () => {
 function renderModal(props = {}) {
   return render(
     <ChakraProvider>
-      <MemoryRouter>
-        <DeployAgentModal isOpen onClose={vi.fn()} {...props} />
-      </MemoryRouter>
+      <DashboardThemeProvider>
+        <MemoryRouter>
+          <DeployAgentModal isOpen onClose={vi.fn()} {...props} />
+        </MemoryRouter>
+      </DashboardThemeProvider>
     </ChakraProvider>
   );
 }
@@ -368,14 +373,63 @@ describe('DeployAgentModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Windows' }));
 
-    const commandBlock = screen.getByText(/install-agent\.ps1/);
-    expect(commandBlock.textContent).toContain('--api-url');
-    expect(commandBlock.textContent).toContain("--workspace-id 'ws-1'");
-    expect(commandBlock.textContent).toContain('--trust-store');
-    expect(commandBlock.textContent).not.toContain('install-agent.sh');
+    const links = within(
+      screen.getByTestId('windows-release-links')
+    ).getAllByRole('link');
+    expect(links).toHaveLength(3);
+    expect(links.map(link => link.getAttribute('href'))).toEqual([
+      `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz`,
+      `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz.sha256`,
+      `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/windows-authenticode.json`,
+    ]);
+    const packageSteps = buildWindowsPackageSteps();
+    for (const [summary, label, script] of [
+      [
+        'Show archive verification command',
+        'Verify the archive and extract',
+        packageSteps.verifyAndExtract,
+      ],
+      [
+        'Show signature verification command',
+        'Verify Windows signatures',
+        packageSteps.authenticode,
+      ],
+    ]) {
+      const control = screen.getByText(summary);
+      const details = control.closest('details');
+      expect(details).not.toHaveAttribute('open');
+      fireEvent.click(control);
+      expect(details).toHaveAttribute('open');
+      expect(
+        within(details).getByRole('button', { name: `Copy ${label}` })
+      ).toBeInTheDocument();
+      expect(details.querySelector('pre').textContent).toBe(script);
+    }
+    const dryRunBlock = screen.getByRole('group', {
+      name: 'Dry-run command (command)',
+    });
+    const installBlock = screen.getByRole('group', {
+      name: 'Install command (command)',
+    });
     expect(
-      screen.getByText(/elevated \(Administrator\) PowerShell prompt/)
+      within(dryRunBlock).getByRole('button', { name: 'Copy Dry-run command' })
     ).toBeInTheDocument();
+    expect(
+      within(installBlock).getByRole('button', { name: 'Copy Install command' })
+    ).toBeInTheDocument();
+    const dryRun = dryRunBlock.querySelector('pre').textContent;
+    const install = installBlock.querySelector('pre').textContent;
+    for (const command of [dryRun, install]) {
+      expect(command).toContain('.\\scripts\\install-agent.ps1');
+      expect(command).toContain('--api-url');
+      expect(command).toContain("--workspace-id 'ws-1'");
+      expect(command).toContain('--trust-store');
+      expect(command).toContain('$TtSignatureVerified');
+      expect(command).not.toContain('ttboot_');
+    }
+    expect(dryRun).toContain('--dry-run');
+    expect(install).toContain('$TtDryRunPassed');
+    expect(install).not.toContain('--dry-run');
 
     fireEvent.click(screen.getByRole('button', { name: 'Linux' }));
     expect(screen.getByText(/install-agent\.sh/)).toBeInTheDocument();

@@ -180,7 +180,8 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
   const lifetime = AbortSignal.any([lease, programCustody.signal]);
   lifetime.throwIfAborted();
   const runtime = await openNative({ binding, programs, programPaths: programCustody.programPaths,
-    verifiedMedia: staged, assertProgramsHeld: programCustody.assertHeld, lossSource: permit.lossSource, signal: lifetime });
+    verifiedMedia: staged, mediaSourceCommit: media.sourceCommit, assertProgramsHeld: programCustody.assertHeld,
+    lossSource: permit.lossSource, signal: lifetime });
   reportPhase("installation");
   assert.equal(typeof runtime.release, "function", "Native role lifetimes need an owned release operation");
   await using ownedRuntime = { [Symbol.asyncDispose]: () => runtime.release() };
@@ -255,4 +256,4 @@ async function runAdmittedStoreCalibration({ prepared, workflowCommit, admission
     : { calibration, admissionSha256: sha256(Buffer.from(admission.receiptBase64, "base64")) };
 }
 
-module.exports = { prepareStoreCalibrationInstallation, prepareStoreCalibrationWithOriginalSources, runAdmittedStoreCalibration };
+module.exports = { readMemberVmId, prepareStoreCalibrationInstallation, prepareStoreCalibrationWithOriginalSources, runAdmittedStoreCalibration };

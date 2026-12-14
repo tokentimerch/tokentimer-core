@@ -11,6 +11,7 @@ import {
   pickGoalAgent,
   reportedCertificates,
   setupAgentReady,
+  windowsDestinationFor,
 } from './certopsMatrix.js';
 import { installerOptionsFor, installerOptionsKey } from './certopsConfig.js';
 import { GOALS, STEP_DEFS } from './modules.js';
@@ -32,7 +33,7 @@ import {
   materialStoreSatisfied,
   materialConsumersSatisfied,
 } from './materialSetupModel.js';
-import { scopeCertops } from './certopsScope.js';
+import { scopeAcmeStoreIssuance, scopeCertops } from './certopsScope.js';
 import { GUIDED_IMPORT_STEPS } from './importFlow.js';
 
 export { GOALS, STEP_DEFS };
@@ -170,6 +171,7 @@ function agentStepDone(certops, saved, objective) {
   // Vault preparation deliberately stops the issuer after its signed check.
   // Keep that confirmed installation complete while preparing the queued
   // publication; this does not mark the agent live or the distribution ready.
+  const destination = windowsDestinationFor(saved);
   const preparingVault =
     objective === 'vault' &&
     Boolean(saved.vaultPublishJobId || saved.vaultPublishRequestKey) &&
@@ -182,14 +184,17 @@ function agentStepDone(certops, saved, objective) {
     agentFitsSetup(
       agents?.items?.find(a => a.id === saved.vaultIssuerAgentId),
       objective,
-      infra
+      infra,
+      destination
     );
   if (preparingVault) return true;
   // One live agent must carry what the goal uses: the command profile
   // (reported at registration, so a discovery-only agent never claims an
   // order), the capabilities (re-declared on every check-in) and the right
   // system. This is the same rule the status card shows.
-  if (!setupAgentReady(agents, objective, infra, saved.chosenAgentId)) {
+  if (
+    !setupAgentReady(agents, objective, infra, saved.chosenAgentId, destination)
+  ) {
     return false;
   }
   // An agent the operator chose to reuse is used once they confirm it with
@@ -233,22 +238,54 @@ function certopsDone(stepId, { reality, progress, objective }) {
         certops?.agents?.items,
         objective || saved.objective,
         infra,
-        saved.chosenAgentId
+        saved.chosenAgentId ||
+          (infra === 'windows' ? saved.dryRunRequestAgentId : null),
+        windowsDestinationFor(saved)
       );
       const executionEnabled = Array.isArray(certops?.agents?.items)
         ? agentsFor(certops.agents, agent).executionEnabled === true
         : certops?.agents?.executionEnabled === true;
-      return executionEnabled && certops?.dryRun?.status === 'dry_run_complete';
+      const dryRun = certops?.dryRun;
+      const sameWindowsRun =
+        infra !== 'windows' ||
+        (saved.dryRunJobId === dryRun?.id && agent?.id === dryRun?.agentId);
+      return (
+        executionEnabled &&
+        sameWindowsRun &&
+        dryRun?.status === 'dry_run_complete'
+      );
     }
     case 'certops_first': {
       const goalObjective = objective || saved.objective;
       // Automation only counts once the order really succeeded, because a
       // requested order already creates an inventory row. Same on Windows.
       if (goalObjective === 'automate' || goalObjective === 'vault') {
-        return (
+        const ordered =
           certops?.issueJob?.status === 'succeeded' &&
-          certops?.issueJob?.mode === 'real'
-        );
+          certops?.issueJob?.mode === 'real';
+        // ACME store-only: the order can succeed before the certificate is in
+        // LocalMachine\My. Only the installed enrollment of this order counts.
+        if (
+          goalObjective === 'automate' &&
+          saved.infrastructure === 'windows' &&
+          windowsDestinationFor(saved) === 'store'
+        ) {
+          const enrollment = scopeAcmeStoreIssuance(certops, saved);
+          return (
+            enrollment?.installed === true &&
+            enrollment.outcomeUncertain !== true
+          );
+        }
+        if (saved.infrastructure === 'windows') {
+          const job = certops?.issueJob;
+          return (
+            ordered &&
+            saved.issueJobId === job.id &&
+            job.targetType === 'windows-iis' &&
+            (!saved.chosenAgentId || saved.chosenAgentId === job.agentId)
+          );
+        }
+        return ordered;
       }
       // Reported by the agent of this pick, not by any agent of the workspace.
       return (
@@ -264,20 +301,34 @@ function certopsDone(stepId, { reality, progress, objective }) {
       );
     }
     case 'certops_adcs': {
-      // What the guide can see: a confirmed, safe issuer and a profile on it.
-      // Only an issuer made in this session counts, or the one the operator
-      // chose and confirmed with Continue. Enrollment itself needs a real CA
-      // and is not verified here.
       const adcs = scopeAdcs(certops?.adcs, saved.chosenIssuerId);
       const storeIssue = scopeStoreIssuance(adcs, saved);
+      const issuerChosen =
+        !saved.chosenIssuerId ||
+        saved.chosenIssuerConfirmed === saved.chosenIssuerId;
+      // Store-only: a certificate really installed in LocalMachine\My from this
+      // session's issuer. No renewal profile, IIS attachment or renewal switch
+      // is part of it; renewal stays an explicit operator choice.
+      if (windowsDestinationFor(saved) === 'store') {
+        return (
+          Boolean(saved.storeIssueJobId) &&
+          (adcs?.issuers || []).some(
+            i => i.confirmed && i.safe && !issuerNeedsRecheck(i)
+          ) &&
+          storeIssue?.installed === true &&
+          issuerChosen
+        );
+      }
+      // IIS: a confirmed, safe issuer and a profile on it. Only an issuer made
+      // in this session counts, or the one the operator chose and confirmed
+      // with Continue. Enrollment itself needs a real CA and is not verified
+      // here.
       return (
         (adcs?.issuers || []).some(
           i => i.confirmed && i.safe && !issuerNeedsRecheck(i)
         ) &&
         (adcs?.profiles || 0) > 0 &&
-        (!saved.storeIssueJobId || storeIssue?.installed === true) &&
-        (!saved.chosenIssuerId ||
-          saved.chosenIssuerConfirmed === saved.chosenIssuerId)
+        issuerChosen
       );
     }
     case 'certops_vault': {

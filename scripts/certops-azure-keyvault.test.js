@@ -1074,9 +1074,8 @@ test("mandatory campaign and baseline fail closed outside a trusted configured r
   const qualified =
     require("../packages/agent/src/capabilities/qualified-capabilities.json").qualified;
   assert.equal(qualified.includes("windows-material-iis-v1"), false);
-  const final = require("./certops-azure-keyvault-package.cjs").CAPABILITIES;
-  assert.ok(JSON.stringify(qualified) === JSON.stringify(final) ||
-    JSON.stringify(qualified) === JSON.stringify(final.slice(0, -1)));
+  const catalog = require("./certops-azure-keyvault-package.cjs");
+  assert.equal(catalog.sourceMatchesReviewedCapabilities(qualified), true);
 });
 
 test("final Azure package workflow preserves immutable identity, pre-credential scanning and scoped collection", () => {

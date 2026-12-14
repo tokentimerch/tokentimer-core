@@ -10,6 +10,24 @@ const { inspectStoreOnlyCertificate } = require("./windows-cert-store/store-only
 const { buildEvidenceItem } = require("./evidence");
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
+// Operations this executor cannot perform. End state is not the measurement.
+const PREVENTED_OPERATIONS = Object.freeze([
+  "caRetrievals", "keyCreations", "certificateAccepts", "storeMutations", "bindingMutations",
+]);
+const RESTRICTION_SCHEMA = "certops-adcs-proof-only-operation-restriction-v1";
+
+function proofOnlyPreventedOperations() {
+  return PREVENTED_OPERATIONS;
+}
+
+function proofOnlyOperationRestriction({ service, certificate, window }) {
+  return {
+    schema: RESTRICTION_SCHEMA,
+    executor: "adcs-installation-proof",
+    prevented: [...PREVENTED_OPERATIONS],
+    service, certificate, window,
+  };
+}
 
 async function executeAdcsProofOnly({ job, jobId, claimId, client, stateDir, execFileImpl, signal, reportEvidence,
   readJournal = readEnrollmentJournal, acquireEnrollment = acquireEnrollmentLock,
@@ -72,4 +90,5 @@ async function executeAdcsProofOnly({ job, jobId, claimId, client, stateDir, exe
   finally { enrollmentLock.release(); }
 }
 
-module.exports = { executeAdcsProofOnly };
+module.exports = { executeAdcsProofOnly, proofOnlyOperationRestriction, proofOnlyPreventedOperations,
+  PROOF_ONLY_RESTRICTION_SCHEMA: RESTRICTION_SCHEMA };

@@ -4,7 +4,21 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { concurrency, run } = require("./run-certops-tooling-tests");
+const { concurrency, discover, run } = require("./run-certops-tooling-tests");
+
+test("tooling discovers JS, CJS and the protected restart test", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "certops-tooling-discovery-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, "scripts"));
+  for (const file of ["certops-a.test.js", "certops-b.test.cjs", "other.test.cjs", "certops-c.test.mjs"])
+    fs.writeFileSync(path.join(root, "scripts", file), "");
+  assert.deepEqual(discover(root), ["packages/agent/scripts/host-gate.test.js",
+    "scripts/certops-a.test.js", "scripts/certops-b.test.cjs",
+    "tests/e2e/helpers/certops-acme-store-capture-join.test.js"]);
+  for (const file of ["scripts/certops-acme-continuation-controller.test.cjs",
+    "scripts/certops-acme-held-checkpoint.test.cjs", "scripts/certops-acme-store-media-intake.test.cjs",
+    "tests/e2e/helpers/certops-acme-store-capture-join.test.js"]) assert.ok(discover().includes(file), file);
+});
 
 test("tooling rejects invalid worker overrides instead of changing test selection", () => {
   for (const value of ["0", "-1", "1.5", "17", "4 --test-name-pattern=skip", "NaN"]) assert.throws(() => concurrency(value));

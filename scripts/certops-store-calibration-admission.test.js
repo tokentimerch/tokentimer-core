@@ -72,6 +72,14 @@ test("calibration admission authenticates the separate helper builds and exact i
   };
   verifyStoreCalibrationMedia(permit, media);
   assert.throws(() => verifyStoreCalibrationMedia(permit, { ...media, launcher: media.package }));
+  const admitted = require("../infra/certops-adcs/store-admitted-main-candidate.json");
+  const published = { ...permit, preparation: { ...permit.preparation, sourceCommit: admitted.candidateCommit } };
+  const productMedia = { ...media, sourceCommit: admitted.identities.productSource };
+  verifyStoreCalibrationMedia(published, productMedia);
+  assert.throws(() => verifyStoreCalibrationMedia(published, { ...productMedia, sourceCommit: "ab".repeat(20) }),
+    /approved product source/);
+  assert.throws(() => verifyStoreCalibrationMedia(permit, { ...media, sourceCommit: admitted.identities.productSource }),
+    /approved product source/);
   assert.throws(() => admissionEnvelope(JSON.stringify({ ...collectorSubmission, nativeResults: true })));
 });
 

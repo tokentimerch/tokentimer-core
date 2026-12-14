@@ -25,19 +25,23 @@ if ($env:PILOT_SIGNING_ROUTE) {
     switch -CaseSensitive ($env:PILOT_SIGNING_ROUTE) {
         'calibration' {}
         'product-adcs-proof-only' {
-            $sourceCommit = 'da11f446a1df11e8ce7903f5041f056120bce6b7'
+            $sourceCommit = 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'
             $expectedProfile = 'adcs-proof-only'
             $expectedMode = 'standard'
         }
         'product-adcs-iis' {
-            $sourceCommit = 'da11f446a1df11e8ce7903f5041f056120bce6b7'
+            $sourceCommit = 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'
             $expectedMode = 'standard'
         }
         'product-acme-store' {
-            $sourceCommit = 'da11f446a1df11e8ce7903f5041f056120bce6b7'
+            $sourceCommit = 'ef2efc77e0fa97904f7077c3352820f9dbfb986b'
             $expectedProfile = 'acme-store'
             $expectedMode = 'standard'
             $routeCapabilitiesSha256 = 'eb38f7e468647683886bd4e3b4dd1fe60e2b80231545760b6a0bcb24f5a947e0'
+        }
+        'product-store-publication' {
+            $sourceCommit = 'fa5bb7c94632d85caafa0fbdfd310c4de13b0e21'
+            $expectedMode = 'store-calibration-publication'
         }
         default { throw 'Unknown reviewed launcher signing route' }
     }
@@ -174,8 +178,14 @@ if ($SourceSigningPolicy) {
     $allowedSigners = (Resolve-Path -LiteralPath $SourceSigningPolicy).Path
     $gitOptions += @('-c',"gpg.ssh.allowedSignersFile=$allowedSigners")
 }
-& git @gitOptions verify-commit $sourceCommit
-if ($LASTEXITCODE -ne 0) { throw 'Exact launcher source signature is not verified locally' }
+$githubKey = Join-Path $PSScriptRoot 'github-commit-signing.asc'
+$expectedFingerprint = '968479A1AFF927E37D1A566BB5690EEEBB952194'
+& gpg --batch --import $githubKey
+if ($LASTEXITCODE -ne 0) { throw 'Could not import the reviewed GitHub commit signing key' }
+$verify = & git @gitOptions verify-commit --raw $sourceCommit 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -or ($verify -match 'VALIDSIG' -and $verify -notmatch ('VALIDSIG ' + $expectedFingerprint + '\b'))) {
+    throw 'Exact launcher source signature is not verified locally'
+}
 $files = @(git --no-replace-objects -C $checkout ls-tree -r $sourceCommit -- $modulePath)
 if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0 -or @($files | Where-Object {
     $_ -cnotmatch '^100644 blob [a-f0-9]{40}\tpackages/agent/reference/verified-extraction/[A-Za-z0-9_./-]+$'

@@ -27,42 +27,46 @@ func lockVerifiedInstalledApp(app string, manifest Manifest, policy bootstraploc
 
 const installerFingerprint = ".tokentimer-install-sha256"
 
-func lockInstalledAppTree(app string, manifest Manifest, policy bootstraplock.Policy, requireInstallerFingerprint bool) (_ *bootstraplock.Locks, err error) {
+func lockInstalledAppTree(app string, manifest Manifest, policy bootstraplock.Policy, requireInstallerFingerprint bool) (*bootstraplock.Locks, error) {
+	locks, err := bootstraplock.LockProtectedTree(app, policy)
+	if err != nil {
+		return nil, fmt.Errorf("active application tree is not protected")
+	}
+	if err := verifyLockedInstalledApp(app, manifest, requireInstallerFingerprint); err != nil {
+		locks.Close()
+		return nil, err
+	}
+	return locks, nil
+}
+
+// The caller keeps the original application tree locked while it is read.
+func verifyLockedInstalledApp(app string, manifest Manifest, requireInstallerFingerprint bool) error {
 	if len(manifest.Files) == 0 || len(manifest.Files) > maxFiles {
-		return nil, fmt.Errorf("invalid signed inventory")
+		return fmt.Errorf("invalid signed inventory")
 	}
 	expected := map[string]Entry{}
 	directories := map[string]bool{".": true}
 	for _, entry := range manifest.Files {
 		name, e := canonical(entry.Path, false)
 		if e != nil || !digest.MatchString(entry.SHA256) || entry.Size < 0 || entry.Size > maxFileBytes {
-			return nil, fmt.Errorf("invalid signed inventory")
+			return fmt.Errorf("invalid signed inventory")
 		}
 		name = filepath.FromSlash(name)
 		key := strings.ToLower(name)
 		if requireInstallerFingerprint && key == installerFingerprint {
-			return nil, fmt.Errorf("installer fingerprint cannot be an archive member")
+			return fmt.Errorf("installer fingerprint cannot be an archive member")
 		}
 		if _, exists := expected[key]; exists {
-			return nil, fmt.Errorf("duplicate signed inventory path")
+			return fmt.Errorf("duplicate signed inventory path")
 		}
 		expected[key] = entry
 		for d := filepath.Dir(name); d != "."; d = filepath.Dir(d) {
 			directories[strings.ToLower(d)] = true
 		}
 	}
-	locks, err := bootstraplock.LockProtectedTree(app, policy)
-	if err != nil {
-		return nil, fmt.Errorf("active application tree is not protected")
-	}
-	defer func() {
-		if err != nil {
-			locks.Close()
-		}
-	}()
 	seen := map[string]bool{}
 	var records []string
-	err = filepath.WalkDir(app, func(path string, item fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(app, func(path string, item fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return fmt.Errorf("application entry unavailable")
 		}
@@ -110,17 +114,15 @@ func lockInstalledAppTree(app string, manifest Manifest, policy bootstraplock.Po
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if len(seen) != len(expected) {
-		return nil, fmt.Errorf("signed application file missing")
+		return fmt.Errorf("signed application file missing")
 	}
 	if requireInstallerFingerprint {
-		if err = verifyInstallerFingerprint(app, records); err != nil {
-			return nil, err
-		}
+		return verifyInstallerFingerprint(app, records)
 	}
-	return locks, nil
+	return nil
 }
 
 // Match the installer format while the application and marker are locked.

@@ -239,7 +239,7 @@ it('separates workspace views and ignores callbacks from a stale view', async ()
     fireEvent.click(issue);
     fireEvent.click(issue);
   });
-  expect(createJobMock).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(createJobMock).toHaveBeenCalledTimes(1));
   expect(tryUnload()).toBe(false);
 
   rerender(show('workspace-2', onCreated));
@@ -279,6 +279,7 @@ it('cancels the previous account transport when the authenticated account change
   const { rerender } = render(show('workspace-1'));
   await fillForm();
   fireEvent.click(screen.getByRole('button', { name: 'Issue certificate' }));
+  await waitFor(() => expect(createJobMock).toHaveBeenCalledTimes(1));
   const { signal } = createJobMock.mock.calls[0][2];
   expect(signal.aborted).toBe(false);
   rerender(show('workspace-1', undefined, 'account-2'));

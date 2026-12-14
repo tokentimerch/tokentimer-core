@@ -9,7 +9,7 @@ const { randomUUID } = require("node:crypto");
 const { Pool } = require("pg");
 const { MIGRATION_V1_SQL, MIGRATION_V2_SQL } = require("../../apps/api/migrations/sso-schema.js");
 const registry = require("../../apps/api/sso/provider-registry.js");
-const { reconcileSsoProvidersFromEnv } = require("../../apps/api/sso/bootstrap-from-env.js");
+const { reconcileSsoProvidersFromEnv, upsertManifestProvider } = require("../../apps/api/sso/bootstrap-from-env.js");
 
 const schema = "sso_provider_test_" + randomUUID().replaceAll("-", "");
 const connection = {
@@ -205,10 +205,41 @@ it("retains the previous SAML certificate and locks when the replacement env is 
   assert.ok(before.locked_fields.includes("config.cert"));
 
   process.env[envName] = " ";
-  await assert.rejects(reconcileSsoProvidersFromEnv(pool, { logger: {} }), { code: "bootstrap_secret_missing" });
+  await assert.rejects(reconcileSsoProvidersFromEnv(pool, { logger: {} }), {
+    code: "bootstrap_secret_missing",
+    message: "SSO bootstrap is missing required provider environment variables.",
+  });
   const after = await registry.getProvider(pool, slug);
   assert.deepEqual(after.config, before.config);
   assert.deepEqual(after.locked_fields, before.locked_fields);
+
+  await writeFile(manifestPath, "credential-looking malformed JSON");
+  await assert.rejects(reconcileSsoProvidersFromEnv(pool, { logger: {} }), {
+    code: "bootstrap_manifest_invalid",
+    message: "SSO_PROVIDERS_BOOTSTRAP_FILE must contain valid JSON.",
+  });
+});
+
+it("reports a missing SSO environment reference without echoing a pasted credential", async () => {
+  const standardReference = "SSO_TT_TEST_MISSING_OIDC_SECRET";
+  const pastedCredential = "examplePastedCredential1234567890";
+  const probe = (reference) => upsertManifestProvider(pool, {
+    slug: "env-reference",
+    type: "oidc",
+    config: oidc,
+    secrets: { client_secret: reference },
+  });
+  await assert.rejects(probe(standardReference), {
+    code: "bootstrap_secret_missing",
+    message: "SSO bootstrap is missing required provider environment variables.",
+  });
+  await assert.rejects(probe(pastedCredential), (err) => {
+    assert.equal(err.code, "bootstrap_secret_missing");
+    assert.equal(err.message, "SSO bootstrap is missing required provider environment variables.");
+    assert.ok(!err.message.includes(pastedCredential));
+    return true;
+  });
+  assert.equal(await registry.getProvider(pool, "env-reference"), null);
 });
 
 it("refuses GitOps bootstrap when the keyring cannot store manifest secrets", async (t) => {
@@ -563,4 +594,46 @@ it("returns the committed provider and bounded warnings when post-commit status 
   assert.deepEqual(final.audits.filter((event) => event.action.startsWith("SSO_PROVIDER_SECRET_"))
     .map((event) => event.metadata.secret_name), ["client_secret", "client_secret"]);
   assert.doesNotMatch(JSON.stringify(final.audits), /fixture-password|private diagnostic text/);
+});
+
+it("preserves saved provider policy when the manifest omits it", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "sso-bootstrap-policy-"));
+  const manifestPath = join(dir, "providers.json");
+  const previous = process.env.SSO_PROVIDERS_BOOTSTRAP_FILE;
+  process.env.SSO_PROVIDERS_BOOTSTRAP_FILE = manifestPath;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.SSO_PROVIDERS_BOOTSTRAP_FILE;
+    else process.env.SSO_PROVIDERS_BOOTSTRAP_FILE = previous;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const slug = "saved-provider-policy";
+  const entry = { slug, type: "oidc", config: oidc };
+  const claimMapping = { email: "work_email" };
+  const security = { strict_membership_sync: true, pkce: true };
+  await registry.createProvider(pool, {
+    ...entry,
+    claim_mapping: claimMapping,
+    security,
+  });
+
+  await writeFile(manifestPath, JSON.stringify({ providers: [entry] }));
+  await reconcileSsoProvidersFromEnv(pool, { logger: {} });
+  const preserved = await registry.getProvider(pool, slug);
+  assert.deepEqual(preserved.claim_mapping, claimMapping);
+  assert.deepEqual(preserved.security, security);
+
+  const override = { ...entry, security: { strict_membership_sync: false } };
+  await writeFile(manifestPath, JSON.stringify({ providers: [override] }));
+  await reconcileSsoProvidersFromEnv(pool, { logger: {} });
+  const changed = await registry.getProvider(pool, slug);
+  assert.deepEqual(changed.claim_mapping, claimMapping);
+  assert.deepEqual(changed.security, { strict_membership_sync: false, pkce: true });
+
+  const clear = { ...entry, claim_mapping: {}, security: {} };
+  await writeFile(manifestPath, JSON.stringify({ providers: [clear] }));
+  await reconcileSsoProvidersFromEnv(pool, { logger: {} });
+  const cleared = await registry.getProvider(pool, slug);
+  assert.deepEqual(cleared.claim_mapping, {});
+  assert.deepEqual(cleared.security, { pkce: true });
 });

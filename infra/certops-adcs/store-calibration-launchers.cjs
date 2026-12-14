@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
+const fs = require("node:fs");
 const path = require("node:path");
 const { beforeAbort, normalizeBinding } = require("./store-collector-checkpoint-relay.cjs");
 
@@ -46,21 +47,38 @@ function openStoreCalibrationLaunchers({ binding, programPaths, assertProgramsHe
     assert.ok(Date.now() < binding.expiresUnixMs, "The Store calibration lease elapsed");
   }
 
-  function launch(role) {
+  function launch(role, receiptHold = false) {
     checkActive();
     assert.equal(children.has(role), false, "The original Store process was already launched");
     const exe = paths[LAUNCHES[role]];
     const wire = SCOPED_WIRES[role];
-    if (wire) assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
+    if (receiptHold) assert.equal(role, "installedMediaWitness");
+    if (wire || receiptHold) assert.equal(process.env.CERTOPS_ADCS_DISPOSABLE_LAB, "1");
     const child = spawn(exe, wire ? [wire] : [], {
-      cwd: path.win32.dirname(exe), env: wire ? { ...env, CERTOPS_ADCS_DISPOSABLE_LAB: "1" } : env,
-      shell: false, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+      cwd: path.win32.dirname(exe), env: wire || receiptHold ? { ...env, CERTOPS_ADCS_DISPOSABLE_LAB: "1" } : env,
+      shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
     });
     const closed = Promise.withResolvers();
     let spawnFailed = false;
     child.on("error", () => { spawnFailed = true; });
     // The protocol owners also listen for pipe errors. A peer may exit before they attach.
-    for (const stream of [child.stdin, child.stdout]) stream.on("error", () => {});
+    for (const stream of [child.stdin, child.stdout, child.stderr]) stream.on("error", () => {});
+    // Disposable labs keep the refused stderr so a failed arming/listening step is attributable.
+    if (child.stderr && process.env.CERTOPS_ADCS_DISPOSABLE_LAB === "1") {
+      const chunks = [];
+      child.stderr.on("data", chunk => {
+        if (Buffer.isBuffer(chunk) && chunks.reduce((n, part) => n + part.length, 0) < 16384) chunks.push(chunk);
+      });
+      child.once("close", () => {
+        if (!chunks.length) return;
+        try {
+          fs.writeFileSync(path.win32.join(path.win32.dirname(exe), `${role}.stderr.log`),
+            Buffer.concat(chunks), { encoding: "utf8", flag: "w" });
+        } catch { /* best-effort disposable diagnostic only */ }
+      });
+    } else {
+      child.stderr?.resume();
+    }
     child.once("close", (code, signal) => closed.resolve(Object.freeze({ code, signal, spawnFailed })));
     children.set(role, { child, closed: closed.promise });
     return child;
@@ -88,7 +106,7 @@ function openStoreCalibrationLaunchers({ binding, programPaths, assertProgramsHe
   checkActive();
   return Object.freeze({
     launchCollector: () => launch("collector"),
-    launchWitness: () => launch("installedMediaWitness"),
+    launchWitness: receiptHold => launch("installedMediaWitness", receiptHold),
     launchProcessWitness: () => launch("processWitness"),
     launchScmController: () => launch("scmController"),
     launchCngProbe(source = "cng") {
