@@ -116,3 +116,97 @@ test("the failure recorder never evaluates an injected error-code getter", (t) =
   checkpoint.fail(failure);
   assert.deepEqual(read().failure, { errorClass: "Error", errorCode: null });
 });
+
+const { assertBootstrapEnvironmentScrubbed } = require("../e2e/windows-real-journey");
+
+function scrubFixture(t) {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-bootstrap-scrub-"));
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }));
+  return {
+    configDir,
+    bootstrapFile: path.join(configDir, "bootstrap.env"),
+    agentId: "qualification-agent",
+    workspaceId: "qualification-workspace",
+  };
+}
+
+test("bootstrap scrub check waits for the first authenticated heartbeat before reading the registry", async (t) => {
+  const input = scrubFixture(t);
+  fs.writeFileSync(input.bootstrapFile, "SYNTHETIC_BOOTSTRAP_ONLY");
+  let heartbeat = false;
+  let registryReads = 0;
+
+  await assertBootstrapEnvironmentScrubbed({
+    ...input,
+    pool: { async query(sql, params) {
+      assert.match(sql, /last_seen_at IS NOT NULL/);
+      assert.match(sql, /retired_at IS NULL/);
+      assert.deepEqual(params, [input.workspaceId, input.agentId]);
+      return { rows: heartbeat ? [{}] : [] };
+    } },
+    async waitFor(check) {
+      assert.equal(await check(), false);
+      assert.equal(registryReads, 0);
+      fs.unlinkSync(input.bootstrapFile);
+      heartbeat = true;
+      assert.equal(await check(), true);
+    },
+    run(program, args) {
+      assert.equal(program, "reg.exe");
+      assert.deepEqual(args, ["query", "HKLM\\SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent", "/v", "Environment"]);
+      assert.equal(heartbeat, true);
+      registryReads++;
+      return "Environment    REG_MULTI_SZ    TOKENTIMER_AGENT_CONFIG_DIR=C:\\synthetic";
+    },
+  });
+  assert.equal(registryReads, 1);
+});
+
+test("bootstrap scrub check fails when no authenticated heartbeat appears", async (t) => {
+  await assert.rejects(assertBootstrapEnvironmentScrubbed({
+    ...scrubFixture(t),
+    pool: { async query() { return { rows: [] }; } },
+    async waitFor(check) {
+      assert.equal(await check(), false);
+      throw new Error("synthetic heartbeat timeout");
+    },
+    run() { assert.fail("registry must not be read before the agent heartbeat"); },
+  }), /^Error: synthetic heartbeat timeout$/);
+});
+
+test("bootstrap scrub check fails closed without including retained registry values", async (t) => {
+  const input = scrubFixture(t);
+  const retained = "synthetic-secret-must-not-be-reported";
+  for (const name of ["TOKENTIMER_AGENT_BOOTSTRAP_TOKEN", "tokentimer_agent_bootstrap_token_id"]) {
+    await assert.rejects(assertBootstrapEnvironmentScrubbed({
+      ...input,
+      pool: { async query() { return { rows: [{}] }; } },
+      async waitFor(check) { assert.equal(await check(), true); },
+      run() { return name + "=" + retained; },
+    }), (error) => {
+      assert.equal(error.code, "ERR_ASSERTION");
+      assert.equal(error.actual, true);
+      assert.equal(error.expected, false);
+      assert.doesNotMatch(String(error), new RegExp(retained));
+      return true;
+    });
+  }
+});
+
+test("bootstrap scrub check also rejects a remaining bootstrap file without reading it", async (t) => {
+  const input = scrubFixture(t);
+  const retained = "synthetic-file-value-not-reported";
+  fs.writeFileSync(input.bootstrapFile, retained);
+  await assert.rejects(assertBootstrapEnvironmentScrubbed({
+    ...input,
+    pool: { async query() { return { rows: [{}] }; } },
+    async waitFor(check) { assert.equal(await check(), true); },
+    run() { return "Environment    REG_MULTI_SZ    TOKENTIMER_AGENT_CONFIG_DIR=C:\\synthetic"; },
+  }), (error) => {
+    assert.equal(error.code, "ERR_ASSERTION");
+    assert.equal(error.actual, false);
+    assert.equal(error.expected, true);
+    assert.doesNotMatch(String(error), new RegExp(retained));
+    return true;
+  });
+});

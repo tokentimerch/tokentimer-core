@@ -364,8 +364,8 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     assert.equal(identity.state, "Running");
     assert.equal(identity.ownerSid, "S-1-5-18", "real service host must execute as LocalSystem");
     checkpoint?.advance("bootstrap-scrub");
-    const environmentAfterRegistration = command("reg.exe", ["query", "HKLM\\SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent", "/v", "Environment"]);
-    assert.equal(/TOKENTIMER_AGENT_BOOTSTRAP_TOKEN(?:=|_ID=)/.test(environmentAfterRegistration), false, "bootstrap credentials must be scrubbed after registration");
+    // Enrollment alone does not prove the agent has finished local registration.
+    await assertBootstrapEnvironmentScrubbed({ pool, workspaceId, agentId, configDir });
     if (historicalEvidence) {
       await waitUntil(async () => (await pool.query("SELECT 1 FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2 AND agent_version=$3 AND last_seen_at IS NOT NULL", [workspaceId, agentId, historicalEvidence.version])).rows.length);
       await require("./helpers/certops-windows-source-upgrade").qualifySourceUpgrade({ workDir, repoRoot, ps, waitUntil, reportDirectory, historicalEvidence, candidateVersion, migrate: async () => {
@@ -992,7 +992,22 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     if (errors.length) throw new AggregateError(journeyFailure ? [journeyFailure, ...errors] : errors, "Windows real journey owned cleanup failed", { cause: journeyFailure });
   }
 };
+
+async function assertBootstrapEnvironmentScrubbed({ pool, workspaceId, agentId, configDir, waitFor = waitUntil, run = command }) {
+  // Registration leaves last_seen_at unset. Agent startup finishes the local
+  // registration and its scrub attempt before sending an authenticated heartbeat.
+  await waitFor(async () => (await pool.query(
+    "SELECT 1 FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2 AND retired_at IS NULL AND last_seen_at IS NOT NULL",
+    [workspaceId, agentId],
+  )).rows.length === 1);
+  const environment = run("reg.exe", ["query", "HKLM\\SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent", "/v", "Environment"]);
+  assert.equal(/TOKENTIMER_AGENT_BOOTSTRAP_TOKEN(?:_ID)?=/i.test(environment), false,
+    "bootstrap credentials must be scrubbed after registration");
+  assert.equal(fs.lstatSync(path.join(configDir, "bootstrap.env"), { throwIfNoEntry: false }) === undefined, true,
+    "bootstrap file must be removed after registration");
+}
 module.exports.assertAllCleanupSafe = assertAllCleanupSafe;
 module.exports.registerOwnedCleanupRoot = registerOwnedCleanupRoot;
 module.exports.writeOwnedInstallerAdapter = writeOwnedInstallerAdapter;
 module.exports.installerFailureCode = installerFailureCode;
+module.exports.assertBootstrapEnvironmentScrubbed = assertBootstrapEnvironmentScrubbed;
