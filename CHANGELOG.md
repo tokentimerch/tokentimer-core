@@ -14,6 +14,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Workspaces can choose the weekly digest delivery day in **Alert Preferences**. Monday remains the default. **Operator action:** If a custom cron previously sent on another day, select that day for each affected workspace after upgrading. [Upgrade guidance](docs/UPGRADE.md#weekly-digest-schedules)
 - **Solo CertOps confirmation.** Self-hosted installations can enable solo confirmation for eligible certificate jobs when workspace **Job approval** is off. It defaults to off. [Configuration](docs/CONFIGURATION.md#certops-job-approval)
 
+- **Alert requeue diagnostics.** Control Center shows a request reference after requeuing eligible alerts. Use it to trace the delivery outcome. See [Verify an alert](docs/FIRST_ASSET.md#4-verify-an-alert).
 - Managers can open **Renew** from eligible local deployments and review the agent, IIS binding or file paths and reload services before submitting. Approvers see the domain, assigned agent and destinations recorded on the renewal job. Windows Store settings are separate from agent issuance. Check each HTTPS hostname separately to confirm the certificate clients receive.
 
 ### Fixed
