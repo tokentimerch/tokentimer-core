@@ -115,8 +115,9 @@ async function loadOwnershipTransition({ client, agent, scope, validation, domai
        JOIN certops_agents original ON original.workspace_id = h.workspace_id AND original.id = h.owner_agent_id
        JOIN certops_agents successor ON successor.workspace_id = h.workspace_id AND successor.id = $3
       WHERE h.workspace_id = $1 AND h.mutation_domain_sha256 = $2 AND h.superseded_by_operation_id IS NULL
-        AND h.owner_agent_id <> successor.id AND original.platform IN ('linux','win32')
-        AND successor.platform IN ('linux','win32') AND original.platform <> successor.platform
+        AND original.platform IN ('linux','win32') AND successor.platform IN ('linux','win32')
+        AND ((h.owner_agent_id <> successor.id AND original.platform <> successor.platform)
+          OR (h.owner_agent_id = successor.id AND original.platform = 'linux'))
         AND original.status = 'active' AND successor.status = 'active'
         AND prior.operation = 'execute-deployment-destination' AND prior.mode = 'real' AND prior.status = 'succeeded'
         AND prior.claim_id = h.owner_claim_id AND prior.assigned_agent_id = h.owner_agent_id
@@ -171,20 +172,31 @@ async function loadOwnershipTransition({ client, agent, scope, validation, domai
         deploymentDestinationObservation: history,
       }, observed.receipt.observation)) return null;
 
+  // Renewal is a distinct opt-in, never implied by cross-platform handoff permission.
+  if (row.owner_agent_id === agent.id && (row.owner_wire_id !== agent.agentId ||
+      scope.materialRef !== priorScope.materialRef || scope.materialRevision === priorScope.materialRevision ||
+      scope.fingerprintSha256 === priorScope.fingerprintSha256 ||
+      outcome.receipt.outcome.verifiedFingerprintSha256 !== priorScope.fingerprintSha256)) return null;
   return Object.freeze({ predecessorOperationId: row.operation_id, observationJobId,
     evidenceSha256: hashPublic({ execution: outcome.confirmedEvidenceSha256, observation: observed.receipt }),
     predecessorAgentRowId: row.owner_agent_id, previousFingerprintSha256: outcome.receipt.outcome.verifiedFingerprintSha256 });
 }
 
 async function authorizeOwnershipTransition({ client, agent, job, policy, domain, observationJobId, phase }) {
-  if (typeof policy?.authorizeOwnershipTransition !== "function") return null;
+  if (typeof policy?.authorizeOwnershipTransition !== "function" &&
+      typeof policy?.authorizeOwnerRenewal !== "function") return null;
   if (phase === "claim" && (!job.approved_by_user_id || !job.requested_by_user_id ||
       String(job.approved_by_user_id) === String(job.requested_by_user_id) ||
       !SHA256_PATTERN.test(job.approved_payload_hash ?? "") || !SHA256_PATTERN.test(job.approved_canonical_intent_hash ?? ""))) return null;
   const scope = job.payload.deploymentDestination;
   const validation = job.payload.deploymentDestinationExecution.receipt.validation;
   const evidence = await loadOwnershipTransition({ client, agent, scope, validation, domain, observationJobId });
-  if (evidence && await policy.authorizeOwnershipTransition({ client, phase, evidence, scope: Object.freeze(structuredClone(scope)),
+  if (!evidence) return null;
+  const renewal = evidence.predecessorAgentRowId === agent.id;
+  if (phase === "claim" && job.payload.deploymentDestinationExecution.renewalPredecessorOperationId !==
+      (renewal ? evidence.predecessorOperationId : undefined)) return null;
+  const authorize = renewal ? policy.authorizeOwnerRenewal : policy.authorizeOwnershipTransition;
+  if (typeof authorize === "function" && await authorize.call(policy, { client, phase, evidence, scope: Object.freeze(structuredClone(scope)),
     workspaceId: agent.workspaceId, agentRowId: agent.id, jobId: job.id ?? null,
     requestedByUserId: job.requested_by_user_id, approvedByUserId: job.approved_by_user_id ?? null }) === true) return evidence;
   return null;
@@ -206,6 +218,7 @@ async function reserveDestinationOperation({ client, agent, job, policy, claimId
   );
   if (lock.rows[0]?.locked !== true) return null;
   const observationJobId = job.payload.deploymentDestinationExecution.handoffObservationJobId;
+  if (!observationJobId && job.payload.deploymentDestinationExecution.renewalPredecessorOperationId !== undefined) return null;
   if (observationJobId !== undefined) {
     const evidence = await authorizeOwnershipTransition({ client, agent, job, policy, domain, observationJobId, phase: "claim" });
     if (!evidence) return null;
@@ -592,9 +605,15 @@ async function prepareDestinationJob(options, workspaceId, operation) {
   };
   await requireDestinationPolicy({ client, policy, phase: "queue", workspaceId, agent, job: draft });
   const observationJobId = payload.deploymentDestinationExecution?.handoffObservationJobId;
-  if (observationJobId !== undefined && !await authorizeOwnershipTransition({ client, agent: { ...agent, workspaceId },
-    job: draft, policy, phase: "queue", observationJobId,
-    domain: payload.deploymentDestinationExecution.receipt.validation.mutationDomainSha256 })) throw destinationError();
+  if (observationJobId !== undefined) {
+    const evidence = await authorizeOwnershipTransition({ client, agent: { ...agent, workspaceId },
+      job: draft, policy, phase: "queue", observationJobId,
+      domain: payload.deploymentDestinationExecution.receipt.validation.mutationDomainSha256 });
+    if (!evidence) throw destinationError();
+    if (evidence.predecessorAgentRowId === agent.id) {
+      payload.deploymentDestinationExecution.renewalPredecessorOperationId = evidence.predecessorOperationId;
+    }
+  }
   if (operation === OBSERVE && await resolveMutationDomain({
     client, agent: { ...agent, workspaceId }, job: draft, policy,
   }) !== payload.deploymentDestinationObservation.mutationDomainSha256) throw destinationError();
@@ -610,7 +629,8 @@ async function assertDestinationExecutionSource({ client, workspaceId, jobId, as
   if (!validExecution(execution) || !validScope(payload?.deploymentDestination) ||
       !UUID_PATTERN.test(execution.validationJobId) || execution.validationJobId === String(jobId)) throw destinationError();
   const accepted = await loadDestinationValidation({ client, workspaceId, assignedAgentId, validationJobId: execution.validationJobId });
-  const { handoffObservationJobId: _handoffObservationJobId, ...validationSource } = execution;
+  const { handoffObservationJobId, renewalPredecessorOperationId, ...validationSource } = execution;
+  if (renewalPredecessorOperationId !== undefined && !handoffObservationJobId) throw destinationError();
   if ((agentId != null && agentId !== accepted.agentId) ||
       hashPublic(validationSource) !== hashPublic(accepted.execution) ||
       hashPublic(payload.deploymentDestination) !== hashPublic(accepted.scope)) throw destinationError();

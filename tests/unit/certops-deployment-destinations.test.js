@@ -342,7 +342,9 @@ test("reserves one canonical mutation domain across jobs, claims, aliases, agent
   }), unavailable);
 });
 
-test("handoff retains the original fence until a confirmed execution and fresh owner observation authorize the exact successor", async () => {
+for (const renewal of [false, true]) test(
+  (renewal ? "owner renewal" : "handoff") + " requires a confirmed execution and fresh owner observation for the exact successor",
+  async () => {
   const { options } = fixtures();
   const { payload } = await prepareDestinationJob(options, workspaceId, EXECUTE);
   const ownerClaimId = "00000000-0000-4000-8000-000000000006";
@@ -353,7 +355,7 @@ test("handoff retains the original fence until a confirmed execution and fresh o
   const successorAgentId = "00000000-0000-4000-8000-00000000000b";
   const domain = validation.mutationDomainSha256;
   const owner = { id: assignedAgentId, workspaceId, agentId: wireAgentId };
-  const successor = { id: successorAgentId, workspaceId, agentId: "agent.incoming" };
+  const successor = renewal ? owner : { id: successorAgentId, workspaceId, agentId: "agent.incoming" };
   const approval = { payloadSha256: "a".repeat(64), intentSha256: "b".repeat(64) };
   const nonce = "original-execution-claim-nonce";
   const priorSigned = {
@@ -414,13 +416,14 @@ test("handoff retains the original fence until a confirmed execution and fresh o
   const policy = {
     ...options.deploymentDestinationPolicy,
     resolveMutationDomain: () => domain,
-    authorizeOwnershipTransition(context) { authorizeHandoffPhases.push(context); return true; },
+    [renewal ? "authorizeOwnerRenewal" : "authorizeOwnershipTransition"](context) { authorizeHandoffPhases.push(context); return true; },
   };
   const client = { query(sql, params) {
     if (sql.includes("pg_try_advisory_xact_lock")) return { rows: [{ locked: true }] };
     if (sql.includes("JOIN certops_agents successor")) {
       assert.deepEqual(params, [workspaceId, domain, successor.id, observationJobId, 900]);
       assert.match(sql, /original.platform <> successor.platform/);
+      assert.match(sql, /h.owner_agent_id = successor.id AND original.platform = 'linux'/);
       assert.match(sql, /prior.status = 'succeeded'/);
       assert.match(sql, /prior.lease_expires_at <= clock_timestamp\(\)/);
       assert.match(sql, /obs.completed_at >= prior.completed_at/);
@@ -464,9 +467,33 @@ test("handoff retains the original fence until a confirmed execution and fresh o
     } },
   };
 
+  const { validateDeploymentDestinationExecution } = require("../../packages/contracts/certops/validate-signed-job.cjs");
+  const original = payload.deploymentDestinationExecution;
+  assert.equal(validateDeploymentDestinationExecution(original), true);
+  assert.equal(validateDeploymentDestinationExecution({ ...original, renewalPredecessorOperationId: operation.operationId }), false);
+  if (renewal) nextJob.payload.deploymentDestinationExecution.renewalPredecessorOperationId = operation.operationId;
+  assert.equal(validateDeploymentDestinationExecution(nextJob.payload.deploymentDestinationExecution), true);
   const args = { client, agent: successor, job: nextJob, policy, claimId: successorClaimId };
+  for (const replacement of [renewal ? undefined : operation.operationId, "f".repeat(64)]) {
+    const altered = structuredClone(nextJob);
+    if (replacement === undefined) delete altered.payload.deploymentDestinationExecution.renewalPredecessorOperationId;
+    else altered.payload.deploymentDestinationExecution.renewalPredecessorOperationId = replacement;
+    assert.equal(await reserveDestinationOperation({ ...args, job: altered }), null);
+  }
   const queue = { ...options, client, assignedAgentId: successor.id, destinationHandoffObservationJobId: observationJobId };
   await assert.rejects(prepareDestinationJob(queue, workspaceId, EXECUTE), unavailable);
+  const wrongPermission = { ...policy, authorizeOwnershipTransition: renewal ? () => true : undefined,
+    authorizeOwnerRenewal: renewal ? undefined : () => true };
+  await assert.rejects(prepareDestinationJob({ ...queue, deploymentDestinationPolicy: wrongPermission }, workspaceId, EXECUTE), unavailable);
+  assert.equal(await reserveDestinationOperation({ ...args, policy: wrongPermission }), null);
+  if (renewal) {
+    for (const change of [{ fingerprintSha256: scope.fingerprintSha256 }, { materialRevision: scope.materialRevision },
+      { materialRef: "other" }, { zoneRef: "another" }, { destinationRef: "wrong" }]) {
+      const altered = { ...nextJob, payload: { ...nextJob.payload, deploymentDestination: { ...nextScope, ...change } } };
+      assert.equal(await reserveDestinationOperation({ ...args, job: altered }), null);
+    }
+    assert.equal(updated, false);
+  }
   const prepared = await prepareDestinationJob({ ...queue, deploymentDestinationPolicy: policy }, workspaceId, EXECUTE);
   assert.deepEqual(prepared.payload, nextJob.payload);
   await assertDestinationExecutionSource({ client, workspaceId, jobId: nextJob.id, assignedAgentId: successor.id,

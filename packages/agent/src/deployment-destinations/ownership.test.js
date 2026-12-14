@@ -192,3 +192,49 @@ test("refuses symlinked and nonprivate state directories", linuxOnly, (t) => {
   });
   assert.deepEqual(fs.readdirSync(other), []);
 });
+
+test("a signed Linux rotation extends only the exact observed owner and preserves the original hold", linuxOnly, t => {
+  const { rememberOwnerObservation, hasDestinationOwnership } = require("./ownership");
+  const stateDir = stateDirectory(t);
+  const observationId = "12345678-aaaa-bbbb-cccc-123456789012";
+  const scope = { destinationKind: "test-appliance", destinationRef: "branch", zoneRef: "private" };
+  const validation = { observedStateSha256: "d".repeat(64), affectedServiceRefs: ["user", "admin", "vpn"] };
+  const observed = { ...validation, state: "observed", verifiedFingerprintSha256: "1".repeat(64) };
+  const first = { ...initial, stateDir };
+  const ownership = input => ({ stateDir, workspaceId: input.workspaceId,
+    observation: { ...input.operation, ownerJobId: input.jobId, ...scope } });
+  const observation = { workspaceId: first.workspaceId, agentId: "agent.linux", jobId: observationId,
+    deploymentDestinationObservation: ownership(first).observation };
+  const next = { ...first, jobId: "successor", operation: { ...first.operation,
+    operationId: "c".repeat(64), ownerClaimId: "new-claim" } };
+  const job = { ...next, agentId: observation.agentId, deploymentDestinationOperation: next.operation,
+    deploymentDestination: { ...scope, fingerprintSha256: "2".repeat(64) },
+    deploymentDestinationApproval: { intentSha256: "3".repeat(64) },
+    deploymentDestinationExecution: { handoffObservationJobId: observationId, renewalPredecessorOperationId: first.operation.operationId, receipt: { validation } } };
+  assert.throws(() => holdDestinationOwnership({ ...next, job }));
+  assert.deepEqual(fs.readdirSync(stateDir), []);
+  assert.equal(holdDestinationOwnership(first), true);
+  const [original] = holdFiles(stateDir);
+  const prior = fs.readFileSync(original);
+  const acquire = (change = {}) => holdDestinationOwnership({ ...next, job: { ...job, ...change } });
+  assert.equal(acquire(), false);
+  rememberOwnerObservation(stateDir, observation, observed);
+  for (const change of [{ agentId: "other" }, { deploymentDestinationApproval: null },
+    { deploymentDestination: { ...job.deploymentDestination, destinationRef: "other" } },
+    { deploymentDestination: { ...scope, fingerprintSha256: observed.verifiedFingerprintSha256 } },
+    ...[{ affectedServiceRefs: ["vpn"] }, { observedStateSha256: "e".repeat(64) }].map(delta => ({
+      deploymentDestinationExecution: { ...job.deploymentDestinationExecution, receipt: { validation: { ...validation, ...delta } } },
+    }))]) assert.equal(acquire(change), false);
+  assert.equal(hasDestinationOwnership(ownership(first)), true);
+  assert.equal(acquire(), true);
+  assert.equal(acquire(), false);
+  assert.equal(hasDestinationOwnership(ownership(first)), false);
+  assert.equal(hasDestinationOwnership(ownership(next)), true);
+  assert.throws(() => rememberOwnerObservation(stateDir, observation, observed));
+  assert.deepEqual(fs.readFileSync(original), prior);
+  const link = holdFiles(stateDir).find(file => path.basename(file).startsWith("next-"));
+  fs.truncateSync(link, 0);
+  assert.equal(hasDestinationOwnership(ownership(first)), false);
+  assert.equal(hasDestinationOwnership(ownership(next)), false);
+  assert.throws(() => acquire());
+});

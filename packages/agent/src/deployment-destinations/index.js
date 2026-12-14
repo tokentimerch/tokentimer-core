@@ -25,6 +25,7 @@ const {
   createWindowsApplianceLedger,
   hasProtectedDeploymentDestinationState,
   holdDestinationOwnership,
+  rememberOwnerObservation,
   hasDestinationOwnership,
   persistDestinationExecutionIntent,
   readDestinationExecutionIntent,
@@ -386,7 +387,7 @@ async function preflightDeploymentDestinationExecution({
     if (adapter.execute) await waitForDestinationWork(() => lease.refresh(), executionSignal);
     let held;
     try {
-      held = holdDestinationOwnership({ stateDir, windowsLedger: registry.windowsLedger, workspaceId: job.workspaceId, jobId, operation });
+      held = holdDestinationOwnership({ stateDir, job, windowsLedger: registry.windowsLedger, workspaceId: job.workspaceId, jobId, operation });
     } catch {
       return blockedExecution("destination_execution_ownership_unavailable");
     }
@@ -452,6 +453,8 @@ async function observeDeploymentDestination({
       await lease.refresh();
       if (!hasDestinationOwnership(ownership)) return blockedOwnership;
 
+      rememberOwnerObservation(stateDir, job, observation);
+      if (!hasDestinationOwnership(ownership)) return blockedOwnership;
       return {
         status: "succeeded",
         deploymentDestinationObservationReceipt: {
