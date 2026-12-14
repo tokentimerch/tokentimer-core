@@ -502,33 +502,33 @@ describe("Windows service lifecycle smoke (H-blocker regression guard)", () => {
         "error-1053 regression this test guards against if it fails",
     );
 
-    // --- Task 2 (bootstrap token retention) integration assertion ---
-    // Exercise the real reg.exe path (not the mocked-spawn unit tests in
-    // platform.test.js) against the Environment value the service is
-    // actually running with.
+    // Exercise bootstrap scrubbing against the typed registry environment of
+    // the installed qualification service. Keep the production subkey fixed
+    // and redirect only the child environment through the existing spawn seam.
+    // The original PowerShell program still performs the actual registry work.
     const { clearWindowsServiceBootstrapToken } = require("../src/platform/index.js");
     const registryCalls = [];
     const ownedRegistry = (file, args, options) => {
-      // Keep released configuration fixed. Redirect only the registry target
-      // through the existing test seam; every result comes from real reg.exe.
-      assert.equal(file, "reg.exe");
-      assert.equal(args[1], "HKLM\\SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent");
-      registryCalls.push(args[0]);
-      return spawnSync(file, [args[0], REG_KEY, ...args.slice(2)], options);
+      assert.equal(path.basename(file).toLowerCase(), "powershell.exe");
+      const env = { ...options.env };
+      assert.equal(env.TOKENTIMER_BOOTSTRAP_REGISTRY_SUBKEY, "SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent");
+      registryCalls.push(env.TOKENTIMER_BOOTSTRAP_REGISTRY_SNAPSHOT ? "write" : "read");
+      env.TOKENTIMER_BOOTSTRAP_REGISTRY_SUBKEY = REG_KEY.slice(5);
+      return spawnSync(file, args, { ...options, env });
     };
     const beforeForeignScrub = spawnSync("reg.exe", ["query", REG_KEY, "/v", "Environment"], { encoding: "utf8" });
     assert.equal(beforeForeignScrub.status, 0);
     const foreignScrub = clearWindowsServiceBootstrapToken({ configDir: path.join(serviceConfigDir, "foreign-state"), spawn: ownedRegistry });
     assert.equal(foreignScrub.cleared, false);
     assert.equal(foreignScrub.reason, "service config directory does not match this agent");
-    assert.deepEqual(registryCalls, ["query"], "foreign config must not write an installed service's environment");
+    assert.deepEqual(registryCalls, ["read"], "foreign config must not write an installed service's environment");
     const afterForeignScrub = spawnSync("reg.exe", ["query", REG_KEY, "/v", "Environment"], { encoding: "utf8" });
     assert.equal(afterForeignScrub.status, 0);
     assert.equal(afterForeignScrub.stdout, beforeForeignScrub.stdout, "native environment must remain byte-identical after foreign scrub");
     registryCalls.length = 0;
     const scrubResult = clearWindowsServiceBootstrapToken({ configDir: serviceConfigDir, spawn: ownedRegistry });
     assert.deepEqual(scrubResult, { attempted: true, cleared: true });
-    assert.deepEqual(registryCalls, ["query", "query", "add"]);
+    assert.deepEqual(registryCalls, ["read", "write"]);
 
     const queryAfterScrub = spawnSync(
       "reg.exe",
