@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { migrations, validateMigrationHistory } = require("../../apps/api/migrations/migrate");
 const { composeMigrations } = require("../../apps/api/migrations/compose-migrations");
 const ledger = migrations.map(({ version, name }) => ({ version, name }));
+const soloApproval = ledger.find(({ name }) => name === "certops_solo_approval_authority");
 const preview = [...ledger.filter((row) => row.version <= 108), { version: 109, name: "certops_retirement_dossiers" }];
 const appended = [
   { version: 110, name: "certops_period_creator_delete" },
@@ -118,7 +119,7 @@ test("retirement preview retains a recorded Store receipt deadline and appends I
   for (const tail of [[...base, recovery, observed, ...store],
     [...base, recovery, ...store.slice(0, 3), observed, store[3]], [...base, ...store, recovery, observed]]) {
     const recorded = [...preview, ...at(tail)];
-    const expected = [...recorded, ...at([...iis, "agent_credential_rotations", "agent_credential_rotation_ack", "certops_adcs_preflight_lookup_index", "auto_sync_creation_expiration", "shared_sso_schema", "certops_acme_store_cancelled"], 110 + tail.length)];
+    const expected = [...recorded, ...at([...iis, "agent_credential_rotations", "agent_credential_rotation_ack", "certops_adcs_preflight_lookup_index", "auto_sync_creation_expiration", "shared_sso_schema", "certops_acme_store_cancelled", ...(soloApproval ? [soloApproval.name] : []), "workspace_weekly_digest_day"], 110 + tail.length)];
     validateMigrationHistory(recorded);
     assert.deepEqual(identities(composeMigrations(migrations, recorded)), expected);
     validateMigrationHistory(expected);
@@ -154,7 +155,7 @@ test("released main retains identities before appending retirement", () => {
   assert.deepEqual(composeMigrations(migrations, rows).map(({ version, name }) => ({ version, name })), ledger);
 });
 test("retirement preview with the preflight index retains its ledger when secure-agent tails arrive", () => {
-  const earlierRegistry = migrations
+  const earlierRegistry = migrations.filter(({ version }) => version <= 125)
     .filter(({ name }) => !["distribution_pagerduty_recovery", "agent_credential_rotations", "agent_credential_rotation_ack", "certops_adcs_receipt_deadline", "auto_sync_creation_expiration", "shared_sso_schema", "certops_acme_store_cancelled"].includes(name))
     .map((row) => row.version >= 115 && row.version <= 122 ? { ...row, version: row.version - 1 } : row);
   const before = composeMigrations(earlierRegistry, preview);
@@ -171,10 +172,14 @@ test("retirement preview with the preflight index retains its ledger when secure
     { version: 127, name: "auto_sync_creation_expiration" },
     { version: 128, name: "shared_sso_schema" },
     { version: 129, name: "certops_acme_store_cancelled" },
+    ...(soloApproval ? [{ version: 130, name: soloApproval.name }] : []),
+    { version: soloApproval ? 131 : 130, name: "workspace_weekly_digest_day" },
   ]);
   assert.deepEqual(composeMigrations(registry, after), after);
   const forged = after.map((row) => ({ ...row }));
-  [forged.at(-1).name, forged.at(-2).name] = [forged.at(-2).name, forged.at(-1).name];
+  const sso = forged.find((row) => row.name === "shared_sso_schema");
+  const cancellation = forged.find((row) => row.name === "certops_acme_store_cancelled");
+  [sso.name, cancellation.name] = [cancellation.name, sso.name];
   assert.throws(() => composeMigrations(registry, forged), /Unsupported Core retirement preview/);
 });
 test("retirement preview rejects forged or non-prefix appended identity", () => {
@@ -206,7 +211,7 @@ test("the applied SSO preview retains 115 on released and retirement-preview his
 
 function independentAppends(firstVersion) {
   return ledger.filter(({ version }) =>
-    (version >= 115 && version <= 126 && version !== 122) || version === 129)
+    (version >= 115 && version <= 126 && version !== 122) || version === 129 || version === soloApproval?.version || version === 136)
     .map(({ name }, index) => ({ version: firstVersion + index, name }));
 }
 

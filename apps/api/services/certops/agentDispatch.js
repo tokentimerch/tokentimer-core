@@ -47,6 +47,7 @@ const {
   loadStoreApprovalBinding,
   invalidateApprovalForClaim,
 } = require("./jobApprovals");
+const { hasActiveJobApprover, isRecordedApprovalAuthorityCurrent } = require("./jobApprovalAuthority");
 const {
   RENEWAL_ALERTING_OPERATIONS,
   TRANSITION_ORIGINS,
@@ -1190,7 +1191,7 @@ async function claimJobs({
               created_at::text AS dispatch_cursor_created_at,
               management_period_id, certificate_identity_id, requested_by_connection_id, requested_by_user_id, payload,
               source, attempt_count,
-              approved_at, approved_payload_hash, approved_canonical_intent_hash,
+              approved_by_user_id, approval_authority, approved_at, approved_payload_hash, approved_canonical_intent_hash,
               mode, executor_kind,
               assigned_agent_id, required_target_selector,
               required_dns_provider, required_command_profile, enrollment_id,
@@ -1405,6 +1406,18 @@ async function claimJobs({
       agentKind,
     };
     for (const row of selected.rows) {
+      if (row.approval_authority && (workspace?.certops_require_approval_always === true ||
+          !isRecordedApprovalAuthorityCurrent(row, env) ||
+          !await hasActiveJobApprover(client, row.workspace_id, row.approved_by_user_id))) {
+        if (row.status === "pending") {
+          await invalidateApproval({
+            client, workspaceId: row.workspace_id, jobId: row.id,
+            staleHash: row.approved_payload_hash, currentHash: computeJobPayloadApprovalHash(row.payload),
+            reason: "Solo confirmation is no longer authorized. Review the job again.",
+          });
+        }
+        continue;
+      }
       // Reclaims are already authorized work. Only a fresh dispatch must
       // revalidate the originating connection and requester membership.
       if (row.status === "pending" && !await require("../operator/jobAuthority").lockOperatorJobAuthority({

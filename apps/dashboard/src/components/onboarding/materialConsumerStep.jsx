@@ -22,7 +22,11 @@ import {
 } from './vaultGuideApi.js';
 import { verificationStages } from '../certops/distributionFormat.js';
 import { buildVaultConsumerAssignment } from './certopsConfig.js';
-import { useObservedJob, VaultRolloutGuide } from './VaultGuidedOperations.jsx';
+import {
+  DistributionReviewLink,
+  useObservedJob,
+  VaultRolloutGuide,
+} from './VaultGuidedOperations.jsx';
 import {
   ApprovalPolicyNote,
   ApprovalWaitPanel,
@@ -51,6 +55,7 @@ function VerificationRequest({
   disabled,
   real = false,
   selectedAgentId,
+  soloConfirmation = false,
 }) {
   const saved = certopsProgress(ctx);
   const field = real ? 'materialIisRollout' : 'materialVerification';
@@ -198,15 +203,25 @@ function VerificationRequest({
           execution on the consumer
         </Checkbox>
       )}
-      <PrimaryButton
-        onClick={request}
-        isLoading={busy}
-        isDisabled={requestBlocked}
-      >
-        {real
-          ? 'Request real IIS deployment'
-          : 'Check installed material (no deployment)'}
-      </PrimaryButton>
+      {real && soloConfirmation && !current ? (
+        <DistributionReviewLink
+          workspaceId={ctx.workspaceId}
+          groupId={group.id}
+          materialVersionId={group.publication?.materialVersionId}
+          maxParallel={1}
+          disabled={requestBlocked || busy}
+        />
+      ) : (
+        <PrimaryButton
+          onClick={request}
+          isLoading={busy}
+          isDisabled={requestBlocked}
+        >
+          {real
+            ? 'Request real IIS deployment'
+            : 'Check installed material (no deployment)'}
+        </PrimaryButton>
+      )}
       {current?.jobId && (
         <>
           <ApprovalWaitPanel job={observed.job} />
@@ -334,7 +349,7 @@ function IisConsumerEvidence({ ctx, groupId, enabled }) {
   );
 }
 
-function IisBindingGuide({ ctx, setup, agents, enabled }) {
+function IisBindingGuide({ ctx, setup, agents, enabled, soloConfirmation }) {
   const saved = certopsProgress(ctx);
   const certificate = materialCertificateInput(saved);
   const alive = useRef(true);
@@ -559,6 +574,7 @@ function IisBindingGuide({ ctx, setup, agents, enabled }) {
           key={`real/${group.id}`}
           ctx={ctx}
           group={group}
+          soloConfirmation={soloConfirmation}
           real
           disabled={!enabled || !bindingMatches || requirements.length > 0}
         />
@@ -599,7 +615,7 @@ function MaterialConsumerForm({ ctx }) {
   );
   const [probeCa, setProbeCa] = useState(saved.vaultProbeCa || '');
   const [error, setError] = useState('');
-  const { required } = useJobApprovalPolicy(ctx.workspaceId);
+  const { required, soloConfirmation } = useJobApprovalPolicy(ctx.workspaceId);
   const manager = canManageMaterial(ctx);
   useSummaryPolling(ctx.refresh, manager);
   const providerQualified = materialProviderReady(ctx, setup.provider);
@@ -867,6 +883,7 @@ function MaterialConsumerForm({ ctx }) {
                   materialConfigs({ ...values, setup, address, mount })
                 }
                 approvalRequired={required}
+                soloConfirmation={soloConfirmation}
               />
             ) : (
               <Text fontSize='sm'>
@@ -882,6 +899,7 @@ function MaterialConsumerForm({ ctx }) {
             setup={setup}
             agents={consumers}
             enabled={wEnabled}
+            soloConfirmation={soloConfirmation}
           />
         )}
         <DetailsSection summary='Safe verification and recovery' defaultOpen>

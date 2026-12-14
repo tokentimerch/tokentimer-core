@@ -110,7 +110,7 @@ Environment-supplied SMTP and Twilio fields override database values and appear 
 
 The chart exposes first-class values for the most common settings (database, SMTP, Twilio, monitoring, ingress). For the full list of environment variables the app supports (rate limits, delivery windows, webhook security, auth tuning, etc.), see the [configuration reference](../../docs/CONFIGURATION.md).
 
-The weekly digest defaults to 09:00 Monday in `Etc/UTC`. Set `worker.cronjobs.weeklyDigest.timeZone` to the IANA timezone you want for both the CronJob and the digest's Monday window. If you previously relied on a non-UTC controller timezone, set it here to keep the same local schedule.
+The weekly digest checks every 15 minutes in `Etc/UTC` by default. **Alert Preferences** sets the delivery day for each workspace (Monday by default). Keep any custom `worker.cronjobs.weeklyDigest.schedule` frequent enough to cover the selected day and workspace delivery window. Use `worker.cronjobs.weeklyDigest.timeZone` to change the scheduler timezone. [Worker schedules](../../apps/worker/queue-architecture.md#default-schedules)
 
 Operational incident tuning uses positive integers (minimum `1`):
 

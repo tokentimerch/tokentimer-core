@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Link as RouterLink, useInRouterContext } from 'react-router';
 import {
   Box,
   Checkbox,
@@ -64,6 +65,50 @@ const actionLayout = {
 
 function VaultActionButton(props) {
   return <DashboardActionButton {...actionLayout} {...props} />;
+}
+
+export function DistributionReviewLink({
+  workspaceId,
+  groupId,
+  materialVersionId,
+  maxParallel,
+  disabled,
+}) {
+  const routed = useInRouterContext();
+  if (disabled || !materialVersionId) {
+    return (
+      <VaultActionButton isDisabled>
+        Review rollout in Distribution
+      </VaultActionButton>
+    );
+  }
+  const params = new URLSearchParams({
+    workspace: workspaceId,
+    group: groupId,
+    version: materialVersionId,
+    parallel: String(maxParallel),
+  });
+  const destination = `/certops/distribution?${params}`;
+  return (
+    <VaultActionButton
+      {...(routed
+        ? {
+            as: RouterLink,
+            to: destination,
+            state: {
+              rolloutReview: {
+                workspaceId,
+                groupId,
+                materialVersionId,
+                maxParallel,
+              },
+            },
+          }
+        : { as: 'a', href: destination })}
+    >
+      Review rollout in Distribution
+    </VaultActionButton>
+  );
 }
 
 function deploymentStageLabel(stage) {
@@ -251,6 +296,7 @@ export function VaultRolloutGuide({
   agents,
   config,
   approvalRequired,
+  soloConfirmation = false,
   buildLocalConfig = buildVaultConfigs,
   canDeployTo = () => true,
 }) {
@@ -468,6 +514,7 @@ export function VaultRolloutGuide({
       )
     : [];
   const selected = published.find(v => v.id === versionId);
+  const handoff = soloConfirmation && !requestKey && !rolloutId;
   const configured =
     targets.length > 0 &&
     targets.every(t => {
@@ -644,7 +691,9 @@ export function VaultRolloutGuide({
       return {
         title: 'Rollout approval is required',
         detail:
-          'Ask another workspace manager to approve the rollout in Certificate Management, Jobs. Installation starts after approval.',
+          soloConfirmation && observedRollout.job.soloConfirmationEligible
+            ? 'Open the held job in Certificate Management, Jobs and choose Confirm execution. Installation waits for confirmation.'
+            : 'Ask another workspace manager to approve the rollout in Certificate Management, Jobs. Installation starts after approval.',
       };
     if (needsRetry)
       return {
@@ -1251,20 +1300,32 @@ export function VaultRolloutGuide({
           dryRun to false and restart the prepared consumers.
         </StatusPanel>
         <ApprovalPolicyNote required={approvalRequired} noun='rollout' />
-        <PrimaryButton
-          {...actionLayout}
-          onClick={deploy}
-          isLoading={busy === 'rollout'}
-          isDisabled={
-            !configured ||
-            !selected ||
-            !statusLoaded ||
-            Boolean(busy) ||
-            Boolean(rolloutId)
-          }
-        >
-          Deploy the selected version
-        </PrimaryButton>
+        {handoff ? (
+          <DistributionReviewLink
+            workspaceId={ctx.workspaceId}
+            groupId={groupId}
+            materialVersionId={selected?.id}
+            maxParallel={parallel}
+            disabled={
+              !configured || !statusLoaded || Boolean(busy) || allComplete
+            }
+          />
+        ) : (
+          <PrimaryButton
+            {...actionLayout}
+            onClick={deploy}
+            isLoading={busy === 'rollout'}
+            isDisabled={
+              !configured ||
+              !selected ||
+              !statusLoaded ||
+              Boolean(busy) ||
+              Boolean(rolloutId)
+            }
+          >
+            Deploy the selected version
+          </PrimaryButton>
+        )}
         {!configured ? (
           <Text fontSize='xs' color={muted} _light={{ color: muted }}>
             Assign every selected consumer and confirm its current configuration

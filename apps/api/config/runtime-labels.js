@@ -30,17 +30,13 @@ const MODE_LABELS = Object.freeze({
 let cachedLabels;
 
 /**
- * Resolve deployment mode from env or /.tokentimer-variant (written by variant images).
- * @returns {string}
+ * Read the installation marker written by composed variant images.
+ * @returns {string|null}
  */
-function normalizeMode() {
-  const fromEnv = process.env.TT_MODE || process.env.TT_VARIANT;
-  if (fromEnv && String(fromEnv).trim()) {
-    return String(fromEnv).trim().toLowerCase();
-  }
+function installedVariant() {
   try {
     const variantPath = path.join(process.cwd(), ".tokentimer-variant");
-    if (!fs.existsSync(variantPath)) return "oss";
+    if (!fs.existsSync(variantPath)) return null;
     const text = fs.readFileSync(variantPath, "utf8");
     for (const line of text.split(/\r?\n/)) {
       const match = /^variant=(.+)$/.exec(line.trim());
@@ -49,7 +45,16 @@ function normalizeMode() {
   } catch (_) {
     /* optional file */
   }
-  return "oss";
+  return null;
+}
+
+/** Resolve deployment mode from env or the installation marker. */
+function normalizeMode(env = process.env) {
+  const fromEnv = env.TT_MODE || env.TT_VARIANT;
+  if (fromEnv && String(fromEnv).trim()) {
+    return String(fromEnv).trim().toLowerCase();
+  }
+  return installedVariant() || "oss";
 }
 
 /**
@@ -87,6 +92,7 @@ function resetRuntimeLabelsCacheForTests(mode) {
 
 module.exports = {
   getRuntimeLabels,
+  installedVariant,
   normalizeMode,
   resetRuntimeLabelsCacheForTests,
 };

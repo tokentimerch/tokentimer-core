@@ -119,6 +119,9 @@ test("upgrades a real main database with PagerDuty recovery at migration 114 and
       [127, "auto_sync_creation_expiration"],
       [128, "shared_sso_schema"],
       [129, "certops_acme_store_cancelled"],
+      ...migrations.migrations.filter(({ name }) => name === "certops_solo_approval_authority")
+        .map(({ version, name }) => [version, name]),
+      [136, "workspace_weekly_digest_day"],
     ]);
     const preserved = await client.query("SELECT version,name,executed_at FROM migrations WHERE version <= 114 ORDER BY version");
     assert.deepEqual(preserved.rows, before);
@@ -189,7 +192,8 @@ for (const [history, applied, remaining] of [
       const upgraded = await readLedger(client);
       assert.deepEqual(upgraded.slice(0, before.length), before);
       assert.deepEqual(upgraded.slice(before.length).map(({ version, name }) => [version, name]),
-        remaining.map((name, index) => [before.at(-1).version + index + 1, name]));
+        [...remaining, ...migrations.migrations.filter(({ name }) => name === "certops_solo_approval_authority").map(({ name }) => name),
+          "workspace_weekly_digest_day"].map((name, index) => [before.at(-1).version + index + 1, name]));
       await assertReceiptColumns(client);
       migrate(database);
       assert.deepEqual(await readLedger(client), upgraded);

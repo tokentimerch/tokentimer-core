@@ -129,7 +129,13 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
       assert.deepEqual(original,incident);assert.equal(resolution_delivery_pending,!delivered,"Previously lost recovery is backfilled; existing delivery is not duplicated");
     }
     assert.equal((await pool.query("SELECT count(*)::int AS count FROM certops_consumer_verification_outcomes WHERE workspace_id=$1",[f.workspaceId])).rows[0].count,5);
-    assert.deepEqual((await pool.query("SELECT * FROM certificate_jobs WHERE workspace_id=$1 ORDER BY id",[f.workspaceId])).rows,oldJobs);
+    const soloApproval = migrations.some(({ version, name }) =>
+      version === 134 && name === "certops_solo_approval_authority");
+    const expectedJobs = soloApproval ? oldJobs.map((row) => ({ ...row, approval_authority: null })) : oldJobs;
+    assert.deepEqual(
+      (await pool.query("SELECT * FROM certificate_jobs WHERE workspace_id=$1 ORDER BY id", [f.workspaceId])).rows,
+      expectedJobs,
+    );
     assert.deepEqual((await pool.query("SELECT * FROM certops_consumer_deployments WHERE workspace_id=$1 ORDER BY id",[f.workspaceId])).rows,
       oldDeployments.map(row=>({...row,staging_job_id:null,staging_receipt:null})));
     assert.deepEqual((await pool.query("SELECT * FROM migrations WHERE version<=72 ORDER BY version")).rows, originalLedger);
@@ -278,6 +284,8 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
   {"version":127,"name":"auto_sync_creation_expiration"},
   {"version":128,"name":"shared_sso_schema"},
   {"version":129,"name":"certops_acme_store_cancelled"},
+  ...migrations.filter(({ name }) => name === "certops_solo_approval_authority").map(({ version, name }) => ({ version, name })),
+  {"version":136,"name":"workspace_weekly_digest_day"},
 ]);
     const constraints =
       await pool.query(`SELECT conname, pg_get_constraintdef(oid) AS definition
