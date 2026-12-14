@@ -18,6 +18,28 @@ function withInstallerPackage(t, source, manifest = {}) {
   return { fixture, original };
 }
 
+test("qualification Node is a fresh copy and only its child PATH selects it", (t) => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "tt-windows-node-fixture-"));
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  const root = path.join(fixture, "owned runtime");
+  fs.mkdirSync(root);
+  const original = path.join(fixture, "workflow-node.exe");
+  const contents = Buffer.from([0x4d, 0x5a, 0x00, 0xff]);
+  fs.writeFileSync(original, contents);
+  const staged = helper.stageQualificationNode(root, original);
+  assert.equal(staged.executable, path.join(root, "node.exe"));
+  assert.deepEqual(fs.readFileSync(staged.executable), contents);
+  assert.deepEqual(fs.readFileSync(original), contents);
+  assert.throws(() => helper.stageQualificationNode(root, original), { code: "EEXIST" });
+
+  const caller = { PATH: "C:\\verified-workflow-tools", KEEP_ME: "yes" };
+  assert.deepEqual(helper.qualificationNodeEnvironment(root, caller), {
+    Path: root + ";C:\\verified-workflow-tools",
+    KEEP_ME: "yes",
+  });
+  assert.equal(caller.PATH, "C:\\verified-workflow-tools");
+});
+
 test("protected install root uses the native allocator and keeps its owned path identity", (t) => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tt-windows-protected-root-"));
   t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));

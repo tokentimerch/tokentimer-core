@@ -45,7 +45,7 @@
  */
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const { spawnSync } = require("node:child_process");
+const { spawnProtectedTestNode } = require("../tests/e2e/helpers/certops-windows-installed-paths");
 const { withPebble } = require("./certops-real-acme");
 const { verify } = require("./certops-stack-report");
 const required = require("../tests/e2e/agent-protocol-required-tests.json").requiredTests;
@@ -58,7 +58,7 @@ async function main() {
   fs.mkdirSync("qualification-results", { recursive: true });
   await withPebble(async (fixtureEnv) => {
     const report = `qualification-results/windows-real-${keyProfile}.jsonl`;
-    const result = spawnSync(process.execPath, ["--test", "--test-reporter=./scripts/certops-stack-reporter.js", `--test-reporter-destination=${report}`, "tests/e2e/certops-agent-e2e.test.js"], { stdio: "inherit", timeout: 2040000, env: { ...process.env, ...fixtureEnv, CERTOPS_E2E_REQUIRED: "1", CERTOPS_REAL_WINDOWS_REQUIRED: "1", CERTOPS_CSR_DISPOSABLE_STACK: "1", CERTOPS_REPORT_SCOPE: scope } });
+    const result = spawnProtectedTestNode(["--test", "--test-reporter=./scripts/certops-stack-reporter.js", `--test-reporter-destination=${report}`, "tests/e2e/certops-agent-e2e.test.js"], { stdio: "inherit", timeout: 2040000, env: { ...process.env, ...fixtureEnv, CERTOPS_E2E_REQUIRED: "1", CERTOPS_REAL_WINDOWS_REQUIRED: "1", CERTOPS_CSR_DISPOSABLE_STACK: "1", CERTOPS_REPORT_SCOPE: scope } });
     assert.equal(result.status, 0, "Windows installed-agent journey failed");
     const adoption = JSON.parse(fs.readFileSync(`qualification-results/windows-adoption-${keyProfile}.json`, "utf8"));
     assert.equal(adoption.suite, "windows-adoption-retention-real");
