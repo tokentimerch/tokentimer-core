@@ -21,6 +21,7 @@ const {
   ingestAgentJobLogs,
   purgeExpiredAgentLogs,
   readAgentJobLog,
+  readAgentFleetLog,
   scrubIncomingLines,
 } = require("../../apps/api/services/certops/agentJobLogs");
 const { pool } = require("../../apps/api/db/database");
@@ -231,6 +232,28 @@ describe("CertOps agent job logs (real database)", function () {
     expect(legacyClaim.offer).to.include({ enabled: false });
     const [legacyStream] = await streamRows(workspaceId, legacyClaim.jobId);
     expect(legacyStream.status).to.equal("disabled");
+    expect(legacyStream.disabled_reason).to.equal("capability_not_declared");
+    expect(stream.disabled_reason).to.equal(null);
+  });
+
+  it("keeps the original log decision after the agent refreshes its capabilities", async () => {
+    const workspaceId = await createWorkspace();
+    const agent = await createAgent(workspaceId, { capabilities: [JOB_LOG_STREAM_CAPABILITY] });
+    await TestUtils.execQuery(
+      "UPDATE certops_agents SET capabilities_updated_at = to_timestamp(0) WHERE id = $1", [agent.id],
+    );
+    await createJob(workspaceId);
+    const { jobId, offer } = await claimOne(agent);
+    expect(offer.enabled).to.equal(false);
+    expect(offer).not.to.have.property("disabledReason");
+    await TestUtils.execQuery(
+      "UPDATE certops_agents SET capabilities_updated_at = NOW() WHERE id = $1", [agent.id],
+    );
+    const view = await read(workspaceId, jobId, { includeText: false });
+    expect(view.items).to.deep.equal([]);
+    expect(view.streams[0].disabledReason).to.equal("capability_stale");
+    const fleet = await readAgentFleetLog({ db: pool, workspaceId, agentId: agent.id });
+    expect(fleet.items[0].disabledReason).to.equal("capability_stale");
   });
 
   it("answers a retried batch with the stored ack and never charges it twice", async () => {

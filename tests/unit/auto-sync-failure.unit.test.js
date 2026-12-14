@@ -12,6 +12,44 @@ async function importFresh(relativePath) {
 }
 
 describe("autoSyncFailure helpers", () => {
+  it("joins successful and failed API requests to the same durable run without logging headers or bodies", async (t) => {
+    const { requestAutoSyncApi } = await importFresh("apps/worker/src/shared/autoSyncFailure.js");
+    const { logger } = await import("../../apps/worker/src/logger.js");
+    const log = t.mock.method(logger, "info", () => {});
+    const runId = "123e4567-e89b-42d3-a456-426614174000";
+    const scanRequestId = "123e4567-e89b-42d3-a456-426614174001";
+    const importRequestId = "123e4567-e89b-42d3-a456-426614174002";
+    const response = {
+      headers: { "x-request-id": scanRequestId, authorization: "secret" },
+      data: { token: "secret" },
+    };
+    const failure = Object.assign(new Error("secret"), {
+      response: {
+        headers: { "x-request-id": importRequestId },
+        data: response.data,
+      },
+    });
+    assert.equal(
+      await requestAutoSyncApi(runId, "scan", async () => response),
+      response,
+    );
+    await assert.rejects(
+      requestAutoSyncApi(runId, "import", async () => { throw failure; }),
+      (error) => error === failure,
+    );
+    await requestAutoSyncApi(runId, "scan", async () => ({
+      headers: { "x-request-id": "secret" },
+    }));
+    await assert.rejects(
+      requestAutoSyncApi(runId, "scan", async () => { throw new Error("offline"); }),
+      /offline/,
+    );
+    assert.deepEqual(log.mock.calls.map(({ arguments: args }) => args), [
+      ["Auto-sync API response", { runId, phase: "scan", correlationId: scanRequestId }],
+      ["Auto-sync API response", { runId, phase: "import", correlationId: importRequestId }],
+    ]);
+  });
+
   it("never publishes provider bodies containing quoted secrets, headers, aliases, or multiline material", async () => {
     const mod = await importFresh("apps/worker/src/shared/autoSyncFailure.js");
     for (const message of ['{"token":"fake-credential"}', 'Authorization: token fake-credential',

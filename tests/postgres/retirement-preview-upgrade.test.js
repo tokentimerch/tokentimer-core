@@ -39,6 +39,9 @@ test("retirement preview upgrades through PagerDuty recovery and survives restar
       "auto_sync_creation_expiration",
       "shared_sso_schema",
       "certops_acme_store_cancelled",
+      ...registry.filter(row=>row.name==="certops_solo_approval_authority").map(row=>row.name),
+      "workspace_weekly_digest_day",
+      "certops_agent_log_disabled_reason",
     ]);
     await runMigrations();
     assert.deepEqual((await pool.query("SELECT version,name FROM migrations ORDER BY version")).rows,upgraded);

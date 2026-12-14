@@ -1,3 +1,4 @@
+const { describe, it, afterEach } = require("node:test");
 const { expect } = require("chai");
 const path = require("path");
 const { pathToFileURL } = require("url");
@@ -13,7 +14,7 @@ async function importFresh(relativePath) {
 // database, no live host feature and no unimplemented functionality -
 // apps/worker/src/auto-sync-providers.js already exports exactly what these
 // tests assert on, and running the suite standalone
-// (pnpm exec mocha tests/integration/auto-sync-providers.unit.test.js) passes
+// (node --test tests/unit/auto-sync-providers.unit.test.js) passes
 // cleanly. Neither "no-host" nor "unimplemented" honestly describes a stale
 // skip, so per the "don't invent fake tags" rule it is re-enabled here
 // instead of being tagged with a reason that would not be true.
