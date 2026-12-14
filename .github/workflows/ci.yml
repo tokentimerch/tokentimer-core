@@ -940,7 +940,7 @@ jobs:
 
       - name: Create Ephemeral Local Cluster
         run: |
-          kind create cluster --name ephemeral-smoke-test-cluster --image kindest/node:v1.29.14
+          kind create cluster --name ephemeral-smoke-test-cluster --image kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
           kubectl cluster-info --context kind-ephemeral-smoke-test-cluster
       
       - name: Install Prerequisite
@@ -956,6 +956,12 @@ jobs:
             --timeout=30s
 
           helm install cnpg-operator cnpg/cloudnative-pg --namespace cnpg-system --create-namespace --version 0.23.0 --wait
+          helm install cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.20.4 --namespace cert-manager --create-namespace --set crds.enabled=true --wait --timeout 5m
+          kubectl create namespace tokentimer
+          # An empty observe-mode cluster only requires a readable token mount.
+          # The separate controller qualification exercises authenticated API calls.
+          kubectl create secret generic certops-api-token --namespace tokentimer \
+            --from-literal=token="$(printf 'ttx_%016x_%064x' 0 0)"
 
       - name: Install TokenTimer
         env:
@@ -972,6 +978,12 @@ jobs:
              "ghcr.io/tokentimerch/tokentimer-core-${component}:${TT_SMOKE_IMAGE_TAG}" \
              --name ephemeral-smoke-test-cluster
          done
+         docker build -f apps/k8s-controller/Dockerfile \
+           --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+           -t "ghcr.io/tokentimerch/tokentimer-core-k8s-controller:${TT_SMOKE_IMAGE_TAG}" .
+         kind load docker-image \
+           "ghcr.io/tokentimerch/tokentimer-core-k8s-controller:${TT_SMOKE_IMAGE_TAG}" \
+           --name ephemeral-smoke-test-cluster
 
          helm lint ./deploy/helm \
           --set config.adminEmail=admin@example.com \
@@ -985,11 +997,11 @@ jobs:
            --set config.adminEmail=admin@example.com \
            --set-string api.image.tag="$TT_SMOKE_IMAGE_TAG" \
            --set-string dashboard.image.tag="$TT_SMOKE_IMAGE_TAG" \
-           --set-string worker.image.tag="$TT_SMOKE_IMAGE_TAG"
+           --set-string worker.image.tag="$TT_SMOKE_IMAGE_TAG" \
+           --set-string certops.controller.image.tag="$TT_SMOKE_IMAGE_TAG"
 
-      - name: Wait for workloads
-        run: |
-          kubectl rollout status deployment/tokentimer-api -n tokentimer --timeout=240s
+      - name: Verify Deployments and one-shot CronJobs
+        run: bash scripts/helm-smoke-verify.sh kind-ephemeral-smoke-test-cluster
 
       - name: Verify SSO keyring survives Helm upgrade
         run: |
@@ -1049,8 +1061,16 @@ jobs:
           kubectl get all -A || true
           kubectl get pods -n tokentimer -o wide || true
           kubectl describe pods -n tokentimer || true
-          kubectl logs deployment/tokentimer-api \
-            -n tokentimer --all-containers=true --tail=100 || true
+          kubectl get deployment,cronjob,job -n tokentimer -o wide || true
+          kubectl get events -n tokentimer --sort-by=.metadata.creationTimestamp || true
+          for deployment in api dashboard certops-controller; do
+            kubectl logs "deployment/tokentimer-$deployment" \
+              -n tokentimer --all-containers=true --tail=100 || true
+          done
+          kubectl get jobs -n tokentimer -o name | grep '^job.batch/helm-smoke-' | while read -r job; do
+            kubectl describe "$job" -n tokentimer || true
+            kubectl logs "$job" -n tokentimer --all-containers=true --tail=100 || true
+          done || true
           kubectl logs smoke-test -n tokentimer || true
           helm status tokentimer -n tokentimer || true
           helm status kube-prom-stack -n monitoring || true

@@ -64,16 +64,8 @@ jobs:
           "CERTOPS_FIXED_ROOT_RECEIPT=$receipt" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Initialize isolated native PostgreSQL and apply migrations
         run: |
-          if (!(Test-Path "$env:PGBIN\initdb.exe")) { throw 'Hosted image PostgreSQL tools unavailable' }
-          if (Get-NetTCPConnection -LocalPort 55432 -State Listen -ErrorAction SilentlyContinue) { throw 'Qualification PostgreSQL port is occupied' }
-          $data = Join-Path $env:RUNNER_TEMP 'certops-pgdata'
-          "CERTOPS_PGDATA=$data" | Out-File -FilePath $env:GITHUB_ENV -Append
-          & "$env:PGBIN\initdb.exe" -D $data -U postgres -A trust --encoding=UTF8
-          if ($LASTEXITCODE) { throw 'PostgreSQL initialization failed' }
-          & "$env:PGBIN\pg_ctl.exe" -D $data -l "$env:RUNNER_TEMP\certops-pg.log" -o '-h 127.0.0.1 -p 55432' -w start
-          if ($LASTEXITCODE) { throw 'PostgreSQL startup failed' }
-          & "$env:PGBIN\createdb.exe" -h 127.0.0.1 -p 55432 -U postgres certops_qualification
-          if ($LASTEXITCODE) { throw 'Qualification database creation failed' }
+          node scripts/certops-windows-stop-offline-postgres.js setup
+          if ($LASTEXITCODE) { throw 'Owned PostgreSQL setup failed; unknown state preserved' }
           pnpm --filter @tokentimer/api migrate
           if ($LASTEXITCODE) { throw 'Migrations failed' }
       - name: Execute canonical unmodified Windows installer lifecycle
@@ -139,10 +131,8 @@ jobs:
       - name: Stop isolated PostgreSQL
         if: always()
         run: |
-          if ($env:CERTOPS_PGDATA -and (Test-Path $env:CERTOPS_PGDATA)) {
-            & "$env:PGBIN\pg_ctl.exe" -D $env:CERTOPS_PGDATA -m immediate -w stop
-            if ($LASTEXITCODE -and (Test-Path "$env:CERTOPS_PGDATA\postmaster.pid")) { throw 'PostgreSQL cleanup failed' }
-          }
+          node scripts/certops-windows-stop-offline-postgres.js cleanup
+          if ($LASTEXITCODE) { throw 'Owned PostgreSQL cleanup failed; private state preserved' }
       - name: Preserve bounded public execution evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

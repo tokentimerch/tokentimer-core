@@ -1,0 +1,97 @@
+"use strict";
+
+const { AssertionError } = require("node:assert");
+const { randomUUID } = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const stages = [
+  "setup",
+  "candidate-pack",
+  "scm-install",
+  "scm-activation",
+  "enrollment",
+  "scm-identity",
+  "bootstrap-scrub",
+  "adoption",
+  "journey",
+  "cleanup",
+];
+const publicErrorClasses = [
+  [AssertionError, "AssertionError"],
+  [AggregateError, "AggregateError"],
+  [RangeError, "RangeError"],
+  [SyntaxError, "SyntaxError"],
+  [TypeError, "TypeError"],
+  [Error, "Error"],
+];
+const publicErrorCodes = new Set([
+  "ERR_ASSERTION",
+  "EACCES",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ENOENT",
+  "EPERM",
+  "ETIMEDOUT",
+]);
+
+function describeFailure(error) {
+  const errorClass = publicErrorClasses.find(([kind]) => error instanceof kind)?.[1] ?? "Other";
+  const code = error instanceof Error
+    ? Object.getOwnPropertyDescriptor(error, "code")?.value
+    : undefined;
+  return { errorClass, errorCode: publicErrorCodes.has(code) ? code : null };
+}
+
+function createNativeCheckpoint(repoRoot) {
+  const directory = path.join(repoRoot, "qualification-results");
+  const reportPath = path.join(directory, "windows-native-stage.json");
+  fs.mkdirSync(directory, { recursive: true });
+
+  let index = 0;
+  let status = "running";
+  function write(stageIndex, outcome, failure = null) {
+    const lastCompletedStage = outcome === "passed" ? stages[stageIndex] : stages[stageIndex - 1];
+    const report = {
+      schemaVersion: 1,
+      stage: stages[stageIndex],
+      lastCompletedStage: lastCompletedStage ?? null,
+      outcome,
+      failure,
+    };
+    // Keep the last complete checkpoint readable even when the process stops
+    // between writing the next receipt and replacing the published sidecar.
+    const temporaryPath = path.join(directory, ".windows-native-stage-" + randomUUID() + ".tmp");
+    fs.writeFileSync(temporaryPath, JSON.stringify(report) + "\n", { flag: "wx", mode: 0o600 });
+    try {
+      fs.renameSync(temporaryPath, reportPath);
+    } finally {
+      fs.rmSync(temporaryPath, { force: true });
+    }
+  }
+
+  write(index, status);
+  return {
+    advance(stage) {
+      if (status !== "running" || index + 1 >= stages.length || stage !== stages[index + 1]) {
+        throw new Error("Invalid native qualification checkpoint transition");
+      }
+      write(index + 1, "running");
+      index++;
+    },
+    finish() {
+      if (status !== "running" || stages[index] !== "cleanup") {
+        throw new Error("Native qualification cannot finish before cleanup");
+      }
+      write(index, "passed");
+      status = "passed";
+    },
+    fail(error) {
+      if (status !== "running") return;
+      write(index, "failed", describeFailure(error));
+      status = "failed";
+    },
+  };
+}
+
+module.exports = { createNativeCheckpoint };
