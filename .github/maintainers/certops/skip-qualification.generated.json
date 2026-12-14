@@ -316,7 +316,7 @@
     {
       "id": "804b1b181b6fdb25eaba",
       "file": "packages/agent/scripts/host/windows-installed-paths-filesystem.test.js",
-      "line": 253,
+      "line": 281,
       "name": "installer rejects writable and unverified predecessor applications",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",

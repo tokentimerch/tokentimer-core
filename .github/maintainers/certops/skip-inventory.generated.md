@@ -19,7 +19,7 @@ Total skips found: 213
 | `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 41 | installer isolates Node environment without changing the caller | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 63 | privileged installer paths verify source and stage before executing package code | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 175 | actual installer filesystem branches preserve literal brackets and wildcard siblings | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 253 | installer rejects writable and unverified predecessor applications | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 281 | installer rejects writable and unverified predecessor applications | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/install-agent-sh.test.js` | 36 | install-agent.sh polkit grants on re-run | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/install-agent-sh.test.js` | 128 | install-agent.sh Linux systemd dry runs | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-revocation-default.test.js` | 30 | Linux installer writes the requested default only to a new config | test(..., { skip }) option-object | `platform` |
