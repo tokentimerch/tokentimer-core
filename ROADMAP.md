@@ -60,6 +60,9 @@ called stable while they are open.
   guidance for failed and partial runs. Extend correlation and recovery
   guidance to additional worker paths.
 
+  Bulk alert requeue correlation is prepared for the next release
+  ([#913](https://github.com/tokentimerch/tokentimer-core/pull/913)).
+
 ---
 
 ## v1.0.0 -- RBAC and role model cleanup

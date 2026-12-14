@@ -2,13 +2,19 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useControlCenterData } from '../../src/hooks/useControlCenterData.js';
 
-const { getMock, getTokensMock, selectWorkspaceMock, workspaceState } =
-  vi.hoisted(() => ({
-    getMock: vi.fn(),
-    getTokensMock: vi.fn(),
-    selectWorkspaceMock: vi.fn(),
-    workspaceState: { id: 'ws-1' },
-  }));
+const {
+  getMock,
+  getTokensMock,
+  requeueMock,
+  selectWorkspaceMock,
+  workspaceState,
+} = vi.hoisted(() => ({
+  getMock: vi.fn(),
+  getTokensMock: vi.fn(),
+  requeueMock: vi.fn(),
+  selectWorkspaceMock: vi.fn(),
+  workspaceState: { id: 'ws-1' },
+}));
 
 vi.mock('../../src/utils/WorkspaceContext.jsx', () => ({
   useWorkspace: () => ({
@@ -28,7 +34,7 @@ vi.mock('../../src/utils/apiClient', () => ({
       `/eligibility-summary/${id}`,
   },
   tokenAPI: { getTokens: getTokensMock },
-  alertAPI: { requeueAlerts: vi.fn() },
+  alertAPI: { requeueAlerts: requeueMock },
   workspaceAPI: { listMembers: vi.fn().mockResolvedValue({ items: [] }) },
   formatDate: value => String(value),
 }));
@@ -38,6 +44,7 @@ describe('Control Center eligibility paging', () => {
     workspaceState.id = 'ws-1';
     getMock.mockReset();
     getTokensMock.mockReset();
+    requeueMock.mockReset();
     getMock.mockImplementation(async url => {
       if (url.startsWith('/api/v1/workspaces?')) {
         return {
@@ -89,6 +96,26 @@ describe('Control Center eligibility paging', () => {
           })
         ),
       })
+    );
+  });
+
+  it('shows a request reference only when alerts are requeued', async () => {
+    const requestReference = 'a2bcde12-3456-4789-abcd-0123456789ab';
+    requeueMock
+      .mockResolvedValueOnce({ updated: 2, requestReference })
+      .mockResolvedValueOnce({ updated: 0, requestReference });
+    const { result } = renderHook(() => useControlCenterData());
+    await waitFor(() => expect(result.current.canRequeue).toBe(true));
+
+    await act(() => result.current.requeueAlerts());
+    expect(requeueMock).toHaveBeenCalledWith({ workspaceId: 'ws-1' });
+    expect(result.current.requeueState.message).toBe(
+      `Requeued 2 alerts. Request reference ${requestReference}.`
+    );
+
+    await act(() => result.current.requeueAlerts());
+    expect(result.current.requeueState.message).toBe(
+      'No eligible alerts to requeue.'
     );
   });
 
