@@ -62,8 +62,6 @@ Three complementary pillars organize the platform:
   <img src="docs/assets/control-center.png" alt="TokenTimer control center: what needs attention, inventory snapshot, scoped credentials, auto-sync health, and managed certificates in one view" width="888" />
 </p>
 
-Screenshots and GIFs show the current interface with illustrative sample data. [Media capture notes](.github/maintainers/MEDIA.md).
-
 ## What makes TokenTimer different?
 
 ### Certificate Lifecycle Management (CLM)
@@ -76,7 +74,8 @@ Use `cert-manager` or connect an external executor with a machine token for supp
   short-lived certificates. The agent deploys the certificate, reloads the service,
   and verifies the result. Deployment supports atomic rollback.
 - **Windows IIS and Microsoft AD CS** let the Windows agent enroll and renew IIS
-  certificates from an enterprise CA on domain-joined hosts.
+  certificates from an enterprise CA on domain-joined Windows Server hosts.
+  See [verified agent platforms](#verified-agent-platforms).
 - **Certificate distribution** publishes one ordinary, SAN, or wildcard certificate
   version to your Vault or OpenBao KV v2, or Azure Key Vault Secrets. Assigned Linux
   consumers can install the files or deploy them with service reload and live TLS
@@ -206,6 +205,13 @@ Use `cert-manager` or connect an external executor with a machine token for supp
 
 | [![Docker Compose](docs/assets/readme/docker-icon.svg)](QUICKSTART.md#option-1-docker-compose-fastest) | [![Kubernetes / Helm](docs/assets/readme/kubernetes-icon.svg)](QUICKSTART.md#option-3-kubernetes-helm) | [![Local Development](docs/assets/readme/local-dev-icon.svg)](QUICKSTART.md#option-2-local-development) |
 |:--:|:--:|:--:|
+
+### Verified agent platforms
+
+- **Windows Server** 2019, 2022, and 2025.
+- **Linux with systemd** Ubuntu LTS (22.04, 24.04, and 26.04) and AlmaLinux 9.
+
+See the [agent platform matrix](docs/certops/agent/operations.md#supported-platform--tool-version-matrix) for installer and workflow requirements.
 
 <br>
 
