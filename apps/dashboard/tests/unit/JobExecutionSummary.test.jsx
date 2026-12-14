@@ -81,6 +81,93 @@ describe('JobExecutionSummary appliance distribution', () => {
     },
   };
 
+  const withPlan = {
+    ...confirmed,
+    payload: {
+      deploymentDestination: { version: 1, fingerprintSha256: fingerprint },
+      deploymentDestinationExecution: {
+        version: 1,
+        receipt: {
+          version: 1,
+          validation: { affectedServiceRefs: ['service-vip', 'device-portal'] },
+        },
+      },
+    },
+  };
+
+  it('links the validation once without duplicating timeline events', () => {
+    const validationJobId = '12345678-0000-4000-8000-000000000012';
+    const job = structuredClone(withPlan);
+    job.payload.deploymentDestinationExecution.validationJobId =
+      validationJobId;
+    job.startedAt = '2026-12-14T08:30:00.000Z';
+    job.completedAt = 'invalid';
+    const { container } = renderSummary(job);
+    expect(
+      screen.getByRole('link', { name: 'Review validation job' })
+    ).toHaveAttribute(
+      'href',
+      '/certops/jobs?workspace=ws-1&job=' + validationJobId
+    );
+    expect(container.querySelector('time')).toBeNull();
+    expect(screen.queryByText('Deployment history')).toBeNull();
+    expect(screen.queryByText(/Import and binding times/)).toBeNull();
+  });
+  it.each([{ mode: 'dry-run' }, { workspaceId: 'other' }])(
+    'does not confirm a receipt outside this real workspace %#',
+    extra => {
+      renderSummary({
+        ...withPlan,
+        ...extra,
+        startedAt: '2026-12-14T08:30:00Z',
+      });
+      expect(screen.queryByText('Deployment history')).toBeNull();
+      expect(
+        screen.queryByText('Served certificate matches the plan')
+      ).toBeNull();
+    }
+  );
+
+  it('compares the full fingerprint and each service independently of order', () => {
+    renderSummary(withPlan);
+    expect(
+      screen.getByText('Served certificate matches the plan')
+    ).toBeVisible();
+    expect(screen.getByText('device-portal')).toBeVisible();
+    expect(screen.getByText('service-vip')).toBeVisible();
+    expect(screen.queryByText('lease-credential')).toBeNull();
+  });
+
+  it.each([
+    'fingerprint',
+    'missing service',
+    'duplicate service',
+    'missing scope',
+    'reconciliation',
+  ])('withholds a match for %s', reason => {
+    const job = structuredClone(withPlan);
+    if (reason === 'fingerprint')
+      job.payload.deploymentDestination.fingerprintSha256 = 'b'.repeat(64);
+    if (reason === 'missing service')
+      job.payload.deploymentDestinationExecution.receipt.validation.affectedServiceRefs.push(
+        'extra'
+      );
+    if (reason === 'duplicate service')
+      job.resultMetadata.deploymentDestinationExecution.receipt.outcome.verifiedServiceRefs =
+        ['device-portal', 'device-portal'];
+    if (reason === 'missing scope') delete job.payload.deploymentDestination;
+    if (reason === 'reconciliation') job.needsOperatorReconciliation = true;
+    renderSummary(job);
+    expect(
+      screen.queryByText('Served certificate matches the plan')
+    ).toBeNull();
+    expect(screen.queryByText('Served certificate verified')).toBeNull();
+    if (reason === 'fingerprint' || reason === 'missing service')
+      expect(screen.getByRole('alert')).toBeVisible();
+    if (reason === 'reconciliation')
+      expect(screen.getByText(/read-only observation/)).toBeVisible();
+  });
+
   it('shows the served fingerprint and exact service references on a completed job', () => {
     renderSummary(confirmed);
     expect(screen.getByText('Served certificate verified')).toBeVisible();

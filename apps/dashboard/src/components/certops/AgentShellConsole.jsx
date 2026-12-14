@@ -146,10 +146,27 @@ function streamDroppedLines(streams) {
   );
 }
 
+function disabledStreamNotice(payload) {
+  if (!payload || payload.storageEnabled === false) return null;
+  const stream = payload.streams?.at(-1);
+  if (stream?.status !== 'disabled' || stream.streamingEnabled !== false)
+    return null;
+  const attempt = Number.isInteger(stream.attempt)
+    ? `Attempt ${stream.attempt}`
+    : 'This attempt';
+  if (stream.disabledReason === 'capability_stale')
+    return `${attempt} has no live logs. No recent heartbeat confirmed streaming support when the agent claimed the job.`;
+  if (stream.disabledReason === 'capability_not_declared')
+    return `${attempt} has no live logs. The agent did not advertise log streaming. Check the agent version and TT_AGENT_LOG_STREAM.`;
+  return null;
+}
+
 export function deliveryLabel(payload, failed = false) {
   if (failed) return 'Could not load agent output. Retrying.';
   if (!payload) return 'Waiting for output';
   if (payload.storageEnabled === false) return 'Agent log storage is disabled';
+  const notice = disabledStreamNotice(payload);
+  if (notice) return notice;
   const streams = payload.streams || [];
   if (streams.some(stream => stream.status === 'abandoned')) {
     return 'Agent stopped reporting';
@@ -189,6 +206,7 @@ function statusHintFromPayload(payload, failed) {
   if (failed) return 'retrying';
   if (!payload) return 'connecting';
   if (payload.storageEnabled === false) return 'disabled';
+  if (payload.streams?.at(-1)?.status === 'disabled') return 'disabled';
   const streams = payload.streams || [];
   const hasLiveStream = streams.some(
     stream => stream.status === 'streaming' || stream.status === 'open'
@@ -323,6 +341,8 @@ export default function AgentShellConsole({
       : 'connecting'
     : statusHintFromPayload(payload, failed);
   const limitNotice = useStatic ? null : deliveryLimitNotice(payload);
+  const disabledNotice =
+    useStatic || failed ? null : disabledStreamNotice(payload);
 
   const displayLines = useMemo(() => {
     if (useStatic) {
@@ -652,6 +672,11 @@ export default function AgentShellConsole({
           </Box>
         ) : null}
       </Box>
+      {displayLines.length > 0 && disabledNotice ? (
+        <Text fontSize='xs' color={muted} role='status'>
+          {disabledNotice}
+        </Text>
+      ) : null}
       {limitNotice ? (
         <Text fontSize='xs' color={muted} role='status'>
           {limitNotice}
@@ -663,6 +688,7 @@ export default function AgentShellConsole({
         </Text>
       ) : null}
       {payload &&
+      !disabledNotice &&
       (payload.storageEnabled === false || payload.linesVisible === false) ? (
         <Text fontSize='xs' color={muted}>
           {deliveryLabel(payload, false)}

@@ -260,7 +260,7 @@
           "kind": "schema",
           "path": "packages/contracts/certops/deployment-destination.schema.json",
           "status": "existing",
-          "sha256": "88d3d3bc7ad4062495725cefaf2ec825deef76f6356ceb6e2e22b78825d196d2"
+          "sha256": "287399cb7b550b33a4c9d4965b1981e364e0b4821573dbb3aff66209fdc25e17"
         },
         {
           "id": "certops-deployment-destination-job-payload-schema",
