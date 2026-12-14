@@ -1,0 +1,8 @@
+{
+  "name": "@tokentimer/performance-tests",
+  "private": true,
+  "packageManager": "pnpm@11.28.8",
+  "devDependencies": {
+    "artillery": "2.0.34"
+  }
+}

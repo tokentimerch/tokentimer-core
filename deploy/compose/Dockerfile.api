@@ -4,7 +4,14 @@ FROM golang:1.26.11-alpine3.23 AS subfinder-builder
 RUN apk update && apk upgrade --no-cache && \
     apk add --no-cache ca-certificates git
 
-RUN git clone --depth 1 --branch v2.14.0 https://github.com/projectdiscovery/subfinder.git /src
+# Fetch the pinned source and restore the version tag for Go build metadata.
+RUN subfinder_version=v2.14.0 && \
+    subfinder_commit=0ed1b0b622fd94ac96877af3a7082117fca60772 && \
+    git init --quiet /src && \
+    git -C /src fetch --depth 1 https://github.com/projectdiscovery/subfinder.git "$subfinder_commit" && \
+    git -C /src checkout --quiet --detach FETCH_HEAD && \
+    test "$(git -C /src rev-parse HEAD)" = "$subfinder_commit" && \
+    git -C /src tag "$subfinder_version" "$subfinder_commit"
 
 WORKDIR /src/cmd/subfinder
 RUN go get \
