@@ -5472,6 +5472,18 @@ migrations.push({
 });
 
 migrations.push({
+  version: 134,
+  name: "certops_solo_approval_authority",
+  sql: fs.readFileSync(require("path").join(__dirname, "134-certops-solo-approval-authority.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 136,
+  name: "workspace_weekly_digest_day",
+  sql: fs.readFileSync(require("path").join(__dirname, "136-workspace-weekly-digest-day.sql"), "utf8"),
+});
+
+migrations.push({
   version: 137,
   name: "certops_agent_log_disabled_reason",
   sql: fs.readFileSync(require("path").join(__dirname, "137-certops-agent-log-disabled-reason.sql"), "utf8"),

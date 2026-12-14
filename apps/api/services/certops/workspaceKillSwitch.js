@@ -403,6 +403,7 @@ async function setWorkspaceCertOpsRequireApprovalAlways({
         WHERE id = $2`,
       [requireApproval, workspace.id],
     );
+    if (requireApproval) await returnUnclaimedSoloJobsToReview(client, workspace.id);
 
     const state = stateFromRow({
       workspaceId: workspace.id,
@@ -459,6 +460,7 @@ async function createManualCertificateJob({
   auditWriter = writeAudit,
   certOpsEnabledResolver = isCertOpsEnabled,
   env = process.env,
+  soloConfirm = false,
   ...jobOptions
 } = {}) {
   if (!workspaceId) {
@@ -487,11 +489,12 @@ async function createManualCertificateJob({
       workspaceId: workspace.id,
       source: "api",
       client,
+      ...(soloConfirm && jobOptions.operation !== "protocol_smoke" && { requiresApproval: true }),
       workspaceRequiresApprovalAlways:
         workspace.certops_require_approval_always === true,
       returnOutcome: true,
     });
-    const job = outcome?.job || outcome;
+    let job = outcome?.job || outcome;
     const created = outcome?.created === true;
     // A revoke-trust call can legitimately create no job (see
     // trustAnchors.js's runCreateTrustJob): releasing one owner's reference
@@ -517,6 +520,9 @@ async function createManualCertificateJob({
           source: job.source,
           ...windowsIisTargetAuditFields(job.payload?.target),
         },
+      });
+      job = await require("./jobApprovals").confirmNewJob({
+        client, job, soloConfirm, actorUserId, env,
       });
     }
 
@@ -546,6 +552,27 @@ async function createManualCertificateJob({
  * write) rolls back every column this call would have touched, so the
  * caller's error response always matches a workspace that changed nothing.
  */
+async function returnUnclaimedSoloJobsToReview(client, workspaceId) {
+  const { SOLO_CONFIRMATION } = require("./jobApprovalAuthority");
+  const { computeJobPayloadApprovalHash, invalidateApprovalForClaim } = require("./jobApprovals");
+  const { rows } = await client.query(
+    `SELECT id, approved_payload_hash, payload FROM certificate_jobs
+      WHERE workspace_id = $1 AND status = 'pending' AND approval_authority = $2
+      ORDER BY id FOR UPDATE`,
+    [workspaceId, SOLO_CONFIRMATION],
+  );
+  for (const job of rows) {
+    await invalidateApprovalForClaim({
+      client,
+      workspaceId,
+      jobId: job.id,
+      staleHash: job.approved_payload_hash,
+      currentHash: computeJobPayloadApprovalHash(job.payload),
+      reason: "Workspace Job approval now requires a different approver.",
+    });
+  }
+}
+
 async function setWorkspaceCertOpsSettings({
   workspaceId,
   certOpsPaused,
@@ -628,6 +655,7 @@ async function setWorkspaceCertOpsSettings({
         });
       }
       if (approvalChanged) {
+        if (nextRequireApproval) await returnUnclaimedSoloJobsToReview(client, workspace.id);
         await auditWriter({
           client,
           actorUserId,

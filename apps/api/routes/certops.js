@@ -240,10 +240,12 @@ const {
   CERTOPS_APPROVAL_STORE_ENROLLMENT_UNAVAILABLE,
   CERTOPS_APPROVAL_REASON_INVALID,
   CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN,
+  CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE,
   approveJob,
   requestApprovalReview,
   rejectJob,
 } = require("../services/certops/jobApprovals");
+const { getJobApprovalMode, isSoloConfirmationEligible } = require("../services/certops/jobApprovalAuthority");
 const {
   CERTOPS_JOB_CANCELLATION_FORBIDDEN,
   CERTOPS_JOB_CANCELLATION_UNAVAILABLE,
@@ -371,6 +373,11 @@ function requireCertOpsSessionUser(req, res, next) {
     });
   }
   return next();
+}
+
+function soloConfirmationFromSession(req) {
+  return req.body?.soloConfirm === true && Boolean(req.user?.id) &&
+    !req.isWorkerCall && !req.apiToken && !req.operator;
 }
 
 function certificatePemFromBody(body) {
@@ -702,6 +709,10 @@ function handleCertOpsError(res, err) {
       error: "The user who requested a CertOps job cannot approve it",
       code: CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN,
     });
+  }
+
+  if (err?.code === CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE) {
+    return res.status(403).json({ error: err.message, code: err.code });
   }
 
   if (err?.code === CERTOPS_APPROVAL_REQUEST_STALE || err?.code === "CERTOPS_APPROVAL_REVIEW_REQUIRED") {
@@ -1059,6 +1070,7 @@ function jobCreateOptionsFromRequest(req) {
     // Per-job approval gate: an explicitly requested boolean true makes
     // the job start at pending_approval; anything else defaults to false.
     requiresApproval: req.body?.requiresApproval === true,
+    ...(soloConfirmationFromSession(req) ? { soloConfirm: true } : {}),
     // Manual jobs are always created through this session-authenticated
     // route: source is always "api" (the same value the certificate-import
     // route uses for session-initiated writes), never taken from the
@@ -1167,6 +1179,7 @@ const BULK_RENEW_ALLOWED_BODY_FIELDS = Object.freeze([
   "dryRun",
   "idempotencyKey",
   "requiresApproval",
+  "soloConfirm",
   "payload",
 ]);
 // Per-item keys are "bulk-renew:<client key>:<certificate uuid>". Bound the
@@ -1246,6 +1259,9 @@ function parseBulkRenewRequest(body) {
     typeof body.requiresApproval !== "boolean"
   ) {
     return { error: "requiresApproval must be a boolean" };
+  }
+  if (body.soloConfirm !== undefined && typeof body.soloConfirm !== "boolean") {
+    return { error: "soloConfirm must be a boolean" };
   }
   if (
     body.payload !== undefined &&
@@ -1375,6 +1391,7 @@ function bulkRenewCertificatesHandler({
           payload: parsed.payload,
           jobCreator: manualRenewalJobCreator({ certificateId }),
           requiresApproval: parsed.requiresApproval,
+          ...(soloConfirmationFromSession(req) ? { soloConfirm: true } : {}),
           idempotencyKey: bulkRenewItemIdempotencyKey(
             parsed.idempotencyKey,
             certificateId,
@@ -1450,6 +1467,8 @@ function jobApprovalDecisionHandler(decision, {
         approverUserId: req.user?.id || null,
         reason: req.body?.reason,
         ...(req.body?.reviewHash !== undefined ? { reviewHash: req.body.reviewHash } : {}),
+        ...(decision === "approve" && soloConfirmationFromSession(req)
+          ? { soloConfirm: true, soloReviewHash: req.body.soloReviewHash } : {}),
       });
 
       // Audit is written inside the approval transaction (jobApprovals.js).
@@ -1533,6 +1552,7 @@ function workspacePauseStateResponse(state) {
     certOpsEnabled: state.certOpsEnabled,
     certOpsActive: state.certOpsActive,
     certOpsRequireApprovalAlways: state.certOpsRequireApprovalAlways === true,
+    jobApprovalMode: state.certOpsRequireApprovalAlways === false ? getJobApprovalMode() : "independent",
     ...(typeof state.changed === "boolean" ? { changed: state.changed } : {}),
   };
 }
@@ -1557,6 +1577,8 @@ function jobSummary(job) {
     requestedByApiTokenId: job.requestedByApiTokenId,
     approvedByUserId: job.approvedByUserId,
     approvedByDisplayName: job.approvedByDisplayName ?? null,
+    ...(job.approvalAuthority ? { approvalAuthority: job.approvalAuthority } : {}),
+    soloConfirmationEligible: isSoloConfirmationEligible(job),
     approvedAt: job.approvedAt,
     assignedAgentId: job.assignedAgentId ?? null,
     claimedByAgentId: job.claimedByAgentId ?? null,
@@ -4473,6 +4495,7 @@ router.post(
         assignedAgentId: req.body?.assignedAgentId,
         idempotencyKey: req.body?.idempotencyKey,
         requiresApproval: req.body?.requiresApproval === true,
+        ...(soloConfirmationFromSession(req) ? { soloConfirm: true } : {}),
         requestedByUserId: req.user?.id || null,
         actorUserId: req.user?.id || null,
         subjectUserId: req.user?.id || null,
@@ -4709,12 +4732,15 @@ router.get("/api/v1/workspaces/:id/certops/distribution-groups/:groupId/retentio
   csrRoute(req=>require("../services/certops/distributionAdministration").retentionPreview({workspaceId:req.workspace.id,groupId:req.params.groupId})));
 router.post("/api/v1/workspaces/:id/certops/distribution-groups/:groupId/cleanups", ...distributionWriteGuards,
   authorize("certops.distribution.cleanup"),requireWorkspaceCertOpsActive,
-  csrRoute(req=>{materialDistribution.validateDistributionContract("cleanupRequest",req.body);
+  csrRoute(req=>{const { soloConfirm: _soloConfirm, ...cleanupRequest } = req.body || {};
+    materialDistribution.validateDistributionContract("cleanupRequest",cleanupRequest);
     return require("../services/certops/materialCleanup").requestCleanup({workspaceId:req.workspace.id,groupId:req.params.groupId,
-      materialVersionId:req.body.materialVersionId,expectedRevision:req.body.expectedRevision,reauthorize:req.body.reauthorize===true,actorUserId:req.user.id});}));
+      materialVersionId:cleanupRequest.materialVersionId,expectedRevision:cleanupRequest.expectedRevision,
+      reauthorize:cleanupRequest.reauthorize===true,actorUserId:req.user.id,soloConfirm:soloConfirmationFromSession(req)});}));
 router.put("/api/v1/workspaces/:id/certops/distribution-groups/:groupId/policy", ...distributionWriteGuards,requireWorkspaceCertOpsActive,
   csrRoute(req=>require("../services/certops/distributionLifecycle").putPolicy({workspaceId:req.workspace.id,groupId:req.params.groupId,
-    policy:req.body?.policy,expectedRevision:req.body?.expectedRevision,actorUserId:req.user.id})));
+    policy:req.body?.policy,expectedRevision:req.body?.expectedRevision,actorUserId:req.user.id,
+    soloConfirm:soloConfirmationFromSession(req),expectedBindings:req.body?.expectedBindings})));
 router.put("/api/v1/workspaces/:id/certops/distribution-groups/:groupId/consumers/:bindingId/activation-policy", ...distributionWriteGuards,requireWorkspaceCertOpsActive,
   csrRoute(req=>require("../services/certops/distributionMaintenance").putConsumerPolicy({workspaceId:req.workspace.id,groupId:req.params.groupId,
     bindingId:req.params.bindingId,policy:req.body?.policy,expectedAuthorizationRevision:req.body?.expectedAuthorizationRevision,actorUserId:req.user.id})));
@@ -4727,7 +4753,8 @@ router.post("/api/v1/workspaces/:id/certops/distribution-jobs/:jobId/retry", ...
   csrRoute((req) => distribution.retryDistributionJob({ workspaceId:req.workspace.id,jobId:req.params.jobId,actorUserId:req.user?.id })));
 router.post("/api/v1/workspaces/:id/certops/distribution-jobs/:jobId/reconciliation", ...distributionWriteGuards,
   requireWorkspaceCertOpsActive,
-  csrRoute(async req=>({job:await require("../services/certops/materialReconciliation").requestReconciliation({workspaceId:req.workspace.id,jobId:req.params.jobId,actorUserId:req.user?.id})})));
+  csrRoute(async req=>({job:await require("../services/certops/materialReconciliation").requestReconciliation({workspaceId:req.workspace.id,
+    jobId:req.params.jobId,actorUserId:req.user?.id,soloConfirm:soloConfirmationFromSession(req)})})));
 router.get("/api/v1/workspaces/:id/certops/distribution-groups", ...csrReadGuards,
   csrRoute((req) => require("../services/certops/distributionRead").listDistributionGroups({ client:pool,workspaceId:req.workspace.id,query:req.query })));
 router.get("/api/v1/workspaces/:id/certops/distribution-groups/:groupId/consumers", ...csrReadGuards,
@@ -4749,7 +4776,8 @@ router.post("/api/v1/workspaces/:id/certops/distribution-groups/:groupId/rollout
   requireWorkspaceCertOpsActive,
   csrRoute(async (req) => ({ statusCode:201,body:await distribution.requestRollout({ workspaceId:req.workspace.id,
     groupId:req.params.groupId,materialVersionId:req.body?.materialVersionId,maxParallel:req.body?.maxParallel,verificationOnly:req.body?.verificationOnly,requiresApproval:req.body?.requiresApproval,
-    actorUserId:req.user?.id,idempotencyKey:req.get("Idempotency-Key") }) })));
+    actorUserId:req.user?.id,idempotencyKey:req.get("Idempotency-Key"),
+    soloConfirm:soloConfirmationFromSession(req),expectedBindings:req.body?.expectedBindings }) })));
 router.post("/api/v1/workspaces/:id/certops/distribution-groups/:groupId/rollouts/:rolloutId/state", ...distributionWriteGuards,
   (req, res, next) => req.body?.state === "deploying" ? requireWorkspaceCertOpsActive(req, res, next) : next(),
   csrRoute((req) => distribution.setRolloutState({ workspaceId:req.workspace.id,groupId:req.params.groupId,
