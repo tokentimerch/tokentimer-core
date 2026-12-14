@@ -32,6 +32,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The Jobs list refreshes when the agent log finishes, even while the job dialog stays open.
 - Restarted CertOps agents refresh their capabilities before claiming work so the first job can stream logs. Job output explains when streaming was unavailable because the capability was missing or stale.
 - The Windows agent removes the used bootstrap token and its ID from the service registry when the configuration path contains non-ASCII characters.
+- Set up automatic renewal for a discovered IIS SNI certificate using the DNS name declared by its owning Windows agent.
 
 ## [0.21.1] - 2026-12-11
 
