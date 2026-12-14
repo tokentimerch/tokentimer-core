@@ -57,7 +57,7 @@ describe("worker runner helpers", () => {
       delivery: "1/5 * * * *",
       "auto-sync": "*/1 * * * *",
       "endpoint-check": "*/1 * * * *",
-      "weekly-digest": "*/15 * * * *",
+      "weekly-digest": "0 * * * *",
       certops: "*/1 * * * *",
     });
 
@@ -142,6 +142,13 @@ describe("worker runner helpers", () => {
         runner.getWorkerConfig(weekly, {}).cron,
         new Date(2026, 5, 2, 9, 15),
       ),
+      new Date(2026, 5, 2, 10, 0),
+    );
+    const quarterHour = runner.getWorkerConfig(weekly, {
+      WORKER_WEEKLY_DIGEST_CRON: "*/15 * * * *",
+    });
+    assert.deepStrictEqual(
+      runner.getNextCronRunAt(quarterHour.cron, new Date(2026, 5, 2, 9, 15)),
       new Date(2026, 5, 2, 9, 30),
     );
     const custom = runner.getWorkerConfig(weekly, {
