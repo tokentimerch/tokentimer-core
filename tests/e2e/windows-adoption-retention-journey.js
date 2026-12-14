@@ -58,7 +58,19 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
       siteOwned = true; endpointOwned = true;
       ps(`Import-Module WebAdministration;New-Website -Name '${site}' -PhysicalPath '${quote(directory)}' -IPAddress '*' -Port ${port} -HostHeader '${domain}' -Ssl | Out-Null;Set-WebBinding -Name '${site}' -BindingInformation '*:${port}:${domain}' -PropertyName sslFlags -Value 1;(Get-WebBinding -Name '${site}' -Protocol https).AddSslCertificate('${oldThumbprint}','My')`);
       assert.equal((await peer(port, domain, old.toString())).fingerprint, old.fingerprint);
-      const managed = await wait(async () => (await pool.query("SELECT id,key_mode,profile_id,deployed_agent_id FROM managed_certificates WHERE workspace_id=$1 AND fingerprint_sha256=$2", [workspaceId, old.fingerprint256.replace(/:/g, "").toLowerCase()])).rows[0]);
+      const fingerprint = old.fingerprint256.replace(/:/g, "").toLowerCase();
+      const managed = await wait(async () => (await pool.query(
+        `SELECT mc.id, mc.key_mode, mc.profile_id, mc.deployed_agent_id
+           FROM managed_certificates mc
+           JOIN certificate_instances ci
+             ON ci.workspace_id=mc.workspace_id AND ci.managed_certificate_id=mc.id
+           JOIN certificate_targets ct
+             ON ct.workspace_id=ci.workspace_id AND ct.id=ci.target_id
+          WHERE mc.workspace_id=$1 AND mc.fingerprint_sha256=$2
+            AND ci.observed_fingerprint_sha256=$2 AND ci.location_kind='iis_binding'
+            AND ct.windows_site=$3 AND ct.windows_port=$4 AND ct.windows_sni_host=$5`,
+        [workspaceId, fingerprint, site, port, domain],
+      )).rows[0]);
       certificateId = managed.id;
       assert.equal(managed.key_mode, "os-store-managed");
       assert.equal(managed.profile_id, null);
@@ -67,7 +79,7 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
         [workspaceId, managed.deployed_agent_id, agentId],
       );
       assert.equal(owner.rows.length, 1, "Expected the enrolled agent to own the discovered certificate");
-      assert.ok((await pool.query("SELECT 1 FROM certificate_instances WHERE workspace_id=$1 AND managed_certificate_id=$2 AND observed_fingerprint_sha256=$3", [workspaceId, certificateId, old.fingerprint256.replace(/:/g, "").toLowerCase()])).rows.length);
+      assert.ok((await pool.query("SELECT 1 FROM certificate_instances WHERE workspace_id=$1 AND managed_certificate_id=$2 AND observed_fingerprint_sha256=$3", [workspaceId, certificateId, fingerprint])).rows.length);
       gate.report.nativePredecessor = { thumbprint: oldThumbprint, keyProvider: "Microsoft Software Key Storage Provider", exportPolicy: "None", creation: "operator-CngKey-and-CertificateRequest", observation: "actual-installed-agent" };
       const reopened = JSON.parse(ps(`$c=Get-Item 'Cert:\\LocalMachine\\My\\${oldThumbprint}';$k=$null;try{$k=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c);[pscustomobject]@{name=$k.Key.KeyName;exportPolicy=[string]$k.Key.ExportPolicy;bits=$k.KeySize}|ConvertTo-Json -Compress}finally{if($k){$k.Dispose()};$c.Dispose()}`)); assert.equal(reopened.name, container); assert.equal(reopened.exportPolicy, "None"); assert.equal(reopened.bits, 2048);
       publicSession = await createApiFixture(baseUrl); await pool.query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES ($1,$2,'admin')", [workspaceId, publicSession.userId]);
@@ -108,7 +120,25 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
     try { await gate.scenario(required[4], async () => {
       const clean = async action => { try { await action(); } catch (error) { cleanupErrors.push(error); } };
       if (primaryError) await clean(async () => { const service = JSON.parse(ps("$s=Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\";[pscustomobject]@{path=$s.PathName;state=$s.State}|ConvertTo-Json -Compress")); assert.ok(service.path.toLowerCase().includes(workDir.toLowerCase()), "Refusing to stop a foreign service during failed adoption cleanup"); ps("Stop-Service TokenTimerAgent -ErrorAction Stop"); await wait(() => ps("(Get-Service TokenTimerAgent).Status") === "Stopped", 30000); });
-      if(publicSession&&certificateId)await clean(async()=>assert.equal((await publicSession.request(`/api/v1/workspaces/${workspaceId}/certops/certificates/${certificateId}/profile`,"DELETE")).status,200,"Owned adoption automation must be detached before removing its target"));
+      if (publicSession && certificateId) await clean(async () => {
+        const detached = await publicSession.request(
+          `/api/v1/workspaces/${workspaceId}/certops/certificates/${certificateId}/profile`, "DELETE",
+        );
+        if (detached.status === 200) return;
+        assert.equal(detached.status, 422, "Owned adoption automation must be detached before cleanup");
+        assert.equal(detached.body?.code, "CERTOPS_CERTIFICATE_NOT_PROFILED");
+        const unprofiled = await pool.query(
+          `SELECT 1 FROM managed_certificates mc
+            WHERE mc.workspace_id=$1 AND mc.id=$2::uuid AND mc.profile_id IS NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM certops_outbox o
+                 WHERE o.workspace_id=mc.workspace_id AND o.event_type='profile_derivation_requested'
+                   AND o.status IN ('pending', 'failed') AND o.payload->>'certificateId'=mc.id::text
+              )`,
+          [workspaceId, certificateId],
+        );
+        assert.equal(unprofiled.rows.length, 1, "An undetached profile or pending adoption intent remains");
+      });
       if (siteOwned) await clean(async () => ps(`Import-Module WebAdministration;if(Test-Path 'IIS:\\Sites\\${site}'){Remove-Website -Name '${site}'};if(Test-Path 'IIS:\\Sites\\${site}'){throw 'Owned adoption site remains'}`));
       if (endpointOwned) await clean(async () => removeFixtureSniEndpoint(domain, port));
       for (const thumbprint of [newThumbprint, oldCertificateOwned ? oldThumbprint : null].filter(Boolean)) await clean(async () => ps(`$p='Cert:\\LocalMachine\\My\\${thumbprint}';if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -DeleteKey};if(Test-Path -LiteralPath $p){throw 'Owned adoption certificate remains'}`));

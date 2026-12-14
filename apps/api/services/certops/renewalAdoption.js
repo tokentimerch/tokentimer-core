@@ -14,7 +14,9 @@
  * Zero-custody is unchanged: nothing here reads or writes key material.
  */
 
+const { isIP } = require("node:net");
 const { pool } = require("../../db/database");
+const { hasFreshCapability } = require("./agentJobEligibility");
 const { writeAudit } = require("../audit");
 const {
   CERTOPS_OUTBOX_EVENT_NOT_FOUND,
@@ -204,11 +206,15 @@ async function loadWindowsRenewalTopology({
             ct.windows_sni_host,
             ct.public_metadata AS target_metadata,
             mc.subject_alt_names,
+            mc.deployed_agent_id = a.id AS current_owner,
+            mc.fingerprint_sha256 = ci.observed_fingerprint_sha256 AS current_leaf,
             ci.presence_state,
             ci.captured_at,
+            ci.public_metadata->>'agentId' AS observed_by_agent_id,
             a.id AS agent_row_id,
             a.agent_id AS agent_public_id,
             a.platform AS agent_platform,
+            a.status AS agent_status,
             a.declared_capabilities,
             a.capabilities_updated_at,
             a.declared_target_selectors
@@ -240,12 +246,17 @@ async function loadWindowsRenewalTopology({
   const explicitIp = typeof address === "string" && address !== "*" && address !== "0.0.0.0";
   const captured = row.captured_at ? new Date(row.captured_at).getTime() : NaN;
   const now = Date.now();
-  const explicitIpReady = explicitIp && !address.includes("%") && require("node:net").isIP(address) !== 0 &&
+  const freshCapture = Number.isFinite(captured) && captured <= now &&
+    now - captured <= 24 * 60 * 60 * 1000;
+  const capabilityFacts = {
+    declaredCapabilities: row.declared_capabilities,
+    capabilitiesUpdatedAt: row.capabilities_updated_at,
+    now,
+  };
+  const explicitIpReady = explicitIp && !address.includes("%") && isIP(address) !== 0 &&
     !row.windows_sni_host && row.target_metadata?.keyPresent === true && row.agent_platform === "win32" &&
     row.target_metadata?.agentId === row.agent_public_id && row.presence_state === "confirmed_present" &&
-    Number.isFinite(captured) && captured <= now && now - captured <= 24 * 60 * 60 * 1000 &&
-    require("./agentJobEligibility").hasFreshCapability({ declaredCapabilities: row.declared_capabilities,
-      capabilitiesUpdatedAt: row.capabilities_updated_at, capability: "iis-explicit-ip-v1" });
+    freshCapture && hasFreshCapability({ ...capabilityFacts, capability: "iis-explicit-ip-v1" });
   const selectors = Array.isArray(row.declared_target_selectors)
     ? row.declared_target_selectors.filter((value) => typeof value === "string" && value)
     : [];
@@ -256,10 +267,30 @@ async function loadWindowsRenewalTopology({
   const exactSanSelectors = explicitIpReady && Array.isArray(row.subject_alt_names)
     ? selectors.filter(selector => row.subject_alt_names.some(name => typeof name === "string" && name.toLowerCase() === selector.toLowerCase()))
     : [];
-  const targetReference =
+  let targetReference =
     storedReference && selectors.includes(storedReference)
       ? storedReference
       : exactSanSelectors.length === 1 ? exactSanSelectors[0] : null;
+  const sniHost = row.windows_sni_host;
+  // A discovered IIS location is a binding coordinate. Use its exact DNS
+  // selector only when the current leaf and owning agent confirm that binding.
+  if (!targetReference && typeof sniHost === "string" && sniHost.length <= 253 &&
+      WINDOWS_SNI_HOST_PATTERN.test(sniHost) && isIP(sniHost) === 0 &&
+      selectors.includes(sniHost) &&
+      storedReference === `iis://${row.windows_site}:${row.windows_port}#${sniHost}` &&
+      (address == null || address === "*" || address === "0.0.0.0") &&
+      row.target_metadata?.observationOnly === false &&
+      row.target_metadata.agentId === row.agent_public_id &&
+      row.observed_by_agent_id === row.agent_public_id &&
+      row.current_owner === true && row.current_leaf === true &&
+      row.agent_platform === "win32" && row.agent_status === "active" &&
+      row.presence_state === "confirmed_present" && freshCapture &&
+      hasFreshCapability({ ...capabilityFacts, capability: "windows-cert-store-v1" }) &&
+      hasFreshCapability({ ...capabilityFacts, capability: "iis-binding-v1" }) &&
+      Array.isArray(row.subject_alt_names) &&
+      row.subject_alt_names.some(name => typeof name === "string" && name.toLowerCase() === sniHost.toLowerCase())) {
+    targetReference = sniHost;
+  }
   if (
     !targetReference ||
     (explicitIp && !explicitIpReady) ||

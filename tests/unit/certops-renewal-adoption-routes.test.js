@@ -263,6 +263,83 @@ describe("Windows renewal topology", () => {
       certificateId: CERT_ID, deployedAgentId: "agent-1" }), null);
   });
 
+  it("selects the exact declared DNS name for a confirmed native SNI binding", async () => {
+    const row = {
+      target_id: "target-1",
+      target_reference: "iis://Default Web Site:443#app.example.com",
+      windows_store: "My",
+      windows_site: "Default Web Site",
+      windows_port: 443,
+      windows_sni_host: "app.example.com",
+      agent_row_id: "agent-1",
+      agent_public_id: "public-agent-1",
+      agent_platform: "win32",
+      agent_status: "active",
+      declared_target_selectors: ["app.example.com"],
+      subject_alt_names: ["APP.EXAMPLE.COM"],
+      observed_by_agent_id: "public-agent-1",
+      current_owner: true,
+      current_leaf: true,
+      presence_state: "confirmed_present",
+      captured_at: new Date().toISOString(),
+      declared_capabilities: ["windows-cert-store-v1", "iis-binding-v1"],
+      capabilities_updated_at: new Date().toISOString(),
+      target_metadata: { observationOnly: false, agentId: "public-agent-1" },
+    };
+    const load = (...rows) => loadWindowsRenewalTopology({
+      db: recordingClient(() => ({ rows })),
+      workspaceId: WORKSPACE,
+      certificateId: CERT_ID,
+      deployedAgentId: row.agent_row_id,
+    });
+    assert.deepEqual(await load(row), {
+      assignedAgentId: row.agent_row_id,
+      target: {
+        type: "windows-iis",
+        reference: "app.example.com",
+        store: "My",
+        binding: { site: "Default Web Site", port: 443, sniHost: "app.example.com" },
+        thumbprintSha1: null,
+      },
+    });
+    const unsafeCases = [
+      ["undeclared SNI", { declared_target_selectors: ["other.example.com"] }],
+      ["wildcard-only SAN", { subject_alt_names: ["*.example.com"] }],
+      ["unrelated SAN", { subject_alt_names: ["other.example.com"] }],
+      ["non-DNS SAN", { subject_alt_names: ["https://app.example.com"] }],
+      ["different instance observer", { observed_by_agent_id: "other-agent" }],
+      ["different target observer", { target_metadata: { ...row.target_metadata, agentId: "other-agent" } }],
+      ["unconfirmed key", { target_metadata: { agentId: row.agent_public_id } }],
+      ["different current owner", { current_owner: false }],
+      ["superseded leaf", { current_leaf: false }],
+      ["absent binding", { presence_state: "confirmed_absent" }],
+      ["stale binding", { captured_at: "2000-01-01T00:00:00.000Z" }],
+      ["future binding", { captured_at: "2099-01-01T00:00:00.000Z" }],
+      ["inactive agent", { agent_status: "retired" }],
+      ["wrong platform", { agent_platform: "linux" }],
+      ["missing store capability", { declared_capabilities: ["iis-binding-v1"] }],
+      ["missing binding capability", { declared_capabilities: ["windows-cert-store-v1"] }],
+      ["stale capabilities", { capabilities_updated_at: "2000-01-01T00:00:00.000Z" }],
+      ["noncanonical observed location", { target_reference: "iis://Other Site:443#app.example.com" }],
+      ["explicit IP binding", { target_metadata: { ...row.target_metadata, boundAddress: "192.0.2.10" } }],
+      ["IP as SNI", {
+        windows_sni_host: "192.0.2.10",
+        target_reference: "iis://Default Web Site:443#192.0.2.10",
+        declared_target_selectors: ["192.0.2.10"],
+        subject_alt_names: ["192.0.2.10"],
+      }],
+    ];
+    for (const [reason, changes] of unsafeCases) {
+      assert.equal(await load({ ...row, ...changes }), null, reason);
+    }
+    assert.equal(await load(row, { ...row, target_id: "target-2" }), null);
+    assert.equal((await load({
+      ...row,
+      current_leaf: false,
+      declared_target_selectors: [row.target_reference, "app.example.com"],
+    })).target.reference, row.target_reference, "Preserve the existing exact declared selector");
+  });
+
   it("adopts a freshly qualified explicit-IP target only with observed key proof", async () => {
     const row = { target_id: "target-1", target_reference: "iis/prod", windows_store: "My",
       windows_site: "Default Web Site", windows_port: 443, windows_sni_host: null,
