@@ -22,7 +22,8 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
+import { getJob } from './certopsJobsApi.js';
 import { useTimelineOrder, NEWEST_FIRST } from './timelineOrderPreference.js';
 import { useDashboardTheme } from '../../hooks/useDashboardTheme';
 import CopyableId from '../CopyableId.jsx';
@@ -300,6 +301,90 @@ function TimelineItem({
   );
 }
 
+// Poll only the selected job, not every row or the entire evidence history.
+// Refresh the timeline on transitions so starting a claim mounts the live console.
+function useAgentProgress(
+  job,
+  workspaceId,
+  jobId,
+  refresh,
+  refreshAgents,
+  onJobChanged
+) {
+  useEffect(() => {
+    if (
+      !workspaceId ||
+      !jobId ||
+      job?.id !== jobId ||
+      (job.workspaceId && job.workspaceId !== workspaceId) ||
+      job.executorKind !== 'agent' ||
+      job.needsOperatorReconciliation ||
+      ![
+        'pending_approval',
+        'approved',
+        'pending',
+        'claimed',
+        'running',
+      ].includes(job.status)
+    )
+      return undefined;
+
+    const controller = new AbortController();
+    let timer;
+    let reading = false;
+    let lastContactCheck = Date.now();
+    async function check() {
+      if (reading || controller.signal.aborted || document.hidden) return;
+      reading = true;
+      clearTimeout(timer);
+      try {
+        const { job: next } = await getJob(workspaceId, jobId, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (
+          next?.id !== jobId ||
+          (next.workspaceId && next.workspaceId !== workspaceId) ||
+          next.status !== job.status ||
+          next.scheduledFor !== job.scheduledFor ||
+          next.nextAttemptAt !== job.nextAttemptAt ||
+          next.claimedByAgentId !== job.claimedByAgentId ||
+          next.attemptCount !== job.attemptCount ||
+          next.assignedAgentId !== job.assignedAgentId ||
+          next.needsOperatorReconciliation !== job.needsOperatorReconciliation
+        ) {
+          refresh();
+          onJobChanged?.();
+          return;
+        }
+        if (
+          job.assignedAgentId &&
+          !job.startedAt &&
+          Date.now() - lastContactCheck >= 30000
+        ) {
+          lastContactCheck = Date.now();
+          refreshAgents?.();
+        }
+      } catch {
+        // Re-read through the normal path so a revoked grant or deleted job
+        // cannot leave the old details visible.
+        if (!controller.signal.aborted) refresh();
+      } finally {
+        reading = false;
+        if (!controller.signal.aborted && !document.hidden)
+          timer = setTimeout(check, 5000);
+      }
+    }
+    if (!document.hidden) timer = setTimeout(check, 5000);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [job, workspaceId, jobId, refresh, refreshAgents, onJobChanged]);
+}
+
 function AgentPickup({ job, agent, onRefresh }) {
   const { muted, border, dashboard } = useDashboardTheme();
   const approval = job.status === 'pending_approval';
@@ -311,7 +396,9 @@ function AgentPickup({ job, agent, onRefresh }) {
   const scheduled = eligibleAt > Date.now();
   const stale = agent?.livenessState === 'stale';
   const retired = agent?.livenessState === 'retired';
-  const live = agent?.livenessState === 'live';
+  const live =
+    agent?.livenessState === 'live' &&
+    Number.isFinite(Date.parse(agent.lastSeenAt));
   const contact = !job.assignedAgentId
     ? 'No fixed agent'
     : retired
@@ -411,6 +498,14 @@ export default function EvidenceTimeline({
     error,
     refresh,
   } = useCertOpsJobTimeline(jobId, refreshToken);
+  useAgentProgress(
+    loading || error ? null : job,
+    workspaceId,
+    jobId,
+    refresh,
+    refreshAgents,
+    onJobChanged
+  );
 
   if (
     loading ||

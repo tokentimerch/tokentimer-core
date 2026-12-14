@@ -20,6 +20,7 @@ const {
   getCertificateMock,
   listTrustAnchorsMock,
   cancelJobMock,
+  getJobProgressMock,
   showWarningMock,
 } = vi.hoisted(() => ({
   useCertOpsJobTimelineMock: vi.fn(),
@@ -34,6 +35,7 @@ const {
   getCertificateMock: vi.fn(),
   listTrustAnchorsMock: vi.fn(),
   cancelJobMock: vi.fn(),
+  getJobProgressMock: vi.fn(),
   showWarningMock: vi.fn(),
 }));
 
@@ -54,6 +56,7 @@ vi.mock(
   async importOriginal => ({
     ...(await importOriginal()),
     cancelJob: cancelJobMock,
+    getJob: getJobProgressMock,
   })
 );
 
@@ -127,6 +130,7 @@ describe('EvidenceTimeline', () => {
     getCertificateMock.mockReset();
     listTrustAnchorsMock.mockReset();
     cancelJobMock.mockReset();
+    getJobProgressMock.mockReset();
     showWarningMock.mockReset();
     getCertificateMock.mockResolvedValue({
       certificate: { commonName: 'app.example.com' },
@@ -140,6 +144,84 @@ describe('EvidenceTimeline', () => {
       error: '',
       refresh: vi.fn(),
     });
+  });
+
+  it('resumes the console after pickup without an operator refresh', async () => {
+    vi.useFakeTimers();
+    try {
+      const queued = baseJob({
+        status: 'approved',
+        executorKind: 'agent',
+        assignedAgentId: 'edge',
+        attemptCount: 0,
+      });
+      const running = { ...queued, status: 'running', attemptCount: 1 };
+      const refresh = vi.fn();
+      const changed = vi.fn();
+      const timeline = { job: queued, logEntries: [], evidence: [], refresh };
+      useCertOpsJobTimelineMock.mockReturnValue(timeline);
+      useCertOpsAgentsMock.mockReturnValue({
+        agents: [{ id: 'edge', livenessState: 'live', lastSeenAt: null }],
+        refresh: vi.fn(),
+      });
+      getJobProgressMock.mockResolvedValue({ job: running });
+      const view = renderWithProviders(
+        <EvidenceTimeline jobId='job-1' onJobChanged={changed} />
+      );
+      expect(screen.getByText('Contact unknown')).toBeInTheDocument();
+      expect(screen.queryByText('Console mounted')).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(changed).toHaveBeenCalledOnce();
+      view.unmount();
+      useCertOpsJobTimelineMock.mockReturnValue({ ...timeline, job: running });
+      const active = renderWithProviders(<EvidenceTimeline jobId='job-1' />);
+      expect(screen.getByText('Console mounted')).toBeInTheDocument();
+      active.unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000);
+      });
+      expect(getJobProgressMock).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not overlap reads or refresh a job after leaving its workspace', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolve;
+      getJobProgressMock.mockReturnValue(
+        new Promise(done => {
+          resolve = done;
+        })
+      );
+      const refresh = vi.fn();
+      useCertOpsJobTimelineMock.mockReturnValue({
+        job: baseJob({
+          status: 'pending',
+          executorKind: 'agent',
+          attemptCount: 0,
+        }),
+        logEntries: [],
+        evidence: [],
+        refresh,
+      });
+      const view = renderWithProviders(<EvidenceTimeline jobId='job-1' />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+      expect(getJobProgressMock).toHaveBeenCalledOnce();
+      view.unmount();
+      await act(async () => {
+        resolve({ job: baseJob() });
+      });
+      expect(refresh).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refreshes approval and agent contact without opening a stream before pickup', () => {
