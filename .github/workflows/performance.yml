@@ -87,7 +87,7 @@ jobs:
                 - post:
                     url: "/auth/register"
                     json:
-                      email: "test{{ $randomNumber }}@example.com"
+                      email: "test{{ \$randomNumber }}@example.com"
                       password: "password123"
                       name: "Test User"
           EOF
