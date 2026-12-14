@@ -546,6 +546,7 @@ async function openStreamForClaim(client, {
   agentRowId,
   attemptNumber,
   streamingEnabled,
+  disabledReason = null,
 }) {
   assertLockSequence(OPERATION_LOCKS.claimOpen);
   const jobState = await lockJobState(client, workspaceId, jobId);
@@ -555,12 +556,12 @@ async function openStreamForClaim(client, {
   await client.query(
     `INSERT INTO certops_agent_log_stream (
        workspace_id, job_id, claim_id, agent_id, attempt_number,
-       streaming_enabled, status
+       streaming_enabled, status, disabled_reason
      )
      VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6,
-             CASE WHEN $6 THEN 'pending' ELSE 'disabled' END)
+             CASE WHEN $6 THEN 'pending' ELSE 'disabled' END, $7)
      ON CONFLICT (workspace_id, job_id, claim_id) DO NOTHING`,
-    [workspaceId, jobId, claimId, agentRowId, attemptNumber, streamingEnabled === true],
+    [workspaceId, jobId, claimId, agentRowId, attemptNumber, streamingEnabled === true, disabledReason],
   );
   return {
     enabled: streamingEnabled === true,
@@ -1051,6 +1052,9 @@ function publicStream(row) {
     attempt: row.attempt,
     status: row.status,
     streamingEnabled: row.streamingEnabled === true,
+    ...(row.status === "disabled" && row.streamingEnabled === false &&
+      ["capability_stale", "capability_not_declared"].includes(row.disabledReason)
+      ? { disabledReason: row.disabledReason } : {}),
     agentGapLines: row.agentGapLines || 0,
     serverDroppedLines: row.serverDroppedLines || 0,
     truncated: (row.serverDroppedLines || 0) > 0,
@@ -1094,6 +1098,11 @@ function deliveryState(payload) {
   if (payload.storageEnabled === false) return "Agent log storage is disabled";
   if (payload.linesVisible === false) return "You need manager access to view agent output";
   const streams = payload.streams || [];
+  const latest = streams.at(-1);
+  if (latest?.streamingEnabled === false) {
+    if (latest.disabledReason === "capability_stale") return "No recent heartbeat confirmed log streaming at claim time";
+    if (latest.disabledReason === "capability_not_declared") return "The agent did not declare log streaming at claim time";
+  }
   if (streams.some((stream) => stream.status === "abandoned")) return "Agent stopped reporting";
   if (streams.length > 0 && streams.every((stream) => stream.streamingEnabled === false)) {
     return "This agent did not stream logs for this attempt";
@@ -1133,7 +1142,7 @@ async function readAgentJobLog({
     throw error;
   }
   const streamRows = await db.query(
-    `SELECT claim_id, attempt_number, status, streaming_enabled,
+    `SELECT claim_id, attempt_number, status, streaming_enabled, disabled_reason,
             agent_gap_lines, server_dropped_lines
        FROM certops_agent_log_stream
       WHERE workspace_id = $1::uuid AND job_id = $2::uuid
@@ -1145,6 +1154,7 @@ async function readAgentJobLog({
     attempt: row.attempt_number,
     status: row.status,
     streamingEnabled: row.streaming_enabled,
+    disabledReason: row.disabled_reason,
     agentGapLines: row.agent_gap_lines,
     serverDroppedLines: row.server_dropped_lines,
   }));
@@ -1193,7 +1203,7 @@ async function readAgentJobLog({
 async function readAgentFleetLog({ db = pool, workspaceId, agentId, limit = 20 } = {}) {
   const pageLimit = Math.min(Math.max(Number(limit) || 20, 1), 20);
   const found = await db.query(
-    `SELECT s.job_id, s.claim_id, s.attempt_number, s.status, s.streaming_enabled,
+    `SELECT s.job_id, s.claim_id, s.attempt_number, s.status, s.streaming_enabled, s.disabled_reason,
             s.agent_gap_lines, s.server_dropped_lines, j.status AS job_status
        FROM certops_agent_log_stream s
        JOIN certificate_jobs j
@@ -1212,6 +1222,7 @@ async function readAgentFleetLog({ db = pool, workspaceId, agentId, limit = 20 }
         attempt: row.attempt_number,
         status: row.status,
         streamingEnabled: row.streaming_enabled,
+        disabledReason: row.disabled_reason,
         agentGapLines: row.agent_gap_lines,
         serverDroppedLines: row.server_dropped_lines,
       }),

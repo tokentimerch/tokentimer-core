@@ -346,7 +346,8 @@ function composeMigrations(migrations, recorded = []) {
         const laterRetirement = new Set(["certops_retirement_dossiers", "certops_material_reconciliation",
           "distribution_pagerduty_recovery", "certops_observed_revocation"]);
         const beforeRetirement = [...independent.filter((name) => !laterRetirement.has(name)), ...independent.filter((name) => laterRetirement.has(name))];
-        const deferredAtPreview = (name) => storeAndIisFeatures.has(name) || name === SSO;
+        const deferredAtPreview = (name) =>
+          storeAndIisFeatures.has(name) || name === SSO || name === "certops_agent_log_disabled_reason";
         const beforeStore = beforeRetirement.filter((name) => !deferredAtPreview(name));
         const afterStore = beforeRetirement.filter(deferredAtPreview);
         const historicalOrders = [independent, beforeRetirement].flatMap((ordered) =>

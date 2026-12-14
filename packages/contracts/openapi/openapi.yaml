@@ -20386,6 +20386,13 @@ components:
           type: array
           items:
             type: object
+            properties:
+              disabledReason:
+                type: string
+                enum: [capability_stale, capability_not_declared]
+                description: >-
+                  Why streaming was disabled when this attempt was claimed.
+                  Omitted for enabled streams and attempts without a recorded reason.
         storageEnabled:
           type: boolean
     CertOpsAgentIisAbsenceProofBody:

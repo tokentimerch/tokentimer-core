@@ -22,6 +22,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - SSO bootstrap preserves saved claim mapping and provider security settings when the manifest omits them. Explicit replacements and resets still apply.
 - Open certificate details refresh the last renewal status even after rotation. Follow **Open current certificate** to inspect the new fingerprint. The original import fingerprint is labeled as historical.
 - The Jobs list refreshes when the agent log finishes, even while the job dialog stays open.
+- Restarted CertOps agents refresh their capabilities before claiming work so the first job can stream logs. Job output explains when streaming was unavailable because the capability was missing or stale.
 
 ## [0.21.1] - 2026-12-11
 
