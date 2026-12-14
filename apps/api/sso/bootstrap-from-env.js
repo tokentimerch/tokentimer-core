@@ -151,11 +151,15 @@ async function upsertManifestProvider(pool, entry, meta = {}, txOpts = {}) {
     selectForSignIn: txOpts.selectForSignIn === true,
     sortOrder: entry.sort_order ?? 100,
     config,
-    claim_mapping: entry.claim_mapping || {},
-    security: entry.security || {},
     locked_fields,
     secrets,
   };
+  if (Object.hasOwn(entry, "claim_mapping")) {
+    payload.claim_mapping = entry.claim_mapping || {};
+  }
+  if (Object.hasOwn(entry, "security")) {
+    payload.security = entry.security || {};
+  }
   const registryOpts = {
     dbClient: txOpts.dbClient,
     skipVersionBump: txOpts.skipVersionBump,
