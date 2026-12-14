@@ -20,6 +20,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { spawnSync } = require("node:child_process");
 const PREFIX = "certops Windows-é-[literal]-";
 const SCOPE = "installed-system-agent-unicode-spaces-literal-brackets-root";
 const scenarioName = "windows-installed-unicode-spaces-literal-brackets";
@@ -98,6 +99,73 @@ function createProtectedOwnedRoot(powershell, installer, historicalSupportingOnl
   assert.ok(path.isAbsolute(root) && path.basename(root) === name && fs.lstatSync(root).isDirectory(),
     "Protected install fixture root must match the issued name");
   return { root, identity: identity(root), historicalSupportingOnly };
+}
+
+function stageQualificationNode(root, source = process.execPath) {
+  const sourceStat = fs.lstatSync(source);
+  assert.ok(sourceStat.isFile() && !sourceStat.isSymbolicLink(), "Expected the original workflow Node executable");
+  const executable = path.join(root, "node.exe");
+  const bytes = fs.readFileSync(source);
+  // Write a new file so it inherits the protected fixture ACL, rather than
+  // carrying ACLs from the workflow tool cache into the installation test.
+  fs.writeFileSync(executable, bytes, { flag: "wx" });
+  const stagedIdentity = identity(executable);
+  const expected = crypto.hash("sha256", bytes);
+  assert.equal(crypto.hash("sha256", fs.readFileSync(executable)), expected, "Qualification Node bytes changed while staging");
+  return { executable, identity: stagedIdentity };
+}
+
+function qualificationNodeEnvironment(root, original) {
+  const env = {};
+  let pathValue = "";
+  for (const [name, value] of Object.entries(original)) {
+    if (name.toLowerCase() === "path") pathValue = value;
+    else env[name] = value;
+  }
+  env.Path = pathValue ? root + path.win32.delimiter + pathValue : root;
+  return env;
+}
+
+function spawnProtectedTestNode(args, options) {
+  assert.equal(process.platform, "win32");
+  assert.equal(process.env.GITHUB_ACTIONS, "true");
+  assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+  assert.equal(process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST, "1");
+  const powershellPath = path.join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe");
+  const powershell = (script) => {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== "psmodulepath"));
+    const command = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); " + script;
+    const result = spawnSync(powershellPath, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64")],
+      { encoding: "utf8", timeout: 60000, windowsHide: true, env });
+    assert.equal(result.status, 0, "Protected qualification runtime check failed");
+    return result.stdout.trim();
+  };
+  assert.equal(powershell("[Security.Principal.WindowsIdentity]::GetCurrent().IsSystem"), "True", "Protected qualification runtime requires LocalSystem");
+  const repoInstaller = path.resolve(__dirname, "../../../packages/agent/scripts/install-agent.ps1");
+  const owned = createProtectedOwnedRoot(powershell, repoInstaller);
+  let staged;
+  try {
+    staged = stageQualificationNode(owned.root);
+    return spawnSync(staged.executable, args, {
+      ...options,
+      env: qualificationNodeEnvironment(owned.root, options.env),
+    });
+  } finally {
+    assertOwnedRoot(owned);
+    if (staged) {
+      const encoded = Buffer.from(staged.executable, "utf8").toString("base64");
+      const released = powershell([
+        "$node=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encoded + "'))",
+        "$services=@(Get-CimInstance Win32_Service | Where-Object { $_.PathName -and $_.PathName.IndexOf($node,[StringComparison]::OrdinalIgnoreCase) -ge 0 })",
+        "$children=@(Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.ExecutablePath -ieq $node })",
+        "$services.Count -eq 0 -and $children.Count -eq 0",
+      ].join("; "));
+      assert.equal(released, "True", "Preserve qualification Node while its service or process exists");
+      assert.equal(identity(staged.executable), staged.identity, "Preserve changed qualification Node executable");
+      fs.unlinkSync(staged.executable);
+    }
+    fs.rmdirSync(owned.root);
+  }
 }
 
 function assertOwnedRoot(receipt) {
@@ -306,6 +374,9 @@ module.exports = {
   REQUIRED_SOURCES,
   createOwnedRoot,
   createProtectedOwnedRoot,
+  stageQualificationNode,
+  qualificationNodeEnvironment,
+  spawnProtectedTestNode,
   assertOwnedRoot,
   runHistoricalThenCurrent,
   observationScript,

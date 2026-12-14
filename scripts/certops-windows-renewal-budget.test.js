@@ -35,9 +35,9 @@ test("normal Windows real-renewal budget nests every layer and leaves the stoppe
     require(name) {
       if (name === "node:assert/strict") return assert;
       if (name === "node:fs") return { mkdirSync() {} };
-      if (name === "node:child_process")
+      if (name === "../tests/e2e/helpers/certops-windows-installed-paths")
         return {
-          spawnSync(_exe, _args, value) {
+          spawnProtectedTestNode(_args, value) {
             options = value;
             throw sentinel;
           },

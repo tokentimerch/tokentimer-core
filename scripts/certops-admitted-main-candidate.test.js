@@ -32,6 +32,7 @@ const modules = [
   "store-noiis-controller-source.cjs", "store-native-proof-review.cjs", "store-collector-review.cjs",
   "store-collector-native-review.cjs", "store-calibration-admission.cjs", "store-noiis-qualification-inputs.cjs",
   "store-controller-source-review.cjs", "store-lease.cjs", "store-admitted-main-candidate.cjs",
+  "store-noiis-platforms.json",
 ];
 const scriptFiles = ["certops-artifact-zip.cjs", "certops-artifact-zip.py", "certops-adcs-store-media-preflight.js"];
 const recoveryStages = [
