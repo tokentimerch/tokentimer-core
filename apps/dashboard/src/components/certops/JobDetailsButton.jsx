@@ -384,12 +384,16 @@ function ApplianceExecutionEvidence({ job }) {
   const { text } = useDashboardTheme();
   if (job.operation !== 'execute-deployment-destination') return null;
 
-  if (job.status === 'orphaned_unknown_effect') {
+  if (
+    job.status === 'orphaned_unknown_effect' ||
+    job.needsOperatorReconciliation
+  ) {
     return (
       <SummaryCell label='Appliance distribution'>
         <Text fontSize='sm' color={text}>
-          The appliance may have changed. Review the destination and confirm
-          what it serves before attempting distribution again.
+          The appliance may have changed. Request a read-only observation of the
+          current binding and served certificate. Resolve ownership before
+          submitting another change.
         </Text>
       </SummaryCell>
     );
@@ -411,6 +415,7 @@ function ApplianceExecutionEvidence({ job }) {
     !Array.isArray(services) ||
     services.length < 1 ||
     services.length > 8 ||
+    new Set(services).size !== services.length ||
     !services.every(
       service =>
         typeof service === 'string' &&
@@ -420,16 +425,61 @@ function ApplianceExecutionEvidence({ job }) {
     return null;
   }
 
+  const scope = job.payload?.deploymentDestination;
+  const plan = job.payload?.deploymentDestinationExecution;
+  const affected = plan?.receipt?.validation?.affectedServiceRefs;
+  const hasPlan = scope !== undefined || plan !== undefined;
+  const sameFingerprint =
+    scope?.version === 1 &&
+    scope.fingerprintSha256 === outcome.verifiedFingerprintSha256;
+  const sameServices =
+    plan?.version === 1 &&
+    plan.receipt?.version === 1 &&
+    Array.isArray(affected) &&
+    affected.length === services.length &&
+    services.every(service => affected.includes(service));
+  if (hasPlan && (!sameFingerprint || !sameServices)) {
+    return (
+      <Box gridColumn={{ sm: '1 / -1' }}>
+        <SummaryCell label='Appliance distribution'>
+          <Text role='alert' fontSize='sm' color='dashboard.state.warning'>
+            {sameFingerprint
+              ? 'Verified services differ from the plan or the plan is incomplete.'
+              : 'The served SHA-256 fingerprint differs from the plan or the expected fingerprint is missing.'}
+          </Text>
+          <Text fontSize='sm'>
+            Review the validation job and check each listener before retrying.
+          </Text>
+        </SummaryCell>
+      </Box>
+    );
+  }
+
   return (
     <Box gridColumn={{ sm: '1 / -1' }}>
       <SummaryCell label='Appliance distribution'>
         <VStack align='stretch' spacing={1} color={text}>
           <Text fontSize='sm' fontWeight='medium'>
-            Served certificate verified
+            {hasPlan
+              ? 'Served certificate matches the plan'
+              : 'Served certificate verified'}
           </Text>
-          <Text fontSize='xs' overflowWrap='anywhere'>
-            Verified services {services.join(', ')}
-          </Text>
+          {hasPlan ? (
+            <Box as='ul' fontSize='sm' pl={4}>
+              {services.map(service => (
+                <Box as='li' key={service} overflowWrap='anywhere'>
+                  <Text as='span' color='dashboard.state.success' mr={2}>
+                    Verified
+                  </Text>
+                  <Text as='span'>{service}</Text>
+                </Box>
+              ))}
+            </Box>
+          ) : (
+            <Text fontSize='xs' overflowWrap='anywhere'>
+              Verified services {services.join(', ')}
+            </Text>
+          )}
           <Text fontSize='xs'>Certificate SHA-256 fingerprint</Text>
           <CopyableId id={outcome.verifiedFingerprintSha256} />
         </VStack>
