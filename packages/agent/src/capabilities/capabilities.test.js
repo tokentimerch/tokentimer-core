@@ -33,6 +33,7 @@ describe("qualified-capabilities manifest gate (ADR-0012 decision 14)", () => {
         "adcs-store-proof-only-v1",
         "material-store-vault-kv2-v1",
         "certificate-publication-v1",
+        "windows-openbao-publication-v1",
         "deploy-from-store-v1",
         "material-store-openbao-kv2-v1",
         "material-store-azure-key-vault-v1",
@@ -65,6 +66,7 @@ describe("qualified-capabilities manifest gate (ADR-0012 decision 14)", () => {
     const manifest = loadQualifiedCapabilitiesManifest();
     assert.deepEqual([...manifest.qualified].sort(), [...require("./qualified-capabilities.json").qualified].sort());
     assert.equal(manifest.qualified.includes("material-store-azure-key-vault-v1"),true);
+    assert.equal(manifest.qualified.includes("windows-openbao-publication-v1"), false);
     assert.equal(manifest.qualified.includes("windows-material-iis-v1"),false);
     assert.equal(manifest.qualified.includes("windows-store-only-adcs-v1"), true);
     assert.equal(manifest.qualified.includes("windows-store-only-acme-v1"), true);

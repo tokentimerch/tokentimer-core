@@ -16,10 +16,15 @@ Object.defineProperty(process, 'platform', { value: options.platform });
 const capabilities = require(options.capabilities);
 capabilities._setManifestModulePathForTests(options.manifest);
 const { executeJob, AGENT_DECLARED_CAPABILITIES } = require(options.entrypoint);
-if (!AGENT_DECLARED_CAPABILITIES.includes('deploy-from-store-v1')) throw Error('unqualified test fixture');
+for (const capability of options.expectedCapabilities || ['deploy-from-store-v1']) {
+  if (!AGENT_DECLARED_CAPABILITIES.includes(capability)) throw Error('missing capability ' + capability);
+}
+for (const capability of options.excludedCapabilities || []) {
+  if (AGENT_DECLARED_CAPABILITIES.includes(capability)) throw Error('unexpected capability ' + capability);
+}
 executeJob({ job: options.job, jobId: 'platform-policy', claimId: 'claim-platform',
   client: {}, policyEngine: { checkPath: () => ({ allowed: true }), checkTargetScope: () => ({ allowed: true }) },
-  executionContext: { execution: { dryRun: false }, stateDir: options.stateDir,
+  executionContext: { execution: { dryRun: false, keysDir: options.keysDir }, stateDir: options.stateDir,
     materialStores: options.stores, materialBindings: options.bindings }, log: () => {},
 }).then(result => process.stdout.write(JSON.stringify(result))).catch(error => { console.error(error); process.exitCode = 1; });
 `;
@@ -149,3 +154,56 @@ for (const platform of ["linux", "win32"]) {
     }
   }
 }
+
+test("Windows publication requires its own qualified OpenBao ACME domain lane", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tt-publication-platform-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const gated = require("../capabilities/gated-capabilities").GATED_CAPABILITIES;
+  const windowsPublication = "windows-openbao-publication-v1";
+  const basePublication = "certificate-publication-v1";
+  const openBao = "material-store-openbao-kv2-v1";
+  const manifest = path.join(directory, "manifest.cjs");
+  const workspaceId = crypto.randomUUID(), groupId = crypto.randomUUID();
+  const job = {
+    action: "renew", mode: "dry_run", workspaceId, agentId: "issuer",
+    certificateId: crypto.randomUUID(),
+    target: { type: "domain", reference: "review.invalid" },
+    keyMode: "vault-managed", acmeKind: "acme.sh",
+    publication: { type: "openbao-kv2", groupId, materialVersionId: crypto.randomUUID(), materialStoreRef: "customer" },
+  };
+  const stores = { customer: { provider: "openbao-kv2", address: "https://store.fixture.invalid",
+    mount: "secret", groups: { [groupId]: { workspaceId, prefix: `${workspaceId}/${groupId}`,
+      sans: ["review.invalid"], keyAlgorithm: "rsa" } } } };
+
+  function execute(qualified, overrides = {}, expectedCapabilities = [], excludedCapabilities = []) {
+    fs.writeFileSync(manifest, `module.exports = ${JSON.stringify({ qualified })};`);
+    const options = { platform: "win32", manifest, expectedCapabilities, excludedCapabilities,
+      entrypoint: path.resolve(__dirname, "../index.js"), capabilities: path.resolve(__dirname, "../capabilities"),
+      stateDir: path.join(directory, "state"), stores, job: { ...job, ...overrides } };
+    return JSON.parse(execFileSync(process.execPath, ["-e", child, JSON.stringify(options)], {
+      encoding: "utf8", windowsHide: true, timeout: 30000,
+    }));
+  }
+
+  const publicationOnly = [basePublication, openBao, windowsPublication];
+  assert.equal(execute(publicationOnly, {}, publicationOnly, ["deploy-from-store-v1", "windows-material-iis-v1"]).status, "dry_run_complete");
+  for (const capability of publicationOnly) {
+    const result = execute(publicationOnly.filter((candidate) => candidate !== capability), {}, [], [windowsPublication]);
+    assert.equal(result.status, "blocked");
+    assert.match(result.errorMessage, /has not qualified/);
+  }
+  for (const overrides of [
+    { publication: { ...job.publication, type: "vault-kv2" } },
+    { publication: { ...job.publication, type: "azure-key-vault" } },
+    { target: { type: "windows-iis", reference: "review.invalid" }, keyMode: "os-store-managed" },
+    { issuerKind: "adcs" },
+    { acmeKind: "certbot" },
+    { certificateId: "unsafe:alternate-data-stream" },
+    { action: "reload" },
+  ]) {
+    const result = execute(gated, overrides, publicationOnly);
+    assert.equal(result.status, "blocked");
+    assert.equal(result.errorMessage, "material_windows_policy_denied");
+  }
+  assert.deepEqual(fs.readdirSync(directory), ["manifest.cjs"]);
+});

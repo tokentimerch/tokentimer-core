@@ -331,14 +331,51 @@ function redactIdentityLocationsForViewers(req, items) {
  * reusable proof of lease ownership for as long as the lease is open, so a
  * manager who can create jobs still isn't the right audience for it.
  */
+function canViewClaimId(req) {
+  return req.isWorkerCall || hasAtLeastRole(req.authz?.workspaceRole, "admin");
+}
+
+function redactJobMetadataClaimIds(req, metadata) {
+  if (!metadata || canViewClaimId(req)) return metadata;
+  const { deploymentDestinationDispatch: dispatch, deploymentDestinationValidation: validation,
+    deploymentDestinationObservation: observation, deploymentDestinationExecution: execution } = metadata;
+  if (!metadata.claimId && !dispatch?.operation?.ownerClaimId && !validation?.claimId &&
+      !observation?.claimId && !execution?.claimId) {
+    return metadata;
+  }
+  const projected = { ...metadata };
+  if (projected.claimId) projected.claimId = undefined;
+  if (validation?.claimId) projected.deploymentDestinationValidation = { ...validation, claimId: undefined };
+  if (observation?.claimId) projected.deploymentDestinationObservation = { ...observation, claimId: undefined };
+  if (execution?.claimId) projected.deploymentDestinationExecution = { ...execution, claimId: undefined };
+  if (dispatch?.operation?.ownerClaimId) {
+    projected.deploymentDestinationDispatch = {
+      ...dispatch,
+      operation: { ...dispatch.operation, ownerClaimId: undefined },
+    };
+  }
+  return projected;
+}
+
 function redactClaimIdForNonAdmins(req, jobDetailProjection) {
-  if (!jobDetailProjection || !jobDetailProjection.claimId) {
-    return jobDetailProjection;
+  if (!jobDetailProjection || canViewClaimId(req)) return jobDetailProjection;
+  const { deploymentDestinationExecution: execution, deploymentDestinationObservation: observation } =
+    jobDetailProjection.payload ?? {};
+  const resultMetadata = redactJobMetadataClaimIds(req, jobDetailProjection.resultMetadata);
+  if (!jobDetailProjection.claimId && !execution?.validationClaimId && !observation?.ownerClaimId &&
+      resultMetadata === jobDetailProjection.resultMetadata) return jobDetailProjection;
+  const projected = { ...jobDetailProjection };
+  if (projected.claimId) projected.claimId = undefined;
+  if (resultMetadata !== projected.resultMetadata) projected.resultMetadata = resultMetadata;
+  if (execution?.validationClaimId) {
+    projected.payload = { ...projected.payload,
+      deploymentDestinationExecution: { ...execution, validationClaimId: undefined } };
   }
-  if (req.isWorkerCall || hasAtLeastRole(req.authz?.workspaceRole, "admin")) {
-    return jobDetailProjection;
+  if (observation?.ownerClaimId) {
+    projected.payload = { ...projected.payload,
+      deploymentDestinationObservation: { ...observation, ownerClaimId: undefined } };
   }
-  return { ...jobDetailProjection, claimId: undefined };
+  return projected;
 }
 
 function requireCertOpsTokenManager(req, res, next) {
@@ -718,6 +755,9 @@ function handleCertOpsError(res, err) {
     });
   }
 
+  if (err?.code === "CERTOPS_DESTINATION_VALIDATION_UNAVAILABLE") {
+    return res.status(409).json({ error: err.message, code: err.code });
+  }
   if (err?.code === CERTOPS_APPROVAL_STORE_ENROLLMENT_UNAVAILABLE) {
     return res.status(409).json({ error: err.message, code: err.code });
   }
@@ -1597,7 +1637,7 @@ function jobDetail(job, workspaceRole) {
   };
 }
 
-function jobLogEntry(entry) {
+function jobLogEntry(req, entry) {
   return {
     id: entry.id,
     workspaceId: entry.workspaceId,
@@ -1605,7 +1645,7 @@ function jobLogEntry(entry) {
     eventType: entry.eventType,
     status: entry.status,
     message: entry.message,
-    metadata: entry.metadata || {},
+    metadata: redactJobMetadataClaimIds(req, entry.metadata) || {},
     createdByUserId: entry.createdByUserId,
     createdByDisplayName: entry.createdByDisplayName ?? null,
     createdByApiTokenId: entry.createdByApiTokenId,
@@ -2975,7 +3015,7 @@ router.get(
         offset: req.query.offset,
       });
       return res.json({
-        items: result.items.map(jobLogEntry),
+        items: result.items.map((entry) => jobLogEntry(req, entry)),
         pagination: result.pagination,
       });
     } catch (err) {
@@ -4775,4 +4815,5 @@ module.exports._test = {
   jobSummary,
   jobDetail,
   redactClaimIdForNonAdmins,
+  jobLogEntry,
 };

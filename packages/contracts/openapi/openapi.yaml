@@ -10074,7 +10074,7 @@ paths:
           name: operation
           schema:
             type: string
-            enum: [issue, renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, noop, protocol_smoke, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof]
+            enum: [issue, renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, noop, protocol_smoke, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof, validate-deployment-destination, execute-deployment-destination, observe-deployment-destination]
         - in: query
           name: source
           schema:
@@ -12719,7 +12719,7 @@ paths:
               $ref: "#/components/schemas/CertOpsAgentResultRequest"
       responses:
         "200":
-          description: Result acknowledged (jobId/status/errorCode/completedAt), evidence appended (ok/evidenceCount), or IIS proofs processed (ok/proofCount/duplicateCount)
+          description: Result or prior delivery acknowledged, evidence appended, or IIS proofs processed.
           content:
             application/json:
               schema:
@@ -17320,7 +17320,7 @@ components:
           format: uuid
         operation:
           type: string
-          enum: [renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, noop, issue, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof]
+          enum: [renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, noop, issue, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof, validate-deployment-destination, execute-deployment-destination, observe-deployment-destination]
         status:
           type: string
           enum: [pending_approval, approved, rejected, pending, claimed, running, succeeded, failed, blocked, cancelled, dry_run_complete, orphaned_unknown_effect, awaiting_issuer]
@@ -20122,7 +20122,7 @@ components:
                   maxItems: 16
                   items:
                     type: string
-                    enum: [renew, deploy, reload, revoke, noop, continue-enrollment, adcs-installation-proof, protocol_smoke, distribute-trust, revoke-trust, adcs-preflight, deploy-from-store, cleanup-from-store, reconcile-from-store]
+                    enum: [renew, deploy, reload, revoke, noop, continue-enrollment, adcs-installation-proof, protocol_smoke, distribute-trust, revoke-trust, adcs-preflight, deploy-from-store, cleanup-from-store, reconcile-from-store, validate-deployment-destination, execute-deployment-destination, observe-deployment-destination]
     CertOpsAgentClaimResponse:
       type: object
       description: Signed claimed jobs. Each job is the signed dispatch payload the agent verifies before execution.
@@ -20482,6 +20482,77 @@ components:
                   type: object
                   nullable: true
                   description: Result messages for an adcs-preflight job. Shape defined by packages/contracts/certops/adcs-preflight-result-contract.schema.json.
+                deploymentDestinationObservationReceipt:
+                  type: object
+                  additionalProperties: false
+                  required: [version, observation, bindingSha256]
+                  description: Claim-bound, read-only historical observation. Bounded facts are defined by packages/contracts/certops/deployment-destination.schema.json.
+                  properties:
+                    version:
+                      type: integer
+                      enum: [1]
+                    observation:
+                      type: object
+                    bindingSha256:
+                      type: string
+                      pattern: '^[a-f0-9]{64}$'
+                deploymentDestinationExecutionReceipt:
+                  type: object
+                  additionalProperties: false
+                  required: [version, intendedEffectSha256, outcome, bindingSha256]
+                  description: Preview execution receipt. The stock controller rejects submission before nonce consumption. The canonical agent protocol pairs confirmed with succeeded and unknown with orphaned_unknown_effect.
+                  properties:
+                    version:
+                      type: integer
+                      enum: [1]
+                    intendedEffectSha256:
+                      type: string
+                      pattern: '^[a-f0-9]{64}$'
+                    outcome:
+                      oneOf:
+                        - type: object
+                          additionalProperties: false
+                          required: [state, verifiedFingerprintSha256, verifiedServiceRefs, verificationSha256]
+                          properties:
+                            state:
+                              enum: [confirmed]
+                            verifiedFingerprintSha256:
+                              type: string
+                              pattern: '^[a-f0-9]{64}$'
+                            verifiedServiceRefs:
+                              type: array
+                              minItems: 1
+                              maxItems: 8
+                              uniqueItems: true
+                              items:
+                                type: string
+                                pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$'
+                            verificationSha256:
+                              type: string
+                              pattern: '^[a-f0-9]{64}$'
+                        - type: object
+                          additionalProperties: false
+                          required: [state]
+                          properties:
+                            state:
+                              enum: [unknown]
+                    bindingSha256:
+                      type: string
+                      pattern: '^[a-f0-9]{64}$'
+                deploymentDestinationValidation:
+                  type: object
+                  additionalProperties: false
+                  required: [version, validation, bindingSha256]
+                  description: Claim-bound read-only destination validation receipt. Shape defined by packages/contracts/certops/deployment-destination.schema.json. Available only with deployment destination admission.
+                  properties:
+                    version:
+                      type: integer
+                      enum: [1]
+                    validation:
+                      type: object
+                    bindingSha256:
+                      type: string
+                      pattern: '^[a-f0-9]{64}$'
                 claimId:
                   type: string
                   maxLength: 128
@@ -20550,6 +20621,9 @@ components:
       properties:
         ok:
           type: boolean
+        duplicate:
+          type: boolean
+          description: An identical committed result was acknowledged. A historical destination observation retry returns only ok and duplicate.
         jobId:
           type: string
           description: Result messages only.

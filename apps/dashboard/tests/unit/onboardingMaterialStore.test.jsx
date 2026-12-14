@@ -59,6 +59,54 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 describe('Configure material store', () => {
+  it.each([false, true])(
+    'gates the Windows OpenBao issuer on its qualification (%s)',
+    async qualified => {
+      const ctx = materialContext('openbao-kv2');
+      const issuer = ctx.summary.certops.agents.items[0];
+      issuer.platform = 'win32';
+      issuer.commandProfiles = ['acme-windows'];
+      if (qualified)
+        issuer.declaredCapabilities.push('windows-openbao-publication-v1');
+      show(ctx);
+      const option = screen.getByRole('option', { name: 'Issuer (win32)' });
+      const publish = screen.getByRole('button', {
+        name: 'Request real publication',
+      });
+      if (!qualified) {
+        expect(option).toBeDisabled();
+        expect(publish).toBeDisabled();
+        expect(createJob).not.toHaveBeenCalled();
+        return;
+      }
+      expect(option).toBeEnabled();
+      await screen.findByText(/This agent has passed its signed check/);
+      fireEvent.click(
+        screen.getByLabelText(
+          'The issuing agent is stopped while I prepare its group-specific configuration'
+        )
+      );
+      createJob.mockResolvedValue({
+        job: { id: 'publish', payload: { publication: { groupId: GROUP } } },
+      });
+      fireEvent.click(publish);
+      await waitFor(() =>
+        expect(createJob).toHaveBeenCalledWith(
+          ctx.workspaceId,
+          expect.objectContaining({
+            assignedAgentId: ISSUER,
+            payload: expect.objectContaining({
+              commandRef: 'acme-windows',
+              acmeKind: 'acme.sh',
+            }),
+          })
+        )
+      );
+      expect(
+        ctx.session.progress.certops.materialPublicationRequest.issuerPlatform
+      ).toBe('win32');
+    }
+  );
   it('shows missing agent capabilities in a warning panel', () => {
     const ctx = materialContext('openbao-kv2');
     ctx.summary.certops.agents.items.find(

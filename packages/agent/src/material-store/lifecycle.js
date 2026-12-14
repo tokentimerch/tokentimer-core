@@ -5,6 +5,7 @@ const crypto = require("node:crypto");
 const tls = require("node:tls");
 const { createMaterialStore, readProtectedFile, writeProtectedFile, writeProtectedJson, protectDirectory, failure, UUID, sameSans, validateBundle, MAX_BINDING_JOURNAL_BYTES } = require("./index");
 const { applyRestrictivePermissions } = require("../platform");
+const { fsyncDirectorySync } = require("../platform/durability");
 const { deployCertificateAndKey } = require("../deploy");
 const { canonicalizeJobPayload } = require("../signing");
 const {validateActivationPolicy,activationDecision}=require("../../vendor/contracts/activation-calendar.cjs");
@@ -45,6 +46,14 @@ function deployWroteNothing(result) {
     (result?.stage === "write" && result.rolledBack === true);
 }
 
+function withPublicationSession(options, task) {
+  const { job, stateDir } = options;
+  const group = `issuer:${job.workspaceId}:${job.publication.groupId}`;
+  // A new owner must read the previous owner's final checkpoint under the lock.
+  return withMaterialLock(path.join(stateDir, "material-locks"), group,
+    () => task(publicationSession(options)));
+}
+
 function publicationSession({ job, stores, stateDir, keysDir, fixtureLoopbackHttp = false }) {
   // Both directories are authoritative customer-local execution configuration.
   // Never resolve custody paths from control-plane payload fields.
@@ -62,10 +71,22 @@ function publicationSession({ job, stores, stateDir, keysDir, fixtureLoopbackHtt
   protectDirectory(directory);
   let keyRotated = null;
   let writeAttempted = false;
+  let rotationFile = null;
+
+  function isRotationFile(name) {
+    if (typeof name !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(job.certificateId || "")) return false;
+    const prefix = `.${job.certificateId}.key.pem.staging-`;
+    return name.startsWith(prefix) && /^\d+-[0-9a-f]{12}$/.test(name.slice(prefix.length));
+  }
+
   if (fs.existsSync(checkpointFile)) {
     const saved = JSON.parse(readProtectedFile(checkpointFile, 16384));
     if (saved.jobId !== job.jobId || saved.materialVersionId !== intent.materialVersionId || saved.groupId !== intent.groupId) throw failure("material_staging_invalid");
     if (typeof saved.keyRotated === "boolean") keyRotated = saved.keyRotated;
+    if (saved.rotationFile != null) {
+      if (keyRotated !== true || !isRotationFile(saved.rotationFile)) throw failure("material_staging_invalid");
+      rotationFile = saved.rotationFile;
+    }
     // Older KV v2 stages did not record whether the request reached the provider.
     // A saved stage can only recover from an exact provider read in that case.
     const legacyKvStage = providerOf(intent) !== "azure-key-vault" &&
@@ -77,11 +98,27 @@ function publicationSession({ job, stores, stateDir, keysDir, fixtureLoopbackHtt
     // Metadata journal and key-bearing artifacts are deliberately separate.
     writeProtectedJson(checkpointFile, { schemaVersion: 1, jobId: job.jobId,
       groupId: intent.groupId, materialVersionId: intent.materialVersionId, phase, keyRotated,
-      writeAttempted, writeAttemptTracked: true });
+      writeAttempted, writeAttemptTracked: true, ...(rotationFile ? { rotationFile } : {}) });
   }
+
+  function removeBundledRotationCopy(bundle) {
+    if (!rotationFile) return;
+    const file = path.join(keysDir, rotationFile);
+    try {
+      if (readProtectedFile(file) !== bundle.privateKeyPem) throw failure("material_staging_invalid");
+      fs.unlinkSync(file);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw failure("material_staging_invalid");
+    }
+    fsyncDirectorySync(keysDir);
+    rotationFile = null;
+  }
+
   async function publish(bundle, checkLease) {
     validateBundle(bundle, intent, scope);
     writeProtectedJson(bundleFile, bundle);
+    // The durable bundle now owns the key even when the provider write fails.
+    removeBundledRotationCopy(bundle);
     checkpoint("validated_staging");
     await checkLease();
     const receipt = await store.publish(bundle, { writeAttempted, beforeWrite: () => {
@@ -98,11 +135,20 @@ function publicationSession({ job, stores, stateDir, keysDir, fixtureLoopbackHtt
     return { status: "succeeded", keyRotated, errorMessage: null,
       publicationReceipt: receipt, publicationCertificatePem: bundle.certificatePem };
   }
-  function stage(certificatePem, privateKeyPem, fingerprintSha256, rotated = null) {
+  function stage(certificatePem, privateKeyPem, fingerprintSha256, rotated = null, stagedRotationPath = null) {
     const bundle = { schemaVersion: 1, workspaceId: intent.workspaceId, groupId: intent.groupId,
       materialVersionId: intent.materialVersionId, certificatePem, privateKeyPem, fingerprintSha256, sans: scope.sans };
     validateBundle(bundle, intent, scope);
     keyRotated = typeof rotated === "boolean" ? rotated : null;
+    if (stagedRotationPath !== null) {
+      const basename = path.basename(stagedRotationPath);
+      if (keyRotated !== true || !isRotationFile(basename) || !path.isAbsolute(stagedRotationPath) ||
+          path.dirname(path.resolve(stagedRotationPath)) !== path.resolve(keysDir)) throw failure("material_staging_invalid");
+      rotationFile = basename;
+      // Store the cleanup reference before writing the bundle so a crash in
+      // between can recover when, and only when, a matching bundle exists.
+      checkpoint("issuance_started");
+    }
     writeProtectedJson(bundleFile, bundle);
     checkpoint("validated_staging");
   }
@@ -579,4 +625,4 @@ async function preflightPinnedDeployment({job,stores,bindings,stateDir,policyEng
     ready:diagnostics.every(item=>item.status==="passed"),diagnostics};
 }
 
-module.exports = { withMaterialLock, publicationSession, resolveBindingPolicy, executePinnedDeployment, reconcilePinnedDeployment, preflightPinnedDeployment, probeListener, deployWroteNothing };
+module.exports = { withMaterialLock, withPublicationSession, publicationSession, resolveBindingPolicy, executePinnedDeployment, reconcilePinnedDeployment, preflightPinnedDeployment, probeListener, deployWroteNothing };

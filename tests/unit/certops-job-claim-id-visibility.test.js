@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 
 const {
-  _test: { jobSummary, jobDetail, redactClaimIdForNonAdmins },
+  _test: { jobSummary, jobDetail, jobLogEntry, redactClaimIdForNonAdmins },
 } = require(path.resolve(__dirname, "../../apps/api/routes/certops.js"));
 
 const CLAIM_ID = "22222222-2222-4222-8222-222222222222";
@@ -85,6 +85,22 @@ describe("CertOps job-detail claimId visibility", () => {
       if (key === "claimId") continue;
       assert.equal(projection[key], value, `${key} must be unchanged`);
     }
+  });
+
+  it("applies the same claim visibility to agent result metadata in the timeline", () => {
+    const entry = { metadata: {
+      claimId: CLAIM_ID,
+      deploymentDestinationValidation: { claimId: CLAIM_ID, version: 1 },
+      deploymentDestinationDispatch: { operation: { ownerClaimId: CLAIM_ID, operationId: "operation-1" } },
+      deploymentDestinationObservation: { claimId: CLAIM_ID, receipt: { version: 1 } },
+    } };
+    const viewer = jobLogEntry({ authz: { workspaceRole: "viewer" } }, entry);
+    const admin = jobLogEntry({ authz: { workspaceRole: "admin" } }, entry);
+    assert.ok(!JSON.stringify(viewer.metadata).includes(CLAIM_ID));
+    assert.equal(viewer.metadata.deploymentDestinationDispatch.operation.operationId, "operation-1");
+    assert.deepEqual(viewer.metadata.deploymentDestinationObservation.receipt, { version: 1 });
+    assert.equal(admin.metadata, entry.metadata);
+    assert.equal(entry.metadata.deploymentDestinationObservation.claimId, CLAIM_ID);
   });
 });
 
@@ -180,4 +196,77 @@ describe("CertOps job projection approval attribution", () => {
     assert.equal(detail.approvedByDisplayName, null);
     assert.equal(detail.approvedAt, null);
   });
+});
+
+it("redacts nested destination claim identity on unclaimed job views", () => {
+  const detail = {
+    claimId: null,
+    payload: { deploymentDestinationExecution: { validationClaimId: "source-claim", validationJobId: "source-job" } },
+    resultMetadata: { deploymentDestinationValidation: { claimId: "result-claim", receipt: { version: 1 } } },
+  };
+  const view = redactClaimIdForNonAdmins({ authz: { workspaceRole: "viewer" } }, detail);
+  assert.equal(view.payload.deploymentDestinationExecution.validationClaimId, undefined);
+  assert.equal(view.resultMetadata.deploymentDestinationValidation.claimId, undefined);
+  assert.equal(view.payload.deploymentDestinationExecution.validationJobId, "source-job");
+  assert.equal(detail.payload.deploymentDestinationExecution.validationClaimId, "source-claim");
+  assert.equal(detail.resultMetadata.deploymentDestinationValidation.claimId, "result-claim");
+});
+
+it("hides the destination owner claim on live and terminal job views below admin", () => {
+  const operation = {
+    version: 1,
+    operationId: "a".repeat(64),
+    mutationDomainSha256: "b".repeat(64),
+    ownerClaimId: CLAIM_ID,
+  };
+  const dispatch = { bindingSha256: "c".repeat(64), operation };
+  for (const [status, claimId] of [["running", CLAIM_ID], ["blocked", null]]) {
+    const detail = jobDetail(claimedJob({
+      status, claimId, operation: "execute-deployment-destination",
+      resultMetadata: { deploymentDestinationDispatch: dispatch, otherEvidence: { version: 1 } },
+    }));
+    for (const workspaceRole of ["viewer", "workspace_manager"]) {
+      const view = redactClaimIdForNonAdmins({ authz: { workspaceRole } }, detail);
+      assert.equal(view.claimId, status === "running" ? undefined : null);
+      assert.deepEqual(JSON.parse(JSON.stringify(view.resultMetadata)), {
+        deploymentDestinationDispatch: {
+          bindingSha256: dispatch.bindingSha256,
+          operation: {
+            version: operation.version,
+            operationId: operation.operationId,
+            mutationDomainSha256: operation.mutationDomainSha256,
+          },
+        },
+        otherEvidence: { version: 1 },
+      });
+      assert.equal(detail.resultMetadata.deploymentDestinationDispatch.operation.ownerClaimId, CLAIM_ID);
+    }
+    const admin = redactClaimIdForNonAdmins({ authz: { workspaceRole: "admin" } }, detail);
+    assert.equal(admin.resultMetadata.deploymentDestinationDispatch.operation.ownerClaimId, CLAIM_ID);
+    assert.equal(admin, detail);
+  }
+});
+
+it("keeps served execution evidence visible without exposing its claim identity", () => {
+  const receipt = { version: 1, outcome: { state: "confirmed", verifiedFingerprintSha256: "a".repeat(64) } };
+  const execution = { version: 1, agentId: "agent-id", claimId: CLAIM_ID, receipt };
+  const detail = { resultMetadata: { deploymentDestinationExecution: execution } };
+  const view = redactClaimIdForNonAdmins({ authz: { workspaceRole: "viewer" } }, detail);
+  assert.deepEqual(JSON.parse(JSON.stringify(view.resultMetadata.deploymentDestinationExecution)), {
+    version: 1, agentId: "agent-id", receipt,
+  });
+  assert.equal(detail.resultMetadata.deploymentDestinationExecution.claimId, CLAIM_ID);
+});
+
+it("conceals historical observation claim IDs on viewer job details", () => {
+  const detail = {
+    payload: { deploymentDestinationObservation: { ownerClaimId: "source-claim", operationId: "source-operation" } },
+    resultMetadata: { deploymentDestinationObservation: { claimId: "fresh-claim", receipt: { version: 1 } } },
+  };
+  const view = redactClaimIdForNonAdmins({ authz: { workspaceRole: "viewer" } }, detail);
+  assert.equal(view.payload.deploymentDestinationObservation.ownerClaimId, undefined);
+  assert.equal(view.resultMetadata.deploymentDestinationObservation.claimId, undefined);
+  assert.equal(view.payload.deploymentDestinationObservation.operationId, "source-operation");
+  assert.equal(detail.payload.deploymentDestinationObservation.ownerClaimId, "source-claim");
+  assert.equal(redactClaimIdForNonAdmins({ authz: { workspaceRole: "admin" } }, detail), detail);
 });

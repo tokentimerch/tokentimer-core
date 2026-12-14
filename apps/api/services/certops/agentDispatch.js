@@ -13,6 +13,19 @@
 
 const { pool } = require("../../db/database");
 const { assertCurrentAgentCredential } = require("./agentCredentialFence");
+const {
+  EXECUTE: EXECUTE_DESTINATION,
+  OBSERVE: OBSERVE_DESTINATION,
+  assertDestinationObservationSource,
+  UNAVAILABLE: DESTINATION_UNAVAILABLE,
+  isDestinationOperation,
+  requireDestinationPolicy,
+  assertDestinationExecutionSource,
+  assertSignedDestinationAuthority,
+  reserveDestinationOperation,
+  assertDestinationOperationLease,
+  checkDestinationResult,
+} = require("./deploymentDestinations");
 const { getAdcsStoreOutboxEvidenceStep, isAdcsStoreOutboxJob, recordStoreOutboxReceipt, resultPayload } = require("./storeOutboxReceipts");
 const crypto = require("node:crypto");
 const {
@@ -126,6 +139,16 @@ const CERTOPS_AGENT_LEASE_INVALID = "CERTOPS_AGENT_LEASE_INVALID";
 const CERTOPS_AGENT_CERTIFICATE_REVOKED = "CERTOPS_AGENT_CERTIFICATE_REVOKED";
 const CERTOPS_AGENT_DEPLOY_CERT_UNAVAILABLE =
   "CERTOPS_AGENT_DEPLOY_CERT_UNAVAILABLE";
+const DESTINATION_OBSERVATION_ERROR_MESSAGES = new Set([
+  "destination_observation_scope_invalid",
+  "destination_observation_adapter_unavailable",
+  "destination_observation_expired",
+  "destination_observation_ownership_unavailable",
+  "destination_observation_local_authorization_required",
+  "destination_observation_evidence_invalid",
+  "destination_observation_aborted",
+  "destination_observation_failed",
+]);
 
 // RegistrationId → credential replay window (H1). Short crash-retry window;
 // override via CERTOPS_REGISTRATION_REPLAY_TTL_MS (milliseconds).
@@ -1011,8 +1034,11 @@ async function claimJobs({
     Number.isInteger(body.maxJobs) && body.maxJobs >= 1 && body.maxJobs <= 16
       ? body.maxJobs
       : 1;
+  const destinationPolicy = deps.deploymentDestinationPolicy;
   const supportedActions = Array.isArray(body.supportedActions)
-    ? body.supportedActions.filter((action) => typeof action === "string")
+    ? body.supportedActions.filter((action) => typeof action === "string" &&
+      (!isDestinationOperation(action) || typeof destinationPolicy?.authorize === "function") &&
+      (action !== EXECUTE_DESTINATION || typeof destinationPolicy?.verifyExecutionReceipt === "function"))
     : [];
   const supportedDnsProviders = normalizeStringList(
     body.supportedDnsProviders,
@@ -1190,7 +1216,7 @@ async function claimJobs({
               created_at::text AS dispatch_cursor_created_at,
               management_period_id, certificate_identity_id, requested_by_connection_id, requested_by_user_id, payload,
               source, attempt_count,
-              approved_at, approved_payload_hash, approved_canonical_intent_hash,
+              approved_at, approved_by_user_id, approved_payload_hash, approved_canonical_intent_hash,
               mode, executor_kind,
               assigned_agent_id, required_target_selector,
               required_dns_provider, required_command_profile, enrollment_id,
@@ -1405,6 +1431,16 @@ async function claimJobs({
       agentKind,
     };
     for (const row of selected.rows) {
+      if (isDestinationOperation(row.operation)) {
+        try {
+          if (row.operation === EXECUTE_DESTINATION &&
+              (row.status !== "pending" || Number(row.attempt_count) !== 0)) continue;
+          await assertDestinationDispatchAllowed(client, agent, row, deps.deploymentDestinationPolicy, "claim");
+        } catch (error) {
+          if (error.code !== DESTINATION_UNAVAILABLE) throw error;
+          continue;
+        }
+      }
       // Reclaims are already authorized work. Only a fresh dispatch must
       // revalidate the originating connection and requester membership.
       if (row.status === "pending" && !await require("../operator/jobAuthority").lockOperatorJobAuthority({
@@ -1684,11 +1720,19 @@ async function claimJobs({
         }
       }
 
+      const destinationOperation = row.operation === EXECUTE_DESTINATION
+        ? await reserveDestinationOperation({
+          client, agent, job: row, policy: deps.deploymentDestinationPolicy, claimId: crypto.randomUUID(),
+        })
+        : null;
+      if (row.operation === EXECUTE_DESTINATION && !destinationOperation) continue;
+
+      const claimIdExpression = destinationOperation ? "$4::uuid" : "gen_random_uuid()";
       const claimed = await client.query(
         `UPDATE certificate_jobs
             SET status = 'claimed',
                 claimed_by_agent_id = $2,
-                claim_id = gen_random_uuid(),
+                claim_id = ${claimIdExpression},
                 lease_expires_at = NOW() + make_interval(secs => $3),
                 lease_renewed_at = NULL,
                 attempt_count = attempt_count + 1,
@@ -1698,10 +1742,15 @@ async function claimJobs({
           RETURNING id, claim_id, lease_expires_at, attempt_count, operation,
                     subject_type, subject_id, payload, mode, created_at, status,
                     enrollment_id`,
-        [row.id, agent.id, leaseSeconds],
+        destinationOperation
+          ? [row.id, agent.id, leaseSeconds, destinationOperation.ownerClaimId]
+          : [row.id, agent.id, leaseSeconds],
       );
       const job = claimed.rows[0];
-      if (!job || (job.status && job.status !== "claimed")) continue;
+      if (!job || (job.status && job.status !== "claimed")) {
+        if (destinationOperation) throw serviceError("Reserved destination claim could not be committed", DESTINATION_UNAVAILABLE);
+        continue;
+      }
 
       const payload =
         job.payload && typeof job.payload === "object"
@@ -1891,6 +1940,13 @@ async function claimJobs({
         }
       }
 
+      if (job.operation === EXECUTE_DESTINATION) {
+        basePayload.deploymentDestinationApproval = {
+          payloadSha256: row.approved_payload_hash,
+          intentSha256: row.approved_canonical_intent_hash,
+        };
+        basePayload.deploymentDestinationOperation = destinationOperation;
+      }
       const signedJob = await signJob({
         client,
         job: basePayload,
@@ -1978,6 +2034,46 @@ function safeParseJson(value) {
  * extends the still-open dispatch nonce so late results remain reportable
  * for the full renewable lease + hard-grace window.
  */
+async function assertDestinationDispatchAllowed(client, agent, job, policy, phase) {
+  await requireDestinationPolicy({ client, policy, phase, workspaceId: agent.workspaceId, agent, job });
+  if (job.operation === OBSERVE_DESTINATION) {
+    await assertDestinationObservationSource({ client, agent, job, policy });
+    return;
+  }
+  if (job.operation !== EXECUTE_DESTINATION) return;
+  if (typeof policy?.verifyExecutionReceipt !== "function") {
+    throw Object.assign(new Error("Destination execution receipt verification is unavailable"), {
+      code: DESTINATION_UNAVAILABLE,
+    });
+  }
+
+  const approval = {
+    operation: job.operation,
+    subjectType: job.subject_type,
+    subjectId: job.subject_id,
+    assignedAgentId: job.assigned_agent_id,
+    requestedByConnectionId: job.requested_by_connection_id,
+    requiredTargetSelector: job.required_target_selector,
+    requiredDnsProvider: job.required_dns_provider,
+    requiredCommandProfile: job.required_command_profile,
+    payload: job.payload,
+  };
+  if (!job.approved_at || !job.approved_by_user_id || !job.requested_by_user_id ||
+      String(job.approved_by_user_id) === String(job.requested_by_user_id) ||
+      job.approved_payload_hash !== computeJobPayloadApprovalHash(job.payload) ||
+      job.approved_canonical_intent_hash !== computeCanonicalIntentHash(approval)) {
+    throw Object.assign(new Error("Destination execution requires current independent approval"), { code: DESTINATION_UNAVAILABLE });
+  }
+  await assertDestinationExecutionSource({
+    client, workspaceId: agent.workspaceId, jobId: job.id, assignedAgentId: job.assigned_agent_id,
+    agentId: agent.agentId, payload: job.payload,
+  });
+  if (phase === "lease") {
+    assertSignedDestinationAuthority(job);
+    await assertDestinationOperationLease({ client, agent, job, policy });
+  }
+}
+
 async function renewJobLease({
   dbPool = pool,
   agent,
@@ -2004,7 +2100,12 @@ async function renewJobLease({
     await enforceSequence({ client, agentRowId: agent.id, envelope });
 
     const locked = await client.query(
-      `SELECT id, workspace_id, operation, subject_id, payload, assigned_agent_id, status, claimed_by_agent_id, claim_id, lease_expires_at
+      `SELECT id, workspace_id, operation, subject_id, payload, assigned_agent_id, status, claimed_by_agent_id,
+              claim_id, lease_expires_at, subject_type, mode, approved_at,
+              approved_by_user_id, approved_payload_hash, approved_canonical_intent_hash,
+              requested_by_user_id, requested_by_connection_id, required_target_selector,
+              required_dns_provider, required_command_profile, result_metadata,
+              (lease_expires_at > clock_timestamp()) AS lease_live
          FROM certificate_jobs
         WHERE id = $1
           AND workspace_id = $2
@@ -2039,6 +2140,12 @@ async function renewJobLease({
       );
     }
 
+    const destinationLease = isDestinationOperation(job.operation);
+    if (destinationLease) {
+      if (job.lease_live !== true) throw serviceError("Destination claim expired", CERTOPS_AGENT_LEASE_INVALID);
+      await assertDestinationDispatchAllowed(client, agent, job, deps.deploymentDestinationPolicy, "lease");
+    }
+
     if (job.operation === "distribute-trust" && typeof job.payload?.fingerprintSha256 === "string" &&
         await require("./certificateSecurity").isObservedCertificateCompromised(client, agent.workspaceId, job.payload.fingerprintSha256)) {
       throw serviceError("The CA certificate is observed as revoked", CERTOPS_AGENT_CERTIFICATE_REVOKED);
@@ -2063,14 +2170,15 @@ async function renewJobLease({
       `UPDATE certificate_jobs
           SET status = 'running',
               started_at = COALESCE(started_at, NOW()),
-              lease_expires_at = NOW() + make_interval(secs => $2),
+              lease_expires_at = ${destinationLease ? "clock_timestamp()" : "NOW()"} + make_interval(secs => $2),
               lease_renewed_at = NOW(),
               updated_at = NOW()
-        WHERE id = $1
+        WHERE id = $1${destinationLease ? " AND lease_expires_at > clock_timestamp()" : ""}
         RETURNING id, status, claim_id, lease_expires_at, lease_renewed_at`,
       [job.id, leaseSeconds],
     );
     const row = updated.rows[0];
+    if (destinationLease && !row) throw serviceError("Destination claim expired", CERTOPS_AGENT_LEASE_INVALID);
 
     const nonceOutcome = await extendNonce({
       client,
@@ -2860,7 +2968,8 @@ async function ingestResult({
       `SELECT id, status, claimed_by_agent_id, claim_id, operation,
               subject_type, subject_id, error_code, completed_at, mode, result_metadata,
               source, payload, assigned_agent_id, management_period_id, certificate_identity_id,
-              enrollment_id, attempt_count,
+              required_target_selector, requested_by_user_id, approved_by_user_id, enrollment_id, attempt_count,
+              approved_payload_hash, approved_canonical_intent_hash,
               (lease_expires_at > clock_timestamp()) AS lease_live
          FROM certificate_jobs
         WHERE id = $1
@@ -2891,6 +3000,11 @@ async function ingestResult({
         CERTOPS_AGENT_CLAIM_OWNERSHIP_MISMATCH,
       );
     }
+
+    const destinationResult = await checkDestinationResult({
+      client, policy: deps.deploymentDestinationPolicy, agent, job, body, jobStatus,
+    });
+    const destinationObservation = job.operation === OBSERVE_DESTINATION;
 
     // A store installation is reconciled only from a live claim. Once the
     // lease expires, recovery must obtain its own claim and re-prove the same
@@ -2962,6 +3076,9 @@ async function ingestResult({
         job.status === jobStatus &&
         job.completed_at
       ) {
+        // The exact committed observation receipt was verified above. An
+        // outbox retry acknowledges delivery without returning job history.
+        if (destinationObservation) return { ok: true, duplicate: true };
         if(job.payload?.materialCleanup && jobStatus==="succeeded"){
           await require("./materialCleanup").assertCommittedCleanupReceipt({client,workspaceId:agent.workspaceId,job,receipt:body.cleanupReceipt});
         }
@@ -3060,20 +3177,22 @@ async function ingestResult({
       jobStatus !== "dry_run_complete" &&
       jobStatus !== "awaiting_issuer";
     // Terminal renew failures must persist error_code for the alerts stage.
+    const rejectionReason = destinationObservation ? null : body.rejectionReason;
     const errorCode = isFailure
-      ? body.rejectionReason ||
+      ? rejectionReason ||
         (job.payload?.materialDeployment && body.errorMessage === "material_drift_detected"
           ? "CERTOPS_MATERIAL_DRIFT_DETECTED"
           : `AGENT_RESULT_${jobStatus.toUpperCase()}`)
       : null;
     // Agent-provided error text is untrusted: scrub private-key material
     // and generic secrets before it is stored, logged, audited or alerted.
-    const errorMessage =
-      isFailure && typeof body.errorMessage === "string"
-        ? redactGenericSecrets(
-            redactPrivateKeyMaterial(body.errorMessage),
-          ).slice(0, 1024)
-        : null;
+    let errorMessage = null;
+    if (isFailure && destinationObservation) {
+      errorMessage = DESTINATION_OBSERVATION_ERROR_MESSAGES.has(body.errorMessage)
+        ? body.errorMessage : "destination_observation_failed";
+    } else if (isFailure && typeof body.errorMessage === "string") {
+      errorMessage = redactGenericSecrets(redactPrivateKeyMaterial(body.errorMessage)).slice(0, 1024);
+    }
 
     // A material retry is an explicit operator action. A validated publication
     // or current deployment receipt resolves that job's earlier uncertain
@@ -3104,14 +3223,15 @@ async function ingestResult({
     const trustResult = body?.trustResult || null;
     const enrollmentResult = body?.enrollmentResult || null;
     const resultMetadata = {
+      ...destinationResult,
       // Server-owned dispatch context cannot be supplied or replaced by an
       // agent report. Retain it so an old-version result never qualifies a
       // newly confirmed issuer, even if transaction timestamps overlap.
       ...(job.operation === "adcs-preflight" && job.result_metadata?.preflightContext
         ? { preflightContext: job.result_metadata.preflightContext } : {}),
       ...(body.reconciliationReceipt ? {reconciliationReceiptHash:require("./materialDistribution").hashIntent(body.reconciliationReceipt)} : {}),
-      ...(body.rejectionReason != null
-        ? { rejectionReason: body.rejectionReason }
+      ...(rejectionReason != null
+        ? { rejectionReason }
         : {}),
       ...(body.keyRotated != null ? { keyRotated: body.keyRotated } : {}),
       ...(enrollmentResult ? { enrollmentResult } : {}),
@@ -3165,7 +3285,7 @@ async function ingestResult({
                 ELSE reconciliation_reason
               END,
               updated_at = NOW()
-        WHERE id = $1
+        WHERE id = $1${destinationResult ? " AND lease_expires_at > clock_timestamp()" : ""}
         RETURNING id, status, error_code, completed_at,
                   needs_operator_reconciliation, reconciliation_reason`,
       [
@@ -3181,6 +3301,7 @@ async function ingestResult({
     );
 
     const row = updated.rows[0];
+    if (destinationResult && !row) throw serviceError("Destination claim expired", CERTOPS_AGENT_LEASE_INVALID);
     if (row && job.claim_id) {
       await closeClaimStreamSafely(client, {
         workspaceId: agent.workspaceId,
