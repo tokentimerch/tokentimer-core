@@ -14,6 +14,38 @@ import apiClient from '../../utils/apiClient';
  * safe.
  */
 
+// Only offer the shortcut for a single unambiguous IIS destination. Use the
+// stored issuance profile, never a site discovered by fingerprint alone.
+export function iisRenewalDestination(profile) {
+  const plan = profile?.renewalProfile;
+  if (profile?.issuerId || !plan || plan.publicationDestination) return null;
+  const destinations = plan.deploymentTargets;
+  if (!Array.isArray(destinations) || destinations.length !== 1) return null;
+  const target = destinations[0];
+  const binding = target?.binding;
+  if (
+    target?.type !== 'windows-iis' ||
+    !binding?.site ||
+    !Number.isInteger(binding.port) ||
+    binding.port < 1 ||
+    binding.port > 65535
+  )
+    return null;
+  const identity = t =>
+    JSON.stringify([
+      t.type,
+      t.store,
+      t.reference,
+      t.binding?.site,
+      t.binding?.port,
+      t.binding?.address,
+      t.binding?.sniHost,
+    ]);
+  const key = identity(target);
+  if (plan.target && identity(plan.target) !== key) return null;
+  return { binding, key };
+}
+
 function workspaceBase(workspaceId) {
   return `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/certops`;
 }

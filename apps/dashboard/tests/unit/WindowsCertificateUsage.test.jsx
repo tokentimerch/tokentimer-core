@@ -149,3 +149,12 @@ it('shows the observed listener address so same-site bindings stay distinct', ()
     true
   );
 });
+
+it('scopes the unconfigured status to the Windows Store profile', () => {
+  show({});
+  expect(screen.getByText('No Store profile assigned')).toBeInTheDocument();
+  expect(
+    screen.getByText(/agent issuance profile can update IIS independently/)
+  ).toBeInTheDocument();
+  expect(screen.queryByText('Not configured')).toBeNull();
+});
