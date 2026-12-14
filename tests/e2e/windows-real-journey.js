@@ -61,6 +61,20 @@ function writeOwnedInstallerAdapter(packageRoot, ownedRoot, { historical = false
   return staged;
 }
 
+function installerFailureCode(stderr) {
+  if (typeof stderr !== "string") return "ERR_WINDOWS_INSTALL_FAILED";
+  const prefixes = [
+    ["use a verified package extracted into a protected directory", "ERR_WINDOWS_INSTALL_SOURCE_PREFLIGHT"],
+    ["packaged Node runtime validation failed", "ERR_WINDOWS_INSTALL_RUNTIME_PREFLIGHT"],
+    ["installation preflight refused", "ERR_WINDOWS_INSTALL_ROOT_PREFLIGHT"],
+  ];
+  const match = prefixes.find(([prefix]) => stderr.split(/\r?\n/).some(
+    (line) => line.startsWith("install-agent: ERROR: " + prefix + " (") ||
+      line.startsWith("install-agent: ERROR: " + prefix + ";"),
+  ));
+  return match ? match[1] : "ERR_WINDOWS_INSTALL_FAILED";
+}
+
 function nativeCommandEnvironment(file, additions = {}) {
   const env = { ...process.env, ...additions };
   if (path.basename(file).toLowerCase() === "powershell.exe") for (const name of Object.keys(env)) if (name.toLowerCase() === "psmodulepath") delete env[name];
@@ -125,7 +139,9 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
   assert.equal(caEndpoint.protocol, "https:"); assert.equal(dnsEndpoint.protocol, "http:");
   for (const endpoint of [caEndpoint, dnsEndpoint]) assert.ok(["localhost", "127.0.0.1"].includes(endpoint.hostname));
   const installedPaths = require("./helpers/certops-windows-installed-paths");
-  const installedPathReceipt = installedPaths.createOwnedRoot(process.env.RUNNER_TEMP, historicalSupportingOnly);
+  const installedPathReceipt = installedPaths.createProtectedOwnedRoot(
+    ps, path.join(repoRoot, "packages/agent/scripts/install-agent.ps1"), historicalSupportingOnly,
+  );
   const workDir = installedPathReceipt.root;
   const removeOwnedRootAfterNativeCleanup = registerOwnedCleanupRoot(workDir);
   const stoppedOffline=stoppedOfflineOnly?require("./helpers/certops-windows-stop-offline"):null;
@@ -328,7 +344,11 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     const installed = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", initialInstaller,
       "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
     { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: plaintextToken }) });
-    assert.equal(installed.status, 0, "checked candidate product installer failed on owned root");
+    if (installed.status !== 0) {
+      const error = new Error("Checked product installer failed on the owned root");
+      error.code = installerFailureCode(installed.stderr);
+      throw error;
+    }
     checkpoint?.advance("scm-activation");
     if (!werTouched) assert.deepEqual(readWerPolicy(), werSnapshot, "Candidate installer must preserve existing WER policy");
     if (process.env.CERTOPS_WER_EXPERIMENTAL_PROBE === "1") {
@@ -975,3 +995,4 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
 module.exports.assertAllCleanupSafe = assertAllCleanupSafe;
 module.exports.registerOwnedCleanupRoot = registerOwnedCleanupRoot;
 module.exports.writeOwnedInstallerAdapter = writeOwnedInstallerAdapter;
+module.exports.installerFailureCode = installerFailureCode;
