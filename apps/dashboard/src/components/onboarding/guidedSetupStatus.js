@@ -61,29 +61,23 @@ export const WINDOWS_STORE_EVIDENCE = Object.freeze({
   // 1. The IIS-oriented guided path was run end to end in earlier releases.
   guidedPath:
     'The IIS-oriented Windows guides were run end to end before 0.21.0.',
+  guidedStore:
+    'The ACME and AD CS Windows Store guides were run end to end in a private Windows Server 2022 AMD64 lab with the generic signed agent package.',
   // 2. Native product qualification of the four Windows Store capabilities.
   native: Object.freeze([
     'Passed on Windows Server 2022 AMD64 on 2026-12-09 for AD CS Store issuance and recovery, proof-only verification, ACME Store installation and IIS consumer renewal.',
-    'ACME Store installation was executed on the qualification-profile package and is advertised on the generic signed package without a re-run there.',
+    'ACME Store installation was executed on the qualification-profile package; the guided private lab also used the generic signed package.',
     'Windows Server 2019, Windows Server 2025, ARM64 and Linux Store runs are unexecuted.',
   ]),
 });
 
-// 3. New journey variants: unit and component tests only, not run end to end.
-const WINDOWS_STORE_PATH_UNTESTED = [
-  'The guided Store-only path was not run end to end on a host',
-  'Windows Server 2019 and 2025 Store runs are unexecuted',
+const WINDOWS_STORE_REMAINING = [
+  'Windows Server 2019 and 2025, ARM64 and Linux Store runs are unexecuted',
 ];
 
-const WINDOWS_STORE_JOURNEY_UNTESTED = [
-  'Windows Certificate Store only for AD CS: unit and component tests only, not run through the guide on a host',
-  'Windows Certificate Store only for ACME: unit and component tests only, not run through the guide on a host',
-  'ACME Store completion only after the installed enrollment is read: unit and component tests only',
+const WINDOWS_IIS_JOURNEY_UNTESTED = [
   'The IIS listener address in consent: unit and wizard tests only, not run end to end',
 ];
-
-const WINDOWS_STORE_HINT =
-  'The Windows Certificate Store only path is new in 0.21.0. Its guided run was not executed end to end, and the Store capabilities are natively qualified on Windows Server 2022 AMD64 only. The IIS-oriented guide keeps its earlier evidence.';
 
 const VAULT_UNTESTED = [
   'Kubernetes auth through Vault Agent',
@@ -117,36 +111,24 @@ export const GUIDED_SETUP_STATUS = {
   'certops_observe:linux': verified(OBSERVE_LINUX_UNTESTED),
   'certops_observe:windows': verified(OBSERVE_WINDOWS_UNTESTED),
   'certops_observe:kubernetes': verified(OBSERVE_KUBERNETES_UNTESTED),
-  certops_automate: entry(
-    [
-      ...AUTOMATE_LINUX_UNTESTED,
-      ...AUTOMATE_WINDOWS_UNTESTED,
-      ...WINDOWS_STORE_PATH_UNTESTED,
-      ...WINDOWS_STORE_JOURNEY_UNTESTED,
-    ],
-    WINDOWS_STORE_HINT
-  ),
+  certops_automate: verified([
+    ...AUTOMATE_LINUX_UNTESTED,
+    ...AUTOMATE_WINDOWS_UNTESTED,
+    ...WINDOWS_STORE_REMAINING,
+    ...WINDOWS_IIS_JOURNEY_UNTESTED,
+  ]),
   'certops_automate:linux': verified(AUTOMATE_LINUX_UNTESTED),
   // The IIS destination on Windows: its existing guided evidence.
   'certops_automate:windows': verified(AUTOMATE_WINDOWS_UNTESTED),
-  'certops_automate:windows:store': entry(
-    WINDOWS_STORE_PATH_UNTESTED,
-    WINDOWS_STORE_HINT
-  ),
-  certops_adcs: entry(
-    [
-      ...ADCS_UNTESTED,
-      ...WINDOWS_STORE_PATH_UNTESTED,
-      ...WINDOWS_STORE_JOURNEY_UNTESTED,
-    ],
-    WINDOWS_STORE_HINT
-  ),
+  'certops_automate:windows:store': verified(WINDOWS_STORE_REMAINING),
+  certops_adcs: verified([
+    ...ADCS_UNTESTED,
+    ...WINDOWS_STORE_REMAINING,
+    ...WINDOWS_IIS_JOURNEY_UNTESTED,
+  ]),
   // The IIS destination on Windows: its existing guided evidence.
   'certops_adcs:windows': verified(ADCS_UNTESTED),
-  'certops_adcs:windows:store': entry(
-    WINDOWS_STORE_PATH_UNTESTED,
-    WINDOWS_STORE_HINT
-  ),
+  'certops_adcs:windows:store': verified(WINDOWS_STORE_REMAINING),
   certops_vault: verified(VAULT_UNTESTED),
   'certops_vault:linux': verified(VAULT_UNTESTED),
 };

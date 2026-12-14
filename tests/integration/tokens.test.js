@@ -152,6 +152,89 @@ describe("Token Management Integration Tests", () => {
       expect(items).to.be.an("array");
     });
 
+    it("scopes inventory rows, totals and facets to current membership", async () => {
+      const owner = await TestUtils.createAuthenticatedUser();
+      let member;
+      const tokenIds = [];
+      try {
+        member = await TestUtils.createAuthenticatedUser();
+        const workspaceId = await TestUtils.ensureDedicatedTestWorkspace(
+          owner.cookie,
+          "Token visibility",
+        );
+        const memberWorkspaceId = await TestUtils.ensureDedicatedTestWorkspace(
+          member.cookie,
+          "Token visibility retained workspace",
+        );
+        const prefix = `Token visibility ${workspaceId}`;
+        await TestUtils.execQuery(
+          `INSERT INTO workspace_memberships (user_id, workspace_id, role, invited_by)
+           VALUES ($1, $2, 'workspace_manager', $3)`,
+          [member.id, workspaceId, owner.id],
+        );
+        const { rows } = await TestUtils.execQuery(
+          `INSERT INTO tokens (user_id, workspace_id, name, type, category, section, created_by, expiration)
+           VALUES ($1, $2, $3, 'api_key', 'key_secret', ARRAY['workspace'], $1, CURRENT_DATE + 30),
+                  ($1, $5, $4, 'api_key', 'key_secret', ARRAY['retained'], $1, CURRENT_DATE + 30)
+           RETURNING id, workspace_id`,
+          [member.id, workspaceId, `${prefix} Workspace`, `${prefix} Retained`, memberWorkspaceId],
+        );
+        tokenIds.push(...rows.map((row) => row.id));
+        const workspaceToken = rows.find((row) => row.workspace_id === workspaceId);
+        const retainedToken = rows.find((row) => row.workspace_id === memberWorkspaceId);
+
+        const list = (cookie, query = {}) =>
+          request("http://localhost:4000")
+            .get("/api/tokens")
+            .set("Cookie", cookie)
+            .query({ q: prefix, category: "key_secret", limit: 1, ...query })
+            .expect(200);
+        const active = await list(member.cookie, { workspace_id: workspaceId });
+        expect(active.body.items.map((item) => item.id)).to.deep.equal([
+          workspaceToken.id,
+        ]);
+
+        await TestUtils.execQuery(
+          "DELETE FROM workspace_memberships WHERE user_id = $1 AND workspace_id = $2",
+          [member.id, workspaceId],
+        );
+
+        const retained = await list(member.cookie);
+        expect(retained.body.items.map((item) => item.id)).to.deep.equal([
+          retainedToken.id,
+        ]);
+        expect(retained.body.total).to.equal(1);
+        expect(retained.body.facets.category).to.deep.equal([
+          { category: "key_secret", c: 1 },
+        ]);
+        expect(retained.body.facets.section).to.deep.equal([
+          { section: "retained", c: 1 },
+        ]);
+        const nextPage = await list(member.cookie, { offset: 1 });
+        expect(nextPage.body.items).to.deep.equal([]);
+
+        const scoped = await list(member.cookie, { workspace_id: workspaceId });
+        expect(scoped.body).to.deep.equal({
+          items: [],
+          total: 0,
+          facets: { category: [], section: [] },
+        });
+
+        const owned = await list(owner.cookie, { workspace_id: workspaceId });
+        expect(owned.body.items.map((item) => item.id)).to.deep.equal([
+          workspaceToken.id,
+        ]);
+      } finally {
+        if (tokenIds.length > 0) {
+          await TestUtils.execQuery("DELETE FROM tokens WHERE id = ANY($1::int[])", [
+            tokenIds,
+          ]);
+        }
+        if (member) await TestUtils.cleanupTestUser(member.email, member.cookie);
+        await TestUtils.cleanupTestUser(owner.email, owner.cookie);
+      }
+    });
+
     it("should reject token listing without authentication", async () => {
       const response = await request("http://localhost:4000")
         .get("/api/tokens")

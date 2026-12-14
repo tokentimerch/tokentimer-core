@@ -156,10 +156,10 @@ export default function WindowsCertificateUsage({
             </VStack>
           ) : null}
           <Text fontSize='sm' mt={3}>
-            Renewal:{' '}
+            Windows Store renewal:{' '}
             <Box as='span' fontWeight='semibold'>
               {!group.profileId
-                ? 'Not configured'
+                ? 'No Store profile assigned'
                 : profiles.some(
                       profile =>
                         profile.id === group.profileId &&
@@ -175,7 +175,8 @@ export default function WindowsCertificateUsage({
               IIS bindings
             </Text>
             <Text fontSize='xs' color='dashboard.modal.muted' mt={1}>
-              Choose which bindings receive the renewed certificate.
+              These settings apply only to Windows Store renewals. An agent
+              issuance profile can update IIS independently.
             </Text>
             <VStack align='stretch' spacing={3} mt={3}>
               {group.bindings.map(binding => (
@@ -229,7 +230,7 @@ export default function WindowsCertificateUsage({
                               ? `Last update needs attention (${binding.lastResult.code}). See job evidence.`
                               : binding.automaticUpdate
                                 ? 'Included in future Store renewals.'
-                                : 'Not included in automatic updates.'}
+                                : 'Not included in Windows Store renewals.'}
                   </Text>
                 </Box>
               ))}

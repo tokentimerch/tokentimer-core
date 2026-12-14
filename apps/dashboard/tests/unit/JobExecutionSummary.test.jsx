@@ -95,6 +95,42 @@ describe('JobExecutionSummary appliance distribution', () => {
     },
   };
 
+  it('uses only recorded job times and a scoped validation link', () => {
+    const validationJobId = '12345678-0000-4000-8000-000000000012';
+    const job = structuredClone(withPlan);
+    job.payload.deploymentDestinationExecution.validationJobId =
+      validationJobId;
+    job.startedAt = '2026-12-14T08:30:00.000Z';
+    job.completedAt = 'invalid';
+    const { container } = renderSummary(job);
+    expect(
+      screen.getByRole('link', { name: 'Review validation job' })
+    ).toHaveAttribute(
+      'href',
+      '/certops/jobs?workspace=ws-1&job=' + validationJobId
+    );
+    expect(container.querySelector('time')).toHaveAttribute(
+      'datetime',
+      job.startedAt
+    );
+    expect(screen.queryByText('Job ended')).toBeNull();
+    expect(screen.getByText(/Import and binding times/)).toBeVisible();
+  });
+  it.each([{ mode: 'dry-run' }, { workspaceId: 'other' }])(
+    'does not confirm a receipt outside this real workspace %#',
+    extra => {
+      renderSummary({
+        ...withPlan,
+        ...extra,
+        startedAt: '2026-12-14T08:30:00Z',
+      });
+      expect(screen.queryByText('Deployment history')).toBeNull();
+      expect(
+        screen.queryByText('Served certificate matches the plan')
+      ).toBeNull();
+    }
+  );
+
   it('compares the full fingerprint and each service independently of order', () => {
     renderSummary(withPlan);
     expect(

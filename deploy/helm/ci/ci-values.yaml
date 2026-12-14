@@ -9,3 +9,4 @@ postgresql:
   external:
     enabled: true
     host: "ci-db"
+    password: "ci-render-only"

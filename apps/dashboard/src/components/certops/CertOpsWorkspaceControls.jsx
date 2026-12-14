@@ -29,8 +29,8 @@ function JobApprovalPolicyRow() {
       await setRequireApprovalAlways(next);
       showSuccess(
         next
-          ? 'Every new job in this workspace now requires approval'
-          : 'Jobs in this workspace no longer require approval by default'
+          ? 'Workspace job approval is now on'
+          : 'Workspace job approval is now off'
       );
     } catch (failure) {
       showError(
@@ -42,11 +42,17 @@ function JobApprovalPolicyRow() {
   return (
     <SettingsActionRow
       label='Job approval'
-      description='Require a different approver before new jobs can run.'
+      description='When on, new certificate jobs, including scheduled renewals, wait for a different approver.'
       note={
-        isAdmin
-          ? 'Applies to all job sources. Scheduled renewals also wait for approval when enabled.'
-          : 'Only workspace admins can enable or disable job approval.'
+        <>
+          Exact-version cleanup, reconciliation, retained-version rollouts,
+          disruptive or approval-required deployments, and enabling automatic
+          distribution still need approval when off. Diagnostic smoke checks run
+          without approval.
+          {!isAdmin && (
+            <> Only workspace admins can enable or disable job approval.</>
+          )}
+        </>
       }
       status={
         <CertOpsBadge
@@ -71,7 +77,7 @@ function JobApprovalPolicyRow() {
           isChecked={certOpsRequireApprovalAlways === true}
           isDisabled={saving}
           onChange={handleToggle}
-          aria-label='Require approval for every new job'
+          aria-label='Require workspace job approval'
         />
       ) : null}
     </SettingsActionRow>

@@ -6,7 +6,7 @@ Keep one workspace selected while configuring and verifying your first result. U
 
 Use **Preferences → Setup guide → Open setup guide**. For certificate work, use **Certificate Management → Settings → CertOps quickstart**. Choose assets, alerts or certificate management, then the result you need. Existing work can be continued instead of recreated.
 
-Core and Enterprise share the host workflow. Cloud 0.18 uses the wizard with hosted plan/delivery rules: platform SMTP and workers are managed by the service, and provider imports are one-time rather than scheduled.
+Core and Enterprise share the host workflow. Cloud manages platform SMTP and workers, and provider imports are one-time.
 
 ## First asset and alert route
 
@@ -22,6 +22,8 @@ Core and Enterprise share the host workflow. Cloud 0.18 uses the wizard with hos
 3. Complete the issuer-specific prerequisites. AD CS needs a real read-only CA/template check, independent CA-key confirmation, pinning and a fresh post-pin check on the same agent. A qualified agent can [issue to the Windows store without IIS](agent/adcs.md#operator-sequence).
 4. Deliberately allow real mutating execution only when ready for issuance/enrollment/deployment. Restart only the agent, then continue the same saved guide.
 5. Follow the operation's evidence. If a service uses the certificate, verify the [certificate actually served](verify-live-service.md); a completed form or job is not proof that a listener uses it.
+
+For ACME issuance without IIS, choose **Windows Certificate Store only** on a compatible agent and configure the ACME client and DNS-01. The guide defaults to the Let's Encrypt staging CA. If the chosen CA chain is missing, provision its approved intermediate in `LocalMachine\CA` and root in `LocalMachine\Root`. Keep staging CA trust on test hosts. Confirm the certificate and its private key in `LocalMachine\My`. Enable automatic renewal explicitly when ready. See [Windows ACME store-only issuance](agent/dns-and-acme.md#windows-acme-store-only-issuance).
 
 Continue with [Linux](agent/install-linux.md), [Windows/IIS](agent/install-windows.md), [Microsoft AD CS](agent/adcs.md#operator-sequence) or [shared certificate distribution](vault-first-distribution.md). The guide runs the AD CS post-pin check inline. The distribution guide walks through signed tests, consumer assignment and exact-version rollout. Choose **Distribute certificate files only** for installation evidence or **Distribute and reload a service** to verify live TLS. Configure each host locally. Manage trust anchors under **Agents → Trust anchors**.
 

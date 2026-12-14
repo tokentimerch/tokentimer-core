@@ -162,9 +162,17 @@ worker:
 
 ### Secrets Management
 
-The chart generates a Kubernetes Secret with auto-generated values for `SESSION_SECRET`, `DB_PASSWORD`, `ADMIN_PASSWORD` (when `adminEmail` is set), and, when CertOps is enabled, `CERTOPS_SIGNING_ENCRYPTION_KEY` and `CERTOPS_REGISTRATION_ENCRYPTION_KEY`.
+The chart generates a Kubernetes Secret with auto-generated values for `SESSION_SECRET`, `DB_PASSWORD` (bundled CloudNativePG only), `ADMIN_PASSWORD` (when `adminEmail` is set), and, when CertOps is enabled, `CERTOPS_SIGNING_ENCRYPTION_KEY` and `CERTOPS_REGISTRATION_ENCRYPTION_KEY`.
+
+For external PostgreSQL, supply `postgresql.external.password` or `postgresql.external.existingSecret`. Upgrades can reuse `DB_PASSWORD` from the release Secret. If you replace the release Secret with `config.existingSecret`, supply `DB_PASSWORD` there or in the dedicated PostgreSQL Secret.
 
 Generated values are **not** regenerated on upgrade: each is read back from the existing release Secret via `lookup`, so `helm upgrade` preserves them. Set them explicitly if you manage secrets externally, or if you render manifests with `helm template` (which runs without cluster access and therefore cannot read the existing Secret back, producing a fresh value on every render).
+
+#### SSO keyring
+
+On standalone installs, Helm creates an API-only SSO keyring unless you already supply one. Upgrades reuse it. Back up the keyring with PostgreSQL and restore the matching keyring before starting the API against restored data. Keep the original keyring when upgrading an SSO installation.
+
+For GitOps, set `sso.existingSecret` to a namespace Secret containing `SSO_SECRETS_KEYRING`, or securely supply the complete JSON via `sso.secretsKeyring`. When switching from a generated keyring to an existing Secret, copy the original keyring to a different Secret first. Offline renders generate fresh keys unless you supply one or set `sso.autoGenerateKeyring: false`. Unset SSO policy values preserve saved settings, and `api.env` has precedence. See [SSO configuration and rotation](../../docs/CONFIGURATION.md#single-sign-on).
 
 #### CertOps encryption keys
 

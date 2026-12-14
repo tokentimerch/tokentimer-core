@@ -127,6 +127,97 @@ assert_contains "${sso_render}" $'secretRef:\n                name: "tokentimer-
 assert_contains "${sso_render}" $'configMap:\n            name: "tokentimer-sso-providers"' "SSO ConfigMap reference"
 assert_contains "${sso_render}" $'mountPath: /etc/tokentimer/sso\n              name: sso-providers\n              readOnly: true' "SSO ConfigMap mount"
 
+# SSO keyring generation and API wiring (never print key material).
+render_sso() {
+  helm template "${RELEASE_NAME}" "${CHART}" --set config.adminEmail=ci@example.com "$@"
+}
+render_sso --show-only templates/sso-secret.yaml > "${OUT}/sso-keyring-first.yaml"
+render_sso --show-only templates/sso-secret.yaml > "${OUT}/sso-keyring-second.yaml"
+python3 - "${OUT}/sso-keyring-first.yaml" "${OUT}/sso-keyring-second.yaml" "${OUT}/sso-explicit-values.json" <<'PY'
+import base64
+import json
+import pathlib
+import sys
+
+def read_ring(path):
+    line = next(line for line in pathlib.Path(path).read_text().splitlines()
+                if line.strip().startswith("SSO_SECRETS_KEYRING:"))
+    ring = json.loads(json.loads(line.split(":", 1)[1].strip()))
+    assert ring["primary"] in ring["keys"]
+    assert all(len(base64.b64decode(key, validate=True)) == 32
+               for key in ring["keys"].values())
+    return ring
+
+assert read_ring(sys.argv[1]) != read_ring(sys.argv[2])
+ring = {"primary": "k2", "keys": {
+    "k1": base64.b64encode(bytes([1]) * 32).decode(),
+    "k2": base64.b64encode(bytes([2]) * 32).decode()}}
+pathlib.Path(sys.argv[3]).write_text(json.dumps({"sso": {
+    "secretsKeyring": json.dumps(ring, separators=(",", ":"))}}))
+PY
+sso_secret_name="$(awk '/^  name: / {gsub(/"/,"",$2); print $2; exit}' "${OUT}/sso-keyring-first.yaml")"
+sso_api="$(render_sso --show-only templates/api-deployment.yaml)"
+assert_contains "${sso_api}" "name: \"${sso_secret_name}\"" "API receives generated SSO keyring"
+assert_not_contains "${sso_api}" "SSO_STRICT_MEMBERSHIP_SYNC" "unset SSO policy is not pinned"
+assert_not_contains "${sso_api}" "SSO_ALLOW_AUTO_LINK_LOCAL_ACCOUNTS" "unset SSO linking is not pinned"
+if [[ "$(grep -cF "name: \"${sso_secret_name}\"" "${OUT}/rendered-defaults.yaml")" != 2 ]]; then
+  fail "SSO keyring must be referenced by the API only"
+fi
+render_sso -f "${OUT}/sso-explicit-values.json" --show-only templates/sso-secret.yaml > "${OUT}/sso-keyring-explicit.yaml"
+python3 - "${OUT}/sso-explicit-values.json" "${OUT}/sso-keyring-explicit.yaml" <<'PY'
+import json
+import pathlib
+import sys
+
+expected = json.loads(pathlib.Path(sys.argv[1]).read_text())["sso"]["secretsKeyring"]
+line = next(line for line in pathlib.Path(sys.argv[2]).read_text().splitlines()
+            if line.strip().startswith("SSO_SECRETS_KEYRING:"))
+assert json.loads(line.split(":", 1)[1].strip()) == expected
+PY
+sso_external="$(render_sso --set sso.existingSecret=external-sso-keyring)"
+assert_contains "${sso_external}" 'name: "external-sso-keyring"' "external SSO keyring"
+assert_contains "${sso_external}" 'key: SSO_SECRETS_KEYRING' "required external Secret key"
+assert_not_contains "${sso_external}" 'SSO_SECRETS_KEYRING:' "external SSO Secret is not generated"
+for mode in disabled file inline; do
+  case "$mode" in
+    disabled) sso_custom="$(render_sso --set sso.autoGenerateKeyring=false)" ;;
+    file) sso_custom="$(render_sso --set-string api.env.SSO_SECRETS_KEYRING_FILE=/run/secrets/keyring.json)" ;;
+    inline) sso_custom="$(render_sso --set-string api.env.SSO_SECRETS_KEYRING=legacy)" ;;
+  esac
+  assert_not_contains "${sso_custom}" 'SSO_SECRETS_KEYRING:' "${mode} does not generate keyring"
+done
+sso_policy="$(render_sso \
+  --set sso.allowAutoLinkLocalAccounts=false --set sso.strictMembershipSync=true \
+  --set sso.postLogoutRedirect=false --set sso.disableSingleLogout=true \
+  --set sso.configSyncIntervalMs=45000 --set sso.idpHttpTimeoutMs=20000 \
+  --set sso.allowPrivateIdpUrls=false --set-string sso.allowedIdpCidrs=192.0.2.0/24 \
+  --show-only templates/api-deployment.yaml)"
+assert_contains "${sso_policy}" $'name: SSO_ALLOW_AUTO_LINK_LOCAL_ACCOUNTS\n              value: "false"' "explicit false linking policy"
+assert_contains "${sso_policy}" $'name: SSO_STRICT_MEMBERSHIP_SYNC\n              value: "true"' "explicit strict policy"
+assert_contains "${sso_policy}" $'name: SSO_POST_LOGOUT_REDIRECT\n              value: "false"' "explicit false logout policy"
+assert_contains "${sso_policy}" $'name: SSO_DISABLE_SINGLE_LOGOUT\n              value: "true"' "disable IdP logout"
+assert_contains "${sso_policy}" $'name: SSO_CONFIG_SYNC_INTERVAL_MS\n              value: "45000"' "integer sync interval"
+assert_contains "${sso_policy}" $'name: SSO_IDP_HTTP_TIMEOUT_MS\n              value: "20000"' "integer IdP timeout"
+assert_contains "${sso_policy}" $'name: SSO_ALLOW_PRIVATE_IDP_URLS\n              value: "false"' "explicit false private IdP policy"
+assert_contains "${sso_policy}" $'name: SSO_ALLOWED_IDP_CIDRS\n              value: "192.0.2.0/24"' "specific private IdP network"
+
+sso_policy_override="$(render_sso --set sso.strictMembershipSync=true --set-string api.env.SSO_STRICT_MEMBERSHIP_SYNC=false --show-only templates/api-deployment.yaml)"
+assert_contains "${sso_policy_override}" $'name: SSO_STRICT_MEMBERSHIP_SYNC\n              value: "false"' "legacy api.env overrides SSO policy"
+if render_sso --set-string sso.secretsKeyring=invalid >/dev/null 2>&1; then
+  fail "invalid SSO keyring was accepted"
+fi
+if render_sso --set sso.existingSecret=external-sso-keyring -f "${OUT}/sso-explicit-values.json" >/dev/null 2>&1; then
+  fail "conflicting SSO keyring sources were accepted"
+fi
+
+# External databases must use the real existing password, never a generated one.
+external_db_args=(--set postgresql.cloudnative.enabled=false --set postgresql.external.enabled=true --set postgresql.external.host=db.example.com)
+if render_sso "${external_db_args[@]}" >/dev/null 2>&1; then
+  fail "external PostgreSQL accepted a missing password"
+fi
+assert_contains "$(render_sso "${external_db_args[@]}" --set postgresql.external.password=ci-db-password)" 'DB_PASSWORD: "ci-db-password"' "external database supplied password"
+assert_contains "$(render_sso "${external_db_args[@]}" --set postgresql.external.existingSecret=external-db-credentials)" 'name: external-db-credentials' "external database existing Secret"
+
 component_blocks() {
   local rendered="$1"
   local kind="$2"

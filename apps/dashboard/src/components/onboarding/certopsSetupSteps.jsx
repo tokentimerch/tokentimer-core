@@ -1111,6 +1111,12 @@ export function ConfigStep({ ctx }) {
                 {i + 1}. {s}
               </Text>
             ))}
+            {preseed.prepareCommand ? (
+              <CopyBlock
+                label='Create protected folders (elevated PowerShell; new installation only)'
+                text={preseed.prepareCommand}
+              />
+            ) : null}
             <CopyBlock
               label={preseed.location}
               text={preseed.json}

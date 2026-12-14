@@ -56,6 +56,11 @@ const releaseTail = [
   "auto_sync_creation_expiration",
   "shared_sso_schema",
   "certops_acme_store_cancelled",
+  "certops_deployment_destination_operations",
+  "certops_deployment_destination_ownership",
+  "certops_deployment_destination_observation",
+  "certops_controller_destination_domain_fence",
+  "certops_destination_ownership_transition",
 ];
 const rotationNames = new Set(["agent_credential_rotations", "agent_credential_rotation_ack"]);
 const rowsAt = (names, first) => names.map((name, index) => ({ version: first + index, name }));
@@ -147,6 +152,11 @@ test("reviewed noncanonical preview retains applied rotation identities on resta
         "certops_material_adcs_operation_union", "certops_iis_absence_proofs", "certops_enrollment_jobs_index",
         "certops_adcs_preflight_lookup_index", "certops_adcs_receipt_deadline",
         "shared_sso_schema", "certops_acme_store_cancelled",
+        "certops_deployment_destination_operations",
+        "certops_deployment_destination_ownership",
+        "certops_deployment_destination_observation",
+        "certops_controller_destination_domain_fence",
+        "certops_destination_ownership_transition",
       ], 120));
     migrate();
     assert.deepEqual(await ledger(target), after);

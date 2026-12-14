@@ -380,9 +380,72 @@ function useJobSubjectDisplay(job, { canOpenTrustAnchors = false } = {}) {
 /**
  * Scannable execution context shown when a job row is expanded.
  */
-function ApplianceExecutionEvidence({ job }) {
+function ApplianceHistory({ job, workspaceId }) {
+  if (
+    job.operation !== 'execute-deployment-destination' ||
+    (job.workspaceId && job.workspaceId !== workspaceId) ||
+    (job.mode && job.mode !== 'real')
+  )
+    return null;
+  const execution = job.payload?.deploymentDestinationExecution;
+  const linked = execution?.validationJobId;
+  const link =
+    workspaceId &&
+    execution?.version === 1 &&
+    linked !== job.id &&
+    typeof linked === 'string' &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(linked);
+  const steps = [
+    ['Requested', job.createdAt],
+    ['Approved', job.approvedAt],
+    ['Execution started', job.startedAt],
+    ['Job ended', job.completedAt],
+  ].filter(
+    ([, value]) =>
+      typeof value === 'string' && Number.isFinite(Date.parse(value))
+  );
+  if (!link && !steps.length) return null;
+  return (
+    <Box gridColumn={{ sm: '1 / -1' }}>
+      <SummaryCell label='Deployment history'>
+        <VStack align='stretch' spacing={1} fontSize='sm'>
+          {link && (
+            <Link
+              as={RouterLink}
+              textDecoration='underline'
+              to={`/certops/jobs?${new URLSearchParams({ workspace: workspaceId, job: linked })}`}
+            >
+              Review validation job
+            </Link>
+          )}
+          {steps.map(([label, value]) => (
+            <Box key={label}>
+              <Text as='span' fontWeight='medium'>
+                {label}
+              </Text>{' '}
+              <time dateTime={value}>{formatDateTime(value)}</time>
+            </Box>
+          ))}
+          {(job.startedAt || job.completedAt) && (
+            <Text>
+              Import and binding times are not recorded separately. Check agent
+              output for individual steps.
+            </Text>
+          )}
+        </VStack>
+      </SummaryCell>
+    </Box>
+  );
+}
+
+function ApplianceExecutionEvidence({ job, workspaceId }) {
   const { text } = useDashboardTheme();
-  if (job.operation !== 'execute-deployment-destination') return null;
+  if (
+    job.operation !== 'execute-deployment-destination' ||
+    (job.workspaceId && job.workspaceId !== workspaceId) ||
+    (job.mode && job.mode !== 'real')
+  )
+    return null;
 
   if (
     job.status === 'orphaned_unknown_effect' ||
@@ -392,8 +455,10 @@ function ApplianceExecutionEvidence({ job }) {
       <SummaryCell label='Appliance distribution'>
         <Text fontSize='sm' color={text}>
           The appliance may have changed. Request a read-only observation of the
-          current binding and served certificate. Resolve ownership before
-          submitting another change.
+          current binding and served certificate. Compare the observed SHA-256
+          and every listener with the validation job. If they differ, keep the
+          change on hold and contact the appliance owner. Resolve ownership
+          before submitting another change.
         </Text>
       </SummaryCell>
     );
@@ -529,7 +594,8 @@ export function JobExecutionSummary({ job, agentsById }) {
       spacing={3}
       data-testid='job-execution-summary'
     >
-      <ApplianceExecutionEvidence job={job} />
+      <ApplianceHistory job={job} workspaceId={workspaceId} />
+      <ApplianceExecutionEvidence job={job} workspaceId={workspaceId} />
       <SummaryCell label='Agent'>
         {agentId ? (
           <Box>

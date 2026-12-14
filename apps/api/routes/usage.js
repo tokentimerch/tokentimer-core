@@ -958,7 +958,18 @@ router.post(
     req.body?.workspace_id ? requireWorkspaceManager(req, res, next) : next(),
   async (req, res) => {
     try {
-      const workspaceId = req.body?.workspace_id || null;
+      const requestedWorkspaceId = req.body?.workspace_id;
+      const workspaceId = requestedWorkspaceId ? req.workspace?.id : null;
+      if (
+        requestedWorkspaceId &&
+        (typeof requestedWorkspaceId !== "string" ||
+          requestedWorkspaceId.trim().toLowerCase() !== workspaceId)
+      ) {
+        return res.status(400).json({
+          error: "Workspace scopes must match",
+          code: "INVALID_WORKSPACE_ID",
+        });
+      }
       try {
         const plan = "oss";
         const monthUsageRes = await pool.query(

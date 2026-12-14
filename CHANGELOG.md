@@ -9,6 +9,31 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Alert requeue diagnostics.** Control Center shows a request reference after requeuing eligible alerts. Use it to trace the delivery outcome. See [Verify an alert](docs/FIRST_ASSET.md#4-verify-an-alert).
+- Managers can open **Renew** from eligible local deployments and review the agent, IIS binding or file paths and reload services before submitting. Approvers see the domain, assigned agent and destinations recorded on the renewal job. Windows Store settings are separate from agent issuance. Check each HTTPS hostname separately to confirm the certificate clients receive.
+
+### Fixed
+
+- Token inventory results, totals, and filters respect current workspace membership. Removing a member revokes access to that workspace inventory.
+- SSO bootstrap preserves saved claim mapping and provider security settings when the manifest omits them. Explicit replacements and resets still apply.
+- Open certificate details refresh the last renewal status even after rotation. Follow **Open current certificate** to inspect the new fingerprint. The original import fingerprint is labeled as historical.
+- The Jobs list refreshes when the agent log finishes, even while the job dialog stays open.
+
+## [0.21.1] - 2026-12-11
+
+### Fixed
+
+- Standalone Helm installs generate an API-only SSO keyring and preserve it on upgrade. Keep the original keyring when upgrading an SSO installation. [Helm keyring setup](deploy/helm/README.md#sso-keyring)
+- New external PostgreSQL installs require the database password or an existing Secret.
+- SSO callback URLs work with API URLs ending in `/api`. Compose forwards optional SSO settings and provides separate OIDC and SAML bootstrap examples.
+- Bulk alert retries use the authorized workspace.
+
+### Documentation
+
+- The Certificate Management setting and Vault rollout guide explain which actions require a different approver even when workspace Job approval is off. [Vault rollout guide](docs/certops/vault-first-distribution.md)
+
 ## [0.21.0] - 2026-12-09
 
 ### Added
@@ -31,6 +56,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **GitHub and GitLab auto-sync.** Scheduled scans now use the dashboard limit of 2,000 by default. Set `AUTO_SYNC_MAX_ITEMS` through Helm or Compose to override saved limits across the deployment. See [Auto-sync](docs/AUTO_SYNC.md#enable-a-schedule).
+
 - **Certificate jobs and inventory.** Workspace managers can cancel eligible agent jobs in the job view. Pending distribution policy approvals stay on the distribution lifecycle and cannot be cancelled from the job view. If a real job may already have changed the host, the timeline flags the uncertain outcome for verification before retrying. A certificate can show several key places, such as the local agent, the OS store, and IIS. Distribution appears after the workspace has a published version and stays blank when every assigned host is current. Agents on those hosts retrieve and install the certificate. Sorting Renewal puts automatic renewal first. A certificate with no recorded key place stays with the certificates that are not automatic. **Operator guidance:** choose job timeline order under Preferences, Appearance. The browser remembers the choice. It is not stored on the server. See the [job timeline guide](docs/certops/executor-api.md#8-timeline-in-the-dashboard).
 
 - **Agent runtime, installer, and database.** Apply migrations 115 through 129 together with this API, worker, and dashboard before using the CertOps and single sign-on changes. Linux and classic Windows installs enforce Node.js `>=22.0.0 <25.0.0`. The Windows service preserves explicitly configured CA settings. **Operator action:** a classic reinstall stops when machine `NODE_OPTIONS` contains CA settings. Set per-service trust before retrying. Set `caBundlePath` for a private API CA and configure private CA trust separately for the ACME client and DNS hook. Classic installs preserve enrolled identity. A controlled reinstall requires verified restored state and leaves the service disabled for inspection. If the installer reports `recovery_required`, preserve the staging files and contact support before retrying. A queued renewal for an old site and port identity stays unclaimed when the agent sees only a specific listener address. Explicit-IP reassociation is not available: leave that renewal on its wildcard or SNI target. The IIS opt-in list shows each binding's listener address. See the [Windows installer](docs/certops/agent/install-windows.md) and [Windows maintenance](docs/certops/windows-maintenance.md).
@@ -38,6 +65,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Audit, diagnostics, and delivery records.** CertOps audit details show issuer and template information, certificate fingerprints, and registration and renewal profile changes. Signed-in users can share dashboard error references with their administrator. Reports record only the error category and dashboard area. Certificate distribution rollout and approval references connect the API and CertOps worker logs. When some webhook endpoints succeed and others fail, `ALERT_PARTIAL_SUCCESS` records `failed_webhook_count` and the saved `queue_status` without webhook error text. Detailed creation metrics can include verified expiry for new inventory. **Operator guidance:** allow and select `expiration` to include the date or time in creation alerts. See the [CertOps audit reference](docs/certops/audit-events.md) and the [auto-sync metrics guide](docs/AUTO_SYNC.md#asset-expiration-labels).
 
 ### Fixed
+
+- **GitLab inventory cleanup.** When the built-in filter excludes personal access tokens, cleanup preserves PAT inventory and can still clean up other eligible item types. Turn off the filter and run a fresh scan with the required GitLab permissions to clean up PATs.
 
 - **Weekly digest delivery.** A Monday run in the scheduler's timezone can deliver or retry a digest during the workspace's configured delivery window. See [worker schedules](apps/worker/queue-architecture.md#default-schedules).
 - **Integration discovery and cleanup.** GitLab and GitHub scans follow additional pages, including GitHub Actions secrets. Scopes with failed or invalid list results are ineligible for cleanup. Auto-sync retains existing associations when a requested scope is incomplete, and one-time imports skip cleanup when an item fails to import.

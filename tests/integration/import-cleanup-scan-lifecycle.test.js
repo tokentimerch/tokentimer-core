@@ -712,6 +712,7 @@ describe("Import cleanup scan lifecycle (real database)", function () {
         sourceKind: "gitlab-pat",
         dimensions: { gitLabPatCoverage: "all" },
         complete: true,
+        gitLabPatCleanupVerified: true,
       }],
     });
 

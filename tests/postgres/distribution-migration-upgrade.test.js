@@ -278,6 +278,11 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
   {"version":127,"name":"auto_sync_creation_expiration"},
   {"version":128,"name":"shared_sso_schema"},
   {"version":129,"name":"certops_acme_store_cancelled"},
+  {"version":130,"name":"certops_deployment_destination_operations"},
+  {"version":131,"name":"certops_deployment_destination_ownership"},
+  {"version":132,"name":"certops_deployment_destination_observation"},
+  {"version":133,"name":"certops_controller_destination_domain_fence"},
+  {"version":134,"name":"certops_destination_ownership_transition"},
 ]);
     const constraints =
       await pool.query(`SELECT conname, pg_get_constraintdef(oid) AS definition
