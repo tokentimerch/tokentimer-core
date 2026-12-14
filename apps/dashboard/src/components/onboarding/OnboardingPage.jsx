@@ -45,7 +45,7 @@ import { docUrl } from './docLinks.js';
 import StepFrame, { INFO_NOTE_PROPS } from './StepFrame.jsx';
 import PrimaryButton from './PrimaryButton.jsx';
 import NextStepsList from './nextStepsList.jsx';
-import { PLANNER_VERSION, planJourney } from './journeyPlanner.js';
+import { PLANNER_VERSION, planJourney, goalBlocker } from './journeyPlanner.js';
 import {
   allGoals,
   editionNextSteps,
@@ -91,6 +91,14 @@ function resolveApiOrigin() {
 }
 
 const FLOW = 'mega';
+
+export function canSuggestSetupGoal(id, area, capabilities) {
+  if (id === 'certops_vault') return true;
+  const goal = allGoals()[id];
+  return Boolean(
+    goal?.edition && goal.area === area && !goalBlocker(id, capabilities)
+  );
+}
 
 // Follow-ups are suggestions, never incomplete items, and never repeat what
 // the user just did.
@@ -768,12 +776,27 @@ export default function OnboardingPage({ session, onLogout, onAccountClick }) {
   }, [stepKey, chosenGoal]);
   const handledGoalLink = useRef(null);
   useEffect(() => {
-    if (!ready || requestedGoal !== 'certops_vault') return;
+    if (
+      !ready ||
+      !canSuggestSetupGoal(
+        requestedGoal,
+        searchParams.get('area'),
+        onboarding.capabilities
+      )
+    )
+      return;
     const linkKey = `${onboarding.workspaceId}/${requestedGoal}`;
     if (handledGoalLink.current === linkKey) return;
     handledGoalLink.current = linkKey;
     if (chosenGoal !== requestedGoal) setViewStepId('goal');
-  }, [ready, requestedGoal, chosenGoal, onboarding.workspaceId]);
+  }, [
+    ready,
+    requestedGoal,
+    chosenGoal,
+    onboarding.workspaceId,
+    onboarding.capabilities,
+    searchParams,
+  ]);
 
   const Current = nav.shownId
     ? STEP_COMPONENTS[nav.shownId] || editionStepComponents()[nav.shownId]
