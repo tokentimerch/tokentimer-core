@@ -56,6 +56,53 @@ afterEach(() => {
 });
 
 describe('AgentShellConsole', () => {
+  const disabled = {
+    claimId: 'claim-2',
+    attempt: 2,
+    status: 'disabled',
+    streamingEnabled: false,
+    disabledReason: 'capability_stale',
+  };
+
+  it('explains a stale declaration alongside output retained from an earlier attempt', async () => {
+    renderConsole(
+      vi.fn().mockResolvedValue({
+        items: [line(1, 'Earlier attempt')],
+        linesVisible: true,
+        jobStatus: 'running',
+        streams: [...finalStreams, disabled],
+        logsComplete: false,
+      })
+    );
+    await screen.findByText(/Earlier attempt/);
+    expect(screen.getByText(/Attempt 2.*No recent heartbeat/)).toBeTruthy();
+    expect(screen.getByText('Disabled')).toBeTruthy();
+    expect(screen.queryByText('Streaming')).toBeNull();
+  });
+
+  it('distinguishes a missing capability from a stale, unknown or superseded one', () => {
+    const payload = { streams: [disabled], logsComplete: true };
+    expect(deliveryLabel(payload)).toMatch(/No recent heartbeat/);
+    expect(
+      deliveryLabel({
+        ...payload,
+        streams: [{ ...disabled, disabledReason: 'capability_not_declared' }],
+      })
+    ).toMatch(/TT_AGENT_LOG_STREAM/);
+    expect(
+      deliveryLabel({
+        ...payload,
+        streams: [{ ...disabled, disabledReason: null }],
+      })
+    ).toBe('This agent did not stream logs for this attempt');
+    expect(deliveryLabel({ streams: [disabled, ...streaming] })).toBe(
+      'Waiting for output'
+    );
+    expect(deliveryLabel({ ...payload, storageEnabled: false })).toBe(
+      'Agent log storage is disabled'
+    );
+  });
+
   it.each(['status-only', 'forbidden', 'unauthenticated'])(
     'revalidates completed output and withdraws cached text on %s',
     async mode => {
@@ -454,11 +501,9 @@ describe('AgentShellConsole', () => {
       });
     });
     const view = renderConsole(fetcher);
-    await waitFor(() => expect(fetcher).toHaveBeenCalledWith(
-      'ws-1',
-      'job-1',
-      expect.any(Object)
-    ));
+    await waitFor(() =>
+      expect(fetcher).toHaveBeenCalledWith('ws-1', 'job-1', expect.any(Object))
+    );
     view.rerender(
       <ChakraProvider>
         <DashboardThemeProvider>
@@ -499,7 +544,12 @@ describe('AgentShellConsole', () => {
         });
       }
       return Promise.resolve({
-        items: [line(1, jobId === 'job-1' ? 'Reopened job output' : 'Other workspace output')],
+        items: [
+          line(
+            1,
+            jobId === 'job-1' ? 'Reopened job output' : 'Other workspace output'
+          ),
+        ],
         nextCursor: 'cursor-next',
         hasMore: false,
         logsComplete: false,
@@ -512,7 +562,11 @@ describe('AgentShellConsole', () => {
     view.rerender(
       <ChakraProvider>
         <DashboardThemeProvider>
-          <AgentShellConsole workspaceId='ws-2' jobId='job-1' fetcher={fetcher} />
+          <AgentShellConsole
+            workspaceId='ws-2'
+            jobId='job-1'
+            fetcher={fetcher}
+          />
         </DashboardThemeProvider>
       </ChakraProvider>
     );
@@ -530,7 +584,9 @@ describe('AgentShellConsole', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(screen.queryByText(/Stale workspace output/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Stale workspace output/)
+    ).not.toBeInTheDocument();
   });
 
   it('formats bare messages into the agent logger line shape', () => {

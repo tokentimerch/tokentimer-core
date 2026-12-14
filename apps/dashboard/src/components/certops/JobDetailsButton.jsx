@@ -45,7 +45,10 @@ function ApprovedByLine({ job }) {
   if (!name) return null;
   return (
     <Text fontSize='xs' color={muted}>
-      Approved by {name}
+      {job?.approvalAuthority === 'solo_confirmation'
+        ? 'Confirmed'
+        : 'Approved'}{' '}
+      by {name}
     </Text>
   );
 }
@@ -156,7 +159,13 @@ function JobMetadataDetails({ job, agentsById }) {
         </MetadataField>
       ) : null}
       {job?.approvedAt ? (
-        <MetadataField label='Approved'>
+        <MetadataField
+          label={
+            job.approvalAuthority === 'solo_confirmation'
+              ? 'Confirmed'
+              : 'Approved'
+          }
+        >
           <Text fontSize='xs'>{formatDateTime(job.approvedAt)}</Text>
         </MetadataField>
       ) : null}
@@ -380,7 +389,7 @@ function useJobSubjectDisplay(job, { canOpenTrustAnchors = false } = {}) {
 /**
  * Scannable execution context shown when a job row is expanded.
  */
-function ApplianceHistory({ job, workspaceId }) {
+function ValidationLink({ job, workspaceId }) {
   if (
     job.operation !== 'execute-deployment-destination' ||
     (job.workspaceId && job.workspaceId !== workspaceId) ||
@@ -395,45 +404,17 @@ function ApplianceHistory({ job, workspaceId }) {
     linked !== job.id &&
     typeof linked === 'string' &&
     /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(linked);
-  const steps = [
-    ['Requested', job.createdAt],
-    ['Approved', job.approvedAt],
-    ['Execution started', job.startedAt],
-    ['Job ended', job.completedAt],
-  ].filter(
-    ([, value]) =>
-      typeof value === 'string' && Number.isFinite(Date.parse(value))
-  );
-  if (!link && !steps.length) return null;
+  if (!link) return null;
   return (
     <Box gridColumn={{ sm: '1 / -1' }}>
-      <SummaryCell label='Deployment history'>
-        <VStack align='stretch' spacing={1} fontSize='sm'>
-          {link && (
-            <Link
-              as={RouterLink}
-              textDecoration='underline'
-              to={`/certops/jobs?${new URLSearchParams({ workspace: workspaceId, job: linked })}`}
-            >
-              Review validation job
-            </Link>
-          )}
-          {steps.map(([label, value]) => (
-            <Box key={label}>
-              <Text as='span' fontWeight='medium'>
-                {label}
-              </Text>{' '}
-              <time dateTime={value}>{formatDateTime(value)}</time>
-            </Box>
-          ))}
-          {(job.startedAt || job.completedAt) && (
-            <Text>
-              Import and binding times are not recorded separately. Check agent
-              output for individual steps.
-            </Text>
-          )}
-        </VStack>
-      </SummaryCell>
+      <Link
+        as={RouterLink}
+        fontSize='sm'
+        textDecoration='underline'
+        to={`/certops/jobs?${new URLSearchParams({ workspace: workspaceId, job: linked })}`}
+      >
+        Review validation job
+      </Link>
     </Box>
   );
 }
@@ -594,7 +575,7 @@ export function JobExecutionSummary({ job, agentsById }) {
       spacing={3}
       data-testid='job-execution-summary'
     >
-      <ApplianceHistory job={job} workspaceId={workspaceId} />
+      <ValidationLink job={job} workspaceId={workspaceId} />
       <ApplianceExecutionEvidence job={job} workspaceId={workspaceId} />
       <SummaryCell label='Agent'>
         {agentId ? (
