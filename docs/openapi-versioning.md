@@ -2,7 +2,7 @@
 
 **Status** — Proposed
 
-Core uses `/api/v1` for versioned routes. The OpenAPI document's `openapi` field identifies the specification format, currently `3.0.3`. Its `info.version` identifies the contract revision, shown as `0.21.0-rc.2` in the current baseline. A change to either field can ship without changing the route version when the public contract remains compatible. Core's contract is the shared compatibility baseline for Core, Cloud, and Enterprise. Documented variant differences in availability, entitlements, and limits remain part of the contract for the affected variant. [Core OpenAPI contract](../packages/contracts/openapi/openapi.yaml)
+Core uses `/api/v1` for versioned routes. In the OpenAPI document, `openapi` identifies the specification format and `info.version` identifies the contract revision. Read those values from the contract shipped with the Core release you target. A change to either field can ship without changing the route version when the public contract remains compatible. Core's contract is the shared compatibility baseline for Core, Cloud, and Enterprise. Documented variant differences in availability, entitlements, and limits remain part of the contract for the affected variant. [Core OpenAPI contract](../packages/contracts/openapi/openapi.yaml)
 
 ## Compatibility within a version
 
