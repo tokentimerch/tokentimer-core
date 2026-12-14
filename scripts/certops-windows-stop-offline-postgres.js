@@ -17,20 +17,31 @@ function identity(file) {
     birth: String(s.birthtimeNs),
   };
 }
-function run(exe, args) {
+const publicSpawnErrors = new Set([
+  "EACCES",
+  "ENOBUFS",
+  "ENOENT",
+  "EPERM",
+  "ETIMEDOUT",
+]);
+function run(stage, exe, args, { ignoreOutput = false } = {}) {
   const r = spawnSync(exe, args, {
     encoding: "utf8",
     windowsHide: true,
     timeout: 180000,
     maxBuffer: 65536,
+    ...(ignoreOutput ? { stdio: "ignore" } : {}),
   });
-  assert.ifError(r.error);
-  assert.equal(
-    r.status,
-    0,
-    "Owned PostgreSQL prerequisite failed; output withheld",
-  );
-  return r.stdout.trim();
+  if (r.error || r.status !== 0) {
+    const status = Number.isInteger(r.status) ? String(r.status) : "unavailable";
+    const errorCode = publicSpawnErrors.has(r.error?.code)
+      ? r.error.code
+      : "unavailable";
+    throw new Error(
+      "Owned PostgreSQL " + stage + " failed (exit " + status + ", spawn " + errorCode + ")",
+    );
+  }
+  return r.stdout?.trim() ?? "";
 }
 function native(script) {
   const env = { ...process.env };
@@ -100,7 +111,7 @@ function validateArguments(argv, data) {
   );
 }
 function postgresVersion(bin) {
-  const output = run(path.join(bin, "postgres.exe"), ["--version"]);
+  const output = run("probe-version", path.join(bin, "postgres.exe"), ["--version"]);
   return /^postgres \(PostgreSQL\) (\d+\.\d+)\b/.exec(output)?.[1];
 }
 
@@ -132,7 +143,12 @@ async function selectPostgresBin(root, hostedBin) {
   await download(archive);
   assert.deepEqual(identity(root), rootIdentity);
   assert.deepEqual(identity(extract), extractIdentity);
-  run(path.join(process.env.SystemRoot, "System32", "tar.exe"), ["-xf", archive, "-C", extract]);
+  run("extract-portable", path.join(process.env.SystemRoot, "System32", "tar.exe"), [
+    "-xf",
+    archive,
+    "-C",
+    extract,
+  ]);
   assert.deepEqual(identity(extract), extractIdentity);
   const bin = path.join(extract, "pgsql", "bin");
   for (const tool of tools) {
@@ -179,7 +195,7 @@ async function setup() {
   );
   assert.deepEqual(identity(root), r.rootIdentity);
   assert.deepEqual(identity(data), r.dataIdentity);
-  run(exe("initdb"), [
+  run("initdb", exe("initdb"), [
     "-D",
     data,
     "-U",
@@ -190,20 +206,27 @@ async function setup() {
   ]);
   assert.deepEqual(identity(root), r.rootIdentity);
   assert.deepEqual(identity(data), r.dataIdentity);
-  run(exe("pg_ctl"), [
-    "-D",
-    data,
-    "-l",
-    path.join(root, "private-pg.log"),
-    "-o",
-    "-h 127.0.0.1 -p 55432",
-    "-w",
+  // The Windows server can inherit pg_ctl's captured pipes and keep Node
+  // waiting after pg_ctl exits. The server has its own private log file.
+  run(
     "start",
-  ]);
+    exe("pg_ctl"),
+    [
+      "-D",
+      data,
+      "-l",
+      path.join(root, "private-pg.log"),
+      "-o",
+      "-h 127.0.0.1 -p 55432",
+      "-w",
+      "start",
+    ],
+    { ignoreOutput: true },
+  );
   assert.equal(
     path.win32
       .normalize(
-        run(exe("psql"), [
+        run("verify-data-directory", exe("psql"), [
           "-h",
           "127.0.0.1",
           "-p",
@@ -220,7 +243,7 @@ async function setup() {
     path.win32.normalize(data).toLowerCase(),
   );
   const versionNum = Number(
-    run(exe("psql"), [
+    run("verify-server-version", exe("psql"), [
       "-h",
       "127.0.0.1",
       "-p",
@@ -270,7 +293,7 @@ async function setup() {
     ),
   );
   validateArguments(argv, data);
-  run(exe("createdb"), [
+  run("create-db", exe("createdb"), [
     "-h",
     "127.0.0.1",
     "-p",
@@ -341,4 +364,5 @@ module.exports = {
   validateArguments,
   cleanupScript,
   selectPostgresBin,
+  run,
 };
