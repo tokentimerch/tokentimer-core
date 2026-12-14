@@ -210,3 +210,50 @@ test("bootstrap scrub check also rejects a remaining bootstrap file without read
     return true;
   });
 });
+
+test("native adoption failure receipts expose only fixed job and evidence values", async () => {
+  const { readRenewalFailure } = require("../e2e/windows-adoption-retention-journey");
+  const privateText = "synthetic-value-that-must-not-enter-receipts";
+  const calls = [];
+  const rows = [
+    [{
+      status: "failed",
+      claim_id: "synthetic-claim",
+      error_code: "AGENT_RESULT_FAILED",
+      rejection_reason: privateText,
+      failure_class: "acme-order",
+      error_message: privateText,
+    }],
+    [
+      { evidence_type: "validation.failed", step: "acme", summary: privateText },
+      { evidence_type: "deployment.checked", step: privateText },
+      { evidence_type: privateText, step: "verify" },
+    ],
+  ];
+  const pool = { query: async (sql, params) => {
+    calls.push({ sql, params });
+    return { rows: rows.shift() };
+  } };
+  const receipt = await readRenewalFailure(pool, "workspace", "job");
+  assert.deepEqual(receipt, {
+    status: "failed",
+    errorCode: "AGENT_RESULT_FAILED",
+    rejectionReason: null,
+    failureClass: "acme-order",
+    evidence: [
+      { type: "validation.failed", step: "acme" },
+      { type: "deployment.checked", step: null },
+    ],
+  });
+  assert.ok(!JSON.stringify(receipt).includes(privateText));
+  assert.deepEqual(calls[0].params.slice(0, 2), ["workspace", "job"]);
+  assert.deepEqual(calls[1].params.slice(0, 3), ["workspace", "job", "synthetic-claim"]);
+  assert.match(calls[0].sql, /starts_with\(j\.error_message, known\.prefix\)/);
+  assert.match(calls[1].sql, /claim_id=\$3/);
+  assert.deepEqual(await readRenewalFailure({ query: async () => ({ rows: [{
+    status: "rejected", error_code: privateText, rejection_reason: "target_out_of_scope",
+    failure_class: privateText,
+  }] }) }, "workspace", "job"), {
+    status: "rejected", errorCode: null, rejectionReason: "target_out_of_scope", failureClass: null, evidence: [],
+  });
+});
