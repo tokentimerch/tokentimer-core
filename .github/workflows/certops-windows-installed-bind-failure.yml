@@ -65,8 +65,15 @@ jobs:
           'C:\Program Files\Git\bin' | Out-File -FilePath $env:GITHUB_PATH -Append
           'C:\Program Files\Git\mingw64\bin' | Out-File -FilePath $env:GITHUB_PATH -Append
           $acmeDir = Join-Path $env:RUNNER_TEMP 'acme-sh'
-          git clone --depth 1 --branch 3.1.2 https://github.com/acmesh-official/acme.sh.git $acmeDir
-          if ($LASTEXITCODE) { throw 'Pinned acme.sh checkout failed' }
+          $acmeCommit = '40290ad42a37aba57eb246e507c11944a52c0f68' # acme.sh 3.1.2
+          git init --quiet $acmeDir
+          if ($LASTEXITCODE) { throw 'Could not initialize acme.sh checkout' }
+          git -C $acmeDir fetch --depth 1 https://github.com/acmesh-official/acme.sh.git $acmeCommit
+          if ($LASTEXITCODE) { throw 'Pinned acme.sh fetch failed' }
+          git -C $acmeDir checkout --quiet --detach FETCH_HEAD
+          if ($LASTEXITCODE -or (git -C $acmeDir rev-parse HEAD) -cne $acmeCommit) {
+            throw 'Pinned acme.sh checkout failed'
+          }
           "CERTOPS_WINDOWS_BASH=C:\Program Files\Git\bin\bash.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
           "CERTOPS_WINDOWS_ACMESH=$acmeDir\acme.sh" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Initialize isolated native PostgreSQL and apply migrations
