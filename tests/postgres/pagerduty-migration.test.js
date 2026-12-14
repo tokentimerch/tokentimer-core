@@ -357,6 +357,7 @@ it(`upgrades ${upgradeFrom} without replaying PagerDuty SQL or losing history`, 
     ...migrations.filter(({ name }) => name === "certops_solo_approval_authority")
       .map(({ version, name }) => ({ version, name })),
     { version: 136, name: "workspace_weekly_digest_day" },
+    { version: 137, name: "certops_agent_log_disabled_reason" },
   ]);
   assert.equal(
     (

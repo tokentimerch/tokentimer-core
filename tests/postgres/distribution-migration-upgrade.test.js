@@ -4,6 +4,11 @@
 // migration runner owns a separate pool; it must not reuse audit databases.
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const { createRequire } = require("node:module");
 assert.equal(process.env.DB_HOST, "127.0.0.1");
 assert.equal(process.env.NODE_ENV, "test");
 assert.match(process.env.DB_NAME || "", /^pr329_distribution_upgrade.*_test$/);
@@ -13,11 +18,34 @@ const {
   runMigrations,
 } = require("../../apps/api/migrations/migrate");
 
+const publishedProducer = "d72d7b9c941c8b1ac040f4106bafb22fe502e813";
+const temporaryRoot = fs.realpathSync(os.tmpdir());
+
+function preparePublishedProducer(directory) {
+  function run(program, args, cwd, shell = false) {
+    const result = spawnSync(program, args, { cwd, shell, encoding: "utf8", timeout: 120000, maxBuffer: 16 * 1024 * 1024 });
+    assert.equal(result.status, 0, (result.stderr || result.stdout || String(result.error)).slice(-3000));
+  }
+  const repository = path.resolve(__dirname, "../..");
+  const archive = path.join(directory, "source.tar");
+  run("git", ["archive", "--format=tar", "--output=" + archive, publishedProducer,
+    "apps", "packages", "tools/glob-legacy-sync", "tests/helpers/distribution-lifecycle-fixture.cjs",
+    "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc"], repository);
+  run("tar", ["-xf", archive, "-C", directory], repository);
+  run("pnpm", ["--filter", "@tokentimer/api...", "install", "--offline", "--frozen-lockfile"], directory, process.platform === "win32");
+  return createRequire(path.join(directory, "tests/postgres/distribution-migration-upgrade.test.js"));
+}
+
 test("installations at migrations 72, 80 and pre-summary cleanup upgrade with preserved history and backfilled consumer streaks", async () => {
   const pending = migrations.splice(
     migrations.findIndex((entry) => entry.version === 73),
   );
+  const historicalDirectory = fs.mkdtempSync(path.join(temporaryRoot, "tt-published-distribution-"));
+  let historicalRequire;
   try {
+    historicalRequire = preparePublishedProducer(historicalDirectory);
+    const { migrations: historicalDefinitions, runMigrations: historicalMigrate } = historicalRequire("../../apps/api/migrations/migrate");
+    const historicalPending = historicalDefinitions.splice(historicalDefinitions.findIndex((entry) => entry.version === 73));
     assert.equal(
       (
         await pool.query(
@@ -27,7 +55,7 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
       null,
       "Use a fresh database for the two-step upgrade reproduction",
     );
-    await runMigrations();
+    await historicalMigrate();
     const originalLedger = (await pool.query("SELECT * FROM migrations ORDER BY version")).rows;
     const before = await pool.query(
       "SELECT version, name FROM migrations WHERE version=72",
@@ -36,15 +64,15 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
       before.rows[0].name,
       "certops_profile_issuer",
     );
-    migrations.push(...pending.filter(entry=>entry.version<=80));
-    await runMigrations();
+    historicalDefinitions.push(...historicalPending.filter(entry=>entry.version<=80));
+    await historicalMigrate();
     const currentMainLedger=(await pool.query("SELECT * FROM migrations ORDER BY version")).rows;
     assert.equal(currentMainLedger.at(-1).version,80);
     assert.equal(currentMainLedger.at(-1).name,"auto_sync_run_metrics");
     // Model released Core through 108, plus the lifecycle preview through 89.
     // Current job services need the released operator columns before fixtures are created.
-    migrations.push(...pending.filter(entry=>entry.version>80 && (entry.version<=89 || (entry.version>=92 && entry.version<=108 && ![96,97].includes(entry.version)))));
-    await runMigrations();
+    historicalDefinitions.push(...historicalPending.filter(entry=>entry.version>80 && (entry.version<=89 || (entry.version>=92 && entry.version<=108 && ![96,97].includes(entry.version)))));
+    await historicalMigrate();
     const beforeVerificationLedger=(await pool.query("SELECT * FROM migrations ORDER BY version")).rows;
     assert.equal(beforeVerificationLedger.at(-1).version, 108);
     assert.equal((await pool.query("SELECT to_regclass('public.certops_material_retirement_dossiers') AS name")).rows[0].name, null);
@@ -52,8 +80,8 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
     // it without changing the historical ledger before constructing old data;
     // the observed-revocation migration later applies the same idempotent DDL.
     await pool.query("ALTER TABLE certops_slot_observations ADD COLUMN observed_revocation jsonb");
-    const {fixture}=require("../helpers/distribution-lifecycle-fixture.cjs");
-    const operations=require("../../apps/api/services/certops/distributionOperations");
+    const {fixture}=historicalRequire("../helpers/distribution-lifecycle-fixture.cjs");
+    const operations=historicalRequire("../../apps/api/services/certops/distributionOperations");
     // Current rollout admission also inspects the future staging-job column.
     // Use a temporary, empty shim while building historical records; remove it
     // before migration 96 so the upgrade still starts from the old schema.
@@ -67,7 +95,7 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
       if(d.job_id)return d;
       const group=(await pool.query("SELECT * FROM certops_distribution_groups WHERE id=$1",[f.groupId])).rows[0];
       return operations.transaction(async client=>{
-      const job=await require("../../apps/api/services/certops/jobs").createCertificateJob({client,workspaceId:f.workspaceId,
+      const job=await historicalRequire("../../apps/api/services/certops/jobs").createCertificateJob({client,workspaceId:f.workspaceId,
         operation:"deploy-from-store",source:"control-plane",subjectType:"managed_certificate",subjectId:f.certificateId,
         assignedAgentId:f.consumer,idempotencyKey:`distribution:${rollout.id}:${f.bindingId}`,payload:{keyMode:"vault-managed",
           target:{type:"endpoint",reference:f.bindingId},materialDeployment:{bindingId:f.bindingId,rolloutId:rollout.id,groupId:f.groupId,
@@ -84,7 +112,7 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
       const d=await historicalChild(rollout),crypto=require("node:crypto");
       const job=(await pool.query("UPDATE certificate_jobs SET status='claimed',claim_id=$2,claimed_by_agent_id=assigned_agent_id,lease_expires_at=clock_timestamp()+interval '5 minutes' WHERE id=$1 RETURNING *",[d.job_id,crypto.randomUUID()])).rows[0];
       const version=(await pool.query("SELECT valid_to FROM certops_material_versions WHERE id=$1",[f.materialVersionId])).rows[0];
-      await operations.transaction(client=>require("../../apps/api/services/certops/materialDistribution").acceptDeploymentReceipt({client,workspaceId:f.workspaceId,agentId:f.consumer,job,jobStatus:"succeeded",receipt:{
+      await operations.transaction(client=>historicalRequire("../../apps/api/services/certops/materialDistribution").acceptDeploymentReceipt({client,workspaceId:f.workspaceId,agentId:f.consumer,job,jobStatus:"succeeded",receipt:{
         schemaVersion:1,workspaceId:f.workspaceId,groupId:f.groupId,bindingId:f.bindingId,materialVersionId:f.materialVersionId,generation:Number(rollout.generation),
         fetched:true,installed:true,bound:true,servedVerified:true,trustValidated:false,fingerprintSha256:f.fingerprint,validTo:new Date(version.valid_to).toISOString(),observedAt:new Date().toISOString()}}));
       await pool.query("UPDATE certificate_jobs SET status='succeeded',completed_at=clock_timestamp() WHERE id=$1",[job.id]);
@@ -114,6 +142,14 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
       if(delivered)await pool.query("INSERT INTO alert_queue(user_id,certops_agent_id,alert_key,threshold_days,due_date,channels,status) VALUES($1,$2,$3,0,CURRENT_DATE,'[]'::jsonb,'sent')",[f.actor,f.consumer,`cert_distribution:${incident.id}:2:resolved`]);
     }
     await pool.query("ALTER TABLE certops_consumer_deployments DROP COLUMN staging_job_id");
+    const authority = await pool.query(
+      "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'certificate_jobs' AND column_name = 'approval_authority'",
+    );
+    assert.equal(authority.rowCount, 0);
+    assert.equal(oldJobs.length, 13);
+    assert.equal(oldDeployments.length, 6);
+    migrations.push(...pending.filter((entry) =>
+      entry.version <= 89 || (entry.version >= 92 && entry.version <= 108 && ![96, 97].includes(entry.version))));
     const finishingMigrations = pending.filter(({ version }) =>
       [90, 91, 96, 97].includes(version) || version > 108);
     migrations.push(...finishingMigrations);
@@ -286,6 +322,7 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
   {"version":129,"name":"certops_acme_store_cancelled"},
   ...migrations.filter(({ name }) => name === "certops_solo_approval_authority").map(({ version, name }) => ({ version, name })),
   {"version":136,"name":"workspace_weekly_digest_day"},
+  {"version":137,"name":"certops_agent_log_disabled_reason"},
 ]);
     const constraints =
       await pool.query(`SELECT conname, pg_get_constraintdef(oid) AS definition
@@ -355,6 +392,13 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
     } finally { client.release(); }
   } finally {
     if (migrations.at(-1).version === 72) migrations.push(...pending);
-    await pool.end();
+    try {
+      await pool.end();
+      if (historicalRequire) await historicalRequire("../../apps/api/db/database").pool.end();
+    } finally {
+      assert.equal(path.dirname(historicalDirectory), temporaryRoot);
+      assert.match(path.basename(historicalDirectory), /^tt-published-distribution-/);
+      fs.rmSync(historicalDirectory, { recursive: true, force: true });
+    }
   }
 });

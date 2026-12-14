@@ -87,15 +87,17 @@ test("reviewed rotation preview remains exact and rejects gaps or swapped rows",
   assert.equal(withRetirement.find(x => x.name === "certops_material_reconciliation").version, 121);
   const previous = composeMigrations(migrations.filter(({ version }) => version < 136), withRetirement);
   const upgraded = composeMigrations(migrations, withRetirement);
-  assert.deepEqual(upgraded.slice(0, -1), previous);
-  const digest = upgraded.at(-1);
+  assert.deepEqual(upgraded.slice(0, -2), previous);
+  const [digest, logReason] = upgraded.slice(-2);
   assert.equal(digest.name, "workspace_weekly_digest_day");
   assert.equal(digest.version, previous.at(-1).version + 1);
+  assert.equal(logReason.name, "certops_agent_log_disabled_reason");
+  assert.equal(logReason.version, digest.version + 1);
   for (let length = withRetirement.length; length <= upgraded.length; length++) {
     assert.deepEqual(composeMigrations(migrations, upgraded.slice(0, length)), upgraded);
   }
   assert.throws(() => composeMigrations(migrations, [...previous, { ...digest, version: digest.version + 1 }]), /Unsupported Core migration history/);
-  assert.throws(() => composeMigrations(migrations, [...upgraded, { ...digest, version: digest.version + 1 }]), /duplicate entries/);
+  assert.throws(() => composeMigrations(migrations, [...upgraded, { ...digest, version: logReason.version + 1 }]), /duplicate entries/);
   assert.throws(() => composeMigrations(migrations, history.filter(x => x.version !== 105)), /Unsupported Core migration history/);
   const swapped = history.map(x => x.version === 110 ? { ...x, version: 111 } : x.version === 111 ? { ...x, version: 110 } : x);
   assert.throws(() => composeMigrations(migrations, swapped), /Unsupported Core migration history/);

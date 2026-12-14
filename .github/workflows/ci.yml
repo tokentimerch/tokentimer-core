@@ -592,6 +592,7 @@ jobs:
           }
           main().catch(error => { console.error(error.message); process.exitCode = 1; });
           NODE
+          git fetch --no-tags --depth=1 origin d72d7b9c941c8b1ac040f4106bafb22fe502e813
           node --test --test-force-exit tests/postgres/distribution-migration-upgrade.test.js
       - name: Upgrade released Core to the distribution lifecycle
         env:

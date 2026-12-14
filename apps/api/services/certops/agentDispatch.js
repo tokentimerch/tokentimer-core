@@ -85,6 +85,7 @@ const {
   TRUST_ANCHOR_DEPLOY_CAPABILITY,
   evaluateAgentJobEligibility,
   hasFreshCapability,
+  persistedTextArray,
   wireActionForOperation,
 } = require("./agentJobEligibility");
 const { isTrustAnchorOperation } = require("./jobs");
@@ -1157,12 +1158,7 @@ async function claimJobs({
       env,
     });
     const logStorageOn = storageEnabled(env);
-    const logStreamEnabled = logStorageOn && hasFreshCapability({
-      declaredCapabilities: caps.declared_capabilities,
-      capabilitiesUpdatedAt: caps.capabilities_updated_at,
-      capability: JOB_LOG_STREAM_CAPABILITY,
-      env,
-    });
+    const logOffer = logStorageOn ? logStreamPolicy(caps, env) : null;
 
     // B2/B5: agent lane only; match assigned agent, target selector, DNS
     // provider, and command profile when the job requires them.
@@ -1925,7 +1921,7 @@ async function claimJobs({
           claimId: String(job.claim_id),
           agentRowId: agent.id,
           attemptNumber: job.attempt_count,
-          streamingEnabled: logStreamEnabled,
+          ...logOffer,
         })
         : { enabled: false, maxBatchBytes: MAX_BATCH_BYTES });
       if (jobs.length >= maxJobs) break;
@@ -1938,6 +1934,22 @@ async function claimJobs({
 
     return { jobs, logStreams };
   });
+}
+
+// Capture the decision at claim time. A later heartbeat can change both
+// the declared capabilities and their timestamp before the job is viewed.
+function logStreamPolicy(caps, env) {
+  const declaredCapabilities = persistedTextArray(caps.declared_capabilities);
+  if (!declaredCapabilities?.includes(JOB_LOG_STREAM_CAPABILITY)) {
+    return { streamingEnabled: false, disabledReason: "capability_not_declared" };
+  }
+  const streamingEnabled = hasFreshCapability({
+    declaredCapabilities,
+    capabilitiesUpdatedAt: caps.capabilities_updated_at,
+    capability: JOB_LOG_STREAM_CAPABILITY,
+    env,
+  });
+  return { streamingEnabled, disabledReason: streamingEnabled ? null : "capability_stale" };
 }
 
 async function bestEffortLogOffer(db, args) {
@@ -3604,6 +3616,7 @@ module.exports = {
   renewJobLease,
   resolveDeployPublicCertificate,
   _test: {
+    logStreamPolicy,
     DEFAULT_REGISTRATION_REPLAY_TTL_MS,
     FALLBACK_ORPHANED_RECONCILIATION_REASON,
     REGISTRATION_REPLAY_TTL_MS,

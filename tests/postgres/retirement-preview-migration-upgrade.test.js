@@ -47,6 +47,7 @@ test("an applied retirement preview upgrades and replays without rewriting its l
       { version: 129, name: "certops_acme_store_cancelled" },
       ...(soloApproval ? [{ version: 130, name: "certops_solo_approval_authority" }] : []),
       { version: soloApproval ? 131 : 130, name: "workspace_weekly_digest_day" },
+      { version: soloApproval ? 132 : 131, name: "certops_agent_log_disabled_reason" },
     ]);
     await runMigrations();
     assert.deepEqual((await pool.query("SELECT * FROM migrations ORDER BY version")).rows, upgraded);
