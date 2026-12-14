@@ -221,7 +221,8 @@
       {
         "file": "certops-iis-topology-ingestion-projection.test.js",
         "names": [
-          "folds an old HTTP.sys location only while the newer IIS capture is attested"
+          "folds an old HTTP.sys location only while the newer IIS capture is attested",
+          "adopts the observed SNI binding with the documented DNS selector"
         ]
       }
     ]

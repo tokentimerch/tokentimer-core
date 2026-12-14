@@ -28,6 +28,60 @@ const net = require("node:net");
 const { pathToFileURL } = require("node:url");
 const { createHostGate } = require("../../packages/agent/scripts/host-gate");
 const { createApiFixture } = require("./helpers/certops-api-fixture");
+const protocol = require("../../packages/contracts/certops/agent-protocol.schema.json");
+const renewalFailureStatuses = new Set(["failed", "rejected", "cancelled"]);
+const protocolRejections = protocol.definitions.resultBody.properties.rejectionReason.enum.filter(Boolean);
+const renewalFailureCodes = new Set([
+  ...protocolRejections, "AGENT_RESULT_FAILED", "AGENT_RESULT_REJECTED", "AGENT_RESULT_CANCELLED",
+  "CERTOPS_AUTOMATION_SUPERSEDED_BEFORE_CLAIM", "CERTOPS_IIS_REASSOCIATION_UNSAFE",
+]);
+const renewalEvidenceTypes = new Set(["validation.failed", "validation.passed", "deployment.updated", "deployment.checked", "policy.checked"]);
+const renewalEvidenceSteps = new Set(["acme", "cng-accept", "cng-mirror", "iis-bind", "rollback", "store-verify", "verify"]);
+const renewalFailurePrefixes = [
+  ["reportEvidence failed with HTTP ", "evidence-transport"],
+  ["CNG CSR generation failed (exit code ", "cng-csr"],
+  ["ACME_CERTIFICATE_KEY_MISMATCH:", "acme-key-mismatch"],
+  ["acme step failed with exit code ", "acme-order"],
+  ["acme step reported success but produced no certificate file:", "acme-certificate-missing"],
+  ["issuer returned ", "issuer-outcome"],
+  ["CNG certificate acceptance failed (exit code ", "cng-accept"],
+  ["CNG certificate mirror failed at ", "cng-mirror"],
+  ["IIS binding deploy failed (", "iis-bind"],
+];
+
+async function readRenewalFailure(pool, workspaceId, jobId) {
+  // Only return a fixed class from the private error text. The text itself
+  // must never leave PostgreSQL as part of a qualification receipt.
+  const { rows: [job] } = await pool.query(
+    `SELECT status, error_code, result_metadata->>'rejectionReason' AS rejection_reason, claim_id,
+            (SELECT class FROM unnest($3::text[], $4::text[]) AS known(prefix, class)
+              WHERE starts_with(j.error_message, known.prefix) LIMIT 1) AS failure_class
+       FROM certificate_jobs j WHERE workspace_id=$1 AND id=$2`,
+    [workspaceId, jobId, renewalFailurePrefixes.map(([prefix]) => prefix),
+      renewalFailurePrefixes.map(([, failureClass]) => failureClass)],
+  );
+  if (!renewalFailureStatuses.has(job?.status)) return null;
+  const receipt = {
+    status: job.status,
+    errorCode: renewalFailureCodes.has(job.error_code) ? job.error_code : null,
+    rejectionReason: protocolRejections.includes(job.rejection_reason) ? job.rejection_reason : null,
+    failureClass: renewalFailurePrefixes.some(([, name]) => name === job.failure_class) ? job.failure_class : null,
+    evidence: [],
+  };
+  if (job.claim_id) {
+    const result = await pool.query(
+      `SELECT DISTINCT evidence_type, CASE WHEN metadata->>'step'=ANY($5::text[])
+                   THEN metadata->>'step' END AS step
+         FROM certificate_evidence WHERE workspace_id=$1 AND job_id=$2 AND claim_id=$3
+          AND evidence_type=ANY($4::text[]) ORDER BY evidence_type, step LIMIT 16`,
+      [workspaceId, jobId, job.claim_id, [...renewalEvidenceTypes], [...renewalEvidenceSteps]],
+    );
+    receipt.evidence = result.rows.filter(row => renewalEvidenceTypes.has(row.evidence_type))
+      .map(row => ({ type: row.evidence_type, step: renewalEvidenceSteps.has(row.step) ? row.step : null }));
+  }
+  return receipt;
+}
+
 const required = ["windows-adoption-native-operator-cng-discovered", "windows-adoption-dry-run-does-not-arm-renewal", "windows-adoption-public-confirm-renews-and-derives-profile", "windows-adoption-preexisting-predecessor-preserved", "windows-adoption-owned-cleanup"];
 async function wait(check, timeout = 180000) { const deadline = Date.now() + timeout; do { const result = await check(); if (result) return result; await new Promise(resolve => setTimeout(resolve, 500)); } while (Date.now() < deadline); throw new Error("Native Windows adoption exceeded its deadline"); }
 async function freePort() { return new Promise((resolve, reject) => { const server = net.createServer(); server.once("error", reject); server.listen(0, "127.0.0.1", () => { const port = server.address().port; server.close(error => error ? reject(error) : resolve(port)); }); }); }
@@ -97,7 +151,22 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
     });
     await gate.scenario(required[2], async () => {
       const admitted = await publicSession.request(`/api/v1/workspaces/${workspaceId}/certops/certificates/${certificateId}/renewal-setup`, "POST", { idempotencyKey: crypto.randomUUID(), payload }); assert.equal(admitted.status, 201); ownedJobs.push(admitted.body.job.id);
-      await wait(async () => { const row = (await pool.query("SELECT status FROM certificate_jobs WHERE workspace_id=$1 AND id=$2", [workspaceId, admitted.body.job.id])).rows[0]; if (["failed", "rejected", "cancelled"].includes(row?.status)) throw new Error("Real native adoption renewal failed"); return row?.status === "succeeded"; });
+      await wait(async () => {
+        const row = (await pool.query(
+          "SELECT status FROM certificate_jobs WHERE workspace_id=$1 AND id=$2",
+          [workspaceId, admitted.body.job.id],
+        )).rows[0];
+        if (renewalFailureStatuses.has(row?.status)) {
+          try {
+            gate.report.renewalFailure = (await readRenewalFailure(pool, workspaceId, admitted.body.job.id))
+              ?? { status: row.status, evidenceUnavailable: true };
+          } catch {
+            gate.report.renewalFailure = { status: row.status, evidenceUnavailable: true };
+          }
+          throw new Error("Real native adoption renewal failed");
+        }
+        return row?.status === "succeeded";
+      });
       const current = await peer(port, domain, caRoots); newThumbprint = current.fingerprint.replace(/:/g, ""); assert.notEqual(newThumbprint, oldThumbprint); assert.equal(current.checkHost(domain), domain);
       const key = JSON.parse(ps(`$c=Get-Item 'Cert:\\LocalMachine\\My\\${newThumbprint}';$k=$null;try{$k=${keyProfile.keyAlgorithm === "rsa" ? "[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c)" : "[Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($c)"};[pscustomobject]@{name=$k.Key.KeyName;bits=$k.KeySize;exportPolicy=[string]$k.Key.ExportPolicy}|ConvertTo-Json -Compress}finally{if($k){$k.Dispose()};$c.Dispose()}`));
       assert.notEqual(key.name, container); assert.equal(key.bits, keyProfile.keySize); assert.equal(key.exportPolicy, "None");
@@ -118,7 +187,14 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
     });
   } catch (error) { primaryError = error; } finally {
     try { await gate.scenario(required[4], async () => {
-      const clean = async action => { try { await action(); } catch (error) { cleanupErrors.push(error); } };
+      const cleanupFailureStages = new Set();
+      const clean = async (action, stage) => {
+        try { await action(); } catch (error) {
+          cleanupErrors.push(error);
+          if (stage) cleanupFailureStages.add(stage);
+        }
+      };
+      const cleanNative = action => clean(action, "native-cleanup");
       if (primaryError) await clean(async () => { const service = JSON.parse(ps("$s=Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\";[pscustomobject]@{path=$s.PathName;state=$s.State}|ConvertTo-Json -Compress")); assert.ok(service.path.toLowerCase().includes(workDir.toLowerCase()), "Refusing to stop a foreign service during failed adoption cleanup"); ps("Stop-Service TokenTimerAgent -ErrorAction Stop"); await wait(() => ps("(Get-Service TokenTimerAgent).Status") === "Stopped", 30000); });
       if (publicSession && certificateId) await clean(async () => {
         const detached = await publicSession.request(
@@ -128,24 +204,25 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
         assert.equal(detached.status, 422, "Owned adoption automation must be detached before cleanup");
         assert.equal(detached.body?.code, "CERTOPS_CERTIFICATE_NOT_PROFILED");
         const unprofiled = await pool.query(
-          `SELECT 1 FROM managed_certificates mc
-            WHERE mc.workspace_id=$1 AND mc.id=$2::uuid AND mc.profile_id IS NULL
-              AND NOT EXISTS (
-                SELECT 1 FROM certops_outbox o
-                 WHERE o.workspace_id=mc.workspace_id AND o.event_type='profile_derivation_requested'
-                   AND o.status IN ('pending', 'failed') AND o.payload->>'certificateId'=mc.id::text
-              )`,
+          `SELECT mc.profile_id IS NULL AS unprofiled,
+                  EXISTS (SELECT 1 FROM certops_outbox o
+                           WHERE o.workspace_id=mc.workspace_id AND o.event_type='profile_derivation_requested'
+                             AND o.status IN ('pending', 'failed') AND o.payload->>'certificateId'=mc.id::text
+                         ) AS unsettled_intent
+             FROM managed_certificates mc WHERE mc.workspace_id=$1 AND mc.id=$2::uuid`,
           [workspaceId, certificateId],
         );
-        assert.equal(unprofiled.rows.length, 1, "An undetached profile or pending adoption intent remains");
-      });
-      if (siteOwned) await clean(async () => ps(`Import-Module WebAdministration;if(Test-Path 'IIS:\\Sites\\${site}'){Remove-Website -Name '${site}'};if(Test-Path 'IIS:\\Sites\\${site}'){throw 'Owned adoption site remains'}`));
-      if (endpointOwned) await clean(async () => removeFixtureSniEndpoint(domain, port));
-      for (const thumbprint of [newThumbprint, oldCertificateOwned ? oldThumbprint : null].filter(Boolean)) await clean(async () => ps(`$p='Cert:\\LocalMachine\\My\\${thumbprint}';if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -DeleteKey};if(Test-Path -LiteralPath $p){throw 'Owned adoption certificate remains'}`));
-      if (keyOwned && !oldThumbprint) await clean(async () => ps(`Get-ChildItem Cert:\\LocalMachine\\My | Where-Object Subject -eq 'CN=${domain}' | ForEach-Object {$c=$_;$k=$null;try{$k=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c);if($k -and $k.Key.KeyName -eq '${container}') {Remove-Item -LiteralPath ('Cert:\\LocalMachine\\My\\'+$c.Thumbprint) -DeleteKey}}finally{if($k){$k.Dispose()};$c.Dispose()}}`));
-      if (keyOwned) await clean(async () => ps(`if([Security.Cryptography.CngKey]::Exists('${container}',[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider,[Security.Cryptography.CngKeyOpenOptions]::MachineKey)){$k=[Security.Cryptography.CngKey]::Open('${container}',[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider,[Security.Cryptography.CngKeyOpenOptions]::MachineKey);try{$k.Delete()}finally{$k.Dispose()}};if([Security.Cryptography.CngKey]::Exists('${container}',[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider,[Security.Cryptography.CngKeyOpenOptions]::MachineKey)){throw 'Owned operator key remains'}`));
+        const state = unprofiled.rows[0];
+        if (state?.unsettled_intent === true) cleanupFailureStages.add("profile-derivation-unsettled");
+        assert.ok(state?.unprofiled === true && state.unsettled_intent === false, "An undetached profile or pending adoption intent remains");
+      }, "profile-cleanup");
+      if (siteOwned) await cleanNative(async () => ps(`Import-Module WebAdministration;if(Test-Path 'IIS:\\Sites\\${site}'){Remove-Website -Name '${site}'};if(Test-Path 'IIS:\\Sites\\${site}'){throw 'Owned adoption site remains'}`));
+      if (endpointOwned) await cleanNative(async () => removeFixtureSniEndpoint(domain, port));
+      for (const thumbprint of [newThumbprint, oldCertificateOwned ? oldThumbprint : null].filter(Boolean)) await cleanNative(async () => ps(`$p='Cert:\\LocalMachine\\My\\${thumbprint}';if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -DeleteKey};if(Test-Path -LiteralPath $p){throw 'Owned adoption certificate remains'}`));
+      if (keyOwned && !oldThumbprint) await cleanNative(async () => ps(`Get-ChildItem Cert:\\LocalMachine\\My | Where-Object Subject -eq 'CN=${domain}' | ForEach-Object {$c=$_;$k=$null;try{$k=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c);if($k -and $k.Key.KeyName -eq '${container}') {Remove-Item -LiteralPath ('Cert:\\LocalMachine\\My\\'+$c.Thumbprint) -DeleteKey}}finally{if($k){$k.Dispose()};$c.Dispose()}}`));
+      if (keyOwned) await cleanNative(async () => ps(`if([Security.Cryptography.CngKey]::Exists('${container}',[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider,[Security.Cryptography.CngKeyOpenOptions]::MachineKey)){$k=[Security.Cryptography.CngKey]::Open('${container}',[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider,[Security.Cryptography.CngKeyOpenOptions]::MachineKey);try{$k.Delete()}finally{$k.Dispose()}};if([Security.Cryptography.CngKey]::Exists('${container}',[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider,[Security.Cryptography.CngKeyOpenOptions]::MachineKey)){throw 'Owned operator key remains'}`));
       const receipts=path.join(configDir,"windows-cert-store","issued-containers");
-      if(certificateId&&fs.existsSync(receipts))for(const file of fs.readdirSync(receipts))await clean(async()=>{
+      if(certificateId&&fs.existsSync(receipts))for(const file of fs.readdirSync(receipts))await cleanNative(async()=>{
         const record=JSON.parse(fs.readFileSync(path.join(receipts,file),"utf8"));if(String(record.certificateId)!==String(certificateId))return;
         const store=require("../../packages/agent/src/windows-cert-store");assert.equal(store.isAgentOwnedContainerName(record.containerName),true);
         const acceptedPresent = record.acceptedThumbprint && ps(`[bool](Test-Path 'Cert:\\LocalMachine\\${record.acceptedStore||"My"}\\${record.acceptedThumbprint}')`) === "True";
@@ -154,7 +231,10 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
       });
       for (const jobId of ownedJobs) { await clean(() => pool.query("DELETE FROM certificate_evidence WHERE workspace_id=$1 AND job_id=$2", [workspaceId, jobId])); await clean(() => pool.query("DELETE FROM certificate_job_log WHERE workspace_id=$1 AND job_id=$2", [workspaceId, jobId])); await clean(() => pool.query("DELETE FROM certificate_jobs WHERE workspace_id=$1 AND id=$2", [workspaceId, jobId])); }
       if (publicSession) await clean(() => publicSession.cleanup());
-      if (cleanupErrors.length) throw new AggregateError(cleanupErrors, "Native adoption fixture cleanup failed");
+      if (cleanupErrors.length) {
+        if (cleanupFailureStages.size) gate.report.cleanupFailureStages = [...cleanupFailureStages];
+        throw new AggregateError(cleanupErrors, "Native adoption fixture cleanup failed");
+      }
     }); } catch (error) { if (!cleanupErrors.includes(error)) cleanupErrors.push(error); }
     try { await gate.finish({ requiredScenarios: required }); } catch (error) { cleanupErrors.push(error); }
   }
@@ -163,3 +243,4 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
   if (cleanupErrors.length) throw new AggregateError(cleanupErrors, "Native adoption cleanup/report verification failed");
 };
 module.exports.requiredScenarios = required;
+module.exports.readRenewalFailure = readRenewalFailure;
