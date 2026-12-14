@@ -42,9 +42,9 @@ called stable while they are open.
   supported Vault/OpenBao and Azure Key Vault Linux rollout scope.
 - **Shared outbound policy**
   ([#233](https://github.com/tokentimerch/tokentimer-core/issues/233)).
-  API and worker egress, including webhook delivery, honor the configured
-  policy. Release qualification remains open. The issuer work in #246
-  must reuse the shared policy.
+  The 0.22.0 candidate passed offline and allowlist checks through the packaged
+  API and worker, including webhook delivery. Compose and Helm pass the policy
+  settings to both. The issuer work in #246 must reuse the shared policy.
 - **CLM issuer connectors and revocation jobs**
   ([#246](https://github.com/tokentimerch/tokentimer-core/issues/246)).
   Core ACME, step-ca, and webhook issuers. CA-backed revoke,
