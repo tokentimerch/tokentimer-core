@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'store-noiis-prepare-guard.ps1')
 $resourceGroup = $env:STORE_GROUP
 Assert-CertOpsStorePreparationWorkflow -ResourceGroup $resourceGroup
+$platform = Get-CertOpsStorePlatform -WindowsVersion $env:STORE_WINDOWS_VERSION
 $guidPattern = '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
 if($env:AZURE_SUBSCRIPTION_ID -cnotmatch $guidPattern -or $env:AZURE_CLIENT_ID -cnotmatch $guidPattern){
   throw 'Scoped lab Azure environment is required'
@@ -35,7 +36,8 @@ if($Mode -eq 'register'){
   $created = [DateTimeOffset]::UtcNow
   $leaseHours = Get-CertOpsStoreRegistrationHours -MediaSource $env:STORE_MEDIA_SOURCE -MediaReceiptSha256 $env:STORE_MEDIA_RECEIPT_SHA
   $registration = [ordered]@{
-    schema='certops-adcs-store-registration-v1';resourceGroup=$resourceGroup;
+    schema='certops-adcs-store-registration-v2';resourceGroup=$resourceGroup;
+    windowsVersion=$platform.windowsVersion;language=$platform.language;
     subscriptionSha256=(Get-CertOpsStoreHash $env:AZURE_SUBSCRIPTION_ID);location=$env:STORE_LOCATION;
     workflowCommit=$env:GITHUB_SHA;runId=$env:GITHUB_RUN_ID;runAttempt=$env:GITHUB_RUN_ATTEMPT;
     mediaSourceCommit=$env:STORE_MEDIA_SOURCE;mediaReceiptSha256=$env:STORE_MEDIA_RECEIPT_SHA;
@@ -68,7 +70,9 @@ if([string]::IsNullOrEmpty($env:STORE_REGISTRATION) -or $env:STORE_REGISTRATION.
   throw 'Missing owned Store registration from this workflow'
 }
 $registration = $env:STORE_REGISTRATION | ConvertFrom-Json -AsHashtable -DateKind String
-if($registration.schema -cne 'certops-adcs-store-registration-v1' -or $registration.resourceGroup -cne $resourceGroup -or
+if($registration.schema -cne 'certops-adcs-store-registration-v2' -or $registration.resourceGroup -cne $resourceGroup -or
+  $registration.windowsVersion -isnot [string] -or $registration.windowsVersion -cne $platform.windowsVersion -or
+  $registration.language -isnot [string] -or $registration.language -cne $platform.language -or
   $registration.workflowCommit -cne $env:GITHUB_SHA -or $registration.runId -cne $env:GITHUB_RUN_ID -or
   $registration.runAttempt -cne $env:GITHUB_RUN_ATTEMPT -or $registration.registrationNonce -cnotmatch '^[a-f0-9]{64}$' -or
   $registration.subscriptionSha256 -cne (Get-CertOpsStoreHash $env:AZURE_SUBSCRIPTION_ID) -or
