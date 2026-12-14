@@ -1,3 +1,4 @@
+import { AGENT_PACKAGE_VERSION } from '../../src/components/onboarding/agentRelease.js';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { ChakraProvider } from '@chakra-ui/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -586,6 +587,42 @@ describe('issue step for ACME store-only', () => {
         </DashboardThemeProvider>
       </ChakraProvider>
     );
+  it('names the configured ACME CA rather than staging', () => {
+    mount(
+      ctxFor(
+        {
+          ...storeSaved,
+          issueJobId: null,
+          caEndpoint: 'https://pki.example.test/directory',
+        },
+        null
+      )
+    );
+    expect(
+      screen.getByRole('button', { name: 'Request a certificate' })
+    ).toBeTruthy();
+    expect(document.body.textContent).toContain('configured ACME CA');
+    expect(document.body.textContent).not.toContain('Let’s Encrypt staging');
+    expect(document.body.textContent).not.toContain(
+      'Staging certificates are not trusted'
+    );
+  });
+  it('keeps the staging wording for the Let’s Encrypt staging directory', () => {
+    mount(
+      ctxFor(
+        {
+          ...storeSaved,
+          issueJobId: null,
+          caEndpoint: 'https://acme-staging-v02.api.letsencrypt.org/directory',
+        },
+        null
+      )
+    );
+    expect(
+      screen.getByRole('button', { name: 'Request a staging certificate' })
+    ).toBeTruthy();
+    expect(document.body.textContent).toContain('Let’s Encrypt staging CA');
+  });
   it('succeeded order with an installing enrollment is not complete', () => {
     const ctx = ctxFor(storeSaved, succeeded, {
       ...storeFacts,
@@ -755,18 +792,18 @@ describe('issue step for ACME store-only', () => {
 
 describe('missing capability wording names who declares it', () => {
   const agent = winAgent([]);
-  it('a Windows Store capability points to the native 0.21.0 agent', () => {
+  it('a Windows Store capability points to the current native agent', () => {
     const text = describeAgent(agent, [
       'windows-store-only-acme-v1',
     ]).problems.join(' ');
     expect(text).toMatch(/Missing capabilities: windows-store-only-acme-v1/);
-    expect(text).toMatch(
-      /native Windows AMD64 agent 0\.21\.0 or later declares windows-store-only-acme-v1/
+    expect(text).toContain(
+      `native Windows AMD64 agent ${AGENT_PACKAGE_VERSION} or later declares windows-store-only-acme-v1`
     );
   });
   it('an older capability keeps the 0.18.0 minimum', () => {
     const text = describeAgent(agent, ['iis-binding-v1']).problems.join(' ');
     expect(text).toMatch(/Agent 0\.18\.0 or later declares iis-binding-v1/);
-    expect(text).not.toMatch(/0\.21\.0/);
+    expect(text).not.toContain(AGENT_PACKAGE_VERSION);
   });
 });

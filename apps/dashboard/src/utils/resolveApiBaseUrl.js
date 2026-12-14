@@ -2,6 +2,14 @@
  * Resolve API base URL for browser requests (runtime env.js, Vite, local dev, ingress).
  */
 
+// Strip the REST prefix from legacy Helm values before appending route paths.
+function normalizeApiBaseUrl(value) {
+  return String(value || '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/^(https?:\/\/[^/?#]+(?:\/[^/?#]+)*)\/api$/, '$1');
+}
+
 function pointsToLocalhostUrl(value) {
   try {
     const parsed = new URL(String(value));
@@ -27,7 +35,7 @@ export function resolveApiBaseUrl() {
     (window.location.hostname === 'localhost' ||
       window.location.hostname === '127.0.0.1');
 
-  const configuredUrl = runtimeUrl || viteUrl;
+  const configuredUrl = normalizeApiBaseUrl(runtimeUrl || viteUrl);
 
   if (configuredUrl) {
     const pointsToLocal = pointsToLocalhostUrl(configuredUrl);

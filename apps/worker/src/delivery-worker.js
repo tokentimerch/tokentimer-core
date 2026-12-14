@@ -3730,6 +3730,13 @@ export async function deliveryWorkerJob({
           }
         }
 
+        if (queuePersisted) {
+          logger.info("Alert delivery status saved", {
+            alertId: alert.id,
+            status: newStatus,
+          });
+        }
+
         if (queuePersisted && partialWebhookFailureCount > 0) {
           try {
             await writeAlertAudit(client, alert, {

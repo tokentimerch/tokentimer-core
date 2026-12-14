@@ -451,6 +451,24 @@ function preflightIsSafe(issuer) {
   );
 }
 
+function canResumeIssuer(issuer) {
+  const check = issuer.lastPreflight;
+  return (
+    issuer.kind === 'adcs' &&
+    issuer.currentVersion === 0 &&
+    Boolean(issuer.lastPreflightJobId) &&
+    preflightIsSafe(issuer) &&
+    typeof check?.caConfig === 'string' &&
+    Boolean(check.caConfig.trim()) &&
+    typeof check?.template === 'string' &&
+    Boolean(check.template.trim()) &&
+    Array.isArray(check?.caCertificates) &&
+    check.caCertificates.some(cert =>
+      /^[a-f0-9]{64}$/i.test(cert?.keySha256 || '')
+    )
+  );
+}
+
 function isConfiguredIssuer(issuer) {
   return issuer.kind !== 'adcs' || Number(issuer.currentVersion) > 0;
 }
@@ -532,6 +550,8 @@ function ConfirmKeys({ issuer, busyKey, paused, muted, onConfirm }) {
   const { border } = useDashboardTheme();
   const groups = groupCaCertificates(
     issuer.lastPreflight?.caCertificates || []
+  ).filter(group =>
+    canResumeIssuer(issuer) ? /^[a-f0-9]{64}$/i.test(group.keySha256) : true
   );
   const chosenKey =
     !issuer.revalidationRequired && issuer.currentVersion > 0
@@ -666,7 +686,10 @@ function IssuerWork({
     checkBaseline != null &&
     preflightSignature(issuer.lastPreflight, issuer.lastPreflightJobId) !==
       checkBaseline;
-  const showResult = issuer.revalidationRequired || freshResult;
+  const showResult =
+    issuer.revalidationRequired ||
+    freshResult ||
+    (canResumeIssuer(issuer) && !checking);
   return (
     <Stack spacing={3}>
       <IssuerNotices issuer={issuer} />
@@ -1704,6 +1727,7 @@ export default function CertOpsAdcs({
           const visibleIssuers = issuers.filter(
             item =>
               isConfiguredIssuer(item) ||
+              canResumeIssuer(item) ||
               (showRejectedIssuers && isUnsafeRejectedIssuer(item))
           );
           if (loading) {

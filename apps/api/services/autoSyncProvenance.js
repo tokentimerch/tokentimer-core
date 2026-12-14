@@ -2,7 +2,7 @@
 
 const { pool } = require("../db/database");
 const { claimScanForCleanup, getScan } = require("./integrationScans");
-const { buildDimensionFilterSql, isCompleteCleanupScope } = require("./importCleanup");
+const { buildDimensionFilterSql, isCompleteCleanupScope, isCompleteAutoSyncScope } = require("./importCleanup");
 const { validateFilterRules } = require("./importFilterRules");
 const { validateManagedIdentityMode } = require("./azureADIntegration");
 
@@ -176,7 +176,7 @@ async function resolveAutoSyncImportContext(req, workspaceId, provider, scanId) 
       throw error;
     }
     const scopes = scan.cleanup_scope?.subScopes;
-    context.scanComplete = Array.isArray(scopes) && scopes.length > 0 && scopes.every(isCompleteCleanupScope);
+    context.scanComplete = Array.isArray(scopes) && scopes.length > 0 && scopes.every(isCompleteAutoSyncScope);
   });
   return context;
 }
@@ -335,7 +335,7 @@ async function reconcileAutoSyncRun(context, scanIds = [context.scanId]) {
       });
       const scopes = scan?.cleanup_scope?.subScopes;
       if (!scan?.completed_at || !Array.isArray(scopes) || scopes.length === 0 ||
-          !scopes.every(isCompleteCleanupScope)) {
+          !scopes.every(isCompleteAutoSyncScope)) {
         await client.query("COMMIT");
         return result;
       }
@@ -352,7 +352,7 @@ async function reconcileAutoSyncRun(context, scanIds = [context.scanId]) {
         await client.query("COMMIT");
         return result;
       }
-      scans.push({ scan, scopes });
+      scans.push({ scan, scopes: scopes.filter(isCompleteCleanupScope) });
     }
     for (const { scan } of scans) {
       const claimed = await claimScanForCleanup({

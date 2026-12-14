@@ -187,6 +187,10 @@ fi
 
 echo ""
 SUITE_NAME="${TT_TEST_SUITE:-core}"
+if [[ "$SUITE_NAME" == "core" || "$SUITE_NAME" == "all" ]]; then
+  echo "==> Running the HTTP security fixture..."
+  node scripts/test-http-security.cjs 2>&1 | tee -a "$LOG_FILE"
+fi
 echo "==> Running integration tests (suite: ${SUITE_NAME})..."
 set +e
 TT_AUTO_INSTALL_TEST_DEPS="${TT_AUTO_INSTALL_TEST_DEPS:-0}" node scripts/run-integration-suite.js "${SUITE_NAME}" 2>&1 | tee -a "$LOG_FILE"

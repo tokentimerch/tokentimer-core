@@ -1,4 +1,6 @@
 const crypto = require("crypto");
+const { once } = require("node:events");
+const { createServer } = require("node:http");
 const { TestUtils, expect } = require("./setup");
 
 function encryptCredentials(plaintext, secret) {
@@ -33,6 +35,60 @@ describe("Auto-sync worker integration", function () {
         "DELETE FROM auto_sync_configs WHERE workspace_id = $1",
         [workspaceId],
       );
+    }
+  });
+
+  it("applies the deployment scan limit ahead of saved GitHub and GitLab limits", async () => {
+    const creds = encryptCredentials(JSON.stringify({ token: "fixture" }), workerSecret);
+    const limits = {};
+    const server = createServer(async (req, res) => {
+      const provider = req.url.match(/^\/api\/v1\/integrations\/(github|gitlab)\/scan\?/)?.[1];
+      if (!provider) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ scan_complete: true }));
+      }
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      limits[provider] = JSON.parse(body).maxItems;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ items: [], scan_id: crypto.randomUUID() }));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+
+    try {
+      await TestUtils.execQuery(
+        `INSERT INTO auto_sync_configs
+           (workspace_id, provider, credentials_encrypted, scan_params,
+            frequency, schedule_time, schedule_tz, enabled, next_sync_at, created_by)
+         VALUES
+           ($1, 'github', $2, '{"maxItems":625}', 'daily', '09:00', 'UTC', TRUE, NOW(), $3),
+           ($1, 'gitlab', $2, '{}', 'daily', '09:00', 'UTC', TRUE, NOW(), $3)`,
+        [workspaceId, creds, testUser.id],
+      );
+
+      for (const [configuredMaxItems, expected] of [
+        ["", { github: 625, gitlab: 2000 }],
+        ["500", { github: 500, gitlab: 500 }],
+        ["2001", { github: 625, gitlab: 2000 }],
+      ]) {
+        delete limits.github;
+        delete limits.gitlab;
+        await TestUtils.execQuery(
+          "UPDATE auto_sync_configs SET next_sync_at = NOW() WHERE workspace_id = $1",
+          [workspaceId],
+        );
+        await TestUtils.runNode("node", ["src/auto-sync-worker.js"], "apps/worker", {
+          API_URL: `http://127.0.0.1:${server.address().port}`,
+          SESSION_SECRET: workerSecret,
+          AUTO_SYNC_MAX_ITEMS: configuredMaxItems,
+          NO_PROXY: "127.0.0.1",
+        });
+        expect(limits).to.deep.equal(expected);
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      await TestUtils.execQuery("DELETE FROM auto_sync_configs WHERE workspace_id = $1", [workspaceId]);
     }
   });
 

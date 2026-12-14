@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedAt": "2026-12-09",
+  "reviewedAt": "2026-12-11",
   "repository": "tokentimerch/tokentimer-core",
   "outcomes": [
     {
@@ -46,6 +46,7 @@
       "id": "diagnostics",
       "title": "Operational diagnostics",
       "issue": 232,
+      "implementationPr": 913,
       "edition": "core",
       "horizon": "pre-v1",
       "inRoadmap": true,

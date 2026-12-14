@@ -12,6 +12,21 @@ import { ADCS_DRY_RUN_NOTE } from '../../src/components/onboarding/adcsModel.js'
 import { planJourney } from '../../src/components/onboarding/journeyPlanner.js';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
+vi.mock('../../src/components/certops/certopsApi.js', async importOriginal => ({
+  ...(await importOriginal()),
+  getWorkspaceCertOpsPauseState: vi
+    .fn()
+    .mockResolvedValue({ certOpsPaused: false }),
+}));
+
+vi.mock(
+  '../../src/components/certops/certopsEnrollmentsApi.js',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    listIssuers: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  })
+);
+
 const WS = '045d89e4-3c97-4029-ab18-fa6f200ebe96';
 
 const docs = (key, label) => [{ label, url: `https://docs.example/${key}` }];
@@ -267,11 +282,22 @@ describe('agent step for AD CS', () => {
     ).toBeNull();
   });
 
-  it('shows the install script at its packaged location', () => {
+  it('uses the packaged script in the separate dry-run and install commands', () => {
     mount(AgentStep, ctxFor({}));
-    expect(
-      screen.getByText(/\.\\scripts\\install-agent\.ps1/)
-    ).toBeInTheDocument();
+    const dryRun = screen
+      .getByRole('group', {
+        name: 'Dry-run command (run as administrator) (command)',
+      })
+      .querySelector('pre');
+    const install = screen
+      .getByRole('group', {
+        name: 'Install command (run as administrator) (command)',
+      })
+      .querySelector('pre');
+    expect(dryRun).toHaveTextContent(/\.\\scripts\\install-agent\.ps1/);
+    expect(dryRun).toHaveTextContent('--dry-run');
+    expect(install).toHaveTextContent(/\.\\scripts\\install-agent\.ps1/);
+    expect(install).not.toHaveTextContent('--dry-run');
   });
 });
 

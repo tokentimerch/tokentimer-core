@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "repo": "tokentimer-core",
   "contractsPackage": "@tokentimer/contracts",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "namespaces": [
     {
       "name": "queue",
@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "6ceee1f6df2a885d5b58acec3941e3e37121d086ac879e2ad32c60d58dc4ece1"
+          "sha256": "ca7b199bd8983a4e8fc9b16e2bbc69d39c62a773ece7b9bcf67221d2505f24bd"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "6ceee1f6df2a885d5b58acec3941e3e37121d086ac879e2ad32c60d58dc4ece1"
+          "sha256": "ca7b199bd8983a4e8fc9b16e2bbc69d39c62a773ece7b9bcf67221d2505f24bd"
         },
         {
           "id": "auth-route-compat-contract",
@@ -539,7 +539,7 @@
           "kind": "module",
           "path": "apps/dashboard/src/components/certops/CertOpsWorkspaceControls.jsx",
           "status": "existing",
-          "sha256": "c89448e80a3f8b33490542c16de3b9398ff117196b31bb44b25f0294c0db9863"
+          "sha256": "8e6ec76a80320251f77e72f217197a61a3dace1ce9971773e4cda19274cc046f"
         },
         {
           "id": "mcp-inventory-tools-schema",

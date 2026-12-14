@@ -27,6 +27,7 @@ const {
   getJobMock,
   showSuccessMock,
   showErrorMock,
+  outletMock,
 } = vi.hoisted(() => ({
   canManageMock: vi.fn(),
   listIssuersMock: vi.fn(),
@@ -40,6 +41,12 @@ const {
   getJobMock: vi.fn(),
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
+  outletMock: vi.fn(),
+}));
+
+vi.mock('react-router', async importOriginal => ({
+  ...(await importOriginal()),
+  useOutletContext: outletMock,
 }));
 
 vi.mock('../../src/utils/WorkspaceContext.jsx', () => ({
@@ -123,6 +130,7 @@ function issuer(overrides = {}) {
 }
 
 beforeEach(() => {
+  outletMock.mockReset();
   canManageMock.mockReset();
   listIssuersMock.mockReset();
   listEnrollmentsMock.mockReset();
@@ -142,6 +150,134 @@ beforeEach(() => {
 });
 
 describe('CertOpsAdcs', () => {
+  it('resumes an existing safe draft and confirms its exact checked pair without creating or rerunning', async () => {
+    canManageMock.mockReturnValue(true);
+    const candidate = issuer({
+      currentVersion: 0,
+      revalidationRequired: false,
+      lastPreflightJobId: 'job-1',
+      lastPreflight: {
+        ...issuer().lastPreflight,
+        caCheck: { verdict: 'safe' },
+      },
+    });
+    listIssuersMock.mockResolvedValue({ items: [candidate] });
+    renderPage();
+    await screen.findByRole('button', { name: 'Collapse Issuing CA' });
+    expect(
+      screen.getAllByText(/ca01\.corp\.example\.com\\Corp Issuing CA 01/).length
+    ).toBeGreaterThan(0);
+    await screen.findByRole('button', {
+      name: /Use this certificate abababababab/,
+    });
+    expect(createIssuerMock).not.toHaveBeenCalled();
+    expect(dispatchIssuerPreflightMock).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole('button', { name: /Use this certificate abababababab/ })
+    );
+    expect(showErrorMock).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(confirmIssuerKeyMock).toHaveBeenCalledWith('ws-1', 'issuer-1', {
+        caKeySha256: KEY,
+        caConfig: candidate.lastPreflight.caConfig,
+        template: candidate.lastPreflight.template,
+      })
+    );
+    expect(createIssuerMock).not.toHaveBeenCalled();
+    expect(dispatchIssuerPreflightMock).not.toHaveBeenCalled();
+  });
+
+  it('does not expose raw, incomplete or unsafe drafts for confirmation', async () => {
+    canManageMock.mockReturnValue(true);
+    const safe = { ...issuer().lastPreflight, caCheck: { verdict: 'safe' } };
+    listIssuersMock.mockResolvedValue({
+      items: [
+        issuer({
+          id: 'raw',
+          name: 'Raw draft',
+          currentVersion: 0,
+          lastPreflight: null,
+        }),
+        issuer({
+          id: 'no-job',
+          name: 'Missing job',
+          currentVersion: 0,
+          lastPreflight: safe,
+        }),
+        issuer({
+          id: 'no-pair',
+          name: 'Missing pair',
+          currentVersion: 0,
+          lastPreflightJobId: 'job-1',
+          lastPreflight: { ...safe, template: '' },
+        }),
+        issuer({
+          id: 'no-key',
+          name: 'Missing key',
+          currentVersion: 0,
+          lastPreflightJobId: 'job-2',
+          lastPreflight: { ...safe, caCertificates: [{ keySha256: 'bad' }] },
+        }),
+        issuer({
+          id: 'unsafe',
+          name: 'Unsafe draft',
+          currentVersion: 0,
+          lastPreflightJobId: 'job-3',
+        }),
+      ],
+    });
+    renderPage();
+    await screen.findByRole('checkbox', { name: /Show 1 unsafe issuer/ });
+    for (const name of [
+      'Raw draft',
+      'Missing job',
+      'Missing pair',
+      'Missing key',
+      'Unsafe draft',
+    ])
+      expect(
+        screen.queryByRole('button', { name: `Expand ${name}` })
+      ).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: /Show 1 unsafe issuer/ })
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Expand Unsafe draft' })
+    );
+    expect(
+      screen.queryByRole('button', { name: /Use this certificate/ })
+    ).not.toBeInTheDocument();
+    expect(confirmIssuerKeyMock).not.toHaveBeenCalled();
+  });
+
+  it('shows the resumable draft but disables confirmation when operations are paused', async () => {
+    canManageMock.mockReturnValue(true);
+    outletMock.mockReturnValue({
+      killSwitchResolved: true,
+      certOpsPaused: true,
+    });
+    listIssuersMock.mockResolvedValue({
+      items: [
+        issuer({
+          currentVersion: 0,
+          revalidationRequired: false,
+          lastPreflightJobId: 'job-1',
+          lastPreflight: {
+            ...issuer().lastPreflight,
+            caCheck: { verdict: 'safe' },
+          },
+        }),
+      ],
+    });
+    renderPage();
+    await screen.findByRole('button', { name: 'Collapse Issuing CA' });
+    expect(
+      await screen.findByRole('button', {
+        name: /Use this certificate abababababab/,
+      })
+    ).toBeDisabled();
+    expect(confirmIssuerKeyMock).not.toHaveBeenCalled();
+  });
   it('shows the exact installed enrollment and its status together after Show finished', async () => {
     canManageMock.mockReturnValue(true);
     const id = 'a24bf631-19c7-4257-918f-e84e22d79b41';
@@ -447,18 +583,38 @@ describe('CertOpsAdcs', () => {
 
   it('stops waiting when a later preflight supersedes the completed check', async () => {
     canManageMock.mockReturnValue(true);
-    listAgentsMock.mockResolvedValue({items:[{id:'agent-1',name:'member-1'}]});
-    listIssuersMock.mockResolvedValue({items:[issuer({lastPreflightJobId:'job-later'})]});
-    dispatchIssuerPreflightMock.mockResolvedValue({job:{id:'job-older'}});
-    getJobMock.mockResolvedValue({job:{status:'succeeded'}});
+    listAgentsMock.mockResolvedValue({
+      items: [{ id: 'agent-1', name: 'member-1' }],
+    });
+    listIssuersMock.mockResolvedValue({
+      items: [issuer({ lastPreflightJobId: 'job-later' })],
+    });
+    dispatchIssuerPreflightMock.mockResolvedValue({ job: { id: 'job-older' } });
+    getJobMock.mockResolvedValue({ job: { status: 'succeeded' } });
     renderPage();
-    await screen.findByRole('button',{name:/Run check for Issuing CA/});
-    fireEvent.change(screen.getByLabelText('Agent for Issuing CA'),{target:{value:'agent-1'}});
-    fireEvent.submit(screen.getByRole('button',{name:/Run check for Issuing CA/}).closest('form'));
-    expect(await screen.findByText(/verdict is not the current result/,{},{timeout:6000})).toBeInTheDocument();
-    expect(screen.queryByText(/Waiting for Issuing CA to report/)).not.toBeInTheDocument();
-    expect(screen.getByRole('button',{name:/Run check for Issuing CA/})).toBeEnabled();
-  },12000);
+    await screen.findByRole('button', { name: /Run check for Issuing CA/ });
+    fireEvent.change(screen.getByLabelText('Agent for Issuing CA'), {
+      target: { value: 'agent-1' },
+    });
+    fireEvent.submit(
+      screen
+        .getByRole('button', { name: /Run check for Issuing CA/ })
+        .closest('form')
+    );
+    expect(
+      await screen.findByText(
+        /verdict is not the current result/,
+        {},
+        { timeout: 6000 }
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Waiting for Issuing CA to report/)
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Run check for Issuing CA/ })
+    ).toBeEnabled();
+  }, 12000);
 
   it('does not offer a new CA or template on a confirmed issuer', async () => {
     canManageMock.mockReturnValue(true);
