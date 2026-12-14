@@ -2004,7 +2004,7 @@ export default function ControlCenter({ session, onLogout, onAccountClick }) {
                                 </Tooltip>
                                 <Text fontSize='xs' color={muted}>
                                   {alertData.canRequeue
-                                    ? 'Admins can requeue failed alerts for the selected workspace.'
+                                    ? 'Workspace managers and admins can requeue eligible alerts in this workspace.'
                                     : alertData.requeueDisabledReason}
                                 </Text>
                                 {alertData.requeueState?.message && (

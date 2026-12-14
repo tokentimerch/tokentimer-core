@@ -2,6 +2,21 @@ const { pool } = require("../db/database");
 const { currentWorkspaceAccessSql } = require("./rbac");
 const { resolvedTokenWorkspaceSql } = require("@tokentimer/alert-eligibility");
 const { bulkRequeueWebhookSql } = require("../../../packages/recipient-verification");
+const { logger } = require("../utils/logger");
+const { getRequestContext } = require("../utils/request-context");
+
+const REQUEUED_ALERT_LOG_BATCH_SIZE = 50;
+
+function logRequeuedAlerts(rows) {
+  if (!getRequestContext()) return;
+
+  for (let start = 0; start < rows.length; start += REQUEUED_ALERT_LOG_BATCH_SIZE) {
+    const alertIds = rows
+      .slice(start, start + REQUEUED_ALERT_LOG_BATCH_SIZE)
+      .map((row) => row.id);
+    logger.info("Alert delivery requeued", { alertIds });
+  }
+}
 
 /**
  * Requeue failed/blocked alerts for a user or a specific workspace.
@@ -47,6 +62,7 @@ async function requeueAlertsCore({
        RETURNING aq.id`,
       [workspaceId, userId],
     );
+    logRequeuedAlerts(r.rows);
     await resolveRequeuedNotifications(r.rows, workspaceId);
     return r.rowCount || 0;
   }
@@ -83,6 +99,7 @@ async function requeueAlertsCore({
      RETURNING aq.id, ${workspaceAnchor} AS workspace_id`,
     [userId],
   );
+  logRequeuedAlerts(r.rows);
   await resolveRequeuedNotifications(r.rows);
   return r.rowCount || 0;
 }
