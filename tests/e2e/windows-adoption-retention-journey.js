@@ -59,7 +59,14 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
       ps(`Import-Module WebAdministration;New-Website -Name '${site}' -PhysicalPath '${quote(directory)}' -IPAddress '*' -Port ${port} -HostHeader '${domain}' -Ssl | Out-Null;Set-WebBinding -Name '${site}' -BindingInformation '*:${port}:${domain}' -PropertyName sslFlags -Value 1;(Get-WebBinding -Name '${site}' -Protocol https).AddSslCertificate('${oldThumbprint}','My')`);
       assert.equal((await peer(port, domain, old.toString())).fingerprint, old.fingerprint);
       const managed = await wait(async () => (await pool.query("SELECT id,key_mode,profile_id,deployed_agent_id FROM managed_certificates WHERE workspace_id=$1 AND fingerprint_sha256=$2", [workspaceId, old.fingerprint256.replace(/:/g, "").toLowerCase()])).rows[0]);
-      certificateId = managed.id; assert.equal(managed.key_mode, "os-store-managed"); assert.equal(managed.profile_id, null); assert.equal(managed.deployed_agent_id, agentId);
+      certificateId = managed.id;
+      assert.equal(managed.key_mode, "os-store-managed");
+      assert.equal(managed.profile_id, null);
+      const owner = await pool.query(
+        "SELECT 1 FROM certops_agents WHERE workspace_id=$1 AND id=$2 AND agent_id=$3 AND retired_at IS NULL",
+        [workspaceId, managed.deployed_agent_id, agentId],
+      );
+      assert.equal(owner.rows.length, 1, "Expected the enrolled agent to own the discovered certificate");
       assert.ok((await pool.query("SELECT 1 FROM certificate_instances WHERE workspace_id=$1 AND managed_certificate_id=$2 AND observed_fingerprint_sha256=$3", [workspaceId, certificateId, old.fingerprint256.replace(/:/g, "").toLowerCase()])).rows.length);
       gate.report.nativePredecessor = { thumbprint: oldThumbprint, keyProvider: "Microsoft Software Key Storage Provider", exportPolicy: "None", creation: "operator-CngKey-and-CertificateRequest", observation: "actual-installed-agent" };
       const reopened = JSON.parse(ps(`$c=Get-Item 'Cert:\\LocalMachine\\My\\${oldThumbprint}';$k=$null;try{$k=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c);[pscustomobject]@{name=$k.Key.KeyName;exportPolicy=[string]$k.Key.ExportPolicy;bits=$k.KeySize}|ConvertTo-Json -Compress}finally{if($k){$k.Dispose()};$c.Dispose()}`)); assert.equal(reopened.name, container); assert.equal(reopened.exportPolicy, "None"); assert.equal(reopened.bits, 2048);
