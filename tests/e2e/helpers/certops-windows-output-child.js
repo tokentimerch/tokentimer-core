@@ -1,8 +1,9 @@
 "use strict";
 /* Qualification-only command-profile launcher for the installed Windows
  * journey. Emits synthetic secrets into real captured stdout/stderr, records
- * bounded emission/identity/exit facts, then delegates the unchanged real ACME
- * executable/argv/environment. It never supplies a fake certificate or result.
+ * bounded emission/identity/exit facts, then delegates the real ACME executable.
+ * The fixture redirects its home and config-home to an owned protected root.
+ * It never supplies a fake certificate or result.
  * The parent owns the recipe/receipt directory and never uploads raw streams. */
 const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto"),{spawn,spawnSync}=require("node:child_process");
 async function main(){
@@ -18,6 +19,14 @@ async function main(){
  const text=`Authorization: Bearer ${recipe.bearer}\npassword=${recipe.password}\n-----BEGIN PRIVATE KEY-----\n${recipe.pemPayload}\n-----END PRIVATE KEY-----\n`;
  const write=(stream,label)=>new Promise((resolve,reject)=>stream.write(text,error=>{if(error){reject(error);return;}receipt[label]=true;resolve();}));
  await Promise.all([write(process.stdout,"stdoutEmitted"),write(process.stderr,"stderrEmitted")]);fs.writeFileSync(receiptPath,JSON.stringify(receipt));
+ if(recipe.acmeRoot!==undefined){
+  if(!/^certops-acme-[a-f0-9]{16}$/.test(path.basename(recipe.acmeRoot))||/\s/.test(recipe.acmeRoot)||
+    path.join(recipe.acmeRoot,"home")!==recipe.acmeHome)throw new Error("Invalid owned ACME working directory");
+  const root=fs.lstatSync(recipe.acmeRoot,{bigint:true});
+  if(!root.isDirectory()||root.isSymbolicLink()||`${root.dev}:${root.ino}`!==recipe.acmeRootIdentity)throw new Error("Changed owned ACME working directory");
+  for(const flag of ["--home","--config-home"]){const positions=args.flatMap((value,index)=>value===flag?[index]:[]);if(positions.length!==1||positions[0]+1>=args.length)throw new Error("Invalid ACME working directory arguments");args[positions[0]+1]=recipe.acmeHome;}
+  process.env.LE_CONFIG_HOME=recipe.acmeHome;
+ }
  const child=spawn(program,args,{env:process.env,stdio:"inherit",windowsHide:true});
  const exit=await new Promise((resolve,reject)=>{child.once("error",reject);child.once("close",(code,signal)=>resolve({code,signal}));});
  receipt.delegatedExit=exit.code;receipt.delegatedSignal=exit.signal;fs.writeFileSync(receiptPath,JSON.stringify(receipt));

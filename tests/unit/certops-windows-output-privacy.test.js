@@ -14,6 +14,18 @@ test("real output child preserves executable argv environment and nonzero exit w
   const files=fs.readdirSync(proof.directory);assert.equal(files.length,1);const receipt=JSON.parse(fs.readFileSync(path.join(proof.directory,files[0]),"utf8"));assert.equal(receipt.stdoutEmitted,true);assert.equal(receipt.stderrEmitted,true);assert.equal(receipt.delegatedExit,17);assert.equal(JSON.stringify(receipt).includes(proof.recipe.password),false);
  }finally{if(proof)await proof.close();fs.rmSync(directory,{recursive:true,force:true});}
 });
+test("wrapper redirects only ACME home and refuses replacement or ambiguous flags",async()=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),"certops-acme-test-"));let proof;
+ try{
+  const root=path.join(directory,"certops-acme-"+require("node:crypto").randomBytes(8).toString("hex"));fs.mkdirSync(root);
+  proof=await prepareOutputPrivacy(directory,process.execPath,["-e","process.stdout.write('DELEGATE:'+JSON.stringify({args:process.argv.slice(1),home:process.env.LE_CONFIG_HOME}))","--","--home","Unicode é [fixture]","--config-home","Unicode é [fixture]","--csr","Unicode é [fixture]/request.csr","--domain","example.test"],"http://127.0.0.1:1",{acmeRoot:root});
+  const launch=()=>spawnSync(proof.argv[0],proof.argv.slice(1),{encoding:"utf8",timeout:30000});
+  const result=launch();assert.equal(result.status,0);const delegated=JSON.parse(result.stdout.split("DELEGATE:")[1]);
+  assert.deepEqual(delegated.args,["--home",proof.recipe.acmeHome,"--config-home",proof.recipe.acmeHome,"--csr","Unicode é [fixture]/request.csr","--domain","example.test"]);assert.equal(delegated.home,proof.recipe.acmeHome);
+  assert.notEqual(spawnSync(proof.argv[0],[...proof.argv.slice(1),"--home","other"],{encoding:"utf8",timeout:30000}).status,0);
+  fs.renameSync(root,root+"-old");fs.mkdirSync(root);assert.notEqual(launch().status,0);
+ }finally{if(proof)await proof.close();fs.rmSync(directory,{recursive:true,force:true});}
+});
 test("owned observer forwards real upload unchanged while detecting synthetic secret exposure",async()=>{
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),"certops-output-proxy-"));let proof,received;
  const upstream=http.createServer((request,response)=>{const chunks=[];request.on("data",chunk=>chunks.push(chunk));request.on("end",()=>{received=Buffer.concat(chunks).toString("utf8");response.end("accepted");});});await new Promise(resolve=>upstream.listen(0,"127.0.0.1",resolve));
@@ -36,7 +48,7 @@ test("observer refuses absolute, traversing, encoded or foreign paths and drains
 });
 
 test("privacy proof requires actual emission, withholding, HTTP persistence and both producer hashes",()=>{
- const crypto=require("node:crypto");const sourceFiles=["tests/e2e/helpers/certops-windows-output-child.js","tests/e2e/helpers/certops-windows-output-privacy.js","tests/e2e/windows-real-journey.js"];
+ const crypto=require("node:crypto");const sourceFiles=["tests/e2e/helpers/certops-windows-output-child.js","tests/e2e/helpers/certops-windows-output-privacy.js","tests/e2e/windows-real-journey.js","packages/agent/bin/dns_certops.sh"];
  const report={startedAt:new Date(Date.now()-1000).toISOString(),finishedAt:new Date().toISOString(),schemaVersion:1,suite:"windows-native-child-output-privacy",status:"passed",strict:true,requiredScenarios:["windows-native-child-output-withheld"],scenarios:[{id:"windows-native-child-output-withheld",status:"passed"}],candidateSha:process.env.GITHUB_SHA||"a".repeat(40),qualificationEnvironment:{osFamily:"windows",osVersion:"2022",build:"20348",identity:"LocalSystem",measurement:"native",keyProfile:"rsa-2048",keyAlgorithm:"rsa",keySize:2048},actualNativeIdentity:"LocalSystem",actualStdoutAndStderrEmission:true,actualDelegatedSuccess:true,actualAcmeSuccessLogObserved:true,actualHttpUploadsSecretFree:true,persistedLogsEvidenceResultsSecretFree:true,scmConsoleSecretFree:true,childOutputPolicy:"captured-and-withheld-not-live-forwarded",nativeCertificateOutcome:"parent-independent-CNG-IIS-trusted-TLS",receiptCount:1,jobLogCount:2,evidenceCount:3,httpUploadCount:4,fixtureSources:sourceFiles.map(file=>({file,sha256:crypto.createHash("sha256").update(fs.readFileSync(path.resolve(__dirname,"../..",file))).digest("hex")}))};
  assert.equal(verifyPrivacyReport(report),true);assert.throws(()=>verifyPrivacyReport(report,{expectedSha:"f".repeat(40)}));
  for(const change of [{actualStdoutAndStderrEmission:false},{actualDelegatedSuccess:false},{actualHttpUploadsSecretFree:false},{scmConsoleSecretFree:false},{httpUploadCount:0},{receiptCount:33},{fixtureSources:[]},{childOutputPolicy:"live-console-lines"},{qualificationEnvironment:{...report.qualificationEnvironment,build:"26100"}}])assert.throws(()=>verifyPrivacyReport({...report,...change}));
