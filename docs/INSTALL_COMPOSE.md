@@ -5,7 +5,7 @@
 Use the standard Compose installation for your edition when deploying on one VM. Core operators can start with [Clone and configure](#step-1---clone-and-configure).
 
 - **Your hypervisor can restart the VM after host failure.** Install on one VM, allow for downtime while it restarts, then [rehearse recovery](#recover-a-single-vm-after-host-failure).
-- **You need service to continue when an application VM fails.** Use the [Enterprise Compose guide](https://tokentimer.ch/docs/enterprise/install-compose) with a bundle containing the two-VM overlay. Provide a redundant load balancer, an HA PostgreSQL writer endpoint, and a cluster manager that fences the old worker host before starting workers on its peer. During takeover, verify that an existing session can save a record and that exactly one worker set is active.
+- **You need to run on two application VMs.** Use the [Enterprise Compose guide](https://tokentimer.ch/docs/enterprise/install-compose) with a bundle containing the two-VM overlay. Your load balancer, HA PostgreSQL writer and cluster manager handle failover. Before relying on it, rehearse a takeover and verify that an existing session can save a record and exactly one worker set is active.
 - **Some or all HA dependencies are missing.** Install on one VM and [test a backup restore](#test-recovery-from-backup). If the measured downtime or data loss exceeds your requirements, identify and test the missing infrastructure before relying on automatic failover.
 
 ## Step 1 - Clone and configure
