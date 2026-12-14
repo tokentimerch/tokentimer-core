@@ -46,7 +46,7 @@ vi.mock('../../src/components/certops/useCertOpsAgents.js', () => ({
 }));
 
 vi.mock('../../src/components/certops/AgentShellConsole.jsx', () => ({
-  default: () => null,
+  default: () => <span>Console mounted</span>,
 }));
 
 vi.mock(
@@ -141,6 +141,73 @@ describe('EvidenceTimeline', () => {
       refresh: vi.fn(),
     });
   });
+
+  it('refreshes approval and agent contact without opening a stream before pickup', () => {
+    const refresh = vi.fn();
+    const refreshAgents = vi.fn();
+    useCertOpsAgentsMock.mockReturnValue({
+      agents: [
+        {
+          id: 'row',
+          agentId: 'edge',
+          livenessState: 'stale',
+          lastSeenAt: '2026-09-18T08:12:00Z',
+        },
+      ],
+      refresh: refreshAgents,
+    });
+    useCertOpsJobTimelineMock.mockReturnValue({
+      job: baseJob({
+        status: 'pending_approval',
+        executorKind: 'agent',
+        assignedAgentId: 'edge',
+        attemptCount: 0,
+      }),
+      logEntries: [],
+      evidence: [],
+      refresh,
+    });
+    renderWithProviders(<EvidenceTimeline jobId='job-1' />);
+    expect(screen.getByText('Waiting for approval')).toBeInTheDocument();
+    expect(screen.getByText('Contact overdue')).toBeInTheDocument();
+    expect(screen.queryByText('Console mounted')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(refreshAgents).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [{}, 'Waiting for pickup'],
+    [{ scheduledFor: '2099-01-01T00:00:00Z' }, 'Scheduled for pickup'],
+    [{ attemptCount: 1 }, 'Console mounted'],
+    [{ status: 'claimed' }, 'Console mounted'],
+    [{ needsOperatorReconciliation: true }, 'Console mounted'],
+    [{ executorKind: 'controller' }, 'Console mounted'],
+  ])(
+    'preserves output outside the initial agent queue (%j)',
+    (override, expected) => {
+      useCertOpsJobTimelineMock.mockReturnValue({
+        job: baseJob({
+          status: 'approved',
+          executorKind: 'agent',
+          attemptCount: 0,
+          ...override,
+        }),
+        logEntries: [
+          {
+            id: 'entry',
+            eventType: 'approval.granted',
+            message: 'Decision received',
+            createdAt: '2026-09-18T08:12:00Z',
+          },
+        ],
+        evidence: [],
+      });
+      renderWithProviders(<EvidenceTimeline jobId='job-1' />);
+      expect(screen.getByText(expected)).toBeInTheDocument();
+      expect(screen.getByText('Decision received')).toBeInTheDocument();
+    }
+  );
 
   it('shows a loading spinner while the timeline is loading', () => {
     useCertOpsJobTimelineMock.mockReturnValue({
