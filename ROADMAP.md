@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-12-11 (Core 0.21.1 candidate bc304c03).
+Last reviewed: 2026-12-14 (Core 0.22.0 release review).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -60,7 +60,7 @@ called stable while they are open.
   guidance for failed and partial runs. Extend correlation and recovery
   guidance to additional worker paths.
 
-  Bulk alert requeue correlation is prepared for the next release
+  Bulk alert requeue correlation is included in the 0.22.0 candidate
   ([#913](https://github.com/tokentimerch/tokentimer-core/pull/913)).
 
 ---
@@ -119,9 +119,9 @@ does not promise a version or add a v1.0.0 gate.
   Core 0.21.0 qualifies `windows-store-only-adcs-v1`, `adcs-store-proof-only-v1`,
   `windows-store-only-acme-v1`, and `windows-store-iis-consumers-v1` on
   Windows Server 2022 AMD64. Server 2019, Server 2025, ARM64, and Linux remain
-  unexecuted. The ACME Store normal path was advertised on the generic package
-  and executed on the qualification profile package. Multi-source calibration
-  remains available for diagnostics and is not that gate.
+  unexecuted. The native ACME Store campaign used the qualification-profile
+  package. The [Server 2022 guided AD CS and ACME walkthroughs](https://github.com/tokentimerch/tokentimer-core/pull/1016)
+  used the generic signed 0.21.0 agent.
   Distribution provides consumer discovery and lifecycle groundwork. Other
   service connectors and unsupported activation methods remain separate work.
 - **Windows agent with a bundled runtime**
