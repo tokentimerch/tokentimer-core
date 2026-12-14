@@ -68,3 +68,11 @@ test("PostgreSQL child failures expose a fixed stage and exit status without chi
     "",
   );
 });
+
+test("initdb refuses to initialize a pre-existing data directory", () => {
+  const { initializeData } = require("./certops-windows-stop-offline-postgres");
+  assert.throws(
+    () => initializeData(__dirname, __dirname),
+    { message: "Owned PostgreSQL initdb data directory must be absent" },
+  );
+});
