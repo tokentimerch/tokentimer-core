@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Restarted CertOps agents refresh their capabilities before claiming work so the first job can stream logs. Job output explains when streaming was unavailable because the capability was missing or stale.
+
 ## [0.21.1] - 2026-12-11
 
 ### Fixed

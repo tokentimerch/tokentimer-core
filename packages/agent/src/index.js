@@ -7604,10 +7604,19 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
   const startedAtMs = Date.now();
   const supportedDnsProviders = listConfiguredDnsProviderIds(config.dnsProviders);
 
+  // The first claim negotiates logging against the last heartbeat on record.
+  // Wait for this process to refresh it, even if the startup NTP probe is slow.
+  const firstHeartbeatAttempt = Promise.withResolvers();
+  let heartbeatAcknowledged = false;
   const heartbeatLoop = startPollLoop({
     intervalMs: config.heartbeatIntervalMs,
     signal: controller.signal,
     startImmediately: true,
+    onError: (err) => {
+      // Keep retrying the outbox while heartbeat retries on its own schedule.
+      firstHeartbeatAttempt.resolve();
+      defaultAgentLogger.error("poll loop tick failed", err);
+    },
     onTick: async () => {
       // Independent of execution mode: this reports host-level NTP sync
       // health (observe-only agents benefit from the drift signal just as
@@ -7675,6 +7684,8 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
           log: (msg, details) => defaultAgentLogger.error(msg, details),
         });
       }
+      heartbeatAcknowledged = true;
+      firstHeartbeatAttempt.resolve();
     },
   });
 
@@ -7686,6 +7697,8 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
   // B3: observe-only agents never poll claim (and advertise no actions).
   // Heartbeat + discovery stay fully independent of the execution plane.
   if (shouldPollForJobs(executionContext)) {
+    // Retirement can stop the heartbeat loop before an acknowledgement.
+    const startup = Promise.race([firstHeartbeatAttempt.promise, heartbeatLoop]);
     loops.push(
       startPollLoop({
         intervalMs: config.pollIntervalMs,
@@ -7718,6 +7731,8 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
               defaultAgentLogger.error("outbox retention pass failed; will retry", err);
             }
           }
+          await startup;
+          if (!heartbeatAcknowledged || controller.signal.aborted) return;
           const supportedActions = resolveClaimSupportedActions(executionContext);
           const jobs = await client.claim({
             maxJobs: 1,

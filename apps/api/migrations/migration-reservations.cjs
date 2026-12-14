@@ -52,6 +52,7 @@ const reservations = Object.freeze({
   127: "auto_sync_creation_expiration",
   128: "shared_sso_schema",
   129: "certops_acme_store_cancelled",
+  137: "certops_agent_log_disabled_reason",
 });
 
 function validateMigrationReservations(migrations) {
