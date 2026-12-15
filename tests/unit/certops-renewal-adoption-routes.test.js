@@ -831,6 +831,51 @@ describe("CertOps detach route", () => {
     assert.equal(audits[0].metadata.invalidatedIntents, 1);
   });
 
+  it("restarts a detach on a reassigned token before any write, with a single audit", async () => {
+    const { detachRenewalProfile } = require(servicePath("renewalAdoption.js"));
+    let reads = 0;
+    const client = recordingClient((sql, params) => {
+      if (sql.startsWith("SELECT t.id FROM tokens")) {
+        assert.deepEqual(params, [WORKSPACE, CERT_ID]);
+        assert.match(sql, /t.workspace_id = \$1.*WHERE workspace_id = \$1 AND id = \$2::uuid.*FOR NO KEY UPDATE OF t/);
+        return { rows: [{ id: ++reads }] };
+      }
+      if (sql.startsWith("SELECT mc.id, mc.common_name")) {
+        return { rows: [{ id: CERT_ID, profile_id: "profile-1", token_id: 2 }] };
+      }
+    });
+    const audits = [];
+    await detachRenewalProfile({
+      dbPool: { connect: async () => ({ ...client, release() {} }) },
+      workspaceId: WORKSPACE, certificateId: CERT_ID,
+      auditWriter: async (event) => audits.push(event),
+    });
+    const statements = client.queries.map(q => q.sql.split(" ")[0]);
+    assert.deepEqual(statements.slice(0, 8), ["BEGIN", "SELECT", "SELECT", "ROLLBACK", "BEGIN", "SELECT", "SELECT", "UPDATE"]);
+    assert.equal(statements.at(-1), "COMMIT");
+    assert.equal(audits.length, 1);
+  });
+
+  it("returns a conflict without writing when the token keeps changing", async () => {
+    const { detachRenewalProfile } = require(servicePath("renewalAdoption.js"));
+    const client = recordingClient((sql) => {
+      if (sql.startsWith("SELECT mc.id, mc.common_name")) {
+        return { rows: [{ id: CERT_ID, profile_id: "profile-1", token_id: 2 }] };
+      }
+    });
+    const res = responseRecorder();
+    await assert.rejects(detachRenewalProfile({
+      dbPool: { connect: async () => ({ ...client, release() {} }) },
+      workspaceId: WORKSPACE, certificateId: CERT_ID,
+      auditWriter: async () => assert.fail("unexpected audit"),
+    }), (error) => Boolean(handleCertOpsError(res, error)));
+    assert.equal(res.statusCode, 409);
+    assert.equal(res.body.code, "CERTOPS_CERTIFICATE_CHANGED");
+    assert.deepEqual(client.queries.map(q => q.sql.split(" ")[0]), [
+      "BEGIN", "SELECT", "SELECT", "ROLLBACK", "BEGIN", "SELECT", "SELECT", "ROLLBACK",
+    ]);
+  });
+
   it("refuses a certificate with nothing to detach as 422", async () => {
     const { detachRenewalProfile } = require(servicePath("renewalAdoption.js"));
     const client = detachClient({ profileId: null });

@@ -921,6 +921,10 @@ function handleCertOpsError(res, err) {
     });
   }
 
+  if (err?.code === "CERTOPS_CERTIFICATE_CHANGED") {
+    return res.status(409).json({ error: "Certificate changed. Reload its details.", code: err.code });
+  }
+
   if (err?.code === CERTOPS_CERTIFICATE_NOT_PROFILED) {
     return res.status(422).json({
       error: err.message,
