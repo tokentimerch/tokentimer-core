@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       historical_upgrade:
-        description: Upgrade from verified v0.17.2 historical source build; does not qualify its incomplete published package
+        description: Upgrade from a source build of signed tag v0.21.1, independent of the published archive
         type: boolean
         default: true
       wer_probe:
@@ -68,7 +68,7 @@ jobs:
           cache: pnpm
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version-file: packages/agent/windows-service-host/go.mod
+          go-version-file: packages/agent/reference/observed-revocation/go.mod
           cache: false
       - run: pnpm install --frozen-lockfile
       - name: Verify literal installer filesystem paths without native service mutation
@@ -79,7 +79,7 @@ jobs:
         if: inputs.historical_upgrade && matrix.key_profile == 'rsa-2048'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 6c902405c7b5d229e2f47b4d5436d780e91c5e17
+          ref: d72d7b9c941c8b1ac040f4106bafb22fe502e813
           path: qualification-historical-source
           persist-credentials: false
       - name: Verify historical release tag and build its own Windows package
@@ -87,8 +87,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = gh api --header "Accept: application/vnd.github+json" repos/tokentimerch/tokentimer-core/git/tags/853ac07cce5d3ea01900c1cdfa7ad32c070d3b49 | ConvertFrom-Json
-          if ($LASTEXITCODE -or $tag.tag -ne 'v0.17.2' -or $tag.object.sha -ne '6c902405c7b5d229e2f47b4d5436d780e91c5e17' -or !$tag.verification.verified -or $tag.verification.reason -ne 'valid') { throw 'Historical signed release tag verification failed' }
+          $tag = gh api --header "Accept: application/vnd.github+json" repos/tokentimerch/tokentimer-core/git/tags/0673783afddf100e92f4d23ee7c2062a416ebc8c | ConvertFrom-Json
+          if ($LASTEXITCODE -or $tag.tag -ne 'v0.21.1' -or $tag.object.sha -ne 'd72d7b9c941c8b1ac040f4106bafb22fe502e813' -or !$tag.verification.verified -or $tag.verification.reason -ne 'valid') { throw 'Historical signed release tag verification failed' }
           Remove-Item Env:GH_TOKEN
           $source = Join-Path $env:GITHUB_WORKSPACE 'qualification-historical-source'
           $output = Join-Path $env:RUNNER_TEMP 'certops-historical-source-package'

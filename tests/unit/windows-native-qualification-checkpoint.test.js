@@ -283,3 +283,57 @@ test("native adoption failure receipts expose only fixed job and evidence values
     status: "rejected", errorCode: null, rejectionReason: "target_out_of_scope", failureClass: null, evidence: [],
   });
 });
+
+
+test("adoption observes only new DNS proxy traffic and distinguishes missing counters", () => {
+  const { observeDnsWindow } = require("../e2e/windows-adoption-retention-journey");
+  let count = 7;
+  const observed = observeDnsWindow(() => count);
+  assert.equal(observed(), false);
+  count++;
+  assert.equal(observed(), true);
+  count = 1;
+  assert.equal(observed(), null);
+  assert.equal(observeDnsWindow(undefined)(), null);
+  assert.equal(observeDnsWindow(() => { throw new Error("private"); })(), null);
+});
+
+test("adoption timeout receipt exposes only allowlisted facts", () => {
+  const { adoptionTimeoutReceipt } = require("../e2e/windows-adoption-retention-journey");
+  assert.deepEqual(adoptionTimeoutReceipt("running", false), { lastJobStatus: "running", dnsProxyRequestObserved: false });
+  assert.deepEqual(adoptionTimeoutReceipt("synthetic-private", "synthetic-private"), { lastJobStatus: null, dnsProxyRequestObserved: null });
+});
+
+test("adoption ACME exit code is bounded and claim scoped", async () => {
+  const { readRenewalFailure } = require("../e2e/windows-adoption-retention-journey");
+  const rows = [[{status:"failed",claim_id:"claim",error_code:"AGENT_RESULT_FAILED",failure_class:"acme-order"}], [
+    {evidence_type:"validation.failed",step:"acme",exit_code:"7"},
+    {evidence_type:"validation.failed",step:"acme",exit_code:"999"},
+    {evidence_type:"validation.failed",step:"acme",exit_code:"private"},
+    {evidence_type:"deployment.checked",step:"verify",exit_code:"7"},
+  ]];
+  const receipt = await readRenewalFailure({query:async()=>({rows:rows.shift()})}, "workspace", "job");
+  assert.equal(receipt.evidence[0].exitCode, 7);
+  for (const row of receipt.evidence.slice(1)) assert.equal(Object.hasOwn(row, "exitCode"), false);
+  assert.doesNotMatch(JSON.stringify(receipt), /private/);
+});
+
+
+test("adoption wrapper receipt aggregates are bounded and restricted to the run window", () => {
+  const { snapshotWrapperReceipts, summarizeWrapperReceipts } = require("../e2e/windows-adoption-retention-journey");
+  const runId = "a".repeat(32), files = {};
+  const io = { readdirSync: () => Object.keys(files), lstatSync: file => ({ isFile: () => true, isSymbolicLink: () => false, size: files[require("node:path").basename(file)].length }), readFileSync: file => files[require("node:path").basename(file)] };
+  files["1-a.json"] = JSON.stringify({schemaVersion:1,platform:"win32",runId,delegatedExit:0});
+  const before = snapshotWrapperReceipts("safe",runId,io);
+  files["2-b.json"] = JSON.stringify({schemaVersion:1,platform:"win32",runId,delegatedExit:7,private:"SECRET"});
+  files["3-c.json"] = JSON.stringify({schemaVersion:1,platform:"win32",runId,delegatedExit:null});
+  files["4-d.json"] = JSON.stringify({schemaVersion:1,platform:"win32",runId:"b".repeat(32),delegatedExit:3});
+  const after = snapshotWrapperReceipts("safe",runId,io), result = summarizeWrapperReceipts(before,after);
+  assert.deepEqual(result,{available:true,beforeCount:1,afterCount:3,newCount:2,completedCount:1,delegatedExitCodes:[7]});
+  assert.doesNotMatch(JSON.stringify(result),/SECRET/);
+  assert.deepEqual(summarizeWrapperReceipts(null,after),{available:false});
+  files["5-e.json"] = "{incomplete";
+  assert.equal(snapshotWrapperReceipts("safe",runId,io),null);
+  files["5-e.json"] = JSON.stringify({schemaVersion:1,platform:"win32",runId,delegatedExit:9999});
+  assert.equal(summarizeWrapperReceipts(before,snapshotWrapperReceipts("safe",runId,io)).completedCount,1);
+});

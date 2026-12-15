@@ -15,7 +15,7 @@
  * delegates unchanged real ACME after random stdout/stderr sentinels; require genuine success marker
  * and no leakage in upload observer/DB/SCM,not child-line streaming. Native execution pending,not
  * browser/domain AD CS or signed asset provenance. historical_upgrade=true adds2RSA2048 Server
- * source-migration slots from signed v0.17.2 commit6c902405c7b5d229e2f47b4d5436d780e91c5e17,compiled
+ * source-migration slots from signed v0.21.1, compiled with
  * solely historical helpers+original JS/installer. Preserve real
  * noop,identity/config/credential/pin/operator fixture key/IIS/TLS and report
  * windows-source-upgrade.json provenance=historical-source-build; false means partial matrix.

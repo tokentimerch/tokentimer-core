@@ -7,6 +7,15 @@ const {verifyUpgradeFacts,verifySourceUpgradeReport,historicalDryRunNoop,require
 const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
 const {historical}=require("../../scripts/certops-historical-windows-package");
 function facts(){return {provenance:"historical-source-build",publishedArchiveUsedForInstallation:false,historicalCommit:historical.commit,historicalVersion:historical.version,historicalArchiveSha256:"a".repeat(64),historicalHelpers:{amd64:"b".repeat(64),arm64:"c".repeat(64)},candidateVersion:require("../../packages/agent/package.json").version,werPolicyPreserved:true,schedulerHistoryPreserved:true,distinctVersionObserved:true,configurationPreserved:true,credentialPreserved:true,signingKeyPinPreserved:true,sameAgentIdentity:true,authenticatedCandidateHeartbeat:true,candidateHelperActivated:true,nonExportableCngKeyPreserved:true,iisBindingPreserved:true,trustedTlsPreserved:true,serviceIdentityPreserved:true,ownedFixtureRemoved:true};}
+test("the Windows upgrade workflow and receipt pin the same sealed predecessor", () => {
+ const workflow = fs.readFileSync(path.resolve(__dirname, "../../.github/workflows/certops-windows-e2e.yml"), "utf8");
+ assert.equal(historical.tag, "v" + historical.version);
+ assert.ok(workflow.includes("ref: " + historical.commit));
+ assert.ok(workflow.includes("/git/tags/" + historical.tagObject));
+ assert.ok(workflow.includes("$tag.tag -ne '" + historical.tag + "'"));
+ assert.ok(workflow.includes("$tag.object.sha -ne '" + historical.commit + "'"));
+ assert.throws(() => verifyUpgradeFacts({ ...facts(), historicalVersion: "0.17.2" }));
+});
 test("complete distinct-source migration observations pass bounded verifier",()=>assert.equal(verifyUpgradeFacts(facts()),true));
 test("same version, substituted source or falsely published provenance cannot qualify",()=>{for(const change of [{candidateVersion:historical.version},{candidateVersion:"99.0.0"},{historicalCommit:"a".repeat(40)},{historicalVersion:"0.17.3"},{publishedArchiveUsedForInstallation:true},{provenance:"published-release-archive"},{historicalArchiveSha256:"invalid"},{historicalHelpers:{amd64:"a".repeat(64)}}])assert.throws(()=>verifyUpgradeFacts({...facts(),...change}));});
 test("loss of identity, actual history, CNG, binding, trust or cleanup fails migration proof",()=>{for(const field of Object.keys(facts()).filter(key=>facts()[key]===true))assert.throws(()=>verifyUpgradeFacts({...facts(),[field]:false}),field);});
