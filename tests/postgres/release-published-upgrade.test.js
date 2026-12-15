@@ -7,6 +7,37 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const { seedCertOpsUpgrade, snapshotCertOpsUpgrade, assertCertOpsUpgradePreserved } = require("../helpers/release-upgrade-certops.cjs");
+const {
+  createReleaseIdentity, linkArchivedWorkspacePackages, withReleaseApi, assertReleaseLogin, snapshotReleaseIdentity,
+} = require("../helpers/release-upgrade-identity.cjs");
+const { seedOwnership, assertOwnership, assertDeletion, assertTotpRecovery } = require("../helpers/release-upgrade-ownership.cjs");
+const { seedMachineCredentials, assertMachineCredentials } = require("../helpers/release-upgrade-machine.cjs");
+const { startReleaseIdp, seedSsoProvider, assertSsoContinuity } = require("../helpers/release-upgrade-sso.cjs");
+const { startReleaseSaml, seedReleaseSaml, assertSamlContinuity, switchProvider } = require("../helpers/release-upgrade-saml.cjs");
+const { seedIntegrationCredential, assertWorkerContinuity } = require("../helpers/release-upgrade-integration.cjs");
+const phaseA = require("../fixtures/release-upgrade-phase-a.json");
+const { verifyEvidence } = require("../../scripts/verify-release-upgrade-phase-a.cjs");
+
+const databaseIdentity = "SELECT concat(system_identifier, ':', current_database(), ':', extract(epoch FROM pg_postmaster_start_time())) AS identity FROM pg_control_system()";
+const readLedger = async client => (await client.query(
+  "SELECT to_jsonb(m) AS value FROM migrations m ORDER BY version",
+)).rows.map(row => row.value);
+
+async function assertMigrationReentry(client, migrate, root, prior) {
+  // v67 revalidates this table even from an already recorded ledger entry.
+  // Hold a real conflicting PostgreSQL lock until the child hits lock_timeout.
+  await client.query("BEGIN");
+  try {
+    await client.query("LOCK TABLE auto_sync_configs IN SHARE UPDATE EXCLUSIVE MODE");
+    const attempt = migrate(root, { PGOPTIONS: "-c lock_timeout=750ms" });
+    assert.equal(attempt.status, 1, "Migration must exit unsuccessfully while revalidation is blocked");
+    assert.match(attempt.stdout, /Migration 67 already executed/);
+    assert.match(attempt.stdout + attempt.stderr, /canceling statement due to lock timeout/);
+  } finally {
+    await client.query("ROLLBACK");
+  }
+  assert.deepEqual(await readLedger(client), prior, "Interrupted revalidation rewrote the published ledger");
+}
 
 test("published Core CertOps rows and full ledger survive candidate migration and replay", {timeout:240000}, async () => {
   assert.equal(process.env.TT_RELEASE_UPGRADE_DISPOSABLE,"1","Explicit disposable database required");
@@ -18,57 +49,265 @@ test("published Core CertOps rows and full ledger survive candidate migration an
   const baselineVersion = baselineTag.slice(1);
   const { Client } = require("pg");
   const root = path.resolve(__dirname,"../..");
-  const temporary = fs.mkdtempSync(path.join(os.tmpdir(),"tt-core-published-upgrade-"));
-  const client = new Client();
   const container = process.env.TT_RELEASE_UPGRADE_PG_CONTAINER;
   assert.match(container || "",/^(?:[0-9a-f]{64}|tt-release-accept-pg-[a-z0-9-]+)$/,"Owned PostgreSQL service container required");
+  const { DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD } = process.env;
+  assert.equal(DB_HOST, "127.0.0.1", "Use a loopback disposable PostgreSQL service");
+  assert.ok(Number(DB_PORT) > 0 && DB_USER && DB_PASSWORD, "Explicit disposable PostgreSQL credentials and port required");
+  const databaseConfig = { host: DB_HOST, port: Number(DB_PORT), database: DB_NAME, user: DB_USER, password: DB_PASSWORD, ssl: false };
+  const client = new Client(databaseConfig);
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(),"tt-core-published-upgrade-"));
+  const env = {
+    SystemRoot: process.env.SystemRoot,
+    PATH: process.env.PATH,
+    NODE_PATH: [path.join(root, "apps/api/node_modules"), path.join(root, "node_modules")].join(path.delimiter),
+    NODE_ENV: "test",
+    DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD,
+  };
+  const reportPath = process.env.TT_RELEASE_UPGRADE_PHASE_A_REPORT;
+  let evidence;
+  let activeScenario;
+  function beginScenario(id) { if (evidence) activeScenario = id; }
+  function finishScenario() {
+    if (!evidence || !activeScenario) return;
+    evidence.scenarios.find(result => result.id === activeScenario).status = "PASS";
+    activeScenario = undefined;
+  }
   const restoreDatabase=`core_published_restore_${randomUUID().replaceAll('-','')}_test`;
   let restoreCreated=false;
+  let idp;
+  let samlIdp;
+  let failure;
   const execute = (command,args) => {
-    const result=spawnSync(command,args,{cwd:root,env:{...process.env,NODE_ENV:"test"},encoding:"utf8",timeout:120000,maxBuffer:16*1024*1024});
+    const result=spawnSync(command,args,{cwd:root,encoding:"utf8",timeout:120000,maxBuffer:16*1024*1024});
     assert.equal(result.status,0,`${command} failed: ${(result.stderr || result.stdout || String(result.error)).slice(-3000)}`);
+    return result.stdout.trim();
   };
-  const migrate = (directory) => execute(process.execPath,[path.join(directory,"apps/api/migrations/migrate.js")]);
+  const migrate = (directory, extraEnv = {}) => spawnSync(
+    process.execPath, [path.join(directory, "apps/api/migrations/migrate.js")],
+    { cwd: directory, env: { ...env, ...extraEnv }, encoding: "utf8", timeout: 90000, maxBuffer: 8 * 1024 * 1024 },
+  );
+  const migrateSuccessfully = directory => {
+    const result = migrate(directory);
+    assert.equal(result.status, 0, `Migration failed: ${(result.stderr || result.stdout || String(result.error)).slice(-3000)}`);
+  };
   try {
     await client.connect();
-    assert.equal((await client.query("SELECT to_regclass('migrations') AS relation")).rows[0].relation,null,"Use a fresh owned database");
-    execute("git",["archive","--format=tar",`--output=${path.join(temporary,"published.tar")}`,baselineCommit,"apps/api","packages"]);
+    const inContainer = execute("docker", ["exec", container, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", DB_USER, "-d", DB_NAME, "-c", databaseIdentity]);
+    assert.equal((await client.query(databaseIdentity)).rows[0].identity, inContainer, "Migration and backup must target the same owned PostgreSQL service");
+    assert.equal((await client.query("SELECT count(*)::int AS count FROM pg_tables WHERE schemaname='public'")).rows[0].count, 0, "Use a fresh owned database");
+    assert.equal(execute("git", ["rev-parse", `${baselineTag}^{commit}`]), baselineCommit, "Baseline tag and commit differ");
+    const sourceFiles = ["apps/api", "packages"];
+    let identity;
+    let identityBefore;
+    let userId;
+    let ownership;
+    let machine;
+    let sso;
+    let saml;
+    let integration;
+    const verifySaml = async (scenario, directory, runtimeEnv, database) => {
+      beginScenario(scenario);
+      await withReleaseApi(directory, runtimeEnv, identity, false,
+        url => assertSamlContinuity(database, url, identity, samlIdp, saml, ownership.privateWorkspaces[0]),
+        { publicOrigin: samlIdp.publicUrl });
+      finishScenario();
+    };
+    if (reportPath) {
+      const [planned] = phaseA.paths;
+      assert.ok(!fs.existsSync(path.join(root, ".env")), "Use the isolated rehearsal worktree without a local .env file");
+      sourceFiles.push("apps/worker", "package.json", "contracts.manifest.json", "pnpm-lock.yaml", "scripts/load-root-env.js");
+      const postgresVersion = (await client.query("SHOW server_version")).rows[0].server_version;
+      evidence = {
+        id: planned.id,
+        baseline: { tag: baselineTag, commit: baselineCommit },
+        candidate: { version: require("../../package.json").version, commit: execute("git", ["rev-parse", `${planned.candidate.commit}^{commit}`]) },
+        postgresMajor: Math.floor(Number((await client.query("SHOW server_version_num")).rows[0].server_version_num) / 10000),
+        postgresVersion,
+        postgresImage: execute("docker", ["inspect", "--format", "{{.Image}}", container]),
+        samlIdpImage: planned.samlIdpImage,
+        scope: "core-source-and-logical-restore",
+        scenarios: [...planned.scenarios, ...planned.continuityScenarios, ...planned.samlScenarios].map(id => ({ id, status: "NOT RUN" })),
+      };
+      assert.deepEqual(evidence.baseline, planned.baseline);
+      assert.deepEqual(evidence.candidate, planned.candidate);
+      assert.equal(evidence.postgresMajor, planned.postgresMajor);
+      assert.equal(evidence.postgresVersion, planned.postgresVersion);
+      assert.equal(evidence.postgresImage, planned.postgresImage);
+      assert.equal(execute("git", ["status", "--porcelain", "--untracked-files=all", "--", ...sourceFiles]), "", "Phase A requires an exact candidate runtime tree");
+      assert.equal(execute("git", ["diff", "--name-only", planned.candidate.commit, "--", ...sourceFiles]), "", "Runtime tree differs from the pinned qualification candidate");
+      assert.equal(execute("git", ["rev-parse", `${planned.candidate.commit}:pnpm-lock.yaml`]),
+        execute("git", ["rev-parse", `${baselineCommit}:pnpm-lock.yaml`]), "Archived source API requires an identical lockfile");
+    }
+    execute("git",["archive","--format=tar",`--output=${path.join(temporary,"published.tar")}`,baselineCommit,...sourceFiles]);
     execute("tar",["-xf",path.join(temporary,"published.tar"),"-C",temporary]);
-    migrate(temporary);
-    const prior = (await client.query("SELECT to_jsonb(m) AS value FROM migrations m ORDER BY version")).rows.map(row=>row.value);
+    if (evidence) linkArchivedWorkspacePackages(temporary, root);
+    migrateSuccessfully(temporary);
+    if (evidence) {
+      beginScenario("baseline-login");
+      identity = createReleaseIdentity();
+      idp = await startReleaseIdp();
+      await withReleaseApi(temporary, env, identity, true, async url => {
+        userId = await assertReleaseLogin(url, identity);
+        finishScenario();
+        beginScenario("baseline-identity-ownership");
+        const initial = await snapshotReleaseIdentity(client, userId);
+        ownership = await seedOwnership(client, url, identity, initial);
+        const sessions = await assertOwnership(client, url, ownership, identity);
+        finishScenario();
+        beginScenario("baseline-oidc");
+        sso = await seedSsoProvider(client, sessions.admin, idp, ownership.shared);
+        await assertSsoContinuity(client, url, idp, sso, ownership.privateWorkspaces[0]);
+        finishScenario();
+        beginScenario("baseline-machine-credentials");
+        machine = await seedMachineCredentials(url, ownership.shared, sessions);
+        await assertMachineCredentials(client, url, sessions, machine, ownership.privateWorkspaces[0]);
+        finishScenario();
+        beginScenario("baseline-stored-integration");
+        integration = await seedIntegrationCredential(client, sessions.admin, ownership.shared);
+        await assertWorkerContinuity(temporary, env, client, integration, identity.sessionSecret);
+        finishScenario();
+        beginScenario("baseline-saml");
+        samlIdp = await startReleaseSaml(url, temporary, evidence.samlIdpImage);
+        saml = await seedReleaseSaml(client, sessions.admin, samlIdp, ownership.shared);
+      });
+      await verifySaml("baseline-saml", temporary, env, client);
+      identityBefore = await snapshotReleaseIdentity(client, userId);
+      assert.equal(identityBefore.role, "admin");
+      assert.equal(identityBefore.is_admin, true);
+      assert.equal(identityBefore.is_personal_default, false);
+      assert.equal(identityBefore.created_by, userId);
+      assert.equal(identityBefore.auth_method, "local");
+      finishScenario();
+    }
+    const prior = await readLedger(client);
     assert.ok(prior.length>0,"Published migration ledger absent");
     const fixture = await seedCertOpsUpgrade(client, baselineVersion);
     const before = await snapshotCertOpsUpgrade(client,fixture);
     const dump=spawnSync("docker",["exec",container,"pg_dump","--username",process.env.DB_USER,"--format=custom",process.env.DB_NAME],{timeout:60000,maxBuffer:32*1024*1024});
     assert.equal(dump.status,0,"Preupgrade disposable database backup failed");
     assert.ok(dump.stdout.length>0,"Preupgrade backup was empty");
-    migrate(root);
+    if (evidence) {
+      beginScenario("migration-reentry");
+      await assertMigrationReentry(client, migrate, root, prior);
+      finishScenario();
+    }
+    beginScenario("upgrade");
+    migrateSuccessfully(root);
     const preserved = await assertCertOpsUpgradePreserved(client,fixture,before);
     const versions=prior.map(row=>row.version);
     assert.deepEqual((await client.query("SELECT to_jsonb(m) AS value FROM migrations m WHERE version=ANY($1::int[]) ORDER BY version",[versions])).rows.map(row=>row.value),prior,"Published ledger entries or timestamps changed");
-    const upgraded=(await client.query("SELECT to_jsonb(m) AS value FROM migrations m ORDER BY version")).rows.map(row=>row.value);
+    const upgraded=await readLedger(client);
     assert.ok(upgraded.length>=prior.length);
-    migrate(root);
+    if (evidence) {
+      const added = upgraded.filter(row => !versions.includes(row.version));
+      assert.deepEqual(added.map(({ version, name }) => [version, name]), [
+        [134, "certops_solo_approval_authority"],
+        [136, "workspace_weekly_digest_day"],
+        [137, "certops_agent_log_disabled_reason"],
+      ]);
+      const settings = await client.query("SELECT weekly_digest_day FROM workspace_settings WHERE workspace_id=$1",
+        [identityBefore.workspace_id]);
+      assert.deepEqual(settings.rows, [{ weekly_digest_day: 1 }], "Existing workspace should receive the Monday digest default");
+      const job = await client.query("SELECT approval_authority FROM certificate_jobs WHERE id=$1", [fixture.jobId]);
+      assert.deepEqual(job.rows, [{ approval_authority: null }], "Historical job should receive no new approval authority");
+    }
+    finishScenario();
+    beginScenario("replay");
+    migrateSuccessfully(root);
     await assertCertOpsUpgradePreserved(client,fixture,before);
-    assert.deepEqual((await client.query("SELECT to_jsonb(m) AS value FROM migrations m ORDER BY version")).rows.map(row=>row.value),upgraded,"Migration replay changed ledger");
+    assert.deepEqual(await readLedger(client),upgraded,"Migration replay changed ledger");
+    finishScenario();
+    if (evidence) {
+      await verifySaml("candidate-saml", root, env, client);
+      beginScenario("candidate-login");
+      await withReleaseApi(root, env, identity, false, async url => {
+        assert.equal(await assertReleaseLogin(url, identity), userId);
+        assert.deepEqual(await snapshotReleaseIdentity(client, userId), identityBefore);
+        assert.deepEqual(await readLedger(client), upgraded, "Candidate startup changed the replayed ledger");
+        finishScenario();
+        beginScenario("candidate-identity-ownership");
+        const sessions = await assertOwnership(client, url, ownership, identity);
+        await assertTotpRecovery(url, ownership.viewer);
+        await assertDeletion(client, url, ownership, ownership.removable);
+        finishScenario();
+        beginScenario("candidate-oidc");
+        await switchProvider(sessions.admin, "saml", "phase-a-oidc");
+        await assertSsoContinuity(client, url, idp, sso, ownership.privateWorkspaces[0]);
+        finishScenario();
+        beginScenario("candidate-machine-credentials");
+        await assertMachineCredentials(client, url, sessions, machine, ownership.privateWorkspaces[0], true);
+        finishScenario();
+        beginScenario("candidate-stored-integration");
+        await assertWorkerContinuity(root, env, client, integration, identity.sessionSecret);
+        finishScenario();
+      });
+    }
+    beginScenario("restore-login");
     await client.query(`CREATE DATABASE "${restoreDatabase}"`);restoreCreated=true;
     const restore=spawnSync("docker",["exec","-i",container,"pg_restore","--username",process.env.DB_USER,"--dbname",restoreDatabase,"--single-transaction","--no-owner","--no-privileges"],{input:dump.stdout,timeout:120000,maxBuffer:8*1024*1024});
     assert.equal(restore.status,0,"Preupgrade backup restore failed");
-    const restored=new Client({database:restoreDatabase});
+    const restored=new Client({ ...databaseConfig, database: restoreDatabase });
     try{
       await restored.connect();
       await assertCertOpsUpgradePreserved(restored,fixture,before);
-      assert.deepEqual((await restored.query("SELECT to_jsonb(m) AS value FROM migrations m ORDER BY version")).rows.map(row=>row.value),prior,"Restored backup does not retain exact published ledger");
+      assert.deepEqual(await readLedger(restored),prior,"Restored backup does not retain exact published ledger");
+      if (evidence) {
+        const restoreEnv = { ...env, DB_NAME: restoreDatabase };
+        await verifySaml("restore-saml", temporary, restoreEnv, restored);
+        beginScenario("restore-login");
+        await withReleaseApi(temporary, restoreEnv, identity, false, async url => {
+          assert.equal(await assertReleaseLogin(url, identity), userId);
+          assert.deepEqual(await snapshotReleaseIdentity(restored, userId), identityBefore);
+          assert.deepEqual(await readLedger(restored), prior, "Baseline startup changed the restored ledger");
+          finishScenario();
+          beginScenario("restore-identity-ownership");
+          const sessions = await assertOwnership(restored, url, ownership, identity);
+          await assertTotpRecovery(url, ownership.viewer);
+          await assertDeletion(restored, url, ownership, ownership.removable);
+          finishScenario();
+          beginScenario("restore-oidc");
+          await switchProvider(sessions.admin, "saml", "phase-a-oidc");
+          await assertSsoContinuity(restored, url, idp, sso, ownership.privateWorkspaces[0]);
+          finishScenario();
+          beginScenario("restore-machine-credentials");
+          await assertMachineCredentials(restored, url, sessions, machine, ownership.privateWorkspaces[0], true);
+          finishScenario();
+          beginScenario("restore-stored-integration");
+          await assertWorkerContinuity(temporary, { ...env, DB_NAME: restoreDatabase }, restored, integration, identity.sessionSecret);
+          finishScenario();
+        });
+      }
     }finally{await restored.end();}
     console.log(JSON.stringify({scope:"published Core migration source to candidate; synthetic persisted CertOps data",previous:baselineTag,previousCommit:baselineCommit,priorMigrations:prior.length,currentMigrations:upgraded.length,...preserved,replay:"passed",preupgradeBackupRestore:"passed"}));
+  } catch (error) {
+    failure = error;
+    if (evidence && activeScenario) evidence.scenarios.find(result => result.id === activeScenario).status = "FAIL";
   } finally {
-    if(restoreCreated){
-      await client.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1 AND pid<>pg_backend_pid()",[restoreDatabase]);
-      await client.query(`DROP DATABASE "${restoreDatabase}"`);
+    const closeDatabase = async () => {
+      try {
+        if (restoreCreated) await client.query(`DROP DATABASE "${restoreDatabase}" WITH (FORCE)`);
+      } finally {
+        await client.end();
+      }
+    };
+    const cleanup = await Promise.allSettled([idp?.close(), samlIdp?.close(), closeDatabase()]);
+    const cleanupErrors = cleanup.filter(result => result.status === "rejected").map(result => result.reason);
+    try {
+      assert.equal(path.dirname(temporary), path.resolve(os.tmpdir()));
+      assert.ok(path.basename(temporary).startsWith("tt-core-published-upgrade-"));
+      fs.rmSync(temporary, { recursive: true, force: true });
+    } catch (error) {
+      cleanupErrors.push(error);
     }
-    await client.end();
-    assert.equal(path.dirname(temporary),path.resolve(os.tmpdir()));
-    assert.ok(path.basename(temporary).startsWith("tt-core-published-upgrade-"));
-    fs.rmSync(temporary,{recursive:true,force:true});
+    if (cleanupErrors.length) {
+      failure = new AggregateError([...(failure ? [failure] : []), ...cleanupErrors], "Published upgrade rehearsal cleanup failed");
+    }
   }
+  if (evidence) {
+    const report = { schemaVersion: 3, status: failure ? "FAIL" : "PASS", paths: [evidence], outsideSourceReceipt: phaseA.outsideSourceReceipt };
+    if (!failure) verifyEvidence(report);
+    fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + "\n", { flag: "wx" });
+  }
+  if (failure) throw failure;
 });
