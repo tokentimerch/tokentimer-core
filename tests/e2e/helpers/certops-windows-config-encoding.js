@@ -88,7 +88,6 @@ function verifyProof(proof) {
 // private original configuration backup; no PID termination is attempted.
 const fs = require("node:fs");
 const path = require("node:path");
-const tls = require("node:tls");
 const { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
 const installed = require("./certops-windows-installed-paths");
@@ -180,31 +179,7 @@ function writeOwnedConfig(fd, file, expectedId, expectedBytes, nextBytes) {
   fs.fsyncSync(fd);
   assert.equal(id(file), expectedId);
 }
-function peer(c) {
-  return new Promise((resolve, reject) => {
-    let result;
-    const socket = tls.connect(scm.tlsOptions(c), () => {
-      const leaf = socket.getPeerCertificate().raw;
-      if (!socket.authorized || !Buffer.isBuffer(leaf)) {
-        socket.destroy(new Error("Owned TLS leaf unavailable"));
-        return;
-      }
-      result = crypto.createHash("sha256").update(leaf).digest("hex");
-      socket.end();
-    });
-    socket.setTimeout(10000, () =>
-      socket.destroy(new Error("Owned encoding TLS deadline")),
-    );
-    socket.once("error", () =>
-      reject(new Error("Owned encoding trusted TLS failed")),
-    );
-    socket.once("close", (bad) =>
-      !bad && result
-        ? resolve(result)
-        : reject(new Error("Owned encoding TLS drainage unproven")),
-    );
-  });
-}
+const peer = scm.trustedLeaf;
 async function until(read, label) {
   const start = performance.now();
   do {

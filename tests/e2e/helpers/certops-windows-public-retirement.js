@@ -17,7 +17,6 @@ const assert = require("node:assert/strict"),
   fs = require("node:fs"),
   path = require("node:path"),
   crypto = require("node:crypto"),
-  tls = require("node:tls"),
   { isDeepStrictEqual } = require("node:util");
 const installed = require("./certops-windows-installed-paths"),
   scm = require("./certops-windows-service-controls");
@@ -128,31 +127,7 @@ function retirementObserved(fresh) {
   assert.ok(Buffer.byteLength(fresh, "utf8") <= 4194304);
   return /retirement code \(86\)/.test(fresh);
 }
-function peer(c) {
-  return new Promise((resolve, reject) => {
-    let fingerprint;
-    const socket = tls.connect(scm.tlsOptions(c), () => {
-      const leaf = socket.getPeerCertificate().raw;
-      if (!socket.authorized || !Buffer.isBuffer(leaf)) {
-        socket.destroy(new Error("Owned TLS leaf unavailable"));
-        return;
-      }
-      fingerprint = crypto.createHash("sha256").update(leaf).digest("hex");
-      socket.end();
-    });
-    socket.setTimeout(10000, () =>
-      socket.destroy(new Error("Public retirement TLS deadline")),
-    );
-    socket.once("error", () =>
-      reject(new Error("Public retirement trusted TLS failed")),
-    );
-    socket.once("close", (bad) =>
-      !bad && fingerprint
-        ? resolve(fingerprint)
-        : reject(new Error("Public retirement TLS drainage unproven")),
-    );
-  });
-}
+const peer = scm.trustedLeaf;
 async function until(check, label) {
   const start = performance.now();
   do {
