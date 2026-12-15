@@ -28,6 +28,7 @@ const REQUIRED_PINS = {
   nodemailer: { "*": "10.1.4" },
   sharp: { "*": "0.35.5" },
   "source-map-js": { "*": "1.2.2" },
+  vite: { "*": "6.4.6" },
   vitest: { "*": "4.1.12" },
   "@vitest/mocker": { "*": "4.1.12" },
   browserslist: { "*": "4.28.7" },
