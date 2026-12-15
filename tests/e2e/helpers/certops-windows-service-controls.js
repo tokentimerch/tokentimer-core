@@ -87,11 +87,15 @@ function classifyControlResult(control, result) {
     "SCM accepted-control contract changed",
   );
 }
-function custodyScript({ thumbprint, domain, port }) {
+function bindingScript({ thumbprint, domain, port }) {
   assert.match(thumbprint, /^[A-F0-9]{40}$/);
   assert.match(domain, /^[a-z0-9.-]+$/);
   assert.ok(Number.isSafeInteger(port) && port > 0 && port <= 65535);
-  return `$c=Get-Item -LiteralPath 'Cert:\\LocalMachine\\My\\${thumbprint}' -ErrorAction Stop;$k=$null;try{if($c.PublicKey.Oid.Value -eq '1.2.840.113549.1.1.1'){$k=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c)}else{$k=[Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($c)};if(!$k -or !$k.Key.IsMachineKey -or [int]$k.Key.ExportPolicy -ne 0){throw 'Protected installed CNG custody required'};$b=Get-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\HTTP\\Parameters\\SslSniBindingInfo\\${domain}:${port}' -ErrorAction Stop;$hash=([BitConverter]::ToString([byte[]]$b.SslCertHash)).Replace('-','');if($hash -cne '${thumbprint}' -or [string]$b.SslCertStoreName -ine 'My'){throw 'Owned native hostname binding changed'};@{thumb=$c.Thumbprint;unique=$k.Key.UniqueName;container=$k.Key.KeyName;provider=$k.Key.Provider.Provider;policy=[int]$k.Key.ExportPolicy;machine=$k.Key.IsMachineKey;bits=$k.KeySize;bindingHash=$hash;bindingStore=$b.SslCertStoreName;bindingAppId=[string]$b.AppId}|ConvertTo-Json -Compress}finally{if($k){$k.Dispose()};$c.Dispose()}`;
+  return `$bindings=@(Get-ChildItem -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\HTTP\\Parameters\\SslSniBindingInfo' -ErrorAction Stop|ForEach-Object {Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction Stop}|Where-Object {[string]$_.HostnamePort -ieq '${domain}:${port}'});if($bindings.Count -ne 1){throw 'Exact native hostname binding required'};$b=$bindings[0];$hash=([BitConverter]::ToString([byte[]]$b.SslCertHash)).Replace('-','');if($hash -cne '${thumbprint}' -or [string]$b.SslCertStoreName -ine 'My'){throw 'Owned native hostname binding changed'};`;
+}
+function custodyScript({ thumbprint, domain, port }) {
+  const binding = bindingScript({ thumbprint, domain, port });
+  return `$c=Get-Item -LiteralPath 'Cert:\\LocalMachine\\My\\${thumbprint}' -ErrorAction Stop;$k=$null;try{if($c.PublicKey.Oid.Value -eq '1.2.840.113549.1.1.1'){$k=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c)}else{$k=[Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($c)};if(!$k -or !$k.Key.IsMachineKey -or [int]$k.Key.ExportPolicy -ne 0){throw 'Protected installed CNG custody required'};${binding}@{thumb=$c.Thumbprint;unique=$k.Key.UniqueName;container=$k.Key.KeyName;provider=$k.Key.Provider.Provider;policy=[int]$k.Key.ExportPolicy;machine=$k.Key.IsMachineKey;bits=$k.KeySize;bindingHash=$hash;bindingStore=$b.SslCertStoreName;bindingAppId=[string]$b.AppId}|ConvertTo-Json -Compress}finally{if($k){$k.Dispose()};$c.Dispose()}`;
 }
 function tlsOptions({ domain, port, roots }) {
   assert.ok(Array.isArray(roots) && roots.length > 0);
@@ -322,6 +326,7 @@ module.exports = {
   assertCleanupSafe,
   classifyControlResult,
   hasFreshHeartbeat,
+  bindingScript,
   custodyScript,
   tlsOptions,
   qualifyServiceControls,

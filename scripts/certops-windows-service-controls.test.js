@@ -71,6 +71,10 @@ test("native custody script binds exact protected machine key and hostname store
     port: 44321,
   });
   assert.match(script, /SslSniBindingInfo/);
+  assert.match(script, /Get-ChildItem -LiteralPath/);
+  assert.match(script, /Get-ItemProperty -LiteralPath \$_.PSPath/);
+  assert.match(script, /HostnamePort -ieq 'owned.example.test:44321'/);
+  assert.match(script, /\$bindings.Count -ne 1/);
   assert.match(script, /SslCertStoreName -ine 'My'/);
   assert.match(script, /IsMachineKey/);
   assert.match(script, /ExportPolicy -ne 0/);
@@ -88,6 +92,24 @@ test("native custody script binds exact protected machine key and hostname store
       port: 0,
     }),
   );
+});
+
+test("SNI selection reads GUID-key values and fails closed for missing or ambiguous bindings", { skip: process.platform !== "win32" }, () => {
+  const { spawnSync } = require("node:child_process");
+  const selected = h.bindingScript({ thumbprint: "A".repeat(40), domain: "owned.example.test", port: 44321 });
+  const run = (rows) => {
+    const encoded = Buffer.from(JSON.stringify(rows), "utf8").toString("base64");
+    const script = `$ErrorActionPreference='Stop';$global:fixture=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}'))|ConvertFrom-Json;function Get-ChildItem {param($LiteralPath,$ErrorAction) foreach($row in $global:fixture){[pscustomobject]@{PSPath=$row.key}}};function Get-ItemProperty {param($LiteralPath,$ErrorAction) $row=@($global:fixture|Where-Object {$_.key -ceq $LiteralPath});if($row.Count -ne 1){throw 'fixture key'};[pscustomobject]@{HostnamePort=$row[0].hostname;SslCertHash=[byte[]]$row[0].hash;SslCertStoreName=$row[0].store;AppId=$row[0].appId}};${selected}if([string]$b.AppId -cne 'fixture-app'){throw 'wrong app'};'matched'`;
+    return spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", timeout: 15000, windowsHide: true });
+  };
+  const row = { key: "{GUID}", hostname: "OWNED.EXAMPLE.TEST:44321", hash: Array(20).fill(170), store: "MY", appId: "fixture-app" };
+  const other = { ...row, key: "{OTHER}", hostname: "other.example.test:44321" };
+  const ok = run([other, row]);
+  assert.equal(ok.status, 0, ok.stderr); assert.match(ok.stdout, /matched/);
+  for (const rows of [[], [other], [row, { ...row, key: "{DUPLICATE}" }], [{ ...row, hash: Array(20).fill(187) }], [{ ...row, store: "Root" }]]) {
+    const result = run(rows);
+    assert.notEqual(result.status, 0, result.stdout);
+  }
 });
 
 test("claim polling last-seen advancement cannot replace real heartbeat uptime", () => {
