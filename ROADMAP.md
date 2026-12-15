@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-12-14 (Core 0.22.0 release review).
+Last reviewed: 2026-12-15 (Core 0.22.0 on main at `5f7901dd`).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -40,14 +40,10 @@ called stable while they are open.
   exact-version Vault/OpenBao cleanup for production.
   See the [distribution guide](docs/certops/distribution-lifecycle.md) for the
   supported Vault/OpenBao and Azure Key Vault Linux rollout scope.
-- **Shared outbound policy**
-  ([#233](https://github.com/tokentimerch/tokentimer-core/issues/233)).
-  The 0.22.0 candidate passed offline and allowlist checks through the packaged
-  API and worker, including webhook delivery. Compose and Helm pass the policy
-  settings to both. The issuer work in #246 must reuse the shared policy.
 - **CLM issuer connectors and revocation jobs**
   ([#246](https://github.com/tokentimerch/tokentimer-core/issues/246)).
-  Core ACME, step-ca, and webhook issuers. CA-backed revoke,
+  Core ACME, step-ca, and webhook issuers must reuse the
+  [shared outbound policy](docs/CONFIGURATION.md). CA-backed revoke,
   replace-compromised, decommission, and verify-revocation. Encrypted
   issuer credentials fail closed if the key is missing.
   The first increment validates ACME directories through the issuer API.
@@ -118,10 +114,10 @@ does not promise a version or add a v1.0.0 gate.
   operations build on shipped Windows/IIS and AD CS support.
   Core 0.21.0 qualifies `windows-store-only-adcs-v1`, `adcs-store-proof-only-v1`,
   `windows-store-only-acme-v1`, and `windows-store-iis-consumers-v1` on
-  Windows Server 2022 AMD64. Server 2019, Server 2025, ARM64, and Linux remain
-  unexecuted. The native ACME Store campaign used the qualification-profile
-  package. The [Server 2022 guided AD CS and ACME walkthroughs](https://github.com/tokentimerch/tokentimer-core/pull/1016)
-  used the generic signed 0.21.0 agent.
+  Windows Server 2022 AMD64. The [0.22.0 Store-only checks](.github/maintainers/certops/e2e-qualification.md#store-only-evidence-for-0220)
+  extend the first three to Server 2019 and 2025 AMD64 (en-US, RSA 2048).
+  AD CS recovery combines native observations with a local interruption test.
+  IIS consumer renewal on these versions and ARM64 remain separate work.
   Distribution provides consumer discovery and lifecycle groundwork. Other
   service connectors and unsupported activation methods remain separate work.
 - **Windows agent with a bundled runtime**

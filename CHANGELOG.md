@@ -22,6 +22,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Windows Certificate Store without IIS.** AD CS issuance, recovery and read-only verification, plus ACME issuance, are now qualified on Windows Server 2019 and 2025 (AMD64, en-US) with RSA 2048. Use the [signed generic agent with system Node.js](docs/certops/agent/install-windows.md). Both systems recovered the original certificate. The interruption just before the AD CS receipt was saved was simulated locally.
 - **Compose recovery.** Rehearse a host restart and a separate backup restore with the matching deployment configuration and encryption keys. [VM recovery guide](docs/INSTALL_COMPOSE.md#recover-a-single-vm-after-host-failure)
 
 ### Fixed

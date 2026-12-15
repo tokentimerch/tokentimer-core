@@ -2,6 +2,8 @@
 
 Use a supported Windows Server host, Node.js 22 or 24, and an elevated PowerShell session. The host needs outbound HTTPS to the TokenTimer API. For IIS work, create the site and listener first. The agent updates bindings; it does not create sites.
 
+For **Windows Certificate Store only**, use the generic signed agent with system Node.js. The 0.22.0 checks cover [AD CS](adcs.md) and [ACME](dns-and-acme.md#windows-acme-store-only-issuance) on Windows Server 2019 and 2025 (AMD64, en-US, RSA 2048), in addition to Server 2022. AD CS needs a domain member. These checks do not qualify IIS consumer updates on the two additional versions. [Qualification details](../../../.github/maintainers/certops/e2e-qualification.md#store-only-evidence-for-0220)
+
 The agent also needs Windows PowerShell 5.1 (`powershell.exe`, present by default on Windows Server) at runtime to read the machine certificate store and the `http.sys` bindings. Without it, discovery and IIS deploys fail closed. It works on any display language and under Constrained Language Mode. It is verified on Windows Server 2019 and 2022 (en-US) and Windows Server 2025 (de-DE and fr-FR).
 
 For discovery of non-SNI IIS sites with host headers, install IIS Management Scripts and Tools (`Web-Scripting-Tools`). Without its `WebAdministration` module, the agent retains the HTTP.sys binding but cannot safely associate those sites with it.

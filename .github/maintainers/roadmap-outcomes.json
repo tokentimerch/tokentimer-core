@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedAt": "2026-12-14",
+  "reviewedAt": "2026-12-15",
   "repository": "tokentimerch/tokentimer-core",
   "outcomes": [
     {
@@ -28,10 +28,12 @@
       "title": "Shared outbound policy",
       "issue": 233,
       "edition": "core",
-      "horizon": "pre-v1",
-      "inRoadmap": true,
+      "horizon": "shipped",
+      "inRoadmap": false,
+      "release": "v0.21.0",
       "implementationPrs": [
-        789
+        789,
+        1042
       ]
     },
     {
@@ -107,7 +109,8 @@
       "issue": 244,
       "edition": "core",
       "horizon": "v1",
-      "inRoadmap": true
+      "inRoadmap": true,
+      "implementationPrs": [1062]
     },
     {
       "id": "mcp",
@@ -161,7 +164,9 @@
       "implementationPrs": [
         498,
         460,
-        714
+        714,
+        1016,
+        1070
       ],
       "relatedIssues": [
         369,
