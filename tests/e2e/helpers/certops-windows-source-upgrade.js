@@ -18,6 +18,19 @@ function verifyUpgradeFacts(facts){
  assert.match(facts.historicalArchiveSha256,/^[a-f0-9]{64}$/);for(const arch of ["amd64","arm64"])assert.match(facts.historicalHelpers[arch],/^[a-f0-9]{64}$/);
  for(const field of fields)assert.equal(facts[field],true,field);return true;
 }
+function historicalDryRunNoop(row, expectedId){
+ if(!row)return null;
+ assert.equal(row.id,expectedId,"Historical noop job identity changed");
+ assert.equal(row.operation,"noop","Historical job must be a noop");
+ assert.equal(row.mode,"dry_run","Historical noop must remain a dry run");
+ if(row.status==="dry_run_complete"){
+  assert.ok(row.completed_at,"Historical dry-run completion timestamp required");
+  assert.ok(row.claimed_by_agent_id,"Historical dry-run claim identity required");
+  return row;
+ }
+ if(["pending_approval","approved","pending","claimed","running"].includes(row.status))return null;
+ throw new Error("Historical dry-run noop reached an unexpected terminal or unknown status");
+}
 async function freePort(){const socket=net.createServer();await new Promise((resolve,reject)=>{socket.once("error",reject);socket.listen(0,"127.0.0.1",resolve);});const port=socket.address().port;await new Promise((resolve,reject)=>socket.close(error=>error?reject(error):resolve()));return port;}
 function peer(port,pem){return new Promise((resolve,reject)=>{const socket=tls.connect({host:"127.0.0.1",port,servername:"localhost",ca:pem,rejectUnauthorized:true},()=>{try{assert.equal(socket.authorized,true);resolve(socket.getPeerCertificate().fingerprint.replace(/:/g,""));}catch(error){reject(error);}finally{socket.destroy();}});socket.once("error",reject);socket.setTimeout(10000,()=>socket.destroy(new Error("Upgrade TLS observation timed out")));});}
 async function qualifySourceUpgrade({workDir,repoRoot,ps,waitUntil,reportDirectory,historicalEvidence,candidateVersion,migrate}){
@@ -64,4 +77,4 @@ function verifySourceUpgradeReport(report,{expectedSha=process.env.GITHUB_SHA}={
  for(const file of ["tests/e2e/helpers/certops-windows-source-upgrade.js","tests/e2e/windows-real-journey.js","scripts/certops-historical-windows-package.js"]){const sources=report.fixtureSources.filter(source=>source.file===file);assert.equal(sources.length,1);assert.equal(sources[0].sha256,crypto.createHash("sha256").update(fs.readFileSync(path.join(__dirname,"../../..",file))).digest("hex"));}
  return verifyUpgradeFacts(report.sourceUpgrade);
 }
-module.exports={qualifySourceUpgrade,verifyUpgradeFacts,verifySourceUpgradeReport,requiredScenarios:required};
+module.exports={qualifySourceUpgrade,verifyUpgradeFacts,verifySourceUpgradeReport,historicalDryRunNoop,requiredScenarios:required};
