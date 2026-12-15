@@ -33,9 +33,10 @@ npm-debug.log*
 *.sublime-*
 
 # Environment
-.env
-.env.local
-.env.*.local
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.test
 
 # Documentation
 *.md

@@ -1,9 +1,32 @@
+import { fileURLToPath } from 'node:url';
+import { loadEnv } from 'vite';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
-// https://vitejs.dev/config/
+const dashboardRoot = fileURLToPath(new URL('.', import.meta.url));
+const publicEnvKeys = [
+  'VITE_API_URL',
+  'VITE_ENVIRONMENT',
+  'VITE_ONBOARDING_GUIDED_IMPORT_STEPS',
+];
+
+const publicEnvironment = {
+  name: 'tokentimer-public-env',
+  config(_config, { mode }) {
+    const env = loadEnv(mode, dashboardRoot, publicEnvKeys);
+    return {
+      envPrefix: [],
+      define: Object.fromEntries(
+        publicEnvKeys
+          .filter(key => Object.hasOwn(env, key))
+          .map(key => [`import.meta.env.${key}`, JSON.stringify(env[key])])
+      ),
+    };
+  },
+};
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), publicEnvironment],
   resolve: {
     dedupe: ['react', 'react-dom', '@emotion/react', '@emotion/styled'],
   },
@@ -14,7 +37,7 @@ export default defineConfig({
   },
   build: {
     chunkSizeWarningLimit: 500,
-    sourcemap: true,
+    sourcemap: false,
     // ES2022 eliminates most polyfills (class transforms, Math.trunc, etc.)
     target: 'es2022',
     modulePreload: {
@@ -40,12 +63,15 @@ export default defineConfig({
     },
   },
   server: {
-    host: '0.0.0.0',
+    host: 'localhost',
     port: 5173,
     strictPort: true,
+    cors: false,
+    allowedHosts: [],
+    fs: { strict: true, allow: [dashboardRoot] },
   },
   preview: {
-    host: '0.0.0.0',
+    host: 'localhost',
     port: 5173,
     strictPort: true,
   },

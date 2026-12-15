@@ -201,7 +201,7 @@ services:
         - node:22-alpine
     container_name: tokentimer-core-dashboard-dev
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"
     environment:
       - VITE_API_URL=${API_URL:-http://localhost:4000}
       - VITE_ENVIRONMENT=development

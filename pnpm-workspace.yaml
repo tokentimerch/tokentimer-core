@@ -21,6 +21,8 @@ overrides:
   nodemailer: 10.1.4
   sharp: 0.35.5
   source-map-js: 1.2.2
+  # CVE-2026-140097 / GHSA-p4f5-76q4-ffq7 (Vite dev server).
+  vite: 6.4.6
   vitest: 4.1.12
   "@vitest/mocker": 4.1.12
   browserslist: 4.28.7
