@@ -2,15 +2,21 @@
 
 ## Core with Docker Compose
 
+Core's Compose integration CI started the test stack and checked API readiness on Ubuntu 24.04 and 26.04. The same workflow validated the production Compose configuration. [Ubuntu 24.04 CI](https://github.com/tokentimerch/tokentimer-core/actions/runs/39328118628/job/118319225957) · [Ubuntu 26.04 CI](https://github.com/tokentimerch/tokentimer-core/actions/runs/49565976829/job/152618625716)
+
 The Core 0.21.1 smoke test used the published images, Docker Engine 29.1.5, and Compose 5.6.0. It started PostgreSQL, completed migrations, checked HTTP responses from the API and dashboard, and confirmed startup of the six workers.
 
-Debian 12, Arch Linux, and SLES 15 SP7 ran under WSL2. RHEL 9.9 ran on an Azure VM. On SLES with mirrored WSL networking, the container health checks passed while host requests to `127.0.0.1` timed out. With the same published ports on `127.0.0.2`, host HTTP checks passed inside SLES with Docker firewall rules active. [SLES Compose setup](INSTALL_COMPOSE.md#local-http-on-sles-under-wsl2)
+Debian 12 and Arch Linux ran under WSL2. RHEL 9.9 and SLES 15 SP7 ran on native Azure VMs.
+
+The native SLES test used the published Compose files with their default ports, TCP 4000 for the API, 5173 for the dashboard, and 5432 for PostgreSQL. Docker's iptables rules were active for all three ports. The API and dashboard returned HTTP 200 on both loopback and the VM's private IP, and PostgreSQL accepted a connection on port 5432.
+
+In the separate SLES test with mirrored WSL2 networking, the container health checks passed while host requests to `127.0.0.1` timed out. With the same published ports on `127.0.0.2`, host HTTP checks passed inside SLES with Docker firewall rules active. [SLES Compose setup](INSTALL_COMPOSE.md#local-http-on-sles-under-wsl2)
 
 ## Agent installation and enrollment
 
 On Debian 12 and Arch Linux under WSL2 and RHEL 9.9 on an Azure VM, Agent 0.21.1 with Node.js 24 passed installation, enrollment, a heartbeat after systemd restart, and a signed no-op that completed as `dry_run_complete`.
 
-On SLES 15 SP7 under WSL2, the same runtime passed those checks with the updated installer. The installer created the system user and its matching primary group on a fresh host. The SLES smoke test used `--no-trust-store`. With the published 0.21.1 installer, pre-create the `tokentimer-agent` system user and assign it the primary group `tokentimer-agent`. [Linux installer](certops/agent/install-linux.md#installer-script-linux-systemd)
+On SLES 15 SP7, the Agent 0.21.1 runtime with the updated installer passed the same checks under WSL2 and on a native Azure VM. On the fresh VM, the installer created the system account and its matching primary group. The test confirmed the systemd service group and ownership of the state and certificate directories. The SLES smoke tests used `--no-trust-store`. With the published 0.21.1 installer, pre-create the `tokentimer-agent` system user and assign it the primary group `tokentimer-agent`. [Installer change](https://github.com/tokentimerch/tokentimer-core/pull/1068) · [Linux installer](certops/agent/install-linux.md#installer-script-linux-systemd)
 
 ## Other agent workflows
 

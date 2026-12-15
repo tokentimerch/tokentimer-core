@@ -213,8 +213,10 @@ Use `cert-manager` or connect an external executor with a machine token for supp
 | Platform | Core with Docker Compose | Certificate agent |
 |---|---|---|
 | Debian 12, Arch Linux, RHEL 9.9 | Startup and HTTP | systemd installation and enrollment |
+| SLES 15 SP7 on an Azure VM | Startup and HTTP on default ports with Docker firewall rules active | systemd installation and enrollment with the updated installer |
 | SLES 15 SP7 on WSL2 | Startup and HTTP with a [loopback override](docs/INSTALL_COMPOSE.md#local-http-on-sles-under-wsl2) | systemd installation and enrollment with the updated installer |
-| Ubuntu LTS 22.04, 24.04, 26.04 and AlmaLinux 9 | — | systemd and ACME lifecycle |
+| Ubuntu LTS 22.04, 24.04, 26.04 | Compose integration CI on 24.04 and 26.04 | systemd and ACME lifecycle |
+| AlmaLinux 9 | — | systemd and ACME lifecycle |
 | Alpine Linux 3.24 | — | Foreground and ACME lifecycle |
 | Windows Server 2019, 2022, 2025 | — | Windows agent |
 
