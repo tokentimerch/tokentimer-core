@@ -30,28 +30,28 @@ Total skips found: 213
 | `packages/agent/scripts/pack-release.test.js` | 238 | assertExecutableEntries rejects a tarball whose installer lost the exec bit | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/scripts/windows-node-preflight.test.js` | 9 | checks external Node trust before any runtime probe | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/windows-service-ca.test.js` | 32 | Windows service CA arguments | describe(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 130 | restores the original application after a process dies between renames | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 132 | restores the original application and service after activation | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 135 | recovery refuses any quarantined launcher intent and enumeration errors | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 165 | launcher authorization fails closed on missing or unrelated intent | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 204 | launcher authorization rejects an invalid inherited handle before package Node is used | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 249 | launcher intent ACL validation rejects a user-owned marker | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 277 | launcher-associated recovery refuses replay even if its markers disappeared | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 312 | upgrade journal persists the authorized launcher transaction | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 354 | launcher-backed health failure preserves application and backup | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 377 | launcher-backed healthy upgrade retains recovery journal and backup | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 400 | launcher-backed activation failure preserves both staged directories | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 432 | uninstall refuses an existing recovery barrier even without launcher markers | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 467 | uninstall fails closed on journal access error but permits the absent case | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 503 | rejects an oversized recovery record before touching the existing application | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 526 | installer Node helper rejects inherited preloads and restores the caller environment | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 560 | runtime package marker selects bundled Node and rejects incomplete bundles | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 649 | service health requires the expected child to survive a second observation | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 678 | bundled bootstrap rejects ancestor permissions that can alter a reparse point | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 719 | bundled bootstrap rejects a user-owned extraction directory | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 750 | recovery refuses a journal with inherited, unprotected ACL | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 785 | validated bundled runtime stays locked against replacement during bootstrap | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 790 | validated bundled runtime stays locked against replacement during bootstrap | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 133 | restores the original application after a process dies between renames | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 135 | restores the original application and service after activation | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 138 | recovery refuses any quarantined launcher intent and enumeration errors | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 168 | launcher authorization fails closed on missing or unrelated intent | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 207 | launcher authorization rejects an invalid inherited handle before package Node is used | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 252 | launcher intent ACL validation rejects a user-owned marker | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 280 | launcher-associated recovery refuses replay even if its markers disappeared | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 315 | upgrade journal persists the authorized launcher transaction | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 357 | launcher-backed health failure preserves application and backup | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 380 | launcher-backed healthy upgrade retains recovery journal and backup | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 403 | launcher-backed activation failure preserves both staged directories | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 435 | uninstall refuses an existing recovery barrier even without launcher markers | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 470 | uninstall fails closed on journal access error but permits the absent case | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 506 | rejects an oversized recovery record before touching the existing application | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 529 | installer Node helper rejects inherited preloads and restores the caller environment | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 563 | runtime package marker selects bundled Node and rejects incomplete bundles | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 652 | service health requires the expected child to survive a second observation | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 681 | bundled bootstrap rejects ancestor permissions that can alter a reparse point | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 722 | bundled bootstrap rejects a user-owned extraction directory | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 753 | recovery refuses a journal with inherited, unprotected ACL | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 788 | validated bundled runtime stays locked against replacement during bootstrap | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 793 | validated bundled runtime stays locked against replacement during bootstrap | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/acme/acme.test.js` | 278 | POSIX hook executes non-executable archive bytes with spaces and quotes in the path | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/acme/acme.test.js` | 796 | acme.sh wrapper uses the explicit runtime and never falls back to PATH | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/config/config.test.js` | 121 | sets 0700 permissions on non-win32 platforms | it(..., { skip }) option-object | `platform` |
