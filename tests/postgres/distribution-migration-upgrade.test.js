@@ -32,7 +32,13 @@ function preparePublishedProducer(directory) {
     "apps", "packages", "tools/glob-legacy-sync", "tests/helpers/distribution-lifecycle-fixture.cjs",
     "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc"], repository);
   run("tar", ["-xf", archive, "-C", directory], repository);
-  run("pnpm", ["--filter", "@tokentimer/api...", "install", "--offline", "--frozen-lockfile"], directory, process.platform === "win32");
+  const shell = process.platform === "win32";
+  if (process.env.CI === "true") {
+    // Supply-chain policies need registry metadata for the historical lockfile.
+    // The current checkout's install only primes its own lockfile.
+    run("pnpm", ["install", "--lockfile-only", "--frozen-lockfile", "--prefer-offline"], directory, shell);
+  }
+  run("pnpm", ["--filter", "@tokentimer/api...", "install", "--offline", "--frozen-lockfile"], directory, shell);
   return createRequire(path.join(directory, "tests/postgres/distribution-migration-upgrade.test.js"));
 }
 
