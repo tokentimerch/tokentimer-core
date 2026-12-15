@@ -20,6 +20,32 @@ function fixture(t) {
   };
 }
 
+test("journey failures disclose only the selected installer check", (t) => {
+  const { checkpoint, read, readText } = fixture(t);
+  assert.throws(() => checkpoint.journeyStep("first-rename"));
+  for (const stage of ["candidate-pack", "scm-install", "scm-activation", "enrollment",
+    "scm-identity", "bootstrap-scrub", "adoption", "journey"]) checkpoint.advance(stage);
+  checkpoint.journeyStep("installer-swap");
+  checkpoint.journeyStep("installer-pe");
+  checkpoint.journeyStep("first-rename");
+  assert.throws(() => checkpoint.journeyStep("sensitive-input"));
+  checkpoint.fail(new assert.AssertionError({ message: "sensitive-input" }));
+  assert.deepEqual(read().failure, {
+    errorClass: "AssertionError", errorCode: "ERR_ASSERTION", step: "first-rename",
+  });
+  assert.equal(readText().includes("sensitive-input"), false);
+  assert.throws(() => checkpoint.journeyStep("second-rename"));
+
+  const next = fixture(t);
+  for (const stage of ["candidate-pack", "scm-install", "scm-activation", "enrollment",
+    "scm-identity", "bootstrap-scrub", "adoption", "journey"]) next.checkpoint.advance(stage);
+  next.checkpoint.journeyStep("second-rename");
+  next.checkpoint.journeyStep("installer-upgrade");
+  next.checkpoint.journeyStep(null);
+  next.checkpoint.fail(new Error("sensitive-input"));
+  assert.deepEqual(next.read().failure, { errorClass: "Error", errorCode: null });
+});
+
 test("native qualification records entered and completed stages and finishes after cleanup", (t) => {
   const { checkpoint, directory, read } = fixture(t);
   assert.deepEqual(read(), {
