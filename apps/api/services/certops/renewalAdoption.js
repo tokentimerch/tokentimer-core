@@ -349,21 +349,43 @@ async function detachRenewalProfile({
   const client = await dbPool.connect();
   let transactionStarted = false;
   try {
-    await client.query("BEGIN");
-    transactionStarted = true;
+    let row;
+    for (let attempt = 0; ; attempt++) {
+      await client.query("BEGIN");
+      transactionStarted = true;
 
-    const locked = await client.query(
-      `SELECT mc.id, mc.common_name, mc.profile_id, cp.name AS profile_name
-         FROM managed_certificates mc
-         LEFT JOIN certificate_profiles cp
-           ON cp.workspace_id = mc.workspace_id AND cp.id = mc.profile_id
-        WHERE mc.workspace_id = $1 AND mc.id = $2::uuid
-        FOR UPDATE OF mc`,
-      [workspaceId, certificateId],
-    );
-    const row = locked.rows[0];
-    if (!row) {
-      throw adoptionError("Certificate not found", CERTOPS_CERTIFICATE_NOT_FOUND);
+      // Inventory locks the token before refreshing its certificate. The
+      // lifecycle trigger also needs that token when we clear profile_id.
+      const token = await client.query(
+        `SELECT t.id FROM tokens t
+          WHERE t.workspace_id = $1 AND t.id = (
+            SELECT token_id FROM managed_certificates
+             WHERE workspace_id = $1 AND id = $2::uuid
+          ) FOR NO KEY UPDATE OF t`,
+        [workspaceId, certificateId],
+      );
+      const locked = await client.query(
+        `SELECT mc.id, mc.common_name, mc.profile_id, mc.token_id, cp.name AS profile_name
+           FROM managed_certificates mc
+           LEFT JOIN certificate_profiles cp
+             ON cp.workspace_id = mc.workspace_id AND cp.id = mc.profile_id
+          WHERE mc.workspace_id = $1 AND mc.id = $2::uuid
+          FOR UPDATE OF mc`,
+        [workspaceId, certificateId],
+      );
+      row = locked.rows[0];
+      if (!row) {
+        throw adoptionError("Certificate not found", CERTOPS_CERTIFICATE_NOT_FOUND);
+      }
+      if ((row.token_id ?? null) === (token.rows[0]?.id ?? null)) break;
+
+      // Inventory moved the link while we waited. Release both locks before
+      // trying once more. No mutation or audit has run at this point.
+      if (attempt > 0) {
+        throw renewalSetupError("Certificate changed. Reload its details.", "CERTOPS_CERTIFICATE_CHANGED");
+      }
+      await client.query("ROLLBACK");
+      transactionStarted = false;
     }
     if (!row.profile_id) {
       throw adoptionError(
