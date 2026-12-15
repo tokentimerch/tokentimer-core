@@ -5454,6 +5454,7 @@
     "windows-activation-second-rename": [
       "tests/e2e/helpers/certops-windows-second-rename.js",
       "tests/e2e/helpers/certops-windows-second-rename-driver.ps1",
+      "tests/e2e/helpers/certops-windows-installed-paths.js",
       "packages/agent/scripts/install-agent.ps1",
       "scripts/certops-installer-second-rename-support.js",
       "scripts/certops-installer-swap.test.ps1",

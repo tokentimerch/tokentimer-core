@@ -483,15 +483,20 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       // This supporting check executes only the AST-extracted production swap
       // function against owned temporary files, then the full fixture below
       // independently observes the actual installed service and trusted TLS.
+      checkpoint?.journeyStep("installer-swap");
       const swapProof = JSON.parse(command("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(repoRoot,"scripts/certops-installer-swap.test.ps1")]));
-      const peProof=JSON.parse(command("powershell.exe",["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",path.join(repoRoot,"scripts/certops-installer-pe.test.ps1")]));
-      assert.equal(peProof.scope,"supporting-production-pe-preactivation-not-installer-service-execution");assert.equal(peProof.positiveRealCompiledImages,4);assert.equal(peProof.refusedCases.length,48);assert.equal(peProof.productionSourceAndStageHooks,true);assert.equal(peProof.replacementStagePreserved,true);
-
       for (const field of ["productionAstParsed","bothRenamesProtected","unexpectedPathsRefused","realFirstRenameRefused","predecessorPreserved","failedStagingRemoved","handleReleased","actualPositiveActivation","existingRecoveryPreserved","actualSecondRenameRestoration"]) assert.equal(swapProof[field],true,field);
       assert.equal(swapProof.scope,"owned-temporary-filesystem-only");
+
+      checkpoint?.journeyStep("installer-pe");
+      const peProof=JSON.parse(command("powershell.exe",["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",path.join(repoRoot,"scripts/certops-installer-pe.test.ps1")]));
+      assert.equal(peProof.scope,"supporting-production-pe-preactivation-not-installer-service-execution");assert.equal(peProof.positiveRealCompiledImages,4);assert.equal(peProof.refusedCases.length,48);assert.equal(peProof.productionSourceAndStageHooks,true);assert.equal(peProof.replacementStagePreserved,true);
+      checkpoint?.journeyStep("first-rename");
       await require("./helpers/certops-windows-rename-refusal").qualifyRenameRefusal({pool,workspaceId,agentId,configDir,workDir,repoRoot,installerFixture,createBootstrap,baseUrl,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil});
-      await require("./helpers/certops-windows-second-rename").qualifySecondRename({pool,workspaceId,agentId,configDir,workDir,repoRoot,packageDir:candidateRoot,installerFixture,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil});
+      checkpoint?.journeyStep("second-rename");
+      await require("./helpers/certops-windows-second-rename").qualifySecondRename({receipt:installedPathReceipt,pool,workspaceId,agentId,configDir,workDir,repoRoot,packageDir:candidateRoot,installerFixture,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil});
     }
+    checkpoint?.journeyStep("installer-upgrade");
     let lastSeenBeforeRestart = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
     const preUpgradeConfig = fs.readFileSync(path.join(configDir, "config.json"));
     const preUpgradeServicePid = ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId");
@@ -508,6 +513,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     assert.ok(fs.existsSync(path.join(workDir, "app/bin/tokentimer-agent.js")));
     assert.equal(fs.existsSync(path.join(configDir, "bootstrap.env")), false, "existing credential startup must remove the newly staged bootstrap environment");
     lastSeenBeforeRestart = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
+    checkpoint?.journeyStep(null);
     sourceJunctionProof=await runNamedScenario(sourceJunction.SCENARIO,()=>sourceJunction.qualify({receipt:installedPathReceipt,configDir,packageDir:candidateRoot,ps,pool,workspaceId,agentId,installerFixture,baseUrl,createBootstrap,waitUntil,thumbprint,domain,port,roots}));
     // The elevated installer must reject an unreadable file while hashing the source, before staging.
     const unreadableFixture = path.join(candidateRoot, "qualification-copy-denied.txt");

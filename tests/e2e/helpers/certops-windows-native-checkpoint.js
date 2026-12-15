@@ -17,6 +17,9 @@ const stages = [
   "journey",
   "cleanup",
 ];
+const journeySteps = new Set([
+  "installer-swap", "installer-pe", "first-rename", "second-rename", "installer-upgrade",
+]);
 const publicErrorClasses = [
   [AssertionError, "AssertionError"],
   [AggregateError, "AggregateError"],
@@ -54,6 +57,7 @@ function createNativeCheckpoint(repoRoot) {
 
   let index = 0;
   let status = "running";
+  let step = null;
   function write(stageIndex, outcome, failure = null) {
     const lastCompletedStage = outcome === "passed" ? stages[stageIndex] : stages[stageIndex - 1];
     const report = {
@@ -76,12 +80,20 @@ function createNativeCheckpoint(repoRoot) {
 
   write(index, status);
   return {
+    journeyStep(value) {
+      if (status !== "running" || stages[index] !== "journey" ||
+          (value !== null && !journeySteps.has(value))) {
+        throw new Error("Invalid native qualification step");
+      }
+      step = value;
+    },
     advance(stage) {
       if (status !== "running" || index + 1 >= stages.length || stage !== stages[index + 1]) {
         throw new Error("Invalid native qualification checkpoint transition");
       }
       write(index + 1, "running");
       index++;
+      step = null;
     },
     finish() {
       if (status !== "running" || stages[index] !== "cleanup") {
@@ -92,7 +104,9 @@ function createNativeCheckpoint(repoRoot) {
     },
     fail(error) {
       if (status !== "running") return;
-      write(index, "failed", describeFailure(error));
+      const failure = describeFailure(error);
+      if (step !== null) failure.step = step;
+      write(index, "failed", failure);
       status = "failed";
     },
   };
