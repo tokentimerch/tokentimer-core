@@ -3,7 +3,7 @@
  * SCM upgrade; native authenticated version/state/TLS observations must come
  * from the dedicated trusted Windows workflow and matching source fingerprints. */
 const {test}=require("node:test"),assert=require("node:assert/strict");
-const {verifyUpgradeFacts,verifySourceUpgradeReport,requiredScenarios}=require("../e2e/helpers/certops-windows-source-upgrade");
+const {verifyUpgradeFacts,verifySourceUpgradeReport,historicalDryRunNoop,requiredScenarios}=require("../e2e/helpers/certops-windows-source-upgrade");
 const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
 const {historical}=require("../../scripts/certops-historical-windows-package");
 function facts(){return {provenance:"historical-source-build",publishedArchiveUsedForInstallation:false,historicalCommit:historical.commit,historicalVersion:historical.version,historicalArchiveSha256:"a".repeat(64),historicalHelpers:{amd64:"b".repeat(64),arm64:"c".repeat(64)},candidateVersion:require("../../packages/agent/package.json").version,werPolicyPreserved:true,schedulerHistoryPreserved:true,distinctVersionObserved:true,configurationPreserved:true,credentialPreserved:true,signingKeyPinPreserved:true,sameAgentIdentity:true,authenticatedCandidateHeartbeat:true,candidateHelperActivated:true,nonExportableCngKeyPreserved:true,iisBindingPreserved:true,trustedTlsPreserved:true,serviceIdentityPreserved:true,ownedFixtureRemoved:true};}
@@ -15,4 +15,13 @@ test("source-upgrade report requires the primary harness fingerprint as well as 
  const report={suite:"windows-historical-source-upgrade",status:"passed",strict:true,requiredScenarios,scenarios:[{id:requiredScenarios[0],status:"passed"}],cleanup:{status:"passed"},candidateSha:"a".repeat(40),qualificationEnvironment:{osFamily:"windows",osVersion:"2022",measurement:"native",identity:"LocalSystem"},fixtureSource:sources[0],fixtureSources:sources,sourceUpgrade:facts()};
  assert.equal(verifySourceUpgradeReport(report,{expectedSha:report.candidateSha}),true);
  for(const primary of [undefined,{...sources[0],sha256:"0".repeat(64)},sources[1]])assert.throws(()=>verifySourceUpgradeReport({...report,fixtureSource:primary},{expectedSha:report.candidateSha}));
+});
+
+test("historical noop accepts only a completed claimed dry run",()=>{
+ const row={id:"owned",operation:"noop",mode:"dry_run",status:"dry_run_complete",completed_at:new Date(),claimed_by_agent_id:"agent",result_metadata:{}};
+ assert.equal(historicalDryRunNoop(row,"owned"),row);
+ for(const status of ["pending_approval","approved","pending","claimed","running"])assert.equal(historicalDryRunNoop({...row,status},"owned"),null);
+ assert.equal(historicalDryRunNoop(null,"owned"),null);
+ for(const status of ["succeeded","failed","rejected","blocked","cancelled","orphaned_unknown_effect","awaiting_issuer","unexpected"])assert.throws(()=>historicalDryRunNoop({...row,status},"owned"));
+ for(const patch of [{id:"other"},{operation:"renew"},{mode:"real"},{completed_at:null},{claimed_by_agent_id:null}])assert.throws(()=>historicalDryRunNoop({...row,...patch},"owned"));
 });

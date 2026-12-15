@@ -409,7 +409,10 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       const historyJob=await require(path.join(repoRoot,"apps/api/services/certops/jobs")).createCertificateJob({client:pool,workspaceId,operation:"noop",source:"api",mode:"dry_run",requestedByUserId:userId});
       ownedJobs.push(historyJob.id);
       const historySql="SELECT id,status,operation,mode,completed_at,claimed_by_agent_id,result_metadata FROM certificate_jobs WHERE workspace_id=$1 AND id=$2";
-      const historicalJob=await waitUntil(async()=>{const row=(await pool.query(historySql,[workspaceId,historyJob.id])).rows[0];if(["failed","rejected","cancelled"].includes(row?.status))throw new Error("Historical agent did not complete genuine scheduled noop");return row?.status==="succeeded"?row:null;});
+      const {historicalDryRunNoop}=require("./helpers/certops-windows-source-upgrade");
+      let historicalJob;
+      try { historicalJob=await waitUntil(async()=>historicalDryRunNoop((await pool.query(historySql,[workspaceId,historyJob.id])).rows[0],historyJob.id)); }
+      catch(error){if(error?.message==="Windows real journey timed out")throw new Error("Historical dry-run noop completion timed out");throw error;}
       assert.equal((await pool.query("SELECT 1 FROM certops_agents WHERE id=$1 AND workspace_id=$2 AND agent_id=$3",[historicalJob.claimed_by_agent_id,workspaceId,agentId])).rows.length,1,"Historical scheduled job must belong to this actual registered service agent");
       await waitUntil(() => fs.existsSync(path.join(configDir,"signing-key-pin.json")));
       const migrationWerPolicy=readWerPolicy();
