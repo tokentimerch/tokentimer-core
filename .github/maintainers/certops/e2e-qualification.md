@@ -76,6 +76,25 @@ Multi-source calibration, including the four-source Security, ETW, SCM, and CNG 
 
 The four names are in `qualified-capabilities.json`, and `qualified-capabilities.generated.js` is regenerated from that list. A generic archive keeps all four. A qualification profile build drops every Store capability and then appends only the requested profile. On Windows Server 2022, `certreq -q -machine -accept` accepts a two-certificate PEM when the intermediate is already in `LocalMachine\CA` and the root is in `LocalMachine\Root`. The same PEM fails with `CERT_E_CHAINING` (`0x800b010a`) when the intermediate is present only in the PEM. The agent still passes the ACME full chain through unchanged.
 
+## Store-only evidence for 0.22.0
+
+The generic signed service ran with system Node.js and RSA 2048 on domain members without IIS. Both hosts used AMD64 and en-US. The machine keys remained non-exportable. The agent checks architecture, not the server version. The following results do not extend IIS consumer, ARM64 or bundled runtime coverage.
+
+| Capability | Server 2019 (17763) | Server 2025 (26100) | Evidence |
+|---|---|---|---|
+| `windows-store-only-adcs-v1` | Passed, combined | Passed, combined | Each original agent recovered the same certificate after a lost result with a single CA request. The interruption before writing the receipt was tested locally with a simulated Store. It remains unobserved at that exact point on both hosts. |
+| `adcs-store-proof-only-v1` | Passed | Passed | Read-only verification matched independent CA and Store observations and proved key possession. No reinstall or second request was observed. |
+| `windows-store-only-acme-v1` | Passed, shared replay | Passed, shared replay | Each host continued one order after losing the issued-receipt acknowledgement. Final-result replay used the shared delivery path exercised by AD CS. |
+
+Guided AD CS issuance and manual renewal matched the dashboard fingerprints. Guided ACME required chain repair and manual installation of the original leaf before continuation. Renewal succeeded. New manual jobs with acme.sh selected in [the corrected dialog](https://github.com/tokentimerch/tokentimer-core/pull/1070) completed without intervention. Renewal stayed off until enabled. Both pairs of lab environments were removed.
+
+| Signed build | Archive SHA-256 | AMD64 launcher SHA-256 | Authenticode receipt SHA-256 |
+|---|---|---|---|
+| [Native f4cecc0e](https://github.com/tokentimerch/tokentimer-core/actions/runs/49504804391) | `a04189c036776ceb78a360d23cf94d9e8eee59a32daaa55fba5ae6aa79ac08dd` | `70c55df284e7efac6ef371752624f6d1cba753981910f89e3aeaee8ed63fab87` | `6cd6140988cc382761f4c174a48d1ee397ca9af5fa21e371b56bd2e8f1bfaddc` |
+| [Guided e648cdc3](https://github.com/tokentimerch/tokentimer-core/actions/runs/49571585793) | `4014c643409a9509c4649db313bc138fb5b3612a6dd2ea8791816e872268bfc4` | `687e275b985addb114935d8a65df80ee681361f9123b97d0669572b5bd033007` | `3007f2fd0ffbebd5e15fba47242b6c90bba5087c98d164de8b666afa55021312` |
+
+The [5f7901dd build](https://github.com/tokentimerch/tokentimer-core/actions/runs/49647377084) retained all 106 agent modules and vendor files. Only the Linux installer differed among the unsigned payload files. The native runs used the two packages listed above.
+
 ## Compatibility evidence at main cdf23e12 (Core 0.21.0 baseline)
 
 This classification separates a native run, evidence inherited from an ancestor commit or an existing support statement, and a cell that has not been executed. A skipped lane on the current commit is unexecuted on that commit even when an ancestor passed. Matrix rows in `qualification-suites.json` are obligations, not execution receipts. `allFeaturesQualified` stays false.
@@ -102,8 +121,8 @@ The setup guide keeps three kinds of evidence apart. Each row below says which o
 | Kind | Windows Store setups | Status |
 |---|---|---|
 | 1. Existing guided-path evidence | The IIS-oriented Windows AD CS and ACME guides, run end to end in earlier releases. | Recorded before 0.21.0. It does not cover the Windows Certificate Store only destination. |
-| 2. Native product qualification | The four Windows Store capabilities on Windows Server 2022 AMD64 (see the section above). | Passed on 2026-12-09. Server 2019, Server 2025, ARM64 and Linux Store runs are unexecuted. |
+| 2. Native product qualification | The four Windows Store capabilities on Windows Server 2022 AMD64 (see the section above). | Passed on 2026-12-09. The 0.21.0 runs did not include Server 2019, Server 2025, ARM64 or Linux. See [0.22.0 results](#store-only-evidence-for-0220). |
 | 3. Store-only guided paths | AD CS and ACME issuance in a private Windows Server 2022 AMD64 lab using the generic signed 0.21.0 agent. | Both guides issued to the Windows Certificate Store with IIS absent. The walkthroughs verified the running Windows service, protected private keys and matching dashboard fingerprints. [Core #1016](https://github.com/tokentimerch/tokentimer-core/pull/1016) |
 | Separate IIS consent variant | IIS listener address in consent. | Covered by unit and component tests. End-to-end host coverage is pending. |
 
-The [guided setup register](../../../apps/dashboard/src/components/onboarding/guidedSetupStatus.js) records the Server 2022 walkthroughs. The dashboard includes AD CS installation recovery actions. The native capability checklist tracks recovery and replay coverage separately.
+The [guided setup register](../../../apps/dashboard/src/components/onboarding/guidedSetupStatus.js) distinguishes the Server 2022 walkthroughs from the 2019 and 2025 runs. The dashboard includes AD CS installation recovery actions. The native capability checklist tracks recovery and replay coverage separately.
