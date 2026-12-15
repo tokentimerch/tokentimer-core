@@ -118,13 +118,19 @@ test("published Core CertOps rows and full ledger survive candidate migration an
       assert.ok(!fs.existsSync(path.join(root, ".env")), "Use the isolated rehearsal worktree without a local .env file");
       sourceFiles.push("apps/worker", "package.json", "contracts.manifest.json", "pnpm-lock.yaml", "scripts/load-root-env.js");
       const postgresVersion = (await client.query("SHOW server_version")).rows[0].server_version;
+      // Compare local image IDs. A registry manifest digest can differ
+      // from the local image ID, including for images in a platform index.
+      const containerImage = execute("docker", ["container", "inspect", "--format", "{{.Image}}", container]);
+      const pinnedImage = execute("docker", ["image", "inspect", "--format", "{{.Id}}", `postgres@${planned.postgresImage}`]);
+      assert.match(pinnedImage, /^sha256:[a-f0-9]{64}$/);
+      assert.equal(containerImage, pinnedImage, "PostgreSQL container does not use the pinned image");
       evidence = {
         id: planned.id,
         baseline: { tag: baselineTag, commit: baselineCommit },
         candidate: { version: require("../../package.json").version, commit: execute("git", ["rev-parse", `${planned.candidate.commit}^{commit}`]) },
         postgresMajor: Math.floor(Number((await client.query("SHOW server_version_num")).rows[0].server_version_num) / 10000),
         postgresVersion,
-        postgresImage: execute("docker", ["inspect", "--format", "{{.Image}}", container]),
+        postgresImage: planned.postgresImage,
         samlIdpImage: planned.samlIdpImage,
         scope: "core-source-and-logical-restore",
         scenarios: [...planned.scenarios, ...planned.continuityScenarios, ...planned.samlScenarios].map(id => ({ id, status: "NOT RUN" })),
@@ -133,7 +139,6 @@ test("published Core CertOps rows and full ledger survive candidate migration an
       assert.deepEqual(evidence.candidate, planned.candidate);
       assert.equal(evidence.postgresMajor, planned.postgresMajor);
       assert.equal(evidence.postgresVersion, planned.postgresVersion);
-      assert.equal(evidence.postgresImage, planned.postgresImage);
       assert.equal(execute("git", ["status", "--porcelain", "--untracked-files=all", "--", ...sourceFiles]), "", "Phase A requires an exact candidate runtime tree");
       assert.equal(execute("git", ["diff", "--name-only", planned.candidate.commit, "--", ...sourceFiles]), "", "Runtime tree differs from the pinned qualification candidate");
       assert.equal(execute("git", ["rev-parse", `${planned.candidate.commit}:pnpm-lock.yaml`]),
