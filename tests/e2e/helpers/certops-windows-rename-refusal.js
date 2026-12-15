@@ -55,6 +55,29 @@ function verifyProof(proof) {
     assert.equal(proof[field], true, field);
   return true;
 }
+function installerEnvironment(source = process.env) {
+  return Object.fromEntries(
+    [
+      "PROCESSOR_ARCHITECTURE",
+      "PROCESSOR_ARCHITEW6432",
+      "SystemRoot",
+      "WINDIR",
+      "ComSpec",
+      "PATH",
+      "PATHEXT",
+      "TEMP",
+      "TMP",
+      "SystemDrive",
+      "ProgramFiles",
+      "ProgramData",
+      "USERPROFILE",
+      "APPDATA",
+      "LOCALAPPDATA",
+    ]
+      .filter((name) => source[name] !== undefined)
+      .map((name) => [name, source[name]]),
+  );
+}
 function fileInventory(directory) {
   const files = [];
   function visit(current) {
@@ -182,25 +205,7 @@ async function qualifyRenameRefusal({
         ),
       );
     });
-  const nativeEnv = Object.fromEntries(
-    [
-      "SystemRoot",
-      "WINDIR",
-      "ComSpec",
-      "PATH",
-      "PATHEXT",
-      "TEMP",
-      "TMP",
-      "SystemDrive",
-      "ProgramFiles",
-      "ProgramData",
-      "USERPROFILE",
-      "APPDATA",
-      "LOCALAPPDATA",
-    ]
-      .filter((name) => process.env[name] !== undefined)
-      .map((name) => [name, process.env[name]]),
-  );
+  const nativeEnv = installerEnvironment();
   assert.ok(process.env.SystemRoot && path.isAbsolute(process.env.SystemRoot));
   const powershellPath = path.join(
     process.env.SystemRoot,
@@ -466,6 +471,7 @@ function assertCleanupSafe(workDir) {
   contained.assertCleanupSafe(workDir);
 }
 module.exports = {
+  installerEnvironment,
   fileInventory,
   assertCleanupSafe,
   qualifyRenameRefusal,

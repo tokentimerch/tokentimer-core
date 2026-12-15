@@ -649,7 +649,7 @@ function Assert-PendingServiceCaRecovery {
         throw 'refusing an unsafe upgrade recovery record'
     }
     Assert-UpgradeRecoveryAcl -JournalPath $journal
-    $record = Get-Content -LiteralPath $journal -Raw | ConvertFrom-Json -ErrorAction Stop
+    $record = Get-Content -LiteralPath $journal -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
     $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'" -ErrorAction Stop
     $command = if ($service) { [string]$service.PathName } else { '' }
     Assert-ServiceCaRecoveryCommand -CurrentCommand $command -PreviousCommand ([string]$record.previousServicePath)
@@ -1922,7 +1922,7 @@ function Recover-InterruptedUpgrade {
         throw 'refusing an unsafe upgrade recovery record'
     }
     Assert-UpgradeRecoveryAcl -JournalPath $journal
-    $record = Get-Content -LiteralPath $journal -Raw | ConvertFrom-Json -ErrorAction Stop
+    $record = Get-Content -LiteralPath $journal -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
     # A launcher-backed upgrade can have external actors even if its marker
     # later disappeared. A transaction is a denial signal, never authority to
     # replay or delete any staging path.

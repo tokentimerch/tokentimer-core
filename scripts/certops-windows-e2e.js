@@ -112,7 +112,8 @@ async function main() {
     require("../tests/e2e/helpers/certops-windows-installed-iis-refusal").verifyProof(journeyEvent.nativeInstalledIisRefusal);
     require("../tests/e2e/helpers/certops-windows-key-reuse-refusal").verifyProof(journeyEvent.nativeWindowsKeyReuseRefusal);
     console.log("Windows installed-agent qualification report verified");
-  });
+  // Match the real Linux issuance fixture. Random badNonce injection is separate from DNS validation.
+  }, { deterministicNonces: true });
 }
 if (require.main === module) main().catch((error) => { console.error(error.message); process.exitCode = 1; });
 module.exports = { main };

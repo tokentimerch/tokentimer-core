@@ -2,7 +2,7 @@
 /** Full installer copy admission against one owned source junction. Native
  * no-follow handles pin the link/target; removal never traverses the junction. */
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto"),tls=require("node:tls"),{spawnSync}=require("node:child_process"),{isDeepStrictEqual}=require("node:util");
-const installed=require("./certops-windows-installed-paths"),controls=require("./certops-windows-service-controls"),contained=require("./certops-windows-contained-process"),guard=require("./certops-windows-rename-guard"),records=require("../../../packages/agent/scripts/host/credential-weak-acl-fixture"),{fileInventory}=require("./certops-windows-rename-refusal");
+const installed=require("./certops-windows-installed-paths"),controls=require("./certops-windows-service-controls"),contained=require("./certops-windows-contained-process"),guard=require("./certops-windows-rename-guard"),records=require("../../../packages/agent/scripts/host/credential-weak-acl-fixture"),{fileInventory,installerEnvironment}=require("./certops-windows-rename-refusal");
 const SCENARIO="windows-installed-source-junction-copy-refusal",SCOPE="full-installer-owned-package-source-junction-refusal";
 const FLAGS=Object.freeze(["actualNoFollowMountPointTagAndTarget","originalLinkAndTargetHandlesHeld","actualFullInstallerCopyRefusal","samePredecessorHostAndChild","freshAuthenticatedHeartbeat","installedFilesAndPrivateStateUnchanged","nativeCngIisAndTrustedTlsUnchanged","sentinelTargetUnchanged","noStagingOrRecoverySwap","originalJunctionRemovedByHandle","retainedChildAndHandlesDrained","candidateInventoryRestored","ownedGuardCleared"]);
 const REQUIRED_SOURCES=Object.freeze(["tests/e2e/helpers/certops-windows-source-junction.js","tests/e2e/helpers/certops-windows-source-junction-hold.ps1","tests/e2e/helpers/certops-windows-rename-refusal.js","tests/e2e/helpers/certops-windows-rename-guard.js","packages/agent/scripts/install-agent.ps1",...installed.REQUIRED_SOURCES,...controls.REQUIRED_SOURCES,...contained.REQUIRED_SOURCES,...records.REQUIRED_SOURCES]);
@@ -11,6 +11,12 @@ function verifyReceipt(p,c,removed=false){const flags=removed?["originalJunction
 const id=p=>{const s=fs.lstatSync(p,{bigint:true});assert.ok(s.ino>0n);return `${s.dev}:${s.ino}`;};
 function assertCleanupSafe(root){guard.assertCleanupSafe(root,"source-junction");contained.assertCleanupSafe(root);}
 function peer(c){return new Promise((resolve,reject)=>{let fingerprint;const socket=tls.connect(controls.tlsOptions(c),()=>{if(!socket.authorized)return socket.destroy(new Error("Untrusted fixture TLS"));fingerprint=crypto.createHash("sha256").update(socket.getPeerCertificate().raw).digest("hex");socket.end();});socket.setTimeout(10000,()=>socket.destroy(new Error("Fixture TLS deadline")));socket.once("error",reject);socket.once("close",bad=>!bad&&fingerprint?resolve(fingerprint):reject(new Error("Fixture TLS drainage unproven")));});}
+// The elevated installer fingerprints every source entry before staging.
+function refusedSourceJunction(stderr,token){
+ return /^[a-f0-9]{32}$/.test(token) && stderr.split(/\r?\n/).some(line=>
+  line.startsWith("install-agent: ERROR: use a verified package extracted into a protected directory (refusing linked or unexpected installation path: ") &&
+  line.endsWith("\\qualification-source-junction-"+token+")"));
+}
 async function qualify(c){
  assert.equal(process.platform,"win32");assert.equal(process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST,"1");installed.assertOwnedRoot(c.receipt);assert.equal(c.receipt.historicalSupportingOnly,false);assertCleanupSafe(c.receipt.root);
  const {receipt,configDir,packageDir,ps,pool,workspaceId,agentId,installerFixture,baseUrl,createBootstrap,waitUntil}=c,root=receipt.root;
@@ -27,8 +33,8 @@ async function qualify(c){
   resource=await contained.startContainedNativeProcess({executable:path.join(process.env.SystemRoot,"System32/WindowsPowerShell/v1.0/powershell.exe"),args:["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",path.join(__dirname,"certops-windows-source-junction-hold.ps1"),"-ContextPath",contextPath,"-ContextSha256",crypto.createHash("sha256").update(bytes).digest("hex")],environment:records.holderEnvironment(),workDir:root,maxLifetimeMs:180000,onCreated:r=>{resource=r;sticky.attach(r.wrapper);}});
   assert.equal(id(directory),directoryId);records.assertOriginal(contextPath,snapshots.get(contextPath));
   await waitUntil(()=>fs.existsSync(context.ready));const ready=records.readRecord(context.ready);verifyReceipt(JSON.parse(ready.bytes),context);snapshots.set(context.ready,ready);
-  const bootstrap=await createBootstrap();const result=spawnSync(path.join(process.env.SystemRoot,"System32/WindowsPowerShell/v1.0/powershell.exe"),["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",installerFixture,"--api-url",baseUrl,"--workspace-id",String(workspaceId),"--allow-insecure-local-http","--no-trust-store"],{encoding:"utf8",timeout:180000,maxBuffer:1048576,windowsHide:true,env:{...records.holderEnvironment(),TOKENTIMER_AGENT_BOOTSTRAP_TOKEN:bootstrap.plaintextToken}});
-  assert.ifError(result.error);assert.equal(result.signal,null);assert.notEqual(result.status,0);assert.match(result.stdout+result.stderr,/failed to stage the agent package/);assert.match(result.stdout+result.stderr,/refusing linked package copy paths/);assert.deepEqual(swaps(),[]);
+  const bootstrap=await createBootstrap();const result=spawnSync(path.join(process.env.SystemRoot,"System32/WindowsPowerShell/v1.0/powershell.exe"),["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",installerFixture,"--api-url",baseUrl,"--workspace-id",String(workspaceId),"--allow-insecure-local-http","--no-trust-store"],{encoding:"utf8",timeout:180000,maxBuffer:1048576,windowsHide:true,env:{...installerEnvironment(),TOKENTIMER_AGENT_BOOTSTRAP_TOKEN:bootstrap.plaintextToken}});
+  assert.ifError(result.error);assert.equal(result.signal,null);assert.notEqual(result.status,0);assert.ok(refusedSourceJunction(result.stderr,token),"Expected source preflight to reject the owned junction before staging");assert.deepEqual(swaps(),[]);
   assert.equal(id(link),context.linkId);assert.equal(id(target),targetId);records.assertOriginal(sentinel,sentinelRecord);assert.deepEqual(fileInventory(path.join(root,"app")),appBefore);assert.ok(isDeepStrictEqual(observe(),serviceBefore));assert.deepEqual(custody(),custodyBefore);assert.equal(await peer(c),tlsBefore);for(let i=0;i<privateBefore.length;i++)records.assertOriginal(path.join(configDir,["config.json","credential","signing-key-pin.json"][i]),privateBefore[i]);
   await waitUntil(async()=>controls.hasFreshHeartbeat(heartbeatBefore,await heartbeat()));assert.ok(isDeepStrictEqual(observe(),serviceBefore));
   assert.equal(id(directory),directoryId);records.assertOriginal(contextPath,snapshots.get(contextPath));
@@ -40,4 +46,4 @@ async function qualify(c){
   const proof={scope:SCOPE,reparseTag:2684354563,otherReparseVariantsQualified:false,...Object.fromEntries(FLAGS.map(f=>[f,true]))};verifyProof(proof);return proof;
  }catch(error){if(resource)try{await resource.stopAndDrain();}catch{}throw new Error("Owned source junction qualification failed; preserve guarded fixture",{cause:error});}
 }
-module.exports={SCENARIO,SCOPE,FLAGS,REQUIRED_SOURCES,verifyProof,verifyReceipt,assertCleanupSafe,qualify};
+module.exports={refusedSourceJunction,SCENARIO,SCOPE,FLAGS,REQUIRED_SOURCES,verifyProof,verifyReceipt,assertCleanupSafe,qualify};
