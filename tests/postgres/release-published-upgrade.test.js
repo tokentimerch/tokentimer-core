@@ -12,11 +12,14 @@ const {
 } = require("../helpers/release-upgrade-identity.cjs");
 const { seedOwnership, assertOwnership, assertDeletion, assertTotpRecovery } = require("../helpers/release-upgrade-ownership.cjs");
 const { seedMachineCredentials, assertMachineCredentials } = require("../helpers/release-upgrade-machine.cjs");
-const { startReleaseIdp, seedSsoProvider, assertSsoContinuity } = require("../helpers/release-upgrade-sso.cjs");
+const {
+  startReleaseIdp, seedSsoProvider, assertSsoContinuity, captureSsoMemberships, assertSsoMembershipsPreserved,
+  assertSsoMembershipGuard,
+} = require("../helpers/release-upgrade-sso.cjs");
 const { startReleaseSaml, seedReleaseSaml, assertSamlContinuity, switchProvider } = require("../helpers/release-upgrade-saml.cjs");
 const { seedIntegrationCredential, assertWorkerContinuity } = require("../helpers/release-upgrade-integration.cjs");
 const phaseA = require("../fixtures/release-upgrade-phase-a.json");
-const { verifyEvidence } = require("../../scripts/verify-release-upgrade-phase-a.cjs");
+const { currentSchemaVersion, qualificationFingerprint, verifyEvidence } = require("../../scripts/verify-release-upgrade-phase-a.cjs");
 
 const databaseIdentity = "SELECT concat(system_identifier, ':', current_database(), ':', extract(epoch FROM pg_postmaster_start_time())) AS identity FROM pg_control_system()";
 const readLedger = async client => (await client.query(
@@ -54,6 +57,8 @@ test("published Core CertOps rows and full ledger survive candidate migration an
   const { DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD } = process.env;
   assert.equal(DB_HOST, "127.0.0.1", "Use a loopback disposable PostgreSQL service");
   assert.ok(Number(DB_PORT) > 0 && DB_USER && DB_PASSWORD, "Explicit disposable PostgreSQL credentials and port required");
+  const reportPath = process.env.TT_RELEASE_UPGRADE_PHASE_A_REPORT;
+  const harnessSha256 = reportPath ? qualificationFingerprint() : undefined;
   const databaseConfig = { host: DB_HOST, port: Number(DB_PORT), database: DB_NAME, user: DB_USER, password: DB_PASSWORD, ssl: false };
   const client = new Client(databaseConfig);
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(),"tt-core-published-upgrade-"));
@@ -64,7 +69,6 @@ test("published Core CertOps rows and full ledger survive candidate migration an
     NODE_ENV: "test",
     DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD,
   };
-  const reportPath = process.env.TT_RELEASE_UPGRADE_PHASE_A_REPORT;
   let evidence;
   let activeScenario;
   function beginScenario(id) { if (evidence) activeScenario = id; }
@@ -189,6 +193,8 @@ test("published Core CertOps rows and full ledger survive candidate migration an
     assert.ok(prior.length>0,"Published migration ledger absent");
     const fixture = await seedCertOpsUpgrade(client, baselineVersion);
     const before = await snapshotCertOpsUpgrade(client,fixture);
+    // Use the backup lifecycle checkpoint for both providers: SAML is active and OIDC is disabled.
+    const historicalMemberships = evidence ? await captureSsoMemberships(client, [sso, saml]) : undefined;
     const dump=spawnSync("docker",["exec",container,"pg_dump","--username",process.env.DB_USER,"--format=custom",process.env.DB_NAME],{timeout:60000,maxBuffer:32*1024*1024});
     assert.equal(dump.status,0,"Preupgrade disposable database backup failed");
     assert.ok(dump.stdout.length>0,"Preupgrade backup was empty");
@@ -199,6 +205,7 @@ test("published Core CertOps rows and full ledger survive candidate migration an
     }
     beginScenario("upgrade");
     migrateSuccessfully(root);
+    if (evidence) await assertSsoMembershipsPreserved(client, historicalMemberships, "candidate migration");
     const preserved = await assertCertOpsUpgradePreserved(client,fixture,before);
     const versions=prior.map(row=>row.version);
     assert.deepEqual((await client.query("SELECT to_jsonb(m) AS value FROM migrations m WHERE version=ANY($1::int[]) ORDER BY version",[versions])).rows.map(row=>row.value),prior,"Published ledger entries or timestamps changed");
@@ -220,6 +227,7 @@ test("published Core CertOps rows and full ledger survive candidate migration an
     finishScenario();
     beginScenario("replay");
     migrateSuccessfully(root);
+    if (evidence) await assertSsoMembershipsPreserved(client, historicalMemberships, "candidate migration replay");
     await assertCertOpsUpgradePreserved(client,fixture,before);
     assert.deepEqual(await readLedger(client),upgraded,"Migration replay changed ledger");
     finishScenario();
@@ -255,6 +263,7 @@ test("published Core CertOps rows and full ledger survive candidate migration an
     const restored=new Client({ ...databaseConfig, database: restoreDatabase });
     try{
       await restored.connect();
+      if (evidence) await assertSsoMembershipsPreserved(restored, historicalMemberships, "pre-upgrade backup restore");
       await assertCertOpsUpgradePreserved(restored,fixture,before);
       assert.deepEqual(await readLedger(restored),prior,"Restored backup does not retain exact published ledger");
       if (evidence) {
@@ -273,7 +282,9 @@ test("published Core CertOps rows and full ledger survive candidate migration an
           finishScenario();
           beginScenario("restore-oidc");
           await switchProvider(sessions.admin, "saml", "phase-a-oidc");
-          await assertSsoContinuity(restored, url, idp, sso, ownership.privateWorkspaces[0]);
+          const signIn = () => assertSsoContinuity(restored, url, idp, sso, ownership.privateWorkspaces[0]);
+          await signIn();
+          await assertSsoMembershipGuard(restored, historicalMemberships, sso, signIn);
           finishScenario();
           beginScenario("restore-machine-credentials");
           await assertMachineCredentials(restored, url, sessions, machine, ownership.privateWorkspaces[0], true);
@@ -310,7 +321,10 @@ test("published Core CertOps rows and full ledger survive candidate migration an
     }
   }
   if (evidence) {
-    const report = { schemaVersion: 3, status: failure ? "FAIL" : "PASS", paths: [evidence], outsideSourceReceipt: phaseA.outsideSourceReceipt };
+    const report = {
+      schemaVersion: currentSchemaVersion, harnessSha256, status: failure ? "FAIL" : "PASS",
+      paths: [evidence], outsideSourceReceipt: phaseA.outsideSourceReceipt,
+    };
     if (!failure) verifyEvidence(report);
     fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + "\n", { flag: "wx" });
   }

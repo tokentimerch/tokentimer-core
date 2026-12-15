@@ -3,27 +3,29 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const plan = require("../fixtures/release-upgrade-phase-a.json");
-const { verifyEvidence } = require("../../scripts/verify-release-upgrade-phase-a.cjs");
+const { currentSchemaVersion, qualificationFingerprint, verifyEvidence } = require("../../scripts/verify-release-upgrade-phase-a.cjs");
+const { assertMcpInitialization } = require("../helpers/release-upgrade-machine.cjs");
 
 function report(schemaVersion = 1) {
   const expanded = schemaVersion >= 2;
-  const final = schemaVersion === 3;
+  const withSaml = schemaVersion >= 3;
   const outside = structuredClone(plan.outsideSourceReceipt);
   if (schemaVersion === 2) outside.unshift({
     id: "saml-login-continuity", status: "NOT RUN", reason: "requires-a-separate-signed-saml-browser-rehearsal",
   });
   return {
     schemaVersion,
+    ...(schemaVersion === currentSchemaVersion ? { harnessSha256: qualificationFingerprint() } : {}),
     ...(expanded ? { status: "PASS", outsideSourceReceipt: outside } : {}),
     paths: structuredClone(plan.paths).map(path => ({
       id: path.id,
       baseline: path.baseline,
-      candidate: final ? path.candidate : path.historicalCandidate,
+      candidate: withSaml ? path.candidate : path.historicalCandidate,
       postgresMajor: path.postgresMajor,
       postgresImage: path.postgresImage,
-      ...(final ? { postgresVersion: path.postgresVersion, samlIdpImage: path.samlIdpImage } : {}),
+      ...(withSaml ? { postgresVersion: path.postgresVersion, samlIdpImage: path.samlIdpImage } : {}),
       scope: "core-source-and-logical-restore",
-      scenarios: [...path.scenarios, ...(expanded ? path.continuityScenarios : []), ...(final ? path.samlScenarios : [])].map(id => ({
+      scenarios: [...path.scenarios, ...(expanded ? path.continuityScenarios : []), ...(withSaml ? path.samlScenarios : [])].map(id => ({
         id, status: expanded ? "PASS" : "passed",
       })),
     })),
@@ -31,44 +33,78 @@ function report(schemaVersion = 1) {
 }
 
 test("accepts final and historically scoped receipts without confusing their scope", () => {
-  verifyEvidence(report());
-  verifyEvidence(report(2));
-  verifyEvidence(report(3), plan, { requireFinal: true });
-  for (const version of [1, 2]) {
-    assert.throws(() => verifyEvidence(report(version), plan, { requireFinal: true }), /requires a SAML continuity receipt/);
+  verifyEvidence(report(currentSchemaVersion), plan, { requireFinal: true });
+  for (const version of [1, 2, 3]) {
+    verifyEvidence(report(version));
+    assert.throws(() => verifyEvidence(report(version), plan, { requireFinal: true }), /current qualification harness/);
+  }
+});
+
+test("requires the current harness fingerprint and rejects relabeled historical receipts", () => {
+  const historical = report(3);
+  historical.schemaVersion = currentSchemaVersion;
+  assert.throws(() => verifyEvidence(historical), /Unexpected final receipt fields/);
+  const current = report(currentSchemaVersion);
+  assert.match(current.harnessSha256, /^sha256:[a-f0-9]{64}$/);
+  assert.equal(current.harnessSha256, report(currentSchemaVersion).harnessSha256);
+  for (const wrongFingerprint of ["sha256:invalid", `sha256:${"0".repeat(64)}`]) {
+    current.harnessSha256 = wrongFingerprint;
+    assert.throws(() => verifyEvidence(current), /Qualification harness fingerprint differs/);
   }
 });
 
 test("expanded receipts require continuity results and keep other qualification explicit", () => {
-  const incomplete = report(3);
+  const incomplete = report(currentSchemaVersion);
   incomplete.paths[0].scenarios.pop();
   assert.throws(() => verifyEvidence(incomplete), /scenario/);
-  const failed = report(3);
+  const failed = report(currentSchemaVersion);
   failed.status = "FAIL";
   assert.throws(() => verifyEvidence(failed), /did not pass/);
   for (const status of ["FAIL", "BLOCKED", "NOT RUN"]) {
-    const result = report(3);
+    const result = report(currentSchemaVersion);
     result.paths[0].scenarios.at(-1).status = status;
     assert.throws(() => verifyEvidence(result), /Unsuccessful scenario/);
   }
-  const crossedScope = report(3);
+  const crossedScope = report(currentSchemaVersion);
   crossedScope.outsideSourceReceipt[0].status = "PASS";
   assert.throws(() => verifyEvidence(crossedScope), /outside the source receipt/);
 });
 
 test("rejects final evidence with stale runtime identities or unapproved payload data", () => {
-  const wrongIdp = report(3);
+  const wrongIdp = report(currentSchemaVersion);
   wrongIdp.paths[0].samlIdpImage = "quay.io/keycloak/keycloak:latest";
   assert.throws(() => verifyEvidence(wrongIdp), /SAML IdP identity differs/);
-  const wrongPostgres = report(3);
+  const wrongPostgres = report(currentSchemaVersion);
   wrongPostgres.paths[0].postgresVersion = "16.1";
   assert.throws(() => verifyEvidence(wrongPostgres), /PostgreSQL version differs/);
-  const oldCandidate = report(3);
+  const oldCandidate = report(currentSchemaVersion);
   oldCandidate.paths[0].candidate = plan.paths[0].historicalCandidate;
   assert.throws(() => verifyEvidence(oldCandidate), /Candidate source identity differs/);
-  const unexpected = report(3);
+  const unexpected = report(currentSchemaVersion);
   unexpected.paths[0].scenarios.at(-1).session = "synthetic forbidden field";
   assert.throws(() => verifyEvidence(unexpected), /Unexpected final scenario fields/);
+});
+
+test("MCP initialization requires a correlated protocol result even when HTTP succeeds", () => {
+  const body = {
+    jsonrpc: "2.0", id: 1,
+    result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tokentimer", version: "1" } },
+  };
+  assertMcpInitialization({ status: 200, body }, 1);
+  const asEvent = value => ({
+    status: 200, headers: new Headers({ "content-type": "text/event-stream" }),
+    text: `event: message\r\ndata: ${JSON.stringify(value)}\r\n\r\n`,
+  });
+  assertMcpInitialization(asEvent(body), 1);
+  const failed = { jsonrpc: "2.0", id: 1, error: { code: -32602, message: "Invalid params" } };
+  for (const response of [{ status: 200, body: failed }, asEvent(failed)]) {
+    assert.throws(() => assertMcpInitialization(response, 1), /JSON-RPC returned an error/);
+  }
+  assert.throws(() => assertMcpInitialization({ status: 200, body: { ...body, id: 2 } }, 1), /response ID/);
+  assert.throws(() => assertMcpInitialization({
+    status: 200, body: { ...body, result: { ...body.result, protocolVersion: "unsupported" } },
+  }, 1), /negotiate/);
+  assert.throws(() => assertMcpInitialization({ status: 200, body: { ...body, result: {} } }, 1), /negotiate/);
 });
 
 test("rejects missing or duplicated path and scenario evidence", () => {

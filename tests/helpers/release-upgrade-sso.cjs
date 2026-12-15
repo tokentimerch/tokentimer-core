@@ -98,7 +98,47 @@ async function seedSsoProvider(client, admin, idp, workspaceId) {
   const config = await snapshotProvider(client);
   assert.equal(config.length, 1, "Historical provider secret and mapping were not persisted");
   assert.ok(!JSON.stringify(config).includes(idp.secret), "Provider secret was stored in plaintext");
-  return { workspaceId, config };
+  return { workspaceId, config, providerSlug: slug };
+}
+
+async function snapshotSsoMemberships(client, userIds) {
+  return (await client.query(`
+    SELECT user_id, workspace_id, role, invited_by, created_at::text, source, source_provider_slug
+      FROM workspace_memberships WHERE user_id = ANY($1::int[])
+     ORDER BY user_id, workspace_id`, [userIds])).rows;
+}
+
+async function captureSsoMemberships(client, fixtures) {
+  const userIds = fixtures.map(fixture => fixture.link[0].user_id);
+  const rows = await snapshotSsoMemberships(client, userIds);
+  for (const { link, workspaceId, providerSlug } of fixtures) {
+    assert.ok(rows.some(row =>
+      row.user_id === link[0].user_id && row.workspace_id === workspaceId &&
+      row.role === "viewer" && row.source === "sso" && row.source_provider_slug === providerSlug
+    ), `Historical ${providerSlug} membership absent before backup`);
+  }
+  return { userIds, rows };
+}
+
+async function assertSsoMembershipsPreserved(client, { userIds, rows }, checkpoint) {
+  assert.deepEqual(await snapshotSsoMemberships(client, userIds), rows,
+    `SSO workspace membership history changed at ${checkpoint}`);
+}
+
+async function assertSsoMembershipGuard(client, historical, fixture, signIn) {
+  const member = [fixture.link[0].user_id, fixture.workspaceId];
+  const corruptions = [
+    ["role change", "UPDATE workspace_memberships SET role = 'workspace_manager'"],
+    ["deletion", "DELETE FROM workspace_memberships"],
+  ];
+  for (const [corruption, sql] of corruptions) {
+    await assertSsoMembershipsPreserved(client, historical, `before ${corruption}`);
+    const result = await client.query(sql + " WHERE user_id = $1 AND workspace_id = $2 AND source = 'sso'", member);
+    assert.equal(result.rowCount, 1, `Could not simulate SSO membership ${corruption} in the disposable restore`);
+    await assert.rejects(assertSsoMembershipsPreserved(client, historical, corruption), /SSO workspace membership history changed/);
+    // The same runtime checks still pass because the real resolver repairs the grant during sign-in.
+    await signIn();
+  }
 }
 
 async function snapshotProvider(client) {
@@ -142,4 +182,7 @@ async function assertSsoContinuity(client, apiUrl, idp, fixture, foreignWorkspac
   assert.equal((await session.request(`/api/v1/workspaces/${foreignWorkspace}`)).status, 403);
 }
 
-module.exports = { startReleaseIdp, seedSsoProvider, assertSsoContinuity };
+module.exports = {
+  startReleaseIdp, seedSsoProvider, assertSsoContinuity, captureSsoMemberships, assertSsoMembershipsPreserved,
+  assertSsoMembershipGuard,
+};

@@ -106,7 +106,7 @@ async function seedReleaseSaml(client, admin, idp, workspaceId) {
   const provider = await snapshotSaml(client);
   assert.equal(provider.length, 1);
   assert.equal(provider[0].enabled, true, "SAML must be active in the pre-upgrade backup");
-  return { workspaceId, provider };
+  return { workspaceId, provider, providerSlug: "saml" };
 }
 
 async function browserLogin(idp, check, tamper = false) {

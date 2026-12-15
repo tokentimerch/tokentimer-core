@@ -11,6 +11,36 @@ const oauth = "/api/v1/mcp/oauth";
 const mcp = "/api/v1/operator/mcp";
 const whoami = "/api/v1/operator/whoami";
 const redirectUri = "http://127.0.0.1:4567/callback";
+const protocolVersion = "2025-06-18";
+const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
+
+function jsonRpcResult({ status, body: json, headers, text }, requestId, operation) {
+  assert.equal(status, 200, `${operation}: expected HTTP 200`);
+  let body = json;
+  // The older negotiated HTTP protocol can frame the JSON-RPC response as an SSE event.
+  if (/^text\/event-stream(?:;|$)/i.test(headers?.get("content-type") || "")) {
+    const events = text.split(/\r?\n\r?\n/).map(event => event.split(/\r?\n/)
+      .filter(line => line.startsWith("data:"))
+      .map(line => line.slice(5).replace(/^ /, ""))
+      .join("\n")).filter(Boolean);
+    assert.equal(events.length, 1, `${operation}: expected one SSE payload`);
+    try { body = JSON.parse(events[0]); } catch { assert.fail(`${operation}: invalid SSE JSON-RPC payload`); }
+  }
+  assert.ok(isRecord(body), `${operation}: missing JSON-RPC response`);
+  assert.ok(!Object.hasOwn(body, "error"), `${operation}: JSON-RPC returned an error`);
+  assert.equal(body.jsonrpc, "2.0", `${operation}: invalid JSON-RPC version`);
+  assert.ok(body.id === requestId, `${operation}: response ID does not match the request`);
+  assert.ok(isRecord(body.result), `${operation}: JSON-RPC result is missing or invalid`);
+  return body.result;
+}
+
+function assertMcpInitialization(response, requestId) {
+  const result = jsonRpcResult(response, requestId, "MCP initialization");
+  assert.equal(result.protocolVersion, protocolVersion, "MCP did not negotiate the requested supported version");
+  assert.ok(isRecord(result.capabilities?.tools), "MCP initialization omitted tool capabilities");
+  assert.ok(result.serverInfo?.name === "tokentimer" && typeof result.serverInfo.version === "string" &&
+    result.serverInfo.version.length > 0, "MCP initialization omitted TokenTimer server information");
+}
 
 function agentRequest(api, agent, route, type, body, bearer = agent.credential) {
   return api.request(`/api/v1/certops/agent/${route}`, "POST", {
@@ -150,11 +180,26 @@ async function assertOperatorContinuity(baseUrl, api, fixture, refresh) {
   assert.equal(identity.body?.role?.effective, "viewer");
   assert.equal((await api.request("/api/v1/operator/jobs", "GET", undefined, operator)).status, 403, "Limited connection gained job scope");
 
+  const accept = "application/json, text/event-stream";
   const initialize = bearer => api.request(mcp, "POST", {
     jsonrpc: "2.0", id: 1, method: "initialize",
-    params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "TOK-238", version: "1" } },
-  }, { bearer, headers: { accept: "application/json, text/event-stream" } });
-  assert.equal((await initialize(fixture.oauth.access)).status, 200, "Original OAuth access token failed MCP initialization");
+    params: { protocolVersion, capabilities: {}, clientInfo: { name: "TOK-238", version: "1" } },
+  }, { bearer, headers: { accept }, rawResponse: true });
+  const assertOAuthAccess = async bearer => {
+    assertMcpInitialization(await initialize(bearer), 1);
+    const options = { bearer, headers: { accept, "mcp-protocol-version": protocolVersion }, rawResponse: true };
+    const notification = await api.request(mcp, "POST", {
+      jsonrpc: "2.0", method: "notifications/initialized",
+    }, options);
+    assert.equal(notification.status, 202, "MCP initialized notification was rejected");
+    const response = await api.request(mcp, "POST", {
+      jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "tt_whoami", arguments: {} },
+    }, options);
+    const result = jsonRpcResult(response, 2, "MCP tt_whoami");
+    assert.ok(result.isError === undefined || result.isError === false, "MCP tt_whoami returned a tool error");
+    assert.equal(result.structuredContent?.workspace?.id, fixture.workspaceId, "MCP OAuth tool did not resolve the bound workspace");
+  };
+  await assertOAuthAccess(fixture.oauth.access);
   assert.equal((await initialize("ttopm_invalid_disposable_fixture")).status, 401, "Invalid OAuth credential reached MCP");
   if (refresh) {
     const rotated = await api.request(`${oauth}/token`, "POST", {
@@ -163,7 +208,7 @@ async function assertOperatorContinuity(baseUrl, api, fixture, refresh) {
     assert.equal(rotated.status, 200, "Original refresh token failed after re-entry");
     assert.ok(rotated.body?.access_token && rotated.body?.refresh_token, "Refresh returned no credential pair");
     assert.ok(rotated.body.refresh_token !== fixture.oauth.refresh, "Refresh token was reused");
-    assert.equal((await initialize(rotated.body.access_token)).status, 200, "Rotated OAuth access token failed");
+    await assertOAuthAccess(rotated.body.access_token);
   }
 }
 
@@ -174,4 +219,4 @@ async function assertMachineCredentials(client, baseUrl, { admin }, fixture, for
   await assertOperatorContinuity(baseUrl, api, fixture, refresh);
 }
 
-module.exports = { seedMachineCredentials, assertMachineCredentials };
+module.exports = { seedMachineCredentials, assertMachineCredentials, assertMcpInitialization };

@@ -2,10 +2,38 @@
 
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
+const path = require("node:path");
 const registry = require("../tests/fixtures/release-upgrade-phase-a.json");
 
+const currentSchemaVersion = 4;
 const legacySamlGap = { id: "saml-login-continuity", status: "NOT RUN", reason: "requires-a-separate-signed-saml-browser-rehearsal" };
+// Runtime sources and the lockfile already have their own pinned identity.
+const harnessFiles = [
+  "scripts/verify-release-upgrade-phase-a.cjs",
+  "tests/fixtures/certops-docs-examples.js",
+  "tests/fixtures/release-upgrade-phase-a.json",
+  "tests/helpers/keycloak-sso-fixture.cjs",
+  "tests/helpers/release-upgrade-certops.cjs",
+  "tests/helpers/release-upgrade-identity.cjs",
+  "tests/helpers/release-upgrade-integration.cjs",
+  "tests/helpers/release-upgrade-machine.cjs",
+  "tests/helpers/release-upgrade-ownership.cjs",
+  "tests/helpers/release-upgrade-saml.cjs",
+  "tests/helpers/release-upgrade-sso.cjs",
+  "tests/integration/helpers/local-https-server.js",
+  "tests/postgres/release-published-upgrade.test.js",
+];
+
+function qualificationFingerprint() {
+  const hash = createHash("sha256");
+  for (const file of harnessFiles) {
+    const content = fs.readFileSync(path.resolve(__dirname, "..", file), "utf8").replace(/\r\n/g, "\n");
+    hash.update(JSON.stringify([file, content]) + "\n");
+  }
+  return `sha256:${hash.digest("hex")}`;
+}
 
 function assertFields(value, fields, message) {
   assert.ok(value && typeof value === "object" && !Array.isArray(value), message);
@@ -14,14 +42,20 @@ function assertFields(value, fields, message) {
 
 function verifyEvidence(report, plan = registry, { requireFinal = false } = {}) {
   assert.equal(plan.schemaVersion, 1);
-  assert.ok([1, 2, 3].includes(report?.schemaVersion), "Unknown receipt version");
-  const final = report.schemaVersion === 3;
-  assert.ok(!requireFinal || final, "Final Phase A requires a SAML continuity receipt");
+  assert.ok([1, 2, 3, currentSchemaVersion].includes(report?.schemaVersion), "Unknown receipt version");
+  const current = report.schemaVersion === currentSchemaVersion;
+  const withSaml = report.schemaVersion >= 3;
+  assert.ok(!requireFinal || current, "Final Phase A requires a receipt from the current qualification harness");
   const expanded = report.schemaVersion >= 2;
-  if (final) assertFields(report, ["schemaVersion", "status", "paths", "outsideSourceReceipt"], "Unexpected final receipt fields");
+  if (withSaml) {
+    const fields = ["schemaVersion", "status", "paths", "outsideSourceReceipt"];
+    if (current) fields.push("harnessSha256");
+    assertFields(report, fields, "Unexpected final receipt fields");
+  }
+  if (current) assert.equal(report.harnessSha256, qualificationFingerprint(), "Qualification harness fingerprint differs");
   if (expanded) {
     assert.equal(report.status, "PASS", "Continuity rehearsal did not pass");
-    const excluded = final ? plan.outsideSourceReceipt : [legacySamlGap, ...plan.outsideSourceReceipt];
+    const excluded = withSaml ? plan.outsideSourceReceipt : [legacySamlGap, ...plan.outsideSourceReceipt];
     assert.deepEqual(report.outsideSourceReceipt, excluded, "Unexpected qualification outside the source receipt");
   }
   assert.equal(plan.status, "proposed");
@@ -32,24 +66,24 @@ function verifyEvidence(report, plan = registry, { requireFinal = false } = {}) 
   assert.deepEqual(report.paths.map(path => path?.id).sort(), expectedIds.sort(), "Missing, duplicate or unexpected path evidence");
   for (const expected of plan.paths) {
     const actual = report.paths.find(path => path.id === expected.id);
-    if (final) assertFields(actual, [
+    if (withSaml) assertFields(actual, [
       "id", "baseline", "candidate", "postgresMajor", "postgresVersion", "postgresImage", "samlIdpImage", "scope", "scenarios",
     ], "Unexpected final path fields");
     assert.deepEqual(actual.baseline, expected.baseline, "Published baseline identity differs");
-    assert.deepEqual(actual.candidate, final ? expected.candidate : expected.historicalCandidate, "Candidate source identity differs");
+    assert.deepEqual(actual.candidate, withSaml ? expected.candidate : expected.historicalCandidate, "Candidate source identity differs");
     assert.equal(actual.postgresMajor, expected.postgresMajor, "Unexpected PostgreSQL major");
     assert.match(expected.postgresImage, /^sha256:[a-f0-9]{64}$/, "PostgreSQL image identity required");
     assert.equal(actual.postgresImage, expected.postgresImage, "PostgreSQL image identity differs");
     assert.equal(actual.scope, "core-source-and-logical-restore");
-    const scenarios = [...expected.scenarios, ...(expanded ? expected.continuityScenarios : []), ...(final ? expected.samlScenarios : [])];
-    if (final) {
+    const scenarios = [...expected.scenarios, ...(expanded ? expected.continuityScenarios : []), ...(withSaml ? expected.samlScenarios : [])];
+    if (withSaml) {
       assert.equal(actual.postgresVersion, expected.postgresVersion, "PostgreSQL version differs");
       assert.equal(actual.samlIdpImage, expected.samlIdpImage, "SAML IdP identity differs");
     }
     assert.ok(Array.isArray(actual.scenarios), "Missing scenario evidence");
     assert.deepEqual(actual.scenarios.map(result => result?.id).sort(), scenarios.sort(), "Missing, duplicate or unexpected scenario");
     for (const result of actual.scenarios) {
-      if (final) assertFields(result, ["id", "status"], "Unexpected final scenario fields");
+      if (withSaml) assertFields(result, ["id", "status"], "Unexpected final scenario fields");
       assert.equal(result.status, expanded ? "PASS" : "passed", `Unsuccessful scenario: ${result.id}`);
     }
   }
@@ -84,7 +118,8 @@ if (require.main === module) {
       assert.equal(args.length, requireFinal ? 1 : 0, "Supply one Phase A report file");
       const report = JSON.parse(fs.readFileSync(requireFinal ? args[0] : first, "utf8"));
       verifyEvidence(report, registry, { requireFinal });
-      console.log(`Core Phase A source evidence verified (receipt v${report.schemaVersion})`);
+      const scope = report.schemaVersion === currentSchemaVersion ? "current harness" : "historical scope";
+      console.log(`Core Phase A source evidence verified (receipt v${report.schemaVersion}, ${scope})`);
     }
   } catch (error) {
     console.error(`Phase A evidence rejected: ${error.message.split("\n")[0]}`);
@@ -92,4 +127,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { verifyEvidence };
+module.exports = { currentSchemaVersion, qualificationFingerprint, verifyEvidence };

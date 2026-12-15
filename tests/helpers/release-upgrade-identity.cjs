@@ -144,7 +144,7 @@ function releaseClient(baseUrl) {
       const value = await response.text();
       let json;
       try { json = JSON.parse(value); } catch { /* Redirect or empty response. */ }
-      return { status: response.status, body: json, headers: response.headers };
+      return { status: response.status, body: json, headers: response.headers, ...(options.rawResponse ? { text: value } : {}) };
     },
     async refreshCsrf() {
       const response = await this.request("/api/csrf-token");
