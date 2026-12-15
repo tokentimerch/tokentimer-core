@@ -44,13 +44,12 @@ function normalizeCertificateSearchQuery(value) {
     .trim()
     .slice(0, 256);
   if (!q) return null;
-  const fingerprintNeedle = q.replace(/[^a-fA-F0-9]/g, "").toLowerCase();
-  return {
-    q,
-    // Short hex fragments match too many SHA-256 values to be useful.
-    fingerprintNeedle:
-      fingerprintNeedle.length >= 4 ? fingerprintNeedle : null,
-  };
+  // Only compact actual hex input. Dropping letters from a hostname or ID
+  // can otherwise turn an unrelated text query into a fingerprint match.
+  const hex = /^(?:[a-f0-9]+|[a-f0-9]{2}(?:[:\s-]+[a-f0-9]{2})+)$/i.test(q)
+    ? q.replace(/[:\s-]/g, "").toLowerCase()
+    : "";
+  return { q, hex: hex.length >= 4 ? hex : null };
 }
 
 function reasonFor(value) {
@@ -273,6 +272,12 @@ async function listCertificateIdentities({
   if (search) {
     params.push(search.q.toLowerCase());
     const textParam = params.length;
+    const hexParam = search.hex ? params.push(search.hex) : null;
+    // Windows and OpenSSL display byte separators differently. Match serials
+    // in both live records and retained snapshots, never in restricted search.
+    const propertyMatch = `position($${textParam} in lower(property.value)) > 0` +
+      (hexParam ? ` OR (property.key = 'serialNumber' AND
+        position($${hexParam} in translate(lower(property.value), ': -', '')) > 0)` : "");
     // Operator connections search only what the operator projection can show:
     // names, issuer and subject alternative names. The full search below also
     // reads certificate bodies, lifecycle reasons, key references and deployed
@@ -304,7 +309,10 @@ async function listCertificateIdentities({
         SELECT 1 FROM managed_certificates searchable
         WHERE searchable.workspace_id = $1 AND (
           (kind = 'provisional' AND searchable.id = candidates.id) OR
-          (kind = 'identity' AND EXISTS (
+          -- A source can rotate. Its live fields only describe the current
+          -- fingerprint. Older identities retain their own snapshots below.
+          (kind = 'identity' AND
+            certops_normalize_fingerprint(searchable.fingerprint_sha256) = candidates.fingerprint_sha256 AND EXISTS (
             SELECT 1 FROM certops_management_associations a
             JOIN certops_management_periods p ON p.id = a.period_id AND p.workspace_id = a.workspace_id
             WHERE a.workspace_id = $1 AND a.identity_id = candidates.id
@@ -323,23 +331,19 @@ async function listCertificateIdentities({
             'keyMode', searchable.key_mode, 'createdAt', searchable.created_at,
             'updatedAt', searchable.updated_at
           )) property
-          WHERE position($${textParam} in lower(property.value)) > 0
+          WHERE ${propertyMatch}
         )
       ) OR EXISTS (
         SELECT 1 FROM certops_identity_detail_history history
         WHERE kind = 'identity' AND history.workspace_id = $1 AND history.identity_id = candidates.id
           AND EXISTS (SELECT 1 FROM jsonb_each_text(history.certificate_details) property
-            WHERE position($${textParam} in lower(property.value)) > 0)
+            WHERE ${propertyMatch})
       )
     )`;
     const textMatch = restrictedSearch === true ? restrictedTextMatch : fullTextMatch;
-    if (search.fingerprintNeedle) {
-      params.push(search.fingerprintNeedle);
+    if (hexParam) {
       conditions.push(
-        `(${textMatch} OR (
-          fingerprint_sha256 IS NOT NULL AND
-          position($${params.length} in fingerprint_sha256) > 0
-        ))`,
+        `(${textMatch} OR position($${hexParam} in fingerprint_sha256) > 0)`,
       );
     } else {
       conditions.push(textMatch);
