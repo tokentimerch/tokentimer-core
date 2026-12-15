@@ -24,8 +24,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs"),
   path = require("node:path"),
   crypto = require("node:crypto"),
-  net = require("node:net"),
-  tls = require("node:tls");
+  net = require("node:net");
 const { isDeepStrictEqual } = require("node:util");
 const installed = require("./certops-windows-installed-paths");
 const controls = require("./certops-windows-service-controls");
@@ -348,28 +347,7 @@ function removeOwnedSiteScript(site, domain, port, expected) {
   return `$actual=& {${nativeSiteScript(site, domain, port)}};$a=$actual|ConvertFrom-Json;$e=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}'))|ConvertFrom-Json;foreach($name in @('site','id','path','coordinates','flags','store','thumb')){if([string]$a.$name-cne[string]$e.$name){throw 'Changed owned sibling site preserved'}};Remove-Website -Name '${site}';if(Get-Website -Name '${site}' -ErrorAction SilentlyContinue){throw 'Owned sibling site remains'}`;
 }
 function peer(c, port = c.port) {
-  return new Promise((resolve, reject) => {
-    let leaf, failure;
-    const socket = tls.connect({ ...controls.tlsOptions(c), port }, () => {
-      try {
-        assert.equal(socket.authorized, true);
-        leaf = new crypto.X509Certificate(socket.getPeerCertificate().raw);
-      } catch {
-        failure = true;
-      }
-      socket.end();
-    });
-    socket.setTimeout(10000, () =>
-      socket.destroy(new Error("Owned verification TLS timeout")),
-    );
-    socket.on("error", () => {
-      failure = true;
-    });
-    socket.once("close", () => {
-      if (!failure && leaf) resolve(leaf);
-      else reject(new Error("Owned trusted TLS observation/drain failed"));
-    });
-  });
+  return controls.trustedCertificate({ ...c, port });
 }
 async function freePort() {
   const server = net.createServer((socket) => socket.destroy());
