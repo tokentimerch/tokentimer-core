@@ -119,6 +119,10 @@ function failureSummary(error, depth = 0) {
 async function main() {
   assert.equal(process.platform, "win32");
   const temporaryParent = fs.realpathSync.native(os.tmpdir());
+  // Node prefers TEMP. PowerShell validates the root against TMP first.
+  // Keep the driver's parent check tied to the directory we actually use.
+  process.env.TEMP = temporaryParent;
+  process.env.TMP = temporaryParent;
   const root = fs.mkdtempSync(
     path.join(temporaryParent, "certops-second-rename-support-"),
   );
