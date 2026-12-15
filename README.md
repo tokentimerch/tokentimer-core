@@ -75,7 +75,7 @@ Use `cert-manager` or connect an external executor with a machine token for supp
   and verifies the result. Deployment supports atomic rollback.
 - **Windows IIS and Microsoft AD CS** let the Windows agent enroll and renew IIS
   certificates from an enterprise CA on domain-joined Windows Server hosts.
-  See [verified agent platforms](#verified-agent-platforms).
+  See [verified deployment and agent platforms](#verified-agent-platforms).
 - **Certificate distribution** publishes one ordinary, SAN, or wildcard certificate
   version to your Vault or OpenBao KV v2, or Azure Key Vault Secrets. Assigned Linux
   consumers can install the files or deploy them with service reload and live TLS
@@ -206,19 +206,19 @@ Use `cert-manager` or connect an external executor with a machine token for supp
 | [![Docker Compose](docs/assets/readme/docker-icon.svg)](QUICKSTART.md#option-1-docker-compose-fastest) | [![Kubernetes / Helm](docs/assets/readme/kubernetes-icon.svg)](QUICKSTART.md#option-3-kubernetes-helm) | [![Local Development](docs/assets/readme/local-dev-icon.svg)](QUICKSTART.md#option-2-local-development) |
 |:--:|:--:|:--:|
 
-Core 0.21.1 was deployed from published images with Docker Engine 29.1.5 and Compose 5.6.0 on Debian 12 and Arch Linux (WSL2) and Red Hat Enterprise Linux 9.9 (Azure VM). The smoke test checked PostgreSQL migrations, HTTP access to the API and dashboard, and startup of all six workers. SUSE Linux Enterprise Server 15 SP7 (WSL2) passed the same checks in an isolated lab with loopback-only ports and Docker firewall rule management disabled.
+<a id="verified-agent-platforms"></a>
 
-### Verified agent platforms
+### Verified deployment and agent platforms
 
-- **Windows Server** 2019, 2022, and 2025.
-- **Linux systemd installer** Agent 0.21.1 with Node.js 24 passed installation, enrollment, heartbeat after restart, and a signed dry-run no-op on Debian 12, Arch Linux, and SUSE Linux Enterprise Server 15 SP7 (WSL2) and Red Hat Enterprise Linux 9.9 (Azure VM). On SLES 15 SP7, pre-create the `tokentimer-agent` system account and set its primary group to `tokentimer-agent` before running the installer.
-- **Linux ACME with systemd** Ubuntu LTS 22.04, 24.04, and 26.04 passed certificate discovery, issuance, and automatic renewal with Certbot. AlmaLinux 9 passed those checks with acme.sh. Ubuntu 24.04 also passed nginx reload and live TLS verification.
-- **Alpine Linux 3.24 (foreground)** Enrollment, ACME issuance, and automatic renewal with acme.sh. Provide your own process supervisor when [running the agent directly](docs/certops/agent/install-linux.md#2-install-and-run).
-- **Linux OS trust store** Trust anchor installation and removal on Ubuntu 22.04 and 24.04, AlmaLinux 9 (container), and Debian 12 (container with TokenTimer Cloud).
+| Platform | Core with Docker Compose | Certificate agent |
+|---|---|---|
+| Debian 12, Arch Linux, RHEL 9.9 | Startup and HTTP | systemd installation and enrollment |
+| SLES 15 SP7 on WSL2 | Startup and HTTP with a [loopback override](docs/INSTALL_COMPOSE.md#local-http-on-sles-under-wsl2) | systemd installation and enrollment with the updated installer |
+| Ubuntu LTS 22.04, 24.04, 26.04 and AlmaLinux 9 | — | systemd and ACME lifecycle |
+| Alpine Linux 3.24 | — | Foreground and ACME lifecycle |
+| Windows Server 2019, 2022, 2025 | — | Windows agent |
 
-The Linux ACME tests used Cloudflare DNS-01 and Let's Encrypt staging on WSL2, with certificates written to disk.
-
-See the [agent platform matrix](docs/certops/agent/operations.md#supported-platform--tool-version-matrix) for installer and workflow requirements.
+See [platform qualification](docs/PLATFORM_QUALIFICATION.md) for versions, lab environments and checks, including trust-store and nginx coverage.
 
 <br>
 
