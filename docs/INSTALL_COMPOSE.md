@@ -104,6 +104,24 @@ docker compose ps
 
 Open the dashboard at your configured `APP_URL`. The health command above checks the local API port; it does not test the reverse proxy or email delivery.
 
+## Local HTTP on SLES under WSL2
+
+If the API and dashboard are healthy and published HTTP requests to `127.0.0.1` time out in SLES under mirrored WSL2 networking, bind both ports to `127.0.0.2`. Keep Docker firewall management enabled and use a Compose version that supports [`!override`](https://docs.docker.com/reference/compose-file/merge/#replace-value).
+
+Save this as `docker-compose.wsl-loopback.yml` and pass `-f docker-compose.wsl-loopback.yml` after the release image override in the start command. In `.env`, set `API_URL=http://127.0.0.2:4000` and `APP_URL=http://127.0.0.2:5173`, adjusting for any port remaps. Test the URLs from within the SLES guest.
+
+```yaml
+services:
+  api:
+    ports: !override
+      - "127.0.0.2:${API_PORT:-4000}:4000"
+  dashboard:
+    ports: !override
+      - "127.0.0.2:${DASHBOARD_PORT:-5173}:8080"
+```
+
+[Platform qualification](PLATFORM_QUALIFICATION.md#core-with-docker-compose) records the tested Docker and Compose versions.
+
 <a id="first-login"></a>
 
 ## First login

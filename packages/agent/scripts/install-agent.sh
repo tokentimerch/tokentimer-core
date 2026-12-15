@@ -470,12 +470,23 @@ fi
 
 # ------------------------------------------------------------- system user
 if [ "$IS_DARWIN" -eq 0 ]; then
+  # The unit and installed files use a named group. Create it explicitly even
+  # when an earlier attempt or the operator already created the account.
+  if ! getent group "$AGENT_USER" >/dev/null 2>&1; then
+    if command -v groupadd >/dev/null 2>&1; then
+      run groupadd --system "$AGENT_USER"
+    elif command -v addgroup >/dev/null 2>&1; then
+      run addgroup -S "$AGENT_USER"
+    else
+      fail "neither groupadd nor addgroup is available to create the $AGENT_USER system group"
+    fi
+  fi
   if id "$AGENT_USER" >/dev/null 2>&1; then
     log "System user $AGENT_USER already exists."
   elif command -v useradd >/dev/null 2>&1; then
-    run useradd --system --home-dir "$INSTALL_ROOT" --no-create-home --shell /usr/sbin/nologin "$AGENT_USER"
+    run useradd --system --gid "$AGENT_USER" --home-dir "$INSTALL_ROOT" --no-create-home --shell /usr/sbin/nologin "$AGENT_USER"
   elif command -v adduser >/dev/null 2>&1; then
-    run adduser -S -H -h "$INSTALL_ROOT" -s /sbin/nologin "$AGENT_USER"
+    run adduser -S -G "$AGENT_USER" -H -h "$INSTALL_ROOT" -s /sbin/nologin "$AGENT_USER"
   else
     fail "neither useradd nor adduser is available to create the $AGENT_USER system user"
   fi
