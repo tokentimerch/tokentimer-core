@@ -36,6 +36,14 @@ describe("Jobs free-text search ILIKE escaping", () => {
       q,
       fingerprintNeedle: stripped.length >= 4 ? stripped : null,
     });
+    assert.deepEqual(normalizeJobSearchQuery("AB-CD-01"), {
+      q: "AB-CD-01",
+      fingerprintNeedle: "abcd01",
+    });
+    assert.deepEqual(normalizeJobSearchQuery("xyz-bbbbbb"), {
+      q: "xyz-bbbbbb",
+      fingerprintNeedle: null,
+    });
     assert.deepEqual(normalizeJobSearchQuery("abc"), {
       q: "abc",
       fingerprintNeedle: null,

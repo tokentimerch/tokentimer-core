@@ -49,7 +49,7 @@ function normalizeCertificateSearchQuery(value) {
   const hex = /^(?:[a-f0-9]+|[a-f0-9]{2}(?:[:\s-]+[a-f0-9]{2})+)$/i.test(q)
     ? q.replace(/[:\s-]/g, "").toLowerCase()
     : "";
-  return { q, hex: hex.length >= 4 ? hex : null };
+  return { q, fingerprintNeedle: hex.length >= 4 ? hex : null };
 }
 
 function reasonFor(value) {
@@ -272,7 +272,7 @@ async function listCertificateIdentities({
   if (search) {
     params.push(search.q.toLowerCase());
     const textParam = params.length;
-    const hexParam = search.hex ? params.push(search.hex) : null;
+    const hexParam = search.fingerprintNeedle ? params.push(search.fingerprintNeedle) : null;
     // Windows and OpenSSL display byte separators differently. Match serials
     // in both live records and retained snapshots, never in restricted search.
     const propertyMatch = `position($${textParam} in lower(property.value)) > 0` +
