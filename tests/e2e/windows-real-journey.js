@@ -61,6 +61,12 @@ function writeOwnedInstallerAdapter(packageRoot, ownedRoot, { historical = false
   return staged;
 }
 
+function refusedUnreadableSource(stderr) {
+  return stderr.split(/\r?\n/).some((line) =>
+    line.startsWith("install-agent: ERROR: use a verified package extracted into a protected directory (") &&
+    line.includes("OpenRead") && /\\qualification-copy-denied\.txt[^a-zA-Z0-9_.-]/.test(line));
+}
+
 function installerFailureCode(stderr) {
   if (typeof stderr !== "string") return "ERR_WINDOWS_INSTALL_FAILED";
   const prefixes = [
@@ -428,7 +434,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     }
     if (historicalSupportingOnly) { assert.ok(historicalEvidence, "Historical subrun requires verified historical bytes"); return; }
     checkpoint?.advance("adoption");
-    if(!aliveGraceOnly&&!failedRollbackOnly)await require("./windows-adoption-retention-journey")({ pool, baseUrl, workspaceId, agentId, configDir, workDir, repoRoot, domain: adoptionDomain, keyProfile, caEndpoint: caEndpoint.href, caRoots: roots.map(root => root.pem), ps, command, assertSniEndpointAbsent: (host, port) => assert.equal(fixtureSniEndpointExists(ps, host, port), false, "Foreign SNI endpoint"), removeFixtureSniEndpoint });
+    if(!aliveGraceOnly&&!failedRollbackOnly)await require("./windows-adoption-retention-journey")({ pool, baseUrl, workspaceId, agentId, configDir, workDir, repoRoot, observedDnsRequest: () => dnsProxyRequests > 0, domain: adoptionDomain, keyProfile, caEndpoint: caEndpoint.href, caRoots: roots.map(root => root.pem), ps, command, assertSniEndpointAbsent: (host, port) => assert.equal(fixtureSniEndpointExists(ps, host, port), false, "Foreign SNI endpoint"), removeFixtureSniEndpoint });
     checkpoint?.advance("journey");
     publicSession = await require("./helpers/certops-api-fixture").createApiFixture(baseUrl);
     const publicAdmission = require("./helpers/certops-windows-public-issuance");
@@ -500,8 +506,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     assert.equal(fs.existsSync(path.join(configDir, "bootstrap.env")), false, "existing credential startup must remove the newly staged bootstrap environment");
     lastSeenBeforeRestart = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
     sourceJunctionProof=await runNamedScenario(sourceJunction.SCENARIO,()=>sourceJunction.qualify({receipt:installedPathReceipt,configDir,packageDir:candidateRoot,ps,pool,workspaceId,agentId,installerFixture,baseUrl,createBootstrap,waitUntil,thumbprint,domain,port,roots}));
-    // A native ReadData denial on one disposable public fixture file forces
-    // the real copy stage to fail, before activation or a service restart.
+    // The elevated installer must reject an unreadable file while hashing the source, before staging.
     const unreadableFixture = path.join(candidateRoot, "qualification-copy-denied.txt");
     fs.writeFileSync(unreadableFixture, "public fixture: staging must fail closed\n");
     const fixturePsPath = unreadableFixture.replace(/'/g, "''");
@@ -521,8 +526,9 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     }
     assert.ifError(stagingFailure.error);
     assert.notEqual(stagingFailure.status, 0);
-    assert.ok(/failed to stage the agent package/.test(`${stagingFailure.stdout}\n${stagingFailure.stderr}`),
-      "real installer must report its staging-copy failure; subprocess output is not published");
+    assert.equal(stagingFailure.signal, null);
+    assert.ok(refusedUnreadableSource(stagingFailure.stderr), "Expected the installer to refuse the unreadable source fixture before staging");
+    assert.deepEqual(fs.readdirSync(workDir).filter((name) => /^app\.(staging|previous)\./.test(name)), []);
     assert.equal(ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId"), stageServicePid,
       "staging failure must not replace or restart the healthy previous service");
     assert.deepEqual(fs.readFileSync(path.join(configDir, "config.json")), preUpgradeConfig);
@@ -1054,4 +1060,5 @@ module.exports.assertAllCleanupSafe = assertAllCleanupSafe;
 module.exports.registerOwnedCleanupRoot = registerOwnedCleanupRoot;
 module.exports.writeOwnedInstallerAdapter = writeOwnedInstallerAdapter;
 module.exports.installerFailureCode = installerFailureCode;
+module.exports.refusedUnreadableSource = refusedUnreadableSource;
 module.exports.assertBootstrapEnvironmentScrubbed = assertBootstrapEnvironmentScrubbed;

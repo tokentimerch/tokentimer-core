@@ -6,7 +6,33 @@ const test = require("node:test"),
   os = require("node:os"),
   path = require("node:path");
 const helper = require("../tests/e2e/helpers/certops-windows-installed-paths");
-const { writeOwnedInstallerAdapter } = require("../tests/e2e/windows-real-journey");
+const { writeOwnedInstallerAdapter, refusedUnreadableSource } = require("../tests/e2e/windows-real-journey");
+const { installerEnvironment } = require("../tests/e2e/helpers/certops-windows-rename-refusal");
+const { refusedSourceJunction } = require("../tests/e2e/helpers/certops-windows-source-junction");
+
+test("installer fault fixtures pass native architecture without inheriting unrelated settings", () => {
+  const env = { PATH: "tools", PROCESSOR_ARCHITECTURE: "AMD64", NODE_OPTIONS: "private", PSModulePath: "private", TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: "private" };
+  assert.deepEqual(installerEnvironment(env), { PATH: "tools", PROCESSOR_ARCHITECTURE: "AMD64" });
+  assert.deepEqual(installerEnvironment({ PROCESSOR_ARCHITECTURE: "x86", PROCESSOR_ARCHITEW6432: "ARM64" }),
+    { PROCESSOR_ARCHITECTURE: "x86", PROCESSOR_ARCHITEW6432: "ARM64" });
+  assert.deepEqual(installerEnvironment({}), {});
+});
+
+test("installer source failures must identify the owned fixture and exact preflight", () => {
+  const prefix = "install-agent: ERROR: use a verified package extracted into a protected directory (";
+  const token = "a".repeat(32);
+  const link = prefix + "refusing linked or unexpected installation path: C:\\owned\\qualification-source-junction-" + token + ")\r\n";
+  const file = prefix + "Exception calling \"OpenRead\" with \"1\" argument(s): \"Access to the path 'C:\\owned\\qualification-copy-denied.txt' is denied.\")\r\n";
+  assert.equal(refusedSourceJunction(link, token), true);
+  assert.equal(refusedSourceJunction(link, "b".repeat(32)), false);
+  assert.equal(refusedUnreadableSource(file), true);
+  for (const other of ["", "unsupported architecture", "failed to stage the agent package", link.slice(prefix.length), file.slice(prefix.length)]) {
+    assert.equal(refusedSourceJunction(other, token), false);
+    assert.equal(refusedUnreadableSource(other), false);
+  }
+  assert.equal(refusedUnreadableSource(file.replace("OpenRead", "Write")), false);
+  assert.equal(refusedUnreadableSource(file.replace("qualification-copy-denied", "unrelated")), false);
+});
 
 function withInstallerPackage(t, source, manifest = {}) {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "tt-windows-adapter-"));

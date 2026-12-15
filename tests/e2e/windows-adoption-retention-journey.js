@@ -86,7 +86,7 @@ const required = ["windows-adoption-native-operator-cng-discovered", "windows-ad
 async function wait(check, timeout = 180000) { const deadline = Date.now() + timeout; do { const result = await check(); if (result) return result; await new Promise(resolve => setTimeout(resolve, 500)); } while (Date.now() < deadline); throw new Error("Native Windows adoption exceeded its deadline"); }
 async function freePort() { return new Promise((resolve, reject) => { const server = net.createServer(); server.once("error", reject); server.listen(0, "127.0.0.1", () => { const port = server.address().port; server.close(error => error ? reject(error) : resolve(port)); }); }); }
 async function peer(port, domain, ca) { return new Promise((resolve, reject) => { const socket = tls.connect({ host: "127.0.0.1", port, servername: domain, ca, rejectUnauthorized: true }, () => { try { assert.equal(socket.authorized, true); resolve(new crypto.X509Certificate(socket.getPeerCertificate().raw)); } catch (error) { reject(error); } finally { socket.destroy(); } }); socket.once("error", reject); socket.setTimeout(10000, () => socket.destroy(new Error("Trusted adoption TLS observation timed out"))); }); }
-module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, agentId, configDir, workDir, repoRoot, domain, keyProfile, caEndpoint, caRoots, ps, command, assertSniEndpointAbsent, removeFixtureSniEndpoint }) {
+module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, agentId, configDir, workDir, repoRoot, observedDnsRequest, domain, keyProfile, caEndpoint, caRoots, ps, command, assertSniEndpointAbsent, removeFixtureSniEndpoint }) {
   assert.equal(process.platform, "win32"); assert.equal(process.env.CERTOPS_PROTOCOL_DISPOSABLE_STACK, "1"); assert.equal(process.env.CERTOPS_CSR_DISPOSABLE_STACK, "1");
   assert.match(domain, /^certops-adopt-[a-f0-9]{12}\.example\.test$/);
   const build = Number(ps("(Get-CimInstance Win32_OperatingSystem).BuildNumber")); const osVersion = build === 20348 ? "2022" : build === 26100 ? "2025" : null; assert.ok(osVersion);
@@ -162,6 +162,10 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
               ?? { status: row.status, evidenceUnavailable: true };
           } catch {
             gate.report.renewalFailure = { status: row.status, evidenceUnavailable: true };
+          }
+          // Expose only whether the local DNS proxy saw traffic. Never include names, records or client output.
+          if (gate.report.renewalFailure.failureClass === "acme-order" && observedDnsRequest) {
+            gate.report.renewalFailure.dnsProxyRequestObserved = observedDnsRequest() === true;
           }
           throw new Error("Real native adoption renewal failed");
         }

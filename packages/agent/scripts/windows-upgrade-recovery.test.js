@@ -15,7 +15,9 @@ $AppDir = Join-Path $env:TT542_ROOT 'app'
 $StateDir = Join-Path $env:TT542_ROOT 'state'
 $ServiceName = 'TokenTimerAgentTest'
 $script:NodeExe = $env:TT542_NODE
-$script:PreviousServicePath = '"C:\test\host.exe" "C:\test\node.exe" "C:\test\agent.js"'
+# A BOM-less journal must be read as UTF-8 even on hosts with another default.
+$PSDefaultParameterValues = @{ 'Get-Content:Encoding' = 'Ascii' }
+$script:PreviousServicePath = '"C:\test\host.exe" "C:\test\café [old]\node.exe" "C:\test\agent.js"'
 $script:InstalledNodeExe = Join-Path $AppDir 'runtime\amd64\node.exe'
 $runtimeArch = 'amd64'
 $script:PreviousServiceDisplayName = 'Previous agent'
@@ -114,7 +116,8 @@ async function exerciseInterruptedUpgrade(mode) {
     });
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.equal(fs.readFileSync(path.join(fixture, "app", "original.txt"), "utf8"), "original");
-    assert.match(fs.readFileSync(path.join(fixture, "restored-service.txt"), "utf8"), /test\\node\.exe/);
+    assert.equal(fs.readFileSync(path.join(fixture, "restored-service.txt"), "utf8"),
+      '"C:\\test\\host.exe" "C:\\test\\café [old]\\node.exe" "C:\\test\\agent.js"');
     assert.equal(fs.existsSync(path.join(fixture, "state", "upgrade-recovery.json")), false);
     assert.equal(fs.readdirSync(fixture).some((name) => /^app\.(previous|staging)\./.test(name)), false);
   } finally {
