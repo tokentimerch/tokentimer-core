@@ -1,37 +1,39 @@
 # Configuration basics
 
-Start with a working [Compose](INSTALL_COMPOSE.md) or [Helm](INSTALL_HELM.md) deployment. You need **system administrator** access to System Settings; workspace Admin and Workspace Manager roles do not grant it.
+Use **System Settings** to set up email after you install Core with [Compose](INSTALL_COMPOSE.md) or [Helm](INSTALL_HELM.md). You need a system administrator account. A workspace role alone does not give you access.
 
 ## Where to change a setting
 
-Compose reads deployment values from `.env`; Helm renders them from chart values and Kubernetes Secrets. The System Settings UI stores selected settings in the database.
-
-- SMTP and Twilio fields supplied by the environment override database values and are locked in the UI. Change their deployment configuration to unlock or replace them.
-- Workspace alert thresholds and delivery windows override deployment defaults for that workspace. A contact group can override thresholds again for its own recipients.
-- Admin bootstrap is controlled by deployment variables. Remove the bootstrap password after verifying the account; this does not delete the account.
-
-Defaults and precedence vary by setting. Consult the [complete variable reference](CONFIGURATION.md) when changing an unfamiliar field.
+- If an email or Twilio field is locked, edit your Compose `.env` or Helm settings. Values in the environment take priority over settings saved in the dashboard.
+- For alert times and thresholds, check the workspace settings first. A contact group can override the thresholds for its own recipients.
+- For the first administrator account, use the installation settings. Removing the bootstrap password after sign-in keeps the account.
 
 <a id="smtp"></a>
 
 ## Set up email first
 
-Configure `SMTP_HOST`, `SMTP_PORT`, the server's authentication requirements (`SMTP_USER` and `SMTP_PASS` when required), and sender identity (`FROM_EMAIL`, `FROM_EMAIL_NAME`). Match `SMTP_SECURE` and TLS requirements to your mail server; do not guess encryption from a copied port number. `SMTP_REQUIRE_TLS` defaults to `true`: the connection must upgrade with STARTTLS. A relay or test server without TLS (for example Mailpit) fails with a generic "Failed to send email". For a server without encryption, set `SMTP_REQUIRE_TLS=false` and leave `SMTP_SECURE=false`, or turn off **Require STARTTLS upgrade** (and leave **Force SSL/TLS (SMTPS)** off) in System Settings. Use this only on a trusted network.
+1. Enter the mail server, port, sender address and sender name. Add the username and password if your server requires them.
+2. Match the server's TLS settings. By default, `SMTP_REQUIRE_TLS=true` requires STARTTLS. A test server without TLS may return "Failed to send email".
+3. Send a test message from **System Settings** and check the inbox. Then [send a reminder for a sample asset](FIRST_ASSET.md).
 
-Use the System Settings SMTP test and check the receiving inbox. Then follow [First asset and alert check](FIRST_ASSET.md) to verify recipients, thresholds, scheduling, and delivery. SMTP transport alone does not prove asset routing.
+For a test server without encryption on a trusted network only, turn off **Require STARTTLS upgrade** and **Force SSL/TLS (SMTPS)**. The equivalent settings are `SMTP_REQUIRE_TLS=false` and `SMTP_SECURE=false`.
 
-See the [SMTP reference](CONFIGURATION.md) for all fields. WhatsApp provider setup is a separate [operator guide](https://tokentimer.ch/docs/self-hosted/runbooks/whatsapp-provider).
+[SMTP environment variables](CONFIGURATION.md#email-and-delivery) · [WhatsApp setup](configuration/whatsapp.md)
 
 <a id="restart"></a>
 
 ## Apply environment changes
 
-Environment values are loaded at process startup. After changing Compose `.env`, recreate the affected API and worker services using the same files and image selection as the installation. `docker compose restart` does not reload a changed `.env` into an existing container. Use the install command with `up -d` (and `--no-build` for released Core images).
+For Compose, recreate the affected containers. A restart alone keeps the old environment. For released images, run this from the same Compose directory with the same `TT_IMAGE_TAG`. Include any extra override files you used at installation.
 
-For Helm, update your values or managed Secret and run `helm upgrade` with the same pinned chart version. Chart-managed configuration changes can trigger Deployment rollouts. Updating an external Secret or ConfigMap alone does not restart existing pods: roll out affected Deployments, and confirm subsequent worker Jobs use the new environment.
+```bash
+docker compose -f docker-compose.yml -f docker-compose.images.yml up -d --no-build
+```
+
+For Helm, update your values or Secret and [run the upgrade command](UPGRADE.md#kubernetes) with the installed chart version. If you changed an external Secret or ConfigMap, roll out the affected Deployments. Check that the next worker Jobs use the new values.
 
 ## Preserve recovery keys
 
-Keep `SESSION_SECRET` stable because it protects sessions and derives the key used to encrypt stored settings. Back up the SSO secrets keyring and CertOps wrapping keys when used, alongside the database and matching deployment version.
+Back up `SESSION_SECRET`, the SSO keyring and both CertOps keys with the matching database and version. `SESSION_SECRET` protects sessions and helps encrypt saved settings. Keep the same keys during upgrades and restores.
 
-Key rotation is an operation with its own recovery requirements. Do not generate replacement keys during an ordinary upgrade or restore. See [Backup and restore](BACKUP_RESTORE.md) and the [advanced reference](CONFIGURATION.md).
+[Backup and restore](BACKUP_RESTORE.md) · [All settings](CONFIGURATION.md)

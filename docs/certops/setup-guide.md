@@ -1,34 +1,34 @@
 # Use the setup guide
 
-Keep one workspace selected while configuring and verifying your first result. Use a workspace administrator for the full configuration workflow; certificate tasks also require access to their target hosts and CA/DNS services.
+Open the guide in the workspace where you want to save your work. Use a workspace administrator account for full setup. For certificate tasks, you also need access to the host and the relevant certificate authority (CA) or DNS service.
 
 ## Open the guide
 
-Use **Preferences → Setup guide → Open setup guide**. For certificate work, use **Certificate Management → Settings → CertOps quickstart**. Choose assets, alerts or certificate management, then the result you need. Existing work can be continued instead of recreated.
-
-Core and Enterprise share the host workflow. Cloud manages platform SMTP and workers, and provider imports are one-time.
+Choose **Preferences → Setup guide → Open setup guide**. For certificates, you can also use **Certificate Management → Settings → CertOps quickstart**. Pick a task and continue any saved work. Core and Enterprise use the same host setup. Cloud runs email and workers for you and supports one-time imports.
 
 ## First asset and alert route
 
-1. Choose **Monitor a website certificate**, enter a reachable HTTPS URL and the offered monitoring options, then inspect the returned certificate expiration. You can instead enter asset metadata or import a file/service scan.
-2. Select the intended contact group. Creating a group makes it available; selecting it assigns the asset's route.
-3. Review thresholds, delivery window and timezone. Positive days are before expiry, zero is expiry day and negative days are after expiry. Group overrides apply where configured.
-4. Finish, reload inventory/monitoring in the same workspace and find the saved records. Then follow the first-asset email check supplied with your installation. A saved route or eligible alert does not prove delivery to an inbox.
+1. Choose **Monitor a website certificate** and enter a reachable HTTPS URL. Check the expiry date. You can also enter an asset by hand or import one.
+2. Select the contact group that should receive reminders. Creating the group alone does not assign it.
+3. Check thresholds, delivery hours and time zone. Positive days mean before expiry, zero means the expiry day and negative days mean after expiry. Check for group overrides.
+4. Finish and find the saved record in the same workspace. [Test delivery to your inbox](../FIRST_ASSET.md#4-verify-an-alert).
 
 ## Certificate setup
 
-1. Prepare the existing service and local policy. Install/register an agent or choose **My agent is already set up**. Merge into existing config and preserve its enrolled identity, credentials and custody state.
-2. Run the signed no-op smoke check with execution enabled and local dry-run protection on. It checks dispatch/reporting, not later issuance permissions or external effects.
-3. Complete the issuer-specific prerequisites. AD CS needs a real read-only CA/template check, independent CA-key confirmation, pinning and a fresh post-pin check on the same agent. A qualified agent can [issue to the Windows store without IIS](agent/adcs.md#operator-sequence).
-4. Deliberately allow real mutating execution only when ready for issuance/enrollment/deployment. Restart only the agent, then continue the same saved guide.
-5. Follow the operation's evidence. If a service uses the certificate, verify the [certificate actually served](verify-live-service.md); a completed form or job is not proof that a listener uses it.
+1. Prepare the destination and [local permissions](agent/configuration.md). Follow [Windows](agent/install-windows.md), [Linux](agent/install-linux.md) or the [fleet procedure](agent/operations.md#deploy-and-update-agents-at-scale). If the agent is registered, choose **My agent is already set up** and keep its identity and keys.
+2. [Test a signed job](agent.md#test-a-signed-job). Keep dry-run protection on while you complete the checks for your task.
+3. Follow the matching guide below. Only turn off dry-run protection when you are ready for the agent to make changes. Restart the agent and continue the saved guide.
+4. If a service uses the certificate, [check what it serves](verify-live-service.md).
 
-For ACME issuance without IIS, choose **Windows Certificate Store only** on a compatible agent and configure the ACME client and DNS-01. The guide defaults to the Let's Encrypt staging CA. If the chosen CA chain is missing, provision its approved intermediate in `LocalMachine\CA` and root in `LocalMachine\Root`. Keep staging CA trust on test hosts. Confirm the certificate and its private key in `LocalMachine\My`. Enable automatic renewal explicitly when ready. See [Windows ACME store-only issuance](agent/dns-and-acme.md#windows-acme-store-only-issuance).
+| Task | Next step |
+|---|---|
+| Use a Microsoft CA | [Check the CA, confirm its key and run the second check](agent/adcs.md#operator-sequence) on the same Windows agent. |
+| Issue without IIS | [Install in the Windows Certificate Store](agent/dns-and-acme.md#windows-acme-store-only-issuance). Configure DNS-01 and the ACME client. The guide defaults to Let's Encrypt staging. |
+| Share one certificate | [Choose the receiving hosts](vault-first-distribution.md). Choose **Distribute certificate files only** for files or **Distribute and reload a service** to check live TLS. |
+| Distribute a trusted CA | Open **Agents → Trust anchors** or [use Group Policy](adcs-gpo-trust.md). |
 
-Continue with [Linux](agent/install-linux.md), [Windows/IIS](agent/install-windows.md), [Microsoft AD CS](agent/adcs.md#operator-sequence) or [shared certificate distribution](vault-first-distribution.md). The guide runs the AD CS post-pin check inline. The distribution guide walks through signed tests, consumer assignment and exact-version rollout. Choose **Distribute certificate files only** for installation evidence or **Distribute and reload a service** to verify live TLS. Configure each host locally. Manage trust anchors under **Agents → Trust anchors**.
+For Windows Store issuance, check the certificate and key in `LocalMachine\My`. If the CA chain is missing, [check your trusted intermediate and root certificates](windows-maintenance.md#keep-private-ca-trust-paths-separate). Trust staging CAs only on test hosts. Enable automatic renewal separately.
 
 ## Start again
 
-**Preferences → Setup guide → Start over** resets progress, not inventory or job history. For a new distribution, leave existing-distribution reuse off. Reusing an earlier verified distribution is a separate explicit choice; an idempotent replay can return an older job rather than create fresh work.
-
-To distribute public CA trust to domain clients, see [Distribute AD CS trust with Group Policy](./adcs-gpo-trust.md).
+**Preferences → Setup guide → Start over** clears progress. Your inventory and job history stay in place. For a new distribution, leave reuse off. Reusing a previous distribution can return an earlier job.

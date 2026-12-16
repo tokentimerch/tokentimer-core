@@ -89,7 +89,7 @@ Set `declaredTargetSelectors` to the issuer's certificate names or the
 consumer's binding ID; the issuer also needs `declaredCommandProfileNames`.
 An agent can register successfully yet claim no work if these are missing.
 For NGINX validation/reload permissions, use the
-[Linux installer instructions](agent/install-linux.md#nginx-reload).
+[Linux installer instructions](agent/linux/services.md#nginx-reload).
 The issuer example agrees to CA terms without an email address; configure
 Certbot's `--email <address>` if you want notices from the CA.
 
@@ -151,12 +151,13 @@ upload it to a ticket, support request or evidence store.
 
 For `material_binding_uncertain` or `orphaned_unknown_effect`, first repair the
 actual certificate/key files and, for service delivery, the configured service
-and listeners. Then run reconciliation as the agent account, replacing
-`<bindingId>` with the consumer binding UUID:
+and listeners. Run this in Bash and enter the consumer binding UUID. The
+command runs as the agent account.
 
-```sh
-sudo -u tokentimer-agent env TOKENTIMER_AGENT_CONFIG_DIR=/opt/tokentimer-agent/state \
-  node /opt/tokentimer-agent/app/bin/reconcile-material-binding.js <bindingId>
+```bash
+read -r -p 'Consumer binding UUID: ' binding_id &&
+  sudo -u tokentimer-agent env TOKENTIMER_AGENT_CONFIG_DIR=/opt/tokentimer-agent/state \
+    node /opt/tokentimer-agent/app/bin/reconcile-material-binding.js "$binding_id"
 ```
 
 This checks local files/listeners and clears the local uncertain marker.

@@ -1,50 +1,50 @@
-# TokenTimer Core — Quick start
+# TokenTimer Core quick start
 
-Install Core, sign in, and check one harmless asset reminder. Choose a deployment method; integrations and certificate automation can follow once the basic notification path works.
-
-## Choose an installation
-
-- [Docker Compose](docs/INSTALL_COMPOSE.md): released images on one host. Requires Git, Docker, and Docker Compose.
-- [Kubernetes with Helm](docs/INSTALL_HELM.md): a cluster with in-cluster or external PostgreSQL. Requires Kubernetes 1.29+ and Helm 3.14+.
-- [Local development](DEVELOPMENT.md): run from source to contribute or debug.
-
-## After sign-in
-
-Follow [First asset and alert check](docs/FIRST_ASSET.md): test SMTP, select recipients, create a sample expiring tomorrow, and confirm both delivery history and the inbox. A healthy API does not prove email delivery.
-
-An asset is metadata. Do not store the real API key, password, or certificate private key in its fields.
-
-## When you need more
-
-[Configuration basics](docs/CONFIGURATION_BASICS.md) · [Variable reference](docs/CONFIGURATION.md) · [Backup and restore](docs/BACKUP_RESTORE.md) · [Upgrade](docs/UPGRADE.md) · [Authentication and roles](docs/AUTHENTICATION.md)
-
-For certificate issuance and renewal, start with the [agent overview](docs/certops/agent.md).
-
-## Previous quickstart sections
+Install Core and send yourself one reminder. You can add certificate renewal later.
 
 <a id="tokentimer-core---quick-start-guide"></a>
 <a id="prerequisites"></a>
+<a id="tokentimer-core--quick-start"></a>
+
+<a id="previous-quickstart-sections"></a>
+
+## Choose an installation
+
 <a id="option-1-docker-compose-fastest"></a>
 <a id="1-clone-and-configure"></a>
 <a id="2-edit-env"></a>
 <a id="3-start-all-services"></a>
 <a id="4-access-the-dashboard"></a>
 <a id="5-check-status"></a>
+
+[Docker Compose](docs/INSTALL_COMPOSE.md) runs Core on one server. Use this option if you have Docker and want to use the published images.
+
+<a id="option-3-kubernetes-helm"></a>
+<a id="1-install-the-helm-chart"></a>
+<a id="2-wait-for-pods"></a>
+<a id="3-access-dashboard"></a>
+
+[Helm](docs/INSTALL_HELM.md) runs Core on Kubernetes. You need Kubernetes 1.29+ and Helm 3.14+. You can use the included PostgreSQL database or connect your own.
+
 <a id="option-2-local-development"></a>
 <a id="1-install-dependencies"></a>
 <a id="2-configure-environment"></a>
 <a id="3-start-development-servers"></a>
 <a id="4-access-the-dashboard-1"></a>
-<a id="option-3-kubernetes-helm"></a>
-<a id="1-install-the-helm-chart"></a>
-<a id="2-wait-for-pods"></a>
-<a id="3-access-dashboard"></a>
+
+[Local development](DEVELOPMENT.md) runs Core from source for testing and development.
+
 <a id="first-steps-after-installation"></a>
 <a id="1-login-as-admin"></a>
 <a id="2-invite-team-members-optional"></a>
 <a id="3-add-your-first-token"></a>
 <a id="4-configure-alerts"></a>
 <a id="5-test-alerts"></a>
+
+## After sign-in
+
+[Send your first reminder](docs/FIRST_ASSET.md). Use a sample asset that expires tomorrow. Check the delivery history and your inbox. Never enter an actual password, API key or private key in an asset.
+
 <a id="troubleshooting"></a>
 <a id="api-wont-start"></a>
 <a id="worker-not-sending-alerts"></a>
@@ -55,6 +55,13 @@ For certificate issuance and renewal, start with the [agent overview](docs/certo
 <a id="health-checks"></a>
 <a id="api-health"></a>
 <a id="database-health"></a>
+
+## If something goes wrong
+
+- Check [Compose services](docs/INSTALL_COMPOSE.md#step-4---verify) or [Kubernetes pods](docs/INSTALL_HELM.md#verify).
+- For sign-in issues, check your [public URLs](docs/CONFIGURATION.md#canonical-urls-and-api-docs) and use HTTPS.
+- If email is missing, [check the recipient and delivery window](docs/FIRST_ASSET.md#4-verify-an-alert).
+
 <a id="backup-and-restore"></a>
 <a id="backup-database"></a>
 <a id="restore-database"></a>
@@ -66,4 +73,9 @@ For certificate issuance and renewal, start with the [agent overview](docs/certo
 <a id="kubernetes-1"></a>
 <a id="getting-help"></a>
 <a id="next-steps"></a>
-The complete installation sequence is now in [Compose](docs/INSTALL_COMPOSE.md) or [Helm](docs/INSTALL_HELM.md). Source development is in [DEVELOPMENT.md](DEVELOPMENT.md); first login and alert checks are in [First asset](docs/FIRST_ASSET.md); recovery and version changes are in [Backup](docs/BACKUP_RESTORE.md) and [Upgrade](docs/UPGRADE.md).
+
+## When you need more
+
+[Invite a teammate](docs/AUTHENTICATION.md) · [Change settings](docs/CONFIGURATION_BASICS.md) · [Back up or restore](docs/BACKUP_RESTORE.md) · [Upgrade](docs/UPGRADE.md)
+
+To issue or renew certificates, [set up an agent](docs/certops/agent.md).

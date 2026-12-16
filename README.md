@@ -4,7 +4,7 @@
 
 <h3 align="center">Know what expires. Control what happens next.</h3>
 
-<p align="center">Open-source visibility and expiration monitoring for machine credentials, certificates, secrets, tokens, licenses, and other expiring assets, with supported certificate lifecycle automation.</p>
+<p align="center">Track expiry dates, send reminders and renew certificates on your own servers.</p>
 
 <p align="center">
   <a href="https://github.com/tokentimerch?tab=packages&repo_name=tokentimer-core"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftokentimerch%2Ftokentimer-core%2Fbadges%2Fdownloads.json&style=for-the-badge" alt="Package downloads (GHCR images and Helm chart)" /></a>
@@ -31,8 +31,8 @@
 
 <p align="center">
   <b>
-  <a href="#introducing-tokentimer">Introducing</a> &bull;
-  <a href="#get-started">Get Started</a> &bull;
+  <a href="#get-started">Get started</a> &bull;
+  <a href="#introducing-tokentimer">Features</a> &bull;
   <a href="#documentation">Docs</a> &bull;
   <a href="#contributing">Contributing</a> &bull;
   <a href="#reporting-a-security-issue">Security</a> &bull;
@@ -46,55 +46,76 @@
 
 <br>
 
+# Get started
+
+TokenTimer Core is open source. Use it to track certificates, credentials, licenses and subscriptions. Assign an owner and choose who gets a reminder before each item expires.
+
+| [![TokenTimer Cloud](docs/assets/readme/tokentimer-cloud-cta.svg)](https://tokentimer.ch) | [![TokenTimer Enterprise](docs/assets/readme/tokentimer-enterprise-cta.svg)](https://tokentimer.ch/pricing) | [![TokenTimer Core](docs/assets/readme/tokentimer-core-cta.svg)](QUICKSTART.md) |
+|:---:|:---:|:---:|
+
+### Run it on your own server
+
+| [![Docker Compose](docs/assets/readme/docker-icon.svg)](docs/INSTALL_COMPOSE.md) | [![Kubernetes / Helm](docs/assets/readme/kubernetes-icon.svg)](docs/INSTALL_HELM.md) | [![Local Development](docs/assets/readme/local-dev-icon.svg)](DEVELOPMENT.md) |
+|:--:|:--:|:--:|
+
+Use [Docker Compose](docs/INSTALL_COMPOSE.md) for one server or [Helm](docs/INSTALL_HELM.md) for Kubernetes. After signing in, [send yourself a test reminder](docs/FIRST_ASSET.md).
+
+Already running Core? [Install an agent on Windows](docs/certops/agent/install-windows.md) or [Linux](docs/certops/agent/install-linux.md) to manage certificates on that host.
+
+<a id="verified-agent-platforms"></a>
+
+### Verified deployment and agent platforms
+
+| Platform | Server with Docker Compose | Certificate agent |
+|---|:---:|:---:|
+| Debian 12 and Arch Linux on WSL2 | ✅ | ✅ |
+| Red Hat Enterprise Linux 9.9 on an Azure VM | ✅ | ✅ |
+| SUSE Linux Enterprise Server 15 SP7 on an Azure VM | ✅ | ✅ |
+| SUSE Linux Enterprise Server 15 SP7 on WSL2 | ✅¹ | ✅ |
+| Ubuntu LTS 22.04, 24.04, and 26.04 | ✅ | ✅ |
+| AlmaLinux 9 | ✅ | ✅ |
+| Alpine Linux 3.24 | — | ✅ |
+| Windows Server 2019, 2022, 2025 | — | ✅ |
+
+✅ Passed · ❌ Failed · — No test result recorded
+
+¹ The SUSE server test on WSL2 passed after a [local address change](docs/install/compose-options.md#local-http-on-sles-under-wsl2).
+
+[See how we tested each platform](docs/PLATFORM_QUALIFICATION.md).
+
+# Documentation
+
+[Quick start](QUICKSTART.md) · [Guided tour](https://www.youtube.com/watch?v=9dlDbMt8Ino) · [Video tutorials](https://www.youtube.com/playlist?list=PLLNNSQoxXXug) · [Online guides](https://tokentimer.ch/docs)
+
+| Task | Guide |
+|---|---|
+| Check your first alert | [Email settings](docs/CONFIGURATION_BASICS.md#smtp) · [Test a reminder](docs/FIRST_ASSET.md) · [Online guide](https://tokentimer.ch/docs/self-hosted/quickstart) · [Video](https://www.youtube.com/watch?v=g_EUVyACZnY) |
+| Bring in existing assets | [Import and sync](docs/AUTO_SYNC.md) · [OpenBao](docs/OPENBAO.md) · [Vault](docs/configuration/vault.md) · [Azure](docs/configuration/azure.md) · [Video](https://www.youtube.com/watch?v=RHF2afKACcE) |
+| Add users | [Invitations and roles](docs/AUTHENTICATION.md) · [Single sign-on](docs/authentication/sso.md) · [SSO settings](docs/CONFIGURATION.md#single-sign-on) |
+| Renew certificates | [Set up an agent](docs/certops/agent.md) · [Microsoft AD CS](docs/certops/agent/adcs.md) · [DNS and ACME](docs/certops/agent/dns-and-acme.md) · [Online guides](https://tokentimer.ch/docs/certificates) |
+| Share certificates | [Distribution](docs/certops/distribution-lifecycle.md) · [Providers and support](docs/certops/distribution-extensions.md) · [CA trust](docs/certops/agent/trust-and-key-rotation.md#establish-ca-trust-on-a-host) |
+| Manage Core | [Configuration basics](docs/CONFIGURATION_BASICS.md) · [All variables](docs/CONFIGURATION.md) · [Helm chart](deploy/helm/README.md) · [Backups](docs/BACKUP_RESTORE.md) · [Upgrades](docs/UPGRADE.md) |
+| Develop or integrate | [Local development](DEVELOPMENT.md) · [Alert queue](apps/worker/queue-architecture.md) · [Executor API](docs/certops/executor-api.md) · [Certificate concepts](.github/maintainers/certops/CONTEXT.md) |
+| Follow releases | [Release notes](CHANGELOG.md) · [Roadmap](ROADMAP.md) |
+
 # Introducing TokenTimer
-
-Operational incidents caused by expired assets are still a recurring problem. Certificates expire, API keys get rotated, secrets are forgotten, and renewal ownership is often unclear. Most systems expose expiration data inconsistently, offer limited notification support, lack a centralized cross-provider view, and leave renewal as manual, error-prone work.
-
-TokenTimer is an open-source platform providing unified visibility, expiration monitoring, and lifecycle automation for machine credentials, certificates, secrets, tokens, and other expiring assets. Discover and monitor assets across your infrastructure, track ownership, and receive actionable alerts. Certificate Lifecycle Management (CLM) automates supported certificate renewals, deployment, and verification while certificate private keys stay outside the TokenTimer control plane.
-
-Three complementary pillars organize the platform:
-
-- **NHI Credential Visibility & Ownership:** inventory machine credentials and service accounts, track expiration and review dates, assign owners, and alert responsible teams. Credential rotation remains with your providers and tooling.
-- **Certificate Lifecycle Management:** discover certificates, automate supported ACME workflows, deploy and verify through outbound-only agents, enroll from Microsoft AD CS, share certificates through your own material store, and coordinate cert-manager or external executors with approvals and audit evidence.
-- **Integrations & Centralized Operations:** aggregate relevant metadata from Vault, AWS, Azure, GCP, GitHub, and GitLab. TokenTimer complements your existing systems; it does not replace their secret-storage responsibilities.
 
 <p align="center">
   <img src="docs/assets/control-center.png" alt="TokenTimer control center: what needs attention, inventory snapshot, scoped credentials, auto-sync health, and managed certificates in one view" width="888" />
 </p>
 
-## What makes TokenTimer different?
+<a id="what-makes-tokentimer-different"></a>
 
-### Certificate Lifecycle Management (CLM)
+## Certificate lifecycle management (CLM)
 
-TokenTimer’s outbound-only agent runs certificate operations on your infrastructure.
-Use `cert-manager` or connect an external executor with a machine token for supported workflows.
+The agent connects to TokenTimer over HTTPS. Certificate private keys stay on your infrastructure. You can require approval for jobs, pause certificate work and see who requested or approved each change.
 
-- **ACME issuance and renewal** use `certbot` or `acme.sh` with DNS-01 across major
-  providers. Renewal profiles schedule runs with renewal windows that adapt to
-  short-lived certificates. The agent deploys the certificate, reloads the service,
-  and verifies the result. Deployment supports atomic rollback.
-- **Windows IIS and Microsoft AD CS** let the Windows agent enroll and renew IIS
-  certificates from an enterprise CA on domain-joined Windows Server hosts.
-  See [verified deployment and agent platforms](#verified-agent-platforms).
-- **Certificate distribution** publishes one ordinary, SAN, or wildcard certificate
-  version to your Vault or OpenBao KV v2, or Azure Key Vault Secrets. Assigned Linux
-  consumers can install the files or deploy them with service reload and live TLS
-  verification for NGINX, Apache,
-  or HAProxy. Reviewed rollouts support canary waves, maintenance calendars, recurring
-  verification, and recovery after partial deployment. Shared Windows/IIS distribution
-  awaits separate qualification and enablement.
-- **CA trust** distribution and revocation update machine trust stores on Windows,
-  Debian/Ubuntu, and RHEL/Fedora.
-- **Job timelines and audit evidence** capture timestamped results for renewal,
-  deployment, reload, and verification, with agent shell output where available.
-  The audit log records who requested or approved a job. Approval hashes bind the
-  decision to the exact job. For supported deployments, installation and live TLS
-  checks record separate results.
-- **Approval gates, a kill switch, and renewal-failure alerts** give operators control.
-  Private keys and Vault or DNS credentials stay in your infrastructure. The TokenTimer
-  control plane never receives or stores certificate private keys.
+- Use Certbot or acme.sh with DNS-01 to issue and renew certificates. The agent can install the certificate, reload the service and check what it serves. Supported deployments can roll back on failure.
+- On a Windows server joined to your domain, enroll with Microsoft AD CS and update existing IIS bindings.
+- Share a certificate through Vault or OpenBao KV v2, or Azure Key Vault Secrets. Linux agents can install files or reload nginx, Apache or HAProxy and check live TLS. Shared Windows and IIS delivery needs separate approval and testing.
+- Distribute or remove trusted CAs on Windows, Debian, Ubuntu, RHEL and Fedora. For supported workflows, you can also use cert-manager or an external executor.
 
-[watch the certificate operations demo](https://www.youtube.com/watch?v=9dlDbMt8Ino&t=420s).
+[Certificate demo](https://www.youtube.com/watch?v=9dlDbMt8Ino&t=420s) · [Linux renewal](https://www.youtube.com/watch?v=mPhUbYYnfgo) · [IIS renewal](https://www.youtube.com/watch?v=WPqcaMPul4I) · [AD CS](https://www.youtube.com/watch?v=_f4amEJGjFA) · [Vault](https://www.youtube.com/watch?v=BYe8S1Ux9PI) · [CA trust](https://www.youtube.com/watch?v=nAY7Yx9Pd8Q)
 
 <p align="center">
   <img src="docs/assets/certops-certificates.png" alt="Managed certificate inventory with status, days left, renewal policy, key locality, and source for every certificate" width="888" />
@@ -117,65 +138,49 @@ Use `cert-manager` or connect an external executor with a machine token for supp
   </tr>
 </table>
 
-### Unified expiration visibility
+<a id="unified-expiration-visibility"></a>
 
-- **One inventory** tracks certificates, tokens, secrets, licenses, subscriptions,
-  and other expiring assets across providers and environments.
-- **Filters by category, section, owner, and urgency** help you see what expires next.
+## Inventory
+
+Filter by owner, category, section or urgency to see what expires next. TokenTimer tracks dates, owners and status. Keep secret values in your existing store and rotate credentials with your provider.
 
 <p align="center">
   <img src="docs/assets/asset-inventory.png" alt="Asset inventory listing certificates, keys, licenses, and general assets with owners, contact groups, expiration dates, and status" width="888" />
 </p>
 
-### Native integrations, auto-sync, and automated discovery
+<a id="native-integrations-auto-sync-and-automated-discovery"></a>
 
-- **Provider imports** collect expiration metadata from HashiCorp Vault, OpenBao,
-  AWS Secrets Manager, Azure Key Vault, Microsoft Entra ID, GCP Secret Manager,
-  GitHub, and GitLab.
-  Core schedules GitHub and GitLab sync; Enterprise adds schedules for other entitled
-  providers.
-- **Import filters** include or exclude assets by name, description, or location using
-  exact or regex matching. Entra scans can include, exclude, or isolate managed
-  identities. Configure notifications separately from import filters.
-- **Subdomain discovery** finds public certificates you can import into inventory.
-- **HTTPS endpoint monitors** track SSL certificate expiry and endpoint health.
+## Imports and discovery
+
+Import from Vault, OpenBao, AWS Secrets Manager, Azure Key Vault, Microsoft Entra ID, GCP Secret Manager, GitHub or GitLab. Core schedules syncs for GitHub and GitLab. Enterprise supports additional schedules.
+
+Filter imports by name, description or location. You can also find public certificates on subdomains and monitor HTTPS endpoints for expiry and availability.
 
 <p align="center">
   <img src="docs/assets/dashboard-workflow.gif" alt="Subdomain discovery and monitored certificate import, Vault scanning and import, and filtering the resulting inventory" width="888" />
 </p>
 
-### Flexible multi-channel alerting
+<a id="flexible-multi-channel-alerting"></a>
 
-- **Delivery and escalation** can use email, Slack, Microsoft Teams, Discord, PagerDuty,
-  WhatsApp, and webhooks.
-- **PagerDuty incidents** correlate the expiration trigger with automatic recovery.
-  Acknowledge incidents in PagerDuty. [PagerDuty expiration incidents](docs/PAGERDUTY.md)
+## Alerts
+
+Send reminders by email, Slack, Microsoft Teams, Discord, PagerDuty, WhatsApp or webhook. [PagerDuty incidents](docs/PAGERDUTY.md) can resolve automatically when the asset recovers.
 
 <p align="center">
   <img src="docs/assets/workspace-alerting.png" alt="Workspace alerting preferences: expiry thresholds, delivery window, contacts, and webhook setup guides for Slack, Discord, Teams, and PagerDuty" width="888" />
 </p>
 
-### MCP assistant access
+## MCP assistant access
 
-- **Connect over HTTPS** with browser sign-in on Core 0.19 and later. Self-hosted
-  deployments must enable MCP before connecting a Model Context Protocol (MCP) assistant.
-- **Read access** is the default. Search inventory and inspect certificates and jobs
-  within one workspace.
-- **Optional write grants** allow reviewed inventory changes and ACME issuance or
-  renewal requests. Certificate requests follow the workspace’s Job approval setting.
+Enable the Model Context Protocol (MCP) on Core 0.19 or later and sign in through your browser. Assistants start with read-only access to one workspace. You can grant permission to change inventory or request ACME issuance and renewal. Workspace approval rules still apply.
 
 [Setup guide](https://tokentimer.ch/docs/api/mcp-setup) · [Video walkthrough](https://www.youtube.com/watch?v=UM4vT69EC4E)
 
-### Built for teams and audits
+<a id="built-for-teams-and-audits"></a>
 
-- **Workspaces and role-based access** let you organize assets and control who
-  can view or manage them.
-- **Single sign-on (SSO)** in self-hosted Core supports one active OIDC or SAML
-  identity provider per installation. Keycloak is the reference integration.
-  [Set up single sign-on](docs/AUTHENTICATION.md#single-sign-on).
-- **The [audit log](docs/audit-events.md)** records sign-ins, alert deliveries,
-  integration scans, auto-sync failures, and workspace membership changes.
-  Filter events and export them as JSON or CSV.
+## Teams and audit logs
+
+Choose who can view and manage each workspace. Core supports one active OIDC or SAML provider. The [audit log](docs/audit-events.md) records sign-ins, alert deliveries, scans, sync failures and membership changes. Filter events or export them as JSON or CSV.
 
 [Watch the dashboard walkthrough](docs/assets/dashboard-overview.gif).
 
@@ -183,93 +188,15 @@ Use `cert-manager` or connect an external executor with a machine token for supp
   <img src="docs/assets/audit-log.png" alt="Audit log with filterable events for logins, alert deliveries, integration scans, auto-sync failures, and SSO membership changes, exportable as JSON or CSV" width="888" />
 </p>
 
-### Security-first by design
+<a id="security-first-by-design"></a>
 
-- **Asset inventory** stores expiration metadata, ownership, and status.
-  Secret values and certificate private keys stay in your infrastructure.
-- **Integration credentials** are discarded after one-off imports. When you enable
-  auto-sync, TokenTimer encrypts them at rest in the database for scheduled re-scans.
+## Integration credentials
 
-<br>
-
----
-
-<br>
-
-# Get Started
-
-| [![TokenTimer Cloud](docs/assets/readme/tokentimer-cloud-cta.svg)](https://tokentimer.ch) | [![TokenTimer Enterprise](docs/assets/readme/tokentimer-enterprise-cta.svg)](https://tokentimer.ch/pricing) | [![TokenTimer Core](docs/assets/readme/tokentimer-core-cta.svg)](QUICKSTART.md) |
-|:---:|:---:|:---:|
-
-### Run it on your own server
-
-| [![Docker Compose](docs/assets/readme/docker-icon.svg)](QUICKSTART.md#option-1-docker-compose-fastest) | [![Kubernetes / Helm](docs/assets/readme/kubernetes-icon.svg)](QUICKSTART.md#option-3-kubernetes-helm) | [![Local Development](docs/assets/readme/local-dev-icon.svg)](QUICKSTART.md#option-2-local-development) |
-|:--:|:--:|:--:|
-
-<a id="verified-agent-platforms"></a>
-
-### Verified deployment and agent platforms
-
-| Platform | Server with Docker Compose | Certificate agent |
-|---|:---:|:---:|
-| Debian 12 and Arch Linux on WSL2 | ✅ | ✅ |
-| Red Hat Enterprise Linux 9.9 on an Azure VM | ✅ | ✅ |
-| SUSE Linux Enterprise Server 15 SP7 on an Azure VM | ✅ | ✅ |
-| SUSE Linux Enterprise Server 15 SP7 on WSL2 | ✅¹ | ✅ |
-| Ubuntu LTS 22.04, 24.04, and 26.04 | ✅ | ✅ |
-| AlmaLinux 9 | ✅ | ✅ |
-| Alpine Linux 3.24 | — | ✅ |
-| Windows Server 2019, 2022, 2025 | — | ✅ |
-
-✅ Passed · ❌ Failed · — No test result recorded
-
-¹ The SUSE server test on WSL2 passed after a [local address change](docs/INSTALL_COMPOSE.md#local-http-on-sles-under-wsl2).
-
-[See how we tested each platform](docs/PLATFORM_QUALIFICATION.md).
-
-<br>
-
-# Documentation
-
-New to TokenTimer? [Watch the guided product tour](https://www.youtube.com/watch?v=9dlDbMt8Ino), or browse the [full tutorial playlist](https://www.youtube.com/playlist?list=PLLNNSQoxXXug). Topic videos are linked beside the written guides below.
-
-| | |
-|---|---|
-| [QUICKSTART.md](QUICKSTART.md) | Step-by-step setup guide |
-| [First asset and alert check](https://tokentimer.ch/docs/self-hosted/quickstart) | Verify the installation with a tracked asset and an alert · [Video](https://www.youtube.com/watch?v=g_EUVyACZnY) |
-| [Import assets and keep them current](docs/AUTO_SYNC.md) | Provider imports and self-hosted auto-sync · [Video](https://www.youtube.com/watch?v=RHF2afKACcE) |
-| [DEVELOPMENT.md](DEVELOPMENT.md) | Local development, worker runner, and cron scheduling |
-| [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Environment variables and Vault AppRole inventory authentication |
-| [OpenBao inventory](docs/OPENBAO.md) | Import KV v2 secrets and PKI certificates |
-| [.github/maintainers/certops/CONTEXT.md](.github/maintainers/certops/CONTEXT.md) | Certificate Lifecycle Management domain model and behavior (`certops` technical namespace) |
-| [Agent overview](docs/certops/agent.md) | Installation, policy, and focused operator references |
-| [Install an agent on Linux](docs/certops/agent/install-linux.md) | systemd installation and registration · [Linux renewal video](https://www.youtube.com/watch?v=mPhUbYYnfgo) |
-| [Install an agent on Windows](docs/certops/agent/install-windows.md) | Native service installation and registration · [IIS renewal video](https://www.youtube.com/watch?v=WPqcaMPul4I) |
-| [Microsoft AD CS enrollment](docs/certops/agent/adcs.md) | Domain-joined Windows enrollment from an enterprise CA, allowlists, and qualification scope · [Video](https://www.youtube.com/watch?v=_f4amEJGjFA) |
-| [Certificate distribution](docs/certops/distribution-lifecycle.md) | Vault/OpenBao KV v2 and Azure Key Vault Secrets, Linux consumers, reviewed rollouts, verification, and recovery · [Vault video](https://www.youtube.com/watch?v=BYe8S1Ux9PI) |
-| [Distribution providers and availability](docs/certops/distribution-extensions.md) | Provider configuration and availability, including shared Windows/IIS deployment |
-| [Trust anchors and OS trust stores](docs/certops/agent/trust-and-key-rotation.md#establish-ca-trust-on-a-host) | Distribute and remove CA trust anchors on Linux and Windows · [Video](https://www.youtube.com/watch?v=nAY7Yx9Pd8Q) |
-| [docs/certops/executor-api.md](docs/certops/executor-api.md) | Machine API tokens and executor job API for external renewal tooling |
-| [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md) | Auth model, admin bootstrap, invitations, RBAC |
-| [Single sign-on setup](docs/AUTHENTICATION.md#single-sign-on) | OIDC and SAML providers, Keycloak, and group mappings |
-| [Single sign-on deployment](docs/CONFIGURATION.md#single-sign-on) | Docker Compose and Helm settings, key rotation, and rollback |
-| [deploy/helm/README.md](deploy/helm/README.md) | Helm chart installation and configuration |
-| [apps/worker/queue-architecture.md](apps/worker/queue-architecture.md) | Alert queue and worker design |
-| [CHANGELOG.md](CHANGELOG.md) | Release notes |
-| [ROADMAP.md](ROADMAP.md) | Engineering roadmap |
-| [https://tokentimer.ch/docs](https://tokentimer.ch/docs) | Online user docs (self-hosted and cloud; Certificates at [/docs/certificates](https://tokentimer.ch/docs/certificates)) |
-
-**Worker deployment:** Docker Compose runs one worker type per container. The
-worker image default command runs all workers in one process (`runner.js all`).
-See [DEVELOPMENT.md](DEVELOPMENT.md) for scheduling, timezones, and observability.
-
-<br>
+TokenTimer discards credentials after a one-time import. For scheduled scans, it encrypts them in the database.
 
 # Contributing
 
-We welcome contributions. Start by reading the documentation above and exploring the codebase. Join the discussions on [GitHub Issues](https://github.com/tokentimerch/tokentimer-core/issues) for feature requests, bug reports, and questions.
-
-<br>
+Start with [Contributing](CONTRIBUTING.md) and [local development](DEVELOPMENT.md). Use [GitHub Issues](https://github.com/tokentimerch/tokentimer-core/issues) for feature requests and bugs.
 
 # Reporting a security issue
 

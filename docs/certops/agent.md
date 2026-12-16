@@ -1,49 +1,60 @@
 # TokenTimer Agent
 
-The agent runs on the host that holds certificate keys. TokenTimer plans and audits work; the agent enforces local policy and executes allowed jobs. It connects outbound to the control plane over HTTPS and does not accept inbound connections. Agent-local private keys stay on that host. Explicitly configured certificate distribution transfers a certificate/key bundle through your material store to authorized consumers while the private key stays outside TokenTimer's control plane.
+<a id="1-what-the-agent-is"></a>
+
+Install the agent on the server that holds your certificate keys. The agent connects to TokenTimer over HTTPS. You do not need to open an inbound port.
+
+TokenTimer records each job. The agent checks the permissions you set on the server. Private keys stay there unless you [share a certificate](vault-first-distribution.md) through your own store. TokenTimer never receives the private key.
 
 ## Start here
 
-1. Enable CLM on the control plane and prepare a workspace bootstrap token.
-2. Open the [setup guide](setup-guide.md) and select the result you need. Prepare [local policy](agent/configuration.md) before allowing certificate work.
-3. Follow [Linux](agent/install-linux.md) or [Windows](agent/install-windows.md) installation when the guide requests it, verify signed dispatch with a no-op, then opt into the selected operation. From the job
-   form, choose the no-op operation and **Simulation (dry run)**. A successful
-   simulation reports **Dry-run complete**.
+Choose a task in the [setup guide](setup-guide.md#certificate-setup). Install the agent on [Windows](agent/install-windows.md) or [Linux](agent/install-linux.md). For several hosts, [deploy in batches](agent/operations.md#deploy-and-update-agents-at-scale). Check that **Agent fleet** shows a recent heartbeat for the server.
 
-An agent with `execution.enabled: false` registers, heartbeats, and can report configured certificate discovery; it does not poll for or claim jobs. To test signed jobs, set `execution.enabled: true` and keep `execution.dryRun: true`, then restart and request a job with `mode: "dry_run"`. Real mutating jobs are refused while that safety switch is on. AD CS preflight is a separate real read-only check and can run with local dry-run protection enabled; signed preflight `mode: "dry_run"` is blocked. A no-op proves dispatch/reporting, not the permissions or success of later issuance. Enabling execution does not bypass local policy.
+With `execution.enabled: false` the agent can report certificates it finds. It will not run jobs. For discovery only, leave this setting off.
+
+## Test a signed job
+
+A **No-op** job checks that the agent can receive a signed request and send back a result. It makes no certificate changes.
+
+1. In [`config.json`](agent/configuration.md#config-directory), set `enabled` and `dryRun` to `true` inside `execution`. Keep your other settings. If the block is missing, add `"execution": {"enabled": true, "dryRun": true}` to the top-level object.
+2. Restart the agent with `Restart-Service TokenTimerAgent` in PowerShell as Administrator or `sudo systemctl restart tokentimer-agent` on Linux. Wait for the next heartbeat.
+3. Open **Jobs → Create manual job**. Select **No-op**, **Simulation (dry run)** and your agent. Create the job and get approval if needed.
+4. Check for **Dry-run complete** (`dry_run_complete`). If you see `succeeded`, check that you chose a simulation.
+
+The test does not check DNS access, certificate installation or service reloads. With `dryRun` on, the agent refuses jobs that make changes. Review the target and its permissions before turning it off and restarting. For [AD CS](agent/adcs.md#operator-sequence), keep it on through both CA checks.
 
 ## Task guides
 
-- [DNS and ACME](agent/dns-and-acme.md): provider credentials, zone routing, DNS-01, and the external HTTP-01 workflow.
-- [Microsoft AD CS](agent/adcs.md): domain-joined Windows enrollment from an enterprise CA. The agent contacts a CA only when a local enrollment rule names that CA and template. Linux and non-domain hosts do not enroll over DCOM. Use a domain-joined Windows agent, or an ACME gateway.
-- [Shared certificate distribution](vault-first-distribution.md): publish one version and verify file installation or live TLS on each consumer.
-- [Distribution extensions](distribution-extensions.md): OpenBao and Azure Key Vault Secrets, and the separate gate for Windows/IIS shared consumers.
-- [Verify the live certificate](verify-live-service.md): compare the actual served identity after installation or renewal.
-- [Windows configuration maintenance](windows-maintenance.md): preserve enrolled identity, protected state and private-CA trust.
-- [Trust and signing-key rotation](agent/trust-and-key-rotation.md): CA distribution/revocation and signing-key changes.
-- [Operations](agent/operations.md): upgrades, troubleshooting, compatibility, and retirement.
+- [Issue a certificate with DNS and ACME](agent/dns-and-acme.md) or [Microsoft AD CS](agent/adcs.md).
+- [Share a certificate](vault-first-distribution.md) and [check supported providers](distribution-extensions.md).
+- [Check the certificate your service presents](verify-live-service.md).
+- [Edit an enrolled Windows agent](windows-maintenance.md) or [change trust settings](agent/trust-and-key-rotation.md).
+- [Fix a failed job, upgrade or retire an agent](agent/operations.md).
 
 ## Advanced reference
 
-- [Protocol and job contracts](../../.github/maintainers/certops/agent/protocol.md).
-- [Execution and crash recovery](agent/execution.md).
-- [Security model](agent/security.md).
-- [Windows runtime](agent/windows-runtime.md): CNG, stores, IIS bindings, and retention.
+<details>
+<summary>Run the signed test through the API</summary>
 
-## Previous reference sections
+1. Call `GET /api/v1/workspaces/{workspaceId}/certops/agents`. Match `items[].agentId` to the `agentId` in the agent's configuration.
+2. Use that row's `items[].id` as `assignedAgentId`. Send `POST /api/v1/workspaces/{workspaceId}/certops/jobs` with `{"operation":"noop","mode":"dry_run","assignedAgentId":"REPLACE_WITH_FLEET_AGENT_ROW_UUID"}`.
+3. Approve the job if needed. Check that the signed request keeps `mode: "dry_run"` and the job ends in `dry_run_complete`.
 
+</details>
+
+<a id="previous-reference-sections"></a>
 <a id="2-install-and-run"></a>
 <a id="installer-script-linux-systemd"></a>
 <a id="installer-flags"></a>
 
-See [Install an agent on Linux](agent/install-linux.md).
+[Linux installation](agent/install-linux.md) and [installer flags](agent/linux/installer.md#installer-flags)
 
 <a id="config-directory"></a>
 <a id="first-run-registration"></a>
 <a id="encrypted-registration-recovery"></a>
 <a id="config-reference-configjson"></a>
 
-See [Agent configuration reference](agent/configuration.md).
+[Agent configuration reference](agent/configuration.md)
 
 <a id="3-protocol"></a>
 <a id="protocol-validation-parity"></a>
@@ -51,7 +62,7 @@ See [Agent configuration reference](agent/configuration.md).
 <a id="dry-run-and-reconciliation-statuses"></a>
 <a id="7-contract-status-and-forward-compatible-fields"></a>
 
-See [Agent protocol and job contracts](../../.github/maintainers/certops/agent/protocol.md).
+[Agent protocol and job contracts](../../.github/maintainers/certops/agent/protocol.md)
 
 <a id="4-job-security-model"></a>
 <a id="ed25519-signature-verification-with-tofu-pinning"></a>
@@ -61,27 +72,27 @@ See [Agent protocol and job contracts](../../.github/maintainers/certops/agent/p
 <a id="agent-local-policy"></a>
 <a id="6-zero-custody-guarantees"></a>
 
-See [Agent security model](agent/security.md).
+[Agent security model](agent/security.md)
 
 <a id="signing-key-rotation-lifecycle"></a>
 <a id="trust-anchor-distribution-and-revocation"></a>
 
-See [Trust distribution and signing-key rotation](agent/trust-and-key-rotation.md).
+[Trust distribution and signing-key rotation](agent/trust-and-key-rotation.md)
 
 <a id="5-renewal-execution-chain"></a>
 <a id="fail-closed-lease-start"></a>
 <a id="lease-renew-endpoint"></a>
 <a id="side-effect-journal-and-crash-recovery"></a>
 
-See [Job execution and crash recovery](agent/execution.md).
+[Job execution and crash recovery](agent/execution.md)
 
 <a id="dns-01-providers"></a>
 
-See [DNS and ACME configuration](agent/dns-and-acme.md).
+[DNS and ACME configuration](agent/dns-and-acme.md)
 
 <a id="8-windows-notes"></a>
 
-See [Windows runtime reference](agent/windows-runtime.md).
+[Windows runtime reference](agent/windows-runtime.md)
 
 <a id="9-troubleshooting"></a>
 <a id="fleet-compatibility-clock-drift-and-liveness-control-plane"></a>
@@ -90,8 +101,4 @@ See [Windows runtime reference](agent/windows-runtime.md).
 <a id="supported-platform--tool-version-matrix"></a>
 <a id="wire-contract-compatibility-upgrade-ordering"></a>
 
-See [Agent operations and troubleshooting](agent/operations.md).
-
-<a id="1-what-the-agent-is"></a>
-
-The agent uses observe-only mode until execution is enabled. See [Configuration](agent/configuration.md) and [Security](agent/security.md).
+[Agent operations and troubleshooting](agent/operations.md)
