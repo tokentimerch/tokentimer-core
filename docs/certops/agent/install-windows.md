@@ -1,5 +1,7 @@
 # Install an agent on Windows
 
+For your first host, verify the package, preview the installation, then register the Windows service. You can stop once **Agents** shows a recent heartbeat. Leave job execution off during registration.
+
 For several hosts, [deploy and update agents in batches](operations.md#deploy-and-update-agents-at-scale).
 
 ## Before you start
@@ -10,17 +12,19 @@ Use a supported Windows Server host, Node.js 22 or 24, and an elevated PowerShel
 
 ## Prepare the control plane
 
-Enable CertOps and provision the signing and registration encryption keys. In the target workspace, open **Certificate Management → Agents → Deploy an agent**. Select Windows, fill in the required **Name** (for example, `dc1-edge-agent`), and select **Create bootstrap token**. The single-use token is shown once and expires 24 hours after creation by default (maximum 30 days); create a new one if it expires. Prepare [local policy](configuration.md) before enrolling the host for real work.
+Enable CertOps and provision the signing and registration encryption keys. Prepare [local policy](configuration.md) before enrolling the host for real work.
 
 ## Verify the archive
 
-[Verify the archive and check the signed files](windows/verify-archive.md) before running any installer.
+From the [Core release](https://github.com/tokentimerch/tokentimer-core/releases) that matches your deployment, download `tokentimer-agent-<version>.tgz`, its `.sha256` file and, for a signed stable release, `windows-authenticode.json`. Use the generic archive with machine-wide Node.js. [Verify the archive, extract it into a protected directory and check the signed files](windows/verify-archive.md) before running the installer.
 
 ## Install
 
 [Prepare the configuration](windows/setup.md#prepare-configjson) and [private CA trust](windows/setup.md#private-api-ca) before installation. For a [controlled reinstall](windows/recovery.md#reinstall-an-enrolled-agent), follow the recovery procedure instead.
 
-Run installation and elevated dry runs from the protected extraction directory. Replace `https://tokentimer.example.com` with your API URL. Run one line at a time and stop if the preview fails:
+In the target workspace, open **Certificate Management → Agents → Deploy an agent** and select **Windows**. The generated install command already includes the Workspace ID. For the example below, copy only the value after `--workspace-id`, without quotes. Paste it at the **Workspace ID** prompt. Use the API URL from the same command.
+
+Run installation and elevated dry runs from the protected extraction directory. Replace `https://tokentimer.example.com` with your API URL. Run one line at a time. Stop if the preview fails. After a successful preview, enter a unique **Name** in the dashboard and select **Create bootstrap token**. Keep the single-use token for the installer prompt. It appears once and expires after 24 hours by default (maximum 30 days).
 
 ```powershell
 $workspaceId = Read-Host 'Workspace ID'
@@ -33,7 +37,11 @@ The installer prompts privately for the bootstrap token. The service runs as Loc
 
 ## Verify
 
-Confirm the service is Running and the fleet panel shows registration and a fresh heartbeat. Keep execution disabled while configuring [local policy](configuration.md). Set `execution.enabled: true` with `execution.dryRun: true`, restart, and verify a signed job with `mode: "dry_run"`. Its signed payload must retain `dry_run` and its terminal status must be `dry_run_complete`, never `succeeded`. The local `dryRun` switch refuses real mutating jobs; it does not convert them into previews. A signed no-op checks dispatch/reporting, not later DNS, deployment or reload permissions. For AD CS, keep local dry-run enabled through the [read-only check, trusted pin and fresh post-pin check](adcs.md#operator-sequence); switch it off and restart before enrollment. For other mutating work, review the intended operation's local policy and destinations before switching it off. The [complete public Windows guide](https://tokentimer.ch/docs/self-hosted/runbooks/certops-agent-install-windows) includes troubleshooting and the permission model.
+Check that the service is `Running`. In **Certificate Management → Agents**, match the name and host to the target workspace. Look for **Active** and a recent **Last heartbeat**. This completes registration.
+
+## Next steps for certificate automation
+
+Keep execution disabled while configuring [local policy](configuration.md). Set `execution.enabled: true` with `execution.dryRun: true`, restart, and verify a signed job with `mode: "dry_run"`. Its signed payload must retain `dry_run` and its terminal status must be `dry_run_complete`, never `succeeded`. The local `dryRun` switch refuses real mutating jobs; it does not convert them into previews. A signed no-op checks dispatch/reporting, not later DNS, deployment or reload permissions. For AD CS, keep local dry-run enabled through the [read-only check, trusted pin and fresh post-pin check](adcs.md#operator-sequence); switch it off and restart before enrollment. For other mutating work, review the intended operation's local policy and destinations before switching it off. The [complete public Windows guide](https://tokentimer.ch/docs/self-hosted/runbooks/certops-agent-install-windows) includes troubleshooting and the permission model.
 
 The bundled ACME path uses DNS-01, including Windows/IIS targets. See [DNS and ACME](dns-and-acme.md) for providers and the external HTTP-01 alternative. A domain-joined member can enroll from an enterprise CA. See [Microsoft AD CS](adcs.md). The agent contacts a CA only when a local enrollment rule names it.
 

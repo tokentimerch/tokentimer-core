@@ -39,13 +39,18 @@ docker compose exec -T postgres pg_dump -U tokentimer tokentimer | gzip > "token
 
 ### Restore
 
-Prefer a fresh, isolated restore environment with an empty database, the original
-application/database versions, and the matching configuration and encryption
-keys. Provision the database and its application role before restoring; keep the
-API, migrations and workers stopped until the import succeeds. A dump does not
-include cluster-wide roles.
+**Empty replacement host with bundled PostgreSQL.** Keep the old host offline. Install Docker with Compose and recover the original Core release files and matching image tag, PostgreSQL version, `.env`, mounted files and keys. Work from the recovered Compose directory. Insert the original project, environment file and ordered `-f` options after `docker compose` in every example. For released images, include `-f docker-compose.yml -f docker-compose.images.yml` before any local overlays.
 
-For an existing deployment, enter maintenance first: stop incoming requests,
+Start only PostgreSQL on an empty volume. If your version of Compose lacks `--wait`, update the Compose plugin first. Its first startup creates the database and role from your original settings. Keep the API, migrations and workers stopped.
+
+```bash
+docker compose up -d --no-deps --wait postgres
+docker compose ps -a
+```
+
+Stop if startup fails or if `postgres` is unhealthy or any other service is running. Confirm the target database is empty. A SQL dump does not create cluster roles. Continue at **Import the backup**. For an external database, have its administrator prepare the empty target and matching role instead.
+
+**Existing installation.** Enter maintenance first. Stop incoming requests,
 external writers, the API and all deployed workers. From the same Compose
 directory and with the same Compose files you normally use:
 
@@ -55,7 +60,7 @@ docker compose stop api worker-discovery worker-delivery worker-weekly-digest \
 docker compose ps -a
 ```
 
-Confirm those services have stopped and no migration job or other client is
+**Import the backup.** Confirm the API and workers are stopped and no migration job or other client is
 writing. Keep PostgreSQL running. Restore only into an empty database; use a
 fresh database/volume if the current database contains data. Do not overlay a
 dump onto existing tables.
@@ -129,7 +134,9 @@ and database before importing; a database dump does not include cluster-wide
 roles. Keep the TokenTimer API, workers and migration jobs stopped until the
 restore completes.
 
-For an existing deployment, enter maintenance before the import:
+**New Kubernetes target.** Install the matching operator and prepare the database cluster, application role and empty database first. Keep the application release and reconcilers off until the import and ownership checks pass. Recover the original values and Secrets before starting the application. Skip the steps for stopping an existing release.
+
+**Existing Kubernetes deployment.** Enter maintenance before the import.
 
 1. Record the API replica count and each worker CronJob's current suspend state.
    Pause reconcilers/autoscalers that could restart application writers.
