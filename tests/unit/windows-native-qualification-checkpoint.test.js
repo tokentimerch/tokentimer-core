@@ -139,6 +139,17 @@ test("installer preflight exposes only recognized categories, never native stder
     ["use a verified package extracted into a protected directory (" + sensitive + ")", "ERR_WINDOWS_INSTALL_SOURCE_PREFLIGHT"],
     ["packaged Node runtime validation failed (" + sensitive + ")", "ERR_WINDOWS_INSTALL_RUNTIME_PREFLIGHT"],
     ["installation preflight refused; " + sensitive, "ERR_WINDOWS_INSTALL_ROOT_PREFLIGHT"],
+    ["native package preflight failed; " + sensitive, "ERR_WINDOWS_INSTALL_PACKAGE_PREFLIGHT"],
+    ["interrupted upgrade recovery failed; " + sensitive, "ERR_WINDOWS_INSTALL_RECOVERY"],
+    ["recovery_required: package staging failed; " + sensitive, "ERR_WINDOWS_INSTALL_STAGING"],
+    ["failed to stage the agent package; " + sensitive, "ERR_WINDOWS_INSTALL_STAGING"],
+    ["preparation incomplete; " + sensitive, "ERR_WINDOWS_INSTALL_PREPARATION"],
+    ["upgrade preparation failed; " + sensitive, "ERR_WINDOWS_INSTALL_PREPARATION"],
+    ["recovery_required: package activation failed; " + sensitive, "ERR_WINDOWS_INSTALL_ACTIVATION"],
+    ["recovery_required: upgrade health check failed; " + sensitive, "ERR_WINDOWS_INSTALL_HEALTH"],
+    ["upgrade failed its health check; " + sensitive, "ERR_WINDOWS_INSTALL_HEALTH"],
+    ["upgrade failed its post-install health check and was rolled back to the previous version; " + sensitive, "ERR_WINDOWS_INSTALL_ROLLED_BACK"],
+    ["upgrade failed its health check spoof; " + sensitive, "ERR_WINDOWS_INSTALL_FAILED"],
     ["other " + sensitive, "ERR_WINDOWS_INSTALL_FAILED"],
   ];
   for (const [message, code] of cases) {

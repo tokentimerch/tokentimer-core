@@ -22,7 +22,10 @@ const acmeHints = [
  ["dns-input", /certops-dns-hook: (?:CERTBOT_DOMAIN|CERTBOT_VALIDATION|no dnsProviders section|no zoneProviderMap entry)/],
  ["dns-client", /certops-dns-hook: (?:fatal error|unknown mode)/],
  ["dns-add", /Error adding TXT record/],
- ["dns-hook", /certops-dns-hook:|dns_certops:|Error adding TXT record/],
+ ["dns-hook", /certops-dns-hook:|dns_certops:/],
+ ["dns-config", /certops-dns-hook: tokentimer-agent:/],
+ ["dns-local", /certops-dns-hook: (?:fetch failed|connect ECONNREFUSED)|pebble-challtestsrv (?:set|clear)-txt failed/],
+ ["dns-runtime", /Cannot find module [^\r\n]{0,180}certops-dns-hook[.]js|certops-dns-hook: (?:EACCES|EPERM|ENOENT)/],
  ["shell", /command not found|No such file or directory|syntax error|Permission denied/],
 ];
 function acmeErrorObserver() {
