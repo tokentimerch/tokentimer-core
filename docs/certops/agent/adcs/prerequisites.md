@@ -12,7 +12,9 @@ The transport is DCOM, the `certreq` default. The agent never passes `-rpc` to `
 
 ## Qualification scope
 
-Only the Windows Server versions and display languages named as qualified in the release notes are supported. These are not part of the 0.18.0 qualification:
+Check the [Windows requirements](../windows/setup.md#choose-a-host) and the release notes for your package. The [0.22.0 Store-only checks](../../../../.github/maintainers/certops/e2e-qualification.md#store-only-evidence-for-0220) on Server 2019 and 2025 do not qualify IIS consumer updates on those hosts.
+
+For operators still using 0.18.0, that release's qualification excluded:
 
 - Agents on a domain controller.
 - Windows Server 2016 and earlier.

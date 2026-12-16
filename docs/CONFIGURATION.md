@@ -29,8 +29,8 @@ distribution rollout requests and approvals, in the CertOps worker logs.
 | `TT_MODE`                 | Core variant mode                        | `oss`                          | App mode               |
 | `NODE_ENV`                | Runtime environment                      | `development`                  | API, worker, dashboard |
 | `SESSION_SECRET`          | Session signing and stored-settings encryption secret; preserve on restore | `required`                     | API, worker            |
-| `ADMIN_EMAIL`             | First admin bootstrap email              | `admin@your-company.com`       | API bootstrap          |
-| `ADMIN_PASSWORD`          | First admin bootstrap password           | `ChangeThisSecurePassword123!` | API bootstrap          |
+| `ADMIN_EMAIL`             | First administrator email | Required for [first startup with bootstrap enabled](authentication/administration.md#first-startup) | API bootstrap |
+| `ADMIN_PASSWORD`          | First administrator password, not a reset option | Required for bootstrap. [Helm can generate it](INSTALL_HELM.md#first-login). | API bootstrap |
 | `ADMIN_NAME`              | First admin bootstrap display name       | `Administrator`                | API bootstrap          |
 | `DISABLE_ADMIN_BOOTSTRAP` | Skip first admin auto-create when `true` | `false`                        | API bootstrap          |
 | `DISABLE_MANUAL_INVITES`  | Block new manual workspace invites/direct-adds when `true` | `false`      | API                    |
@@ -276,7 +276,7 @@ The three operational notification settings accept integers of at least `1`.
 <a id="revocation"></a>
 <a id="secret-id-lifetime"></a>
 
-See [Vault inventory authentication](configuration/vault.md) for the [minimum policy](configuration/vault.md#minimum-policy), custom auth mounts, token renewal and Secret ID lifetime.
+Choose a [static token or AppRole](configuration/vault.md) and check the [minimum policy](configuration/vault.md#minimum-policy) and [auth mount](configuration/vault.md#custom-auth-mount). For failed scans, check [client-token lifetime and permission errors](configuration/vault.md#client-token-ttl-and-re-authentication), [revocation](configuration/vault.md#revocation) and [Secret ID use limits](configuration/vault.md#secret-id-lifetime).
 
 ## Single sign-on
 
@@ -355,7 +355,7 @@ a NetworkPolicy that blocks the proxy it was just told to use). See
 
 <a id="multiple-auto-sync-configurations"></a>
 
-See [Azure inventory](configuration/azure.md) for Entra app permissions, tenant restrictions and [multiple auto-sync configurations](configuration/azure.md#multiple-auto-sync-configurations).
+For manual imports, check [Key Vault and Entra permissions](configuration/azure.md). Core schedules only GitHub and GitLab scans. Before enabling [multiple auto-sync configurations](configuration/azure.md#multiple-auto-sync-configurations), review the worker and rollback requirements.
 
 ## CertOps (certificate operations)
 
@@ -571,7 +571,7 @@ last-success timestamps; no Pushgateway is required. See
 
 <a id="admin-setup-twilio-whatsapp"></a>
 
-[Configure and test Twilio templates](configuration/whatsapp.md) for expiry reminders, weekly digests and endpoint alerts.
+[Set up the sender](configuration/whatsapp.md) for expiry reminders and weekly digests. For endpoint alerts, [create both templates](configuration/whatsapp.md#create-the-endpoint-templates), [set their IDs](configuration/whatsapp.md#set-the-endpoint-template-ids) and [check delivery](configuration/whatsapp.md#verification-checklist).
 
 ## PagerDuty expiration incidents
 

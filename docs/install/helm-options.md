@@ -4,7 +4,9 @@ Edit the values file from the [Helm installation guide](../INSTALL_HELM.md#insta
 
 ## External PostgreSQL
 
-Skip CloudNativePG. Use the existing database's connection details and a Secret in the release namespace. For password-based values, see [Secrets management](../../deploy/helm/README.md#secrets-management).
+Skip CloudNativePG. Keep `config` and `ingress` from the installation example. Add **one** of the following `postgresql` blocks. Use a database reachable from the API and workers, with a user allowed to run migrations. Check that the server certificate matches the database hostname and its CA is trusted.
+
+**Existing database Secret (preferred).** Create `my-db-secret` in the release namespace before installation. Supply all six keys: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` and `DB_SSL`. The application reads these from the Secret, so changing the connection values below alone will not update it.
 
 ```yaml
 postgresql:
@@ -20,7 +22,21 @@ postgresql:
     sslMode: require
 ```
 
-The database Secret supplies all six keys, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` and `DB_SSL`. Check that they match the database and its TLS requirements.
+**Password in protected values.** If you use the generated application Secret instead of a pre-existing database Secret, replace `"secret"` with the actual database password. Protect the values file and Helm release data. See [Secrets management](../../deploy/helm/README.md#secrets-management).
+
+```yaml
+postgresql:
+  cloudnative:
+    enabled: false
+  external:
+    enabled: true
+    host: "db.example.com"
+    port: 5432
+    database: tokentimer
+    username: tokentimer
+    password: "secret"       # or use existingSecret
+    sslMode: require
+```
 
 ## Existing Secrets
 
@@ -35,7 +51,7 @@ If you set `existingSecret`, Helm stops generating the keys for that group. Supp
 | `SESSION_SECRET` | Always |
 | `CERTOPS_SIGNING_ENCRYPTION_KEY` | While CertOps is enabled (`config.certopsEnabled` defaults to `true`) |
 | `CERTOPS_REGISTRATION_ENCRYPTION_KEY` | While CertOps is enabled |
-| `ADMIN_PASSWORD` | When creating the first administrator |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | When creating the first administrator. With `config.existingSecret`, the chart omits the admin email from the ConfigMap. |
 | `DB_PASSWORD` | Unless supplied through `postgresql.external.existingSecret`; a CNPG `postgresql.auth.existingSecret` does not provide the application environment |
 | `SMTP_PASS` | When `smtp.password` is set and `smtp.existingSecret` is absent |
 | `TWILIO_AUTH_TOKEN` | When `twilio.authToken` is set and `twilio.existingSecret` is absent |
@@ -44,8 +60,6 @@ If you set `existingSecret`, Helm stops generating the keys for that group. Supp
 Create the Secret before installation or upgrade. Run `helm upgrade --install` with your normal release, chart, version, namespace and values plus `--dry-run=server --hide-secret`. Protect the output. The chart checks both CertOps keys for 64 hexadecimal characters when it can read the Secret. Offline `helm template` cannot validate cluster Secrets.
 
 Worker CronJobs inherit the application Secret through `envFrom`, including wrapping keys. Use a reviewed chart override if workers need separate permissions.
-
-The API needs `ADMIN_EMAIL` and `ADMIN_PASSWORD` to create the first administrator. With `config.existingSecret` the chart skips the admin email in its ConfigMap, so supply both in the Secret.
 
 ## CertOps keys
 
@@ -60,7 +74,7 @@ config:
 ```
 
 `CERTOPS_SIGNING_ENCRYPTION_KEY` wraps the stored job-signing private keys. Preserve it with backups. Replacing it alone makes those keys unreadable. Operational signing-key rotation does not change this wrapping key. Replacing it requires a separate encrypted-record migration.
->
+
 `CERTOPS_REGISTRATION_ENCRYPTION_KEY` wraps only short-lived registration-replay credentials used to recover a lost registration response. Changing it can invalidate outstanding replay recovery, but enrolled-agent credentials are stored as hashes: existing agents do not inherently need to re-register. Preserve the matching key during backup/recovery.
 
 ## Check worker schedules

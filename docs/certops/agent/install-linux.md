@@ -1,10 +1,14 @@
 # Install an agent on Linux
 
-Use the server that holds your certificate keys. It needs systemd, Node.js 22 or 24 and HTTPS access to the TokenTimer API. For an existing agent, follow [Upgrade and uninstall](operations.md#upgrade-and-uninstall).
+Install a new agent on the server that holds your certificate keys. When it connects, **Agent fleet** shows a fresh heartbeat in your workspace. Leave job execution off for discovery.
 
-For several hosts, [deploy and update agents in batches](operations.md#deploy-and-update-agents-at-scale).
+Already enrolled? Follow [Upgrade and uninstall](operations.md#upgrade-and-uninstall). For several hosts, [deploy and update agents in batches](operations.md#deploy-and-update-agents-at-scale).
 
-Ask your administrator to enable CertOps and check the [two encryption keys](../../CONFIGURATION.md#certops-certificate-operations). Choose the workspace where this server should appear. Open **Agents → Deploy an agent** and choose **Linux**.
+**Before you start**
+
+- On the server, you need `sudo`, Bash, systemd, Node.js 22 or 24 and outbound HTTPS access to the TokenTimer API.
+- Ask your administrator to enable CertOps and check the [two encryption keys](../../CONFIGURATION.md#certops-certificate-operations). You need permission to manage CertOps in the target workspace.
+- In that workspace, open **Agents → Deploy an agent** and choose **Linux**. The generated command requires [OS trust store access](linux/installer.md#os-trust-store). The [SLES checks](../../PLATFORM_QUALIFICATION.md#agent-installation-and-enrollment) used `--no-trust-store`. With the published 0.21.1 installer on SLES, first create the `tokentimer-agent` system user with `tokentimer-agent` as its primary group.
 
 <a id="2-install-and-run"></a>
 <a id="installer-script-linux-systemd"></a>
@@ -19,10 +23,10 @@ archive="tokentimer-agent-$version.tgz"
 sha256sum -c "$archive.sha256" && tar -xzf "$archive" && cd package
 ```
 
-Stop if a command fails. Make sure you are in `package`.
+Stop if a command fails. If the checksum fails, download both files again from the same release. Continue only after verification succeeds and you are in `package`.
 
 - For custom permissions, [prepare `config.json`](configuration.md) first. The installer keeps an existing file. Leave job execution off. For a private API CA, [set up trust](linux/installer.md#private-api-ca).
-- To write certificate files or reload a service, [check the required permissions](linux/services.md). If using Certbot, install it at `/usr/bin/certbot`. On SLES with agent 0.21.1, [prepare the system account](../../PLATFORM_QUALIFICATION.md#agent-installation-and-enrollment).
+- To write certificate files or reload a service, [check the required permissions](linux/services.md). If using Certbot, install it at `/usr/bin/certbot`.
 
 Choose **Create bootstrap token**. Copy the token now. It appears once and works once. It expires after 24 hours by default (30 days maximum).
 
@@ -35,9 +39,14 @@ systemctl status tokentimer-agent --no-pager
 sudo journalctl -u tokentimer-agent -n 50 --no-pager
 ```
 
-Look for `active (running)`. In **Agent fleet**, check that the server appears and its last heartbeat updates. If either check fails, [check the service log](operations.md#troubleshooting). Remove secrets before sharing logs.
+Look for `active (running)`. In **Agent fleet**, check that the server appears in the intended workspace and its last heartbeat updates.
 
-For discovery only, you can stop here. Before issuing certificates, [run a test job](../agent.md#test-a-signed-job) and [set up DNS and ACME](dns-and-acme.md).
+- **Service stopped:** Check the journal above for the startup error. [Exit 86](operations/retirement.md#clean-exit-on-retirement-exit-code-86) means the agent retired.
+- **Running but no heartbeat:** Check the API URL, workspace and private CA settings. If an unused token expired, create another. If registration may have succeeded, preserve the [registration state](configuration/state.md#encrypted-registration-recovery) and [troubleshoot the connection](operations.md#troubleshooting). Remove secrets before sharing logs.
+
+For filesystem discovery, [configure `discovery.directories`](configuration.md#file-discovery). A heartbeat confirms connectivity, but the agent scans no directories by default. After the next scan (hourly by default), check the inventory for a known certificate from one of those directories.
+
+Before issuing certificates, [run a signed no-op](../agent.md#test-a-signed-job) and look for `dry_run_complete`. This checks job delivery and reporting. It does not test DNS access, certificate writes or service reloads. [Set up DNS and ACME](dns-and-acme.md) separately.
 
 <a id="installer-flags"></a>
 <a id="nginx-reload"></a>

@@ -37,10 +37,32 @@ For private or split DNS, use resolvers that can see the zone. If public delegat
 
 ## Check the ACME client
 
-The agent supplies the hook arguments. Certbot passes `CERTBOT_DOMAIN` and `CERTBOT_VALIDATION` to the manual hooks. The acme.sh wrapper strips one leading `_acme-challenge.` and passes `ACME_DOMAIN` and `ACME_TXT_VALUE`.
+Compare the job with these hook examples. They show the arguments the agent supplies, not standalone issuance commands. `<csr.pem>` represents the certificate signing request, `<stateDir>` the agent state directory and `/path/to/` the installed hook location. Do not add these arguments to the command profile.
+
+Certbot passes `CERTBOT_DOMAIN` and `CERTBOT_VALIDATION` to the manual hooks. The hook builds the TXT name `_acme-challenge.$CERTBOT_DOMAIN`.
+
+```
+certbot certonly --csr <csr.pem> --preferred-challenges dns --manual \
+  --manual-auth-hook    "/path/to/certops-dns-hook.js present" \
+  --manual-cleanup-hook "/path/to/certops-dns-hook.js cleanup" \
+  --config-dir <stateDir>/acme/certbot/config \
+  --work-dir   <stateDir>/acme/certbot/work \
+  --logs-dir   <stateDir>/acme/certbot/logs
+```
+
+The acme.sh wrapper strips one leading `_acme-challenge.` and passes `ACME_DOMAIN` and `ACME_TXT_VALUE`. The `--dns` argument is a hook name, not a path. The trailing `...` stands for the remaining client arguments.
+
+```
+CERTOPS_DNS_HOOK=/path/to/certops-dns-hook.js \
+LE_CONFIG_HOME=<stateDir>/acme/acme.sh \
+  acme.sh --signcsr --csr <csr.pem> --dns dns_certops \
+  --home <stateDir>/acme/acme.sh --config-home <stateDir>/acme/acme.sh --force ...
+```
 
 With acme.sh, use the hook name `dns_certops`. Its script belongs in `<stateDir>/acme/acme.sh/dnsapi/dns_certops.sh`. The adapter uses `--signcsr` and `--force` so acme.sh's renewal schedule does not skip an approved job. For exit 2 from acme.sh itself, check `stdoutExcerpt` as well as `stderrExcerpt` in `validation.failed` for `RENEW_SKIP`.
 
-Keep client files under the agent state directory so the systemd service can write them. Use the supported profile fields (`preferredChain`, `eabKid` and `eabHmacKey`) instead of `extraArgs`.
+Keep client files under the agent state directory so the systemd service can write them. Use the supported profile fields (`preferredChain`, `eabKid` and `eabHmacKey`) instead of `extraArgs`. On Windows both DNS hooks use the Node executable running the agent. Check the [client paths and CA chain](configuration.md#windows-certificate-store).
+
+Before retrying, check the original CA order and the destination. If the CA already issued the certificate or the result is uncertain, [recover the original job](../operations.md#recover-a-failed-job). Repeated validation attempts can count against CA limits.
 
 [Return to DNS setup](../dns-and-acme.md)

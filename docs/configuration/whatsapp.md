@@ -1,6 +1,8 @@
 # Configure Twilio WhatsApp alerts
 
-In **System Settings → WhatsApp (Twilio)**, enter the Account SID, Auth Token and WhatsApp From Number. You can also set template SIDs for expiring and expired assets, test messages and weekly digests.
+As a system administrator, open **System Settings → WhatsApp (Twilio)**. Enter the Account SID, Auth Token and WhatsApp From Number. You can also set template SIDs for expiring and expired assets, test messages and weekly digests. Select **Save WhatsApp**. For locked fields, check the [deployment settings](../CONFIGURATION.md#whatsapp-twilio).
+
+To check the sender alone, go to [verification](#verification-checklist). Endpoint outage and recovery messages need two additional templates configured by the deployment operator.
 
 ## Create the endpoint templates
 
@@ -34,8 +36,8 @@ Set `TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_DOWN` and `TWILIO_WHATSAPP_ALERT
 
 ## Verification checklist
 
-- Use `Send test WhatsApp` in `System Settings` to verify base Twilio credentials and sender configuration.
-- Simulate an outage on a test endpoint and confirm the delivery log shows channel `whatsapp`.
+- In **System Settings**, enter a phone number you control in **Test recipient**. Select **Test WhatsApp Message** and check the phone. This tests the sender, not the endpoint templates.
+- Check the test endpoint's recipients before simulating an outage. Simulate an outage on that test endpoint, restore it and confirm the delivery log shows channel `whatsapp`.
 - Check both events in the delivery metadata.
   - `template_kind = endpoint_down` for outage alerts
   - `template_kind = endpoint_recovered` for recovery alerts

@@ -1,6 +1,6 @@
 # Install an agent on Windows
 
-Use these steps on a new Windows Server. If the server already has an agent or a `TokenTimerAgent` folder, [check how to upgrade or recover it](windows/recovery.md) first. Keep the existing files.
+Install a new Windows service and confirm that a certificate from the server appears in **Certificates**. If the server already has an agent or a `TokenTimerAgent` folder, [check how to upgrade or recover it](windows/recovery.md) first. Keep the existing files.
 
 For several hosts, [deploy and update agents in batches](operations.md#deploy-and-update-agents-at-scale).
 
@@ -15,8 +15,9 @@ For several hosts, [deploy and update agents in batches](operations.md#deploy-an
 ## Verify the archive
 
 1. Open **Agents → Deploy an agent** in the dashboard and choose **Windows**. You need permission to manage the workspace.
-2. Open PowerShell as Administrator in a new, empty folder under Program Files. Administrators must own the folder. Only Administrators and SYSTEM may change it. Avoid linked folders.
-3. In the same window, run the download, archive and signature commands from the dashboard in order. Use the generic signed package with system Node.js. Stop if any check fails.
+2. Create an empty folder under Program Files. Administrators must own the folder. Only Administrators and SYSTEM may change it. Avoid linked folders.
+3. Download all three files shown in the dashboard into that folder: the generic archive, its `.sha256` file and `windows-authenticode.json`. Use the same release for all three.
+4. Open Windows PowerShell as Administrator in that folder. Run the dashboard's archive check before extraction, then its signature check on the extracted files. Stop if any check or extraction fails. Keep the same window open in `package`.
 
 For a manual installation, [download and verify the package](windows/verify-archive.md). Packages with bundled Node.js are unavailable for deployment.
 
@@ -34,13 +35,17 @@ If the API uses a private certificate authority (CA), [set up trust](windows/set
 Get-Service TokenTimerAgent
 ```
 
-Look for `Running`. In **Agent fleet**, check that the server appears and its last heartbeat updates. A heartbeat is the agent's regular check-in. If it is missing, [check registration](windows/recovery.md). If you see `recovery_required`, stop and keep all files.
+1. Check that the service shows `Running`. If it stops, check the Windows Application log. For [`recovery_required`](windows/recovery.md#retained-staging-or-recovery_required), stop and preserve all files.
+2. In **Agent fleet**, match the server to the intended workspace and check that its last heartbeat updates. If it does not, [check registration](windows/recovery.md#no-heartbeat). A heartbeat confirms connectivity only.
+3. For discovery, leave `execution.enabled` off. After the next scan, find a known certificate from `LocalMachine\My` in **Certificates** and compare its SHA-256 fingerprint with the same hash of the local certificate. The default scan interval is 30 minutes.
 
-For discovery only, you can stop here. Before issuing certificates, [run a test job](../agent.md#test-a-signed-job) and follow [Microsoft AD CS](adcs.md) or [DNS and ACME](dns-and-acme.md).
+If the certificate is missing, check `windowsDiscovery.enabled` and `windowsDiscovery.stores` in the [existing configuration](../windows-maintenance.md#edit-configuration-without-losing-identity). If you see an HTTP.sys binding without the IIS site, check [IIS discovery requirements](windows/setup.md#choose-a-host). After corrections, verify the original fleet row and repeat the inventory check.
+
+For discovery only, stop here. Before issuing certificates, [run a signed no-op](../agent.md#test-a-signed-job) and expect `dry_run_complete`. Follow [Microsoft AD CS](adcs.md) or [DNS and ACME](dns-and-acme.md) to test issuance and the destination.
 
 <a id="unattended-classic-installation"></a>
 <a id="worked-rollout-for-500-windows-agents"></a>
 
 ## Continue
 
-[Manual PowerShell commands](windows/verify-archive.md#install-manually) · [Group Policy and RMM](windows/rollout.md) · [500-host rollout](windows/rollout.md#worked-rollout-for-500-windows-agents) · [Windows service details](windows-runtime.md) · [Upgrades](operations.md#upgrade-and-uninstall) · [Online guide](https://tokentimer.ch/docs/self-hosted/runbooks/certops-agent-install-windows)
+[Manual PowerShell commands](windows/verify-archive.md#install-manually) · [Group Policy and RMM](windows/rollout.md#unattended-classic-installation) · [500-host rollout](windows/rollout.md#worked-rollout-for-500-windows-agents) · [Windows service details](windows-runtime.md) · [Upgrades](operations.md#upgrade-and-uninstall) · [Online guide](https://tokentimer.ch/docs/self-hosted/runbooks/certops-agent-install-windows)

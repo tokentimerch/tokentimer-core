@@ -53,7 +53,7 @@ Jump to [job settings](#execution), [allowed commands and paths](#local-policy) 
 | `dryRun` | boolean | true | Refuses real mutating jobs. Action planning requires a signed job with `mode: "dry_run"` and `enabled: true` (see [Execution](execution.md)). Real read-only AD CS preflight can still run. Windows cleanup of pending requests, orphan keys and superseded certificates requires `enabled: true` and `dryRun: false`. |
 | `keysDir` | string | `<configDir>/keys` | Private keys, 0600 in 0700 dir. |
 | `replayStorePath` | string | `<configDir>/replay-store.json` | Persisted replay cache. |
-| `outboxDir` | string | `<configDir>/outbox` | Durable queue for terminal results/evidence that could not be delivered yet, so an outage does not lose a completed job's outcome. Retention-capped (5000 entries / 7 days); see the [state-directory table](configuration.md#config-directory) for the `dead-letter/` quarantine subdirectory and its own retention. |
+| `outboxDir` | string | `<configDir>/outbox` | Holds undelivered job results and evidence for up to 5000 entries or 7 days. See [state files](configuration/state.md#state-files) for `dead-letter/` retention. |
 | `clockDriftToleranceMs` | positive int | 30000 | Slack applied to the signed-job validity window. |
 
 ## Local policy
@@ -69,6 +69,8 @@ Jump to [job settings](#execution), [allowed commands and paths](#local-policy) 
 For [trust-store commands](configuration/trust.md), grant each named profile separately. [AD CS enrollment rules](adcs/prerequisites.md#enrollment-rules) restrict the CA, template, DNS scope and key algorithm together.
 
 ## File discovery
+
+In `config.json`, set `discovery.directories` to the certificate folders the service can read. For example, if your certificates are in `/etc/nginx/certs`, merge `"discovery": {"directories": ["/etc/nginx/certs"]}` into the top-level object. Keep the existing identity and policy. Restart the agent and [check discovery](install-linux.md#verify). If a certificate is missing, check the directory path and the service account's read access before changing permissions.
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|

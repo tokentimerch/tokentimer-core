@@ -1,6 +1,6 @@
 # Authentication and membership API
 
-For the dashboard, see [Sign in and invite your team](../AUTHENTICATION.md). Cookie-session clients need the [CSRF token](#accept-invitation-public) for mutating requests other than logout.
+For the dashboard, see [Sign in and invite your team](../AUTHENTICATION.md). Cookie-session clients need the [CSRF token](#accept-invitation-public) for mutating requests other than logout. Replace `:id` with the workspace ID and `:userId` with the member's user ID. In membership requests, `admin` means [workspace owner](roles.md), not system administrator.
 
 ## Add Member / Invite User (Admin or Manager)
 
@@ -112,10 +112,10 @@ Logout does not require `X-CSRF-Token`.
 
 ## Password validation
 
-
-A rejected password returns `400`. On invitation acceptance and password reset
-the body carries `code: "VALIDATION_ERROR"`, `error` set to the first failing
-rule, and `details` listing every failing rule. Password *change*
+A rejected password returns `400`. On invitation acceptance and password reset,
+`error` gives the first failing rule and `details` lists every failing rule.
+Invitation acceptance also returns `code: "VALIDATION_ERROR"`. Do not rely on
+that field for password reset. Password *change*
 (`POST /api/account/change-password`) returns only `error`, set to a single fixed
 message listing the rules, with no `code` or `details`.
 

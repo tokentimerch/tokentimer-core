@@ -91,9 +91,9 @@ For the default release named `tokentimer`, the Helm chart provisions the CloudN
 
 ### Option A - CNPG-native backups (recommended)
 
-If you enabled the chart's backup support (`postgresql.cloudnative.backup.enabled`), CloudNativePG handles base backups and WAL archiving to object storage (barman object store with S3 credentials and a retention policy). Prefer this for production: it gives you point-in-time recovery and does not depend on manual dumps.
+`postgresql.cloudnative.backup.enabled` configures backup storage on the CloudNativePG Cluster. It does not schedule base backups.
 
-Trigger an on-demand backup with a CNPG `Backup` resource, and restore by bootstrapping a new cluster from the object store (see the CloudNativePG recovery documentation for your operator version).
+Configure the object store, credentials and retention. Create a CNPG `Backup` and confirm it completes. Set up a `ScheduledBackup` for recurring base backups and verify that they succeed and PostgreSQL continuously archives its write-ahead log (WAL). Before relying on point-in-time recovery, follow the recovery instructions for your operator version to restore a new, isolated cluster from object storage to a time after the base backup. Verify the expected records and matching application keys.
 
 ### Option B - Manual pg_dump against the current primary
 

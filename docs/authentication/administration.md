@@ -2,17 +2,25 @@
 
 ## First startup
 
-The API reads `ADMIN_EMAIL`, `ADMIN_PASSWORD` and `ADMIN_NAME` when no users exist. It logs the email and hides the password. [Compose](../INSTALL_COMPOSE.md) reads these settings from `.env`. [Helm](../INSTALL_HELM.md) can generate the password when you set `config.adminEmail`. For managed credentials, see [existing Secrets](../install/helm-options.md#existing-secrets).
+With bootstrap enabled and no users in the database, the API needs `ADMIN_EMAIL` and `ADMIN_PASSWORD`. `ADMIN_NAME` defaults to `Administrator`. The API logs the email and hides the password. [Compose](../INSTALL_COMPOSE.md#first-login) reads these settings from `.env`. [Helm](../INSTALL_HELM.md#first-login) can generate the password when you set `config.adminEmail`. For managed credentials, see [existing Secrets](../install/helm-options.md#existing-secrets).
 
-If you disable bootstrap with `DISABLE_ADMIN_BOOTSTRAP=true`, arrange account provisioning separately. Setting the bootstrap password again has no effect once users exist.
+If the API logs `Users already exist, skipping admin bootstrap`, changing the bootstrap password has no effect. Use [password recovery](#password-recovery). Before setting `DISABLE_ADMIN_BOOTSTRAP=true` on a fresh installation, arrange separate provisioning. For SSO-only access, see [first administrator settings](../CONFIGURATION.md#single-sign-on).
 
 ## Password recovery
 
-Use password reset through [SMTP](../CONFIGURATION_BASICS.md#smtp). If SMTP is unavailable, contact your administrator for account recovery or a new invitation. For installations without a working administrator, use your approved database recovery procedure. Keep a verified local administrator when enabling [SSO](sso.md).
+For an SSO account, recover access through your identity provider. Keep a verified local administrator when enabling [SSO](sso.md).
+
+For a local account, including the first administrator:
+
+1. On the sign-in page, select **Forgot your password?** Enter the account email and select **Send Reset Link**.
+2. Open the link within five minutes. Choose a [new password](../AUTHENTICATION.md#password-requirements), select **Reset Password** and sign in again.
+3. Check that your workspace opens. If you are a system administrator, also check **System Settings**.
+
+If the link expires, request a new one. If no email arrives, confirm the address and ask a system administrator to [test SMTP](../CONFIGURATION_BASICS.md#smtp). A new workspace invitation does not reset a password. For installations without a working administrator or email recovery, use your approved database recovery procedure.
 
 ## Invitations
 
-Set `DISABLE_MANUAL_INVITES=true` to block new manual invitations. Pending invitations stay valid until accepted or cancelled. Cancel one with `DELETE /api/v1/workspaces/:id/invitations/:invitationId`. See [invitation and session endpoints](api.md).
+Set `DISABLE_MANUAL_INVITES=true` to block both new manual invitations and direct additions of existing users. Pending invitations stay valid until accepted or cancelled. Cancel one with `DELETE /api/v1/workspaces/:id/invitations/:invitationId`. See [invitation and session endpoints](api.md).
 
 ## Auth tuning
 

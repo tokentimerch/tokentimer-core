@@ -6,15 +6,15 @@ The agent proves you control a domain by adding a temporary DNS TXT record. This
 
 ## Request your first certificate
 
-Use a test host and a zone you manage. Enable CertOps, then install the agent on [Linux](install-linux.md) or [Windows](install-windows.md). Check its heartbeat and [run a signed test](../agent.md#test-a-signed-job).
+Use a test host and a zone you manage. Enable CertOps, then install the agent on [Linux](install-linux.md) or [Windows](install-windows.md). Check its heartbeat and [run a signed test](../agent.md#test-a-signed-job). Install a [supported ACME client](operations/compatibility.md#supported-platform--tool-version-matrix) on the host. For Windows Store issuance, [check the client and CA chain](dns/configuration.md#windows-certificate-store) before requesting a certificate.
 
 1. Open **Preferences → Setup guide**. Choose your certificate task and select the registered agent. Start with the Let's Encrypt staging directory. Staging certificates are for testing only.
-2. Choose a DNS provider and enter the zone and certificate names. Save the [credentials](#dns-01-providers) on the agent host. For other providers, use an [external executor](https://tokentimer.ch/docs/self-hosted/certops/executor-api#typical-workflow).
+2. Choose a [DNS provider](#dns-01-providers) and enter the zone and certificate names. [Protect its credentials file](dns/configuration.md#protect-the-credentials-file) on the agent host before saving any secrets. For other providers, use an [external executor](https://tokentimer.ch/docs/self-hosted/certops/executor-api#typical-workflow).
 3. Review or edit the [agent settings](dns/configuration.md). Keep the existing identity, keys and other settings. Check the ACME client path and destination. Restart the agent.
 4. When ready for a real DNS change on the test host, set `execution.dryRun` to `false` with `execution.enabled` set to `true`. Restart the agent and request the certificate. Approve the job if required.
-5. In **Jobs**, check the result. Verify the certificate names, issuer and expiration at the destination. If you updated a service, [check the certificate it serves](../verify-live-service.md).
+5. In **Jobs**, check the result. Verify the certificate names, issuer and expiration at the destination. If you updated a service, [check the certificate it serves](../verify-live-service.md). If validation failed, [check the DNS hook result](dns/troubleshooting.md#read-the-dns-hook-result) before retrying.
 
-For production, change the directory in both the request and the local policy. Review the destination again before issuing. For HTTP-01, use an [external client or controller](https://tokentimer.ch/docs/self-hosted/certops/acme-challenges). The agent has no built-in HTTP-01 or TLS-ALPN-01 solver.
+For production, change the directory in both the request and the local policy. Restart the agent after configuration changes and confirm a fresh heartbeat. Review the destination again before issuing. For HTTP-01, use an [external client or controller](https://tokentimer.ch/docs/self-hosted/certops/acme-challenges). Changing the command profile does not add an HTTP-01 or TLS-ALPN-01 solver to the agent.
 
 ## DNS-01 providers
 
@@ -45,7 +45,7 @@ Use the exact provider ID from this table in `policy.allowedDnsProviders` and `d
 
 ## Windows ACME store-only issuance
 
-Choose **Windows Certificate Store only** to issue without IIS. [Check the CA chain and client first](dns/configuration.md#windows-certificate-store). Verify the certificate and private key in `LocalMachine\My`. Enable automatic renewal separately.
+Choose **Windows Certificate Store only** to issue without IIS. [Check the CA chain and client first](dns/configuration.md#windows-certificate-store). Compare the issued certificate's fingerprint with the one in `LocalMachine\My` and confirm it has a private key. This does not update a binding or reload a service. Enable automatic renewal separately.
 
 ## ACME gateway in front of AD CS
 

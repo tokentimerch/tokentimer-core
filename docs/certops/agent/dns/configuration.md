@@ -2,10 +2,10 @@
 
 ## Protect the credentials file
 
-Create a separate JSON file for each provider. Use the [field names](../dns-and-acme.md#dns-01-providers) for that provider. Keep secrets out of `config.json`, job payloads and command arguments.
+Use a separate JSON file for each provider. Replace `<file>` below with the path of the empty credentials file, including quotes if needed. Verify permissions before adding the [provider fields](../dns-and-acme.md#dns-01-providers). Keep secrets out of `config.json`, job payloads and command arguments.
 
-- **Linux**. After installation, create the directory with `sudo install -d -m 0755 /etc/tokentimer-agent` if needed. Give the file to `tokentimer-agent` and set mode `0600` before adding secrets. The agent rejects files that other users or groups can read.
-- **Windows**. Use the protected state directory. Only SYSTEM and Administrators may access the file. Check permissions before writing secrets. Save as [UTF-8 without a byte order mark](../windows/setup.md#prepare-configjson).
+- **Linux:** After installation, create the directory with `sudo install -d -m 0755 /etc/tokentimer-agent` if needed. Create the empty file there. Run `sudo chown tokentimer-agent:tokentimer-agent <file>` and `sudo chmod 0600 <file>`. The agent rejects files that other users or groups can read.
+- **Windows:** Use an authorized account to create the empty file in the protected state directory. In elevated PowerShell, run `icacls <file> /inheritance:r /grant:r 'SYSTEM:(F)' '*S-1-5-32-544:(F)'`. Verify that only SYSTEM and Administrators have access. Stop if other explicit grants remain. Save as [UTF-8 without a byte order mark](../windows/setup.md#prepare-configjson).
 
 ## Match a zone to a provider
 
@@ -29,7 +29,7 @@ The longest matching zone wins at a DNS label boundary. Without a map entry, a s
 Check these settings before restarting the agent.
 
 - Set `policy.allowedDnsProviders`, `policy.allowedDnsZones` and `policy.allowedCaEndpoints` to the provider IDs, zones and directory URLs you use.
-- Include the target in `declaredTargetSelectors` and `policy.allowedTargetSelectors`. Declare the ACME profile in `declaredCommandProfileNames` and allow it in `policy.allowedCommands`.
+- Include the target in `declaredTargetSelectors`. The agent checks this list, not the separate `policy.allowedTargetSelectors` field that the setup guide may generate. Declare the ACME profile in `declaredCommandProfileNames` and allow it in `policy.allowedCommands`.
 - On Linux the guide uses `/usr/bin/certbot`. For file delivery, allow both the certificate and key directories. Use a file path for `certPath`.
 - For a private CA, [configure trust](../../windows-maintenance.md#keep-private-ca-trust-paths-separate) for the API, ACME client and DNS hook separately. The agent does not forward `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE` to the client or hook.
 
@@ -37,7 +37,7 @@ Check these settings before restarting the agent.
 
 As a workspace manager or administrator with CertOps enabled, use an existing ACME issuer or create one with `POST /api/v1/workspaces/{id}/certops/issuers` and `{"kind":"acme","name":"Internal CA"}`. Copy `issuer.id`.
 
-Send `POST /api/v1/workspaces/{id}/certops/issuers/{issuerId}/validate` with the final HTTPS directory URL in the JSON string field `caEndpoint`. The API reports revocation support and external account binding requirements. It saves no URL or credentials. For a private CA, check [outbound access](../../../CONFIGURATION.md#integration-base-urls).
+Replace `{id}` with the workspace ID and `{issuerId}` with `issuer.id`. Send `POST /api/v1/workspaces/{id}/certops/issuers/{issuerId}/validate` with the final HTTPS directory URL in the JSON string field `caEndpoint`. The API reports revocation support and external account binding requirements. It saves no URL or credentials. For a private CA, check [outbound access](../../../CONFIGURATION.md#integration-base-urls).
 
 ## Windows Certificate Store
 

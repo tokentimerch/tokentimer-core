@@ -4,8 +4,12 @@ Core supports one active SSO provider per installation, either OIDC or SAML. A s
 
 ## Connect a provider
 
+Before entering a secret, check the [API keyring and network settings](../CONFIGURATION.md#single-sign-on). Use the [provider configuration notes](#provider-configuration-notes) for your identity provider (IdP). Keep your local administrator session open while testing.
+
 - For **OIDC**, register the exact `/auth/oidc/<slug>/callback` URL on a confidential authorization-code client. Enable PKCE S256, request `openid profile email`, and enter the exact discovery issuer, client ID, and client secret. Configure the IdP for `client_secret_basic` and RS256-signed ID tokens. For providers that implement OIDC RP-Initiated Logout, register `${APP_URL}/login` and set `SSO_POST_LOGOUT_REDIRECT=true` if you want the IdP to return users there.
 - For **SAML**, start by registering the SP entity ID and POST ACS shown in the wizard. Import the IdP metadata and configure the IdP to sign the assertion and provide a stable NameID and an email attribute. The metadata can advertise Redirect or POST for sending the AuthnRequest. Once the provider is enabled and ready, get SP metadata at `/auth/saml/<slug>/metadata`. Keep the default `validate_in_response_to=always` to bind the response to the browser that started sign-in. Application logout ends the local session.
+
+**Save and run test** saves changes before checking connectivity. **Test** checks the existing settings. A successful connection does not confirm which workspace a user can open. [Check the group mappings](#map-groups-and-recover-access) before inviting the team.
 
 ## Map groups and recover access
 
@@ -41,7 +45,7 @@ See [provider configuration notes](#provider-configuration-notes) and [deploymen
 | [Amazon Cognito](https://tokentimer.ch/docs/enterprise/sso/aws-cognito) | Use Generic OIDC with the exact user-pool discovery issuer and a confidential authorization-code app client. Allow `openid`, `profile`, and `email` under the app client's **Login pages** and set **Groups** to `cognito:groups`. Leave **End Session URL** blank. Signing out returns to TokenTimer’s sign-in page and the Cognito session can remain active. |
 | [AD FS](https://learn.microsoft.com/en-us/windows-server/identity/ad-fs/technical-reference/the-role-of-claims) and [SimpleSAMLphp](https://simplesamlphp.org/docs/stable/simplesamlphp-idp.html) | Use Generic SAML. Configure the relying party with the displayed POST ACS and entity ID, emit a stable NameID and email, then import IdP metadata and verify a signed assertion. |
 
-In the provider editor, **Save and run test** saves your changes before checking connectivity. **Test** checks the existing settings. If `client_secret_decryptable` fails, re-enter the OIDC client secret and run the check. If it still fails, check the API replicas’ [SSO keyring](../CONFIGURATION.md#single-sign-on).
+If `client_secret_decryptable` fails, re-enter the OIDC client secret and run the check. If it still fails, check the API replicas’ [SSO keyring](../CONFIGURATION.md#single-sign-on).
 
 For manual OIDC endpoints, check the hints in the provider editor’s advanced options and compare them with your tenant’s discovery document. After the connectivity check, sign in as a regular user, verify the actual account and workspace role, and sign out. If you use SSO invitations, verify redemption separately with a mailbox claim the IdP marks as verified.
 

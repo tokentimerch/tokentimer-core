@@ -6,19 +6,25 @@ If the server is already registered, follow [Upgrade and uninstall](../operation
 
 ## No heartbeat
 
-Check `Get-Service TokenTimerAgent`, the Windows Application log, API URL and workspace. Redact tokens, credentials and keys from logs before sharing them.
+Run `Get-Service TokenTimerAgent` in elevated PowerShell. If the service is stopped, check the Windows Application log for a startup or permissions error. If it shows `Running`, compare the configured API URL and workspace with the intended deployment.
 
 - For a private CA or approved TLS-inspecting proxy, [edit `caBundlePath`](../../windows-maintenance.md#edit-configuration-without-losing-identity), restart and check the original fleet row.
-- For an expired or rejected token on a new host, request a new token. If enrollment may have consumed the token, inspect the fleet record and [registration state](../configuration.md#encrypted-registration-recovery) first.
-- For an enrolled agent, preserve credentials, keys and state. Never delete them to clear an access error. [Upgrade instructions](../operations.md#unattended-windows-upgrades) require a verified existing app.
+- If the first registration lost its response, preserve the original token and `registration-id.json`. Restart the same agent within the [registration replay window](../configuration/state.md#encrypted-registration-recovery) (15 minutes by default). Do not issue another token until you have checked the original fleet record and state. For an expired, unused token on a new host, request a new one.
+- For an enrolled agent, preserve credentials, keys and state. If an elevated editor cannot save `config.json`, follow [Windows maintenance](../../windows-maintenance.md#edit-configuration-without-losing-identity). Never delete the identity or widen access to fix an editor error.
+
+After correction, verify `Running` and a fresh heartbeat on the original fleet row. If the identity does not match, stop before submitting jobs. Keep the agent version, time of failure and relevant log entries for support. Redact tokens, credentials and keys.
 
 ## Reinstall an enrolled agent
 
-Use `--prepare-only` from a [verified generic archive](verify-archive.md) in a protected directory. First verify the restored state, matching API URL and workspace, and an empty application and service slot.
+The published v0.20.0 Windows package lacks an installation fingerprint. An in-place upgrade stops before changing the service. Back up and verify the enrolled state. **Do not retire the agent in Agent fleet.** Retirement invalidates the credential you need to keep.
+
+If the local app or service still exists and you have no supported procedure to remove it while preserving state, stop and contact support. Continue only when both are absent and you have verified the restored state, API URL and workspace.
+
+Use `--prepare-only` from a [verified generic archive](verify-archive.md) in a protected directory. Leave `TOKENTIMER_AGENT_BOOTSTRAP_TOKEN` unset, even for `ttboot_unused`. Do not combine this mode with `--dry-run`, `--uninstall` or `--ca-bundle`.
 
 The installer keeps the restored state and leaves the LocalSystem service disabled. The service uses the verified API origin at startup. After interruption, keep the staged files and inspect the disabled registration. Verify the installed package and state before enabling the service.
 
-The published v0.20.0 Windows package lacks an installation fingerprint. An in-place upgrade stops before changing the service. Back up and verify the enrolled state, then use the controlled reinstall above. Wait for a fresh heartbeat on the original fleet row before resuming unattended upgrades. Keep current state during rollback. An older disk may have a signed request sequence behind the controller's.
+Wait for a fresh heartbeat on the original fleet row before resuming unattended upgrades. Keep current state during rollback. An older disk may have a signed request sequence behind the controller's.
 
 ## Retained staging or `recovery_required`
 

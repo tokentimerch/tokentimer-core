@@ -11,7 +11,7 @@ For a signed release, download `windows-authenticode.json` from the same release
 
 ## Extract into a protected directory
 
-Use a new directory under Program Files. Set the owner to Administrators. Allow only Administrators and SYSTEM to modify the directory and its contents. Extract the archive there and use only the platforms supported by that release.
+Use a new directory under Program Files. Set the owner to Administrators. Allow only Administrators and SYSTEM to modify the directory and its contents. Avoid linked paths. Extract the verified archive there. Stop if extraction fails. Open Windows PowerShell as Administrator in the extracted `package` directory.
 
 ## Check a signed package
 
@@ -45,18 +45,15 @@ Continue with a signed package only if you see `All Windows files match the rele
 
 ## Install manually
 
-[Prepare any custom configuration](setup.md#prepare-configjson) before running the installer. In the verified `package` directory, enter the API address and workspace ID shown in **Deploy an agent**.
+[Prepare any custom configuration](setup.md#prepare-configjson) before running the installer. Use the same elevated window in `package`. Replace `https://tokentimer.example.com` in both commands with the HTTPS API address shown in **Deploy an agent**. Enter the workspace ID when prompted.
+
+Run one line at a time. Stop if the preview fails or shows the wrong workspace or API address. Only after a successful preview, [create a bootstrap token](../install-windows.md#install) and paste it at the installer's hidden prompt.
 
 ```powershell
-$apiUrl = Read-Host 'HTTPS API URL'
 $workspaceId = Read-Host 'Workspace ID'
-.\scripts\install-agent.ps1 --api-url $apiUrl --workspace-id $workspaceId --dry-run
+.\scripts\install-agent.ps1 --api-url https://tokentimer.example.com --workspace-id $workspaceId --dry-run
+.\scripts\install-agent.ps1 --api-url https://tokentimer.example.com --workspace-id $workspaceId
+Get-Service TokenTimerAgent
 ```
 
-If the preview succeeds, [create a bootstrap token](../install-windows.md#install). Run the command below in the same window and paste the token at the hidden prompt.
-
-```powershell
-.\scripts\install-agent.ps1 --api-url $apiUrl --workspace-id $workspaceId
-```
-
-[Check the service and heartbeat](../install-windows.md#verify).
+Expect `Running`, then [check the heartbeat and discovery](../install-windows.md#verify).

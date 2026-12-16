@@ -1,6 +1,23 @@
 # Docker Compose deployment options
 
-[Install on one server](../INSTALL_COMPOSE.md) with the released images. Set `API_PORT` or `DASHBOARD_PORT` to change the host ports. Keep `API_URL` and `APP_URL` in sync with the public addresses. For separate origins, see [split-host deployments](../CONFIGURATION.md#split-host-deployments-dashboard-and-api-on-different-origins).
+[Install on one server](../INSTALL_COMPOSE.md) with the released images. Docker publishes the dashboard on `5173`, the API on `4000` and PostgreSQL on `5432` by default. Use `DASHBOARD_PORT`, `API_PORT` and `DB_PORT` to change the host ports. Changing `DB_HOST` in `.env` does not switch this stack to an external database.
+
+For a single HTTPS hostname, route API requests to the API port and dashboard traffic to the dashboard port. The dashboard container does not proxy API calls. See the [chart’s routing example](../INSTALL_HELM.md#install-the-chart) for the API paths. For separate origins, follow the [split-host settings](../CONFIGURATION.md#split-host-deployments-dashboard-and-api-on-different-origins). Keep `API_URL` and `APP_URL` set to the browser-facing addresses.
+
+Set `TRUST_PROXY_HOPS` to the number of trusted proxies between the browser and API (`0` for direct access). Restrict direct API access and sanitize forwarding headers at the proxy. For an outbound corporate proxy, see [proxy settings](../CONFIGURATION.md#proxy).
+
+## Matching release checkout
+
+Use this alternative in place of step 1 to download the Compose files for a specific Git tag. The [0.21.1 startup checks](../PLATFORM_QUALIFICATION.md#core-with-docker-compose) cover released files and images, not this interactive checkout sequence. Live verification of this alternative is pending.
+
+```bash
+read -r -p 'Core version without v: ' TT_IMAGE_TAG
+git clone --depth 1 --branch "v$TT_IMAGE_TAG" https://github.com/tokentimerch/tokentimer-core.git
+cd tokentimer-core/deploy/compose
+cp .env.example .env
+```
+
+Continue with [step 2](../INSTALL_COMPOSE.md#step-2---edit-env). Enter the same version without `v` at the step 3 prompt so Compose receives the exported image tag.
 
 ## Choose the VM topology
 
@@ -10,7 +27,7 @@
 
 ## Local HTTP
 
-Use HTTPS for production. Browsers may reject secure session cookies on plain HTTP. For local testing only, use `NODE_ENV=development`. Reserve `SESSION_COOKIE_SECURE_LOCALHOST_OVERRIDE=true` for last-resort localhost troubleshooting.
+Use HTTPS for production. Browsers may reject secure session cookies on plain HTTP. For local testing only, use `NODE_ENV=development`, `APP_URL=http://localhost:5173` and `API_URL=http://localhost:4000` with the default ports. Reserve `SESSION_COOKIE_SECURE_LOCALHOST_OVERRIDE=true` for last-resort localhost troubleshooting.
 
 ## Local HTTP on SLES under WSL2
 
@@ -52,7 +69,8 @@ services:
       - ./vault-ca.pem:/etc/tokentimer/ca/vault-ca.pem:ro
 ```
 
-Run Compose with the main file and this override. Use only the public CA
+For published images, keep the main file first, the image override second and
+your CA override last. Use only the public CA
 certificate, keep TLS verification enabled, and verify the mount exists before
 starting the API. This is the server inventory scanner's trust configuration;
 distribution agents configure Vault trust independently on their hosts.

@@ -1,6 +1,9 @@
 # Sign in and invite your team
 
 <a id="tokentimer-authentication-model"></a>
+
+For a new Core installation, start below. Already have an account? [Reset a local password](authentication/administration.md#password-recovery), [join a workspace](#for-invited-users) or [set up single sign-on](authentication/sso.md).
+
 <a id="admin-bootstrap-automatic-on-first-start"></a>
 
 ## Initial setup
@@ -9,13 +12,15 @@
 <a id="step-2-start-tokentimer"></a>
 <a id="step-3-remove-admin-password"></a>
 
-Follow [Docker Compose](INSTALL_COMPOSE.md#first-login) or [Helm](INSTALL_HELM.md#first-login) for your first sign-in. When the database has no users, the API creates a system administrator and the Default workspace. That administrator owns the workspace.
-
-After sign-in, remove the bootstrap password from `.env` or any explicit Helm values and [apply the change](CONFIGURATION_BASICS.md#restart). Changing `ADMIN_PASSWORD` later cannot reset an existing account. [Configure email](CONFIGURATION_BASICS.md#smtp) for password reset and invitation links.
+1. Follow the first login instructions for [Docker Compose](INSTALL_COMPOSE.md#first-login) or [Helm](INSTALL_HELM.md#first-login). With [bootstrap enabled](authentication/administration.md#first-startup) and no users in the database, the API creates a system administrator who owns the Default workspace.
+2. Check that you can open both the Default workspace and **System Settings**. Remove the bootstrap password from `.env` or any explicit Helm values and [apply the change](CONFIGURATION_BASICS.md#restart). Keep the shared Helm Secret intact.
+3. [Configure and test email](CONFIGURATION_BASICS.md#smtp) for password reset and invitation links. Changing `ADMIN_PASSWORD` later cannot reset an existing account.
 
 ## Adding users (invitation flow)
 
 ### For admins
+
+You need to be the workspace owner or a Manager. If [manual invitations are disabled](authentication/administration.md#invitations), ask the system administrator how your installation provisions accounts.
 
 1. Open **Workspaces**, select the workspace and open **Members**.
 2. Invite the person by email. Choose **Viewer** for read access or **Manager** to manage assets, alerts and invitations.
@@ -24,13 +29,17 @@ After sign-in, remove the bootstrap password from `.env` or any explicit Helm va
 
 ### For invited users
 
-Open the invitation link for your email address, set a password and check that you joined the expected workspace. For single sign-on, sign in with the exact invited address and its verification claim.
+- **Existing verified local account:** Sign in and look for the workspace. You do not need an invitation link.
+- **New local account:** Open the invitation link for your email address and set a [password](#password-requirements).
+- **Single sign-on:** Sign in through your identity provider. It must send the exact invited address and its verification claim.
+
+Check the workspace and role with the person who invited you if you see only the [Default workspace](authentication/roles.md#default-workspace-on-join).
 
 ## Password requirements
 
 For invitation acceptance, password reset and password changes, use at least 12 characters with a lowercase letter, an uppercase letter, a number and a special character (`!@#$%^&*()_+-=[]{};':"\|,.<>/?`).
 
-Password reset also rejects common prefixes such as `password`, `123456`, `qwerty`, `admin`, `letmein`, `welcome`, `monkey` and `dragon`. Users can enable two-factor authentication (TOTP) on their own accounts.
+Password reset also rejects three or more identical characters in a row and common prefixes such as `password`, `123456`, `qwerty`, `admin`, `letmein`, `welcome`, `monkey` and `dragon`. Users can enable two-factor authentication (TOTP) on their own accounts.
 
 <a id="default-workspace-on-join"></a>
 <a id="what-you-cannot-do-from-the-ui"></a>
@@ -45,7 +54,7 @@ Password reset also rejects common prefixes such as `password`, `123456`, `qwert
 
 System administrators manage installation settings. Only a system administrator can grant that access under **Workspaces → Members → System admin**. That user gets manager access to all workspaces and keeps any workspaces they own. The last system administrator cannot demote themselves.
 
-Workspace ownership goes to the creator. You cannot invite, promote, demote or remove an owner in **Members**. See [roles, default membership and transfers](authentication/roles.md).
+Workspace ownership goes to the creator. You cannot invite, promote, demote or remove an owner in **Members**. See [default membership](authentication/roles.md#default-workspace-on-join), [owner restrictions](authentication/roles.md#what-you-cannot-do-from-the-ui) and [who can transfer tokens](authentication/roles.md#transfer-tokens-between-workspaces).
 
 <a id="provider-configuration-notes"></a>
 
@@ -69,15 +78,16 @@ Core supports one active OIDC or SAML provider. Keep a working local administrat
 
 ## Account administration
 
-- [Bootstrap settings and account recovery](authentication/administration.md)
+- [First startup](authentication/administration.md#first-startup) · [Password recovery](authentication/administration.md#password-recovery) · [Cancel an invitation](authentication/administration.md#invitations)
+- [Session settings and authentication defaults](authentication/administration.md#auth-tuning)
+
+For API clients, see the [authentication and membership API](authentication/api.md) for request examples and CSRF requirements.
 
 <a id="add-member--invite-user-admin-or-manager"></a>[Invite a user](authentication/api.md#add-member--invite-user-admin-or-manager) · <a id="list-members"></a>[List members](authentication/api.md#list-members) · <a id="change-member-role-admin-or-manager"></a>[Change a role](authentication/api.md#change-member-role-admin-or-manager)
 
 <a id="grant-or-revoke-system-admin-system-admin-only"></a>[Grant or revoke system access](authentication/api.md#grant-or-revoke-system-admin-system-admin-only) · <a id="remove-member-admin-or-manager"></a>[Remove a member](authentication/api.md#remove-member-admin-or-manager) · <a id="accept-invitation-public"></a>[Accept an invitation](authentication/api.md#accept-invitation-public)
 
 <a id="login"></a>[Sign in](authentication/api.md#login) · <a id="logout"></a>[Sign out](authentication/api.md#logout)
-
-- [Session settings and authentication defaults](authentication/administration.md#auth-tuning)
 
 ## Contact
 

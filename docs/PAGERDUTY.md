@@ -2,19 +2,21 @@
 
 <a id="pagerduty-expiration-incidents"></a>
 
-Use a PagerDuty Events API v2 integration for the service that should receive the alert. You need its routing key and permission to edit workspace alerts. You don't need a PagerDuty REST token or an extra worker.
+Use a PagerDuty Events API v2 integration for the service that should receive the alert. You need its routing key and [workspace owner or Manager access](authentication/roles.md) to edit alerts. You don't need a PagerDuty REST token or an extra worker.
+
+Already configured? [Trace a missing event](pagerduty/delivery.md), [check why an alert stays open](pagerduty/recovery.md) or [check upgrade requirements](#migration-92-and-preview-version-compatibility).
 
 ## Set up and test delivery
 
 **Test sends a real trigger.** Use a test service to avoid paging the on-call team.
 
-1. In the workspace alert preferences, open **Webhooks → Add webhook**. Give the webhook a name and select **PagerDuty**.
+1. In the intended workspace, open **Alert Preferences → Webhooks → Add webhook**. Give the webhook a name and select **PagerDuty**.
 2. Enter `https://events.pagerduty.com/v2/enqueue` and the service's routing key. Keep the key private.
 3. Select **Test**. Check that the event reached the intended service in PagerDuty. Close the test alert there.
 4. Choose **Save webhook**. In the contact group for your asset, select the saved webhook. Check the group's thresholds and the workspace delivery window.
 5. When an asset reaches a threshold, open **Alerting and alert history** on that asset. Check that PagerDuty accepted the trigger, then check the alert in PagerDuty.
 
-A test checks the webhook only. To check group routing, use a [sample asset](FIRST_ASSET.md) with the test group assigned.
+A test checks the webhook only. To check group routing, use a [sample asset](FIRST_ASSET.md) with the test group assigned. Check the group's other recipients and webhooks first. If PagerDuty accepted the event but the expected service shows no alert, check [Event Orchestration](pagerduty/recovery.md#event-orchestration) before retrying.
 
 ## Trigger, acknowledge and recover
 

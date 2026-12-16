@@ -14,11 +14,12 @@ Use **System Settings** to set up email after you install Core with [Compose](IN
 
 1. Enter the mail server, port, sender address and sender name. Add the username and password if your server requires them.
 2. Match the server's TLS settings. By default, `SMTP_REQUIRE_TLS=true` requires STARTTLS. A test server without TLS may return "Failed to send email".
-3. Send a test message from **System Settings** and check the inbox. Then [send a reminder for a sample asset](FIRST_ASSET.md).
+3. If you edited the fields, select **Save SMTP**. Check **Test recipient**, select **Send test email** and confirm the message arrives in that inbox.
+4. The test checks email delivery only. Check the contact group's recipients before you [send a reminder for a sample asset](FIRST_ASSET.md). Confirm the reminder in Activity and in the inbox.
 
 For a test server without encryption on a trusted network only, turn off **Require STARTTLS upgrade** and **Force SSL/TLS (SMTPS)**. The equivalent settings are `SMTP_REQUIRE_TLS=false` and `SMTP_SECURE=false`.
 
-[SMTP environment variables](CONFIGURATION.md#email-and-delivery) · [WhatsApp setup](configuration/whatsapp.md)
+[SMTP environment variables](CONFIGURATION.md#email-and-delivery) · [Invite a user](AUTHENTICATION.md#adding-users-invitation-flow) · [WhatsApp setup](configuration/whatsapp.md) · [PagerDuty setup](PAGERDUTY.md)
 
 <a id="restart"></a>
 

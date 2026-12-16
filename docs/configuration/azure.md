@@ -1,5 +1,7 @@
 # Azure inventory authentication
 
+Use this guide for a manual import into Core. Match the permissions below to the inventory you want to scan. After the scan, compare a known item's name and expiration with the source before importing it. For scheduled scans, see [Core auto-sync](../AUTO_SYNC.md).
+
 Azure Key Vault and Microsoft Entra (Azure AD) inventory scans accept either
 a pasted access token or an Entra app (`authMethod: client_credentials`,
 with tenant ID, client ID, and client secret). TokenTimer mints a token from
@@ -30,6 +32,8 @@ tenant domain is canonicalized to that GUID before minting. Key Vault
 client-credential mint uses the tenant GUID or domain as supplied.
 
 ## Multiple auto-sync configurations
+
+This section covers the installation-wide rollout for supported providers. It does not enable scheduled Azure scans in Core.
 
 Configuration names are editable and unique without regard to case within a
 workspace and provider. Each configuration has its own schedule, credentials,

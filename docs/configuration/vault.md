@@ -9,7 +9,7 @@ Vault address must use `http` or `https`. For a private Vault CA, set
 
 ## Minimum policy
 
-Grant the scan token the permissions for the engines you scan.
+Grant the scan token the permissions for the engines you scan. The KV v2 example allows reading secret data, not just listing names. Limit the paths to the inventory you intend to scan.
 
 ```hcl
 path "sys/mounts" {
@@ -57,8 +57,10 @@ scan that cannot list mounts after a successful login is HTTP 403 with
 cannot read some objects reports `hasErrors` / `permissionDenied` on that
 mount. The import UI shows a warning, not a green success badge.
 
-Load engines and Scan are separate API calls, so a manual import
-performs two AppRole logins.
+**Load engines** and **Scan** are separate API calls, so a manual import
+performs two AppRole logins. If the engines load but the scan fails, check
+the [Secret ID use limit](#secret-id-lifetime). If the scan returns a warning,
+check which mounts were incomplete before relying on the inventory.
 
 ## Revocation
 

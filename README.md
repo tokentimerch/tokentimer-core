@@ -48,15 +48,13 @@
 
 # Introducing TokenTimer
 
-Operational incidents caused by expired assets are still a recurring problem. Certificates expire, API keys get rotated, secrets are forgotten, and renewal ownership is often unclear. Most systems expose expiration data inconsistently, offer limited notification support, lack a centralized cross-provider view, and leave renewal as manual, error-prone work.
+TokenTimer is an open-source platform for credential visibility, expiration monitoring and certificate lifecycle management. Use it to find out which certificates, API tokens and other machine credentials are about to expire, who owns them and whether a renewal succeeded.
 
-TokenTimer is an open-source platform for discovering and monitoring machine credentials, certificates, secrets, tokens, and other expiring assets across your infrastructure. Track expiry dates and ownership in one place, and alert the teams responsible. Certificate Lifecycle Management (CLM) automates supported certificate renewals, deployment, and verification. Certificate private keys stay outside the TokenTimer control plane.
+- **Build an inventory.** Discover assets through integrations or add them manually. Track the credentials used by non-human identities (NHIs), such as service accounts, across providers.
+- **Assign responsibility.** Record an owner and an expiry or review date. Choose contact groups to notify the people responsible for each asset.
+- **Automate supported certificate workflows.** Agents on your infrastructure can request certificates from a certificate authority, deploy renewals and verify what a service actually presents. Certificate private keys stay outside the TokenTimer control plane.
 
-The platform brings together three complementary pillars.
-
-- **NHI credential visibility and ownership** covers service accounts and the credentials used by non-human identities (NHIs). Track expiry and review dates, assign owners, and alert the teams responsible. Your providers and tools handle credential rotation.
-- **Certificate lifecycle management (CLM)** covers discovery, issuance, renewal, deployment, and verification. Agents run these operations on your infrastructure, where the certificate private keys stay.
-- **Integrations and centralized operations** bring expiration metadata from the services you already use into one inventory. Use the same contact groups and alerting rules across assets from different providers.
+An inventory record describes a credential. Keep the credential itself in your secret store and use your provider’s tools to rotate it. Tracking a certificate does not enable automatic renewal or make TokenTimer your certificate authority.
 
 <p align="center">
   <img src="docs/assets/control-center.png" alt="TokenTimer control center: what needs attention, inventory snapshot, scoped credentials, auto-sync health, and managed certificates in one view" width="888" />

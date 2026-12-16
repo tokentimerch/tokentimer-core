@@ -1,63 +1,101 @@
 # Install Core with Docker Compose
 
-For one server, use Git, Docker with Compose, Bash (Git Bash on Windows) and OpenSSL. Set up HTTPS for the dashboard and API before signing in. See [deployment options](install/compose-options.md) for local HTTP, SLES on WSL2, multiple VMs or a private Vault CA.
-
 <a id="choose-the-vm-topology"></a>
+
+Install Core on one server with bundled PostgreSQL. You’ll sign in to the default workspace and check that a sample reminder reaches your inbox. For multiple VMs, [choose a VM topology](install/compose-options.md#choose-the-vm-topology) first.
+
+You need Git, Docker with Compose, Bash (Git Bash on Windows) and OpenSSL. Set up HTTPS for the dashboard and API before signing in. See [tested platforms](PLATFORM_QUALIFICATION.md#core-with-docker-compose) and [local HTTP options](install/compose-options.md#local-http).
 
 ## Step 1 - Clone and configure
 
-Choose a [published release](https://github.com/tokentimerch/tokentimer-core/releases). Enter the version without the leading `v` so the Compose files and image tags match.
+Choose a [published release](https://github.com/tokentimerch/tokentimer-core/releases) and use a Bash shell with permission to run Docker. The commands below clone the default branch. It can be newer than the images. If you need the files for a specific release, use the [matching checkout alternative](install/compose-options.md#matching-release-checkout) **instead of** this block.
 
 ```bash
-read -r -p 'Core version without v: ' TT_IMAGE_TAG
-git clone --depth 1 --branch "v$TT_IMAGE_TAG" https://github.com/tokentimerch/tokentimer-core.git
+git clone https://github.com/tokentimerch/tokentimer-core.git
 cd tokentimer-core/deploy/compose
 cp .env.example .env
 ```
 
 ## Step 2 - Edit `.env`
 
-Keep the database defaults for the bundled PostgreSQL. Edit the existing entries and add any missing settings. Keep this file private.
+Edit the existing entries in `.env` and add any that are missing. Keep this file private. Replace the example credentials and URLs before starting Core.
 
-- Set `TT_IMAGE_TAG` to the same version without `v`. Add `NODE_ENV=production`.
+- Keep the bundled PostgreSQL settings below. Restrict access to the published database port (default `5432`). [Check proxy routing and port assignments](install/compose-options.md) before starting.
 - Replace `ADMIN_EMAIL` and `ADMIN_PASSWORD` with your email and a unique [admin password](AUTHENTICATION.md#password-requirements). You can change `ADMIN_NAME`.
 - Set `APP_URL` and `API_URL` to the public HTTPS addresses. If you use a proxy, set `TRUST_PROXY_HOPS` to the number of trusted proxies. Restrict direct access to the API and make sure the proxy removes untrusted forwarding headers. Use `0` for direct access.
-- Run `openssl rand -hex 32` once for each setting below. Use a different value each time. [Back up these values](BACKUP_RESTORE.md).
+- Run `openssl rand -hex 32` separately for `SESSION_SECRET`, `DB_PASSWORD` and each CertOps key. [Back up these values](BACKUP_RESTORE.md).
 
-| Setting | When to set it |
-|---|---|
-| `SESSION_SECRET` | Always |
-| `DB_PASSWORD` | Always |
-| `CERTOPS_SIGNING_ENCRYPTION_KEY` | When CertOps is on (default) |
-| `CERTOPS_REGISTRATION_ENCRYPTION_KEY` | When CertOps is on (default) |
+```bash
+# Core runtime
+NODE_ENV=production
+SESSION_SECRET=replace_with_a_long_random_value
 
-To skip certificate automation, set `CERTOPS_ENABLED=false` and omit the two CertOps keys.
+# Database
+DB_HOST=postgres
+DB_PORT=5432
+DB_NAME=tokentimer
+DB_USER=tokentimer
+DB_PASSWORD=replace_with_secure_password
+
+# Initial admin bootstrap (first start only)
+ADMIN_EMAIL=admin@your-company.com
+ADMIN_PASSWORD=ChangeThisSecurePassword123!
+ADMIN_NAME=Administrator
+
+# Public URLs (what users/browsers should use)
+APP_URL=https://tokentimer.example.com
+API_URL=https://tokentimer.example.com
+
+# Production API startup requires both keys when CertOps is enabled (the default).
+# Generate each separately with openssl rand -hex 32 and keep them with your backups.
+CERTOPS_SIGNING_ENCRYPTION_KEY=replace_with_first_generated_key
+CERTOPS_REGISTRATION_ENCRYPTION_KEY=replace_with_second_generated_key
+# To run without CertOps, set CERTOPS_ENABLED=false and omit both keys.
+```
 
 <a id="compose-start"></a>
 
 ## Step 3 - Start all services
 
+From `deploy/compose`, enter the published image tag without the leading `v` (`0.21.1` for release `v0.21.1`). Use the same version as your release files. The exported value takes precedence over `.env`. `--no-build` prevents a local build.
+
 ```bash
+read -r -p 'Core release tag: ' TT_IMAGE_TAG
+export TT_IMAGE_TAG
 docker compose -f docker-compose.yml -f docker-compose.images.yml pull
 docker compose -f docker-compose.yml -f docker-compose.images.yml up -d --no-build
 ```
 
-Use the same files and version for subsequent commands. For source builds, see [local development](../DEVELOPMENT.md).
+Keep this shell open. In a new shell, repeat the prompt and export above with the same tag before running Compose. Without a tag, the image override defaults to `latest`. Keep the same files in the same order, including any [local overrides](install/compose-options.md). For source builds, see [local development](../DEVELOPMENT.md).
+
+PostgreSQL must be healthy before the one-shot `migrations` service starts. The API waits for migrations to finish successfully.
 
 ## Step 4 - Verify
 
+Run these checks one at a time. Press Ctrl+C to stop following logs before checking health. Adjust port `4000` if you changed `API_PORT`.
+
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.images.yml ps -a
+# View logs
+docker compose logs -f
+
+# Check health
 curl http://localhost:4000/health
+
+# View running services
+docker compose ps
 ```
 
-Expect `migrations` to exit with code `0`. PostgreSQL and six workers should be running, the API and dashboard healthy, and the local API response should include `"status": "healthy"`. Adjust port `4000` if you changed `API_PORT`.
+Expect `"status": "healthy"` from the local API. The API and dashboard should be healthy, with PostgreSQL and six workers running: `worker-discovery`, `worker-delivery`, `worker-weekly-digest`, `worker-auto-sync`, `worker-endpoint-check` and `worker-certops`.
 
-If startup fails, check `docker compose -f docker-compose.yml -f docker-compose.images.yml logs --tail 100 migrations api`.
+The completed `migrations` container does not stay running. To see its exit code, use `docker compose -f docker-compose.yml -f docker-compose.images.yml ps -a`. Expect `0`.
+
+If startup fails, check `docker compose -f docker-compose.yml -f docker-compose.images.yml logs --tail 100 migrations api`. If migrations failed, check the database connection first. Correct the reported error and repeat [startup](#compose-start) with the same version and overrides. Keep the PostgreSQL volume intact.
 
 ## First login
 
-Open `APP_URL` and sign in with `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Once you see the default workspace, remove `ADMIN_PASSWORD` from `.env` and [recreate the API container](CONFIGURATION_BASICS.md#restart). [Send your first reminder](FIRST_ASSET.md) to check email delivery.
+Open `APP_URL` and sign in with `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Once you see the default workspace, remove `ADMIN_PASSWORD` from `.env` and [recreate the API container](CONFIGURATION_BASICS.md#restart).
+
+Local API health does not test the proxy or email delivery. If login loops, check both HTTPS URLs and the proxy settings. Changing the bootstrap password does not reset an existing account. [Send your first reminder](FIRST_ASSET.md) and confirm delivery in both **Activity** and your inbox.
 
 <a id="local-http-on-sles-under-wsl2"></a>
 <a id="recover-a-single-vm-after-host-failure"></a>
