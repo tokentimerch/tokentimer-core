@@ -1,16 +1,14 @@
-# Upgrade a PagerDuty installation
+<a id="upgrade-a-pagerduty-installation"></a>
 
-Run the normal API migrations before starting upgraded workers. Migration 92 creates incident tracking, 93 records the resolution reason, 94 adds audited actions and 95 removes preview REST credential storage. Use the full migration set for your release.
+# Recover from PagerDuty preview migration 79 or 81
 
-## Older alerts
+Use this recovery procedure only if the Core database records `pagerduty_incident_lifecycle` as migration `79` or `81`. The repair moves that preview entry to its released slot, `92`, and applies the missing auto-sync migrations. For a standard upgrade, follow [Upgrade Core](../UPGRADE.md).
 
-Resolve incidents that predate tracking in PagerDuty. TokenTimer cannot recover the original `dedup_key`. A log with only `metadata.urlHash` cannot identify the original routing key, even if only one integration exists today.
+<a id="preview-databases-only"></a>
 
-For `pagerduty_legacy_destination_ambiguous`, keep the original evidence. Check the old alert in PagerDuty before taking action. TokenTimer blocks ambiguous delivery to avoid sending a duplicate. Other destinations with exact delivery records can still proceed. Never assign a guessed key or destination to a historical alert.
+## Check the migration history
 
-## Preview databases only
-
-Use this procedure only if your migration history records `pagerduty_incident_lifecycle` at version 79 or 81. Released versions of those slots belong to auto-sync. Check the database directly.
+Check the database before running the recovery tool. The released entries for versions 79 and 81 are auto-sync migrations.
 
 ```sql
 SELECT version, name, executed_at FROM migrations ORDER BY version;
@@ -66,5 +64,9 @@ It prints only a sanitized failure code; DB specialists can compare the saved
 history/schema with the shipped SQL to investigate. Do not bypass these checks.
 For customized schemas or other mixed histories, retain the backup and obtain an
 installation-specific reviewed recovery procedure. Use this repair only for the two preview histories above.
+
+<a id="older-alerts"></a>
+
+For incidents created before TokenTimer tracked PagerDuty alerts, see [Older alerts](delivery.md#older-alerts).
 
 [Back to PagerDuty](../PAGERDUTY.md)

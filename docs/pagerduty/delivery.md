@@ -9,8 +9,14 @@ Start with the asset's **Alerting and alert history**. Check the service in Page
 | `pagerduty_out_of_window` | Check the workspace time zone and delivery window. Trigger retries wait for the window to reopen without using an attempt. Verified resolves can run during quiet hours. |
 | `original_destination_unavailable` | [Check the original endpoint and routing key](recovery.md#destinations). Missing credentials do not use network attempts. |
 | `trigger_pending` with `trigger_acceptance_unknown` | A timeout or crash left acceptance uncertain and the asset may now be safe. Check PagerDuty. TokenTimer will not send a late trigger or guess that a resolve is due. |
-| `pagerduty_legacy_destination_ambiguous` | An older delivery log identifies only the URL. [Reconcile that alert in PagerDuty](upgrade.md#older-alerts). Requeuing cannot recover the key. |
+| `pagerduty_legacy_destination_ambiguous` | An older delivery log identifies only the URL. [Reconcile that alert in PagerDuty](#older-alerts). Requeuing cannot recover the key. |
 | `retry_exhausted` | Fix the delivery error first. An authorized alert requeue gives exhausted actions in scope another retry budget. For a failed acknowledgment, choose **Acknowledge** again after correcting the cause. |
+
+## Older alerts
+
+Resolve incidents that predate TokenTimer’s incident tracking directly in PagerDuty. TokenTimer cannot recover the original `dedup_key`. A log with only `metadata.urlHash` cannot identify the original routing key, even if only one integration exists today.
+
+For `pagerduty_legacy_destination_ambiguous`, keep the original evidence. Check the old alert in PagerDuty before taking action. TokenTimer blocks ambiguous delivery to avoid sending a duplicate. Other destinations with exact delivery records can still proceed. Never assign a guessed key or destination to a historical alert.
 
 ## When to expect a retry
 

@@ -920,6 +920,7 @@ docs/openapi-versioning.md#deprecation-and-retirement
 docs/openapi-versioning.md#when-to-introduce-a-new-api-version
 docs/pagerduty/delivery.md#check-the-last-error
 docs/pagerduty/delivery.md#inspect-the-delivery-history
+docs/pagerduty/delivery.md#older-alerts
 docs/pagerduty/delivery.md#troubleshoot-pagerduty-delivery
 docs/pagerduty/delivery.md#when-to-expect-a-retry
 docs/pagerduty/delivery.md#why-a-queue-row-is-still-pending
@@ -928,8 +929,10 @@ docs/pagerduty/recovery.md#check-the-expiration
 docs/pagerduty/recovery.md#destinations
 docs/pagerduty/recovery.md#event-orchestration
 docs/pagerduty/recovery.md#why-a-pagerduty-alert-stays-open
+docs/pagerduty/upgrade.md#check-the-migration-history
 docs/pagerduty/upgrade.md#older-alerts
 docs/pagerduty/upgrade.md#preview-databases-only
+docs/pagerduty/upgrade.md#recover-from-pagerduty-preview-migration-79-or-81
 docs/pagerduty/upgrade.md#upgrade-a-pagerduty-installation
 docs/recipient-verification.md#configuration
 docs/recipient-verification.md#recipient-verification
