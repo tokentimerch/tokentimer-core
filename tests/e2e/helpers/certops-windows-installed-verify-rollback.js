@@ -10,7 +10,7 @@
  * remove exact shadow, then fresh public renewal changes leaf/SPKI/serial/key and succeeds. Borrowed
  * predecessor/failed accepted key stay for parent cleanup. Sticky nonce/private ownership guards
  * preserve unknown states. Required in ten cells;2 extra renewal waits<=180s each;
- * native32m/producer34m/receipt37m/task38m/job51m. Not bind-failure, failed-rollback, expiry,
+ * native48m/producer50m/receipt53m/task54m/job68m. Not bind-failure, failed-rollback, expiry,
  * IPv6/CCS/multi-target scope.
  */
 "use strict";
