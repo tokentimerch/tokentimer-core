@@ -157,13 +157,14 @@ The platform brings together three complementary pillars.
   <img src="docs/assets/audit-log.png" alt="Audit log with filterable events for logins, alert deliveries, integration scans, auto-sync failures, and SSO membership changes, exportable as JSON or CSV" width="888" />
 </p>
 
-<a id="security-first-by-design"></a>
+<a id="integration-credentials"></a>
 
-### Integration credentials
+### Security-first by design
 
-- **Inventory records** store metadata such as expiry dates and owners. Keep secret values in your existing store. Certificate private keys stay on your hosts or in your material store.
-- **One-time imports** use credentials that TokenTimer discards after the import.
-- **Scheduled imports** use credentials that TokenTimer encrypts before storing them in the database.
+- **Asset inventory** stores expiration metadata, ownership, and status.
+  Secret values and certificate private keys stay in your infrastructure.
+- **Integration credentials** are discarded after one-off imports. When you enable
+  auto-sync, TokenTimer encrypts them at rest in the database for scheduled re-scans.
 
 # Get started
 
