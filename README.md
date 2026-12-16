@@ -48,13 +48,15 @@
 
 # Introducing TokenTimer
 
-TokenTimer is an open-source platform for credential visibility, expiration monitoring and certificate lifecycle management. Use it to find out which certificates, API tokens and other machine credentials are about to expire, who owns them and whether a renewal succeeded.
+Operational incidents caused by expired assets are still a recurring problem. Certificates expire, API keys get rotated, secrets are forgotten, and renewal ownership is often unclear. Most systems expose expiration data inconsistently, offer limited notification support, lack a centralized cross-provider view, and leave renewal as manual, error-prone work.
 
-- **Build an inventory.** Discover assets through integrations or add them manually. Track the credentials used by non-human identities (NHIs), such as service accounts, across providers.
-- **Assign responsibility.** Record an owner and an expiry or review date. Choose contact groups to notify the people responsible for each asset.
-- **Automate supported certificate workflows.** Agents on your infrastructure can request certificates from a certificate authority, deploy renewals and verify what a service actually presents. Certificate private keys stay outside the TokenTimer control plane.
+TokenTimer is an open-source platform for discovering and monitoring machine credentials, certificates, secrets, tokens, and other expiring assets across your infrastructure. Track expiry dates and ownership in one place, and alert the teams responsible. Certificate Lifecycle Management (CLM) automates supported certificate renewals, deployment, and verification. Certificate private keys stay outside the TokenTimer control plane.
 
-An inventory record describes a credential. Keep the credential itself in your secret store and use your provider’s tools to rotate it. Tracking a certificate does not enable automatic renewal or make TokenTimer your certificate authority.
+The platform brings together three complementary pillars.
+
+- **NHI credential visibility and ownership** covers service accounts and the credentials used by non-human identities (NHIs). Track expiry and review dates, assign owners, and alert the teams responsible. Your providers and tools handle credential rotation.
+- **Certificate lifecycle management (CLM)** covers discovery, issuance, renewal, deployment, and verification. Agents run these operations on your infrastructure, where the certificate private keys stay.
+- **Integrations and centralized operations** bring expiration metadata from the services you already use into one inventory. Use the same contact groups and alerting rules across assets from different providers.
 
 <p align="center">
   <img src="docs/assets/control-center.png" alt="TokenTimer control center: what needs attention, inventory snapshot, scoped credentials, auto-sync health, and managed certificates in one view" width="888" />
@@ -200,7 +202,7 @@ Already running Core? [Install an agent on Windows](docs/certops/agent/install-w
 | Check your first alert | [Email settings](docs/CONFIGURATION_BASICS.md#smtp) · [Test a reminder](docs/FIRST_ASSET.md) · [Online guide](https://tokentimer.ch/docs/self-hosted/quickstart) · [Video](https://www.youtube.com/watch?v=g_EUVyACZnY) |
 | Bring in existing assets | [Import and sync](docs/AUTO_SYNC.md) · [OpenBao](docs/OPENBAO.md) · [Vault](docs/configuration/vault.md) · [Azure](docs/configuration/azure.md) · [Video](https://www.youtube.com/watch?v=RHF2afKACcE) |
 | Add users | [Invitations and roles](docs/AUTHENTICATION.md) · [Single sign-on](docs/authentication/sso.md) · [SSO settings](docs/CONFIGURATION.md#single-sign-on) |
-| Renew certificates | [Set up an agent](docs/certops/agent.md) · [Microsoft AD CS](docs/certops/agent/adcs.md) · [DNS and ACME](docs/certops/agent/dns-and-acme.md) · [Online guides](https://tokentimer.ch/docs/certificates) |
+| Renew certificates | [Set up an agent](docs/certops/agent.md) · [Microsoft AD CS](docs/certops/agent/adcs.md) · [DNS and ACME](docs/certops/agent/dns-and-acme.md) · [Online guides](https://tokentimer.ch/docs/self-hosted/certificates) |
 | Share certificates | [Distribution](docs/certops/distribution-lifecycle.md) · [Providers and support](docs/certops/distribution-extensions.md) · [CA trust](docs/certops/agent/trust-and-key-rotation.md#establish-ca-trust-on-a-host) |
 | Manage Core | [Configuration basics](docs/CONFIGURATION_BASICS.md) · [All variables](docs/CONFIGURATION.md) · [Helm chart](deploy/helm/README.md) · [Backups](docs/BACKUP_RESTORE.md) · [Upgrades](docs/UPGRADE.md) |
 | Develop or integrate | [Local development](DEVELOPMENT.md) · [Alert queue](apps/worker/queue-architecture.md) · [Executor API](docs/certops/executor-api.md) · [Certificate concepts](.github/maintainers/certops/CONTEXT.md) |
