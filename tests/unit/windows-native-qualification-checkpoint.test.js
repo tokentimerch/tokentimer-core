@@ -313,6 +313,21 @@ test("adoption observes only new DNS proxy traffic and distinguishes missing cou
   assert.equal(observeDnsWindow(() => { throw new Error("private"); })(), null);
 });
 
+test("only a running renewal with DNS traffic and one successful client can await completion", () => {
+  const { canAwaitCompletion } = require("../e2e/windows-adoption-retention-journey");
+  const receipt = { available: true, newCount: 1, completedCount: 1, delegatedExitCodes: [0] };
+  assert.equal(canAwaitCompletion("running", true, receipt), true);
+  for (const status of ["failed","succeeded","claimed",null]) {
+    assert.equal(canAwaitCompletion(status, true, receipt), false);
+  }
+  for (const observed of [null,false]) {
+    assert.equal(canAwaitCompletion("running", observed, receipt), false);
+  }
+  for (const patch of [{available:false},{newCount:2},{completedCount:0},{delegatedExitCodes:[1]},{delegatedExitCodes:[0,1]}]) {
+    assert.equal(canAwaitCompletion("running", true, {...receipt,...patch}), false);
+  }
+});
+
 test("adoption timeout receipt exposes only allowlisted facts", () => {
   const { adoptionTimeoutReceipt } = require("../e2e/windows-adoption-retention-journey");
   assert.deepEqual(adoptionTimeoutReceipt("running", false), { lastJobStatus: "running", dnsProxyRequestObserved: false });

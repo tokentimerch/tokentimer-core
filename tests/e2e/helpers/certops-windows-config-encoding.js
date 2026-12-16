@@ -179,6 +179,31 @@ function writeOwnedConfig(fd, file, expectedId, expectedBytes, nextBytes) {
   fs.fsyncSync(fd);
   assert.equal(id(file), expectedId);
 }
+// The host prefixes each stderr line. Only the agent's fatal error record
+// contains the structured exception. Its JSON escapes Windows separators.
+function expectedWeakAclFailure(file) {
+  return `tokentimer-agent platform: refusing to use credential file ${file}: [REDACTED] ACL grants access to S-1-1-0 (`;
+}
+function hasStartupFailure(fresh, expectedError, file) {
+  for (const line of fresh.split(/\r?\n/)) {
+    const match = /^\S+ tokentimer-agent \(stderr\): \S+ tokentimer-agent: fatal error (.+)$/.exec(line);
+    if (!match) continue;
+    let message;
+    try {
+      message = JSON.parse(match[1])?.message;
+    } catch {
+      continue;
+    }
+    if (typeof message !== "string" || !message.includes(expectedError)) continue;
+    if (!file) return true;
+    if (expectedError === "is corrupted (expected") {
+      if (message.startsWith(`tokentimer-agent: ${file} ${expectedError}`)) return true;
+    } else if (message.startsWith(`tokentimer-agent: ${expectedError} ${file}:`)) {
+      return true;
+    }
+  }
+  return false;
+}
 const peer = scm.trustedLeaf;
 async function until(read, label) {
   const start = performance.now();
@@ -274,7 +299,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
     ),
     fileId = id(file),
     original = fs.readFileSync(file),
-    cases = aclMode ? [{id:"weak-credential-dacl",content:original,expectedError:"tokentimer-agent platform: refusing to use credential file: its ACL grants access to S-1-1-0"}] : pinMode
+    cases = aclMode ? [{id:"weak-credential-dacl",content:original,expectedError:expectedWeakAclFailure(file)}] : pinMode
       ? pin.pinCases(original)
       : credentialMode
         ? credential.credentialCases(original)
@@ -454,9 +479,10 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
           "Startup log ownership bound changed",
         );
         const fresh = fs.readFileSync(log).subarray(logSize).toString("utf8");
-        return (
-          fresh.includes(row.expectedError || "failed to parse") &&
-          (policyMode || credentialMode || fresh.includes(file))
+        return hasStartupFailure(
+          fresh,
+          row.expectedLogError || row.expectedError || "failed to parse",
+          policyMode || credentialMode ? null : file,
         );
       }, row.id);
       await until(
@@ -610,6 +636,8 @@ module.exports = {
   encodingCases,
   verifyProof,
   validateStoppedService,
+  hasStartupFailure,
+  expectedWeakAclFailure,
   writeOwnedConfig,
   assertCleanupSafe,
   qualifyConfigEncoding,
