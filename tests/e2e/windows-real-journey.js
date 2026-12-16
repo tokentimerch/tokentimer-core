@@ -885,6 +885,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     activeServiceControlProof=await runNamedScenario(activeServiceControls.SCENARIO,()=>activeServiceControls.qualifyActiveServiceControls({receipt:installedPathReceipt,configDir,ps,pool,workspaceId,agentId,jobId:interruptedJob.id,journalPath:path.join(journalDir,interruptedPaths[0]),journal:interrupted,barrierObserved:()=>barrierObserved()&&heldResponses.size===activeDnsResponses.length&&activeDnsResponses.every(response=>heldResponses.has(response)&&!response.destroyed),thumbprint:deployedThumbprint,domain,port,roots}));
     const ownedProcess = require("./helpers/certops-windows-owned-process");
     await runNamedScenario(ownedProcess.scenarioName, async () => {
+    checkpoint?.journeyStep("capture-agent");
     const crashIdentity = ownedProcess.captureInstalledAgentIdentity({
       powershell: ps, workDir, configDir, nodePath: process.execPath,
       commandRoots: [path.join(workDir, "app/bin/tokentimer-agent.js"),
@@ -893,12 +894,15 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     });
     // Existing-process capture is bounded observation, not retroactive Job containment.
     // Native handles stay retained in the same invocation until every captured child exits.
+    checkpoint?.journeyStep("interrupt-agent");
     const nativeCrashProof = ownedProcess.terminateOwnedProcessTree({identity: crashIdentity, run: command});
     await waitUntil(() => /STOPPED/.test(command("sc.exe", ["query", "TokenTimerAgent"])), 20000);
     // The crashed attempt must not trap either subsequent public renewal.
+    checkpoint?.journeyStep("release-dns");
     await releaseDns();
     // Advance only this fixture lease deadline after the observed hard
     // crash. A side-effect-capable running attempt must never be requeued.
+    checkpoint?.journeyStep("reconcile-lease");
     const crashed = (await pool.query("SELECT status,attempt_count FROM certificate_jobs WHERE workspace_id=$1 AND id=$2", [workspaceId, interruptedJob.id])).rows[0];
     assert.equal(crashed.status, "running");
     await pool.query("UPDATE certificate_jobs SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE workspace_id=$1 AND id=$2", [workspaceId, interruptedJob.id]);
@@ -913,6 +917,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     assert.equal(orphaned.needs_operator_reconciliation, true);
     assert.equal(orphaned.attempt_count, crashed.attempt_count);
     command("sc.exe", ["start", "TokenTimerAgent"]);
+    checkpoint?.journeyStep("reconcile-key");
     await waitUntil(() => readInterrupted()?.windowsCngContainerReconciledAt);
     assert.match(interrupted.windowsCngContainerName,/^tokentimer-[A-Za-z0-9_-]+$/);
     assert.equal(ps(`[string][Security.Cryptography.CngKey]::Exists('${interrupted.windowsCngContainerName}',[Security.Cryptography.CngProvider]::new('Microsoft Software Key Storage Provider'),[Security.Cryptography.CngKeyOpenOptions]::MachineKey)`), "False", "startup must reconcile exact orphaned native key");

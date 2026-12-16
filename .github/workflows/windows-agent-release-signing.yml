@@ -47,7 +47,7 @@ jobs:
           package-manager-cache: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache: false
       - name: Build the unsigned generic agent archive
         id: archive
@@ -57,7 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(go env GOVERSION)" = go1.26.11
+          test "$(go env GOVERSION)" = go1.26.12
           test "$(node --version)" = "v$NODE_VERSION"
           test "$(npm --version)" = 11.19.1
           version="$(node -p 'require("./packages/agent/package.json").version')"

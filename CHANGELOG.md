@@ -35,6 +35,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The Windows agent removes the used bootstrap token and its ID from the service registry when the configuration path contains non-ASCII characters. Recovery after an interrupted upgrade also preserves non-ASCII service paths.
 - Set up automatic renewal for a discovered IIS SNI certificate using the DNS name declared by its owning Windows agent.
 
+### Security
+
+- **API and agent builds.** Rebuilt the API discovery component with Go 1.26.12 and `golang.org/x/net` 0.64.0. The Linux revocation helpers and Windows agent binaries also use Go 1.26.12. **Operator action:** upgrade the API image and agent packages to pick up the updates.
+
 ## [0.21.1] - 2026-12-11
 
 ### Fixed

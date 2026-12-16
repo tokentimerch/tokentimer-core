@@ -129,6 +129,43 @@ test("only the original handle can confirm an exit during the final lookup", () 
   ]);
 });
 
+test("retained images only accept the same absolute path after folding dot segments", () => {
+  const source = fs.readFileSync(
+    require.resolve("../tests/e2e/helpers/certops-windows-owned-process.ps1"),
+    "utf8",
+  );
+  const check = source.match(/^function Test-RetainedImage\([^\n]+[\s\S]*?^\}/m);
+  assert.ok(check);
+  assert.match(source, /Test-RetainedImage \$entry\.nativeImage \$identity\.executable/);
+  assert.match(source, /\.Terminate\(\$entry\.createdTicks,\$entry\.nativeImage\)/);
+  assert.match(source, /\$a\.executable -ieq \$b\.executable/);
+  if (process.platform !== "win32") return;
+  const script = String.raw`
+    $ErrorActionPreference='Stop'
+    ${check[0]}
+    $native='C:\Program Files\Git\usr\bin\bash.exe'
+    foreach($image in @($native,'c:\Program Files\Git\bin\..\usr\bin\bash.exe','C:\Program Files\Git\.\usr\bin\bash.exe')){
+      if(!(Test-RetainedImage $native $image)){throw 'same image rejected'}
+    }
+    foreach($image in @(
+      'C:\Program Files\Git\bin\..\usr\bin\other.exe',
+      'D:\Program Files\Git\bin\..\usr\bin\bash.exe',
+      'C:\..\Program Files\Git\usr\bin\bash.exe',
+      'C:Program Files\Git\.\usr\bin\bash.exe',
+      '\\server\share\..\usr\bin\bash.exe',
+      'C:\Program Files\Git\.\usr\bin\bash.exe:stream',
+      'C:\Program Files\Git\bad.\..\usr\bin\bash.exe',
+      'C:\Program Files\Git\..\Git\usr\bin\bash.exe.',
+      'C:\Program Files\Git\usr\bin\\.\bash.exe'
+    )){
+      if(Test-RetainedImage $native $image){throw 'different or ambiguous image accepted'}
+    }
+  `;
+  require("node:child_process").execFileSync("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-Command", script,
+  ]);
+});
+
 test("failed identity capture remains sticky even if its guard disappears", () => {
   const os = require("node:os"),
     path = require("node:path");
