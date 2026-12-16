@@ -83,6 +83,52 @@ test("native driver retains handles in one invocation and refuses ambiguous ance
   assert.match(source, /rootNativeCreatedTicks=/);
 });
 
+test("only the original handle can confirm an exit during the final lookup", () => {
+  const source = fs.readFileSync(
+    require.resolve("../tests/e2e/helpers/certops-windows-owned-process.ps1"),
+    "utf8",
+  );
+  const lookup = source.match(/^function Get-LiveProcessIdentity\(\$entry\)\{[\s\S]*?^\}/m);
+  assert.ok(lookup);
+  assert.equal(source.match(/\$fresh=Get-LiveProcessIdentity \$entry/g)?.length, 2);
+  assert.match(lookup[0], /\.Exited\)[\s\S]*Get-CimInstance[\s\S]*\.Exited\)[\s\S]*Identity \$row/);
+  if (process.platform !== "win32") return;
+  // Exercise the real guard with a simulated CIM response. No OS process is targeted.
+  const script = `
+    $ErrorActionPreference='Stop'
+    ${lookup[0]}
+    function Identity($row){
+      if(!$row -or !$row.CommandLine){throw 'incomplete'}
+      return $row
+    }
+    function Get-CimInstance($class,$Filter){
+      $script:calls++
+      $entry.handle.Exited=$script:exits
+      return $script:row
+    }
+    foreach($exits in $false,$true){
+      foreach($row in $null,@{},@{CommandLine='live'}){
+        $entry=@{handle=@{Exited=$false};identity=@{pid=123}}
+        $calls=0
+        try{
+          $result=Get-LiveProcessIdentity $entry
+          if($exits){if($null -ne $result){throw 'used stale row'}}
+          elseif(!$row.CommandLine -or $result.CommandLine -ne 'live'){throw 'accepted missing identity'}
+        }catch{
+          if($exits -or $row.CommandLine -or $_.Exception.Message -ne 'incomplete'){throw}
+        }
+        if($calls -ne 1){throw 'expected exactly one lookup'}
+      }
+    }
+    $entry.handle.Exited=$true
+    $calls=0
+    if($null -ne (Get-LiveProcessIdentity $entry) -or $calls){throw 'looked up an exited handle'}
+  `;
+  require("node:child_process").execFileSync("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-Command", script,
+  ]);
+});
+
 test("failed identity capture remains sticky even if its guard disappears", () => {
   const os = require("node:os"),
     path = require("node:path");
