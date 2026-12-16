@@ -5,6 +5,7 @@
 const { test } = require("node:test"),
   assert = require("node:assert/strict");
 const {
+  assertNativeBinding,
   verifyProof,
 } = require("../tests/e2e/helpers/certops-windows-two-renewals");
 const facts = () => ({
@@ -26,6 +27,19 @@ const facts = () => ({
 });
 test("two unattended renewals require native generation evidence lineage and predecessor custody", () => {
   assert.equal(verifyProof(facts()), true);
+  const thumbprint = "A".repeat(40);
+  const binding = { hash: thumbprint.toLowerCase(), store: "MY", flags: 1 };
+  for (const store of ["My", "MY", "my", "mY"])
+    assertNativeBinding({ ...binding, store }, thumbprint);
+  for (const change of [
+    { store: "WebHosting" },
+    { store: "My " },
+    { store: ["MY"] },
+    { store: null },
+    { flags: 0 },
+    { hash: "B".repeat(40) },
+  ])
+    assert.throws(() => assertNativeBinding({ ...binding, ...change }, thumbprint));
   for (const field of Object.keys(facts()).filter(
     (field) => facts()[field] === true,
   )) {

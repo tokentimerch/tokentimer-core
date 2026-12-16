@@ -76,6 +76,11 @@ function describe(peer) {
     expires: Date.parse(certificate.validTo),
   };
 }
+function assertNativeBinding(binding, thumbprint) {
+  assert.equal(binding.hash.toUpperCase(), thumbprint);
+  assert.match(binding.store, /^my$/i);
+  assert.equal(binding.flags, 1);
+}
 async function qualifyTwoRenewals(context) {
   const {
     repoRoot,
@@ -382,9 +387,7 @@ async function qualifyTwoRenewals(context) {
           `Import-Module WebAdministration;$b=@(Get-WebBinding -Name '${site.replace(/'/g, "''")}' -Protocol https | Where-Object {$_.bindingInformation -eq '*:${port}:${domain}'});if($b.Count -ne 1){throw 'Missing exact second-renewal IIS selector'};$h=$b[0].certificateHash;if($h -is [byte[]]){$h=[BitConverter]::ToString($h).Replace('-','')};@{hash=([string]$h).ToUpperInvariant();store=[string]$b[0].certificateStoreName;flags=[int]$b[0].sslFlags}|ConvertTo-Json -Compress`,
         ),
       );
-      assert.equal(binding.hash.toUpperCase(), second.thumb);
-      assert.equal(binding.store, "My");
-      assert.equal(binding.flags, 1);
+      assertNativeBinding(binding, second.thumb);
       assert.ok(
         run("netsh.exe", [
           "http",
@@ -580,6 +583,7 @@ async function qualifyTwoRenewals(context) {
   };
 }
 module.exports = {
+  assertNativeBinding,
   qualifyTwoRenewals,
   verifyProof,
   requiredScenarios,
