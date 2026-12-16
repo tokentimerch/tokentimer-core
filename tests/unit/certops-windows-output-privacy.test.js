@@ -5,13 +5,26 @@
  * create certificates or qualify Windows certificate execution. */
 const {test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http=require("node:http"),{spawnSync}=require("node:child_process");
 const {prepareOutputPrivacy,verifyPrivacyReport}=require("../e2e/helpers/certops-windows-output-privacy");
+test("ACME diagnostics recognize split markers without retaining arbitrary output",()=>{
+ const {acmeErrorObserver,knownHints}=require("../e2e/helpers/certops-windows-output-child");
+ const observer=acmeErrorObserver();
+ for(const text of ["opaque data Sign fa","iled: synthetic-path"," Error registering account: example.test"," Sign failed: other"]){
+  observer.observe(Buffer.from(text));
+ }
+ assert.deepEqual(observer.codes(),["account","signature"]);
+ assert.deepEqual(knownHints(["signature","untrusted",{},"signature"]),["signature"]);
+ assert.deepEqual(knownHints("signature"),[]);
+});
 test("real output child preserves executable argv environment and nonzero exit without publishing raw sentinels",async()=>{
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),"certops-output-child-"));let proof;
  try{
-  proof=await prepareOutputPrivacy(directory,process.execPath,["-e","process.stdout.write('actual-delegate:'+process.env.QUALIFICATION_BENIGN+':'+process.argv[1]);process.exitCode=17","argument with spaces"],"http://127.0.0.1:1");
+  proof=await prepareOutputPrivacy(directory,process.execPath,["-e","process.stdout.write('actual-delegate:'+process.env.QUALIFICATION_BENIGN+':'+process.argv[1]);process.stderr.write('Error getting authz. synthetic-detail');process.exitCode=17","argument with spaces"],"http://127.0.0.1:1");
   const child=spawnSync(proof.argv[0],proof.argv.slice(1),{encoding:"utf8",timeout:30000,env:{...process.env,QUALIFICATION_BENIGN:"present"}});assert.ifError(child.error);assert.equal(child.status,17);
   assert.equal(child.stdout.includes("actual-delegate:present:argument with spaces"),true);for(const value of [proof.recipe.bearer,proof.recipe.password,proof.recipe.pemPayload]){assert.equal(child.stdout.includes(value),true);assert.equal(child.stderr.includes(value),true);}
-  const files=fs.readdirSync(proof.directory);assert.equal(files.length,1);const receipt=JSON.parse(fs.readFileSync(path.join(proof.directory,files[0]),"utf8"));assert.equal(receipt.stdoutEmitted,true);assert.equal(receipt.stderrEmitted,true);assert.equal(receipt.delegatedExit,17);assert.equal(JSON.stringify(receipt).includes(proof.recipe.password),false);
+  const files=fs.readdirSync(proof.directory);assert.equal(files.length,1);const receipt=JSON.parse(fs.readFileSync(path.join(proof.directory,files[0]),"utf8"));assert.equal(receipt.stdoutEmitted,true);assert.equal(receipt.stderrEmitted,true);assert.equal(receipt.delegatedExit,17);
+  assert.ok(child.stderr.includes("Error getting authz. synthetic-detail"));
+  assert.deepEqual(receipt.acmeHints,["authorization"]);
+  assert.doesNotMatch(JSON.stringify(receipt),/synthetic-detail/);assert.equal(JSON.stringify(receipt).includes(proof.recipe.password),false);
  }finally{if(proof)await proof.close();fs.rmSync(directory,{recursive:true,force:true});}
 });
 test("wrapper redirects only ACME home and refuses replacement or ambiguous flags",async()=>{
