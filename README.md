@@ -4,7 +4,7 @@
 
 <h3 align="center">Know what expires. Control what happens next.</h3>
 
-<p align="center">Open-source inventory, expiration monitoring, and certificate lifecycle management for machine credentials, certificates, secrets, and other expiring assets.</p>
+<p align="center">Open-source expiration monitoring for machine credentials, certificates, secrets, tokens, and licenses, with automated certificate renewal, deployment, and verification.</p>
 
 <p align="center">
   <a href="https://github.com/tokentimerch?tab=packages&repo_name=tokentimer-core"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftokentimerch%2Ftokentimer-core%2Fbadges%2Fdownloads.json&style=for-the-badge" alt="Package downloads (GHCR images and Helm chart)" /></a>
@@ -50,13 +50,13 @@
 
 Operational incidents caused by expired assets are still a recurring problem. Certificates expire, API keys get rotated, secrets are forgotten, and renewal ownership is often unclear. Most systems expose expiration data inconsistently, offer limited notification support, lack a centralized cross-provider view, and leave renewal as manual, error-prone work.
 
-TokenTimer is an open-source platform for discovering and monitoring machine credentials, certificates, secrets, tokens, and other expiring assets across your infrastructure. Track expiry dates and ownership in one place, and alert the teams responsible. Certificate Lifecycle Management (CLM) automates supported certificate renewals, deployment, and verification. Certificate private keys stay outside the TokenTimer control plane.
+TokenTimer is an open-source platform providing unified visibility, expiration monitoring, and lifecycle automation for machine credentials, certificates, secrets, tokens, and other expiring assets. Discover and monitor assets across your infrastructure, track ownership, and receive actionable alerts. Certificate Lifecycle Management (CLM) automates supported certificate renewals, deployment, and verification while certificate private keys stay outside the TokenTimer control plane.
 
 The platform brings together three complementary pillars.
 
-- **NHI credential visibility and ownership** covers service accounts and the credentials used by non-human identities (NHIs). Track expiry and review dates, assign owners, and alert the teams responsible. Your providers and tools handle credential rotation.
-- **Certificate lifecycle management (CLM)** covers discovery, issuance, renewal, deployment, and verification. Agents run these operations on your infrastructure, where the certificate private keys stay.
-- **Integrations and centralized operations** bring expiration metadata from the services you already use into one inventory. Use the same contact groups and alerting rules across assets from different providers.
+- **NHI credential visibility and ownership** help teams track non-human identities (NHIs), such as service accounts, and the credentials they use. Assign owners, track expiry and review dates, and notify the right team before a credential expires. Your providers and tools handle credential rotation.
+- **Certificate Lifecycle Management (CLM)** lets you discover certificates, automate ACME renewals, and enroll IIS certificates through Microsoft AD CS. For example, you can renew a wildcard certificate once, distribute it to several Linux servers through your own secret store, and verify what each server presents.
+- **Integrations and centralized operations** bring expiration metadata from Vault, AWS, Azure, Google Cloud, GitHub, and GitLab into one inventory. Use the same contact groups and alert rules across providers while secret values stay in your existing stores.
 
 <p align="center">
   <img src="docs/assets/control-center.png" alt="TokenTimer control center: what needs attention, inventory snapshot, scoped credentials, auto-sync health, and managed certificates in one view" width="888" />
@@ -64,24 +64,24 @@ The platform brings together three complementary pillars.
 
 ## What makes TokenTimer different?
 
-<a id="unified-expiration-visibility"></a>
+<a id="inventory"></a>
 
-### Inventory
+### Unified expiration visibility
 
-- **One inventory** shows certificates, tokens, secrets, licenses, and subscriptions across providers. Each record shows the expiry date, owner, and status.
+- **One inventory** tracks certificates, tokens, secrets, licenses, and subscriptions across providers and environments. See the expiry date, owner, and status of each asset.
 - **Filters by owner, category, section, and urgency** help you find what expires next and who needs to act.
 
 <p align="center">
   <img src="docs/assets/asset-inventory.png" alt="Asset inventory listing certificates, keys, licenses, and general assets with owners, contact groups, expiration dates, and status" width="888" />
 </p>
 
-<a id="native-integrations-auto-sync-and-automated-discovery"></a>
+<a id="imports-and-discovery"></a>
 
-### Imports and discovery
+### Native integrations, auto-sync, and automated discovery
 
 - **Provider imports** collect expiration metadata from HashiCorp Vault, OpenBao, AWS Secrets Manager, Azure Key Vault, Microsoft Entra ID, GCP Secret Manager, GitHub, and GitLab.
-- **Scheduled syncs** keep GitHub and GitLab records up to date in Core. Enterprise adds scheduled syncs for other providers covered by your license.
-- **Import filters** include or exclude assets by name, description, or location using exact matches or regular expressions. In Microsoft Entra ID, you can also include, exclude, or isolate managed identities.
+- **Auto-sync** keeps GitHub and GitLab records up to date in Core. Enterprise adds scheduled scans for other providers covered by your license.
+- **Import filters** include or exclude assets by name, description, or location using exact matches or regular expressions. In Microsoft Entra ID, you can also include, exclude, or isolate managed identities. Choose notification recipients separately from import filters.
 - **Subdomain discovery** finds public certificates you can add to the inventory.
 - **HTTPS endpoint monitoring** tracks certificate expiry and service availability.
 
@@ -89,10 +89,11 @@ The platform brings together three complementary pillars.
   <img src="docs/assets/dashboard-workflow.gif" alt="Subdomain discovery and monitored certificate import, Vault scanning and import, and filtering the resulting inventory" width="888" />
 </p>
 
-### Certificate lifecycle management (CLM)
+### Certificate Lifecycle Management (CLM)
 
 - **Outbound-only agents** run certificate operations on your infrastructure and connect to the control plane over HTTPS. For supported workflows, you can also use `cert-manager` or connect an external executor with a machine API token.
-- **ACME issuance and renewal** use `certbot` or `acme.sh` with DNS-01. The default renewal window adapts to the certificate’s lifetime, including for short-lived certificates. The agent can install the new certificate, reload the service and verify the certificate it serves. For supported file deployments, the agent replaces certificate files atomically and can restore the previous version if a deployment check fails.
+- **ACME issuance and renewal** use `certbot` or `acme.sh` with DNS-01. The agent can install the new certificate, reload the service, and verify the certificate it serves. For supported file deployments, the agent replaces certificate files atomically and can restore the previous version if a deployment check fails.
+- **Renewal profiles** let you set how far in advance to renew each certificate. By default, TokenTimer adjusts the renewal window for short-lived certificates.
 - **Windows IIS and Microsoft AD CS** let the Windows agent enroll and renew IIS certificates from an enterprise CA on domain-joined Windows Server. The agent installs the certificate in the Windows certificate store and updates an existing IIS HTTPS binding. See [verified deployment and agent platforms](#verified-agent-platforms).
 - **Certificate distribution** publishes one version of a certificate, including single-name, multi-name (SAN) and wildcard certificates, to Vault or OpenBao KV v2, or Azure Key Vault Secrets. Assigned Linux agents can install the files or deploy them with a service reload and live TLS verification for NGINX, Apache or HAProxy. Reviewed rollouts support canary waves, maintenance windows, recurring verification and recovery after a partial deployment. Shared distribution to Windows/IIS requires separate qualification and enablement.
 - **CA trust distribution and revocation** add or remove trusted CA certificates in machine trust stores on Windows, Debian/Ubuntu and RHEL/Fedora.
@@ -123,13 +124,13 @@ The platform brings together three complementary pillars.
   </tr>
 </table>
 
-<a id="flexible-multi-channel-alerting"></a>
+<a id="alerts"></a>
 
-### Alerts
+### Flexible multi-channel alerting
 
-- **Contact groups** route reminders to the team responsible for each asset.
+- **Contact groups** route reminders to the team responsible for each asset. Each group can use the workspace’s alert thresholds or set its own.
 - **Delivery channels** include email, Slack, Microsoft Teams, Discord, PagerDuty, WhatsApp, and webhooks.
-- **[PagerDuty](docs/PAGERDUTY.md)** tracks the expiry alert and the subsequent recovery in the same incident.
+- **[PagerDuty](docs/PAGERDUTY.md)** receives one alert per asset and destination, even as the asset crosses several expiry thresholds. Managers and administrators can acknowledge it from the asset’s alert history. TokenTimer can resolve it automatically after a verified renewal moves the expiry date beyond the alert window or after confirmed certificate retirement.
 
 <p align="center">
   <img src="docs/assets/workspace-alerting.png" alt="Workspace alerting preferences: expiry thresholds, delivery window, contacts, and webhook setup guides for Slack, Discord, Teams, and PagerDuty" width="888" />
@@ -139,17 +140,17 @@ The platform brings together three complementary pillars.
 
 - **Browser sign-in** connects your assistant over HTTPS after you enable the Model Context Protocol (MCP) on Core 0.19 or later.
 - **Read-only access** lets assistants search inventory and inspect certificates and jobs in one workspace by default.
-- **Optional permissions** let assistants change inventory or request ACME issuance and renewal. Workspace approval rules still apply.
+- **Optional write grants** let you authorize reviewed inventory changes, ACME issuance requests, and renewal requests independently. Certificate requests follow the workspace’s **Job approval** setting.
 
 [Setup guide](https://tokentimer.ch/docs/api/mcp-setup) · [Video walkthrough](https://www.youtube.com/watch?v=UM4vT69EC4E)
 
-<a id="built-for-teams-and-audits"></a>
+<a id="teams-and-audit-logs"></a>
 
-### Teams and audit logs
+### Built for teams and audits
 
-- **Workspaces and roles** let you group assets and control who can view or manage them.
-- **[Single sign-on](docs/AUTHENTICATION.md#single-sign-on)** supports one active OIDC or SAML identity provider per Core installation.
-- **[Audit logs](docs/audit-events.md)** record sign-ins, alert deliveries, integration scans, sync failures, and membership changes. Filter events or export them as JSON or CSV.
+- **Workspaces and role-based access** let you group assets by team and control who can view or manage them.
+- **[Single sign-on (SSO)](docs/AUTHENTICATION.md#single-sign-on)** supports one active OIDC or SAML identity provider per Core installation. Keycloak is the reference integration.
+- **[Audit logs](docs/audit-events.md)** record sign-ins, alert deliveries, integration scans, auto-sync failures, and workspace membership changes. Filter events or export them as JSON or CSV.
 
 [Watch the dashboard walkthrough](docs/assets/dashboard-overview.gif).
 
