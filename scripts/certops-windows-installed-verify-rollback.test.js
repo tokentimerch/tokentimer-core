@@ -14,6 +14,27 @@ const {
   fixture,
 } = require("./fixtures/certops-windows-installed-verify-rollback.cjs");
 
+test("IIS binding hash accepts native strings or bytes and rejects malformed values", { skip: process.platform !== "win32" }, () => {
+  const { spawnSync } = require("node:child_process");
+  function evaluate(expression) {
+    return spawnSync("powershell.exe", [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `$ErrorActionPreference='Stop';$b=@([pscustomobject]@{certificateHash=${expression}});${h.nativeBindingThumbprintScript()}[Console]::Write($thumb)`,
+    ], { encoding: "utf8", timeout: 15000 });
+  }
+  for (const expression of ["'ab'.PadRight(40,'a')", "[byte[]](1..20)"]) {
+    const result = evaluate(expression);
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /^[0-9A-F]{40}$/);
+  }
+  assert.equal(evaluate("'ab'.PadRight(40,'a')").stdout, "AB" + "A".repeat(38));
+  assert.equal(evaluate("[byte[]](1..20)").stdout, "0102030405060708090A0B0C0D0E0F1011121314");
+  for (const expression of ["$null", "'xyz'", "'g'.PadRight(40,'g')", "[byte[]](1..19)", "42"])
+    assert.notEqual(evaluate(expression).status, 0);
+});
+
 test("owned sibling removal embeds fresh exact tuple validation before its destructive command", () => {
   const expected = {
     site: "OwnedSite",

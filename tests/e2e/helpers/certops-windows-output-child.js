@@ -29,6 +29,7 @@ const acmeHints = [
  ["dns-policy", /DNS_PROVIDER_DENIED|DNS_ZONE_DENIED|DNS_PROVIDER_NOT_ALLOWED|DNS_ZONE_NOT_ALLOWED/],
  ["dns-parse", /SyntaxError|Unexpected token|invalid JSON|JSON parse/i],
  ["dns-network", /ECONNREFUSED|ECONNRESET|ETIMEDOUT|fetch failed/],
+ ["dns-provider-fetch", /"provider":"pebble-challtestsrv","detail":"(?:presentChallenge|cleanupChallenge) failed: fetch failed"/],
  ["dns-hook", /certops-dns-hook:|dns_certops:/],
  ["dns-config", /certops-dns-hook: tokentimer-agent:/],
  ["dns-local", /certops-dns-hook: (?:fetch failed|connect ECONNREFUSED)|pebble-challtestsrv (?:set|clear)-txt failed/],
@@ -42,7 +43,7 @@ function acmeErrorObserver() {
   observe(chunk) {
    const text = tail + chunk.toString("latin1");
    for (const [name, pattern] of acmeHints) if (pattern.test(text)) seen.add(name);
-   tail = text.slice(-64);
+   tail = text.slice(-160);
   },
   codes() { return [...seen].sort(); },
  };
