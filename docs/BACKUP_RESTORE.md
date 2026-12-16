@@ -17,6 +17,8 @@ Store secrets under your organization's access and backup controls. They can be 
 > **Warning**
 >
 > Restore the matching keys before starting the API and workers. Verify local administrator access, each active SSO provider, settings decryption, and a test alert. If you use CertOps, also verify agent communication.
+>
+> When rehearsing with a production backup, isolate outbound delivery before starting the API or workers. Block production SMTP, WhatsApp and webhook destinations. Use a test sink for delivery checks.
 
 <a id="compose"></a>
 
