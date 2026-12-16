@@ -48,6 +48,15 @@ const publicErrorCodes = new Set([
   "ETIMEDOUT",
 ]);
 
+async function runNamedScenario(testContext, name, work) {
+  let result, failure, failed = false;
+  await testContext.test(name, async () => {
+    try { result = await work(); } catch (error) { failed = true; failure = error; throw error; }
+  });
+  if (failed) throw failure;
+  return result;
+}
+
 function describeFailure(error) {
   const errorClass = publicErrorClasses.find(([kind]) => error instanceof kind)?.[1] ?? "Other";
   const code = error instanceof Error
@@ -118,4 +127,4 @@ function createNativeCheckpoint(repoRoot) {
   };
 }
 
-module.exports = { createNativeCheckpoint };
+module.exports = { createNativeCheckpoint, runNamedScenario };
