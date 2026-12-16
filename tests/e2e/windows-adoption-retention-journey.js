@@ -147,7 +147,23 @@ function summarizeWrapperReceipts(before, after) {
 }
 
 const required = ["windows-adoption-native-operator-cng-discovered", "windows-adoption-dry-run-does-not-arm-renewal", "windows-adoption-public-confirm-renews-and-derives-profile", "windows-adoption-preexisting-predecessor-preserved", "windows-adoption-owned-cleanup"];
-async function wait(check, timeout = 180000) { const deadline = Date.now() + timeout; do { const result = await check(); if (result) return result; await new Promise(resolve => setTimeout(resolve, 500)); } while (Date.now() < deadline); throw new Error("Native Windows adoption exceeded its deadline"); }
+async function wait(check, timeout = 180000, allowCompletion) {
+  const deadline = Date.now() + timeout;
+  do {
+    const result = await check();
+    if (result) return result;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  } while (Date.now() < deadline);
+  // Wait once for the existing job to finish IIS activation and report back.
+  // Never retry the submission or accept a successful client exit as a job result.
+  if (allowCompletion?.()) return wait(check, 90000);
+  throw new Error("Native Windows adoption exceeded its deadline");
+}
+function canAwaitCompletion(status, dnsObserved, receipts) {
+  return status === "running" && dnsObserved === true && receipts?.available === true &&
+    receipts.newCount === 1 && receipts.completedCount === 1 &&
+    receipts.delegatedExitCodes?.length === 1 && receipts.delegatedExitCodes[0] === 0;
+}
 async function freePort() { return new Promise((resolve, reject) => { const server = net.createServer(); server.once("error", reject); server.listen(0, "127.0.0.1", () => { const port = server.address().port; server.close(error => error ? reject(error) : resolve(port)); }); }); }
 async function peer(port, domain, ca) { return new Promise((resolve, reject) => { const socket = tls.connect({ host: "127.0.0.1", port, servername: domain, ca, rejectUnauthorized: true }, () => { try { assert.equal(socket.authorized, true); resolve(new crypto.X509Certificate(socket.getPeerCertificate().raw)); } catch (error) { reject(error); } finally { socket.destroy(); } }); socket.once("error", reject); socket.setTimeout(10000, () => socket.destroy(new Error("Trusted adoption TLS observation timed out"))); }); }
 module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, agentId, configDir, workDir, repoRoot, dnsRequestCount, wrapperReceipts, domain, keyProfile, caEndpoint, caRoots, ps, command, assertSniEndpointAbsent, removeFixtureSniEndpoint }) {
@@ -239,7 +255,8 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
             throw new Error("Real native adoption renewal failed");
           }
           return row?.status === "succeeded";
-        });
+        }, 180000, () => canAwaitCompletion(lastJobStatus, observedDnsRequest(),
+          summarizeWrapperReceipts(wrapperBefore, snapshotWrapperReceipts(wrapperReceipts?.directory, wrapperReceipts?.runId))));
       } catch (error) {
         gate.report.wrapperReceipts = summarizeWrapperReceipts(wrapperBefore, snapshotWrapperReceipts(wrapperReceipts?.directory, wrapperReceipts?.runId));
         if (error?.message === "Native Windows adoption exceeded its deadline") {
@@ -326,6 +343,7 @@ module.exports.requiredScenarios = required;
 module.exports.readRenewalFailure = readRenewalFailure;
 module.exports.observeDnsWindow = observeDnsWindow;
 module.exports.adoptionTimeoutReceipt = adoptionTimeoutReceipt;
+module.exports.canAwaitCompletion = canAwaitCompletion;
 
 module.exports.snapshotWrapperReceipts = snapshotWrapperReceipts;
 module.exports.summarizeWrapperReceipts = summarizeWrapperReceipts;
