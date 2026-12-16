@@ -50,7 +50,7 @@
 
 Operational incidents caused by expired assets are still a recurring problem. Certificates expire, API keys get rotated, secrets are forgotten, and renewal ownership is often unclear. Most systems expose expiration data inconsistently, offer limited notification support, lack a centralized cross-provider view, and leave renewal as manual, error-prone work.
 
-TokenTimer gives teams a shared view of what expires, who owns it, and which certificates are set up to renew. Core is open source and runs on your infrastructure.
+TokenTimer is an open-source platform for discovering and monitoring machine credentials, certificates, secrets, tokens, and other expiring assets across your infrastructure. Track expiry dates and ownership in one place, and alert the teams responsible. Certificate Lifecycle Management (CLM) automates supported certificate renewals, deployment, and verification. Certificate private keys stay outside the TokenTimer control plane.
 
 - **NHI credential visibility and ownership** covers service accounts and the credentials used by non-human identities (NHIs). Track expiry and review dates, assign owners, and alert the teams responsible. Your providers and tools handle credential rotation.
 - **Certificate lifecycle management (CLM)** covers discovery, issuance, renewal, deployment, and verification. Agents run these operations on your infrastructure, where the certificate private keys stay.
