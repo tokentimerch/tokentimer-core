@@ -85,8 +85,7 @@ graphify-out/
 # Reports
 reports/
 
-# Agent-skills setup (Matt Pocock skills, kept local-only per setup-matt-pocock-skills)
-/AGENTS.md
+# Local agent notes and scaffolding.
 /docs/agents/
 # .scratch is local-only planning/notes space; nothing under it is tracked.
 /.scratch/
