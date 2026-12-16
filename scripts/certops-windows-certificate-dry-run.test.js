@@ -2,6 +2,34 @@
 /** Pure adverse proof contracts; never executes native Windows operations. */
 const assert = require("node:assert/strict"), test = require("node:test");
 const fixture = require("../tests/e2e/helpers/certops-windows-certificate-dry-run");
+test("installed IIS dry runs satisfy the service contract for each operation", () => {
+  const { randomUUID } = require("node:crypto");
+  const { buildPublicWindowsIssue } = require("../tests/e2e/helpers/certops-windows-public-issuance");
+  const { deriveRenewalProfileFromIssuedCertificate } = require("../apps/api/services/certops/renewalProfileDerivation");
+  const { validateJobPayloadForOperation } = require("../apps/api/services/certops/jobs");
+  const domain = "web.example.test", certificateId = randomUUID(), agentId = randomUUID();
+  const { body: { payload: issuePayload } } = buildPublicWindowsIssue({
+    workspaceId: randomUUID(), domain, site: "Qualification", port: 443,
+    keyProfile: { keyAlgorithm: "rsa", keySize: 2048 }, caEndpoint: "https://ca.example.test/dir",
+  });
+  const profile = deriveRenewalProfileFromIssuedCertificate({
+    payload: { ...issuePayload, certificateId, keyMode: "os-store-managed" },
+    certificate: { commonName: domain, subjectAltNames: [domain] },
+  });
+  const input = { issuePayload, certificateId, agentId, profile };
+  const deploy = fixture.buildDryRunPayload("deploy", input);
+  assert.deepEqual(deploy, { certificateId, agentId, target: issuePayload.target });
+  validateJobPayloadForOperation(deploy, "deploy");
+  for (const extra of [{ commandRef: issuePayload.commandRef }, { keyMode: "os-store-managed" }]) {
+    assert.throws(() => validateJobPayloadForOperation({ ...deploy, ...extra }, "deploy"),
+      { code: "CERTOPS_JOB_EXECUTION_FIELD_INVALID" });
+  }
+
+  const renew = fixture.buildDryRunPayload("renew", input);
+  assert.deepEqual(renew, { ...issuePayload, certificateId, agentId, keyMode: "os-store-managed", renewalProfile: profile });
+  validateJobPayloadForOperation(renew, "renew");
+  assert.throws(() => fixture.buildDryRunPayload("issue", input));
+});
 const proof = () => ({ scope: fixture.scope, admission: "production-service-explicit-mode", deployPlanSteps: 3, renewPlanSteps: 6, ...Object.fromEntries(fixture.fields.map(field => [field, true])) });
 test("Windows certificate dry-run proof rejects every missing or false native observation", () => {
   assert.equal(fixture.verifyProof(proof()), true);
