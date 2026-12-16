@@ -31,8 +31,8 @@
 
 <p align="center">
   <b>
+  <a href="#introducing-tokentimer">Introducing TokenTimer</a> &bull;
   <a href="#get-started">Get started</a> &bull;
-  <a href="#introducing-tokentimer">Features</a> &bull;
   <a href="#documentation">Docs</a> &bull;
   <a href="#contributing">Contributing</a> &bull;
   <a href="#reporting-a-security-issue">Security</a> &bull;
@@ -46,59 +46,9 @@
 
 <br>
 
-# Get started
-
-TokenTimer Core is open source. Use it to track certificates, credentials, licenses and subscriptions. Assign an owner and choose who gets a reminder before each item expires.
-
-| [![TokenTimer Cloud](docs/assets/readme/tokentimer-cloud-cta.svg)](https://tokentimer.ch) | [![TokenTimer Enterprise](docs/assets/readme/tokentimer-enterprise-cta.svg)](https://tokentimer.ch/pricing) | [![TokenTimer Core](docs/assets/readme/tokentimer-core-cta.svg)](QUICKSTART.md) |
-|:---:|:---:|:---:|
-
-### Run it on your own server
-
-| [![Docker Compose](docs/assets/readme/docker-icon.svg)](docs/INSTALL_COMPOSE.md) | [![Kubernetes / Helm](docs/assets/readme/kubernetes-icon.svg)](docs/INSTALL_HELM.md) | [![Local Development](docs/assets/readme/local-dev-icon.svg)](DEVELOPMENT.md) |
-|:--:|:--:|:--:|
-
-Use [Docker Compose](docs/INSTALL_COMPOSE.md) for one server or [Helm](docs/INSTALL_HELM.md) for Kubernetes. After signing in, [send yourself a test reminder](docs/FIRST_ASSET.md).
-
-Already running Core? [Install an agent on Windows](docs/certops/agent/install-windows.md) or [Linux](docs/certops/agent/install-linux.md) to manage certificates on that host.
-
-<a id="verified-agent-platforms"></a>
-
-### Verified deployment and agent platforms
-
-| Platform | Server with Docker Compose | Certificate agent |
-|---|:---:|:---:|
-| Debian 12 and Arch Linux on WSL2 | ✅ | ✅ |
-| Red Hat Enterprise Linux 9.9 on an Azure VM | ✅ | ✅ |
-| SUSE Linux Enterprise Server 15 SP7 on an Azure VM | ✅ | ✅ |
-| SUSE Linux Enterprise Server 15 SP7 on WSL2 | ✅¹ | ✅ |
-| Ubuntu LTS 22.04, 24.04, and 26.04 | ✅ | ✅ |
-| AlmaLinux 9 | ✅ | ✅ |
-| Alpine Linux 3.24 | — | ✅ |
-| Windows Server 2019, 2022, 2025 | — | ✅ |
-
-✅ Passed · ❌ Failed · — No test result recorded
-
-¹ The SUSE server test on WSL2 passed after a [local address change](docs/install/compose-options.md#local-http-on-sles-under-wsl2).
-
-[See how we tested each platform](docs/PLATFORM_QUALIFICATION.md).
-
-# Documentation
-
-[Quick start](QUICKSTART.md) · [Guided tour](https://www.youtube.com/watch?v=9dlDbMt8Ino) · [Video tutorials](https://www.youtube.com/playlist?list=PLLNNSQoxXXug) · [Online guides](https://tokentimer.ch/docs)
-
-| Task | Guide |
-|---|---|
-| Check your first alert | [Email settings](docs/CONFIGURATION_BASICS.md#smtp) · [Test a reminder](docs/FIRST_ASSET.md) · [Online guide](https://tokentimer.ch/docs/self-hosted/quickstart) · [Video](https://www.youtube.com/watch?v=g_EUVyACZnY) |
-| Bring in existing assets | [Import and sync](docs/AUTO_SYNC.md) · [OpenBao](docs/OPENBAO.md) · [Vault](docs/configuration/vault.md) · [Azure](docs/configuration/azure.md) · [Video](https://www.youtube.com/watch?v=RHF2afKACcE) |
-| Add users | [Invitations and roles](docs/AUTHENTICATION.md) · [Single sign-on](docs/authentication/sso.md) · [SSO settings](docs/CONFIGURATION.md#single-sign-on) |
-| Renew certificates | [Set up an agent](docs/certops/agent.md) · [Microsoft AD CS](docs/certops/agent/adcs.md) · [DNS and ACME](docs/certops/agent/dns-and-acme.md) · [Online guides](https://tokentimer.ch/docs/certificates) |
-| Share certificates | [Distribution](docs/certops/distribution-lifecycle.md) · [Providers and support](docs/certops/distribution-extensions.md) · [CA trust](docs/certops/agent/trust-and-key-rotation.md#establish-ca-trust-on-a-host) |
-| Manage Core | [Configuration basics](docs/CONFIGURATION_BASICS.md) · [All variables](docs/CONFIGURATION.md) · [Helm chart](deploy/helm/README.md) · [Backups](docs/BACKUP_RESTORE.md) · [Upgrades](docs/UPGRADE.md) |
-| Develop or integrate | [Local development](DEVELOPMENT.md) · [Alert queue](apps/worker/queue-architecture.md) · [Executor API](docs/certops/executor-api.md) · [Certificate concepts](.github/maintainers/certops/CONTEXT.md) |
-| Follow releases | [Release notes](CHANGELOG.md) · [Roadmap](ROADMAP.md) |
-
 # Introducing TokenTimer
+
+TokenTimer Core is an open-source tool that tracks when certificates, credentials, licenses and subscriptions expire. Assign each item an owner and choose who gets a reminder. You can also use an agent to renew and deploy certificates on your servers.
 
 <p align="center">
   <img src="docs/assets/control-center.png" alt="TokenTimer control center: what needs attention, inventory snapshot, scoped credentials, auto-sync health, and managed certificates in one view" width="888" />
@@ -193,6 +143,56 @@ Choose who can view and manage each workspace. Core supports one active OIDC or 
 ## Integration credentials
 
 TokenTimer discards credentials after a one-time import. For scheduled scans, it encrypts them in the database.
+
+# Get started
+
+| [![TokenTimer Cloud](docs/assets/readme/tokentimer-cloud-cta.svg)](https://tokentimer.ch) | [![TokenTimer Enterprise](docs/assets/readme/tokentimer-enterprise-cta.svg)](https://tokentimer.ch/pricing) | [![TokenTimer Core](docs/assets/readme/tokentimer-core-cta.svg)](QUICKSTART.md) |
+|:---:|:---:|:---:|
+
+### Run it on your own server
+
+| [![Docker Compose](docs/assets/readme/docker-icon.svg)](docs/INSTALL_COMPOSE.md) | [![Kubernetes / Helm](docs/assets/readme/kubernetes-icon.svg)](docs/INSTALL_HELM.md) | [![Local Development](docs/assets/readme/local-dev-icon.svg)](DEVELOPMENT.md) |
+|:--:|:--:|:--:|
+
+Use [Docker Compose](docs/INSTALL_COMPOSE.md) for one server or [Helm](docs/INSTALL_HELM.md) for Kubernetes. After signing in, [send yourself a test reminder](docs/FIRST_ASSET.md).
+
+Already running Core? [Install an agent on Windows](docs/certops/agent/install-windows.md) or [Linux](docs/certops/agent/install-linux.md) to manage certificates on that host.
+
+<a id="verified-agent-platforms"></a>
+
+### Verified deployment and agent platforms
+
+| Platform | Server with Docker Compose | Certificate agent |
+|---|:---:|:---:|
+| Debian 12 and Arch Linux on WSL2 | ✅ | ✅ |
+| Red Hat Enterprise Linux 9.9 on an Azure VM | ✅ | ✅ |
+| SUSE Linux Enterprise Server 15 SP7 on an Azure VM | ✅ | ✅ |
+| SUSE Linux Enterprise Server 15 SP7 on WSL2 | ✅¹ | ✅ |
+| Ubuntu LTS 22.04, 24.04, and 26.04 | ✅ | ✅ |
+| AlmaLinux 9 | ✅ | ✅ |
+| Alpine Linux 3.24 | — | ✅ |
+| Windows Server 2019, 2022, 2025 | — | ✅ |
+
+✅ Passed · ❌ Failed · — No test result recorded
+
+¹ The SUSE server test on WSL2 passed after a [local address change](docs/install/compose-options.md#local-http-on-sles-under-wsl2).
+
+[See how we tested each platform](docs/PLATFORM_QUALIFICATION.md).
+
+# Documentation
+
+[Quick start](QUICKSTART.md) · [Guided tour](https://www.youtube.com/watch?v=9dlDbMt8Ino) · [Video tutorials](https://www.youtube.com/playlist?list=PLLNNSQoxXXug) · [Online guides](https://tokentimer.ch/docs)
+
+| Task | Guide |
+|---|---|
+| Check your first alert | [Email settings](docs/CONFIGURATION_BASICS.md#smtp) · [Test a reminder](docs/FIRST_ASSET.md) · [Online guide](https://tokentimer.ch/docs/self-hosted/quickstart) · [Video](https://www.youtube.com/watch?v=g_EUVyACZnY) |
+| Bring in existing assets | [Import and sync](docs/AUTO_SYNC.md) · [OpenBao](docs/OPENBAO.md) · [Vault](docs/configuration/vault.md) · [Azure](docs/configuration/azure.md) · [Video](https://www.youtube.com/watch?v=RHF2afKACcE) |
+| Add users | [Invitations and roles](docs/AUTHENTICATION.md) · [Single sign-on](docs/authentication/sso.md) · [SSO settings](docs/CONFIGURATION.md#single-sign-on) |
+| Renew certificates | [Set up an agent](docs/certops/agent.md) · [Microsoft AD CS](docs/certops/agent/adcs.md) · [DNS and ACME](docs/certops/agent/dns-and-acme.md) · [Online guides](https://tokentimer.ch/docs/certificates) |
+| Share certificates | [Distribution](docs/certops/distribution-lifecycle.md) · [Providers and support](docs/certops/distribution-extensions.md) · [CA trust](docs/certops/agent/trust-and-key-rotation.md#establish-ca-trust-on-a-host) |
+| Manage Core | [Configuration basics](docs/CONFIGURATION_BASICS.md) · [All variables](docs/CONFIGURATION.md) · [Helm chart](deploy/helm/README.md) · [Backups](docs/BACKUP_RESTORE.md) · [Upgrades](docs/UPGRADE.md) |
+| Develop or integrate | [Local development](DEVELOPMENT.md) · [Alert queue](apps/worker/queue-architecture.md) · [Executor API](docs/certops/executor-api.md) · [Certificate concepts](.github/maintainers/certops/CONTEXT.md) |
+| Follow releases | [Release notes](CHANGELOG.md) · [Roadmap](ROADMAP.md) |
 
 # Contributing
 
