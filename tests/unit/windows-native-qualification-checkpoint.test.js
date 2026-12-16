@@ -27,7 +27,7 @@ test("journey failures disclose only the selected installer check", (t) => {
     "scm-identity", "bootstrap-scrub", "adoption", "journey"]) checkpoint.advance(stage);
   for (const step of ["adaptive-window", "first-renewal", "second-renewal", "streamed-logs",
     "interrupted-renewal", "capture-agent", "interrupt-agent", "release-dns", "reconcile-lease", "reconcile-key",
-    "verified-rollback", "public-retirement", "reregistration",
+    "verified-rollback", "rollback-original", "rollback-sibling", "rollback-shadow", "rollback-failure", "rollback-evidence", "rollback-retry", "rollback-final", "public-retirement", "reregistration",
     "installed-handoff", "output-privacy"]) checkpoint.journeyStep(step);
   checkpoint.journeyStep("installer-swap");
   checkpoint.journeyStep("installer-pe");

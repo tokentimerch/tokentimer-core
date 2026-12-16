@@ -24,7 +24,7 @@ const journeySteps = new Set([
   "encoding-restore", "encoding-restart", "encoding-heartbeat", "encoding-proof",
   "adaptive-window", "first-renewal", "second-renewal", "streamed-logs",
   "interrupted-renewal", "capture-agent", "interrupt-agent", "release-dns", "reconcile-lease", "reconcile-key",
-  "verified-rollback", "public-retirement", "reregistration",
+  "verified-rollback", "rollback-original", "rollback-sibling", "rollback-shadow", "rollback-failure", "rollback-evidence", "rollback-retry", "rollback-final", "public-retirement", "reregistration",
   "installed-handoff", "output-privacy",
 ]);
 const publicErrorClasses = [
