@@ -29,21 +29,84 @@ function verifyProof(proof) {
   for (const field of fields) assert.equal(proof[field], true, field);
   assert.equal(proof.deployPlanSteps, 3); assert.equal(proof.renewPlanSteps, 6); return true;
 }
+// Issue records track the fingerprint and the renewal profile. Both deploy
+// exercises need a public leaf as well. Use a separate, owned inventory import
+// for the exact TLS peer, without modifying the issuer's row or token.
+function verifiedLeaf({ raw, domain, thumbprint, fingerprint }) {
+  const leaf = new crypto.X509Certificate(raw);
+  assert.ok(leaf.raw.equals(raw), "Expected exactly one DER leaf");
+  assert.equal(leaf.checkHost(domain), domain);
+  assert.ok(leaf.fingerprint.replace(/:/g, "") === thumbprint.toUpperCase(), "Unexpected IIS thumbprint");
+  assert.ok(leaf.fingerprint256.replace(/:/g, "").toLowerCase() === fingerprint, "Unexpected issuance fingerprint");
+  return leaf;
+}
+async function prepareDeployImport({ pool, workspaceId, userId, certificateId, issueRef, raw, domain, thumbprint }) {
+  const inventory = require("../../../apps/api/services/certops/inventory");
+  const client = await pool.connect();
+  const sourceRef = crypto.randomUUID();
+  try {
+    await client.query("BEGIN");
+    await inventory.acquireManagedCertificateImportLock(client, workspaceId);
+    const issued = (await client.query(
+      `SELECT certops_normalize_fingerprint(fingerprint_sha256) AS fingerprint, token_id, key_mode
+         FROM managed_certificates WHERE workspace_id = $1 AND id = $2 AND source_ref = $3
+          AND source = 'agent_issuance' AND status = 'active' FOR UPDATE`,
+      [workspaceId, certificateId, issueRef])).rows[0];
+    assert.equal(issued?.key_mode, "os-store-managed");
+    const leaf = verifiedLeaf({ raw, domain, thumbprint, fingerprint: issued.fingerprint });
+    const others = await client.query(
+      `SELECT 1 FROM managed_certificates WHERE workspace_id = $1 AND id <> $2 AND source <> 'agent_windows'
+          AND certops_normalize_fingerprint(fingerprint_sha256) = $3`,
+      [workspaceId, certificateId, issued.fingerprint]);
+    assert.equal(others.rowCount, 0, "Refusing to overwrite another inventory record");
+    const [item] = await inventory.importPublicCertificates({
+      client, workspaceId, createdBy: userId, certificatePem: leaf.toString(),
+      source: "import", sourceRef, forceNewToken: true, keyMode: issued.key_mode,
+    });
+    assert.equal(item.sourceRef, sourceRef);
+    assert.notEqual(item.id, certificateId);
+    assert.ok(item.tokenId && item.tokenId !== issued.token_id);
+    const { resolveDeployPublicCertificate } = require("../../../apps/api/services/certops/agentDispatch");
+    const material = await resolveDeployPublicCertificate({
+      client, workspaceId, job: { subject_type: "managed_certificate", subject_id: item.id }, payload: {},
+    });
+    assert.ok(new crypto.X509Certificate(material.certificatePem).raw.equals(leaf.raw));
+    await client.query("COMMIT");
+    return { id: item.id, tokenId: item.tokenId, sourceRef };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+async function removeDeployImport(pool, workspaceId, owned) {
+  const removed = await pool.query(
+    `WITH owned AS (
+       DELETE FROM managed_certificates WHERE workspace_id = $1 AND id = $2
+         AND source = 'import' AND source_ref = $3 AND token_id = $4 RETURNING token_id
+     ) DELETE FROM tokens WHERE workspace_id = $1 AND id IN (SELECT token_id FROM owned)`,
+    [workspaceId, owned.id, owned.sourceRef, owned.tokenId]);
+  assert.equal(removed.rowCount, 1, "Owned deploy fixture was not removed");
+}
 function buildDryRunPayload(operation, { issuePayload, certificateId, agentId, profile }) {
   const destination = { certificateId, agentId, target: issuePayload.target };
   if (operation === "deploy") return destination;
   assert.equal(operation, "renew");
   return { ...issuePayload, ...destination, keyMode: "os-store-managed", renewalProfile: profile };
 }
-function verifyPlan(rows, operation, count) {
+function verifyPlan(rows, operation, count, terminal) {
   const plans = rows.filter(row => row.evidence_type === "policy.checked" && typeof row.summary === "string" && row.summary.startsWith(`Dry run plan for ${operation} `));
   assert.equal(plans.length, count);
+  if (terminal) assert.ok(plans.every(row =>
+    row.claim_id === terminal.claim_id && row.created_by_agent_id === terminal.claimed_by_agent_id),
+  "Plan evidence must belong to the agent and claim that completed the job");
   const steps = plans.map(row => { const metadata = Array.isArray(row.metadata) ? Object.fromEntries(row.metadata.map(item => [item.name, item.value])) : row.metadata;
     assert.equal(metadata.dryRun, true); assert.equal(metadata.jobMode, "dry_run"); assert.equal(metadata.action, operation); return metadata.planStep; });
   assert.deepEqual(steps.sort((a, b) => a - b), Array.from({ length: count }, (_, index) => index + 1));
   assert.equal(rows.some(row => ["deployment.updated", "issuance.completed"].includes(row.evidence_type)), false);
 }
-async function qualifyCertificateDryRun({ repoRoot, pool, workspaceId, userId, agentId, certificateId, configDir, domain, port, roots, thumbprint, initialJobId, issuePayload, profile, powershell: ps, run, waitUntil, ownedJobs, dnsRequestCount }) {
+async function qualifyCertificateDryRun({ repoRoot, pool, workspaceId, userId, agentId, certificateId, deployCertificateId, configDir, domain, port, roots, thumbprint, initialJobId, issuePayload, profile, powershell: ps, run, waitUntil, ownedJobs, dnsRequestCount }) {
   assert.equal(process.platform, "win32"); assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted"); assert.equal(process.env.CERTOPS_WINDOWS_DISPOSABLE_HOST, "1");
   assert.match(thumbprint, /^[A-Fa-f0-9]{40}$/); assert.equal(typeof dnsRequestCount, "function");
   assert.equal(ps("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"), "S-1-5-18");
@@ -68,15 +131,24 @@ async function qualifyCertificateDryRun({ repoRoot, pool, workspaceId, userId, a
   gate.report.fixtureSources = requiredSources.map(hash); gate.report.qualificationEnvironment.identity = "LocalSystem"; gate.report.qualificationEnvironment.keyProfile = process.env.CERTOPS_WINDOWS_KEY_PROFILE || "rsa-2048";
   await gate.preflight();
   for (const [index, operation] of ["deploy", "renew"].entries()) await gate.scenario(requiredScenarios[index], async () => {
-    const payload = buildDryRunPayload(operation, { issuePayload, certificateId, agentId, profile });
+    const subjectId = operation === "deploy" ? deployCertificateId : certificateId;
+    assert.ok(subjectId && certificateId !== deployCertificateId);
+    const payload = buildDryRunPayload(operation, { issuePayload, certificateId: subjectId, agentId, profile });
     // The public generic job route has no selectable mode. This explicitly
     // uses production service admission; dispatch, nonce, lease and outcomes
     // still come from the real installed agent and normal API endpoints.
-    const job = await require("../../../apps/api/services/certops/jobs").createCertificateJob({ client: pool, workspaceId, requestedByUserId: userId, assignedAgentId: prior.claimed_by_agent_id, operation, source: "api", mode: "dry_run", subjectType: "managed_certificate", subjectId: certificateId, payload });
+    const job = await require("../../../apps/api/services/certops/jobs").createCertificateJob({ client: pool, workspaceId, requestedByUserId: userId, assignedAgentId: prior.claimed_by_agent_id, operation, source: "api", mode: "dry_run", subjectType: "managed_certificate", subjectId, payload });
     ownedJobs.push(job.id);
     const terminal = await waitUntil(async () => { const row = (await pool.query("SELECT status,mode,claim_id,attempt_count,claimed_by_agent_id FROM certificate_jobs WHERE workspace_id=$1 AND id=$2", [workspaceId, job.id])).rows[0]; return ["dry_run_complete", "succeeded", "failed", "rejected", "blocked", "cancelled"].includes(row?.status) ? row : null; });
-    assert.equal(terminal.status, "dry_run_complete"); assert.equal(terminal.mode, "dry_run"); assert.ok(terminal.claim_id); assert.equal(terminal.attempt_count, 1); assert.equal(terminal.claimed_by_agent_id, prior.claimed_by_agent_id);
-    verifyPlan((await pool.query("SELECT evidence_type,metadata->>'summary' AS summary,metadata FROM certificate_evidence WHERE workspace_id=$1 AND job_id=$2 ORDER BY id", [workspaceId, job.id])).rows, operation, index ? 6 : 3);
+    assert.equal(terminal.status, "dry_run_complete");
+    assert.equal(terminal.mode, "dry_run");
+    assert.ok(terminal.claim_id);
+    assert.equal(terminal.attempt_count, 1);
+    assert.equal(terminal.claimed_by_agent_id, prior.claimed_by_agent_id);
+    const evidence = await pool.query(
+      `SELECT evidence_type, metadata->>'summary' AS summary, metadata, claim_id, created_by_agent_id
+         FROM certificate_evidence WHERE workspace_id=$1 AND job_id=$2 ORDER BY id`, [workspaceId, job.id]);
+    verifyPlan(evidence.rows, operation, index ? 6 : 3, terminal);
     // Assertion diffs must not print the private machine inventory or custody
     // names into CI logs when a native observation changes.
     assert.ok(isDeepStrictEqual(snapshot(), baseline), "Windows dry-run changed native state, identity or owned DNS traffic"); assert.equal((await peer()).toLowerCase(), thumbprint.toLowerCase());
@@ -84,4 +156,4 @@ async function qualifyCertificateDryRun({ repoRoot, pool, workspaceId, userId, a
   gate.report.nativeCertificateDryRun = { scope, admission: "production-service-explicit-mode", deployPlanSteps: 3, renewPlanSteps: 6, ...Object.fromEntries(fields.map(field => [field, true])) };
   verifyProof(gate.report.nativeCertificateDryRun); await gate.finish({ requireScenarios: requiredScenarios });
 }
-module.exports = { suite, requiredScenarios, requiredSources, fields, scope, verifyProof, verifyPlan, buildDryRunPayload, qualifyCertificateDryRun };
+module.exports = { suite, requiredScenarios, requiredSources, fields, scope, verifyProof, verifyPlan, buildDryRunPayload, verifiedLeaf, prepareDeployImport, removeDeployImport, qualifyCertificateDryRun };

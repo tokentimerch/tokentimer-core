@@ -255,7 +255,8 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
   const ownedJobs = [];
   let serviceOwned = false;
   let siteOwned = false;
-  let certificateId;
+  let certificateId, deployImport;
+  const dryRun = require("./helpers/certops-windows-certificate-dry-run");
   let deployedThumbprint;
   let journeyFailure;
   let werSnapshot;
@@ -802,9 +803,12 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       deployedThumbprint=stoppedOfflineResult.latestThumbprint;
       return;
     }
-    await require("./helpers/certops-windows-certificate-dry-run").qualifyCertificateDryRun({repoRoot,pool,workspaceId,userId,agentId,certificateId,configDir,domain,port,roots,thumbprint,initialJobId:job.id,issuePayload:input.body.payload,profile,powershell:ps,run:command,waitUntil,ownedJobs,dnsRequestCount:()=>dnsProxyRequests});
+    deployImport = await dryRun.prepareDeployImport({
+      pool, workspaceId, userId, certificateId, issueRef: input.body.idempotencyKey, raw: observed.raw, domain, thumbprint,
+    });
+    await dryRun.qualifyCertificateDryRun({repoRoot,pool,workspaceId,userId,agentId,certificateId,deployCertificateId:deployImport.id,configDir,domain,port,roots,thumbprint,initialJobId:job.id,issuePayload:input.body.payload,profile,powershell:ps,run:command,waitUntil,ownedJobs,dnsRequestCount:()=>dnsProxyRequests});
     const iisRefusal = require("./helpers/certops-windows-installed-iis-refusal");
-    installedIisRefusalProof = await runNamedScenario(iisRefusal.scenarioName, () => iisRefusal.qualify({publicSession,pool,workspaceId,certificateId,initialJobId:job.id,configDir,domain,site,port,roots,thumbprint,powershell:ps,run:command,waitUntil,ownedJobs,shadowRegistry:ownedIisRefusalShadows,acmeReceiptDirectory:outputPrivacy.directory,dnsRequestCount:()=>dnsProxyRequests}));
+    installedIisRefusalProof = await runNamedScenario(iisRefusal.scenarioName, () => iisRefusal.qualify({publicSession,pool,workspaceId,certificateId:deployImport.id,initialJobId:job.id,configDir,domain,site,port,roots,thumbprint,powershell:ps,run:command,waitUntil,ownedJobs,shadowRegistry:ownedIisRefusalShadows,acmeReceiptDirectory:outputPrivacy.directory,dnsRequestCount:()=>dnsProxyRequests}));
     const reuseHelper = require("./helpers/certops-windows-key-reuse-refusal");
     keyReuseRefusalProof = await runNamedScenario(reuseHelper.scenarioName, () => reuseHelper.qualifyKeyReuseRefusal({publicSession,pool,workspaceId,certificateId,profileId:managed.profile_id,configDir,domain,port,roots,thumbprint,powershell:ps,run:command,dnsRequestCount:()=>dnsProxyRequests}));
     reuseHelper.verifyProof(keyReuseRefusalProof);
@@ -1001,6 +1005,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     for (const root of roots) await cleanup(async () => ps(`$p='Cert:\\LocalMachine\\${root.store}\\${root.thumbprint}'; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }; if (Test-Path -LiteralPath $p) { throw 'Fixture CA trust remains' }`));
     if (errors.length) throw new AggregateError(journeyFailure ? [journeyFailure, ...errors] : errors, "Preserve ownership after failed Windows trust cleanup", { cause: journeyFailure });
     for (const jobId of ownedJobs) for (const table of ["certificate_evidence", "certops_agent_job_log", "certificate_job_log", "certificate_jobs"]) await cleanup(() => pool.query(`DELETE FROM ${table} WHERE workspace_id=$1 AND ${table === "certificate_jobs" ? "id" : "job_id"}=$2`, [workspaceId, jobId]));
+    if (deployImport) await cleanup(() => dryRun.removeDeployImport(pool, workspaceId, deployImport));
     if (certificateId) await cleanup(() => pool.query("DELETE FROM managed_certificates WHERE workspace_id=$1 AND id=$2", [workspaceId, certificateId]));
     if (publicSession) await cleanup(async () => { assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM certificate_jobs WHERE requested_by_user_id=$1",[publicSession.userId])).rows[0].count,0,"Retain owned actor until all requesting jobs are removed"); await publicSession.cleanup(); if (publicIssuanceFacts) publicIssuanceFacts.ownedActorCleanup = true; });
     await cleanup(async () => {
