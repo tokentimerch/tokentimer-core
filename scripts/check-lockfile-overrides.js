@@ -39,6 +39,7 @@ const REQUIRED_PINS = {
   "serialize-javascript": { "*": "7.1.3" },
   picomatch: { 2: "2.3.2", 4: "4.0.4" },
   ajv: { 6: "6.15.0" },
+  semver: { 7: "7.8.6" },
   lodash: { "*": "4.18.1" },
   "follow-redirects": { "*": "1.16.2" },
   postcss: { "*": "8.5.26" },
