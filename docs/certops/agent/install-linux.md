@@ -37,6 +37,8 @@ In the target workspace, open **Certificate Management → Agents → Deploy an 
 
 ## Install and run
 
+Before adding `--write-path`, check the [installer’s path and ownership rules](linux/installer.md#installer-flags). The installer changes ownership on ordinary write paths. Use dedicated directories. For OS CA updates, use `--trust-store` so the store stays root-owned. Use `--no-trust-store` when the agent should have no OS trust-store write access.
+
 From the extracted `package/` directory, run the generated command as root. Check its API URL and workspace ID. Use `sudo bash ./scripts/install-agent.sh` with the generated options. Paste the token at the hidden prompt. Keep it out of the command line and shell history.
 
 ## Verify

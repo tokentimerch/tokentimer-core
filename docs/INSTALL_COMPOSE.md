@@ -8,9 +8,16 @@ You need Git, Docker with Compose, Bash (Git Bash on Windows) and OpenSSL. Set u
 
 ## Step 1 - Clone and configure
 
-**For production**, choose a [published release](https://github.com/tokentimerch/tokentimer-core/releases) and use the [matching release checkout](install/compose-options.md#matching-release-checkout) in place of the block below. Use Bash with permission to run Docker. Keep the release number for steps 2 and 3.
+**For production**, use Bash to check out a [published release](https://github.com/tokentimerch/tokentimer-core/releases) that matches your image tag. Keep the release number for steps 2 and 3.
 
-The following alternative clones the default branch, which can be newer than the images.
+```bash
+read -r -p 'Core version without v: ' TT_IMAGE_TAG
+git clone --depth 1 --branch "v$TT_IMAGE_TAG" https://github.com/tokentimerch/tokentimer-core.git
+cd tokentimer-core/deploy/compose
+cp .env.example .env
+```
+
+**For development**, this alternative clones the default branch, which can be newer than the published images.
 
 ```bash
 git clone https://github.com/tokentimerch/tokentimer-core.git

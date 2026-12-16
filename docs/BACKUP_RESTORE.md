@@ -39,6 +39,15 @@ docker compose exec -T postgres pg_dump -U tokentimer tokentimer | gzip > "token
 
 ### Restore
 
+For a `.sql.gz` backup, check it and decompress it in a private directory before running the SQL import below. Replace the archive name with yours. The command protects an existing `backup.sql` from being overwritten. If either check fails, stop and remove only a partial output file from this attempt.
+
+```bash
+BACKUP_GZ="tokentimer-YYYY-MM-DD.sql.gz"
+gzip -t -- "$BACKUP_GZ" && (umask 077; set -C; gzip -dc -- "$BACKUP_GZ" > backup.sql)
+```
+
+Keep the extracted SQL under the same access controls as the backup. Remove it after verification according to your retention policy.
+
 **Empty replacement host with bundled PostgreSQL.** Keep the old host offline. Install Docker with Compose and recover the original Core release files and matching image tag, PostgreSQL version, `.env`, mounted files and keys. Work from the recovered Compose directory. Insert the original project, environment file and ordered `-f` options after `docker compose` in every example. For released images, include `-f docker-compose.yml -f docker-compose.images.yml` before any local overlays.
 
 Start only PostgreSQL on an empty volume. If your version of Compose lacks `--wait`, update the Compose plugin first. Its first startup creates the database and role from your original settings. Keep the API, migrations and workers stopped.
@@ -91,6 +100,8 @@ If you changed `DB_USER` or `DB_NAME` in your `.env`, use those values in the co
 <a id="kubernetes"></a>
 
 ## Kubernetes (Helm / CloudNativePG)
+
+For a manual SQL restore from `.sql.gz`, [check and decompress the archive](#restore) before importing. Use the operator’s recovery procedure for CNPG-native backups.
 
 For the default release named `tokentimer`, the Helm chart provisions the CloudNativePG `Cluster` `tokentimer-pg`. Use the actual Cluster name from your deployment if you changed the release name or fullname override.
 

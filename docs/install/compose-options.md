@@ -8,16 +8,7 @@ Set `TRUST_PROXY_HOPS` to the number of trusted proxies between the browser and 
 
 ## Matching release checkout
 
-Use this alternative in place of step 1 to download the Compose files for a specific Git tag. The checkout was verified with `0.21.1` on Ubuntu 24.04 under WSL2. See the [startup checks](../PLATFORM_QUALIFICATION.md#core-with-docker-compose) for tested platforms.
-
-```bash
-read -r -p 'Core version without v: ' TT_IMAGE_TAG
-git clone --depth 1 --branch "v$TT_IMAGE_TAG" https://github.com/tokentimerch/tokentimer-core.git
-cd tokentimer-core/deploy/compose
-cp .env.example .env
-```
-
-Continue with [step 2](../INSTALL_COMPOSE.md#step-2---edit-env). Enter the same version without `v` at the step 3 prompt so Compose receives the exported image tag.
+Follow the [production checkout in step 1](../INSTALL_COMPOSE.md#step-1---clone-and-configure). The checkout was verified with `0.21.1` on Ubuntu 24.04 under WSL2. See the [startup checks](../PLATFORM_QUALIFICATION.md#core-with-docker-compose) for tested platforms.
 
 ## Choose the VM topology
 
