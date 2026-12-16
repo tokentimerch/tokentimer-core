@@ -46,6 +46,21 @@ test("journey failures disclose only the selected installer check", (t) => {
   assert.deepEqual(next.read().failure, { errorClass: "Error", errorCode: null });
 });
 
+test("encoding diagnostics persist the original phase without native output", (t) => {
+  const { checkpoint, read, readText } = fixture(t);
+  for (const stage of ["candidate-pack", "scm-install", "scm-activation", "enrollment",
+    "scm-identity", "bootstrap-scrub", "adoption", "journey"]) checkpoint.advance(stage);
+  const { CASES } = require("../e2e/helpers/certops-windows-config-encoding");
+  for (const phase of ["service", "input", "custody", "inventory", "backup", ...CASES,
+    "restore", "restart", "heartbeat", "proof"]) checkpoint.journeyStep("encoding-" + phase);
+  assert.throws(() => checkpoint.journeyStep("encoding-private-input"));
+  checkpoint.journeyStep("encoding-" + CASES[1]);
+  checkpoint.fail(new Error("private-input"));
+  checkpoint.fail(new Error("cleanup"));
+  assert.deepEqual(read().failure, { errorClass: "Error", errorCode: null, step: "encoding-utf16le-bom" });
+  assert.equal(readText().includes("private-input"), false);
+});
+
 test("native qualification records entered and completed stages and finishes after cleanup", (t) => {
   const { checkpoint, directory, read } = fixture(t);
   assert.deepEqual(read(), {

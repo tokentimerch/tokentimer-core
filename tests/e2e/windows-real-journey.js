@@ -744,7 +744,21 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
         "refused startup must not duplicate the registered identity");
       }
     } finally { fs.writeFileSync(persistedConfigPath, persistedConfig); }
-    configEncodingProof = await runNamedScenario(configEncoding.SCENARIO, () => configEncoding.qualifyConfigEncoding({receipt:installedPathReceipt,configDir,ps,pool,workspaceId,agentId,thumbprint,domain,port,roots}));
+    configEncodingProof = await runNamedScenario(configEncoding.SCENARIO, async () => {
+      try {
+        return await configEncoding.qualifyConfigEncoding({
+          receipt: installedPathReceipt, configDir, ps, pool, workspaceId, agentId,
+          thumbprint, domain, port, roots, checkpoint,
+        });
+      } catch (error) {
+        // A failed node:test subtest can resolve without returning proof.
+        // Preserve the original step before the guarded cleanup runs.
+        checkpoint?.fail(error);
+        throw error;
+      }
+    });
+    assert.ok(configEncodingProof, "Installed configuration refusal proof required");
+    checkpoint?.journeyStep(null);
     command("sc.exe",["stop","TokenTimerAgent"]);
     await waitUntil(()=>/STOPPED/.test(command("sc.exe",["query","TokenTimerAgent"])));
     retentionConfigProof = await runNamedScenario(retentionConfig.SCENARIO, () => retentionConfig.qualifyRetentionConfig({receipt:installedPathReceipt,configDir,ps,pool,workspaceId,agentId,thumbprint,domain,port,roots}));
