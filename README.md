@@ -167,6 +167,12 @@ The platform brings together three complementary pillars.
 - **Integration credentials** are discarded after one-off imports. When you enable
   auto-sync, TokenTimer encrypts them at rest in the database for scheduled re-scans.
 
+<br>
+
+---
+
+<br>
+
 # Get started
 
 | [![TokenTimer Cloud](docs/assets/readme/tokentimer-cloud-cta.svg)](https://tokentimer.ch) | [![TokenTimer Enterprise](docs/assets/readme/tokentimer-enterprise-cta.svg)](https://tokentimer.ch/pricing) | [![TokenTimer Core](docs/assets/readme/tokentimer-core-cta.svg)](QUICKSTART.md) |
