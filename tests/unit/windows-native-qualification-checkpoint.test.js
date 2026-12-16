@@ -25,6 +25,9 @@ test("journey failures disclose only the selected installer check", (t) => {
   assert.throws(() => checkpoint.journeyStep("first-rename"));
   for (const stage of ["candidate-pack", "scm-install", "scm-activation", "enrollment",
     "scm-identity", "bootstrap-scrub", "adoption", "journey"]) checkpoint.advance(stage);
+  for (const step of ["adaptive-window", "first-renewal", "second-renewal", "streamed-logs",
+    "interrupted-renewal", "verified-rollback", "public-retirement", "reregistration",
+    "installed-handoff", "output-privacy"]) checkpoint.journeyStep(step);
   checkpoint.journeyStep("installer-swap");
   checkpoint.journeyStep("installer-pe");
   checkpoint.journeyStep("first-rename");
