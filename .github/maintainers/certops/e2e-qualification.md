@@ -55,6 +55,14 @@ Downstream editions must qualify their actual composed candidate, Core pin, cont
 
 For composed-image protocol acceptance, call `runStagedAgentProtocol` from `scripts/staged-agent-protocol.cjs` with a loopback API, an owned fixture workspace, its session cookie/CSRF token, the edition and `disposable: true`. The caller creates and removes that fixture. Require all eight checks and cleanup to pass; the runner uses public bootstrap, signed claim and result routes, then retires its agent and revokes its bootstrap. This supporting protocol client does not qualify installed agents or certificate execution.
 
+## Installed IIS renewal evidence for 0.22.0
+
+The manual Core trial on Server 2025 used Core `1ab96a4c` and the generic signed AMD64 agent with RSA 2048. A live ACME renewal matched the certificate served over TLS, used a non-exportable machine key, and preserved a separate SNI binding. This is the accepted 0.22.0 evidence for nominal IIS renewal on that composition. [Signed agent build](https://github.com/tokentimerch/tokentimer-core/actions/runs/49647377084).
+
+The automated IIS workflow is on hold. The last run failed at a rollback assertion on Server 2022 and during ACME adoption on Server 2025. Forced interruption and rollback remain unverified end to end on the current candidate. [Workflow run](https://github.com/tokentimerch/tokentimer-core/actions/runs/49842229654).
+
+The workflow uses GitHub-hosted Server 2022 and 2025 runners. GitHub retired its Server 2019 image on June 30, 2025. Server 2019 has separate [Store-only evidence](#store-only-evidence-for-0220). [GitHub runner retirement](https://github.blog/changelog/2025-04-15-upcoming-breaking-changes-and-releases-for-github-actions/#windows-server-2019-is-closing-down).
+
 ## Windows Store capability evidence
 
 <a id="windows-store-capability-evidence"></a>
