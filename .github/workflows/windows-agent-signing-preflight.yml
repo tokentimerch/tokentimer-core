@@ -18,7 +18,7 @@ jobs:
       amd64: ${{ steps.candidate.outputs.amd64 }}
       arm64: ${{ steps.candidate.outputs.arm64 }}
     env:
-      GO_VERSION: '1.26.11'
+      GO_VERSION: '1.26.12'
       GOTOOLCHAIN: local
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -177,7 +177,7 @@ jobs:
             node-zip-sha: b3cc74a295b39d4f273271e96f58c06dd2b35757ca12abec64c7d0598b434f14
     env:
       GOTOOLCHAIN: local
-      GO_VERSION: '1.26.11'
+      GO_VERSION: '1.26.12'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
