@@ -55,6 +55,14 @@ Downstream editions must qualify their actual composed candidate, Core pin, cont
 
 For composed-image protocol acceptance, call `runStagedAgentProtocol` from `scripts/staged-agent-protocol.cjs` with a loopback API, an owned fixture workspace, its session cookie/CSRF token, the edition and `disposable: true`. The caller creates and removes that fixture. Require all eight checks and cleanup to pass; the runner uses public bootstrap, signed claim and result routes, then retires its agent and revokes its bootstrap. This supporting protocol client does not qualify installed agents or certificate execution.
 
+## Installed IIS renewal evidence for 0.22.0
+
+The 0.22.0 manual qualification passed live ACME renewal on Core (`1ab96a4c`, Server 2025), Cloud, and Enterprise (Server 2022 for both). The signed AMD64 agent used non-exportable RSA 2048 keys. Independent TLS checks confirmed each replacement and an unchanged second SNI binding. The results apply to the tested compositions. [Signed agent build](https://github.com/tokentimerch/tokentimer-core/actions/runs/49647377084).
+
+For 0.22.0, we are using those manual results and pausing the automated IIS workflow. Repeated failures and limited time before release make further runs impractical. The last run stopped at a rollback assertion on Server 2022 and during ACME adoption on Server 2025. Forced interruption and rollback remain open for end-to-end verification. [Latest workflow run](https://github.com/tokentimerch/tokentimer-core/actions/runs/49842229654).
+
+Even a green run would cover only Server 2022 and 2025. GitHub retired its Server 2019 runner image on June 30, 2025, so full IIS platform coverage requires a separate Server 2019 lab. The existing [Server 2019 evidence](#store-only-evidence-for-0220) covers the Windows certificate store without IIS. [GitHub runner retirement](https://github.blog/changelog/2025-04-15-upcoming-breaking-changes-and-releases-for-github-actions/#windows-server-2019-is-closing-down).
+
 ## Windows Store capability evidence
 
 <a id="windows-store-capability-evidence"></a>
