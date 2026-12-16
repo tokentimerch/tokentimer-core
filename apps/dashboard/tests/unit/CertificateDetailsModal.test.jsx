@@ -156,7 +156,12 @@ describe('CertificateDetailsModal', () => {
 
   it('compares complete SHA-256 values locally and discards input when closed', () => {
     renderModal();
-    const button = screen.getByRole('button', { name: 'Compare SHA-256' });
+    const diagnostics = screen.getByTestId('certificate-diagnostics');
+    const button = screen.getByText('Compare SHA-256');
+    expect(diagnostics).toContainElement(button);
+    expect(button).not.toBeVisible();
+    fireEvent.click(screen.getByText('Advanced certificate diagnostics'));
+    expect(button).toBeVisible();
     fireEvent.click(button);
     const input = screen.getByLabelText('Observed SHA-256 fingerprint');
     fireEvent.change(input, { target: { value: 'a'.repeat(40) } });
@@ -177,6 +182,7 @@ describe('CertificateDetailsModal', () => {
   it('omits the comparison when there is no complete certificate fingerprint', () => {
     const partial = { fingerprintSha256: 'a'.repeat(40) };
     renderModal({ certificate: partial, certOps: { certificate: partial } });
+    fireEvent.click(screen.getByText('Advanced certificate diagnostics'));
     expect(
       screen.queryByRole('button', { name: 'Compare SHA-256' })
     ).toBeNull();

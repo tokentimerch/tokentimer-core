@@ -187,6 +187,7 @@ function DetailRow({
 // Collapsed by default; lives at the end of Certificate operations.
 function CertificateDiagnostics({
   certificate,
+  canCompare,
   uncheckedRevocation,
   workspaceId,
   tableStyle,
@@ -220,6 +221,11 @@ function CertificateDiagnostics({
               size='sm'
               color='dashboard.modal.text'
             />
+            {canCompare ? (
+              <FingerprintComparison
+                fingerprint={certificate.fingerprintSha256}
+              />
+            ) : null}
           </DetailRow>
         ) : null}
         {hasValue(certificate?.id) ? (
@@ -263,7 +269,7 @@ function FingerprintComparison({ fingerprint }) {
   const matches = observed === expected;
 
   return (
-    <Box mb={4}>
+    <Box mt={2}>
       <Button
         type='button'
         size='sm'
@@ -288,17 +294,6 @@ function FingerprintComparison({ fingerprint }) {
           p={3}
           spacing={2}
         >
-          <Text fontSize='xs' color='dashboard.modal.muted'>
-            Certificate shown here
-          </Text>
-          <Text
-            fontSize='sm'
-            fontFamily='mono'
-            overflowWrap='anywhere'
-            userSelect='all'
-          >
-            {expected}
-          </Text>
           <Text
             as='label'
             htmlFor={`${id}-value`}
@@ -732,15 +727,6 @@ export default function CertificateDetailsModal({
 
         <ModalBody {...bodyProps} py={{ base: 4, md: 4 }}>
           <DashboardDetailsSummary items={summaryItems} />
-          {isOpen && !isEditing ? (
-            <FingerprintComparison
-              key={JSON.stringify([
-                workspaceId || certOps.workspaceId || token.workspace_id,
-                certificate?.fingerprintSha256,
-              ])}
-              fingerprint={certificate?.fingerprintSha256}
-            />
-          ) : null}
 
           {certOpsLoading ? (
             <HStack mb={4} spacing={2} color='dashboard.modal.muted'>
@@ -1085,7 +1071,14 @@ export default function CertificateDetailsModal({
                 footer={
                   hasDiagnostics ? (
                     <CertificateDiagnostics
+                      key={JSON.stringify([
+                        workspaceId ||
+                          certOps.workspaceId ||
+                          token.workspace_id,
+                        certificate?.fingerprintSha256,
+                      ])}
                       certificate={certificate}
+                      canCompare={isOpen && !isEditing}
                       uncheckedRevocation={uncheckedRevocation}
                       workspaceId={
                         isViewer || identityPanel

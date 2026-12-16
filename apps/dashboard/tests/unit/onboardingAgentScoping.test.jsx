@@ -146,6 +146,19 @@ function plan(pick, items, { certops = {}, progress = {} } = {}) {
 const status = (p, id) => p.steps.find(s => s.id === id)?.status;
 
 describe('agent satisfaction is a function of the pick', () => {
+  it('waits for a new platform choice when a Linux issuer is already live', () => {
+    const journey = planJourney({
+      intent: { goal: 'certops_automate' },
+      progress: {},
+      capabilities: caps,
+      reality: {
+        certops: { agents: { live: 1, total: 1, items: [lin] } },
+      },
+    });
+    expect(journey.currentStepId).toBe('certops_objective');
+    expect(status(journey, 'certops_agent')).toBe('upcoming');
+  });
+
   it('keeps a checked Vault issuer installed while stopped for publication setup', () => {
     const pick = PICKS.find(p => p.objective === 'vault');
     const offline = { ...lin, livenessState: 'offline' };
@@ -849,7 +862,9 @@ describe('the install step display', () => {
       items: [{ ...lin, commandProfiles: [], existedBeforeSession: false }],
     });
     fireEvent.click(screen.getByText('If the profile still does not appear'));
-    expect(screen.getByText(/Current agents publish profiles at check-in/)).toBeVisible();
+    expect(
+      screen.getByText(/Current agents publish profiles at check-in/)
+    ).toBeVisible();
   });
   it('an agent enrolled by this guide is simply connected', () => {
     mount(AgentStep, {
