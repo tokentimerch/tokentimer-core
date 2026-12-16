@@ -34,3 +34,29 @@ test("historical noop accepts only a completed claimed dry run",()=>{
  for(const status of ["succeeded","failed","rejected","blocked","cancelled","orphaned_unknown_effect","awaiting_issuer","unexpected"])assert.throws(()=>historicalDryRunNoop({...row,status},"owned"));
  for(const patch of [{id:"other"},{operation:"renew"},{mode:"real"},{completed_at:null},{claimed_by_agent_id:null}])assert.throws(()=>historicalDryRunNoop({...row,...patch},"owned"));
 });
+
+// Synthetic execution exercises the real report producer and both consumers. It
+// does not claim Windows execution or modify a native qualification receipt.
+test("source-upgrade HostGate classification satisfies both report verifiers",async()=>{
+ const {createHostGate}=require("../../packages/agent/scripts/host-gate");
+ const {runSourceUpgradeScenario}=require("../e2e/helpers/certops-windows-source-upgrade");
+ const {verifyReport}=require("../../scripts/certops-qualification-report");
+ const candidateSha="a".repeat(40),caps=["windows","system","scm","api","historicalSource"];
+ const sources=["tests/e2e/helpers/certops-windows-source-upgrade.js","tests/e2e/windows-real-journey.js","scripts/certops-historical-windows-package.js"].map(file=>({file,sha256:crypto.createHash("sha256").update(fs.readFileSync(path.join(__dirname,"../..",file))).digest("hex")}));
+ const gate=createHostGate({suite:"windows-historical-source-upgrade",strict:true,evidenceLevel:"e2e",candidateSha,fixtureSource:sources[0],reportPath:null,requiredCapabilities:caps,probeCapabilities:()=>Object.fromEntries(caps.map(name=>[name,{available:true}]))});
+ await gate.preflight();
+ await runSourceUpgradeScenario(gate,async()=>{});
+ Object.assign(gate.report,{qualificationEnvironment:{osFamily:"windows",osVersion:"2022",measurement:"native",identity:"LocalSystem"},fixtureSources:sources,sourceUpgrade:facts()});
+ const report=await gate.finish({requiredScenarios,cleanup:{status:"passed"}});
+ assert.equal(verifySourceUpgradeReport(report,{expectedSha:candidateSha}),true);
+ assert.deepEqual(verifyReport(report,undefined,{expectedSha:candidateSha}),[]);
+ const wrongLevel=structuredClone(report);wrongLevel.scenarios[0].evidenceLevel="real-host";
+ assert.ok(verifyReport(wrongLevel,undefined,{expectedSha:candidateSha}).some(error=>error.includes("classification differs")));
+ const wrongSuite=structuredClone(report);wrongSuite.evidenceLevel="real-host";
+ assert.ok(verifyReport(wrongSuite,undefined,{expectedSha:candidateSha}).includes("Unsupported qualification evidence level"));
+ const missing=structuredClone(report);missing.scenarios=[];
+ assert.ok(verifyReport(missing,undefined,{expectedSha:candidateSha}).some(error=>error.includes("Missing required scenario")));
+ assert.throws(()=>verifySourceUpgradeReport(missing,{expectedSha:candidateSha}));
+ assert.ok(verifyReport(report,undefined,{expectedSha:"b".repeat(40)}).includes("Report candidate differs from requested commit"));
+ assert.throws(()=>verifySourceUpgradeReport(report,{expectedSha:"b".repeat(40)}));
+});

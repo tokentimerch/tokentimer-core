@@ -111,7 +111,8 @@ function adoptionTimeoutReceipt(status, observedDnsRequest) {
     dnsProxyRequestObserved: typeof observedDnsRequest === "boolean" ? observedDnsRequest : null };
 }
 
-// Run-owned receipts contain no command output; report only bounded aggregate facts.
+const { knownHints } = require("./helpers/certops-windows-output-child");
+// Report only known codes from new receipts. Never copy child output or arbitrary fields.
 function snapshotWrapperReceipts(directory, runId, io = fs) {
   try {
     if (typeof directory !== "string" || !/^[a-f0-9]{32}$/.test(runId || "")) return null;
@@ -126,7 +127,8 @@ function snapshotWrapperReceipts(directory, runId, io = fs) {
       if (receipt.runId !== runId) continue;
       if (receipt.schemaVersion !== 1 || receipt.platform !== "win32") return null;
       const exit = receipt.delegatedExit;
-      records.set(name, Number.isInteger(exit) && exit >= 0 && exit <= 255 ? exit : null);
+      const code = Number.isInteger(exit) && exit >= 0 && exit <= 255 ? exit : null;
+      records.set(name, { code, hints: code ? knownHints(receipt.acmeHints) : [] });
     }
     return records;
   } catch { return null; }
@@ -134,11 +136,14 @@ function snapshotWrapperReceipts(directory, runId, io = fs) {
 function summarizeWrapperReceipts(before, after) {
   if (!(before instanceof Map) || !(after instanceof Map)) return { available: false };
   if ([...before.keys()].some(name => !after.has(name))) return { available: false };
-  const added = [...after].filter(([name]) => !before.has(name)).map(([, exit]) => exit);
+  const added = [...after].filter(([name]) => !before.has(name)).map(([, record]) => record);
   if (added.length > 32) return { available: false };
+  const codes = added.map(record => record.code).filter(code => code !== null);
+  const hints = knownHints(added.flatMap(record => record.hints));
   return { available: true, beforeCount: before.size, afterCount: after.size,
-    newCount: added.length, completedCount: added.filter(value => value !== null).length,
-    delegatedExitCodes: [...new Set(added.filter(value => value !== null))].sort((a,b) => a-b) };
+    newCount: added.length, completedCount: codes.length,
+    ...(hints.length ? { acmeHints: hints } : {}),
+    delegatedExitCodes: [...new Set(codes)].sort((a,b) => a-b) };
 }
 
 const required = ["windows-adoption-native-operator-cng-discovered", "windows-adoption-dry-run-does-not-arm-renewal", "windows-adoption-public-confirm-renews-and-derives-profile", "windows-adoption-preexisting-predecessor-preserved", "windows-adoption-owned-cleanup"];

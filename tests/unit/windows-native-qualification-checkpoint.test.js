@@ -346,6 +346,10 @@ test("adoption wrapper receipt aggregates are bounded and restricted to the run 
   const after = snapshotWrapperReceipts("safe",runId,io), result = summarizeWrapperReceipts(before,after);
   assert.deepEqual(result,{available:true,beforeCount:1,afterCount:3,newCount:2,completedCount:1,delegatedExitCodes:[7]});
   assert.doesNotMatch(JSON.stringify(result),/SECRET/);
+  files["2-b.json"] = JSON.stringify({schemaVersion:1,platform:"win32",runId,delegatedExit:1,acmeHints:["signature","SECRET","account","signature"]});
+  const classified = summarizeWrapperReceipts(before,snapshotWrapperReceipts("safe",runId,io));
+  assert.deepEqual(classified.acmeHints,["account","signature"]);
+  assert.doesNotMatch(JSON.stringify(classified),/SECRET/);
   assert.deepEqual(summarizeWrapperReceipts(null,after),{available:false});
   files["5-e.json"] = "{incomplete";
   assert.equal(snapshotWrapperReceipts("safe",runId,io),null);
