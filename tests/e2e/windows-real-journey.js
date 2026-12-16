@@ -69,6 +69,16 @@ function installerFailureCode(stderr) {
     ["use a verified package extracted into a protected directory", "ERR_WINDOWS_INSTALL_SOURCE_PREFLIGHT"],
     ["packaged Node runtime validation failed", "ERR_WINDOWS_INSTALL_RUNTIME_PREFLIGHT"],
     ["installation preflight refused", "ERR_WINDOWS_INSTALL_ROOT_PREFLIGHT"],
+    ["native package preflight failed", "ERR_WINDOWS_INSTALL_PACKAGE_PREFLIGHT"],
+    ["interrupted upgrade recovery failed", "ERR_WINDOWS_INSTALL_RECOVERY"],
+    ["recovery_required: package staging failed", "ERR_WINDOWS_INSTALL_STAGING"],
+    ["failed to stage the agent package", "ERR_WINDOWS_INSTALL_STAGING"],
+    ["preparation incomplete", "ERR_WINDOWS_INSTALL_PREPARATION"],
+    ["upgrade preparation failed", "ERR_WINDOWS_INSTALL_PREPARATION"],
+    ["recovery_required: package activation failed", "ERR_WINDOWS_INSTALL_ACTIVATION"],
+    ["recovery_required: upgrade health check failed", "ERR_WINDOWS_INSTALL_HEALTH"],
+    ["upgrade failed its health check", "ERR_WINDOWS_INSTALL_HEALTH"],
+    ["upgrade failed its post-install health check and was rolled back to the previous version", "ERR_WINDOWS_INSTALL_ROLLED_BACK"],
   ];
   const match = prefixes.find(([prefix]) => stderr.split(/\r?\n/).some(
     (line) => line.startsWith("install-agent: ERROR: " + prefix + " (") ||

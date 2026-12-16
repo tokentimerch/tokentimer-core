@@ -64,7 +64,17 @@ async function qualifySourceUpgrade({workDir,repoRoot,ps,waitUntil,reportDirecto
  }catch(error){
    primary=error;
    const code = error instanceof Error ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
-   if (["ERR_WINDOWS_INSTALL_TIMEOUT","ERR_WINDOWS_INSTALL_SOURCE_PREFLIGHT","ERR_WINDOWS_INSTALL_RUNTIME_PREFLIGHT","ERR_WINDOWS_INSTALL_ROOT_PREFLIGHT","ERR_WINDOWS_INSTALL_FAILED"].includes(code)) {
+   if ([
+     "ERR_WINDOWS_INSTALL_TIMEOUT", "ERR_WINDOWS_INSTALL_SOURCE_PREFLIGHT", "ERR_WINDOWS_INSTALL_RUNTIME_PREFLIGHT",
+     "ERR_WINDOWS_INSTALL_ROOT_PREFLIGHT", "ERR_WINDOWS_INSTALL_FAILED",
+     "ERR_WINDOWS_INSTALL_PACKAGE_PREFLIGHT",
+     "ERR_WINDOWS_INSTALL_RECOVERY",
+     "ERR_WINDOWS_INSTALL_STAGING",
+     "ERR_WINDOWS_INSTALL_PREPARATION",
+     "ERR_WINDOWS_INSTALL_ACTIVATION",
+     "ERR_WINDOWS_INSTALL_HEALTH",
+     "ERR_WINDOWS_INSTALL_ROLLED_BACK",
+   ].includes(code)) {
      gate.report.installerFailure = code;
    }
  }finally{

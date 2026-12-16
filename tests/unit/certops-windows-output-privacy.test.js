@@ -73,11 +73,18 @@ test("DNS diagnostics distinguish the shell, configuration and hook without logg
     ["dns-path", "dns_certops: CERTOPS_DNS_", "HOOK is unset"],
     ["dns-input", "certops-dns-hook: no zoneProvider", "Map entry covers private.invalid"],
     ["dns-client", "certops-dns-hook: fat", "al error: private payload"],
-    ["dns-add", "Error adding TXT rec", "ord: private payload"],
+    ["dns-config", "certops-dns-hook: tokentimer-", "agent: private payload"],
+    ["dns-local", "certops-dns-hook: fetch ", "failed: private payload"],
+    ["dns-runtime", "certops-dns-hook: EP", "ERM: private payload"],
   ]) {
     const observer = acmeErrorObserver();
     observer.observe(Buffer.from(first));
     observer.observe(Buffer.from(last));
     assert.deepEqual(knownHints([...observer.codes(), last]).sort(), [hint, "dns-hook"].sort());
   }
+  // acme.sh reports this even when the hook never started.
+  const observer = acmeErrorObserver();
+  observer.observe(Buffer.from("Error adding TXT rec"));
+  observer.observe(Buffer.from("ord: private payload"));
+  assert.deepEqual(knownHints(observer.codes()), ["dns-add"]);
 });
