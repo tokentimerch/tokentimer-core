@@ -96,4 +96,8 @@ test("DNS diagnostics distinguish the shell, configuration and hook without logg
   observer.observe(Buffer.from("Error adding TXT rec"));
   observer.observe(Buffer.from("ord: private payload"));
   assert.deepEqual(knownHints(observer.codes()), ["dns-add"]);
+  const dnsObserver = acmeErrorObserver();
+  dnsObserver.observe(Buffer.from('{"ok":false,"provider":"pebble-challtestsrv",'));
+  dnsObserver.observe(Buffer.from('"detail":"presentChallenge failed: fetch failed"}'));
+  assert.deepEqual(knownHints(dnsObserver.codes()), ["dns-network", "dns-provider-fetch"]);
 });

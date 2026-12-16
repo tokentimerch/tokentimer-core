@@ -334,11 +334,14 @@ try {
 }finally{if($chain){$chain.Dispose()};if($public){$public.Dispose()};if($key){$key.Dispose()};$c.Dispose()}
 `;
 }
+function nativeBindingThumbprintScript() {
+  return "$h=$b[0].certificateHash;if($h -is [byte[]]){$thumb=([BitConverter]::ToString($h)).Replace('-','')}elseif($h -is [string] -and $h -match '^[0-9a-fA-F]{40}$'){$thumb=$h.ToUpperInvariant()}else{throw 'Invalid IIS binding certificate hash'};if($thumb -cnotmatch '^[0-9A-F]{40}$'){throw 'Invalid IIS binding certificate hash'};";
+}
 function nativeSiteScript(site, domain, port) {
   assert.match(site, /^[A-Za-z0-9_-]{1,128}$/);
   assert.match(domain, /^[a-z0-9.-]+$/);
   assert.ok(Number.isSafeInteger(port) && port > 0 && port <= 65535);
-  return `Import-Module WebAdministration;$s=Get-Website -Name '${site}' -ErrorAction Stop;$b=@(Get-WebBinding -Name '${site}' -Protocol https);if(!$s-or$b.Count-ne 1-or[string]$b[0].bindingInformation-cne '*:${port}:${domain}'-or[int]$b[0].sslFlags-ne 1-or[string]$b[0].certificateStoreName-ine 'My'){throw 'Exact owned SNI site required'};@{site=$s.Name;id=[long]$s.Id;path=[string]$s.physicalPath;coordinates=[string]$b[0].bindingInformation;flags=[int]$b[0].sslFlags;store=[string]$b[0].certificateStoreName;thumb=([BitConverter]::ToString([byte[]]$b[0].certificateHash)).Replace('-','')}|ConvertTo-Json -Compress`;
+  return `Import-Module WebAdministration;$s=Get-Website -Name '${site}' -ErrorAction Stop;$b=@(Get-WebBinding -Name '${site}' -Protocol https);if(!$s-or$b.Count-ne 1-or[string]$b[0].bindingInformation-cne '*:${port}:${domain}'-or[int]$b[0].sslFlags-ne 1-or[string]$b[0].certificateStoreName-ine 'My'){throw 'Exact owned SNI site required'};${nativeBindingThumbprintScript()}@{site=$s.Name;id=[long]$s.Id;path=[string]$s.physicalPath;coordinates=[string]$b[0].bindingInformation;flags=[int]$b[0].sslFlags;store=[string]$b[0].certificateStoreName;thumb=$thumb}|ConvertTo-Json -Compress`;
 }
 function removeOwnedSiteScript(site, domain, port, expected) {
   // Re-observe the complete original site tuple in the SAME invocation as the
@@ -423,13 +426,18 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
   const originalLeaf = await peer(c),
     originalThumb = originalLeaf.fingerprint.replaceAll(":", "");
   assert.equal(originalThumb, c.thumbprint);
-  const originalNative = JSON.parse(ps(nativeCertificateScript(originalThumb))),
-    originalSni = await endpoint(hostSelector),
-    originalSite = JSON.parse(ps(nativeSiteScript(c.site, c.domain, c.port)));
+  if (typeof c.mark === "function") c.mark("rollback-original-native");
+  const originalNative = JSON.parse(ps(nativeCertificateScript(originalThumb)));
+  if (typeof c.mark === "function") c.mark("rollback-original-sni");
+  const originalSni = await endpoint(hostSelector);
+  if (typeof c.mark === "function") c.mark("rollback-original-iis");
+  const originalSite = JSON.parse(ps(nativeSiteScript(c.site, c.domain, c.port)));
+  if (typeof c.mark === "function") c.mark("rollback-original-binding");
   if (rollbackFailure) assert.equal(originalNative.bits, 2048);
   assert.equal(originalSni?.thumbprint, originalThumb);
   assert.equal(String(originalSni.storeName).toLowerCase(), "my");
   assert.equal(originalSite.thumb, originalThumb);
+  if (typeof c.mark === "function") c.mark("rollback-original-shadow");
   assertNoShadow(await listing(), c.port, c.domain);
   const files = () =>
     ["config.json", "credential", "signing-key-pin.json"].map((name) =>
@@ -442,6 +450,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
         [workspaceId, certificateId],
       )
     ).rows;
+  if (typeof c.mark === "function") c.mark("rollback-original-profile");
   const protectedBefore = files(),
     profileBefore = await profile();
   assert.equal(profileBefore.length, 1);
@@ -451,6 +460,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
   assert.equal(storedProfile.target.binding.site, c.site);
   assert.equal(storedProfile.target.binding.port, c.port);
   assert.equal(storedProfile.target.binding.sniHost, c.domain);
+  if (typeof c.mark === "function") c.mark("rollback-original-agent");
   const agentRows = (
     await pool.query(
       "SELECT id FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2",
@@ -458,6 +468,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
     )
   ).rows;
   assert.equal(agentRows.length, 1);
+  if (typeof c.mark === "function") c.mark("rollback-original-port");
   const siblingPort = await freePort();
   assert.notEqual(siblingPort, c.port);
   const siblingSite = `CertOpsVerify-${crypto.randomUUID()}`,
@@ -469,6 +480,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
       ) === siblingPort,
   );
   assert.equal(siblingConflicts.length, 0);
+  if (typeof c.mark === "function") c.mark("rollback-original-sibling");
   assert.equal(
     ps(
       `Import-Module WebAdministration;[string][bool](Get-Website -Name '${siblingSite}' -ErrorAction SilentlyContinue)`,
@@ -929,6 +941,7 @@ module.exports = {
   validateClaim,
   validateIssued,
   nativeCertificateScript,
+  nativeBindingThumbprintScript,
   nativeSiteScript,
   removeOwnedSiteScript,
   readOwned,
