@@ -2,6 +2,13 @@
 
 Edit the values file from the [Helm installation guide](../INSTALL_HELM.md#install-the-chart). Prefer existing Secrets for production. Keep credentials out of shell arguments and source control.
 
+Open the [Core Helm examples](../../deploy/helm/examples) at the Git tag that matches your chart version. For local sign-in, keep `config.adminEmail` from the installation guide. Both lab examples use HTTP. Keep HTTPS for production.
+
+- **Minimal lab** (`values-minimal.yaml`) runs one CloudNativePG instance without Ingress.
+- **Full lab** (`values-full-test.yaml`) uses Minikube with the Ingress add-on, CloudNativePG and `kube-prometheus-stack`.
+- **External PostgreSQL** (`values-external-db.yaml`) uses your own database. Follow the existing Secret example below.
+- **Optional settings** for SSO (`values-sso.yaml`) and Prometheus alerts (`values-auto-sync-alerts.yaml`) go after your base values.
+
 ## External PostgreSQL
 
 Skip CloudNativePG. Keep `config` and `ingress` from the installation example. Add **one** of the following `postgresql` blocks. Use a database reachable from the API and workers, with a user allowed to run migrations. Check that the server certificate matches the database hostname and its CA is trusted.

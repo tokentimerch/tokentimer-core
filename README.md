@@ -4,7 +4,7 @@
 
 <h3 align="center">Know what expires. Control what happens next.</h3>
 
-<p align="center">Open-source expiration monitoring for machine credentials, certificates, secrets, tokens, and licenses, with automated certificate renewal, deployment, and verification.</p>
+<p align="center">Open-source visibility and expiration monitoring for machine credentials, certificates, secrets, tokens, licenses, and other expiring assets, with supported certificate lifecycle automation.</p>
 
 <p align="center">
   <a href="https://github.com/tokentimerch?tab=packages&repo_name=tokentimer-core"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftokentimerch%2Ftokentimer-core%2Fbadges%2Fdownloads.json&style=for-the-badge" alt="Package downloads (GHCR images and Helm chart)" /></a>
@@ -80,7 +80,7 @@ The platform brings together three complementary pillars.
 ### Native integrations, auto-sync, and automated discovery
 
 - **Provider imports** collect expiration metadata from HashiCorp Vault, OpenBao, AWS Secrets Manager, Azure Key Vault, Microsoft Entra ID, GCP Secret Manager, GitHub, and GitLab.
-- **Auto-sync** keeps GitHub and GitLab records up to date in Core. Enterprise adds scheduled scans for other providers covered by your license.
+- **Auto-sync** keeps GitHub and GitLab records up to date in Core. Enterprise adds native scheduled scans for other providers covered by your license. In either edition, you can use your own scheduler to trigger scans through the API.
 - **Import filters** include or exclude assets by name, description, or location using exact matches or regular expressions. In Microsoft Entra ID, you can also include, exclude, or isolate managed identities. Choose notification recipients separately from import filters.
 - **Subdomain discovery** finds public certificates you can add to the inventory.
 - **HTTPS endpoint monitoring** tracks certificate expiry and service availability.
