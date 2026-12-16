@@ -341,7 +341,7 @@ jobs:
       artifact-id: ${{ steps.upload-agent.outputs.artifact-id }}
       archive-sha256: ${{ steps.checksum.outputs.sha256 }}
     env:
-      GO_VERSION: "1.26.11"
+      GO_VERSION: "1.26.12"
       GOTOOLCHAIN: local
       GOFLAGS: -buildvcs=false
       GRYPE_CHECK_FOR_APP_UPDATE: "false"

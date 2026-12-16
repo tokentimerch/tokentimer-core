@@ -1,6 +1,6 @@
 # Build context must be the repo root.
 # Prefer deploy/compose/Dockerfile.api for production Compose/CI images.
-FROM golang:1.26.11-alpine3.23 AS subfinder-builder
+FROM golang:1.26.12-alpine3.24 AS subfinder-builder
 
 RUN apk update && apk upgrade --no-cache && \
     apk add --no-cache ca-certificates git
@@ -17,9 +17,9 @@ RUN subfinder_version=v2.14.0 && \
 WORKDIR /src/cmd/subfinder
 RUN go get \
       github.com/projectdiscovery/utils@v0.11.12 \
-      golang.org/x/crypto@v0.58.1-0.20261009181718-2f1f834330b2 \
-      golang.org/x/net@v0.62.0 \
-      golang.org/x/sys@v0.49.0 \
+      golang.org/x/crypto@v0.60.0 \
+      golang.org/x/net@v0.64.0 \
+      golang.org/x/sys@v0.50.0 \
       github.com/cloudflare/circl@v1.6.3 \
       github.com/andybalholm/brotli@v1.2.7 \
       github.com/klauspost/compress@v1.20.2 && \
@@ -28,6 +28,8 @@ RUN go get \
     ! grep -q '^golang.org/x/crypto/openpgp ' /tmp/subfinder-modules && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /go/bin/subfinder . && \
     go version -m /go/bin/subfinder > /tmp/subfinder-build-info && \
+    grep -Eq 'go1[.]26[.]12$' /tmp/subfinder-build-info && \
+    grep -Eq 'golang[.]org/x/net[[:space:]]+v0[.]64[.]0([[:space:]]|$)' /tmp/subfinder-build-info && \
     grep -Eq 'github.com/andybalholm/brotli[[:space:]]+v1[.]2[.]7([[:space:]]|$)' /tmp/subfinder-build-info && \
     grep -Eq 'github.com/klauspost/compress[[:space:]]+v1[.]20[.]2([[:space:]]|$)' /tmp/subfinder-build-info
 
