@@ -18,6 +18,10 @@ const acmeHints = [
  ["order", /Error creating new order|Create new order with invalid status/],
  ["authorization", /Error getting authz|_authorizations_seg not found|Cannot get domain token/],
  ["dns-load", /Error loading file|API file is incorrect|Please add the TXT records/],
+ ["dns-path", /dns_certops: CERTOPS_DNS_HOOK is unset/],
+ ["dns-input", /certops-dns-hook: (?:CERTBOT_DOMAIN|CERTBOT_VALIDATION|no dnsProviders section|no zoneProviderMap entry)/],
+ ["dns-client", /certops-dns-hook: (?:fatal error|unknown mode)/],
+ ["dns-add", /Error adding TXT record/],
  ["dns-hook", /certops-dns-hook:|dns_certops:|Error adding TXT record/],
  ["shell", /command not found|No such file or directory|syntax error|Permission denied/],
 ];

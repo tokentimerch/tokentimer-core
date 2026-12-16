@@ -66,3 +66,18 @@ test("privacy proof requires actual emission, withholding, HTTP persistence and 
  assert.equal(verifyPrivacyReport(report),true);assert.throws(()=>verifyPrivacyReport(report,{expectedSha:"f".repeat(40)}));
  for(const change of [{actualStdoutAndStderrEmission:false},{actualDelegatedSuccess:false},{actualHttpUploadsSecretFree:false},{scmConsoleSecretFree:false},{httpUploadCount:0},{receiptCount:33},{fixtureSources:[]},{childOutputPolicy:"live-console-lines"},{qualificationEnvironment:{...report.qualificationEnvironment,build:"26100"}}])assert.throws(()=>verifyPrivacyReport({...report,...change}));
 });
+
+test("DNS diagnostics distinguish the shell, configuration and hook without logging input", () => {
+  const { acmeErrorObserver, knownHints } = require("../e2e/helpers/certops-windows-output-child");
+  for (const [hint, first, last] of [
+    ["dns-path", "dns_certops: CERTOPS_DNS_", "HOOK is unset"],
+    ["dns-input", "certops-dns-hook: no zoneProvider", "Map entry covers private.invalid"],
+    ["dns-client", "certops-dns-hook: fat", "al error: private payload"],
+    ["dns-add", "Error adding TXT rec", "ord: private payload"],
+  ]) {
+    const observer = acmeErrorObserver();
+    observer.observe(Buffer.from(first));
+    observer.observe(Buffer.from(last));
+    assert.deepEqual(knownHints([...observer.codes(), last]).sort(), [hint, "dns-hook"].sort());
+  }
+});

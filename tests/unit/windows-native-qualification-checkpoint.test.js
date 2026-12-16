@@ -374,3 +374,13 @@ test("adoption wrapper receipt aggregates are bounded and restricted to the run 
   files["5-e.json"] = JSON.stringify({schemaVersion:1,platform:"win32",runId,delegatedExit:9999});
   assert.equal(summarizeWrapperReceipts(before,snapshotWrapperReceipts("safe",runId,io)).completedCount,1);
 });
+
+
+test("named scenarios propagate the original child failure and return successful results", async () => {
+  const { runNamedScenario } = require("../e2e/helpers/certops-windows-native-checkpoint");
+  const context = { async test(_name, work) { try { await work(); } catch {} } };
+  const original = new Error("synthetic child failure");
+  await assert.rejects(runNamedScenario(context, "failure", async () => { throw original; }), error => error === original);
+  const result = {};
+  assert.equal(await runNamedScenario(context, "success", async () => result), result);
+});

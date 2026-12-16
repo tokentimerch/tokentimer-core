@@ -478,7 +478,7 @@ describe("CertOps agent surface E2E", () => {
         : undefined;
       try {
         assert.equal(dbAvailable, true, "Windows journey requires migrated PostgreSQL");
-        await require("./windows-real-journey")({ pool, baseUrl, workspaceId: seeded.workspaceId, userId: seeded.userId, createBootstrap, repoRoot, checkpoint, runNamedScenario: async (name, work) => { let proof; await t.test(name, async () => { proof = await work(); }); return proof; } });
+        await require("./windows-real-journey")({ pool, baseUrl, workspaceId: seeded.workspaceId, userId: seeded.userId, createBootstrap, repoRoot, checkpoint, runNamedScenario: (name, work) => require("./helpers/certops-windows-native-checkpoint").runNamedScenario(t, name, work) });
         checkpoint?.finish();
       } catch (error) {
         checkpoint?.fail(error);

@@ -117,3 +117,51 @@ test("short repeated cutovers cannot qualify elapsed retention cleanup", () => {
   ])
     assert.throws(() => verifyProof({ ...facts(), ...change }));
 });
+
+test("interrupted DNS never reaches the upstream and both rollback updates can proceed", { timeout: 10000 }, async (t) => {
+  const http = require("node:http");
+  const { once } = require("node:events");
+  const { createDnsProxy } = require("../tests/e2e/windows-real-journey");
+  const seen = [];
+  const upstream = http.createServer((req, res) => {
+    seen.push(req.url);
+    req.resume();
+    res.writeHead(204).end();
+  });
+  async function listen(server) {
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    return "http://127.0.0.1:" + server.address().port;
+  }
+  const dns = createDnsProxy(await listen(upstream));
+  const url = await listen(dns.dnsProxy);
+  function post(path) {
+    return new Promise((resolve, reject) => {
+      const req = http.request(url + path, { method: "POST", agent: false }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.once("error", reject);
+      req.end("test-only");
+    });
+  }
+  dns.armDns();
+  const arrived = once(dns.dnsProxy, "request");
+  const aborted = assert.rejects(post("/interrupted"), { code: "ECONNRESET" });
+  await arrived;
+  assert.equal(dns.barrierObserved(), true);
+  assert.equal(dns.heldResponses.size, 1);
+  assert.deepEqual(seen, []);
+  await dns.releaseDns();
+  await aborted;
+  assert.equal(dns.barrierObserved(), false);
+  assert.equal(dns.heldResponses.size, 0);
+  assert.equal(await post("/rollback"), 204);
+  assert.equal(await post("/retry"), 204);
+  assert.deepEqual(seen, ["/rollback", "/retry"]);
+  assert.equal(dns.requestCount(), 3);
+});
