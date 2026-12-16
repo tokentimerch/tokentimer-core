@@ -66,16 +66,14 @@ The platform brings together three complementary pillars.
 
 ### Certificate lifecycle management (CLM)
 
-TokenTimer’s outbound-only agents run certificate operations on your infrastructure. They connect to the control plane over HTTPS. You can also use `cert-manager` or connect an external executor with a machine API token for supported workflows.
-
+- **Outbound-only agents** run certificate operations on your infrastructure and connect to the control plane over HTTPS. For supported workflows, you can also use `cert-manager` or connect an external executor with a machine API token.
 - **ACME issuance and renewal** use `certbot` or `acme.sh` with DNS-01. The default renewal window adapts to the certificate’s lifetime, including for short-lived certificates. The agent can install the new certificate, reload the service and verify the certificate it serves. For supported file deployments, the agent replaces certificate files atomically and can restore the previous version if a deployment check fails.
 - **Windows IIS and Microsoft AD CS** let the Windows agent enroll and renew IIS certificates from an enterprise CA on domain-joined Windows Server. The agent installs the certificate in the Windows certificate store and updates an existing IIS HTTPS binding. See [verified deployment and agent platforms](#verified-agent-platforms).
 - **Certificate distribution** publishes one version of a certificate, including single-name, multi-name (SAN) and wildcard certificates, to Vault or OpenBao KV v2, or Azure Key Vault Secrets. Assigned Linux agents can install the files or deploy them with a service reload and live TLS verification for NGINX, Apache or HAProxy. Reviewed rollouts support canary waves, maintenance windows, recurring verification and recovery after a partial deployment. Shared distribution to Windows/IIS requires separate qualification and enablement.
 - **CA trust distribution and revocation** add or remove trusted CA certificates in machine trust stores on Windows, Debian/Ubuntu and RHEL/Fedora.
 - **Job timelines and audit evidence** record timestamps and results for renewal, deployment, reload and verification. Where available, job timelines also show agent output. The audit log identifies who requested or approved a job. Supported deployments record installation and live TLS verification separately.
 - **Approval gates, a kill switch and renewal-failure alerts** let you require review, pause certificate operations and notify the responsible team. An approval hash binds the decision to the reviewed job payload.
-
-Certificate private keys stay on your hosts or in your material store. The Vault and DNS credentials that agents use stay in your infrastructure.
+- **Certificate private keys** stay on your hosts or in your material store. The Vault and DNS credentials that agents use stay in your infrastructure.
 
 [Certificate demo](https://www.youtube.com/watch?v=9dlDbMt8Ino&t=420s) · [Linux renewal](https://www.youtube.com/watch?v=mPhUbYYnfgo) · [IIS renewal](https://www.youtube.com/watch?v=WPqcaMPul4I) · [AD CS](https://www.youtube.com/watch?v=_f4amEJGjFA) · [Vault](https://www.youtube.com/watch?v=BYe8S1Ux9PI) · [CA trust](https://www.youtube.com/watch?v=nAY7Yx9Pd8Q)
 
@@ -104,7 +102,8 @@ Certificate private keys stay on your hosts or in your material store. The Vault
 
 ### Inventory
 
-Track certificates, tokens, secrets, licenses, and subscriptions in one inventory. Filter by owner, category, section, or urgency to see what expires next. Each record shows expiry, ownership, and status. Keep secret values in your existing store.
+- **One inventory** shows certificates, tokens, secrets, licenses, and subscriptions across providers. Each record shows the expiry date, owner, and status.
+- **Filters by owner, category, section, and urgency** help you find what expires next and who needs to act.
 
 <p align="center">
   <img src="docs/assets/asset-inventory.png" alt="Asset inventory listing certificates, keys, licenses, and general assets with owners, contact groups, expiration dates, and status" width="888" />
@@ -114,9 +113,11 @@ Track certificates, tokens, secrets, licenses, and subscriptions in one inventor
 
 ### Imports and discovery
 
-Import expiration metadata from HashiCorp Vault, OpenBao, AWS Secrets Manager, Azure Key Vault, Microsoft Entra ID, GCP Secret Manager, GitHub, or GitLab. Core schedules GitHub and GitLab syncs. Enterprise adds scheduled syncs for providers covered by your license.
-
-Use exact or regular expression filters to include or exclude assets by name, description, or location. Find public certificates on subdomains or monitor an HTTPS endpoint for expiry and availability.
+- **Provider imports** collect expiration metadata from HashiCorp Vault, OpenBao, AWS Secrets Manager, Azure Key Vault, Microsoft Entra ID, GCP Secret Manager, GitHub, and GitLab.
+- **Scheduled syncs** keep GitHub and GitLab records up to date in Core. Enterprise adds scheduled syncs for other providers covered by your license.
+- **Import filters** include or exclude assets by name, description, or location using exact matches or regular expressions. In Microsoft Entra ID, you can also include, exclude, or isolate managed identities.
+- **Subdomain discovery** finds public certificates you can add to the inventory.
+- **HTTPS endpoint monitoring** tracks certificate expiry and service availability.
 
 <p align="center">
   <img src="docs/assets/dashboard-workflow.gif" alt="Subdomain discovery and monitored certificate import, Vault scanning and import, and filtering the resulting inventory" width="888" />
@@ -126,7 +127,9 @@ Use exact or regular expression filters to include or exclude assets by name, de
 
 ### Alerts
 
-Use contact groups to route reminders to the team responsible for an asset. Send alerts by email, Slack, Microsoft Teams, Discord, PagerDuty, WhatsApp, or webhook. In [PagerDuty](docs/PAGERDUTY.md), the expiry alert and the later recovery update the same incident.
+- **Contact groups** route reminders to the team responsible for each asset.
+- **Delivery channels** include email, Slack, Microsoft Teams, Discord, PagerDuty, WhatsApp, and webhooks.
+- **[PagerDuty](docs/PAGERDUTY.md)** tracks the expiry alert and the subsequent recovery in the same incident.
 
 <p align="center">
   <img src="docs/assets/workspace-alerting.png" alt="Workspace alerting preferences: expiry thresholds, delivery window, contacts, and webhook setup guides for Slack, Discord, Teams, and PagerDuty" width="888" />
@@ -134,7 +137,9 @@ Use contact groups to route reminders to the team responsible for an asset. Send
 
 ### MCP assistant access
 
-Enable the Model Context Protocol (MCP) on Core 0.19 or later and sign in through your browser. Assistants start with read-only access to one workspace. You can grant permission to change inventory or request ACME issuance and renewal. Workspace approval rules still apply.
+- **Browser sign-in** connects your assistant over HTTPS after you enable the Model Context Protocol (MCP) on Core 0.19 or later.
+- **Read-only access** lets assistants search inventory and inspect certificates and jobs in one workspace by default.
+- **Optional permissions** let assistants change inventory or request ACME issuance and renewal. Workspace approval rules still apply.
 
 [Setup guide](https://tokentimer.ch/docs/api/mcp-setup) · [Video walkthrough](https://www.youtube.com/watch?v=UM4vT69EC4E)
 
@@ -142,9 +147,9 @@ Enable the Model Context Protocol (MCP) on Core 0.19 or later and sign in throug
 
 ### Teams and audit logs
 
-Use workspaces to group assets and give people the right level of access. Core supports one active OIDC or SAML provider. Follow the [single sign-on guide](docs/AUTHENTICATION.md#single-sign-on) to configure it.
-
-The [audit log](docs/audit-events.md) records sign-ins, alert deliveries, scans, sync failures, and membership changes. Filter events or export them as JSON or CSV.
+- **Workspaces and roles** let you group assets and control who can view or manage them.
+- **[Single sign-on](docs/AUTHENTICATION.md#single-sign-on)** supports one active OIDC or SAML identity provider per Core installation.
+- **[Audit logs](docs/audit-events.md)** record sign-ins, alert deliveries, integration scans, sync failures, and membership changes. Filter events or export them as JSON or CSV.
 
 [Watch the dashboard walkthrough](docs/assets/dashboard-overview.gif).
 
@@ -156,7 +161,9 @@ The [audit log](docs/audit-events.md) records sign-ins, alert deliveries, scans,
 
 ### Integration credentials
 
-TokenTimer keeps inventory metadata such as expiry dates and owners. Certificate private keys stay on your hosts or in your material store. TokenTimer discards the credentials it uses for a one-time import. When you enable scheduled imports, it stores those credentials encrypted in the database.
+- **Inventory records** store metadata such as expiry dates and owners. Keep secret values in your existing store. Certificate private keys stay on your hosts or in your material store.
+- **One-time imports** use credentials that TokenTimer discards after the import.
+- **Scheduled imports** use credentials that TokenTimer encrypts before storing them in the database.
 
 # Get started
 
