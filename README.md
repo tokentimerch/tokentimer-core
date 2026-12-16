@@ -64,6 +64,31 @@ The platform brings together three complementary pillars.
 
 ## What makes TokenTimer different?
 
+<a id="unified-expiration-visibility"></a>
+
+### Inventory
+
+- **One inventory** shows certificates, tokens, secrets, licenses, and subscriptions across providers. Each record shows the expiry date, owner, and status.
+- **Filters by owner, category, section, and urgency** help you find what expires next and who needs to act.
+
+<p align="center">
+  <img src="docs/assets/asset-inventory.png" alt="Asset inventory listing certificates, keys, licenses, and general assets with owners, contact groups, expiration dates, and status" width="888" />
+</p>
+
+<a id="native-integrations-auto-sync-and-automated-discovery"></a>
+
+### Imports and discovery
+
+- **Provider imports** collect expiration metadata from HashiCorp Vault, OpenBao, AWS Secrets Manager, Azure Key Vault, Microsoft Entra ID, GCP Secret Manager, GitHub, and GitLab.
+- **Scheduled syncs** keep GitHub and GitLab records up to date in Core. Enterprise adds scheduled syncs for other providers covered by your license.
+- **Import filters** include or exclude assets by name, description, or location using exact matches or regular expressions. In Microsoft Entra ID, you can also include, exclude, or isolate managed identities.
+- **Subdomain discovery** finds public certificates you can add to the inventory.
+- **HTTPS endpoint monitoring** tracks certificate expiry and service availability.
+
+<p align="center">
+  <img src="docs/assets/dashboard-workflow.gif" alt="Subdomain discovery and monitored certificate import, Vault scanning and import, and filtering the resulting inventory" width="888" />
+</p>
+
 ### Certificate lifecycle management (CLM)
 
 - **Outbound-only agents** run certificate operations on your infrastructure and connect to the control plane over HTTPS. For supported workflows, you can also use `cert-manager` or connect an external executor with a machine API token.
@@ -97,31 +122,6 @@ The platform brings together three complementary pillars.
     </td>
   </tr>
 </table>
-
-<a id="unified-expiration-visibility"></a>
-
-### Inventory
-
-- **One inventory** shows certificates, tokens, secrets, licenses, and subscriptions across providers. Each record shows the expiry date, owner, and status.
-- **Filters by owner, category, section, and urgency** help you find what expires next and who needs to act.
-
-<p align="center">
-  <img src="docs/assets/asset-inventory.png" alt="Asset inventory listing certificates, keys, licenses, and general assets with owners, contact groups, expiration dates, and status" width="888" />
-</p>
-
-<a id="native-integrations-auto-sync-and-automated-discovery"></a>
-
-### Imports and discovery
-
-- **Provider imports** collect expiration metadata from HashiCorp Vault, OpenBao, AWS Secrets Manager, Azure Key Vault, Microsoft Entra ID, GCP Secret Manager, GitHub, and GitLab.
-- **Scheduled syncs** keep GitHub and GitLab records up to date in Core. Enterprise adds scheduled syncs for other providers covered by your license.
-- **Import filters** include or exclude assets by name, description, or location using exact matches or regular expressions. In Microsoft Entra ID, you can also include, exclude, or isolate managed identities.
-- **Subdomain discovery** finds public certificates you can add to the inventory.
-- **HTTPS endpoint monitoring** tracks certificate expiry and service availability.
-
-<p align="center">
-  <img src="docs/assets/dashboard-workflow.gif" alt="Subdomain discovery and monitored certificate import, Vault scanning and import, and filtering the resulting inventory" width="888" />
-</p>
 
 <a id="flexible-multi-channel-alerting"></a>
 
