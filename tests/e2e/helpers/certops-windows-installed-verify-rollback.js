@@ -419,6 +419,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
   };
   const hostSelector = `hostnameport=${c.domain}:${c.port}`,
     shadowSelector = `ipport=127.0.0.1:${c.port}`;
+  if (typeof c.mark === "function") c.mark("rollback-original");
   const originalLeaf = await peer(c),
     originalThumb = originalLeaf.fingerprint.replaceAll(":", "");
   assert.equal(originalThumb, c.thumbprint);
@@ -488,6 +489,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
   ps(
     `Import-Module WebAdministration;New-Website -Name '${siblingSite}' -PhysicalPath '${siblingDirectory.replaceAll("'", "''")}' -IPAddress '*' -Port ${siblingPort} -HostHeader '${c.domain}' -Ssl|Out-Null;Set-WebBinding -Name '${siblingSite}' -BindingInformation '*:${siblingPort}:${c.domain}' -PropertyName sslFlags -Value 1;$b=Get-WebBinding -Name '${siblingSite}' -Protocol https;$b.AddSslCertificate('${originalThumb}','My')`,
   );
+  if (typeof c.mark === "function") c.mark("rollback-sibling");
   const siblingNative = await endpoint(siblingSelector),
     siblingIis = JSON.parse(
       ps(nativeSiteScript(siblingSite, c.domain, siblingPort)),
@@ -498,6 +500,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
   assert.equal(siblingIis.thumb, originalThumb);
   assert.equal(sha((await peer(c, siblingPort)).raw), sha(originalLeaf.raw));
   const shadowAppId = crypto.randomUUID();
+  if (typeof c.mark === "function") c.mark("rollback-shadow");
   let shadowNative;
   if (!bindFailure) {
   run("netsh.exe", [
@@ -588,6 +591,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
     assert.ok(uuid(response.body.job.id));
     return response.body.job.id;
   };
+  if (typeof c.mark === "function") c.mark("rollback-failure");
   const failedJobId = await submit();
   if (bindFailure) c.nativeBindInterposer.admit(failedJobId);
   const failed = await waitUntil(async () => {
@@ -618,6 +622,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
       ? /IIS binding deploy failed \(VERIFY_FAILED\).*rolledBack: false/
       : bindFailure ? /IIS binding deploy failed \(BIND_FAILED\).*rolledBack: true/ : /IIS binding deploy failed \(VERIFY_FAILED\).*rolledBack: true/,
   );
+  if (typeof c.mark === "function") c.mark("rollback-evidence");
   const failures = (
     await pool.query(
       "SELECT e.metadata FROM certificate_evidence e JOIN certificate_jobs j ON j.workspace_id=e.workspace_id AND j.id=e.job_id WHERE e.workspace_id=$1 AND e.job_id=$2 AND e.claim_id=j.claim_id AND e.evidence_type='validation.failed' AND e.metadata->>'step'='iis-bind'",
@@ -710,6 +715,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
   assert.equal(await endpoint(shadowSelector), undefined);
   if (rollbackFailure) assert.equal(await endpoint(hostSelector), undefined);
   else assert.equal(sha((await peer(c)).raw), sha(originalLeaf.raw));
+  if (typeof c.mark === "function") c.mark("rollback-retry");
   const retryJobId = await submit(),
     retry = await waitUntil(async () => {
       const row = await job(retryJobId);
@@ -860,6 +866,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
   fs.rmdirSync(siblingDirectory);
   owned();
   guarded.release();
+  if (typeof c.mark === "function") c.mark("rollback-final");
   const failedContract = rollbackFailure
     ? require("./certops-windows-installed-failed-rollback")
     : null;

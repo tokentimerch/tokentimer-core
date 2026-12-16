@@ -76,11 +76,20 @@ test("DNS diagnostics distinguish the shell, configuration and hook without logg
     ["dns-config", "certops-dns-hook: tokentimer-", "agent: private payload"],
     ["dns-local", "certops-dns-hook: fetch ", "failed: private payload"],
     ["dns-runtime", "certops-dns-hook: EP", "ERM: private payload"],
+    ["dns-module", "certops-dns-hook: Cannot find mo", "dule private payload"],
+    ["dns-file", "certops-dns-hook: ENO", "ENT private payload"],
+    ["dns-permission", "certops-dns-hook: EAC", "CES private payload"],
+    ["dns-parse", "certops-dns-hook: Syntax", "Error private payload"],
   ]) {
     const observer = acmeErrorObserver();
     observer.observe(Buffer.from(first));
     observer.observe(Buffer.from(last));
-    assert.deepEqual(knownHints([...observer.codes(), last]).sort(), [hint, "dns-hook"].sort());
+    const expected = [hint, "dns-hook"];
+    if (hint === "dns-input") expected.push("dns-config-map");
+    if (hint === "dns-runtime") expected.push("dns-permission");
+    if (hint === "dns-local") expected.push("dns-network");
+    if (hint === "dns-permission" || hint === "dns-file") expected.push("dns-runtime");
+    assert.deepEqual(knownHints([...observer.codes(), last]).sort(), expected.sort());
   }
   // acme.sh reports this even when the hook never started.
   const observer = acmeErrorObserver();
