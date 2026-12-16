@@ -29,6 +29,12 @@ function verifyProof(proof) {
   for (const field of fields) assert.equal(proof[field], true, field);
   assert.equal(proof.deployPlanSteps, 3); assert.equal(proof.renewPlanSteps, 6); return true;
 }
+function buildDryRunPayload(operation, { issuePayload, certificateId, agentId, profile }) {
+  const destination = { certificateId, agentId, target: issuePayload.target };
+  if (operation === "deploy") return destination;
+  assert.equal(operation, "renew");
+  return { ...issuePayload, ...destination, keyMode: "os-store-managed", renewalProfile: profile };
+}
 function verifyPlan(rows, operation, count) {
   const plans = rows.filter(row => row.evidence_type === "policy.checked" && typeof row.summary === "string" && row.summary.startsWith(`Dry run plan for ${operation} `));
   assert.equal(plans.length, count);
@@ -62,7 +68,7 @@ async function qualifyCertificateDryRun({ repoRoot, pool, workspaceId, userId, a
   gate.report.fixtureSources = requiredSources.map(hash); gate.report.qualificationEnvironment.identity = "LocalSystem"; gate.report.qualificationEnvironment.keyProfile = process.env.CERTOPS_WINDOWS_KEY_PROFILE || "rsa-2048";
   await gate.preflight();
   for (const [index, operation] of ["deploy", "renew"].entries()) await gate.scenario(requiredScenarios[index], async () => {
-    const payload = { ...issuePayload, certificateId, agentId, keyMode: "os-store-managed", ...(operation === "renew" ? { renewalProfile: profile } : {}) };
+    const payload = buildDryRunPayload(operation, { issuePayload, certificateId, agentId, profile });
     // The public generic job route has no selectable mode. This explicitly
     // uses production service admission; dispatch, nonce, lease and outcomes
     // still come from the real installed agent and normal API endpoints.
@@ -78,4 +84,4 @@ async function qualifyCertificateDryRun({ repoRoot, pool, workspaceId, userId, a
   gate.report.nativeCertificateDryRun = { scope, admission: "production-service-explicit-mode", deployPlanSteps: 3, renewPlanSteps: 6, ...Object.fromEntries(fields.map(field => [field, true])) };
   verifyProof(gate.report.nativeCertificateDryRun); await gate.finish({ requireScenarios: requiredScenarios });
 }
-module.exports = { suite, requiredScenarios, requiredSources, fields, scope, verifyProof, verifyPlan, qualifyCertificateDryRun };
+module.exports = { suite, requiredScenarios, requiredSources, fields, scope, verifyProof, verifyPlan, buildDryRunPayload, qualifyCertificateDryRun };
