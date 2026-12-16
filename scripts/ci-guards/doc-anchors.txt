@@ -924,6 +924,8 @@ docs/pagerduty/delivery.md#older-alerts
 docs/pagerduty/delivery.md#troubleshoot-pagerduty-delivery
 docs/pagerduty/delivery.md#when-to-expect-a-retry
 docs/pagerduty/delivery.md#why-a-queue-row-is-still-pending
+docs/pagerduty/recover-preview-migration-79-or-81.md#check-the-migration-history
+docs/pagerduty/recover-preview-migration-79-or-81.md#recover-from-pagerduty-preview-migration-79-or-81
 docs/pagerduty/recovery.md#certificate-retirement
 docs/pagerduty/recovery.md#check-the-expiration
 docs/pagerduty/recovery.md#destinations
@@ -931,6 +933,7 @@ docs/pagerduty/recovery.md#event-orchestration
 docs/pagerduty/recovery.md#why-a-pagerduty-alert-stays-open
 docs/pagerduty/upgrade.md#check-the-migration-history
 docs/pagerduty/upgrade.md#older-alerts
+docs/pagerduty/upgrade.md#pagerduty-preview-recovery
 docs/pagerduty/upgrade.md#preview-databases-only
 docs/pagerduty/upgrade.md#recover-from-pagerduty-preview-migration-79-or-81
 docs/pagerduty/upgrade.md#upgrade-a-pagerduty-installation

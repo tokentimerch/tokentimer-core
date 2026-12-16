@@ -47,4 +47,4 @@ If you use routing rules, [send all three actions to the same service](pagerduty
 
 ## Migration 92 and preview-version compatibility
 
-For a standard update, follow [Upgrade Core](UPGRADE.md) and let the normal database migrations finish before starting the upgraded workers. If the Core database lists `pagerduty_incident_lifecycle` at version `79` or `81`, [recover the PagerDuty preview database](pagerduty/upgrade.md) before running the normal migrations.
+For a standard update, follow [Upgrade Core](UPGRADE.md) and let the normal database migrations finish before starting the upgraded workers. If the Core database lists `pagerduty_incident_lifecycle` at version `79` or `81`, [recover the PagerDuty preview database](pagerduty/recover-preview-migration-79-or-81.md) before running the normal migrations.
