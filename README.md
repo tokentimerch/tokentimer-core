@@ -48,7 +48,7 @@
 
 # Introducing TokenTimer
 
-A certificate can expire before anyone knows who owns its renewal. API keys, service accounts, and licenses have the same problem when their expiry dates are spread across providers and teams.
+Operational incidents caused by expired assets are still a recurring problem. Certificates expire, API keys get rotated, secrets are forgotten, and renewal ownership is often unclear. Most systems expose expiration data inconsistently, offer limited notification support, lack a centralized cross-provider view, and leave renewal as manual, error-prone work.
 
 TokenTimer gives teams a shared view of what expires, who owns it, and which certificates are set up to renew. Core is open source and runs on your infrastructure.
 
