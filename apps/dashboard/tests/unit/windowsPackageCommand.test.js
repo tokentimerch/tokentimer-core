@@ -18,7 +18,7 @@ const windowsIt = process.platform === 'win32' ? it : it.skip;
 function runPackageCommand(cwd) {
   const stub = [
     "$ErrorActionPreference = 'Stop'",
-    'function Invoke-WebRequest { param($Uri, $OutFile) throw "DOWNLOAD_REACHED $Uri" }',
+    'function Invoke-WebRequest { param($Uri, $OutFile) [Console]::Out.WriteLine("DOWNLOAD_REACHED $Uri"); exit 17 }',
     '',
   ].join('\n');
   return spawnSync(
@@ -285,12 +285,18 @@ describe('Windows package command', () => {
 
   windowsIt('downloads only the current generic archive and its receipt', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-pkg-'));
-    const result = runPackageCommand(dir);
-    const out = result.stdout + result.stderr;
-    expect(out).toContain(
-      `DOWNLOAD_REACHED https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz`
-    );
-    expect(out).not.toMatch(/bundled|windows-amd64|launcher|Read-Host/i);
+    try {
+      const result = runPackageCommand(dir);
+      expect(result.status).toBe(17);
+      expect(result.stdout.trim()).toBe(
+        `DOWNLOAD_REACHED https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz`
+      );
+      expect(result.stdout + result.stderr).not.toMatch(
+        /bundled|windows-amd64|launcher|Read-Host/i
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('names the Windows command version and never an older one', () => {
