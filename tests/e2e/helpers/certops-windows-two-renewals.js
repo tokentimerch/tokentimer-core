@@ -1,8 +1,9 @@
 /*
  * Qualification notes: two-unattended-renewals
  * Shared setup, dispatch and evidence rules: .github/maintainers/certops/e2e-qualification.md.
- * Require windows-two-unattended-renewals in every normal cell: actual worker maintenance/default
- * SQLNOW,signed installed claims and pinned Pebble6day leaves naturally within30day window. Wait
+ * Run the real worker with SQL NOW and signed installed claims. Fresh six-day
+ * Pebble leaves are outside the adaptive window. Check that first, then use
+ * the supported 30-day worker setting for the two cutovers and interruption. Wait
  * real1.1s between issuance seconds; derive distinct next idempotency from actual persisted expiry,no
  * existing job,unchanged profile/management. Both automation cycles succeed with3 distinct
  * fingerprint/SPKI/serials and correct requested nonexportable machine keys/accepted receipts; native
@@ -76,6 +77,30 @@ function describe(peer) {
     expires: Date.parse(certificate.validTo),
   };
 }
+function renewalEnvironments(worker, env) {
+  const adaptive = { ...env, CERTOPS_ENABLED: "true" };
+  delete adaptive.CERTOPS_RENEWAL_THRESHOLD_DAYS;
+  for (const [name, settings] of Object.entries(worker.CERTOPS_SWEEP_CONFIG)) {
+    adaptive[settings.enableEnv] =
+      name === "renewal-scheduler" ? "true" : "false";
+  }
+  return {
+    adaptive,
+    scheduled: { ...adaptive, CERTOPS_RENEWAL_THRESHOLD_DAYS: "30" },
+  };
+}
+
+async function sweep(worker, pool, env) {
+  const { renewalScheduler } = await worker.runCertOpsMaintenance({
+    dbPool: pool,
+    env,
+  });
+  assert.equal(renewalScheduler.status, "success");
+  assert.equal(renewalScheduler.result.lockAcquired, true);
+  assert.equal(renewalScheduler.result.errors.length, 0);
+  return renewalScheduler.result;
+}
+
 function assertNativeBinding(binding, thumbprint) {
   assert.equal(binding.hash.toUpperCase(), thumbprint);
   assert.match(binding.store, /^my$/i);
@@ -312,7 +337,10 @@ async function qualifyTwoRenewals(context) {
       assert.equal(periodBefore.automation_enabled, true);
       assert.ok(
         first.expires <=
-          Date.now() + (managed.renew_before_days || 30) * 86400000,
+          Date.now() +
+            (managed.renew_before_days ??
+              Number(schedulerEnv.CERTOPS_RENEWAL_THRESHOLD_DAYS)) *
+              86400000,
         "The actual first renewal must remain naturally due",
       );
       const expected = (expectedGeneration = generation(
@@ -333,7 +361,8 @@ async function qualifyTwoRenewals(context) {
       // Real wait only: ensure the next CA issuance cannot share the previous
       // certificate's second-resolution issuance instant. No clock is replaced.
       await new Promise((resolve) => setTimeout(resolve, 1100));
-      await worker.runCertOpsMaintenance({ dbPool: pool, env: schedulerEnv });
+      const summary = await sweep(worker, pool, schedulerEnv);
+      assert.ok(summary.created > 0, "No second renewal was scheduled");
       secondJob = await waitUntil(
         async () =>
           (
@@ -583,6 +612,8 @@ async function qualifyTwoRenewals(context) {
   };
 }
 module.exports = {
+  renewalEnvironments,
+  sweep,
   assertNativeBinding,
   qualifyTwoRenewals,
   verifyProof,

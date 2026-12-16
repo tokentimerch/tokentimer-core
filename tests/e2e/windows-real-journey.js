@@ -791,7 +791,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     assert.equal(profile.keySize, keyProfile.keySize);
     assert.equal(profile.ca.endpoint, caEndpoint.href);
     assert.equal(profile.dns.provider, "pebble-challtestsrv");
-    assert.ok(Date.parse(managed.not_after) <= Date.now() + (managed.renew_before_days || 30) * 86400000, "disposable Pebble leaf must naturally fall within the renewal window");
+    assert.equal(managed.renew_before_days, null, "The derived IIS profile must inherit the worker policy");
     const automation = await pool.query("SELECT 1 FROM certops_management_periods WHERE workspace_id=$1 AND managed_certificate_id=$2 AND ended_at IS NULL AND automation_enabled=TRUE", [workspaceId, certificateId]);
     assert.equal(automation.rows.length, 1, "derived profile must enable the active management period");
     if(stoppedOfflineOnly){
@@ -815,9 +815,15 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     multiTargetAdmissionProof=await runNamedScenario(multiTargetAdmission.SCENARIO,()=>multiTargetAdmission.qualify({receipt:installedPathReceipt,configDir,ps,pool,workspaceId,certificateId,profileId:managed.profile_id,agentId,publicSession,dnsRequestCount:()=>dnsProxyRequests,acmeReceiptDirectory:outputPrivacy.directory,ownedJobs,thumbprint,domain,port,roots}));
     await require("./helpers/certops-windows-wrong-leaf").qualifyWrongLeaf({publicSession,pool,workspaceId,agentId,certificateId,configDir,workDir,repoRoot,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil,ownedJobs});
     const worker = await import(require("node:url").pathToFileURL(path.join(repoRoot, "apps/worker/src/certops-worker.js")).href);
-    const schedulerEnv = { ...process.env, CERTOPS_ENABLED: "true" };
-    for (const [name, settings] of Object.entries(worker.CERTOPS_SWEEP_CONFIG)) schedulerEnv[settings.enableEnv] = name === "renewal-scheduler" ? "true" : "false";
-    await worker.runCertOpsMaintenance({ dbPool: pool, env: schedulerEnv });
+    const renewals = require("./helpers/certops-windows-two-renewals");
+    const { adaptive, scheduled: schedulerEnv } = renewals.renewalEnvironments(worker, process.env);
+    checkpoint?.journeyStep("adaptive-window");
+    await renewals.sweep(worker, pool, adaptive);
+    const premature = await pool.query("SELECT 1 FROM certificate_jobs WHERE workspace_id=$1 AND subject_id=$2 AND operation='renew' AND source='automation'", [workspaceId, String(certificateId)]);
+    assert.equal(premature.rowCount, 0, "The adaptive policy must not renew a fresh six-day leaf");
+    checkpoint?.journeyStep("first-renewal");
+    const scheduled = await renewals.sweep(worker, pool, schedulerEnv);
+    assert.ok(scheduled.created > 0, "No first renewal was scheduled");
     const renewalJob = await waitUntil(async () => (await pool.query("SELECT id,status,payload FROM certificate_jobs WHERE workspace_id=$1 AND subject_id=$2 AND operation='renew' AND source='automation' ORDER BY created_at DESC LIMIT 1", [workspaceId, String(certificateId)])).rows[0]);
     ownedJobs.push(renewalJob.id);
     assert.ok(renewalJob.payload?.renewalProfile, "worker renewal must carry persisted renewal profile");
@@ -829,18 +835,22 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     assert.ok(command("netsh.exe", ["http", "show", "sslcert", `hostnameport=${domain}:${port}`]).toLowerCase().includes(deployedThumbprint.toLowerCase()), "renewal must update native binding");
     assert.equal(ps(`[bool](Test-Path 'Cert:\\LocalMachine\\My\\${thumbprint}')`), "True", "superseded issued certificate must survive its rollback window");
     assert.ok((await pool.query("SELECT 1 FROM certificate_evidence WHERE workspace_id=$1 AND job_id=$2", [workspaceId, renewalJob.id])).rows.length, "unattended renewal evidence must persist");
-    const twoRenewals = await require("./helpers/certops-windows-two-renewals").qualifyTwoRenewals({repoRoot,pool,workspaceId,certificateId,configDir,domain,port,site,roots,initialPeer:observed,firstPeer:renewed,initialManaged:managed,profile,firstRenewalJobId:renewalJob.id,worker,schedulerEnv,powershell:ps,run:command,waitUntil,ownedJobs,keyProfile});
+    checkpoint?.journeyStep("second-renewal");
+    const twoRenewals = await renewals.qualifyTwoRenewals({repoRoot,pool,workspaceId,certificateId,configDir,domain,port,site,roots,initialPeer:observed,firstPeer:renewed,initialManaged:managed,profile,firstRenewalJobId:renewalJob.id,worker,schedulerEnv,powershell:ps,run:command,waitUntil,ownedJobs,keyProfile});
     renewed = twoRenewals.latestPeer;
     deployedThumbprint = twoRenewals.latestThumbprint;
 
+    checkpoint?.journeyStep("streamed-logs");
     const logs = await waitUntil(async () => { const rows = (await pool.query("SELECT message,fields,redaction_count FROM certops_agent_job_log WHERE workspace_id=$1 AND job_id=$2 ORDER BY seq", [workspaceId, job.id])).rows; return rows.length ? rows : null; });
     const serializedLogs = JSON.stringify(logs);
     assert.equal(serializedLogs.includes(plaintextToken), false, "bootstrap credential must not persist in streamed logs");
     assert.equal(/BEGIN (?:RSA |EC )?PRIVATE KEY/.test(serializedLogs), false, "private key material must not persist in streamed logs");
     // Pause the next genuine DNS mutation outside the agent. By this point
     // its real CNG key exists and the local mutation journal is durable.
+    checkpoint?.journeyStep("interrupted-renewal");
     holdDns = true;
-    await worker.runCertOpsMaintenance({ dbPool: pool, env: schedulerEnv });
+    const interruptionSweep = await renewals.sweep(worker, pool, schedulerEnv);
+    assert.ok(interruptionSweep.created > 0, "No interruption job was scheduled");
     const interruptedJob = await waitUntil(async () => (await pool.query("SELECT id,status,attempt_count FROM certificate_jobs WHERE workspace_id=$1 AND subject_id=$2 AND operation='renew' AND source='automation' AND idempotency_key=$3", [workspaceId, String(certificateId), twoRenewals.nextGenerationKey])).rows[0]);
     ownedJobs.push(interruptedJob.id);
     await waitUntil(() => heldDnsObserved);
@@ -893,13 +903,17 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     installedCrashProof = ownedProcess.publicProof(nativeCrashProof);
     });
     command("sc.exe", ["failure", "TokenTimerAgent", "reset=", "60", "actions=", "restart/1000"]);
+    checkpoint?.journeyStep("verified-rollback");
     const verifiedRollback=await runNamedScenario(verifyRollback.SCENARIO,()=>verifyRollback.qualify({receipt:installedPathReceipt,configDir,ps,run:command,pool,workspaceId,certificateId,agentId,publicSession,ownedJobs,ownedShadows:ownedVerifyRollback,waitUntil,thumbprint:deployedThumbprint,domain,site,port,roots}));
     verifyRollbackProof=verifiedRollback.proof;renewed=verifiedRollback.latestLeaf;deployedThumbprint=verifiedRollback.latestThumbprint;
+    checkpoint?.journeyStep("public-retirement");
     publicRetirementProof = await runNamedScenario(publicRetirement.SCENARIO, () => publicRetirement.qualifyPublicRetirement({receipt:installedPathReceipt,configDir,publicSession,pool,workspaceId,agentId,ps,baseUrl,domain,port,roots,thumbprint:deployedThumbprint}));
+    checkpoint?.journeyStep("reregistration");
     await require("./helpers/certops-windows-reregistration").qualifyWindowsReregistration({
       baseUrl, workspaceId, oldAgentId: agentId, pool, createBootstrap,
       packageRoot: path.join(workDir, "app"), workDir,
     });
+    checkpoint?.journeyStep("installed-handoff");
     installedHandoffProof=await require("./helpers/certops-windows-installed-handoff").qualifyInstalledStateHandoff({pool,baseUrl,workspaceId,oldAgentId:agentId,installedPathReceipt,publicSession,packageRoot:path.join(workDir,"app"),configDir,workDir,ps,command,waitUntil,domain,site,port,roots,thumbprint:deployedThumbprint,keyProfile,ownedHandoffs});
     assert.equal(crypto.createHash("sha256").update(fs.readFileSync(credentialFile)).digest("hex"), credentialDigest,
       "fresh registration in a separate protected state must preserve predecessor credential bytes");
@@ -913,6 +927,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     assert.equal(crypto.createHash("sha256").update(fs.readFileSync(credentialFile)).digest("hex"), credentialDigest,
       "product uninstaller must preserve the actual registered credential");
     assert.ok(fs.existsSync(path.join(configDir, "config.json")), "product uninstaller must preserve operator state");
+    checkpoint?.journeyStep("output-privacy");
     const outputPrivacyReport=await require("./helpers/certops-windows-output-privacy").verifyOutputPrivacy({pool,workspaceId,jobId:job.id,configDir,proof:outputPrivacy,waitUntil,ps,keyProfile});
     fs.mkdirSync("qualification-results",{recursive:true});fs.writeFileSync(`qualification-results/windows-output-privacy-${process.env.CERTOPS_WINDOWS_KEY_PROFILE||"rsa-2048"}.json`,JSON.stringify(outputPrivacyReport));
     checkpoint?.advance("cleanup");

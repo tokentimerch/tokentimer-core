@@ -22,6 +22,9 @@ const journeySteps = new Set([
   "encoding-service", "encoding-input", "encoding-custody", "encoding-inventory",
   "encoding-backup", "encoding-utf8-bom", "encoding-utf16le-bom", "encoding-utf16be-bom",
   "encoding-restore", "encoding-restart", "encoding-heartbeat", "encoding-proof",
+  "adaptive-window", "first-renewal", "second-renewal", "streamed-logs",
+  "interrupted-renewal", "verified-rollback", "public-retirement", "reregistration",
+  "installed-handoff", "output-privacy",
 ]);
 const publicErrorClasses = [
   [AssertionError, "AssertionError"],
