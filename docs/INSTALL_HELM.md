@@ -6,7 +6,7 @@ You need Kubernetes 1.29+, Helm 3.14+, `kubectl`, Bash, an Ingress controller an
 
 Use a cluster where you can install the operator or ask a cluster administrator to do it. You need permission to deploy in `tokentimer` and read the bootstrap Secret. The default database needs persistent storage for three instances, 10 GiB each.
 
-**Verified on Core 0.21.1:** Fresh installs with generated and pre-existing Secrets passed HTTPS API sign-in through the Ingress. Browser sign-in and reminder delivery on Kubernetes remain unverified.
+**Tested on Core 0.21.1** with CloudNativePG and Traefik on a local Kubernetes cluster. Fresh installs with generated and pre-existing Secrets both passed HTTPS sign-in and a page refresh in Chromium. A separate upgrade from 0.21.0 preserved the sample asset and Secrets. A scheduled reminder reached a local Mailpit inbox after the upgrade.
 
 <a id="step-1---install-the-cloudnativepg-operator-if-using-in-cluster-postgresql"></a>
 
@@ -92,7 +92,9 @@ ingress:
 
 Helm generates the admin password, session secret, bundled database password and both CertOps keys. [Back up the database and keys together](BACKUP_RESTORE.md). Keep credentials out of command arguments and source control.
 
-**Only if you manage your own Secrets:** merge the relevant entries below into the existing sections, without duplicating top-level keys. For [external PostgreSQL](install/helm-options.md#external-postgresql), use the full database block there. Each Secret replaces a whole group of generated keys. Check the [required keys and server-side validation](install/helm-options.md#existing-secrets) before installing.
+**Bundled database with generated Secrets.** Skip the two Secret examples and continue with `helm install`.
+
+**Existing Secrets.** Merge only the entries for your setup into the existing sections. For bundled PostgreSQL, use the `custom-app` and `custom-db` example below instead of the external database example. For [external PostgreSQL](install/helm-options.md#external-postgresql), use the full database block there. Each Secret replaces a whole group of generated keys. Omit `smtp.existingSecret` unless you have already created that Secret. Check the [required keys and server-side validation](install/helm-options.md#existing-secrets) before installing.
 
 ```yaml
 config:
@@ -138,7 +140,7 @@ Wait for the bundled PostgreSQL pods, API and dashboard to show `Running` with a
 kubectl get cronjobs -n tokentimer
 ```
 
-Check that [all six worker CronJobs](install/helm-options.md#check-worker-schedules) exist and are not suspended. Ready pods alone do not confirm that reminders will run. Without `tokentimer-certops`, automatic renewals and offline-agent detection stop.
+Check that [all six worker CronJobs](install/helm-options.md#check-worker-schedules) exist and are not suspended. Run `kubectl get jobs -n tokentimer` after a scheduled run and check that the corresponding Job completed. The weekly digest runs on a different schedule from the discovery and delivery workers. Without `tokentimer-certops`, automatic renewals and offline-agent detection stop.
 
 ## First login
 
@@ -149,7 +151,7 @@ kubectl get secret -n tokentimer tokentimer-secrets \
   -o go-template='{{index .data "ADMIN_PASSWORD" | base64decode}}{{println}}'
 ```
 
-Sign in at your HTTPS URL with the administrator email and password. Check that the default workspace opens. If login loops, check TLS, the public URLs and the Ingress paths. Production session cookies require HTTPS.
+Sign in at your HTTPS URL with the administrator email and password. Open the default workspace and refresh the page. You should stay signed in. If login loops, check TLS, the public URLs and the Ingress paths. Production session cookies require HTTPS.
 
 If you supplied `config.adminPassword`, remove it from your values after login. Keep the shared Secret intact. [Send your first reminder](FIRST_ASSET.md) and confirm delivery in both **Activity** and your inbox.
 

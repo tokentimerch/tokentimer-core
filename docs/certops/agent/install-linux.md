@@ -1,36 +1,77 @@
 # Install an agent on Linux
 
-Install on the host that holds the certificate keys. Use Node.js 22 or 24 and a systemd Linux host with outbound HTTPS to the TokenTimer API. Enable CertOps and provide its signing/registration encryption keys on the control plane first.
+Register one Linux server and check its first heartbeat in **Certificate Management → Agents**. You can stop there with job execution off. For an enrolled host, use [Upgrade and uninstall](operations.md#upgrade-and-uninstall).
 
-For service reload, install polkit with JavaScript-rule support (0.106 or newer; Ubuntu 24.04 is a suitable example). Ubuntu 22.04's default polkit 0.105 cannot enforce the agent's scoped reload grant. The installer rejects that backend before changing the installation; it does not add a broad sudo or legacy `.pkla` permission. Discovery and file-only delivery do not need reload authorization.
+## Requirements
 
-Already enrolled? Follow [Upgrade and uninstall](operations.md#upgrade-and-uninstall). For several hosts, [see fleet deployment and upgrades](operations.md#deploy-and-update-agents-at-scale).
+- Use a systemd host with Node.js 22 or 24, root access and outbound HTTPS to your TokenTimer API. Enable CertOps on the control plane and configure its signing and registration encryption keys.
+- **Before registration**, prepare your [local policy](configuration.md#local-policy), including any command profiles and target selectors. The installer keeps an existing `config.json`. Leave `execution.enabled` off. If the API uses a private CA, [configure trust first](linux/installer.md#private-api-ca).
+- **Only for issuance or reload**, prepare the [ACME client](dns-and-acme.md) and [service permissions](linux/services.md) you plan to use. Reload needs polkit with JavaScript rules (0.106 or later). Ubuntu 22.04’s default 0.105 cannot grant scoped reloads. Discovery and file delivery alone need no reload grant.
+- **SLES 15 SP7 with the published 0.21.1 installer** requires a `tokentimer-agent` system user with the matching primary group. The [platform checks](../../PLATFORM_QUALIFICATION.md#agent-installation-and-enrollment) used `--no-trust-store`.
 
-The [SLES checks](../../PLATFORM_QUALIFICATION.md#agent-installation-and-enrollment) used `--no-trust-store`. With the published 0.21.1 installer on SLES, first create the `tokentimer-agent` system user with `tokentimer-agent` as its primary group.
+## Download and verify the package
+
+Start in an empty directory on the target host. Replace `<version>` with your deployment’s supported release number without `v`. Run the block in Bash. Stop if the checksum fails.
+
+```bash
+set -e
+CORE_VERSION="<version>"   # match the release supported by your deployment
+BASE_URL="https://github.com/tokentimerch/tokentimer-core/releases/download/v${CORE_VERSION}"
+TARBALL="tokentimer-agent-${CORE_VERSION}.tgz"
+# Keep release filenames: the checksum sidecar names this archive.
+curl -fsSL -O "${BASE_URL}/${TARBALL}"
+curl -fsSL -O "${BASE_URL}/${TARBALL}.sha256"
+sha256sum -c "${TARBALL}.sha256"
+
+test ! -e package || { echo "Use an empty staging directory" >&2; exit 1; }
+tar -xzf "${TARBALL}"
+cd package   # npm-packed tarballs extract into a "package/" directory
+```
+
+## Create a bootstrap token
+
+In the target workspace, open **Certificate Management → Agents → Deploy an agent**. Select **Linux**, give the host a unique **Name** and select **Create bootstrap token**. Keep this screen open for the command and token. TokenTimer shows the single-use token once. It expires after 24 hours by default (maximum 30 days).
 
 <a id="2-install-and-run"></a>
 <a id="installer-script-linux-systemd"></a>
 
 ## Install and run
 
-For a private API CA, set `caBundlePath` in any prewritten configuration. `--ca-bundle` copies the CA into the state directory but only adds that setting when creating a new config. This configures API trust only. For private ACME or DNS provider CAs, configure trust separately for the ACME client and DNS hook. The agent does not pass `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE` from its service environment to these subprocesses. Do not disable TLS verification.
-
-Write your policy first, then run the installer: it keeps an existing `config.json` and only creates one when absent. Command profile names and target selectors are read when the agent starts, so prepare them before the first registration. With a loopback `http` API address, also add `"allowInsecureLocalHttp": true` to a hand-written `config.json`. For ACME hosts install `certbot` (at `/usr/bin/certbot`) first.
-
-On an upgrade the installer still asks for a token. A registered agent keeps its credential and does not use it, so paste any value that starts with `ttboot_` or set `TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_unused`.
-
-[Installer script and flags](linux/installer.md#installer-flags) · [Certificate directories and reloads](linux/services.md)
-
-1. In the target workspace, open **Certificate Management → Agents → Deploy an agent**. Select Linux, fill in the required **Name** (for example, `dc1-edge-agent`), and select **Create bootstrap token**. Copy the generated deployment command. Tokens are single-use and shown once. A token expires 24 hours after creation by default (maximum 30 days); create a new one if it expires.
-2. Download the matching released agent package and verify its checksum against the release before extracting it. Use the package installer, not an unreviewed copy of a script.
-3. Run the generated command as root. Prefer the hidden bootstrap-token prompt. Keep initial execution disabled while you configure [local policy](configuration.md).
+From the extracted `package/` directory, run the generated command as root. Check its API URL and workspace ID. Use `sudo bash ./scripts/install-agent.sh` with the generated options. Paste the token at the hidden prompt. Keep it out of the command line and shell history.
 
 ## Verify
 
-1. Check `systemctl status tokentimer-agent` and `journalctl -u tokentimer-agent -n 50 --no-pager`. Confirm registration and a fresh heartbeat in the fleet panel.
-2. Prepare the command, path, CA, and DNS allowlists before requesting work. Set `execution.enabled: true` with `execution.dryRun: true`, restart, and verify a signed job with `mode: "dry_run"`. Its signed payload must retain `dry_run` and its terminal status must be `dry_run_complete`, never `succeeded`. The local `dryRun` switch refuses real mutating jobs; it does not convert them into previews. A signed no-op checks dispatch/reporting, not later DNS, deployment or reload permissions. For AD CS, keep local dry-run enabled through the [read-only check, trusted pin and fresh post-pin check](adcs.md#operator-sequence); switch it off and restart before enrollment. For other mutating work, review the intended operation's local policy and destinations before switching it off. The complete [public Linux walkthrough](https://tokentimer.ch/docs/self-hosted/runbooks/certops-agent-install) includes package and policy examples.
+```bash
+systemctl status tokentimer-agent
+journalctl -u tokentimer-agent -n 50 --no-pager
+```
+
+Look for `active (running)`. In **Agents**, match the name and host, then check for **Active** and a recent **Last heartbeat**. This confirms registration. The agent still needs permission to change certificates.
+
+## What do you want to do next?
+
+- [Discover certificates](configuration.md#file-discovery) in selected directories with job execution off.
+- [Issue a certificate with ACME](dns-and-acme.md#request-your-first-certificate) and [set up automatic renewal](https://tokentimer.ch/docs/self-hosted/runbooks/certops-renewal).
+- [Prepare deployment and service reload](linux/services.md) and [verify the certificate the service presents](../verify-live-service.md).
+
+## Advanced configuration
+
+Before requesting work, review the allowed commands, paths, CAs and DNS providers. Set `execution.enabled: true` and `execution.dryRun: true`, then restart the agent. In **Jobs → Create manual job**, choose **No-op**, **Simulation (dry run)** and the agent. Follow the workspace approval policy.
+
+Expect `dry_run_complete` for the signed `mode: "dry_run"` job. This tests dispatch and reporting only. Local dry-run protection refuses real changes. Review the intended destinations before turning it off and restarting the agent.
+
+<details>
+<summary>Run the same check through the API</summary>
 
 For an API-created no-op smoke test, list `GET /api/v1/workspaces/{workspaceId}/certops/agents`, match `items[].agentId` to the local configuration's `agentId`, and use that row's `items[].id` as `assignedAgentId`. Send `POST /api/v1/workspaces/{workspaceId}/certops/jobs` with `{"operation":"noop","mode":"dry_run","assignedAgentId":"REPLACE_WITH_FLEET_AGENT_ROW_UUID"}`; approve it if required by workspace policy, then poll its job endpoint for `dry_run_complete`.
+
+</details>
+
+For a loopback HTTP lab only, set `"allowInsecureLocalHttp": true` in a prewritten configuration. For private ACME and DNS services, [configure their CA trust separately](linux/installer.md#private-api-ca).
+
+## Troubleshooting
+
+If the host is missing or its heartbeat is stale, check the service logs, outbound HTTPS, API CA and workspace. Generate a new token only if initial registration failed and the old token expired or was consumed. For a registered host, [troubleshoot the existing agent](operations.md#troubleshooting).
 
 <a id="installer-flags"></a>
 <a id="nginx-reload"></a>
@@ -38,6 +79,7 @@ For an API-created no-op smoke test, list `GET /api/v1/workspaces/{workspaceId}/
 
 ## Related
 
+- [Deploy and update agents across a fleet](operations.md#deploy-and-update-agents-at-scale)
 - [Installer flags, paths and trust stores](linux/installer.md#installer-flags)
 - [Reload nginx](linux/services.md#nginx-reload), [Apache or HAProxy](linux/services.md#reload-apache-or-haproxy)
 - [Package and policy examples](https://tokentimer.ch/docs/self-hosted/runbooks/certops-agent-install)

@@ -8,7 +8,9 @@ You need Git, Docker with Compose, Bash (Git Bash on Windows) and OpenSSL. Set u
 
 ## Step 1 - Clone and configure
 
-Choose a [published release](https://github.com/tokentimerch/tokentimer-core/releases) and use a Bash shell with permission to run Docker. The commands below clone the default branch. It can be newer than the images. If you need the files for a specific release, use the [matching checkout alternative](install/compose-options.md#matching-release-checkout) **instead of** this block.
+**For production**, choose a [published release](https://github.com/tokentimerch/tokentimer-core/releases) and use the [matching release checkout](install/compose-options.md#matching-release-checkout) in place of the block below. Use Bash with permission to run Docker. Keep the release number for steps 2 and 3.
+
+The following alternative clones the default branch, which can be newer than the images.
 
 ```bash
 git clone https://github.com/tokentimerch/tokentimer-core.git
@@ -20,6 +22,7 @@ cp .env.example .env
 
 Edit the existing entries in `.env` and add any that are missing. Keep this file private. Replace the example credentials and URLs before starting Core.
 
+- Set `TT_IMAGE_TAG` in `.env` to the release number without `v`. For release `v0.21.1`, replace the commented `# TT_IMAGE_TAG=latest` line with `TT_IMAGE_TAG=0.21.1`. Save a single active entry so later sessions use the same images.
 - Keep the bundled PostgreSQL settings below. Restrict access to the published database port (default `5432`). [Check proxy routing and port assignments](install/compose-options.md) before starting.
 - Replace `ADMIN_EMAIL` and `ADMIN_PASSWORD` with your email and a unique [admin password](AUTHENTICATION.md#password-requirements). You can change `ADMIN_NAME`.
 - Set `APP_URL` and `API_URL` to the public HTTPS addresses. If you use a proxy, set `TRUST_PROXY_HOPS` to the number of trusted proxies. Restrict direct access to the API and make sure the proxy removes untrusted forwarding headers. Use `0` for direct access.
@@ -66,13 +69,15 @@ docker compose -f docker-compose.yml -f docker-compose.images.yml pull
 docker compose -f docker-compose.yml -f docker-compose.images.yml up -d --no-build
 ```
 
-Keep this shell open. In a new shell, repeat the prompt and export above with the same tag before running Compose. Without a tag, the image override defaults to `latest`. Keep the same files in the same order, including any [local overrides](install/compose-options.md). For source builds, see [local development](../DEVELOPMENT.md).
+**When you return**, run `unset TT_IMAGE_TAG` in Bash so the saved value takes effect. Check `docker compose -f docker-compose.yml -f docker-compose.images.yml config --images` before recreating services. Every TokenTimer image should show your release tag. PostgreSQL has its own version. Stop if you see `latest` or an unexpected tag. Keep the same files in the same order, including any [local overrides](install/compose-options.md). For source builds, see [local development](../DEVELOPMENT.md).
 
-Before a later upgrade that sets the new tag in `.env`, run `unset TT_IMAGE_TAG` in this shell. Otherwise Compose keeps using the exported installation tag.
+For an upgrade, update the release files and `TT_IMAGE_TAG` together. An old shell export overrides the version saved in `.env`.
 
 PostgreSQL must be healthy before the one-shot `migrations` service starts. The API waits for migrations to finish successfully.
 
 ## Step 4 - Verify
+
+The short `logs` and `ps` commands below inspect existing containers from the same Compose directory and project. They do not select images or recreate services. If you changed the project name or added overrides, repeat the same project and `-f` options for these checks too.
 
 Run these checks one at a time. Press Ctrl+C to stop following logs before checking health. Adjust port `4000` if you changed `API_PORT`.
 
