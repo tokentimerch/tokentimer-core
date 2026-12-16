@@ -52,6 +52,8 @@ Operational incidents caused by expired assets are still a recurring problem. Ce
 
 TokenTimer is an open-source platform for discovering and monitoring machine credentials, certificates, secrets, tokens, and other expiring assets across your infrastructure. Track expiry dates and ownership in one place, and alert the teams responsible. Certificate Lifecycle Management (CLM) automates supported certificate renewals, deployment, and verification. Certificate private keys stay outside the TokenTimer control plane.
 
+The platform brings together three complementary pillars.
+
 - **NHI credential visibility and ownership** covers service accounts and the credentials used by non-human identities (NHIs). Track expiry and review dates, assign owners, and alert the teams responsible. Your providers and tools handle credential rotation.
 - **Certificate lifecycle management (CLM)** covers discovery, issuance, renewal, deployment, and verification. Agents run these operations on your infrastructure, where the certificate private keys stay.
 - **Integrations and centralized operations** bring expiration metadata from the services you already use into one inventory. Use the same contact groups and alerting rules across assets from different providers.
@@ -64,13 +66,16 @@ TokenTimer is an open-source platform for discovering and monitoring machine cre
 
 ### Certificate lifecycle management (CLM)
 
-The agent connects to TokenTimer over outbound HTTPS. You can also use cert-manager or connect an external executor with a machine token for supported workflows.
+TokenTimer’s outbound-only agents run certificate operations on your infrastructure. They connect to the control plane over HTTPS. You can also use `cert-manager` or connect an external executor with a machine API token for supported workflows.
 
-- Use Certbot or acme.sh with DNS-01 to issue and renew certificates. Renewal profiles schedule work before expiry, including for short-lived certificates. The agent can install the certificate, reload the service, and verify what it serves. Supported deployments can roll back on failure.
-- Enroll from Microsoft AD CS on a domain-joined Windows Server and update an existing IIS binding. See [verified deployment and agent platforms](#verified-agent-platforms).
-- Publish one certificate version, including a SAN or wildcard certificate, to Vault or OpenBao KV v2, or Azure Key Vault Secrets. Linux agents can install the files or reload NGINX, Apache, or HAProxy and verify live TLS. Use canary waves and maintenance windows to control the rollout. For IIS, use the Windows agent’s local certificate workflow.
-- Distribute or remove trusted CA certificates in the machine trust stores on Windows, Debian, Ubuntu, RHEL, and Fedora.
-- Require job approval, pause certificate work when needed, and alert operators when a renewal fails. Job timelines show what the agent did. The audit log records who requested or approved each job. Supported deployments report installation and live TLS verification separately.
+- **ACME issuance and renewal** use `certbot` or `acme.sh` with DNS-01. The default renewal window adapts to the certificate’s lifetime, including for short-lived certificates. The agent can install the new certificate, reload the service and verify the certificate it serves. For supported file deployments, the agent replaces certificate files atomically and can restore the previous version if a deployment check fails.
+- **Windows IIS and Microsoft AD CS** let the Windows agent enroll and renew IIS certificates from an enterprise CA on domain-joined Windows Server. The agent installs the certificate in the Windows certificate store and updates an existing IIS HTTPS binding. See [verified deployment and agent platforms](#verified-agent-platforms).
+- **Certificate distribution** publishes one version of a certificate, including single-name, multi-name (SAN) and wildcard certificates, to Vault or OpenBao KV v2, or Azure Key Vault Secrets. Assigned Linux agents can install the files or deploy them with a service reload and live TLS verification for NGINX, Apache or HAProxy. Reviewed rollouts support canary waves, maintenance windows, recurring verification and recovery after a partial deployment. Shared distribution to Windows/IIS requires separate qualification and enablement.
+- **CA trust distribution and revocation** add or remove trusted CA certificates in machine trust stores on Windows, Debian/Ubuntu and RHEL/Fedora.
+- **Job timelines and audit evidence** record timestamps and results for renewal, deployment, reload and verification. Where available, job timelines also show agent output. The audit log identifies who requested or approved a job. Supported deployments record installation and live TLS verification separately.
+- **Approval gates, a kill switch and renewal-failure alerts** let you require review, pause certificate operations and notify the responsible team. An approval hash binds the decision to the reviewed job payload.
+
+Certificate private keys stay on your hosts or in your material store. The Vault and DNS credentials that agents use stay in your infrastructure.
 
 [Certificate demo](https://www.youtube.com/watch?v=9dlDbMt8Ino&t=420s) · [Linux renewal](https://www.youtube.com/watch?v=mPhUbYYnfgo) · [IIS renewal](https://www.youtube.com/watch?v=WPqcaMPul4I) · [AD CS](https://www.youtube.com/watch?v=_f4amEJGjFA) · [Vault](https://www.youtube.com/watch?v=BYe8S1Ux9PI) · [CA trust](https://www.youtube.com/watch?v=nAY7Yx9Pd8Q)
 
