@@ -52,7 +52,10 @@ test("unresolved shadow ownership blocks outer native cleanup and cannot adopt f
       httpStore: "MY",
       thumbprint: expected.thumbprint,
     };
-  assert.equal(h.assertOwnedShadow(observed, expected), true);
+  for (const store of ["My", "MY", "my", "mY"])
+    assert.equal(h.assertOwnedShadow({ ...observed, store }, expected), true);
+  for (const store of ["My ", " My", "WebHosting", "", null, ["MY"]])
+    assert.throws(() => h.assertOwnedShadow({ ...observed, store }, expected));
   for (const key of Object.keys(observed))
     assert.throws(
       () => h.assertOwnedShadow({ ...observed, [key]: "foreign" }, expected),
