@@ -9,7 +9,7 @@ Before entering a secret, check the [API keyring and network settings](../CONFIG
 - For **OIDC**, register the exact `/auth/oidc/<slug>/callback` URL on a confidential authorization-code client. Enable PKCE S256, request `openid profile email`, and enter the exact discovery issuer, client ID, and client secret. Configure the IdP for `client_secret_basic` and RS256-signed ID tokens. For providers that implement OIDC RP-Initiated Logout, register `${APP_URL}/login` and set `SSO_POST_LOGOUT_REDIRECT=true` if you want the IdP to return users there.
 - For **SAML**, start by registering the SP entity ID and POST ACS shown in the wizard. Import the IdP metadata and configure the IdP to sign the assertion and provide a stable NameID and an email attribute. The metadata can advertise Redirect or POST for sending the AuthnRequest. Once the provider is enabled and ready, get SP metadata at `/auth/saml/<slug>/metadata`. Keep the default `validate_in_response_to=always` to bind the response to the browser that started sign-in. Application logout ends the local session.
 
-**Save and run test** saves changes before checking connectivity. **Test** checks the existing settings. A successful connection does not confirm which workspace a user can open. [Check the group mappings](#map-groups-and-recover-access) before inviting the team.
+Select **Save and run test** to save changes and check connectivity. **Test** checks the existing settings. A successful connection does not confirm which workspace a user can open. Review [Default workspace access](roles.md#default-workspace-on-join) and [group mappings](#map-groups-and-recover-access) before enabling sign-in.
 
 ## Map groups and recover access
 
@@ -19,7 +19,7 @@ The provider slug and subject identify a returning user. Keep the slug stable. L
 
 If enabled with `SSO_ALLOW_AUTO_LINK_LOCAL_ACCOUNTS`, OIDC requires an IdP-verified email. SAML trusts the signed assertion for linking, so enable it only when the IdP controls the email claim.
 
-To accept a pending workspace invitation during SSO sign-in, the IdP must send the exact invited email and its verification claim. Until a mapping applies, an unmapped user with no membership joins Default, or the only existing workspace, as Manager. Private IdP addresses stay blocked until `SSO_ALLOWED_IDP_CIDRS` lists them. Test the expected access with an ordinary user and the local recovery administrator.
+To accept a pending workspace invitation during SSO sign-in, the IdP must send the exact invited email and its verification claim. With strict sync off, an unmapped user without membership or an eligible invitation joins an existing Default or the sole legacy workspace as Manager. Private IdP addresses stay blocked until `SSO_ALLOWED_IDP_CIDRS` lists them. Test the expected access with an ordinary user and the local recovery administrator.
 
 ## Change or retire a provider
 

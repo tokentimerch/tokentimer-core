@@ -5,15 +5,15 @@ Use **System Settings** to set up email after you install Core with [Compose](IN
 ## Where to change a setting
 
 - If an email or Twilio field is locked, edit your Compose `.env` or Helm settings. Values in the environment take priority over settings saved in the dashboard.
-- For alert times and thresholds, check the workspace settings first. A contact group can override the thresholds for its own recipients.
+- Workspace delivery windows and thresholds override deployment defaults. A contact group can override the thresholds for its own recipients.
 - For the first administrator account, use the installation settings. Removing the bootstrap password after sign-in keeps the account.
 
 <a id="smtp"></a>
 
 ## Set up email first
 
-1. Enter the mail server, port, sender address and sender name. Add the username and password if your server requires them.
-2. Match the server's TLS settings. By default, `SMTP_REQUIRE_TLS=true` requires STARTTLS. A test server without TLS may return "Failed to send email".
+1. Enter the mail server (`SMTP_HOST`), port (`SMTP_PORT`), sender address (`FROM_EMAIL`) and sender name (`FROM_EMAIL_NAME`). Add `SMTP_USER` and `SMTP_PASS` if your server requires authentication.
+2. Match `SMTP_SECURE` and the TLS requirements to the server, not just the port. By default, `SMTP_REQUIRE_TLS=true` requires STARTTLS. A test server without TLS may return "Failed to send email".
 3. If you edited the fields, select **Save SMTP**. Check **Test recipient**, select **Send test email** and confirm the message arrives in that inbox.
 4. The test checks email delivery only. Check the contact group's recipients before you [send a reminder for a sample asset](FIRST_ASSET.md). Confirm the reminder in Activity and in the inbox.
 
@@ -25,16 +25,16 @@ For a test server without encryption on a trusted network only, turn off **Requi
 
 ## Apply environment changes
 
-For Compose, recreate the affected containers. A restart alone keeps the old environment. For released images, run this from the same Compose directory with the same `TT_IMAGE_TAG`. Include any extra override files you used at installation.
+After changing Compose `.env`, recreate the affected API and worker containers. `docker compose restart` keeps the old environment. Repeat the installation command with `up -d`, keeping the same files, override order and image selection. For released images, use `--no-build` from the same Compose directory with the same `TT_IMAGE_TAG`. For the standard two-file installation:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.images.yml up -d --no-build
 ```
 
-For Helm, update your values or Secret and [run the upgrade command](UPGRADE.md#kubernetes) with the installed chart version. If you changed an external Secret or ConfigMap, roll out the affected Deployments. Check that the next worker Jobs use the new values.
+For Helm, update your values or Secret and run [`helm upgrade`](UPGRADE.md#kubernetes) with the same pinned chart version. Changing an external Secret or ConfigMap alone does not restart pods. Roll out the affected Deployments and check that the next worker Jobs use the new values.
 
 ## Preserve recovery keys
 
-Back up `SESSION_SECRET`, the SSO keyring and both CertOps keys with the matching database and version. `SESSION_SECRET` protects sessions and helps encrypt saved settings. Keep the same keys during upgrades and restores.
+Back up `SESSION_SECRET`, the SSO keyring and the CertOps signing and registration wrapping keys with the matching database and version. `SESSION_SECRET` protects sessions and derives the key that encrypts saved settings. Do not generate replacement keys during an ordinary upgrade or restore.
 
 [Backup and restore](BACKUP_RESTORE.md) · [All settings](CONFIGURATION.md)

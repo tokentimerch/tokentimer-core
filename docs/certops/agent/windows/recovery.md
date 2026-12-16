@@ -6,36 +6,20 @@ If the server is already registered, follow [Upgrade and uninstall](../operation
 
 ## No heartbeat
 
-Run `Get-Service TokenTimerAgent` in elevated PowerShell. If the service is stopped, check the Windows Application log for a startup or permissions error. If it shows `Running`, compare the configured API URL and workspace with the intended deployment.
+If registration or heartbeat fails, check `Get-Service TokenTimerAgent`, the Windows Application log, and the configured URL and workspace. For a private CA or an approved TLS-inspecting proxy, update `caBundlePath` in the existing configuration using [Windows maintenance](../../windows-maintenance.md#edit-configuration-without-losing-identity). Restart and check the original fleet row for an enrolled agent. For a rejected or expired token on a new host, obtain a new one-use token. Redact bootstrap tokens, credentials and keys from support logs.
 
-- For a private CA or approved TLS-inspecting proxy, [edit `caBundlePath`](../../windows-maintenance.md#edit-configuration-without-losing-identity), restart and check the original fleet row.
-- If the first registration lost its response, preserve the original token and `registration-id.json`. Restart the same agent within the [registration replay window](../configuration/state.md#encrypted-registration-recovery) (15 minutes by default). Do not issue another token until you have checked the original fleet record and state. For an expired, unused token on a new host, request a new one.
-- For an enrolled agent, preserve credentials, keys and state. If an elevated editor cannot save `config.json`, follow [Windows maintenance](../../windows-maintenance.md#edit-configuration-without-losing-identity). Never delete the identity or widen access to fix an editor error.
-
-After correction, verify `Running` and a fresh heartbeat on the original fleet row. If the identity does not match, stop before submitting jobs. Keep the agent version, time of failure and relevant log entries for support. Redact tokens, credentials and keys.
+[Registration recovery](../configuration/state.md#encrypted-registration-recovery)
 
 ## Reinstall an enrolled agent
 
-The published v0.20.0 Windows package lacks an installation fingerprint. An in-place upgrade stops before changing the service. Back up and verify the enrolled state. **Do not retire the agent in Agent fleet.** Retirement invalidates the credential you need to keep.
+For a controlled reinstall of an enrolled agent, use `--prepare-only` from the [verified generic archive](verify-archive.md) extracted into a protected directory. This mode requires a verified state restore, matching API URL and workspace, and an empty application and service slot. It preserves the restored state and leaves the new LocalSystem service disabled for inspection. The prepared service uses the verified API origin at startup. After an interruption, preserve the staged files and inspect the disabled registration before recovery. Enable the service only after verifying the installed candidate and its state.
 
-If the local app or service still exists and you have no supported procedure to remove it while preserving state, stop and contact support. Continue only when both are absent and you have verified the restored state, API URL and workspace.
-
-Use `--prepare-only` from a [verified generic archive](verify-archive.md) in a protected directory. Leave `TOKENTIMER_AGENT_BOOTSTRAP_TOKEN` unset, even for `ttboot_unused`. Do not combine this mode with `--dry-run`, `--uninstall` or `--ca-bundle`.
-
-The installer keeps the restored state and leaves the LocalSystem service disabled. The service uses the verified API origin at startup. After interruption, keep the staged files and inspect the disabled registration. Verify the installed package and state before enabling the service.
-
-Wait for a fresh heartbeat on the original fleet row before resuming unattended upgrades. Keep current state during rollback. An older disk may have a signed request sequence behind the controller's.
+**From the published v0.20.0 Windows package.** Its application directory has no installation fingerprint. In-place upgrades of that layout stop before changing the service. Preserve a verified backup of enrolled state and use this controlled reinstall to move to protected application storage. Confirm the original fleet row reports a fresh heartbeat before resuming unattended upgrades. During rollback, preserve the current enrolled state. Restoring an older agent disk can leave its signed request sequence behind the controller.
 
 ## Retained staging or `recovery_required`
 
-Stop retries and contact support. Keep staging directories, `.intent` records and `state\upgrade-recovery.json` in place. A launcher upgrade retains its backup and journal even after a successful health check. A failed check requires review.
+If the verified installer reports `recovery_required` or retained staging, stop retries and contact support. Preserve the staging directories, their `.intent` records and `state\upgrade-recovery.json`: they are needed to assess the operation. A launcher-backed upgrade retains its backup and journal even after a successful health check; a failed check requires review rather than automatic rollback. Do not manually remove or move these files to resume installation. Process checks alone cannot establish that services or other persistent Windows components will not act later. An administrator can run the authenticated launcher with `--inspect-upgrade-recovery` to collect a read-only local report for support; the report does not authorize recovery. If a different account installed the agent and its access is still present, inspection may refuse; contact support.
 
-Administrators can use the authenticated launcher for read-only inspection.
-
-- `--inspect-upgrade-recovery` collects a report for support. Inspection can fail if another installer account still has access.
-- `--inspect-quarantine` shows retained staging.
-- `--inspect-scm-recovery` shows service failure actions without revealing their command.
-
-Inspection does not authorize recovery. Quarantine release is unavailable. Windows may still run queued recovery commands after a service is disabled or changed. Process checks and operator acknowledgement cannot rule this out.
+The authenticated launcher can inspect retained staging using `--inspect-quarantine`. Use `--inspect-scm-recovery` to show the service's current failure actions without exposing their command. Keep the staging directories, intent records and any upgrade recovery journal, and contact support before retrying. Releasing quarantine is currently unavailable: Windows may execute a previously queued service recovery command even after the service is disabled or its configuration changes, and an operator acknowledgement cannot establish that no action remains queued.
 
 [Return to verification](../install-windows.md#verify)

@@ -1,6 +1,6 @@
 # Retire an agent
 
-Wait for jobs to finish whenever possible. If a host is lost, [check its jobs and keys](../operations.md#replace-a-lost-host) before replacing it.
+Retire the agent in the fleet panel after its jobs finish. `install-agent.sh --uninstall` or `install-agent.ps1 --uninstall` removes the service and app while preserving state. Review and back up custody and recovery state before any manual deletion.
 
 ## Forced agent retirement and in-flight work
 
@@ -36,8 +36,19 @@ re-dispatching work for the same certificate/target.
 
 ## Clean exit on retirement (exit code 86)
 
-A retired agent receives HTTP 410 on heartbeat or claim and exits with `AGENT_RETIRED_EXIT_CODE = 86`. The systemd unit uses `RestartPreventExitStatus=86` to stop automatic restarts even with `Restart=always`.
+A retired agent that learns of its own retirement (heartbeat/claim answered
+410) exits with **`AGENT_RETIRED_EXIT_CODE = 86`**
+(`packages/agent/src/index.js`), matched by `RestartPreventExitStatus=86` in
+`packages/agent/scripts/tokentimer-agent.service`. The unit is
+`Restart=always`, so without that pairing systemd would respawn a
+decommissioned agent into an endless heartbeat-410 loop (ADR-0002 clean
+retirement).
 
-`inactive (dead)` with `status=86` is expected after retirement. For `activating (auto-restart)` with `status=1/FAILURE`, check `journalctl -u tokentimer-agent` for a startup or registration failure.
+Operational consequence worth stating for support: a unit sitting
+`inactive (dead)` with `status=86` is **not** a crash. It is the designed
+terminal state of a retired agent, and it is visually easy to confuse with
+the `activating (auto-restart)` / `status=1/FAILURE` loop that a genuine
+startup or registration failure produces. Only the latter needs
+`journalctl -u tokentimer-agent` triage.
 
 [Uninstall the service](../operations.md#upgrade-and-uninstall)

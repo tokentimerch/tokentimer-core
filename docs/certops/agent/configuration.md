@@ -1,6 +1,6 @@
 # Agent configuration reference
 
-Keep `execution.enabled` set to `false` until you finish setup. The agent can report certificates it finds but cannot run jobs. Only allow the actions this server needs. TokenTimer cannot override these permissions.
+Prepare the local allowlists before enrolling an agent for certificate work. These settings control the host; control-plane requests cannot broaden them. Start with `execution.enabled: false` while preparing policy. For a signed dry-run, set `execution.enabled: true` and keep `execution.dryRun: true`, restart, and request a job with `mode: "dry_run"`. A signed no-op checks dispatch/reporting only. Set `execution.dryRun: false` only after reviewing the selected operation's policy and destinations; real mutating jobs are refused while it is true. [AD CS preflight](adcs.md#operator-sequence) is a separate real read-only check that can run with local dry-run enabled; it does not accept signed `mode: "dry_run"`.
 
 ## Config directory
 
@@ -20,7 +20,13 @@ See [state files and custom directories](configuration/state.md), [first registr
 
 ## Config reference (`config.json`)
 
-Jump to [job settings](#execution), [allowed commands and paths](#local-policy) or [certificate folders](#file-discovery). The agent checks these fields at startup. See [the configuration code](../../../packages/agent/src/config/index.js) for validation rules.
+Jump to [job settings](#execution), [allowed commands and paths](#local-policy) or [certificate folders](#file-discovery).
+
+Validation is fail-loud: a malformed value aborts startup with a descriptive
+error instead of being silently normalized. Field names and defaults below
+come from `packages/agent/src/config/index.js`.
+
+Top level:
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
@@ -45,7 +51,9 @@ Jump to [job settings](#execution), [allowed commands and paths](#local-policy) 
 
 ## Execution
 
-[Test a signed job](../agent.md#test-a-signed-job) with `dryRun` on. For [AD CS](adcs.md#operator-sequence), keep that protection through both real read-only checks. Review local policy and destinations before allowing changes.
+[Test a signed job](../agent.md#test-a-signed-job).
+
+`execution` block (signed-job execution):
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
@@ -53,15 +61,18 @@ Jump to [job settings](#execution), [allowed commands and paths](#local-policy) 
 | `dryRun` | boolean | true | Refuses real mutating jobs. Action planning requires a signed job with `mode: "dry_run"` and `enabled: true` (see [Execution](execution.md)). Real read-only AD CS preflight can still run. Windows cleanup of pending requests, orphan keys and superseded certificates requires `enabled: true` and `dryRun: false`. |
 | `keysDir` | string | `<configDir>/keys` | Private keys, 0600 in 0700 dir. |
 | `replayStorePath` | string | `<configDir>/replay-store.json` | Persisted replay cache. |
-| `outboxDir` | string | `<configDir>/outbox` | Holds undelivered job results and evidence for up to 5000 entries or 7 days. See [state files](configuration/state.md#state-files) for `dead-letter/` retention. |
+| `outboxDir` | string | `<configDir>/outbox` | Durable queue for terminal results/evidence that could not be delivered yet, so an outage does not lose a completed job's outcome. Retention-capped (5000 entries / 7 days); see the [state-directory table](configuration/state.md#state-files) for the `dead-letter/` quarantine subdirectory and its own retention. |
 | `clockDriftToleranceMs` | positive int | 30000 | Slack applied to the signed-job validity window. |
 
 ## Local policy
 
+`policy` block (deep validation in `src/policy/loadPolicyConfig`, fail-loud):
+
 | Field | Type | Notes |
 |-------|------|-------|
+
 | `allowedCommands` | object | Maps profile name to `{ argv: string[] }`. `argv` is the allowlisted **executable plus any fixed leading flags you want to require**, not the whole command line: for the built-in certbot/acme.sh CSR flows the adapter appends the subcommand and its own flags (`certonly`/`--signcsr`, `--csr <path>`, the DNS hook flags, `--server <caEndpoint>`, output paths) itself, so repeating them in `argv` duplicates them and the tool fails to parse. See the argv table in `src/acme/index.js`. Every argv element is rejected at load time if it contains a shell metacharacter (``; \| & $ ` > <`` or CR/LF). |
-| `allowedPaths` | string[] | Normalized to absolute paths; containment is segment-aware (no sibling-prefix collisions). Deploys also read the private key from `execution.keysDir`, so list that directory next to every certificate destination (on the Linux installer layout: `/opt/tokentimer-agent/state/keys`). |
+| `allowedPaths` | string[] | Normalized to absolute paths; containment is segment-aware (no sibling-prefix collisions). Deploys also read the private key from `execution.keysDir`, so list that directory next to every certificate destination (on the Linux installer layout: `/opt/tokentimer-agent/state/keys`). With only the certificate folder allowed, the deploy was rejected. |
 | `allowedCaEndpoints` | string[] | Full-URL exact match after trailing-slash normalization. |
 | `allowedDnsZones` | string[] | Suffix match with dot boundary (`sub.example.com` covered by `example.com`, `evilexample.com` is not). |
 | `allowedDnsProviders` | string[] | Exact match. |
@@ -70,7 +81,7 @@ For [trust-store commands](configuration/trust.md), grant each named profile sep
 
 ## File discovery
 
-In `config.json`, set `discovery.directories` to the certificate folders the service can read. For example, if your certificates are in `/etc/nginx/certs`, merge `"discovery": {"directories": ["/etc/nginx/certs"]}` into the top-level object. Keep the existing identity and policy. Restart the agent and [check discovery](install-linux.md#verify). If a certificate is missing, check the directory path and the service account's read access before changing permissions.
+`discovery` block:
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|

@@ -1,26 +1,22 @@
 # Agent operations and troubleshooting
 
-Protect the agent's state directory. It holds credentials, signing pins, keys, receipts and recovery journals. Issuer bundles in `material-artifacts` and consumer files in `material-consumer-staging` can contain private keys across renewals. Resolve uncertain jobs and preserve recovery evidence before disposing of these files.
+Use this guide after installation for upgrades, compatibility, logs, failed jobs, and retirement. Preserve the state directory: it contains the agent credential, pinned signing key, custody state, and recovery journals. Issuer bundles under `material-artifacts` and consumer staging under `material-consumer-staging` can contain private keys and persist across renewals or generations. Restrict access and manage their retention as sensitive recovery evidence; resolve uncertain jobs and preserve needed evidence before disposal.
 
 <a id="9-troubleshooting"></a>
 
 ## Troubleshooting
 
-| Symptom | First check |
-|---|---|
-| Registration failed | Check the API URL, workspace, token and private CA settings. Preserve [registration state](configuration/state.md#encrypted-registration-recovery). |
-| No heartbeat | Check `Get-Service TokenTimerAgent` and the Windows Application log, or `sudo journalctl -u tokentimer-agent -n 50 --no-pager` on Linux. [Exit 86](operations/retirement.md#clean-exit-on-retirement-exit-code-86) means the agent retired. |
-| Heartbeat but no jobs | Check approval, `execution.enabled`, assigned agent and target selectors. After a restart, check for a new heartbeat before [testing signed dispatch](../agent.md#test-a-signed-job). |
-| Job rejected or result missing | Check the [agent log and error codes](operations/job-errors.md) before submitting more work. |
-| Automatic renewals stopped | Check `worker-certops` or the CertOps CronJob and ensure the API and worker agree on `CERTOPS_ENABLED`. |
+[Registration and heartbeat](#registration-replacement-and-declaration-refresh) · [Agent logs and job errors](operations/job-errors.md) · [Windows recovery](windows/recovery.md) · [Compatibility](operations/compatibility.md)
 
 ## Registration replacement and declaration refresh
 
-Restart the same enrolled agent after [editing its configuration](configuration.md#config-directory). Its next successful heartbeat publishes command profiles, including an empty list to remove old profiles. The agent waits for that heartbeat before claiming jobs. A new bootstrap token cannot replace a stored identity or signing pin.
+A registered agent reuses its stored credential and `agentId` on restart. Supplying a fresh bootstrap token to that same state directory does not replace its identity or signing-key pin; the agent scrubs the unnecessary token. Preserve the original protected state directory, including recovery journals and key-custody receipts.
 
-If **Agent output** is missing, check whether the heartbeat was stale or the agent did not advertise streaming. `TT_AGENT_LOG_STREAM=off` disables streaming without changing the agent's identity. A later heartbeat cannot recover output from an attempt that started without streaming.
+Configuration changes do not require a replacement registration. After restart, authenticated heartbeats publish the configured command-profile names, including an explicit empty list to remove stale profiles. Observe-only agents publish no supported execution operations and never claim jobs. Setting `TT_AGENT_LOG_STREAM=off` withdraws the log-stream capability while retaining the registered identity and credential.
 
-A retired identity cannot register again (`CERTOPS_AGENT_REGISTRATION_CONFLICT`). The token remains unused. For a replacement, use a new `agentId` and separate protected state. Arrange Windows service handoff and key migration separately.
+After a restart the agent waits for a successful heartbeat before claiming jobs. If jobs stay pending, check heartbeat errors in the agent service log. Job output distinguishes an outdated heartbeat from an agent that did not advertise streaming. A later heartbeat cannot recover output from an attempt that started with streaming disabled.
+
+A retired identity cannot register again with a new bootstrap token: the control plane returns `CERTOPS_AGENT_REGISTRATION_CONFLICT` without consuming that token or overwriting working state. A replacement needs a new `agentId` and separate protected state. Coordinate any installed Windows service handoff and custody migration separately; registering an independent replacement process does not transfer the predecessor's jobs, journals, or keys.
 
 ## Recover a failed job
 
@@ -42,49 +38,34 @@ If the original host is recoverable with its protected state intact, repair that
 
 ## Upgrade and uninstall
 
-1. Check [supported versions](operations/compatibility.md#supported-platform--tool-version-matrix) and [upgrade order](operations/compatibility.md#wire-contract-compatibility-upgrade-ordering). Upgrade the control plane first. Confirm the existing agents still report fresh heartbeats.
-2. Wait for jobs to finish. Record the original fleet row and `agentId` for each host. Preserve its [configuration and state](configuration/state.md#state-files), including credentials, signing pins, keys and journals. For the published v0.20.0 Windows layout, use [controlled reinstall](windows/recovery.md#reinstall-an-enrolled-agent) instead of an in-place upgrade.
-3. For an in-place upgrade, verify the new [Windows](windows/verify-archive.md) or [Linux](install-linux.md#install-and-run) package. Rerun its installer with the enrolled API URL, workspace and existing settings. Only for an enrolled agent with its credential intact, supply `ttboot_unused` at the token prompt or set `TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_unused` for the installer process. Do not create a new identity.
-4. Check that the original fleet row shows the target version, a fresh heartbeat and [compatibility](operations/compatibility.md#fleet-compatibility-clock-drift-and-liveness-control-plane). If the identity changed or the heartbeat is missing, pause the rollout and [check registration](#troubleshooting). Verify a [signed simulation](../agent.md#test-a-signed-job) before real work.
+[Supported versions](operations/compatibility.md#supported-platform--tool-version-matrix) · [Upgrade order](operations/compatibility.md#wire-contract-compatibility-upgrade-ordering) · [Controlled Windows reinstall](windows/recovery.md#reinstall-an-enrolled-agent)
+
+Upgrade the control plane before agents. Download and verify the new package, then re-run the platform installer using the same settings. The installer still asks for a bootstrap token on an upgrade: a registered agent keeps its credential and does not use it, so paste any value that starts with `ttboot_` (or set `TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_unused`). Preserve config, credentials, signing pins, keys, and journals. Confirm a fresh heartbeat and compatibility before dispatching real work.
 
 <a id="forced-agent-retirement-and-in-flight-work"></a>
 <a id="clean-exit-on-retirement-exit-code-86"></a>
 
-To remove an agent, wait for its jobs to finish and retire it in the fleet panel. [Exit 86](operations/retirement.md#clean-exit-on-retirement-exit-code-86) confirms retirement, not a service failure. [Forced retirement](operations/retirement.md#forced-agent-retirement-and-in-flight-work) can leave jobs with unknown effects. Then run `install-agent.sh --uninstall` or `install-agent.ps1 --uninstall`. Both preserve state. Back up key and recovery files before manual deletion.
+Retire the agent in the fleet panel after its jobs finish. `install-agent.sh --uninstall` or `install-agent.ps1 --uninstall` removes the service and app while preserving state. Review and back up custody and recovery state before any manual deletion.
+
+[Forced retirement](operations/retirement.md#forced-agent-retirement-and-in-flight-work) · [Exit code 86](operations/retirement.md#clean-exit-on-retirement-exit-code-86)
 
 ### Unattended Windows upgrades
 
-Use the [verified classic archive](windows/verify-archive.md) in a separate protected directory.
-
-Use the [unattended command](windows/rollout.md#unattended-classic-installation) in an elevated session with the enrolled API URL and workspace ID. With the enrolled credential present, set `TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_unused` for the installer process instead of supplying a new token. Start with a small batch. Require exit `0` and a fresh compatible heartbeat on each original fleet row at the new version.
-
-Stop on interruption or a nonzero exit. A failed classic health check can restore the previous package, service command and environment while returning `1`. Confirm `Get-Service TokenTimerAgent` shows `Running` and the original fleet row reports a fresh heartbeat at the previous version. [Keep recovery files](windows/recovery.md#retained-staging-or-recovery_required) and [reconcile uncertain jobs](#recover-a-failed-job) before retrying.
+Stage the checksum-verified classic package separately. Run the installer elevated and noninteractively with the enrolled API URL and workspace ID. With the enrolled credential present, set `TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_unused` for the installer process. Advance from a small batch after exit `0` and a fresh, compatible heartbeat from each original fleet row at the target version. Pause the wave on a nonzero exit or interruption. A failed classic upgrade health check can restore the previous package, service command and environment and still return exit `1`. Check the service and confirm a fresh heartbeat at the previous version on the original fleet row before counting the rollback as recovered. Preserve state and package recovery directories, and [reconcile uncertain jobs](#recover-a-failed-job) before retrying.
 
 ### Linux removal behavior
 
-The uninstaller stops and disables the service. It removes the app, unit, drop-in and polkit rule. The state directory and system user remain. Without retirement, the agent stays in the fleet and the worker eventually marks it offline.
+`install-agent.sh --uninstall` stops and disables the service, then removes the app directory, unit file, drop-in override, and polkit rule. It preserves the state directory and system user. Retire the agent in the dashboard too; otherwise the fleet continues to list it until the stale-agent sweep marks it offline. Manually delete state only after preserving required credentials, custody keys, and recovery journals.
 
 ## Deploy and update agents at scale
 
-Use your deployment tool to run the [Linux](install-linux.md#install-and-run) or [Windows](windows/rollout.md) installer on one host, then in small batches.
-
-1. Verify the package and check that your API supports it. Supply a different single-use token for each new host through a protected channel.
-2. For an [update](#upgrade-and-uninstall), wait for jobs to finish. Keep each host's state, credentials and `agentId`.
-3. For each host, check for exit code `0`, then confirm the target version, compatibility and a fresh heartbeat in **Agent fleet**. If execution is on, run a [signed no-op](../agent.md#test-a-signed-job) in simulation mode. Stop the rollout if any check fails or the result is unclear.
+[Unattended Windows installation](windows/rollout.md#unattended-classic-installation) · [Worked Windows rollout](windows/rollout.md#worked-rollout-for-500-windows-agents) · [Unattended upgrades](#unattended-windows-upgrades)
 
 ### Try an update on a Linux VM
 
-On a fresh Linux VM with systemd, choose two supported agent releases that work with your test workspace. Verify each archive and extract it into a separate directory.
+Upgrade the control plane before agents. Download and verify the new package, then re-run the platform installer using the same settings. Preserve config, credentials, signing pins, keys, and journals. Confirm a fresh heartbeat and compatibility before dispatching real work.
 
-Set `API_URL` to the HTTPS API address and `WORKSPACE_ID` to the test workspace ID. Supply the single-use token in the `TOKENTIMER_AGENT_BOOTSTRAP_TOKEN` environment variable for the first run only. Run this as root from the older release's `package/` directory.
-
-```bash
-bash ./scripts/install-agent.sh --api-url "$API_URL" --workspace-id "$WORKSPACE_ID" </dev/null
-```
-
-After the first heartbeat, record `agentId` from `/opt/tokentimer-agent/state/config.json`. Keep the stored credential and set `TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_unused` for the update. Repeat the command from the newer release's `package/` directory. Check for the same `agentId`, the new version and a fresh heartbeat.
-
-Follow [Test a signed job](../agent.md#test-a-signed-job) to enable dry-run execution and run a signed **No-op**. Expect **Dry-run complete** (`dry_run_complete`).
+[Linux installation](install-linux.md#install-and-run) · [Upgrade and uninstall](#upgrade-and-uninstall) · [Test a signed job](../agent.md#test-a-signed-job)
 
 ## Unusable custody key
 

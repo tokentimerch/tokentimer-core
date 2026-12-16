@@ -1,30 +1,35 @@
 # Linux installer options
 
-Run `sudo bash ./scripts/install-agent.sh` from the verified package. The Bash form also works with releases through 0.17.3 that lack the executable bit. Add `--dry-run` to preview changes.
+`packages/agent/scripts/install-agent.sh` automates the production install
+that the dashboard's Deploy-an-agent panel generates a command for. It:
 
-The installer checks the OS, architecture and Node.js version. It creates a system account, installs the app and enables the hardened systemd unit. Each installation restarts the service with the updated app. It creates `config.json` only if absent and stages the one-use token in `bootstrap.env` with mode `0600`.
+- verifies OS/arch and a Node.js 22 or 24 runtime;
+- creates a dedicated system user and install directory;
+- writes a `config.json` skeleton and stores the bootstrap token in a
+  0600-mode file consumed once at first start;
+- installs, enables, and (re)starts the hardened systemd unit
+  (`packages/agent/scripts/tokentimer-agent.service`, `ProtectSystem=strict`
+  among other directives). Re-running the installer to upgrade restarts the
+  unit, so the atomically swapped app dir is what actually runs.
+
+`--dry-run` prints every action without touching the system.
+On a clean Linux checkout, maintainers can reproduce the CI install and uninstall previews with
+`node --test packages/agent/scripts/install-agent-sh.test.js` as an unprivileged user.
+
+Run the installer as `sudo bash ./scripts/install-agent.sh`. The `bash` form works whether or not the tarball kept the script's executable bit. The 0.17.3 and earlier release tarballs ship it without that bit, so `sudo ./scripts/install-agent.sh` fails with `Permission denied` there.
 
 ## Manual installation
 
-From the verified `package` directory, enter the API address and workspace ID. Paste your bootstrap token only at the hidden prompt. The dashboard command includes `--trust-store` to require access to the system trust store. The example below uses the [default behavior](#os-trust-store).
-
-```bash
-read -r -p 'HTTPS API URL: ' api_url
-read -r -p 'Workspace ID: ' workspace_id
-sudo bash ./scripts/install-agent.sh --api-url "$api_url" --workspace-id "$workspace_id"
-```
-
-[Check the service](../install-linux.md#verify).
+[Run the generated deployment command](../install-linux.md#install-and-run) or follow the [package walkthrough](https://tokentimer.ch/docs/self-hosted/runbooks/certops-agent-install).
 
 ## Private API CA
 
-For a private API CA, set `caBundlePath` in any prewritten configuration. `--ca-bundle` copies the CA into the state directory but only adds that setting when creating a new config. The bundle replaces the default trust store for API requests. For private ACME or DNS provider CAs, configure trust separately for the ACME client and DNS hook. The agent does not pass `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE` from its service environment to these subprocesses. Do not disable TLS verification.
-
-For a hand-written development configuration using loopback HTTP, also set `"allowInsecureLocalHttp": true` and pass `--allow-insecure-local-http`.
+For a private API CA, set `caBundlePath` in any prewritten configuration. `--ca-bundle` copies the CA into the state directory but only adds that setting when creating a new config. This configures API trust only. For private ACME or DNS provider CAs, configure trust separately for the ACME client and DNS hook. The agent does not pass `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE` from its service environment to these subprocesses. Do not disable TLS verification.
 
 ## Installer flags
 
-Run `bash ./scripts/install-agent.sh --help` for the full list. Review [write permissions and service reloads](services.md) before using `--write-path` or `--reload-service`.
+Run `install-agent.sh --help` for the authoritative list; the table below is
+the same surface with the operator-relevant caveats.
 
 | Flag | Required | Notes |
 |------|----------|-------|
@@ -60,6 +65,13 @@ installer (trust-store paths are re-detected) or add the family paths to
 the unit drop-in, grant write as above, then
 `systemctl daemon-reload && systemctl restart tokentimer-agent`.
 
+Windows Server 2019/2022/2025 (and 2016+) needs no extra grant:
+`install-agent.ps1` runs the service as LocalSystem, which can already
+write `LocalMachine\Root` and `LocalMachine\CA`. `--trust-store` is
+accepted so a Linux install command pasted into PowerShell does not fail.
+
+The installer is POSIX shell and needs root (or sudo) for a real install. Create a bootstrap token, run the generated command, then verify registration and a fresh heartbeat in the dashboard. For removal, see [Upgrade and uninstall](../operations.md#upgrade-and-uninstall).
+
 ## Run from a source checkout
 
 Requirements: Node.js 22 or 24 (`packages/agent/package.json` `engines`; the
@@ -75,8 +87,5 @@ node packages/agent/bin/tokentimer-agent.js
 
 or `pnpm start` from `packages/agent`. There are no CLI flags; configuration
 is via `config.json` and `TOKENTIMER_AGENT_*` environment variables.
-
-On a clean Linux checkout, maintainers can reproduce the CI install and uninstall previews with
-`node --test packages/agent/scripts/install-agent-sh.test.js` as an unprivileged user.
 
 [Return to Linux installation](../install-linux.md)

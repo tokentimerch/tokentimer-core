@@ -1,8 +1,8 @@
 # Configure Twilio WhatsApp alerts
 
-As a system administrator, open **System Settings → WhatsApp (Twilio)**. Enter the Account SID, Auth Token and WhatsApp From Number. You can also set template SIDs for expiring and expired assets, test messages and weekly digests. Select **Save WhatsApp**. For locked fields, check the [deployment settings](../CONFIGURATION.md#whatsapp-twilio).
+As a system administrator, open **System Settings → WhatsApp (Twilio)**. Enter the Account SID, Auth Token and WhatsApp From Number. Optional fields include **Alert (Expires) Template SID**, **Alert (Expired) Template SID**, **Test Message Template SID** and **Weekly Digest Template SID**. Select **Save WhatsApp**. For locked fields, check the [deployment settings](../CONFIGURATION.md#whatsapp-twilio).
 
-To check the sender alone, go to [verification](#verification-checklist). Endpoint outage and recovery messages need two additional templates configured by the deployment operator.
+To check the sender alone, go to [verification](#verification-checklist). Endpoint outage and recovery messages need two additional templates.
 
 ## Create the endpoint templates
 
@@ -32,7 +32,7 @@ Detected at: {{detected_at}}
 
 ## Set the endpoint template IDs
 
-Set `TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_DOWN` and `TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_RECOVERED` in your Compose `.env`, Helm values or Kubernetes configuration. [Apply the changes](../CONFIGURATION_BASICS.md#restart) to the delivery worker.
+For Compose, set `TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_DOWN` and `TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_RECOVERED` in `deploy/compose/.env`. For Helm, set `twilio.alertContentSidEndpointDown` and `twilio.alertContentSidEndpointRecovered` in your values file. For custom Kubernetes manifests, inject the two environment variables into the delivery worker. [Apply the changes](../CONFIGURATION_BASICS.md#restart) before testing.
 
 ## Verification checklist
 

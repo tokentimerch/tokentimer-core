@@ -68,6 +68,8 @@ docker compose -f docker-compose.yml -f docker-compose.images.yml up -d --no-bui
 
 Keep this shell open. In a new shell, repeat the prompt and export above with the same tag before running Compose. Without a tag, the image override defaults to `latest`. Keep the same files in the same order, including any [local overrides](install/compose-options.md). For source builds, see [local development](../DEVELOPMENT.md).
 
+Before a later upgrade that sets the new tag in `.env`, run `unset TT_IMAGE_TAG` in this shell. Otherwise Compose keeps using the exported installation tag.
+
 PostgreSQL must be healthy before the one-shot `migrations` service starts. The API waits for migrations to finish successfully.
 
 ## Step 4 - Verify

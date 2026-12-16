@@ -1,6 +1,9 @@
 # Agent state and registration
 
-For service paths see [Config directory](../configuration.md#config-directory). For custom launches, the agent checks the explicit directory first, then `TOKENTIMER_AGENT_CONFIG_DIR`, then the OS default.
+For service paths see [Config directory](../configuration.md#config-directory).
+
+Resolution order (`resolveConfigDir`): explicit argument >
+`TOKENTIMER_AGENT_CONFIG_DIR` env var > OS default. OS defaults:
 
 - Linux/macOS: `~/.config/tokentimer-agent`
 - Windows: `%APPDATA%\tokentimer-agent`

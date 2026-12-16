@@ -14,19 +14,14 @@ CA public-key approval persists until an operator changes it. It does not expire
 
 ## Store renewal
 
-The owning agent renews certificates issued with `windows-store-only-adcs-v1`. Enable renewal explicitly. The previous certificate stays in the store. Configure and verify each service separately.
-
-1. Open **Renewal settings** on the issued Store registration. Choose its Store profile. If **Advanced registrations and history** shows a second Store observation, review its jobs and profile before selecting **Stop managing** on the duplicate. Keep the issued registration.
-2. To update IIS from this Store certificate, first select **Detach renewal profile** or **Stop managing** on the IIS registration. Cancel queued AD CS IIS requests with **Cancel enrollment** under **Renewals → AD CS issuers → Enrollments**. Wait for running renewals to finish. After the next heartbeat, check **Jobs** for other queued IIS renewals.
-3. The owning agent must declare `windows-store-iis-consumers-v1`. Enable **Update after renewal** on each intended binding. Repeat after replacing the Store management period. [Verify what IIS serves](../../verify-live-service.md#windows-and-iis).
-
-A Store registration allows 32 enabled bindings. Disable one before adding another. If an older set exceeds 32, IIS updates pause until you reduce it. Store renewal continues.
+For Store renewal, open the issued Windows Store registration's **Renewal settings** and choose its Store profile. If **Advanced registrations and history** shows a duplicate Store observation, keep the issued registration and review the duplicate's jobs or profile before selecting **Stop managing**. Before enabling IIS updates, choose **Detach renewal profile** or **Stop managing** on the IIS registration. Cancel queued AD CS IIS requests with **Cancel enrollment** in **Renewals → AD CS issuers → Enrollments**. Let running IIS renewals finish and check **Jobs** after the next agent check-in for the status of other queued IIS renewals. With an owning agent that declares `windows-store-iis-consumers-v1`, enable **Update after renewal** for each intended binding. Enable it again after replacing the Store management period. Each Store registration supports 32 enabled bindings. Disable an existing update before adding another. An older set above 32 pauses IIS updates until you reduce it, while Store renewal continues. [Verify the certificate IIS serves](../../verify-live-service.md).
 
 ## Independent IIS renewal
 
-Confirm the binding appears in **Certificates**. The profile does not choose the agent. An eligible online agent must declare the DNS name and pass the issuer check. Attach the profile to the IIS binding only. TokenTimer prevents overlapping AD CS enrollments for that target.
+For an existing IIS binding, continue after the [CA checks](../adcs.md#operator-sequence):
 
-Stop automation before changing or removing a binding. Renewal does not transfer to the Store. When the job runs, check **Agent output**, the Personal store, **IIS rebinding** and [the live certificate](../../verify-live-service.md#windows-and-iis).
+6. Create **New AD CS profile** with the confirmed issuer, DNS name, existing IIS site/port/SNI, store, approved key and lead time. The form does not select an agent; an eligible online agent must declare the name and have passed that issuer's check.
+7. Attach and enable automation on the **IIS binding** only; do not assign the same IIS profile to its Windows store copy. TokenTimer prevents overlapping AD CS enrollments for the same configured IIS target. Before removing or changing that binding, stop its automation: renewal does not automatically transfer to the store. When eligible and due, follow the enrollment/job evidence and read-only **Agent output**, then verify Personal, **IIS rebinding** and the [certificate actually served](../../verify-live-service.md). Creating the profile alone does not enroll a certificate.
 
 ## Renewal profile
 

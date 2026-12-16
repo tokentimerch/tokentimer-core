@@ -2,43 +2,41 @@
 
 <a id="1-what-the-agent-is"></a>
 
-Install the agent on the server that holds your certificate keys. The agent connects to TokenTimer over HTTPS. You do not need to open an inbound port.
-
-TokenTimer records each job. The agent checks the permissions you set on the server. Private keys stay there unless you [share a certificate](vault-first-distribution.md) through your own store. TokenTimer never receives the private key.
+The agent runs on the host that holds certificate keys. TokenTimer plans and audits work; the agent enforces local policy and executes allowed jobs. It connects outbound to the control plane over HTTPS and does not accept inbound connections. Agent-local private keys stay on that host. Explicitly configured certificate distribution transfers a certificate/key bundle through your material store to authorized consumers while the private key stays outside TokenTimer's control plane.
 
 ## Start here
 
-Ask your administrator to [enable CertOps](../CONFIGURATION.md#certops-certificate-operations). Choose a task in the [setup guide](setup-guide.md#certificate-setup). Install the agent on [Windows](agent/install-windows.md) or [Linux](agent/install-linux.md). For several hosts, [deploy in batches](agent/operations.md#deploy-and-update-agents-at-scale).
+1. [Enable CLM](../CONFIGURATION.md#certops-certificate-operations) on the control plane and prepare a workspace bootstrap token.
+2. Open the [setup guide](setup-guide.md) and select the result you need. Prepare [local policy](agent/configuration.md) before allowing certificate work.
+3. Follow [Linux](agent/install-linux.md) or [Windows](agent/install-windows.md) installation when the guide requests it, verify signed dispatch with a no-op, then opt into the selected operation. From the job
+   form, choose the no-op operation and **Simulation (dry run)**. A successful
+   simulation reports **Dry-run complete**.
 
-A recent heartbeat in **Agent fleet** confirms that the agent can reach TokenTimer. For discovery, leave `execution.enabled: false` and check for a known certificate in **Certificates**. Windows scans the [machine store](agent/install-windows.md#verify) by default. On Linux, [choose the directories to scan](agent/configuration.md#file-discovery). Neither task requires the agent to claim jobs.
+[Deploy and update agents at scale](agent/operations.md#deploy-and-update-agents-at-scale).
 
 ## Test a signed job
 
-A **No-op** job checks that the agent can receive a signed request and send back a result. It makes no certificate changes.
+An agent with `execution.enabled: false` registers, heartbeats, and can report configured certificate discovery; it does not poll for or claim jobs. To test signed jobs, set `execution.enabled: true` and keep `execution.dryRun: true`, then restart and request a job with `mode: "dry_run"`. Real mutating jobs are refused while that safety switch is on. AD CS preflight is a separate real read-only check and can run with local dry-run protection enabled; signed preflight `mode: "dry_run"` is blocked. A no-op proves dispatch/reporting, not the permissions or success of later issuance. Enabling execution does not bypass local policy.
 
-1. In [`config.json`](agent/configuration.md#config-directory), set `enabled` and `dryRun` to `true` inside `execution`. Keep your other settings. If the block is missing, add `"execution": {"enabled": true, "dryRun": true}` to the top-level object.
-2. Restart the agent with `Restart-Service TokenTimerAgent` in PowerShell as Administrator or `sudo systemctl restart tokentimer-agent` on Linux. Wait for the next heartbeat.
-3. Open **Jobs → Create manual job**. Select **No-op**, **Simulation (dry run)** and your agent. Create the job and get approval if needed.
-4. Check for **Dry-run complete** (`dry_run_complete`). If you see `succeeded`, check that you chose a simulation. If the job stays pending, check approval, the selected agent and its [heartbeat after restart](agent/operations.md#registration-replacement-and-declaration-refresh).
-
-The test does not check DNS access, certificate installation or service reloads. With `dryRun` on, the agent refuses jobs that make changes. Review the target and its permissions before turning it off and restarting. For [AD CS](agent/adcs.md#operator-sequence), keep it on through both CA checks.
+In **Jobs → Create manual job**, choose **No-op**, select **Simulation (dry run)** and the agent, then create the job. Confirm **Dry-run complete**.
 
 ## Task guides
 
-- [Issue a certificate with DNS and ACME](agent/dns-and-acme.md) or [Microsoft AD CS](agent/adcs.md).
-- [Share a certificate](vault-first-distribution.md) and [check supported providers](distribution-extensions.md).
-- [Check the certificate your service presents](verify-live-service.md).
-- [Edit an enrolled Windows agent](windows-maintenance.md) or [change trust settings](agent/trust-and-key-rotation.md).
-- [Fix a failed job, upgrade or retire an agent](agent/operations.md).
+- [DNS and ACME](agent/dns-and-acme.md): provider credentials, zone routing, DNS-01, and the external HTTP-01 workflow.
+- [Microsoft AD CS](agent/adcs.md): domain-joined Windows enrollment from an enterprise CA. The agent contacts a CA only when a local enrollment rule names that CA and template. Linux and non-domain hosts do not enroll over DCOM. Use a domain-joined Windows agent, or an ACME gateway.
+- [Shared certificate distribution](vault-first-distribution.md): publish one version and verify file installation or live TLS on each consumer.
+- [Distribution extensions](distribution-extensions.md): OpenBao and Azure Key Vault Secrets, and the separate gate for Windows/IIS shared consumers.
+- [Verify the live certificate](verify-live-service.md): compare the actual served identity after installation or renewal.
+- [Windows configuration maintenance](windows-maintenance.md): preserve enrolled identity, protected state and private-CA trust.
+- [Trust and signing-key rotation](agent/trust-and-key-rotation.md): CA distribution/revocation and signing-key changes.
+- [Operations](agent/operations.md): upgrades, troubleshooting, compatibility, and retirement.
 
 ## Advanced reference
 
 <details>
 <summary>Run the signed test through the API</summary>
 
-1. Call `GET /api/v1/workspaces/{workspaceId}/certops/agents`. Match `items[].agentId` to the `agentId` in the agent's configuration.
-2. Use that row's `items[].id` as `assignedAgentId`. Send `POST /api/v1/workspaces/{workspaceId}/certops/jobs` with `{"operation":"noop","mode":"dry_run","assignedAgentId":"REPLACE_WITH_FLEET_AGENT_ROW_UUID"}`.
-3. Approve the job if needed. Check that the signed request keeps `mode: "dry_run"` and the job ends in `dry_run_complete`.
+For an API-created no-op smoke test, list `GET /api/v1/workspaces/{workspaceId}/certops/agents`, match `items[].agentId` to the local configuration's `agentId`, and use that row's `items[].id` as `assignedAgentId`. Send `POST /api/v1/workspaces/{workspaceId}/certops/jobs` with `{"operation":"noop","mode":"dry_run","assignedAgentId":"REPLACE_WITH_FLEET_AGENT_ROW_UUID"}`; approve it if required by workspace policy, then poll its job endpoint for `dry_run_complete`.
 
 </details>
 

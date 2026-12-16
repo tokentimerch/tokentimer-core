@@ -1,32 +1,34 @@
 # Windows agent requirements and configuration
 
-Use the [generic archive with system Node.js](../install-windows.md). The native service host runs as LocalSystem. The installer puts the app in `C:\ProgramData\TokenTimerAgent\app` and configuration, credentials and keys in `C:\ProgramData\TokenTimerAgent\state`.
-
 ## Choose a host
 
-- Windows PowerShell 5.1 (`powershell.exe`) reads the machine certificate store and HTTP.sys bindings. Without it, discovery and IIS deployment stop. It supports Constrained Language Mode and any display language. Tests covered Windows Server 2019 and 2022 (en-US) and 2025 (de-DE and fr-FR).
-- For non-SNI IIS sites with host headers, install IIS Management Scripts and Tools (`Web-Scripting-Tools`). Without `WebAdministration` the agent keeps the HTTP.sys binding but cannot reliably associate it with those sites.
-- For **Windows Certificate Store only**, use the generic signed agent. The 0.22.0 checks extend [AD CS](../adcs.md) and [ACME](../dns-and-acme.md#windows-acme-store-only-issuance) coverage from Server 2022 to 2019 and 2025 (AMD64, en-US, RSA 2048). [Those checks](../../../../.github/maintainers/certops/e2e-qualification.md#store-only-evidence-for-0220) exclude IIS consumer updates on the two additional versions.
+Use a supported Windows Server host, Node.js 22 or 24, and an elevated PowerShell session. The host needs outbound HTTPS to the TokenTimer API. For IIS work, create the site and listener first. The agent updates bindings; it does not create sites.
+
+For **Windows Certificate Store only**, use the generic signed agent with system Node.js. The 0.22.0 checks cover [AD CS](../adcs.md) and [ACME](../dns-and-acme.md#windows-acme-store-only-issuance) on Windows Server 2019 and 2025 (AMD64, en-US, RSA 2048), in addition to Server 2022. AD CS needs a domain member. These checks do not qualify IIS consumer updates on the two additional versions. [Qualification details](../../../../.github/maintainers/certops/e2e-qualification.md#store-only-evidence-for-0220)
+
+The agent also needs Windows PowerShell 5.1 (`powershell.exe`, present by default on Windows Server) at runtime to read the machine certificate store and the `http.sys` bindings. Without it, discovery and IIS deploys fail closed. It works on any display language and under Constrained Language Mode. It is verified on Windows Server 2019 and 2022 (en-US) and Windows Server 2025 (de-DE and fr-FR).
+
+For discovery of non-SNI IIS sites with host headers, install IIS Management Scripts and Tools (`Web-Scripting-Tools`). Without its `WebAdministration` module, the agent retains the HTTP.sys binding but cannot safely associate those sites with it.
 
 ## Prepare config.json
 
-For a new host, open the [dashboard setup guide](../../setup-guide.md#open-the-guide) and choose your certificate task. Run the **Create protected folders** command in Windows PowerShell 5.1 as Administrator. It creates the protected agent and state folders and refuses existing or linked paths. If either exists, follow [Windows maintenance](../../windows-maintenance.md).
+Write your policy first, then run the installer: it keeps an existing `config.json` and only creates one when absent. Command profile names and target selectors are read when the agent starts, so prepare them before the first registration. With a loopback `http` API address, pass `--allow-insecure-local-http` and also add `"allowInsecureLocalHttp": true` to a hand-written `config.json`. For an already enrolled agent, follow [unattended Windows upgrades](../operations.md#unattended-windows-upgrades).
 
-Save [local policy](../configuration.md) in `state\config.json` before registration. The agent reads command profiles and target selectors at startup. Keep `execution.enabled` set to `false`. For loopback HTTP development only, add `"allowInsecureLocalHttp": true` to a hand-written configuration and pass `--allow-insecure-local-http`.
+For a new installation, use the setup guide's elevated PowerShell folder command before saving the policy. It creates `C:\ProgramData\TokenTimerAgent` and `state` with protected Administrators/SYSTEM access and refuses existing or linked paths. If either already exists, preserve its configuration and state; follow [Windows configuration maintenance](../../windows-maintenance.md) rather than recreating or replacing it.
 
-Save `config.json` and DNS credentials as UTF-8 without a byte order mark. Windows PowerShell 5.1 `Set-Content -Encoding utf8` adds one and the agent refuses the file. Use Notepad or `[IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding($false)))`.
+Save `config.json` and any DNS credentials file as UTF-8 without a byte order mark. Windows PowerShell 5.1 `Set-Content -Encoding utf8` adds one and the agent refuses the file. Use Notepad, or `[IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding($false)))`.
 
-The agent checks access with `icacls`. Administrators can edit the configuration in place. Only the agent identity and SYSTEM have access to credentials. If a permission check fails, stop and [check access](../../windows-maintenance.md#edit-configuration-without-losing-identity).
+Windows state is protected with `icacls` ACLs. Local Administrators can access and edit `config.json`; credential files remain restricted to the agent identity and SYSTEM. A failed permission check stops the operation.
+
+For a protected config that even an elevated editor cannot change, follow [Windows configuration maintenance](../../windows-maintenance.md). Never delete enrolled identity or keys to get past an access error.
 
 ## Private API CA
 
-Pass `--ca-bundle` with the PEM file when the installer creates the configuration. For an existing file set `caBundlePath` yourself. This replaces the default trust store for API requests. [Configure ACME and DNS trust separately](../../windows-maintenance.md#keep-private-ca-trust-paths-separate). The agent does not forward `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE` to those programs.
-
-The classic installer keeps supported per-service CA flags as Node arguments. Without a service override, it copies an explicit machine `NODE_USE_SYSTEM_CA`. It strips inherited `NODE_OPTIONS` and `NODE_PATH`, including preloads. If machine `NODE_OPTIONS` contains CA settings or the Node version fails preflight, configure supported service trust or select a supported Node version before retrying.
+For a private API CA, set `caBundlePath` in the agent configuration. `--ca-bundle` applies to a new configuration. The classic installer preserves supported per-service CA flags as Node arguments and copies an explicit machine `NODE_USE_SYSTEM_CA` value when the service has no override. It strips inherited `NODE_OPTIONS` and `NODE_PATH`, including preloads. If machine `NODE_OPTIONS` contains CA settings, or preflight rejects the Node version, set a supported per-service trust policy or select a supported Node version before retrying. This configures API trust only. The agent does not pass `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE` to the ACME client or DNS hook. Configure trust for those programs separately. Upgrades require a verified existing application. Preserve credentials, keys and state if preflight refuses the installation.
 
 ## Package availability
 
-Packages with bundled Node.js are still under test. They support fresh installations only, with the app and state under Program Files. The installer refuses existing files, state or services. Upgrades and removal are unavailable. Preserve any files left after a failure and contact support. Tests for these packages are still pending on Windows Server 2019, 2022 and 2025 (AMD64). The signed install command, rollback and ARM64 also need testing.
+Bundled Node.js packages remain unavailable for deployment. They use the Windows Program Files folder for both the app and state under `TokenTimerAgent`, with a protected installation ACL. The installer accepts only fresh installations and refuses existing agent directories, state or services, upgrades and uninstall. Preserve retained files after failure and contact support. Windows Server 2019/2022/2025 amd64 acceptance and the publisher-signed install command remain pending. Rollback and ARM64 require separate qualification. Use the generic archive and protected system Node.js below.
 
 Follow the [bundled runtime](https://github.com/tokentimerch/tokentimer-core/issues/542) and [release signatures and SBOM](https://github.com/tokentimerch/tokentimer-core/issues/537) issues for packaging updates.
 

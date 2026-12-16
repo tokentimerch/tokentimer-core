@@ -15,7 +15,7 @@ Follow [fingerprint inventory upgrade guidance](CONFIGURATION.md#upgrading-to-fi
 
 ## Docker Compose
 
-From the installed Compose directory, update the deployment files to the target release and review `.env.example` changes without overwriting your `.env`. Set `TT_IMAGE_TAG` to the selected published release in `.env`, then:
+From the installed Compose directory, update the deployment files to the target release and review `.env.example` changes without overwriting your `.env`. Set `TT_IMAGE_TAG` to the selected published release in `.env`. If `TT_IMAGE_TAG` was exported in the current shell, run `unset TT_IMAGE_TAG` so Compose reads the value from `.env`. Then run:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.images.yml pull

@@ -18,7 +18,7 @@ Ask a system administrator to [set up SMTP](CONFIGURATION_BASICS.md#smtp) and se
 
 In the workspace alert settings, check who will receive the reminder. The sample uses the default group, so other members may receive it too.
 
-1. Add your email address as a contact. If confirmation is required, accept the invitation and refresh the contact list.
+1. Add your email address as a contact. If recipient confirmation is enforced and the address is not verified, open **Review confirmations**, choose your entry under **Contact**, and select **Send invitation**. Open the email and select **Yes, send me these notifications**. Back in the dashboard, select **Refresh confirmation status** and check for **Verified** before testing delivery.
 2. Add the contact to a [contact group](https://tokentimer.ch/docs/self-hosted/alerts/contact-groups) with email enabled. Use the workspace default group or make this group the default.
 3. Check the [alert thresholds](https://tokentimer.ch/docs/self-hosted/alerts). Include `1` (one day before expiry) in the workspace list or, if the default group overrides it, in the group's list. Check that the delivery window includes the time of your test. Save the settings.
 

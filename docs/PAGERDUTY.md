@@ -11,7 +11,7 @@ Already configured? [Trace a missing event](pagerduty/delivery.md), [check why a
 **Test sends a real trigger.** Use a test service to avoid paging the on-call team.
 
 1. In the intended workspace, open **Alert Preferences → Webhooks → Add webhook**. Give the webhook a name and select **PagerDuty**.
-2. Enter `https://events.pagerduty.com/v2/enqueue` and the service's routing key. Keep the key private.
+2. Enter `https://events.pagerduty.com/v2/enqueue` and the service's 32-character alphanumeric routing key. Keep the key private.
 3. Select **Test**. Check that the event reached the intended service in PagerDuty. Close the test alert there.
 4. Choose **Save webhook**. In the contact group for your asset, select the saved webhook. Check the group's thresholds and the workspace delivery window.
 5. When an asset reaches a threshold, open **Alerting and alert history** on that asset. Check that PagerDuty accepted the trigger, then check the alert in PagerDuty.
@@ -27,7 +27,7 @@ TokenTimer sends one trigger per destination while the asset remains at risk. La
 
 ![PagerDuty actions in asset alert history](assets/pagerduty-incident-actions.png)
 
-A queued request is waiting for delivery. Acceptance means PagerDuty received the event. Check PagerDuty for the current incident status, especially if it groups several alerts together.
+TokenTimer audits and queues both actions. A pending or failed request does not confirm delivery. The local states `open` and `resolved` mean PagerDuty accepted the corresponding event. Check PagerDuty for the current incident status, especially if it groups several alerts together.
 
 ## What counts as recovery
 
@@ -49,4 +49,6 @@ If you use routing rules, [send all three actions to the same service](pagerduty
 
 ## Migration 92 and preview-version compatibility
 
-For a standard update, follow [Upgrade Core](UPGRADE.md) and let the normal database migrations finish before starting the upgraded workers. If the Core database lists `pagerduty_incident_lifecycle` at version `79` or `81`, [recover the PagerDuty preview database](pagerduty/recover-preview-migration-79-or-81.md) before running the normal migrations.
+Before upgrading, [check the migration history](pagerduty/recover-preview-migration-79-or-81.md#check-the-migration-history) in each database. The application version alone cannot identify a preview database. If `pagerduty_incident_lifecycle` occupies version `79` or `81`, [recover the PagerDuty preview database](pagerduty/recover-preview-migration-79-or-81.md) before running normal migrations.
+
+For a standard update, follow [Upgrade Core](UPGRADE.md). Finish all API migrations before starting upgraded workers. Migrations 92 through 95 add incident tracking, resolution reasons and audited actions, then remove the preview REST lookup credential storage. Existing episodes retain their correlation keys.

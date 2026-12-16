@@ -2,7 +2,9 @@
 
 ## Trust-store commands
 
-To install or remove a trusted CA, add the matching command to [`policy.allowedCommands`](../configuration.md#local-policy). The agent uses separate command names for trust changes.
+Trust-anchor distribution (`trust-anchor-deploy-v1`) resolves its platform-native
+update command through this same `allowedCommands` map, under dedicated
+profile names that no other job family uses:
 
 | Profile name | Platform | Typical `argv` |
 |--------------|----------|----------------|

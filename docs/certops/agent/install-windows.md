@@ -1,51 +1,53 @@
 # Install an agent on Windows
 
-Install a new Windows service and confirm that a certificate from the server appears in **Certificates**. If the server already has an agent or a `TokenTimerAgent` folder, [check how to upgrade or recover it](windows/recovery.md) first. Keep the existing files.
-
 For several hosts, [deploy and update agents in batches](operations.md#deploy-and-update-agents-at-scale).
-
-<a id="prepare-the-control-plane"></a>
 
 ## Before you start
 
-- On the server, install Node.js 22 or 24 for all users. Only administrators should be able to change it. Keep Windows PowerShell 5.1 (`powershell.exe`) installed. The server needs HTTPS access to the TokenTimer API.
-- Ask your TokenTimer administrator to enable CertOps and check the [two encryption keys](../../CONFIGURATION.md#certops-certificate-operations). Choose the workspace where this server should appear.
-- For IIS, create the site and HTTPS binding first. For Microsoft AD CS, use a server joined to the domain. [Check Windows requirements](windows/setup.md).
+Use a supported Windows Server host, Node.js 22 or 24, and an elevated PowerShell session. The host needs outbound HTTPS to the TokenTimer API. For IIS work, create the site and listener first. The agent updates bindings; it does not create sites.
+
+[Check Windows requirements and package availability](windows/setup.md#choose-a-host). For an existing installation, see [registration and recovery](windows/recovery.md) before proceeding.
+
+## Prepare the control plane
+
+Enable CertOps and provision the signing and registration encryption keys. In the target workspace, open **Certificate Management → Agents → Deploy an agent**. Select Windows, fill in the required **Name** (for example, `dc1-edge-agent`), and select **Create bootstrap token**. The single-use token is shown once and expires 24 hours after creation by default (maximum 30 days); create a new one if it expires. Prepare [local policy](configuration.md) before enrolling the host for real work.
 
 ## Verify the archive
 
-1. Open **Agents → Deploy an agent** in the dashboard and choose **Windows**. You need permission to manage the workspace.
-2. Create an empty folder under Program Files. Administrators must own the folder. Only Administrators and SYSTEM may change it. Avoid linked folders.
-3. Download all three files shown in the dashboard into that folder: the generic archive, its `.sha256` file and `windows-authenticode.json`. Use the same release for all three.
-4. Open Windows PowerShell as Administrator in that folder. Run the dashboard's archive check before extraction, then its signature check on the extracted files. Stop if any check or extraction fails. Keep the same window open in `package`.
-
-For a manual installation, [download and verify the package](windows/verify-archive.md). Packages with bundled Node.js are unavailable for deployment.
+[Verify the archive and check the signed files](windows/verify-archive.md) before running any installer.
 
 ## Install
 
-If the API uses a private certificate authority (CA), [set up trust](windows/setup.md#private-api-ca) first. For custom permissions, [prepare `config.json`](windows/setup.md#prepare-configjson) now. The installer keeps that file. Leave job execution off.
+[Prepare the configuration](windows/setup.md#prepare-configjson) and [private CA trust](windows/setup.md#private-api-ca) before installation. For a [controlled reinstall](windows/recovery.md#reinstall-an-enrolled-agent), follow the recovery procedure instead.
 
-1. Run the **Dry-run command**. It previews the install without using a token. Check the API address and workspace.
-2. If the preview passes, select **Create bootstrap token**. Copy the token now. It appears once and works once. The default expiry is 24 hours, with a maximum of 30 days.
-3. Run the **Install command** in the same PowerShell window. Paste the token only at the hidden prompt.
-
-## Verify
+Run installation and elevated dry runs from the protected extraction directory. Replace `https://tokentimer.example.com` with your API URL. Run one line at a time and stop if the preview fails:
 
 ```powershell
+$workspaceId = Read-Host 'Workspace ID'
+.\scripts\install-agent.ps1 --api-url https://tokentimer.example.com --workspace-id $workspaceId --dry-run
+.\scripts\install-agent.ps1 --api-url https://tokentimer.example.com --workspace-id $workspaceId
 Get-Service TokenTimerAgent
 ```
 
-1. Check that the service shows `Running`. If it stops, check the Windows Application log. For [`recovery_required`](windows/recovery.md#retained-staging-or-recovery_required), stop and preserve all files.
-2. In **Agent fleet**, match the server to the intended workspace and check that its last heartbeat updates. If it does not, [check registration](windows/recovery.md#no-heartbeat). A heartbeat confirms connectivity only.
-3. For discovery, leave `execution.enabled` off. After the next scan, find a known certificate from `LocalMachine\My` in **Certificates** and compare its SHA-256 fingerprint with the same hash of the local certificate. The default scan interval is 30 minutes.
+The installer prompts privately for the bootstrap token. The service runs as LocalSystem through the bundled native service host. The app lives at `C:\ProgramData\TokenTimerAgent\app`; configuration and custody state live at `C:\ProgramData\TokenTimerAgent\state`.
 
-If the certificate is missing, check `windowsDiscovery.enabled` and `windowsDiscovery.stores` in the [existing configuration](../windows-maintenance.md#edit-configuration-without-losing-identity). If you see an HTTP.sys binding without the IIS site, check [IIS discovery requirements](windows/setup.md#choose-a-host). After corrections, verify the original fleet row and repeat the inventory check.
+## Verify
 
-For discovery only, stop here. Before issuing certificates, [run a signed no-op](../agent.md#test-a-signed-job) and expect `dry_run_complete`. Follow [Microsoft AD CS](adcs.md) or [DNS and ACME](dns-and-acme.md) to test issuance and the destination.
+Confirm the service is Running and the fleet panel shows registration and a fresh heartbeat. Keep execution disabled while configuring [local policy](configuration.md). Set `execution.enabled: true` with `execution.dryRun: true`, restart, and verify a signed job with `mode: "dry_run"`. Its signed payload must retain `dry_run` and its terminal status must be `dry_run_complete`, never `succeeded`. The local `dryRun` switch refuses real mutating jobs; it does not convert them into previews. A signed no-op checks dispatch/reporting, not later DNS, deployment or reload permissions. For AD CS, keep local dry-run enabled through the [read-only check, trusted pin and fresh post-pin check](adcs.md#operator-sequence); switch it off and restart before enrollment. For other mutating work, review the intended operation's local policy and destinations before switching it off. The [complete public Windows guide](https://tokentimer.ch/docs/self-hosted/runbooks/certops-agent-install-windows) includes troubleshooting and the permission model.
+
+The bundled ACME path uses DNS-01, including Windows/IIS targets. See [DNS and ACME](dns-and-acme.md) for providers and the external HTTP-01 alternative. A domain-joined member can enroll from an enterprise CA. See [Microsoft AD CS](adcs.md). The agent contacts a CA only when a local enrollment rule names it.
+
+In **Jobs → Create manual job**, choose **No-op**, select **Simulation (dry run)** and the agent, then create the job. Confirm **Dry-run complete**. Alternatively, list `GET /api/v1/workspaces/{workspaceId}/certops/agents`, match `items[].agentId` to the local configuration's `agentId`, and use that row's `items[].id` as `assignedAgentId`. Send `POST /api/v1/workspaces/{workspaceId}/certops/jobs` with `{"operation":"noop","mode":"dry_run","assignedAgentId":"REPLACE_WITH_FLEET_AGENT_ROW_UUID"}`; approve it if required, then poll for `dry_run_complete`.
+
+[Registration or heartbeat failures](windows/recovery.md#no-heartbeat) · [Retained staging or `recovery_required`](windows/recovery.md#retained-staging-or-recovery_required)
 
 <a id="unattended-classic-installation"></a>
 <a id="worked-rollout-for-500-windows-agents"></a>
 
 ## Continue
 
-[Manual PowerShell commands](windows/verify-archive.md#install-manually) · [Group Policy and RMM](windows/rollout.md#unattended-classic-installation) · [500-host rollout](windows/rollout.md#worked-rollout-for-500-windows-agents) · [Windows service details](windows-runtime.md) · [Upgrades](operations.md#upgrade-and-uninstall) · [Online guide](https://tokentimer.ch/docs/self-hosted/runbooks/certops-agent-install-windows)
+[Group Policy and RMM](windows/rollout.md#unattended-classic-installation) · [Worked rollout for 500 Windows agents](windows/rollout.md#worked-rollout-for-500-windows-agents)
+
+[Windows runtime details](windows-runtime.md) · [Upgrades and retirement](operations.md) · [Agent overview](../agent.md)
+
+Follow the [bundled runtime](https://github.com/tokentimerch/tokentimer-core/issues/542) and [release signatures and SBOM](https://github.com/tokentimerch/tokentimer-core/issues/537) issues for packaging updates.

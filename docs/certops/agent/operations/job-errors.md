@@ -77,10 +77,12 @@ jobs arrives as `policy.checked` items; execution steps report
   the agent log for outbox-transmission-failure lines. See [outbox retention and quarantine](../configuration/state.md#state-files). Inspect a quarantined result and [reconcile the original job](../operations.md#recover-a-failed-job) before submitting work.
 - **`distribute-trust`/`revoke-trust` settles, but a later `revoke-trust` on
   the same target fails with the agent's own `receipt_pending_install`**:
-  the previous job applied the change on the host, but the agent could not save
-  the receipt. Check the installation's `last_error` for `receipt_finalize_conflict`.
-  Run `distribute-trust` again for the same target to save the receipt.
-  Then retry `revoke-trust`.
+  the prior job's OS mutation actually succeeded, but the agent's local
+  receipt-finalize write failed afterward (`receipt_finalize_conflict`,
+  recorded in the installation row's `last_error` on the control plane
+  rather than unwinding the row). Re-run `distribute-trust` for that same
+  target; this retries the finalize write and clears the stale receipt
+  state, after which `revoke-trust` will proceed normally.
 - **Startup failure mentioning the replay store**: the store file exists but
   is corrupted or unreadable. This is treated as a tamper signal; inspect
   the file before deleting it manually.

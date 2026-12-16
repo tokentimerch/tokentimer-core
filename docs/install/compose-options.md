@@ -8,7 +8,7 @@ Set `TRUST_PROXY_HOPS` to the number of trusted proxies between the browser and 
 
 ## Matching release checkout
 
-Use this alternative in place of step 1 to download the Compose files for a specific Git tag. The [0.21.1 startup checks](../PLATFORM_QUALIFICATION.md#core-with-docker-compose) cover released files and images, not this interactive checkout sequence. Live verification of this alternative is pending.
+Use this alternative in place of step 1 to download the Compose files for a specific Git tag. The checkout was verified with `0.21.1` on Ubuntu 24.04 under WSL2. See the [startup checks](../PLATFORM_QUALIFICATION.md#core-with-docker-compose) for tested platforms.
 
 ```bash
 read -r -p 'Core version without v: ' TT_IMAGE_TAG

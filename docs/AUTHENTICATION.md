@@ -12,7 +12,7 @@ For a new Core installation, start below. Already have an account? [Reset a loca
 <a id="step-2-start-tokentimer"></a>
 <a id="step-3-remove-admin-password"></a>
 
-1. Follow the first login instructions for [Docker Compose](INSTALL_COMPOSE.md#first-login) or [Helm](INSTALL_HELM.md#first-login). With [bootstrap enabled](authentication/administration.md#first-startup) and no users in the database, the API creates a system administrator who owns the Default workspace.
+1. Before first startup, configure a unique administrator password for [Docker Compose](INSTALL_COMPOSE.md) or use the [Helm secret](INSTALL_HELM.md#first-login). With [bootstrap enabled](authentication/administration.md#first-startup) and no users in the database, the API creates a system administrator who owns the Default workspace.
 2. Check that you can open both the Default workspace and **System Settings**. Remove the bootstrap password from `.env` or any explicit Helm values and [apply the change](CONFIGURATION_BASICS.md#restart). Keep the shared Helm Secret intact.
 3. [Configure and test email](CONFIGURATION_BASICS.md#smtp) for password reset and invitation links. Changing `ADMIN_PASSWORD` later cannot reset an existing account.
 
@@ -23,7 +23,7 @@ For a new Core installation, start below. Already have an account? [Reset a loca
 You need to be the workspace owner or a Manager. If [manual invitations are disabled](authentication/administration.md#invitations), ask the system administrator how your installation provisions accounts.
 
 1. Open **Workspaces**, select the workspace and open **Members**.
-2. Invite the person by email. Choose **Viewer** for read access or **Manager** to manage assets, alerts and invitations.
+2. Invite the person by email. Choose **Viewer** unless they need **Manager** access to manage assets, alerts and invitations.
 3. Check the membership. A verified local user gets access immediately. Other users receive a pending invitation. Without SMTP, share the invitation link over a secure channel.
 4. Cancel unused invitations. The links never expire. See [membership audit events](audit-events.md#workspaces-and-membership).
 
@@ -77,6 +77,8 @@ Core supports one active OIDC or SAML provider. Keep a working local administrat
 <a id="q-what-if-admin-forgets-password"></a>
 
 ## Account administration
+
+Store credentials in a secrets manager or Helm [`existingSecret`](install/helm-options.md#existing-secrets). Encourage each user to enable two-factor authentication.
 
 - [First startup](authentication/administration.md#first-startup) · [Password recovery](authentication/administration.md#password-recovery) · [Cancel an invitation](authentication/administration.md#invitations)
 - [Session settings and authentication defaults](authentication/administration.md#auth-tuning)

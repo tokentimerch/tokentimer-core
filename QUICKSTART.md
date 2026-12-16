@@ -45,7 +45,7 @@ Install Core, sign in and verify that a reminder reaches the right inbox. You ne
 
 Follow [First asset and alert check](docs/FIRST_ASSET.md) in a workspace where you can manage alerts.
 
-1. Send an SMTP test and check who belongs to the default contact group. Other members may also receive the reminder.
+1. Send an SMTP test and check who belongs to the default contact group. Other members may also receive the reminder. If recipient confirmation is enforced, [verify your address](docs/FIRST_ASSET.md#2-choose-recipients) before testing the reminder.
 2. Create a sample asset that expires tomorrow. Record only metadata, never an actual password, API key or private key.
 3. Check **Control Center → Workspace alerting → Activity** for a successful delivery and find the matching reminder in your inbox. The SMTP test alone does not check the alert workers or recipient settings.
 

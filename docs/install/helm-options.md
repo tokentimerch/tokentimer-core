@@ -57,7 +57,7 @@ If you set `existingSecret`, Helm stops generating the keys for that group. Supp
 | `TWILIO_AUTH_TOKEN` | When `twilio.authToken` is set and `twilio.existingSecret` is absent |
 | `WEEKLY_DIGEST_RECIPIENT_KEY` | When `config.weeklyDigestRecipientKey` is set |
 
-Create the Secret before installation or upgrade. Run `helm upgrade --install` with your normal release, chart, version, namespace and values plus `--dry-run=server --hide-secret`. Protect the output. The chart checks both CertOps keys for 64 hexadecimal characters when it can read the Secret. Offline `helm template` cannot validate cluster Secrets.
+Create the Secret before installation or upgrade. This check needs Helm 3.15 or later for `--hide-secret`. Run `helm upgrade --install` with your normal release, chart, version, namespace and values plus `--dry-run=server --hide-secret`. Protect the output. If your Helm version does not support `--hide-secret`, upgrade Helm before running the check. The chart checks both CertOps keys for 64 hexadecimal characters when it can read the Secret. Offline `helm template` cannot validate cluster Secrets.
 
 Worker CronJobs inherit the application Secret through `envFrom`, including wrapping keys. Use a reviewed chart override if workers need separate permissions.
 

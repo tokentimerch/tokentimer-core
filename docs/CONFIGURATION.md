@@ -325,10 +325,9 @@ actually reads. Docker Compose sources each one from a dedicated,
 `TOKENTIMER_HTTP_PROXY`, `TOKENTIMER_HTTPS_PROXY`, `TOKENTIMER_NO_PROXY`)
 rather than the bare name, so a corporate shell's own ambient `HTTP_PROXY` (or
 `NODE_USE_ENV_PROXY`) can never silently apply to your containers. Set
-`TOKENTIMER_USE_ENV_PROXY=1` whenever you set the proxy URLs in `.env`, or the
-API's `fetch` stays unproxied (the Test button keeps failing) while worker
-webhook delivery still proxies -- exactly the half-on state this release
-fixes.
+`TOKENTIMER_USE_ENV_PROXY=1` whenever you set the proxy URLs in `.env`.
+Without this setting, worker webhook delivery uses the proxy, but the API's
+**Test** button does not.
 
 | Variable              | Description                                                                     | Default value | Scope       |
 | --------------------- | -------------------------------------------------------------------------------- | -------------- | ----------- |

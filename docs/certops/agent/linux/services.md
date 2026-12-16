@@ -4,9 +4,15 @@ For service reload, install polkit with JavaScript-rule support 0.106 or newer, 
 
 ## Certificate directories
 
-Pass `--write-path` for each dedicated certificate directory. The installer creates the directory, sets mode `0750` and gives ownership to `tokentimer-agent`. Never pass [OS trust store directories](installer.md#os-trust-store) to this flag.
+`--write-path` is a sandbox grant, not a filesystem permission. It only lets
+the systemd sandbox *reach* the directory; the `tokentimer-agent` user must
+still be able to write there, for example
+`setfacl -m u:tokentimer-agent:rwx /etc/nginx/certs`. Without that, deploy
+jobs fail with a permission error even though the path is allowlisted.
 
-The systemd sandbox and filesystem must both allow writes. Check ownership of files you place there yourself. If needed, grant directory access with `setfacl -m u:tokentimer-agent:rwx /etc/nginx/certs`. Include the destination and key directory in [`policy.allowedPaths`](../configuration.md#config-reference-configjson).
+The installer creates every `--write-path` directory, gives it to
+`tokentimer-agent` and sets mode 0750. Files you place there yourself must also
+belong to that user, or deploys cannot replace them.
 
 ## nginx reload
 
@@ -49,6 +55,6 @@ A configuration test run as the unprivileged agent user fails as soon as the con
 "haproxy-reload": { "argv": ["/usr/bin/systemctl", "reload", "haproxy"] }
 ```
 
-The issue request's `target.keyPath` decides where the private key is written. Keep it in a `--write-path` folder. HAProxy loads `<crt>.key` by itself when the file in `bind ... ssl crt` holds no key (HAProxy 2.8).
+The issue request's `target.keyPath` decides where the private key is written; keep it in a `--write-path` folder. HAProxy loads `<crt>.key` by itself when the file in `bind ... ssl crt` holds no key (HAProxy 2.8).
 
 [Installer flags](installer.md#installer-flags) · [Verify the live certificate](../../verify-live-service.md) · [Linux installation](../install-linux.md)

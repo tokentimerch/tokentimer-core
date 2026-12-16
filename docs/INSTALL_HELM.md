@@ -6,7 +6,7 @@ You need Kubernetes 1.29+, Helm 3.14+, `kubectl`, Bash, an Ingress controller an
 
 Use a cluster where you can install the operator or ask a cluster administrator to do it. You need permission to deploy in `tokentimer` and read the bootstrap Secret. The default database needs persistent storage for three instances, 10 GiB each.
 
-**Verification status:** The values-file example targets Core 0.21.1. Live requalification of this install, HTTPS login and reminder delivery is pending.
+**Verified on Core 0.21.1:** Fresh installs with generated and pre-existing Secrets passed HTTPS API sign-in through the Ingress. Browser sign-in and reminder delivery on Kubernetes remain unverified.
 
 <a id="step-1---install-the-cloudnativepg-operator-if-using-in-cluster-postgresql"></a>
 
@@ -107,6 +107,16 @@ smtp:
 ```
 
 For `config.existingSecret`, include both `ADMIN_EMAIL` and `ADMIN_PASSWORD` for first login and [both encryption keys](install/helm-options.md#certops-keys) when CertOps is enabled (the default).
+
+**Bundled PostgreSQL:** If you supply the application Secret, pair it with a CloudNativePG bootstrap Secret instead of the `postgresql.external` block above. In the release namespace, create `custom-db` of type `kubernetes.io/basic-auth` with `username` set to the database owner (default `tokentimer`) and `password` identical to `DB_PASSWORD` in `custom-app`. Merge these settings into your values:
+
+```yaml
+config:
+  existingSecret: custom-app
+postgresql:
+  auth:
+    existingSecret: custom-db
+```
 
 Install from the same shell.
 

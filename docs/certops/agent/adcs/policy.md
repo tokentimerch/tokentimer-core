@@ -17,7 +17,7 @@ When native revocation status cannot be obtained, the issued certificate stays u
 
 Set `adcs.validationTimeoutSeconds` in the agent's protected `config.json` to an integer from `300` through `86400`. The default is `86400` (24 hours); the option permits shortening the window, not disabling or extending it. Nulls, strings, fractions and out-of-range values prevent agent startup. Restart `TokenTimerAgent` after editing it. This setting belongs to the host operator; an API enrollment or signed snapshot cannot override it.
 
-A short window can discard an otherwise valid issued certificate during a prolonged CRL outage. The deadline is recorded when validation first defers. Restarting the agent or restoring a longer timeout does not extend that enrollment's existing deadline. New enrollments use the new setting; installed or already accepted keys are preserved by installation-recovery custody checks.
+**Operator guidance:** a short window can discard an otherwise valid issued certificate during a prolonged CRL outage. The deadline is recorded when validation first defers. Restarting the agent or restoring a longer timeout does not extend that enrollment's existing deadline. New enrollments use the new setting; installed or already accepted keys are preserved by installation-recovery custody checks.
 
 ## Revocation
 
@@ -34,7 +34,7 @@ choice, and a valid GeneralizedTime pending timestamp. Malformed fields and
 trailing data fail closed. The field layout follows the existing
 [RFC5272 CMC status and pending structures](https://www.rfc-editor.org/rfc/rfc5272#section-6.1.2).
 
-Thirty-three focused native Go checks on Windows passed the signed issued, pending,
+Thirty-three focused native Go checks on Windows passed the genuine signed issued, pending,
 and denied fixture controls, tampering and truncation refusals, malformed field
 checks, and English/French/German description parsing. Localized descriptions
 are synthetic structured-content cases; they do not replace responses from

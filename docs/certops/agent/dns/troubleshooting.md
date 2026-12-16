@@ -1,22 +1,36 @@
 # Troubleshoot a DNS-01 challenge
 
-Check the agent log and the failed job. The agent adds a TXT value under `_acme-challenge`, checks visibility, then asks the CA to validate it. It checks removal after cleanup unless the [provider](providers.md) cannot verify it.
-
 ## Read the DNS hook result
 
-| Exit | Next check |
-|---|---|
-| `0` | The hook finished. Check the ACME client and certificate installation if the job failed later. |
-| `1` | Read the policy verdict or error. Check the zone, provider ID, credential file access, API response and DNS visibility. |
-| `2` | Check the hook mode (`present` or `cleanup`) and the client variables below. |
+Hook exit contract (`src/dns/hook.js`): the whole interface to certbot /
+acme.sh is the exit code plus the two streams:
 
-The hook reports `dns.propagation` on standard output with the provider, zone, record, attempts, elapsed time and resolvers. Standard error contains a JSON rejection or a usage message starting with `certops-dns-hook:`. Check `rejectionReason` and `detail`. Remove sensitive data before sharing logs.
+| Exit | Meaning |
+|------|---------|
+| `0` | TXT record published (or removed) **and** verified per `dnsPropagation` |
+| `1` | Operational failure: policy rejection, missing/unreadable `dnsProviders` config or credentials file, provider API error, or propagation timeout |
+| `2` | Usage error: unknown mode (not `present`/`cleanup`), or missing `CERTBOT_DOMAIN`/`CERTBOT_VALIDATION` (`ACME_DOMAIN`/`ACME_TXT_VALUE`) |
 
-The hook checks the provider and zone against local policy before reading credentials. It can query DNS to discover the zone first. A more specific zone found through the provider must also pass policy.
+`2` means the hook was wired up wrong and never reached the provider; `1`
+means it tried and something refused. **stdout** carries one JSON object per
+line of structured progress, including a `dns.propagation` event (provider,
+zone, record name, attempts, elapsed, resolvers consulted), the stream to
+read when a challenge is slow rather than broken. **stderr** carries
+failures: policy rejections and provider errors as machine-readable JSON
+verdict objects, usage errors as plain text prefixed `certops-dns-hook:`.
+
+The hook **fails loud and never fails open**: any unresolvable zone,
+unreadable credential, policy refusal, or unconfirmed propagation exits
+nonzero so the ACME client aborts *before* asking the CA to validate. A
+silent "success" leaving no TXT record would burn a validation attempt and,
+with some CAs, count against a rate limit. Because credentials are excluded
+from every log line, evidence record, and error message (including the JSON
+verdicts), an authentication failure shows *that* auth failed and never the
+token that failed. Verify credentials against the provider directly.
 
 ## Adjust propagation checks
 
-Only change `dnsPropagation` in [config.json](../configuration.md) if the defaults do not suit the zone. This example adds two public resolvers for a public zone.
+Optional top-level `dnsPropagation` controls the post-present / post-cleanup wait:
 
 ```json
 {
@@ -31,15 +45,23 @@ Only change `dnsPropagation` in [config.json](../configuration.md) if the defaul
 }
 ```
 
-By default `all` requires every configured check to confirm the value. For a slow provider, increase `timeoutMs` from 120000. With `quorum`, set `quorumCount` to a positive number of independent checks that must agree.
+`verificationMode` defaults to `all`, requiring every configured resolver
+(and the authoritative check, when enabled) to independently confirm the
+TXT record before the hook proceeds. Set it to `quorum` with a
+`quorumCount` (positive integer, required in quorum mode) to instead
+proceed once that many independent server checks confirm, useful when one
+of several public resolvers is flaky or slow to pick up the record.
 
-For private or split DNS, use resolvers that can see the zone. If public delegation does not apply, set `checkAuthoritative` to `false` and specify the appropriate resolvers. The CA must also see the record.
+Set `checkAuthoritative` to `false` and list `resolvers` when the zone is not
+publicly delegated, uses split-horizon DNS, or the host's own resolver sees the
+TXT record late. Raise `timeoutMs` (default 120000) for slow providers.
 
 ## Check the ACME client
 
-Compare the job with these hook examples. They show the arguments the agent supplies, not standalone issuance commands. `<csr.pem>` represents the certificate signing request, `<stateDir>` the agent state directory and `/path/to/` the installed hook location. Do not add these arguments to the command profile.
-
-Certbot passes `CERTBOT_DOMAIN` and `CERTBOT_VALIDATION` to the manual hooks. The hook builds the TXT name `_acme-challenge.$CERTBOT_DOMAIN`.
+Hook usage. The ACME adapter builds these flags automatically; operators
+debugging by hand can use the same contract. certbot manual hooks (the hook
+derives the TXT name `_acme-challenge.$CERTBOT_DOMAIN` and reads
+`CERTBOT_DOMAIN` + `CERTBOT_VALIDATION` from the environment certbot sets):
 
 ```
 certbot certonly --csr <csr.pem> --preferred-challenges dns --manual \
@@ -50,7 +72,17 @@ certbot certonly --csr <csr.pem> --preferred-challenges dns --manual \
   --logs-dir   <stateDir>/acme/certbot/logs
 ```
 
-The acme.sh wrapper strips one leading `_acme-challenge.` and passes `ACME_DOMAIN` and `ACME_TXT_VALUE`. The `--dns` argument is a hook name, not a path. The trailing `...` stands for the remaining client arguments.
+On Windows, both acme.sh and certbot DNS hooks use the Node executable
+running the agent. Bundled installations do not need Node on `PATH`.
+Install Git Bash and acme.sh separately, with explicit command-profile
+paths. Certbot no longer officially supports Windows; self-built Windows
+certbot installations remain operator-managed.
+
+For acme.sh, `--dns` takes the shipped dnsapi hook **name** (`dns_certops`),
+not an absolute path, acme.sh sources `dnsapi/dns_certops.sh` from its own
+config home and calls the `dns_certops_add` / `dns_certops_rm` shell
+functions it defines. The installer symlinks the shipped script into
+`<stateDir>/acme/acme.sh/dnsapi/dns_certops.sh`:
 
 ```
 CERTOPS_DNS_HOOK=/path/to/certops-dns-hook.js \
@@ -59,10 +91,39 @@ LE_CONFIG_HOME=<stateDir>/acme/acme.sh \
   --home <stateDir>/acme/acme.sh --config-home <stateDir>/acme/acme.sh --force ...
 ```
 
-With acme.sh, use the hook name `dns_certops`. Its script belongs in `<stateDir>/acme/acme.sh/dnsapi/dns_certops.sh`. The adapter uses `--signcsr` and `--force` so acme.sh's renewal schedule does not skip an approved job. For exit 2 from acme.sh itself, check `stdoutExcerpt` as well as `stderrExcerpt` in `validation.failed` for `RENEW_SKIP`.
+`--force` is mandatory, not optional. `--signcsr` internally calls acme.sh's
+own `issue()` routine, which persists a per-domain `Le_NextRenewTime` in its
+own state and silently exits `2` (`RENEW_SKIP`) on any invocation before that
+self-tracked time. TokenTimer's control plane, not acme.sh, is the sole
+authority on when a renewal should run (per-CA cap, `renewBeforeDays`,
+manual/forced requests), so a renew job the server has already validated and
+signed must never be second-guessed by acme.sh's own clock. Without `--force`,
+any renew dispatched ahead of acme.sh's internally-computed schedule fails
+instead of running. certbot's `--csr` mode has no equivalent stateful skip,
+so this is acme.sh-specific (discovered during full end-to-end testing of the
+acme.sh adapter against a live Cloudflare zone; see `src/acme/index.js`'s
+`buildAdapterArgs`).
 
-Keep client files under the agent state directory so the systemd service can write them. Use the supported profile fields (`preferredChain`, `eabKid` and `eabHmacKey`) instead of `extraArgs`. On Windows both DNS hooks use the Node executable running the agent. Check the [client paths and CA chain](configuration.md#windows-certificate-store).
+Relatedly: acme.sh routes most of its own diagnostics, including the
+`RENEW_SKIP` message above, through its `_info` logger to **stdout**, not
+stderr (only `_err` output lands on stderr). `index.js`'s failure path
+(`acmeFailureDetail`) therefore falls back to `stdoutExcerpt` whenever
+`stderrExcerpt` is empty, and both excerpts are attached to the
+`validation.failed` evidence item's metadata (`stderrExcerpt`/
+`stdoutExcerpt`), so an acme.sh failure is never reported as the previous,
+undiagnosable "exit code 2, no stderr" with no way to tell why from the
+control plane alone.
 
-Before retrying, check the original CA order and the destination. If the CA already issued the certificate or the result is uncertain, [recover the original job](../operations.md#recover-a-failed-job). Repeated validation attempts can count against CA limits.
+`dns_certops.sh` strips one leading `_acme-challenge.` from the complete TXT
+name acme.sh calls it with and exports `ACME_DOMAIN` (base domain) /
+`ACME_TXT_VALUE` into `certops-dns-hook present|cleanup`, which prepends
+`_acme-challenge.` itself (same convention as certbot's `CERTBOT_DOMAIN`).
+Credentials never appear on argv or in the ACME tool environment. Both
+tools' working state (config/work/log dirs, or acme.sh's home) lives under
+the agent's own state directory so they stay writable under the hardened
+systemd unit's `ProtectSystem=strict`. See `COORDINATION-ACME-ADAPTER.md` at
+the repo root for the full typed adapter-options contract (`preferredChain`,
+`eabKid`/`eabHmacKey`); the adapter no longer accepts a generic `extraArgs`
+passthrough.
 
 [Return to DNS setup](../dns-and-acme.md)

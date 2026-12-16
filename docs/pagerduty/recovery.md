@@ -15,7 +15,7 @@ For a 30-day window, moving tomorrow's expiration to next week leaves the alert 
 
 If a manual edit returns `409 VERIFIED_CERTIFICATE_EXPIRY_REQUIRED`, refresh the source that owns the date. Removing a monitor, deleting an asset or turning off alerts does not prove renewal. A deleted asset can show `asset_unavailable`. Deleting the workspace removes its incident history.
 
-A changed date starts a new notification cycle. The previous queue history remains available. If the new date is still within the window, the existing PagerDuty alert stays open. Once recovery starts, a later risk uses a new `dedup_key` so a late resolve cannot close the replacement. A temporary date change between checks can go unnoticed.
+A changed date starts a new notification cycle. TokenTimer revokes pending queue claims and archives previous threshold keys under `:previous_expiration:` without deleting delivery history. If the new date is still within the window, the existing PagerDuty alert stays open. An expired asset remains at risk even without negative thresholds. Once recovery starts, a later risk uses a new `dedup_key` so a late resolve cannot close the replacement. A temporary date change between checks can go unnoticed.
 
 ## Certificate retirement
 
@@ -34,6 +34,16 @@ For older assets without a workspace, the owner must own exactly one workspace o
 ## Event Orchestration
 
 Route `trigger`, `acknowledge` and `resolve` to the same service. Preserve `event_action` and `dedup_key`. Rules based on trigger details can miss a resolve, which explains the closure instead of repeating the trigger fields. Check for suppression and routing changes if PagerDuty accepted an event without updating the expected alert.
+
+These fields identify the matching resolve event. Keep the routing key out of logs and support requests.
+
+```json
+{
+  "routing_key": "<the original integration routing key>",
+  "event_action": "resolve",
+  "dedup_key": "<the original episode key>"
+}
+```
 
 The resolve reason appears in the event and local history. TokenTimer does not post PagerDuty Notes or read the remote incident state.
 

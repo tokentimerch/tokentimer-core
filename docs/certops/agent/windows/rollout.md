@@ -2,9 +2,7 @@
 
 ## Unattended classic installation
 
-[Verify the generic archive and signed files](verify-archive.md). Run an elevated RMM job or computer-scoped Group Policy startup script from the protected `package` directory.
-
-Supply `$ApiUrl` and `$WorkspaceId` from the job. Inject a different unexpired, single-use token per host as `TOKENTIMER_AGENT_BOOTSTRAP_TOKEN`. Stop if it is missing or expired. Restrict any token file to SYSTEM and Administrators before writing it. Keep tokens out of SYSVOL, command arguments and logs.
+Verify the classic archive against its published checksum before extracting it. From the extracted directory, run an elevated RMM job or a Group Policy startup script scoped to the target computers. Supply the API URL and workspace ID from the deployment job. Inject a distinct, unexpired, single-use token per host as `TOKENTIMER_AGENT_BOOTSTRAP_TOKEN` and stop if the token is missing or expired. Restrict any local token file to SYSTEM and Administrators before writing it. Keep tokens out of SYSVOL, command arguments and logs.
 
 ```powershell
 powershell.exe -NoProfile -NonInteractive -File .\scripts\install-agent.ps1 --api-url $ApiUrl --workspace-id $WorkspaceId
@@ -18,7 +16,7 @@ This example uses the classic installer, an RMM job or computer-scoped GPO, and 
 
 1. Record the device ID, workspace and intended endpoint for each host. Before each wave, a workspace manager creates a short-lived, single-use bootstrap token for each new host in **Agent fleet** or via `POST /api/v1/workspaces/{workspaceId}/certops/agent-bootstrap-tokens` using an authorized user session. Keep the manager session at the rollout coordinator. Deliver only the host’s token through its protected secret channel.
 2. Run the [unattended installer](#unattended-classic-installation). Record the exit code, then match the local `agentId` to its fleet row. Require exit `0`, the intended version, compatibility and a fresh heartbeat. If enrollment consumed the token without a heartbeat, inspect the original protected state and fleet record before issuing another token.
-3. On the first pilot host, [verify signed dispatch](../../agent.md#test-a-signed-job), review local DNS and IIS policy, then enable real execution. Create a manual **Issue** job with a `windows-iis` target for that binding and the configured [DNS-01 provider](../dns-and-acme.md). Select the intended host in the **Agent** picker. For API requests, use that host's fleet row UUID as `assignedAgentId`. Obtain any required approval. From a separate client, [connect to that endpoint](../../verify-live-service.md#windows-and-iis) and match the served serial or fingerprint to the issued certificate.
+3. On the first pilot host, [verify signed dispatch](../install-windows.md#verify), review local DNS and IIS policy, then enable real execution. Create a manual **Issue** job with a `windows-iis` target for that binding and the configured [DNS-01 provider](../dns-and-acme.md). Select the intended host in the **Agent** picker. For API requests, use that host’s fleet row UUID as `assignedAgentId`. Obtain any required approval. From a separate client, [connect to that endpoint](../../verify-live-service.md#windows-and-iis) and match the served serial or fingerprint to the issued certificate.
 4. Repeat the checks for each target and record its fleet row, job ID and verified fingerprint. Advance only after the wave passes. Pause on exceptions and [recover the original job](../operations.md#recover-a-failed-job). Resume only the affected hosts.
 
 [First installation](../install-windows.md) · [Upgrade enrolled hosts](../operations.md#unattended-windows-upgrades)

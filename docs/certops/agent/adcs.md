@@ -1,8 +1,14 @@
 # Microsoft AD CS
 
-Microsoft Active Directory Certificate Services (AD CS) can issue certificates to Windows servers in your domain. The agent uses the server's computer account to contact the certificate authority (CA). The private key stays on the server. TokenTimer stores no CA credentials.
+The Windows agent can enroll and renew certificates from an enterprise Active Directory Certificate Services CA. The service runs as `LocalSystem` and authenticates as the computer account. The private key stays on the host. TokenTimer does not store CA credentials.
 
-Use a released [Windows agent](install-windows.md) that lists `adcs-enroll-v1`. Never edit its capability manifest. For Linux or a host outside the domain, use an [ACME gateway](dns-and-acme.md#acme-gateway-in-front-of-ad-cs).
+A job with issuer kind `adcs` enrolls only when a local enrollment rule names that exact CA and template, a confirmed pin and fresh preflight exist on the enrolling agent, and that agent has declared `adcs-enroll-v1`. Creating an issuer, or selecting it on a profile, does not issue a certificate by itself. See [ADR-0014](../../adr/0014-certops-adcs-issuer-and-async-enrollment.md).
+
+Use a released agent that declares this qualified capability. If it is absent, AD CS enrollment is unavailable on that package; do not edit its capability manifest to enable it. Qualification-lab capability overrides are not an operator installation step.
+
+Cloud Pro and Team, and the Enterprise dashboard, include this issuer under **Renewals**. The CA stays on your network. Neither product stores CA credentials.
+
+Linux hosts, and Windows hosts that are not domain-joined, do not enroll over DCOM. Put AD CS enrollment on a domain-joined Windows agent, or keep an [ACME gateway in front of AD CS](dns-and-acme.md#acme-gateway-in-front-of-ad-cs).
 
 <a id="where-the-agent-runs"></a>
 <a id="qualification-scope"></a>
@@ -15,9 +21,7 @@ Use a released [Windows agent](install-windows.md) that lists `adcs-enroll-v1`. 
 
 ## Before you start
 
-- Check the [host requirements](adcs/prerequisites.md#where-the-agent-runs), [tested configurations](adcs/prerequisites.md#qualification-scope) and [firewall access](adcs/prerequisites.md#firewall). Use a member server. Domain controllers are unsupported.
-- Publish a [Server Authentication template](adcs/prerequisites.md#certificate-template). Grant the computer account Read and Enroll. Check the [CA flags](adcs/prerequisites.md#ca-flags).
-- Copy the [CA config](adcs/prerequisites.md#ca-config) and template name into one [local enrollment rule](adcs/prerequisites.md#enrollment-rules). Include the DNS scope and key algorithm. Add the DNS name to `declaredTargetSelectors`, enable store discovery and [restart without replacing the identity or keys](../windows-maintenance.md#edit-configuration-without-losing-identity). For IIS, confirm the existing HTTPS binding appears in **Certificates**.
+[Host](adcs/prerequisites.md#where-the-agent-runs) · [Qualification](adcs/prerequisites.md#qualification-scope) · [Firewall](adcs/prerequisites.md#firewall) · [Template](adcs/prerequisites.md#certificate-template) · [CA flags](adcs/prerequisites.md#ca-flags) · [CA config](adcs/prerequisites.md#ca-config) · [Enrollment rules](adcs/prerequisites.md#enrollment-rules)
 
 <a id="create-the-issuer"></a>
 
@@ -25,23 +29,26 @@ Use a released [Windows agent](install-windows.md) that lists `adcs-enroll-v1`. 
 
 ## Check the CA before you request a certificate
 
-Use a workspace manager or owner account. System administrator status alone is insufficient. Open **Preferences → Setup guide** or **Certificate Management → Settings → CertOps quickstart**. Choose Microsoft CA, Windows Server and the enrolling agent.
+For domain-client trust, see [Distribute AD CS trust with Group Policy](../adcs-gpo-trust.md).
 
-1. [Test a signed job](../agent.md#test-a-signed-job). Keep `execution.enabled: true` and `execution.dryRun: true` through both CA checks.
-2. [Create the issuer](adcs/renewal.md#create-the-issuer). Run the real read-only CA and template check on the agent that will enroll. A signed preflight with `mode: "dry_run"` is blocked.
-3. Compare the returned certificate and public key with a copy obtained independently from your CA administrator. Pin the verified key with **Use this certificate**. Choosing the newest certificate alone is unsafe.
-4. Choose **Run post-pin check** on the same agent. Wait for **Post-pin CA and template checks passed**. Outside the guide, use **Renewals → AD CS issuers → Check again**, select that agent and choose **Run check**.
-5. Review the destination and permissions. Once the second check passes, set `execution.dryRun: false` and restart `TokenTimerAgent` before enrollment.
+Workspace managers and owners can configure AD CS issuers, confirm CA keys and create renewal profiles. Viewers see a disabled setup choice that explains the required role on hover or keyboard focus; system administrator status alone does not replace workspace membership. Start the dashboard's **Preferences → Setup guide** or **Certificate Management → Settings → CertOps quickstart**, choose the Microsoft CA goal and Windows Server, and select your existing agent when appropriate.
+
+1. Prepare a domain-joined Windows member and a published server-authentication template. Give its computer account, or a dedicated group, **Read and Enroll** on that template. For IIS deployment, also prepare the site and HTTPS binding.
+2. Merge one complete [enrollment rule](adcs/prerequisites.md#enrollment-rules) into the existing config; preserve `agentId`, credentials, pins and custody state. Declare the target DNS name and enable store discovery. For IIS renewal, confirm the actual IIS registration appears in **Certificates**.
+3. Complete the [signed no-op smoke check](install-windows.md#verify). Keep local `execution.enabled: true` and `execution.dryRun: true` through the CA checks. The no-op proves signed dispatch/reporting; it does not validate later enrollment permissions.
+4. [Add the issuer](adcs/renewal.md#create-the-issuer) and run its real **read-only** CA/template check on the agent that will enroll. Compare the returned certificate/key with one obtained independently through your trusted CA administration channel, then pin the selected CA key. Do not choose solely because a certificate is newest.
+5. Choose **Run post-pin check** in the setup guide and wait for **Post-pin CA and template checks passed**. Outside the guide, open the issuer in **Renewals → AD CS issuers**, choose **Check again**, select the agent that will enroll, and choose **Run check**. After the safe result, set local `execution.dryRun: false` and restart before enrollment. A signed preflight in `mode: dry_run` is blocked; the real read-only check is allowed with local protection on.
 
 <a id="renewal-profile"></a>
 <a id="automatic-preflight-refresh"></a>
 
 ## Choose where to install
 
-- **Windows Certificate Store only** requires `windows-store-only-adcs-v1`. Choose **Issue from Microsoft CA**, the confirmed issuer, owning agent and DNS names. Select the Store option. Check the certificate and key in `LocalMachine\My`. [Enable Store renewal](adcs/renewal.md#store-renewal) separately.
-- **Existing IIS binding:** [Create a renewal profile](adcs/renewal.md#renewal-profile) and attach it to the binding only, not its Store copy. The profile does not select an agent. An eligible online agent must declare the DNS name and pass the issuer check. When renewal runs, check **Agent output**, the Personal store and **IIS rebinding**, then [verify the certificate IIS serves](../verify-live-service.md#windows-and-iis). [Stop automation before changing or removing the binding](adcs/renewal.md#independent-iis-renewal).
+For a package that declares the separately qualified `windows-store-only-adcs-v1` capability, choose **Issue from Microsoft CA**, the confirmed issuer, the owning agent and the DNS names. The certificate is installed with its protected key in `LocalMachine\My`; IIS is not required. Installation does not configure or verify a live service. Renewal is off until explicitly enabled and uses the same agent. When renewal is due, TokenTimer requests a fresh CA check automatically if needed; check the agent and CA if it remains pending. The previous certificate is retained; configure and verify any service separately. If this capability is absent, the store-only action is unavailable.
 
-Creating an issuer or profile alone does not issue a certificate. See [automatic CA checks](adcs/renewal.md#automatic-preflight-refresh) and [domain trust with Group Policy](../adcs-gpo-trust.md).
+[Store renewal and IIS consumers](adcs/renewal.md#store-renewal) · [Independent IIS renewal](adcs/renewal.md#independent-iis-renewal) · [Renewal profile](adcs/renewal.md#renewal-profile) · [Automatic preflight refresh](adcs/renewal.md#automatic-preflight-refresh)
+
+**Renewal profiles** is the shared list on that page, and it is listed first. ACME profiles appear there after an issuance. **AD CS issuers**, further down, only prepares a private CA. Confirm an issuer there before **New AD CS profile** can select it.
 
 <a id="per-enrollment-timing-and-certificate-policy"></a>
 <a id="validation-deferral-deadline"></a>

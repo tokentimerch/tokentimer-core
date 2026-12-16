@@ -151,13 +151,12 @@ upload it to a ticket, support request or evidence store.
 
 For `material_binding_uncertain` or `orphaned_unknown_effect`, first repair the
 actual certificate/key files and, for service delivery, the configured service
-and listeners. Run this in Bash and enter the consumer binding UUID. The
-command runs as the agent account.
+and listeners. Then run reconciliation as the agent account, replacing
+`<bindingId>` with the consumer binding UUID:
 
-```bash
-read -r -p 'Consumer binding UUID: ' binding_id &&
-  sudo -u tokentimer-agent env TOKENTIMER_AGENT_CONFIG_DIR=/opt/tokentimer-agent/state \
-    node /opt/tokentimer-agent/app/bin/reconcile-material-binding.js "$binding_id"
+```sh
+sudo -u tokentimer-agent env TOKENTIMER_AGENT_CONFIG_DIR=/opt/tokentimer-agent/state \
+  node /opt/tokentimer-agent/app/bin/reconcile-material-binding.js <bindingId>
 ```
 
 This checks local files/listeners and clears the local uncertain marker.
