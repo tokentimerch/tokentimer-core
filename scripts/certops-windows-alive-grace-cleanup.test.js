@@ -42,7 +42,7 @@ test("actual Windows cleanup drains independent transports and preserves native 
     end = statements.findIndex(
       (n) =>
         n.type === "IfStatement" &&
-        source.slice(...n.test.range) === "werTouched",
+        source.slice(...n.test.range) === "werSnapshot",
     );
   assert.ok(start >= 0 && end > start);
   const body =

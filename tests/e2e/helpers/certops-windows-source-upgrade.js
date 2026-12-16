@@ -4,7 +4,7 @@
  * unique operator-created non-exportable CNG certificate and IIS endpoint, uses
  * independent trusted TLS before/after the actual candidate installer, and
  * removes exactly those resources. This is historical SOURCE build evidence;
- * it cannot qualify the incomplete published predecessor archive.
+ * it does not qualify the separately distributed archive.
  */
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto"),net=require("node:net"),tls=require("node:tls");
 const {createHostGate}=require("../../../packages/agent/scripts/host-gate");
@@ -58,7 +58,13 @@ async function qualifySourceUpgrade({workDir,repoRoot,ps,waitUntil,reportDirecto
  assert.equal(ps("$s=Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\";$p=Get-CimInstance Win32_Process -Filter \"ProcessId=$($s.ProcessId)\";(Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid).Sid"),beforeIdentity);
  Object.assign(facts,{nonExportableCngKeyPreserved:true,iisBindingPreserved:true,trustedTlsPreserved:true,serviceIdentityPreserved:true});
  },{evidenceLevel:"real-host",oracle:"Real distinct-version product installer and authenticated historical/candidate heartbeats; fresh native CNG, IIS and authenticated TLS observations across SCM migration"});
- }catch(error){primary=error;}finally{
+ }catch(error){
+   primary=error;
+   const code = error instanceof Error ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
+   if (["ERR_WINDOWS_INSTALL_TIMEOUT","ERR_WINDOWS_INSTALL_SOURCE_PREFLIGHT","ERR_WINDOWS_INSTALL_RUNTIME_PREFLIGHT","ERR_WINDOWS_INSTALL_ROOT_PREFLIGHT","ERR_WINDOWS_INSTALL_FAILED"].includes(code)) {
+     gate.report.installerFailure = code;
+   }
+ }finally{
  const clean=action=>{try{action();}catch(error){errors.push(error);}};
  if(sslOwned)clean(()=>ps(`& netsh.exe http delete sslcert ${endpoint} | Out-Null; if($LASTEXITCODE -ne 0){throw 'Owned endpoint cleanup failed'}`));
  if(siteOwned)clean(()=>ps(`Import-Module WebAdministration;if(Test-Path 'IIS:\\Sites\\${site}'){Remove-Website -Name '${site}'};if(Test-Path 'IIS:\\Sites\\${site}'){throw 'Site survived cleanup'}`));

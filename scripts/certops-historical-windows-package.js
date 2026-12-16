@@ -8,9 +8,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
-const historical = Object.freeze({ tag: "v0.17.2", version: "0.17.2",
-  commit: "6c902405c7b5d229e2f47b4d5436d780e91c5e17", tagObject: "853ac07cce5d3ea01900c1cdfa7ad32c070d3b49",
-  publishedArchiveSha256: "c602fe36825c74d423c2c9b89680df3b1ac76542f71804de14dc5e2ec5aa85bf" });
+// The predecessor must create its own protected application fingerprint.
+// Unsealed installations require a controlled reinstall, not an in-place upgrade.
+const historical = Object.freeze({ tag: "v0.21.1", version: "0.21.1",
+  commit: "d72d7b9c941c8b1ac040f4106bafb22fe502e813", tagObject: "0673783afddf100e92f4d23ee7c2062a416ebc8c",
+  publishedArchiveSha256: "2b2677f686ae596593f38dfc2385ca16be8cfccc5bc2b14e88459105082b8261" });
 const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 function run(program, args, options) {
   const result = spawnSync(program, args, { encoding: "utf8", timeout: 300000, ...options });

@@ -212,6 +212,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
     : null;
   assert.equal(process.platform, "win32");
   const { receipt, configDir, ps, pool, workspaceId, agentId } = c;
+  c.checkpoint?.journeyStep("encoding-service");
   installed.assertOwnedRoot(receipt);
   assert.equal(receipt.historicalSupportingOnly, false);
   assertCleanupSafe(receipt.root);
@@ -261,6 +262,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
     noFixtureProcesses,
     "preexisting stopped fixture process drainage",
   );
+  c.checkpoint?.journeyStep("encoding-input");
   const originalService = stopped(),
     file = path.join(
       configDir,
@@ -305,6 +307,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
         .update(fs.readFileSync(f))
         .digest("hex"),
     }));
+  c.checkpoint?.journeyStep("encoding-custody");
   const originalNative = native(),
     originalFiles = protectedFiles(),
     originalPeer = await peer(c);
@@ -339,6 +342,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
     assert.ok(rows.length <= 1000);
     return rows;
   };
+  c.checkpoint?.journeyStep("encoding-inventory");
   const originalAgents = await agentInventory();
   const originalJobs = await jobs(),
     originalAgent = await agents();
@@ -395,6 +399,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
       "Encoding refusal replaced registered identity",
     );
   };
+  c.checkpoint?.journeyStep("encoding-backup");
   fs.writeFileSync(backup, original, { flag: "wx", mode: 0o600 });
   applyRestrictivePermissions(backup, { kind: "file" });
   const backupId = id(backup);
@@ -410,6 +415,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
     fdClosed = false;
   try {
     const runCase=async row=>{
+      if (mode === "encoding") c.checkpoint?.journeyStep(`encoding-${row.id}`);
       assert.ok(
         isDeepStrictEqual(stopped(), originalService),
         "Stopped service identity changed",
@@ -467,6 +473,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
       const restored=await require("../../../packages/agent/scripts/host/credential-weak-acl-fixture").withInstalledCredential({workDir:receipt.root,configDir,onWeak:()=>runCase(cases[0])});
       assert.deepEqual(restored,{originalHandleRestored:true,exactCredentialBytesPreserved:true,actualWeakAclReadRefused:true});
     }else for(const row of cases)await runCase(row);
+    c.checkpoint?.journeyStep("encoding-restore");
     assert.ok(isDeepStrictEqual(stopped(), originalService));
     assert.equal(id(file), fileId);
     assert.ok(fs.readFileSync(file).equals(lastWritten));
@@ -474,6 +481,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
     lastWritten = original;
     assert.equal(id(file), fileId);
     assert.ok(fs.readFileSync(file).equals(original));
+    c.checkpoint?.journeyStep("encoding-restart");
     const started = spawnSync("sc.exe", ["start", "TokenTimerAgent"], {
       encoding: "utf8",
       windowsHide: true,
@@ -497,6 +505,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
         return false;
       }
     }, "repaired owned SYSTEM child");
+    c.checkpoint?.journeyStep("encoding-heartbeat");
     await until(async () => {
       const now = await agents();
       return (
@@ -505,6 +514,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
         String(now.uptime_seconds) !== String(originalAgent.uptime_seconds)
       );
     }, "actual repaired heartbeat uptime");
+    c.checkpoint?.journeyStep("encoding-proof");
     await same(true);
     const observed = JSON.parse(ps(installed.observationScript()));
     installed.validateObservation(observed, {
