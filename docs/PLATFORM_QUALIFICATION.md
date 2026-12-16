@@ -8,6 +8,8 @@ The Core 0.21.1 smoke test used the published images, Docker Engine 29.1.5, and 
 
 Debian 12 and Arch Linux ran under WSL2. RHEL 9.9 and SLES 15 SP7 ran on native Azure VMs.
 
+Ubuntu 22.04.5 and AlmaLinux 9.8 passed the same startup checks under WSL2 using the released Core 0.21.1 Compose files and images, Compose 5.1.1, and the default ports on localhost. Ubuntu used Docker Engine 29.3.0. AlmaLinux used Docker Engine 29.10.2 with its nftables firewall backend active. The release images were preloaded for the AlmaLinux test, which ran in an isolated network.
+
 The native SLES test used the published Compose files with their default ports, TCP 4000 for the API, 5173 for the dashboard, and 5432 for PostgreSQL. Docker's iptables rules were active for all three ports. The API and dashboard returned HTTP 200 on both loopback and the VM's private IP, and PostgreSQL accepted a connection on port 5432.
 
 In the separate SLES test with mirrored WSL2 networking, the container health checks passed while host requests to `127.0.0.1` timed out. With the same published ports on `127.0.0.2`, host HTTP checks passed inside SLES with Docker firewall rules active. [SLES Compose setup](INSTALL_COMPOSE.md#local-http-on-sles-under-wsl2)
