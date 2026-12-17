@@ -15,7 +15,11 @@ Follow [fingerprint inventory upgrade guidance](CONFIGURATION.md#upgrading-to-fi
 
 ## Docker Compose
 
-From the installed Compose directory, update the deployment files to the target release and review `.env.example` changes without overwriting your `.env`. Set `TT_IMAGE_TAG` to the selected published release in `.env`, then:
+From the installed Compose directory, update the deployment files to the target release and review `.env.example` changes without overwriting your `.env`. Set `TT_IMAGE_TAG` to the selected published release in `.env`. If `TT_IMAGE_TAG` was exported in the current shell, run `unset TT_IMAGE_TAG` so Compose reads the value from `.env`.
+
+Keep the original Compose project name, environment-file options and additional `-f` files in their original order for every command below.
+
+Then run:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.images.yml pull
@@ -36,6 +40,7 @@ read -r -p 'Target Core chart version: ' CORE_CHART_VERSION
 helm upgrade tokentimer oci://ghcr.io/tokentimerch/charts/tokentimer \
   --version "$CORE_CHART_VERSION" -f my-values.yaml -n tokentimer --wait
 kubectl rollout status deployment/tokentimer-api -n tokentimer
+kubectl rollout status deployment/tokentimer-dashboard -n tokentimer
 kubectl get jobs,cronjobs -n tokentimer
 ```
 

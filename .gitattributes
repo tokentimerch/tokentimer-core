@@ -12,3 +12,5 @@
 *.ttf binary
 *.eot binary
 *.pdf binary
+
+scripts/ci-guards/doc-anchors.txt linguist-generated=true

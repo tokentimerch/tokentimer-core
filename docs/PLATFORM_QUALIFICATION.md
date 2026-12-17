@@ -12,7 +12,7 @@ Ubuntu 22.04.5 and AlmaLinux 9.8 passed the same startup checks under WSL2 using
 
 The native SLES test used the published Compose files with their default ports, TCP 4000 for the API, 5173 for the dashboard, and 5432 for PostgreSQL. Docker's iptables rules were active for all three ports. The API and dashboard returned HTTP 200 on both loopback and the VM's private IP, and PostgreSQL accepted a connection on port 5432.
 
-In the separate SLES test with mirrored WSL2 networking, the container health checks passed while host requests to `127.0.0.1` timed out. With the same published ports on `127.0.0.2`, host HTTP checks passed inside SLES with Docker firewall rules active. [SLES Compose setup](INSTALL_COMPOSE.md#local-http-on-sles-under-wsl2)
+In the separate SLES test with mirrored WSL2 networking, the container health checks passed while host requests to `127.0.0.1` timed out. With the same published ports on `127.0.0.2`, host HTTP checks passed inside SLES with Docker firewall rules active. [SLES Compose setup](install/compose-options.md#local-http-on-sles-under-wsl2)
 
 ## Agent installation and enrollment
 
@@ -25,4 +25,4 @@ On SLES 15 SP7, the Agent 0.21.1 runtime with the updated installer passed the s
 - **ACME** Ubuntu 22.04, 24.04, and 26.04 used Certbot under systemd. AlmaLinux 9 used acme.sh under systemd. Both paths exercised certificate discovery, issuance, and automatic renewal. Alpine 3.24 exercised enrollment, issuance, and automatic renewal with acme.sh in the foreground. The WSL2 lab used Cloudflare DNS-01 and Let's Encrypt staging and wrote certificates to disk.
 - **nginx** Ubuntu 24.04 passed reload and live TLS verification. [Qualification run](https://github.com/tokentimerch/tokentimer-core/actions/runs/43422278700)
 - **OS trust store** CA anchor installation and removal passed on Ubuntu 22.04 and 24.04, AlmaLinux 9 in a container, and Debian 12 in a container connected to TokenTimer Cloud.
-- **Windows agent** The installation guide records the verified platform versions and installer conditions. [Windows agent installation](certops/agent/install-windows.md)
+- **Windows agent** The installation guide records the verified platform versions and installer conditions. [Windows agent installation](certops/agent/windows/setup.md)
