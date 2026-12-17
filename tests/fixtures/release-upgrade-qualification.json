@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "status": "proposed",
+  "corePublicBaselineArtifacts": {
+    "tag": "v0.21.1",
+    "manifestDigests": {
+      "ghcr.io/tokentimerch/tokentimer-core-api": "sha256:7837606e6e0e025746483b25618b404c01e168904fd914b2f6699595607c48be",
+      "ghcr.io/tokentimerch/tokentimer-core-dashboard": "sha256:414d4c5943e30f2532e24b0b15c5fa35dc5707f6c03975f739b52d4ed22fd5e9",
+      "ghcr.io/tokentimerch/tokentimer-core-worker": "sha256:e3a2203df30630383d98f75d4e65e62f087b1dab0e2acc18c2e708a015e2b481",
+      "ghcr.io/tokentimerch/tokentimer-core-k8s-controller": "sha256:20dec29656310bd653d304c6bd6f114c67d80fd0a15100a83b7dae0c67ef2cb9",
+      "ghcr.io/tokentimerch/charts/tokentimer": "sha256:b5efd416fdd6faa6e21847b8253d55742e3e239c2a5940a065f79b2ed27909ba"
+    },
+    "releaseAssetDigests": {
+      "tokentimer-agent-0.21.1.tgz": "sha256:2b2677f686ae596593f38dfc2385ca16be8cfccc5bc2b14e88459105082b8261",
+      "windows-authenticode.json": "sha256:467cfec960ee8f931e4cc1fdc4263301c687b6331b5ac2564f969b620fbee4d0"
+    }
+  },
+  "outsideSourceReceipt": [
+    { "id": "core-packaged-upgrade", "status": "NOT RUN", "reason": "requires-exact-candidate-images-and-chart" },
+    { "id": "cloud-packaged-upgrade", "status": "NOT RUN", "reason": "requires-authorized-registry-and-isolated-saas-runner" },
+    { "id": "enterprise-packaged-upgrade", "status": "NOT RUN", "reason": "requires-authorized-harbor-and-test-license" },
+    { "id": "v1-rbac-upgrade", "status": "BLOCKED", "reason": "requires-maintainer-approval-and-exact-v1-candidate" }
+  ],
+  "paths": [
+    {
+      "id": "core-0.21.1-to-0.22-source",
+      "baseline": {
+        "tag": "v0.21.1",
+        "commit": "d72d7b9c941c8b1ac040f4106bafb22fe502e813"
+      },
+      "candidate": {
+        "version": "0.22.0",
+        "commit": "f877290166f8a66798320f15cf84ce981c486fe2"
+      },
+      "historicalCandidate": {
+        "version": "0.22.0",
+        "commit": "3b498f3c857d2b8abb6896f6a03f68eccf6f3e59"
+      },
+      "postgresMajor": 16,
+      "postgresVersion": "16.16",
+      "postgresImage": "sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6",
+      "samlIdpImage": "quay.io/keycloak/keycloak@sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332",
+      "scenarios": ["baseline-login", "migration-reentry", "upgrade", "replay", "candidate-login", "restore-login"],
+      "continuityScenarios": [
+        "baseline-identity-ownership", "candidate-identity-ownership", "restore-identity-ownership",
+        "baseline-oidc", "candidate-oidc", "restore-oidc",
+        "baseline-machine-credentials", "candidate-machine-credentials", "restore-machine-credentials",
+        "baseline-stored-integration", "candidate-stored-integration", "restore-stored-integration"
+      ],
+      "samlScenarios": ["baseline-saml", "candidate-saml", "restore-saml"]
+    }
+  ],
+  "overlayReleases": {
+    "cloud": {
+      "candidate": {
+        "commit": "e46831136dc3892991131154c2ef74e7d4ed37e5",
+        "coreCommit": "7b5b3e3c9b2224067f9a49bcde6a9a8eef6c1203"
+      },
+      "releases": [
+        { "tag": "v0.20.0", "commit": "754d26172fbd2cb6ff45a6b68563ff2d6fbda909", "coreCommit": "999e081be8a2fff3132f7b0785ccdd151bd1ca3b" },
+        { "tag": "v0.21.0", "commit": "f6ed9482510cc1de1074f53b37cd4fb2e99cf0d0", "coreCommit": "3b3df8df667bcad52cacf485986bf95865457dee" },
+        { "tag": "v0.21.1", "commit": "1b4c90151ca94c917c596427e0e71c2a955acf22", "coreCommit": "d72d7b9c941c8b1ac040f4106bafb22fe502e813" }
+      ]
+    },
+    "enterprise": {
+      "candidate": {
+        "commit": "3340e7f0549a25266a6253f0f714b1e4cba931e5",
+        "coreCommit": "7b5b3e3c9b2224067f9a49bcde6a9a8eef6c1203"
+      },
+      "releases": [
+        { "tag": "v0.20.0", "commit": "155b531cc1e511d53cceaa330435bf42f8bd28d4", "coreCommit": "6ec5b110cede46067ff2844467d168605ffa4c4a" },
+        { "tag": "v0.21.0", "commit": "b7b7e213147717606bef9063131df335bbae7457", "coreCommit": "3b3df8df667bcad52cacf485986bf95865457dee" },
+        { "tag": "v0.21.1", "commit": "33a7b26fa6facae4d75a604c397f8dd3104dd4bd", "coreCommit": "d72d7b9c941c8b1ac040f4106bafb22fe502e813" }
+      ]
+    }
+  }
+}
