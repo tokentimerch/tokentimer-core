@@ -1,4 +1,4 @@
-FROM node:22.23.5-alpine3.23
+FROM node:22.24.0-alpine3.24
 
 # Explicit minimums stop stale build-cache layers from keeping older packages.
 RUN apk update && apk upgrade --no-cache \

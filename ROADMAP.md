@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-12-16 (Core 0.22.0-rc.1, main `c90aa9fd`).
+Last reviewed: 2026-12-17 (Core 0.22.0 release candidate).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x

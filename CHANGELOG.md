@@ -9,7 +9,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.22.0-rc.1] - 2026-12-16
+## [0.22.0] - 2026-12-17
 
 ### Added
 
@@ -37,6 +37,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **Container runtimes.** Rebuild and upgrade Core images with Node.js 22.24.0 to receive runtime security fixes.
 - **API and agent builds.** Rebuilt the API discovery component with Go 1.26.12 and `golang.org/x/net` 0.64.0. The Linux revocation helpers and Windows agent binaries also use Go 1.26.12. **Operator action:** upgrade the API image and agent packages to pick up the updates.
 
 ## [0.21.1] - 2026-12-11

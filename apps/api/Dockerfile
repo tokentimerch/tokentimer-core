@@ -33,7 +33,7 @@ RUN go get \
     grep -Eq 'github.com/andybalholm/brotli[[:space:]]+v1[.]2[.]7([[:space:]]|$)' /tmp/subfinder-build-info && \
     grep -Eq 'github.com/klauspost/compress[[:space:]]+v1[.]20[.]2([[:space:]]|$)' /tmp/subfinder-build-info
 
-FROM node:22.23.5-slim
+FROM node:22.24.0-slim
 
 WORKDIR /app
 
