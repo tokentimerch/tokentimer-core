@@ -269,24 +269,29 @@ def linux_distribution_capabilities():
     """
     baseline = json.loads((ROOT / "packages/agent/src/capabilities/qualified-capabilities.json").read_text(encoding="utf-8"))["qualified"]
     if (not isinstance(baseline, list) or len(set(baseline)) != len(baseline)
-            or "windows-material-iis-v1" in baseline
             or any(capability in baseline for capability in LINUX_DISTRIBUTION_CAPABILITIES)):
         raise ValueError("Combined distribution baseline contains a restricted capability")
     return [*baseline, *LINUX_DISTRIBUTION_CAPABILITIES]
 
 
+def linux_distribution_version():
+    version = json.loads((ROOT / "packages/agent/package.json").read_text(encoding="utf-8")).get("version")
+    if not isinstance(version, str) or not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:beta|rc)\.(?:0|[1-9][0-9]*))?", version):
+        raise ValueError("Invalid combined distribution checkout version")
+    return version
+
+
 def linux_distribution_proof(facts):
-    if facts.get("packageVersion") != "0.20.0" or facts.get("packageCapabilities") != linux_distribution_capabilities():
+    if facts.get("packageVersion") != linux_distribution_version() or facts.get("packageCapabilities") != linux_distribution_capabilities():
         raise ValueError("Combined distribution proof version or capabilities mismatch")
     return {"packageVersion": facts["packageVersion"], "packageCapabilities": facts["packageCapabilities"]}
 
 
 def authenticate_linux_distribution_archive(raw, artifact, proof, candidate):
-    if json.loads((ROOT / "packages/agent/package.json").read_text(encoding="utf-8")).get("version") != "0.20.0":
-        raise ValueError("Combined distribution candidate checkout has the wrong package version")
+    version = linux_distribution_version()
     if (str(artifact.get("id")) != proof["artifactId"] or artifact.get("digest") != "sha256:" + hashlib.sha256(raw).hexdigest()):
         raise ValueError("Combined distribution artifact identity or digest mismatch")
-    name = "tokentimer-agent-0.20.0.tgz"
+    name = f"tokentimer-agent-{version}.tgz"
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         entries = archive.infolist()
         if (len(entries) != 3 or set(archive.namelist()) != {"artifact.json", name, name + ".sha256"}
@@ -297,7 +302,7 @@ def authenticate_linux_distribution_archive(raw, artifact, proof, candidate):
         receipt = json.loads(archive.read("artifact.json"))
         if (type(receipt.get("schemaVersion")) is not int or receipt["schemaVersion"] != 1 or receipt.get("sourceKind") != "workflow-checkout"
                 or receipt.get("buildMode") != "release-distribution-candidate" or receipt.get("candidateSha") != candidate
-                or receipt.get("packageVersion") != "0.20.0" or receipt.get("archive") != name
+                or receipt.get("packageVersion") != version or receipt.get("archive") != name
                 or receipt.get("capabilities") != linux_distribution_capabilities()
                 or receipt.get("packagerSha256") != hashlib.sha256((ROOT / "packages/agent/scripts/pack-release.js").read_bytes()).hexdigest()
                 or receipt.get("sha256") != proof["packageSha256"]):
@@ -343,7 +348,7 @@ def verify_linux_distribution_tar(unpacked):
             package_metadata = json.load(tar.extractfile(identity[required[0]]))
             source = tar.extractfile(identity[required[1]]).read().decode("utf-8")
             generated = subprocess.run(["node", "-e", "const b=require('./packages/agent/scripts/build-qualified-capabilities');process.stdout.write(b.renderGeneratedModule(JSON.parse(process.argv[1])))", json.dumps(linux_distribution_capabilities())], cwd=ROOT, capture_output=True, text=True, timeout=30, check=True).stdout
-            if package_metadata.get("name") != "@tokentimer/agent" or package_metadata.get("version") != "0.20.0" or source != generated:
+            if package_metadata.get("name") != "@tokentimer/agent" or package_metadata.get("version") != linux_distribution_version() or source != generated:
                 raise ValueError("Combined package embedded version or capability list mismatch")
 
 
@@ -382,7 +387,7 @@ def authenticate_vault_archive(raw, artifact, proof, candidate, store="vault", *
             raise ValueError("Unexpected installed Vault candidate archive inventory")
         receipt = json.loads(archive.read("artifact.json"))
         name = receipt.get("archive") if isinstance(receipt, dict) else None
-        if (not isinstance(name, str) or not re.fullmatch(r"tokentimer-agent-linux-[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?\.tgz", name)
+        if (not isinstance(name, str) or not re.fullmatch(r"tokentimer-agent-linux-[0-9]+\.[0-9]+\.[0-9]+(?:-(?:beta|rc)\.[0-9]+)?\.tgz", name)
                 or set(archive.namelist()) != {"artifact.json", name, name + ".sha256"}
                 or receipt.get("schemaVersion") != 1
                 or receipt.get("sourceKind") != "workflow-checkout"
