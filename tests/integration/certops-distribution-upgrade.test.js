@@ -235,6 +235,8 @@ describe("Core distribution and lifecycle migration histories", function () {
         ).rows;
         if (retained) {
           const expected = structuredClone(retained.before);
+          // Historical bindings continue using their existing connector selection.
+          expected.rows[2].connector = null;
           if (companions.includes('certops_consumer_verification_failures')) {
             Object.assign(expected.state, {
               verification_failure_count: '0', verification_failure_revision: null,
