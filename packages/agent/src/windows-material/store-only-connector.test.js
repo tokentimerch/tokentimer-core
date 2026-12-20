@@ -1,7 +1,6 @@
 "use strict";
 const test=require("node:test"), assert=require("node:assert/strict"), fs=require("node:fs"), os=require("node:os"), path=require("node:path"), crypto=require("node:crypto");
 const {createStoreOnlyConnector}=require("./store-only-connector");
-const {readProtectedFile}=require("../material-store");
 test("store connector invokes only fixed import and verify helper, and removes protected inputs",async t=>{
  const stateDir=fs.mkdtempSync(path.join(os.tmpdir(),"tt-store-connector-"));t.after(()=>fs.rmSync(stateDir,{recursive:true,force:true}));
  const certificatePem=fs.readFileSync(path.join(__dirname,"../verify/fixtures/leaf.crt.pem"),"utf8");
