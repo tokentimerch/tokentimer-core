@@ -48,8 +48,10 @@ called stable while they are open.
   issuer credentials fail closed if the key is missing.
   The first increment validates ACME directories through the issuer API.
   The [proposed ACME revocation design](docs/adr/0018-certops-acme-ca-revocation.md)
-  covers Linux agents. CA-backed revocation, step-ca and webhook connectors
-  remain open.
+  covers Linux agents. The next increment binds a signed revocation request
+  to the original Certbot issuance and records the CA submission. The
+  capability awaits packaged-agent qualification and OCSP/CRL confirmation.
+  Step-ca and webhook connectors remain open.
 - **Operational diagnostics**
   ([#232](https://github.com/tokentimerch/tokentimer-core/issues/232)).
   Correlate provider scan and import requests with the Run ID and show recovery

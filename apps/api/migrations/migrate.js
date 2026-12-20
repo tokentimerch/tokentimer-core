@@ -5489,6 +5489,12 @@ migrations.push({
   sql: fs.readFileSync(require("path").join(__dirname, "137-certops-agent-log-disabled-reason.sql"), "utf8"),
 });
 
+migrations.push({
+  version: 140,
+  name: "certops_acme_file_issuance_receipts",
+  sql: fs.readFileSync(require("path").join(__dirname, "140-certops-acme-file-issuance-receipts.sql"), "utf8"),
+});
+
 // Main may already contain v60 when PR #140's v58-v59 migrations arrive.
 // Apply by version rather than declaration position so each dependency exists.
 migrations.sort((a, b) => a.version - b.version);

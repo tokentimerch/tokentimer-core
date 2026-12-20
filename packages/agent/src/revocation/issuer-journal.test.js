@@ -54,3 +54,13 @@ test("marker fences concurrent calls and later retries", { skip: process.platfor
     assert.equal(checks, 2);
   } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
 });
+
+test("journal refuses a group-accessible state directory", { skip: process.platform === "win32" }, async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "revoke-insecure-"));
+  try {
+    fs.chmodSync(stateDir, 0o755);
+    const result = await executeRevocation({ stateDir, identity, assertClaim: async () => {}, send: () => assert.fail("sent"), checkStatus: () => assert.fail("checked") });
+    assert.equal(result.status, "refused");
+    assert.deepEqual(fs.readdirSync(stateDir), []);
+  } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
+});

@@ -42,6 +42,10 @@ function snapshot(identity) {
 async function executeRevocation({ stateDir, identity, assertClaim, send, checkStatus }) {
   if (typeof assertClaim !== "function" || typeof send !== "function" || typeof checkStatus !== "function") throw new Error("Missing callbacks");
   const target = snapshot(identity);
+  try {
+    const root = fs.lstatSync(stateDir);
+    if (!path.isAbsolute(stateDir) || !root.isDirectory() || root.isSymbolicLink() || !privateOwner(root)) throw new Error("Unsafe state directory");
+  } catch (_) { return { status: "refused", detail: "journal unavailable" }; }
   const dir = path.join(stateDir, "issuer-revocation-journal");
   const file = path.join(dir, `${target.certificateSha256}.json`);
   try { await assertClaim(); } catch (_) { return { status: "refused", detail: "claim unavailable" }; }

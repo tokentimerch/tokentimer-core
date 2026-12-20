@@ -55,6 +55,7 @@ const reservations = Object.freeze({
   134: "certops_solo_approval_authority",
   136: "workspace_weekly_digest_day",
   137: "certops_agent_log_disabled_reason",
+  140: "certops_acme_file_issuance_receipts",
 });
 
 function validateMigrationReservations(migrations) {

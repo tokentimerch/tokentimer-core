@@ -46,6 +46,7 @@
  * a second one.
  */
 
+const ISSUER_REVOCATION_PAYLOAD_SCHEMA = require("./issuer-revocation-payload.schema.json");
 const JOB_PAYLOAD_SCHEMA = require("./job-payload.schema.json");
 const PROTOCOL_SMOKE_PAYLOAD_SCHEMA = require("./protocol-smoke-payload.schema.json");
 const TRUST_JOB_PAYLOAD_SCHEMA = require("./trust-job-payload.schema.json");
@@ -106,6 +107,7 @@ function getAjv() {
   ajv.addSchema(SIGNED_DISPATCH_PAYLOAD_SCHEMA);
   ajv.addSchema(SIGNED_DISPATCH_WIRE_V1_SCHEMA);
   ajv.addSchema(SIGNED_DISPATCH_WIRE_V2_SCHEMA);
+  ajv.addSchema(ISSUER_REVOCATION_PAYLOAD_SCHEMA);
   ajv.addSchema(JOB_PAYLOAD_SCHEMA);
   ajv.addSchema(PROTOCOL_SMOKE_PAYLOAD_SCHEMA);
   ajv.addSchema(TRUST_JOB_PAYLOAD_SCHEMA);
@@ -126,6 +128,9 @@ function getAjv() {
  */
 function selectSchemaForAction(action) {
   if (typeof action !== "string") return null;
+  if (action === "revoke-from-issuer") {
+    return { schema: ISSUER_REVOCATION_PAYLOAD_SCHEMA, schemaId: ISSUER_REVOCATION_PAYLOAD_SCHEMA.$id };
+  }
   if (action === PROTOCOL_SMOKE_ACTION) {
     return {
       schema: PROTOCOL_SMOKE_PAYLOAD_SCHEMA,
@@ -194,6 +199,12 @@ function validateSignedJob(job) {
   }
 
   const valid = validateFn(job);
+  if (valid && action === "revoke-from-issuer") {
+    const snapshot = job.payload.issuerRevocation;
+    if (snapshot.workspaceId !== job.workspaceId || snapshot.agentId !== job.agentId) {
+      return { valid: false, schemaId: selection.schemaId, errors: [{ message: "issuer revocation snapshot identity does not match envelope" }] };
+    }
+  }
   return {
     valid,
     schemaId: selection.schemaId,

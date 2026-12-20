@@ -8056,6 +8056,34 @@ paths:
                     code: CERTOPS_CERTIFICATE_NOT_FOUND
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/v1/workspaces/{id}/certops/certificates/{certificateId}/issuer-revocation:
+    post:
+      tags: [CertOps]
+      summary: Request issuer revocation of a certificate
+      operationId: requestCertOpsIssuerRevocation
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - { in: path, name: certificateId, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirmed, expectedFingerprintSha256, reason, idempotencyKey]
+              properties:
+                confirmed: { type: boolean, enum: [true] }
+                expectedFingerprintSha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+                reason: { type: integer, enum: [0, 1, 3, 4, 5] }
+                idempotencyKey: { type: string, format: uuid }
+      responses:
+        "201": { description: Revocation request created }
+        "200": { description: Existing idempotent request returned }
+        "400": { description: Invalid request }
+        "403": { description: Forbidden }
+        "404": { description: Certificate or endpoint not found }
+        "409": { description: Request conflicts with current certificate or existing operation }
   /api/v1/workspaces/{id}/certops/certificates/{certId}/observations:
     get:
       tags: [CertOps]
@@ -15624,6 +15652,20 @@ components:
           type: boolean
           description: Approved read-only verification without installation or reload.
 
+    FileAcmeIssuanceReceipt:
+      type: object
+      additionalProperties: false
+      required: [operationId, accountId, accountUri, directoryUrl, certificatePem, certificateSha256, issuerPem, issuerSha256]
+      properties:
+        operationId: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.:-]+$' }
+        accountId: { type: string, minLength: 1, maxLength: 512 }
+        accountUri: { type: string, maxLength: 2048, pattern: '^https://[^\s/?#@]+(?:[/?#][^\s]*)?$' }
+        directoryUrl: { type: string, maxLength: 2048, pattern: '^https://[^\s/?#@]+(?:[/?#][^\s]*)?$' }
+        certificatePem: { type: string, minLength: 1, maxLength: 32768, pattern: '^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?$' }
+        certificateSha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+        issuerPem: { type: string, minLength: 1, maxLength: 32768, pattern: '^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?$' }
+        issuerSha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+
     MaterialDistribution_publicationReceipt:
       type: object
       additionalProperties: false
@@ -20245,7 +20287,7 @@ components:
                   maxItems: 16
                   items:
                     type: string
-                    enum: [renew, deploy, reload, revoke, noop, continue-enrollment, adcs-installation-proof, protocol_smoke, distribute-trust, revoke-trust, adcs-preflight, deploy-from-store, cleanup-from-store, reconcile-from-store]
+                    enum: [renew, deploy, reload, revoke, noop, continue-enrollment, adcs-installation-proof, protocol_smoke, distribute-trust, revoke-trust, revoke-from-issuer, adcs-preflight, deploy-from-store, cleanup-from-store, reconcile-from-store]
     CertOpsAgentClaimResponse:
       type: object
       description: Signed claimed jobs. Each job is the signed dispatch payload the agent verifies before execution.
@@ -20619,6 +20661,17 @@ components:
                   type: string
                   maxLength: 128
                   description: Single-use dispatch nonce from the signed job payload.
+                issuerRevocationResult:
+                  type: object
+                  additionalProperties: false
+                  required: [outcome]
+                  properties:
+                    outcome:
+                      type: string
+                      enum: [refused, pre_send_failure, ca_rejected, ca_accepted, outcome_unknown, status_only]
+                  description: Issuer revocation submission outcome. Certificate status is verified separately.
+                fileAcmeIssuanceReceipt:
+                  $ref: "#/components/schemas/FileAcmeIssuanceReceipt"
                 publicationReceipt:
                   $ref: "#/components/schemas/MaterialDistribution_publicationReceipt"
                 deploymentReceipt:

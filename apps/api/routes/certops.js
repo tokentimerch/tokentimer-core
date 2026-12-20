@@ -2696,6 +2696,46 @@ router.put(
 );
 
 router.post(
+  "/api/v1/workspaces/:id/certops/certificates/:certificateId/issuer-revocation",
+  getApiLimiter(),
+  rejectKeyMaterial,
+  requireCertOpsEnabled,
+  requireCertOpsSessionUser,
+  requireCertOpsWriteRole,
+  requireWorkspaceCertOpsActive,
+  async (req, res) => {
+    try {
+      const { job, created } = await require("../services/certops/issuerRevocationJobs").requestIssuerRevocation({
+        workspaceId: req.workspace.id,
+        registrationId: req.params.certificateId,
+        userId: req.user?.id,
+        body: req.body,
+      });
+      return res.status(created ? 201 : 200).json({
+        job: redactClaimIdForNonAdmins(req, jobDetail(job, req.authz?.workspaceRole)),
+      });
+    } catch (error) {
+      if (error.code === CERTOPS_WORKSPACE_PAUSED || error.code === CERTOPS_DISABLED) {
+        return res.status(error.code === CERTOPS_WORKSPACE_PAUSED ? 409 : 404).json({
+          error: error.message, code: error.code,
+        });
+      }
+      if (error.code === "23505" && error.constraint === "uq_certops_issuer_revocation_leaf") {
+        return res.status(409).json({ error: "An issuer revocation request already exists for this certificate.", code: "CERTOPS_ISSUER_REVOCATION_EXISTS" });
+      }
+      if (error.code === "CERTOPS_JOB_IDEMPOTENCY_CONFLICT") {
+        return res.status(409).json({ error: "The request ID was used for a different job.", code: error.code });
+      }
+      if (/^CERTOPS_ISSUER_REVOCATION_/.test(error.code || "") || error.code === "INSUFFICIENT_ROLE") {
+        return res.status(error.statusCode).json({ error: error.message, code: error.code });
+      }
+      logger.error("Issuer revocation request failed", { code: error.code || null, workspaceId: req.workspace?.id });
+      return res.status(500).json({ error: "Failed to request issuer revocation", code: "INTERNAL_ERROR" });
+    }
+  },
+);
+
+router.post(
   "/api/v1/workspaces/:id/certops/jobs",
   getApiLimiter(),
   rejectKeyMaterial,

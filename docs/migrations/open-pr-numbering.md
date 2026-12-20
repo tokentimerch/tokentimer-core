@@ -62,6 +62,7 @@ are reservations, not no-op migrations. They do not install another feature.
 | 134 | certops_solo_approval_authority | Record self-hosted solo confirmation |
 | 136 | workspace_weekly_digest_day | Store the configured weekly digest weekday |
 | 137 | certops_agent_log_disabled_reason | Record why an attempt could not stream agent output |
+| 140 | certops_acme_file_issuance_receipts | Preserve claim-bound file issuance receipts |
 
 Keep the solo confirmation migration at 134 and the weekly digest day at 136. The runner preserves both reviewed preview orders. Before integrating any later unpublished migration currently numbered 130–135, give it an unused reservation above 137. If a preview already applied that migration at a lower number, qualify that exact ledger and its schema dependencies before changing the canonical reservation.
 
