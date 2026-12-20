@@ -11,7 +11,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Vault and OpenBao can calculate rotation deadlines from KV v2 metadata using ordered path prefixes, durations in months, and a date source per rule. [Vault configuration](docs/configuration/vault.md)
+- **Helm Gateway API support.** Enable `httpRoute.enabled` to serve the API and dashboard through an existing Gateway with Gateway API v1. Keep `ingress.enabled` off. [Helm configuration](deploy/helm/README.md#gateway-api-httproute)
+- Vault and OpenBao can track KV v2 expiry with metadata permissions. Set dates in TokenTimer or calculate rotation deadlines with a duration and date source per path prefix. [Vault configuration](docs/configuration/vault.md)
 
 ## [0.22.0] - 2026-12-17
 

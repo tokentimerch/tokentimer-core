@@ -359,7 +359,7 @@ ingress:
     # cert-manager.io/cluster-issuer: letsencrypt-prod
   hosts:
     - host: tokentimer.local
-      paths:
+      paths: &defaultWebPaths
         - path: /api
           pathType: Prefix
           service: api
@@ -388,6 +388,15 @@ ingress:
     # - secretName: tokentimer-tls
     #   hosts:
     #     - tokentimer.local
+
+# -- Gateway API v1 (alternative to Ingress) ------------------------------------
+httpRoute:
+  enabled: false
+  annotations: {}
+  parentRefs: []  # Reference an existing Gateway by name, optionally namespace and sectionName.
+  hostnames: []   # Empty matches every hostname allowed by the listener.
+  # Both modes start with the same paths. Override each list independently.
+  paths: *defaultWebPaths
 
 # -- PostgreSQL ----------------------------------------------------------------
 postgresql:

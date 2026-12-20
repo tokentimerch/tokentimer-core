@@ -10,6 +10,14 @@ Access the application:
   API:       http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}/api
 {{- end }}
 
+{{- else if (.Values.httpRoute | default dict).enabled }}
+
+Check that the Gateway reports Accepted=True and ResolvedRefs=True for this HTTPRoute:
+  kubectl describe httproute {{ $fullname }} -n {{ .Release.Namespace }}
+{{- with .Values.httpRoute.hostnames }}
+  Hostnames: {{ join ", " . }}
+{{- end }}
+
 {{- else }}
 
 Get the application URLs by running:
