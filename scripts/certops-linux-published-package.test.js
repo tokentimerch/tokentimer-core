@@ -2,7 +2,7 @@
 // Public archive provenance/extraction and upgrade oracles are portable here.
 // These checks never execute either installer or mutate a real service.
 const {test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
-const {baseline,validateMembers,laterVersion,verifyReleaseMetadata}=require("./certops-linux-published-package");
+const {baseline,baselineForTag,validateMembers,laterVersion,verifyReleaseMetadata,requireExactCandidate}=require("./certops-linux-published-package");
 const {verifyProof}=require("../tests/e2e/helpers/linux-systemd-published-upgrade");
 test("native OpenBao packaging refuses a Vault candidate before extraction", () => {
   const { inspectLinuxCandidate } = require("./certops-linux-published-package");
@@ -63,6 +63,28 @@ test("published upgrade proof refuses invented archive identity history authorit
 test("published workflow uploads only independent upgrade and installed discovery reports",()=>{const yaml=require("node:module").createRequire(require.resolve("../node_modules/mocha/package.json"))("js-yaml"),workflow=yaml.load(fs.readFileSync(path.join(__dirname,"../.github/workflows/certops-linux-published-upgrade.yml"),"utf8")),job=workflow.jobs["linux-systemd"],steps=job.steps;assert.deepEqual(job.strategy.matrix.os,["ubuntu-22.04","ubuntu-24.04"]);assert.equal(job.if,"github.ref == 'refs/heads/main'");assert.ok(steps.some(step=>step.run?.includes("node packages/agent/scripts/pack-release.js")));assert.ok(steps.some(step=>step.run?.includes("CERTOPS_LINUX_PUBLISHED_INPUTS=")));const upload=steps.find(step=>step.uses?.startsWith("actions/upload-artifact@"));assert.deepEqual(upload.with.path.trim().split(/\r?\n/).map(value=>value.trim()),["qualification-results/linux-systemd-published-upgrade.json","qualification-results/linux-installed-file-discovery.json"]);assert.ok(steps.some(step=>step.if==="always()"&&step.run?.includes("certops-linux-systemd-cleanup.js")));});
 
 test("official release metadata must retain the exact published asset ID hash size and URL",()=>{const value={tag_name:baseline.tag,draft:false,prerelease:false,assets:[{id:baseline.assetId,name:`tokentimer-agent-${baseline.version}.tgz`,size:baseline.size,digest:`sha256:${baseline.sha256}`,browser_download_url:baseline.url}]};assert.equal(verifyReleaseMetadata(value),true);for(const field of ["id","size","digest","browser_download_url"]){const changed=structuredClone(value);changed.assets[0][field]="foreign";assert.throws(()=>verifyReleaseMetadata(changed));}assert.throws(()=>verifyReleaseMetadata({...value,draft:true}));});
+
+test("0.22 qualification requires a newer version and an independently pinned main archive", () => {
+  const predecessor = baselineForTag("v0.22.0");
+  assert.equal(predecessor.assetId, 895357538);
+  assert.equal(laterVersion("0.23.0-rc.1", predecessor), "0.23.0-rc.1");
+  assert.throws(() => laterVersion("0.22.0", predecessor));
+  assert.throws(() => baselineForTag("latest"));
+  const candidate = { archiveSha256: "c".repeat(64) };
+  const sha = "a".repeat(40);
+  const env = {
+    GITHUB_REF: "refs/heads/main", GITHUB_SHA: sha,
+    CERTOPS_LINUX_UPGRADE_CANDIDATE_SHA: sha,
+    CERTOPS_LINUX_UPGRADE_ARCHIVE_SHA256: candidate.archiveSha256,
+  };
+  assert.doesNotThrow(() => requireExactCandidate(candidate, predecessor, env));
+  for (const [key, value] of [
+    ["GITHUB_REF", "refs/heads/feat/local"],
+    ["GITHUB_SHA", "b".repeat(40)],
+    ["CERTOPS_LINUX_UPGRADE_CANDIDATE_SHA", ""],
+    ["CERTOPS_LINUX_UPGRADE_ARCHIVE_SHA256", "d".repeat(64)],
+  ]) assert.throws(() => requireExactCandidate(candidate, predecessor, { ...env, [key]: value }));
+});
 
 // Use the real replay producer and its persisted file, not a fabricated expiry
 // field: the historical/candidate qualification reads this same disk schema.

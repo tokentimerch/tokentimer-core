@@ -1859,11 +1859,26 @@ def _sanitized_report(value, suites, scopes, database_scopes=()):
                 result["nativeEnrollmentContention"] = bounded
         if value.get("suite") == "linux-systemd-published-upgrade":
             proof = value.get("nativePublishedLinuxUpgrade")
-            if not isinstance(proof, dict) or proof.get("baselineVersion") != "0.17.2" or proof.get("publishedAssetId") != 612562598 or proof.get("publishedArchiveSize") != 410054 or proof.get("publishedArchiveSha256") != "c602fe36825c74d423c2c9b89680df3b1ac76542f71804de14dc5e2ec5aa85bf" or proof.get("rollbackClaimed") is not False:
+            published = {
+                "0.17.2": (612562598, 410054, "c602fe36825c74d423c2c9b89680df3b1ac76542f71804de14dc5e2ec5aa85bf"),
+                "0.22.0": (895357538, 19904029, "24c9b6ade92416fd739e2b862f5225b96abfe7baf4b244e4c87284a84d0c00db"),
+            }
+            if not isinstance(proof, dict) or type(proof.get("baselineVersion")) is not str or proof.get("rollbackClaimed") is not False:
                 raise ValueError("Invalid published Linux upgrade provenance")
+            identity = (proof.get("publishedAssetId"), proof.get("publishedArchiveSize"), proof.get("publishedArchiveSha256"))
+            if identity != published.get(proof["baselineVersion"]):
+                raise ValueError("Invalid published Linux upgrade asset identity")
             bounded = {key: proof[key] for key in ("baselineVersion", "publishedAssetId", "publishedArchiveSize", "publishedArchiveSha256", "rollbackClaimed")}
-            if not isinstance(proof.get("candidateVersion"), str) or not re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", proof["candidateVersion"]):
+            version_pattern = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
+            if proof["baselineVersion"] == "0.22.0":
+                version_pattern += r"(?:-(?:beta|rc)\.[1-9][0-9]{0,5})?"
+                if not isinstance(proof.get("candidateSha"), str) or not re.fullmatch(r"[a-f0-9]{40}", proof["candidateSha"]):
+                    raise ValueError("Invalid candidate source SHA")
+                bounded["candidateSha"] = proof["candidateSha"]
+            if not isinstance(proof.get("candidateVersion"), str) or not re.fullmatch(version_pattern, proof["candidateVersion"]):
                 raise ValueError("Invalid candidate archive version")
+            if tuple(map(int, proof["candidateVersion"].split("-")[0].split("."))) <= tuple(map(int, proof["baselineVersion"].split("."))):
+                raise ValueError("Published Linux upgrade must use a later candidate version")
             if not isinstance(proof.get("candidateArchiveSha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", proof["candidateArchiveSha256"]):
                 raise ValueError("Invalid candidate archive digest")
             bounded.update({key: proof[key] for key in ("candidateVersion", "candidateArchiveSha256")})

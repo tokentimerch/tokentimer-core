@@ -91,6 +91,19 @@ function main([operation, directory]) {
     assertArtifact(query(`actions/artifacts/${identity.artifactId}`),
       { ...identity, name: `agent-signed-release-attempt-${identity.attempt}` });
     output({ "artifact-id": identity.artifactId, "run-id": identity.runId, "run-attempt": identity.attempt });
+  } else if (operation === "resolve-qualification") {
+    assert.equal(env.GITHUB_REF, "refs/heads/main", "Qualification must use trusted main");
+    assert.equal(sourceSha, env.GITHUB_SHA, "Qualification must use the checked-out commit");
+    assert.equal(sourceSha, env.CERTOPS_LINUX_UPGRADE_CANDIDATE_SHA, "Unexpected qualification commit");
+    assert.match(env.CERTOPS_LINUX_UPGRADE_ARCHIVE_SHA256 || "", digestPattern, "Expected independent archive digest");
+    const identity = {
+      ...parseAnnotation(`Windows-Agent-Artifact: ${env.TT_QUALIFICATION_ARTIFACT || ""}`),
+      sourceSha, repositoryId,
+    };
+    assertProducer(query(`actions/runs/${identity.runId}/attempts/${identity.attempt}`), identity);
+    assertArtifact(query(`actions/artifacts/${identity.artifactId}`),
+      { ...identity, name: `agent-signed-release-attempt-${identity.attempt}` });
+    output({ "artifact-id": identity.artifactId, "run-id": identity.runId, "run-attempt": identity.attempt });
   } else if (operation === "transfer") {
     const { GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: attempt, TT_ARTIFACT_ID: artifactId, TT_ARTIFACT_DIGEST: digest,
       TT_ARTIFACT_STAGE: stage } = env;
@@ -107,7 +120,7 @@ function main([operation, directory]) {
       runId: env.TT_PRODUCER_RUN, attempt: env.TT_PRODUCER_ATTEMPT });
     output({ "archive-sha256": archiveSha256 });
   } else {
-    throw new Error("Expected resolve, transfer or receipt");
+    throw new Error("Expected resolve, resolve-qualification, transfer or receipt");
   }
 }
 
