@@ -41,7 +41,7 @@ async function inventory() {
     )
   ).rows;
 }
-async function scan(pathPrefix = "", run = null, workspace = workspaceId) {
+async function scan(pathPrefix = "", run = null, workspace = workspaceId, metadataOnly = false) {
   const response = await request(app)
     .post("/api/v1/integrations/vault/scan")
     .set(run ? { Authorization: "Bearer vault-cleanup-test-worker" } : {})
@@ -49,7 +49,9 @@ async function scan(pathPrefix = "", run = null, workspace = workspaceId) {
       workspace_id: workspace,
       address,
       token: "synthetic-vault-token",
-      include: { kv: true, pki: false },
+      include: metadataOnly
+        ? { kv: false, pki: false, kvMetadata: { mode: "manual" } }
+        : { kv: true, pki: false },
       pathPrefix,
       ...(run ? { auto_sync_run: runs.runContext(run) } : {}),
     });
@@ -164,6 +166,14 @@ describe(
             },
           };
         else if (
+          options.method === "GET" &&
+          pathname.startsWith("/v1/secret/metadata/") &&
+          keys.includes(pathname.slice("/v1/secret/metadata/".length))
+        ) {
+          body = {
+            data: { current_version: 1, versions: { 1: { destroyed: false, deletion_time: "" } } },
+          };
+        } else if (
           pathname.startsWith("/v1/secret/data/") &&
           keys.includes(pathname.slice("/v1/secret/data/".length))
         ) {
@@ -205,6 +215,28 @@ describe(
       await workerPool?.end();
       await pool.end();
       // Keep the dedicated database as reproducible evidence; never shared data.
+    });
+
+    it("keeps a manually entered expiry across metadata and content imports", async () => {
+      const Token = require("../../apps/api/db/models/Token");
+      const preview = await scan("", null, workspaceId, true);
+      assert.deepEqual(preview.kvMetadata, { mode: "manual" });
+      assert.equal(preview.items.length, 2);
+      assert.ok(hits.every((hit) => !hit.pathname.includes("/data/")));
+      const firstImport = await importScan(preview, { cleanup: true });
+      assert.equal(firstImport.deleted_count, 0);
+      const token = firstImport.created[0];
+      assert.equal(token.expiresAt, null);
+      assert.equal(token.source_dimensions.kvDeadline, "needed");
+
+      await Token.update(token.id, { expiration: "2032-01-31" }, { manualExpirationSnapshot: null });
+      await importScan(await scan("", null, workspaceId, true), { cleanup: true });
+      await importScan(await scan("", null, workspaceId, true), { cleanup: true });
+      await importScan(await scan());
+      const result = await pool.query("SELECT expiration::text, source_dimensions FROM tokens WHERE id=$1", [token.id]);
+      assert.equal(result.rows[0].expiration, "2032-01-31");
+      assert.equal(result.rows[0].source_dimensions.kvDeadline, "manual");
+      assert.equal((await inventory()).length, 2);
     });
 
     it("manual cleanup cannot delete a legitimate public sibling after an explicitly excluded scan", async () => {

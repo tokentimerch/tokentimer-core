@@ -279,6 +279,7 @@ describe('ImportTokensModal source options', () => {
         ],
         summary: [],
         scan_id: 'first-scan',
+        kvMetadata: { mode: 'manual' },
       });
 
       renderPlain({ initialSource: from });

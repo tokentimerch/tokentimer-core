@@ -252,7 +252,13 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
     const sp = initialScanParams;
     setVaultAddress(sp.address || '');
     setVaultNamespace(sp.namespace || '');
-    setIncludeKV(sp.include?.kv ?? true);
+    setKvMode(
+      sp.include?.kvMetadata?.mode === 'manual'
+        ? 'manual'
+        : sp.include?.kv === false
+          ? 'off'
+          : 'content'
+    );
     setIncludePKI(sp.include?.pki ?? true);
     setPathPrefix(sp.pathPrefix || '');
     setFilterRules(Array.isArray(sp.filterRules) ? sp.filterRules : []);
