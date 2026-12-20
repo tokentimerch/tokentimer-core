@@ -156,15 +156,23 @@ describe('Import preview freshness', () => {
     );
   });
 
-  it('toggles path filters without losing include and exclude rules', async () => {
+  it('toggles advanced scan options without losing path filters', async () => {
     renderForm(ImportVaultForm);
     await connect('Vault', 'https://vault.your-org.com');
-    const toggle = screen.getByRole('button', { name: /Filter paths/ });
+    const toggle = screen.getByRole('button', {
+      name: 'Advanced scan options',
+    });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(
+      await screen.findByRole('group', { name: 'Asset kinds to scan' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Load engines' })
+    ).toBeInTheDocument();
     for (let index = 1; index <= 3; index++) {
-      fireEvent.click(screen.getByRole('button', { name: 'Add path' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Add path' }));
     }
     fireEvent.change(screen.getByLabelText('Rule 1 value'), {
       target: { value: 'secret/prod/' },
@@ -183,9 +191,11 @@ describe('Import preview freshness', () => {
     });
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(
-      screen.queryByRole('button', { name: 'Add path' })
-    ).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: 'Add path' })
+      ).not.toBeInTheDocument()
+    );
     fireEvent.click(scanButton('Vault'));
     await screen.findByText('1 matched');
     expect(mocks.vaultScan).toHaveBeenLastCalledWith(
@@ -213,6 +223,7 @@ describe('Import preview freshness', () => {
       })
     );
     fireEvent.click(toggle);
+    await screen.findByRole('group', { name: 'Path filters' });
     expect(screen.getByLabelText('Rule 2 value')).toHaveValue('secret/staging');
   });
 
@@ -241,8 +252,12 @@ describe('Import preview freshness', () => {
       fireEvent.click(screen.getByRole('button', { name: 'select-first-1' }));
       await waitFor(() => expect(ref.current.getSelectedCount()).toBe(1));
       if (provider === 'Vault') {
-        fireEvent.click(screen.getByRole('button', { name: 'Filter paths' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Add path' }));
+        fireEvent.click(
+          screen.getByRole('button', { name: 'Advanced scan options' })
+        );
+        fireEvent.click(
+          await screen.findByRole('button', { name: 'Add path' })
+        );
       } else {
         fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
       }
@@ -291,8 +306,12 @@ describe('Import preview freshness', () => {
       await connect(provider, placeholder);
       fireEvent.click(scanButton(provider));
       if (provider === 'Vault') {
-        fireEvent.click(screen.getByRole('button', { name: 'Filter paths' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Add path' }));
+        fireEvent.click(
+          screen.getByRole('button', { name: 'Advanced scan options' })
+        );
+        fireEvent.click(
+          await screen.findByRole('button', { name: 'Add path' })
+        );
       } else {
         fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
       }
@@ -355,9 +374,8 @@ describe('Restored Vault mount restrictions', () => {
         );
       const { ref, onError } = renderForm(ImportVaultForm);
       await connect('Vault', 'https://vault.your-org.com');
-      fireEvent.click(screen.getByRole('button', { name: 'Filter paths' }));
       fireEvent.click(
-        screen.getByRole('button', { name: /Advanced: Secrets engines/ })
+        screen.getByRole('button', { name: 'Advanced scan options' })
       );
       fireEvent.click(
         await screen.findByRole('button', { name: 'Load engines' })
@@ -411,9 +429,8 @@ describe('Restored Vault mount restrictions', () => {
       .mockResolvedValueOnce([prod, dev]);
     const { ref } = renderForm(ImportVaultForm);
     await connect('Vault', 'https://vault.your-org.com');
-    fireEvent.click(screen.getByRole('button', { name: 'Filter paths' }));
     fireEvent.click(
-      screen.getByRole('button', { name: /Advanced: Secrets engines/ })
+      screen.getByRole('button', { name: 'Advanced scan options' })
     );
     fireEvent.click(
       await screen.findByRole('button', { name: 'Load engines' })
@@ -462,9 +479,8 @@ describe('Restored Vault mount restrictions', () => {
       if (outcome === 'error')
         mocks.listMounts.mockRejectedValue(new Error('Discovery failed'));
       else mocks.listMounts.mockResolvedValue([]);
-      fireEvent.click(screen.getByRole('button', { name: 'Filter paths' }));
       fireEvent.click(
-        screen.getByRole('button', { name: /Advanced: Secrets engines/ })
+        screen.getByRole('button', { name: 'Advanced scan options' })
       );
       fireEvent.click(
         await screen.findByRole('button', { name: 'Load engines' })
@@ -509,9 +525,8 @@ describe('Restored Vault mount restrictions', () => {
       fireEvent.change(screen.getByPlaceholderText('scan-token'), {
         target: { value: 'secret' },
       });
-      fireEvent.click(screen.getByRole('button', { name: 'Filter paths' }));
       fireEvent.click(
-        screen.getByRole('button', { name: /Advanced: Secrets engines/ })
+        screen.getByRole('button', { name: 'Advanced scan options' })
       );
       fireEvent.click(
         await screen.findByRole('button', { name: 'Load engines' })

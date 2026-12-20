@@ -305,7 +305,9 @@ describe('Dashboard import forms', () => {
         />
       );
       if (name === 'Vault')
-        fireEvent.click(screen.getByRole('button', { name: /Filter paths/ }));
+        fireEvent.click(
+          screen.getByRole('button', { name: 'Advanced scan options' })
+        );
       await screen.findByDisplayValue('ignore-me');
       expect(
         screen
