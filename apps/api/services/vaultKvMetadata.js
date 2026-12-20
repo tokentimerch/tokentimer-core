@@ -153,6 +153,7 @@ function applyVaultKvImportDeadline(payload, existing) {
   const dimensions = payload.source_dimensions;
   const state = dimensions?.kvDeadline;
   const previous = existing?.source_dimensions?.kvDeadline;
+  const metadataOnly = isVaultKvMetadataDeadline(state);
   const preserveDeadline = () => {
     payload.expiration = existing?.expiresAt || NEVER_EXPIRES;
     dimensions.kvDeadline = previous || "existing";
@@ -161,11 +162,26 @@ function applyVaultKvImportDeadline(payload, existing) {
     if (oldRotation) dimensions.kvRotation = oldRotation;
     else delete dimensions.kvRotation;
   };
-  if (isVaultKvMetadataDeadline(state)) {
+  if (metadataOnly) {
     payload.location = "vault:" + payload.source_object_id;
     payload.category = existing?.category || "key_secret";
     payload.type = existing?.type || "secret";
     payload.notes = existing?.notes ?? null;
+  }
+
+  // The existing inventory row is locked by the import. Keep its deadline and
+  // provenance when an older scan is submitted after a newer observation.
+  if (existing?.source_observed_at &&
+      payload.source_observed_at &&
+      existing.category !== "cert" &&
+      payload.category !== "cert" &&
+      new Date(payload.source_observed_at) < new Date(existing.source_observed_at)) {
+    delete payload.expiration;
+    payload.source_dimensions = existing.source_dimensions;
+    return;
+  }
+
+  if (metadataOnly) {
     const rotationDeadline = state === "rotation_policy" ? dimensions.kvRotation?.deadline : undefined;
     if (vaultRetainedDeadline(rotationDeadline, existing)) {
       preserveDeadline();

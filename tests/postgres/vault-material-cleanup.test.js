@@ -31,7 +31,7 @@ const protectedPath = `bundles/${version}`;
 const publicPath = `${protectedPath}-public`;
 const address = "https://vault.cleanup.fixture.invalid";
 const hits = [];
-let keys, materialPresent, userId, workspaceId, app, runs, workerPool;
+let keys, materialPresent, lastRotatedAt, userId, workspaceId, app, runs, workerPool;
 
 async function inventory() {
   return (
@@ -41,7 +41,12 @@ async function inventory() {
     )
   ).rows;
 }
-async function scan(pathPrefix = "", run = null, workspace = workspaceId, metadataOnly = false) {
+async function scan(
+  pathPrefix = "",
+  run = null,
+  workspace = workspaceId,
+  include = { kv: true, pki: false },
+) {
   const response = await request(app)
     .post("/api/v1/integrations/vault/scan")
     .set(run ? { Authorization: "Bearer vault-cleanup-test-worker" } : {})
@@ -49,9 +54,7 @@ async function scan(pathPrefix = "", run = null, workspace = workspaceId, metada
       workspace_id: workspace,
       address,
       token: "synthetic-vault-token",
-      include: metadataOnly
-        ? { kv: false, pki: false, kvMetadata: { mode: "manual" } }
-        : { kv: true, pki: false },
+      include,
       pathPrefix,
       ...(run ? { auto_sync_run: runs.runContext(run) } : {}),
     });
@@ -171,7 +174,11 @@ describe(
           keys.includes(pathname.slice("/v1/secret/metadata/".length))
         ) {
           body = {
-            data: { current_version: 1, versions: { 1: { destroyed: false, deletion_time: "" } } },
+            data: {
+              current_version: 1,
+              versions: { 1: { destroyed: false, deletion_time: "" } },
+              custom_metadata: { last_rotated_at: lastRotatedAt },
+            },
           };
         } else if (
           pathname.startsWith("/v1/secret/data/") &&
@@ -193,6 +200,7 @@ describe(
     beforeEach(async () => {
       keys = [publicPath, "bundles/legacy-public"];
       materialPresent = false;
+      lastRotatedAt = null;
       hits.length = 0;
       workspaceId = crypto.randomUUID();
       await pool.query(
@@ -219,7 +227,8 @@ describe(
 
     it("keeps a manually entered expiry across metadata and content imports", async () => {
       const Token = require("../../apps/api/db/models/Token");
-      const preview = await scan("", null, workspaceId, true);
+      const include = { kv: false, pki: false, kvMetadata: { mode: "manual" } };
+      const preview = await scan("", null, workspaceId, include);
       assert.deepEqual(preview.kvMetadata, { mode: "manual" });
       assert.equal(preview.items.length, 2);
       assert.ok(hits.every((hit) => !hit.pathname.includes("/data/")));
@@ -230,13 +239,61 @@ describe(
       assert.equal(token.source_dimensions.kvDeadline, "needed");
 
       await Token.update(token.id, { expiration: "2032-01-31" }, { manualExpirationSnapshot: null });
-      await importScan(await scan("", null, workspaceId, true), { cleanup: true });
-      await importScan(await scan("", null, workspaceId, true), { cleanup: true });
+      await importScan(await scan("", null, workspaceId, include), { cleanup: true });
+      await importScan(await scan("", null, workspaceId, include), { cleanup: true });
       await importScan(await scan());
       const result = await pool.query("SELECT expiration::text, source_dimensions FROM tokens WHERE id=$1", [token.id]);
       assert.equal(result.rows[0].expiration, "2032-01-31");
       assert.equal(result.rows[0].source_dimensions.kvDeadline, "manual");
       assert.equal((await inventory()).length, 2);
+    });
+
+    it("preserves the observed Vault deadline and pending reminder when reimporting a stale preview", async () => {
+      keys = [publicPath];
+      const include = {
+        kv: false,
+        pki: false,
+        kvMetadata: {
+          mode: "rotation",
+          rules: [{ prefix: "secret/bundles", months: 3, dateSource: "custom_metadata.last_rotated_at" }],
+        },
+      };
+
+      lastRotatedAt = "2025-02-01";
+      const stale = await scan("", null, workspaceId, include);
+      assert.equal(stale.items[0].expiration, "2025-05-01");
+
+      lastRotatedAt = "2025-03-02";
+      const recent = await scan("", null, workspaceId, include);
+      assert.equal(recent.items[0].expiration, "2025-06-02");
+      const { created: [token] } = await importScan(recent);
+      assert.equal(token.expiresAt, "2025-06-02");
+
+      const { rows: [reminder] } = await pool.query(
+        `INSERT INTO alert_queue (user_id, token_id, alert_key, threshold_days, due_date, channels, status)
+         VALUES ($1, $2, $3, 7, '2025-05-26', '["email"]'::jsonb, 'pending')
+         RETURNING *`,
+        [userId, token.id, "token_expiry:" + token.id + ":7"],
+      );
+      assert.equal(reminder.status, "pending");
+
+      const replay = await importScan(stale);
+      assert.equal(replay.created_count, 0);
+      const { rows: [stored] } = await pool.query(
+        "SELECT expiration::text, source_dimensions FROM tokens WHERE id=$1", [token.id],
+      );
+      assert.equal(stored.expiration, "2025-06-02");
+      assert.equal(stored.source_dimensions.kvRotation.referenceDate, "2025-03-02");
+      const { rows: reminders } = await pool.query("SELECT * FROM alert_queue WHERE token_id=$1", [token.id]);
+      assert.deepEqual(reminders, [reminder]);
+
+      // A fresh observation can legitimately correct the provider's date backwards.
+      lastRotatedAt = "2025-02-15";
+      const correction = await importScan(await scan("", null, workspaceId, include));
+      assert.equal(correction.updated[0].id, token.id);
+      assert.equal(correction.updated[0].expiresAt, "2025-05-15");
+      const { rows: [archived] } = await pool.query("SELECT alert_key FROM alert_queue WHERE id=$1", [reminder.id]);
+      assert.match(archived.alert_key, /:previous_expiration:/);
     });
 
     it("manual cleanup cannot delete a legitimate public sibling after an explicitly excluded scan", async () => {
