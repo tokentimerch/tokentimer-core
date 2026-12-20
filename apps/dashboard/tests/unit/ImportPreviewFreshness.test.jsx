@@ -127,8 +127,8 @@ beforeEach(() => {
   for (const [, , scan] of providers) scan.mockResolvedValue(preview);
   mocks.vaultScan.mockImplementation(async ({ include }) => ({
     ...preview,
-    ...(include.kvMetadata?.mode === 'manual'
-      ? { kvMetadata: { mode: 'manual' } }
+    ...(include.kvMetadata
+      ? { kvMetadata: { mode: include.kvMetadata.mode } }
       : {}),
   }));
 });
@@ -187,6 +187,55 @@ describe('Import preview freshness', () => {
     expect(
       screen.getByRole('checkbox', { name: /Secrets & keys/ })
     ).not.toBeChecked();
+  });
+
+  it('submits an ordered list of Vault rotation rules without reading secret values', async () => {
+    const { ref } = renderForm(ImportVaultForm);
+    await connect('Vault', 'https://vault.your-org.com');
+    fireEvent.click(
+      screen.getByRole('radio', { name: /Apply rotation rules/ })
+    );
+    const rules = screen.getByRole('group', { name: 'Rules by path prefix' });
+    expect(rules).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+    fireEvent.change(screen.getByLabelText('Rotation rule 1 path prefix'), {
+      target: { value: 'secret/production' },
+    });
+    fireEvent.change(screen.getByLabelText('Rotation rule 1 months'), {
+      target: { value: '6' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+    fireEvent.change(screen.getByLabelText('Rotation rule 2 path prefix'), {
+      target: { value: 'secret/staging' },
+    });
+    fireEvent.change(screen.getByLabelText('Rotation rule 2 date source'), {
+      target: { value: 'updated_time' },
+    });
+    const include = {
+      kv: false,
+      pki: true,
+      kvMetadata: {
+        mode: 'rotation',
+        rules: [
+          {
+            prefix: 'secret/production',
+            months: 6,
+            dateSource: 'custom_metadata.last_rotated_at',
+          },
+          { prefix: 'secret/staging', months: 3, dateSource: 'updated_time' },
+        ],
+      },
+    };
+    fireEvent.click(scanButton('Vault'));
+    await screen.findByText('1 matched');
+    expect(mocks.vaultScan).toHaveBeenCalledWith(
+      expect.objectContaining({ include })
+    );
+    expect(ref.current.getCredentials().scanParams.include).toEqual(include);
+    fireEvent.change(screen.getByLabelText('Rotation rule 2 months'), {
+      target: { value: '5' },
+    });
+    expect(screen.queryByText('1 matched')).toBeNull();
   });
 
   it('toggles advanced scan options without losing path filters', async () => {

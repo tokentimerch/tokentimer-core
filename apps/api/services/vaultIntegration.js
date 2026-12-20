@@ -6,7 +6,7 @@ const {
   formatDateYmd,
 } = require("./integrationUtils");
 const { logger } = require("../utils/logger");
-const { normalizeVaultScanInclude, encodeVaultMetadataPath } = require("./vaultKvMetadata");
+const { normalizeVaultScanInclude, encodeVaultMetadataPath, vaultRotationDeadline } = require("./vaultKvMetadata");
 const {
   createVaultAuthSession,
   isVaultAuthError,
@@ -530,10 +530,11 @@ async function readKvV2Metadata({ address, session, mountPath, secretPath }) {
   }
   const deletionTime = version.deletion_time ? Date.parse(version.deletion_time) : Infinity;
   if (Number.isNaN(deletionTime)) throw new Error("Invalid Vault KV deletion time");
-  return !version.destroyed && deletionTime > Date.now();
+  return !version.destroyed && deletionTime > Date.now() ? data : null;
 }
 
-function buildKvMetadataItem(mount, path) {
+function buildKvMetadataItem(mount, path, metadata, rotationRules) {
+  const rotation = rotationRules && vaultRotationDeadline(mount + path, metadata, rotationRules);
   return {
     source: "vault-kv",
     mount,
@@ -541,11 +542,12 @@ function buildKvMetadataItem(mount, path) {
     name: path.split("/").at(-1),
     category: "key_secret",
     type: "secret",
-    expiration: null,
+    expiration: rotation?.deadline ?? null,
     location: `vault:${mount}${path}`,
     sourceKind: "vault-kv",
     sourceObjectId: `${mount}${path}`,
-    kvDeadline: "needed",
+    kvDeadline: rotation?.deadline ? "rotation_policy" : "needed",
+    ...(rotation ? { kvRotation: rotation } : {}),
   };
 }
 
@@ -556,6 +558,7 @@ async function scanKvV2({
   maxItems = 500,
   pathPrefix = "",
   metadataOnly = false,
+  rotationRules,
 }) {
   const mountPath = mount.path; // already ends with '/'
   const read = metadataOnly ? readKvV2Metadata : readKvV2Secret;
@@ -642,7 +645,7 @@ async function scanKvV2({
           recordVaultItemReadFailure(e, readState);
           return null;
         }
-        if (metadataOnly) return secret ? [buildKvMetadataItem(mountPath, key)] : [];
+        if (metadataOnly) return secret ? [buildKvMetadataItem(mountPath, key, secret, rotationRules)] : [];
         return buildKvSecretItems({ mountPath, key, secret });
       }),
     );
@@ -783,7 +786,7 @@ async function scanVault({
   categories = null,
 }) {
   include = normalizeVaultScanInclude(include);
-  const metadataOnly = include.kvMetadata?.mode === "manual";
+  const metadataOnly = Boolean(include.kvMetadata);
   const hasAppRole = Boolean(roleId && secretId);
   if (!address || !(token || hasAppRole)) {
     logger.error("Vault scan missing required parameters", {
@@ -901,6 +904,7 @@ async function scanVault({
           maxItems: maxItemsPerMount,
           pathPrefix,
           metadataOnly,
+          rotationRules: include.kvMetadata?.rules,
         });
         const items = rawItems.filter(keepByCategory);
         results.push(...items);
@@ -1014,7 +1018,7 @@ async function scanVault({
     address: maskVaultAddress(address),
   });
 
-  return { items: results, summary, mounts, ...(metadataOnly ? { kvMetadata: { mode: "manual" } } : {}) };
+  return { items: results, summary, mounts, ...(metadataOnly ? { kvMetadata: { mode: include.kvMetadata.mode } } : {}) };
 }
 
 module.exports = {

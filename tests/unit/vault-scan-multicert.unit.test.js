@@ -107,7 +107,8 @@ describe("Vault KV scan behavior", () => {
       data: {
         current_version: 1,
         versions: { 1: { destroyed: false, deletion_time: "" } },
-        custom_metadata: { sentinel: "do-not-return-this" },
+        updated_time: "2026-01-31T23:00:00Z",
+        custom_metadata: { last_rotated_at: "2026-01-15", sentinel: "do-not-return-this" },
       },
     } };
     const vault = await startFakeVault({
@@ -134,6 +135,18 @@ describe("Vault KV scan behavior", () => {
       expect(result.items.map((item) => item.sourceObjectId)).to.deep.equal(["secret/apps", "secret/apps/db"]);
       expect(result.items[0]).to.include({ expiration: null, kvDeadline: "needed" });
       expect(JSON.stringify(result)).not.to.include("do-not-return-this");
+      const rotated = await mod.scanVault({
+        address: vault.address, token: "fixture", pathPrefix: "apps",
+        include: { kv: false, pki: false, kvMetadata: { mode: "rotation", rules: [
+          { prefix: "secret/apps/db", months: 1, dateSource: "custom_metadata.last_rotated_at" },
+          { prefix: "secret/apps", months: 1, dateSource: "updated_time" },
+        ] } },
+      });
+      expect(valueReads).to.equal(0);
+      expect(rotated.kvMetadata).to.deep.equal({ mode: "rotation" });
+      expect(rotated.items.map(item => item.expiration)).to.deep.equal(["2026-02-28", "2026-02-15"]);
+      expect(rotated.items.map(item => item.kvDeadline)).to.deep.equal(["rotation_policy", "rotation_policy"]);
+      expect(JSON.stringify(rotated)).not.to.include("do-not-return-this");
     } finally {
       await vault.close();
     }

@@ -1,3 +1,4 @@
+import { vaultRotationReviewDetail } from './imports/VaultImportControls';
 import React from 'react';
 import {
   Box,
@@ -417,20 +418,29 @@ export default function IntegrationImportTable({
                               : 'Never expires',
                         })}
                       </Text>
-                      {(isNeverExpires(item.expiration) ||
-                        !item.expiration) && (
-                        <Tooltip
-                          label='This token type does not have an expiration date'
-                          fontSize='xs'
-                          hasArrow
-                          placement='top'
-                        >
-                          <Box as='span' display='inline-block'>
-                            <Badge colorScheme='blue'>∞</Badge>
-                          </Box>
-                        </Tooltip>
-                      )}
+                      {item.kvDeadline !== 'needed' &&
+                        (isNeverExpires(item.expiration) ||
+                          !item.expiration) && (
+                          <Tooltip
+                            label='This token type does not have an expiration date'
+                            fontSize='xs'
+                            hasArrow
+                            placement='top'
+                          >
+                            <Box as='span' display='inline-block'>
+                              <Badge colorScheme='blue'>∞</Badge>
+                            </Box>
+                          </Tooltip>
+                        )}
                     </HStack>
+                    {item.kvRotation ? (
+                      <Text fontSize='xs' color={labelMutedColor}>
+                        {item.kvDeadline === 'rotation_policy'
+                          ? 'Rotation deadline · '
+                          : ''}
+                        {vaultRotationReviewDetail(item.kvRotation)}
+                      </Text>
+                    ) : null}
                   </Td>
                   <Td>
                     {isEditing ? (

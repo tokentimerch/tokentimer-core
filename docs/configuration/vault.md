@@ -11,6 +11,8 @@ Vault address must use `http` or `https`. For a private Vault CA, set
 
 Grant the scan token the permissions for the engines you scan. With **Set dates manually**, grant `list` and `read` on the KV v2 metadata paths. Import the secrets, then open each asset marked **Date needed** to set its expiration. Reimports preserve dates set in TokenTimer. Use **Read secret values** if you need expiration fields or certificates stored inside KV values. That mode requires `read` on `secret/data/*`. PKI discovery can run with either KV mode. Under **Advanced scan options**, use **Path filters** to add exact paths or prefixes. Exclusions take priority.
 
+**Apply rotation rules** uses the same metadata permissions. Add ordered prefixes such as `secret/production` with a duration in months and a date source. The first matching prefix wins. Use `custom_metadata.last_rotated_at` to track a rotation recorded by your team. `updated_time` can move the deadline after other changes to the secret. If a source is missing or invalid, TokenTimer keeps the previous date or shows **Date needed**.
+
 ```hcl
 path "sys/mounts" {
   capabilities = ["read"]

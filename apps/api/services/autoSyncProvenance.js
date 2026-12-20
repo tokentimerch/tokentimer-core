@@ -199,10 +199,10 @@ async function withFencedImport(context, work) {
 
 async function upsertImportedToken({ context, payload, workspaceId, userId, manual, assignMembership, legacyLocation = null }) {
   const Token = require("../db/models/Token");
-  const { applyVaultKvImportDeadline, assertVaultKvImportCompatible } = require("./vaultKvMetadata");
+  const { applyVaultKvImportDeadline, assertVaultKvImportCompatible, isVaultKvMetadataDeadline } = require("./vaultKvMetadata");
   return withFencedImport(context, async (client, config) => {
     if (context && !payload.source_object_id) throw new Error("Auto-sync item is not part of its persisted scan");
-    const metadataOnly = payload.source_provider === "vault" && payload.source_dimensions?.kvDeadline === "needed";
+    const metadataOnly = payload.source_provider === "vault" && isVaultKvMetadataDeadline(payload.source_dimensions?.kvDeadline);
     if (metadataOnly) payload.location = `vault:${payload.source_object_id}`;
     const keys = [JSON.stringify([workspaceId, "name", payload.name, payload.location])];
     if (legacyLocation) {

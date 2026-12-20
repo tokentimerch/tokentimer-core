@@ -71,7 +71,7 @@ const {
   persistScan,
 } = require("../services/integrationScans");
 const { bindImportItemsToScan } = require("../services/scanBinding");
-const { vaultImportBindingsAreValid } = require("../services/vaultKvMetadata");
+const { vaultImportBindingsAreValid, vaultKvDeadlineDimensions, isVaultKvMetadataDeadline } = require("../services/vaultKvMetadata");
 
 const router = require("express").Router();
 
@@ -357,9 +357,7 @@ router.post(
                 mount: item.mount,
                 path: item.path,
                 category: item.category,
-                ...(item.kvDeadline ? { kvDeadline: item.kvDeadline } :
-                  item.sourceKind === "vault-kv" && item.category !== "cert" && item.expiration
-                    ? { kvDeadline: "secret_field" } : {}),
+                ...vaultKvDeadlineDimensions(item),
               }),
             })),
             subScopes: (result.summary || []).map((s) => ({
@@ -2454,7 +2452,7 @@ router.post(
             resolvers[originalIdx] = resolveForItem(i);
           });
         } catch (bindErr) {
-          if (provider === "vault" && indices.some((i) => itemsToImport[i]?.kvDeadline === "needed")) {
+          if (provider === "vault" && indices.some((i) => isVaultKvMetadataDeadline(itemsToImport[i]?.kvDeadline))) {
             return res.status(409).json({ error: "Vault metadata items require a matching completed scan" });
           }
           logger.warn("Scan binding failed for provider group", {

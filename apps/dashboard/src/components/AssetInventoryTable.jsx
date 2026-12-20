@@ -508,9 +508,11 @@ function AssetStatusPills({ token, getStatusMeta }) {
   const retired = certificateRetirementStatus(token);
   const expiry = getStatusMeta(token.expiresAt);
   const expiryStatus =
-    retired && expiry.key === 'healthy'
-      ? { ...expiry, label: 'Within validity' }
-      : expiry;
+    token.source_dimensions?.kvDeadline === 'needed'
+      ? { ...expiry, label: 'Date needed' }
+      : retired && expiry.key === 'healthy'
+        ? { ...expiry, label: 'Within validity' }
+        : expiry;
   const managed = token.__managedCert;
   const lifecycle = certificateLifecycleDescriptor(managed);
   const lifecycleKey = String(lifecycle.status || '').toLowerCase();
@@ -523,7 +525,14 @@ function AssetStatusPills({ token, getStatusMeta }) {
 
   return (
     <>
-      <Tooltip label='Asset expiry' shouldWrapChildren>
+      <Tooltip
+        label={
+          token.source_dimensions?.kvDeadline === 'rotation_policy'
+            ? 'Rotation deadline'
+            : 'Asset expiry'
+        }
+        shouldWrapChildren
+      >
         <StatusPill
           status={expiryStatus}
           styles={resolveStatusBadgeStyles(expiryStatus, isLight)}
@@ -882,6 +891,16 @@ function renderDataCell({ column, token, mode, helpers }) {
         </Text>
       );
     case 'expiresAt':
+      if (token.source_dimensions?.kvDeadline === 'rotation_policy') {
+        return (
+          <VStack spacing={0} align='start'>
+            <Text>{formatExpirationDate(token.expiresAt)}</Text>
+            <Text fontSize='xs' color={mutedTextColor}>
+              Rotation deadline
+            </Text>
+          </VStack>
+        );
+      }
       return formatExpirationDate(token.expiresAt, {
         neverExpiresText:
           token.source_dimensions?.kvDeadline === 'needed'
@@ -967,6 +986,10 @@ function AssetInventoryMobileCard({
   const location = helpers.getTokenLocation(token);
   const owner = helpers.getTokenOwner(token);
   const contactGroup = helpers.getTokenContactGroup(token);
+  const dateLabel =
+    token.source_dimensions?.kvDeadline === 'rotation_policy'
+      ? 'Rotation deadline'
+      : '';
   const expiresAtLabel = formatExpirationDate(token.expiresAt, {
     neverExpiresText:
       token.source_dimensions?.kvDeadline === 'needed'
@@ -1064,7 +1087,14 @@ function AssetInventoryMobileCard({
               </HStack>
               <HStack align='start' spacing={3}>
                 <MobileMetaItem label='Contact groups' value={contactGroup} />
-                <MobileMetaItem label='Expiration' value={expiresAtLabel} />
+                <MobileMetaItem
+                  label='Expiration'
+                  value={
+                    dateLabel
+                      ? dateLabel + ' · ' + expiresAtLabel
+                      : expiresAtLabel
+                  }
+                />
               </HStack>
             </VStack>
           </Box>

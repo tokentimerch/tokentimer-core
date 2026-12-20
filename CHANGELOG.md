@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Vault and OpenBao can calculate rotation deadlines from KV v2 metadata using ordered path prefixes, durations in months, and a date source per rule. [Vault configuration](docs/configuration/vault.md)
+
 ## [0.22.0] - 2026-12-17
 
 ### Added

@@ -19304,8 +19304,21 @@ components:
                   properties:
                     mode:
                       type: string
-                      enum: [manual]
-                      description: Scan KV v2 metadata and set expiration in TokenTimer after import.
+                      enum: [manual, rotation]
+                      description: Set dates manually or calculate a rotation deadline from metadata.
+                    rules:
+                      type: array
+                      maxItems: 50
+                      items:
+                        $ref: '#/components/schemas/VaultRotationRule'
+                  oneOf:
+                    - properties:
+                        mode:
+                          enum: [manual]
+                    - required: [rules]
+                      properties:
+                        mode:
+                          enum: [rotation]
               anyOf:
                 - not:
                     required: [kvMetadata]
@@ -19393,8 +19406,26 @@ components:
       properties:
         mode:
           type: string
-          enum: [manual]
-          description: Scan KV v2 metadata and set expiration in TokenTimer after import.
+          enum: [manual, rotation]
+          description: Effective metadata-only scan mode.
+    VaultRotationRule:
+      type: object
+      required: [prefix, months, dateSource]
+      properties:
+        prefix:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: Mount-qualified path prefix with segment boundaries. The first matching rule wins.
+          example: secret/production
+        months:
+          type: integer
+          minimum: 1
+          maximum: 120
+        dateSource:
+          type: string
+          enum: [updated_time, custom_metadata.last_rotated_at]
+          description: updated_time can change when a secret is updated without rotating the credential.
     VaultMountsRequest:
       allOf:
         - type: object
@@ -19495,8 +19526,27 @@ components:
       properties:
         kvDeadline:
           type: string
-          enum: [needed]
-          description: Vault KV v2 metadata-only item awaiting an expiration date.
+          enum: [needed, rotation_policy]
+          description: A Vault KV v2 item awaiting a date or dated by a rotation rule.
+        kvRotation:
+          type: object
+          properties:
+            prefix:
+              type: string
+            months:
+              type: integer
+            dateSource:
+              type: string
+              enum: [updated_time, custom_metadata.last_rotated_at]
+            referenceDate:
+              type: string
+              format: date
+            deadline:
+              type: string
+              format: date
+            reason:
+              type: string
+              enum: [no_rule, missing_date, invalid_date]
         location:
           type: string
           description: >-

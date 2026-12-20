@@ -325,7 +325,8 @@ const update = async (id, tokenData, { client: transactionClient = null, manualE
         if (current.source_dimensions?.kvDeadline === "needed" && metadata.expiration === "2099-12-31") {
           delete metadata.expiration;
         } else {
-          metadata.source_dimensions = { ...current.source_dimensions, kvDeadline: "manual" };
+          const { kvRotation: _rotation, ...dimensions } = current.source_dimensions || {};
+          metadata.source_dimensions = { ...dimensions, kvDeadline: "manual" };
         }
       }
       return update(id, metadata, { client });

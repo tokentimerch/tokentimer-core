@@ -2,22 +2,25 @@ import React from 'react';
 import {
   Badge,
   Box,
+  Button,
   Code,
   Flex,
   HStack,
   IconButton,
+  Input,
   Popover,
   PopoverArrow,
   PopoverBody,
   PopoverContent,
   PopoverTrigger,
+  Select,
   SimpleGrid,
   Text,
   VStack,
   chakra,
   useColorModeValue,
 } from '@chakra-ui/react';
-import { FiHelpCircle } from 'react-icons/fi';
+import { FiHelpCircle, FiPlus, FiTrash2 } from 'react-icons/fi';
 import { sanitizeFilterRules } from '../FilterRulesEditor';
 
 const MODES = [
@@ -44,6 +47,12 @@ const MODES = [
         . Existing expiration dates are preserved.
       </>
     ),
+  },
+  {
+    id: 'rotation',
+    label: 'Apply rotation rules',
+    hint: 'Metadata only',
+    help: 'Calculate a rotation deadline from metadata using a duration and date source for each path prefix.',
   },
 ];
 
@@ -86,7 +95,7 @@ export function VaultModeCards({
                     )}
                   </Box>
                 ))}
-                <Text>PKI scanning works with either mode.</Text>
+                <Text>PKI scanning works with all three modes.</Text>
               </VStack>
             </PopoverBody>
           </PopoverContent>
@@ -222,6 +231,202 @@ export function VaultAssetKinds({
         ))}
       </SimpleGrid>
     </Box>
+  );
+}
+
+const ROTATION_RULE_LIMIT = 50;
+
+function loadVaultRotationRules(storagePrefix) {
+  try {
+    const rules = JSON.parse(
+      localStorage.getItem(storagePrefix + '_rotation_rules') || '[]'
+    );
+    return Array.isArray(rules) ? rules : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+export function useVaultRotationRules(storagePrefix) {
+  const [drafts, setDrafts] = React.useState({});
+  const saved = React.useMemo(
+    () => loadVaultRotationRules(storagePrefix),
+    [storagePrefix]
+  );
+  const update = (rules, persist = false) => {
+    setDrafts(previous => ({ ...previous, [storagePrefix]: rules }));
+    if (persist) {
+      try {
+        localStorage.setItem(
+          storagePrefix + '_rotation_rules',
+          JSON.stringify(rules)
+        );
+      } catch (_) {}
+    }
+  };
+  return [drafts[storagePrefix] ?? saved, update];
+}
+
+export function vaultMetadataMode(mode) {
+  return mode === 'manual' || mode === 'rotation';
+}
+
+export function vaultScanInclude(mode, includePKI, rules) {
+  return {
+    kv: mode === 'content',
+    pki: includePKI,
+    ...(vaultMetadataMode(mode)
+      ? {
+          kvMetadata: {
+            mode,
+            ...(mode === 'rotation'
+              ? {
+                  rules: rules.map(({ prefix, months, dateSource }) => ({
+                    prefix,
+                    months: Number(months),
+                    dateSource,
+                  })),
+                }
+              : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+export function VaultRotationRules({
+  rules,
+  onChange,
+  borderColor,
+  helpTextColor,
+}) {
+  const change = (index, values) =>
+    onChange(
+      rules.map((rule, position) =>
+        position === index ? { ...rule, ...values } : rule
+      ),
+      true
+    );
+  return (
+    <VStack
+      role='group'
+      aria-label='Rules by path prefix'
+      align='stretch'
+      spacing={2}
+      p={3}
+      borderWidth='1px'
+      borderColor={borderColor}
+      borderRadius='md'
+    >
+      <Flex align='center' justify='space-between' gap={2} wrap='wrap'>
+        <Text fontSize='sm' fontWeight='semibold'>
+          Rules by path prefix
+        </Text>
+        <Button
+          size='xs'
+          variant='outline'
+          leftIcon={<FiPlus />}
+          isDisabled={rules.length >= ROTATION_RULE_LIMIT}
+          onClick={() =>
+            onChange(
+              [
+                ...rules,
+                {
+                  prefix: '',
+                  months: 3,
+                  dateSource: 'custom_metadata.last_rotated_at',
+                },
+              ],
+              true
+            )
+          }
+        >
+          Add rule
+        </Button>
+      </Flex>
+      {rules.map((rule, index) => (
+        <SimpleGrid
+          key={index}
+          templateColumns={{
+            base: '1fr',
+            md: 'minmax(0, 1fr) 80px minmax(0, 1.25fr) auto',
+          }}
+          alignItems='end'
+          gap={2}
+        >
+          <Box as='label' fontSize='xs'>
+            Path prefix
+            <Input
+              size='sm'
+              aria-label={'Rotation rule ' + (index + 1) + ' path prefix'}
+              placeholder='secret/production'
+              value={rule.prefix}
+              onChange={e => change(index, { prefix: e.target.value })}
+            />
+          </Box>
+          <Box as='label' fontSize='xs'>
+            Months
+            <Input
+              size='sm'
+              aria-label={'Rotation rule ' + (index + 1) + ' months'}
+              type='number'
+              min={1}
+              max={120}
+              value={rule.months}
+              onChange={e => change(index, { months: e.target.value })}
+            />
+          </Box>
+          <Box as='label' fontSize='xs'>
+            Date source
+            <Select
+              size='sm'
+              aria-label={'Rotation rule ' + (index + 1) + ' date source'}
+              value={rule.dateSource}
+              onChange={e => change(index, { dateSource: e.target.value })}
+            >
+              <option value='custom_metadata.last_rotated_at'>
+                custom_metadata.last_rotated_at
+              </option>
+              <option value='updated_time'>updated_time</option>
+            </Select>
+          </Box>
+          <IconButton
+            size='sm'
+            variant='ghost'
+            aria-label={'Remove rotation rule ' + (index + 1)}
+            icon={<FiTrash2 />}
+            onClick={() =>
+              onChange(
+                rules.filter((_, position) => position !== index),
+                true
+              )
+            }
+          />
+        </SimpleGrid>
+      ))}
+      <Text fontSize='xs' color={helpTextColor}>
+        The first matching prefix wins.{' '}
+        <Code fontSize='inherit'>updated_time</Code> can change without a
+        rotation.
+      </Text>
+    </VStack>
+  );
+}
+
+export function vaultRotationReviewDetail(rotation) {
+  if (!rotation) return null;
+  if (rotation.reason === 'no_rule') return 'No matching rotation rule';
+  if (rotation.reason === 'missing_date')
+    return 'Missing ' + rotation.dateSource;
+  if (rotation.reason === 'invalid_date')
+    return 'Invalid ' + rotation.dateSource;
+  return (
+    rotation.dateSource +
+    ' · ' +
+    rotation.referenceDate +
+    ' · ' +
+    rotation.months +
+    ' mo'
   );
 }
 

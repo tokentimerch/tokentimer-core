@@ -182,16 +182,20 @@ function buildEmailContent(alert, resolvedDays) {
   // Handle expired tokens (negative days) with appropriate messaging
   const isExpired = days <= 0;
   const daysText = isExpired ? Math.abs(days) : days;
-  const timePhrase = isExpired ? "expired" : "expiring";
+  const rotationSource = alert.rotation_date_source;
+  const timePhrase = rotationSource ? (isExpired ? "was due for rotation" : "is due for rotation") : (isExpired ? "expired" : "expiring");
   const subject = `${name} ${timePhrase} ${isExpired ? `${daysText} day(s) ago` : `in ${daysText} day(s)`}`;
 
   const lines = [];
-  if (isExpired) {
+  if (rotationSource) {
+    lines.push(subject + ".");
+  } else if (isExpired) {
     lines.push(`${name} expired ${daysText} day(s) ago.`);
   } else {
     lines.push(`${name} is scheduled to expire in ${daysText} day(s).`);
   }
-  if (expires) lines.push(`Expiration date: ${expires}`);
+  if (expires) lines.push(`${rotationSource ? "Rotation deadline" : "Expiration date"}: ${expires}`);
+  if (rotationSource) lines.push(`Rotation date source: ${rotationSource}`);
   lines.push("");
 
   const fields = [
@@ -1689,6 +1693,8 @@ export async function deliveryWorkerJob({
          COALESCE(ws.delivery_window_tz, wsf.delivery_window_tz, wjj.delivery_window_tz) AS delivery_window_tz,
          COALESCE(ws.webhooks_alerts_enabled, wsf.webhooks_alerts_enabled, wjj.webhooks_alerts_enabled, FALSE) AS webhooks_alerts_enabled,
          t.name, t.type, t.category, t.expiration::date AS expiration,
+         CASE WHEN t.source_dimensions->>'kvDeadline' = 'rotation_policy'
+              THEN t.source_dimensions->'kvRotation'->>'dateSource' END AS rotation_date_source,
          t.domains, t.location, t.used_by, t.issuer, t.serial_number, t.subject, 
          t.key_size, t.algorithm, t.license_type, t.vendor, t.cost, 
          t.renewal_url, t.renewal_date::date AS renewal_date, t.contacts, 
@@ -2615,11 +2621,18 @@ export async function deliveryWorkerJob({
                         (expires ? ` (on ${expires})` : "") +
                         `.`;
 
+                    if (alert.rotation_date_source) {
+                      text = `${name} rotation deadline: ${expires} (${alert.rotation_date_source}).`;
+                    }
                     tokenData = {
                       token_id: alert.token_id,
                       name: alert.name,
                       type: alert.type,
                       expiration: expires,
+                      ...(alert.rotation_date_source ? {
+                        rotation_deadline: expires,
+                        rotation_date_source: alert.rotation_date_source,
+                      } : {}),
                       daysLeft: daysLeft,
                       ...(alert.renewal_url && {
                         renewal_url: alert.renewal_url,

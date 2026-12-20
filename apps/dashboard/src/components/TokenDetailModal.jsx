@@ -497,7 +497,13 @@ function TokenDetailModal({
                     )
                   : token.source_dimensions?.kvDeadline === 'needed'
                     ? renderField('Asset expiration', 'Date needed')
-                    : renderDateField('Asset expiration', token.expiresAt)}
+                    : renderDateField(
+                        token.source_dimensions?.kvDeadline ===
+                          'rotation_policy'
+                          ? 'Rotation deadline'
+                          : 'Asset expiration',
+                        token.expiresAt
+                      )}
                 {token.source_dimensions?.kvDeadline === 'manual'
                   ? renderField('Expiration source', 'Set in TokenTimer')
                   : token.source_dimensions?.kvDeadline === 'secret_field'
@@ -506,6 +512,13 @@ function TokenDetailModal({
                         'Vault KV v2 secret field'
                       )
                     : null}
+                {token.source_dimensions?.kvDeadline === 'rotation_policy' &&
+                token.source_dimensions.kvRotation
+                  ? renderField(
+                      'Rotation date source',
+                      token.source_dimensions.kvRotation.dateSource
+                    )
+                  : null}
                 {renderDateField('Created', token.created_at)}
                 {renderDateField('Imported', token.imported_at)}
                 {renderDateField('Last used', token.last_used)}

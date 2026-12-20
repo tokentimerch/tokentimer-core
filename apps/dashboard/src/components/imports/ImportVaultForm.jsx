@@ -42,6 +42,10 @@ import FilterRulesEditor from '../FilterRulesEditor';
 import {
   restoreVaultFilters,
   VaultAssetKinds,
+  VaultRotationRules,
+  useVaultRotationRules,
+  vaultMetadataMode,
+  vaultScanInclude,
   VaultModeCards,
   vaultFiltersForScan,
 } from './VaultImportControls';
@@ -185,7 +189,8 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   const [kvMode, setKvMode] = React.useState(() => {
     try {
       const saved = localStorage.getItem(`${storagePrefix}_kv_mode`);
-      if (['manual', 'content', 'off'].includes(saved)) return saved;
+      if (['manual', 'rotation', 'content', 'off'].includes(saved))
+        return saved;
       const legacy = localStorage.getItem(`${storagePrefix}_include_kv`);
       if (legacy !== null) return legacy === 'true' ? 'content' : 'off';
       return localStorage.getItem(`${storagePrefix}_address`)
@@ -205,11 +210,9 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
       return true;
     }
   });
-  const scanInclude = {
-    kv: kvMode === 'content',
-    pki: includePKI,
-    ...(kvMode === 'manual' ? { kvMetadata: { mode: 'manual' } } : {}),
-  };
+  const [rotationRules, setRotationRules] =
+    useVaultRotationRules(storagePrefix);
+  const scanInclude = vaultScanInclude(kvMode, includePKI, rotationRules);
   const [pathPrefix, setPathPrefix] = React.useState(() => {
     try {
       return localStorage.getItem(`${storagePrefix}_path_prefix`) || '';
@@ -280,13 +283,16 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
     const sp = initialScanParams;
     setVaultAddress(sp.address || '');
     setVaultNamespace(sp.namespace || '');
+    const savedMode = sp.include?.kvMetadata?.mode;
     setKvMode(
-      sp.include?.kvMetadata?.mode === 'manual'
-        ? 'manual'
+      vaultMetadataMode(savedMode)
+        ? savedMode
         : sp.include?.kv === false
           ? 'off'
           : 'content'
     );
+    if (savedMode === 'rotation')
+      setRotationRules(sp.include.kvMetadata.rules || []);
     setIncludePKI(sp.include?.pki ?? true);
     setPathPrefix(sp.pathPrefix || '');
     setFilterRules(restoreVaultFilters(sp.filterRules));
@@ -437,8 +443,8 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
       });
       if (!isScanCurrent(scanTicket)) return;
       if (
-        kvMode === 'manual' &&
-        (res?.kvMetadata?.mode !== 'manual' || !res?.scan_id)
+        vaultMetadataMode(kvMode) &&
+        (res?.kvMetadata?.mode !== kvMode || !res?.scan_id)
       ) {
         throw new Error(
           'Vault metadata scan could not be confirmed. Check the server version or try again.'
@@ -533,7 +539,9 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
         // depend on the cleanup toggle (see apiClient.js).
         scanId: lastScanId || undefined,
         cleanup:
-          cleanupObsolete && lastScanId && (kvMode !== 'manual' || includePKI)
+          cleanupObsolete &&
+          lastScanId &&
+          (!vaultMetadataMode(kvMode) || includePKI)
             ? {
                 enabled: true,
                 provider: 'vault',
@@ -782,6 +790,14 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
           </Button>
         </HStack>
         {errorContent}
+        {kvMode === 'rotation' ? (
+          <VaultRotationRules
+            rules={rotationRules}
+            onChange={setRotationRules}
+            borderColor={borderColor}
+            helpTextColor={helpTextColor}
+          />
+        ) : null}
 
         <Accordion key={storagePrefix} allowToggle>
           <AccordionItem border='none'>
@@ -936,7 +952,9 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
               onChange={e => setCleanupObsolete(e.target.checked)}
               size='sm'
               colorScheme='red'
-              isDisabled={!lastScanId || (kvMode === 'manual' && !includePKI)}
+              isDisabled={
+                !lastScanId || (vaultMetadataMode(kvMode) && !includePKI)
+              }
             >
               Remove previously imported items missing from this scan, including
               items excluded by filters

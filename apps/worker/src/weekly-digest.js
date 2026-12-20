@@ -176,7 +176,7 @@ function buildDigestEmailContent(
       ? new Date(token.expiration).toISOString().slice(0, 10)
       : "Unknown";
     lines.push(`- ${token.name}`);
-    lines.push(`  Expires in: ${days} day(s) on ${expires}`);
+    lines.push(`  ${token.rotation_date_source ? "Rotation due in" : "Expires in"}: ${days} day(s) on ${expires}`);
     if (token.type) lines.push(`  Type: ${token.type}`);
     if (token.location) lines.push(`  Location: ${token.location}`);
     lines.push("");
@@ -214,7 +214,7 @@ function buildDigestEmailContent(
     htmlContentLines.push('<li style="margin-bottom: 10px;">');
     htmlContentLines.push(`<strong>${token.name}</strong><br/>`);
     htmlContentLines.push(
-      `Expires in: <strong>${days}</strong> day(s) on ${expires}`,
+      `${token.rotation_date_source ? "Rotation due in" : "Expires in"}: <strong>${days}</strong> day(s) on ${expires}`,
     );
     if (token.type) htmlContentLines.push(`<br/>Type: ${token.type}`);
     if (token.location)
@@ -304,7 +304,7 @@ function buildSlackDigestPayload(
       type: "section",
       text: {
         type: "mrkdwn",
-        text: `*${t.name}*\n• Type: ${t.type}\n• Expires in: *${t.days_until} day(s)* (${t.expiration})`,
+        text: `*${t.name}*\n• Type: ${t.type}\n• ${t.rotation_date_source ? "Rotation due in" : "Expires in"}: *${t.days_until} day(s)* (${t.expiration})`,
       },
     });
   }
@@ -366,7 +366,7 @@ function buildDiscordDigestPayload(
   for (const t of displayTokens) {
     fields.push({
       name: t.name,
-      value: `Type: ${t.type}\nExpires in: **${t.days_until} day(s)** (${t.expiration})`,
+      value: `Type: ${t.type}\n${t.rotation_date_source ? "Rotation due in" : "Expires in"}: **${t.days_until} day(s)** (${t.expiration})`,
       inline: false,
     });
   }
@@ -466,7 +466,7 @@ function buildTeamsDigestPayload(
         facts: [
           { title: "📋 Type", value: t.type },
           { title: "⏰ Expires in", value: `${t.days_until} day(s)` },
-          { title: "📅 Expiration Date", value: t.expiration },
+          { title: t.rotation_date_source ? "📅 Rotation deadline" : "📅 Expiration Date", value: t.expiration },
         ],
         spacing: "Small",
       },
@@ -544,6 +544,7 @@ function webhookTokensList(tokens) {
         ? new Date(t.expiration).toISOString().slice(0, 10)
         : "Unknown",
       days_until: days,
+      ...(t.rotation_date_source ? { rotation_date_source: t.rotation_date_source, rotation_deadline: t.expiration } : {}),
     };
   });
 }
@@ -898,6 +899,8 @@ export async function weeklyDigestJob() {
            t.type,
            t.category,
            t.expiration::date AS expiration,
+           CASE WHEN t.source_dimensions->>'kvDeadline' = 'rotation_policy'
+                THEN t.source_dimensions->'kvRotation'->>'dateSource' END AS rotation_date_source,
            t.location,
            t.used_by,
            t.issuer,

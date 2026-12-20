@@ -1,17 +1,85 @@
 "use strict";
 
+const ROTATION_DATE_SOURCES = new Set(["updated_time", "custom_metadata.last_rotated_at"]);
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+const NEVER_EXPIRES = "2099-12-31";
+
+function badScanOption(message) {
+  const error = new Error(message);
+  error.status = 400;
+  return error;
+}
+
+function normalizeRotationRules(rules) {
+  if (!Array.isArray(rules) || rules.length > 50) {
+    throw badScanOption("Supply up to 50 Vault rotation rules.");
+  }
+  return rules.map((rule, index) => {
+    const prefix = typeof rule?.prefix === "string"
+      ? rule.prefix.trim().replace(/^vault:/, "").replace(/\/+$/, "") : "";
+    if (!prefix || prefix.length > 1024 || prefix.startsWith("/") || prefix.split("/").some(part => !part || part === "." || part === "..") || /[\x00-\x1f\x7f]/u.test(prefix)) {
+      throw badScanOption("Rotation rule " + (index + 1) + " needs a valid mount or path prefix.");
+    }
+    if (!Number.isSafeInteger(rule.months) || rule.months < 1 || rule.months > 120) {
+      throw badScanOption("Rotation rule " + (index + 1) + " needs a whole duration from 1 to 120 months.");
+    }
+    if (!ROTATION_DATE_SOURCES.has(rule.dateSource)) {
+      throw badScanOption("Rotation rule " + (index + 1) + " needs a supported date source.");
+    }
+    return { prefix, months: rule.months, dateSource: rule.dateSource };
+  });
+}
+
 function normalizeVaultScanInclude(include) {
   const normalized = {
     kv: typeof include?.kv === "boolean" ? include.kv : true,
     pki: typeof include?.pki === "boolean" ? include.pki : true,
   };
   if (include?.kvMetadata === undefined) return normalized;
-  if (include.kv !== false || include.kvMetadata?.mode !== "manual") {
-    const error = new Error('KV metadata scanning requires include.kv=false and kvMetadata.mode="manual"');
-    error.status = 400;
-    throw error;
+  const { mode, rules } = include.kvMetadata || {};
+  if (include.kv !== false || (mode !== "manual" && mode !== "rotation")) {
+    throw badScanOption('KV metadata scanning requires include.kv=false and kvMetadata.mode="manual" or "rotation"');
   }
-  return { ...normalized, kvMetadata: { mode: "manual" } };
+  return { ...normalized, kvMetadata: mode === "rotation"
+    ? { mode, rules: normalizeRotationRules(rules) } : { mode } };
+}
+
+function parseRotationDate(value, dateSource, now) {
+  if (typeof value !== "string" || (!TIMESTAMP.test(value) &&
+      !(dateSource === "custom_metadata.last_rotated_at" && DATE_ONLY.test(value)))) return null;
+  const day = value.slice(0, 10);
+  const calendar = new Date(day + "T00:00:00Z");
+  if (!Number.isFinite(calendar.getTime()) || calendar.toISOString().slice(0, 10) !== day) return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date <= now ? date : null;
+}
+
+function vaultRotationDeadline(path, metadata, rules, now = new Date()) {
+  const rule = rules.find(({ prefix }) => path === prefix || path.startsWith(prefix + "/"));
+  if (!rule) return { reason: "no_rule" };
+  const value = rule.dateSource === "updated_time" ? metadata?.updated_time : metadata?.custom_metadata?.last_rotated_at;
+  if (value === undefined || value === null || value === "") return { ...rule, reason: "missing_date" };
+  const date = parseRotationDate(value, rule.dateSource, now);
+  if (!date) return { ...rule, reason: "invalid_date" };
+  const referenceDate = date.toISOString().slice(0, 10);
+  const day = date.getUTCDate();
+  date.setUTCMonth(date.getUTCMonth() + rule.months + 1, 0);
+  date.setUTCDate(Math.min(date.getUTCDate(), day));
+  return { ...rule, referenceDate, deadline: date.toISOString().slice(0, 10) };
+}
+
+function isVaultKvMetadataDeadline(state) {
+  return state === "needed" || state === "rotation_policy";
+}
+
+function vaultKvDeadlineDimensions(item) {
+  if (item.sourceKind !== "vault-kv" || item.category === "cert") return {};
+  if (item.kvDeadline) return {
+    kvDeadline: item.kvDeadline,
+    ...(item.kvRotation ? { kvRotation: item.kvRotation } : {}),
+  };
+  return item.expiration ? { kvDeadline: "secret_field" } : {};
 }
 
 function encodeVaultMetadataPath(path) {
@@ -28,8 +96,8 @@ function vaultImportBindingsAreValid(scan, items, bindings) {
   const metadataScan = scan?.cleanup_scope?.subScopes?.some((scope) => scope.kvMetadataOnly === true);
   return items.every((item, index) => {
     const binding = bindings(index);
-    if (item?.kvDeadline === "needed" || binding?.source_dimensions?.kvDeadline === "needed") {
-      return !!scan?.completed_at && binding?.source_dimensions?.kvDeadline === "needed";
+    if (isVaultKvMetadataDeadline(item?.kvDeadline) || isVaultKvMetadataDeadline(binding?.source_dimensions?.kvDeadline)) {
+      return !!scan?.completed_at && isVaultKvMetadataDeadline(binding?.source_dimensions?.kvDeadline);
     }
     return !metadataScan || !!binding;
   });
@@ -40,25 +108,43 @@ function applyVaultKvImportDeadline(payload, existing) {
   const dimensions = payload.source_dimensions;
   const state = dimensions?.kvDeadline;
   const previous = existing?.source_dimensions?.kvDeadline;
-  if (state === "needed") {
-    payload.location = `vault:${payload.source_object_id}`;
+  const preserveDeadline = () => {
+    payload.expiration = existing?.expiresAt || NEVER_EXPIRES;
+    dimensions.kvDeadline = previous || "existing";
+    const oldRotation = existing?.source_dimensions?.kvRotation;
+    if (oldRotation) dimensions.kvRotation = oldRotation;
+    else delete dimensions.kvRotation;
+  };
+  if (isVaultKvMetadataDeadline(state)) {
+    payload.location = "vault:" + payload.source_object_id;
     payload.category = existing?.category || "key_secret";
     payload.type = existing?.type || "secret";
     payload.notes = existing?.notes ?? null;
-    payload.expiration = existing?.expiresAt || "2099-12-31";
-    dimensions.kvDeadline = previous || (existing?.expiresAt ? "existing" : "needed");
+    if (previous === "manual") {
+      preserveDeadline();
+    } else if (state === "rotation_policy" && dimensions.kvRotation?.deadline) {
+      // Use the deadline bound to the completed scan, not the client item.
+      payload.expiration = dimensions.kvRotation.deadline;
+    } else if (existing?.expiresAt && existing.expiresAt !== NEVER_EXPIRES) {
+      preserveDeadline();
+    } else {
+      payload.expiration = NEVER_EXPIRES;
+      dimensions.kvDeadline = "needed";
+    }
     return;
   }
-  if (previous === "manual" || (previous && payload.expiration === "2099-12-31")) {
-    payload.expiration = existing.expiresAt || "2099-12-31";
-    payload.source_dimensions = { ...dimensions, kvDeadline: previous };
+  if (previous === "manual" || (previous && payload.expiration === NEVER_EXPIRES)) {
+    payload.source_dimensions = { ...dimensions };
+    payload.source_dimensions.kvDeadline = previous;
+    payload.expiration = existing?.expiresAt || NEVER_EXPIRES;
+    if (existing.source_dimensions?.kvRotation) payload.source_dimensions.kvRotation = existing.source_dimensions.kvRotation;
   }
 }
 
 async function assertVaultKvImportCompatible(client, workspaceId, payload, existing) {
   if (payload.source_provider !== "vault" || payload.source_kind !== "vault-kv") return;
   const dimensions = payload.source_dimensions;
-  const metadataOnly = dimensions?.kvDeadline === "needed";
+  const metadataOnly = isVaultKvMetadataDeadline(dimensions?.kvDeadline);
   if (existing?.category === "cert" && (metadataOnly || payload.category !== "cert")) {
     throw new Error("A certificate already tracks this Vault KV path");
   }
@@ -81,6 +167,9 @@ async function assertVaultKvImportCompatible(client, workspaceId, payload, exist
 module.exports = {
   normalizeVaultScanInclude,
   encodeVaultMetadataPath,
+  vaultRotationDeadline,
+  isVaultKvMetadataDeadline,
+  vaultKvDeadlineDimensions,
   vaultImportBindingsAreValid,
   applyVaultKvImportDeadline,
   assertVaultKvImportCompatible,
