@@ -612,4 +612,59 @@ describe('Connect and validate consumers', () => {
       ).toBeDisabled()
     );
   });
+  it('authorizes the Windows personal store with installed assurance and no IIS settings', async () => {
+    const ctx = materialContext();
+    const connector = 'windows-material-store-only-v1';
+    ctx.capabilities.items.push({
+      id: 'certops.windows_material_store',
+      qualified: true,
+      authorized: true,
+      state: 'ready',
+    });
+    const agent = ctx.summary.certops.agents.items[1];
+    agent.platform = 'win32';
+    agent.declaredCapabilities.push(connector, 'windows-cert-store-v1');
+    assignConsumer.mockImplementation(
+      async (_workspace, groupId, id, body) => ({
+        binding: {
+          id,
+          group_id: groupId,
+          assigned_agent_id: body.agentId,
+          connector: body.connector,
+          deployment_profile_ref: body.deploymentProfileRef,
+          profile_revision: 1,
+          authorization_revision: 1,
+          verification_policy: body.verificationPolicy,
+        },
+      })
+    );
+    show(ctx);
+    fireEvent.change(screen.getByLabelText('Consumer destination'), {
+      target: { value: 'windows-store' },
+    });
+    fireEvent.change(screen.getByLabelText('Windows store consumer agent'), {
+      target: { value: CONSUMER },
+    });
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Authorize Windows store installation',
+      })
+    );
+    const config = await screen.findByRole('group', {
+      name: /Windows store binding/,
+    });
+    const generated = JSON.parse(config.querySelector('pre').textContent);
+    const bindingId = assignConsumer.mock.calls[0][2];
+    expect(assignConsumer.mock.calls[0][3]).toMatchObject({
+      connector,
+      verificationPolicy: 'installed',
+    });
+    expect(generated.materialBindings[bindingId].target).toEqual({
+      type: 'windows-cert-store',
+      reference: bindingId,
+      store: 'My',
+    });
+    expect(generated.materialBindings[bindingId]).not.toHaveProperty('probes');
+    expect(requestRollout).not.toHaveBeenCalled();
+  });
 });

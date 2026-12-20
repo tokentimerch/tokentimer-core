@@ -174,7 +174,7 @@ async function preflight({
         providerCapability(group.material_store_provider || "vault-kv2"),
         "deploy-from-store-v1",
         "evidence-claim-binding-v1",
-        ...(row.agent_platform === "win32" ? ["windows-material-iis-v1","windows-cert-store-v1","iis-binding-v1"] : []),
+        ...(row.connector === "windows-material-store-only-v1" ? ["windows-material-store-only-v1","windows-cert-store-v1"] : row.agent_platform === "win32" ? ["windows-material-iis-v1","windows-cert-store-v1","iis-binding-v1"] : []),
         ...(row.activation_policy ? ["maintenance-calendar-v1"] : []),
         ...(row.activation_policy?.independentStaging === true ? ["material-consumer-staging-v1"] : []),
       ]) {
@@ -200,7 +200,7 @@ async function preflight({
           code: "CERTOPS_PINNED_VERSION_UNAVAILABLE",
           status: "blocked",
         });
-      if (!supportedActivation(row.activation_policy, row.verification_policy, row.agent_platform || "linux"))
+      if (!supportedActivation(row.activation_policy, row.verification_policy, row.agent_platform || "linux", row.connector))
         diagnostics.push({
           code: "CERTOPS_ACTIVATION_CONNECTOR_UNSUPPORTED",
           status: "blocked",
@@ -226,7 +226,7 @@ async function preflight({
         publicIntent:version?.state==="published"?{groupId:group.id,bindingId:row.binding_id,materialVersionId:version.id,materialStoreRef:group.material_store_ref,
           provider:group.material_store_provider || "vault-kv2",providerVersion:versionOf(version),fingerprintSha256:version.fingerprint_sha256,generation:Math.max(1,Number(group.generation)+1),
           deploymentProfileRef:row.deployment_profile_ref,profileRevision:row.profile_revision,authorizationRevision:row.authorization_revision,
-          verificationPolicy:row.verification_policy,...(row.activation_policy?{activationPolicy:row.activation_policy}:{})}:null,
+          verificationPolicy:row.verification_policy,...(row.connector?{connector:row.connector}:{}),...(row.activation_policy?{activationPolicy:row.activation_policy}:{})}:null,
         authorizationRevision: row.authorization_revision,
         profileRevision: row.profile_revision,
         diagnostics,

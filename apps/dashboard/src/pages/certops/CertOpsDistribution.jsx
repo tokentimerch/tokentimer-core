@@ -737,12 +737,26 @@ function ConsumerForm({ consumer, agents, disabled, onSave, onCancel }) {
   );
   const set = (key, value) =>
     setBinding(previous => ({ ...previous, [key]: value }));
+  const agent = agents.find(item => item.id === binding.agentId);
+  const editingSameAgent = binding.agentId === consumer?.assigned_agent_id;
+  const windows =
+    (agent?.platform || (editingSameAgent && consumer.agent_platform)) ===
+    'win32';
+  const storeConnector = 'windows-material-store-only-v1';
+  const storeCapable =
+    agent?.declaredCapabilities?.includes(storeConnector) ||
+    (editingSameAgent && consumer.connector === storeConnector);
+  const windowsStore = windows && binding.verificationPolicy === 'installed';
   return (
     <Box
       as='form'
       onSubmit={event => {
         event.preventDefault();
-        onSave(consumer?.binding_id || crypto.randomUUID(), binding);
+        if (windowsStore && !storeCapable) return;
+        onSave(consumer?.binding_id || crypto.randomUUID(), {
+          ...binding,
+          ...(windowsStore ? { connector: storeConnector } : {}),
+        });
       }}
     >
       <Stack spacing={3}>
@@ -801,7 +815,11 @@ function ConsumerForm({ consumer, agents, disabled, onSave, onCancel }) {
               value={binding.verificationPolicy}
               onChange={event => set('verificationPolicy', event.target.value)}
             >
-              <option value='installed'>Installed files only</option>
+              <option value='installed' disabled={windows && !storeCapable}>
+                {windows
+                  ? 'Installed in Windows Certificate Store'
+                  : 'Installed files only'}
+              </option>
               <option value='served'>Served certificate</option>
               <option value='trust'>Served and trusted</option>
             </Select>
@@ -833,7 +851,10 @@ function ConsumerForm({ consumer, agents, disabled, onSave, onCancel }) {
           previous agent has live or uncertain work.
         </Text>
         <HStack>
-          <Button type='submit' isDisabled={disabled}>
+          <Button
+            type='submit'
+            isDisabled={disabled || (windowsStore && !storeCapable)}
+          >
             Save consumer
           </Button>
           <Button variant='ghost' onClick={onCancel}>
@@ -852,13 +873,15 @@ function MaintenanceForm({
   onCancel,
   onEmergency,
 }) {
+  const windowsStore = consumer.connector === 'windows-material-store-only-v1';
   const [emergencyReference, setEmergencyReference] = useState(''),
     [emergencyHours, setEmergencyHours] = useState(1);
   const [policy, setPolicy] = useState(() =>
     structuredClone(
       consumer.activation_policy || {
-        method:
-          consumer.agent_platform === 'win32'
+        method: windowsStore
+          ? 'none'
+          : consumer.agent_platform === 'win32'
             ? 'rebind'
             : consumer.verification_policy === 'installed'
               ? 'none'
@@ -900,9 +923,11 @@ function MaintenanceForm({
             >
               <option
                 value='none'
-                disabled={consumer.agent_platform === 'win32'}
+                disabled={consumer.agent_platform === 'win32' && !windowsStore}
               >
-                None (installed files only)
+                {windowsStore
+                  ? 'None (Windows Certificate Store)'
+                  : 'None (installed files only)'}
               </option>
               <option
                 value='reload'
@@ -910,10 +935,12 @@ function MaintenanceForm({
               >
                 Reload (Linux connector)
               </option>
-              <option value='manual'>Manual activation</option>
+              <option value='manual' disabled={windowsStore}>
+                Manual activation
+              </option>
               <option
                 value='rebind'
-                disabled={consumer.agent_platform !== 'win32'}
+                disabled={consumer.agent_platform !== 'win32' || windowsStore}
               >
                 Rebind (IIS; qualified agent required)
               </option>

@@ -25,9 +25,9 @@ function sourceMatchesReviewedCapabilities(qualified) {
   const reviewed = JSON.stringify(CAPABILITIES);
   const encoded = JSON.stringify(qualified);
   if (encoded === reviewed || encoded === JSON.stringify(CAPABILITIES.slice(0, -1))) return true;
-  return qualified.length === CAPABILITIES.length + STORE_ADMISSION.length &&
-    JSON.stringify(qualified.slice(0, CAPABILITIES.length)) === reviewed &&
-    JSON.stringify(qualified.slice(CAPABILITIES.length)) === JSON.stringify(STORE_ADMISSION);
+  const storeSource = [...CAPABILITIES, ...STORE_ADMISSION];
+  return encoded === JSON.stringify(storeSource) ||
+    encoded === JSON.stringify([...storeSource, "windows-material-store-only-v1"]);
 }
 
 function verifyIdentity(value) {

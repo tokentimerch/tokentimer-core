@@ -43,6 +43,10 @@ async function putConsumerPolicy({
       )
     ).rows[0];
     if (!binding) fail("CERTOPS_BINDING_NOT_FOUND", 404);
+    if (binding.connector === "windows-material-store-only-v1") {
+      if (policy.independentStaging === true) fail("CERTOPS_DEPLOYMENT_STAGING_UNSUPPORTED", 422);
+      if (policy.method !== "none") fail("CERTOPS_ACTIVATION_CONNECTOR_UNSUPPORTED", 422);
+    }
     if (binding.authorization_revision !== expectedAuthorizationRevision)
       fail("CERTOPS_CONSUMER_AUTHORIZATION_REVISION_CHANGED");
     const old = (
@@ -93,10 +97,14 @@ async function putConsumerPolicy({
     return { authorizationRevision: row.authorization_revision, policy };
   }, dbPool);
 }
-function supportedActivation(policy, verificationPolicy, platform = "linux") {
+function supportedActivation(policy, verificationPolicy, platform = "linux", connector = null) {
   if (!policy) return true;
   if (policy.independentStaging === true && platform !== "linux") return false;
-  if (platform === "win32") return verificationPolicy !== "installed" && policy.method === "rebind";
+  if (platform === "win32") {
+    return connector === "windows-material-store-only-v1"
+      ? verificationPolicy === "installed" && policy.method === "none"
+      : verificationPolicy !== "installed" && policy.method === "rebind";
+  }
   if (platform !== "linux" && platform !== null) return false;
   return verificationPolicy === "installed"
     ? policy.method === "none"
