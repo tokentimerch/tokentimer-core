@@ -77,6 +77,54 @@
         "baseline-stored-integration", "candidate-stored-integration", "restore-stored-integration"
       ],
       "samlScenarios": ["baseline-saml", "candidate-saml", "restore-saml"]
+    },
+    {
+      "id": "core-0.22-to-edition-composition-source-probe",
+      "baseline": {
+        "tag": "v0.22.0",
+        "commit": "e2a76af895e010a73f2d956d4a6bdd87b180a191"
+      },
+      "candidate": {
+        "version": "0.22.0",
+        "commit": "fdd496b48a427bd207f0e3c4a9f0c152f9838f68"
+      },
+      "expectedMigrations": [
+        [
+          139,
+          "certops_identity_restore"
+        ]
+      ],
+      "postgresMajor": 16,
+      "postgresVersion": "16.16",
+      "postgresImage": "sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6",
+      "samlIdpImage": "quay.io/keycloak/keycloak@sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332",
+      "scenarios": [
+        "baseline-login",
+        "migration-reentry",
+        "upgrade",
+        "replay",
+        "candidate-login",
+        "restore-login"
+      ],
+      "continuityScenarios": [
+        "baseline-identity-ownership",
+        "candidate-identity-ownership",
+        "restore-identity-ownership",
+        "baseline-oidc",
+        "candidate-oidc",
+        "restore-oidc",
+        "baseline-machine-credentials",
+        "candidate-machine-credentials",
+        "restore-machine-credentials",
+        "baseline-stored-integration",
+        "candidate-stored-integration",
+        "restore-stored-integration"
+      ],
+      "samlScenarios": [
+        "baseline-saml",
+        "candidate-saml",
+        "restore-saml"
+      ]
     }
   ],
   "overlayReleases": {
