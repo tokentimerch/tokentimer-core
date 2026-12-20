@@ -26,7 +26,14 @@ test("actual pin reader refuses both public malformed copies then accepts exact 
       fs.writeFileSync(file, row.content);
       assert.throws(
         () => readSigningKeyPin(root),
-        (error) => error.message.includes(row.expectedError),
+        (error) => {
+          assert.ok(error.message.includes(row.expectedError));
+          const { formatAgentLogMessage } = require("../packages/agent/src/logging");
+          const { hasStartupFailure } = require("../tests/e2e/helpers/certops-windows-config-encoding");
+          const line = "2026-01-01T00:00:00Z tokentimer-agent (stderr): " +
+            formatAgentLogMessage("fatal error", error);
+          return hasStartupFailure(line, row.expectedError, file);
+        },
       );
       assert.ok(fs.readFileSync(file).equals(row.content));
     }

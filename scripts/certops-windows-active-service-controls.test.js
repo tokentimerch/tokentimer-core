@@ -108,45 +108,18 @@ test("pending key uses production managed-certificate namespace while journal bi
   );
 });
 
-test("active SCM TLS success and failure both await the retained socket close", async () => {
-  const { EventEmitter } = require("node:events");
-  for (const failure of [false, true]) {
-    let secure,
-      settled = false;
-    const socket = new EventEmitter();
-    socket.authorized = true;
-    socket.getPeerCertificate = () => ({ fingerprint: "AA:BB" });
-    socket.setTimeout = () => socket;
-    socket.end = () => {};
-    const promise = h.trustedBoundLeaf(
-      {
-        domain: "owned.example.test",
-        port: 443,
-        roots: [{ pem: "-----BEGIN CERTIFICATE----- public fixture" }],
-        thumbprint: "AABB",
-      },
-      (_options, callback) => {
-        secure = callback;
-        return socket;
-      },
-    );
-    const observed = promise.then(
-      () => {
-        settled = true;
-        return "passed";
-      },
-      () => {
-        settled = true;
-        return "failed";
-      },
-    );
-    secure();
-    if (failure) socket.emit("error", new Error("controlled error"));
-    await Promise.resolve();
-    assert.equal(settled, false);
-    socket.emit("close", failure);
-    assert.equal(await observed, failure ? "failed" : "passed");
-  }
+test("active SCM checks the exact binding after a complete trusted observation", async () => {
+  const context = { thumbprint: "AABB" };
+  let finish;
+  const observation = new Promise((resolve) => { finish = resolve; });
+  let settled = false;
+  const checked = h.trustedBoundLeaf(context, () => observation).then(() => { settled = true; });
+  await Promise.resolve();
+  assert.equal(settled, false);
+  finish({ fingerprint: "AA:BB" });
+  await checked;
+  await assert.rejects(h.trustedBoundLeaf(context, async () => ({ fingerprint: "BB:AA" })));
+  await assert.rejects(h.trustedBoundLeaf(context, async () => { throw new Error("incomplete"); }), /incomplete/);
 });
 
 test("actual reporter reads bounded active-control sidecars for every Windows profile", () => {

@@ -18,6 +18,8 @@ Optional: copy `.env.example` to `.env` when you need custom values (without it,
 - Dashboard on http://localhost:5173
 - Worker runner for discovery, delivery, auto-sync, endpoint checks, and weekly digest scheduling
 
+The dashboard dev server listens locally by default. The Docker dev profile publishes port 5173 on loopback. Dashboard builds expose only the public `VITE_*` settings listed in `apps/dashboard/vite.config.js`.
+
 Use `pnpm run dev:noDB` to skip the Docker PostgreSQL step when you already run the database yourself. Run migrations yourself first:
 
 ```bash

@@ -77,7 +77,8 @@ function assertOwnedShadow(value, expected) {
       value.path === expected.path &&
       value.coordinates === `*:${expected.port}:${expected.domain}` &&
       value.flags === 1 &&
-      value.store === "My" &&
+      typeof value.store === "string" &&
+      value.store.toLowerCase() === "my" &&
       typeof value.httpStore === "string" &&
       value.httpStore.toLowerCase() === "my" &&
       value.thumbprint.toLowerCase() === expected.thumbprint.toLowerCase(),

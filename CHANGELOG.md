@@ -9,7 +9,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.22.0] - 2026-12-14
+### Added
+
+- **Helm Gateway API support.** Enable `httpRoute.enabled` to serve the API and dashboard through an existing Gateway with Gateway API v1. Keep `ingress.enabled` off. [Helm configuration](deploy/helm/README.md#gateway-api-httproute)
+
+## [0.22.0] - 2026-12-17
 
 ### Added
 
@@ -22,6 +26,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Windows Certificate Store without IIS.** AD CS issuance, recovery and read-only verification, plus ACME issuance, are now qualified on Windows Server 2019 and 2025 (AMD64, en-US) with RSA 2048. Use the [signed generic agent with system Node.js](docs/certops/agent/install-windows.md). Both systems recovered the original certificate. The interruption just before the AD CS receipt was saved was simulated locally.
 - **Compose recovery.** Rehearse a host restart and a separate backup restore with the matching deployment configuration and encryption keys. [VM recovery guide](docs/INSTALL_COMPOSE.md#recover-a-single-vm-after-host-failure)
 
 ### Fixed
@@ -33,6 +38,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Restarted CertOps agents refresh their capabilities before claiming work so the first job can stream logs. Job output explains when streaming was unavailable because the capability was missing or stale.
 - The Windows agent removes the used bootstrap token and its ID from the service registry when the configuration path contains non-ASCII characters. Recovery after an interrupted upgrade also preserves non-ASCII service paths.
 - Set up automatic renewal for a discovered IIS SNI certificate using the DNS name declared by its owning Windows agent.
+
+### Security
+
+- **Container runtimes.** Rebuild and upgrade Core images with Node.js 22.24.0 to receive runtime security fixes.
+- **API and agent builds.** Rebuilt the API discovery component with Go 1.26.12 and `golang.org/x/net` 0.64.0. The Linux revocation helpers and Windows agent binaries also use Go 1.26.12. **Operator action:** upgrade the API image and agent packages to pick up the updates.
 
 ## [0.21.1] - 2026-12-11
 

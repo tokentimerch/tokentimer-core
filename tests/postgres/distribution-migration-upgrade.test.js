@@ -32,7 +32,14 @@ function preparePublishedProducer(directory) {
     "apps", "packages", "tools/glob-legacy-sync", "tests/helpers/distribution-lifecycle-fixture.cjs",
     "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc"], repository);
   run("tar", ["-xf", archive, "-C", directory], repository);
-  run("pnpm", ["--filter", "@tokentimer/api...", "install", "--offline", "--frozen-lockfile"], directory, process.platform === "win32");
+  const shell = process.platform === "win32";
+  const install = ["--filter", "@tokentimer/api...", "install", "--frozen-lockfile"];
+  if (process.env.CI === "true") {
+    // The current checkout may no longer use the tarballs pinned by the
+    // published API. Warm only that dependency graph without running scripts.
+    run("pnpm", [...install, "--prefer-offline", "--ignore-scripts"], directory, shell);
+  }
+  run("pnpm", [...install, "--offline"], directory, shell);
   return createRequire(path.join(directory, "tests/postgres/distribution-migration-upgrade.test.js"));
 }
 

@@ -1,65 +1,63 @@
-
 # First asset and alert check
 
-After installation, create a harmless sample and check that its reminder reaches your inbox. This workflow verifies both inventory and notification routing.
+Create a sample asset that expires tomorrow. The check passes when TokenTimer records a successful delivery for that asset and the reminder reaches your inbox.
 
-For the interactive first-result path, open **Preferences → Setup guide → Open setup guide** and follow [Use the setup guide](certops/setup-guide.md#first-asset-and-alert-route). Keep the delivery checks below: saved setup state does not prove a message reached your inbox.
+For [guided setup](certops/setup-guide.md#first-asset-and-alert-route), open **Preferences → Setup guide → Open setup guide**. Use the manual entry option for the sample below, then [verify delivery](#4-verify-an-alert).
 
 ## Before you start
 
-- Sign in to your deployment with the administrator account created at first startup. Open your own dashboard URL, not the Cloud sign-in page.
-- Have an email inbox you can inspect. Self-hosted email requires working SMTP; the installation does not provide a mail service.
+Sign in to your own dashboard with the administrator account created at first startup, or use a workspace where you can create assets and manage alert settings. Stay in that workspace for the whole test. You need an inbox you can check and an SMTP service. TokenTimer does not provide a mail server.
 
-An **asset**, called a **token** in TokenTimer, is a metadata record. Do not paste the real API key, password, or certificate private key into it. A **workspace** contains the assets, members, recipients, and alert settings for a team. A **contact group** chooses recipients and channels; it can also override alert thresholds.
+TokenTimer calls an asset a **token**. Use sample data. Keep passwords, API keys and certificate private keys out of the form.
 
 ## 1. Check email delivery
 
-As a system administrator, configure SMTP in **System Settings** or through deployment environment variables. Use the SMTP test action and confirm that the test message arrives. Values supplied through environment variables are locked in the UI; edit the deployment configuration to change them. See [Configuration basics](CONFIGURATION_BASICS.md) for SMTP settings.
-
-When recipient confirmation is enforced, the SMTP test goes to the signed-in administrator shown in the form. A successful SMTP test checks transport only. The asset check below verifies workspace routing, thresholds, and worker delivery as well.
+Ask a system administrator to [set up SMTP](CONFIGURATION_BASICS.md#smtp) and send a test email from **System Settings**. If recipient confirmation is required, the test goes to the administrator shown on the form. Confirm it arrives before continuing. This tests SMTP only, not workspace routing or the alert workers.
 
 ## 2. Choose recipients
 
-In your workspace alert settings:
+Open **Workspace preferences** in the target workspace. If needed, use **Contacts → Add contact** for your own address. Then open **Contact groups**.
 
-1. Add a workspace contact with your email address. If recipient confirmation is enforced, send an invitation and have the recipient accept it before expecting alerts. Refresh contacts to check the status.
-2. Add that contact to a contact group and enable its email channel.
-3. Select that group as the workspace default. If a suitable default already exists, use it.
-4. Review the threshold days and delivery window. Ensure `1` is a threshold for this check and that the window includes the time you expect delivery. Save the settings.
+- **Private workspace** — Check the default group. Use it only if it sends email to you alone and has no other channels. If this is an empty workspace with no groups, create the first group with just your email and check that it becomes the default. Otherwise, follow the shared workspace steps.
+- **Shared workspace** — Check that a default group already exists and you have permission and room to create another group. If either check fails, ask a manager for an isolated test workspace. Leave the default group and workspace settings unchanged.
 
-Threshold `1` means one day before expiry; `0` means the expiry day. See [Contact groups & channels](https://tokentimer.ch/docs/self-hosted/alerts/contact-groups) and [Expiry reminders and thresholds](https://tokentimer.ch/docs/self-hosted/alerts).
+For a shared workspace, choose **+ Add New Group**. Name it `Only me` and select **Email** only for your own address. Leave webhooks and other channels off. Check that the group includes `1` (one day before expiry). If needed, set **Threshold override** on this new group only. Choose **Save group**.
+
+For either path, check the selected group’s thresholds and the workspace delivery window. Wait for the window to open. If your private default group lacks `1`, use a dedicated group as described above.
+
+If your address needs confirmation, open **Review confirmations**, choose your entry under **Contact**, and select **Send invitation**. In the email, choose **Yes, send me these notifications**. Select **Refresh confirmation status** and check for **Verified**.
+
+See [Contact groups](https://tokentimer.ch/docs/self-hosted/alerts/contact-groups) and [alert thresholds](https://tokentimer.ch/docs/self-hosted/alerts).
 
 ## 3. Create a sample asset
 
-1. Open **Asset Inventory** and click **Create New Token** (the plus icon).
-2. Enter **Documentation expiry check** as the name, **General** as the category, and **Other** as the type.
-3. Set the expiration date to tomorrow. Leave **Contact groups (alerts)** empty to use the workspace default you checked above.
-4. Click **Create Token**.
-
-**Expected result:** the asset appears in the inventory with tomorrow's date. Open **Details → Alerting and alert history** to inspect eligibility and upcoming thresholds.
+1. Open **Asset Inventory → Create New Token**.
+2. Name the asset `Documentation expiry check`. Choose `General` as the category and `Other` as the type.
+3. Set the expiration date to tomorrow. In **Contact groups (alerts)**, select only your test group. An empty selection uses the default group. Leave it empty only for the private default you checked above.
+4. Select **Create Token**. Find the asset in the inventory and check its date. Open **Details → Alerting and alert history** to see when the reminder is due.
 
 ## 4. Verify an alert
 
-Saving an asset does not send an alert immediately. The discovery worker queues eligible alerts; the delivery worker sends them during the workspace delivery window. Default discovery and delivery schedules run about every five minutes; deferred or retried deliveries can take longer. See [Expiry reminders and thresholds](https://tokentimer.ch/docs/self-hosted/alerts/delivery#delivery-window).
+Saving the asset does not send an email immediately. The discovery worker queues due reminders and the delivery worker sends them. Each runs about every five minutes by default. You may need to wait longer for the [delivery window](https://tokentimer.ch/docs/self-hosted/alerts/delivery#delivery-window) or a retry.
 
-Open **Control Center → Workspace alerting**. **Eligibility** explains whether a threshold is due; **Queue** and **Activity** explain delivery after it is queued. Check the sample asset's own alert history too.
+Open **Control Center → Workspace alerting**. Check **Activity** for a successful email delivery for `Documentation expiry check` and look for that reminder in your inbox. Once both checks pass, you can delete the sample.
 
-After correcting a delivery failure, a workspace manager or admin can choose **Queue → Requeue blocked/failed**. If alerts are requeued, share the request reference with your administrator to trace the API request and delivery worker logs. Check **Activity** for the delivery outcome.
+If the message is missing, use the first matching row.
 
-**Success:** history records a successful delivery and the email reaches your inbox. A healthy API, a due asset, or a pending queue row alone is not an end-to-end result.
+| What you see | What to check |
+|---|---|
+| SMTP test missing | Ask the administrator to check the recipient and SMTP settings. Change locked values in the deployment configuration. |
+| Sample missing or not due in **Eligibility** | Check the workspace, date and selected group's thresholds. Use a new manual sample. Imports can skip past thresholds, and a delivered threshold does not send twice. |
+| Waiting in **Queue** | Check the delivery window and time zone. Confirm that your group includes your address and has email enabled. |
+| Blocked or failed delivery | Ask a manager or admin to check the failed delivery. **Queue → Requeue blocked/failed** retries other alerts too. Avoid it for a shared workspace test. Keep the request reference and check **Activity** again. |
+| Sent but missing | Check spam filters, the sender address and the SMTP test. |
 
-If it does not arrive:
-
-1. Confirm the correct workspace, tomorrow's expiry, and a `1` threshold on the effective contact group.
-2. Confirm that the default group includes your email and its email channel is enabled.
-3. Check the delivery window and its timezone.
-4. Repeat the SMTP test; inspect spam filtering and the configured sender.
-5. Check discovery and delivery workers. In the Compose directory, run `docker compose logs --tail 100 worker-discovery worker-delivery`. In Kubernetes, inspect the corresponding CronJobs and their latest Jobs. Avoid sharing unredacted logs or environment values.
-
-No new alert is expected when the same threshold has already been delivered. File and provider imports also suppress thresholds that have already passed; use a manually created sample for this check. For more detail, see [Expiry reminders and thresholds](https://tokentimer.ch/docs/self-hosted/alerts/delivery#control-center).
+If the queue stops moving, check the discovery and delivery workers. In Compose, run `docker compose logs --tail 100 worker-discovery worker-delivery` in the Compose directory. In Kubernetes, check the latest Jobs for both CronJobs. Remove sensitive data before sharing logs. [More delivery checks](https://tokentimer.ch/docs/self-hosted/alerts/delivery#control-center)
 
 ## Continue
 
-Keep or delete the sample after the check. Then [import an existing inventory](https://tokentimer.ch/docs/self-hosted/tokens/import-file), [connect an integration](https://tokentimer.ch/docs/self-hosted/integrations), or [monitor an HTTPS endpoint](https://tokentimer.ch/docs/self-hosted/monitoring/endpoint-monitoring).
+Delete the sample first. Then remove only the temporary group and contact you created, if nothing else uses them. Keep the default group.
 
-Tracking a certificate's expiry does not configure renewal. Set up [certificate automation](https://tokentimer.ch/docs/self-hosted/automation) separately when you are ready to manage issuance and renewal.
+[Import assets](https://tokentimer.ch/docs/self-hosted/tokens/import-file) · [Connect a provider](https://tokentimer.ch/docs/self-hosted/integrations) · [Monitor a website](https://tokentimer.ch/docs/self-hosted/monitoring/endpoint-monitoring)
+
+Expiry reminders leave certificates unchanged. To renew them automatically, [set up certificate automation](certops/agent.md).

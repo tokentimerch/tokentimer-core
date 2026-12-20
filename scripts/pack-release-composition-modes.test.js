@@ -35,7 +35,7 @@ test("default and Windows modes dispatch the expected builders without a full bu
       if (parent?.filename === script && request === "./build-observed-revocation-helper.js")
         return { main: () => calls.push("observed-revocation") };
       if (parent?.filename === script && request === "./windows-runtime-package.js")
-        return { buildWindowsArchives: (generic, runtime, output) => {
+        return { ...originalLoad.call(this, request, parent, ...rest), buildWindowsArchives: (generic, runtime, output) => {
           calls.push(`runtime:${runtime}`);
           return ["amd64", "arm64"].map(architecture => {
             const archive = path.join(output, `windows-${architecture}.tgz`);

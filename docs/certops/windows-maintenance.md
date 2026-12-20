@@ -13,7 +13,7 @@ Get-Service TokenTimerAgent
 
 Confirm **Running** and a fresh fleet heartbeat. If startup fails, inspect its log before submitting jobs.
 
-If an elevated editor gets Access denied, agent-created config may be SYSTEM-only. Use an authorized LocalSystem provisioning tool or the [one-shot scheduled-task procedure](https://tokentimer.ch/docs/self-hosted/runbooks/certops-windows-maintenance#edit-config). Keep the maintenance script restricted to administrators/SYSTEM, merge only intended fields, check its result and remove the temporary task/script. Preserve the original owner/DACL; do not widen access to credentials, keys or journals. Never delete identity or custody state to clear an error. See the [Windows permission model](agent/install-windows.md).
+If an elevated editor gets Access denied, agent-created config may be SYSTEM-only. Use an authorized LocalSystem provisioning tool or the [one-shot scheduled-task procedure](https://tokentimer.ch/docs/self-hosted/runbooks/certops-windows-maintenance#edit-config). Keep the maintenance script restricted to administrators/SYSTEM, merge only intended fields, check its result and remove the temporary task/script. Preserve the original owner/DACL; do not widen access to credentials, keys or journals. Never delete identity or custody state to clear an error. See the [Windows permission model](agent/windows/setup.md#prepare-configjson).
 
 ## Keep private-CA trust paths separate
 

@@ -1,6 +1,5 @@
 "use strict";
-/** Offline contract/adversarial checks; no SCM control, certificate, CNG or TLS
- * action executes here. Native success remains a qualified Windows prerequisite. */
+/** Offline contracts and loopback HTTPS. Native service controls require Windows. */
 const test = require("node:test"),
   assert = require("node:assert/strict"),
   fs = require("node:fs"),
@@ -271,4 +270,94 @@ test("sticky SCM guard precedes the first native identity observation", () => {
   const guard = source.indexOf("active.add(receipt.root)");
   const observe = source.indexOf("const original = observe()");
   assert.ok(guard > 0 && observe > guard);
+});
+
+async function withOwnedSite(handler, check) {
+  const { generateSelfSignedCert } = require("./proxy-smoke/cert-gen");
+  const domain = "owned.example.test";
+  const { keyPem, certPem } = generateSelfSignedCert({
+    commonName: domain, dnsNames: [domain], ipAddresses: [],
+  });
+  const server = require("node:https").createServer({ key: keyPem, cert: certPem }, handler);
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    await check({ domain, port: server.address().port, roots: [{ pem: certPem }] });
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+test("IIS observation verifies the SNI leaf even when browsing is forbidden", async () => {
+  let seen;
+  await withOwnedSite((req, res) => {
+    seen = [req.method, req.headers.host, req.socket.servername, req.headers.connection];
+    res.writeHead(403, { Connection: "close" });
+    res.end();
+  }, async (c) => {
+    const crypto = require("node:crypto");
+    const certificate = new crypto.X509Certificate(c.roots[0].pem);
+    assert.equal(
+      await h.trustedLeaf(c),
+      crypto.createHash("sha256").update(certificate.raw).digest("hex"),
+    );
+    assert.deepEqual(seen, ["HEAD", c.domain, c.domain, "close"]);
+    assert.equal((await h.trustedCertificate(c)).fingerprint, certificate.fingerprint);
+  });
+});
+
+test("IIS observation rejects untrusted chains and mismatched hostnames", async () => {
+  await withOwnedSite((req, res) => res.end(), async (c) => {
+    const { certPem } = require("./proxy-smoke/cert-gen").generateSelfSignedCert();
+    await assert.rejects(h.trustedLeaf({ ...c, roots: [{ pem: certPem }] }));
+    await assert.rejects(h.trustedLeaf({ ...c, domain: "other.example.test" }));
+  });
+});
+
+test("IIS observation rejects an incomplete response after a trusted handshake", async () => {
+  await withOwnedSite((req) => {
+    req.socket.end("HTTP/1.1 200 OK\r\nX-Incomplete: yes\r\n");
+  }, async (c) => assert.rejects(h.trustedLeaf(c)));
+});
+
+test("IIS observation times out if the peer never responds", { timeout: 20000 }, async () => {
+  await withOwnedSite(() => {}, async (c) => assert.rejects(h.trustedLeaf(c), /timed out/));
+});
+
+test("a trusted response must drain without a late socket error", async (t) => {
+  const { EventEmitter } = require("node:events");
+  const { certPem } = require("./proxy-smoke/cert-gen").generateSelfSignedCert();
+  const raw = new (require("node:crypto").X509Certificate)(certPem).raw;
+  const https = require("node:https");
+  let request, socket;
+  t.mock.method(https, "request", (_options, onResponse) => {
+    request = new EventEmitter();
+    socket = new EventEmitter();
+    socket.authorized = true;
+    socket.getPeerCertificate = () => ({ raw });
+    request.destroy = () => {};
+    request.end = () => {
+      request.emit("socket", socket);
+      socket.emit("secureConnect");
+      const response = new EventEmitter();
+      response.complete = true;
+      response.resume = () => response.emit("end");
+      onResponse(response);
+    };
+    return request;
+  });
+  for (const lateFailure of [false, true]) {
+    let settled = false;
+    const observed = h.trustedCertificate({
+      domain: "localhost", port: 443, roots: [{ pem: certPem }],
+    }).then(() => true, () => false).finally(() => { settled = true; });
+    if (lateFailure) request.emit("error", new Error("reset"));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false);
+    socket.emit("close", lateFailure);
+    assert.equal(await observed, !lateFailure);
+  }
 });

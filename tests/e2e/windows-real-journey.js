@@ -34,7 +34,7 @@ function assertAllCleanupSafe() {
   assert.equal(unresolvedOwnedRoots.size, 0, "Preserve database ownership after unresolved Windows native cleanup");
 }
 
-function writeOwnedInstallerAdapter(packageRoot, ownedRoot, { historical = false } = {}) {
+function writeOwnedInstallerAdapter(packageRoot, ownedRoot) {
   assert.ok(path.win32.isAbsolute(ownedRoot), "Expected an absolute Windows fixture root");
   const manifest = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8"));
   assert.ok(!Object.hasOwn(manifest, "windowsBundledRuntime") && !fs.existsSync(path.join(packageRoot, "runtime")),
@@ -43,14 +43,10 @@ function writeOwnedInstallerAdapter(packageRoot, ownedRoot, { historical = false
   const original = path.join(packageRoot, "scripts/install-agent.ps1");
   const source = fs.readFileSync(original, "utf8").replace(/^\uFEFF/, "");
   const runtimeFlag = [...source.matchAll(/^[ \t]*\$script:RequiresBundledRuntime[ \t]*=[^\r\n]*/gim)];
-  assert.equal(runtimeFlag.length, historical ? 0 : 1, "Unexpected installer runtime selector");
-  if (!historical) {
-    assert.ok(runtimeFlag[0][0] === "$script:RequiresBundledRuntime = $false", "Expected the generic installer runtime");
-  }
-  const variable = historical ? "$InstallRoot" : "$LegacyInstallRoot";
-  const assignments = historical
-    ? /^[ \t]*\$InstallRoot[ \t]*=[^\r\n]*/gim
-    : /^[ \t]*\$LegacyInstallRoot[ \t]*=[^\r\n]*/gim;
+  assert.equal(runtimeFlag.length, 1, "Unexpected installer runtime selector");
+  assert.equal(runtimeFlag[0][0], "$script:RequiresBundledRuntime = $false", "Expected the generic installer runtime");
+  const variable = "$LegacyInstallRoot";
+  const assignments = /^[ \t]*\$LegacyInstallRoot[ \t]*=[^\r\n]*/gim;
   const matches = [...source.matchAll(assignments)];
   assert.equal(matches.length, 1, "Expected exactly one installer fixture root");
   assert.ok(matches[0][0] === variable + ' = "C:\\ProgramData\\TokenTimerAgent"', "Unexpected installer fixture root");
@@ -73,6 +69,16 @@ function installerFailureCode(stderr) {
     ["use a verified package extracted into a protected directory", "ERR_WINDOWS_INSTALL_SOURCE_PREFLIGHT"],
     ["packaged Node runtime validation failed", "ERR_WINDOWS_INSTALL_RUNTIME_PREFLIGHT"],
     ["installation preflight refused", "ERR_WINDOWS_INSTALL_ROOT_PREFLIGHT"],
+    ["native package preflight failed", "ERR_WINDOWS_INSTALL_PACKAGE_PREFLIGHT"],
+    ["interrupted upgrade recovery failed", "ERR_WINDOWS_INSTALL_RECOVERY"],
+    ["recovery_required: package staging failed", "ERR_WINDOWS_INSTALL_STAGING"],
+    ["failed to stage the agent package", "ERR_WINDOWS_INSTALL_STAGING"],
+    ["preparation incomplete", "ERR_WINDOWS_INSTALL_PREPARATION"],
+    ["upgrade preparation failed", "ERR_WINDOWS_INSTALL_PREPARATION"],
+    ["recovery_required: package activation failed", "ERR_WINDOWS_INSTALL_ACTIVATION"],
+    ["recovery_required: upgrade health check failed", "ERR_WINDOWS_INSTALL_HEALTH"],
+    ["upgrade failed its health check", "ERR_WINDOWS_INSTALL_HEALTH"],
+    ["upgrade failed its post-install health check and was rolled back to the previous version", "ERR_WINDOWS_INSTALL_ROLLED_BACK"],
   ];
   const match = prefixes.find(([prefix]) => stderr.split(/\r?\n/).some(
     (line) => line.startsWith("install-agent: ERROR: " + prefix + " (") ||
@@ -132,6 +138,40 @@ async function fetchPem(endpoint) {
       let data = ""; response.on("data", (chunk) => { data += chunk; }); response.on("end", () => response.statusCode === 200 ? resolve(data) : reject(new Error("Pebble CA fetch failed")));
     }); request.on("error", reject); request.on("timeout", () => request.destroy(new Error("CA fetch timeout")));
   });
+}
+
+function createDnsProxy(dnsEndpoint) {
+  let holdDns = false;
+  let heldDnsObserved = false;
+  const heldResponses = new Set();
+  let dnsProxyRequests = 0;
+  const dnsProxy = http.createServer((request, response) => {
+    dnsProxyRequests++;
+    if (holdDns && request.method === "POST") {
+      heldDnsObserved = true; request.resume(); heldResponses.add(response);
+      response.once("close", () => heldResponses.delete(response)); return;
+    }
+    const upstream = http.request(new URL(request.url, dnsEndpoint), { method: request.method, headers: request.headers }, (incoming) => { response.writeHead(incoming.statusCode, incoming.headers); incoming.pipe(response); });
+    upstream.on("error", () => { response.statusCode = 502; response.end(); }); request.pipe(upstream);
+  });
+  return {
+    dnsProxy,
+    heldResponses,
+    requestCount: () => dnsProxyRequests,
+    armDns() {
+      assert.equal(heldResponses.size, 0);
+      heldDnsObserved = false;
+      holdDns = true;
+    },
+    barrierObserved: () => holdDns && heldDnsObserved && heldResponses.size > 0 &&
+      [...heldResponses].every((response) => !response.destroyed),
+    async releaseDns() {
+      holdDns = false;
+      const responses = [...heldResponses];
+      for (const response of responses) response.destroy();
+      await waitUntil(() => responses.every((response) => response.closed) && heldResponses.size === 0, 5000);
+    },
+  };
 }
 
 module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, userId, createBootstrap, repoRoot, runNamedScenario, checkpoint, historicalSupportingOnly = false }) {
@@ -259,28 +299,16 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
   const ownedJobs = [];
   let serviceOwned = false;
   let siteOwned = false;
-  let certificateId;
+  let certificateId, deployImport;
+  const dryRun = require("./helpers/certops-windows-certificate-dry-run");
   let deployedThumbprint;
   let journeyFailure;
   let werSnapshot;
-  let werTouched = false;
   const readWerPolicy = () => JSON.parse(ps("$p='HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\node.exe'; $exists=Test-Path $p; $v=$null; $kind=$null; if ($exists) { $k=Get-Item $p; if ($k.GetValueNames() -contains 'DumpType') { $v=$k.GetValue('DumpType',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $kind=[string]$k.GetValueKind('DumpType') } }; [pscustomobject]@{exists=$exists;value=$v;kind=$kind} | ConvertTo-Json -Compress"));
   let installerFixture;
   let candidateRoot;
   const errors = [];
-  let holdDns = false;
-  let heldDnsObserved = false;
-  const heldResponses = new Set();
-  let dnsProxyRequests = 0;
-  const dnsProxy = http.createServer((request, response) => {
-    dnsProxyRequests++;
-    if (holdDns && request.method === "POST") {
-      heldDnsObserved = true; request.resume(); heldResponses.add(response);
-      response.once("close", () => heldResponses.delete(response)); return;
-    }
-    const upstream = http.request(new URL(request.url, dnsEndpoint), { method: request.method, headers: request.headers }, (incoming) => { response.writeHead(incoming.statusCode, incoming.headers); incoming.pipe(response); });
-    upstream.on("error", () => { response.statusCode = 502; response.end(); }); request.pipe(upstream);
-  });
+  const { dnsProxy, heldResponses, requestCount, armDns, barrierObserved, releaseDns } = createDnsProxy(dnsEndpoint);
   await new Promise((resolve, reject) => { dnsProxy.once("error", reject); dnsProxy.listen(0, "127.0.0.1", resolve); });
   const cleanup = async (action) => { try { await action(); } catch (error) { errors.push(error); } };
   try {
@@ -365,18 +393,14 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
         require(path.join(repoRoot, "packages/agent/scripts/host/package-fixture")).verifyPeArchitecture(helper, arch === "amd64" ? 0x8664 : 0xaa64);
         assert.equal(crypto.createHash("sha256").update(fs.readFileSync(helper)).digest("hex"), historicalEvidence.helpers[arch]);
       }
-      initialInstaller = writeOwnedInstallerAdapter(historicalRoot, workDir, { historical: true });
+      initialInstaller = writeOwnedInstallerAdapter(historicalRoot, workDir);
       initialHost = path.join(historicalRoot, "bin/tokentimer-agent-host-amd64.exe");
     }
     werSnapshot = readWerPolicy();
-    if (initialInstaller !== installerFixture) assert.ok(werSnapshot.kind === null || werSnapshot.kind === "DWord", "refuse a historical installer overwrite of non-DWORD WER policy");
-    if (werSnapshot.kind === "DWord") assert.ok(Number.isInteger(werSnapshot.value) && werSnapshot.value >= -2147483648 && werSnapshot.value <= 2147483647);
-    // Receipt exists before invoking a script that may fail after creating
-    // its service. Only the historical installer may change WER policy; the
-    // candidate must preserve it. This root and service are ours.
+    // Both installers preserve Windows Error Reporting policy. Record the
+    // baseline before invoking either installer and never rewrite its value.
     fs.writeFileSync(path.join(workDir, "installer-ownership.json"), JSON.stringify({ service: "TokenTimerAgent", root: workDir, wer: werSnapshot }));
     serviceOwned = true;
-    werTouched = initialInstaller !== installerFixture;
     checkpoint?.advance("scm-install");
     const installed = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", initialInstaller,
       "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
@@ -387,7 +411,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       throw error;
     }
     checkpoint?.advance("scm-activation");
-    if (!werTouched) assert.deepEqual(readWerPolicy(), werSnapshot, "Candidate installer must preserve existing WER policy");
+    assert.deepEqual(readWerPolicy(), werSnapshot, "The installer must preserve existing WER policy");
     if (process.env.CERTOPS_WER_EXPERIMENTAL_PROBE === "1") {
       const probe = await require(path.join(repoRoot, "packages/agent/scripts/host/wer-abort-probe")).probeWerCustomDump({ workDir, powershell: ps });
       console.log(JSON.stringify({ werDiagnostic: probe }));
@@ -409,7 +433,10 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       const historyJob=await require(path.join(repoRoot,"apps/api/services/certops/jobs")).createCertificateJob({client:pool,workspaceId,operation:"noop",source:"api",mode:"dry_run",requestedByUserId:userId});
       ownedJobs.push(historyJob.id);
       const historySql="SELECT id,status,operation,mode,completed_at,claimed_by_agent_id,result_metadata FROM certificate_jobs WHERE workspace_id=$1 AND id=$2";
-      const historicalJob=await waitUntil(async()=>{const row=(await pool.query(historySql,[workspaceId,historyJob.id])).rows[0];if(["failed","rejected","cancelled"].includes(row?.status))throw new Error("Historical agent did not complete genuine scheduled noop");return row?.status==="succeeded"?row:null;});
+      const {historicalDryRunNoop}=require("./helpers/certops-windows-source-upgrade");
+      let historicalJob;
+      try { historicalJob=await waitUntil(async()=>historicalDryRunNoop((await pool.query(historySql,[workspaceId,historyJob.id])).rows[0],historyJob.id)); }
+      catch(error){if(error?.message==="Windows real journey timed out")throw new Error("Historical dry-run noop completion timed out");throw error;}
       assert.equal((await pool.query("SELECT 1 FROM certops_agents WHERE id=$1 AND workspace_id=$2 AND agent_id=$3",[historicalJob.claimed_by_agent_id,workspaceId,agentId])).rows.length,1,"Historical scheduled job must belong to this actual registered service agent");
       await waitUntil(() => fs.existsSync(path.join(configDir,"signing-key-pin.json")));
       const migrationWerPolicy=readWerPolicy();
@@ -421,7 +448,11 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       const migrated = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", installerFixture,
         "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
       { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: migratedBootstrap.plaintextToken }) });
-      assert.ifError(migrated.error); assert.equal(migrated.status, 0, "distinct historical-source version upgrade must succeed");
+      if (migrated.error || migrated.status !== 0) {
+        const failure = new Error("Distinct historical-source version upgrade failed");
+        failure.code = migrated.error?.code === "ETIMEDOUT" ? "ERR_WINDOWS_INSTALL_TIMEOUT" : installerFailureCode(migrated.stderr);
+        throw failure;
+      }
       assert.deepEqual(readWerPolicy(),migrationWerPolicy,"Candidate upgrade must preserve existing legacy WER policy without claiming dump suppression");
       assert.deepEqual(fs.readFileSync(path.join(configDir, "credential")), historicalCredential);
       assert.deepEqual(fs.readFileSync(path.join(configDir, "config.json")), historicalConfig);
@@ -434,7 +465,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     }
     if (historicalSupportingOnly) { assert.ok(historicalEvidence, "Historical subrun requires verified historical bytes"); return; }
     checkpoint?.advance("adoption");
-    if(!aliveGraceOnly&&!failedRollbackOnly)await require("./windows-adoption-retention-journey")({ pool, baseUrl, workspaceId, agentId, configDir, workDir, repoRoot, observedDnsRequest: () => dnsProxyRequests > 0, domain: adoptionDomain, keyProfile, caEndpoint: caEndpoint.href, caRoots: roots.map(root => root.pem), ps, command, assertSniEndpointAbsent: (host, port) => assert.equal(fixtureSniEndpointExists(ps, host, port), false, "Foreign SNI endpoint"), removeFixtureSniEndpoint });
+    if(!aliveGraceOnly&&!failedRollbackOnly)await require("./windows-adoption-retention-journey")({ pool, baseUrl, workspaceId, agentId, configDir, workDir, repoRoot, dnsRequestCount: requestCount, wrapperReceipts: { directory: outputPrivacy.directory, runId: outputPrivacy.recipe.runId }, domain: adoptionDomain, keyProfile, caEndpoint: caEndpoint.href, caRoots: roots.map(root => root.pem), ps, command, assertSniEndpointAbsent: (host, port) => assert.equal(fixtureSniEndpointExists(ps, host, port), false, "Foreign SNI endpoint"), removeFixtureSniEndpoint });
     checkpoint?.advance("journey");
     publicSession = await require("./helpers/certops-api-fixture").createApiFixture(baseUrl);
     const publicAdmission = require("./helpers/certops-windows-public-issuance");
@@ -480,15 +511,20 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       // This supporting check executes only the AST-extracted production swap
       // function against owned temporary files, then the full fixture below
       // independently observes the actual installed service and trusted TLS.
+      checkpoint?.journeyStep("installer-swap");
       const swapProof = JSON.parse(command("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(repoRoot,"scripts/certops-installer-swap.test.ps1")]));
-      const peProof=JSON.parse(command("powershell.exe",["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",path.join(repoRoot,"scripts/certops-installer-pe.test.ps1")]));
-      assert.equal(peProof.scope,"supporting-production-pe-preactivation-not-installer-service-execution");assert.equal(peProof.positiveRealCompiledImages,4);assert.equal(peProof.refusedCases.length,48);assert.equal(peProof.productionSourceAndStageHooks,true);assert.equal(peProof.replacementStagePreserved,true);
-
       for (const field of ["productionAstParsed","bothRenamesProtected","unexpectedPathsRefused","realFirstRenameRefused","predecessorPreserved","failedStagingRemoved","handleReleased","actualPositiveActivation","existingRecoveryPreserved","actualSecondRenameRestoration"]) assert.equal(swapProof[field],true,field);
       assert.equal(swapProof.scope,"owned-temporary-filesystem-only");
+
+      checkpoint?.journeyStep("installer-pe");
+      const peProof=JSON.parse(command("powershell.exe",["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",path.join(repoRoot,"scripts/certops-installer-pe.test.ps1")]));
+      assert.equal(peProof.scope,"supporting-production-pe-preactivation-not-installer-service-execution");assert.equal(peProof.positiveRealCompiledImages,4);assert.equal(peProof.refusedCases.length,48);assert.equal(peProof.productionSourceAndStageHooks,true);assert.equal(peProof.replacementStagePreserved,true);
+      checkpoint?.journeyStep("first-rename");
       await require("./helpers/certops-windows-rename-refusal").qualifyRenameRefusal({pool,workspaceId,agentId,configDir,workDir,repoRoot,installerFixture,createBootstrap,baseUrl,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil});
-      await require("./helpers/certops-windows-second-rename").qualifySecondRename({pool,workspaceId,agentId,configDir,workDir,repoRoot,packageDir:candidateRoot,installerFixture,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil});
+      checkpoint?.journeyStep("second-rename");
+      await require("./helpers/certops-windows-second-rename").qualifySecondRename({receipt:installedPathReceipt,pool,workspaceId,agentId,configDir,workDir,repoRoot,packageDir:candidateRoot,installerFixture,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil});
     }
+    checkpoint?.journeyStep("installer-upgrade");
     let lastSeenBeforeRestart = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
     const preUpgradeConfig = fs.readFileSync(path.join(configDir, "config.json"));
     const preUpgradeServicePid = ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId");
@@ -505,6 +541,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     assert.ok(fs.existsSync(path.join(workDir, "app/bin/tokentimer-agent.js")));
     assert.equal(fs.existsSync(path.join(configDir, "bootstrap.env")), false, "existing credential startup must remove the newly staged bootstrap environment");
     lastSeenBeforeRestart = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
+    checkpoint?.journeyStep(null);
     sourceJunctionProof=await runNamedScenario(sourceJunction.SCENARIO,()=>sourceJunction.qualify({receipt:installedPathReceipt,configDir,packageDir:candidateRoot,ps,pool,workspaceId,agentId,installerFixture,baseUrl,createBootstrap,waitUntil,thumbprint,domain,port,roots}));
     // The elevated installer must reject an unreadable file while hashing the source, before staging.
     const unreadableFixture = path.join(candidateRoot, "qualification-copy-denied.txt");
@@ -740,7 +777,21 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
         "refused startup must not duplicate the registered identity");
       }
     } finally { fs.writeFileSync(persistedConfigPath, persistedConfig); }
-    configEncodingProof = await runNamedScenario(configEncoding.SCENARIO, () => configEncoding.qualifyConfigEncoding({receipt:installedPathReceipt,configDir,ps,pool,workspaceId,agentId,thumbprint,domain,port,roots}));
+    configEncodingProof = await runNamedScenario(configEncoding.SCENARIO, async () => {
+      try {
+        return await configEncoding.qualifyConfigEncoding({
+          receipt: installedPathReceipt, configDir, ps, pool, workspaceId, agentId,
+          thumbprint, domain, port, roots, checkpoint,
+        });
+      } catch (error) {
+        // A failed node:test subtest can resolve without returning proof.
+        // Preserve the original step before the guarded cleanup runs.
+        checkpoint?.fail(error);
+        throw error;
+      }
+    });
+    assert.ok(configEncodingProof, "Installed configuration refusal proof required");
+    checkpoint?.journeyStep(null);
     command("sc.exe",["stop","TokenTimerAgent"]);
     await waitUntil(()=>/STOPPED/.test(command("sc.exe",["query","TokenTimerAgent"])));
     retentionConfigProof = await runNamedScenario(retentionConfig.SCENARIO, () => retentionConfig.qualifyRetentionConfig({receipt:installedPathReceipt,configDir,ps,pool,workspaceId,agentId,thumbprint,domain,port,roots}));
@@ -772,30 +823,37 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     assert.equal(profile.keySize, keyProfile.keySize);
     assert.equal(profile.ca.endpoint, caEndpoint.href);
     assert.equal(profile.dns.provider, "pebble-challtestsrv");
-    assert.ok(Date.parse(managed.not_after) <= Date.now() + (managed.renew_before_days || 30) * 86400000, "disposable Pebble leaf must naturally fall within the renewal window");
+    assert.equal(managed.renew_before_days, null, "The derived IIS profile must inherit the worker policy");
     const automation = await pool.query("SELECT 1 FROM certops_management_periods WHERE workspace_id=$1 AND managed_certificate_id=$2 AND ended_at IS NULL AND automation_enabled=TRUE", [workspaceId, certificateId]);
     assert.equal(automation.rows.length, 1, "derived profile must enable the active management period");
     if(stoppedOfflineOnly){
       stoppedOfflineResult=await runNamedScenario(require("./helpers/certops-windows-stop-offline-proof").SCENARIO,()=>stoppedOffline.qualifyStoppedOffline({receipt:installedPathReceipt,configDir,ps,powershell:path.join(process.env.SystemRoot,"System32/WindowsPowerShell/v1.0/powershell.exe"),run:command,pool,workspaceId,certificateId,agentId,profile,publicSession,ownedJobs,ownedObservers:ownedStopObservers,waitUntil,outputPrivacy,thumbprint,domain,port,roots,
-        armDns:()=>{assert.equal(heldResponses.size,0);heldDnsObserved=false;holdDns=true;},
-        barrierObserved:()=>holdDns&&heldDnsObserved&&heldResponses.size>0&&[...heldResponses].every(response=>!response.destroyed),
-        releaseDns:async()=>{holdDns=false;const responses=[...heldResponses];for(const response of responses)response.destroy();await waitUntil(()=>responses.every(response=>response.closed===true)&&heldResponses.size===0,5000);},
+        armDns, barrierObserved, releaseDns,
       }));
       deployedThumbprint=stoppedOfflineResult.latestThumbprint;
       return;
     }
-    await require("./helpers/certops-windows-certificate-dry-run").qualifyCertificateDryRun({repoRoot,pool,workspaceId,userId,agentId,certificateId,configDir,domain,port,roots,thumbprint,initialJobId:job.id,issuePayload:input.body.payload,profile,powershell:ps,run:command,waitUntil,ownedJobs,dnsRequestCount:()=>dnsProxyRequests});
+    deployImport = await dryRun.prepareDeployImport({
+      pool, workspaceId, userId, certificateId, issueRef: input.body.idempotencyKey, raw: observed.raw, domain, thumbprint,
+    });
+    await dryRun.qualifyCertificateDryRun({repoRoot,pool,workspaceId,userId,agentId,certificateId,deployCertificateId:deployImport.id,configDir,domain,port,roots,thumbprint,initialJobId:job.id,issuePayload:input.body.payload,profile,powershell:ps,run:command,waitUntil,ownedJobs,dnsRequestCount:requestCount});
     const iisRefusal = require("./helpers/certops-windows-installed-iis-refusal");
-    installedIisRefusalProof = await runNamedScenario(iisRefusal.scenarioName, () => iisRefusal.qualify({publicSession,pool,workspaceId,certificateId,initialJobId:job.id,configDir,domain,site,port,roots,thumbprint,powershell:ps,run:command,waitUntil,ownedJobs,shadowRegistry:ownedIisRefusalShadows,acmeReceiptDirectory:outputPrivacy.directory,dnsRequestCount:()=>dnsProxyRequests}));
+    installedIisRefusalProof = await runNamedScenario(iisRefusal.scenarioName, () => iisRefusal.qualify({publicSession,pool,workspaceId,certificateId:deployImport.id,initialJobId:job.id,configDir,domain,site,port,roots,thumbprint,powershell:ps,run:command,waitUntil,ownedJobs,shadowRegistry:ownedIisRefusalShadows,acmeReceiptDirectory:outputPrivacy.directory,dnsRequestCount:requestCount}));
     const reuseHelper = require("./helpers/certops-windows-key-reuse-refusal");
-    keyReuseRefusalProof = await runNamedScenario(reuseHelper.scenarioName, () => reuseHelper.qualifyKeyReuseRefusal({publicSession,pool,workspaceId,certificateId,profileId:managed.profile_id,configDir,domain,port,roots,thumbprint,powershell:ps,run:command,dnsRequestCount:()=>dnsProxyRequests}));
+    keyReuseRefusalProof = await runNamedScenario(reuseHelper.scenarioName, () => reuseHelper.qualifyKeyReuseRefusal({publicSession,pool,workspaceId,certificateId,profileId:managed.profile_id,configDir,domain,port,roots,thumbprint,powershell:ps,run:command,dnsRequestCount:requestCount}));
     reuseHelper.verifyProof(keyReuseRefusalProof);
-    multiTargetAdmissionProof=await runNamedScenario(multiTargetAdmission.SCENARIO,()=>multiTargetAdmission.qualify({receipt:installedPathReceipt,configDir,ps,pool,workspaceId,certificateId,profileId:managed.profile_id,agentId,publicSession,dnsRequestCount:()=>dnsProxyRequests,acmeReceiptDirectory:outputPrivacy.directory,ownedJobs,thumbprint,domain,port,roots}));
+    multiTargetAdmissionProof=await runNamedScenario(multiTargetAdmission.SCENARIO,()=>multiTargetAdmission.qualify({receipt:installedPathReceipt,configDir,ps,pool,workspaceId,certificateId,profileId:managed.profile_id,agentId,publicSession,dnsRequestCount:requestCount,acmeReceiptDirectory:outputPrivacy.directory,ownedJobs,thumbprint,domain,port,roots}));
     await require("./helpers/certops-windows-wrong-leaf").qualifyWrongLeaf({publicSession,pool,workspaceId,agentId,certificateId,configDir,workDir,repoRoot,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil,ownedJobs});
     const worker = await import(require("node:url").pathToFileURL(path.join(repoRoot, "apps/worker/src/certops-worker.js")).href);
-    const schedulerEnv = { ...process.env, CERTOPS_ENABLED: "true" };
-    for (const [name, settings] of Object.entries(worker.CERTOPS_SWEEP_CONFIG)) schedulerEnv[settings.enableEnv] = name === "renewal-scheduler" ? "true" : "false";
-    await worker.runCertOpsMaintenance({ dbPool: pool, env: schedulerEnv });
+    const renewals = require("./helpers/certops-windows-two-renewals");
+    const { adaptive, scheduled: schedulerEnv } = renewals.renewalEnvironments(worker, process.env);
+    checkpoint?.journeyStep("adaptive-window");
+    await renewals.sweep(worker, pool, adaptive);
+    const premature = await pool.query("SELECT 1 FROM certificate_jobs WHERE workspace_id=$1 AND subject_id=$2 AND operation='renew' AND source='automation'", [workspaceId, String(certificateId)]);
+    assert.equal(premature.rowCount, 0, "The adaptive policy must not renew a fresh six-day leaf");
+    checkpoint?.journeyStep("first-renewal");
+    const scheduled = await renewals.sweep(worker, pool, schedulerEnv);
+    assert.ok(scheduled.created > 0, "No first renewal was scheduled");
     const renewalJob = await waitUntil(async () => (await pool.query("SELECT id,status,payload FROM certificate_jobs WHERE workspace_id=$1 AND subject_id=$2 AND operation='renew' AND source='automation' ORDER BY created_at DESC LIMIT 1", [workspaceId, String(certificateId)])).rows[0]);
     ownedJobs.push(renewalJob.id);
     assert.ok(renewalJob.payload?.renewalProfile, "worker renewal must carry persisted renewal profile");
@@ -807,21 +865,25 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     assert.ok(command("netsh.exe", ["http", "show", "sslcert", `hostnameport=${domain}:${port}`]).toLowerCase().includes(deployedThumbprint.toLowerCase()), "renewal must update native binding");
     assert.equal(ps(`[bool](Test-Path 'Cert:\\LocalMachine\\My\\${thumbprint}')`), "True", "superseded issued certificate must survive its rollback window");
     assert.ok((await pool.query("SELECT 1 FROM certificate_evidence WHERE workspace_id=$1 AND job_id=$2", [workspaceId, renewalJob.id])).rows.length, "unattended renewal evidence must persist");
-    const twoRenewals = await require("./helpers/certops-windows-two-renewals").qualifyTwoRenewals({repoRoot,pool,workspaceId,certificateId,configDir,domain,port,site,roots,initialPeer:observed,firstPeer:renewed,initialManaged:managed,profile,firstRenewalJobId:renewalJob.id,worker,schedulerEnv,powershell:ps,run:command,waitUntil,ownedJobs,keyProfile});
+    checkpoint?.journeyStep("second-renewal");
+    const twoRenewals = await renewals.qualifyTwoRenewals({repoRoot,pool,workspaceId,certificateId,configDir,domain,port,site,roots,initialPeer:observed,firstPeer:renewed,initialManaged:managed,profile,firstRenewalJobId:renewalJob.id,worker,schedulerEnv,powershell:ps,run:command,waitUntil,ownedJobs,keyProfile});
     renewed = twoRenewals.latestPeer;
     deployedThumbprint = twoRenewals.latestThumbprint;
 
+    checkpoint?.journeyStep("streamed-logs");
     const logs = await waitUntil(async () => { const rows = (await pool.query("SELECT message,fields,redaction_count FROM certops_agent_job_log WHERE workspace_id=$1 AND job_id=$2 ORDER BY seq", [workspaceId, job.id])).rows; return rows.length ? rows : null; });
     const serializedLogs = JSON.stringify(logs);
     assert.equal(serializedLogs.includes(plaintextToken), false, "bootstrap credential must not persist in streamed logs");
     assert.equal(/BEGIN (?:RSA |EC )?PRIVATE KEY/.test(serializedLogs), false, "private key material must not persist in streamed logs");
     // Pause the next genuine DNS mutation outside the agent. By this point
     // its real CNG key exists and the local mutation journal is durable.
-    holdDns = true;
-    await worker.runCertOpsMaintenance({ dbPool: pool, env: schedulerEnv });
+    checkpoint?.journeyStep("interrupted-renewal");
+    armDns();
+    const interruptionSweep = await renewals.sweep(worker, pool, schedulerEnv);
+    assert.ok(interruptionSweep.created > 0, "No interruption job was scheduled");
     const interruptedJob = await waitUntil(async () => (await pool.query("SELECT id,status,attempt_count FROM certificate_jobs WHERE workspace_id=$1 AND subject_id=$2 AND operation='renew' AND source='automation' AND idempotency_key=$3", [workspaceId, String(certificateId), twoRenewals.nextGenerationKey])).rows[0]);
     ownedJobs.push(interruptedJob.id);
-    await waitUntil(() => heldDnsObserved);
+    await waitUntil(barrierObserved);
     const journalDir = path.join(configDir, "job-journal");
     const readInterrupted = () => fs.existsSync(journalDir) ? fs.readdirSync(journalDir).filter((name) => name.endsWith(".json")).map((name) => JSON.parse(fs.readFileSync(path.join(journalDir, name), "utf8"))).find((row) => row.jobId === interruptedJob.id && row.windowsCngContainerName) : null;
     const interrupted = await waitUntil(readInterrupted);
@@ -830,9 +892,10 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     assert.ok(activeDnsResponses.length>0,"Actual held DNS response required for active SCM controls");
     const interruptedPaths=fs.readdirSync(journalDir).filter(name=>name.endsWith(".json")).filter(name=>{const row=JSON.parse(fs.readFileSync(path.join(journalDir,name),"utf8"));return row.jobId===interruptedJob.id&&row.claimId===interrupted.claimId;});
     assert.equal(interruptedPaths.length,1,"Exact current-claim mutation journal required");
-    activeServiceControlProof=await runNamedScenario(activeServiceControls.SCENARIO,()=>activeServiceControls.qualifyActiveServiceControls({receipt:installedPathReceipt,configDir,ps,pool,workspaceId,agentId,jobId:interruptedJob.id,journalPath:path.join(journalDir,interruptedPaths[0]),journal:interrupted,barrierObserved:()=>holdDns&&heldResponses.size===activeDnsResponses.length&&activeDnsResponses.every(response=>heldResponses.has(response)&&!response.destroyed),thumbprint:deployedThumbprint,domain,port,roots}));
+    activeServiceControlProof=await runNamedScenario(activeServiceControls.SCENARIO,()=>activeServiceControls.qualifyActiveServiceControls({receipt:installedPathReceipt,configDir,ps,pool,workspaceId,agentId,jobId:interruptedJob.id,journalPath:path.join(journalDir,interruptedPaths[0]),journal:interrupted,barrierObserved:()=>barrierObserved()&&heldResponses.size===activeDnsResponses.length&&activeDnsResponses.every(response=>heldResponses.has(response)&&!response.destroyed),thumbprint:deployedThumbprint,domain,port,roots}));
     const ownedProcess = require("./helpers/certops-windows-owned-process");
     await runNamedScenario(ownedProcess.scenarioName, async () => {
+    checkpoint?.journeyStep("capture-agent");
     const crashIdentity = ownedProcess.captureInstalledAgentIdentity({
       powershell: ps, workDir, configDir, nodePath: process.execPath,
       commandRoots: [path.join(workDir, "app/bin/tokentimer-agent.js"),
@@ -841,12 +904,15 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     });
     // Existing-process capture is bounded observation, not retroactive Job containment.
     // Native handles stay retained in the same invocation until every captured child exits.
+    checkpoint?.journeyStep("interrupt-agent");
     const nativeCrashProof = ownedProcess.terminateOwnedProcessTree({identity: crashIdentity, run: command});
     await waitUntil(() => /STOPPED/.test(command("sc.exe", ["query", "TokenTimerAgent"])), 20000);
-    for (const response of heldResponses) response.destroy();
-    heldResponses.clear();
+    // The crashed attempt must not trap either subsequent public renewal.
+    checkpoint?.journeyStep("release-dns");
+    await releaseDns();
     // Advance only this fixture lease deadline after the observed hard
     // crash. A side-effect-capable running attempt must never be requeued.
+    checkpoint?.journeyStep("reconcile-lease");
     const crashed = (await pool.query("SELECT status,attempt_count FROM certificate_jobs WHERE workspace_id=$1 AND id=$2", [workspaceId, interruptedJob.id])).rows[0];
     assert.equal(crashed.status, "running");
     await pool.query("UPDATE certificate_jobs SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE workspace_id=$1 AND id=$2", [workspaceId, interruptedJob.id]);
@@ -861,6 +927,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     assert.equal(orphaned.needs_operator_reconciliation, true);
     assert.equal(orphaned.attempt_count, crashed.attempt_count);
     command("sc.exe", ["start", "TokenTimerAgent"]);
+    checkpoint?.journeyStep("reconcile-key");
     await waitUntil(() => readInterrupted()?.windowsCngContainerReconciledAt);
     assert.match(interrupted.windowsCngContainerName,/^tokentimer-[A-Za-z0-9_-]+$/);
     assert.equal(ps(`[string][Security.Cryptography.CngKey]::Exists('${interrupted.windowsCngContainerName}',[Security.Cryptography.CngProvider]::new('Microsoft Software Key Storage Provider'),[Security.Cryptography.CngKeyOpenOptions]::MachineKey)`), "False", "startup must reconcile exact orphaned native key");
@@ -871,13 +938,17 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     installedCrashProof = ownedProcess.publicProof(nativeCrashProof);
     });
     command("sc.exe", ["failure", "TokenTimerAgent", "reset=", "60", "actions=", "restart/1000"]);
-    const verifiedRollback=await runNamedScenario(verifyRollback.SCENARIO,()=>verifyRollback.qualify({receipt:installedPathReceipt,configDir,ps,run:command,pool,workspaceId,certificateId,agentId,publicSession,ownedJobs,ownedShadows:ownedVerifyRollback,waitUntil,thumbprint:deployedThumbprint,domain,site,port,roots}));
+    checkpoint?.journeyStep("verified-rollback");
+    const verifiedRollback=await runNamedScenario(verifyRollback.SCENARIO,()=>verifyRollback.qualify({receipt:installedPathReceipt,configDir,ps,run:command,pool,workspaceId,certificateId,agentId,publicSession,ownedJobs,ownedShadows:ownedVerifyRollback,mark:(stage)=>checkpoint?.journeyStep(stage),waitUntil,thumbprint:deployedThumbprint,domain,site,port,roots}));
     verifyRollbackProof=verifiedRollback.proof;renewed=verifiedRollback.latestLeaf;deployedThumbprint=verifiedRollback.latestThumbprint;
+    checkpoint?.journeyStep("public-retirement");
     publicRetirementProof = await runNamedScenario(publicRetirement.SCENARIO, () => publicRetirement.qualifyPublicRetirement({receipt:installedPathReceipt,configDir,publicSession,pool,workspaceId,agentId,ps,baseUrl,domain,port,roots,thumbprint:deployedThumbprint}));
+    checkpoint?.journeyStep("reregistration");
     await require("./helpers/certops-windows-reregistration").qualifyWindowsReregistration({
       baseUrl, workspaceId, oldAgentId: agentId, pool, createBootstrap,
-      packageRoot: path.join(workDir, "app"), workDir,
+      packageRoot: path.join(workDir, "app"), workDir, installedPathReceipt,
     });
+    checkpoint?.journeyStep("installed-handoff");
     installedHandoffProof=await require("./helpers/certops-windows-installed-handoff").qualifyInstalledStateHandoff({pool,baseUrl,workspaceId,oldAgentId:agentId,installedPathReceipt,publicSession,packageRoot:path.join(workDir,"app"),configDir,workDir,ps,command,waitUntil,domain,site,port,roots,thumbprint:deployedThumbprint,keyProfile,ownedHandoffs});
     assert.equal(crypto.createHash("sha256").update(fs.readFileSync(credentialFile)).digest("hex"), credentialDigest,
       "fresh registration in a separate protected state must preserve predecessor credential bytes");
@@ -891,6 +962,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     assert.equal(crypto.createHash("sha256").update(fs.readFileSync(credentialFile)).digest("hex"), credentialDigest,
       "product uninstaller must preserve the actual registered credential");
     assert.ok(fs.existsSync(path.join(configDir, "config.json")), "product uninstaller must preserve operator state");
+    checkpoint?.journeyStep("output-privacy");
     const outputPrivacyReport=await require("./helpers/certops-windows-output-privacy").verifyOutputPrivacy({pool,workspaceId,jobId:job.id,configDir,proof:outputPrivacy,waitUntil,ps,keyProfile});
     fs.mkdirSync("qualification-results",{recursive:true});fs.writeFileSync(`qualification-results/windows-output-privacy-${process.env.CERTOPS_WINDOWS_KEY_PROFILE||"rsa-2048"}.json`,JSON.stringify(outputPrivacyReport));
     checkpoint?.advance("cleanup");
@@ -943,12 +1015,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       await cleanup(async()=>{for(const response of heldResponses)response.destroy();dnsProxy.closeAllConnections();await new Promise(resolve=>dnsProxy.close(resolve));});
       throw new AggregateError(journeyFailure?[journeyFailure,...errors]:errors,"Preserve native state after uncertain owned service stop");
     }
-    if (werTouched) await cleanup(async () => {
-      assert.notEqual(spawnSync("sc.exe", ["query", "TokenTimerAgent"]).status, 0, "Restore historical installer policy only after owned service removal");
-      const snapshotLiteral = JSON.stringify(werSnapshot).replace(/'/g, "''");
-      ps(`$s=ConvertFrom-Json '${snapshotLiteral}'; $p='HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\node.exe'; if (!$s.exists) { if (Test-Path $p) { Remove-Item -LiteralPath $p -Recurse -Force } } elseif ($null -eq $s.kind) { Remove-ItemProperty -LiteralPath $p -Name DumpType -ErrorAction SilentlyContinue } else { $v=$s.value; switch ($s.kind) { 'Binary' { $v=[byte[]]$v } 'MultiString' { $v=[string[]]$v } 'DWord' { $v=[int]$v } 'QWord' { $v=[long]$v } }; (Get-Item $p).SetValue('DumpType',$v,[Microsoft.Win32.RegistryValueKind]$s.kind) }`);
-    });
-    if (!werTouched && werSnapshot) await cleanup(async () => { assert.deepEqual(readWerPolicy(), werSnapshot, "Candidate lifecycle must preserve operator WER policy"); });
+    if (werSnapshot) await cleanup(async () => { assert.deepEqual(readWerPolicy(), werSnapshot, "Candidate lifecycle must preserve operator WER policy"); });
     await cleanup(async () => { for (const response of heldResponses) response.destroy(); dnsProxy.closeAllConnections(); await new Promise((resolve) => dnsProxy.close(resolve)); });
     if (siteOwned) await cleanup(async () => {
       ps(`Import-Module WebAdministration; if (Test-Path 'IIS:\\Sites\\${site}') { Remove-Website -Name '${site}' }`);
@@ -988,6 +1055,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     for (const root of roots) await cleanup(async () => ps(`$p='Cert:\\LocalMachine\\${root.store}\\${root.thumbprint}'; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }; if (Test-Path -LiteralPath $p) { throw 'Fixture CA trust remains' }`));
     if (errors.length) throw new AggregateError(journeyFailure ? [journeyFailure, ...errors] : errors, "Preserve ownership after failed Windows trust cleanup", { cause: journeyFailure });
     for (const jobId of ownedJobs) for (const table of ["certificate_evidence", "certops_agent_job_log", "certificate_job_log", "certificate_jobs"]) await cleanup(() => pool.query(`DELETE FROM ${table} WHERE workspace_id=$1 AND ${table === "certificate_jobs" ? "id" : "job_id"}=$2`, [workspaceId, jobId]));
+    if (deployImport) await cleanup(() => dryRun.removeDeployImport(pool, workspaceId, deployImport));
     if (certificateId) await cleanup(() => pool.query("DELETE FROM managed_certificates WHERE workspace_id=$1 AND id=$2", [workspaceId, certificateId]));
     if (publicSession) await cleanup(async () => { assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM certificate_jobs WHERE requested_by_user_id=$1",[publicSession.userId])).rows[0].count,0,"Retain owned actor until all requesting jobs are removed"); await publicSession.cleanup(); if (publicIssuanceFacts) publicIssuanceFacts.ownedActorCleanup = true; });
     await cleanup(async () => {
@@ -1062,3 +1130,5 @@ module.exports.writeOwnedInstallerAdapter = writeOwnedInstallerAdapter;
 module.exports.installerFailureCode = installerFailureCode;
 module.exports.refusedUnreadableSource = refusedUnreadableSource;
 module.exports.assertBootstrapEnvironmentScrubbed = assertBootstrapEnvironmentScrubbed;
+
+module.exports.createDnsProxy = createDnsProxy;

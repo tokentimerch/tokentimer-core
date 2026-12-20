@@ -181,5 +181,33 @@ describe(
         assert.doesNotMatch(result.stdout, /\[dry-run\] (?:mkdir|write|systemctl)\b/);
       }
     });
+
+    it("prepares the service group on a fresh install and after an interrupted install", t => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-agent-group-"));
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const commands = {
+        id: '[ "$1" = tokentimer-agent ] || exec /usr/bin/id "$@"\n[ "$TT_EXISTING_USER" = 1 ]',
+        getent: '[ "$1" = group ] && [ "$2" = tokentimer-agent ] && [ "$TT_EXISTING_GROUP" = 1 ]',
+        groupadd: "exit 90",
+        useradd: "exit 90",
+      };
+      for (const [name, command] of Object.entries(commands)) {
+        fs.writeFileSync(path.join(dir, name), `#!/bin/sh\n${command}\n`, { mode: 0o755 });
+      }
+      const env = { PATH: `${dir}${path.delimiter}${process.env.PATH}` };
+      const groupCreate = "[dry-run] groupadd --system tokentimer-agent";
+      const fresh = dryRun([], env);
+      assert.equal(fresh.status, 0, fresh.stderr);
+      assert.match(fresh.stdout, /\[dry-run\] groupadd --system tokentimer-agent\r?\n\[dry-run\] useradd --system --gid tokentimer-agent /);
+
+      const retry = dryRun([], { ...env, TT_EXISTING_USER: "1" });
+      assert.equal(retry.status, 0, retry.stderr);
+      assert.ok(retry.stdout.includes(groupCreate));
+      assert.doesNotMatch(retry.stdout, /\[dry-run\] user(?:add|mod)\b/);
+
+      const reinstall = dryRun([], { ...env, TT_EXISTING_USER: "1", TT_EXISTING_GROUP: "1" });
+      assert.equal(reinstall.status, 0, reinstall.stderr);
+      assert.doesNotMatch(reinstall.stdout, /\[dry-run\] (?:groupadd|useradd|usermod)\b/);
+    });
   },
 );

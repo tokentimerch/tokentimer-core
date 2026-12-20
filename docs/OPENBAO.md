@@ -2,7 +2,7 @@
 
 In **Import tokens**, select **OpenBao**. Enter your OpenBao address and
 authenticate with a read-only token or AppRole. Follow the
-[Vault inventory policy](CONFIGURATION.md#minimum-policy) for the OpenBao
+[Vault inventory policy](configuration/vault.md#minimum-policy) for the OpenBao
 mounts you want to scan. Review the scan preview before importing. OpenBao
 2.4.1 was verified for KV v2 and PKI inventory. For private addresses,
 see [integration address settings](CONFIGURATION.md#integration-base-urls).

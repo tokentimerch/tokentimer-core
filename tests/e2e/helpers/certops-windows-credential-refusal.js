@@ -50,6 +50,7 @@ function credentialCases(original) {
       id: CASES[1],
       content: Buffer.from("owned-public-invalid-credential"),
       expectedError: "credential does not match the expected ttagent_",
+      expectedLogError: "credential does not match the expected [AGENT_CREDENTIAL_REDACTED] shape",
     },
   ];
 }

@@ -1,0 +1,43 @@
+{{- $route := .Values.httpRoute | default dict -}}
+{{- if $route.enabled }}
+{{- if .Values.ingress.enabled }}
+  {{- fail "ingress.enabled and httpRoute.enabled cannot both be true" }}
+{{- end }}
+{{- if not $route.parentRefs }}
+  {{- fail "httpRoute.parentRefs must reference an existing Gateway" }}
+{{- end }}
+{{- if not $route.paths }}
+  {{- fail "httpRoute.paths must include at least one path" }}
+{{- end }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "tokentimer.fullname" . }}
+  labels:
+    {{- include "tokentimer.labels" . | nindent 4 }}
+  {{- with $route.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    {{- toYaml $route.parentRefs | nindent 4 }}
+  {{- with $route.hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range $route.paths }}
+    {{- $backend := index $.Values .service }}
+    {{- if not $backend.enabled }}
+      {{- fail (printf "httpRoute.paths references disabled service %s" .service) }}
+    {{- end }}
+    - matches:
+        - path:
+            type: {{ if eq .pathType "Prefix" }}PathPrefix{{ else }}Exact{{ end }}
+            value: {{ .path | quote }}
+      backendRefs:
+        - name: {{ include "tokentimer.fullname" $ }}-{{ .service }}
+          port: {{ $backend.service.port }}
+    {{- end }}
+{{- end }}
