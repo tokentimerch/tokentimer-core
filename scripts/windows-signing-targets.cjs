@@ -7,6 +7,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const STORE_CONNECTOR = "src/windows-material/store-connector.ps1";
 const CAPABILITY_MANIFEST = "src/capabilities/qualified-capabilities.json";
+const STORE_CAPABILITY = "windows-material-store-only-v1";
 
 const OWNED = Object.freeze([
   "scripts/install-agent.ps1",
@@ -22,6 +23,11 @@ const OWNED = Object.freeze([
     `bin/tokentimer-observed-revocation-windows-${arch}.exe`,
   ]),
 ]);
+
+function ownedSigningTargets(manifest, hasStoreConnector = false) {
+  return hasStoreConnector || manifest?.qualified?.includes(STORE_CAPABILITY)
+    ? [...OWNED, STORE_CONNECTOR] : OWNED;
+}
 
 // Unknown native modules and installer formats must never slip past the
 // explicitly selected signing targets. JavaScript remains a required payload.
@@ -53,8 +59,7 @@ function collect(root, architecture) {
   const manifest = manifestStat ? JSON.parse(fs.readFileSync(manifestPath, "utf8")) : null;
   const storeConnector = fs.lstatSync(path.join(root, STORE_CONNECTOR), { throwIfNoEntry: false });
   // The older pinned signing-pilot archives predate this source file.
-  const owned = storeConnector || manifest?.qualified?.includes("windows-material-store-only-v1")
-    ? [...OWNED, STORE_CONNECTOR] : OWNED;
+  const owned = ownedSigningTargets(manifest, Boolean(storeConnector));
   const expected = new Set(owned);
   if (architecture !== "generic") expected.add(`runtime/${architecture}/node.exe`);
   function walk(dir, relative) {
@@ -103,4 +108,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { collect, OWNED };
+module.exports = { collect, OWNED, ownedSigningTargets };

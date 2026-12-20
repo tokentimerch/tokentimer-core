@@ -4,10 +4,11 @@ const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const { OWNED } = require("./windows-signing-targets.cjs");
+const { ownedSigningTargets } = require("./windows-signing-targets.cjs");
 const { releaseVersion } = require("./check-release-provenance.cjs");
 const { sha256File } = require("../packages/agent/scripts/pack-release.js");
 const { version } = require("../packages/agent/package.json");
+const qualifiedCapabilities = require("../packages/agent/src/capabilities/qualified-capabilities.json");
 
 const repo = "tokentimerch/tokentimer-core";
 const workflow = ".github/workflows/windows-agent-release-signing.yml";
@@ -50,9 +51,10 @@ function assertReceipt(receipt, identity) {
     receipt.fileDigest === "SHA256" && receipt.timestampProtocol === "RFC3161" && receipt.timestampDigest === "SHA256",
   "Windows Authenticode receipt differs from the expected archive, source or producer attempt");
   assert.deepEqual(receipt.architectures, architectures, "Windows receipt must cover both executable architectures");
-  assert.ok(Array.isArray(receipt.files) && receipt.files.length === OWNED.length, "Incomplete Windows signature inventory");
+  const targets = ownedSigningTargets(qualifiedCapabilities);
+  assert.ok(Array.isArray(receipt.files) && receipt.files.length === targets.length, "Incomplete Windows signature inventory");
   for (const [index, file] of receipt.files.entries()) {
-    const target = OWNED[index];
+    const target = targets[index];
     const architecture = target.endsWith(".exe") ? target.match(/-(amd64|arm64)\.exe$/)[1] : null;
     assert.ok(file.path === target && file.architecture === architecture && digestPattern.test(file.sha256) &&
       digestPattern.test(file.publisherSha256) && typeof file.publisher === "string" && file.publisher &&
