@@ -12,7 +12,10 @@ for automated refreshes.
 ## KV v2 expiration
 
 Choose **Set dates manually** to import secret paths and set expiration dates in
-TokenTimer. In **Read secret values** mode, set `expires_at` at the top level
+TokenTimer. Choose [**Apply rotation rules**](configuration/vault.md#rotation-rules)
+for a deadline based on metadata and a duration per path prefix. The preview
+shows the matching prefix and any date that will be kept. PKI can run with
+any mode. In **Read secret values** mode, set `expires_at` at the top level
 of the KV v2 secret data as an ISO 8601 UTC timestamp with a trailing `Z`.
 
 ```json

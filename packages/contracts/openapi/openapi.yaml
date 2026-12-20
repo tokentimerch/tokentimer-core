@@ -19547,6 +19547,19 @@ components:
             reason:
               type: string
               enum: [no_rule, missing_date, invalid_date]
+        kvRetainedDeadline:
+          type: object
+          description: Existing date kept on a rotation import, based on inventory at scan time.
+          required: [date, reason]
+          properties:
+            date:
+              type: string
+              format: date
+              nullable: true
+              description: Existing date, or null if explicitly set to never expire.
+            reason:
+              type: string
+              enum: [manual, unavailable]
         location:
           type: string
           description: >-

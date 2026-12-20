@@ -9,9 +9,7 @@ Vault address must use `http` or `https`. For a private Vault CA, set
 
 ## Minimum policy
 
-Grant the scan token the permissions for the engines you scan. With **Set dates manually**, grant `list` and `read` on the KV v2 metadata paths. Import the secrets, then open each asset marked **Date needed** to set its expiration. Reimports preserve dates set in TokenTimer. Use **Read secret values** if you need expiration fields or certificates stored inside KV values. That mode requires `read` on `secret/data/*`. PKI discovery can run with either KV mode. Under **Advanced scan options**, use **Path filters** to add exact paths or prefixes. Exclusions take priority.
-
-**Apply rotation rules** uses the same metadata permissions. Add ordered prefixes such as `secret/production` with a duration in months and a date source. The first matching prefix wins. Use `custom_metadata.last_rotated_at` to track a rotation recorded by your team. `updated_time` can move the deadline after other changes to the secret. If a source is missing or invalid, TokenTimer keeps the previous date or shows **Date needed**.
+Grant the scan token the permissions for the engines you scan. With **Set dates manually**, grant `list` and `read` on the KV v2 metadata paths. Import the secrets, then open each asset marked **Date needed** to set its expiration. Reimports preserve dates set in TokenTimer. Use **Read secret values** if you need expiration fields or certificates stored inside KV values. That mode requires `read` on `secret/data/*`. PKI discovery can run with all three KV modes. Under **Advanced scan options**, use **Path filters** to add exact paths or prefixes. Exclusions take priority.
 
 ```hcl
 path "sys/mounts" {
@@ -35,6 +33,10 @@ from `pki/cert/:serial`, which Vault and OpenBao expose without authentication.
 
 TokenTimer processes KV v2 secret data and public certificates in memory
 to discover expiry and type. It retains only the resulting metadata.
+
+## Rotation rules
+
+**Apply rotation rules** uses the same metadata permissions. Add ordered prefixes such as `secret/production` with a duration in months and a date source. The first matching prefix wins. Use `custom_metadata.last_rotated_at` to track a rotation recorded by your team. `updated_time` can move the deadline after other changes to the secret. The preview shows the matching prefix. If the rule cannot calculate a deadline, the preview shows the date TokenTimer will keep or **Date needed**. A date set in TokenTimer takes priority over a calculated deadline.
 
 ## Custom auth mount
 

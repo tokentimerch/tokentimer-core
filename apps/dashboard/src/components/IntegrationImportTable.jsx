@@ -410,15 +410,22 @@ export default function IntegrationImportTable({
                   <Td>
                     <HStack spacing={1}>
                       <Text fontSize='sm'>
-                        {formatExpirationDate(item.expiration, {
-                          shortFormat: true,
-                          neverExpiresText:
-                            item.kvDeadline === 'needed'
-                              ? 'Date needed'
-                              : 'Never expires',
-                        })}
+                        {formatExpirationDate(
+                          item.kvRetainedDeadline
+                            ? item.kvRetainedDeadline.date
+                            : item.expiration,
+                          {
+                            shortFormat: true,
+                            neverExpiresText:
+                              item.kvDeadline === 'needed' &&
+                              !item.kvRetainedDeadline
+                                ? 'Date needed'
+                                : 'Never expires',
+                          }
+                        )}
                       </Text>
-                      {item.kvDeadline !== 'needed' &&
+                      {!item.kvRetainedDeadline &&
+                        item.kvDeadline !== 'needed' &&
                         (isNeverExpires(item.expiration) ||
                           !item.expiration) && (
                           <Tooltip
@@ -433,11 +440,20 @@ export default function IntegrationImportTable({
                           </Tooltip>
                         )}
                     </HStack>
+                    {item.kvRotation?.prefix ? (
+                      <Text fontSize='xs' overflowWrap='anywhere'>
+                        Matched prefix: {item.kvRotation.prefix}
+                      </Text>
+                    ) : null}
                     {item.kvRotation ? (
                       <Text fontSize='xs' color={labelMutedColor}>
-                        {item.kvDeadline === 'rotation_policy'
-                          ? 'Rotation deadline · '
-                          : ''}
+                        {item.kvRetainedDeadline
+                          ? item.kvRetainedDeadline.reason === 'manual'
+                            ? 'Manual date will be kept · '
+                            : 'Existing date will be kept · '
+                          : item.kvDeadline === 'rotation_policy'
+                            ? 'Rotation deadline · '
+                            : ''}
                         {vaultRotationReviewDetail(item.kvRotation)}
                       </Text>
                     ) : null}

@@ -5,6 +5,7 @@ const { test } = require("node:test");
 const {
   normalizeVaultScanInclude,
   vaultRotationDeadline,
+  annotateVaultRotationPreview,
   vaultImportBindingsAreValid,
   applyVaultKvImportDeadline,
 } = require("../../apps/api/services/vaultKvMetadata");
@@ -89,4 +90,36 @@ test("rotation imports trust the bound deadline and preserve prior dates when ne
   applyVaultKvImportDeadline(missing, { expiresAt: bound.expiration, source_dimensions: bound.source_dimensions });
   assert.deepEqual(missing.source_dimensions, bound.source_dimensions);
   assert.equal(missing.expiration, bound.expiration);
+});
+
+test("rotation preview reports a retained manual or unavailable deadline", async () => {
+  const scan = { instance: "vault-instance", ownerKey: "vault-owner" };
+  const make = (path, rotation) => ({ name: path.slice(path.lastIndexOf("/") + 1),
+    sourceKind: "vault-kv", sourceObjectId: path, location: "vault:" + path, kvRotation: rotation });
+  const calculated = { prefix: "secret/prod", deadline: "2027-03-01" };
+  const missing = { prefix: "secret/prod", reason: "missing_date" };
+  const manual = make("secret/prod/manual", calculated);
+  const prior = make("secret/prod/prior", missing);
+  const replaceable = make("secret/prod/replaceable", calculated);
+  const pending = make("secret/prod/pending", missing);
+  const certificate = make("secret/prod/cert", missing);
+  const client = { query: async (query, bindings) => {
+    assert.match(query, /t\.workspace_id = \$1/);
+    assert.match(query, /source_object_id IS NULL/);
+    assert.deepEqual(bindings.slice(0,3), ["workspace", scan.instance, scan.ownerKey]);
+    assert.equal(bindings[3].length, 5);
+    return { rows: [
+      { object_id: manual.sourceObjectId, expiresAt: "2031-01-01", source_dimensions: { kvDeadline: "manual" } },
+      { object_id: prior.sourceObjectId, expiresAt: "2030-01-02", source_dimensions: { kvDeadline: "rotation_policy" } },
+      { object_id: replaceable.sourceObjectId, expiresAt: "2030-01-02" },
+      { object_id: pending.sourceObjectId, expiresAt: "2099-12-31", source_dimensions: { kvDeadline: "needed" } },
+      { object_id: certificate.sourceObjectId, category: "cert", expiresAt: "2030-07-01" },
+    ] };
+  } };
+  await annotateVaultRotationPreview(client, "workspace", scan, [manual, prior, replaceable, pending, certificate]);
+  assert.deepEqual(manual.kvRetainedDeadline, { date: "2031-01-01", reason: "manual" });
+  assert.deepEqual(prior.kvRetainedDeadline, { date: "2030-01-02", reason: "unavailable" });
+  assert.equal(replaceable.kvRetainedDeadline, undefined);
+  assert.equal(pending.kvRetainedDeadline, undefined);
+  assert.equal(certificate.kvRetainedDeadline, undefined);
 });

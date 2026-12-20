@@ -103,6 +103,46 @@ function vaultImportBindingsAreValid(scan, items, bindings) {
   });
 }
 
+function vaultRetainedDeadline(rotationDeadline, existing) {
+  if (!existing || existing.category === "cert") return null;
+  const manual = existing.source_dimensions?.kvDeadline === "manual";
+  const expiration = existing.expiresAt;
+  if (!manual && (rotationDeadline || !expiration || expiration === NEVER_EXPIRES)) return null;
+  return {
+    date: expiration && expiration !== NEVER_EXPIRES ? expiration : null,
+    reason: manual ? "manual" : "unavailable",
+  };
+}
+
+async function annotateVaultRotationPreview(client, workspaceId, scan, items) {
+  const candidates = items.filter(item => item.kvRotation && item.sourceKind === "vault-kv");
+  if (!candidates.length) return;
+
+  // Use the same identity and legacy fallback as a scan-bound import.
+  const { rows } = await client.query(
+    `SELECT i.object_id, COALESCE(t.category, legacy.category) AS category,
+             COALESCE(t.expiration, legacy.expiration)::text AS "expiresAt",
+             COALESCE(t.source_dimensions, legacy.source_dimensions) AS source_dimensions
+        FROM UNNEST($4::text[], $5::text[], $6::text[]) AS i(object_id, name, location)
+        LEFT JOIN tokens t ON t.workspace_id = $1 AND t.source_provider = 'vault'
+          AND t.source_instance = $2 AND t.source_owner_key = $3
+          AND t.source_kind = 'vault-kv' AND t.source_object_id = i.object_id
+        LEFT JOIN LATERAL (
+          SELECT category, expiration, source_dimensions FROM tokens
+           WHERE workspace_id = $1 AND source_object_id IS NULL
+             AND name = i.name AND location = i.location LIMIT 1
+        ) legacy ON t.id IS NULL
+       WHERE t.id IS NOT NULL OR legacy.category IS NOT NULL`,
+    [workspaceId, scan.instance, scan.ownerKey, candidates.map(item => item.sourceObjectId),
+      candidates.map(item => item.name), candidates.map(item => item.location)],
+  );
+  const existingByObject = new Map(rows.map(row => [row.object_id, row]));
+  for (const item of candidates) {
+    const retained = vaultRetainedDeadline(item.kvRotation.deadline, existingByObject.get(item.sourceObjectId));
+    if (retained) item.kvRetainedDeadline = retained;
+  }
+}
+
 function applyVaultKvImportDeadline(payload, existing) {
   if (payload.source_provider !== "vault" || payload.source_kind !== "vault-kv") return;
   const dimensions = payload.source_dimensions;
@@ -120,13 +160,12 @@ function applyVaultKvImportDeadline(payload, existing) {
     payload.category = existing?.category || "key_secret";
     payload.type = existing?.type || "secret";
     payload.notes = existing?.notes ?? null;
-    if (previous === "manual") {
+    const rotationDeadline = state === "rotation_policy" ? dimensions.kvRotation?.deadline : undefined;
+    if (vaultRetainedDeadline(rotationDeadline, existing)) {
       preserveDeadline();
-    } else if (state === "rotation_policy" && dimensions.kvRotation?.deadline) {
+    } else if (rotationDeadline) {
       // Use the deadline bound to the completed scan, not the client item.
-      payload.expiration = dimensions.kvRotation.deadline;
-    } else if (existing?.expiresAt && existing.expiresAt !== NEVER_EXPIRES) {
-      preserveDeadline();
+      payload.expiration = rotationDeadline;
     } else {
       payload.expiration = NEVER_EXPIRES;
       dimensions.kvDeadline = "needed";
@@ -170,6 +209,8 @@ module.exports = {
   vaultRotationDeadline,
   isVaultKvMetadataDeadline,
   vaultKvDeadlineDimensions,
+  vaultRetainedDeadline,
+  annotateVaultRotationPreview,
   vaultImportBindingsAreValid,
   applyVaultKvImportDeadline,
   assertVaultKvImportCompatible,

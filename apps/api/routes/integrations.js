@@ -71,7 +71,7 @@ const {
   persistScan,
 } = require("../services/integrationScans");
 const { bindImportItemsToScan } = require("../services/scanBinding");
-const { vaultImportBindingsAreValid, vaultKvDeadlineDimensions, isVaultKvMetadataDeadline } = require("../services/vaultKvMetadata");
+const { vaultImportBindingsAreValid, vaultKvDeadlineDimensions, isVaultKvMetadataDeadline, annotateVaultRotationPreview } = require("../services/vaultKvMetadata");
 
 const router = require("express").Router();
 
@@ -369,6 +369,11 @@ router.post(
             })),
           });
           result.scan_id = scan.scanId;
+          if (result.kvMetadata?.mode === "rotation" && !req.isWorkerCall) {
+            await annotateVaultRotationPreview(pool, workspaceId, scan, result.items).catch((error) => {
+              logger.warn("Vault rotation preview could not load existing dates", { error: error.message });
+            });
+          }
         }
       } catch (scanPersistErr) {
         logger.warn("Vault scan persistence failed (cleanup will be unavailable for this scan)", {
