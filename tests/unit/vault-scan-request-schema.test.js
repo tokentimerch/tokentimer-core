@@ -40,6 +40,14 @@ function ajvErrors(validate) {
 describe("VaultScanRequest oneOf contract (published OpenAPI)", () => {
   const validate = compileVaultScanRequest();
 
+  it("requires the legacy KV value reader to be explicitly disabled for metadata scans", () => {
+    const credentials = { address: "https://vault.example.test", token: "fixture" };
+    const kvMetadata = { mode: "manual" };
+    assert.equal(validate({ ...credentials, include: { kv: false, kvMetadata } }), true);
+    assert.equal(validate({ ...credentials, include: { kvMetadata } }), false);
+    assert.equal(validate({ ...credentials, include: { kv: true, kvMetadata } }), false);
+  });
+
   it("accepts token mode and AppRole mode", () => {
     assert.equal(
       validate({ address: "https://vault.example", token: "s.x" }),

@@ -19299,7 +19299,20 @@ components:
                 pki:
                   type: boolean
                 kvMetadata:
-                  $ref: "#/components/schemas/VaultKvMetadata"
+                  type: object
+                  required: [mode]
+                  properties:
+                    mode:
+                      type: string
+                      enum: [manual]
+                      description: Scan KV v2 metadata and set expiration in TokenTimer after import.
+              anyOf:
+                - not:
+                    required: [kvMetadata]
+                - required: [kv]
+                  properties:
+                    kv:
+                      enum: [false]
             mounts:
               type: array
               items:

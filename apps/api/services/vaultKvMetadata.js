@@ -42,12 +42,11 @@ function applyVaultKvImportDeadline(payload, existing) {
   const previous = existing?.source_dimensions?.kvDeadline;
   if (state === "needed") {
     payload.location = `vault:${payload.source_object_id}`;
-    payload.category = "key_secret";
-    payload.type = "secret";
+    payload.category = existing?.category || "key_secret";
+    payload.type = existing?.type || "secret";
     payload.notes = existing?.notes ?? null;
     payload.expiration = existing?.expiresAt || "2099-12-31";
-    dimensions.kvDeadline = previous || (existing?.expiresAt && existing.expiresAt !== "2099-12-31"
-      ? "existing" : "needed");
+    dimensions.kvDeadline = previous || (existing?.expiresAt ? "existing" : "needed");
     return;
   }
   if (previous === "manual" || (previous && payload.expiration === "2099-12-31")) {
