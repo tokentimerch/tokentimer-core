@@ -640,9 +640,24 @@ describe('Restored Vault mount restrictions', () => {
 
 it('keeps existing exact Vault locations and regex filters when a schedule is reopened', () => {
   const rules = [
-    { action: 'exclude', field: 'location', matchType: 'exact', value: 'secret/prod/db' },
-    { action: 'include', field: 'location', matchType: 'exact', value: 'vault:secret/prod/api' },
-    { action: 'include', field: 'location', matchType: 'regex', value: '/^vault:secret\/prod/i' },
+    {
+      action: 'exclude',
+      field: 'location',
+      matchType: 'exact',
+      value: 'secret/prod/db',
+    },
+    {
+      action: 'include',
+      field: 'location',
+      matchType: 'exact',
+      value: 'vault:secret/prod/api',
+    },
+    {
+      action: 'include',
+      field: 'location',
+      matchType: 'regex',
+      value: '/^vault:secret\/prod/i',
+    },
   ];
   const restored = restoreVaultFilters(rules);
   expect(vaultFiltersForScan(restored)).toEqual(rules);

@@ -436,7 +436,7 @@ const VAULT_PREFIX_END = '(?:/|$)';
 
 export function vaultFiltersForScan(rules) {
   if (!Array.isArray(rules)) return [];
-  return sanitizeFilterRules(rules.flatMap(rule => {
+  const normalizedRules = rules.flatMap(rule => {
     if (
       rule?.field !== 'location' ||
       typeof rule.value !== 'string' ||
@@ -446,7 +446,10 @@ export function vaultFiltersForScan(rules) {
     const path = rule.value.trim().replace(/^vault:/, '');
     if (rule.matchType === 'exact') {
       const saved = rule.savedLocationValue;
-      if (typeof saved === 'string' && rule.value === saved.replace(/^vault:/, ''))
+      if (
+        typeof saved === 'string' &&
+        rule.value === saved.replace(/^vault:/, '')
+      )
         return [{ ...rule, value: saved }];
       return path ? [{ ...rule, value: VAULT_PATH_SCHEME + path }] : [];
     }
@@ -460,7 +463,8 @@ export function vaultFiltersForScan(rules) {
         value: VAULT_PREFIX_START + escaped + VAULT_PREFIX_END,
       },
     ];
-  }));
+  });
+  return sanitizeFilterRules(normalizedRules);
 }
 
 export function restoreVaultFilters(rules) {
@@ -469,7 +473,11 @@ export function restoreVaultFilters(rules) {
     if (rule?.field !== 'location' || typeof rule.value !== 'string')
       return rule;
     if (rule.matchType === 'exact')
-      return { ...rule, value: rule.value.replace(/^vault:/, ''), savedLocationValue: rule.value };
+      return {
+        ...rule,
+        value: rule.value.replace(/^vault:/, ''),
+        savedLocationValue: rule.value,
+      };
     if (
       rule.matchType !== 'regex' ||
       !rule.value.startsWith(VAULT_PREFIX_START) ||
