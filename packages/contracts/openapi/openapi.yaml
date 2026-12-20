@@ -17595,6 +17595,27 @@ components:
             $ref: "#/components/schemas/CertOpsJobLogEntry"
         pagination:
           $ref: "#/components/schemas/Pagination"
+        alertItems:
+          description: Renewal alert lifecycle facts, independent of log pagination. At most 100 recent delivery receipts are included; an additional item indicates truncation.
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, eventType, createdAt, message, metadata]
+            properties:
+              id:
+                type: string
+              eventType:
+                type: string
+                enum: [alert.requested, alert.queued, alert.skipped, alert.failed, alert.delivery, alert.state]
+              createdAt:
+                type: string
+                format: date-time
+              message:
+                type: string
+              metadata:
+                type: object
+                additionalProperties: false
     CertOpsEvidenceItem:
       type: object
       additionalProperties: false

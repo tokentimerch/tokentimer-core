@@ -11,6 +11,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Renewal alert timeline.** Failed renewal jobs show alert requests, queued or skipped outcomes, and recorded delivery attempts. Group context is captured when available; queueing alone does not confirm delivery. [Job timeline](docs/certops/executor-api.md#8-timeline-in-the-dashboard)
 - **Helm Gateway API support.** Enable `httpRoute.enabled` to serve the API and dashboard through an existing Gateway with Gateway API v1. Keep `ingress.enabled` off. [Helm configuration](deploy/helm/README.md#gateway-api-httproute)
 
 ## [0.22.0] - 2026-12-17
