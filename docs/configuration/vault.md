@@ -9,7 +9,13 @@ Vault address must use `http` or `https`. For a private Vault CA, set
 
 ## Minimum policy
 
-Grant the scan token the permissions for the engines you scan. The KV v2 example allows reading secret data, not just listing names. Limit the paths to the inventory you intend to scan.
+Choose the KV v2 import mode and grant the corresponding permissions.
+
+- **Read secret values** lists secret paths and reads their values to find expiration fields such as `expires_at` and TLS certificates stored in fields, including Base64-encoded certificates. Grant `list` on `secret/metadata/*` and `read` on `secret/data/*`.
+- **Set dates manually** discovers secret paths using metadata. Grant `list` and `read` on `secret/metadata/*`. Set the expiration in TokenTimer for assets marked **Date needed**. Reimports preserve dates already set.
+- **Apply rotation rules** uses the same metadata permissions. Set the duration and date source per path prefix. See [Rotation rules](#rotation-rules).
+
+The following policy covers both metadata-only modes. Add the PKI rule if you enable **Scan PKI** with any mode.
 
 ```hcl
 path "sys/mounts" {
@@ -17,11 +23,7 @@ path "sys/mounts" {
 }
 
 path "secret/metadata/*" {
-  capabilities = ["list"]
-}
-
-path "secret/data/*" {
-  capabilities = ["read"]
+  capabilities = ["list", "read"]
 }
 
 path "pki/certs" {
@@ -31,12 +33,27 @@ path "pki/certs" {
 
 Adjust the mount names to match your deployment. The scanner reads
 `sys/mounts` to discover engines. The `secret/metadata/*` rule allows
-listing the KV v2 mount root and its subfolders. For PKI, TokenTimer lists
+listing the KV v2 mount root and its subfolders and reading metadata for each secret. For PKI, TokenTimer lists
 stored serials on `pki/certs` and fetches public certificates by serial
 from `pki/cert/:serial`, which Vault and OpenBao expose without authentication.
 
-TokenTimer processes KV v2 secret data and public certificates in memory
-to discover expiry and type. It retains only the resulting metadata.
+### Read secret values
+
+Add this rule only when you select **Read secret values**. Keep `list` on the metadata paths so TokenTimer can discover the secrets.
+
+```hcl
+path "secret/data/*" {
+  capabilities = ["read"]
+}
+```
+
+TokenTimer processes KV v2 values and public certificates in memory and retains the inventory metadata it discovers.
+
+Under **Advanced scan options**, use **Path filters** to add exact paths or prefixes. Exclusions take priority. Run a separate scan for each path scope if you need different modes.
+
+## Rotation rules
+
+**Apply rotation rules** uses the same metadata permissions. Add ordered prefixes such as `secret/production` with a duration in months and a date source. The first matching prefix wins. Use `custom_metadata.last_rotated_at` to track a rotation recorded by your team. `updated_time` can move the deadline after other changes to the secret. The preview shows the matching prefix. If the rule cannot calculate a deadline, the preview shows the date TokenTimer will keep or **Date needed**. A date set in TokenTimer takes priority over a calculated deadline.
 
 ## Custom auth mount
 

@@ -1,3 +1,4 @@
+import { vaultRotationReviewDetail } from './imports/VaultImportControls';
 import React from 'react';
 import {
   Box,
@@ -409,24 +410,53 @@ export default function IntegrationImportTable({
                   <Td>
                     <HStack spacing={1}>
                       <Text fontSize='sm'>
-                        {formatExpirationDate(item.expiration, {
-                          shortFormat: true,
-                        })}
+                        {formatExpirationDate(
+                          item.kvRetainedDeadline
+                            ? item.kvRetainedDeadline.date
+                            : item.expiration,
+                          {
+                            shortFormat: true,
+                            neverExpiresText:
+                              item.kvDeadline === 'needed' &&
+                              !item.kvRetainedDeadline
+                                ? 'Date needed'
+                                : 'Never expires',
+                          }
+                        )}
                       </Text>
-                      {(isNeverExpires(item.expiration) ||
-                        !item.expiration) && (
-                        <Tooltip
-                          label='This token type does not have an expiration date'
-                          fontSize='xs'
-                          hasArrow
-                          placement='top'
-                        >
-                          <Box as='span' display='inline-block'>
-                            <Badge colorScheme='blue'>∞</Badge>
-                          </Box>
-                        </Tooltip>
-                      )}
+                      {!item.kvRetainedDeadline &&
+                        item.kvDeadline !== 'needed' &&
+                        (isNeverExpires(item.expiration) ||
+                          !item.expiration) && (
+                          <Tooltip
+                            label='This token type does not have an expiration date'
+                            fontSize='xs'
+                            hasArrow
+                            placement='top'
+                          >
+                            <Box as='span' display='inline-block'>
+                              <Badge colorScheme='blue'>∞</Badge>
+                            </Box>
+                          </Tooltip>
+                        )}
                     </HStack>
+                    {item.kvRotation?.prefix ? (
+                      <Text fontSize='xs' overflowWrap='anywhere'>
+                        Matched prefix: {item.kvRotation.prefix}
+                      </Text>
+                    ) : null}
+                    {item.kvRotation ? (
+                      <Text fontSize='xs' color={labelMutedColor}>
+                        {item.kvRetainedDeadline
+                          ? item.kvRetainedDeadline.reason === 'manual'
+                            ? 'Manual date will be kept · '
+                            : 'Existing date will be kept · '
+                          : item.kvDeadline === 'rotation_policy'
+                            ? 'Rotation deadline · '
+                            : ''}
+                        {vaultRotationReviewDetail(item.kvRotation)}
+                      </Text>
+                    ) : null}
                   </Td>
                   <Td>
                     {isEditing ? (

@@ -229,7 +229,8 @@ export async function queueDiscoveryJob({ closePool = true } = {}) {
          FROM token_contact_groups tcg
          WHERE tcg.token_id = t.id AND tcg.workspace_id = t.workspace_id
        ) assigned_groups ON TRUE
-       WHERE t.expiration IS NOT NULL`,
+       WHERE t.expiration IS NOT NULL
+         AND (t.source_dimensions->>'kvDeadline') IS DISTINCT FROM 'needed'`,
     );
     const tokens = tokensRes.rows;
 
