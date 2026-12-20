@@ -24,6 +24,15 @@ and a reference to the issuing account. Keep this reference separate from
 The signing key stays on the agent. Older registrations become eligible when
 a new issuance records the account.
 
+The receipt must come from the authenticated agent under the issuing job's
+current claim, and bind the registration and issued leaf fingerprint to the
+exact directory, issuer and local account reference used for that issuance.
+The API must reject mismatched evidence and receipt identifiers reused with
+different contents, accept identical retries idempotently, and persist the
+binding with the certificate version. An account found later in a Certbot directory,
+or inferred from an EAB reference, is not proof of the issuing account.
+Missing or ambiguous evidence leaves the certificate ineligible.
+
 Use a separate signed action, proposed as `revoke-from-issuer`. Keep the
 existing behavior of `revoke` and `revoke-trust`. Require a new agent
 capability and advertise it only after the packaged agent passes qualification.
@@ -63,6 +72,14 @@ origin. Directory, nonce and revocation requests stay on that origin and refuse
 redirects, including when a tool sends them. Use the account key without
 prompts. Leave certificate files, deployments and renewal settings intact.
 Exclude Certbot's delete prompt and the fallback to the certificate's private key.
+
+The executor must use the recorded account and exact original certificate;
+it must not discover a replacement target from a mutable registration or let
+the client select another account or certificate. A supported client must
+enforce the origin and redirect restrictions for every request it performs.
+Do not enable this action until that behavior and noninteractive account
+selection are demonstrated for the packaged client. If the client cannot
+enforce them, refuse the operation rather than weakening these requirements.
 
 Write the request to the agent journal before sending. End the job with the
 submission result and save confirmation in a separate database record linked
