@@ -112,6 +112,12 @@ When a checker is re-added for the same certificate and existing asset, an
 unambiguous matching retired certificate record is reused. The certificate
 stays retired and its management period stays closed.
 
+To restore a decommissioned certificate, select **Decommissioned**, choose
+**Restore certificate**, and confirm the fingerprint with a reason. The
+reason appears in audit history. Use **Start managing** separately to reopen
+management under the ordinary quota. Previously suppressed alerts remain in
+history, and revoked certificates stay retired.
+
 ## Renewal identities and the linked token
 
 The linked token is the asset row used for expiry alerts, Notes, and contact
