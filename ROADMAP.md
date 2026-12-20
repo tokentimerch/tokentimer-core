@@ -118,8 +118,9 @@ does not promise a version or add a v1.0.0 gate.
   extend the first three to Server 2019 and 2025 AMD64 (en-US, RSA 2048).
   AD CS recovery combines native observations with a local interruption test.
   IIS consumer renewal on these versions and ARM64 remain separate work.
-  Distribution provides consumer discovery and lifecycle groundwork. Other
-  service connectors and unsupported activation methods remain separate work.
+  Shared certificate distribution can import into the Windows machine store
+  with installation verification and an explicit service-account ACL.
+  Service use verification and other service connectors remain separate work.
 - **Windows agent with a bundled runtime**
   ([#542](https://github.com/tokentimerch/tokentimer-core/issues/542)):
   qualify fresh amd64 installation first, using the exact publisher-signed

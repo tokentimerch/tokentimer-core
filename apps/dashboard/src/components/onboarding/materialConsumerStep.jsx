@@ -33,6 +33,7 @@ import {
   useJobApprovalPolicy,
 } from './approvalPolicy.jsx';
 import JobActivity from './JobActivity.jsx';
+import WindowsStoreBindingGuide from './WindowsStoreBindingGuide.jsx';
 import { useSummaryPolling } from './useSummaryPolling.js';
 import { LocalStoreFields, materialActionError } from './materialStoreStep.jsx';
 import {
@@ -272,7 +273,9 @@ function IisConsumerEvidence({ ctx, groupId, enabled }) {
         if (active)
           setState({
             rows: result.consumers.filter(
-              row => row.agent_platform === 'win32'
+              row =>
+                row.agent_platform === 'win32' &&
+                row.connector !== 'windows-material-store-only-v1'
             ),
             error: '',
           });
@@ -595,7 +598,9 @@ export function MaterialConsumerStep({ ctx }) {
 function MaterialConsumerForm({ ctx }) {
   const saved = certopsProgress(ctx),
     setup = materialSetup(saved);
-  const [platform, setPlatform] = useState('linux');
+  const [destination, setDestination] = useState('linux');
+  const storeOnly = destination === 'windows-store';
+  const platform = storeOnly ? 'win32' : destination;
   const [address, setAddress] = useState(''),
     [mount, setMount] = useState('secret');
   const [caFile, setCaFile] = useState('');
@@ -659,6 +664,8 @@ function MaterialConsumerForm({ ctx }) {
   const local = materialConfigs({ ...config, setup, address });
   const wEnabled =
     ready && featureReady(ctx.capabilities, 'certops.windows_material_iis');
+  const storeEnabled =
+    ready && featureReady(ctx.capabilities, 'certops.windows_material_store');
   return (
     <StepFrame
       title='Connect and validate consumers'
@@ -696,10 +703,16 @@ function MaterialConsumerForm({ ctx }) {
         )}
         <FormControl>
           <FormLabel>Consumer destination</FormLabel>
-          <Select value={platform} onChange={e => setPlatform(e.target.value)}>
+          <Select
+            value={destination}
+            onChange={e => setDestination(e.target.value)}
+          >
             <option value='linux'>Linux endpoint</option>
             <option value='win32'>
               Windows / IIS (qualification required)
+            </option>
+            <option value='windows-store'>
+              Windows / machine certificate store
             </option>
           </Select>
         </FormControl>
@@ -892,6 +905,15 @@ function MaterialConsumerForm({ ctx }) {
               </Text>
             )}
           </>
+        ) : storeOnly ? (
+          <WindowsStoreBindingGuide
+            key={setup.groupId}
+            ctx={ctx}
+            setup={setup}
+            agents={consumers}
+            enabled={storeEnabled}
+            group={group}
+          />
         ) : (
           <IisBindingGuide
             key={setup.groupId}
@@ -916,7 +938,11 @@ function MaterialConsumerForm({ ctx }) {
                 selectedAgentId={
                   platform === 'linux' ? firstAgentId : undefined
                 }
-                disabled={!ready || (platform === 'win32' && !wEnabled)}
+                disabled={
+                  !ready ||
+                  (platform === 'win32' &&
+                    !(storeOnly ? storeEnabled : wEnabled))
+                }
               />
             )}
             <Text fontSize='sm'>

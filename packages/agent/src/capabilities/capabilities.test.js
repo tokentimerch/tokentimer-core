@@ -37,6 +37,7 @@ describe("qualified-capabilities manifest gate (ADR-0012 decision 14)", () => {
         "material-store-openbao-kv2-v1",
         "material-store-azure-key-vault-v1",
         "windows-material-iis-v1",
+        "windows-material-store-only-v1",
         "material-cleanup-vault-kv2-v1",
         "material-cleanup-openbao-kv2-v1",
         "material-consumer-staging-v1",
@@ -66,6 +67,7 @@ describe("qualified-capabilities manifest gate (ADR-0012 decision 14)", () => {
     assert.deepEqual([...manifest.qualified].sort(), [...require("./qualified-capabilities.json").qualified].sort());
     assert.equal(manifest.qualified.includes("material-store-azure-key-vault-v1"),true);
     assert.equal(manifest.qualified.includes("windows-material-iis-v1"),false);
+    assert.equal(manifest.qualified.includes("windows-material-store-only-v1"), true);
     assert.equal(manifest.qualified.includes("windows-store-only-adcs-v1"), true);
     assert.equal(manifest.qualified.includes("windows-store-only-acme-v1"), true);
     assert.equal(manifest.qualified.includes("adcs-store-proof-only-v1"), true);
@@ -128,6 +130,7 @@ describe("Windows Store runtime qualification", () => {
     "windows-store-only-acme-v1",
     "windows-store-iis-consumers-v1",
     "adcs-store-proof-only-v1",
+    "windows-material-store-only-v1",
   ];
 
   it("probes native AMD64 before advertising the shipped Store capabilities", (t) => {
@@ -139,7 +142,7 @@ describe("Windows Store runtime qualification", () => {
     assert.deepEqual(filterRuntimeQualifiedCapabilities(candidates), candidates);
   });
 
-  it("requires native AMD64 evidence for all four build-qualified Store capabilities", (t) => {
+  it("requires native AMD64 evidence for the build-qualified Store capabilities", (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "store-runtime-qualification-"));
     const manifest = path.join(dir, "qualified.cjs");
     const qualified = ["adcs-enroll-v1", ...storeCapabilities];
