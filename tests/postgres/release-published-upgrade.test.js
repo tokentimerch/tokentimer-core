@@ -65,6 +65,9 @@ test("published Core data and migration history survive upgrade, replay and rest
   assert.ok(Number(DB_PORT) > 0 && DB_USER && DB_PASSWORD, "Explicit disposable PostgreSQL credentials and port required");
   const reportPath = process.env.TT_RELEASE_UPGRADE_REPORT;
   const harnessSha256 = reportPath ? qualificationFingerprint() : undefined;
+  const pathId = process.env.TT_RELEASE_UPGRADE_PATH_ID;
+  const planned = qualificationPlan.paths.find(path => path.id === pathId);
+  if (reportPath) assert.ok(planned, "Select a registered qualification path with TT_RELEASE_UPGRADE_PATH_ID");
   const databaseConfig = { host: DB_HOST, port: Number(DB_PORT), database: DB_NAME, user: DB_USER, password: DB_PASSWORD, ssl: false };
   const client = new Client(databaseConfig);
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(),"tt-core-published-upgrade-"));
@@ -124,7 +127,6 @@ test("published Core data and migration history survive upgrade, replay and rest
       finishScenario();
     };
     if (reportPath) {
-      const [planned] = qualificationPlan.paths;
       assert.ok(!fs.existsSync(path.join(root, ".env")), "Use the isolated rehearsal worktree without a local .env file");
       sourceFiles.push("apps/worker", "package.json", "contracts.manifest.json", "pnpm-lock.yaml", "scripts/load-root-env.js");
       const postgresVersion = (await client.query("SHOW server_version")).rows[0].server_version;
@@ -227,11 +229,8 @@ test("published Core data and migration history survive upgrade, replay and rest
     assert.ok(upgraded.length>=prior.length);
     if (evidence) {
       const added = upgraded.filter(row => !versions.includes(row.version));
-      assert.deepEqual(added.map(({ version, name }) => [version, name]), [
-        [134, "certops_solo_approval_authority"],
-        [136, "workspace_weekly_digest_day"],
-        [137, "certops_agent_log_disabled_reason"],
-      ]);
+      assert.deepEqual(added.map(({ version, name }) => [version, name]), planned.expectedMigrations,
+        "Added migration identities differ from the selected path");
       const settings = await client.query("SELECT weekly_digest_day FROM workspace_settings WHERE workspace_id=$1",
         [identityBefore.workspace_id]);
       assert.deepEqual(settings.rows, [{ weekly_digest_day: 1 }], "Existing workspace should receive the Monday digest default");
