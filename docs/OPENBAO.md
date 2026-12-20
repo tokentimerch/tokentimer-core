@@ -11,7 +11,7 @@ for automated refreshes.
 
 ## KV v2 expiration
 
-Choose **Metadata only** to import secret paths and set expiration dates in
+Choose **Set dates manually** to import secret paths and set expiration dates in
 TokenTimer. In **Read secret values** mode, set `expires_at` at the top level
 of the KV v2 secret data as an ISO 8601 UTC timestamp with a trailing `Z`.
 

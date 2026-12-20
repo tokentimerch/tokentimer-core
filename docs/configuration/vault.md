@@ -9,7 +9,7 @@ Vault address must use `http` or `https`. For a private Vault CA, set
 
 ## Minimum policy
 
-Grant the scan token the permissions for the engines you scan. With **Metadata only**, grant `list` and `read` on the KV v2 metadata paths. Import the secrets, then open each asset marked **Date needed** to set its expiration. Reimports preserve dates set in TokenTimer. Use **Read secret values** if you need expiration fields or certificates stored inside KV values. That mode requires `read` on `secret/data/*`. PKI discovery can run with either KV mode.
+Grant the scan token the permissions for the engines you scan. With **Set dates manually**, grant `list` and `read` on the KV v2 metadata paths. Import the secrets, then open each asset marked **Date needed** to set its expiration. Reimports preserve dates set in TokenTimer. Use **Read secret values** if you need expiration fields or certificates stored inside KV values. That mode requires `read` on `secret/data/*`. PKI discovery can run with either KV mode. Use **Filter paths** to add exact paths or prefixes. Exclusions take priority.
 
 ```hcl
 path "sys/mounts" {

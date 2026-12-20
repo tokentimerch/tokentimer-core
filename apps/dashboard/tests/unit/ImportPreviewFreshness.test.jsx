@@ -137,8 +137,9 @@ describe('Import preview freshness', () => {
   it('selects the KV reader independently of PKI', async () => {
     renderForm(ImportVaultForm);
     await connect('Vault', 'https://vault.your-org.com');
-    const kvMode = screen.getByRole('combobox', { name: 'KV v2 scan mode' });
-    expect(kvMode).toHaveValue('manual');
+    expect(
+      screen.getByRole('radio', { name: /Set dates manually/ })
+    ).toBeChecked();
     fireEvent.click(scanButton('Vault'));
     await screen.findByText('1 matched');
     expect(mocks.vaultScan).toHaveBeenLastCalledWith(
@@ -146,13 +147,73 @@ describe('Import preview freshness', () => {
         include: { kv: false, pki: true, kvMetadata: { mode: 'manual' } },
       })
     );
-    fireEvent.change(kvMode, { target: { value: 'content' } });
+    fireEvent.click(screen.getByRole('radio', { name: /Read secret values/ }));
     expect(screen.queryByText('1 matched')).toBeNull();
     fireEvent.click(scanButton('Vault'));
     await screen.findByText('1 matched');
     expect(mocks.vaultScan).toHaveBeenLastCalledWith(
       expect.objectContaining({ include: { kv: true, pki: true } })
     );
+  });
+
+  it('toggles path filters without losing include and exclude rules', async () => {
+    renderForm(ImportVaultForm);
+    await connect('Vault', 'https://vault.your-org.com');
+    const toggle = screen.getByRole('button', { name: /Filter paths/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    for (let index = 1; index <= 3; index++) {
+      fireEvent.click(screen.getByRole('button', { name: 'Add path' }));
+    }
+    fireEvent.change(screen.getByLabelText('Rule 1 value'), {
+      target: { value: 'secret/prod/' },
+    });
+    fireEvent.change(screen.getByLabelText('Rule 2 value'), {
+      target: { value: 'secret/staging' },
+    });
+    fireEvent.change(screen.getByLabelText('Rule 3 action'), {
+      target: { value: 'exclude' },
+    });
+    fireEvent.change(screen.getByLabelText('Rule 3 match'), {
+      target: { value: 'exact' },
+    });
+    fireEvent.change(screen.getByLabelText('Rule 3 value'), {
+      target: { value: 'secret/prod/db' },
+    });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.queryByRole('button', { name: 'Add path' })
+    ).not.toBeInTheDocument();
+    fireEvent.click(scanButton('Vault'));
+    await screen.findByText('1 matched');
+    expect(mocks.vaultScan).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        filterRules: [
+          {
+            action: 'include',
+            field: 'location',
+            matchType: 'regex',
+            value: '^vault:secret/prod(?:/|$)',
+          },
+          {
+            action: 'include',
+            field: 'location',
+            matchType: 'regex',
+            value: '^vault:secret/staging(?:/|$)',
+          },
+          {
+            action: 'exclude',
+            field: 'location',
+            matchType: 'exact',
+            value: 'vault:secret/prod/db',
+          },
+        ],
+      })
+    );
+    fireEvent.click(toggle);
+    expect(screen.getByLabelText('Rule 2 value')).toHaveValue('secret/staging');
   });
 
   it('requires server confirmation before enabling a metadata-only import', async () => {
@@ -179,7 +240,12 @@ describe('Import preview freshness', () => {
       await screen.findByText('1 matched');
       fireEvent.click(screen.getByRole('button', { name: 'select-first-1' }));
       await waitFor(() => expect(ref.current.getSelectedCount()).toBe(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+      if (provider === 'Vault') {
+        fireEvent.click(screen.getByRole('button', { name: 'Filter paths' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Add path' }));
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+      }
       expect(ref.current.getSelectedCount()).toBe(0);
       expect(onSelectionChange).toHaveBeenLastCalledWith(0);
       expect(
@@ -224,7 +290,12 @@ describe('Import preview freshness', () => {
       const { ref } = renderForm(Form);
       await connect(provider, placeholder);
       fireEvent.click(scanButton(provider));
-      fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+      if (provider === 'Vault') {
+        fireEvent.click(screen.getByRole('button', { name: 'Filter paths' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Add path' }));
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+      }
       await act(async () => {
         finish(preview);
       });
@@ -284,6 +355,7 @@ describe('Restored Vault mount restrictions', () => {
         );
       const { ref, onError } = renderForm(ImportVaultForm);
       await connect('Vault', 'https://vault.your-org.com');
+      fireEvent.click(screen.getByRole('button', { name: 'Filter paths' }));
       fireEvent.click(
         screen.getByRole('button', { name: /Advanced: Secrets engines/ })
       );
@@ -339,6 +411,7 @@ describe('Restored Vault mount restrictions', () => {
       .mockResolvedValueOnce([prod, dev]);
     const { ref } = renderForm(ImportVaultForm);
     await connect('Vault', 'https://vault.your-org.com');
+    fireEvent.click(screen.getByRole('button', { name: 'Filter paths' }));
     fireEvent.click(
       screen.getByRole('button', { name: /Advanced: Secrets engines/ })
     );
@@ -389,6 +462,7 @@ describe('Restored Vault mount restrictions', () => {
       if (outcome === 'error')
         mocks.listMounts.mockRejectedValue(new Error('Discovery failed'));
       else mocks.listMounts.mockResolvedValue([]);
+      fireEvent.click(screen.getByRole('button', { name: 'Filter paths' }));
       fireEvent.click(
         screen.getByRole('button', { name: /Advanced: Secrets engines/ })
       );
@@ -435,6 +509,7 @@ describe('Restored Vault mount restrictions', () => {
       fireEvent.change(screen.getByPlaceholderText('scan-token'), {
         target: { value: 'secret' },
       });
+      fireEvent.click(screen.getByRole('button', { name: 'Filter paths' }));
       fireEvent.click(
         screen.getByRole('button', { name: /Advanced: Secrets engines/ })
       );

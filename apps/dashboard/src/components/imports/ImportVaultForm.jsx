@@ -6,7 +6,6 @@ import {
   HStack,
   Text,
   Input,
-  Select,
   Switch,
   Checkbox,
   Button,
@@ -39,11 +38,25 @@ import {
   canonicalContactGroupFields,
   contactGroupFieldsForImportDefaults,
 } from '../../utils/contactGroupAssignment.js';
-import FilterRulesEditor, { sanitizeFilterRules } from '../FilterRulesEditor';
+import FilterRulesEditor from '../FilterRulesEditor';
+import {
+  restoreVaultFilters,
+  VaultAssetKinds,
+  VaultModeCards,
+  vaultFiltersForScan,
+} from './VaultImportControls';
 
 const VAULT_CATEGORY_OPTIONS = [
-  { value: 'cert', label: 'Certificates' },
-  { value: 'key_secret', label: 'Secrets & keys' },
+  {
+    value: 'cert',
+    label: 'Certificates',
+    hint: 'PKI and certificates stored in secrets',
+  },
+  {
+    value: 'key_secret',
+    label: 'Secrets & keys',
+    hint: 'KV secrets and credentials',
+  },
 ];
 
 function vaultMountSummaryBadge(s) {
@@ -227,6 +240,19 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   );
 
   const [filterRules, setFilterRules] = React.useState([]);
+  const scanFilters = vaultFiltersForScan(filterRules);
+  const [filtersOpen, setFiltersOpen] = React.useState(false);
+  const filtersId = React.useId();
+  const lastKvMode = React.useRef('manual');
+  React.useEffect(() => {
+    if (kvMode !== 'off') lastKvMode.current = kvMode;
+  }, [kvMode]);
+  const changeKvMode = value => {
+    setKvMode(value);
+    try {
+      localStorage.setItem(storagePrefix + '_kv_mode', value);
+    } catch (_) {}
+  };
   const [filterSummary, setFilterSummary] = React.useState(null);
   const [previewReady, setPreviewReady] = React.useState(false);
   const [cleanupObsolete, setCleanupObsolete] = React.useState(false);
@@ -261,7 +287,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
     );
     setIncludePKI(sp.include?.pki ?? true);
     setPathPrefix(sp.pathPrefix || '');
-    setFilterRules(Array.isArray(sp.filterRules) ? sp.filterRules : []);
+    setFilterRules(restoreVaultFilters(sp.filterRules));
     setSelectedCategories(
       new Set(sp.categories || VAULT_CATEGORY_OPTIONS.map(c => c.value))
     );
@@ -405,7 +431,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
         maxItemsPerMount,
         pathPrefix,
         categories: Array.from(selectedCategories),
-        filterRules: sanitizeFilterRules(filterRules),
+        filterRules: scanFilters,
       });
       if (!isScanCurrent(scanTicket)) return;
       if (
@@ -495,7 +521,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
       const result = await vaultAPI.import({
         workspaceId,
         items: selected,
-        filterRules: sanitizeFilterRules(filterRules),
+        filterRules: scanFilters,
         defaults: {
           ...vaultDefaults,
           ...contactGroupFieldsForImportDefaults(bulkContactGroupIds),
@@ -529,7 +555,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
       maxItemsPerMount,
       mounts: mountsFilterForScan(),
       categories: Array.from(selectedCategories),
-      filterRules: sanitizeFilterRules(filterRules),
+      filterRules: scanFilters,
     },
   });
   const { beginScanVerification, completeScanVerification, isScanCurrent } =
@@ -565,19 +591,6 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   return (
     <VStack align='stretch' spacing={3}>
       <Box>
-        <Text fontSize='sm' color={helpTextColor}>
-          Choose <strong>Metadata only</strong> to inventory KV v2 paths and set
-          dates after import, or <strong>Read secret values</strong> to discover
-          expiration fields and embedded certificates. PKI discovery works with
-          either mode. <br />
-          <strong>Access:</strong> Authenticate with a static token or AppRole
-          (role ID and secret ID). <br />
-          <strong>Credentials:</strong> Used for scanning and stored encrypted
-          if auto-sync is enabled. TokenTimer does not mint or rotate them.{' '}
-          <br />
-          <strong>TLS:</strong> The server must have a valid TLS certificate for
-          the import to work.
-        </Text>
         {hideDocs ? null : (
           <LearnMorePanel
             variant='compact'
@@ -713,28 +726,12 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
           </HStack>
         )}
 
+        <VaultModeCards
+          mode={kvMode}
+          onChange={changeKvMode}
+          borderColor={borderColor}
+        />
         <HStack spacing={4} flexWrap='wrap'>
-          <HStack>
-            <Text fontSize='sm'>KV v2</Text>
-            <Select
-              aria-label='KV v2 scan mode'
-              size='sm'
-              value={kvMode}
-              onChange={e => {
-                setKvMode(e.target.value);
-                try {
-                  localStorage.setItem(
-                    `${storagePrefix}_kv_mode`,
-                    e.target.value
-                  );
-                } catch (_) {}
-              }}
-            >
-              <option value='manual'>Metadata only</option>
-              <option value='content'>Read secret values</option>
-              <option value='off'>Skip KV v2</option>
-            </Select>
-          </HStack>
           <HStack>
             <Text fontSize='sm'>Scan PKI</Text>
             <Tooltip
@@ -762,6 +759,27 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
               colorScheme='blue'
             />
           </HStack>
+          <HStack>
+            <Switch
+              aria-label='Scan KV v2'
+              colorScheme='blue'
+              isChecked={kvMode !== 'off'}
+              onChange={e =>
+                changeKvMode(e.target.checked ? lastKvMode.current : 'off')
+              }
+            />
+            <Text fontSize='sm'>Scan KV v2</Text>
+          </HStack>
+          <Button
+            size='sm'
+            variant='outline'
+            aria-controls={filtersId}
+            aria-expanded={filtersOpen}
+            onClick={() => setFiltersOpen(open => !open)}
+          >
+            Filter paths
+            {scanFilters.length > 0 ? ' (' + scanFilters.length + ')' : ''}
+          </Button>
           <Button
             colorScheme='blue'
             onClick={doVaultScan}
@@ -773,27 +791,157 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
         </HStack>
         {errorContent}
 
-        <Box>
-          <Text fontSize='sm' mb={1}>
-            Asset kinds to scan
-          </Text>
-          <HStack spacing={4} flexWrap='wrap'>
-            {VAULT_CATEGORY_OPTIONS.map(opt => (
-              <Checkbox
-                key={opt.value}
-                size='sm'
-                isChecked={selectedCategories.has(opt.value)}
-                onChange={() => toggleCategory(opt.value)}
-              >
-                {opt.label}
-              </Checkbox>
-            ))}
-          </HStack>
-          <Text fontSize='xs' color={helpTextColor} mt={1}>
-            All kinds are scanned by default. Uncheck a kind to skip it, e.g.
-            uncheck Secrets &amp; keys to only import certificates.
-          </Text>
-        </Box>
+        <VStack
+          id={filtersId}
+          display={filtersOpen ? 'flex' : 'none'}
+          align='stretch'
+          spacing={3}
+        >
+          <VaultAssetKinds
+            options={VAULT_CATEGORY_OPTIONS}
+            selected={selectedCategories}
+            onToggle={toggleCategory}
+            borderColor={borderColor}
+            helpTextColor={helpTextColor}
+          />
+          <FilterRulesEditor
+            rules={filterRules}
+            onChange={setFilterRules}
+            borderColor={borderColor}
+            helpTextColor={helpTextColor}
+            pathRules
+          />
+
+          {/* Advanced options - collapsible */}
+          <Accordion allowToggle>
+            <AccordionItem border='none'>
+              <AccordionButton px={0}>
+                <Box flex='1' textAlign='left'>
+                  <Text fontSize='sm' color={helpTextColor}>
+                    Advanced: Secrets engines and path filtering
+                  </Text>
+                </Box>
+                <AccordionIcon />
+              </AccordionButton>
+              <AccordionPanel pb={4} px={0}>
+                <VStack align='stretch' spacing={4}>
+                  <Box>
+                    <HStack justify='space-between' mb={1}>
+                      <Text fontSize='sm'>Secrets engines (mounts)</Text>
+                      <Button
+                        size='xs'
+                        variant='outline'
+                        leftIcon={
+                          isLoadingMounts ? (
+                            <Spinner size='xs' />
+                          ) : (
+                            <FiRefreshCw />
+                          )
+                        }
+                        onClick={loadMounts}
+                        isDisabled={
+                          isLoadingMounts || Boolean(vaultAuthReady())
+                        }
+                      >
+                        {availableMounts.length > 0
+                          ? 'Refresh'
+                          : 'Load engines'}
+                      </Button>
+                    </HStack>
+                    <Checkbox
+                      size='sm'
+                      isChecked={!mountSelectionExplicit}
+                      onChange={e => {
+                        setMountSelectionExplicit(!e.target.checked);
+                        setSelectedMountPaths(
+                          new Set(availableMounts.map(m => m.path))
+                        );
+                      }}
+                    >
+                      Scan all secrets engines
+                    </Checkbox>
+                    {mountsError ? (
+                      <Text fontSize='xs' color='red.400' mb={1}>
+                        {mountsError}
+                      </Text>
+                    ) : null}
+                    {availableMounts.length > 0 ? (
+                      <Box
+                        border='1px solid'
+                        borderColor={borderColor}
+                        borderRadius='md'
+                        p={2}
+                        maxH='180px'
+                        overflowY='auto'
+                      >
+                        <VStack align='stretch' spacing={1}>
+                          {availableMounts.map(m => {
+                            const kvVersion =
+                              m.type === 'kv'
+                                ? String(m.options?.version || '1')
+                                : null;
+                            const unsupported = kvVersion === '1';
+                            return (
+                              <Checkbox
+                                key={m.path}
+                                size='sm'
+                                isChecked={selectedMountPaths.has(m.path)}
+                                onChange={() => toggleMount(m.path)}
+                              >
+                                {m.path} ({m.type}
+                                {kvVersion ? ` v${kvVersion}` : ''})
+                                {unsupported ? (
+                                  <Text
+                                    as='span'
+                                    fontSize='2xs'
+                                    color='orange.400'
+                                    ml={1}
+                                  >
+                                    KV v1 not supported
+                                  </Text>
+                                ) : null}
+                              </Checkbox>
+                            );
+                          })}
+                        </VStack>
+                      </Box>
+                    ) : (
+                      <Text fontSize='xs' color={helpTextColor}>
+                        All secrets engines are scanned by default. Load the
+                        list to include or exclude specific ones (e.g. only the
+                        &quot;staging&quot; KV engine).
+                      </Text>
+                    )}
+                  </Box>
+                  <Box>
+                    <Text fontSize='sm' mb={1}>
+                      Path prefix (KV only)
+                    </Text>
+                    <Input
+                      placeholder='e.g., prod/api (optional)'
+                      value={pathPrefix}
+                      onChange={e => {
+                        setPathPrefix(e.target.value);
+                        try {
+                          localStorage.setItem(
+                            `${storagePrefix}_path_prefix`,
+                            e.target.value
+                          );
+                        } catch (_) {}
+                      }}
+                      size='sm'
+                    />
+                    <Text fontSize='xs' color={helpTextColor} mt={1}>
+                      Enter a folder such as prod/api or an exact secret path.
+                      Leave blank to scan all paths. Choose the engine above; do
+                      not include its name here.
+                    </Text>
+                  </Box>
+                </VStack>
+              </AccordionPanel>
+            </AccordionItem>
+          </Accordion>
+        </VStack>
 
         <Box
           border='1px solid'
@@ -852,138 +1000,6 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
           </VStack>
         </Box>
 
-        {/* Advanced options - collapsible */}
-        <Accordion allowToggle>
-          <AccordionItem border='none'>
-            <AccordionButton px={0}>
-              <Box flex='1' textAlign='left'>
-                <Text fontSize='sm' color={helpTextColor}>
-                  Advanced: Secrets engines and path filtering
-                </Text>
-              </Box>
-              <AccordionIcon />
-            </AccordionButton>
-            <AccordionPanel pb={4} px={0}>
-              <VStack align='stretch' spacing={4}>
-                <Box>
-                  <HStack justify='space-between' mb={1}>
-                    <Text fontSize='sm'>Secrets engines (mounts)</Text>
-                    <Button
-                      size='xs'
-                      variant='outline'
-                      leftIcon={
-                        isLoadingMounts ? (
-                          <Spinner size='xs' />
-                        ) : (
-                          <FiRefreshCw />
-                        )
-                      }
-                      onClick={loadMounts}
-                      isDisabled={isLoadingMounts || Boolean(vaultAuthReady())}
-                    >
-                      {availableMounts.length > 0 ? 'Refresh' : 'Load engines'}
-                    </Button>
-                  </HStack>
-                  <Checkbox
-                    size='sm'
-                    isChecked={!mountSelectionExplicit}
-                    onChange={e => {
-                      setMountSelectionExplicit(!e.target.checked);
-                      setSelectedMountPaths(
-                        new Set(availableMounts.map(m => m.path))
-                      );
-                    }}
-                  >
-                    Scan all secrets engines
-                  </Checkbox>
-                  {mountsError ? (
-                    <Text fontSize='xs' color='red.400' mb={1}>
-                      {mountsError}
-                    </Text>
-                  ) : null}
-                  {availableMounts.length > 0 ? (
-                    <Box
-                      border='1px solid'
-                      borderColor={borderColor}
-                      borderRadius='md'
-                      p={2}
-                      maxH='180px'
-                      overflowY='auto'
-                    >
-                      <VStack align='stretch' spacing={1}>
-                        {availableMounts.map(m => {
-                          const kvVersion =
-                            m.type === 'kv'
-                              ? String(m.options?.version || '1')
-                              : null;
-                          const unsupported = kvVersion === '1';
-                          return (
-                            <Checkbox
-                              key={m.path}
-                              size='sm'
-                              isChecked={selectedMountPaths.has(m.path)}
-                              onChange={() => toggleMount(m.path)}
-                            >
-                              {m.path} ({m.type}
-                              {kvVersion ? ` v${kvVersion}` : ''})
-                              {unsupported ? (
-                                <Text
-                                  as='span'
-                                  fontSize='2xs'
-                                  color='orange.400'
-                                  ml={1}
-                                >
-                                  KV v1 not supported
-                                </Text>
-                              ) : null}
-                            </Checkbox>
-                          );
-                        })}
-                      </VStack>
-                    </Box>
-                  ) : (
-                    <Text fontSize='xs' color={helpTextColor}>
-                      All secrets engines are scanned by default. Load the list
-                      to include or exclude specific ones (e.g. only the
-                      &quot;staging&quot; KV engine).
-                    </Text>
-                  )}
-                </Box>
-                <Box>
-                  <Text fontSize='sm' mb={1}>
-                    Path prefix (KV only)
-                  </Text>
-                  <Input
-                    placeholder='e.g., prod/api (optional)'
-                    value={pathPrefix}
-                    onChange={e => {
-                      setPathPrefix(e.target.value);
-                      try {
-                        localStorage.setItem(
-                          `${storagePrefix}_path_prefix`,
-                          e.target.value
-                        );
-                      } catch (_) {}
-                    }}
-                    size='sm'
-                  />
-                  <Text fontSize='xs' color={helpTextColor} mt={1}>
-                    Enter a folder such as prod/api or an exact secret path.
-                    Leave blank to scan all paths. Choose the engine above; do
-                    not include its name here.
-                  </Text>
-                </Box>
-              </VStack>
-            </AccordionPanel>
-          </AccordionItem>
-        </Accordion>
-
-        <FilterRulesEditor
-          rules={filterRules}
-          onChange={setFilterRules}
-          borderColor={borderColor}
-          helpTextColor={helpTextColor}
-        />
         {filterSummary ? (
           <HStack spacing={2}>
             <Badge colorScheme='green'>

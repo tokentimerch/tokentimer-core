@@ -275,7 +275,7 @@ describe('Dashboard import forms', () => {
     ['Vault', ImportVaultForm, 'Scan PKI'],
   ])(
     '%s restores saved rules below scope selectors and serializes an intentional clear',
-    async (_name, Form, scopeLabel) => {
+    async (name, Form, scopeLabel) => {
       const ref = React.createRef();
       const filterRules = [
         {
@@ -304,17 +304,24 @@ describe('Dashboard import forms', () => {
           formatQuotaError={error => error.message}
         />
       );
+      if (name === 'Vault')
+        fireEvent.click(screen.getByRole('button', { name: /Filter paths/ }));
       await screen.findByDisplayValue('ignore-me');
       expect(
         screen
           .getByText(scopeLabel)
-          .compareDocumentPosition(screen.getByText('Filter rules')) &
-          Node.DOCUMENT_POSITION_FOLLOWING
+          .compareDocumentPosition(
+            screen.getByText(name === 'Vault' ? 'Path filters' : 'Filter rules')
+          ) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy();
       expect(ref.current.getCredentials().scanParams.filterRules).toEqual(
         filterRules
       );
-      fireEvent.click(screen.getByRole('button', { name: 'Remove rule' }));
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: name === 'Vault' ? 'Remove path rule 1' : 'Remove rule',
+        })
+      );
       expect(ref.current.getCredentials().scanParams.filterRules).toEqual([]);
     }
   );
