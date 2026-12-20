@@ -214,6 +214,28 @@ test("a missing or replaced prepared bundle cannot authorize activation after re
   assert.equal(fs.existsSync(f.target.certPath),false);
 });
 
+test("activation refuses changed version, fingerprint, or authority after preparation", async t => {
+  const f = await fixture(t), { options, instant } = preparationOptions(f);
+  await executePinnedDeployment(options);
+  delete options.job.materialDeployment.preparationOnly;
+  options.now = () => instant + 60001;
+  const intent = options.job.materialDeployment;
+  const original = structuredClone(intent);
+  for (const change of [
+    { providerVersion: 2 },
+    { materialVersionId: crypto.randomUUID() },
+    { fingerprintSha256: "a".repeat(64) },
+    { authorizationRevision: 2 },
+  ]) {
+    Object.assign(intent, original, change);
+    if (change.authorizationRevision) f.binding.authorizationRevision = change.authorizationRevision;
+    await assert.rejects(executePinnedDeployment(options), { code: "material_stale_generation" });
+    f.binding.authorizationRevision = original.authorizationRevision;
+    assert.equal(fs.existsSync(f.target.certPath), false);
+    assert.equal(fs.existsSync(f.target.keyPath), false);
+  }
+});
+
 test("calendar is checked after slow filesystem preparation immediately before the first live write",async t=>{
   const f=await fixture(t);filesOnly(f);let instant=Date.now();
   const policy={method:"none",disruptive:false,requiresApproval:true,timezone:"UTC",windows:[],blackouts:[{start:new Date(instant+1000).toISOString(),end:new Date(instant+60000).toISOString()}],validUntil:null,emergency:null};

@@ -28,9 +28,9 @@ class DistributionCollectorTests(unittest.TestCase):
         self.version_patch.start()
         self.addCleanup(self.version_patch.stop)
 
-    def candidate(self, receipt_patch=None, embedded_patch=None, package_override=None):
+    def candidate(self, receipt_patch=None, embedded_patch=None, package_override=None, version="0.20.0"):
         capabilities = collector.linux_distribution_capabilities()
-        embedded = {"version": "0.20.0", "capabilities": capabilities, **(embedded_patch or {})}
+        embedded = {"version": version, "capabilities": capabilities, **(embedded_patch or {})}
         source = subprocess.run(["node", "-e", "const b=require('./packages/agent/scripts/build-qualified-capabilities');process.stdout.write(b.renderGeneratedModule(JSON.parse(process.argv[1])))", json.dumps(embedded["capabilities"])], cwd=ROOT, capture_output=True, text=True, check=True).stdout
         files = {
             "package/package.json": json.dumps({"name": "@tokentimer/agent", "version": embedded["version"]}).encode(),
@@ -43,9 +43,9 @@ class DistributionCollectorTests(unittest.TestCase):
                 entry = tarfile.TarInfo(name); entry.size = len(data); tar.addfile(entry, io.BytesIO(data))
         package = content.getvalue() if package_override is None else package_override
         digest = hashlib.sha256(package).hexdigest()
-        name = "tokentimer-agent-0.20.0.tgz"
+        name = f"tokentimer-agent-{version}.tgz"
         receipt = {"schemaVersion": 1, "candidateSha": "a" * 40, "archive": name, "sha256": digest,
-                   "sourceKind": "workflow-checkout", "buildMode": "release-distribution-candidate", "packageVersion": "0.20.0",
+                   "sourceKind": "workflow-checkout", "buildMode": "release-distribution-candidate", "packageVersion": version,
                    "packagerSha256": hashlib.sha256((ROOT / "packages/agent/scripts/pack-release.js").read_bytes()).hexdigest(),
                    "capabilities": capabilities, **(receipt_patch or {})}
         buffer = io.BytesIO()
@@ -82,7 +82,7 @@ class DistributionCollectorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "archive inventory budget"):
             collector.authenticate_linux_distribution_archive(raw, artifact, proof, "a" * 40)
 
-    def test_iis_in_the_baseline_is_refused(self):
+    def test_iis_in_the_baseline_is_preserved(self):
         original = Path.read_text
         baseline_path = ROOT / "packages/agent/src/capabilities/qualified-capabilities.json"
         baseline = json.loads(original(baseline_path))["qualified"]
@@ -91,8 +91,35 @@ class DistributionCollectorTests(unittest.TestCase):
                 return json.dumps({"qualified": [*baseline, "windows-material-iis-v1"]})
             return original(path, *args, **kwargs)
         with patch.object(Path, "read_text", read_text):
-            with self.assertRaisesRegex(ValueError, "baseline contains a restricted capability"):
-                collector.linux_distribution_capabilities()
+            raw, artifact, proof = self.candidate()
+            collector.authenticate_linux_distribution_archive(raw, artifact, proof, "a" * 40)
+            self.assertIn("windows-material-iis-v1", collector.linux_distribution_capabilities())
+
+    def test_candidate_version_is_checkout_bound(self):
+        original = Path.read_text
+        def read_text(path, *args, **kwargs):
+            if path == ROOT / "packages/agent/package.json":
+                return '{"version":"0.23.0"}'
+            return original(path, *args, **kwargs)
+        raw, artifact, proof = self.candidate()
+        with patch.object(Path, "read_text", read_text):
+            with self.assertRaises(ValueError):
+                collector.authenticate_linux_distribution_archive(raw, artifact, proof, "a" * 40)
+            current_raw, current_artifact, current_proof = self.candidate(version="0.23.0")
+            collector.authenticate_linux_distribution_archive(current_raw, current_artifact, current_proof, "a" * 40)
+            facts = {"packageVersion": "0.23.0", "packageCapabilities": collector.linux_distribution_capabilities()}
+            self.assertEqual(collector.linux_distribution_proof(facts), facts)
+
+    def test_beta_and_rc_checkout_versions(self):
+        for version in ("0.23.0-beta.1", "0.23.0-rc.1"):
+            original = Path.read_text
+            def read_text(path, *args, **kwargs):
+                if path == ROOT / "packages/agent/package.json":
+                    return json.dumps({"version": version})
+                return original(path, *args, **kwargs)
+            with self.subTest(version=version), patch.object(Path, "read_text", read_text):
+                raw, artifact, proof = self.candidate(version=version)
+                collector.authenticate_linux_distribution_archive(raw, artifact, proof, "a" * 40)
 
     def test_extended_tar_header_body_cannot_exceed_decompressed_budget(self):
         for kind in (tarfile.XHDTYPE, tarfile.GNUTYPE_LONGNAME):

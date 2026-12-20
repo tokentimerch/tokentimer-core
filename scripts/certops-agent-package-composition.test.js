@@ -40,12 +40,13 @@ test("Linux-only and bundled Windows packaging modes reject combination before b
 test("distribution candidate binds exact bytes, source and all tool versions", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-distribution-composition-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const archive = "tokentimer-agent-0.20.0.tgz";
+  const version = require("../packages/agent/package.json").version;
+  const archive = `tokentimer-agent-${version}.tgz`;
   const candidate = "a".repeat(40);
   const versions = { nodeVersion: "24.22.3", npmVersion: "11.19.1", goVersion: "1.26.10" };
   const bytes = Buffer.from("synthetic distribution fixture");
   const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
-  const receipt = { archive, candidateSha: candidate, sha256, nodeVersion: `v${versions.nodeVersion}`, npmVersion: versions.npmVersion };
+  const receipt = { archive, packageVersion: version, candidateSha: candidate, sha256, nodeVersion: `v${versions.nodeVersion}`, npmVersion: versions.npmVersion };
   const provenance = { archive, sourceSha: candidate, archiveSha256: sha256, status: "passed", goVersion: `go${versions.goVersion}` };
   fs.mkdirSync(path.join(root, "artifacts"));
   fs.writeFileSync(path.join(root, "artifacts", archive), bytes);
@@ -55,6 +56,9 @@ test("distribution candidate binds exact bytes, source and all tool versions", (
   };
   write(receipt, provenance);
   assert.equal(verifyReleaseDistributionCandidate(root, sha256, versions), sha256);
+  write({ ...receipt, packageVersion: "0.19.0" }, provenance);
+  assert.throws(() => verifyReleaseDistributionCandidate(root, sha256, versions));
+  write(receipt, provenance);
   for (const field of ["nodeVersion", "npmVersion", "goVersion"]) {
     assert.throws(() => verifyReleaseDistributionCandidate(root, sha256, { ...versions, [field]: "wrong" }));
   }

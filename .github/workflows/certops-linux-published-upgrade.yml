@@ -1,7 +1,23 @@
 name: "CertOps / Historical Linux service upgrade"
 on:
   workflow_dispatch:
+    inputs:
+      baseline_tag:
+        description: Published agent predecessor
+        type: choice
+        options: [v0.17.2, v0.22.0]
+        default: v0.17.2
+      candidate_sha:
+        description: Exact main SHA for the 0.22.0 published upgrade
+        type: string
+      candidate_archive_sha256:
+        description: Independently recorded SHA-256 of the candidate signed tarball
+        type: string
+      candidate_signing_artifact:
+        description: "Verified Windows-Agent-Artifact value (run/attempt/artifact sha256:digest)"
+        type: string
 permissions:
+  actions: read
   contents: read
 jobs:
   linux-systemd:
@@ -24,6 +40,9 @@ jobs:
       DB_PASSWORD: password
       TT_TEST_DB_PORT: '5432'
       CERTOPS_LINUX_SYSTEMD_DISPOSABLE_HOST: '1'
+      CERTOPS_LINUX_UPGRADE_BASELINE: ${{ inputs.baseline_tag }}
+      CERTOPS_LINUX_UPGRADE_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      CERTOPS_LINUX_UPGRADE_ARCHIVE_SHA256: ${{ inputs.candidate_archive_sha256 }}
       CERTOPS_SIGNING_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       CERTOPS_REGISTRATION_ENCRYPTION_KEY: abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
     steps:
@@ -39,19 +58,47 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: packages/agent/windows-service-host/go.mod
+      - name: Resolve the verified candidate artifact
+        if: inputs.baseline_tag == 'v0.22.0'
+        id: producer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TT_QUALIFICATION_ARTIFACT: ${{ inputs.candidate_signing_artifact }}
+        run: node scripts/check-agent-signing-handoff.cjs resolve-qualification
+      - name: Download the independently verified archive by artifact ID
+        if: inputs.baseline_tag == 'v0.22.0'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.producer.outputs.artifact-id }}
+          path: ${{ runner.temp }}/upgrade-candidate-signed
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.producer.outputs.run-id }}
+          merge-multiple: true
+          digest-mismatch: error
       - name: Prepare exact public predecessor and candidate release archives
         env:
           GH_TOKEN: ${{ github.token }}
+          TT_PRODUCER_RUN: ${{ steps.producer.outputs.run-id }}
+          TT_PRODUCER_ATTEMPT: ${{ steps.producer.outputs.run-attempt }}
         run: |
           set -euo pipefail
           downloads=$(mktemp -d "$RUNNER_TEMP/certops-linux-archive-downloads.XXXXXX")
-          gh api --header "Accept: application/vnd.github+json" repos/tokentimerch/tokentimer-core/releases/tags/v0.17.2 > "$downloads/release.json"
+          predecessor="$CERTOPS_LINUX_UPGRADE_BASELINE"
+          gh api --header "Accept: application/vnd.github+json" "repos/tokentimerch/tokentimer-core/releases/tags/$predecessor" > "$downloads/release.json"
           node scripts/certops-linux-published-package.js --verify-release "$downloads/release.json"
-          gh release download v0.17.2 --repo tokentimerch/tokentimer-core --pattern 'tokentimer-agent-0.17.2.tgz*' --dir "$downloads"
-          pnpm --dir packages/agent build
-          node packages/agent/scripts/pack-release.js --out-dir "$downloads/candidate"
+          old="tokentimer-agent-${predecessor#v}.tgz"
+          gh release download "$predecessor" --repo tokentimerch/tokentimer-core --pattern "$old" --pattern "$old.sha256" --dir "$downloads"
+          candidate="$downloads/candidate"
+          if [[ "$predecessor" == v0.22.0 ]]; then
+            candidate="$RUNNER_TEMP/upgrade-candidate-signed"
+            node scripts/check-agent-signing-handoff.cjs receipt "$candidate"
+          else
+            pnpm --dir packages/agent build
+            node packages/agent/scripts/pack-release.js --out-dir "$candidate"
+          fi
           candidate_version=$(node -p "require('./packages/agent/package.json').version")
-          node scripts/certops-linux-published-package.js "$downloads/tokentimer-agent-0.17.2.tgz" "$downloads/tokentimer-agent-0.17.2.tgz.sha256" "$downloads/candidate/tokentimer-agent-$candidate_version.tgz" "$downloads/candidate/tokentimer-agent-$candidate_version.tgz.sha256" "$RUNNER_TEMP/certops-linux-published-upgrade"
+          archive="$candidate/tokentimer-agent-$candidate_version.tgz"
+          node scripts/certops-linux-published-package.js "$downloads/$old" "$downloads/$old.sha256" "$archive" "$archive.sha256" "$RUNNER_TEMP/certops-linux-published-upgrade"
       - name: Provision disposable migrated API database
         run: docker compose -f deploy/compose/docker-compose.test.yml up -d --build
       - name: Wait for migrated API stack
@@ -64,8 +111,9 @@ jobs:
       - name: Qualify published predecessor to candidate installed service upgrade
         run: |
           candidate_node="$(command -v node)"
-          sudo env PATH="$PATH" GITHUB_ACTIONS=true GITHUB_SHA="$GITHUB_SHA" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" \
+          sudo env PATH="$PATH" GITHUB_ACTIONS=true GITHUB_SHA="$GITHUB_SHA" GITHUB_REF="$GITHUB_REF" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" \
             NODE_ENV=test CERTOPS_ENABLED=true CERTOPS_PROTOCOL_DISPOSABLE_STACK=1 CERTOPS_CSR_DISPOSABLE_STACK=1 \
+            CERTOPS_LINUX_UPGRADE_BASELINE="$CERTOPS_LINUX_UPGRADE_BASELINE" CERTOPS_LINUX_UPGRADE_CANDIDATE_SHA="$CERTOPS_LINUX_UPGRADE_CANDIDATE_SHA" CERTOPS_LINUX_UPGRADE_ARCHIVE_SHA256="$CERTOPS_LINUX_UPGRADE_ARCHIVE_SHA256" \
             DB_HOST=127.0.0.1 DB_PORT=5432 DB_NAME=tokentimer DB_USER=tokentimer DB_PASSWORD=password \
             CERTOPS_LINUX_SYSTEMD_DISPOSABLE_HOST=1 CERTOPS_LINUX_PUBLISHED_INPUTS="$RUNNER_TEMP/certops-linux-published-upgrade/inputs.json" \
             CERTOPS_SIGNING_ENCRYPTION_KEY="$CERTOPS_SIGNING_ENCRYPTION_KEY" \
