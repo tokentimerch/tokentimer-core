@@ -155,7 +155,9 @@ describe("Windows Store runtime qualification", () => {
     });
     let hasNativeAmd64Proof = false;
     t.mock.method(storePlatform, "isNativeWindowsAmd64", () => hasNativeAmd64Proof);
-    t.mock.method(require("../platform"), "isWindows", () => true);
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { value: "win32" });
+    t.after(() => { Object.defineProperty(process, "platform", platformDescriptor); });
     const entrypoint = require.resolve("../index.js");
     t.after(() => { delete require.cache[entrypoint]; });
 
@@ -266,26 +268,18 @@ describe("qualified-capabilities loader startup rejection (defense in depth agai
 });
 
 describe("qualified-capabilities.generated.js freshness", () => {
-  it("stays in sync with qualified-capabilities.json (regenerating reproduces the committed file byte-for-byte)", () => {
-    // Mirrors scripts/vendor-sync.test.js's pattern for
-    // agent-protocol-validator.generated.js: a diff here means someone
-    // edited qualified-capabilities.json (or the generated file itself)
-    // without re-running the build step.
+  it("stays in sync with qualified-capabilities.json (regenerating reproduces the committed file byte-for-byte)", (t) => {
     const { main } = require("../../scripts/build-qualified-capabilities.js");
-    const before = fs.readFileSync(DEFAULT_MANIFEST_MODULE_PATH, "utf8");
-
-    main();
-
-    const after = fs.readFileSync(DEFAULT_MANIFEST_MODULE_PATH, "utf8");
-    try {
-      assert.equal(
-        after,
-        before,
-        "qualified-capabilities.generated.js is stale; run " +
-          "node packages/agent/scripts/build-qualified-capabilities.js and commit the result",
-      );
-    } finally {
-      fs.writeFileSync(DEFAULT_MANIFEST_MODULE_PATH, before);
-    }
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "qualified-capabilities-freshness-"));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const outputPath = path.join(directory, "qualified-capabilities.generated.js");
+    // Other agent tests load the committed module in parallel.
+    main({ outputPath });
+    assert.equal(
+      fs.readFileSync(outputPath, "utf8"),
+      fs.readFileSync(DEFAULT_MANIFEST_MODULE_PATH, "utf8"),
+      "qualified-capabilities.generated.js is stale; run " +
+        "node packages/agent/scripts/build-qualified-capabilities.js and commit the result",
+    );
   });
 });
