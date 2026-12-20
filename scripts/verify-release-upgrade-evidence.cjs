@@ -7,7 +7,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const registry = require("../tests/fixtures/release-upgrade-qualification.json");
 
-const currentSchemaVersion = 4;
+const currentSchemaVersion = 5;
+const historicalPathId = "core-0.21.1-to-0.22-source";
+const historicalV4Fingerprint = "sha256:597c52b1b4ca5f08a754ab3da93e8bbe0876d5e4c96fc2ba691f8e10cbc0560f";
 const legacySamlGap = { id: "saml-login-continuity", status: "NOT RUN", reason: "requires-a-separate-signed-saml-browser-rehearsal" };
 // The runtime revisions and their lockfile are already pinned. Hash the
 // separate harness and its fixtures so a receipt identifies the checks it ran.
@@ -45,7 +47,7 @@ function assertFields(value, fields, message) {
 
 function verifyEvidence(report, plan = registry, { requireFinal = false } = {}) {
   assert.equal(plan.schemaVersion, 1);
-  assert.ok([1, 2, 3, currentSchemaVersion].includes(report?.schemaVersion), "Unknown receipt version");
+  assert.ok([1, 2, 3, 4, currentSchemaVersion].includes(report?.schemaVersion), "Unknown receipt version");
   const current = report.schemaVersion === currentSchemaVersion;
   const withSaml = report.schemaVersion >= 3;
   assert.ok(!requireFinal || current, "Final upgrade evidence requires a receipt from the current qualification harness");
@@ -54,10 +56,13 @@ function verifyEvidence(report, plan = registry, { requireFinal = false } = {}) 
   // and keep the current field allowlist closed so receipts stay sanitized.
   if (withSaml) {
     const fields = ["schemaVersion", "status", "paths", "outsideSourceReceipt"];
-    if (current) fields.push("harnessSha256");
+    if (report.schemaVersion >= 4) fields.push("harnessSha256");
     assertFields(report, fields, "Unexpected final receipt fields");
   }
   if (current) assert.equal(report.harnessSha256, qualificationFingerprint(), "Qualification harness fingerprint differs");
+  if (report.schemaVersion === 4) {
+    assert.equal(report.harnessSha256, historicalV4Fingerprint, "Historical qualification harness fingerprint differs");
+  }
   if (expanded) {
     assert.equal(report.status, "PASS", "Continuity rehearsal did not pass");
     const excluded = withSaml ? plan.outsideSourceReceipt : [legacySamlGap, ...plan.outsideSourceReceipt];
@@ -67,10 +72,10 @@ function verifyEvidence(report, plan = registry, { requireFinal = false } = {}) 
   const expectedIds = plan.paths.map(path => path.id);
   assert.ok(expectedIds.length, "No upgrade qualification paths configured");
   assert.equal(new Set(expectedIds).size, expectedIds.length, "Duplicate path in registry");
-  assert.ok(Array.isArray(report.paths), "Missing path evidence");
-  assert.deepEqual(report.paths.map(path => path?.id).sort(), expectedIds.sort(), "Missing, duplicate or unexpected path evidence");
-  for (const expected of plan.paths) {
-    const actual = report.paths.find(path => path.id === expected.id);
+  assert.ok(Array.isArray(report.paths) && report.paths.length === 1, "Missing, duplicate or unexpected path evidence");
+  for (const actual of report.paths) {
+    const expected = plan.paths.find(path => path.id === (current ? actual?.id : historicalPathId));
+    assert.ok(expected && actual?.id === expected.id, "Unexpected path evidence");
     if (withSaml) assertFields(actual, [
       "id", "baseline", "candidate", "postgresMajor", "postgresVersion", "postgresImage", "samlIdpImage", "scope", "scenarios",
     ], "Unexpected final path fields");
@@ -124,7 +129,8 @@ if (require.main === module) {
       const report = JSON.parse(fs.readFileSync(requireFinal ? args[0] : first, "utf8"));
       verifyEvidence(report, registry, { requireFinal });
       const scope = report.schemaVersion === currentSchemaVersion ? "current harness" : "historical scope";
-      console.log(`Core source upgrade evidence verified (receipt v${report.schemaVersion}, ${scope})`);
+      const [pathEvidence] = report.paths;
+      console.log(`Core source upgrade evidence verified (${pathEvidence.id}, ${pathEvidence.candidate.commit}, receipt v${report.schemaVersion}, ${scope})`);
     }
   } catch (error) {
     console.error(`Upgrade evidence rejected: ${error.message.split("\n")[0]}`);
