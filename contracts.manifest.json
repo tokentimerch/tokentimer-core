@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "e21ff104cf32c52179568865948e0ffd34555020ae0253afb934a688862a2035"
+          "sha256": "a35e23ac92aa40cf70e863b2e94cd0930751e374df1a7e586becf691239624c4"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "e21ff104cf32c52179568865948e0ffd34555020ae0253afb934a688862a2035"
+          "sha256": "a35e23ac92aa40cf70e863b2e94cd0930751e374df1a7e586becf691239624c4"
         },
         {
           "id": "auth-route-compat-contract",
@@ -184,14 +184,14 @@
           "kind": "schema",
           "path": "packages/contracts/certops/job-payload.schema.json",
           "status": "existing",
-          "sha256": "307efcd3df18b8bbcbee76a4532f4e84db81fe4e33f2bbce14d32e5ab4f247bb"
+          "sha256": "1a06b9b1b10b10e09fc038778a20ff1294c5472424c9f11811ac43e0d9c2dc4f"
         },
         {
           "id": "certops-renewal-profile-schema",
           "kind": "schema",
           "path": "packages/contracts/certops/renewal-profile.schema.json",
           "status": "existing",
-          "sha256": "a5a97d972d43b25a3f73722815abdaec7561422cff99faf3efaed9ebfdb5708b"
+          "sha256": "dc1e28636f74afc877317176852eb3632c784842ec46b16ec97732d646056887"
         },
         {
           "id": "certops-signed-dispatch-payload-schema",
@@ -253,7 +253,7 @@
           "kind": "schema",
           "path": "packages/contracts/certops/agent-protocol.schema.json",
           "status": "existing",
-          "sha256": "d5f5ba1c912753c667180c246b44893ab080c8976119388270aee0655ec9ad5d"
+          "sha256": "c2f34bc4fc8d9197d3153b10f99c4e4d77f03c25f0ea4ad6afb48b8c1630faab"
         },
         {
           "id": "certops-trust-job-payload-schema",
@@ -327,7 +327,7 @@
           "kind": "schema",
           "path": "packages/contracts/certops/material-distribution.schema.json",
           "status": "existing",
-          "sha256": "9d1b88d5b140020d62698445f128708673f238a55994b835c630aad6fd8dee3b"
+          "sha256": "e54c36b1210c35724ca3acff1904432f828f35dd40a4ed4e93a56f5a45eb25cd"
         },
         {
           "id": "certops-material-distribution-validator",

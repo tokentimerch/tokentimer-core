@@ -756,3 +756,57 @@ test("native IIS preflight uses the typed binding without Linux reload authority
   assert.ok(report.diagnostics.some(({ code }) => code === "material_service_listener_present"));
   assert.ok(!report.diagnostics.some(({ code }) => code === "material_reload_allowlist"));
 });
+
+test("Store-only gate rejects the proposed local binding before material or native access", () => {
+  const id="12345678-1234-4234-8234-123456789abc";
+  const intent={bindingId:id,groupId:"group",generation:1,materialStoreRef:"store",deploymentProfileRef:"profile",profileRevision:1,authorizationRevision:1,verificationPolicy:"installed",connector:"windows-material-store-only-v1"};
+  const binding={workspaceId:"workspace",groupId:"group",agentId:"agent",materialStoreRef:"store",deploymentProfileRef:"profile",profileRevision:1,authorizationRevision:1,verificationPolicy:"installed",connector:intent.connector,serviceAccountSids:[],probes:[],target:{type:"windows-cert-store",reference:id,store:"My"}};
+  const {resolveBindingPolicy}=require("./lifecycle");
+  assert.throws(()=>resolveBindingPolicy({workspaceId:"workspace",agentId:"agent",materialDeployment:intent},{[id]:binding},{checkTargetScope:()=>({allowed:true})},{platform:"win32"}),{code:"material_windows_policy_denied"});
+});
+
+test("Store-only installs and reconciles the pinned material without an IIS operation", async t => {
+  const f = await fixture(t, "win32");
+  const connectorId = "windows-material-store-only-v1";
+  const capabilities = require("../capabilities");
+  const platform = require("../capabilities/store-platform");
+  const manifest = path.join(f.directory, "store-only-qualification.cjs");
+  fs.writeFileSync(manifest, `module.exports = { qualified: [${JSON.stringify(connectorId)}] };`);
+  t.mock.method(platform, "isNativeWindowsAmd64", () => true);
+  capabilities._setManifestModulePathForTests(manifest);
+  t.after(() => capabilities._setManifestModulePathForTests(null));
+  Object.assign(f.binding, { connector: connectorId, verificationPolicy: "installed", serviceAccountSids: [],
+    target: { type: "windows-cert-store", reference: f.bindingId, store: "My" }, probes: [] });
+  delete f.binding.reloadService;
+  const effects = [];
+  let loseResult = false;
+  const native = {
+    withLock: work => work(),
+    import: async bundle => {
+      assert.equal(bundle.fingerprintSha256, f.bundle.fingerprintSha256);
+      assert.equal(readRecord(f.record).uncertain, true);
+      effects.push("import");
+      if (loseResult) throw new Error("Fixture interrupted after import");
+    },
+    verify: async () => { effects.push("verify"); return true; },
+    activate: async () => assert.fail("Store-only must never activate IIS"),
+  };
+  function options(generation, verificationOnly = false) {
+    const value = f.options({ generation, verificationOnly, windowsConnector: native, intent: { connector: connectorId } });
+    value.job.jobId = crypto.randomUUID();
+    return value;
+  }
+  const installed = await executePinnedDeployment(options(1));
+  assert.equal(installed.status, "succeeded");
+  for (const [key, value] of Object.entries({ installed: true, bound: false, servedVerified: false, trustValidated: false }))
+    assert.equal(installed.deploymentReceipt[key], value);
+  assert.equal((await executePinnedDeployment(options(2, true))).status, "succeeded");
+  loseResult = true;
+  const interrupted = options(3);
+  assert.equal((await executePinnedDeployment(interrupted)).status, "orphaned_unknown_effect");
+  await assert.rejects(() => executePinnedDeployment(interrupted), { code: "material_binding_uncertain" });
+  const result = await reconcilePinnedDeployment({ ...interrupted, originalJobId: interrupted.job.jobId });
+  assert.equal(result.reconciled, true);
+  assert.equal(readRecord(f.record).uncertain, false);
+  assert.deepEqual(effects, ["import", "verify", "verify", "import", "verify"]);
+});

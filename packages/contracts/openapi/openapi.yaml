@@ -15582,6 +15582,11 @@ components:
     MaterialDistribution_materialDeployment:
       type: object
       additionalProperties: false
+      not:
+        required: [connector]
+        properties:
+          verificationPolicy:
+            enum: [served, trust]
       required:
         - groupId
         - bindingId
@@ -15618,8 +15623,10 @@ components:
           $ref: '#/components/schemas/MaterialDistribution_revision'
         authorizationRevision:
           $ref: '#/components/schemas/MaterialDistribution_revision'
+        connector:
+          $ref: '#/components/schemas/MaterialDistribution_windowsStoreConnector'
         verificationPolicy:
-          enum: [served, trust]
+          enum: [installed, served, trust]
         verificationOnly:
           type: boolean
           description: Approved read-only verification without installation or reload.
@@ -15732,6 +15739,11 @@ components:
     MaterialDistribution_consumerBinding:
       type: object
       additionalProperties: false
+      not:
+        required: [connector]
+        properties:
+          verificationPolicy:
+            enum: [served, trust]
       required:
         - agentId
         - deploymentProfileRef
@@ -15748,6 +15760,8 @@ components:
           $ref: '#/components/schemas/MaterialDistribution_alias'
         profileRevision:
           $ref: '#/components/schemas/MaterialDistribution_revision'
+        connector:
+          $ref: '#/components/schemas/MaterialDistribution_windowsStoreConnector'
         required:
           type: boolean
         wave:
@@ -15755,13 +15769,18 @@ components:
           minimum: 0
           maximum: 1000
         verificationPolicy:
-          enum: [served, trust]
+          enum: [installed, served, trust]
         freshnessSeconds:
           type: integer
           minimum: 60
           maximum: 604800
         state:
           enum: [active, removed]
+
+    MaterialDistribution_windowsStoreConnector:
+      type: string
+      enum: [windows-material-store-only-v1]
+      description: Windows LocalMachine personal certificate store installation with no service activation.
 
     CertOpsCsrWorkflow:
       type: object
