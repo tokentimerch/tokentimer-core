@@ -137,6 +137,7 @@ deploy/helm/README.md#configuration-precedence
 deploy/helm/README.md#corporate-proxy
 deploy/helm/README.md#environment-variables-reference
 deploy/helm/README.md#example-values
+deploy/helm/README.md#gateway-api-httproute
 deploy/helm/README.md#ingress
 deploy/helm/README.md#installing-the-cloudnativepg-operator-optional
 deploy/helm/README.md#monitoring
