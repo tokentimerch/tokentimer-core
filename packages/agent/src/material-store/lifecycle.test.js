@@ -757,7 +757,8 @@ test("native IIS preflight uses the typed binding without Linux reload authority
   assert.ok(!report.diagnostics.some(({ code }) => code === "material_reload_allowlist"));
 });
 
-test("Store-only gate rejects the proposed local binding before material or native access", () => {
+test("Store-only gate rejects the proposed local binding on an unqualified runtime", (t) => {
+  t.mock.method(require("../capabilities/store-platform"), "isNativeWindowsAmd64", () => false);
   const id="12345678-1234-4234-8234-123456789abc";
   const intent={bindingId:id,groupId:"group",generation:1,materialStoreRef:"store",deploymentProfileRef:"profile",profileRevision:1,authorizationRevision:1,verificationPolicy:"installed",connector:"windows-material-store-only-v1"};
   const binding={workspaceId:"workspace",groupId:"group",agentId:"agent",materialStoreRef:"store",deploymentProfileRef:"profile",profileRevision:1,authorizationRevision:1,verificationPolicy:"installed",connector:intent.connector,serviceAccountSids:[],probes:[],target:{type:"windows-cert-store",reference:id,store:"My"}};
