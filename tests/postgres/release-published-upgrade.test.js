@@ -351,5 +351,17 @@ test("published Core data and migration history survive upgrade, replay and rest
     if (!failure) verifyEvidence(report);
     fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + "\n", { flag: "wx" });
   }
-  if (failure) throw failure;
+  if (failure) {
+    const describeFailure = (error) => ({
+      type: error?.constructor?.name || typeof error,
+      code: /^[A-Z0-9_]{1,48}$/.test(error?.code || "") ? error.code : undefined,
+      frames: typeof error?.stack === "string"
+        ? error.stack.split("\n").slice(1).filter(line => /^\s+at /.test(line)).slice(0, 4)
+        : [],
+      ...(error instanceof AggregateError ? { errors: error.errors.map(describeFailure) } : {}),
+      ...(error?.cause instanceof Error ? { cause: describeFailure(error.cause) } : {}),
+    });
+    console.error(JSON.stringify({ scenario: activeScenario || "setup-or-cleanup", ...describeFailure(failure) }));
+    throw failure;
+  }
 });
