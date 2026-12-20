@@ -155,7 +155,9 @@ describe("Windows Store runtime qualification", () => {
     });
     let hasNativeAmd64Proof = false;
     t.mock.method(storePlatform, "isNativeWindowsAmd64", () => hasNativeAmd64Proof);
-    t.mock.method(require("../platform"), "isWindows", () => true);
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { value: "win32" });
+    t.after(() => { Object.defineProperty(process, "platform", platformDescriptor); });
     const entrypoint = require.resolve("../index.js");
     t.after(() => { delete require.cache[entrypoint]; });
 
