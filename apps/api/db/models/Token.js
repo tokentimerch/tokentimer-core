@@ -113,7 +113,9 @@ const convertNumericFields = (token) => {
 
   // Convert expiration to expiresAt for frontend compatibility
   // If missing or null, default to "never expires" sentinel (2099-12-31)
-  token.expiresAt = formatDateOnly(token.expiration, "2099-12-31");
+  token.expiresAt = token.source_provider === "vault" && token.source_kind === "vault-kv" &&
+    token.source_dimensions?.kvDeadline === "needed"
+    ? null : formatDateOnly(token.expiration, "2099-12-31");
   delete token.expiration;
 
   // Format renewal_date consistently as YYYY-MM-DD
@@ -318,6 +320,13 @@ const update = async (id, tokenData, { client: transactionClient = null, manualE
         error.code = "VERIFIED_CERTIFICATE_EXPIRY_REQUIRED";
         error.statusCode = 409;
         throw error;
+      }
+      if (current.source_provider === "vault" && current.source_kind === "vault-kv") {
+        if (current.source_dimensions?.kvDeadline === "needed" && metadata.expiration === "2099-12-31") {
+          delete metadata.expiration;
+        } else {
+          metadata.source_dimensions = { ...current.source_dimensions, kvDeadline: "manual" };
+        }
       }
       return update(id, metadata, { client });
     };

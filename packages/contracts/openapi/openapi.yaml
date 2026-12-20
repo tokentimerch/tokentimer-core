@@ -18637,6 +18637,8 @@ components:
         expiresAt:
           type: string
           format: date
+          nullable: true
+          description: Null when a Vault KV v2 metadata-only asset needs an expiration date.
         location:
           type: string
           maxLength: 500
@@ -19290,6 +19292,14 @@ components:
             include:
               type: object
               additionalProperties: true
+              properties:
+                kv:
+                  type: boolean
+                  description: Read KV v2 secret values. Supply false for metadata-only KV scans.
+                pki:
+                  type: boolean
+                kvMetadata:
+                  $ref: "#/components/schemas/VaultKvMetadata"
             mounts:
               type: array
               items:
@@ -19364,6 +19374,14 @@ components:
                   description: AppRole auth mount path. Defaults to approle.
               not:
                 required: [token]
+    VaultKvMetadata:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [manual]
+          description: Scan KV v2 metadata and set expiration in TokenTimer after import.
     VaultMountsRequest:
       allOf:
         - type: object
@@ -19451,8 +19469,10 @@ components:
           type: string
           format: uuid
           description: >-
-            Persisted scan id used by import cleanup. Omitted if
-            persistence failed.
+            Persisted scan id used by import cleanup and required to import Vault
+            KV v2 metadata-only results. Omitted if persistence failed.
+        kvMetadata:
+          $ref: "#/components/schemas/VaultKvMetadata"
         quota:
           type: object
           additionalProperties: true
@@ -19460,6 +19480,10 @@ components:
       type: object
       additionalProperties: true
       properties:
+        kvDeadline:
+          type: string
+          enum: [needed]
+          description: Vault KV v2 metadata-only item awaiting an expiration date.
         location:
           type: string
           description: >-

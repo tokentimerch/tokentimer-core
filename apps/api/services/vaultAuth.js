@@ -196,6 +196,7 @@ async function vaultHttpRequest({
   body,
   query,
   extraHeaders = {},
+  redactResponseBody = false,
 }) {
   let url;
   try {
@@ -251,17 +252,22 @@ async function vaultHttpRequest({
         statusText: res.statusText,
         address: maskVaultAddress(address),
       };
-      if (!isVaultAppRoleLoginPath(url.pathname)) {
+      if (!redactResponseBody && !isVaultAppRoleLoginPath(url.pathname)) {
         failed.responseBody = text.substring(0, 200);
       }
       logger.warn("Vault API request failed", failed);
       const err = new Error(`Vault ${method} ${url.pathname} ${res.status}`);
       err.status = res.status;
-      err.body = text;
+      if (!redactResponseBody) err.body = text;
       throw err;
     }
     if (res.status === 204) return null;
-    return await res.json();
+    try {
+      return await res.json();
+    } catch (error) {
+      if (!redactResponseBody) throw error;
+      throw new Error("Invalid Vault KV metadata response");
+    }
   } catch (error) {
     clearTimeout(timeoutId);
     const proxyStatus = proxyResponseStatus(error);
@@ -433,6 +439,7 @@ async function vaultRequest({
   path,
   body,
   query,
+  redactResponseBody,
 }) {
   const auth =
     session ||
@@ -448,6 +455,7 @@ async function vaultRequest({
     method,
     body,
     query,
+    redactResponseBody,
     extraHeaders: {
       "X-Vault-Token": clientToken,
       ...namespaceHeaders(namespace || auth.namespace),

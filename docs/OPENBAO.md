@@ -11,8 +11,9 @@ for automated refreshes.
 
 ## KV v2 expiration
 
-Set `expires_at` at the top level of the KV v2 secret data. Use an ISO 8601
-string in UTC with a trailing `Z`.
+Choose **Metadata only** to import secret paths and set expiration dates in
+TokenTimer. In **Read secret values** mode, set `expires_at` at the top level
+of the KV v2 secret data as an ISO 8601 UTC timestamp with a trailing `Z`.
 
 ```json
 {"expires_at": "2030-01-15T12:00:00Z"}

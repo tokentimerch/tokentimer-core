@@ -101,6 +101,44 @@ describe("Vault KV scan behavior", () => {
     mod = require(resolveVaultModule());
   });
 
+  it("inventories a KV v2 leaf and its children without reading any values", async () => {
+    let valueReads = 0;
+    const metadata = { status: 200, body: {
+      data: {
+        current_version: 1,
+        versions: { 1: { destroyed: false, deletion_time: "" } },
+        custom_metadata: { sentinel: "do-not-return-this" },
+      },
+    } };
+    const vault = await startFakeVault({
+      "GET /v1/sys/mounts": { status: 200, body: {
+        data: { "secret/": { type: "kv", options: { version: "2" } } },
+      } },
+      "LIST /v1/secret/metadata/apps/": { status: 200, body: { data: { keys: ["db", "old"] } } },
+      "GET /v1/secret/metadata/apps": metadata,
+      "GET /v1/secret/metadata/apps/db": metadata,
+      "GET /v1/secret/metadata/apps/old": { status: 200, body: {
+        data: { current_version: 1, versions: { 1: { destroyed: true, deletion_time: "" } } },
+      } },
+      "GET /v1/secret/data/apps": () => { valueReads++; return metadata; },
+      "GET /v1/secret/data/apps/db": () => { valueReads++; return metadata; },
+    });
+    try {
+      const result = await mod.scanVault({
+        address: vault.address, token: "fixture", pathPrefix: "apps",
+        include: { kv: false, pki: false, kvMetadata: { mode: "manual" } },
+      });
+      expect(valueReads).to.equal(0);
+      expect(result.kvMetadata).to.deep.equal({ mode: "manual" });
+      expect(result.summary[0]).to.include({ complete: true, kvMetadataOnly: true });
+      expect(result.items.map((item) => item.sourceObjectId)).to.deep.equal(["secret/apps", "secret/apps/db"]);
+      expect(result.items[0]).to.include({ expiration: null, kvDeadline: "needed" });
+      expect(JSON.stringify(result)).not.to.include("do-not-return-this");
+    } finally {
+      await vault.close();
+    }
+  });
+
   describe("buildKvSecretItems (one item per certificate key)", () => {
     const secretMeta = {
       metadata: { created_time: "2026-01-01T00:00:00Z", updated_time: null },

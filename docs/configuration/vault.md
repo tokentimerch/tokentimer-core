@@ -9,7 +9,7 @@ Vault address must use `http` or `https`. For a private Vault CA, set
 
 ## Minimum policy
 
-Grant the scan token the permissions for the engines you scan. The KV v2 example allows reading secret data, not just listing names. Limit the paths to the inventory you intend to scan.
+Grant the scan token the permissions for the engines you scan. With **Metadata only**, grant `list` and `read` on the KV v2 metadata paths. Import the secrets, then open each asset marked **Date needed** to set its expiration. Reimports preserve dates set in TokenTimer. Use **Read secret values** if you need expiration fields or certificates stored inside KV values. That mode requires `read` on `secret/data/*`. PKI discovery can run with either KV mode.
 
 ```hcl
 path "sys/mounts" {
@@ -17,11 +17,7 @@ path "sys/mounts" {
 }
 
 path "secret/metadata/*" {
-  capabilities = ["list"]
-}
-
-path "secret/data/*" {
-  capabilities = ["read"]
+  capabilities = ["list", "read"]
 }
 
 path "pki/certs" {
@@ -31,7 +27,7 @@ path "pki/certs" {
 
 Adjust the mount names to match your deployment. The scanner reads
 `sys/mounts` to discover engines. The `secret/metadata/*` rule allows
-listing the KV v2 mount root and its subfolders. For PKI, TokenTimer lists
+listing the KV v2 mount root and its subfolders and reading metadata for each secret. For PKI, TokenTimer lists
 stored serials on `pki/certs` and fetches public certificates by serial
 from `pki/cert/:serial`, which Vault and OpenBao expose without authentication.
 

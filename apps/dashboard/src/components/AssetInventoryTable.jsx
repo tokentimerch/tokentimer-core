@@ -882,7 +882,12 @@ function renderDataCell({ column, token, mode, helpers }) {
         </Text>
       );
     case 'expiresAt':
-      return formatExpirationDate(token.expiresAt);
+      return formatExpirationDate(token.expiresAt, {
+        neverExpiresText:
+          token.source_dimensions?.kvDeadline === 'needed'
+            ? 'Date needed'
+            : 'Never expires',
+      });
     case 'status':
       return <StatusBadge token={token} getStatusMeta={getStatusMeta} />;
     case 'actions':
@@ -962,7 +967,12 @@ function AssetInventoryMobileCard({
   const location = helpers.getTokenLocation(token);
   const owner = helpers.getTokenOwner(token);
   const contactGroup = helpers.getTokenContactGroup(token);
-  const expiresAtLabel = formatExpirationDate(token.expiresAt);
+  const expiresAtLabel = formatExpirationDate(token.expiresAt, {
+    neverExpiresText:
+      token.source_dimensions?.kvDeadline === 'needed'
+        ? 'Date needed'
+        : 'Never expires',
+  });
 
   return (
     <Box

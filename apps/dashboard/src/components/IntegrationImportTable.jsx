@@ -411,6 +411,10 @@ export default function IntegrationImportTable({
                       <Text fontSize='sm'>
                         {formatExpirationDate(item.expiration, {
                           shortFormat: true,
+                          neverExpiresText:
+                            item.kvDeadline === 'needed'
+                              ? 'Date needed'
+                              : 'Never expires',
                         })}
                       </Text>
                       {(isNeverExpires(item.expiration) ||

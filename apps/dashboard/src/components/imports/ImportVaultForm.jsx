@@ -6,6 +6,7 @@ import {
   HStack,
   Text,
   Input,
+  Select,
   Switch,
   Checkbox,
   Button,
@@ -168,14 +169,17 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   const [vaultSecretId, setVaultSecretId] = React.useState('');
   const [vaultAuthMount, setVaultAuthMount] = React.useState('approle');
   const [vaultNamespace, setVaultNamespace] = React.useState('');
-  const [includeKV, setIncludeKV] = React.useState(() => {
+  const [kvMode, setKvMode] = React.useState(() => {
     try {
-      return (
-        (localStorage.getItem(`${storagePrefix}_include_kv`) || 'true') ===
-        'true'
-      );
+      const saved = localStorage.getItem(`${storagePrefix}_kv_mode`);
+      if (['manual', 'content', 'off'].includes(saved)) return saved;
+      const legacy = localStorage.getItem(`${storagePrefix}_include_kv`);
+      if (legacy !== null) return legacy === 'true' ? 'content' : 'off';
+      return localStorage.getItem(`${storagePrefix}_address`)
+        ? 'content'
+        : 'manual';
     } catch (_) {
-      return true;
+      return 'manual';
     }
   });
   const [includePKI, setIncludePKI] = React.useState(() => {
@@ -188,6 +192,11 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
       return true;
     }
   });
+  const scanInclude = {
+    kv: kvMode === 'content',
+    pki: includePKI,
+    ...(kvMode === 'manual' ? { kvMetadata: { mode: 'manual' } } : {}),
+  };
   const [pathPrefix, setPathPrefix] = React.useState(() => {
     try {
       return localStorage.getItem(`${storagePrefix}_path_prefix`) || '';
@@ -385,7 +394,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
         workspaceId,
         address: vaultAddress,
         ...vaultAuthPayload(),
-        include: { kv: includeKV, pki: includePKI },
+        include: scanInclude,
         mounts: mountsFilterForScan(),
         maxItemsPerMount,
         pathPrefix,
@@ -393,6 +402,14 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
         filterRules: sanitizeFilterRules(filterRules),
       });
       if (!isScanCurrent(scanTicket)) return;
+      if (
+        kvMode === 'manual' &&
+        (res?.kvMetadata?.mode !== 'manual' || !res?.scan_id)
+      ) {
+        throw new Error(
+          'Vault metadata scan could not be confirmed. Check the server version or try again.'
+        );
+      }
       const items = Array.isArray(res?.items) ? res.items : [];
       setVaultItems(items);
       setSummary(Array.isArray(res?.summary) ? res.summary : []);
@@ -482,7 +499,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
         // depend on the cleanup toggle (see apiClient.js).
         scanId: lastScanId || undefined,
         cleanup:
-          cleanupObsolete && lastScanId
+          cleanupObsolete && lastScanId && (kvMode !== 'manual' || includePKI)
             ? {
                 enabled: true,
                 provider: 'vault',
@@ -501,7 +518,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
     scanParams: {
       address: vaultAddress,
       namespace: vaultNamespace.trim(),
-      include: { kv: includeKV, pki: includePKI },
+      include: scanInclude,
       pathPrefix: pathPrefix || '',
       maxItemsPerMount,
       mounts: mountsFilterForScan(),
@@ -690,31 +707,25 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
 
         <HStack spacing={4} flexWrap='wrap'>
           <HStack>
-            <Text fontSize='sm'>Scan KV v2</Text>
-            <Tooltip
-              label='Scan KV v2 secrets recursively to detect expirations and PEM/base64 certificates.'
-              fontSize='xs'
-            >
-              <IconButton
-                aria-label='KV help'
-                icon={<FiHelpCircle />}
-                size='xs'
-                variant='ghost'
-              />
-            </Tooltip>
-            <Switch
-              isChecked={includeKV}
+            <Text fontSize='sm'>KV v2</Text>
+            <Select
+              aria-label='KV v2 scan mode'
+              size='sm'
+              value={kvMode}
               onChange={e => {
-                setIncludeKV(e.target.checked);
+                setKvMode(e.target.value);
                 try {
                   localStorage.setItem(
-                    `${storagePrefix}_include_kv`,
-                    String(e.target.checked)
+                    `${storagePrefix}_kv_mode`,
+                    e.target.value
                   );
                 } catch (_) {}
               }}
-              colorScheme='blue'
-            />
+            >
+              <option value='manual'>Metadata only</option>
+              <option value='content'>Read secret values</option>
+              <option value='off'>Skip KV v2</option>
+            </Select>
           </HStack>
           <HStack>
             <Text fontSize='sm'>Scan PKI</Text>
@@ -788,7 +799,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
               onChange={e => setCleanupObsolete(e.target.checked)}
               size='sm'
               colorScheme='red'
-              isDisabled={!lastScanId}
+              isDisabled={!lastScanId || (kvMode === 'manual' && !includePKI)}
             >
               Remove previously imported items missing from this scan, including
               items excluded by filters

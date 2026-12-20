@@ -199,8 +199,11 @@ async function withFencedImport(context, work) {
 
 async function upsertImportedToken({ context, payload, workspaceId, userId, manual, assignMembership, legacyLocation = null }) {
   const Token = require("../db/models/Token");
+  const { applyVaultKvImportDeadline, assertVaultKvImportCompatible } = require("./vaultKvMetadata");
   return withFencedImport(context, async (client, config) => {
     if (context && !payload.source_object_id) throw new Error("Auto-sync item is not part of its persisted scan");
+    const metadataOnly = payload.source_provider === "vault" && payload.source_dimensions?.kvDeadline === "needed";
+    if (metadataOnly) payload.location = `vault:${payload.source_object_id}`;
     const keys = [JSON.stringify([workspaceId, "name", payload.name, payload.location])];
     if (legacyLocation) {
       keys.push(JSON.stringify([workspaceId, "entra-location", legacyLocation]));
@@ -233,6 +236,7 @@ async function upsertImportedToken({ context, payload, workspaceId, userId, manu
       // Identity reclassification must not overwrite operator-owned metadata.
       for (const key of ["section", "domains", "used_by", "contacts", "notes", "renewal_url", "renewal_date"]) delete payload[key];
     }
+    await assertVaultKvImportCompatible(client, workspaceId, payload, existing);
     assignMembership(payload, { isCreate: !existing });
     // Keep metric-only metadata out of permanent inventory provenance.
     const inventoryPayload = { ...payload };
@@ -240,6 +244,7 @@ async function upsertImportedToken({ context, payload, workspaceId, userId, manu
       const { owner_username: _owner, expiration: _expiration, ...dimensions } = payload.source_dimensions;
       inventoryPayload.source_dimensions = dimensions;
     }
+    applyVaultKvImportDeadline(inventoryPayload, existing);
     const token = existing ? await Token.update(existing.id, {
       ...inventoryPayload, ...(manual ? { auto_sync_managed: false } : {}),
     }, { client }) : await Token.create({ ...inventoryPayload, userId, workspaceId,

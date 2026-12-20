@@ -6,6 +6,7 @@ const {
   formatDateYmd,
 } = require("./integrationUtils");
 const { logger } = require("../utils/logger");
+const { normalizeVaultScanInclude, encodeVaultMetadataPath } = require("./vaultKvMetadata");
 const {
   createVaultAuthSession,
   isVaultAuthError,
@@ -273,6 +274,7 @@ async function listKvV2KeysRecursive({
   mountPath,
   prefix = "",
   limit = 1000,
+  metadataOnly = false,
 }) {
   // LIST metadata to enumerate keys; recurse into folders.
   //
@@ -300,7 +302,9 @@ async function listKvV2KeysRecursive({
       truncated = true;
       return;
     }
-    const listPath = `/v1/${mountPath}metadata/${pathPrefix}`;
+    const listPath = metadataOnly
+      ? `/v1/${encodeVaultMetadataPath(mountPath)}metadata/${encodeVaultMetadataPath(pathPrefix)}`
+      : `/v1/${mountPath}metadata/${pathPrefix}`;
     let data;
     try {
       data = await vaultRequest({
@@ -308,6 +312,7 @@ async function listKvV2KeysRecursive({
         address,
         method: "LIST",
         path: listPath,
+        redactResponseBody: metadataOnly,
       });
     } catch (e) {
       // Not found or not listable
@@ -509,14 +514,51 @@ function buildKvSecretItems({ mountPath, key, secret }) {
   });
 }
 
+async function readKvV2Metadata({ address, session, mountPath, secretPath }) {
+  const { data } = (await vaultRequest({
+    address,
+    session,
+    method: "GET",
+    path: `/v1/${encodeVaultMetadataPath(mountPath)}metadata/${encodeVaultMetadataPath(secretPath)}`,
+    redactResponseBody: true,
+  })) || {};
+  if (data?.current_version === 0) return false;
+  const version = data?.versions?.[data.current_version];
+  if (!Number.isSafeInteger(data?.current_version) || !version ||
+    typeof version.destroyed !== "boolean" || typeof version.deletion_time !== "string") {
+    throw new Error("Invalid Vault KV metadata response");
+  }
+  const deletionTime = version.deletion_time ? Date.parse(version.deletion_time) : Infinity;
+  if (Number.isNaN(deletionTime)) throw new Error("Invalid Vault KV deletion time");
+  return !version.destroyed && deletionTime > Date.now();
+}
+
+function buildKvMetadataItem(mount, path) {
+  return {
+    source: "vault-kv",
+    mount,
+    path,
+    name: path.split("/").at(-1),
+    category: "key_secret",
+    type: "secret",
+    expiration: null,
+    location: `vault:${mount}${path}`,
+    sourceKind: "vault-kv",
+    sourceObjectId: `${mount}${path}`,
+    kvDeadline: "needed",
+  };
+}
+
 async function scanKvV2({
   address,
   session,
   mount,
   maxItems = 500,
   pathPrefix = "",
+  metadataOnly = false,
 }) {
   const mountPath = mount.path; // already ends with '/'
+  const read = metadataOnly ? readKvV2Metadata : readKvV2Secret;
   let trimmedPrefix =
     typeof pathPrefix === "string" ? pathPrefix.replace(/^\/+|\/+$/g, "") : "";
   // A prefix copied from the Vault CLI/UI often includes the mount name
@@ -545,6 +587,7 @@ async function scanKvV2({
     mountPath,
     prefix: normalizedPrefix,
     limit: maxItems,
+    metadataOnly,
   });
   const readState = { hasReadErrors: false, permissionDenied: false };
   if (trimmedPrefix) {
@@ -552,13 +595,13 @@ async function scanKvV2({
     // LIST only enumerates folders, so probe the leaf directly; both a
     // secret "a/b" and a folder "a/b/" can legitimately coexist in KV v2.
     try {
-      await readKvV2Secret({
+      const leaf = await read({
         address,
         session,
         mountPath,
         secretPath: trimmedPrefix,
       });
-      keys.unshift(trimmedPrefix);
+      if (leaf) keys.unshift(trimmedPrefix);
     } catch (e) {
       if (isVaultAuthError(e)) throw e;
       // Only 404 proves the exact leaf absent. A denied/failed leaf probe
@@ -585,7 +628,7 @@ async function scanKvV2({
         if (items.length >= maxItems) return null;
         let secret;
         try {
-          secret = await readKvV2Secret({
+          secret = await read({
             address,
             session,
             mountPath,
@@ -599,6 +642,7 @@ async function scanKvV2({
           recordVaultItemReadFailure(e, readState);
           return null;
         }
+        if (metadataOnly) return secret ? [buildKvMetadataItem(mountPath, key)] : [];
         return buildKvSecretItems({ mountPath, key, secret });
       }),
     );
@@ -738,6 +782,8 @@ async function scanVault({
   pathPrefix = "",
   categories = null,
 }) {
+  include = normalizeVaultScanInclude(include);
+  const metadataOnly = include.kvMetadata?.mode === "manual";
   const hasAppRole = Boolean(roleId && secretId);
   if (!address || !(token || hasAppRole)) {
     logger.error("Vault scan missing required parameters", {
@@ -820,7 +866,7 @@ async function scanVault({
       );
       if (!match) return false;
     }
-    if (m.type === "kv" && include.kv) {
+    if (m.type === "kv" && (include.kv || metadataOnly)) {
       // Only v2 for metadata listing
       return String(m.options?.version || "1") === "2";
     }
@@ -854,6 +900,7 @@ async function scanVault({
           mount: m,
           maxItems: maxItemsPerMount,
           pathPrefix,
+          metadataOnly,
         });
         const items = rawItems.filter(keepByCategory);
         results.push(...items);
@@ -870,6 +917,7 @@ async function scanVault({
           hasErrors,
           permissionDenied: Boolean(permissionDenied),
           complete: !truncated && !hasErrors && !hasExcludedPaths,
+          ...(metadataOnly ? { kvMetadataOnly: true } : {}),
           ...(hasExcludedPaths ? { hasExcludedPaths: true } : {}),
           // Sub-scope dimensions use different key semantics than a token's
           // own recorded dimensions: `pathPrefix` triggers a LIKE-prefix
@@ -902,6 +950,7 @@ async function scanVault({
           sourceKind: "vault-kv",
           error: e.message,
           complete: false,
+          ...(metadataOnly ? { kvMetadataOnly: true } : {}),
         });
       }
     } else if (m.type === "pki") {
@@ -965,7 +1014,7 @@ async function scanVault({
     address: maskVaultAddress(address),
   });
 
-  return { items: results, summary, mounts };
+  return { items: results, summary, mounts, ...(metadataOnly ? { kvMetadata: { mode: "manual" } } : {}) };
 }
 
 module.exports = {
