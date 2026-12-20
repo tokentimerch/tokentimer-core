@@ -17,6 +17,7 @@ import {
   pushMetrics,
 } from "./metrics.js";
 import { computeDaysLeft } from "./shared/thresholds.js";
+import { rotationDeadlineLabel } from "./shared/rotationDeadlineLabel.js";
 import { deliveryWindowAdmission } from "./shared/deliveryWindow.js";
 import { confirmDigestConsent, destinationAllowed, verificationMode } from "./shared/recipientDeliveryGate.js";
 import {
@@ -152,12 +153,20 @@ function maskWebhookUrl(url) {
   }
 }
 
+function digestDeadlineLabel(dateSource) {
+  return dateSource ? rotationDeadlineLabel(dateSource) : "Expires in";
+}
+
+function digestDeadlineDescription(tokens) {
+  return tokens.some(token => token.rotation_date_source) ? "with upcoming deadlines" : "expiring soon";
+}
+
 function buildDigestEmailContent(
   tokens,
   contributingGroupNames,
   workspaceName,
 ) {
-  const subject = `Weekly Digest: ${tokens.length} token(s) expiring soon in ${workspaceName}`;
+  const subject = `Weekly Digest: ${tokens.length} token(s) ${digestDeadlineDescription(tokens)} in ${workspaceName}`;
   const groupNames = formatGroupNames(contributingGroupNames);
 
   const lines = [];
@@ -167,7 +176,7 @@ function buildDigestEmailContent(
     lines.push(`Contact groups: ${groupNames.join(", ")}`);
   }
   lines.push("");
-  lines.push(`You have ${tokens.length} token(s) that are expiring soon:`);
+  lines.push(`You have ${tokens.length} token(s) ${digestDeadlineDescription(tokens)}:`);
   lines.push("");
 
   for (const token of tokens) {
@@ -176,7 +185,7 @@ function buildDigestEmailContent(
       ? new Date(token.expiration).toISOString().slice(0, 10)
       : "Unknown";
     lines.push(`- ${token.name}`);
-    lines.push(`  ${token.rotation_date_source ? "Rotation due in" : "Expires in"}: ${days} day(s) on ${expires}`);
+    lines.push(`  ${digestDeadlineLabel(token.rotation_date_source)}: ${days} day(s) on ${expires}`);
     if (token.type) lines.push(`  Type: ${token.type}`);
     if (token.location) lines.push(`  Location: ${token.location}`);
     lines.push("");
@@ -200,7 +209,7 @@ function buildDigestEmailContent(
     );
   }
   htmlContentLines.push(
-    `<p style="margin: 0 0 15px;">You have <strong>${tokens.length}</strong> token(s) that are expiring soon:</p>`,
+    `<p style="margin: 0 0 15px;">You have <strong>${tokens.length}</strong> token(s) ${digestDeadlineDescription(tokens)}:</p>`,
   );
   htmlContentLines.push(
     '<ul style="color: #4a5568; line-height: 1.8; padding-left: 20px; margin: 0 0 20px;">',
@@ -214,7 +223,7 @@ function buildDigestEmailContent(
     htmlContentLines.push('<li style="margin-bottom: 10px;">');
     htmlContentLines.push(`<strong>${token.name}</strong><br/>`);
     htmlContentLines.push(
-      `${token.rotation_date_source ? "Rotation due in" : "Expires in"}: <strong>${days}</strong> day(s) on ${expires}`,
+      `${digestDeadlineLabel(token.rotation_date_source)}: <strong>${days}</strong> day(s) on ${expires}`,
     );
     if (token.type) htmlContentLines.push(`<br/>Type: ${token.type}`);
     if (token.location)
@@ -250,7 +259,7 @@ function buildDigestWhatsAppText(
     lines.push(`Groups: ${groupNames.join(", ")}`);
   }
   lines.push("");
-  lines.push(`${tokens.length} token(s) expiring soon:`);
+  lines.push(`${tokens.length} token(s) ${digestDeadlineDescription(tokens)}:`);
   lines.push("");
 
   for (const token of tokens.slice(0, 10)) {
@@ -259,7 +268,8 @@ function buildDigestWhatsAppText(
       ? new Date(token.expiration).toISOString().slice(0, 10)
       : "Unknown";
     lines.push(`• ${token.name}`);
-    lines.push(`  ${days} day(s) - ${expires}`);
+    const label = token.rotation_date_source ? `${rotationDeadlineLabel(token.rotation_date_source)}: ` : "";
+    lines.push(`  ${label}${days} day(s) - ${expires}`);
   }
 
   if (tokens.length > 10) {
@@ -284,7 +294,7 @@ function buildSlackDigestPayload(
       type: "header",
       text: {
         type: "plain_text",
-        text: `📊 Weekly Digest: ${count} token(s) expiring soon`,
+        text: `📊 Weekly Digest: ${count} token(s) ${digestDeadlineDescription(tokensList)}`,
         emoji: true,
       },
     },
@@ -304,7 +314,7 @@ function buildSlackDigestPayload(
       type: "section",
       text: {
         type: "mrkdwn",
-        text: `*${t.name}*\n• Type: ${t.type}\n• ${t.rotation_date_source ? "Rotation due in" : "Expires in"}: *${t.days_until} day(s)* (${t.expiration})`,
+        text: `*${t.name}*\n• Type: ${t.type}\n• ${digestDeadlineLabel(t.rotation_date_source)}: *${t.days_until} day(s)* (${t.expiration})`,
       },
     });
   }
@@ -348,7 +358,7 @@ function buildSlackDigestPayload(
   });
 
   return {
-    text: `Weekly Digest: ${count} token(s) expiring soon in ${workspaceName}`,
+    text: `Weekly Digest: ${count} token(s) ${digestDeadlineDescription(tokensList)} in ${workspaceName}`,
     blocks,
   };
 }
@@ -366,7 +376,7 @@ function buildDiscordDigestPayload(
   for (const t of displayTokens) {
     fields.push({
       name: t.name,
-      value: `Type: ${t.type}\n${t.rotation_date_source ? "Rotation due in" : "Expires in"}: **${t.days_until} day(s)** (${t.expiration})`,
+      value: `Type: ${t.type}\n${digestDeadlineLabel(t.rotation_date_source)}: **${t.days_until} day(s)** (${t.expiration})`,
       inline: false,
     });
   }
@@ -385,12 +395,12 @@ function buildDiscordDigestPayload(
       : "";
 
   return {
-    content: `📊 **Weekly Digest: ${count} token(s) expiring soon**`,
+    content: `📊 **Weekly Digest: ${count} token(s) ${digestDeadlineDescription(tokensList)}**`,
     embeds: [
       {
         title: "Weekly Digest",
         url: `${APP_URL}/dashboard`,
-        description: `**Workspace:** ${workspaceName}${groupLine}\n\nYou have **${count}** token(s) that are expiring soon:`,
+        description: `**Workspace:** ${workspaceName}${groupLine}\n\nYou have **${count}** token(s) ${digestDeadlineDescription(tokensList)}:`,
         color: 16776960, // Yellow
         fields,
         timestamp: new Date().toISOString(),
@@ -423,7 +433,7 @@ function buildTeamsDigestPayload(
   const body = [
     {
       type: "TextBlock",
-      text: `📊 Weekly Digest: ${count} token(s) expiring soon`,
+      text: `📊 Weekly Digest: ${count} token(s) ${digestDeadlineDescription(tokensList)}`,
       weight: "Bolder",
       size: "Large",
       wrap: true,
@@ -438,7 +448,7 @@ function buildTeamsDigestPayload(
     },
     {
       type: "TextBlock",
-      text: `You have **${count}** token(s) expiring soon. Review them below:`,
+      text: `You have **${count}** token(s) ${digestDeadlineDescription(tokensList)}. Review them below:`,
       wrap: true,
       spacing: "Small",
     },
@@ -465,8 +475,8 @@ function buildTeamsDigestPayload(
         type: "FactSet",
         facts: [
           { title: "📋 Type", value: t.type },
-          { title: "⏰ Expires in", value: `${t.days_until} day(s)` },
-          { title: t.rotation_date_source ? "📅 Rotation deadline" : "📅 Expiration Date", value: t.expiration },
+          { title: t.rotation_date_source ? "⏰ Due in" : "⏰ Expires in", value: `${t.days_until} day(s)` },
+          { title: t.rotation_date_source ? `📅 ${rotationDeadlineLabel(t.rotation_date_source)}` : "📅 Expiration Date", value: t.expiration },
         ],
         spacing: "Small",
       },
@@ -517,7 +527,7 @@ function buildGenericWebhookPayload({
   const groupNames = formatGroupNames(contributingGroupNames);
   return {
     type: "weekly_digest",
-    title: `Weekly Digest: ${tokens.length} token(s) expiring soon`,
+    title: `Weekly Digest: ${tokens.length} token(s) ${digestDeadlineDescription(tokens)}`,
     workspace: workspaceName,
     contact_group:
       groupNames.length === 1
@@ -556,7 +566,8 @@ function whatsappTokensListText(tokens) {
       const expires = t.expiration
         ? new Date(t.expiration).toISOString().slice(0, 10)
         : "Unknown";
-      return `${t.name}: ${expires} (${days}d)`;
+      const label = t.rotation_date_source ? `${rotationDeadlineLabel(t.rotation_date_source)}: ` : "";
+      return `${t.name}: ${label}${expires} (${days}d)`;
     })
     .join("; ");
 }

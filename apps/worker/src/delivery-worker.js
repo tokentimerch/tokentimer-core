@@ -30,6 +30,7 @@ import crypto from "node:crypto";
 import { logger } from "./logger.js";
 import emailAddress from "../../../packages/email-address/index.js";
 import { computeDaysLeft } from "./shared/thresholds.js";
+import { rotationDeadlineLabel } from "./shared/rotationDeadlineLabel.js";
 import { sanitizeWhatsAppTemplateVars } from "./shared/whatsappTemplateVars.js";
 import {
   resolveContactGroupsForAsset,
@@ -183,6 +184,7 @@ function buildEmailContent(alert, resolvedDays) {
   const isExpired = days <= 0;
   const daysText = isExpired ? Math.abs(days) : days;
   const rotationSource = alert.rotation_date_source;
+  const deadlineLabel = rotationSource ? rotationDeadlineLabel(rotationSource) : "Expiration date";
   const timePhrase = rotationSource ? (isExpired ? "was due for rotation" : "is due for rotation") : (isExpired ? "expired" : "expiring");
   const subject = `${name} ${timePhrase} ${isExpired ? `${daysText} day(s) ago` : `in ${daysText} day(s)`}`;
 
@@ -194,8 +196,7 @@ function buildEmailContent(alert, resolvedDays) {
   } else {
     lines.push(`${name} is scheduled to expire in ${daysText} day(s).`);
   }
-  if (expires) lines.push(`${rotationSource ? "Rotation deadline" : "Expiration date"}: ${expires}`);
-  if (rotationSource) lines.push(`Rotation date source: ${rotationSource}`);
+  if (expires) lines.push(`${deadlineLabel}: ${expires}`);
   lines.push("");
 
   const fields = [
@@ -236,7 +237,9 @@ function buildEmailContent(alert, resolvedDays) {
 
   // Build HTML content for template
   const htmlContentLines = [];
-  if (isExpired) {
+  if (rotationSource) {
+    htmlContentLines.push(`<p><strong>${name}</strong> ${timePhrase} <strong>${daysText}</strong> day(s) ${isExpired ? "ago" : "from now"}.</p>`);
+  } else if (isExpired) {
     htmlContentLines.push(
       `<p><strong>${name}</strong> expired <strong>${daysText}</strong> day(s) ago.</p>`,
     );
@@ -247,7 +250,7 @@ function buildEmailContent(alert, resolvedDays) {
   }
   if (expires)
     htmlContentLines.push(
-      `<p><strong>Expiration date:</strong> ${expires}</p>`,
+      `<p><strong>${deadlineLabel}:</strong> ${expires}</p>`,
     );
   htmlContentLines.push(
     '<h3 style="color: #1a202c; font-size: 18px; font-weight: 600; margin: 20px 0 10px;">Details</h3>',
@@ -1576,6 +1579,7 @@ function webhookEndpointTerminal(result) {
 
 // Exported for direct unit testing without spinning up the full worker job.
 export const _test = {
+  buildEmailContent,
   DEGRADED_ATTEMPTS_THRESHOLD,
   incidentAssetLabel,
   writeAlertAudit,
@@ -2622,7 +2626,7 @@ export async function deliveryWorkerJob({
                         `.`;
 
                     if (alert.rotation_date_source) {
-                      text = `${name} rotation deadline: ${expires} (${alert.rotation_date_source}).`;
+                      text = `${name}: ${rotationDeadlineLabel(alert.rotation_date_source)}: ${expires}.`;
                     }
                     tokenData = {
                       token_id: alert.token_id,
@@ -3011,6 +3015,8 @@ export async function deliveryWorkerJob({
                     // Build smart details based on token type and available information
                     const buildDetails = (tokenData) => {
                       const details = [];
+                      if (tokenData.rotation_date_source)
+                        details.push(rotationDeadlineLabel(tokenData.rotation_date_source));
                       if (tokenData.issuer)
                         details.push(`Issuer: ${tokenData.issuer}`);
                       if (tokenData.location)
