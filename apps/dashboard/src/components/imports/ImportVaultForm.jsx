@@ -566,8 +566,10 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
     <VStack align='stretch' spacing={3}>
       <Box>
         <Text fontSize='sm' color={helpTextColor}>
-          <strong>Scope:</strong> Scans KV v2 and PKI engines to extract
-          expirations. Base64 certificates are decoded to read expiry. <br />
+          Choose <strong>Metadata only</strong> to inventory KV v2 paths and set
+          dates after import, or <strong>Read secret values</strong> to discover
+          expiration fields and embedded certificates. PKI discovery works with
+          either mode. <br />
           <strong>Access:</strong> Authenticate with a static token or AppRole
           (role ID and secret ID). <br />
           <strong>Credentials:</strong> Used for scanning and stored encrypted

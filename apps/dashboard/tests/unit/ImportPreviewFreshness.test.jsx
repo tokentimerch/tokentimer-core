@@ -125,9 +125,51 @@ beforeEach(() => {
     iam: { keysCount: 0 },
   });
   for (const [, , scan] of providers) scan.mockResolvedValue(preview);
+  mocks.vaultScan.mockImplementation(async ({ include }) => ({
+    ...preview,
+    ...(include.kvMetadata?.mode === 'manual'
+      ? { kvMetadata: { mode: 'manual' } }
+      : {}),
+  }));
 });
 
 describe('Import preview freshness', () => {
+  it('selects the KV reader independently of PKI', async () => {
+    renderForm(ImportVaultForm);
+    await connect('Vault', 'https://vault.your-org.com');
+    const kvMode = screen.getByRole('combobox', { name: 'KV v2 scan mode' });
+    expect(kvMode).toHaveValue('manual');
+    fireEvent.click(scanButton('Vault'));
+    await screen.findByText('1 matched');
+    expect(mocks.vaultScan).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        include: { kv: false, pki: true, kvMetadata: { mode: 'manual' } },
+      })
+    );
+    fireEvent.change(kvMode, { target: { value: 'content' } });
+    expect(screen.queryByText('1 matched')).toBeNull();
+    fireEvent.click(scanButton('Vault'));
+    await screen.findByText('1 matched');
+    expect(mocks.vaultScan).toHaveBeenLastCalledWith(
+      expect.objectContaining({ include: { kv: true, pki: true } })
+    );
+  });
+
+  it('requires server confirmation before enabling a metadata-only import', async () => {
+    mocks.vaultScan.mockResolvedValueOnce(preview);
+    const { ref, onError } = renderForm(ImportVaultForm);
+    await connect('Vault', 'https://vault.your-org.com');
+    fireEvent.click(scanButton('Vault'));
+    await waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(
+        expect.stringContaining('Vault metadata scan could not be confirmed')
+      )
+    );
+    expect(screen.queryByText('1 matched')).toBeNull();
+    await act(() => ref.current.importSelected());
+    expect(mocks.import).not.toHaveBeenCalled();
+  });
+
   it.each(providers)(
     '%s clears selections and provenance on a raw rule edit and permits a rescan',
     async (provider, Form, scan, placeholder) => {
