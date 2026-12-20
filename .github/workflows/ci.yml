@@ -249,6 +249,9 @@ jobs:
       - name: Run unit tests
         run: pnpm run test:unit
 
+      - name: Verify Windows release archive repacking
+        run: python3 scripts/windows-release-artifact-binding.test.py StandardRepackTests PilotRepackTests -v
+
       - name: Validate contracts manifest
         run: pnpm run check:contracts
 
