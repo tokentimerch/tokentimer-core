@@ -5,6 +5,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { resolveHelperPath } = require("./helper");
 const { executeRevocation } = require("./issuer-journal");
+const { createScanChecker } = require("./observation");
 
 // Validate local selection independently of the signed request: the caller
 // supplies the approved local path and must verify the issuing receipt.
@@ -76,13 +77,21 @@ function invokeHelper({ target, assertClaim, signal, timeoutMs, spawnImpl = spaw
   });
 }
 
-async function executeWithHelper({ stateDir, identity, approvedAccountDirectory, assertClaim, checkStatus, signal, timeoutMs = 65000, spawnImpl = spawn }) {
+async function executeWithHelper({ stateDir, identity, approvedAccountDirectory, assertClaim, observedRevocation, checkStatus, signal, timeoutMs = 65000, spawnImpl = spawn }) {
   if (process.platform !== "linux") return { status: "refused", detail: "unsupported platform" };
   if (identity.accountDirectory !== approvedAccountDirectory) {
     return { status: "refused", detail: "account directory unavailable" };
   }
+  const observe = checkStatus ?? (async (target) => {
+    const checker = await createScanChecker(observedRevocation);
+    return checker ? checker({
+      certificatePem: target.certificatePem,
+      fingerprintSha256: target.certificateSha256,
+      intermediateCertificates: [target.issuerPem],
+    }) : { state: "disabled" };
+  });
   return executeRevocation({
-    stateDir, identity, assertClaim, checkStatus,
+    stateDir, identity, assertClaim, checkStatus: observe,
     send: (target) => {
       try {
         validateAccountDirectory(stateDir, approvedAccountDirectory, target.accountId);
