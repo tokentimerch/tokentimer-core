@@ -143,6 +143,11 @@ async function annotateVaultRotationPreview(client, workspaceId, scan, items) {
   }
 }
 
+function vaultManualDateOverridesContent(existing) {
+  return existing?.category !== "cert" && existing?.source_dimensions?.kvDeadline === "manual" &&
+    existing.source_dimensions.kvManualFromContent !== true;
+}
+
 function applyVaultKvImportDeadline(payload, existing) {
   if (payload.source_provider !== "vault" || payload.source_kind !== "vault-kv") return;
   const dimensions = payload.source_dimensions;
@@ -151,6 +156,7 @@ function applyVaultKvImportDeadline(payload, existing) {
   const preserveDeadline = () => {
     payload.expiration = existing?.expiresAt || NEVER_EXPIRES;
     dimensions.kvDeadline = previous || "existing";
+    if (existing?.source_dimensions?.kvManualFromContent === true) dimensions.kvManualFromContent = true;
     const oldRotation = existing?.source_dimensions?.kvRotation;
     if (oldRotation) dimensions.kvRotation = oldRotation;
     else delete dimensions.kvRotation;
@@ -172,7 +178,9 @@ function applyVaultKvImportDeadline(payload, existing) {
     }
     return;
   }
-  if (previous === "manual" || (previous && payload.expiration === NEVER_EXPIRES)) {
+  // Content scans keep their original expiry behavior unless the date is managed by a metadata mode.
+  const metadataManaged = isVaultKvMetadataDeadline(previous) || previous === "existing";
+  if (vaultManualDateOverridesContent(existing) || (metadataManaged && payload.expiration === NEVER_EXPIRES)) {
     payload.source_dimensions = { ...dimensions };
     payload.source_dimensions.kvDeadline = previous;
     payload.expiration = existing?.expiresAt || NEVER_EXPIRES;
@@ -184,10 +192,10 @@ async function assertVaultKvImportCompatible(client, workspaceId, payload, exist
   if (payload.source_provider !== "vault" || payload.source_kind !== "vault-kv") return;
   const dimensions = payload.source_dimensions;
   const metadataOnly = isVaultKvMetadataDeadline(dimensions?.kvDeadline);
-  if (existing?.category === "cert" && (metadataOnly || payload.category !== "cert")) {
+  if (metadataOnly && existing?.category === "cert") {
     throw new Error("A certificate already tracks this Vault KV path");
   }
-  if (existing?.source_dimensions?.kvDeadline === "manual" && payload.category === "cert") {
+  if (payload.category === "cert" && vaultManualDateOverridesContent(existing)) {
     throw new Error("A manually dated secret already tracks this Vault KV path");
   }
   if (!metadataOnly) return;

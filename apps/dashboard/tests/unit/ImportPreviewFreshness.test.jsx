@@ -10,6 +10,10 @@ import {
 import { ChakraProvider } from '@chakra-ui/react';
 import { MemoryRouter } from 'react-router';
 import ImportVaultForm from '../../src/components/imports/ImportVaultForm.jsx';
+import {
+  restoreVaultFilters,
+  vaultFiltersForScan,
+} from '../../src/components/imports/VaultImportControls.jsx';
 import ImportAWSForm from '../../src/components/imports/ImportAWSForm.jsx';
 import ImportAzureForm from '../../src/components/imports/ImportAzureForm.jsx';
 import ImportGCPForm from '../../src/components/imports/ImportGCPForm.jsx';
@@ -632,4 +636,16 @@ describe('Restored Vault mount restrictions', () => {
       }
     }
   );
+});
+
+it('keeps existing exact Vault locations and regex filters when a schedule is reopened', () => {
+  const rules = [
+    { action: 'exclude', field: 'location', matchType: 'exact', value: 'secret/prod/db' },
+    { action: 'include', field: 'location', matchType: 'exact', value: 'vault:secret/prod/api' },
+    { action: 'include', field: 'location', matchType: 'regex', value: '/^vault:secret\/prod/i' },
+  ];
+  const restored = restoreVaultFilters(rules);
+  expect(vaultFiltersForScan(restored)).toEqual(rules);
+  restored[0].value = 'secret/prod/new';
+  expect(vaultFiltersForScan(restored)[0].value).toBe('vault:secret/prod/new');
 });

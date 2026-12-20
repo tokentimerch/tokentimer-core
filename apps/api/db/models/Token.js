@@ -321,11 +321,12 @@ const update = async (id, tokenData, { client: transactionClient = null, manualE
         error.statusCode = 409;
         throw error;
       }
-      if (current.source_provider === "vault" && current.source_kind === "vault-kv") {
+      if (current.source_provider === "vault" && current.source_kind === "vault-kv" && current.category !== "cert") {
         if (current.source_dimensions?.kvDeadline === "needed" && metadata.expiration === "2099-12-31") {
           delete metadata.expiration;
         } else {
-          const { kvRotation: _rotation, ...dimensions } = current.source_dimensions || {};
+          const { kvDeadline, kvRotation: _rotation, ...dimensions } = current.source_dimensions || {};
+          if (!kvDeadline || kvDeadline === "secret_field") dimensions.kvManualFromContent = true;
           metadata.source_dimensions = { ...dimensions, kvDeadline: "manual" };
         }
       }

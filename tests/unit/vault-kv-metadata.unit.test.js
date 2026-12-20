@@ -8,6 +8,7 @@ const {
   annotateVaultRotationPreview,
   vaultImportBindingsAreValid,
   applyVaultKvImportDeadline,
+  assertVaultKvImportCompatible,
 } = require("../../apps/api/services/vaultKvMetadata");
 const { isCompleteCleanupScope, isCompleteAutoSyncScope } = require("../../apps/api/services/importCleanup");
 
@@ -44,6 +45,25 @@ test("Vault metadata reimports preserve the operator date through repeated scans
   applyVaultKvImportDeadline(newItem, null);
   assert.equal(newItem.expiration, "2099-12-31");
   assert.equal(newItem.source_dimensions.kvDeadline, "needed");
+});
+
+test("Vault content reimports follow the provider after an expiry field or certificate changes", async () => {
+  const payload = { ...metadata, expiration: "2099-12-31", category: "key_secret", source_dimensions: {} };
+  applyVaultKvImportDeadline(payload, { category: "key_secret", expiresAt: "2030-01-01",
+    source_dimensions: { kvDeadline: "secret_field" } });
+  assert.equal(payload.expiration, "2099-12-31");
+  const contentDate = { category: "key_secret", expiresAt: "2031-01-01",
+    source_dimensions: { kvDeadline: "manual", kvManualFromContent: true } };
+  payload.expiration = "2032-01-01";
+  applyVaultKvImportDeadline(payload, contentDate);
+  assert.equal(payload.expiration, "2032-01-01");
+  const manualScan = { ...metadata, source_dimensions: { kvDeadline: "needed" } };
+  applyVaultKvImportDeadline(manualScan, contentDate);
+  assert.equal(manualScan.expiration, contentDate.expiresAt);
+  assert.equal(manualScan.source_dimensions.kvManualFromContent, true);
+  await assertVaultKvImportCompatible(null, "workspace", payload, { category: "cert" });
+  await assert.rejects(assertVaultKvImportCompatible(null, "workspace", metadata, { category: "cert" }),
+    /A certificate already tracks/);
 });
 
 const policy = [

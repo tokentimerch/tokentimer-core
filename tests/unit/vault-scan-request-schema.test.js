@@ -30,7 +30,7 @@ function compileVaultScanRequest() {
   assert.ok(schema, "VaultScanRequest missing from OpenAPI");
   const ajv = new Ajv({ allErrors: true, strict: false });
   addFormats(ajv);
-  return ajv.compile(schema);
+  return ajv.compile({ ...schema, components: spec.components });
 }
 
 function ajvErrors(validate) {
@@ -46,6 +46,18 @@ describe("VaultScanRequest oneOf contract (published OpenAPI)", () => {
     assert.equal(validate({ ...credentials, include: { kv: false, kvMetadata } }), true);
     assert.equal(validate({ ...credentials, include: { kvMetadata } }), false);
     assert.equal(validate({ ...credentials, include: { kv: true, kvMetadata } }), false);
+  });
+
+  it("allows legacy scan includes and accepts both rotation date sources", () => {
+    const credentials = { address: "https://vault.example.test", token: "fixture" };
+    assert.equal(validate({ ...credentials, include: { kv: true, pki: false } }), true);
+    assert.equal(validate({ ...credentials, include: { kv: false, pki: true } }), true);
+    const rotation = (mode, rules) => ({ ...credentials, include: { kv: false, kvMetadata: { mode, rules } } });
+    assert.equal(validate(rotation("rotation", [
+      { prefix: "secret/prod", months: 6, dateSource: "updated_time" },
+      { prefix: "secret/dev", months: 3, dateSource: "custom_metadata.last_rotated_at" },
+    ])), true, ajvErrors(validate));
+    assert.equal(validate(rotation("rotation", undefined)), false);
   });
 
   it("accepts token mode and AppRole mode", () => {
