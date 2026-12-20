@@ -134,26 +134,59 @@ beforeEach(() => {
 });
 
 describe('Import preview freshness', () => {
-  it('selects the KV reader independently of PKI', async () => {
-    renderForm(ImportVaultForm);
+  it('only applies asset kind filters to content scans and their scheduled settings', async () => {
+    const { ref } = renderForm(ImportVaultForm);
     await connect('Vault', 'https://vault.your-org.com');
+    const readValues = screen.getByRole('radio', {
+      name: /Read secret values/,
+    });
+    const manual = screen.getByRole('radio', { name: /Set dates manually/ });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Advanced scan options' })
+    );
+    await screen.findByRole('group', { name: 'Path filters' });
+    expect(manual).toBeChecked();
     expect(
-      screen.getByRole('radio', { name: /Set dates manually/ })
-    ).toBeChecked();
+      screen.queryByRole('group', { name: 'Asset kinds to scan' })
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(readValues);
+    const secrets = screen.getByRole('checkbox', { name: /Secrets & keys/ });
+    fireEvent.click(secrets);
+    fireEvent.click(scanButton('Vault'));
+    await screen.findByText('1 matched');
+    expect(mocks.vaultScan).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        include: { kv: true, pki: true },
+        categories: ['cert'],
+      })
+    );
+    expect(ref.current.getCredentials().scanParams.categories).toEqual([
+      'cert',
+    ]);
+
+    fireEvent.click(manual);
+    expect(
+      screen.queryByRole('group', { name: 'Asset kinds to scan' })
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('1 matched')).toBeNull();
     fireEvent.click(scanButton('Vault'));
     await screen.findByText('1 matched');
     expect(mocks.vaultScan).toHaveBeenLastCalledWith(
       expect.objectContaining({
         include: { kv: false, pki: true, kvMetadata: { mode: 'manual' } },
+        categories: ['cert', 'key_secret'],
       })
     );
-    fireEvent.click(screen.getByRole('radio', { name: /Read secret values/ }));
-    expect(screen.queryByText('1 matched')).toBeNull();
-    fireEvent.click(scanButton('Vault'));
-    await screen.findByText('1 matched');
-    expect(mocks.vaultScan).toHaveBeenLastCalledWith(
-      expect.objectContaining({ include: { kv: true, pki: true } })
-    );
+    expect(ref.current.getCredentials().scanParams.categories).toEqual([
+      'cert',
+      'key_secret',
+    ]);
+
+    fireEvent.click(readValues);
+    expect(
+      screen.getByRole('checkbox', { name: /Secrets & keys/ })
+    ).not.toBeChecked();
   });
 
   it('toggles advanced scan options without losing path filters', async () => {
@@ -165,9 +198,7 @@ describe('Import preview freshness', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(
-      await screen.findByRole('group', { name: 'Asset kinds to scan' })
-    ).toBeInTheDocument();
+    await screen.findByRole('group', { name: 'Path filters' });
     expect(
       screen.getByRole('button', { name: 'Load engines' })
     ).toBeInTheDocument();

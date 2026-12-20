@@ -238,6 +238,10 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   const [selectedCategories, setSelectedCategories] = React.useState(
     new Set(VAULT_CATEGORY_OPTIONS.map(c => c.value))
   );
+  const vaultScanCategories =
+    kvMode === 'content'
+      ? Array.from(selectedCategories)
+      : VAULT_CATEGORY_OPTIONS.map(category => category.value);
 
   const [filterRules, setFilterRules] = React.useState([]);
   const scanFilters = vaultFiltersForScan(filterRules);
@@ -409,7 +413,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
       onError && onError(selectionError);
       return;
     }
-    if (selectedCategories.size === 0) {
+    if (vaultScanCategories.length === 0) {
       onError && onError('Select at least one asset kind to scan.');
       return;
     }
@@ -428,7 +432,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
         mounts: mountsFilterForScan(),
         maxItemsPerMount,
         pathPrefix,
-        categories: Array.from(selectedCategories),
+        categories: vaultScanCategories,
         filterRules: scanFilters,
       });
       if (!isScanCurrent(scanTicket)) return;
@@ -552,7 +556,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
       pathPrefix: pathPrefix || '',
       maxItemsPerMount,
       mounts: mountsFilterForScan(),
-      categories: Array.from(selectedCategories),
+      categories: vaultScanCategories,
       filterRules: scanFilters,
     },
   });
@@ -791,13 +795,15 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
             </AccordionButton>
             <AccordionPanel pb={4} px={0}>
               <VStack align='stretch' spacing={4}>
-                <VaultAssetKinds
-                  options={VAULT_CATEGORY_OPTIONS}
-                  selected={selectedCategories}
-                  onToggle={toggleCategory}
-                  borderColor={borderColor}
-                  helpTextColor={helpTextColor}
-                />
+                {kvMode === 'content' ? (
+                  <VaultAssetKinds
+                    options={VAULT_CATEGORY_OPTIONS}
+                    selected={selectedCategories}
+                    onToggle={toggleCategory}
+                    borderColor={borderColor}
+                    helpTextColor={helpTextColor}
+                  />
+                ) : null}
                 <FilterRulesEditor
                   rules={filterRules}
                   onChange={setFilterRules}
