@@ -55,7 +55,8 @@ test("artifact admission rejects an incorrect attempt, artifact ID, source or ch
   };
   assert.doesNotThrow(() => assertArtifact(artifact, identity));
   for (const patch of [
-    { id: 303 }, { name: "agent-signed-release-attempt-1" }, { digest: `sha256:${"e".repeat(64)}` }, { expired: true },
+    { id: 303 }, { name: "agent-signed-release-attempt-1" }, { name: "agent-signed-iis-qualification-attempt-2" },
+    { digest: `sha256:${"e".repeat(64)}` }, { expired: true },
     { workflow_run: { ...artifact.workflow_run, id: 82 } },
     { workflow_run: { ...artifact.workflow_run, head_sha: "c".repeat(40) } },
   ]) assert.throws(() => assertArtifact({ ...artifact, ...patch }, identity), /expected handoff/);
