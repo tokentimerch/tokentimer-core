@@ -893,6 +893,53 @@ describe("CertOps identity invariants on PostgreSQL", function () {
     await db.query("DELETE FROM domain_monitors WHERE id=$1", [dm.id]);
     assert.equal((await period(mc)).ended_reason, "endpoint_monitor_deleted");
   });
+  for (const retirement of ["decommissioned", "revoked"]) it(`records the checker removal, ${retirement} and same-certificate re-add sequence`, async () => {
+    const ws = await workspace();
+    const first = await endpoint(ws);
+    const ssl = {
+      ssl_fingerprint: A,
+      ssl_valid_to: new Date("2027-12-31"),
+      ssl_subject: "CN=synthetic.example.test",
+      ssl_issuer: "Synthetic issuer",
+      ssl_serial: "01",
+    };
+    const priorEnabled = process.env.CERTOPS_ENABLED;
+    process.env.CERTOPS_ENABLED = "true";
+    const capture = async (monitor) => {
+      const claim = randomUUID();
+      await db.query("UPDATE domain_monitors SET check_claim_id=$2 WHERE id=$1", [monitor.id, claim]);
+      const client = await db.connect();
+      try { return await worker.persistEndpointCertificateResult(client, monitor, claim, ssl); }
+      finally { client.release(); }
+    };
+    try {
+      const initial = await capture(first);
+      const managed = (await db.query("SELECT * FROM managed_certificates WHERE workspace_id=$1 AND source='endpoint_monitor' AND source_ref=$2", [ws, String(first.id)])).rows[0];
+      assert.ok(managed, "first capture must create a managed certificate");
+      await db.query("DELETE FROM domain_monitors WHERE id=$1", [first.id]);
+      assert.ok((await period(managed)).ended_at);
+      const certIdentity = await identity(ws, A);
+      await retireCertificateIdentity({ workspaceId: ws, identityId: certIdentity.id,
+        expectedFingerprintSha256: A, status: retirement, reason: "Synthetic test",
+        acknowledgeUncertainty: true, actorUserId: userId, client: db });
+      const second = (await db.query("INSERT INTO domain_monitors(workspace_id,created_by,url) VALUES($1,$2,$3) RETURNING *", [ws, userId, first.url])).rows[0];
+      const readded = await capture(second);
+      const rows = (await db.query("SELECT id,status,token_id FROM managed_certificates WHERE workspace_id=$1 AND fingerprint_sha256=$2 ORDER BY id", [ws, A])).rows;
+      const assets = (await db.query("SELECT id,cert_lifecycle_status FROM tokens WHERE workspace_id=$1 ORDER BY id", [ws])).rows;
+      assert.equal(readded.tokenId, initial.tokenId, "re-added checker must reuse the existing asset");
+      assert.equal(assets.length, 1);
+      assert.equal(rows.length, 1, "re-added checker must not create a duplicate managed certificate");
+      assert.equal(rows[0].status, retirement);
+      assert.equal(assets[0].cert_lifecycle_status, retirement);
+      assert.ok((await period(managed)).ended_at, "observation must not reopen management");
+      await capture(second);
+      assert.equal((await db.query("SELECT COUNT(*)::int AS n FROM managed_certificates WHERE workspace_id=$1 AND fingerprint_sha256=$2", [ws, A])).rows[0].n, 1,
+        "later observations must continue to reuse the record");
+    } finally {
+      if (priorEnabled === undefined) delete process.env.CERTOPS_ENABLED;
+      else process.env.CERTOPS_ENABLED = priorEnabled;
+    }
+  });
   it("retired rediscovery remains retired; revoked A does not leak into rotated B", async () => {
     const ws = await workspace(),
       mc = await source(ws, A),
