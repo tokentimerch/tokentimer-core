@@ -16,6 +16,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Re-adding a checker for the same retired certificate reuses its existing asset and matching certificate record when the match is unambiguous. The certificate remains retired.
+- Workspace operators can restore an incorrectly decommissioned fingerprint with a reason recorded in audit history. Resume management separately through normal admission.
 
 ## [0.22.0] - 2026-12-17
 

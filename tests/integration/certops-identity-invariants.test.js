@@ -14,6 +14,7 @@ const {
 const {
   listCertificateIdentities,
   retireCertificateIdentity,
+  restoreCertificateIdentity,
   stopManagingSource,
   readdManagingSource,
   replaceManagingSource,
@@ -801,6 +802,7 @@ describe("CertOps identity invariants on PostgreSQL", function () {
     await db.query(migrations.find((m) => m.version === 64).sql);
     await db.query(migrations.find((m) => m.version === 65).sql);
     await db.query(migrations.find((m) => m.version === 73).postCommitSql);
+    await db.query(migrations.find((m) => m.version === 139).sql);
     assert.deepEqual(
       (await db.query("SELECT * FROM certops_management_periods ORDER BY id"))
         .rows,
@@ -940,6 +942,81 @@ describe("CertOps identity invariants on PostgreSQL", function () {
       else process.env.CERTOPS_ENABLED = priorEnabled;
     }
   });
+  it("restores a decommissioned identity atomically while preserving closed management", async () => {
+    const ws = await workspace();
+    const anotherWorkspace = await workspace();
+    const linked = await token(ws);
+    const first = await source(ws, A, { tokenId: linked });
+    const second = await source(ws, A, { tokenId: linked });
+    const unrelated = await source(ws, B);
+    const original = await identity(ws, A);
+    const pending = await job(ws, first);
+    const args = { workspaceId: ws, identityId: original.id, expectedFingerprintSha256: A,
+      reason: "Corrected decommission decision", actorUserId: userId, client: db };
+    await retireCertificateIdentity({ ...args, status: "decommissioned", acknowledgeUncertainty: true });
+
+    await assert.rejects(() => restoreCertificateIdentity({ ...args, expectedFingerprintSha256: B }),
+      { code: "CERTOPS_IDENTITY_PRECONDITION_FAILED" });
+    await assert.rejects(() => restoreCertificateIdentity({ ...args, workspaceId: anotherWorkspace }),
+      { code: "CERTOPS_CERTIFICATE_NOT_FOUND" });
+    await assert.rejects(() => db.query("UPDATE certops_certificate_identities SET lifecycle_status='active' WHERE id=$1", [original.id]),
+      /restore|terminal/i);
+    assert.equal((await identity(ws, A)).lifecycle_status, "decommissioned");
+
+    await restoreCertificateIdentity(args);
+    assert.equal((await identity(ws, A)).lifecycle_status, "active");
+    assert.ok((await period(first)).ended_at);
+    assert.ok((await period(second)).ended_at);
+    const rows = await db.query("SELECT id,status FROM managed_certificates WHERE id=ANY($1::uuid[])", [[first.id, second.id, unrelated.id]]);
+    const statuses = new Map(rows.rows.map(row => [row.id, row.status]));
+    assert.equal(statuses.get(first.id), "discovered");
+    assert.equal(statuses.get(second.id), "discovered");
+    assert.equal(statuses.get(unrelated.id), "discovered");
+    const asset = await db.query("SELECT cert_lifecycle_status FROM tokens WHERE id=$1", [linked]);
+    assert.equal(asset.rows[0].cert_lifecycle_status, "active");
+    const request = await db.query("SELECT status FROM certificate_jobs WHERE id=$1", [pending.id]);
+    assert.equal(request.rows[0].status, "cancelled");
+    const audit = await db.query(`SELECT actor_user_id,metadata FROM audit_events
+      WHERE workspace_id=$1 AND action='CERTOPS_CERTIFICATE_RESTORED'`, [ws]);
+    assert.equal(audit.rows.length, 1);
+    assert.equal(audit.rows[0].actor_user_id, userId);
+    assert.equal(audit.rows[0].metadata.reason, args.reason);
+  });
+
+  it("refuses restoration of a revoked identity", async () => {
+    const ws = await workspace();
+    await source(ws, A);
+    const original = await identity(ws, A);
+    const args = { workspaceId: ws, identityId: original.id, expectedFingerprintSha256: A, reason: "Synthetic test",
+      actorUserId: userId, client: db };
+    await retireCertificateIdentity({ ...args, status: "revoked" });
+    await assert.rejects(() => restoreCertificateIdentity(args), { code: "CERTOPS_LIFECYCLE_DOWNGRADE" });
+    assert.equal((await identity(ws, A)).lifecycle_status, "revoked");
+  });
+
+  it("rolls back both the restore and audit with a caller-owned transaction", async () => {
+    const ws = await workspace();
+    await source(ws, A);
+    const original = await identity(ws, A);
+    const args = { workspaceId: ws, identityId: original.id, expectedFingerprintSha256: A,
+      reason: "Synthetic transaction test", actorUserId: userId };
+    await retireCertificateIdentity({ ...args, status: "decommissioned", acknowledgeUncertainty: true, client: db });
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      await restoreCertificateIdentity({ ...args, client });
+      await client.query("SET CONSTRAINTS certops_restore_audit_at_commit IMMEDIATE");
+      const changed = await client.query("SELECT lifecycle_status FROM certops_certificate_identities WHERE id=$1", [original.id]);
+      assert.equal(changed.rows[0].lifecycle_status, "active");
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+    assert.equal((await identity(ws, A)).lifecycle_status, "decommissioned");
+    const audit = await db.query("SELECT id FROM audit_events WHERE workspace_id=$1 AND action='CERTOPS_CERTIFICATE_RESTORED'", [ws]);
+    assert.equal(audit.rowCount, 0);
+  });
+
   it("retired rediscovery remains retired; revoked A does not leak into rotated B", async () => {
     const ws = await workspace(),
       mc = await source(ws, A),
@@ -2298,6 +2375,7 @@ describe("CertOps identity invariants on PostgreSQL", function () {
     const repair = migrations.find((m) => m.version === 64);
     await db.query(repair.sql);
     await db.query(repair.sql);
+    await db.query(migrations.find((m) => m.version === 139).sql);
     const foreign = await source(await workspace(), C);
     await assert.rejects(
       db.query("SELECT certops_admit_management($1,$2,$3)", [
@@ -4075,6 +4153,7 @@ describe("CertOps identity invariants on PostgreSQL", function () {
     await db.query(migrations.find((m) => m.version === 64).sql);
     await db.query(migrations.find((m) => m.version === 65).sql);
     await db.query(migrations.find((m) => m.version === 73).postCommitSql);
+    await db.query(migrations.find((m) => m.version === 139).sql);
     assert.equal(
       (
         await db.query(

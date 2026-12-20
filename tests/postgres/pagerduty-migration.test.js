@@ -358,6 +358,7 @@ it(`upgrades ${upgradeFrom} without replaying PagerDuty SQL or losing history`, 
       .map(({ version, name }) => ({ version, name })),
     { version: 136, name: "workspace_weekly_digest_day" },
     { version: 137, name: "certops_agent_log_disabled_reason" },
+    { version: 139, name: "certops_identity_restore" },
   ]);
   assert.equal(
     (
