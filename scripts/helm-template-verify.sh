@@ -3,6 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CHART="${REPO_ROOT}/deploy/helm"
+HTTPROUTE_VALUES="${CHART}/examples/values-httproute.yaml"
 OUT="${REPO_ROOT}/.build/helm-template-verify"
 RELEASE_NAME="${HELM_RELEASE_NAME:-tokentimer}"
 HELM_VERSION="v3.20.1"
@@ -61,6 +62,7 @@ scenarios=(
   "ci:${CHART}/ci/ci-values.yaml"
   "minimal:${CHART}/examples/values-minimal.yaml"
   "external-db:${CHART}/examples/values-external-db.yaml"
+  "httproute:${HTTPROUTE_VALUES}"
   "full-test:${CHART}/examples/values-full-test.yaml"
   "sso:${CHART}/examples/values-sso.yaml"
 )
@@ -128,25 +130,34 @@ if grep -Eq '^kind: (HTTPRoute|Gateway)$' "${OUT}/rendered-full-test.yaml"; then
   fail "Ingress install unexpectedly needs Gateway API"
 fi
 
-route_args=(--set config.adminEmail=ci@example.com --set httpRoute.enabled=true)
-if helm template "${RELEASE_NAME}" "${CHART}" "${route_args[@]}" >"${OUT}/missing-gateway.log" 2>&1; then
+if helm template "${RELEASE_NAME}" "${CHART}" \
+  --set config.adminEmail=ci@example.com --set httpRoute.enabled=true >"${OUT}/missing-gateway.log" 2>&1; then
   fail "HTTPRoute without a parent Gateway was accepted"
 fi
 grep -q 'parentRefs' "${OUT}/missing-gateway.log" || fail "missing parentRefs diagnostic"
-route_args+=(
-  --set 'httpRoute.parentRefs[0].name=edge,httpRoute.parentRefs[0].namespace=networking,httpRoute.parentRefs[0].sectionName=https'
-  --set 'httpRoute.hostnames[0]=tokens.example.com,httpRoute.annotations.owner=operations'
+helm lint "${CHART}" --strict -f "${HTTPROUTE_VALUES}" --set config.adminEmail=ci@example.com
+route_args=(
+  -f "${HTTPROUTE_VALUES}"
+  --set config.adminEmail=ci@example.com
+  --set httpRoute.annotations.owner=operations
   --set fullnameOverride=custom,api.service.port=9000,dashboard.service.port=8000
 )
-helm template "${RELEASE_NAME}" "${PKG_CHART}" "${route_args[@]}" > "${OUT}/rendered-httproute.yaml"
-if grep -Eq '^kind: (Ingress|Gateway)$' "${OUT}/rendered-httproute.yaml"; then
-  fail "HTTPRoute install created an Ingress or Gateway"
-fi
-route="$(awk -v RS='---' '/\nkind: HTTPRoute\n/' "${OUT}/rendered-httproute.yaml")"
+packaged_route="${OUT}/rendered-packaged-httproute.yaml"
+helm template "${RELEASE_NAME}" "${PKG_CHART}" "${route_args[@]}" > "${packaged_route}"
+for rendered in "${OUT}/rendered-httproute.yaml" "${packaged_route}"; do
+  [[ "$(grep -cx 'kind: HTTPRoute' "${rendered}")" == 1 ]] || fail "expected one HTTPRoute in ${rendered}"
+  if grep -Eq '^kind: (Ingress|Gateway|GatewayClass)$' "${rendered}"; then
+    fail "HTTPRoute example created an Ingress or Gateway in ${rendered}"
+  fi
+  grep -Fq 'APP_URL: "https://tokentimer.example.com"' "${rendered}" || fail "missing example app URL"
+  grep -Fq 'API_URL: "https://tokentimer.example.com"' "${rendered}" || fail "missing example API URL"
+  grep -Fq 'TRUST_PROXY_HOPS: "1"' "${rendered}" || fail "missing example proxy hop"
+done
+route="$(awk -v RS='---' '/\nkind: HTTPRoute\n/' "${packaged_route}")"
 assert_contains "${route}" 'apiVersion: gateway.networking.k8s.io/v1' "HTTPRoute"
 assert_contains "${route}" 'owner: operations' "HTTPRoute annotation"
-assert_contains "${route}" $'parentRefs:\n    - name: edge\n      namespace: networking\n      sectionName: https' "Gateway listener"
-assert_contains "${route}" $'hostnames:\n    - tokens.example.com' "HTTPRoute hostname"
+assert_contains "${route}" $'parentRefs:\n    - name: public\n      namespace: networking\n      sectionName: https' "Gateway listener"
+assert_contains "${route}" $'hostnames:\n    - tokentimer.example.com' "HTTPRoute hostname"
 assert_route() {
   assert_contains "${route}" "type: $1
             value: \"$2\"

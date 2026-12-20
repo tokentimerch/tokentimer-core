@@ -543,24 +543,12 @@ because an empty list matches every hostname the listener allows. The example
 assumes one trusted proxy. Match `config.trustProxyHops` to your proxy chain and
 restrict direct access to the API.
 
-```yaml
-config:
-  baseUrl: https://tokentimer.example.com
-  apiUrl: https://tokentimer.example.com
-  trustProxyHops: 1
-ingress:
-  enabled: false
-httpRoute:
-  enabled: true
-  parentRefs:
-    - name: public
-      namespace: networking
-      sectionName: https
-  hostnames: [tokentimer.example.com]
-```
+Copy [values-httproute.yaml](examples/values-httproute.yaml), replace the example
+host and listener details, then pass it after your deployment values with
+`-f values-httproute.yaml`.
 
-To switch an existing release, save the example as `gateway-values.yaml`. Run
-`helm upgrade` with `--reset-then-reuse-values -f gateway-values.yaml` and remove
+To switch an existing release, run `helm upgrade` with
+`--reset-then-reuse-values -f values-httproute.yaml` and remove
 any `--reuse-values` or `--reset-values` flag. This keeps saved overrides and
 loads new defaults such as `httpRoute.paths`.
 
@@ -694,6 +682,7 @@ helm uninstall tokentimer -n tokentimer
 See the `examples/` directory:
 - `values-minimal.yaml` -- single-node CNPG, no ingress (smallest viable install)
 - `values-external-db.yaml` -- external PostgreSQL with ingress and monitoring
+- `values-httproute.yaml` -- [overlay for an existing Gateway](#gateway-api-httproute)
 - `values-full-test.yaml` -- lab/Minikube with HPA, metrics, all workers enabled
 
 ## Environment Variables Reference
