@@ -42,11 +42,18 @@ def main():
 
     if args.output is None or args.output.name != name:
         parser.error("repack requires the final generic archive path")
+    # Use the same selector as signing and receipt verification. Repacking
+    # still compares every staged file with its reviewed unsigned bytes.
     targets = json.loads(subprocess.check_output([
-        "node", "-e", "process.stdout.write(JSON.stringify(require(process.argv[1]).OWNED))",
+        "node", "-e",
+        "const path = require('node:path'); "
+        "const root = process.argv[2]; "
+        "const files = require(process.argv[1]).collect(root, 'generic'); "
+        "process.stdout.write(JSON.stringify(files.map(file => path.relative(root, file).split(path.sep).join('/'))));",
         str(Path(__file__).resolve().with_name("windows-signing-targets.cjs")),
+        str(args.stage.absolute() / "package"),
     ]))
-    archive_tools.repack(members, args.stage, targets, args.output)
+    archive_tools.repack(members, args.stage, targets, args.output, expected_count=len(targets))
     digest = hashlib.sha256(archive_tools.read_bounded(args.output, archive_tools.BINDING.MAX_ARCHIVE)).hexdigest()
     with args.output.with_name(name + ".sha256").open("x", encoding="ascii", newline="\n") as checksum:
         checksum.write(f"{digest}  {name}\n")
