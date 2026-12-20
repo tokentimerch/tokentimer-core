@@ -539,12 +539,17 @@ Keep `ingress.enabled` false. Helm rejects enabling both routes. Install the
 [Gateway API v1 CRDs](https://gateway-api.sigs.k8s.io/reference/api-types/httproute/)
 and use an existing Gateway whose HTTPS listener accepts routes from the
 release namespace. The Gateway handles TLS. Set a hostname on shared listeners
-because an empty list matches every hostname the listener allows.
+because an empty list matches every hostname the listener allows. The example
+assumes one trusted proxy. Match `config.trustProxyHops` to your proxy chain and
+restrict direct access to the API.
 
 ```yaml
 config:
   baseUrl: https://tokentimer.example.com
   apiUrl: https://tokentimer.example.com
+  trustProxyHops: 1
+ingress:
+  enabled: false
 httpRoute:
   enabled: true
   parentRefs:
@@ -554,10 +559,15 @@ httpRoute:
   hostnames: [tokentimer.example.com]
 ```
 
+To switch an existing release, save the example as `gateway-values.yaml`. Run
+`helm upgrade` with `--reset-then-reuse-values -f gateway-values.yaml` and remove
+any `--reuse-values` or `--reset-values` flag. This keeps saved overrides and
+loads new defaults such as `httpRoute.paths`.
+
 If NetworkPolicy is enabled, set `networkPolicy.ingressNamespace` to the
 Gateway proxy's namespace. `httpRoute.paths` starts with the default Ingress
 paths. Custom Ingress paths must be copied separately. Check for
-`Accepted=True` and `ResolvedRefs=True` on the HTTPRoute.
+`Accepted=True` and `ResolvedRefs=True` on the HTTPRoute, then sign in over HTTPS.
 
 ### Private Registry
 
