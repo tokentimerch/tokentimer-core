@@ -110,7 +110,6 @@ README.md#unified-expiration-visibility
 README.md#verified-agent-platforms
 README.md#verified-deployment-and-agent-platforms
 README.md#what-makes-tokentimer-different
-ROADMAP.md#alongside-0x----does-not-gate-v100
 ROADMAP.md#before-v100----operator-stable-product
 ROADMAP.md#later----evaluate-against-a-concrete-need
 ROADMAP.md#tokentimer-core----roadmap
