@@ -39,6 +39,7 @@ test("Windows Store, IIS and observed revocation use their shared canonical rese
         .map(({ version, name }) => ({ version, name })),
       { version: 136, name: "workspace_weekly_digest_day" },
       { version: 137, name: "certops_agent_log_disabled_reason" },
+      { version: 139, name: "certops_identity_restore" },
     ]);
   }
 });

@@ -134,6 +134,11 @@ describe("renewalFailureAlerts.queueCertRenewalFailedAlert", () => {
     assert.equal(insert.params[2], "cert_renewal_failed:42");
     assert.equal(insert.params[3], 0);
     assert.deepEqual(JSON.parse(insert.params[4]), ["email"]);
+    assert.deepEqual(JSON.parse(insert.params[7]), {
+      renewalAlert: "queued", groups: [{ id: "g1", name: "" }], channels: ["email"],
+    });
+    assert.match(insert.text, /ON CONFLICT \(alert_key\) DO NOTHING/);
+    assert.match(insert.text, /INSERT INTO certificate_job_log/);
     assert.match(insert.text, /'pending'/);
     assert.match(insert.text, /CURRENT_DATE/);
   });
@@ -150,6 +155,7 @@ describe("renewalFailureAlerts.queueCertRenewalFailedAlert", () => {
 
     assert.equal(outcome.queued, false);
     assert.equal(outcome.reason, "already_queued");
+    assert.equal(state.queries.some((q) => q.text.includes("FROM managed_certificates")), false);
     assert.equal(
       state.queries.some((q) => q.text.includes("INSERT INTO alert_queue")),
       false,

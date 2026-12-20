@@ -7786,6 +7786,45 @@ paths:
         "412": { description: Fingerprint precondition failed }
         "422": { description: Private key material rejected }
         "428": { description: Missing fingerprint precondition or visibility acknowledgment }
+  /api/v1/workspaces/{id}/certops/certificate-identities/{identityId}/restore:
+    post:
+      tags: [CertOps]
+      summary: Restore a decommissioned certificate identity to active
+      operationId: restoreCertOpsCertificateIdentity
+      description: Revoked identities cannot be restored. This does not reopen management periods.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - in: path
+          name: identityId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedFingerprintSha256, reason]
+              properties:
+                expectedFingerprintSha256:
+                  type: string
+                  pattern: '^[a-fA-F0-9:]{64,95}$'
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  description: Non-secret audit reason, without control characters.
+      responses:
+        "200": { description: Updated fingerprint lifecycle }
+        "400": { description: Invalid request or reason }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: Revoked identity or conflicting mutation }
+        "412": { description: Fingerprint precondition failed }
+        "422": { description: Private key material rejected }
+        "428": { description: Missing fingerprint precondition }
   /api/v1/workspaces/{id}/certops/management-periods/{periodId}/stop:
     post:
       tags: [CertOps]
@@ -17595,6 +17634,27 @@ components:
             $ref: "#/components/schemas/CertOpsJobLogEntry"
         pagination:
           $ref: "#/components/schemas/Pagination"
+        alertItems:
+          description: Renewal alert lifecycle facts, independent of log pagination. At most 100 recent delivery receipts are included; an additional item indicates truncation.
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, eventType, createdAt, message, metadata]
+            properties:
+              id:
+                type: string
+              eventType:
+                type: string
+                enum: [alert.requested, alert.queued, alert.skipped, alert.failed, alert.delivery, alert.state]
+              createdAt:
+                type: string
+                format: date-time
+              message:
+                type: string
+              metadata:
+                type: object
+                additionalProperties: false
     CertOpsEvidenceItem:
       type: object
       additionalProperties: false
