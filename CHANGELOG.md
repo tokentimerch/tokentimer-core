@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Helm Gateway API support.** Enable `httpRoute.enabled` to serve the API and dashboard through an existing Gateway with Gateway API v1. Keep `ingress.enabled` off. [Helm configuration](deploy/helm/README.md#gateway-api-httproute)
+
 ## [0.22.0] - 2026-12-17
 
 ### Added

@@ -17,7 +17,7 @@ Token, certificate, and secret expiration management for teams.
 | PostgreSQL | CloudNativePG Cluster | Database (optional, can use external) |
 | CertOps Controller | Deployment | Optional cert-manager observation and safe `Certificate` provisioning |
 
-Optional resources (disabled by default): Ingress, HPA, PDB, ServiceMonitor, PrometheusRule, NetworkPolicy.
+Optional resources include Ingress or HTTPRoute, HPA, PDB, ServiceMonitor, PrometheusRule and NetworkPolicy. All are disabled by default.
 
 ## Prerequisites
 
@@ -532,6 +532,32 @@ ingress:
       hosts:
         - tokentimer.example.com
 ```
+
+### Gateway API HTTPRoute
+
+Keep `ingress.enabled` false. Helm rejects enabling both routes. Install the
+[Gateway API v1 CRDs](https://gateway-api.sigs.k8s.io/reference/api-types/httproute/)
+and use an existing Gateway whose HTTPS listener accepts routes from the
+release namespace. The Gateway handles TLS. Set a hostname on shared listeners
+because an empty list matches every hostname the listener allows.
+
+```yaml
+config:
+  baseUrl: https://tokentimer.example.com
+  apiUrl: https://tokentimer.example.com
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: public
+      namespace: networking
+      sectionName: https
+  hostnames: [tokentimer.example.com]
+```
+
+If NetworkPolicy is enabled, set `networkPolicy.ingressNamespace` to the
+Gateway proxy's namespace. `httpRoute.paths` starts with the default Ingress
+paths. Custom Ingress paths must be copied separately. Check for
+`Accepted=True` and `ResolvedRefs=True` on the HTTPRoute.
 
 ### Private Registry
 

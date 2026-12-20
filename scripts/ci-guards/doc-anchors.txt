@@ -110,6 +110,7 @@ README.md#unified-expiration-visibility
 README.md#verified-agent-platforms
 README.md#verified-deployment-and-agent-platforms
 README.md#what-makes-tokentimer-different
+ROADMAP.md#alongside-0x----does-not-gate-v100
 ROADMAP.md#before-v100----operator-stable-product
 ROADMAP.md#later----evaluate-against-a-concrete-need
 ROADMAP.md#tokentimer-core----roadmap
@@ -137,6 +138,7 @@ deploy/helm/README.md#configuration-precedence
 deploy/helm/README.md#corporate-proxy
 deploy/helm/README.md#environment-variables-reference
 deploy/helm/README.md#example-values
+deploy/helm/README.md#gateway-api-httproute
 deploy/helm/README.md#ingress
 deploy/helm/README.md#installing-the-cloudnativepg-operator-optional
 deploy/helm/README.md#monitoring

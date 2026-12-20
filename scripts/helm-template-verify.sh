@@ -119,6 +119,56 @@ assert_not_contains() {
   [[ "${actual}" != *"${unexpected}"* ]] || fail "${message}: unexpectedly found ${unexpected}"
 }
 
+echo "==> verify optional and mutually exclusive Ingress and HTTPRoute"
+if grep -Eq '^kind: (Ingress|HTTPRoute|Gateway)$' "${OUT}/rendered-defaults.yaml"; then
+  fail "default install unexpectedly exposes the application"
+fi
+grep -qx 'kind: Ingress' "${OUT}/rendered-full-test.yaml" || fail "missing Ingress"
+if grep -Eq '^kind: (HTTPRoute|Gateway)$' "${OUT}/rendered-full-test.yaml"; then
+  fail "Ingress install unexpectedly needs Gateway API"
+fi
+
+route_args=(--set config.adminEmail=ci@example.com --set httpRoute.enabled=true)
+if helm template "${RELEASE_NAME}" "${CHART}" "${route_args[@]}" >"${OUT}/missing-gateway.log" 2>&1; then
+  fail "HTTPRoute without a parent Gateway was accepted"
+fi
+grep -q 'parentRefs' "${OUT}/missing-gateway.log" || fail "missing parentRefs diagnostic"
+route_args+=(
+  --set 'httpRoute.parentRefs[0].name=edge,httpRoute.parentRefs[0].namespace=networking,httpRoute.parentRefs[0].sectionName=https'
+  --set 'httpRoute.hostnames[0]=tokens.example.com,httpRoute.annotations.owner=operations'
+  --set fullnameOverride=custom,api.service.port=9000,dashboard.service.port=8000
+)
+helm template "${RELEASE_NAME}" "${PKG_CHART}" "${route_args[@]}" > "${OUT}/rendered-httproute.yaml"
+if grep -Eq '^kind: (Ingress|Gateway)$' "${OUT}/rendered-httproute.yaml"; then
+  fail "HTTPRoute install created an Ingress or Gateway"
+fi
+route="$(awk -v RS='---' '/\nkind: HTTPRoute\n/' "${OUT}/rendered-httproute.yaml")"
+assert_contains "${route}" 'apiVersion: gateway.networking.k8s.io/v1' "HTTPRoute"
+assert_contains "${route}" 'owner: operations' "HTTPRoute annotation"
+assert_contains "${route}" $'parentRefs:\n    - name: edge\n      namespace: networking\n      sectionName: https' "Gateway listener"
+assert_contains "${route}" $'hostnames:\n    - tokens.example.com' "HTTPRoute hostname"
+assert_route() {
+  assert_contains "${route}" "type: $1
+            value: \"$2\"
+      backendRefs:
+        - name: custom-$3
+          port: $4" "HTTPRoute $2"
+}
+for path in /api /.well-known/oauth-protected-resource /.well-known/oauth-authorization-server /auth /metrics /verify/recipient; do
+  assert_route PathPrefix "${path}" api 9000
+done
+assert_route Exact /webhooks/twilio/whatsapp/inbound api 9000
+assert_route PathPrefix / dashboard 8000
+
+for validation in schema template; do
+  args=("${route_args[@]}" --set ingress.enabled=true)
+  if [[ "${validation}" == template ]]; then args+=(--skip-schema-validation); fi
+  if helm template "${RELEASE_NAME}" "${CHART}" "${args[@]}" >"${OUT}/both-${validation}.log" 2>&1; then
+    fail "Ingress and HTTPRoute were both accepted (${validation})"
+  fi
+  grep -q 'ingress' "${OUT}/both-${validation}.log" || fail "missing Ingress conflict diagnostic"
+done
+
 echo "==> verify the SSO bootstrap file, Secret reference and read-only mount"
 sso_render="$(cat "${OUT}/rendered-sso.yaml")"
 assert_contains "${sso_render}" "name: SSO_PROVIDERS_BOOTSTRAP_FILE" "SSO Deployment"

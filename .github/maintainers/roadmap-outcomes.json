@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedAt": "2026-12-16",
+  "reviewedAt": "2026-12-17",
   "repository": "tokentimerch/tokentimer-core",
   "outcomes": [
     {
@@ -111,6 +111,14 @@
       "horizon": "v1",
       "inRoadmap": true,
       "implementationPrs": [1094]
+    },
+    {
+      "id": "helm-httproute",
+      "title": "Gateway API support for Helm",
+      "issue": 1009,
+      "edition": "core",
+      "horizon": "alongside-0.x",
+      "inRoadmap": true
     },
     {
       "id": "mcp",

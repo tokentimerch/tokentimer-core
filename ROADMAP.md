@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-12-17 (Core 0.22.0 release candidate).
+Last reviewed: 2026-12-17 (Core 0.22.0, main `e2a76af89`).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -58,6 +58,15 @@ called stable while they are open.
 
   Bulk alert requeue correlation is included in the 0.22.0 candidate
   ([#913](https://github.com/tokentimerch/tokentimer-core/pull/913)).
+
+---
+
+## Alongside 0.x -- does not gate v1.0.0
+
+- **Gateway API support for Helm**
+  ([#1009](https://github.com/tokentimerch/tokentimer-core/issues/1009)).
+  Expose the dashboard and API through an existing Gateway using HTTPRoute
+  as an alternative to Ingress.
 
 ---
 
