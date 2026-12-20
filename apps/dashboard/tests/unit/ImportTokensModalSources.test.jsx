@@ -248,6 +248,7 @@ describe('ImportTokensModal source options', () => {
     fireEvent.change(screen.getByPlaceholderText('Paste OpenBao token'), {
       target: { value: 'test-token' },
     });
+    fireEvent.click(screen.getByRole('button', { name: 'Filter paths' }));
     fireEvent.click(
       screen.getByRole('button', { name: /Secrets engines and path filtering/ })
     );
