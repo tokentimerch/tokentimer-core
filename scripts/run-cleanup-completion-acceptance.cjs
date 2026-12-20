@@ -250,13 +250,7 @@ async function main() {
       require("node:assert/strict").match(osRelease, /^ID=ubuntu$/m);
       require("node:assert/strict").equal(process.arch, "x64");
       require("node:assert/strict").ok(process.report.getReport().header.glibcVersionRuntime);
-      if (stagingActivation) {
-        // A separate experimental report cannot be mistaken for the historical staging receipt.
-        fs.writeFileSync(path.join(output, "staging-activation.json"), JSON.stringify({
-          schemaVersion: 1, scope: `${suite}-activation`, status: "passed", candidateSha: summary.candidateSha,
-          cleanup: { status: "passed" }, facts: nativeFacts,
-        }, null, 2) + "\n", { flag: "wx" });
-      } else {
+      {
         const matrix = require("./certops-qualification-manifest");
         const { source, requiredSources } = matrix.slots.find(slot => slot.id === suite);
         const sourceRecord = file => ({ file, sha256: require("./certops-agent-package").digest(path.join(root, file)) });
@@ -272,6 +266,15 @@ async function main() {
           scenarios: [{ id: suite, status: "passed", evidenceLevel: "real-host", startedAt: summary.startedAt, finishedAt: summary.finishedAt }],
           cleanup: { status: "passed" }, [proofField]: nativeFacts,
         }), { flag: "wx" });
+        if (stagingActivation) {
+          // Keep activation distinct from the established staging collector receipt.
+          fs.writeFileSync(path.join(root, "qualification-results", `${suite}-activation.json`), JSON.stringify({
+            schemaVersion: 1, scope: `${suite}-activation`, status: "passed", candidateSha: summary.candidateSha,
+            fixtureSource: sourceRecord(source), fixtureSources: requiredSources.map(sourceRecord),
+            artifactId: nativeFacts.artifactId, packageSha256: nativeFacts.packageSha256,
+            cleanup: { status: "passed" }, facts: nativeFacts,
+          }, null, 2) + "\n", { flag: "wx" });
+        }
       }
     }
     console.log(`Cleanup completion evidence: ${output}`);
