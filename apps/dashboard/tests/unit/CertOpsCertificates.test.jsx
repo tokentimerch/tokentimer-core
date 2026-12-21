@@ -251,9 +251,7 @@ it('distinguishes same-name certificates by fingerprint and current observed use
   const rows = screen
     .getAllByText('example.test')
     .map(name => name.closest('tr'));
-  expect(
-    within(rows[0]).getByText('111111111111…')
-  ).toBeInTheDocument();
+  expect(within(rows[0]).getByText('111111111111…')).toBeInTheDocument();
   expect(
     within(rows[0]).getByText('Observed: IIS · Default Web Site:443')
   ).toBeInTheDocument();
@@ -266,9 +264,7 @@ it('distinguishes same-name certificates by fingerprint and current observed use
   expect(
     within(rows[0]).queryByText('Observed: IIS · Default Web Site:444')
   ).not.toBeInTheDocument();
-  expect(
-    within(rows[1]).getByText('222222222222…')
-  ).toBeInTheDocument();
+  expect(within(rows[1]).getByText('222222222222…')).toBeInTheDocument();
   expect(
     within(rows[1]).getByText('Observed: IIS · Default Web Site:444')
   ).toBeInTheDocument();
@@ -1026,6 +1022,54 @@ describe('CertOpsCertificates retire action', () => {
 
     renderPage();
 
+    expect(
+      screen.queryByRole('button', { name: 'Change lifecycle' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('opens the existing restore dialog from the single lifecycle action for a decommissioned identity', async () => {
+    useCertOpsCertificatesMock.mockReturnValue(
+      certState({ certificates: [certificate({ status: 'decommissioned' })] })
+    );
+    renderPage(['/?status=decommissioned']);
+    expect(
+      screen.getAllByRole('button', { name: 'Change lifecycle' })
+    ).toHaveLength(1);
+    expect(
+      screen.queryByRole('button', { name: 'Restore certificate' })
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Change lifecycle' }));
+    expect(
+      await screen.findByRole('dialog', { name: 'Restore certificate' })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Decommission' })
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([{ identityId: null }, { fingerprintSha256: null }])(
+    'hides restoration when identity or fingerprint is missing',
+    overrides => {
+      useCertOpsCertificatesMock.mockReturnValue(
+        certState({
+          certificates: [
+            certificate({ status: 'decommissioned', ...overrides }),
+          ],
+        })
+      );
+      renderPage(['/?status=decommissioned']);
+      expect(
+        screen.queryByRole('button', { name: 'Change lifecycle' })
+      ).not.toBeInTheDocument();
+    }
+  );
+
+  it('hides restoration for a read-only viewer', () => {
+    useCertOpsCanManageMock.mockReturnValue(false);
+    useCertOpsCertificatesMock.mockReturnValue(
+      certState({ certificates: [certificate({ status: 'decommissioned' })] })
+    );
+    renderPage(['/?status=decommissioned']);
     expect(
       screen.queryByRole('button', { name: 'Change lifecycle' })
     ).not.toBeInTheDocument();
@@ -1857,9 +1901,9 @@ it('opens the same certificate identity from its deployment summary and fetches 
       : { items: [] },
   }));
   renderPage();
-  expect(
-    (await screen.findAllByText('Distribution')).length
-  ).toBeGreaterThan(0);
+  expect((await screen.findAllByText('Distribution')).length).toBeGreaterThan(
+    0
+  );
   const summary = await screen.findByRole('button', {
     name: /Open distribution: 3 of 5 consumers are serving the published version/,
   });

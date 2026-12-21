@@ -671,7 +671,10 @@ export default function CertOpsCertificates() {
 
   const handleRestore = async (reason, expectedFingerprintSha256) => {
     try {
-      await restoreCertificate(workspaceId, restoreTarget.identityId, { reason, expectedFingerprintSha256 });
+      await restoreCertificate(workspaceId, restoreTarget.identityId, {
+        reason,
+        expectedFingerprintSha256,
+      });
       setRestoreTarget(null);
       refresh();
       setRetiredCountTick(tick => tick + 1);
@@ -681,7 +684,10 @@ export default function CertOpsCertificates() {
         setRestoreTarget(null);
         refresh();
         setRetiredCountTick(tick => tick + 1);
-        showError('Certificate changed', 'Refresh the inventory and select the certificate again.');
+        showError(
+          'Certificate changed',
+          'Refresh the inventory and select the certificate again.'
+        );
       }
       throw err;
     }
@@ -1332,17 +1338,25 @@ export default function CertOpsCertificates() {
                                 ) : null}
                               </>
                             ) : null}
-                            {certificate.identityId && certificate.lifecycleStatus === 'decommissioned' ? (
-                              <Tooltip label='Restore certificate'><IconButton {...actionButtonProps} aria-label='Restore certificate' icon={<Archive size={16} />} onClick={() => setRestoreTarget(certificate)} /></Tooltip>
-                            ) : null}
                             {certificate.identityId &&
-                            certificate.lifecycleStatus !== 'revoked' ? (
+                            certificate.lifecycleStatus !== 'revoked' &&
+                            (certificate.lifecycleStatus !== 'decommissioned' ||
+                              /^[a-f0-9]{64}$/i.test(
+                                String(certificate.fingerprintSha256 || '')
+                                  .replace(/:/g, '')
+                                  .trim()
+                              )) ? (
                               <Tooltip label='Change lifecycle'>
                                 <IconButton
                                   {...actionButtonProps}
                                   aria-label='Change lifecycle'
                                   icon={<Archive size={16} />}
-                                  onClick={() => setRetireTarget(certificate)}
+                                  onClick={() =>
+                                    certificate.lifecycleStatus ===
+                                    'decommissioned'
+                                      ? setRestoreTarget(certificate)
+                                      : setRetireTarget(certificate)
+                                  }
                                 />
                               </Tooltip>
                             ) : null}
@@ -1380,7 +1394,11 @@ export default function CertOpsCertificates() {
         </Box>
       )}
 
-      <RestoreCertificateModal certificate={restoreTarget} onClose={() => setRestoreTarget(null)} onRestore={handleRestore} />
+      <RestoreCertificateModal
+        certificate={restoreTarget}
+        onClose={() => setRestoreTarget(null)}
+        onRestore={handleRestore}
+      />
 
       <RetireCertificateModal
         isOpen={Boolean(retireTarget)}
