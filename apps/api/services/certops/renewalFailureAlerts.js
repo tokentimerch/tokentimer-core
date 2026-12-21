@@ -127,6 +127,22 @@ async function queueCertRenewalFailedAlert({
     return { queued: false, reason: "no_managed_certificate_subject" };
   }
 
+  const alertKey = certRenewalFailedAlertKey(resolvedJobId);
+  // A prior queue snapshot remains authoritative after queue retention.
+  const existing = await client.query(
+    `SELECT id::text FROM alert_queue WHERE alert_key = $1
+     UNION ALL
+     SELECT id::text FROM certificate_job_log
+      WHERE workspace_id = $2 AND job_id = $3 AND event_type = 'job.progress'
+        AND message = 'Renewal alert queued' AND created_by_user_id IS NULL
+        AND created_by_api_token_id IS NULL AND metadata->>'renewalAlert' = 'queued'
+     LIMIT 1`,
+    [alertKey, resolvedWorkspaceId, resolvedJobId],
+  );
+  if (existing.rows.length > 0) {
+    return { queued: false, reason: "already_queued", alertKey };
+  }
+
   // Anchor token: the linked token row of the subject managed certificate.
   const cert = await loadRenewalAlertCertificate(client, {
     certificateId: subjectId, workspaceId: resolvedWorkspaceId, jobId: resolvedJobId,
@@ -138,17 +154,6 @@ async function queueCertRenewalFailedAlert({
     return { queued: false, reason: "certificate_retired" };
   }
   const tokenId = cert.token_id;
-
-  const alertKey = certRenewalFailedAlertKey(resolvedJobId);
-
-  // Idempotency: exactly one alert row per job (endpoint_health pattern).
-  const existing = await client.query(
-    "SELECT id FROM alert_queue WHERE alert_key = $1",
-    [alertKey],
-  );
-  if (existing.rows.length > 0) {
-    return { queued: false, reason: "already_queued", alertKey };
-  }
 
   // Recipient: workspace admin, same resolution as endpoint-check-worker.
   const userRes = await client.query(
@@ -191,18 +196,35 @@ async function queueCertRenewalFailedAlert({
     return { queued: false, reason: "no_channels" };
   }
 
-  await client.query(
-    `INSERT INTO alert_queue (user_id, token_id, alert_key, threshold_days, due_date, channels, status)
-     VALUES ($1, $2, $3, $4, CURRENT_DATE, $5::jsonb, 'pending')`,
+  // Keep the queue-time context with the job, atomically with the queue row.
+  // Group membership can change before delivery; this is not delivery proof.
+  const groups = resolvedGroups.map((group) => ({
+    id: String(group.id).slice(0, 128),
+    name: String(group.name || "").slice(0, 256),
+  }));
+  const inserted = await client.query(
+    `WITH queued AS (
+       INSERT INTO alert_queue (user_id, token_id, alert_key, threshold_days, due_date, channels, status)
+       VALUES ($1, $2, $3, $4, CURRENT_DATE, $5::jsonb, 'pending')
+       ON CONFLICT (alert_key) DO NOTHING RETURNING id
+     ), snapshot AS (
+       INSERT INTO certificate_job_log (workspace_id, job_id, event_type, message, metadata)
+       SELECT $6, $7, 'job.progress', 'Renewal alert queued', $8::jsonb FROM queued
+       RETURNING id
+     ) SELECT id FROM queued`,
     [
       userId,
       tokenId,
       alertKey,
       0, // threshold_days not applicable for renewal failure alerts, use 0
       JSON.stringify(channels),
+      resolvedWorkspaceId,
+      resolvedJobId,
+      JSON.stringify({ renewalAlert: "queued", groups, channels }),
     ],
   );
 
+  if (inserted.rowCount === 0) return { queued: false, reason: "already_queued", alertKey };
   return { queued: true, alertKey, tokenId, errorCode: errorCode || null };
 }
 

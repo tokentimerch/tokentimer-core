@@ -3,6 +3,7 @@
 const router = require("express").Router();
 
 const { pool } = require("../db/database");
+const { listRenewalAlertTimeline } = require("../services/certops/renewalAlertTimeline");
 const {
   getApiLimiter,
   getDiagnosticBootstrapLimiter,
@@ -3003,6 +3004,7 @@ router.get(
       return res.json({
         items: result.items.map(jobLogEntry),
         pagination: result.pagination,
+        alertItems: await listRenewalAlertTimeline({ client: pool, workspaceId: req.workspace.id, jobId }),
       });
     } catch (err) {
       const handled = handleCertOpsError(res, err);

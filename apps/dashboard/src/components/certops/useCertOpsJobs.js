@@ -245,7 +245,24 @@ export function useCertOpsJobTimeline(jobId, externalRefreshToken) {
         ]);
         if (cancelled) return;
         setJob(jobData?.job || null);
-        setLogEntries(Array.isArray(logData?.items) ? logData.items : []);
+        setLogEntries([
+          ...(Array.isArray(logData?.items)
+            ? logData.items.filter(
+                entry =>
+                  !(
+                    logData?.alertItems?.some(
+                      item => item.eventType === 'alert.queued'
+                    ) &&
+                    entry.eventType === 'job.progress' &&
+                    entry.message === 'Renewal alert queued' &&
+                    entry.metadata?.renewalAlert === 'queued' &&
+                    !entry.createdByUserId &&
+                    !entry.createdByApiTokenId
+                  )
+              )
+            : []),
+          ...(Array.isArray(logData?.alertItems) ? logData.alertItems : []),
+        ]);
         setLogPagination(logData?.pagination || null);
         setEvidence(
           Array.isArray(evidenceData?.items) ? evidenceData.items : []
