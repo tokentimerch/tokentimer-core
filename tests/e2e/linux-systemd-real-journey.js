@@ -42,8 +42,26 @@ const USER = "tokentimer-agent";
 const UNIT_FILE = `/etc/systemd/system/${UNIT}`;
 const DROPINS = `${UNIT_FILE}.d`;
 const POLKIT = "/etc/polkit-1/rules.d/50-tokentimer-agent.rules";
+function systemdFailureDiagnostic(action, result, inspect = spawnSync) {
+  if (!["start", "stop"].includes(action)) return undefined;
+  const states = { ActiveState: ["active", "inactive", "failed", "activating", "deactivating", "reloading"], SubState: ["running", "dead", "failed", "start", "stop", "auto-restart"], Result: ["success", "exit-code", "signal", "timeout", "start-limit-hit", "resources", "protocol"] };
+  const info = { action, exitCode: Number.isInteger(result.status) && result.status >= 0 && result.status <= 255 ? result.status : null, signal: ["SIGTERM", "SIGKILL", "SIGINT"].includes(result.signal) ? result.signal : null, timedOut: result.error?.code === "ETIMEDOUT" };
+  for (const [property, allowed] of Object.entries(states)) {
+    let probe;
+    try { probe = inspect("systemctl", ["show", UNIT, `--property=${property}`, "--value"], { encoding: "utf8", timeout: 5000 }); }
+    catch { probe = {}; }
+    const value = typeof probe.stdout === "string" ? probe.stdout.trim() : "";
+    info[property] = probe.status === 0 && allowed.includes(value) ? value : "other";
+  }
+  return info;
+}
 function command(file, args, options = {}) {
   const result = spawnSync(file, args, { encoding: "utf8", timeout: 60000, ...options });
+  if (result.status !== 0 && file === "systemctl" && args[1] === UNIT) {
+    const error = new Error("Owned systemd operation failed");
+    error.systemdDiagnostic = systemdFailureDiagnostic(args[0], result);
+    if (error.systemdDiagnostic) throw error;
+  }
   assert.equal(result.status, 0, `${file} failed (${result.status}); diagnostics withheld to protect agent credentials`);
   return result.stdout.trim();
 }
@@ -467,3 +485,5 @@ module.exports.retireInstalledAgent = retireInstalledAgent;
 module.exports.assertCoreDumpLimits = assertCoreDumpLimits;
 module.exports.uidDiagnostic = uidDiagnostic;
 module.exports.executedMainPid = executedMainPid;
+
+module.exports.systemdFailureDiagnostic = systemdFailureDiagnostic;
