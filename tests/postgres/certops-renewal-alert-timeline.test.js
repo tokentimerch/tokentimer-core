@@ -33,12 +33,16 @@ test("projects isolated renewal records and enforces workspace and operation sco
     assert.deepEqual(await listRenewalAlertTimeline({ client, workspaceId: other, jobId: job }), []);
     await client.query(`INSERT INTO certificate_job_log VALUES ($1,$2,$3,'job.progress','Renewal alert queued',$4::jsonb,NULL,NULL,now())`, ["55555555-5555-4555-8555-555555555555", workspace, job, JSON.stringify({ renewalAlert: "queued", groups: [{ id: "g", name: "Original" }], channels: ["email"] })]);
     const before = await listRenewalAlertTimeline({ client, workspaceId: workspace, jobId: job });
+    await client.query("UPDATE certops_outbox SET status='skipped', outcome_reason='no_recipient'");
+    const skipped = await listRenewalAlertTimeline({ client, workspaceId: workspace, jobId: job });
+    assert.equal(skipped.find(item => item.eventType === "alert.skipped").createdAt.toISOString(), items[0].createdAt.toISOString());
     await client.query("DELETE FROM certops_outbox");
     await client.query("DELETE FROM alert_queue");
     const retained = await listRenewalAlertTimeline({ client, workspaceId: workspace, jobId: job });
     assert.deepEqual(retained.map(item => item.eventType), ["alert.queued"]);
     assert.equal(retained[0].id, before.find(item => item.eventType === "alert.queued").id);
     assert.match(retained[0].message, /Original/);
+    assert.equal(retained[0].createdAt.toISOString(), items[0].createdAt.toISOString());
     await client.query("UPDATE certificate_jobs SET operation='issue'");
     assert.deepEqual(await listRenewalAlertTimeline({ client, workspaceId: workspace, jobId: job }), []);
   } finally {
