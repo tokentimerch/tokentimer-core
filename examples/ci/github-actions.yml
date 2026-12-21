@@ -1,0 +1,60 @@
+# Copy this file to .github/workflows/ and retain examples/ci/renew-certificate.cjs.
+# Configure the tokentimer environment with required reviewers and restrict it to
+# the protected default branch. Store the credential as an environment secret;
+# set TOKENTIMER_URL and TOKENTIMER_WORKSPACE_ID as environment variables.
+# Preview first; review its exact plan and hash before submitting. A GitHub
+# environment approval does not replace any TokenTimer approval.
+name: TokenTimer certificate renewal
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Operation to run
+        type: choice
+        required: true
+        options: [preview, submit, status]
+      identity_id:
+        description: Identity ID for preview
+        type: string
+      plan_id:
+        description: Reviewed preview plan ID for submit
+        type: string
+      plan_hash:
+        description: Reviewed preview plan hash for submit
+        type: string
+      request_id:
+        description: Stable UUID for submit; reuse on retry
+        type: string
+      request_record_id:
+        description: Request record ID for status
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  renewal:
+    # Dispatching another ref must never expose the environment credential.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    environment: tokentimer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Run selected operation
+        env:
+          OPERATION: ${{ inputs.operation }}
+          TOKENTIMER_URL: ${{ vars.TOKENTIMER_URL }}
+          TOKENTIMER_WORKSPACE_ID: ${{ vars.TOKENTIMER_WORKSPACE_ID }}
+          TOKENTIMER_OPERATOR_CREDENTIAL: ${{ secrets.TOKENTIMER_OPERATOR_CREDENTIAL }}
+          TOKENTIMER_IDENTITY_ID: ${{ inputs.identity_id }}
+          TOKENTIMER_PLAN_ID: ${{ inputs.plan_id }}
+          TOKENTIMER_PLAN_HASH: ${{ inputs.plan_hash }}
+          TOKENTIMER_REQUEST_ID: ${{ inputs.request_id }}
+          TOKENTIMER_REQUEST_RECORD_ID: ${{ inputs.request_record_id }}
+        run: node examples/ci/renew-certificate.cjs "$OPERATION"
