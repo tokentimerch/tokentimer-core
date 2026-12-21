@@ -113,7 +113,8 @@ unambiguous matching retired certificate record is reused. The certificate
 stays retired and its management period stays closed.
 
 To restore a decommissioned certificate, select **Decommissioned**, choose
-**Restore certificate**, and confirm the fingerprint with a reason. The
+**Change lifecycle** on its row, then confirm the fingerprint and provide a
+reason in **Restore certificate**. The
 reason appears in audit history. Use **Start managing** separately to reopen
 management under the ordinary quota. Previously suppressed alerts remain in
 history, and revoked certificates stay retired.
