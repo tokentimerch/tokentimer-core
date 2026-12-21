@@ -55,8 +55,8 @@ function projectRenewalAlertTimeline(intent, receipts = []) {
 async function listRenewalAlertTimeline({ client, workspaceId, jobId }) {
   const result = await client.query(
     `SELECT j.id AS job_id, o.id, o.status, o.outcome_reason, o.created_at, o.updated_at,
-            q.id AS queue_id, q.created_at AS queue_created_at,
-            q.status AS queue_status, q.updated_at AS queue_updated_at,
+            q.id AS queue_id, q.created_at::timestamptz AS queue_created_at,
+            q.status AS queue_status, q.updated_at::timestamptz AS queue_updated_at,
             s.metadata AS queue_snapshot, s.created_at AS snapshot_created_at
        FROM certificate_jobs j
        LEFT JOIN certops_outbox o ON o.workspace_id = j.workspace_id
@@ -74,7 +74,7 @@ async function listRenewalAlertTimeline({ client, workspaceId, jobId }) {
   const intent = result.rows[0];
   if (!intent || (!intent.id && !intent.queue_id && !intent.queue_snapshot)) return [];
   const receipts = intent.queue_id ? await client.query(
-    `SELECT id, channel, status, sent_at, metadata, error_message FROM alert_delivery_log
+    `SELECT id, channel, status, sent_at::timestamptz AS sent_at, metadata, error_message FROM alert_delivery_log
       WHERE workspace_id = $1 AND alert_queue_id = $2
       ORDER BY sent_at DESC, id DESC LIMIT 101`,
     [workspaceId, intent.queue_id],

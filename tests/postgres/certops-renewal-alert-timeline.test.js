@@ -13,9 +13,9 @@ test("projects isolated renewal records and enforces workspace and operation sco
     await client.query("BEGIN");
     await client.query(`CREATE TEMP TABLE certificate_jobs (id uuid, workspace_id uuid, operation text);
       CREATE TEMP TABLE certops_outbox (id uuid, workspace_id uuid, event_type text, dedupe_key text, status text, outcome_reason text, created_at timestamptz, updated_at timestamptz);
-      CREATE TEMP TABLE alert_queue (id integer, alert_key text, status text, created_at timestamptz, updated_at timestamptz);
+      CREATE TEMP TABLE alert_queue (id integer, alert_key text, status text, created_at timestamp, updated_at timestamp);
       CREATE TEMP TABLE certificate_job_log (id uuid, workspace_id uuid, job_id uuid, event_type text, message text, metadata jsonb, created_by_user_id integer, created_by_api_token_id uuid, created_at timestamptz);
-      CREATE TEMP TABLE alert_delivery_log (id integer, alert_queue_id integer, workspace_id uuid, channel text, status text, sent_at timestamptz, metadata jsonb, error_message text)`);
+      CREATE TEMP TABLE alert_delivery_log (id integer, alert_queue_id integer, workspace_id uuid, channel text, status text, sent_at timestamp, metadata jsonb, error_message text)`);
     const workspace = "11111111-1111-4111-8111-111111111111";
     const other = "22222222-2222-4222-8222-222222222222";
     const job = "33333333-3333-4333-8333-333333333333";
@@ -25,6 +25,9 @@ test("projects isolated renewal records and enforces workspace and operation sco
     await client.query("INSERT INTO alert_delivery_log VALUES (1,1,$1,'email','success',now(),$2::jsonb,NULL), (2,1,$3,'email','failed',now(),'{}',NULL)", [workspace, JSON.stringify({ renewalAlertGroups: [{ id: "g", name: "Original" }], recipient: "private" }), other]);
     const items = await listRenewalAlertTimeline({ client, workspaceId: workspace, jobId: job });
     assert.deepEqual(items.map(item => item.eventType), ["alert.requested", "alert.queued", "alert.state", "alert.delivery"]);
+    assert.equal(items[0].createdAt.toISOString(), items[1].createdAt.toISOString());
+    assert.equal(items[0].createdAt.toISOString(), items[2].createdAt.toISOString());
+    assert.equal(items[0].createdAt.toISOString(), items[3].createdAt.toISOString());
     assert.match(items[3].message, /Original/);
     assert.doesNotMatch(JSON.stringify(items), /private/);
     assert.deepEqual(await listRenewalAlertTimeline({ client, workspaceId: other, jobId: job }), []);
