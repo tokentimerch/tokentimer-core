@@ -283,7 +283,7 @@ jobs:
     env:
       NODE_VERSION: '24.22.3'
       NPM_VERSION: '11.19.1'
-      GO_VERSION: '1.26.10'
+      GO_VERSION: '1.26.12'
       GOTOOLCHAIN: local
       NATIVE_CASE: release-distribution
     outputs:
