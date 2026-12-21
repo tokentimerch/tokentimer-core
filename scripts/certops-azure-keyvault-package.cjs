@@ -6,7 +6,7 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const packager = require("./certops-agent-package");
 const policy = require("../infra/certops-azure-keyvault/policy");
-const TOOLCHAIN = Object.freeze({ nodeVersion: "v24.22.3", npmVersion: "11.19.1", goVersion: "go1.26.10", goFlags: "-buildvcs=false" });
+const TOOLCHAIN = Object.freeze({ nodeVersion: "v24.22.3", npmVersion: "11.19.1", goVersion: "go1.26.12", goFlags: "-buildvcs=false" });
 
 const CAPABILITIES = Object.freeze([
   "windows-cert-store-v1", "iis-binding-v1", "trust-anchor-deploy-v1", "adcs-enroll-v1",
@@ -133,11 +133,11 @@ function createArchive(output, candidateSha, sourceKind) {
   receipt.sha256 = packager.digest(path.join(artifactDirectory, receipt.archive));
   const native = path.join(output, "native-provenance.json");
   run(process.execPath, ["scripts/verify-agent-native-package.js", "--archive", path.join(artifactDirectory, receipt.archive),
-    "--go-version", "1.26.10", "--source-sha", candidateSha, "--out", native]);
+    "--go-version", "1.26.12", "--source-sha", candidateSha, "--out", native]);
   const provenance = JSON.parse(fs.readFileSync(native, "utf8"));
   assert.ok(provenance.binaries.every(binary => Object.keys(binary.settings).every(key => !/^vcs(?:\.|$)/.test(key))));
   Object.assign(receipt, { schemaVersion: 1, buildMode: "azure-release-candidate", packageVersion: "0.20.0",
-    nodeVersion: process.version, npmVersion: run("npm", ["--version"]), goVersion: "go1.26.10",
+    nodeVersion: process.version, npmVersion: run("npm", ["--version"]), goVersion: "go1.26.12",
     goFlags: run("go", ["env", "GOFLAGS"]),
     runnerImage: { os: process.env.ImageOS || "unknown", version: process.env.ImageVersion || "unknown" } });
   fs.writeFileSync(path.join(artifactDirectory, "artifact.json"), JSON.stringify(receipt) + "\n", { flag: "wx" });

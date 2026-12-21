@@ -10,6 +10,15 @@ const generated = require("../packages/agent/scripts/build-qualified-capabilitie
 const sha = "a".repeat(40), otherSha = "b".repeat(40);
 const tar = process.platform === "win32" ? path.join(process.env.SystemRoot, "System32/tar.exe") : "tar";
 
+test("qualification workflows and Azure verifier use the patched Go toolchain", () => {
+  const root = path.resolve(__dirname, "..");
+  const distribution = fs.readFileSync(path.join(root, ".github/workflows/certops-distribution-qualification.yml"), "utf8");
+  const azure = fs.readFileSync(path.join(root, ".github/workflows/certops-azure-keyvault-qualification.yml"), "utf8");
+  assert.match(distribution, /GO_VERSION: '1\.26\.12'/);
+  assert.match(azure, /go-version: '1\.26\.12'/);
+  assert.equal(subject.TOOLCHAIN.goVersion, "go1.26.12");
+});
+
 function fixture(t, { capabilities = subject.CAPABILITIES, version = "0.20.0", omitBinary = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-azure-package-contract-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
