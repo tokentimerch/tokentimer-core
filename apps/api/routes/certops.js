@@ -50,6 +50,7 @@ const {
   listCertificateIdentities,
   normalizeFingerprint,
   retireCertificateIdentity,
+  restoreCertificateIdentity,
   stopManagingSource,
   readdManagingSource,
   replaceManagingSource,
@@ -3777,6 +3778,37 @@ router.post(
     } catch (err) {
       return handleCertOpsError(res, err) || res.status(500).json({
         error: "Failed to change certificate lifecycle", code: "INTERNAL_ERROR" });
+    }
+  },
+);
+
+router.post(
+  "/api/v1/workspaces/:id/certops/certificate-identities/:identityId/restore",
+  getApiLimiter(), rejectKeyMaterial, requireCertOpsEnabled, requireCertOpsWriteRole,
+  async (req, res) => {
+    if (req.isWorkerCall || !Number.isInteger(req.user?.id)) {
+      return res.status(403).json({ error: "A signed-in workspace operator is required", code: "CERTOPS_RESTORE_SESSION_REQUIRED" });
+    }
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body) ||
+        Object.keys(req.body).some((key) => !["expectedFingerprintSha256", "reason"].includes(key))) {
+      return res.status(400).json({ error: "Invalid restore request" });
+    }
+    try {
+      const certificate = await restoreCertificateIdentity({
+        workspaceId: req.workspace.id, identityId: req.params.identityId,
+        expectedFingerprintSha256: req.body.expectedFingerprintSha256,
+        reason: req.body.reason, actorUserId: req.user.id,
+      });
+      return res.json({ certificate });
+    } catch (err) {
+      if (["CERTOPS_IDENTITY_NOT_DECOMMISSIONED", "CERTOPS_IDENTITY_BUSY", "55P03"].includes(err?.code)) {
+        return res.status(409).json({
+          error: "Certificate lifecycle or inventory changed. Refresh and try again.",
+          code: err.code === "55P03" ? "CERTOPS_IDENTITY_BUSY" : err.code,
+        });
+      }
+      return handleCertOpsError(res, err) || res.status(500).json({
+        error: "Failed to restore certificate lifecycle", code: "INTERNAL_ERROR" });
     }
   },
 );

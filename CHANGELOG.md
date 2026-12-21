@@ -16,6 +16,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Helm Gateway API support.** Enable `httpRoute.enabled` to serve the API and dashboard through an existing Gateway with Gateway API v1. Keep `ingress.enabled` off. [Helm configuration](deploy/helm/README.md#gateway-api-httproute)
 - Vault and OpenBao can track KV v2 expiry with metadata permissions. Set dates in TokenTimer or calculate rotation deadlines with a duration and date source per path prefix. [Vault configuration](docs/configuration/vault.md)
 
+### Fixed
+
+- Re-adding a checker for the same retired certificate reuses its existing asset and matching certificate record when the match is unambiguous. The certificate remains retired.
+- Workspace operators can restore an incorrectly decommissioned fingerprint with a reason recorded in audit history. Resume management separately through normal admission.
+
 ## [0.22.0] - 2026-12-17
 
 ### Added

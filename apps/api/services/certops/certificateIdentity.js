@@ -1296,6 +1296,82 @@ async function retireCertificateIdentity({
   });
 }
 
+// Restore lifecycle only; a new management period requires a separate admission.
+async function restoreCertificateIdentity({
+  workspaceId, identityId, expectedFingerprintSha256, reason,
+  actorUserId, client = pool,
+}) {
+  if (!Number.isInteger(actorUserId) || actorUserId < 1) {
+    fail("CERTOPS_RESTORE_SESSION_REQUIRED", "A signed-in workspace operator is required");
+  }
+  const fingerprint = normalizeFingerprint(expectedFingerprintSha256);
+  if (!fingerprint) fail("CERTOPS_IDENTITY_PRECONDITION_REQUIRED", "The certificate fingerprint is required");
+  if (!UUID_PATTERN.test(String(identityId || ""))) fail("CERTOPS_CERTIFICATE_NOT_FOUND", "Certificate not found");
+  const normalizedReason = reasonFor(reason);
+  return inTransaction(client, async (tx) => {
+    await acquireManagedCertificateImportLock(tx, workspaceId);
+    const locked = await tx.query(
+      `SELECT * FROM certops_certificate_identities WHERE workspace_id=$1 AND id=$2 FOR NO KEY UPDATE`,
+      [workspaceId, identityId],
+    );
+    const identity = locked.rows[0];
+    if (!identity) fail("CERTOPS_CERTIFICATE_NOT_FOUND", "Certificate not found");
+    if (identity.fingerprint_sha256 !== fingerprint)
+      fail("CERTOPS_IDENTITY_PRECONDITION_FAILED", "Certificate fingerprint changed; refresh and retry");
+    if (identity.lifecycle_status === "revoked")
+      fail("CERTOPS_LIFECYCLE_DOWNGRADE", "A revoked certificate cannot be restored");
+    if (identity.lifecycle_status !== "decommissioned")
+      fail("CERTOPS_IDENTITY_NOT_DECOMMISSIONED", "Certificate is not decommissioned");
+
+    // Fail rather than wait behind ingestion while holding the identity lock.
+    const tokens = await tx.query(
+      `SELECT t.id FROM tokens t WHERE t.workspace_id=$1 AND EXISTS
+        (SELECT 1 FROM managed_certificates mc WHERE mc.workspace_id=$1 AND mc.token_id=t.id
+         AND certops_normalize_fingerprint(mc.fingerprint_sha256)=$2)
+       ORDER BY t.id FOR NO KEY UPDATE OF t NOWAIT`, [workspaceId, fingerprint],
+    );
+    const tokenIds = tokens.rows.map((row) => row.id);
+    const sources = await tx.query(
+      `SELECT mc.id, mc.token_id FROM managed_certificates mc WHERE mc.workspace_id=$1
+        AND certops_normalize_fingerprint(mc.fingerprint_sha256)=$2
+       ORDER BY mc.id FOR NO KEY UPDATE NOWAIT`, [workspaceId, fingerprint],
+    );
+    const lockedTokenIds = new Set(tokenIds);
+    if (sources.rows.some(source => source.token_id != null && !lockedTokenIds.has(source.token_id))) {
+      fail("CERTOPS_IDENTITY_BUSY", "Certificate inventory changed; refresh and try again");
+    }
+    const audit = await tx.query(
+      `INSERT INTO audit_events(actor_user_id, subject_user_id, action, target_type, target_id, channel, metadata, workspace_id)
+       VALUES ($1,$1,'CERTOPS_CERTIFICATE_RESTORED','managed_certificate',NULL,NULL,$2::jsonb,$3) RETURNING id`,
+      [actorUserId, JSON.stringify({ identityId: identity.id, fingerprintSha256: fingerprint, actorUserId, reason: normalizedReason }), workspaceId],
+    );
+    const changed = await tx.query(
+      `UPDATE certops_certificate_identities SET lifecycle_status='active', lifecycle_reason=$3,
+        retired_at=NULL, restore_audit_event_id=$4, updated_at=NOW()
+       WHERE workspace_id=$1 AND id=$2 RETURNING *`,
+      [workspaceId, identityId, normalizedReason, audit.rows[0].id],
+    );
+    await tx.query(
+      `UPDATE managed_certificates SET status=CASE WHEN source='agent_issuance' THEN 'active' ELSE 'discovered' END,
+        updated_at=NOW() WHERE workspace_id=$1 AND id=ANY($2::uuid[])`,
+      [workspaceId, sources.rows.map(source => source.id)],
+    );
+    await tx.query(
+      `UPDATE tokens t SET cert_lifecycle_status=projected.lifecycle_status, updated_at=NOW()
+       FROM (SELECT mc.token_id, CASE
+        WHEN bool_or(i.lifecycle_status='active' OR (i.id IS NULL AND mc.status NOT IN ('revoked','decommissioned'))) THEN 'active'
+        WHEN bool_or(i.lifecycle_status='revoked') THEN 'revoked'
+        WHEN bool_or(i.lifecycle_status='decommissioned') THEN 'decommissioned' ELSE NULL END AS lifecycle_status
+        FROM managed_certificates mc LEFT JOIN certops_certificate_identities i
+          ON i.workspace_id=mc.workspace_id AND i.fingerprint_sha256=certops_normalize_fingerprint(mc.fingerprint_sha256)
+        WHERE mc.workspace_id=$1 AND mc.token_id=ANY($2::int[]) GROUP BY mc.token_id) projected
+       WHERE t.workspace_id=$1 AND t.id=projected.token_id
+        AND t.cert_lifecycle_status IS DISTINCT FROM projected.lifecycle_status`, [workspaceId, tokenIds],
+    );
+    return identityRecord(changed.rows[0]);
+  });
+}
+
 // Workspace-scoped on purpose: callers reach this only through a write-role
 // route, and nothing here reads another workspace's rows. No key material.
 async function loadOpenPeriodSummary(tx, workspaceId, managedCertificateId) {
@@ -1645,6 +1721,7 @@ module.exports = {
   normalizeCertificateSearchQuery,
   listCertificateIdentities,
   retireCertificateIdentity,
+  restoreCertificateIdentity,
   stopManagingSource,
   readdManagingSource,
   replaceManagingSource,
