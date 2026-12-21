@@ -10,6 +10,7 @@ const {
   stripHtmlToText,
 } = require("../../packages/email-address");
 const apiEmail = require("../../apps/api/utils/emailAddress");
+const recipientEmail = require("../../packages/recipient-verification/emailCheck");
 
 const ACCEPTED = [
   "alice@example.com",
@@ -76,7 +77,7 @@ describe("isValidEmail", () => {
     assert.ok(elapsedMs < 250, `isValidEmail took ${elapsedMs}ms`);
   });
 
-  it("agrees with the API re-export and the dashboard helper", async () => {
+  it("agrees with the API and recipient re-exports and the dashboard helper", async () => {
     const dashboard = await import(
       pathToFileURL(
         path.resolve(__dirname, "../../apps/dashboard/src/utils/emailAddress.js"),
@@ -97,11 +98,21 @@ describe("isValidEmail", () => {
         `API helper diverged on ${JSON.stringify(value)}`,
       );
       assert.strictEqual(
+        recipientEmail.isValidEmail(value),
+        expected,
+        `recipient verification helper diverged on ${JSON.stringify(value)}`,
+      );
+      assert.strictEqual(
         dashboard.isValidEmail(value),
         expected,
         `dashboard helper diverged on ${JSON.stringify(value)}`,
       );
     }
+  });
+
+  it("recipient verification re-exports both shared functions", () => {
+    assert.strictEqual(recipientEmail.isValidEmail, isValidEmail);
+    assert.strictEqual(recipientEmail.stripHtmlToText, stripHtmlToText);
   });
 
   it("worker notify and delivery import the shared package", () => {
