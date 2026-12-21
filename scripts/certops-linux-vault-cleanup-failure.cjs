@@ -15,6 +15,7 @@ const sources = new Set([
   "scripts/certops-linux-systemd-db-ownership.js",
 ]);
 const types = new Set(["testCodeFailure", "hookFailed", "testTimeoutFailure", "cancelledByParent"]);
+const { decode } = require("../tests/e2e/helpers/linux-staging-diagnostic");
 const codes = new Set([
   "ERR_ASSERTION", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNREFUSED", "ECONNRESET", "23503", "23505", "42P01",
   "SYSTEMD_TIMEOUT", "SYSTEMD_PROBE_FAILED", "SYSTEMD_INITIALIZING", "SYSTEMD_STARTING", "SYSTEMD_MAINTENANCE",
@@ -49,6 +50,18 @@ function locations(error) {
   return result;
 }
 
+function stagingDiagnostic(error) {
+  const pending = [error];
+  for (let i = 0; i < 8 && i < pending.length; i++) {
+    const current = pending[i];
+    if (!current || pending.indexOf(current) !== i) continue;
+    const diagnostic = decode(current.message);
+    if (diagnostic) return diagnostic;
+    pending.push(current.cause, ...(Array.isArray(current.errors) ? current.errors.slice(0, 4) : []));
+  }
+  return null;
+}
+
 module.exports = async function* vaultFailureReport(events) {
   const failures = [];
   for await (const { type, data } of events) {
@@ -61,6 +74,7 @@ module.exports = async function* vaultFailureReport(events) {
       testcase: data.name === suiteName ? suiteName : caseName,
       category: types.has(error?.failureType) ? error.failureType : "test-failure",
       locations: locations(error),
+      ...(stagingDiagnostic(error) ? { activation: stagingDiagnostic(error) } : {}),
     });
   }
   if (failures.length) yield JSON.stringify({ schemaVersion: 1, suite, status: "failed", failures }) + "\n";

@@ -11,6 +11,7 @@ const { fixture } = require("../../helpers/distribution-lifecycle-fixture.cjs");
 const operations = require("../../../apps/api/services/certops/distributionOperations");
 const { activationDecision } = require("../../../packages/contracts/certops/activation-calendar.cjs");
 const watchDestination = require("./linux-staging-destination");
+const stagingDiagnostic = require("./linux-staging-diagnostic");
 
 function issueFixtureCertificate(command, stateDir, name, san, authority = false) {
   const certificate = path.join(stateDir, name + ".crt");
@@ -226,8 +227,18 @@ module.exports = async function qualifyStaging({
     const activation = await deployment();
     assert.ok(activation.job_id);
     assert.notEqual(activation.job_id, activation.staging_job_id);
-    const job = async () => (await pool.query("SELECT status,claimed_by_agent_id,payload FROM certificate_jobs WHERE workspace_id=$1 AND id=$2", [workspaceId, activation.job_id])).rows[0];
-    await waitFor(async () => (await job())?.status === "succeeded", "installed agent activates recovered material");
+    const job = async () => (await pool.query("SELECT status,claimed_by_agent_id,payload,error_code,attempt_count,completed_at FROM certificate_jobs WHERE workspace_id=$1 AND id=$2", [workspaceId, activation.job_id])).rows[0];
+    let lastJob;
+    try {
+      await waitFor(async () => {
+        lastJob = await job();
+        if (["failed", "blocked", "rejected", "cancelled"].includes(lastJob?.status)) throw new Error(stagingDiagnostic.encode(lastJob));
+        return lastJob?.status === "succeeded";
+      }, "installed agent activates recovered material");
+    } catch (error) {
+      if (error.message === "Timed out: installed agent activates recovered material") throw new Error(stagingDiagnostic.encode(lastJob));
+      throw error;
+    }
     const completed = await job();
     assert.equal(completed.claimed_by_agent_id, agentRowId);
     const { preparationOnly: _preparationOnly, ...stagedScope } = staged.payload.materialDeployment;
