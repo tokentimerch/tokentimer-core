@@ -63,7 +63,7 @@
     "test:e2e:recipient-verification": "node scripts/run-recipient-verification-browser.cjs",
     "test:baseline": "node scripts/run-baseline.js",
     "test:proxy-smoke": "node scripts/proxy-smoke-test.js",
-    "test:ci": "pnpm run test:unit && node scripts/run-tests-local.js core",
+    "test:ci": "pnpm run test:core",
     "test:ci:all": "NODE_ENV=test pnpm exec mocha tests/integration/**/*.test.js --timeout 60000 --exit --reporter mocha-junit-reporter --reporter-options mochaFile=./test-results/results.xml",
     "test:integration:complete:local": "node scripts/run-local-integration-complete.js",
     "test:local:integration:complete": "node scripts/run-local-integration-complete.js",
