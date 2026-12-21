@@ -13,7 +13,8 @@ test("signed candidate binds embedded capabilities to reviewed checkout scope", 
   const expected = require("../packages/agent/src/capabilities/qualified-capabilities.json").qualified;
   const generated = require("../packages/agent/scripts/build-qualified-capabilities").renderGeneratedModule(expected);
   const archive = path.join(root, "candidate.tgz");
-  const pack = () => execFileSync("tar", ["-czf", archive, "-C", root, "package"]);
+  const tar = process.platform === "win32" ? path.join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
+  const pack = () => execFileSync(tar, ["-czf", archive, "-C", root, "package"]);
   fs.writeFileSync(path.join(dir, "qualified-capabilities.json"), JSON.stringify({ qualified: expected }));
   fs.writeFileSync(path.join(dir, "qualified-capabilities.generated.js"), generated); pack();
   assert.doesNotThrow(() => verifySignedCandidateCapabilities(archive));
