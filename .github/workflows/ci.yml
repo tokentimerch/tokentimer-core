@@ -485,7 +485,11 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docker-logs
-          path: artifacts/*.txt
+          # The test runner writes its own logs before tearing down its stack;
+          # the capture above only sees containers still running afterwards.
+          path: |
+            artifacts/*.txt
+            logs/*.log
           if-no-files-found: ignore
 
   vault_cleanup_regression:
