@@ -6,7 +6,8 @@ test("systemd diagnostic reports only allowlisted states and fixed operation", (
   const responses = ["failed", "failed", "start-limit-hit"];
   const result = systemdFailureDiagnostic("start", { status: 1, signal: null }, () => ({ status: 0, stdout: responses.shift() }));
   assert.deepEqual(result, { action: "start", exitCode: 1, signal: null, timedOut: false, ActiveState: "failed", SubState: "failed", Result: "start-limit-hit" });
-  assert.equal(systemdFailureDiagnostic("restart", { status: 1 }), undefined);
+  assert.equal(systemdFailureDiagnostic("restart", { status: 1 }, () => ({ status: 1 })).action, "restart");
+  assert.equal(systemdFailureDiagnostic("reload", { status: 1 }), undefined);
 });
 test("hostile output and unknown errors never enter the diagnostic", () => {
   const secret = "private fixture secret";

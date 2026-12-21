@@ -43,7 +43,7 @@ const UNIT_FILE = `/etc/systemd/system/${UNIT}`;
 const DROPINS = `${UNIT_FILE}.d`;
 const POLKIT = "/etc/polkit-1/rules.d/50-tokentimer-agent.rules";
 function systemdFailureDiagnostic(action, result, inspect = spawnSync) {
-  if (!["start", "stop"].includes(action)) return undefined;
+  if (!["start", "stop", "restart"].includes(action)) return undefined;
   const states = { ActiveState: ["active", "inactive", "failed", "activating", "deactivating", "reloading"], SubState: ["running", "dead", "failed", "start", "stop", "auto-restart"], Result: ["success", "exit-code", "signal", "timeout", "start-limit-hit", "resources", "protocol"] };
   const info = { action, exitCode: Number.isInteger(result.status) && result.status >= 0 && result.status <= 255 ? result.status : null, signal: ["SIGTERM", "SIGKILL", "SIGINT"].includes(result.signal) ? result.signal : null, timedOut: result.error?.code === "ETIMEDOUT" };
   for (const [property, allowed] of Object.entries(states)) {
@@ -357,12 +357,20 @@ module.exports = async function qualifyLinuxSystemd({ pool, baseUrl, workspaceId
       });
       require("../../scripts/certops-linux-published-package").verifyTree(`${ROOT}/app`, vaultCleanup.fileInventory, { installed: true });
     } else {
+      const waitPublishedWindow = async () => {
+        if (!published) return;
+        await installedDiscovery.waitForStartWindow({ serviceProperty, checkProcess: async () => {
+          const pid = await identity(false);
+          return { pid, birth: processBirth(pid) };
+        } });
+      };
       const beforeRestart = await lastSeen();
       fs.chmodSync(writeFixture.allowed,0o777);fs.chmodSync(writeFixture.denied,0o777);
       command("runuser",["-u",USER,"--",nodeBinary,writeFixture.probe,writeFixture.allowed,writeFixture.denied,"dac"]);
       // Require this restart's actual ExecStartPre evidence rather than a result
       // left by initial installation before the independent host DAC proof.
       fs.unlinkSync(writeFixture.allowed+"/result.json");
+      await waitPublishedWindow();
       command("systemctl", ["restart", UNIT]);
       await waitFor(() => mainPid() > 0 && mainPid() !== firstPid, "service restart creates a fresh process");
       await identity(true, "restart");
@@ -379,12 +387,13 @@ module.exports = async function qualifyLinuxSystemd({ pool, baseUrl, workspaceId
       assert.equal(digest(credential), originalCredential, "restart must reuse the stored credential");
       const beforeCrash = mainPid();
       const seenBeforeCrash = await lastSeen();
+      await waitPublishedWindow();
       process.kill(beforeCrash, "SIGKILL");
       await waitFor(() => mainPid() > 0 && mainPid() !== beforeCrash, "actual systemd crash recovery");
       await identity(true, "crash-recovery");
       await waitFor(async () => Date.parse(await lastSeen()) > Date.parse(seenBeforeCrash), "recovered service authenticates again");
       assert.equal(digest(credential), originalCredential);
-      if(published) await require("./helpers/linux-systemd-published-upgrade").qualifyPublishedUpgrade({published,pool,workspaceId,userId,agentId,baseUrl,repoRoot,nodeBinary,writeFixture,command,waitFor,mainPid,identity,lastSeen,createBootstrap,uid,gid});
+      if(published) await require("./helpers/linux-systemd-published-upgrade").qualifyPublishedUpgrade({published,pool,workspaceId,userId,agentId,baseUrl,repoRoot,nodeBinary,writeFixture,command,waitFor,mainPid,identity,lastSeen,createBootstrap,uid,gid,waitPublishedWindow});
       else await require("./helpers/linux-systemd-reapply").qualifyReapply({pool,workspaceId,agentId,baseUrl,repoRoot,installer,nodeBinary,writeFixture,command,waitFor,mainPid,serviceProperty,identity,lastSeen,createBootstrap,uid,gid});
       await installedDiscovery.qualifyInstalledDiscovery({pool,workspaceId,agentId,agentRowId,baseUrl,repoRoot,writeFixture,uid,gid,command,waitFor,mainPid,identity,serviceProperty,registerResource:resource=>discoveryResources.push(resource)});
       installedDiscovery.assertCompletion(ownershipPlan,process.env.RUNNER_TEMP);
