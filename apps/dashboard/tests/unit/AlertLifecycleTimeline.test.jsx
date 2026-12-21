@@ -204,10 +204,12 @@ describe('AlertLifecycleTimeline', () => {
     fireEvent.click(
       await screen.findByRole('button', { name: /Delivery failed/ })
     );
-    expect(await screen.findByText('Alert reference: 9')).toBeVisible();
-    expect(
-      screen.getByText(/check the affected channel before retrying/)
-    ).toBeVisible();
+    await waitFor(() => {
+      expect(screen.getByText('Alert reference: 9')).toBeVisible();
+      expect(
+        screen.getByText(/check the affected channel before retrying/)
+      ).toBeVisible();
+    });
   });
 
   it('lets the operator reload after an alert history request fails', async () => {

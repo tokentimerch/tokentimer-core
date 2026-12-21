@@ -737,7 +737,7 @@ export async function deliverRecipientDigest({
       });
     }
 
-    return postWebhook(wh.url || row.recipientKey, payload, kind);
+    return await postWebhook(wh.url || row.recipientKey, payload, kind);
   }
 
   return { success: false, error: `unknown digest channel: ${row.channel}` };
@@ -992,7 +992,7 @@ async function deliverWeeklyDigests() {
       };
 
       const logUnconfirmedDelivery = (row, completion, digestRef) => {
-        logger.warn("Digest delivery unconfirmed", { ...digestRef, completion });
+        logger.warn("weekly-digest-delivery-unconfirmed", { ...digestRef, completion });
         try {
           cWeeklyDigestSent.labels(row.channel, "unconfirmed").inc();
         } catch (_) {}
