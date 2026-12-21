@@ -895,7 +895,8 @@ describe("CertOps identity invariants on PostgreSQL", function () {
     await db.query("DELETE FROM domain_monitors WHERE id=$1", [dm.id]);
     assert.equal((await period(mc)).ended_reason, "endpoint_monitor_deleted");
   });
-  for (const retirement of ["decommissioned", "revoked"]) it(`records the checker removal, ${retirement} and same-certificate re-add sequence`, async () => {
+  for (const retirement of ["decommissioned", "revoked"]) {
+    it("records the checker removal, " + retirement + " and same-certificate re-add sequence", async () => {
     const ws = await workspace();
     const first = await endpoint(ws);
     const ssl = {
@@ -941,7 +942,8 @@ describe("CertOps identity invariants on PostgreSQL", function () {
       if (priorEnabled === undefined) delete process.env.CERTOPS_ENABLED;
       else process.env.CERTOPS_ENABLED = priorEnabled;
     }
-  });
+    });
+  }
   it("restores a decommissioned identity atomically while preserving closed management", async () => {
     const ws = await workspace();
     const anotherWorkspace = await workspace();
