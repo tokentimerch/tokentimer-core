@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-12-17 (Core 0.22.0 release candidate).
+Last reviewed: 2026-12-21 (main a4ac6d771, Core 0.23.0 candidate).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -151,6 +151,8 @@ does not promise a version or add a v1.0.0 gate.
   Re-adding a checker can reuse an unambiguous retired record. An authorized
   operator can restore a decommissioned identity with an audit reason, then
   start management again through normal admission.
+  The 0.23.0 candidate also shows renewal-failure alert requests and recorded
+  delivery outcomes in the job timeline; exact-release qualification remains pending.
   Core cancellation covers eligible agent jobs and requires reconciliation
   when real host effects are uncertain. Jobs with dedicated enrollment or
   distribution lifecycle controls stay on those paths. Controller, external
