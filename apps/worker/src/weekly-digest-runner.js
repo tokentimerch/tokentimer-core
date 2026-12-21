@@ -12,16 +12,10 @@ import {
 async function run() {
   warnIfNodeUseEnvProxyUnsupported();
   logger.info("recipient verification mode", recipientVerification.describeEnforcement());
-  logger.info("Starting weekly digest runner...");
   try {
     await weeklyDigestJob();
-    logger.info("Weekly digest job completed successfully");
     process.exit(0);
-  } catch (error) {
-    logger.error("Weekly digest job failed", {
-      error: error.message,
-      stack: error.stack,
-    });
+  } catch {
 
     // Mark run as failed in metrics
     try {

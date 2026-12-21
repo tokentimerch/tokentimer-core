@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Alert and endpoint diagnostics.** Share the reference shown on a failed delivery or endpoint check. Administrators can follow an alert through discovery, delivery, and retry logs. [Find the logs for a reference](docs/FIRST_ASSET.md#find-the-logs-for-a-reference).
+
 ## [0.23.0] - 2026-12-21
 
 ### Added

@@ -55,7 +55,10 @@ import {
   FiTrash2,
 } from 'react-icons/fi';
 import toast from 'react-hot-toast';
-import apiClient, { showSuccessMessage } from '../utils/apiClient';
+import apiClient, {
+  getRequestReference,
+  showSuccessMessage,
+} from '../utils/apiClient';
 import { logger } from '../utils/logger.js';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
 import {
@@ -85,6 +88,25 @@ function isManualCheckBlocked(monitor) {
   return Boolean(
     monitor.outbound_policy_blocked || monitor.outbound_manual_check_blocked
   );
+}
+
+function failedMonitorGuidance(monitor) {
+  if (
+    monitor.outbound_policy_blocked ||
+    !['error', 'unhealthy'].includes(monitor.last_health_status)
+  ) {
+    return null;
+  }
+  return `Monitor reference ${monitor.id}. Verify the endpoint is reachable from TokenTimer. Share this reference and the check time with your administrator.`;
+}
+
+function FailedMonitorDetails({ monitor, color }) {
+  const guidance = failedMonitorGuidance(monitor);
+  return guidance ? (
+    <Text fontSize='xs' color={color} overflowWrap='anywhere'>
+      {guidance}
+    </Text>
+  ) : null;
 }
 
 function OutboundPolicyBadge({ monitor }) {
@@ -182,6 +204,7 @@ const DomainCheckerRow = memo(function DomainCheckerRow({
 const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
   isOpen,
   onClose,
+  showDiagnostics = false,
   contactGroups,
   defaultContactGroupId = '',
   panelQueries,
@@ -463,11 +486,20 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
         `/api/v1/workspaces/${ctxWorkspaceId}/domains/${domainId}/check`
       );
       const { data } = res;
+      const reference = getRequestReference(res.headers);
       if (data.status === 'healthy') {
         showSuccessMessage(`Healthy (${data.responseMs}ms)`);
       } else {
         toast.error(
-          `${data.status}: ${data.error || 'Unknown error'} (${data.responseMs}ms)`
+          [
+            data.statusCode
+              ? `Endpoint returned HTTP ${data.statusCode}.`
+              : 'The endpoint check failed.',
+            'Verify the endpoint is reachable from TokenTimer, then check again.',
+            reference && `Request reference ${reference}.`,
+          ]
+            .filter(Boolean)
+            .join(' ')
         );
       }
       await loadDomains();
@@ -497,7 +529,16 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
         toast.error('Health check blocked by outbound policy');
         return;
       }
-      toast.error(e?.response?.data?.error || 'Health check failed');
+      const reference = getRequestReference(e?.response?.headers);
+      toast.error(
+        [
+          e?.response?.data?.error || 'Health check failed.',
+          'If the error persists, share the request reference with your administrator.',
+          reference && `Request reference ${reference}.`,
+        ]
+          .filter(Boolean)
+          .join(' ')
+      );
     } finally {
       setCheckingDomain(null);
     }
@@ -1143,6 +1184,12 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                   {d.alert_after_failures || 2}x
                                 </Badge>
                               </HStack>
+                              {showDiagnostics && (
+                                <FailedMonitorDetails
+                                  monitor={d}
+                                  color={muted}
+                                />
+                              )}
                               <HStack spacing={4} fontSize='xs' color={muted}>
                                 {!d.outbound_policy_blocked &&
                                   d.last_health_response_ms != null && (
@@ -1271,10 +1318,14 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                         <Tooltip
                                           hasArrow
                                           placement='top'
-                                          label={
+                                          label={[
                                             d.last_health_error ||
-                                            `HTTP ${d.last_health_status_code}`
-                                          }
+                                              `HTTP ${d.last_health_status_code}`,
+                                            showDiagnostics &&
+                                              failedMonitorGuidance(d),
+                                          ]
+                                            .filter(Boolean)
+                                            .join(' ')}
                                         >
                                           <Box as='span' display='inline-block'>
                                             <Badge

@@ -259,18 +259,23 @@ async function hasPendingAcceptedWeeklyDigests(client, workspaceId, weekStartDat
 
 // A recorded acceptance can be finalized even if the recipient is no longer routed.
 async function finalizeExpiredAcceptedWeeklyDigests(client) {
-  await client.query(`WITH recovered AS (
+  const result = await client.query(`WITH recovered AS (
     UPDATE weekly_digest_recipient_log
        SET status = 'sent', lease_expires_at = NULL, updated_at = NOW()
      WHERE ${ACCEPTED_DIGEST_READY_SQL}
-    RETURNING workspace_id, week_start_date, channel, tokens_count, provider_accepted_at
-  )
+    RETURNING id, workspace_id, week_start_date, channel, tokens_count, provider_accepted_at
+  ), logged AS (
   INSERT INTO audit_events (subject_user_id, action, target_type, workspace_id, channel, metadata)
   SELECT w.created_by, 'WEEKLY_DIGEST_SENT', 'workspace', r.workspace_id, r.channel,
          jsonb_build_object('week_start_date', r.week_start_date, 'channels', jsonb_build_array(r.channel),
                             'tokens_count', r.tokens_count, 'provider_accepted_at', r.provider_accepted_at,
                             'recovered', true)
-    FROM recovered r JOIN workspaces w ON w.id = r.workspace_id`);
+    FROM recovered r JOIN workspaces w ON w.id = r.workspace_id
+  )
+  SELECT id AS "digestRecipientId", workspace_id AS "workspaceId",
+         week_start_date::text AS "weekStartDate", channel
+    FROM recovered`);
+  return result.rows;
 }
 
 async function claimWeeklyDigestRecipient(client, input) {

@@ -1,5 +1,5 @@
 import { withClient } from "./db.js";
-import { logger } from "./logger.js";
+import { logger, runWorkerJob } from "./logger.js";
 import {
   sendEmailNotification,
   generateEmailTemplate,
@@ -134,23 +134,6 @@ async function writeAudit(
       workspaceId,
     ],
   );
-}
-
-function maskWebhookUrl(url) {
-  try {
-    const parsed = new URL(url);
-    // Show protocol and hostname, mask the path
-    const path = parsed.pathname;
-    const maskedPath =
-      path.length > 10 ? `${path.slice(0, 5)}...${path.slice(-5)}` : path;
-    return `${parsed.protocol}//${parsed.hostname}${maskedPath}`;
-  } catch (_) {
-    // If URL parsing fails, just show first and last 10 chars
-    if (url.length > 30) {
-      return `${url.slice(0, 15)}...${url.slice(-15)}`;
-    }
-    return url;
-  }
 }
 
 function digestDeadlineLabel(dateSource) {
@@ -754,52 +737,17 @@ export async function deliverRecipientDigest({
       });
     }
 
-    const res = await postWebhook(wh.url || row.recipientKey, payload, kind);
-    if (res.success) {
-      try {
-        logger.info(
-          JSON.stringify({
-            level: "INFO",
-            message: "webhook-send-succeeded",
-            kind,
-            url: maskWebhookUrl(wh.url || row.recipientKey),
-            tokens_count: tokens.length,
-            workspace: ws.workspace_name,
-            contact_groups: groupNames,
-          }),
-        );
-      } catch (_err) {
-        logger.debug("Non-critical operation failed", {
-          error: _err.message,
-        });
-      }
-    } else {
-      try {
-        logger.error(
-          JSON.stringify({
-            level: "ERROR",
-            message: "webhook-send-failed",
-            kind,
-            url: maskWebhookUrl(wh.url || row.recipientKey),
-            error: res.error || "Unknown error",
-            tokens_count: tokens.length,
-            workspace: ws.workspace_name,
-            contact_groups: groupNames,
-          }),
-        );
-      } catch (_err) {
-        logger.debug("Non-critical operation failed", {
-          error: _err.message,
-        });
-      }
-    }
-    return res;
+    return postWebhook(wh.url || row.recipientKey, payload, kind);
   }
 
   return { success: false, error: `unknown digest channel: ${row.channel}` };
 }
 
-export async function weeklyDigestJob() {
+export function weeklyDigestJob() {
+  return runWorkerJob("weekly-digest", deliverWeeklyDigests);
+}
+
+async function deliverWeeklyDigests() {
   const now = new Date();
   const startedAt = now.getTime();
   let processed = 0,
@@ -1043,16 +991,8 @@ export async function weeklyDigestJob() {
         } catch (_) {}
       };
 
-      const logUnconfirmedDelivery = (row, completion) => {
-        logger.warn(
-          JSON.stringify({
-            level: "WARN",
-            message: "weekly-digest-delivery-unconfirmed",
-            workspace: ws.workspace_id,
-            channel: row.channel,
-            completion,
-          }),
-        );
+      const logUnconfirmedDelivery = (row, completion, digestRef) => {
+        logger.warn("Digest delivery unconfirmed", { ...digestRef, completion });
         try {
           cWeeklyDigestSent.labels(row.channel, "unconfirmed").inc();
         } catch (_) {}
@@ -1096,6 +1036,12 @@ export async function weeklyDigestJob() {
           skipped++;
           continue;
         }
+        const digestRef = {
+          workspaceId: ws.workspace_id,
+          weekStartDate,
+          channel: claim.channel,
+          digestRecipientId: claim.id,
+        };
         const claimInput = {
           workspaceId: ws.workspace_id,
           weekStartDate,
@@ -1110,9 +1056,10 @@ export async function weeklyDigestJob() {
             providerAcceptedAt: claim.provider_accepted_at,
           }, async () => ({ success: false }));
           if (finalized.completion !== "confirmed") {
-            logUnconfirmedDelivery(row, finalized.completion);
+            logUnconfirmedDelivery(row, finalized.completion, digestRef);
             continue;
           }
+          logger.info("Previously accepted digest confirmed", digestRef);
           recordConfirmedDelivery(row);
           continue;
         }
@@ -1151,16 +1098,8 @@ export async function weeklyDigestJob() {
 
         const outcome = await runOwnedDigestDelivery(client, claimInput, async ({ renew }) => {
           const timer = setInterval(() => {
-            renew().catch((error) => {
-              logger.warn(
-                JSON.stringify({
-                  level: "WARN",
-                  message: "weekly-digest-lease-renew-failed",
-                  workspace: ws.workspace_id,
-                  channel: row.channel,
-                  error: error && error.message,
-                }),
-              );
+            renew().catch(() => {
+              logger.warn("Failed to renew digest delivery lease", digestRef);
             });
           }, WEEKLY_DIGEST_LEASE_RENEW_MS);
           if (typeof timer.unref === "function") timer.unref();
@@ -1175,30 +1114,24 @@ export async function weeklyDigestJob() {
               weeklyDigestTemplateSid,
             });
           } catch (err) {
-            logger.error(
-              JSON.stringify({
-                level: "ERROR",
-                message: "weekly-digest-recipient-send-failed",
-                workspace: ws.workspace_id,
-                channel: row.channel,
-                error: err.message,
-              }),
-            );
+            logger.error("Digest recipient send failed", digestRef);
             return { success: false, uncertain: isUncertainProviderFailure(err) };
           } finally {
             clearInterval(timer);
           }
         });
         if (outcome.completion === "rejected") {
+          logger.warn("Digest delivery rejected", digestRef);
           try {
             cWeeklyDigestSent.labels(row.channel, "failure").inc();
           } catch (_) {}
           continue;
         }
         if (outcome.completion !== "confirmed") {
-          logUnconfirmedDelivery(row, outcome.completion);
+          logUnconfirmedDelivery(row, outcome.completion, digestRef);
           continue;
         }
+        logger.info("Digest delivery confirmed", digestRef);
         recordConfirmedDelivery(row);
       }
 
@@ -1238,7 +1171,9 @@ export async function weeklyDigestJob() {
       }
     }
 
-    await finalizeExpiredAcceptedWeeklyDigests(client);
+    for (const digestRef of await finalizeExpiredAcceptedWeeklyDigests(client)) {
+      logger.info("Previously accepted digest confirmed", digestRef);
+    }
   });
 
   const durationMs = Date.now() - startedAt;

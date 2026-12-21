@@ -764,8 +764,6 @@ export async function sendEmailNotification({
               JSON.stringify({
                 level: "INFO",
                 message: "email-send-succeeded",
-                to,
-                subject,
                 accountIndex: i + 1,
               }),
             );
@@ -790,9 +788,6 @@ export async function sendEmailNotification({
               error: responseIndicatesRateLimit
                 ? `Email rate limit reached. Please try again later or contact ${getSupportEmail()} if this persists.`
                 : `Email service temporarily unavailable. Please try again later or contact ${getSupportEmail()} if this persists.`,
-              providerError: raw,
-              to,
-              subject,
               accountIndex: i + 1,
             }),
           );
@@ -837,9 +832,6 @@ export async function sendEmailNotification({
               message: "email-send-failed",
               code,
               error,
-              providerError: raw,
-              to,
-              subject,
               accountIndex: i + 1,
             }),
           );
@@ -892,8 +884,6 @@ export async function sendEmailNotification({
                   JSON.stringify({
                     level: "INFO",
                     message: "email-send-succeeded",
-                    to,
-                    subject,
                     source: "database",
                   }),
                 );
@@ -927,9 +917,6 @@ export async function sendEmailNotification({
                   message: "email-send-failed",
                   code,
                   error,
-                  providerError: raw,
-                  to,
-                  subject,
                   source: "database",
                 }),
               );

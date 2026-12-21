@@ -212,8 +212,7 @@ export async function sendWhatsApp({
       try {
         logger.debug("whatsapp-send-attempt-failed", {
           status,
-          errorCode,
-          errorMsg,
+          errorCode: Number.isSafeInteger(errorCode) ? errorCode : undefined,
         });
       } catch (_err) {
         logger.debug("Non-critical operation failed", { error: _err.message });
@@ -281,10 +280,8 @@ export async function sendWhatsApp({
           message: "whatsapp-send-failed",
           to: maskPhone(toAddr),
           provider: "twilio",
-          errorCode: attempted.errorCode,
-          error: attempted.errorMsg,
+          errorCode: Number.isSafeInteger(attempted.errorCode) ? attempted.errorCode : undefined,
           status: attempted.status,
-          response: attempted.data,
         }),
       );
     } catch (_err) {

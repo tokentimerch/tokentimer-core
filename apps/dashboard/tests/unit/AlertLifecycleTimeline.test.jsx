@@ -190,6 +190,45 @@ describe('AlertLifecycleTimeline', () => {
     expect(screen.getAllByRole('button', { name: /Delivery failed/ })).toHaveLength(
       1
     );
+    expect(screen.queryByText(/Alert reference/)).not.toBeInTheDocument();
+  });
+
+  it('shows the existing alert reference and recovery guidance to a manager', async () => {
+    getAlertTimelineMock.mockResolvedValue({
+      items: [event({ error_message: null })],
+      pagination: { hasMore: false },
+    });
+    renderTimeline(
+      <AlertLifecycleTimeline tokenId={17} compact showDiagnostics />
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Delivery failed/ })
+    );
+    expect(await screen.findByText('Alert reference: 9')).toBeVisible();
+    expect(
+      screen.getByText(/check the affected channel before retrying/)
+    ).toBeVisible();
+  });
+
+  it('lets the operator reload after an alert history request fails', async () => {
+    getAlertTimelineMock
+      .mockRejectedValueOnce(
+        new Error(
+          'Failed to load alert history. Reference: 0b9a286d-fae1-4871-9aff-e57f3d09f1a4'
+        )
+      )
+      .mockResolvedValueOnce({
+        items: [event()],
+        pagination: { hasMore: false },
+      });
+    renderTimeline(<AlertLifecycleTimeline tokenId={17} compact />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '0b9a286d-fae1-4871-9aff-e57f3d09f1a4'
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Reload history' }));
+    expect(
+      await screen.findByRole('button', { name: /Delivery failed/ })
+    ).toBeVisible();
   });
 
   it('uses a date-only label for threshold reached events', () => {
