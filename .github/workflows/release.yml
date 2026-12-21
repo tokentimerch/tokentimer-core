@@ -353,7 +353,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up the candidate Node and npm toolchain
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.22.3'
 
@@ -612,7 +612,7 @@ jobs:
           fi
 
       - name: Install oras
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
 
       - name: Log in to OCI registry (oras)
         run: echo "${{ secrets.GITHUB_TOKEN }}" | oras login ${{ env.HELM_OCI_REGISTRY }} -u ${{ github.actor }} --password-stdin

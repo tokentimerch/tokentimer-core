@@ -330,6 +330,12 @@ links where available. See
 Use **Timeline order** under Preferences, Appearance, to switch between **Oldest first**
 and **Newest first**. The browser remembers the choice. It is not stored on the server.
 The jobs list and **Agent output** keep their own order.
+For failed renewals, the timeline shows when an alert was requested, queued,
+skipped, and any recorded channel delivery attempts. Queueing is not delivery;
+review each result, including partial failures. Group names are snapshots of
+the eligible groups at queue or delivery time, not proof that every group
+received a message. Older alerts may not have group context. The timeline shows
+at most the 100 most recent delivery receipts; use Alert History for more.
 In **Jobs**, workspace managers and admins can review held jobs. A different
 authorized operator chooses **Approve** in independent mode. Eligible jobs
 offer **Confirm execution** when [solo confirmation](../CONFIGURATION.md#job-approval)

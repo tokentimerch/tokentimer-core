@@ -2015,6 +2015,14 @@ export async function deliveryWorkerJob({
           alert.channels,
           { isRetry: Number(alert.attempts || 0) > 0 },
         );
+        // Context is captured at the attempt, since assignments can change
+        // after enqueue. It does not assert that every group was delivered to.
+        const renewalAlertGroups = String(alert.alert_key || '').startsWith('cert_renewal_failed:')
+          ? { renewalAlertGroups: eligibleGroups.map(group => ({
+              id: String(group.id).slice(0, 128),
+              name: String(group.name || '').slice(0, 256),
+            })) }
+          : {};
         let priorDeliveryRows = [];
         try {
           const priorDeliveryRes = await client.query(
@@ -2240,7 +2248,7 @@ export async function deliveryWorkerJob({
                     alert.workspace_id,
                     infrastructure ? "failed" : "blocked",
                     errorCode,
-                    JSON.stringify({ group_id: groupIdUsed, code: errorCode }),
+                    JSON.stringify({ group_id: groupIdUsed, code: errorCode, ...renewalAlertGroups }),
                   ],
                 );
               } else if (trimmed.length === 0) {
@@ -2326,7 +2334,7 @@ export async function deliveryWorkerJob({
                           "email",
                           "failed",
                           liveCode,
-                          JSON.stringify({ group_id: groupIdUsed, code: liveCode, recipient: rcpt }),
+                          JSON.stringify({ group_id: groupIdUsed, code: liveCode, recipient: rcpt, ...renewalAlertGroups }),
                         ],
                       );
                       continue;
@@ -2344,7 +2352,7 @@ export async function deliveryWorkerJob({
                         "email",
                         "blocked",
                         errorCode,
-                        JSON.stringify({ group_id: groupIdUsed, code: errorCode, recipient: rcpt }),
+                        JSON.stringify({ group_id: groupIdUsed, code: errorCode, recipient: rcpt, ...renewalAlertGroups }),
                       ],
                     );
                     continue;
@@ -2384,6 +2392,7 @@ export async function deliveryWorkerJob({
                       JSON.stringify({
                         group_id: groupIdUsed,
                         recipient: rcpt,
+                        ...renewalAlertGroups,
                       }),
                     ],
                   );
@@ -2503,6 +2512,7 @@ export async function deliveryWorkerJob({
                           urlDomain: null,
                           urlHash: blankHash,
                           group_id: groupIdUsedForWebhooks,
+                          ...renewalAlertGroups,
                           terminal: true,
                           code: "WEBHOOK_INVALID_URL",
                           retryGeneration: webhookGeneration,
@@ -2789,6 +2799,7 @@ export async function deliveryWorkerJob({
                         urlHash,
                         ...(kind === "pagerduty" && { destination_id: urlHash }),
                         group_id: groupIdUsedForWebhooks,
+                        ...renewalAlertGroups,
                         payload_type: isDistributionAlert(alert) ? "certops_distribution" : isEndpointHealthWebhook
                           ? "endpoint_health"
                           : isCertRenewalFailedWebhook

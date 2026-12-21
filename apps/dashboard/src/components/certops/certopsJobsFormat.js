@@ -49,6 +49,12 @@ const JOB_OPERATION_LABELS = {
 };
 
 const EVENT_TYPE_LABELS = {
+  'alert.requested': 'Alert requested',
+  'alert.queued': 'Alert queued',
+  'alert.skipped': 'Alert skipped',
+  'alert.failed': 'Alert processing failed',
+  'alert.delivery': 'Alert delivery attempt',
+  'alert.state': 'Alert queue state',
   'job.created': 'Job created',
   'job.accepted': 'Job accepted',
   'job.started': 'Job started',

@@ -146,6 +146,39 @@ describe('EvidenceTimeline', () => {
     });
   });
 
+  it('distinguishes a queued renewal alert from recorded delivery results', () => {
+    useCertOpsJobTimelineMock.mockReturnValue({
+      job: baseJob({ status: 'failed' }),
+      logEntries: [
+        {
+          id: 'alert-request-1',
+          eventType: 'alert.requested',
+          message: 'Alert requested.',
+          createdAt: '2026-09-18T08:00:00Z',
+        },
+        {
+          id: 'alert-queue-1',
+          eventType: 'alert.queued',
+          message: 'Eligible groups: Operations; channels: email.',
+          createdAt: '2026-09-18T08:01:00Z',
+        },
+        {
+          id: 'alert-receipt-1',
+          eventType: 'alert.delivery',
+          message: 'email: failed.',
+          createdAt: '2026-09-18T08:02:00Z',
+        },
+      ],
+      evidence: [],
+      refresh: vi.fn(),
+    });
+    renderWithProviders(<EvidenceTimeline jobId='job-1' />);
+    expect(screen.getByText('Alert requested')).toBeInTheDocument();
+    expect(screen.getByText('Alert queued')).toBeInTheDocument();
+    expect(screen.getByText('Alert delivery attempt')).toBeInTheDocument();
+    expect(screen.getByText('email: failed.')).toBeInTheDocument();
+  });
+
   it('resumes the console after pickup without an operator refresh', async () => {
     vi.useFakeTimers();
     try {

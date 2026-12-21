@@ -1004,7 +1004,7 @@ function storeCalibrationPolicy(workflow, errors) {
   }
   const [checkout, setup, run, upload] = calibration.steps;
   if (!same(checkout, { uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", with: { "persist-credentials": false } }) ||
-      !same(setup, { uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1", with: { "node-version": "24.22.3" } }) ||
+      !same(setup, { uses: "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce", with: { "node-version": "24.22.3" } }) ||
       !same(run, { name: "Run calibration on the original Windows member", shell: "pwsh",
         run: "./infra/certops-adcs/run-store-calibration-continuation.ps1" }) ||
       !same(upload, { name: "Preserve the sanitized calibration result", if: "always()",
@@ -1044,7 +1044,7 @@ function iisReceiverPolicy(workflow, errors) {
     }) || receiver.steps?.length !== 4 ||
     !same(checkout, { uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
       with: { ref: "${{ github.sha }}", "persist-credentials": false } }) ||
-    !same(node, { uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1", with: { "node-version": "24.22.3" } }) ||
+    !same(node, { uses: "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce", with: { "node-version": "24.22.3" } }) ||
     !same(readback, { name: "Verify the original IIS member and issue its bootstrap readback",
       run: "node infra/certops-adcs/signed-iis/open-signed-iis-receiver.cjs" }) ||
     !same(upload, { uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", if: "success()", with: {

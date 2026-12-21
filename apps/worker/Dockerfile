@@ -3,7 +3,8 @@ FROM node:22.24.0-alpine3.24
 # Explicit minimums stop stale build-cache layers from keeping older packages.
 RUN apk update && apk upgrade --no-cache \
     && apk add --no-cache "libcrypto3>=3.5.9-r1" "libssl3>=3.5.9-r1" "zlib>=1.3.2-r1" \
-    && apk info --exists "libcrypto3>=3.5.9-r1" "libssl3>=3.5.9-r1" "zlib>=1.3.2-r1"
+    && apk info --exists "libcrypto3>=3.5.9-r1" "libssl3>=3.5.9-r1" "zlib>=1.3.2-r1" \
+        "busybox>=1.37.0-r35" "busybox-binsh>=1.37.0-r35" "ssl_client>=1.37.0-r35"
 
 WORKDIR /app
 

@@ -12,8 +12,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **Shared certificate distribution to the Windows Certificate Store.** Set up a Windows consumer to import the selected certificate and private key into `LocalMachine\My`, with an explicit service-account ACL and a non-exportable machine key. TokenTimer verifies installation. Verify application use separately. [Windows consumer setup](docs/certops/distribution-extensions.md#windows-certificate-store)
+- **Renewal alert timeline.** Failed renewal jobs show alert requests, queued or skipped outcomes, and recorded delivery attempts. Group context is captured when available; queueing alone does not confirm delivery. [Job timeline](docs/certops/executor-api.md#8-timeline-in-the-dashboard)
 - **Helm Gateway API support.** Enable `httpRoute.enabled` to serve the API and dashboard through an existing Gateway with Gateway API v1. Keep `ingress.enabled` off. [Helm configuration](deploy/helm/README.md#gateway-api-httproute)
 - Vault and OpenBao can track KV v2 expiry with metadata permissions. Set dates in TokenTimer or calculate rotation deadlines with a duration and date source per path prefix. [Vault configuration](docs/configuration/vault.md)
+
+### Fixed
+
+- Re-adding a checker for the same retired certificate reuses its existing asset and matching certificate record when the match is unambiguous. The certificate remains retired.
+- Workspace operators can restore an incorrectly decommissioned fingerprint with a reason recorded in audit history. Resume management separately through normal admission.
 
 ## [0.22.0] - 2026-12-17
 

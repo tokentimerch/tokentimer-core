@@ -49,6 +49,7 @@ import RenewalBadge from '../../components/certops/RenewalBadge.jsx';
 import RenewalScheduleFacts from '../../components/certops/RenewalScheduleFacts.jsx';
 import RenewalPathBadge from '../../components/certops/RenewalPathBadge.jsx';
 import RetireCertificateModal from '../../components/certops/RetireCertificateModal.jsx';
+import RestoreCertificateModal from '../../components/certops/RestoreCertificateModal.jsx';
 import SetupRenewalModal from '../../components/certops/SetupRenewalModal.jsx';
 import DetachRenewalProfileModal from '../../components/certops/DetachRenewalProfileModal.jsx';
 import CertificateIdentityDetailModal from '../../components/certops/CertificateIdentityDetailModal.jsx';
@@ -57,6 +58,7 @@ import {
   getCertificate,
   listCertificates,
   retireCertificate,
+  restoreCertificate,
   retryRenewalSetupIntent,
   repairPublicationRenewalProfile,
 } from '../../components/certops/certopsApi.js';
@@ -441,6 +443,7 @@ export default function CertOpsCertificates() {
   const searchPlaceholderColor = muted;
 
   const [retireTarget, setRetireTarget] = useState(null);
+  const [restoreTarget, setRestoreTarget] = useState(null);
   const [setupTarget, setSetupTarget] = useState(null);
   const [detachTarget, setDetachTarget] = useState(null);
   const [detailsSelection, setDetailsSelection] = useState(null);
@@ -662,6 +665,30 @@ export default function CertOpsCertificates() {
           err?.message ||
           'Could not retire this certificate.'
       );
+      throw err;
+    }
+  };
+
+  const handleRestore = async (reason, expectedFingerprintSha256) => {
+    try {
+      await restoreCertificate(workspaceId, restoreTarget.identityId, {
+        reason,
+        expectedFingerprintSha256,
+      });
+      setRestoreTarget(null);
+      refresh();
+      setRetiredCountTick(tick => tick + 1);
+      showSuccess('Certificate restored');
+    } catch (err) {
+      if ([409, 412].includes(err?.response?.status)) {
+        setRestoreTarget(null);
+        refresh();
+        setRetiredCountTick(tick => tick + 1);
+        showError(
+          'Certificate changed',
+          'Refresh the inventory and select the certificate again.'
+        );
+      }
       throw err;
     }
   };
@@ -1312,13 +1339,24 @@ export default function CertOpsCertificates() {
                               </>
                             ) : null}
                             {certificate.identityId &&
-                            certificate.lifecycleStatus !== 'revoked' ? (
+                            certificate.lifecycleStatus !== 'revoked' &&
+                            (certificate.lifecycleStatus !== 'decommissioned' ||
+                              /^[a-f0-9]{64}$/i.test(
+                                String(certificate.fingerprintSha256 || '')
+                                  .replace(/:/g, '')
+                                  .trim()
+                              )) ? (
                               <Tooltip label='Change lifecycle'>
                                 <IconButton
                                   {...actionButtonProps}
                                   aria-label='Change lifecycle'
                                   icon={<Archive size={16} />}
-                                  onClick={() => setRetireTarget(certificate)}
+                                  onClick={() =>
+                                    certificate.lifecycleStatus ===
+                                    'decommissioned'
+                                      ? setRestoreTarget(certificate)
+                                      : setRetireTarget(certificate)
+                                  }
                                 />
                               </Tooltip>
                             ) : null}
@@ -1355,6 +1393,12 @@ export default function CertOpsCertificates() {
           </TableContainer>
         </Box>
       )}
+
+      <RestoreCertificateModal
+        certificate={restoreTarget}
+        onClose={() => setRestoreTarget(null)}
+        onRestore={handleRestore}
+      />
 
       <RetireCertificateModal
         isOpen={Boolean(retireTarget)}
