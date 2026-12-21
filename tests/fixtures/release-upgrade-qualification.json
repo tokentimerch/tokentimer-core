@@ -36,6 +36,35 @@
         "version": "0.22.0",
         "commit": "3b498f3c857d2b8abb6896f6a03f68eccf6f3e59"
       },
+      "expectedMigrations": [
+        [134, "certops_solo_approval_authority"],
+        [136, "workspace_weekly_digest_day"],
+        [137, "certops_agent_log_disabled_reason"]
+      ],
+      "postgresMajor": 16,
+      "postgresVersion": "16.16",
+      "postgresImage": "sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6",
+      "samlIdpImage": "quay.io/keycloak/keycloak@sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332",
+      "scenarios": ["baseline-login", "migration-reentry", "upgrade", "replay", "candidate-login", "restore-login"],
+      "continuityScenarios": [
+        "baseline-identity-ownership", "candidate-identity-ownership", "restore-identity-ownership",
+        "baseline-oidc", "candidate-oidc", "restore-oidc",
+        "baseline-machine-credentials", "candidate-machine-credentials", "restore-machine-credentials",
+        "baseline-stored-integration", "candidate-stored-integration", "restore-stored-integration"
+      ],
+      "samlScenarios": ["baseline-saml", "candidate-saml", "restore-saml"]
+    },
+    {
+      "id": "core-0.22-to-next-main-source-probe",
+      "baseline": {
+        "tag": "v0.22.0",
+        "commit": "e2a76af895e010a73f2d956d4a6bdd87b180a191"
+      },
+      "candidate": {
+        "version": "0.22.0",
+        "commit": "173c8987809ab1cf8612fa841cd93ee17bfcd85a"
+      },
+      "expectedMigrations": [[138, "certops_store_only_connector"]],
       "postgresMajor": 16,
       "postgresVersion": "16.16",
       "postgresImage": "sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6",

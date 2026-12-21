@@ -34,7 +34,12 @@ function linkArchivedWorkspacePackages(directory, installedRoot) {
     for (const name of Object.keys(dependencies)) {
       if (name.startsWith("@tokentimer/")) continue;
       const installed = path.join(installedRoot, relative, "node_modules", name);
-      if (!fs.existsSync(installed)) continue;
+      if (!fs.existsSync(installed)) {
+        if (Object.hasOwn(manifest.dependencies || {}, name)) {
+          throw new Error(`Missing installed dependency ${name} for ${relative}; run pnpm install --frozen-lockfile`);
+        }
+        continue;
+      }
       const archived = path.join(directory, relative, "node_modules", name);
       fs.mkdirSync(path.dirname(archived), { recursive: true });
       fs.symlinkSync(fs.realpathSync(installed), archived, "junction");

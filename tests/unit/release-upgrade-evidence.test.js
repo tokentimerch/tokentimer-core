@@ -6,7 +6,7 @@ const plan = require("../fixtures/release-upgrade-qualification.json");
 const { currentSchemaVersion, qualificationFingerprint, verifyEvidence } = require("../../scripts/verify-release-upgrade-evidence.cjs");
 const { assertMcpInitialization } = require("../helpers/release-upgrade-machine.cjs");
 
-function report(schemaVersion = 1) {
+function report(schemaVersion = 1, pathIndex = 0) {
   const expanded = schemaVersion >= 2;
   const withSaml = schemaVersion >= 3;
   const outside = structuredClone(plan.outsideSourceReceipt);
@@ -16,8 +16,9 @@ function report(schemaVersion = 1) {
   return {
     schemaVersion,
     ...(schemaVersion === currentSchemaVersion ? { harnessSha256: qualificationFingerprint() } : {}),
+    ...(schemaVersion === 4 ? { harnessSha256: "sha256:597c52b1b4ca5f08a754ab3da93e8bbe0876d5e4c96fc2ba691f8e10cbc0560f" } : {}),
     ...(expanded ? { status: "PASS", outsideSourceReceipt: outside } : {}),
-    paths: structuredClone(plan.paths).map(path => ({
+    paths: [structuredClone(plan.paths[pathIndex])].map(path => ({
       id: path.id,
       baseline: path.baseline,
       candidate: withSaml ? path.candidate : path.historicalCandidate,
@@ -34,10 +35,21 @@ function report(schemaVersion = 1) {
 
 test("accepts final and historically scoped receipts without confusing their scope", () => {
   verifyEvidence(report(currentSchemaVersion), plan, { requireFinal: true });
-  for (const version of [1, 2, 3]) {
+  verifyEvidence(report(currentSchemaVersion, 1), plan, { requireFinal: true });
+  for (const version of [1, 2, 3, 4]) {
     verifyEvidence(report(version));
     assert.throws(() => verifyEvidence(report(version), plan, { requireFinal: true }), /current qualification harness/);
   }
+});
+
+test("keeps the published-source probe and the historical v4 receipt separate", () => {
+  const probe = report(currentSchemaVersion, 1);
+  probe.paths[0].candidate = plan.paths[0].candidate;
+  assert.throws(() => verifyEvidence(probe), /Candidate source identity differs/);
+  assert.throws(() => verifyEvidence(report(4, 1)), /Unexpected path evidence/);
+  const historical = report(4);
+  historical.harnessSha256 = qualificationFingerprint();
+  assert.throws(() => verifyEvidence(historical), /Historical qualification harness fingerprint differs/);
 });
 
 test("requires the current harness fingerprint and rejects relabeled historical receipts", () => {
