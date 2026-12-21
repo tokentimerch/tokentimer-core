@@ -152,7 +152,7 @@ module.exports = async function qualifyStaging({
     config.materialBindings = { [f.bindingId]: { workspaceId, groupId: f.groupId, agentId, materialStoreRef: "customer",
       deploymentProfileRef: binding.deploymentProfileRef, profileRevision: binding.profileRevision,
       authorizationRevision: authorization.body.authorizationRevision, verificationPolicy: "installed",
-      independentStaging: true, target: { type: "endpoint", certPath, keyPath } } };
+      independentStaging: true, target: { type: "endpoint", reference: "qualification-staging", certPath, keyPath } } };
     fs.writeFileSync(configPath, JSON.stringify(config) + "\n");
     command("systemctl", ["start", "tokentimer-agent.service"]);
     const originalPid = await identity();
