@@ -71,22 +71,102 @@ async function readRenewalFailure(pool, workspaceId, jobId) {
   if (job.claim_id) {
     const result = await pool.query(
       `SELECT DISTINCT evidence_type, CASE WHEN metadata->>'step'=ANY($5::text[])
-                   THEN metadata->>'step' END AS step
+                   THEN metadata->>'step' END AS step,
+              CASE WHEN evidence_type='validation.failed' AND metadata->>'step'='acme'
+                AND metadata->>'exitCode' ~ '^(0|[1-9][0-9]{0,2})$'
+                THEN metadata->>'exitCode' END AS exit_code
          FROM certificate_evidence WHERE workspace_id=$1 AND job_id=$2 AND claim_id=$3
           AND evidence_type=ANY($4::text[]) ORDER BY evidence_type, step LIMIT 16`,
       [workspaceId, jobId, job.claim_id, [...renewalEvidenceTypes], [...renewalEvidenceSteps]],
     );
     receipt.evidence = result.rows.filter(row => renewalEvidenceTypes.has(row.evidence_type))
-      .map(row => ({ type: row.evidence_type, step: renewalEvidenceSteps.has(row.step) ? row.step : null }));
+      .map(row => {
+        const item = { type: row.evidence_type, step: renewalEvidenceSteps.has(row.step) ? row.step : null };
+        if (item.type === "validation.failed" && item.step === "acme" &&
+            typeof row.exit_code === "string" && /^(0|[1-9][0-9]{0,2})$/.test(row.exit_code) && Number(row.exit_code) <= 255) {
+          item.exitCode = Number(row.exit_code);
+        }
+        return item;
+      });
   }
   return receipt;
 }
 
+const adoptionJobStatuses = new Set(["pending_approval", "approved", "pending", "claimed", "running", "succeeded", "failed", "rejected", "blocked", "cancelled", "dry_run_complete"]);
+function observeDnsWindow(count) {
+  const read = () => {
+    try {
+      const value = count?.();
+      return Number.isSafeInteger(value) && value >= 0 ? value : null;
+    } catch { return null; }
+  };
+  const before = read();
+  return () => {
+    const after = read();
+    return before === null || after === null || after < before ? null : after > before;
+  };
+}
+function adoptionTimeoutReceipt(status, observedDnsRequest) {
+  return { lastJobStatus: adoptionJobStatuses.has(status) ? status : null,
+    dnsProxyRequestObserved: typeof observedDnsRequest === "boolean" ? observedDnsRequest : null };
+}
+
+const { knownHints } = require("./helpers/certops-windows-output-child");
+// Report only known codes from new receipts. Never copy child output or arbitrary fields.
+function snapshotWrapperReceipts(directory, runId, io = fs) {
+  try {
+    if (typeof directory !== "string" || !/^[a-f0-9]{32}$/.test(runId || "")) return null;
+    const names = io.readdirSync(directory);
+    if (names.length > 64) return null;
+    const records = new Map();
+    for (const name of names) {
+      if (!/^[0-9]+-[a-f0-9-]+\.json$/.test(name)) continue;
+      const file = path.join(directory, name), stat = io.lstatSync(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) return null;
+      const receipt = JSON.parse(io.readFileSync(file, "utf8"));
+      if (receipt.runId !== runId) continue;
+      if (receipt.schemaVersion !== 1 || receipt.platform !== "win32") return null;
+      const exit = receipt.delegatedExit;
+      const code = Number.isInteger(exit) && exit >= 0 && exit <= 255 ? exit : null;
+      records.set(name, { code, hints: code ? knownHints(receipt.acmeHints) : [] });
+    }
+    return records;
+  } catch { return null; }
+}
+function summarizeWrapperReceipts(before, after) {
+  if (!(before instanceof Map) || !(after instanceof Map)) return { available: false };
+  if ([...before.keys()].some(name => !after.has(name))) return { available: false };
+  const added = [...after].filter(([name]) => !before.has(name)).map(([, record]) => record);
+  if (added.length > 32) return { available: false };
+  const codes = added.map(record => record.code).filter(code => code !== null);
+  const hints = knownHints(added.flatMap(record => record.hints));
+  return { available: true, beforeCount: before.size, afterCount: after.size,
+    newCount: added.length, completedCount: codes.length,
+    ...(hints.length ? { acmeHints: hints } : {}),
+    delegatedExitCodes: [...new Set(codes)].sort((a,b) => a-b) };
+}
+
 const required = ["windows-adoption-native-operator-cng-discovered", "windows-adoption-dry-run-does-not-arm-renewal", "windows-adoption-public-confirm-renews-and-derives-profile", "windows-adoption-preexisting-predecessor-preserved", "windows-adoption-owned-cleanup"];
-async function wait(check, timeout = 180000) { const deadline = Date.now() + timeout; do { const result = await check(); if (result) return result; await new Promise(resolve => setTimeout(resolve, 500)); } while (Date.now() < deadline); throw new Error("Native Windows adoption exceeded its deadline"); }
+async function wait(check, timeout = 180000, allowCompletion) {
+  const deadline = Date.now() + timeout;
+  do {
+    const result = await check();
+    if (result) return result;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  } while (Date.now() < deadline);
+  // Wait once for the existing job to finish IIS activation and report back.
+  // Never retry the submission or accept a successful client exit as a job result.
+  if (allowCompletion?.()) return wait(check, 90000);
+  throw new Error("Native Windows adoption exceeded its deadline");
+}
+function canAwaitCompletion(status, dnsObserved, receipts) {
+  return status === "running" && dnsObserved === true && receipts?.available === true &&
+    receipts.newCount === 1 && receipts.completedCount === 1 &&
+    receipts.delegatedExitCodes?.length === 1 && receipts.delegatedExitCodes[0] === 0;
+}
 async function freePort() { return new Promise((resolve, reject) => { const server = net.createServer(); server.once("error", reject); server.listen(0, "127.0.0.1", () => { const port = server.address().port; server.close(error => error ? reject(error) : resolve(port)); }); }); }
 async function peer(port, domain, ca) { return new Promise((resolve, reject) => { const socket = tls.connect({ host: "127.0.0.1", port, servername: domain, ca, rejectUnauthorized: true }, () => { try { assert.equal(socket.authorized, true); resolve(new crypto.X509Certificate(socket.getPeerCertificate().raw)); } catch (error) { reject(error); } finally { socket.destroy(); } }); socket.once("error", reject); socket.setTimeout(10000, () => socket.destroy(new Error("Trusted adoption TLS observation timed out"))); }); }
-module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, agentId, configDir, workDir, repoRoot, observedDnsRequest, domain, keyProfile, caEndpoint, caRoots, ps, command, assertSniEndpointAbsent, removeFixtureSniEndpoint }) {
+module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, agentId, configDir, workDir, repoRoot, dnsRequestCount, wrapperReceipts, domain, keyProfile, caEndpoint, caRoots, ps, command, assertSniEndpointAbsent, removeFixtureSniEndpoint }) {
   assert.equal(process.platform, "win32"); assert.equal(process.env.CERTOPS_PROTOCOL_DISPOSABLE_STACK, "1"); assert.equal(process.env.CERTOPS_CSR_DISPOSABLE_STACK, "1");
   assert.match(domain, /^certops-adopt-[a-f0-9]{12}\.example\.test$/);
   const build = Number(ps("(Get-CimInstance Win32_OperatingSystem).BuildNumber")); const osVersion = build === 20348 ? "2022" : build === 26100 ? "2025" : null; assert.ok(osVersion);
@@ -150,27 +230,40 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
       assert.ok(command("certutil.exe", ["-csp", "Microsoft Software Key Storage Provider", "-key"]).includes(container));
     });
     await gate.scenario(required[2], async () => {
+      const observedDnsRequest = observeDnsWindow(dnsRequestCount);
+      const wrapperBefore = snapshotWrapperReceipts(wrapperReceipts?.directory, wrapperReceipts?.runId);
       const admitted = await publicSession.request(`/api/v1/workspaces/${workspaceId}/certops/certificates/${certificateId}/renewal-setup`, "POST", { idempotencyKey: crypto.randomUUID(), payload }); assert.equal(admitted.status, 201); ownedJobs.push(admitted.body.job.id);
-      await wait(async () => {
-        const row = (await pool.query(
-          "SELECT status FROM certificate_jobs WHERE workspace_id=$1 AND id=$2",
-          [workspaceId, admitted.body.job.id],
-        )).rows[0];
-        if (renewalFailureStatuses.has(row?.status)) {
-          try {
-            gate.report.renewalFailure = (await readRenewalFailure(pool, workspaceId, admitted.body.job.id))
-              ?? { status: row.status, evidenceUnavailable: true };
-          } catch {
-            gate.report.renewalFailure = { status: row.status, evidenceUnavailable: true };
+      let lastJobStatus = null;
+      try {
+        await wait(async () => {
+          const row = (await pool.query(
+            "SELECT status FROM certificate_jobs WHERE workspace_id=$1 AND id=$2",
+            [workspaceId, admitted.body.job.id],
+          )).rows[0];
+          lastJobStatus = row?.status ?? null;
+          if (renewalFailureStatuses.has(row?.status)) {
+            try {
+              gate.report.renewalFailure = (await readRenewalFailure(pool, workspaceId, admitted.body.job.id))
+                ?? { status: row.status, evidenceUnavailable: true };
+            } catch {
+              gate.report.renewalFailure = { status: row.status, evidenceUnavailable: true };
+            }
+            // Expose only whether the local DNS proxy saw traffic. Never include names, records or client output.
+            if (gate.report.renewalFailure.failureClass === "acme-order") {
+              gate.report.renewalFailure.dnsProxyRequestObserved = observedDnsRequest();
+            }
+            throw new Error("Real native adoption renewal failed");
           }
-          // Expose only whether the local DNS proxy saw traffic. Never include names, records or client output.
-          if (gate.report.renewalFailure.failureClass === "acme-order" && observedDnsRequest) {
-            gate.report.renewalFailure.dnsProxyRequestObserved = observedDnsRequest() === true;
-          }
-          throw new Error("Real native adoption renewal failed");
+          return row?.status === "succeeded";
+        }, 180000, () => canAwaitCompletion(lastJobStatus, observedDnsRequest(),
+          summarizeWrapperReceipts(wrapperBefore, snapshotWrapperReceipts(wrapperReceipts?.directory, wrapperReceipts?.runId))));
+      } catch (error) {
+        gate.report.wrapperReceipts = summarizeWrapperReceipts(wrapperBefore, snapshotWrapperReceipts(wrapperReceipts?.directory, wrapperReceipts?.runId));
+        if (error?.message === "Native Windows adoption exceeded its deadline") {
+          gate.report.renewalTimeout = adoptionTimeoutReceipt(lastJobStatus, observedDnsRequest());
         }
-        return row?.status === "succeeded";
-      });
+        throw error;
+      }
       const current = await peer(port, domain, caRoots); newThumbprint = current.fingerprint.replace(/:/g, ""); assert.notEqual(newThumbprint, oldThumbprint); assert.equal(current.checkHost(domain), domain);
       const key = JSON.parse(ps(`$c=Get-Item 'Cert:\\LocalMachine\\My\\${newThumbprint}';$k=$null;try{$k=${keyProfile.keyAlgorithm === "rsa" ? "[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c)" : "[Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($c)"};[pscustomobject]@{name=$k.Key.KeyName;bits=$k.KeySize;exportPolicy=[string]$k.Key.ExportPolicy}|ConvertTo-Json -Compress}finally{if($k){$k.Dispose()};$c.Dispose()}`));
       assert.notEqual(key.name, container); assert.equal(key.bits, keyProfile.keySize); assert.equal(key.exportPolicy, "None");
@@ -248,3 +341,9 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
 };
 module.exports.requiredScenarios = required;
 module.exports.readRenewalFailure = readRenewalFailure;
+module.exports.observeDnsWindow = observeDnsWindow;
+module.exports.adoptionTimeoutReceipt = adoptionTimeoutReceipt;
+module.exports.canAwaitCompletion = canAwaitCompletion;
+
+module.exports.snapshotWrapperReceipts = snapshotWrapperReceipts;
+module.exports.summarizeWrapperReceipts = summarizeWrapperReceipts;

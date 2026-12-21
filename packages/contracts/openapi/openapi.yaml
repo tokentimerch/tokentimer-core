@@ -15582,6 +15582,11 @@ components:
     MaterialDistribution_materialDeployment:
       type: object
       additionalProperties: false
+      not:
+        required: [connector]
+        properties:
+          verificationPolicy:
+            enum: [served, trust]
       required:
         - groupId
         - bindingId
@@ -15618,8 +15623,10 @@ components:
           $ref: '#/components/schemas/MaterialDistribution_revision'
         authorizationRevision:
           $ref: '#/components/schemas/MaterialDistribution_revision'
+        connector:
+          $ref: '#/components/schemas/MaterialDistribution_windowsStoreConnector'
         verificationPolicy:
-          enum: [served, trust]
+          enum: [installed, served, trust]
         verificationOnly:
           type: boolean
           description: Approved read-only verification without installation or reload.
@@ -15732,6 +15739,11 @@ components:
     MaterialDistribution_consumerBinding:
       type: object
       additionalProperties: false
+      not:
+        required: [connector]
+        properties:
+          verificationPolicy:
+            enum: [served, trust]
       required:
         - agentId
         - deploymentProfileRef
@@ -15748,6 +15760,8 @@ components:
           $ref: '#/components/schemas/MaterialDistribution_alias'
         profileRevision:
           $ref: '#/components/schemas/MaterialDistribution_revision'
+        connector:
+          $ref: '#/components/schemas/MaterialDistribution_windowsStoreConnector'
         required:
           type: boolean
         wave:
@@ -15755,13 +15769,18 @@ components:
           minimum: 0
           maximum: 1000
         verificationPolicy:
-          enum: [served, trust]
+          enum: [installed, served, trust]
         freshnessSeconds:
           type: integer
           minimum: 60
           maximum: 604800
         state:
           enum: [active, removed]
+
+    MaterialDistribution_windowsStoreConnector:
+      type: string
+      enum: [windows-material-store-only-v1]
+      description: Windows LocalMachine personal certificate store installation with no service activation.
 
     CertOpsCsrWorkflow:
       type: object
@@ -18637,6 +18656,8 @@ components:
         expiresAt:
           type: string
           format: date
+          nullable: true
+          description: Null when a Vault KV v2 metadata-only asset needs an expiration date.
         location:
           type: string
           maxLength: 500
@@ -19290,6 +19311,40 @@ components:
             include:
               type: object
               additionalProperties: true
+              properties:
+                kv:
+                  type: boolean
+                  description: Read KV v2 secret values. Supply false for metadata-only KV scans.
+                pki:
+                  type: boolean
+                kvMetadata:
+                  type: object
+                  required: [mode]
+                  properties:
+                    mode:
+                      type: string
+                      enum: [manual, rotation]
+                      description: Set dates manually or calculate a rotation deadline from metadata.
+                    rules:
+                      type: array
+                      maxItems: 50
+                      items:
+                        $ref: '#/components/schemas/VaultRotationRule'
+                  oneOf:
+                    - properties:
+                        mode:
+                          enum: [manual]
+                    - required: [rules]
+                      properties:
+                        mode:
+                          enum: [rotation]
+              anyOf:
+                - not:
+                    required: [kvMetadata]
+                - required: [kv]
+                  properties:
+                    kv:
+                      enum: [false]
             mounts:
               type: array
               items:
@@ -19364,6 +19419,32 @@ components:
                   description: AppRole auth mount path. Defaults to approle.
               not:
                 required: [token]
+    VaultKvMetadata:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [manual, rotation]
+          description: Effective metadata-only scan mode.
+    VaultRotationRule:
+      type: object
+      required: [prefix, months, dateSource]
+      properties:
+        prefix:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: Mount-qualified path prefix with segment boundaries. The first matching rule wins.
+          example: secret/production
+        months:
+          type: integer
+          minimum: 1
+          maximum: 120
+        dateSource:
+          type: string
+          enum: [updated_time, custom_metadata.last_rotated_at]
+          description: updated_time can change when a secret is updated without rotating the credential.
     VaultMountsRequest:
       allOf:
         - type: object
@@ -19451,8 +19532,10 @@ components:
           type: string
           format: uuid
           description: >-
-            Persisted scan id used by import cleanup. Omitted if
-            persistence failed.
+            Persisted scan id used by import cleanup and required to import Vault
+            KV v2 metadata-only results. Omitted if persistence failed.
+        kvMetadata:
+          $ref: "#/components/schemas/VaultKvMetadata"
         quota:
           type: object
           additionalProperties: true
@@ -19460,6 +19543,42 @@ components:
       type: object
       additionalProperties: true
       properties:
+        kvDeadline:
+          type: string
+          enum: [needed, rotation_policy]
+          description: A Vault KV v2 item awaiting a date or dated by a rotation rule.
+        kvRotation:
+          type: object
+          properties:
+            prefix:
+              type: string
+            months:
+              type: integer
+            dateSource:
+              type: string
+              enum: [updated_time, custom_metadata.last_rotated_at]
+            referenceDate:
+              type: string
+              format: date
+            deadline:
+              type: string
+              format: date
+            reason:
+              type: string
+              enum: [no_rule, missing_date, invalid_date]
+        kvRetainedDeadline:
+          type: object
+          description: Existing date kept on a rotation import, based on inventory at scan time.
+          required: [date, reason]
+          properties:
+            date:
+              type: string
+              format: date
+              nullable: true
+              description: Existing date, or null if explicitly set to never expire.
+            reason:
+              type: string
+              enum: [manual, unavailable]
         location:
           type: string
           description: >-

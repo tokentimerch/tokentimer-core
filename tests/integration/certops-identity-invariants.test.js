@@ -3604,6 +3604,36 @@ describe("CertOps identity invariants on PostgreSQL", function () {
     assert.equal(stopped.items[0].profileId, null, "A stopped profile cannot override an active source");
   });
 
+  it("matches only the owning identity when a certificate source rotates", async () => {
+    const ws = await workspace();
+    const first = await source(ws, A, { name: "rotate.example" });
+    await source(ws, A, { name: "rotate.example" });
+    await db.query("UPDATE managed_certificates SET serial_number='0123ABCD' WHERE id=$1", [first.id]);
+    await db.query(
+      `UPDATE managed_certificates SET fingerprint_sha256=$2, serial_number='DE:AD:01:23:45:67',
+         identity_observed_at=clock_timestamp() WHERE id=$1`,
+      [first.id, B],
+    );
+
+    async function matches(q, expected, options = {}) {
+      const page = await listCertificateIdentities({ workspaceId: ws, q, client: db, ...options });
+      assert.equal(page.pagination.total, expected.length, q);
+      assert.deepEqual(page.items.map(item => item.fingerprintSha256).sort(), expected, q);
+    }
+    for (const q of [B, "BBBBBB", "bb:bb:bb", "DE:AD:01:23:45:67", "dead01234567", "DE AD 01 23 45 67"]) {
+      await matches(q, [B]);
+    }
+    await matches("0123abcd", [A]);
+    await matches(A, [A]);
+    await matches("rotate.example", [A, B]);
+    await matches("DE:AD:01:23:45:67", [], { restrictedSearch: true });
+    await matches("BB:BB:BB", [B], { restrictedSearch: true });
+    await matches("xyz-bbbbbb", []);
+    await matches("BB-BB-BB", [B], { unmanaged: false, limit: 1 });
+    await matches("01:23:AB:CD", [A], { unmanaged: false });
+    await matches(B, [], { workspaceId: await workspace() });
+  });
+
   it("searches every associated managed certificate's public properties", async () => {
     const ws = await workspace();
     const first = await source(ws, A, { name: "primary" });

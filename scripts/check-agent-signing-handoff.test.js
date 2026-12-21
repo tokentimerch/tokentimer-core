@@ -55,7 +55,8 @@ test("artifact admission rejects an incorrect attempt, artifact ID, source or ch
   };
   assert.doesNotThrow(() => assertArtifact(artifact, identity));
   for (const patch of [
-    { id: 303 }, { name: "agent-signed-release-attempt-1" }, { digest: `sha256:${"e".repeat(64)}` }, { expired: true },
+    { id: 303 }, { name: "agent-signed-release-attempt-1" }, { name: "agent-signed-iis-qualification-attempt-2" },
+    { digest: `sha256:${"e".repeat(64)}` }, { expired: true },
     { workflow_run: { ...artifact.workflow_run, id: 82 } },
     { workflow_run: { ...artifact.workflow_run, head_sha: "c".repeat(40) } },
   ]) assert.throws(() => assertArtifact({ ...artifact, ...patch }, identity), /expected handoff/);
@@ -67,7 +68,7 @@ test("release rejects incomplete, untrusted or mismatched verification receipts"
     runAttempt: identity.attempt, archive: identity.archive, archiveSha256: sha256, signedArtifactId: "310",
     signedArtifactDigest: identity.digest, profileEku: "1.3.6.1.4.1.311.97.123.456.789", issuerSha256: sha256,
     architectures: ["amd64", "arm64"], fileDigest: "SHA256", timestampProtocol: "RFC3161", timestampDigest: "SHA256",
-    files: OWNED.map(path => ({
+    files: [...OWNED, "src/windows-material/store-connector.ps1"].map(path => ({
       path, architecture: /-(amd64|arm64)\.exe$/.exec(path)?.[1] || null, sha256, publisher: "Fixture",
       publisherSha256: sha256, timestamp: "2026-11-29T17:00:00Z", timestampSignerSha256: sha256,
     })),
@@ -75,7 +76,7 @@ test("release rejects incomplete, untrusted or mismatched verification receipts"
   assert.doesNotThrow(() => assertReceipt(receipt, identity));
   for (const patch of [
     { sourceSha: "c".repeat(40) }, { archiveSha256: "d".repeat(64) }, { runAttempt: "1" }, { timestampProtocol: "legacy" },
-    { architectures: ["amd64"] }, { files: receipt.files.slice(1) },
+    { architectures: ["amd64"] }, { files: receipt.files.slice(1) }, { files: receipt.files.slice(0, -1) },
     { files: [{ ...receipt.files[0], timestamp: null }, ...receipt.files.slice(1)] },
   ]) assert.throws(() => assertReceipt({ ...receipt, ...patch }, identity));
 });

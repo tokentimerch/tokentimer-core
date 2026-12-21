@@ -275,7 +275,7 @@ describe('Dashboard import forms', () => {
     ['Vault', ImportVaultForm, 'Scan PKI'],
   ])(
     '%s restores saved rules below scope selectors and serializes an intentional clear',
-    async (_name, Form, scopeLabel) => {
+    async (name, Form, scopeLabel) => {
       const ref = React.createRef();
       const filterRules = [
         {
@@ -304,17 +304,26 @@ describe('Dashboard import forms', () => {
           formatQuotaError={error => error.message}
         />
       );
+      if (name === 'Vault')
+        fireEvent.click(
+          screen.getByRole('button', { name: 'Advanced scan options' })
+        );
       await screen.findByDisplayValue('ignore-me');
       expect(
         screen
           .getByText(scopeLabel)
-          .compareDocumentPosition(screen.getByText('Filter rules')) &
-          Node.DOCUMENT_POSITION_FOLLOWING
+          .compareDocumentPosition(
+            screen.getByText(name === 'Vault' ? 'Path filters' : 'Filter rules')
+          ) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy();
       expect(ref.current.getCredentials().scanParams.filterRules).toEqual(
         filterRules
       );
-      fireEvent.click(screen.getByRole('button', { name: 'Remove rule' }));
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: name === 'Vault' ? 'Remove path rule 1' : 'Remove rule',
+        })
+      );
       expect(ref.current.getCredentials().scanParams.filterRules).toEqual([]);
     }
   );
@@ -439,20 +448,23 @@ describe('Dashboard import forms', () => {
     }
   );
 
-  it('ImportVaultForm handles scan success and import callback contract', async () => {
+  it('ImportVaultForm binds a metadata-only preview before importing', async () => {
     const onError = vi.fn();
     const onScanSuccess = vi.fn();
     const onImportComplete = vi.fn();
     const ref = React.createRef();
 
     vaultScanMock.mockResolvedValue({
+      kvMetadata: { mode: 'manual' },
+      scan_id: 'vault-metadata-scan',
       items: [
         {
           name: 'vault-token-1',
-          expiration: '2030-01-01',
-          category: 'general',
-          type: 'other',
-          location: 'kv/app',
+          expiration: null,
+          kvDeadline: 'needed',
+          category: 'key_secret',
+          type: 'secret',
+          location: 'vault:kv/app',
         },
       ],
       summary: [{ mount: 'kv', type: 'kv_v2', found: 1 }],
@@ -490,13 +502,24 @@ describe('Dashboard import forms', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
 
-    await waitFor(() => expect(vaultScanMock).toHaveBeenCalledTimes(1));
-    expect(onScanSuccess).toHaveBeenCalledWith('vault');
-
+    await waitFor(() => expect(onScanSuccess).toHaveBeenCalledWith('vault'));
+    expect(vaultScanMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: { kv: false, pki: true, kvMetadata: { mode: 'manual' } },
+      })
+    );
     fireEvent.click(screen.getByRole('button', { name: /select-first-1/i }));
     await ref.current.importSelected();
 
     await waitFor(() => expect(vaultImportMock).toHaveBeenCalledTimes(1));
+    expect(vaultImportMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scanId: 'vault-metadata-scan',
+        items: [
+          expect.objectContaining({ expiration: null, kvDeadline: 'needed' }),
+        ],
+      })
+    );
     expect(onImportComplete).toHaveBeenCalled();
     expect(onError).toHaveBeenCalledWith(null);
   });

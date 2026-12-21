@@ -11,6 +11,19 @@ test("weak ACL refusal requires the actual credential path and Everyone SID", ()
   const file = "C:\\fixture\\credential";
   const message = `tokentimer-agent: refusing to use credential file ${file}: its ACL grants access to S-1-1-0 (only the agent's own identity, SYSTEM and Administrators are allowed)`;
   assert.equal(h.isWeakAclRefusal(new Error(message), file), true);
+  const { formatAgentLogMessage } = require("../packages/agent/src/logging");
+  const { hasStartupFailure, expectedWeakAclFailure } = require("../tests/e2e/helpers/certops-windows-config-encoding");
+  const matches = text => {
+    const formatted = formatAgentLogMessage("fatal error", new Error(
+      text.replace("tokentimer-agent:", "tokentimer-agent platform:"),
+    ));
+    const line = "2026-01-01T00:00:00Z tokentimer-agent (stderr): " + formatted;
+    return hasStartupFailure(line, expectedWeakAclFailure(file), null);
+  };
+  assert.ok(matches(message));
+  assert.ok(!matches(message.replace(file, file + ".other")));
+  assert.ok(!matches(message.replace("S-1-1-0", "S-1-1-01")));
+  assert.ok(!matches(message.replace("S-1-1-0", "S-1-5-11")));
   assert.equal(h.isWeakAclRefusal(new Error(message), "C:\\other\\credential"), false);
   assert.equal(h.isWeakAclRefusal(new Error(message.replace("S-1-1-0", "S-1-5-11")), file), false);
 });

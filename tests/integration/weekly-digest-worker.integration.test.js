@@ -156,6 +156,16 @@ describe("Weekly digest worker integration", function () {
     expect(firstClaim.rows[0].recipient_key).to.match(/^[a-f0-9]{64}$/);
     expect(firstClaim.rows[0].recipient_key).to.not.equal(testUser.email);
 
+    // The runner uses a fixed Node clock, but PostgreSQL timestamps the receipt
+    // with wall time. Align the fixture receipt before advancing the test clock.
+    const accepted = await TestUtils.execQuery(
+      `UPDATE weekly_digest_recipient_log SET provider_accepted_at = $3
+       WHERE workspace_id = $1 AND week_start_date = $2
+         AND status = 'sent' AND provider_accepted_at IS NOT NULL`,
+      [workspaceId, weekStart, openMonday.toISOString()],
+    );
+    expect(accepted.rowCount).to.equal(1);
+
     // Skip is the recipient claim row, not weekly_digest_log.
     await runDigest(new Date(openMonday.getTime() + 15 * 60_000).toISOString());
 

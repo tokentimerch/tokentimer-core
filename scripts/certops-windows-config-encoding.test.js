@@ -8,6 +8,31 @@ const test = require("node:test"),
   os = require("node:os"),
   { spawnSync } = require("node:child_process");
 const h = require("../tests/e2e/helpers/certops-windows-config-encoding");
+test("installed startup refusals must match a single agent stderr record and the exact path", () => {
+  const { formatAgentLogMessage } = require("../packages/agent/src/logging");
+  const file = path.win32.join("C:\\Program Files", "é [owned]", "state", "config.json");
+  const prefix = "2026-01-01T00:00:00Z tokentimer-agent (stderr): ";
+  const fatal = message => prefix + formatAgentLogMessage("fatal error", new Error(message));
+  const failed = fatal(`tokentimer-agent: failed to parse ${file}: invalid`);
+  const read = text => h.hasStartupFailure(text, "failed to parse", file);
+  assert.ok(!failed.includes(file));
+  assert.ok(read("startup\r\n" + failed + "\r\n"));
+  assert.ok(!read(failed.replace("(stderr)", "(stdout)")));
+  assert.ok(!read(failed.replace("fatal error", "warning")));
+  assert.ok(!read(failed.slice(0, -1)));
+  assert.ok(!read(fatal(`tokentimer-agent: failed to parse ${file}.other: invalid`)));
+  assert.ok(!read(fatal("failed to parse") + "\n" + fatal(file)));
+  assert.ok(!read(`failed to parse ${file}`));
+  const pin = path.win32.join(path.win32.dirname(file), "signing-key-pin.json");
+  for (const [expected, message] of [
+    ["failed to parse signing key pin", `failed to parse signing key pin ${pin}: invalid`],
+    ["is corrupted (expected", `${pin} is corrupted (expected key)`],
+  ]) {
+    const line = fatal(`tokentimer-agent: ${message}`);
+    assert.ok(h.hasStartupFailure(line, expected, pin));
+    assert.ok(!h.hasStartupFailure(line, expected, file));
+  }
+});
 test("encoding variants preserve the same actual JSON while production UTF-8 reader refuses them", () => {
   const original = Buffer.from(
     JSON.stringify({
@@ -49,6 +74,14 @@ test("encoding variants preserve the same actual JSON while production UTF-8 rea
       const result = run();
       assert.equal(result.status, 1);
       assert.match(result.stderr, /failed to parse/);
+      const cli = spawnSync(
+        process.execPath,
+        [path.resolve(__dirname, "../packages/agent/bin/tokentimer-agent.js")],
+        { env, encoding: "utf8", timeout: 10000 },
+      );
+      assert.equal(cli.status, 1);
+      const line = "2026-01-01T00:00:00Z tokentimer-agent (stderr): " + cli.stderr;
+      assert.ok(h.hasStartupFailure(line, "failed to parse", file));
       assert.equal(
         fs.readFileSync(marker, "utf8"),
         "public-unregistered-state-marker",

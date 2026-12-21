@@ -7,6 +7,13 @@ on:
         description: Exact reviewed main commit with successful push CI
         required: true
         type: string
+      package_profile:
+        description: Package for release or the isolated shared-material IIS qualification
+        type: choice
+        default: release
+        options:
+          - release
+          - windows-material-iis-qualification
 
 permissions: {}
 
@@ -47,31 +54,43 @@ jobs:
           package-manager-cache: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache: false
       - name: Build the unsigned generic agent archive
         id: archive
         env:
           GOTOOLCHAIN: local
           GOFLAGS: -buildvcs=false
+          PACKAGE_PROFILE: ${{ inputs.package_profile }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(go env GOVERSION)" = go1.26.11
+          test "$(go env GOVERSION)" = go1.26.12
           test "$(node --version)" = "v$NODE_VERSION"
           test "$(npm --version)" = 11.19.1
           version="$(node -p 'require("./packages/agent/package.json").version')"
-          node packages/agent/scripts/pack-release.js --out-dir "$RUNNER_TEMP/unsigned"
-          cd "$RUNNER_TEMP/unsigned"
+          case "$PACKAGE_PROFILE" in
+            release)
+              archive_dir="$RUNNER_TEMP/unsigned"
+              node packages/agent/scripts/pack-release.js --out-dir "$archive_dir"
+              ;;
+            windows-material-iis-qualification)
+              candidate_dir="$RUNNER_TEMP/unsigned-iis-qualification"
+              node scripts/certops-agent-package.js packages/agent "$candidate_dir" "$GITHUB_SHA" windows-material-iis-v1
+              archive_dir="$candidate_dir/artifacts"
+              ;;
+            *) echo "Unknown Windows agent package profile" >&2; exit 1 ;;
+          esac
+          cd "$archive_dir"
           archive="tokentimer-agent-$version.tgz"
           sha256sum -c "$archive.sha256"
-          printf 'version=%s\nsha256=%s\n' "$version" "$(sha256sum "$archive" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\nsha256=%s\npath=%s\n' "$version" "$(sha256sum "$archive" | cut -d ' ' -f 1)" "$archive_dir/$archive" >> "$GITHUB_OUTPUT"
       - name: Transfer the unsigned archive to the protected signing job
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-unsigned-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/unsigned/tokentimer-agent-${{ steps.archive.outputs.version }}.tgz
+          path: ${{ steps.archive.outputs.path }}
           if-no-files-found: error
           retention-days: 1
 
@@ -217,9 +236,18 @@ jobs:
           $archive = Join-Path $directory "tokentimer-agent-$env:TT_AGENT_VERSION.tgz"
           & ./scripts/verify-windows-release-agent.ps1 -Archive $archive -Stage (Join-Path $env:TT_SIGNING_STAGE 'files') -Version $env:TT_AGENT_VERSION
           node scripts/check-agent-signing-handoff.cjs receipt $directory
+          if ($LASTEXITCODE -ne 0) { throw 'Signed archive receipt refused' }
+      - name: Verify the exact shared-material IIS capability overlay
+        if: inputs.package_profile == 'windows-material-iis-qualification'
+        env:
+          TT_SIGNING_STAGE: ${{ steps.stage.outputs.path }}
+        run: |
+          node scripts/check-windows-iis-qualification-package.cjs (Join-Path $env:TT_SIGNING_STAGE 'files/package') (Join-Path $env:TT_SIGNING_STAGE 'signed/windows-iis-qualification.json')
+          if ($LASTEXITCODE -ne 0) { throw 'IIS qualification overlay refused' }
       - name: Exercise the native Authenticode refusal paths
         run: ./scripts/windows-release-authenticode.test.ps1
       - name: Upload the verified release archive and signature receipt
+        if: inputs.package_profile == 'release'
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -227,7 +255,16 @@ jobs:
           path: ${{ steps.stage.outputs.path }}/signed/
           if-no-files-found: error
           retention-days: 30
+      - name: Upload the verified IIS qualification archive and receipts
+        if: inputs.package_profile == 'windows-material-iis-qualification'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-signed-iis-qualification-attempt-${{ github.run_attempt }}
+          path: ${{ steps.stage.outputs.path }}/signed/
+          if-no-files-found: error
+          retention-days: 30
       - name: Record the release tag annotation
+        if: inputs.package_profile == 'release'
         env:
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
           ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}

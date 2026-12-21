@@ -24,7 +24,6 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const tls = require("node:tls");
 const { isDeepStrictEqual } = require("node:util");
 const installed = require("./certops-windows-installed-paths");
 const controls = require("./certops-windows-service-controls");
@@ -103,31 +102,7 @@ function readPrivate(file, maximum = 1048576) {
     fs.closeSync(descriptor);
   }
 }
-function peer(c) {
-  return new Promise((resolve, reject) => {
-    let leaf, failed;
-    const socket = tls.connect(controls.tlsOptions(c), () => {
-      try {
-        assert.equal(socket.authorized, true);
-        leaf = new crypto.X509Certificate(socket.getPeerCertificate().raw);
-      } catch {
-        failed = true;
-      }
-      socket.end();
-    });
-    socket.setTimeout(10000, () =>
-      socket.destroy(new Error("Owned stop/offline TLS timeout")),
-    );
-    socket.on("error", () => {
-      failed = true;
-    });
-    socket.once("close", (hadError) =>
-      leaf && !failed && !hadError
-        ? resolve(leaf)
-        : reject(new Error("Owned stop/offline TLS failed after drainage")),
-    );
-  });
-}
+const peer = controls.trustedCertificate;
 function identityScript(pid) {
   assert.ok(Number.isSafeInteger(pid) && pid > 0 && pid <= 0xffffffff);
   return `$p=Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction Stop;if(!$p -or !$p.ExecutablePath -or !$p.CommandLine){throw 'Complete native process required'};$h=[Security.Cryptography.SHA256]::Create();try{$digest=([BitConverter]::ToString($h.ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$p.CommandLine)))).Replace('-','').ToLowerInvariant()}finally{$h.Dispose()};@{pid=[int]$p.ProcessId;parentPid=[int]$p.ParentProcessId;createdAt=$p.CreationDate.ToUniversalTime().ToString('o');executable=[string]$p.ExecutablePath;commandSha256=$digest}|ConvertTo-Json -Compress`;

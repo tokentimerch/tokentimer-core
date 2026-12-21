@@ -144,6 +144,12 @@ function validateWorkflow(workflow,name="workflow"){
       step.with?.path === "qualification-results/linux-release-distribution-candidate/" && step.with?.["if-no-files-found"] === "error";
     const releaseReceiptUpload = step => step.if === undefined && step.with?.name === releaseReceipt &&
       step.with?.path === "qualification-results/linux-${{ env.NATIVE_CASE }}-restart.json" && step.with?.["if-no-files-found"] === "error";
+    const releaseActivationUpload = step => step.name === "Preserve the staging activation receipt" &&
+      step.uses?.startsWith("actions/upload-artifact@") &&
+      step.if === "success() && (env.NATIVE_CASE == 'staging' || env.NATIVE_CASE == 'openbao-staging')" &&
+      step.with?.name === "linux-${{ env.NATIVE_CASE }}-activation-receipt" &&
+      step.with?.path === "qualification-results/linux-${{ env.NATIVE_CASE }}-restart-activation.json" &&
+      step.with?.["if-no-files-found"] === "error";
     if (producesRelease) {
       const guard = steps.find(step => step.name === "Require the exact trusted main dispatch SHA");
       const build = steps.find(step => step.id === "package");
@@ -167,6 +173,7 @@ function validateWorkflow(workflow,name="workflow"){
       const install = steps.find(step => step.name === "Run the selected installed restart case");
       const teardown = steps.find(step => step.name === "Verify teardown of only the owned host and containers");
       const receipts = steps.filter(step => step.uses?.startsWith("actions/upload-artifact@") && releaseReceiptUpload(step));
+      const activationReceipt = steps.find(releaseActivationUpload);
       if (job.needs !== releaseProducer || job["runs-on"] !== "ubuntu-24.04" ||
           job.env?.NATIVE_CASE !== scope || job.env.NATIVE_MODE !== nativeMode || job.env.TEARDOWN_MODE !== teardownMode ||
           download?.with?.["artifact-ids"] !== releaseId || download.with.name !== undefined ||
@@ -178,6 +185,11 @@ function validateWorkflow(workflow,name="workflow"){
           steps.indexOf(download) >= steps.indexOf(install) || steps.indexOf(teardown) <= steps.indexOf(install) ||
           receipts.length !== 1 || steps.indexOf(receipts[0]) <= steps.indexOf(teardown)) {
         fail(`${id} must use the shared archive and independently verify teardown before retaining its receipt`);
+      }
+      if (!install?.run?.includes('if [[ "$NATIVE_CASE" == staging || "$NATIVE_CASE" == openbao-staging ]]; then activation=(--staging-activation); fi') ||
+          !install.run.includes('"$NATIVE_MODE" "${activation[@]}"') ||
+          steps.indexOf(activationReceipt) <= steps.indexOf(teardown)) {
+        fail(`${id} must run and preserve staging activation after teardown`);
       }
     }
     if(nativeCleanup){
@@ -228,7 +240,8 @@ function validateWorkflow(workflow,name="workflow"){
           step.with?.path === "qualification-results/signed-iis-preparation.json";
         const earlyAdcsFailureUpload = name === "certops-enterprise-adcs-qualification.yml" && id === "lab" && step.if === "failure() && !inputs.debug_mode" && step.with?.path === "qualification-results/enterprise-adcs-real.json" && step["continue-on-error"] === true && step["timeout-minutes"] === 2 && steps.some(other => other !== step && other.uses?.startsWith("actions/upload-artifact@") && other.if === "always()" && other.with?.path === "qualification-results/enterprise-adcs-*.json");
         const vaultFailureUpload=(nativeCleanup||releaseCase)&&step.if==="failure()"&&step.with?.name===cleanupFailure&&step.with?.path===`qualification-results/${cleanupFailure}.json`;
-        const exactReleaseUpload=(producesRelease&&candidateUpload(step))||(releaseCase&&releaseReceiptUpload(step));
+        const exactReleaseUpload=(producesRelease&&candidateUpload(step))||
+          (releaseCase&&(releaseReceiptUpload(step)||releaseActivationUpload(step)));
         const azureCandidateUpload=name==="certops-azure-keyvault-qualification.yml"&&id==="preflight"&&step.id==="package"&&step.if==="inputs.final_package"&&step.with?.name==="azure-release-candidate"&&step.with?.path==="qualification-results/azure-release-candidate/";
         if (step.if !== "always()" && !sanitizedKeyVaultUpload && !naturalExpiryUpload && !imdsUpload &&
           !iisUpload && !operatorUpload && !storeReceiverUpload && !signedIisReceiverUpload &&

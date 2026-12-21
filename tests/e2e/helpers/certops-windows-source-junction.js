@@ -1,7 +1,7 @@
 "use strict";
 /** Full installer copy admission against one owned source junction. Native
  * no-follow handles pin the link/target; removal never traverses the junction. */
-const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto"),tls=require("node:tls"),{spawnSync}=require("node:child_process"),{isDeepStrictEqual}=require("node:util");
+const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto"),{spawnSync}=require("node:child_process"),{isDeepStrictEqual}=require("node:util");
 const installed=require("./certops-windows-installed-paths"),controls=require("./certops-windows-service-controls"),contained=require("./certops-windows-contained-process"),guard=require("./certops-windows-rename-guard"),records=require("../../../packages/agent/scripts/host/credential-weak-acl-fixture"),{fileInventory,installerEnvironment}=require("./certops-windows-rename-refusal");
 const SCENARIO="windows-installed-source-junction-copy-refusal",SCOPE="full-installer-owned-package-source-junction-refusal";
 const FLAGS=Object.freeze(["actualNoFollowMountPointTagAndTarget","originalLinkAndTargetHandlesHeld","actualFullInstallerCopyRefusal","samePredecessorHostAndChild","freshAuthenticatedHeartbeat","installedFilesAndPrivateStateUnchanged","nativeCngIisAndTrustedTlsUnchanged","sentinelTargetUnchanged","noStagingOrRecoverySwap","originalJunctionRemovedByHandle","retainedChildAndHandlesDrained","candidateInventoryRestored","ownedGuardCleared"]);
@@ -10,7 +10,7 @@ function verifyProof(p){assert.deepEqual(Object.keys(p).sort(),["scope","reparse
 function verifyReceipt(p,c,removed=false){const flags=removed?["originalJunctionRemoved","targetHandleClosed"]:["exactTarget","originalHandlesHeld"];assert.deepEqual(Object.keys(p).sort(),["schemaVersion","token","linkId","targetId",...flags,...(removed?[]:["reparseTag"])].sort());assert.equal(p.schemaVersion,1);for(const k of ["token","linkId","targetId"])assert.equal(p[k],c[k]);if(!removed)assert.equal(p.reparseTag,2684354563);for(const k of flags)assert.equal(p[k],true);return true;}
 const id=p=>{const s=fs.lstatSync(p,{bigint:true});assert.ok(s.ino>0n);return `${s.dev}:${s.ino}`;};
 function assertCleanupSafe(root){guard.assertCleanupSafe(root,"source-junction");contained.assertCleanupSafe(root);}
-function peer(c){return new Promise((resolve,reject)=>{let fingerprint;const socket=tls.connect(controls.tlsOptions(c),()=>{if(!socket.authorized)return socket.destroy(new Error("Untrusted fixture TLS"));fingerprint=crypto.createHash("sha256").update(socket.getPeerCertificate().raw).digest("hex");socket.end();});socket.setTimeout(10000,()=>socket.destroy(new Error("Fixture TLS deadline")));socket.once("error",reject);socket.once("close",bad=>!bad&&fingerprint?resolve(fingerprint):reject(new Error("Fixture TLS drainage unproven")));});}
+const peer=controls.trustedLeaf;
 // The elevated installer fingerprints every source entry before staging.
 function refusedSourceJunction(stderr,token){
  return /^[a-f0-9]{32}$/.test(token) && stderr.split(/\r?\n/).some(line=>

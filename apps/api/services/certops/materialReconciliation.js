@@ -57,7 +57,7 @@ async function lockedOriginal(
     fail("CERTOPS_RECONCILIATION_UNAVAILABLE");
   const binding = (
     await client.query(
-      `SELECT d.assigned_agent_id,d.authorization_revision,d.freshness_seconds,
+      `SELECT d.assigned_agent_id,d.authorization_revision,d.freshness_seconds,d.connector,
       b.state,b.assigned_agent_id AS current_agent,b.authorization_revision AS current_revision,
       r.generation,r.material_version_id,s.desired_generation,s.desired_material_version_id
     FROM certops_consumer_deployments d JOIN certops_consumer_bindings b ON b.workspace_id=d.workspace_id AND b.id=d.binding_id
@@ -73,6 +73,7 @@ async function lockedOriginal(
     binding.assigned_agent_id !== old.assigned_agent_id ||
     binding.current_agent !== old.assigned_agent_id ||
     binding.authorization_revision !== intent.authorizationRevision ||
+    (binding.connector || null) !== (intent.connector || null) ||
     Number(binding.generation) !== intent.generation ||
     binding.material_version_id !== intent.materialVersionId
   )

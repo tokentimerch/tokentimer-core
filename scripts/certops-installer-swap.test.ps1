@@ -80,8 +80,19 @@ try {
   if (!$existingPreviousRefused -or (Get-FileHash -LiteralPath (Join-Path $previous 'version.txt') -Algorithm SHA256).Hash -ne $before -or [IO.File]::ReadAllText((Join-Path $app 'version.txt')) -ne 'candidate-version') { throw 'Existing recovery files must not be overwritten or removed' }
   # The separate driver adds a genuine second-rename failure and independently
   # captured app -> previous -> app notifications under a different owned root.
-  $null = & node (Join-Path $PSScriptRoot 'certops-installer-second-rename-support.js')
-  if ($LASTEXITCODE -ne 0) { throw 'Supporting second-rename activation regression failed' }
+  # Reproduce a runner with distinct temporary parents. The support process
+  # owns a sibling of this fixture and retains it if child cleanup is uncertain.
+  $savedTemp = $env:TEMP
+  $savedTmp = $env:TMP
+  try {
+    $env:TEMP = [IO.Path]::GetDirectoryName($root)
+    $env:TMP = $root
+    $null = & node (Join-Path $PSScriptRoot 'certops-installer-second-rename-support.js')
+    if ($LASTEXITCODE -ne 0) { throw 'Supporting second-rename activation regression failed' }
+  } finally {
+    $env:TEMP = $savedTemp
+    $env:TMP = $savedTmp
+  }
   $null = & node (Join-Path $PSScriptRoot 'certops-installer-path-support.js')
   if ($LASTEXITCODE -ne 0) { throw 'Supporting literal path and junction regression failed' }
   [ordered]@{ productionAstParsed = $true; bothRenamesProtected = $true; unexpectedPathsRefused = $true; realFirstRenameRefused = $true; predecessorPreserved = $true; failedStagingRemoved = $true; handleReleased = $true; actualPositiveActivation = $true; existingRecoveryPreserved = $true; actualSecondRenameRestoration = $true; actualCopyPathAndJunctionControls = $true; scope = 'owned-temporary-filesystem-only' } | ConvertTo-Json -Compress

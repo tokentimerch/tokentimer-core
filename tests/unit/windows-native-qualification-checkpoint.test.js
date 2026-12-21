@@ -20,6 +20,55 @@ function fixture(t) {
   };
 }
 
+test("journey failures disclose only the selected installer check", (t) => {
+  const { checkpoint, read, readText } = fixture(t);
+  assert.throws(() => checkpoint.journeyStep("first-rename"));
+  for (const stage of ["candidate-pack", "scm-install", "scm-activation", "enrollment",
+    "scm-identity", "bootstrap-scrub", "adoption", "journey"]) checkpoint.advance(stage);
+  for (const step of ["adaptive-window", "first-renewal", "second-renewal", "streamed-logs",
+    "interrupted-renewal", "capture-agent", "interrupt-agent", "release-dns", "reconcile-lease", "reconcile-key",
+    "verified-rollback", "rollback-original", "rollback-original-native", "rollback-original-sni",
+    "rollback-original-iis", "rollback-original-binding",
+    "rollback-original-shadow", "rollback-original-profile", "rollback-original-agent",
+    "rollback-original-port", "rollback-original-sibling", "rollback-sibling", "rollback-shadow",
+    "rollback-failure", "rollback-evidence", "rollback-retry", "rollback-final", "public-retirement", "reregistration",
+    "installed-handoff", "output-privacy"]) checkpoint.journeyStep(step);
+  checkpoint.journeyStep("installer-swap");
+  checkpoint.journeyStep("installer-pe");
+  checkpoint.journeyStep("first-rename");
+  assert.throws(() => checkpoint.journeyStep("sensitive-input"));
+  checkpoint.fail(new assert.AssertionError({ message: "sensitive-input" }));
+  assert.deepEqual(read().failure, {
+    errorClass: "AssertionError", errorCode: "ERR_ASSERTION", step: "first-rename",
+  });
+  assert.equal(readText().includes("sensitive-input"), false);
+  assert.throws(() => checkpoint.journeyStep("second-rename"));
+
+  const next = fixture(t);
+  for (const stage of ["candidate-pack", "scm-install", "scm-activation", "enrollment",
+    "scm-identity", "bootstrap-scrub", "adoption", "journey"]) next.checkpoint.advance(stage);
+  next.checkpoint.journeyStep("second-rename");
+  next.checkpoint.journeyStep("installer-upgrade");
+  next.checkpoint.journeyStep(null);
+  next.checkpoint.fail(new Error("sensitive-input"));
+  assert.deepEqual(next.read().failure, { errorClass: "Error", errorCode: null });
+});
+
+test("encoding diagnostics persist the original phase without native output", (t) => {
+  const { checkpoint, read, readText } = fixture(t);
+  for (const stage of ["candidate-pack", "scm-install", "scm-activation", "enrollment",
+    "scm-identity", "bootstrap-scrub", "adoption", "journey"]) checkpoint.advance(stage);
+  const { CASES } = require("../e2e/helpers/certops-windows-config-encoding");
+  for (const phase of ["service", "input", "custody", "inventory", "backup", ...CASES,
+    "restore", "restart", "heartbeat", "proof"]) checkpoint.journeyStep("encoding-" + phase);
+  assert.throws(() => checkpoint.journeyStep("encoding-private-input"));
+  checkpoint.journeyStep("encoding-" + CASES[1]);
+  checkpoint.fail(new Error("private-input"));
+  checkpoint.fail(new Error("cleanup"));
+  assert.deepEqual(read().failure, { errorClass: "Error", errorCode: null, step: "encoding-utf16le-bom" });
+  assert.equal(readText().includes("private-input"), false);
+});
+
 test("native qualification records entered and completed stages and finishes after cleanup", (t) => {
   const { checkpoint, directory, read } = fixture(t);
   assert.deepEqual(read(), {
@@ -94,6 +143,17 @@ test("installer preflight exposes only recognized categories, never native stder
     ["use a verified package extracted into a protected directory (" + sensitive + ")", "ERR_WINDOWS_INSTALL_SOURCE_PREFLIGHT"],
     ["packaged Node runtime validation failed (" + sensitive + ")", "ERR_WINDOWS_INSTALL_RUNTIME_PREFLIGHT"],
     ["installation preflight refused; " + sensitive, "ERR_WINDOWS_INSTALL_ROOT_PREFLIGHT"],
+    ["native package preflight failed; " + sensitive, "ERR_WINDOWS_INSTALL_PACKAGE_PREFLIGHT"],
+    ["interrupted upgrade recovery failed; " + sensitive, "ERR_WINDOWS_INSTALL_RECOVERY"],
+    ["recovery_required: package staging failed; " + sensitive, "ERR_WINDOWS_INSTALL_STAGING"],
+    ["failed to stage the agent package; " + sensitive, "ERR_WINDOWS_INSTALL_STAGING"],
+    ["preparation incomplete; " + sensitive, "ERR_WINDOWS_INSTALL_PREPARATION"],
+    ["upgrade preparation failed; " + sensitive, "ERR_WINDOWS_INSTALL_PREPARATION"],
+    ["recovery_required: package activation failed; " + sensitive, "ERR_WINDOWS_INSTALL_ACTIVATION"],
+    ["recovery_required: upgrade health check failed; " + sensitive, "ERR_WINDOWS_INSTALL_HEALTH"],
+    ["upgrade failed its health check; " + sensitive, "ERR_WINDOWS_INSTALL_HEALTH"],
+    ["upgrade failed its post-install health check and was rolled back to the previous version; " + sensitive, "ERR_WINDOWS_INSTALL_ROLLED_BACK"],
+    ["upgrade failed its health check spoof; " + sensitive, "ERR_WINDOWS_INSTALL_FAILED"],
     ["other " + sensitive, "ERR_WINDOWS_INSTALL_FAILED"],
   ];
   for (const [message, code] of cases) {
@@ -256,4 +316,87 @@ test("native adoption failure receipts expose only fixed job and evidence values
   }] }) }, "workspace", "job"), {
     status: "rejected", errorCode: null, rejectionReason: "target_out_of_scope", failureClass: null, evidence: [],
   });
+});
+
+
+test("adoption observes only new DNS proxy traffic and distinguishes missing counters", () => {
+  const { observeDnsWindow } = require("../e2e/windows-adoption-retention-journey");
+  let count = 7;
+  const observed = observeDnsWindow(() => count);
+  assert.equal(observed(), false);
+  count++;
+  assert.equal(observed(), true);
+  count = 1;
+  assert.equal(observed(), null);
+  assert.equal(observeDnsWindow(undefined)(), null);
+  assert.equal(observeDnsWindow(() => { throw new Error("private"); })(), null);
+});
+
+test("only a running renewal with DNS traffic and one successful client can await completion", () => {
+  const { canAwaitCompletion } = require("../e2e/windows-adoption-retention-journey");
+  const receipt = { available: true, newCount: 1, completedCount: 1, delegatedExitCodes: [0] };
+  assert.equal(canAwaitCompletion("running", true, receipt), true);
+  for (const status of ["failed","succeeded","claimed",null]) {
+    assert.equal(canAwaitCompletion(status, true, receipt), false);
+  }
+  for (const observed of [null,false]) {
+    assert.equal(canAwaitCompletion("running", observed, receipt), false);
+  }
+  for (const patch of [{available:false},{newCount:2},{completedCount:0},{delegatedExitCodes:[1]},{delegatedExitCodes:[0,1]}]) {
+    assert.equal(canAwaitCompletion("running", true, {...receipt,...patch}), false);
+  }
+});
+
+test("adoption timeout receipt exposes only allowlisted facts", () => {
+  const { adoptionTimeoutReceipt } = require("../e2e/windows-adoption-retention-journey");
+  assert.deepEqual(adoptionTimeoutReceipt("running", false), { lastJobStatus: "running", dnsProxyRequestObserved: false });
+  assert.deepEqual(adoptionTimeoutReceipt("synthetic-private", "synthetic-private"), { lastJobStatus: null, dnsProxyRequestObserved: null });
+});
+
+test("adoption ACME exit code is bounded and claim scoped", async () => {
+  const { readRenewalFailure } = require("../e2e/windows-adoption-retention-journey");
+  const rows = [[{status:"failed",claim_id:"claim",error_code:"AGENT_RESULT_FAILED",failure_class:"acme-order"}], [
+    {evidence_type:"validation.failed",step:"acme",exit_code:"7"},
+    {evidence_type:"validation.failed",step:"acme",exit_code:"999"},
+    {evidence_type:"validation.failed",step:"acme",exit_code:"private"},
+    {evidence_type:"deployment.checked",step:"verify",exit_code:"7"},
+  ]];
+  const receipt = await readRenewalFailure({query:async()=>({rows:rows.shift()})}, "workspace", "job");
+  assert.equal(receipt.evidence[0].exitCode, 7);
+  for (const row of receipt.evidence.slice(1)) assert.equal(Object.hasOwn(row, "exitCode"), false);
+  assert.doesNotMatch(JSON.stringify(receipt), /private/);
+});
+
+
+test("adoption wrapper receipt aggregates are bounded and restricted to the run window", () => {
+  const { snapshotWrapperReceipts, summarizeWrapperReceipts } = require("../e2e/windows-adoption-retention-journey");
+  const runId = "a".repeat(32), files = {};
+  const io = { readdirSync: () => Object.keys(files), lstatSync: file => ({ isFile: () => true, isSymbolicLink: () => false, size: files[require("node:path").basename(file)].length }), readFileSync: file => files[require("node:path").basename(file)] };
+  files["1-a.json"] = JSON.stringify({schemaVersion:1,platform:"win32",runId,delegatedExit:0});
+  const before = snapshotWrapperReceipts("safe",runId,io);
+  files["2-b.json"] = JSON.stringify({schemaVersion:1,platform:"win32",runId,delegatedExit:7,private:"SECRET"});
+  files["3-c.json"] = JSON.stringify({schemaVersion:1,platform:"win32",runId,delegatedExit:null});
+  files["4-d.json"] = JSON.stringify({schemaVersion:1,platform:"win32",runId:"b".repeat(32),delegatedExit:3});
+  const after = snapshotWrapperReceipts("safe",runId,io), result = summarizeWrapperReceipts(before,after);
+  assert.deepEqual(result,{available:true,beforeCount:1,afterCount:3,newCount:2,completedCount:1,delegatedExitCodes:[7]});
+  assert.doesNotMatch(JSON.stringify(result),/SECRET/);
+  files["2-b.json"] = JSON.stringify({schemaVersion:1,platform:"win32",runId,delegatedExit:1,acmeHints:["signature","SECRET","account","signature"]});
+  const classified = summarizeWrapperReceipts(before,snapshotWrapperReceipts("safe",runId,io));
+  assert.deepEqual(classified.acmeHints,["account","signature"]);
+  assert.doesNotMatch(JSON.stringify(classified),/SECRET/);
+  assert.deepEqual(summarizeWrapperReceipts(null,after),{available:false});
+  files["5-e.json"] = "{incomplete";
+  assert.equal(snapshotWrapperReceipts("safe",runId,io),null);
+  files["5-e.json"] = JSON.stringify({schemaVersion:1,platform:"win32",runId,delegatedExit:9999});
+  assert.equal(summarizeWrapperReceipts(before,snapshotWrapperReceipts("safe",runId,io)).completedCount,1);
+});
+
+
+test("named scenarios propagate the original child failure and return successful results", async () => {
+  const { runNamedScenario } = require("../e2e/helpers/certops-windows-native-checkpoint");
+  const context = { async test(_name, work) { try { await work(); } catch {} } };
+  const original = new Error("synthetic child failure");
+  await assert.rejects(runNamedScenario(context, "failure", async () => { throw original; }), error => error === original);
+  const result = {};
+  assert.equal(await runNamedScenario(context, "success", async () => result), result);
 });

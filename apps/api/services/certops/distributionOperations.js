@@ -31,15 +31,23 @@ async function putBinding({ workspaceId, groupId, bindingId = crypto.randomUUID(
           AND (j.status IN ('claimed','running','orphaned_unknown_effect') OR j.needs_operator_reconciliation IS TRUE OR d.stage='orphaned_unknown_effect') LIMIT 1`, [workspaceId, bindingId]);
       if (live.rowCount) fail("CERTOPS_CONSUMER_REASSIGNMENT_REQUIRES_RECONCILIATION");
     }
-    if (binding.verificationPolicy === "installed") {
-      const agent = (await client.query("SELECT platform FROM certops_agents WHERE workspace_id=$1 AND id=$2", [workspaceId,binding.agentId])).rows[0];
-      if (agent?.platform === "win32") fail("CERTOPS_DEPLOYMENT_ASSURANCE_MISMATCH",422);
+    const storeOnly = binding.connector === "windows-material-store-only-v1";
+    const agent = (await client.query("SELECT platform,declared_capabilities,capabilities_updated_at FROM certops_agents WHERE workspace_id=$1 AND id=$2", [workspaceId,binding.agentId])).rows[0];
+    if (storeOnly && (agent?.platform !== "win32" || binding.verificationPolicy !== "installed" ||
+      !require("./agentJobEligibility").hasFreshCapability({declaredCapabilities:agent.declared_capabilities,capabilitiesUpdatedAt:agent.capabilities_updated_at,capability:"windows-material-store-only-v1"})))
+      fail("CERTOPS_DEPLOYMENT_ASSURANCE_MISMATCH",422);
+    if (!storeOnly && binding.verificationPolicy === "installed" && agent?.platform === "win32") fail("CERTOPS_DEPLOYMENT_ASSURANCE_MISMATCH",422);
+    if (storeOnly) {
+      const policy = (await client.query("SELECT policy FROM certops_consumer_lifecycle WHERE workspace_id=$1 AND binding_id=$2", [workspaceId,bindingId])).rows[0]?.policy;
+      if (policy?.independentStaging === true) fail("CERTOPS_DEPLOYMENT_STAGING_UNSUPPORTED",422);
+      if (!require("./distributionMaintenance").supportedActivation(policy,binding.verificationPolicy,agent.platform,binding.connector))
+        fail("CERTOPS_ACTIVATION_CONNECTOR_UNSUPPORTED",422);
     }
     // Compare validated typed values while holding the group and binding locks.
     // An identical PUT must preserve approvals, proofs and local authorization.
     const authorization = { assigned_agent_id: binding.agentId, deployment_profile_ref: binding.deploymentProfileRef,
       profile_revision: binding.profileRevision, required: binding.required, wave: binding.wave,
-      verification_policy: binding.verificationPolicy, freshness_seconds: binding.freshnessSeconds, state: binding.state };
+      verification_policy: binding.verificationPolicy, connector: binding.connector || null, freshness_seconds: binding.freshnessSeconds, state: binding.state };
     if (old && Object.entries(authorization).every(([key,value]) => old[key] === value)) return old;
     if (old) {
       const unresolved = await client.query(`SELECT 1 FROM certops_consumer_deployments d
@@ -52,16 +60,16 @@ async function putBinding({ workspaceId, groupId, bindingId = crypto.randomUUID(
     }
     let row;
     try { row = (await client.query(`INSERT INTO certops_consumer_bindings(id,workspace_id,group_id,assigned_agent_id,deployment_profile_ref,
-      profile_revision,required,wave,verification_policy,freshness_seconds,state)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+      profile_revision,required,wave,verification_policy,freshness_seconds,state,connector)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
       ON CONFLICT(id) DO UPDATE SET assigned_agent_id=EXCLUDED.assigned_agent_id,
       deployment_profile_ref=EXCLUDED.deployment_profile_ref,profile_revision=EXCLUDED.profile_revision,
       required=EXCLUDED.required,wave=EXCLUDED.wave,verification_policy=EXCLUDED.verification_policy,
-      freshness_seconds=EXCLUDED.freshness_seconds,state=EXCLUDED.state,
+      freshness_seconds=EXCLUDED.freshness_seconds,state=EXCLUDED.state,connector=EXCLUDED.connector,
       authorization_revision=certops_consumer_bindings.authorization_revision+1
       WHERE certops_consumer_bindings.workspace_id=EXCLUDED.workspace_id RETURNING *`,
     [bindingId,workspaceId,groupId,binding.agentId,binding.deploymentProfileRef,binding.profileRevision,
-      binding.required,binding.wave,binding.verificationPolicy,binding.freshnessSeconds,binding.state])).rows[0];
+      binding.required,binding.wave,binding.verificationPolicy,binding.freshnessSeconds,binding.state,binding.connector || null])).rows[0];
     } catch (error) {
       // The profile reservation survives removal; do not replace its history.
       if (error.code === "23505" && error.constraint === "certops_consumer_bindings_workspace_id_assigned_agent_id_de_key") {
@@ -247,7 +255,7 @@ async function advanceRollout(client, workspaceId, groupId, rolloutId) {
     if (preparationOnly && d.staging_job_id) continue;
     if(!rollout.verification_only && d.activation_policy) {
       const maintenance=require("./distributionMaintenance");
-      if(!maintenance.supportedActivation(d.activation_policy,d.verification_policy,d.agent_platform || "linux"))continue;
+      if(!maintenance.supportedActivation(d.activation_policy,d.verification_policy,d.agent_platform || "linux",d.connector))continue;
       if(d.activation_policy.validUntil && Date.parse(d.activation_policy.validUntil) <= now)continue;
       if(!preparationOnly && !maintenance.activationDecision(d.activation_policy).allowed)continue;
     }
@@ -262,6 +270,7 @@ async function advanceRollout(client, workspaceId, groupId, rolloutId) {
           fingerprintSha256:rollout.fingerprint_sha256,generation:Number(rollout.generation),
           deploymentProfileRef:d.deployment_profile_ref,profileRevision:d.profile_revision,
           authorizationRevision:d.authorization_revision,verificationPolicy:d.verification_policy,
+          ...(d.connector ? {connector:d.connector} : {}),
           ...(d.activation_policy?{activationPolicy:d.activation_policy}:{}),
           ...(preparationOnly?{preparationOnly:true}:{}),
           ...(rollout.verification_only?{verificationOnly:true}:{}) } } });

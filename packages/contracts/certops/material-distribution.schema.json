@@ -191,6 +191,9 @@
         "authorizationRevision": {
           "$ref": "#/definitions/revision"
         },
+        "connector": {
+          "$ref": "#/definitions/windowsStoreConnector"
+        },
         "verificationPolicy": {
           "enum": [
             "installed",
@@ -214,6 +217,32 @@
         }
       },
       "allOf": [
+        {
+          "if": {
+            "required": [
+              "connector"
+            ]
+          },
+          "then": {
+            "properties": {
+              "verificationPolicy": {
+                "const": "installed"
+              },
+              "activationPolicy": {
+                "properties": {
+                  "independentStaging": {
+                    "const": false
+                  }
+                }
+              }
+            },
+            "not": {
+              "required": [
+                "preparationOnly"
+              ]
+            }
+          }
+        },
         {
           "if": {
             "required": [
@@ -478,6 +507,9 @@
         "profileRevision": {
           "$ref": "#/definitions/revision"
         },
+        "connector": {
+          "$ref": "#/definitions/windowsStoreConnector"
+        },
         "required": {
           "type": "boolean"
         },
@@ -504,7 +536,23 @@
             "removed"
           ]
         }
+      },
+      "if": {
+        "required": [
+          "connector"
+        ]
+      },
+      "then": {
+        "properties": {
+          "verificationPolicy": {
+            "const": "installed"
+          }
+        }
       }
+    },
+    "windowsStoreConnector": {
+      "const": "windows-material-store-only-v1",
+      "description": "Windows LocalMachine personal certificate store installation with no service activation."
     },
     "provider": {
       "enum": [

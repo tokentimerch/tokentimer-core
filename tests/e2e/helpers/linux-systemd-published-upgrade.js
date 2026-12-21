@@ -2,9 +2,8 @@
  * Qualification: authenticated published Linux predecessor upgrade
  *
  * Use trusted-main certops-linux-published-upgrade.yml separately on Ubuntu 22.04/24.04.
- * Install actual public v0.17.2 asset 612562598, tokentimer-agent-0.17.2.tgz, 410054
- * bytes, SHA256 c602fe36825c74d423c2c9b89680df3b1ac76542f71804de14dc5e2ec5aa85bf;
- * validate official release metadata/checksum/archive version/runtime. Reject links,
+ * Install the selected immutable published predecessor and validate official
+ * release metadata, archive checksum, version and runtime. Reject links,
  * special/duplicate/unsafe members before owned extraction. Build candidate with real
  * pack-release.js/required Go Windows payload; version must be later, never inject
  * candidate runtime into historical package. This is hash provenance, not code signing.
@@ -27,10 +26,10 @@
  */
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
 const {createHostGate}=require("../../../packages/agent/scripts/host-gate");
-const {baseline,laterVersion,verifyTree}=require("../../../scripts/certops-linux-published-package");
+const {baseline,baselineForTag,laterVersion,requireExactCandidate,verifyTree}=require("../../../scripts/certops-linux-published-package");
 const SCENARIOS=["linux-published-baseline-executes-job","linux-published-upgrade-preserves-state","linux-published-upgrade-reuses-authority","linux-published-upgrade-preserves-job-history","linux-published-upgrade-owned-restoration"];
 const sha=file=>crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
-function verifyProof(value){assert.equal(value.baselineVersion,baseline.version);assert.equal(value.publishedAssetId,baseline.assetId);assert.equal(value.publishedArchiveSha256,baseline.sha256);assert.equal(value.publishedArchiveSize,baseline.size);laterVersion(value.candidateVersion);assert.equal(value.candidateVersion,require("../../../packages/agent/package.json").version,"Upgrade evidence must describe the checked-out candidate package");assert.match(value.candidateArchiveSha256,/^[a-f0-9]{64}$/);for(const field of ["publishedFilesVerified","baselineJobExecuted","candidateFilesVerified","configBytesPreserved","credentialBytesPreserved","sameRegistration","bootstrapUnconsumed","freshHeartbeat","candidateJobExecuted","oldJobHistoryUnchanged","oldReplayEntryPreserved","privatePermissionsPreserved","originalConfigRestored"])assert.equal(value[field],true,field);assert.ok(Number.isInteger(value.beforePid)&&value.beforePid>1);assert.ok(Number.isInteger(value.afterPid)&&value.afterPid>1);assert.notEqual(value.beforePid,value.afterPid);assert.equal(value.rollbackClaimed,false);return true;}
+function verifyProof(value){const predecessor=baselineForTag(process.env.CERTOPS_LINUX_UPGRADE_BASELINE);assert.equal(value.baselineVersion,predecessor.version);assert.equal(value.publishedAssetId,predecessor.assetId);assert.equal(value.publishedArchiveSha256,predecessor.sha256);assert.equal(value.publishedArchiveSize,predecessor.size);laterVersion(value.candidateVersion,predecessor);assert.equal(value.candidateVersion,require("../../../packages/agent/package.json").version,"Upgrade evidence must describe the checked-out candidate package");assert.match(value.candidateArchiveSha256,/^[a-f0-9]{64}$/);if(predecessor!==baseline){assert.equal(value.candidateSha,process.env.GITHUB_SHA);requireExactCandidate({archiveSha256:value.candidateArchiveSha256},predecessor);}for(const field of ["publishedFilesVerified","baselineJobExecuted","candidateFilesVerified","configBytesPreserved","credentialBytesPreserved","sameRegistration","bootstrapUnconsumed","freshHeartbeat","candidateJobExecuted","oldJobHistoryUnchanged","oldReplayEntryPreserved","privatePermissionsPreserved","originalConfigRestored"])assert.equal(value[field],true,field);assert.ok(Number.isInteger(value.beforePid)&&value.beforePid>1);assert.ok(Number.isInteger(value.afterPid)&&value.afterPid>1);assert.notEqual(value.beforePid,value.afterPid);assert.equal(value.rollbackClaimed,false);return true;}
 function assertReplayWindow(entry,minimumRemainingMs=0,nowMs=Date.now()){
  assert.ok(entry&&Number.isFinite(entry.expiresAtMs),"Persisted replay entry requires finite numeric expiresAtMs");
  assert.ok(Number.isFinite(nowMs)&&Number.isFinite(minimumRemainingMs)&&minimumRemainingMs>=0);
@@ -41,9 +40,10 @@ async function qualifyPublishedUpgrade(context){
  assert.equal(process.platform,"linux");assert.equal(process.getuid(),0);require("../../../scripts/certops-linux-systemd-ownership").validateHostedEnvironment(process.env);
  const state="/opt/tokentimer-agent/state",configFile=path.join(state,"config.json"),credential=path.join(state,"credential"),replayFile=path.join(state,"replay-store.json"),unit="tokentimer-agent.service";
  const source="tests/e2e/helpers/linux-systemd-published-upgrade.js";
- const gate=createHostGate({suite:"linux-systemd-published-upgrade",strict:true,evidenceLevel:"real-host",reportPath:path.join(repoRoot,"qualification-results/linux-systemd-published-upgrade.json"),fixtureSource:{file:source,sha256:sha(__filename)},requiredCapabilities:["linux","systemd","publishedArchive","candidateArchive"],probeCapabilities:()=>({linux:{available:process.platform==="linux"},systemd:{available:mainPid()>0},publishedArchive:{available:published.baseline.archiveSha256===baseline.sha256},candidateArchive:{available:published.candidate.version===require("../../../packages/agent/package.json").version}})});
+ const predecessor=baselineForTag(published.baseline.tag);
+ const gate=createHostGate({suite:"linux-systemd-published-upgrade",strict:true,evidenceLevel:"real-host",reportPath:path.join(repoRoot,"qualification-results/linux-systemd-published-upgrade.json"),fixtureSource:{file:source,sha256:sha(__filename)},requiredCapabilities:["linux","systemd","publishedArchive","candidateArchive"],probeCapabilities:()=>({linux:{available:process.platform==="linux"},systemd:{available:mainPid()>0},publishedArchive:{available:published.baseline.archiveSha256===predecessor.sha256},candidateArchive:{available:published.candidate.version===require("../../../packages/agent/package.json").version}})});
  gate.report.fixtureSources=["scripts/certops-linux-published-package.js","tests/e2e/linux-systemd-real-journey.js","packages/agent/scripts/install-agent.sh","packages/agent/scripts/pack-release.js"].map(file=>({file,sha256:sha(path.join(repoRoot,file))}));
- gate.report.executionScope="Immutable public v0.17.2 archive to checked-out candidate release archive on actual installed Linux service; production-service-created noop jobs exercise actual HTTP dispatch/results, not certificate mutation or automatic rollback";
+ gate.report.executionScope=`Immutable public ${predecessor.tag} archive to candidate archive on actual installed Linux service; noop jobs exercise actual HTTP dispatch and results`;
  const original=fs.readFileSync(configFile),credentialHash=sha(credential);let changed=false,ready=false,primary,spare,operatorHash,oldJob,history,replayEntry,beforePid,afterPid,proof;
  const registrations=async()=>(await pool.query("SELECT id,agent_id,credential_prefix,created_at FROM certops_agents WHERE workspace_id=$1 ORDER BY id",[workspaceId])).rows;
  const originalRows=await registrations();const own=originalRows.find(row=>row.agent_id===agentId);assert.ok(own);
@@ -54,7 +54,7 @@ async function qualifyPublishedUpgrade(context){
  try{
   await gate.preflight();ready=true;
   await gate.scenario(SCENARIOS[0],async()=>{
-   installedMatches(published.baseline);assert.equal(JSON.parse(fs.readFileSync("/opt/tokentimer-agent/app/package.json")).version,baseline.version);beforePid=await identity();
+   installedMatches(published.baseline);assert.equal(JSON.parse(fs.readFileSync("/opt/tokentimer-agent/app/package.json")).version,predecessor.version);beforePid=await identity();
    command("systemctl",["stop",unit]);assert.equal(mainPid(),0);const config=JSON.parse(original);config.pollIntervalMs=1000;config.heartbeatIntervalMs=3000;config.execution={...config.execution,enabled:true,dryRun:false};fs.writeFileSync(configFile,JSON.stringify(config,null,2)+"\n",{mode:0o600});changed=true;operatorHash=sha(configFile);command("systemctl",["start",unit]);await waitFor(()=>mainPid()>0,"published package service starts enabled fixture policy");await identity();
    oldJob=await executeNoop();beforePid=await identity();history=await jobHistory(oldJob);assert.ok(fs.existsSync(replayFile));replayEntry=JSON.parse(fs.readFileSync(replayFile,"utf8")).entries.find(entry=>entry.jobId===oldJob);assert.ok(replayEntry);assertReplayWindow(replayEntry,180000);assert.equal(sha(credential),credentialHash);
   });
@@ -71,7 +71,8 @@ async function qualifyPublishedUpgrade(context){
   });
   await gate.scenario(SCENARIOS[3],async()=>{
    const newJob=await executeNoop();assert.notEqual(newJob,oldJob);assert.deepEqual(await jobHistory(oldJob),history);assertReplayWindow(replayEntry);assert.deepEqual(JSON.parse(fs.readFileSync(replayFile,"utf8")).entries.find(entry=>entry.jobId===oldJob),replayEntry);assert.equal(sha(credential),credentialHash);assert.equal(sha(configFile),operatorHash);
-   proof={baselineVersion:baseline.version,publishedAssetId:baseline.assetId,publishedArchiveSha256:baseline.sha256,publishedArchiveSize:baseline.size,candidateVersion:published.candidate.version,candidateArchiveSha256:published.candidate.archiveSha256,publishedFilesVerified:true,baselineJobExecuted:true,candidateFilesVerified:true,configBytesPreserved:true,credentialBytesPreserved:true,sameRegistration:true,bootstrapUnconsumed:true,freshHeartbeat:true,candidateJobExecuted:true,oldJobHistoryUnchanged:true,oldReplayEntryPreserved:true,privatePermissionsPreserved:true,beforePid,afterPid,rollbackClaimed:false};
+   proof={baselineVersion:predecessor.version,publishedAssetId:predecessor.assetId,publishedArchiveSha256:predecessor.sha256,publishedArchiveSize:predecessor.size,candidateVersion:published.candidate.version,candidateArchiveSha256:published.candidate.archiveSha256,publishedFilesVerified:true,baselineJobExecuted:true,candidateFilesVerified:true,configBytesPreserved:true,credentialBytesPreserved:true,sameRegistration:true,bootstrapUnconsumed:true,freshHeartbeat:true,candidateJobExecuted:true,oldJobHistoryUnchanged:true,oldReplayEntryPreserved:true,privatePermissionsPreserved:true,beforePid,afterPid,rollbackClaimed:false};
+   if(predecessor!==baseline)proof.candidateSha=published.candidate.candidateSha;
   });
  }catch(error){primary=error;}
  finally{

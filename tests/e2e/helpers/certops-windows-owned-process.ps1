@@ -44,6 +44,33 @@ public sealed class RetainedFixtureProcess : IDisposable {
 function Hash-Text([string]$value){$h=[Security.Cryptography.SHA256]::Create();try{return ([BitConverter]::ToString($h.ComputeHash([Text.Encoding]::UTF8.GetBytes($value)))).Replace('-','').ToLowerInvariant()}finally{$h.Dispose()}}
 function Identity($p){if(!$p -or !$p.ExecutablePath -or !$p.CommandLine){throw 'Complete process identity unavailable'};return @{pid=[int]$p.ProcessId;parentPid=[int]$p.ParentProcessId;createdAt=$p.CreationDate.ToUniversalTime().ToString('o');executable=[string]$p.ExecutablePath;commandSha256=(Hash-Text ([string]$p.CommandLine))}}
 function Same($a,$b){return $a.pid -eq $b.pid -and $a.parentPid -eq $b.parentPid -and $a.createdAt -ceq $b.createdAt -and $a.executable -ieq $b.executable -and $a.commandSha256 -ceq $b.commandSha256}
+function Test-RetainedImage([string]$native,[string]$observed){
+ $comparison=[StringComparison]::OrdinalIgnoreCase
+ if([string]::Equals($native,$observed,$comparison)){return $true}
+ # Git Bash can launch a child through a dot segment in an absolute DOS path.
+ # Fold only those segments. Do not resolve links, expand short names or use cwd.
+ if($observed -notmatch '^[a-zA-Z]:\\' -or $observed -notmatch '\\\.\.?\\'){return $false}
+ $parts=[Collections.Generic.List[string]]::new()
+ foreach($part in $observed.Substring(3).Split('\')){
+  if($part -ceq '.'){continue}
+  if($part -ceq '..'){
+   if(!$parts.Count){return $false}
+   $parts.RemoveAt($parts.Count-1)
+   continue
+  }
+  if(!$part -or $part -match '[. ]$|[:/]'){return $false}
+  $parts.Add($part)
+ }
+ return [string]::Equals($native,$observed.Substring(0,3)+($parts -join '\'),$comparison)
+}
+function Get-LiveProcessIdentity($entry){
+ if($entry.handle.Exited){return $null}
+ $row=Get-CimInstance Win32_Process -Filter "ProcessId=$($entry.identity.pid)"
+ # A child may exit with its parent during the CIM lookup. Only the original
+ # retained handle can prove this. A missing row alone never authorizes a skip.
+ if($entry.handle.Exited){return $null}
+ return (Identity $row)
+}
 function Inventory(){$rows=@(Get-CimInstance Win32_Process -ErrorAction Stop);if($rows.Count -lt 1 -or $rows.Count -gt 8192){throw 'Complete bounded native inventory required'};return $rows}
 $handles=@();$root=$context.identity
 try{
@@ -64,7 +91,8 @@ try{
   $identity=Identity $p;$handle=[RetainedFixtureProcess]::new([uint32]$p.ProcessId)
   $entry=@{identity=$identity;handle=$handle};$handles+=,$entry
   $fresh=Identity (Get-CimInstance Win32_Process -Filter "ProcessId=$($identity.pid)")
-  if(!(Same $fresh $identity) -or $handle.Exited -or $handle.Image -ine $identity.executable -or $handle.Sid -cne 'S-1-5-18'){throw 'Native handle and caller identity disagree'}
+  $entry.nativeImage=$handle.Image
+  if(!(Same $fresh $identity) -or $handle.Exited -or !(Test-RetainedImage $entry.nativeImage $identity.executable) -or $handle.Sid -cne 'S-1-5-18'){throw 'Native handle and caller identity disagree'}
   $entry.createdTicks=$handle.CreatedTicks
   # CIM exposes microseconds; only this presentation comparison truncates submicrosecond FILETIME precision.
   if($handle.CreatedMicroseconds -cne $p.CreationDate.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ')){throw 'Native creation time does not bind original CIM identity'}
@@ -73,16 +101,17 @@ try{
  foreach($p in $last){if($known.ContainsKey([int]$p.ParentProcessId) -and !$known.ContainsKey([int]$p.ProcessId)){throw 'New descendant after capture; preserve state'}}
  foreach($entry in $handles){
   # A retained exited handle proves drainage; PID absence alone never does.
-  if($entry.handle.Exited){continue}
-  $fresh=Identity (Get-CimInstance Win32_Process -Filter "ProcessId=$($entry.identity.pid)")
+  $fresh=Get-LiveProcessIdentity $entry
+  if($null -eq $fresh){continue}
   if(!(Same $fresh $entry.identity) -or $entry.handle.CreatedTicks -cne $entry.createdTicks){throw 'Captured identity changed before termination'}
  }
  # Root first prevents its completion callbacks from starting another operation.
- foreach($entry in $handles){if(!$entry.handle.Exited){
-  $fresh=Identity (Get-CimInstance Win32_Process -Filter "ProcessId=$($entry.identity.pid)")
+ foreach($entry in $handles){
+  $fresh=Get-LiveProcessIdentity $entry
+  if($null -eq $fresh){continue}
   if(!(Same $fresh $entry.identity)){throw 'Fresh process replacement at destructive boundary'}
-  $entry.handle.Terminate($entry.createdTicks,$entry.identity.executable)
- }}
+  $entry.handle.Terminate($entry.createdTicks,$entry.nativeImage)
+ }
  foreach($entry in $handles){$entry.handle.Wait()}
  $clock=[Diagnostics.Stopwatch]::StartNew();$clear=$false
  do{

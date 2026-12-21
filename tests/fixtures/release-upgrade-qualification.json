@@ -62,7 +62,7 @@
       },
       "candidate": {
         "version": "0.22.0",
-        "commit": "bc60bd7649fefb9b5aa72e5e703aa7af07af79f7"
+        "commit": "173c8987809ab1cf8612fa841cd93ee17bfcd85a"
       },
       "expectedMigrations": [[138, "certops_store_only_connector"]],
       "postgresMajor": 16,

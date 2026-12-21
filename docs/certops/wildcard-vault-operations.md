@@ -89,7 +89,7 @@ Set `declaredTargetSelectors` to the issuer's certificate names or the
 consumer's binding ID; the issuer also needs `declaredCommandProfileNames`.
 An agent can register successfully yet claim no work if these are missing.
 For NGINX validation/reload permissions, use the
-[Linux installer instructions](agent/install-linux.md#nginx-reload).
+[Linux installer instructions](agent/linux/services.md#nginx-reload).
 The issuer example agrees to CA terms without an email address; configure
 Certbot's `--email <address>` if you want notices from the CA.
 

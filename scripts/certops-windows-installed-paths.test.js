@@ -114,21 +114,19 @@ test("ACME scratch root uses the protected native allocator and retains its iden
 
 test("installer adapters change only the owned root in staged generic and historical scripts", (t) => {
   const generic = fs.readFileSync(path.join(__dirname, "../packages/agent/scripts/install-agent.ps1"), "utf8");
-  const historical = '\uFEFF$InstallRoot = "C:\\ProgramData\\TokenTimerAgent"\r\nWrite-Output $InstallRoot\r\n';
+  const historical = '$script:RequiresBundledRuntime = $false\r\n$LegacyInstallRoot = "C:\\ProgramData\\TokenTimerAgent"\r\n';
   const ownedRoot = "C:\\fixture\\Unicode \u00e9 apostrophe' dollar$&";
-  for (const [isHistorical, source, variable] of [
-    [false, generic, "$LegacyInstallRoot"],
-    [true, historical, "$InstallRoot"],
-  ]) {
+  const variable = "$LegacyInstallRoot";
+  for (const source of [generic, historical]) {
     const { fixture, original } = withInstallerPackage(t, source);
-    const staged = writeOwnedInstallerAdapter(fixture, ownedRoot, { historical: isHistorical });
+    const staged = writeOwnedInstallerAdapter(fixture, ownedRoot);
     const expected = source.replace(/^\uFEFF/, "").replace(
       variable + ' = "C:\\ProgramData\\TokenTimerAgent"',
       () => variable + " = 'C:\\fixture\\Unicode \u00e9 apostrophe'' dollar$&'",
     );
     assert.equal(fs.readFileSync(staged, "utf8"), "\uFEFF" + expected);
     assert.deepEqual(fs.readFileSync(original), Buffer.from(source));
-    assert.throws(() => writeOwnedInstallerAdapter(fixture, ownedRoot, { historical: isHistorical }), { code: "EEXIST" });
+    assert.throws(() => writeOwnedInstallerAdapter(fixture, ownedRoot), { code: "EEXIST" });
   }
 });
 
@@ -138,17 +136,17 @@ test("installer adapter refuses unsupported, ambiguous and bundled fixtures befo
   const generic = selector + "\n" + fixed + "\n";
   const duplicate = generic + "  $legacyinstallroot = 'other'\n";
   const cases = [
-    [generic, undefined, true, /Unexpected installer runtime selector/],
-    [selector, undefined, false, /exactly one installer fixture root/],
-    [duplicate, undefined, false, /exactly one installer fixture root/],
-    [generic.replace("C:", "D:"), undefined, false, /Unexpected installer fixture root/],
-    [generic.replace("$false", "$true"), undefined, false, /Expected the generic installer runtime/],
-    [generic + selector, undefined, false, /Unexpected installer runtime selector/],
-    [generic, { windowsBundledRuntime: {} }, false, /Expected an unbundled Windows qualification package/],
+    ['$InstallRoot = "C:\\ProgramData\\TokenTimerAgent"\n', undefined, /Unexpected installer runtime selector/],
+    [selector, undefined, /exactly one installer fixture root/],
+    [duplicate, undefined, /exactly one installer fixture root/],
+    [generic.replace("C:", "D:"), undefined, /Unexpected installer fixture root/],
+    [generic.replace("$false", "$true"), undefined, /Expected the generic installer runtime/],
+    [generic + selector, undefined, /Unexpected installer runtime selector/],
+    [generic, { windowsBundledRuntime: {} }, /Expected an unbundled Windows qualification package/],
   ];
-  for (const [source, manifest, historical, failure] of cases) {
+  for (const [source, manifest, failure] of cases) {
     const { fixture } = withInstallerPackage(t, source, manifest);
-    assert.throws(() => writeOwnedInstallerAdapter(fixture, "C:\\fixture", { historical }), failure);
+    assert.throws(() => writeOwnedInstallerAdapter(fixture, "C:\\fixture"), failure);
     assert.ok(!fs.existsSync(path.join(fixture, "scripts/qualification-install.ps1")));
   }
   const { fixture } = withInstallerPackage(t, generic);

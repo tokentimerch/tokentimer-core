@@ -118,6 +118,8 @@ export function isPagerDutyRecovery(
   currentThreshold = null,
   now = new Date(),
 ) {
+  // A policy deadline can move when the rule changes or unrelated KV data is updated.
+  if (context?.kv_deadline === "rotation_policy") return false;
   if (!hasPagerDutyExpiryEvidence(incident, context)) return false;
   if (
     incident.expiry_authority === "provider" &&
@@ -143,6 +145,8 @@ async function loadContext(client, workspaceId, tokenId) {
   const result = await client.query(
     `SELECT t.id AS token_id, t.expiration::text, t.name, t.type, t.renewal_url,
             t.cert_lifecycle_status, t.source_provider, t.source_observed_at::text, t.auto_sync_managed,
+            t.source_dimensions->>'kvDeadline' AS kv_deadline,
+            t.source_dimensions->'kvRotation'->>'dateSource' AS rotation_date_source,
             ws.webhook_urls, ws.contact_groups, ws.default_contact_group_id, ws.alert_thresholds,
             ws.email_alerts_enabled,
             ws.delivery_window_start, ws.delivery_window_end, ws.delivery_window_tz,
@@ -711,7 +715,9 @@ function triggerPayload(incident, context, webhook) {
     payload: {
       summary:
         webhook.template ||
-        `${name} ${days <= 0 ? `expired ${Math.abs(days)} day(s) ago` : `expires in ${days} day(s)`} (on ${context.expiration}).`,
+        (context.kv_deadline === "rotation_policy" ?
+          `${name} rotation deadline: ${context.expiration} (${context.rotation_date_source}).` :
+        `${name} ${days <= 0 ? `expired ${Math.abs(days)} day(s) ago` : `expires in ${days} day(s)`} (on ${context.expiration}).`),
       source: "TokenTimer",
       severity,
       timestamp: new Date().toISOString(),

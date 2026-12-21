@@ -249,6 +249,9 @@ jobs:
       - name: Run unit tests
         run: pnpm run test:unit
 
+      - name: Verify Windows release archive repacking
+        run: python3 scripts/windows-release-artifact-binding.test.py StandardRepackTests PilotRepackTests -v
+
       - name: Validate contracts manifest
         run: pnpm run check:contracts
 
@@ -650,7 +653,7 @@ jobs:
           CERTOPS_ENABLED: "true"
         run: |
           node apps/api/migrations/migrate.js
-          node --test --test-force-exit --test-concurrency=1 tests/postgres/distribution-lifecycle.test.js tests/postgres/distribution-cleanup.test.js tests/postgres/distribution-staging.test.js tests/postgres/material-reconciliation.test.js
+          node --test --test-force-exit --test-concurrency=1 tests/postgres/distribution-lifecycle.test.js tests/postgres/distribution-cleanup.test.js tests/postgres/distribution-staging.test.js tests/postgres/material-reconciliation.test.js tests/postgres/store-only-distribution.test.cjs
       - name: Prove real Vault cleanup completion and receipt retry through HTTP
         run: node scripts/run-cleanup-completion-acceptance.cjs
       - name: Prove separate OpenBao cleanup identity and real provider completion
@@ -1272,7 +1275,7 @@ jobs:
   windows_agent_quality:
     name: Windows Agent Quality Checks
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

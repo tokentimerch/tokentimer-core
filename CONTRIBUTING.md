@@ -69,6 +69,8 @@ After a change is merged, the push CI run on `main` remains the authoritative po
 
 ### Maintainer documentation
 
+Run `node scripts/ci-guards/doc-anchors.cjs` after editing guides. If you rename a heading, keep its old ID on the original page with `<a id="old-name"></a>`. If the section moved, link to its new location beside the alias. Run the same command with `--update` to add new bookmarks and review the additions to `doc-anchors.txt`.
+
 Repository maintenance workflows live under
 [.github/maintainers/](.github/maintainers/README.md), separate from the
 installation, configuration and operations guides in `docs/`.
