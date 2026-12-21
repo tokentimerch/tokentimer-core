@@ -2,9 +2,9 @@
 
 The source rehearsal verifies a published Core upgrade and a pre-upgrade logical restore on PostgreSQL. The [qualification registry](../../tests/fixtures/release-upgrade-qualification.json) records the exact source, database image and identity provider image for the 0.x scenarios, plus historical package digests and separate overlay composition pins.
 
-## Reproduce the final receipt
+## Reproduce a source receipt
 
-Use an isolated checkout with the matching qualification harness, Node 24, pnpm, Docker and tar. Keep the checkout free of a local `.env` so the runtime uses only the disposable settings. The test checks the API, worker, package and lockfile trees against Core candidate `f877290166f8a66798320f15cf84ce981c486fe2`. The published runtime comes from Core v0.21.1 at `d72d7b9c941c8b1ac040f4106bafb22fe502e813` and uses the identical frozen lockfile. The final run uses PostgreSQL 16.16 and a digest-pinned Keycloak 26.8.1. On Linux, install the browser dependencies if needed. [Playwright browser dependencies](https://playwright.dev/docs/browsers#install-system-dependencies)
+Use an isolated checkout with the matching qualification harness, Node 24, pnpm, Docker and tar. Keep the checkout free of a local `.env`. Choose a registered path and check out its candidate runtime tree with this harness applied. The rehearsal verifies the API, worker, packages and frozen lockfile against that candidate and runs the published source from the exact baseline tag. The v0.22.0 path below is an interim source probe against main. Add a separate path pinned to the final candidate for release qualification. On Linux, install the browser dependencies if needed. [Playwright browser dependencies](https://playwright.dev/docs/browsers#install-system-dependencies)
 
 ```bash
 set -euo pipefail
@@ -12,7 +12,8 @@ git fetch origin main --tags
 pnpm install --frozen-lockfile
 pnpm exec playwright install chromium --only-shell
 plan=./tests/fixtures/release-upgrade-qualification.json
-read_plan() { node -p "require('$plan').paths[0].$1"; }
+export TT_RELEASE_UPGRADE_PATH_ID=core-0.22-to-next-main-source-probe
+read_plan() { node -p "require('$plan').paths.find(path => path.id === process.env.TT_RELEASE_UPGRADE_PATH_ID).$1"; }
 docker pull "$(read_plan samlIdpImage)"
 
 export TT_RELEASE_UPGRADE_DISPOSABLE=1 DB_HOST=127.0.0.1
@@ -43,7 +44,7 @@ The same pre-upgrade, candidate and restored-source checkpoints cover local and 
 
 Other scenarios reuse the historical agent, signing pin, executor token, MCP connection, OAuth tokens and stored integration credential. The MCP OAuth path checks correlated JSON-RPC initialization and calls the read-only `tt_whoami` tool on the bound workspace with each original and rotated access token. HTTP 200 JSON-RPC errors fail validation. The test also verifies PostgreSQL re-entry, ledger identity, replay and a pre-upgrade logical restore.
 
-Receipt v4 requires all 21 scenarios, exact source, PostgreSQL and IdP identities, and the SHA-256 fingerprint of the rehearsal, its fixtures, and its verifier. Verify it from a checkout with the same harness. The verifier rejects missing or different fingerprints, extra payload fields, missing or duplicate rows, and nonpassing required scenarios. Retain only sanitized receipts. Earlier v1 and v2 receipts describe candidate `3b498f3c` and omit SAML. V3 includes SAML but predates the reviewed SSO and MCP assertions. The verifier labels v1–v3 as historical and `--require-final` rejects them.
+Receipt v5 requires all 21 scenarios for the selected path, exact source, PostgreSQL and IdP identities, and the SHA-256 fingerprint of the rehearsal, its fixtures, and its verifier. Retain only sanitized receipts. V1 and v2 describe candidate `3b498f3c` and omit SAML. V3 includes SAML and predates the reviewed SSO and MCP assertions. The accepted v4 historical receipt covers v0.21.1 to candidate `f8772901`. The verifier recognizes v1–v4 for their recorded historical scope. `--require-final` requires the current harness, and its output names the path and exact source revision verified.
 
 ## Qualification scope
 

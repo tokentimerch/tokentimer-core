@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
-const { spawnSync } = require("node:child_process");
+const { spawnSync, execFile } = require("node:child_process");
 const { seedCertOpsUpgrade, snapshotCertOpsUpgrade, assertCertOpsUpgradePreserved } = require("../helpers/release-upgrade-certops.cjs");
 const {
   createReleaseIdentity, linkArchivedWorkspacePackages, withReleaseApi, assertReleaseLogin, snapshotReleaseIdentity,
@@ -34,7 +34,7 @@ async function assertMigrationReentry(client, migrate, root, prior) {
   await client.query("BEGIN");
   try {
     await client.query("LOCK TABLE auto_sync_configs IN SHARE UPDATE EXCLUSIVE MODE");
-    const attempt = migrate(root, { PGOPTIONS: "-c lock_timeout=750ms" });
+    const attempt = await migrate(root, { PGOPTIONS: "-c lock_timeout=750ms" });
     assert.equal(attempt.status, 1, "Migration must exit unsuccessfully while revalidation is blocked");
     assert.match(attempt.stdout, /Migration 67 already executed/);
     assert.match(attempt.stdout + attempt.stderr, /canceling statement due to lock timeout/);
@@ -65,6 +65,9 @@ test("published Core data and migration history survive upgrade, replay and rest
   assert.ok(Number(DB_PORT) > 0 && DB_USER && DB_PASSWORD, "Explicit disposable PostgreSQL credentials and port required");
   const reportPath = process.env.TT_RELEASE_UPGRADE_REPORT;
   const harnessSha256 = reportPath ? qualificationFingerprint() : undefined;
+  const pathId = process.env.TT_RELEASE_UPGRADE_PATH_ID;
+  const planned = qualificationPlan.paths.find(path => path.id === pathId);
+  if (reportPath) assert.ok(planned, "Select a registered qualification path with TT_RELEASE_UPGRADE_PATH_ID");
   const databaseConfig = { host: DB_HOST, port: Number(DB_PORT), database: DB_NAME, user: DB_USER, password: DB_PASSWORD, ssl: false };
   const client = new Client(databaseConfig);
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(),"tt-core-published-upgrade-"));
@@ -97,6 +100,14 @@ test("published Core data and migration history survive upgrade, replay and rest
     process.execPath, [path.join(directory, "apps/api/migrations/migrate.js")],
     { cwd: directory, env: { ...env, ...extraEnv }, encoding: "utf8", timeout: 90000, maxBuffer: 8 * 1024 * 1024 },
   );
+  const migrateAsync = (directory, extraEnv = {}) => new Promise((resolve, reject) => {
+    execFile(process.execPath, [path.join(directory, "apps/api/migrations/migrate.js")],
+      { cwd: directory, env: { ...env, ...extraEnv }, encoding: "utf8", timeout: 90000, maxBuffer: 8 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        if (error && (typeof error.code !== "number" || error.killed)) return reject(error);
+        resolve({ status: error ? error.code : 0, stdout, stderr });
+      });
+  });
   const migrateSuccessfully = directory => {
     const result = migrate(directory);
     assert.equal(result.status, 0, `Migration failed: ${(result.stderr || result.stdout || String(result.error)).slice(-3000)}`);
@@ -124,7 +135,6 @@ test("published Core data and migration history survive upgrade, replay and rest
       finishScenario();
     };
     if (reportPath) {
-      const [planned] = qualificationPlan.paths;
       assert.ok(!fs.existsSync(path.join(root, ".env")), "Use the isolated rehearsal worktree without a local .env file");
       sourceFiles.push("apps/worker", "package.json", "contracts.manifest.json", "pnpm-lock.yaml", "scripts/load-root-env.js");
       const postgresVersion = (await client.query("SHOW server_version")).rows[0].server_version;
@@ -214,7 +224,7 @@ test("published Core data and migration history survive upgrade, replay and rest
       beginScenario("migration-reentry");
       // Release the injected lock after a failed attempt. The successful
       // upgrade below must re-enter from the intact historical ledger.
-      await assertMigrationReentry(client, migrate, root, prior);
+      await assertMigrationReentry(client, migrateAsync, root, prior);
       finishScenario();
     }
     beginScenario("upgrade");
@@ -227,11 +237,8 @@ test("published Core data and migration history survive upgrade, replay and rest
     assert.ok(upgraded.length>=prior.length);
     if (evidence) {
       const added = upgraded.filter(row => !versions.includes(row.version));
-      assert.deepEqual(added.map(({ version, name }) => [version, name]), [
-        [134, "certops_solo_approval_authority"],
-        [136, "workspace_weekly_digest_day"],
-        [137, "certops_agent_log_disabled_reason"],
-      ]);
+      assert.deepEqual(added.map(({ version, name }) => [version, name]), planned.expectedMigrations,
+        "Added migration identities differ from the selected path");
       const settings = await client.query("SELECT weekly_digest_day FROM workspace_settings WHERE workspace_id=$1",
         [identityBefore.workspace_id]);
       assert.deepEqual(settings.rows, [{ weekly_digest_day: 1 }], "Existing workspace should receive the Monday digest default");
