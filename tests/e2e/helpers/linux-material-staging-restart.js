@@ -227,7 +227,9 @@ module.exports = async function qualifyStaging({
     const activation = await deployment();
     assert.ok(activation.job_id);
     assert.notEqual(activation.job_id, activation.staging_job_id);
-    const job = async () => (await pool.query("SELECT status,claimed_by_agent_id,payload,error_code,attempt_count,completed_at FROM certificate_jobs WHERE workspace_id=$1 AND id=$2", [workspaceId, activation.job_id])).rows[0];
+    const job = async () => (await pool.query(`SELECT j.status,j.claimed_by_agent_id,j.payload,j.error_code,j.error_message,j.attempt_count,j.completed_at,d.failure_code
+      FROM certificate_jobs j LEFT JOIN certops_consumer_deployments d ON d.workspace_id=j.workspace_id AND d.job_id=j.id
+      WHERE j.workspace_id=$1 AND j.id=$2`, [workspaceId, activation.job_id])).rows[0];
     let lastJob;
     try {
       await waitFor(async () => {
