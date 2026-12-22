@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { ChakraProvider } from '@chakra-ui/react';
 import { MemoryRouter } from 'react-router';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
@@ -11,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   createJob: vi.fn(),
   setUpCertificateRenewal: vi.fn(),
   listRenewalProfiles: vi.fn(),
+  listAgents: vi.fn(),
 }));
 
 vi.mock('../../src/utils/WorkspaceContext.jsx', () => ({
@@ -47,9 +54,17 @@ vi.mock(
     listRenewalProfiles: mocks.listRenewalProfiles,
   })
 );
+vi.mock(
+  '../../src/components/certops/certopsAgentsApi.js',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    listAgents: mocks.listAgents,
+  })
+);
 
 const CA = 'https://acme.example.com/directory';
 const WILDCARD_MESSAGE = /HTTP-01 cannot validate wildcard names/;
+const NOT_DECLARED = /has not declared a webroot/;
 
 function show(modal) {
   render(
@@ -66,22 +81,22 @@ const fill = (label, value) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.agents.mockReturnValue({
-    agents: [
-      {
-        id: 'web-agent',
-        status: 'active',
-        supportedOperations: ['issue', 'renew'],
-        declaredCapabilities: ['acme-http01-webroot-v1'],
-      },
-      {
-        id: 'old-agent',
-        status: 'active',
-        supportedOperations: ['issue', 'renew'],
-        declaredCapabilities: [],
-      },
-    ],
-  });
+  const agents = [
+    {
+      id: 'web-agent',
+      status: 'active',
+      supportedOperations: ['issue', 'renew'],
+      declaredCapabilities: ['acme-http01-webroot-v1'],
+    },
+    {
+      id: 'old-agent',
+      status: 'active',
+      supportedOperations: ['issue', 'renew'],
+      declaredCapabilities: [],
+    },
+  ];
+  mocks.agents.mockReturnValue({ agents });
+  mocks.listAgents.mockResolvedValue({ items: agents });
   mocks.createJob.mockResolvedValue({ job: { id: 'job-1' } });
   mocks.setUpCertificateRenewal.mockResolvedValue({ job: { id: 'job-1' } });
   mocks.listRenewalProfiles.mockResolvedValue({ items: [] });
@@ -124,9 +139,9 @@ describe('manual issue job', () => {
     expect(create()).toBeDisabled();
 
     fill(/^Agent/, 'old-agent');
-    expect(screen.getByText(/has not declared a webroot/)).toBeInTheDocument();
+    expect(screen.getByText(NOT_DECLARED)).toBeInTheDocument();
     fill(/^Agent/, 'web-agent');
-    expect(screen.queryByText(/has not declared a webroot/)).toBeNull();
+    expect(screen.queryByText(NOT_DECLARED)).toBeNull();
 
     fireEvent.click(create());
     await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1));
@@ -238,5 +253,28 @@ describe('renewal setup', () => {
     setUp({ subjectAltNames: ['www.example.com', '*.example.com'] });
     expect(await screen.findByText(WILDCARD_MESSAGE)).toBeInTheDocument();
     expect(confirm()).toBeDisabled();
+  });
+
+  it.each([
+    ['web-agent', false],
+    ['old-agent', true],
+  ])('checks that %s declared a webroot', async (deployedAgentId, warns) => {
+    mocks.listRenewalProfiles.mockResolvedValue({ items: [profile] });
+    setUp({ deployedAgentId });
+    await waitFor(() => expect(mocks.listAgents).toHaveBeenCalledWith('ws-1'));
+    await act(async () => {});
+    expect(screen.queryAllByText(NOT_DECLARED)).toHaveLength(warns ? 1 : 0);
+    // Advice only: the operator can configure the agent while the job waits.
+    expect(confirm()).toBeEnabled();
+  });
+
+  it('warns only while HTTP-01 is selected', async () => {
+    setUp({ deployedAgentId: 'old-agent' });
+    await screen.findByLabelText(/^Domain validation/);
+    expect(mocks.listAgents).not.toHaveBeenCalled();
+    fill(/^Domain validation/, 'http-01');
+    expect(await screen.findByText(NOT_DECLARED)).toBeInTheDocument();
+    fill(/^Domain validation/, 'dns-01');
+    await waitFor(() => expect(screen.queryByText(NOT_DECLARED)).toBeNull());
   });
 });

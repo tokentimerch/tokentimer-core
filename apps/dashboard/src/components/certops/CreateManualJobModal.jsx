@@ -40,10 +40,11 @@ import AcmeValidationFields from './AcmeValidationFields.jsx';
 import {
   DNS_01,
   EMPTY_VALIDATION,
-  HTTP01_CAPABILITY,
   HTTP_01,
+  WEBROOT_NOT_DECLARED,
   hasWildcardConflict,
   isValidationComplete,
+  lacksWebroot,
   validationPayload,
 } from './acmeChallenge.js';
 import {
@@ -1607,9 +1608,8 @@ export default function CreateManualJobModal({
                     </FormHelperText>
                   ) : isHttp01Issue ? (
                     <FormHelperText>
-                      {agent &&
-                      !agent.declaredCapabilities?.includes(HTTP01_CAPABILITY)
-                        ? 'This agent has not declared a webroot for HTTP-01. The job waits until it does.'
+                      {lacksWebroot(agent)
+                        ? WEBROOT_NOT_DECLARED
                         : 'HTTP-01 runs on the host that serves the webroot.'}
                     </FormHelperText>
                   ) : (

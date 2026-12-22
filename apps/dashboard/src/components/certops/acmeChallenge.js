@@ -2,6 +2,9 @@ export const DNS_01 = 'dns-01';
 export const HTTP_01 = 'http-01';
 export const HTTP01_CAPABILITY = 'acme-http01-webroot-v1';
 
+export const WEBROOT_NOT_DECLARED =
+  'This agent has not declared a webroot for HTTP-01. The job waits until it does.';
+
 export const EMPTY_VALIDATION = Object.freeze({
   challenge: DNS_01,
   dnsProvider: '',
@@ -35,6 +38,13 @@ export function validationPayload(validation) {
 
 export function isValidationComplete(validation) {
   return Object.keys(validationPayload(validation)).length === 2;
+}
+
+/** True only for a known agent: without one, there is nothing to warn about. */
+export function lacksWebroot(agent) {
+  return (
+    Boolean(agent) && !agent.declaredCapabilities?.includes(HTTP01_CAPABILITY)
+  );
 }
 
 /** HTTP-01 cannot prove control of a wildcard name. */

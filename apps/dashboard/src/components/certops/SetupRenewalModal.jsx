@@ -32,13 +32,16 @@ import {
 } from '../DashboardModalFrame.jsx';
 import { useDashboardThemeColors } from '../../hooks/useDashboardTheme';
 import { setUpCertificateRenewal } from './certopsApi.js';
+import { listAgents } from './certopsAgentsApi.js';
 import { listRenewalProfiles } from './certopsRenewalApi.js';
 import AcmeValidationFields from './AcmeValidationFields.jsx';
 import {
   EMPTY_VALIDATION,
   HTTP_01,
+  WEBROOT_NOT_DECLARED,
   hasWildcardConflict,
   isValidationComplete,
+  lacksWebroot,
   validationFromProfile,
   validationPayload,
 } from './acmeChallenge.js';
@@ -151,6 +154,7 @@ export default function SetupRenewalModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [createdJobId, setCreatedJobId] = useState(null);
+  const [webrootMissing, setWebrootMissing] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -285,6 +289,28 @@ export default function SetupRenewalModal({
     resolvedValidation,
     certificateNames
   );
+
+  // The API ties the job to the agent that deployed this certificate.
+  const http01AgentId =
+    isOpen && resolvedValidation.challenge === HTTP_01
+      ? certificate?.deployedAgentId
+      : null;
+  useEffect(() => {
+    setWebrootMissing(false);
+    if (!workspaceId || !http01AgentId) return undefined;
+    let cancelled = false;
+    listAgents(workspaceId)
+      .then(data => {
+        if (cancelled) return;
+        const agent = data?.items?.find(item => item.id === http01AgentId);
+        setWebrootMissing(lacksWebroot(agent));
+      })
+      // Only the warning is lost: the API still holds the job for this agent.
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, http01AgentId]);
 
   const canSubmit =
     Boolean(workspaceId) &&
@@ -660,6 +686,15 @@ export default function SetupRenewalModal({
                   )}
                 </>
               )}
+
+              {webrootMissing && !wildcardConflict ? (
+                <Alert status='warning' variant='subtle' borderRadius='md'>
+                  <AlertIcon boxSize={4} />
+                  <AlertDescription fontSize='sm'>
+                    {WEBROOT_NOT_DECLARED}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
 
               {error ? (
                 <Alert status='error' borderRadius='12px'>
