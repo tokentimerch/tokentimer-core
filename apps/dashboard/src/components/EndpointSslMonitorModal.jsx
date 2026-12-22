@@ -509,6 +509,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
         });
       }
     } catch (e) {
+      const reference = getRequestReference(e?.response?.headers);
       if (
         e?.response?.status === 403 &&
         e.response.data?.code === 'OUTBOUND_POLICY_DENIED'
@@ -526,14 +527,21 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
               : domain
           )
         );
-        toast.error('Health check blocked by outbound policy');
+        toast.error(
+          [
+            'Health check blocked by outbound policy.',
+            'Ask your administrator to review the outbound policy.',
+            reference && `Request reference ${reference}.`,
+          ].filter(Boolean).join(' ')
+        );
         return;
       }
-      const reference = getRequestReference(e?.response?.headers);
       toast.error(
         [
           e?.response?.data?.error || 'Health check failed.',
-          'If the error persists, share the request reference with your administrator.',
+          reference
+            ? 'Share this request reference with your administrator if the error persists.'
+            : 'Check your connection to TokenTimer, then try again.',
           reference && `Request reference ${reference}.`,
         ]
           .filter(Boolean)

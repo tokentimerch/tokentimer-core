@@ -452,8 +452,6 @@ export async function runWorkerOnce(
       worker: worker.name,
       trigger,
       durationMs,
-      error: error.message,
-      stack: error.stack,
     });
     if (exitOnError) throw error;
     return { status: "failed", error, durationMs };
@@ -604,12 +602,9 @@ export function startRunner(
         }
         return result;
       })
-      .catch((error) => {
+      .catch(() => {
         if (exitOnError) {
-          log.error("worker-runner-exit-on-error", {
-            worker: worker.name,
-            error: error.message,
-          });
+          log.error("worker-runner-exit-on-error", { worker: worker.name });
           void stop(1);
         }
       })
@@ -732,6 +727,7 @@ function printHelp() {
 }
 
 async function main() {
+  let runningOnce = false;
   try {
     warnIfNodeUseEnvProxyUnsupported();
     logger.info("recipient verification mode", recipientVerification.describeEnforcement());
@@ -743,6 +739,7 @@ async function main() {
     }
 
     if (parsed.runOnce) {
+      runningOnce = true;
       const results = await runWorkersOnce(parsed.workerNames, {
         exitOnError: parsed.exitOnError,
       });
@@ -756,10 +753,11 @@ async function main() {
       safeLocalDefaults: parsed.safeLocalDefaults,
     });
   } catch (error) {
-    logger.error("worker-runner-start-failure", {
-      error: error.message,
-      stack: error.stack,
-    });
+    if (runningOnce) {
+      logger.error("worker-runner-once-failure");
+    } else {
+      logger.error("worker-runner-start-failure", { error: error.message });
+    }
     try {
       await pool.end();
     } catch (_err) {
