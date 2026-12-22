@@ -174,6 +174,23 @@ test("the deadline stops automatic checks, and a later proof still counts", asyn
   assert.equal((await only(f)).confirmation.state, "confirmed");
 });
 
+test("automatic checks slow down and never pass the deadline", async () => {
+  const f = await createWorkspace({ approval: false });
+  const jobId = await f.finish("ca_accepted", "succeeded");
+  const steps = [["10 minutes", "started_at + INTERVAL '30 minutes'"], ["1 hour", "started_at + INTERVAL '2 hours'"],
+    ["3 hours", "started_at + INTERVAL '15 hours'"], ["6 days 20 hours", "deadline_at"]];
+  for (const [elapsed, expected] of steps) {
+    await query("ALTER TABLE certops_issuer_revocation_verifications DISABLE TRIGGER USER");
+    await query(`UPDATE certops_issuer_revocation_verifications SET started_at = NOW() - $2::interval,
+      deadline_at = NOW() - $2::interval + INTERVAL '7 days', next_check_at = NOW() WHERE job_id = $1`, [jobId, elapsed]);
+    await query("ALTER TABLE certops_issuer_revocation_verifications ENABLE TRIGGER USER");
+    await f.sweep();
+    const [{ drift }] = await query(`SELECT ABS(EXTRACT(EPOCH FROM next_check_at - (${expected})))::float AS drift
+      FROM certops_issuer_revocation_verifications WHERE job_id = $1`, [jobId]);
+    assert.ok(drift < 60, `${elapsed}: ${drift} s from ${expected}`);
+  }
+});
+
 test("a CA rejection and a proven non-send allow one new request", async () => {
   const f = await createWorkspace({ approval: false });
   const rejected = await f.finish("ca_rejected", "blocked");
