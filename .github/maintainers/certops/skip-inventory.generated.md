@@ -74,7 +74,7 @@ Total skips found: 216
 | `packages/agent/src/deploy/deploy.test.js` | 564 | rejects a symlinked destination escaping the allowed root (realpath re-check) | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/deploy/deploy.test.js` | 593 | rejects a symlinked parent directory escaping the allowed root | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/deployment-destinations/execution.test.js` | 18 | (unknown - no enclosing describe()/it()/test() title found above this line) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/deployment-destinations/execution.test.js` | 309 | without supported durable ownership a writer is refused | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/deployment-destinations/execution.test.js` | 323 | without supported durable ownership a writer is refused | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/deployment-destinations/ownership.test.js` | 14 | (unknown - no enclosing describe()/it()/test() title found above this line) | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/discovery/discovery.test.js` | 332 | rejects symbolic-link certificate candidates | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/src/discovery/discovery.test.js` | 367 | parses a real self-signed certificate and extracts public fields, normalizing the fingerprint | it(..., { skip }) option-object | `prerequisite` |

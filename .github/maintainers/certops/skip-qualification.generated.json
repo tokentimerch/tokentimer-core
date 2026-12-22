@@ -859,7 +859,7 @@
     {
       "id": "47b8dc1eaad3225561d8",
       "file": "packages/agent/src/deployment-destinations/execution.test.js",
-      "line": 309,
+      "line": 323,
       "name": "without supported durable ownership a writer is refused",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
