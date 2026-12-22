@@ -8,6 +8,7 @@ const supertest = require("supertest");
 const { createWorkspace, pool, query } = require("./issuer-revocation-fixture");
 const { createCertOpsExecutorRouter } = require("../../apps/api/routes/certops-executor");
 const { createApiToken } = require("../../apps/api/services/certops/apiTokens");
+const { rejectJob } = require("../../apps/api/services/certops/jobApprovals");
 const { cancelCertificateJob } = require("../../apps/api/services/certops/jobCancellation");
 const { ensureActiveSigningKey } = require("../../apps/api/services/certops/jobSigning");
 
@@ -182,8 +183,11 @@ test("the reasons follow the paused workspace, the viewer role and the agent", a
   assert.equal((await f.read()).certificate, null);
 });
 
-test("a request cancelled before its approval does not wait for one", async () => {
+test("a request refused by the approver or cancelled before approval does not wait for one", async () => {
   const f = await createWorkspace({ approval: true });
+  const refused = await f.request();
+  await rejectJob({ workspaceId: f.workspaceId, jobId: refused.job.id, approverUserId: f.approver, env: f.env });
+  assert.deepEqual([(await only(f)).request.state, (await only(f)).approval.state], ["cancelled", "rejected"]);
   const { job } = await f.request();
   assert.equal((await only(f)).approval.state, "pending");
   await cancelCertificateJob({ client: pool, workspaceId: f.workspaceId, jobId: job.id, actorUserId: f.owner });
