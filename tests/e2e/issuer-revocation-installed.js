@@ -229,8 +229,11 @@ async function main() {
     await pool.query("INSERT INTO workspace_memberships(workspace_id, user_id, role) VALUES ($1, $2, 'workspace_manager')", [workspaceId, reviewer.userId]);
     const bootstrap = async () => (await call(requester, "POST", "/agent-bootstrap-tokens", { name: `lab-${randomUUID().slice(0, 8)}`, expiresAt: new Date(Date.now() + 3600000).toISOString() }, 201)).plaintextToken;
 
+    // Faster than the default of 15 s, but well under the API's 120 requests per
+    // minute and agent. A refused result can outlast the short lease, and the
+    // API then rightly records no receipt.
     const operatorConfig = config => ({
-      ...config, pollIntervalMs: 1000, heartbeatIntervalMs: 5000, declaredTargetSelectors: [DOMAIN], declaredCommandProfileNames: ["lab-certbot"],
+      ...config, pollIntervalMs: 3000, heartbeatIntervalMs: 15000, declaredTargetSelectors: [DOMAIN], declaredCommandProfileNames: ["lab-certbot"],
       execution: { enabled: true, dryRun: false },
       policy: { allowedPaths: [CERTIFICATES, `${STATE}/keys`], allowedCommands: { "lab-certbot": { argv: ["certbot", "--agree-tos", "--register-unsafely-without-email"] } },
         allowedCaEndpoints: [lab.directoryUrl], allowedDnsZones: ["example.test"], allowedDnsProviders: ["pebble-challtestsrv"] },
