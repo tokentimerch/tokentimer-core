@@ -457,6 +457,13 @@ export default function DashboardShell({
             to: '/workspaces',
           },
           {
+            key: 'automation-tokens',
+            label: 'Automation tokens',
+            icon: Layers,
+            active: currentPath === '/automation-tokens',
+            to: '/automation-tokens',
+          },
+          {
             key: 'alert-settings',
             label: 'Workspace preferences',
             icon: Bell,

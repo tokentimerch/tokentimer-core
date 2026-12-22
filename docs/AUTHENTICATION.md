@@ -91,6 +91,12 @@ For API clients, see the [authentication and membership API](authentication/api.
 
 <a id="login"></a>[Sign in](authentication/api.md#login) · <a id="logout"></a>[Sign out](authentication/api.md#logout)
 
+## Workspace automation tokens
+
+In the target workspace, open **Automation tokens** as a manager or owner. Select **Run provider scans** or **Import scan results**, or both. Leave **Delete obsolete items when requested** unchecked unless the script needs cleanup. Tokens expire after 90 days by default (365 days maximum), and expiry is tracked in Tokens inventory unless you opt out. Copy the `ttauto_` secret when you create it; only its hash is stored. Any workspace manager can revoke it, even after its creator leaves.
+
+Send the token as `Authorization: Bearer` on the seven provider scan routes and the two integration import routes. Do not send cookies. Imports require a completed `scan_id` from the same workspace. Provider credentials are still sent per scan. CertOps and MCP do not need to be enabled. See the [scheduled Vault example](../examples/ci/README.md).
+
 ## Contact
 
 [Support](mailto:support@tokentimer.ch) · [Sales](mailto:sales@tokentimer.ch)

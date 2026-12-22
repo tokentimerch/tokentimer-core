@@ -118,6 +118,8 @@ const ALL_ACTION_TYPES = [
   'TOKENS_IMPORTED',
   'TOKENS_TRANSFERRED_BETWEEN_WORKSPACES',
   'TOKENS_REASSIGNED_CONTACT_GROUP',
+  'AUTOMATION_TOKEN_CREATED',
+  'AUTOMATION_TOKEN_REVOKED',
   // CertOps machine tokens, jobs, and inventory
   'CERTOPS_API_TOKEN_CREATED',
   'CERTOPS_API_TOKEN_REVOKED',
@@ -1751,6 +1753,19 @@ export default function Audit({ session, onLogout, onAccountClick }) {
   }
 
   function formatMetadata(ev) {
+    const md = ev?.metadata || {};
+    const details = formatEventMetadata(ev);
+    if (!md.automation_token_id) return details;
+    return [
+      `Automation token: ${md.automation_token_name} (${md.automation_token_prefix})`,
+      `Token ID: ${md.automation_token_id}`,
+      details,
+    ]
+      .filter(Boolean)
+      .join(' | ');
+  }
+
+  function formatEventMetadata(ev) {
     const action = String(ev?.action || '');
     const certOpsEntries = getRecentCertOpsMetadataEntries(ev);
     if (certOpsEntries) {
@@ -2319,7 +2334,8 @@ export default function Audit({ session, onLogout, onAccountClick }) {
     const metadataEntries = getMetadataEntries(ev);
     const metadataPreview = formatMetadata(ev) || '-';
     const workspaceLabel = ev.workspace_name || ev.workspace_id || '-';
-    const userLabel = ev.actor_display_name || '-';
+    const userLabel =
+      ev.actor_display_name || ev.metadata?.automation_token_name || '-';
 
     return (
       <Box
@@ -2960,7 +2976,9 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                                 whiteSpace='nowrap'
                                 py={3}
                               >
-                                {ev.actor_display_name || ''}
+                                {ev.actor_display_name ||
+                                  ev.metadata?.automation_token_name ||
+                                  ''}
                               </Td>
                               <Td
                                 w={AUDIT_TABLE_COLUMN_WIDTHS.workspace}

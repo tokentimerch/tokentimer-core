@@ -30,6 +30,7 @@ Open **Audit** in the dashboard and select **This workspace** to include machine
 
 ## Tokens, integrations, and monitors
 
+- `AUTOMATION_TOKEN_CREATED` and `AUTOMATION_TOKEN_REVOKED` record `automation_token_id`, `automation_token_prefix`, and `automation_token_name`. Creation also records `scopes`, `expires_at`, and `inventory_token_id` when tracking is enabled. Scans, imports and cleanup performed with the token include the same identity fields and have no user actor. The secret is never included.
 - `TOKEN_CREATED` records `name`, `type`, and `category`. An operator inventory import records type and category with operator provenance.
 - `TOKEN_UPDATED` records `fields` and optional `changes`, `name`, or `bulk`. Integration refreshes may include `reason`, `name`, `type`, `category`, `source`, `mount`, and `path`.
 - `TOKEN_DELETED` records `name` and, when available, `reason`, `bulk`, `location`, or `provider`. An obsolete-token removal uses `reason: import_cleanup`.

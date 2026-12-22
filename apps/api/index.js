@@ -320,6 +320,8 @@ app.use(cookieParser());
 app.use("/api", csrfExempt);
 app.use("/auth", csrfExempt);
 
+app.use(require("./middleware/automation-token-boundary").guardAutomationTokenRoutes);
+
 // Operator connection credentials are only valid on the operator namespace.
 // Reject them everywhere else before any other authentication runs.
 app.use("/api", guardOperatorCredentials);
@@ -762,6 +764,7 @@ app.use(require("./routes/onboarding"));
 app.use(require("./routes/account"));
 // --- INTEGRATIONS (extracted to routes/integrations.js) ---
 app.use(require("./routes/integrations"));
+app.use(require("./routes/automation-tokens"));
 // --- CERTOPS (extracted to routes/certops.js) ---
 app.use(require("./routes/certops"));
 app.use(require("./routes/certops-enrollments"));

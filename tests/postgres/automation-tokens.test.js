@@ -1,0 +1,145 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
+const { createServer } = require("node:net");
+const { once } = require("node:events");
+const { setTimeout: delay } = require("node:timers/promises");
+const { test, after } = require("node:test");
+const express = require("../../apps/api/node_modules/express");
+const request = require("supertest");
+const { pool } = require("../../apps/api/db/database");
+const { persistScan } = require("../../apps/api/services/integrationScans");
+const { guardAutomationTokenRoutes } = require("../../apps/api/middleware/automation-token-boundary");
+
+after(() => pool.end());
+
+test("workspace tokens scan and import without a user and survive creator removal", async (t) => {
+  const workspace = randomUUID();
+  const other = randomUUID();
+  const users = {};
+  for (const label of ["owner", "creator", "manager", "viewer"]) {
+    const { rows: [user] } = await pool.query(
+      `INSERT INTO users (email, display_name, auth_method, password_hash, email_verified)
+       VALUES ($1, $2, 'local', 'fixture', TRUE) RETURNING id`,
+      [`${label}-${workspace}@example.test`, label],
+    );
+    users[label] = user.id;
+  }
+  t.after(async () => {
+    await pool.query("DELETE FROM workspaces WHERE id = ANY($1::uuid[])", [[workspace, other]]);
+    await pool.query("DELETE FROM users WHERE id = ANY($1::int[])", [Object.values(users)]);
+  });
+  await pool.query("INSERT INTO workspaces (id, name, created_by) VALUES ($1, 'Automation', $3), ($2, 'Other', $3)", [workspace, other, users.owner]);
+  await pool.query(
+    `INSERT INTO workspace_memberships(workspace_id, user_id, role)
+     VALUES ($1, $2, 'workspace_manager'), ($1, $3, 'workspace_manager'), ($1, $4, 'viewer')`,
+    [workspace, users.creator, users.manager, users.viewer],
+  );
+
+  const app = express();
+  app.use(express.json(), guardAutomationTokenRoutes);
+  app.use((req, _res, next) => {
+    const id = users[req.get("x-test-user")];
+    if (id) req.user = { id, email_verified: true };
+    req.isAuthenticated = () => Boolean(req.user);
+    next();
+  });
+  app.use(require("../../apps/api/routes/integrations"));
+  app.use(require("../../apps/api/routes/automation-tokens"));
+
+  const path = `/api/v1/workspaces/${workspace}/automation-tokens`;
+  const vault = "/api/v1/integrations/vault";
+  const issue = (options = {}) => request(app).post(path).set("x-test-user", "creator")
+    .send({ name: "Vault automation fixture", scopes: ["scan", "import"], ...options }).expect(201);
+  await request(app).get(path).set("x-test-user", "viewer").expect(403);
+  await request(app).post(path).set("x-test-user", "viewer").send({ name: "Vault", scopes: ["scan"] }).expect(403);
+  const { body: { token, plaintextToken } } = await issue();
+  await request(app).delete(`${path}/${token.id}`).set("x-test-user", "viewer").expect(403);
+  assert.ok(token.inventory_token_id);
+  const { body: { token: untracked, plaintextToken: expired } } = await issue({ track_inventory: false, expires_in_days: 365 });
+  assert.equal(untracked.inventory_token_id, null);
+  await pool.query(`UPDATE workspace_automation_tokens SET created_at=NOW()-INTERVAL '2 days', expires_at=NOW()-INTERVAL '1 day' WHERE id=$1`, [untracked.id]);
+  await request(app).post(`${vault}/scan`).set("Authorization", `Bearer ${expired}`).send({}).expect(401);
+  await pool.query("DELETE FROM users WHERE id = $1", [users.creator]);
+
+  const { body: listed } = await request(app).get(path).set("x-test-user", "manager").expect(200);
+  assert.equal(listed.tokens.find((row) => row.id === untracked.id).status, "expired");
+  assert.ok(!JSON.stringify(listed).includes(plaintextToken));
+  const { rows: [stored] } = await pool.query("SELECT token_hash, created_by FROM workspace_automation_tokens WHERE id=$1", [token.id]);
+  assert.match(stored.token_hash, /^[a-f0-9]{64}$/);
+  assert.equal(stored.created_by, null);
+
+  const vaultResponses = new Map([
+    ["GET /v1/sys/mounts", { data: { "secret/": { type: "kv", options: { version: "2" } } } }],
+    ["LIST /v1/secret/metadata/", { data: { keys: ["fixture-key"] } }],
+    ["GET /v1/secret/data/fixture-key", { data: { data: { expires_at: "2099-01-01", api_key: "fixture-vault-value" }, metadata: {} } }],
+  ]);
+  // Node's HTTP server parser rejects Vault's LIST method.
+  const provider = createServer((socket) => {
+    let headers = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => {
+      headers += chunk;
+      if (!headers.includes("\r\n\r\n")) return;
+      const route = headers.split(" ", 2).join(" ");
+      const fixture = vaultResponses.get(route);
+      const body = JSON.stringify(fixture || {});
+      socket.end(`HTTP/1.1 ${fixture ? "200 OK" : "404 Not Found"}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+    });
+  }).listen(0, "127.0.0.1");
+  t.after(() => new Promise((resolve) => provider.close(resolve)));
+  await once(provider, "listening");
+  const auth = `Bearer ${plaintextToken}`;
+  const address = `http://127.0.0.1:${provider.address().port}`;
+  const { body: scan } = await request(app).post(`${vault}/scan`).set("Authorization", auth)
+    .send({ address, token: "fixture-vault-secret" }).expect(200);
+  assert.equal(scan.summary[0].complete, true);
+  assert.equal(scan.items.length, 1);
+  assert.ok(!JSON.stringify(scan).includes("fixture-vault-value"));
+
+  const foreign = await persistScan({
+    workspaceId: other, provider: "vault", identityContext: { address }, items: [], subScopes: [],
+  });
+  await request(app).post(`${vault}/import`).set("Authorization", auth)
+    .send({ scan_id: foreign.scanId, items: scan.items }).expect(403);
+  await request(app).post(`${vault}/import`).set("Authorization", auth)
+    .send({ scan_id: scan.scan_id, items: scan.items, cleanup: { enabled: true } }).expect(403);
+  const { body: imported } = await request(app).post(`${vault}/import`).set("Authorization", auth)
+    .send({ scan_id: scan.scan_id, items: scan.items }).expect(201);
+  assert.equal(imported.error_count, 0);
+  assert.equal(imported.created_count, 1);
+
+  const github = await persistScan({
+    workspaceId: workspace, provider: "github",
+    identityContext: { host: "github.com", ownerKey: "42", ownerDisplay: "fixture/example" },
+    items: [{ sourceKind: "github-secret", sourceObjectId: "fixture-secret" }], subScopes: [],
+  });
+  const { body: generic } = await request(app).post("/api/v1/integrations/import").set("Authorization", auth)
+    .send({ scan_id: github.scanId, items: [{ name: "fixture-secret", source: "github-secret",
+      sourceObjectId: "fixture-secret", type: "secret", category: "key_secret", expiration: "2099-01-01", location: "github:fixture/example" }] })
+    .expect(201);
+  assert.equal(generic.error_count, 0);
+  assert.equal(generic.created_count, 1);
+
+  await request(app).delete(`${path}/${token.id}`).set("x-test-user", "manager").expect(200);
+  await request(app).post(`${vault}/scan`).set("Authorization", auth).send({}).expect(401);
+  assert.equal((await pool.query("SELECT id FROM tokens WHERE id=$1", [token.inventory_token_id])).rowCount, 0);
+  for (let retry = 0; retry < 10; retry++) {
+    const { rows } = await pool.query(
+      "SELECT action, actor_user_id, metadata FROM audit_events WHERE workspace_id=$1 AND metadata->>'automation_token_id'=$2",
+      [workspace, token.id],
+    );
+    if (!rows.some((row) => row.action === "INTEGRATION_SCAN") && retry < 9) {
+      await delay(50);
+      continue;
+    }
+    assert.deepEqual(new Set(rows.map((row) => row.action)), new Set([
+      "AUTOMATION_TOKEN_CREATED", "AUTOMATION_TOKEN_REVOKED", "INTEGRATION_SCAN", "TOKEN_IMPORTED", "TOKENS_IMPORTED",
+    ]));
+    assert.ok(rows.every((row) => row.metadata.automation_token_prefix === token.token_prefix));
+    assert.ok(rows.filter((row) => ["INTEGRATION_SCAN", "TOKENS_IMPORTED"].includes(row.action)).every((row) => row.actor_user_id === null));
+    assert.ok(!JSON.stringify(rows).includes(plaintextToken));
+    break;
+  }
+});

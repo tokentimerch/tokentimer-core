@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Workspace automation tokens.** Schedule provider scans and imports without a user session, CertOps, or MCP. Tokens expire after 90 days by default, and obsolete-item cleanup requires a separate scope. [Setup](docs/AUTHENTICATION.md#workspace-automation-tokens)
+
 ## [0.23.0] - 2026-12-21
 
 ### Added
