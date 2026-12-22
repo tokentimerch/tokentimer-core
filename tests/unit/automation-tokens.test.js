@@ -10,8 +10,10 @@ const { parseCreation } = require("../../apps/api/services/automationTokens");
 const {
   SCAN_ROUTES, IMPORT_ROUTES, isAutomationTokenCsrfExemptRequest, guardAutomationTokenRoutes,
 } = require("../../apps/api/middleware/automation-token-boundary");
-const { allowAutomationToken, createAutomationLimiter, requireAutomationImportScan } =
-  require("../../apps/api/middleware/automation-token-auth");
+const {
+  allowAutomationToken, createAutomationLimiter, requireAutomationImportScan,
+  enforceAutomationImportProvenance,
+} = require("../../apps/api/middleware/automation-token-auth");
 const { requireIntegrationQuota } = require("../../apps/api/services/rbac");
 const { getApiLimiter } = require("../../apps/api/middleware/rateLimit");
 const { scrubLogString } = require("../../apps/api/utils/logger");
@@ -71,6 +73,18 @@ test("rate limit is per token across requests, including denied scopes and works
   await request(app).post(SCAN_ROUTES.vault).set("Authorization", bearer()).expect(429);
   await request(app).post(IMPORT_ROUTES.vault).set("Authorization", bearer(second)).expect(201);
   await request(app).get("/api/session").set("Authorization", bearer()).expect(401);
+});
+
+test("automation imports reject items that are not part of the referenced scan", () => {
+  const res = { statusCode: null, body: null, status(code) { this.statusCode = code; return this; }, json(payload) { this.body = payload; } };
+  const req = { automationToken: { id: "fixture" } };
+  assert.equal(enforceAutomationImportProvenance(req, res, {
+    itemCount: 2,
+    isBound: (index) => index === 0,
+  }), false);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.body.code, "AUTOMATION_IMPORT_ITEM_MISMATCH");
+  assert.equal(enforceAutomationImportProvenance({ user: {} }, res, { itemCount: 1, isBound: () => false }), true);
 });
 
 test("token imports need one workspace-bound scan and cleanup is separately scoped", async () => {

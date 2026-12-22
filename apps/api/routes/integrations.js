@@ -4,7 +4,9 @@ const { checkIntegrationAddress } = require("../utils/integrationAddressGuard");
 const { OUTBOUND_POLICY_DENIED } = require("@tokentimer/config/network");
 const { writeAudit } = require("../services/audit");
 const { requireAuth } = require("../middleware/auth");
-const { allowAutomationToken, requireAutomationImportScan } = require("../middleware/automation-token-auth");
+const {
+  allowAutomationToken, requireAutomationImportScan, enforceAutomationImportProvenance,
+} = require("../middleware/automation-token-auth");
 const { tokenAuditMetadata } = require("../services/automationTokens");
 const {
   resolveAutoSyncImportContext,
@@ -700,6 +702,10 @@ router.post(
       if (!vaultImportBindingsAreValid(scan, itemsToImport, resolveForItem)) {
         return res.status(409).json({ error: "Vault metadata items require a matching completed scan" });
       }
+      if (!enforceAutomationImportProvenance(req, res, {
+        itemCount: itemsToImport.length,
+        isBound: (index) => Boolean(resolveForItem(index)),
+      })) return;
       let autoSyncRun;
       try {
         autoSyncRun = await resolveAutoSyncImportContext(
@@ -2461,6 +2467,11 @@ router.post(
           });
         }
       }
+
+      if (!enforceAutomationImportProvenance(req, res, {
+        itemCount: itemsToImport.length,
+        isBound: (index) => Boolean(resolvers[index]),
+      })) return;
 
       let autoSyncRun;
       try {

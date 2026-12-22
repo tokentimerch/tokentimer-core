@@ -53,6 +53,20 @@ function allowAutomationToken(scope, { authenticate = authenticateAutomationToke
   };
 }
 
+function enforceAutomationImportProvenance(req, res, { itemCount, isBound }) {
+  if (!req.automationToken) return true;
+  for (let index = 0; index < itemCount; index += 1) {
+    if (!isBound(index)) {
+      res.status(403).json({
+        error: "Automation imports must include only items from the referenced scan",
+        code: "AUTOMATION_IMPORT_ITEM_MISMATCH",
+      });
+      return false;
+    }
+  }
+  return true;
+}
+
 function requireAutomationImportScan(provider, db = pool) {
   return async (req, res, next) => {
     if (!req.automationToken) return next();
@@ -79,4 +93,9 @@ function requireAutomationImportScan(provider, db = pool) {
   };
 }
 
-module.exports = { allowAutomationToken, createAutomationLimiter, requireAutomationImportScan };
+module.exports = {
+  allowAutomationToken,
+  createAutomationLimiter,
+  requireAutomationImportScan,
+  enforceAutomationImportProvenance,
+};

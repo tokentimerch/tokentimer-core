@@ -2,6 +2,8 @@
 
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
 const { createServer } = require("node:net");
 const { once } = require("node:events");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -14,7 +16,20 @@ const { guardAutomationTokenRoutes } = require("../../apps/api/middleware/automa
 
 after(() => pool.end());
 
+function migrate() {
+  const root = path.join(__dirname, "..", "..");
+  const result = spawnSync(process.execPath, ["apps/api/migrations/migrate.js"], {
+    cwd: root,
+    env: process.env,
+    encoding: "utf8",
+  });
+  if (result.status !== 0) {
+    throw new Error(result.stderr || result.stdout || `migrate exited ${result.status}`);
+  }
+}
+
 test("workspace tokens scan and import without a user and survive creator removal", async (t) => {
+  migrate();
   const workspace = randomUUID();
   const other = randomUUID();
   const users = {};
@@ -105,6 +120,11 @@ test("workspace tokens scan and import without a user and survive creator remova
     .send({ scan_id: foreign.scanId, items: scan.items }).expect(403);
   await request(app).post(`${vault}/import`).set("Authorization", auth)
     .send({ scan_id: scan.scan_id, items: scan.items, cleanup: { enabled: true } }).expect(403);
+  await request(app).post(`${vault}/import`).set("Authorization", auth)
+    .send({
+      scan_id: scan.scan_id,
+      items: [{ ...scan.items[0], sourceObjectId: "not-in-scan", location: "vault:not-in-scan" }],
+    }).expect(403);
   const { body: imported } = await request(app).post(`${vault}/import`).set("Authorization", auth)
     .send({ scan_id: scan.scan_id, items: scan.items }).expect(201);
   assert.equal(imported.error_count, 0);
