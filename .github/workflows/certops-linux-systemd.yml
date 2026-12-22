@@ -128,4 +128,4 @@ jobs:
       - name: Simulate a prolonged control-plane outage
         env:
           MINUTES: ${{ inputs.memory_outage_minutes }}
-        run: node packages/agent/scripts/host/outage-memory.js --minutes "$MINUTES" --max-rss-mib 256
+        run: node packages/agent/scripts/host/outage-memory.js --minutes "$MINUTES" --max-rss-mib 384

@@ -7,9 +7,11 @@ const os = require("node:os");
 const path = require("node:path");
 const { OUTAGE_MODES, runOutage } = require("./outage-memory");
 
-// Half of the packaged MemoryMax. An agent that loads the whole 156 MiB backlog
-// at once needs about 400 MiB, so it cannot pass.
-const MAX_RSS_MIB = 256;
+// The packaged MemoryMax less 128 MiB for the ACME client. This test runs with
+// no memory limit, so on a large host Node.js collects less often: the agent
+// peaks near 290 MiB there, whatever the backlog, against 180 MiB in the service.
+// An agent that loads the whole 156 MiB backlog at once peaks near 900 MiB.
+const MAX_RSS_MIB = 384;
 
 test(
   "a control-plane outage with a large backlog keeps the agent's memory bounded and loses no outcome",
