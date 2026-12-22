@@ -583,7 +583,7 @@ describe("platform: owner check under PowerShell Constrained Language Mode", () 
   });
 
   // skip-reason: platform - requires Windows PowerShell and a real Windows filesystem ACL
-  it("gives the same decisions as Full Language Mode on real files", { skip: !IS_WIN32 }, () => {
+  it("gives the same decisions as Full Language Mode on real win32 files", { skip: !IS_WIN32 }, () => {
     const spawn = spawnInConstrainedLanguage;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-owner-é [x] $p "));
     const filePath = path.join(dir, "credential");
