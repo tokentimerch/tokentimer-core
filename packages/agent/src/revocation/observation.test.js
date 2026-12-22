@@ -11,11 +11,11 @@ test("disabled or unavailable local trust never starts a network check", async (
   const noPolicy = await createScanChecker({ enabled: true, allowedOrigins: [] }, { load: async () => { loads++; }, check });
   const entries = [{ certificatePem: "public", item: { fingerprintSha256: "a".repeat(64), metadata: [] } }];
   await enrichObservedItems(entries, noPolicy);
-  assert.deepEqual(entries[0].item.metadata, [{ name: "observedRevocationState", value: "not_configured" }]);
+  assert.deepEqual(entries[0].item.metadata, [{ name: "observedRevocationState", value: "not_configured" }, { name: "observedRevocationPolicy", value: '{"v":1,"origins":0}' }]);
   const disabled = await createScanChecker({ enabled: false, explicitlyDisabled: true }, { load: async () => { loads++; }, check });
   const disabledEntries = [{ certificatePem: "public", item: { fingerprintSha256: "b".repeat(64), metadata: [] } }];
   await enrichObservedItems(disabledEntries, disabled);
-  assert.deepEqual(disabledEntries[0].item.metadata, [{ name: "observedRevocationState", value: "disabled" }]);
+  assert.deepEqual(disabledEntries[0].item.metadata, [{ name: "observedRevocationState", value: "disabled" }, { name: "observedRevocationPolicy", value: '{"v":1,"origins":0}' }]);
   assert.equal(loads, 0);
   const checker = await createScanChecker({ enabled: true, allowedOrigins: ["http://pki.example"] }, { load: async () => { throw new Error("store inaccessible"); }, check });
   assert.equal((await checker({})).verdict, "unknown");
@@ -97,6 +97,17 @@ test("reports why a check has no verdict and never attaches a reason to a verdic
   assert.equal(fromTheFuture.observedRevocationReason, "verification_failed");
   // An older helper reports neither a reason nor addresses.
   assert.deepEqual(Object.keys(await run({ verdict: "unknown", chainStatus: "valid", checkedAt })), ["observedRevocationVerdict", "observedRevocationCheckedAt", "observedChainStatus"]);
+});
+
+test("an older or failed helper still reports the policy without claiming that no address exists", async () => {
+  const config = { enabled: true, allowedOrigins: ["http://pki.example", "http://ocsp.example"] };
+  for (const check of [() => ({ verdict: "unknown", chainStatus: "valid", checkedAt: "2026-01-01T00:00:00Z" }), () => { throw new Error("blocked"); }]) {
+    const checker = await createScanChecker(config, { load: () => ({ roots: [], intermediates: [] }), check });
+    const item = { fingerprintSha256: "a".repeat(64), metadata: [] };
+    await enrichObservedItems([{ certificatePem: "public", item }], checker, { now: () => Date.parse("2026-01-01T00:30:00Z") });
+    assert.equal(values(item).observedRevocationVerdict, "unknown");
+    assert.deepEqual(JSON.parse(values(item).observedRevocationPolicy), { v: 1, origins: 2 });
+  }
 });
 
 test("unreadable local trust is explained and never treated as a check", async () => {

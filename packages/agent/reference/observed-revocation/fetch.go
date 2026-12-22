@@ -135,7 +135,16 @@ func FetchPublicStatusWithDistrust(ctx context.Context, raw string, allowedOrigi
 	return result, nil
 }
 
+// Cloud metadata services outside the link-local ranges. Other private
+// addresses stay available because internal PKI servers use them.
+var metadataAddresses = map[netip.Addr]bool{
+	netip.MustParseAddr("fd00:ec2::254"):   true, // AWS
+	netip.MustParseAddr("fd20:ce::254"):    true, // Google Cloud
+	netip.MustParseAddr("100.100.100.200"): true, // Alibaba Cloud
+	netip.MustParseAddr("168.63.129.16"):   true, // Azure platform
+}
+
 func safeResponderIP(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	return ip.IsValid() && !ip.IsUnspecified() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsMulticast() && ip.String() != "255.255.255.255"
+	ip = ip.Unmap().WithZone("")
+	return ip.IsValid() && !metadataAddresses[ip] && !ip.IsUnspecified() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsMulticast() && ip.String() != "255.255.255.255"
 }

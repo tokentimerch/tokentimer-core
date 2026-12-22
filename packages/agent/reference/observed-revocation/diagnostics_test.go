@@ -354,3 +354,17 @@ func TestNetworkFailureReasons(t *testing.T) {
 		t.Fatal("a refused destination received a request")
 	}
 }
+
+func TestLongHostsStayUnlistedAndUnapproved(t *testing.T) {
+	host := strings.Repeat("a", 254)
+	endpoint := describe("http://"+host+"/ca.crl", "crl", "leaf", "Example CA", []string{"http://" + host})
+	if endpoint.Origin != "" || endpoint.Approval != ApprovalUnsupported || len(endpoint.URL) > maxReportedURL {
+		t.Fatalf("unexpected endpoint: %+v", endpoint)
+	}
+	if kept := describe("http://"+host[:253]+"/ca.crl", "crl", "leaf", "Example CA", nil); kept.Origin != "http://"+host[:253] {
+		t.Fatalf("unexpected origin: %q", kept.Origin)
+	}
+	if got := limitBytes("ab\u00e9", 3); got != "ab" {
+		t.Fatalf("cut inside a character: %q", got)
+	}
+}

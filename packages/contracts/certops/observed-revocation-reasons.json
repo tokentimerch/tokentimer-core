@@ -20,6 +20,8 @@
     { "code": "no_endpoint_published", "reportedBy": "agent", "readiness": "not_verified" },
     { "code": "chain_untrusted", "reportedBy": "agent", "readiness": "needs_attention" },
     { "code": "chain_unavailable", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "chain_ambiguous", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "trust_limits_exceeded", "reportedBy": "agent", "readiness": "needs_attention" },
     { "code": "verification_failed", "reportedBy": "agent", "readiness": "needs_attention" },
     { "code": "observation_invalid", "reportedBy": "control_plane", "readiness": "needs_attention" },
     { "code": "reason_not_reported", "reportedBy": "control_plane", "readiness": "not_verified" }

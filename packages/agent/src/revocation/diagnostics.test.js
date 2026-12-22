@@ -9,11 +9,26 @@ const endpoint = (over = {}) => ({ url: "http://pki.example/ca.crl", origin: "ht
 test("accepts every published value and drops malformed diagnostics", () => {
   for (const { code } of contract.reasons) assert.equal(parseDiagnostics({ reason: code }).reason, code);
   for (const [field, allowed] of [["kind", contract.endpoint.kinds], ["source", contract.endpoint.sources], ["approval", contract.endpoint.approvals], ["outcome", contract.endpoint.outcomes]]) {
-    for (const value of allowed) assert.equal(parseDiagnostics({ endpoints: [endpoint({ [field]: value })] }).endpoints.length, 1);
-    assert.equal(parseDiagnostics({ endpoints: [endpoint({ [field]: "<b>other</b>" })] }).endpoints.length, 0);
+    for (const value of allowed) assert.equal(parseDiagnostics({ endpoints: [endpoint({ [field]: value })], endpointCount: 1 }).endpoints.length, 1);
+    assert.equal(parseDiagnostics({ endpoints: [endpoint({ [field]: "<b>other</b>" })], endpointCount: 1 }).endpoints.length, 0);
   }
-  assert.deepEqual(parseDiagnostics({ reason: "Not A Code", endpoints: [null, "x", {}, endpoint({ url: "" })], endpointCount: -4 }), { endpoints: [], endpointCount: 0 });
-  assert.deepEqual(parseDiagnostics(null), { endpoints: [], endpointCount: 0 });
+  assert.deepEqual(parseDiagnostics({ reason: "Not A Code", endpoints: [null, "x", {}, endpoint({ url: "" })], endpointCount: 0 }), { endpoints: [], endpointCount: 0 });
+});
+
+test("keeps addresses that are not known apart from no address", () => {
+  for (const result of [null, {}, { endpoints: [endpoint()] }, { endpointCount: -4 }, { endpointCount: "2" }]) assert.deepEqual(parseDiagnostics(result), {});
+  const policy = (diagnostics) => { const metadata = []; appendDiagnostics(metadata, diagnostics, { approvedOriginCount: 3 }); return metadata.map(({ value }) => JSON.parse(value)); };
+  assert.deepEqual(policy(parseDiagnostics({ endpointCount: 0 })), [{ v: 1, origins: 3, endpoints: 0 }]);
+  assert.deepEqual(policy(parseDiagnostics({})), [{ v: 1, origins: 3 }]);
+});
+
+test("never cuts a character in half", () => {
+  const wide = "a".repeat(127) + "\u{1F600}".repeat(200);
+  const { endpoints } = parseDiagnostics({ endpoints: [endpoint({ ca: wide, url: `http://pki.example/${"\u{1F600}".repeat(400)}` })], endpointCount: 1 });
+  assert.equal(endpoints[0].ca, "a".repeat(127));
+  const metadata = [];
+  appendDiagnostics(metadata, { endpoints, endpointCount: 1 });
+  for (const { value } of metadata) assert.ok(value.isWellFormed() && !/\\ud[89a-f]/i.test(value), value);
 });
 
 test("stays inside the evidence limits and reports the addresses that need a decision first", () => {

@@ -33,7 +33,8 @@ function checkObservedCertificate({ helperPath = resolveHelperPath(), certificat
     }
   } catch (_) { return Promise.resolve(unknown()); }
   const input = JSON.stringify({ leaf: certificatePem, roots, intermediates, systemRoots, systemIntermediates, deniedFingerprints, allowedOrigins });
-  if (Buffer.byteLength(input) > MAX_INPUT || !Number.isInteger(timeoutMs) || timeoutMs <= 0) return Promise.resolve(unknown());
+  if (Buffer.byteLength(input) > MAX_INPUT) return Promise.resolve({ ...unknown(), reason: "trust_limits_exceeded" });
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) return Promise.resolve(unknown());
   return runHelper({ helperPath, input, spawnImpl, timeoutMs }).then((result) => {
     if (!result) return unknown();
     try {
@@ -78,8 +79,8 @@ async function inspectObservedCertificate({ helperPath = resolveHelperPath(), ce
     if (cert.fingerprint256.replace(/:/g, "").toLowerCase() !== fingerprintSha256) return null;
     const input = JSON.stringify({ mode: "inspect", leaf: cert.toString(), intermediates, systemIntermediates, allowedOrigins });
     if (Buffer.byteLength(input) > MAX_INPUT) return null;
-    const { endpoints, endpointCount } = parseDiagnostics(await runHelper({ helperPath, input, spawnImpl, timeoutMs }));
-    return { endpoints, endpointCount };
+    const { reason: _reason, ...addresses } = parseDiagnostics(await runHelper({ helperPath, input, spawnImpl, timeoutMs }));
+    return addresses;
   } catch (_) { return null; }
 }
 

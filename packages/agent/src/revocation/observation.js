@@ -10,7 +10,11 @@ async function createScanChecker(config, options = {}) {
   const checker = await selectChecker(config, options);
   if (!checker) return null;
   const approvedOriginCount = config.allowedOrigins?.length || 0;
-  return async (certificate) => ({ ...(await checker(certificate)), approvedOriginCount });
+  return async (certificate) => {
+    let result = null;
+    try { result = await checker(certificate); } catch (_) { /* reported as a failed verification */ }
+    return { ...result, approvedOriginCount };
+  };
 }
 
 async function selectChecker(config, { load = loadTrustMaterial, check = checkObservedCertificate, inspect = inspectObservedCertificate } = {}) {
@@ -45,9 +49,9 @@ async function enrichObservedItems(entries, check, { concurrency = 4, now = () =
         const attemptedAt = new Date(now()).toISOString();
         let result;
         try { result = await check({ certificatePem: entry.certificatePem, fingerprintSha256, intermediateCertificates: chain }); } catch (_) { result = null; }
-        // Older callers supply no address list; report nothing in that case.
-        const describe = (reason) => (Array.isArray(result?.endpoints) || reason
-          ? { diagnostics: { reason, endpoints: result?.endpoints || [], endpointCount: result?.endpointCount || 0 }, approvedOriginCount: result?.approvedOriginCount || 0 }
+        // Report the policy even when the addresses are unknown.
+        const describe = (reason) => (Number.isInteger(result?.approvedOriginCount) || reason
+          ? { diagnostics: { reason, endpoints: result?.endpoints, endpointCount: result?.endpointCount }, approvedOriginCount: result?.approvedOriginCount || 0 }
           : {});
         if (["not_configured", "disabled"].includes(result?.state)) return { state: result.state, ...describe() };
         const checked = revocationStatus(result, now());

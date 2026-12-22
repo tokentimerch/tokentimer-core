@@ -13,7 +13,10 @@ const KINDS = new Set(["ocsp", "crl", "delta_crl"]);
 const SOURCES = new Set(["leaf", "issuer", "ocsp_responder"]);
 const APPROVALS = new Set(["approved", "not_approved", "unsupported"]);
 
-const text = (value, max) => (typeof value === "string" ? value.slice(0, max) : "");
+// Never leave half of a surrogate pair: PostgreSQL refuses it, and the whole
+// report would be lost with it.
+const cut = (value, max) => value.slice(0, max).replace(/[\uD800-\uDBFF]$/, "");
+const text = (value, max) => (typeof value === "string" ? cut(value, max) : "");
 
 function parseEndpoint(value) {
   if (!value || typeof value !== "object" || !KINDS.has(value.kind) || !SOURCES.has(value.source) ||
@@ -23,19 +26,20 @@ function parseEndpoint(value) {
 }
 
 // Diagnostics describe a result; malformed ones are dropped and can neither
-// change a verdict nor discard it.
+// change a verdict nor discard it. Without a count the addresses are unknown,
+// as with an older helper or a failed run; that differs from finding none.
 function parseDiagnostics(result) {
+  const reason = REASON_CODE.test(result?.reason || "") ? { reason: result.reason } : {};
+  if (!Number.isSafeInteger(result?.endpointCount) || result.endpointCount < 0) return reason;
   const endpoints = (Array.isArray(result?.endpoints) ? result.endpoints : []).map(parseEndpoint).filter(Boolean);
-  const count = Number.isSafeInteger(result?.endpointCount) && result.endpointCount >= endpoints.length
-    ? Math.min(result.endpointCount, 9999) : endpoints.length;
-  return { ...(REASON_CODE.test(result?.reason || "") ? { reason: result.reason } : {}), endpoints, endpointCount: count };
+  return { ...reason, endpoints, endpointCount: Math.min(Math.max(result.endpointCount, endpoints.length), 9999) };
 }
 
 function encodeEndpoint(endpoint) {
   const encode = (url, ca) => JSON.stringify({ u: url, o: endpoint.origin, k: endpoint.kind, s: endpoint.source, c: ca, a: endpoint.approval, r: endpoint.outcome });
   // The origin is what an operator approves, so shorten the path and the CA
   // label first and drop the entry rather than report a partial origin.
-  for (const [url, ca] of [[endpoint.url, endpoint.ca], [endpoint.url.slice(0, 160), endpoint.ca.slice(0, 48)], [endpoint.origin || endpoint.url.slice(0, 80), ""]]) {
+  for (const [url, ca] of [[endpoint.url, endpoint.ca], [cut(endpoint.url, 160), cut(endpoint.ca, 48)], [endpoint.origin || cut(endpoint.url, 80), ""]]) {
     const value = encode(url, ca);
     if (value.length <= MAX_VALUE_LENGTH) return containsPrivateKeyMaterial(value) ? null : value;
   }
@@ -50,8 +54,8 @@ function appendDiagnostics(metadata, diagnostics, { approvedOriginCount = 0 } = 
   if (diagnostics.reason && metadata.length < MAX_METADATA_ENTRIES) metadata.push({ name: "observedRevocationReason", value: diagnostics.reason });
   const room = Math.min(MAX_REPORTED_ENDPOINTS, MAX_METADATA_ENTRIES - metadata.length - 1);
   if (room < 0) return;
-  const encoded = [...diagnostics.endpoints].sort((a, b) => priority(a) - priority(b)).map(encodeEndpoint).filter(Boolean).slice(0, room);
-  metadata.push({ name: "observedRevocationPolicy", value: JSON.stringify({ v: 1, origins: approvedOriginCount, endpoints: diagnostics.endpointCount }) });
+  const encoded = [...(diagnostics.endpoints || [])].sort((a, b) => priority(a) - priority(b)).map(encodeEndpoint).filter(Boolean).slice(0, room);
+  metadata.push({ name: "observedRevocationPolicy", value: JSON.stringify({ v: 1, origins: approvedOriginCount, ...(Number.isInteger(diagnostics.endpointCount) ? { endpoints: diagnostics.endpointCount } : {}) }) });
   encoded.forEach((value, index) => metadata.push({ name: `observedRevocationEndpoint${index + 1}`, value }));
 }
 

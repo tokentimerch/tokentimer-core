@@ -225,3 +225,74 @@ func TestInspectListsAddressesWithoutTrustOrVerdict(t *testing.T) {
 		t.Fatal("accepted an unknown mode")
 	}
 }
+
+func TestAmbiguousChainAndReportSize(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	newKey := func() *ecdsa.PrivateKey {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	issue := func(serial int64, name string, isCA bool, parent *x509.Certificate, key, signer *ecdsa.PrivateKey, crls []string) (*x509.Certificate, string) {
+		template := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: name}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), IsCA: isCA, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign, CRLDistributionPoints: crls}
+		if parent == nil {
+			parent = template
+		}
+		der, err := x509.CreateCertificate(rand.Reader, template, parent, &key.PublicKey, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	}
+	check := func(req request) (response, int) {
+		t.Helper()
+		input, _ := json.Marshal(req)
+		var output bytes.Buffer
+		if err := run(bytes.NewReader(input), &output, now); err != nil {
+			t.Fatal(err)
+		}
+		size := output.Len()
+		var got response
+		if err := json.Unmarshal(output.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got, size
+	}
+	oldKey, newRootKey, leafKey := newKey(), newKey(), newKey()
+	oldRoot, oldRootPEM := issue(1, "Old Root", true, nil, oldKey, oldKey, nil)
+	newRoot, newRootPEM := issue(2, "New Root", true, nil, newRootKey, newRootKey, nil)
+	_, crossPEM := issue(3, "New Root", true, oldRoot, newRootKey, oldKey, nil)
+	_, leafPEM := issue(4, "app", false, newRoot, leafKey, newRootKey, nil)
+	got, _ := check(request{Leaf: leafPEM, Roots: []string{oldRootPEM, newRootPEM}, Intermediates: []string{crossPEM}})
+	if got.Verdict != "unknown" || got.Reason != "chain_ambiguous" || got.EndpointCount == nil || *got.EndpointCount != 0 {
+		t.Fatalf("cross-signed chain: %+v", got)
+	}
+	if got, _ = check(request{Leaf: leafPEM, Roots: make([]string, 513)}); got.Reason != "trust_limits_exceeded" {
+		t.Fatalf("too much trust material: %+v", got)
+	}
+	// An unreadable certificate advertises an unknown number of addresses.
+	if got, _ = check(request{Leaf: "unreadable", Mode: "inspect"}); got.EndpointCount != nil {
+		t.Fatalf("unreadable certificate: %+v", got)
+	}
+
+	// The agent refuses a larger response and would lose the verdict with it.
+	const agentLimit = 64 * 1024
+	for _, filler := range []string{"a", "&", "%20", "\""} {
+		var crls []string
+		for i := 0; i < 20; i++ {
+			crls = append(crls, "http://"+string(rune('a'+i))+strings.Repeat("h", 252)+"/"+strings.Repeat(filler, 14000), "http://"+string(rune('a'+i))+strings.Repeat("h", 14000)+"/")
+		}
+		parent, _ := issue(5, strings.Repeat("\u2028", 60), true, nil, newRootKey, newRootKey, nil)
+		_, longPEM := issue(6, "app", false, parent, leafKey, newRootKey, crls)
+		got, size := check(request{Leaf: longPEM, Mode: "inspect"})
+		if got.EndpointCount == nil || *got.EndpointCount != 40 || size > agentLimit {
+			t.Fatalf("filler %q: %d bytes, count %v", filler, size, got.EndpointCount)
+		}
+	}
+}

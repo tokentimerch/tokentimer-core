@@ -16217,7 +16217,10 @@ components:
           description: Revocation monitoring state in the agent's most recent observation.
         reportsAddresses:
           type: boolean
-          description: False for an older agent that reports neither responder addresses nor an approved-origin count.
+          description: >-
+            Whether the agent could list the addresses in its certificates. False
+            for an older agent, which also reports no approved-origin count, and
+            when the verification helper of the agent does not list them.
         approvedOriginCount:
           type: integer
           nullable: true
@@ -16239,8 +16242,8 @@ components:
                 type: array
                 items: &revocationEndpointOutcome
                   type: string
-                  enum: [answered, not_contacted, origin_not_allowed, responder_unreachable, responder_address_denied, responder_redirected, responder_http_error, responder_tls_untrusted, response_too_large, response_stale, response_invalid, responder_unknown_status, unsupported_format, no_endpoint_published, chain_untrusted, chain_unavailable, verification_failed]
-              certificateCount: { type: integer, minimum: 1 }
+                  enum: [answered, not_contacted, origin_not_allowed, responder_unreachable, responder_address_denied, responder_redirected, responder_http_error, responder_tls_untrusted, response_too_large, response_stale, response_invalid, responder_unknown_status, unsupported_format, no_endpoint_published, chain_untrusted, chain_unavailable, chain_ambiguous, trust_limits_exceeded, verification_failed]
+              certificateCount: { type: integer, minimum: 1, description: Certificates in the agent's latest scan that advertise this origin. }
               usedByCertificate: { type: boolean, description: Present only with the fingerprintSha256 filter. }
               lastSeenAt: { type: string, format: date-time, nullable: true }
         certificateEndpoints:
@@ -16260,8 +16263,9 @@ components:
               outcome: *revocationEndpointOutcome
         certificateEndpointCount:
           type: integer
+          nullable: true
           minimum: 0
-          description: Addresses found, including any beyond the reporting limit.
+          description: Addresses found, including any beyond the reporting limit. Null when the agent could not list them.
     CertOpsManagedCertificate:
       type: object
       additionalProperties: false
@@ -16311,7 +16315,7 @@ components:
             detail: { type: string, nullable: true, maxLength: 256 }
             reasonCode:
               type: string
-              enum: [monitoring_disabled, origins_not_configured, origin_not_allowed, responder_unreachable, responder_address_denied, responder_redirected, responder_http_error, responder_tls_untrusted, response_too_large, response_stale, response_invalid, responder_unknown_status, unsupported_format, no_endpoint_published, chain_untrusted, chain_unavailable, verification_failed, observation_invalid, reason_not_reported]
+              enum: [monitoring_disabled, origins_not_configured, origin_not_allowed, responder_unreachable, responder_address_denied, responder_redirected, responder_http_error, responder_tls_untrusted, response_too_large, response_stale, response_invalid, responder_unknown_status, unsupported_format, no_endpoint_published, chain_untrusted, chain_unavailable, chain_ambiguous, trust_limits_exceeded, verification_failed, observation_invalid, reason_not_reported]
               description: >-
                 Stable reason why there is no current verdict; never present with
                 good, revoked, or issuer_revoked. The meaning of each code is in

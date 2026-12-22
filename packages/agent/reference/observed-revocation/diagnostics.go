@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 )
 
 // Reason codes explain why a check did not reach a verdict. They are part of
@@ -30,6 +31,8 @@ const (
 	ReasonNoEndpointPublished    = "no_endpoint_published"
 	ReasonChainUntrusted         = "chain_untrusted"
 	ReasonChainUnavailable       = "chain_unavailable"
+	ReasonChainAmbiguous         = "chain_ambiguous"
+	ReasonTrustLimitsExceeded    = "trust_limits_exceeded"
 )
 
 // Endpoint outcomes that are not failure reasons.
@@ -48,6 +51,7 @@ const (
 	maxReportedEndpoints = 16
 	maxReportedURL       = 512
 	maxReportedCA        = 128
+	maxHostLength        = 253
 	maxEndpointsPerKind  = 8
 )
 
@@ -143,6 +147,18 @@ func originAllowed(u *url.URL, allowedOrigins []string) bool {
 	return false
 }
 
+// limitBytes keeps the encoded report small whatever the characters are.
+func limitBytes(value string, max int) string {
+	value = strings.ToValidUTF8(value, "")
+	if len(value) <= max {
+		return value
+	}
+	for max > 0 && !utf8.RuneStart(value[max]) {
+		max--
+	}
+	return value[:max]
+}
+
 func limit(value string, max int) string {
 	runes := []rune(strings.ToValidUTF8(value, ""))
 	if len(runes) > max {
@@ -160,7 +176,9 @@ func describe(raw, kind, source, ca string, allowed []string) Endpoint {
 		endpoint.URL = "invalid address"
 		return endpoint
 	}
-	if _, origin, ok := canonicalOrigin(u); ok && u.Fragment == "" {
+	// A longer host cannot be resolved. Reporting it could exceed the size the
+	// agent accepts from this helper, and so discard the verdict.
+	if _, origin, ok := canonicalOrigin(u); ok && u.Fragment == "" && len(u.Hostname()) <= maxHostLength {
 		endpoint.Origin = origin
 		endpoint.Approval = ApprovalNotApproved
 		if originAllowed(u, allowed) {
@@ -169,7 +187,7 @@ func describe(raw, kind, source, ca string, allowed []string) Endpoint {
 	}
 	shown := *u
 	shown.User, shown.RawQuery, shown.ForceQuery, shown.Fragment, shown.RawFragment = nil, "", false, "", ""
-	endpoint.URL = limit(shown.String(), maxReportedURL)
+	endpoint.URL = limitBytes(shown.String(), maxReportedURL)
 	return endpoint
 }
 

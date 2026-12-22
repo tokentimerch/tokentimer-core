@@ -34,9 +34,11 @@ type response struct {
 	Detail                         string     `json:"detail,omitempty"`
 	RevokedIssuerFingerprintSha256 string     `json:"revokedIssuerFingerprintSha256,omitempty"`
 	// Reason is a stable code, present only when no verdict was reached.
-	Reason        string                `json:"reason,omitempty"`
-	Endpoints     []revocation.Endpoint `json:"endpoints,omitempty"`
-	EndpointCount int                   `json:"endpointCount,omitempty"`
+	Reason    string                `json:"reason,omitempty"`
+	Endpoints []revocation.Endpoint `json:"endpoints,omitempty"`
+	// EndpointCount is absent when the certificate could not be read, so that
+	// no address found stays distinct from addresses that are not known.
+	EndpointCount *int `json:"endpointCount,omitempty"`
 }
 
 func parseCertificate(input string) (*x509.Certificate, error) {
@@ -101,7 +103,12 @@ func run(r io.Reader, w io.Writer, now time.Time) error {
 		return fmt.Errorf("unsupported mode")
 	}
 	out := response{Verdict: "unknown", ChainStatus: "unknown", CheckedAt: now, Reason: revocation.ReasonChainUnavailable}
-	write := func() error { return json.NewEncoder(w).Encode(out) }
+	write := func() error {
+		encoder := json.NewEncoder(w)
+		encoder.SetEscapeHTML(false)
+		return encoder.Encode(out)
+	}
+	report := func(endpoints []revocation.Endpoint, count int) { out.Endpoints, out.EndpointCount = endpoints, &count }
 	leaf, err := parseCertificate(req.Leaf)
 	if err != nil {
 		out.Detail = "invalid observed certificate"
@@ -109,13 +116,14 @@ func run(r io.Reader, w io.Writer, now time.Time) error {
 	}
 	if req.Mode == "inspect" {
 		out.Reason = ""
-		out.Endpoints, out.EndpointCount = revocation.DescribeEndpoints(leaf, parseUsable(req.Intermediates, req.SystemIntermediates), boundedOrigins(req.AllowedOrigins))
+		report(revocation.DescribeEndpoints(leaf, parseUsable(req.Intermediates, req.SystemIntermediates), boundedOrigins(req.AllowedOrigins)))
 		return write()
 	}
 	// Until the chain is validated, report only what the certificate itself
 	// advertises. Nothing is contacted on these paths.
-	out.Endpoints, out.EndpointCount = revocation.DescribeEndpoints(leaf, nil, boundedOrigins(req.AllowedOrigins))
+	report(revocation.DescribeEndpoints(leaf, nil, boundedOrigins(req.AllowedOrigins)))
 	if len(req.DeniedFingerprints) > 4096 {
+		out.Reason = revocation.ReasonTrustLimitsExceeded
 		out.Detail = "distrust material exceeds limits"
 		return write()
 	}
@@ -137,6 +145,7 @@ func run(r io.Reader, w io.Writer, now time.Time) error {
 		return write()
 	}
 	if len(req.Roots)+len(req.SystemRoots) > 512 || len(req.Intermediates)+len(req.SystemIntermediates) > 256 || len(req.AllowedOrigins) > 128 {
+		out.Reason = revocation.ReasonTrustLimitsExceeded
 		out.Detail = "input exceeds limits"
 		return write()
 	}
@@ -205,6 +214,7 @@ func run(r io.Reader, w io.Writer, now time.Time) error {
 		return write()
 	}
 	if len(chains) != 1 {
+		out.Reason = revocation.ReasonChainAmbiguous
 		out.Detail = "multiple validated chains require disambiguation"
 		return write()
 	}
@@ -215,7 +225,7 @@ func run(r io.Reader, w io.Writer, now time.Time) error {
 	out.Verdict = result.Verdict
 	out.Detail = result.Detail
 	out.Reason = result.Reason
-	out.Endpoints, out.EndpointCount = result.Endpoints, result.EndpointCount
+	report(result.Endpoints, result.EndpointCount)
 	out.RevokedIssuerFingerprintSha256 = result.RevokedIssuerFingerprintSha256
 	if !result.ValidUntil.IsZero() {
 		out.ValidUntil = &result.ValidUntil
