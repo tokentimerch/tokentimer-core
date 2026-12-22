@@ -99,6 +99,16 @@ test("an identical request is replayed after a policy change and a second one is
   assert.deepEqual((await f.read(f.owner)).requests[0].actions, { reconfirm: false, cancel: true, checkNow: false });
 });
 
+test("simultaneous requests for one certificate create a single job", async () => {
+  const f = await createWorkspace({ approval: false });
+  const results = await Promise.allSettled([f.requester, f.approver, f.requester, f.approver].map(userId => f.request({}, userId)));
+  assert.equal(results.filter(({ status }) => status === "fulfilled").length, 1);
+  for (const { reason } of results.filter(({ status }) => status === "rejected")) assert.equal(reason.constraint, "uq_certops_issuer_revocation_leaf", reason.message);
+  const [{ total }] = await query("SELECT COUNT(*)::int AS total FROM certificate_jobs WHERE workspace_id = $1 AND operation = 'revoke-from-issuer'", [f.workspaceId]);
+  assert.equal(total, 1);
+  assert.equal((await f.claim()).length, 1);
+});
+
 test("a busy row leaves the request untouched, a replaced certificate ends it unsent", async () => {
   const f = await createWorkspace({ approval: false });
   const { job } = await f.request();

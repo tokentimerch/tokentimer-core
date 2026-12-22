@@ -135,8 +135,11 @@ async function startLab({ directory, statusKind = "ocsp" }) {
 
     const statusBySerial = async serial => JSON.parse(await management(`/cert-status-by-serial/${serial}`));
     const issued = new Map(), revokedAt = new Map(), published = new Map();
-    // Signs the CA's current records as the real issuer of each leaf. Like a real
-    // CA, it publishes before anyone asks, so an answer never postdates a check.
+    // Signs the CA's current records as the real issuer of each leaf, before
+    // anyone asks. The lab stays inside two limits of the status reader: it
+    // refuses an answer dated after the check started, and an OCSP answer that
+    // embeds the issuing CA certificate. CRLs here cover the whole CA, because
+    // the reader refuses partitioned CRLs.
     async function publish() {
       const stamp = date => `${date.toISOString().replace(/[-:T]/g, "").slice(2, 14)}Z`;
       const lines = [];

@@ -115,6 +115,23 @@ and keep the database records and agent journals. Restore matching
 software, configuration and keys. A backup can predate the effect at the CA,
 so check submitted or uncertain requests with the CA before resuming.
 
+The database and the agent journal each prevent a second request. Restoring
+both from before the first request removes that memory, and the restored request
+is sent again. It cannot undo the revocation.
+
+### Known limits of status evidence
+
+The shared OCSP/CRL verifier reports these answers as unknown, so the request
+stays unconfirmed until its deadline:
+
+- A CRL with an Issuing Distribution Point, as public CAs publish for
+  partitioned CRLs.
+- An OCSP answer signed by the issuing CA that embeds the CA's own certificate.
+- An answer dated after the check started. A later check can accept it.
+
+Support partitioned CRLs in the verifier before offering this action for a CA
+that publishes no other status.
+
 ## Alternatives considered
 
 - Reuse `revoke`. This would change the contract for existing agents and clients.

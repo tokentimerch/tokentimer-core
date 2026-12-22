@@ -509,6 +509,7 @@ docs/adr/0018-certops-acme-ca-revocation.md#consequences
 docs/adr/0018-certops-acme-ca-revocation.md#context
 docs/adr/0018-certops-acme-ca-revocation.md#decision
 docs/adr/0018-certops-acme-ca-revocation.md#follow-the-workspace-job-approval-setting
+docs/adr/0018-certops-acme-ca-revocation.md#known-limits-of-status-evidence
 docs/adr/0018-certops-acme-ca-revocation.md#recover-before-sending-again
 docs/adr/0018-certops-acme-ca-revocation.md#send-once-then-confirm-the-result
 docs/adr/0018-certops-acme-ca-revocation.md#start-with-certificates-we-can-verify
