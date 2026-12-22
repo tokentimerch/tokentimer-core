@@ -21,7 +21,7 @@ Follow the [self-hosted Cloudflare walkthrough](https://tokentimer.ch/docs/self-
 
 ## Use HTTP-01 through a webroot
 
-You need agent 0.24.0 or later on the Linux host that serves the site, `certbot`, and a web server that already answers on port 80 for every name in the certificate. The agent does not open port 80 or change the web server configuration.
+You need agent 0.24.0 or later on the Linux host that serves the site, `certbot`, and a web server that already answers on port 80 for every name in the certificate. The agent does not open port 80 or change the web server configuration. This setup is tested on Ubuntu 24.04 with Certbot 4.2.0 and a test CA. On another distribution or with a public CA, start with one certificate.
 
 1. Re-run the [Linux installer](linux/installer.md#installer-flags) with your original options and the site's directory, for example `--acme-webroot /var/www/html`. The installer creates `.well-known/acme-challenge` there and lets the agent write to that directory only. Use the real path, without symbolic links. Do not use `--write-path` for a website: it changes the directory owner and the site can return 403.
 2. Add the directory to `config.json` under a name you choose, and allow that name. Keep your other settings, and keep this directory out of `policy.allowedPaths`. Restart the agent.
@@ -58,6 +58,8 @@ The job error starts with one of these codes. A failed run leaves the installed 
 | `HTTP01_CHALLENGE_NOT_SERVED` | The site returned another response | Check the directory, redirects, login pages and load balancer |
 | `HTTP01_DNS_LOOKUP_FAILED` | The name does not resolve publicly | Correct the A or AAAA record |
 | `HTTP01_CAA_DENIED` | A CAA record forbids this CA | Allow the CA in the CAA record |
+| `HTTP01_DOMAIN_NOT_ALLOWED` | A name in the certificate is not covered by `domains` for this webroot | Add the name to `acmeWebroots`, then restart the agent |
+| `HTTP01_CLIENT_BUSY` | Another Certbot run is active on this agent | Wait for it to finish |
 | `HTTP01_WEBROOT_*` | The agent cannot use the directory | Follow the message, then re-run the installer with `--acme-webroot` if access is missing |
 
 Start the renewal again yourself after fixing the cause. TokenTimer does not retry a failed ACME renewal for the same expiry date.
