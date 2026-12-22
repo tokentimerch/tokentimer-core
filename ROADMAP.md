@@ -49,8 +49,8 @@ called stable while they are open.
   The first increment validates ACME directories through the issuer API.
   The [proposed ACME revocation design](docs/adr/0018-certops-acme-ca-revocation.md)
   covers Linux agents. The next increment binds a signed revocation request
-  to the original Certbot issuance and records the CA submission. The
-  capability awaits packaged-agent qualification and OCSP/CRL confirmation.
+  to the original Certbot issuance, records the CA submission and confirms it
+  with OCSP/CRL evidence. The capability awaits packaged-agent qualification.
   Step-ca and webhook connectors remain open.
 - **Operational diagnostics**
   ([#232](https://github.com/tokentimerch/tokentimer-core/issues/232)).

@@ -669,6 +669,7 @@ docs/certops/agent/configuration/state.md#first-run-registration
 docs/certops/agent/configuration/state.md#state-files
 docs/certops/agent/configuration/trust.md#agent-trust-and-revocation-settings
 docs/certops/agent/configuration/trust.md#check-revocation
+docs/certops/agent/configuration/trust.md#revoke-at-the-issuing-ca
 docs/certops/agent/configuration/trust.md#trust-store-commands
 docs/certops/agent/dns-and-acme.md#acme-gateway-in-front-of-ad-cs
 docs/certops/agent/dns-and-acme.md#check-an-acme-directory

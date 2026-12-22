@@ -29,6 +29,30 @@ any mutation, on every platform including Windows: a "renew-only" agent (no
 `allowedCommands` profiles configured at all) refuses `distribute-trust`/
 `revoke-trust` the same way regardless of which platform it runs on.
 
+## Revoke at the issuing CA
+
+This capability is **not active in the packaged agent** while its qualification
+is pending. It covers file certificates issued by a Linux agent with its own
+Certbot account, on self-hosted Core.
+
+Map the account to the managed certificate ID in the agent's `config.json`,
+allow the directory in `policy.allowedCaEndpoints` and the CA's OCSP/CRL origins
+in [`observedRevocation`](#check-revocation), then restart the agent. The next
+renewal records the account; **Certificate details** then offers the request.
+
+```json
+"issuerRevocationMappings": [{
+  "workspaceId": "<workspace ID>", "registrationId": "<managed certificate ID>", "agentId": "<agent ID>",
+  "accountId": "<Certbot account directory name>", "accountUri": "<uri from its regr.json>",
+  "directoryUrl": "https://acme.example.test/directory", "approvedOrigin": "https://acme.example.test",
+  "accountDirectory": "/opt/tokentimer-agent/state/acme/certbot/config/accounts/acme.example.test/directory/<accountId>"
+}]
+```
+
+TokenTimer sends one request and never repeats it after a lost reply. Only fresh
+OCSP or CRL evidence confirms the revocation. Automatic checks stop after 7 days
+or at certificate expiry; then confirm the status with the CA.
+
 ## Check revocation
 
 For example, to permit checks against a local PKI responder, add this field to
