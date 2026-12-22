@@ -137,6 +137,7 @@ function Test-Acceptance([string]$Name, [string]$Refusal, [scriptblock]$Change) 
         files = @(& $entry $scriptPath); runtime = & $entry $nodePath; inventoryPublisherSha256 = Get-CertificateSha256 $inventorySigner
     } | ConvertTo-Json -Depth 5 | ConvertFrom-Json
     $message = $null
+    Set-StrictMode -Version Latest # As in the acceptance test.
     try { $null = Assert-SignedPackage "$case\files\package" $receipt } catch { $message = $_.Exception.Message }
     if ($Refusal) { if (!$message -or $message -notmatch $Refusal) { throw "${Name}: expected '$Refusal', got '$message'" } }
     elseif ($message) { throw "${Name}: refused with '$message'" }
