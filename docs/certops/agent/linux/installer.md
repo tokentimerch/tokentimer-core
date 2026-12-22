@@ -51,11 +51,12 @@ the same surface with the operator-relevant caveats.
 
 ## Memory limit
 
-The service may use at most 512 MiB and no swap, so it cannot starve other applications on the host. Expect about 50 MiB at rest, 100 MiB during a Certbot renewal and up to 200 MiB during a long TokenTimer outage.
+From 0.24.0, the service may use at most 512 MiB and no swap, so it cannot starve other applications on the host. Expect about 50 MiB at rest, 100 MiB during a Certbot renewal and up to 200 MiB during a long TokenTimer outage.
 
 - Programs the agent starts count too, such as the ACME client and reload commands. A daemon started directly by a hook also counts: let hooks use `systemctl` instead.
-- To change the limit, re-run the installer with your usual options and `--memory-max`, for example `--memory-max 1G`. Do not use `systemctl edit`: the installer replaces that file.
-- At the limit, systemd restarts the agent. Undelivered job results stay on disk.
+- To change the limit, [re-run the installer](../operations.md#upgrade-and-uninstall) with your original options and add `--memory-max 1G`, for example. Do not use `systemctl edit`: the installer replaces that file.
+- To check the limit in bytes, run `systemctl show tokentimer-agent -p MemoryMax`.
+- At the limit, the kernel stops the agent, which systemd restarts, or a program it started, whose job then fails. Undelivered job results stay on disk.
 - To find the cause, run `journalctl -u tokentimer-agent | grep -Ei "memory limit|OOM killer"`.
 
 The Windows service has no memory limit yet.
