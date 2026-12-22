@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Account deletion with shared workspaces.** Deleting an account automatically removes only the workspaces that person created and is the sole member of. Other members keep their workspaces, and the workspace owner becomes the recorded creator. Deleting a workspace you own with other members still needs confirmation. [Account deletion](docs/authentication/administration.md#account-deletion)
+
 ## [0.23.0] - 2026-12-21
 
 ### Added
