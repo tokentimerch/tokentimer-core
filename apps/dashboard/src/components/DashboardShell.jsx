@@ -35,7 +35,6 @@ import {
   Building2,
   ChevronDown,
   Gauge,
-  KeyRound,
   Layers,
   LogOut,
   Moon,
@@ -458,13 +457,6 @@ export default function DashboardShell({
             to: '/workspaces',
           },
           {
-            key: 'automation-tokens',
-            label: 'Automation tokens',
-            icon: KeyRound,
-            active: currentPath === '/automation-tokens',
-            to: '/automation-tokens',
-          },
-          {
             key: 'alert-settings',
             label: 'Workspace preferences',
             icon: Bell,
@@ -507,7 +499,6 @@ export default function DashboardShell({
   const workspaceMobileNavItems = dashboardCanSeeManagerNav
     ? [
         menuItems.find(item => item.key === 'workspaces'),
-        menuItems.find(item => item.key === 'automation-tokens'),
         menuItems.find(item => item.key === 'alert-settings'),
       ].filter(Boolean)
     : [];
