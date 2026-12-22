@@ -133,10 +133,16 @@ cause, the operator starts the renewal by hand.
 To return to DNS-01, or to move an existing certificate to HTTP-01, the operator
 detaches the renewal profile and sets renewal up again with the other challenge.
 Setup runs one real renewal, and the new profile comes from that success. The
-current certificate stays deployed until then.
+current certificate stays deployed until then, but automatic renewal is off from
+the detachment until setup succeeds.
 
-A profile edited in the dashboard is protected from replacement, so this path
-does not apply to it. The operator issues the certificate again instead.
+Two cases must be checked before detaching, because setup cannot finish for them:
+
+- The certificate is deployed to several locations. Setup supports one.
+- The profile was edited in the dashboard. An edited profile is protected from
+  replacement. The operator keeps it, or issues a new certificate to another path
+  and moves the service to it. A new issuance to the same path on the same agent
+  is refused while the inventory records that path for another certificate.
 
 ## Alternatives considered
 
