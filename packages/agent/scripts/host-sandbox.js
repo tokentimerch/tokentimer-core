@@ -198,16 +198,23 @@ function buildSystemdOverride({ stateDir, writePaths = [] } = {}) {
   return lines.join("\n");
 }
 
+// Measured with Certbot: at 80 MiB the kernel kills the agent during a renewal or
+// after an outage, and at 96 MiB both complete with almost nothing to spare.
+const MIN_MEMORY_MIB = 128;
+
 /**
  * Drop-in for an operator-selected memory ceiling. Kept out of the sandbox
  * drop-in, which every installer run rewrites, so that it survives upgrades.
- * @param {string} size whole mebibytes or gibibytes ("768M", "1G"), or
- *   "infinity" for no ceiling
+ * @param {string} size whole mebibytes or gibibytes ("768M", "1G") from
+ *   MIN_MEMORY_MIB up, or "infinity" for no ceiling
  * @returns {string}
  */
 function buildMemoryOverride(size) {
   if (typeof size !== "string" || !/^(?:[1-9][0-9]{0,6}[MG]|infinity)$/.test(size)) {
     fail(`memory limit must look like 768M or 1G, or be infinity: ${JSON.stringify(size)}`);
+  }
+  if (size.endsWith("M") && Number.parseInt(size, 10) < MIN_MEMORY_MIB) {
+    fail(`memory limit must be at least ${MIN_MEMORY_MIB}M, or the agent could not renew a certificate: ${JSON.stringify(size)}`);
   }
   return [
     "# Written by install-agent.sh --memory-max. Later runs without that option",

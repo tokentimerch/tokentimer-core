@@ -139,9 +139,9 @@ Options:
                          dropped unit). With no --reload-service this removes
                          the polkit rule entirely.
   --memory-max SIZE      Memory ceiling for the agent and the processes it
-                         starts, for example 768M or 1G. "infinity" removes
-                         the ceiling. Later runs keep the value; "default"
-                         returns to the packaged limit (512M).
+                         starts, for example 768M or 1G, at least 128M.
+                         "infinity" removes the ceiling. Later runs keep the
+                         value; "default" returns to the packaged limit (512M).
   --allow-insecure-local-http
                          Permit plain http:// ONLY for loopback hosts, matching
                          the runtime allowInsecureLocalHttp gate. Required for

@@ -49,7 +49,7 @@ describe("host-sandbox path validation", () => {
 
 describe("host-sandbox memory override", () => {
   it("writes only the requested ceiling", () => {
-    for (const size of ["768M", "1G", "infinity"]) {
+    for (const size of ["128M", "768M", "1G", "infinity"]) {
       const settings = buildMemoryOverride(size).split("\n").filter((line) => line && !line.startsWith("#"));
       assert.deepEqual(settings, ["[Service]", `MemoryMax=${size}`]);
     }
@@ -59,6 +59,12 @@ describe("host-sandbox memory override", () => {
     // A bare number means bytes to systemd: 768 would stop the agent at start.
     for (const size of ["", "768", "0M", "1.5G", "512m", "50%", "1G\nExecStart=/bin/false", undefined]) {
       assert.throws(() => buildMemoryOverride(size), /memory limit must look like/);
+    }
+  });
+
+  it("rejects a ceiling the agent could not work under", () => {
+    for (const size of ["1M", "64M", "127M"]) {
+      assert.throws(() => buildMemoryOverride(size), /memory limit must be at least 128M/);
     }
   });
 });

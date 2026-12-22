@@ -186,10 +186,13 @@ describe(
       assert.equal(packaged.status, 0, packaged.stderr);
       assert.ok(packaged.stdout.includes(`[dry-run] rm -f ${memoryDropInPath}`));
 
-      const invalid = dryRun(["--memory-max", "768"]);
-      assert.equal(invalid.status, 1, invalid.stdout);
-      assert.match(invalid.stderr, /invalid --memory-max: 768/);
-      assert.doesNotMatch(invalid.stdout, /\[dry-run\] (?:mkdir|write|systemctl)\b/);
+      for (const [size, reason] of [["768", /must look like 768M/], ["1M", /must be at least 128M/]]) {
+        const invalid = dryRun(["--memory-max", size]);
+        assert.equal(invalid.status, 1, invalid.stdout);
+        assert.match(invalid.stderr, reason);
+        assert.ok(invalid.stderr.includes(`invalid --memory-max: ${size}\n`), invalid.stderr);
+        assert.doesNotMatch(invalid.stdout, /\[dry-run\] (?:mkdir|write|systemctl)\b/);
+      }
     });
 
     it("fails closed on missing and invalid required arguments", () => {
