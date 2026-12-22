@@ -32,7 +32,7 @@ For Docker Compose, run it from your deployment directory:
 docker compose exec -T api node /app/apps/api/scripts/workspace-access-report.js > workspace-access.json
 ```
 
-For Helm:
+For Helm, replace the namespace and deployment name if yours differ. `kubectl get deployments -n <namespace>` lists them.
 
 ```bash
 kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scripts/workspace-access-report.js > workspace-access.json
@@ -45,11 +45,13 @@ On success, the file contains one JSON document. Start with `summary`, which cou
 | `workspaces_without_admin`, `creator_role_conflicts` | Workspaces without an owner, or whose creator is not the owner | Change nothing and keep the result for a later upgrade. Core cannot assign an owner to an existing workspace yet. |
 | `system_admins` | System administrators and their workspace memberships | Confirm that each person still needs installation access |
 | `admins_without_recent_sign_in` | Owners and system administrators without a recorded sign-in for 180 days. Change the period with `--inactive-days 90`. | Ask the person before revoking system administrator access. Older sign-ins may have left the audit history. |
-| `inactive_account_memberships` | Memberships of deleted or unverified accounts | In **Workspaces → Members**, remove Viewer and Manager entries you do not expect |
+| `inactive_account_memberships` | Memberships of deleted or unverified accounts | In **Workspaces → Members**, remove Viewer and Manager entries you do not expect. Owner entries cannot be changed or removed yet, so keep them with the result. |
 | `managers_without_recorded_origin` | Manager access without a recorded inviter or accepted invitation, including access given to system administrators | Remove access that is no longer needed. For system administrators, revoke **System admin** first. Otherwise their next sign-in restores it. |
 | `sso_memberships` | Memberships managed by each SSO provider | Compare them with your [group mappings](sso.md#map-groups-and-recover-access) |
 
 The other lists are usually empty. Keep any entries with the result.
+
+The report does not cover machine tokens or agents. Review them for each workspace in **Certificate Management → Settings → Machine API tokens** and **Certificate Management → Agents**.
 
 The report identifies people and workspaces by ID. It also contains roles, last sign-in dates and SSO provider slugs, so share it only with people who manage access. It leaves out names, email addresses and secrets. To identify a person, match `user_id` with [List members](api.md#list-members). A `null` section means that your database version does not record that information.
 

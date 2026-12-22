@@ -43,8 +43,8 @@ When someone signs in without a workspace, Core checks for invitations and avail
 
 1. Pending invitations are accepted first.
 2. Otherwise they join the installation **Default workspace** (or the sole legacy workspace).
-3. Join role is always **workspace_manager** when Default already exists, even if `users.is_admin = TRUE`.
-4. Join role is **admin** only when this login creates a new Default workspace. This happens on an empty installation, or when several workspaces exist and none is named `Default workspace`.
+3. They join an existing Default as **Manager** (`workspace_manager`), even if they are a system administrator.
+4. They become **Owner** (`admin`) only when this login creates a new Default workspace. This happens on an empty installation, or when several workspaces exist and none is named `Default workspace`.
 
 Core finds this workspace by its name, so keep the name unchanged.
 
