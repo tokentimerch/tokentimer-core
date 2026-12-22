@@ -37,8 +37,10 @@ Certbot account, on self-hosted Core.
 
 Map the account to the managed certificate ID in the agent's `config.json`,
 allow the directory in `policy.allowedCaEndpoints` and the CA's OCSP/CRL origins
-in [`observedRevocation`](#check-revocation), then restart the agent. The next
-renewal records the account; **Certificate details** then offers the request.
+in [`observedRevocation`](#check-revocation). The agent refuses account files
+that its group can change: run `chmod -R go-w` on the `accounts` folder. Restart
+the agent. The next renewal records the account; **Certificate details** then
+offers the request.
 
 ```json
 "issuerRevocationMappings": [{
@@ -49,9 +51,11 @@ renewal records the account; **Certificate details** then offers the request.
 }]
 ```
 
-TokenTimer sends one request and never repeats it after a lost reply. Only fresh
-OCSP or CRL evidence confirms the revocation. Automatic checks stop after 7 days
-or at certificate expiry; then confirm the status with the CA.
+TokenTimer sends one request and never repeats it after a lost reply. If you
+restore both the database and the agent state from before the request, it is sent
+again. Only fresh OCSP or CRL evidence confirms the revocation. Partitioned CRLs,
+used by large public CAs, are not supported yet. Automatic checks stop after
+7 days or at certificate expiry; then confirm the status with the CA.
 
 ## Check revocation
 
