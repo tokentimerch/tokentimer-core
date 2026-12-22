@@ -51,7 +51,7 @@ describe("Workspace role boundaries (real API and database)", function () {
   };
 
   before(async () => {
-    for (const name of ["admin", "manager", "otherManager", "viewer", "outsider"]) {
+    for (const name of ["admin", "manager", "otherManager", "viewer", "member", "outsider"]) {
       users[name] = await TestUtils.createAuthenticatedUser();
     }
     await createWorkspace(workspaceId, "admin");
@@ -81,25 +81,57 @@ describe("Workspace role boundaries (real API and database)", function () {
     expiresAt: "2099-01-01",
     workspace_id: workspaceId,
   };
+  const newContact = () => ({
+    first_name: "Role",
+    last_name: "Boundary",
+    details: { email: `${crypto.randomUUID()}@example.com` },
+  });
+  const newInvitation = () => ({ email: `${crypto.randomUUID()}@example.com`, role: "viewer" });
+  const exportPath = `/api/account/export-audit?scope=workspace&workspace_id=${workspaceId}&format=json`;
+  // Statuses are for the workspace owner, a manager and a viewer. A 400 means
+  // the role check passed and the empty request was then refused.
   const cases = [
-    // action, method, path, body, admin, manager, viewer
     ["read the workspace", "get", root, undefined, 200, 200, 200],
     ["list members", "get", `${root}/members`, undefined, 200, 200, 200],
+    ["list contacts", "get", `${root}/contacts`, undefined, 200, 200, 200],
+    ["list certificates", "get", `${root}/certops/certificates`, undefined, 200, 200, 200],
     ["list certificate jobs", "get", `${root}/certops/jobs`, undefined, 200, 200, 200],
     ["read the redacted audit feed", "get", `/api/v1/audit?workspace_id=${workspaceId}`, undefined, 200, 200, 200],
     ["read the full workspace audit", "get", `${root}/audit-events`, undefined, 200, 200, 403],
+    ["export the workspace audit", "get", exportPath, undefined, 200, 200, 403],
     ["create a token", "post", "/api/tokens", token, 201, 201, 403],
+    ["create a contact", "post", `${root}/contacts`, newContact, 201, 201, 403],
+    ["add a domain", "post", `${root}/domains`, {}, 400, 400, 403],
     ["change alert settings", "put", `${root}/alert-settings`, { weekly_digest_day: 2 }, 200, 200, 403],
+    ["invite a member", "post", `${root}/members`, newInvitation, 201, 201, 403],
+    ["request a certificate job", "post", `${root}/certops/jobs`, {}, 400, 400, 403],
+    ["list issuers", "get", `${root}/certops/issuers`, undefined, 200, 200, 403],
+    ["list renewal profiles", "get", `${root}/certops/profiles`, undefined, 200, 200, 403],
+    ["list machine tokens", "get", `${root}/certops/tokens`, undefined, 200, 200, 403],
     ["rename the workspace", "patch", root, { name: "Role boundaries" }, 200, 403, 403],
+    [
+      "change Job approval",
+      "put",
+      `${root}/certops/settings`,
+      { certOpsRequireApprovalAlways: false },
+      200,
+      403,
+      403,
+    ],
+    ["pause certificate operations", "put", `${root}/certops/settings`, { certOpsPaused: false }, 200, 403, 403],
+    ["list trust anchors", "get", `${root}/certops/trust-anchors`, undefined, 200, 403, 403],
   ];
 
   for (const [action, method, path, body, admin, manager, viewer] of cases) {
-    it(`${action}: admin ${admin}, manager ${manager}, viewer ${viewer}, other workspace 403`, async () => {
-      const expected = { admin, manager, viewer, outsider: 403 };
-      for (const [actor, status] of Object.entries(expected)) {
-        const response = await call(actor, method, path, body);
+    it(`${action}: admin ${admin}, manager ${manager}, viewer ${viewer}, other workspace refused`, async () => {
+      const payload = () => (typeof body === "function" ? body() : body);
+      for (const [actor, status] of Object.entries({ admin, manager, viewer })) {
+        const response = await call(actor, method, path, payload());
         expect(response.status, `${actor}: ${JSON.stringify(response.body)}`).to.equal(status);
       }
+      // Certificate settings answer 404 so that the workspace stays hidden.
+      const refused = await call("outsider", method, path, payload());
+      expect(refused.status).to.equal(path.endsWith("/certops/settings") ? 404 : 403);
     });
   }
 
@@ -107,6 +139,46 @@ describe("Workspace role boundaries (real API and database)", function () {
     const response = await call("outsider", "get", `/api/tokens?workspace_id=${workspaceId}`);
     expect(response.status).to.equal(200);
     expect(response.body.items).to.deep.equal([]);
+  });
+
+  it("lets owners and managers switch members between viewer and manager and remove them", async () => {
+    await addMember(workspaceId, "member", "viewer");
+    const member = `${root}/members/${users.member.id}`;
+    for (const actor of ["admin", "manager"]) {
+      for (const role of ["workspace_manager", "viewer"]) {
+        const changed = await call(actor, "patch", member, { role });
+        expect(changed.status, JSON.stringify(changed.body)).to.equal(200);
+        expect(await roleOf(workspaceId, "member")).to.equal(role);
+      }
+    }
+    expect((await call("viewer", "patch", member, { role: "workspace_manager" })).status).to.equal(403);
+    expect((await call("viewer", "delete", member)).status).to.equal(403);
+    expect(await roleOf(workspaceId, "member")).to.equal("viewer");
+    const removed = await call("manager", "delete", member);
+    expect(removed.status, JSON.stringify(removed.body)).to.equal(204);
+    expect(await roleOf(workspaceId, "member")).to.equal(null);
+  });
+
+  it("keeps the owner membership out of reach of a manager", async () => {
+    const owner = `${root}/members/${users.admin.id}`;
+    const changed = await call("manager", "patch", owner, { role: "viewer" });
+    expect(changed.status, JSON.stringify(changed.body)).to.equal(403);
+    const removed = await call("manager", "delete", owner);
+    expect(removed.status, JSON.stringify(removed.body)).to.equal(403);
+    expect(await roleOf(workspaceId, "admin")).to.equal("admin");
+  });
+
+  it("lets only the owner delete a workspace", async () => {
+    const id = crypto.randomUUID();
+    await createWorkspace(id, "admin");
+    await addMember(id, "admin", "admin");
+    await addMember(id, "manager", "workspace_manager");
+    await addMember(id, "viewer", "viewer");
+    for (const actor of ["manager", "viewer", "outsider"]) {
+      expect((await call(actor, "delete", `/api/v1/workspaces/${id}`)).status).to.equal(403);
+    }
+    const deleted = await call("admin", "delete", `/api/v1/workspaces/${id}`);
+    expect(deleted.status, JSON.stringify(deleted.body)).to.be.oneOf([200, 204]);
   });
 
   it("lets nobody grant the admin role through member endpoints", async () => {
@@ -142,6 +214,31 @@ describe("Workspace role boundaries (real API and database)", function () {
     }
     const approved = await call("otherManager", "post", `${job}/approve`, {});
     expect(approved.status, JSON.stringify(approved.body)).to.equal(200);
+  });
+
+  it("accepts rejection by another manager", async () => {
+    const job = await createPendingJob("manager");
+    const rejected = await call("otherManager", "post", `${job}/reject`, {});
+    expect(rejected.status, JSON.stringify(rejected.body)).to.equal(200);
+  });
+
+  it("refuses approval with a machine token", async () => {
+    const created = await call("admin", "post", `${root}/certops/tokens`, {
+      name: "Role boundary machine token",
+      scopes: ["certops:read", "certops:jobs:read", "certops:events:write", "certops:evidence:write"],
+    });
+    expect(created.status, JSON.stringify(created.body)).to.equal(201);
+    const plaintext = created.body.plaintextToken;
+    expect(plaintext).to.be.a("string");
+
+    const job = await createPendingJob("manager");
+    for (const decision of ["approve", "reject"]) {
+      const response = await request(BASE)
+        .post(`${job}/${decision}`)
+        .set("Authorization", `Bearer ${plaintext}`)
+        .send({});
+      expect(response.status, JSON.stringify(response.body)).to.equal(401);
+    }
   });
 
   it("lets a requester withdraw their own pending job", async () => {
