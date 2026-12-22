@@ -304,7 +304,7 @@ function createAzureStore(
       ...facts,
     };
   }
-  return Object.freeze({ publish, fetch, recover, scope, objectRef: name });
+  return Object.freeze({ publish, fetch, recover, existingVersion, scope, objectRef: name });
 }
 module.exports = {
   createAzureStore,
