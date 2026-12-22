@@ -259,6 +259,6 @@ describe("webroot inspection on a POSIX host", { skip: LINUX_USER_SKIP }, () => 
     };
     const readOnly = inspectWebroot(webroot, { access });
     assertRefused(readOnly, HTTP01_CODES.WEBROOT_READ_ONLY, undefined);
-    assert.match(readOnly.detail, /ReadWritePaths/);
+    assert.match(readOnly.detail, /--acme-webroot/);
   });
 });

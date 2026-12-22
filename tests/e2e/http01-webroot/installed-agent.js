@@ -14,6 +14,7 @@ const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const { randomUUID, X509Certificate, createPrivateKey } = require("node:crypto");
 const fs = require("node:fs");
+const net = require("node:net");
 const path = require("node:path");
 const { after, before, it } = require("node:test");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -31,7 +32,6 @@ const STATE = "/opt/tokentimer-agent/state";
 const USER = "tokentimer-agent";
 const SITE_NAMES = ["served.example.test", "www.served.example.test"];
 const DNS_NAMES = ["dns.example.test", "*.dns.example.test"];
-const TLS_PORT = 8443;
 
 assert.equal(process.platform, "linux");
 assert.equal(process.getuid(), 0, "run as root");
@@ -45,13 +45,12 @@ const wellKnown = path.join(webroot, ".well-known");
 const challengeDir = path.join(wellKnown, "acme-challenge");
 const deployDir = path.join(lab, "deployed");
 const caRoot = path.join(lab, "ca.pem");
-const served = new Map();
+const tlsServers = [];
 
 let agentRowId;
 let agentUid;
 let fixture;
 let installer;
-let tlsServer;
 let site;
 let dnsSite;
 
@@ -133,7 +132,7 @@ async function finishedJob(id) {
   }, `job ${id}`, 180_000);
 }
 
-function issueBody(names, certPath, challenge) {
+function issueBody(names, certPath, challenge, verifyPort) {
   return {
     operation: "issue",
     idempotencyKey: randomUUID(),
@@ -146,7 +145,7 @@ function issueBody(names, certPath, challenge) {
       caEndpoint: CA,
       acmeKind: "certbot",
       verifyHost: names[0],
-      verifyPort: TLS_PORT,
+      verifyPort,
       ...challenge,
     },
   };
@@ -154,12 +153,35 @@ function issueBody(names, certPath, challenge) {
 
 const http01 = { challengeType: "http-01", webrootRef: "site" };
 
-/** Issues a certificate that the TLS server serves once the agent deployed it. */
+/** Presents whatever certificate is on disk when the agent connects. */
+async function serve(certificate) {
+  const server = net.createServer((socket) => {
+    socket.on("error", () => {});
+    try {
+      const secureContext = tls.createSecureContext({
+        cert: fs.readFileSync(certificate.certPath),
+        key: fs.readFileSync(certificate.keyPath),
+      });
+      const secure = new tls.TLSSocket(socket, { isServer: true, secureContext });
+      secure.on("error", () => {});
+      secure.on("secure", () => secure.end());
+    } catch {
+      socket.destroy();
+    }
+  });
+  tlsServers.push(server);
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  return server.address().port;
+}
+
+/** Issues a certificate that a TLS server presents once the agent deployed it. */
 async function issue(names, name, challenge) {
-  const certPath = path.join(deployDir, name);
-  const { job } = await api("jobs", "POST", issueBody(names, certPath, challenge), 201);
-  const certificate = { id: job.subjectId, names, certPath, keyPath: path.join(STATE, "keys", `${job.subjectId}.key.pem`) };
-  served.set(names[0], certificate);
+  const certificate = { names, certPath: path.join(deployDir, name) };
+  const port = await serve(certificate);
+  const { job } = await api("jobs", "POST", issueBody(names, certificate.certPath, challenge, port), 201);
+  assert.ok(job.subjectId);
+  certificate.id = job.subjectId;
+  certificate.keyPath = path.join(STATE, "keys", `${job.subjectId}.key.pem`);
   return { certificate, job: await finishedJob(job.id) };
 }
 
@@ -211,20 +233,6 @@ before(async () => {
   fs.writeFileSync(`/etc/systemd/system/${UNIT}.d/99-node.conf`,
     `[Service]\nExecStart=\nExecStart=${process.execPath} /opt/tokentimer-agent/app/bin/tokentimer-agent.js\n`);
 
-  const context = ({ certPath, keyPath }) =>
-    tls.createSecureContext({ cert: fs.readFileSync(certPath), key: fs.readFileSync(keyPath) });
-  tlsServer = tls.createServer({
-    SNICallback(name, done) {
-      try {
-        done(null, context(served.get(name)));
-      } catch (error) {
-        done(error);
-      }
-    },
-  }, (socket) => socket.end());
-  tlsServer.on("tlsClientError", () => {});
-  await new Promise((resolve, reject) => tlsServer.once("error", reject).listen(TLS_PORT, "127.0.0.1", resolve));
-
   fixture = await createApiFixture(API);
   await install();
   agentRowId = (await api("agents")).items[0].id;
@@ -233,7 +241,7 @@ before(async () => {
 
 after(async () => {
   if (installer) spawnSync("sh", [installer, "--uninstall"]);
-  tlsServer?.close();
+  for (const server of tlsServers) server.close();
   await fixture?.cleanup();
   compose("down", "--volumes", "--timeout", "2");
   fs.rmSync(lab, { recursive: true, force: true });
@@ -279,7 +287,7 @@ step("the agent offers HTTP-01 once a webroot is configured", async () => {
 
 step("the API refuses a wildcard and explains the alternative", async () => {
   const response = await api("jobs", "POST",
-    issueBody([`*.${SITE_NAMES[0]}`], path.join(deployDir, "wildcard.pem"), http01), 400);
+    issueBody([`*.${SITE_NAMES[0]}`], path.join(deployDir, "wildcard.pem"), http01, 443), 400);
   assert.match(response.error, /Use DNS-01/);
   assert.equal((await api("jobs")).items.length, 0);
 });
