@@ -813,6 +813,7 @@ docs/certops/certificate-details.md#observed-locations
 docs/certops/certificate-details.md#renewal-identities-and-the-linked-token
 docs/certops/certificate-details.md#retained-certificate-details
 docs/certops/certificate-details.md#retiring-a-certificate-from-a-shared-token
+docs/certops/certificate-details.md#what-each-role-sees
 docs/certops/distribution-compatibility.md#distribution-migration-compatibility
 docs/certops/distribution-extensions-qualification.md#distribution-extension-qualification
 docs/certops/distribution-extensions-qualification.md#promotion

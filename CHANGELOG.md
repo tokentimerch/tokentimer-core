@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Certificate details by role.** Workspace viewers follow certificates, their state, jobs and error codes. Server and agent names, paths, stores, bindings and agent messages are visible to workspace managers and admins, in the dashboard and in the certificate, location, job and audit API responses. For a viewer, the API returns these fields as null or leaves them out and adds `topologyRedacted: true`. **Operator action:** if a script reads them with a viewer session, use a manager session. [What each role sees](docs/certops/certificate-details.md#what-each-role-sees)
+
 ## [0.23.0] - 2026-12-21
 
 ### Added
