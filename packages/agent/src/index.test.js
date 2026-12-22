@@ -7518,7 +7518,7 @@ describe("signed deployment destination lifecycle", () => {
     });
     const job = signExecutionJob({ nonce: "execution-test-nonce-003" });
     assert.equal((await stopped.run(job, { shutdownSignal: controller.signal })).status, "blocked");
-    assert.equal(stopped.client.calls.reportResult[0].errorMessage, "destination_execution_aborted");
+    assert.equal(stopped.client.calls.reportResult[0].errorMessage, "destination_execution_preflight_aborted");
     assert.equal(prepared, false);
   });
 

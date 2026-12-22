@@ -413,6 +413,7 @@ for (const renewal of [false, true]) test(
   let insertFailure = false;
   let successorReserve;
   const authorizeHandoffPhases = [];
+  const cleared = [];
   const policy = {
     ...options.deploymentDestinationPolicy,
     resolveMutationDomain: () => domain,
@@ -425,11 +426,17 @@ for (const renewal of [false, true]) test(
       assert.match(sql, /original.platform <> successor.platform/);
       assert.match(sql, /original.platform IN \('linux','win32'\) AND successor.platform IN \('linux','win32'\)/);
       assert.match(sql, /OR h.owner_agent_id = successor.id\)/);
-      assert.match(sql, /prior.status = 'succeeded'/);
+      assert.match(sql, /prior.status = 'succeeded' AND prior.claim_id = h.owner_claim_id AND prior.claimed_by_agent_id = h.owner_agent_id\)/);
+      assert.match(sql, /OR \(h.owner_agent_id = successor.id AND prior.status IN \('orphaned_unknown_effect','blocked'\)/);
       assert.match(sql, /prior.lease_expires_at <= clock_timestamp\(\)/);
       assert.match(sql, /obs.completed_at >= prior.completed_at/);
       assert.match(sql, /obs.completed_at > clock_timestamp\(\) - make_interval/);
       return { rows: row && !updated ? [row] : [] };
+    }
+    if (sql.includes("UPDATE certificate_jobs j")) {
+      assert.match(sql, /SET needs_operator_reconciliation = FALSE/);
+      cleared.push(params);
+      return { rows: [] };
     }
     if (sql.includes("UPDATE certops_deployment_destination_operations")) {
       assert.deepEqual(params.slice(0, 3), [workspaceId, domain, operation.operationId]);
@@ -520,6 +527,47 @@ for (const renewal of [false, true]) test(
   assert.equal(await reserveDestinationOperation(args), null);
   assert.equal(updated, false);
   row.observation_result.deploymentDestinationObservation.receipt = observationReceipt;
+  if (renewal) {
+    // An uncertain owner may only be continued by its own agent, with a separate permission.
+    const confirmedRow = row;
+    const recovery = { ...policy, authorizeOwnerRenewal: undefined, authorizeOwnerRecovery: ({ evidence }) => evidence.recovery === true };
+    const unknown = { ...originalResult.deploymentDestinationExecution, confirmedEvidenceSha256: undefined,
+      receipt: { ...originalReceipt, outcome: { state: "unknown" } } };
+    delete unknown.confirmedEvidenceSha256;
+    const previous = { ...observation, verifiedFingerprintSha256: "9".repeat(64) };
+    const observe = (facts) => ({ deploymentDestinationObservation: { version: 1, claimId: observationClaimId, agentId: owner.agentId,
+      receipt: { version: 1, observation: facts, bindingSha256: hashDeploymentDestinationObservation(observationSigned, facts) } } });
+    const retry = { ...nextJob, payload: { ...nextJob.payload, deploymentDestination: scope } };
+    const uncertain = (status, outcome) => ({ ...confirmedRow, execution_status: status, observation_result: observe(previous),
+      execution_result: { deploymentDestinationDispatch: dispatch, ...(outcome && { deploymentDestinationExecution: outcome }) } });
+    for (const [status, outcome] of [["orphaned_unknown_effect", unknown], ["orphaned_unknown_effect", { ...unknown, receipt: null }],
+      ["orphaned_unknown_effect", undefined], ["blocked", undefined]]) {
+      row = uncertain(status, outcome);
+      assert.equal(await reserveDestinationOperation({ ...args, job: retry }), null, "renewal permission is not enough");
+      assert.equal(updated, false);
+      const recovered = await reserveDestinationOperation({ ...args, job: retry, policy: recovery });
+      assert.notEqual(recovered.operationId, operation.operationId);
+      assert.deepEqual(successorReserve.slice(6, 8), [operation.operationId, observationJobId]);
+      assert.deepEqual(cleared.pop(), [workspaceId, operation.operationId, recovered.operationId]);
+      updated = false;
+    }
+    row = uncertain("orphaned_unknown_effect", originalResult.deploymentDestinationExecution);
+    assert.equal(await reserveDestinationOperation({ ...args, job: retry, policy: recovery }), null, "a confirmed outcome is not uncertain");
+    for (const facts of [{ ...previous, state: "inconclusive", verifiedFingerprintSha256: undefined },
+      { ...previous, observedStateSha256: "f".repeat(64) }, { ...previous, affectedServiceRefs: ["wrong-portal"] },
+      { ...previous, verifiedFingerprintSha256: scope.fingerprintSha256 }]) {
+      if (facts.verifiedFingerprintSha256 === undefined) delete facts.verifiedFingerprintSha256;
+      row = { ...uncertain("orphaned_unknown_effect", unknown), observation_result: observe(facts) };
+      assert.equal(await reserveDestinationOperation({ ...args, job: retry, policy: recovery }), null);
+    }
+    row = { ...uncertain("orphaned_unknown_effect", unknown), owner_agent_id: successorAgentId };
+    assert.equal(await reserveDestinationOperation({ ...args, job: retry, policy: recovery }), null, "another agent cannot recover");
+    assert.equal(updated, false);
+    assert.deepEqual(cleared, []);
+    row = confirmedRow;
+    authorizeHandoffPhases.length = 0;
+    authorizeHandoffPhases.push({ phase: "queue" });
+  }
   insertFailure = true;
   await assert.rejects(reserveDestinationOperation(args), /constraint failure/);
   // The claim's owning transaction rolls back the failed reservation.
@@ -534,6 +582,54 @@ for (const renewal of [false, true]) test(
   await assert.rejects(assertDestinationOperationLease({ client, agent: owner, job: prior, policy }), unavailable);
   assert.deepEqual(await ingest({ ...prior, status: "succeeded", lease_live: false, result_metadata: originalResult }), originalResult);
   assert.deepEqual(authorizeHandoffPhases.map(({ phase }) => phase), ["queue", "claim", "claim"]);
+});
+
+test("queueing another execution cancels only a reservation refused before its local hold, with recovery permission", async () => {
+  const domain = validation.mutationDomainSha256;
+  const refusedOperationId = "1".repeat(64);
+  const predecessor = "2".repeat(64);
+  async function queueAfter(incumbent, authorizeOwnerRecovery, { locked = true, restorable = true } = {}) {
+    const { options } = fixtures();
+    const writes = [];
+    const client = { query(sql, params) {
+      if (sql.includes("pg_try_advisory_xact_lock")) return { rows: [{ locked }] };
+      if (sql.includes("j.error_message")) {
+        assert.match(sql, /h.superseded_by_operation_id IS NULL/);
+        assert.match(sql, /j.claim_id = h.owner_claim_id AND j.status IN \('blocked','rejected'\)/);
+        assert.match(sql, /FOR UPDATE OF h, j/);
+        assert.deepEqual(params, [workspaceId, domain, assignedAgentId]);
+        return { rows: incumbent ? [{ operation_id: refusedOperationId, predecessor_operation_id: null, ...incumbent }] : [] };
+      }
+      if (/^\s*(DELETE FROM|UPDATE) certops_deployment_destination_operations/.test(sql)) {
+        writes.push([sql.trim().split(" ")[0], ...params.slice(2)]);
+        return { rows: restorable ? [{ operation_id: predecessor }] : [] };
+      }
+      return options.client.query(sql, params);
+    } };
+    await prepareDestinationJob({ ...options, client,
+      deploymentDestinationPolicy: { ...options.deploymentDestinationPolicy, authorizeOwnerRecovery } }, workspaceId, EXECUTE);
+    return writes;
+  }
+  const refused = { status: "blocked", error_message: "destination_execution_preflight_failed" };
+  const contexts = [];
+  const permit = (context) => { contexts.push(context); return true; };
+  assert.deepEqual(await queueAfter(refused, undefined), []);
+  assert.deepEqual(await queueAfter(refused, () => false), []);
+  assert.deepEqual(await queueAfter(null, permit), []);
+  for (const code of ["destination_execution_failed_before_effect", "destination_execution_aborted", "destination_execution_no_effect",
+    "destination_execution_ownership_unavailable", null]) {
+    assert.deepEqual(await queueAfter({ ...refused, error_message: code }, permit), []);
+  }
+  assert.deepEqual(contexts, []);
+  assert.deepEqual(await queueAfter(refused, permit), [["DELETE", refusedOperationId]]);
+  assert.deepEqual(await queueAfter({ status: "rejected", error_message: null }, permit), [["DELETE", refusedOperationId]]);
+  const renewed = { ...refused, predecessor_operation_id: predecessor };
+  assert.deepEqual(await queueAfter(renewed, permit), [["DELETE", refusedOperationId], ["UPDATE", refusedOperationId, predecessor]]);
+  assert.equal(contexts[0].phase, "cancel-refused");
+  assert.deepEqual(contexts[0].evidence, { predecessorOperationId: refusedOperationId, predecessorAgentRowId: assignedAgentId,
+    refusedBeforeHold: true });
+  await assert.rejects(queueAfter(renewed, permit, { restorable: false }), unavailable);
+  await assert.rejects(queueAfter(refused, permit, { locked: false }), unavailable);
 });
 
 test("observation uses the authenticated historical claim and persists only a bounded read-only receipt", async () => {
