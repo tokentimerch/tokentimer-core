@@ -15,12 +15,16 @@ try
 
     string stage = RequireEnvironment("PILOT_STAGE");
     string version = RequireEnvironment("PILOT_VERSION");
-    if (!Path.IsPathFullyQualified(stage) || version is not ("0.20.0" or "0.21.0-rc.2" or "0.21.0"))
-        throw new InvalidOperationException("Expected the verified Windows package stage and version.");
     string qualificationProfile = Environment.GetEnvironmentVariable("PILOT_QUALIFICATION_PROFILE") ?? "";
+    // The release workflow signs the version it built from protected main.
+    bool release = qualificationProfile == "release";
+    if (!Path.IsPathFullyQualified(stage) ||
+        (release ? !Regex.IsMatch(version, @"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\z")
+            : version is not ("0.20.0" or "0.21.0-rc.2" or "0.21.0")))
+        throw new InvalidOperationException("Expected the verified Windows package stage and version.");
     string suffix = qualificationProfile switch
     {
-        "" or "adcs-iis" => "",
+        "" or "adcs-iis" or "release" => "",
         "adcs-proof-only" or "acme-store" when version != "0.20.0" => $"-qualification-{qualificationProfile}",
         _ => throw new InvalidOperationException("Expected an exact reviewed Windows Store qualification profile.")
     };

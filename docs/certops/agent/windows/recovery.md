@@ -16,6 +16,24 @@ For a controlled reinstall of an enrolled agent, use `--prepare-only` from the [
 
 **From the published v0.20.0 Windows package.** Its application directory has no installation fingerprint. In-place upgrades of that layout stop before changing the service. Preserve a verified backup of enrolled state and use this controlled reinstall to move to protected application storage. Confirm the original fleet row reports a fresh heartbeat before resuming unattended upgrades. During rollback, preserve the current enrolled state. Restoring an older agent disk can leave its signed request sequence behind the controller.
 
+## Repair a package with bundled Node.js
+
+This package is not published yet. See [package availability](setup.md#package-availability).
+
+For a damaged application, use the same [verified package](verify-archive.md#check-a-package-with-bundled-nodejs) that was installed. In an elevated PowerShell session, run these commands from its `package` folder. Use the original API URL and Workspace ID, saved as `serverUrl` and `workspaceId` in `C:\Program Files\TokenTimerAgent\state\config.json`. No token is needed:
+
+```powershell
+$workspaceId = Read-Host 'Workspace ID'
+.\scripts\install-agent.ps1 --uninstall
+.\scripts\install-agent.ps1 --api-url https://tokentimer.example.com --workspace-id $workspaceId
+```
+
+The uninstall removes the service and the app. It keeps `state` and `installed-package.json` in `C:\Program Files\TokenTimerAgent`. The last command restores the app and restarts the same enrolled agent. In **Agents**, check that this agent shows a new heartbeat.
+
+Any administrator can run the repair. It refuses another version, another server or another workspace. Options added by hand to the Windows service are not kept. The agent reserves some files and folders for itself: repair keeps them and lists them as `Not checked`, which does not block it.
+
+If a command refuses, keep all files and contact support. Repair needs an agent that registered at least once. If the agent never appeared in **Agents**, run `--uninstall`, delete `C:\Program Files\TokenTimerAgent`, then install again with a new token.
+
 ## Retained staging or `recovery_required`
 
 If the verified installer reports `recovery_required` or retained staging, stop retries and contact support. Preserve the staging directories, their `.intent` records and `state\upgrade-recovery.json`: they are needed to assess the operation. A launcher-backed upgrade retains its backup and journal even after a successful health check; a failed check requires review rather than automatic rollback. Do not manually remove or move these files to resume installation. Process checks alone cannot establish that services or other persistent Windows components will not act later. An administrator can run the authenticated launcher with `--inspect-upgrade-recovery` to collect a read-only local report for support; the report does not authorize recovery. If a different account installed the agent and its access is still present, inspection may refuse; contact support.
