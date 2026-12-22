@@ -132,12 +132,13 @@ does, **CA revocation** appears for file certificates whose
 2. With **Job approval** on, another authorized operator approves the request in
    **Jobs**.
 3. Follow **CA response**, then **Confirmed revocation**. An accepted request is
-   not yet proof: only the published OCSP or CRL status confirms it.
+   not yet proof: only the published OCSP or CRL status confirms it. Viewers see
+   this section without agent and deployment names.
 
 | Status | What to do |
 |--------|------------|
 | No reply was recorded | The CA may have received the request. TokenTimer does not send it again; wait for the checks or select **Check status now**. |
-| The checking period ended | Confirm the status with the CA. **Check status now** still works. |
+| The checking period ended | Ask the CA for the status. If the certificate is not revoked, revoke it directly with the CA: TokenTimer cannot send another request for it. Then select **Check status now**. |
 | The CA rejected it, or it was not sent | Correct the cause, then make a new request. |
 | Cleared | A policy or permission changed. The requester selects **Confirm again**. |
 

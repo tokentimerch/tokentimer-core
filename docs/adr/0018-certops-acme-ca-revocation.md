@@ -129,6 +129,10 @@ is sent again. It cannot undo the revocation.
   Operators cannot replace a certificate first and then revoke the old one.
 - **The issuing agent must send the request.** If it is lost, retired or no
   longer trusted, revoke at the CA directly.
+- **An unknown or unconfirmed outcome blocks every new request for that
+  certificate**, even after the checks stop, because the CA may have received
+  the first one. If the CA shows the certificate as not revoked, revoke it at
+  the CA directly.
 - **The CA must be reachable directly at a public address.** The helper uses no
   proxy and refuses private addresses, so a CA on a private network gets nothing.
 - **Nothing follows a confirmed revocation.** TokenTimer does not renew the
@@ -150,8 +154,8 @@ Core does not detect these cases before sending.
 
 ### Conditions before activation
 
-Advertise the capability only when the maintainers have accepted the evidence
-from the packaged agent, and:
+Advertise the capability only when the maintainers have accepted these limits
+and the evidence from the packaged agent, and:
 
 - the verifier reads partitioned CRLs;
 - a certificate can still be revoked after its replacement.
