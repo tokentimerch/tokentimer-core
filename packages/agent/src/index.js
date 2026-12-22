@@ -456,8 +456,8 @@ const AGENT_CANDIDATE_CAPABILITIES = Object.freeze(
         "adcs-store-proof-only-v1",
       ]
     : AGENT_TRUST_STORE_PREREQUISITES.candidate
-      ? ["evidence-claim-binding-v1", "job-log-stream-v1", "trust-anchor-deploy-v1"]
-      : ["evidence-claim-binding-v1", "job-log-stream-v1"],
+      ? ["evidence-claim-binding-v1", "job-log-stream-v1", "trust-anchor-deploy-v1", ...(process.platform === "linux" ? ["certbot-account-evidence-v1", "issuer-acme-revocation-v1"] : [])]
+      : ["evidence-claim-binding-v1", "job-log-stream-v1", ...(process.platform === "linux" ? ["certbot-account-evidence-v1", "issuer-acme-revocation-v1"] : [])],
 );
 
 /**

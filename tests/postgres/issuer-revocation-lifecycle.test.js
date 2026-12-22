@@ -58,9 +58,18 @@ test("a migrated database binds revocation approval, signed claim, lease and CA 
 
     const body = { confirmed: true, expectedFingerprintSha256: fingerprint, reason: 1, idempotencyKey: randomUUID() };
     const request = () => requestIssuerRevocation({ workspaceId, registrationId, userId: requester.id, body, env });
+    await pool.query("UPDATE certops_agents SET declared_capabilities = '[]'::jsonb WHERE id = $1", [agentId]);
+    await assert.rejects(request(), { code: "CERTOPS_ISSUER_REVOCATION_CAPABILITY_UNAVAILABLE" });
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM certificate_jobs WHERE workspace_id = $1 AND operation = 'revoke-from-issuer'", [workspaceId])).rows[0].n, 0);
+    await pool.query("UPDATE certops_agents SET declared_capabilities = $2, capabilities_updated_at = NOW() - interval '30 days' WHERE id = $1", [agentId, JSON.stringify(["issuer-acme-revocation-v1", "evidence-claim-binding-v1"])]);
+    await assert.rejects(request(), { code: "CERTOPS_ISSUER_REVOCATION_CAPABILITY_UNAVAILABLE" });
+    await pool.query("UPDATE certops_agents SET capabilities_updated_at = NOW() WHERE id = $1", [agentId]);
     const { job, created } = await request();
     assert.equal(created, true);
     assert.equal(job.status, "pending_approval");
+    await pool.query("UPDATE certops_agents SET declared_capabilities = '[]'::jsonb WHERE id = $1", [agentId]);
+    assert.equal((await request()).created, false);
+    await pool.query("UPDATE certops_agents SET declared_capabilities = $2, capabilities_updated_at = NOW() WHERE id = $1", [agentId, JSON.stringify(["issuer-acme-revocation-v1", "evidence-claim-binding-v1"])]);
     assert.equal((await request()).created, false);
     const key = await ensureActiveSigningKey();
     assert.ok(key.publicKeyPem);

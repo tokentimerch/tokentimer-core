@@ -5,6 +5,7 @@ const { installedVariant, normalizeMode } = require("../../config/runtime-labels
 const { hasActiveJobApprover, isSoloConfirmationEnabled } = require("./jobApprovalAuthority");
 const { createCertificateJob } = require("./jobs");
 const { createManualCertificateJob } = require("./workspaceKillSwitch");
+const { hasFreshCapability, EVIDENCE_CLAIM_BINDING_CAPABILITY } = require("./agentJobEligibility");
 
 const OPERATION = "revoke-from-issuer";
 const CAPABILITY = "issuer-acme-revocation-v1";
@@ -112,6 +113,25 @@ async function requestIssuerRevocation({ workspaceId, registrationId, userId, bo
       const issuance = await loadIssuance(client, lockedWorkspace, registrationId, confirmed.expectedFingerprintSha256);
       const policy = await approvalPolicy(client, lockedWorkspace, env);
       if (!issuance || !policy) throw failure("No current, uniquely bound Certbot issuance receipt is available.");
+      // A replay of an existing key is checked by createCertificateJob below.
+      // Only a new request needs a currently capable assigned executor.
+      const existing = await client.query(
+        "SELECT 1 FROM certificate_jobs WHERE workspace_id = $1 AND idempotency_key = $2 LIMIT 1",
+        [lockedWorkspace, confirmed.idempotencyKey],
+      );
+      if (!existing.rows.length) {
+        const { rows: [agent] } = await client.query(
+          "SELECT declared_capabilities, capabilities_updated_at FROM certops_agents WHERE workspace_id = $1 AND id = $2 FOR SHARE",
+          [lockedWorkspace, issuance.agent_id],
+        );
+        if (!agent || ![CAPABILITY, EVIDENCE_CLAIM_BINDING_CAPABILITY].every(capability => hasFreshCapability({
+          declaredCapabilities: agent.declared_capabilities,
+          capabilitiesUpdatedAt: agent.capabilities_updated_at,
+          capability,
+          env,
+        }))) throw failure("The issuing agent does not currently advertise the required revocation capabilities.",
+          "CERTOPS_ISSUER_REVOCATION_CAPABILITY_UNAVAILABLE");
+      }
       const operationId = createHash("sha256").update(JSON.stringify([
         lockedWorkspace, registrationId, userId, confirmed.idempotencyKey,
       ])).digest("hex");
