@@ -42,16 +42,21 @@ function describeCertificate(pem, fingerprintSha256) {
 // The request route applies the same loadIssuance and capability checks. The
 // other codes only explain why they fail.
 async function explainMissingIssuance(db, workspaceId, registration) {
-  if (registration.status !== "active" || registration.lifecycle_status !== "active") return "certificate_not_active";
   const { rows: receipts } = await db.query(
     `SELECT a.platform, a.status FROM certops_acme_file_issuance_receipts r
        JOIN certops_agents a ON a.workspace_id = r.workspace_id AND a.id = r.agent_id
       WHERE r.workspace_id = $1 AND r.managed_certificate_id = $2 AND r.fingerprint_sha256 = $3`,
     [workspaceId, registration.id, registration.fingerprint_sha256],
   );
-  if (receipts.length > 1) return "receipt_ambiguous";
-  return receipts.length && (receipts[0].status === "retired" || receipts[0].platform !== "linux")
-    ? "agent_unavailable" : "receipt_missing";
+  // Most certificates have none. The dashboard then hides the section, so this
+  // answer comes before every other one.
+  if (!receipts.length) return "receipt_missing";
+  if (registration.status === "active" && registration.lifecycle_status === "active") {
+    if (receipts.length > 1) return "receipt_ambiguous";
+    if (receipts[0].status === "retired" || receipts[0].platform !== "linux") return "agent_unavailable";
+  }
+  // Retired, or no longer managed here.
+  return "certificate_not_active";
 }
 
 async function loadDeployments(db, workspaceId, registration) {

@@ -173,3 +173,12 @@ test("the reasons follow the paused workspace, the viewer role and the agent", a
   assert.deepEqual(await codes(), ["workspace_paused", "receipt_missing"]);
   assert.equal((await f.read()).certificate, null);
 });
+
+test("a certificate without a receipt only says so, one that is no longer managed is not active", async () => {
+  const stop = f => query("UPDATE certops_management_periods SET ended_at = NOW(), ended_reason = 'stopped' WHERE managed_certificate_id = $1 AND ended_at IS NULL", [f.registrationId]);
+  for (const [receipt, expected] of [[false, "receipt_missing"], [true, "certificate_not_active"]]) {
+    const f = await createWorkspace({ receipt });
+    await stop(f);
+    assert.deepEqual((await f.read()).eligibility.reasons.map(reason => reason.code), [expected]);
+  }
+});

@@ -156,6 +156,34 @@ describe('IssuerRevocationPanel: loading and absence', () => {
 });
 
 describe('IssuerRevocationPanel: eligibility', () => {
+  const withoutReceipt = {
+    certificate: null,
+    eligibility: {
+      eligible: false,
+      approvalRequired: false,
+      reasons: [{ code: 'receipt_missing', message: 'No issuance record.' }],
+    },
+  };
+
+  it('stays hidden for a certificate without an issuance record or a request', async () => {
+    mockOverview(overview(withoutReceipt));
+    renderPanel();
+    await flush();
+    expect(apiClient.get).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('CA revocation')).not.toBeInTheDocument();
+    expect(screen.queryByText('Not available now')).not.toBeInTheDocument();
+  });
+
+  it('keeps showing a request after a renewal without an issuance record', async () => {
+    mockOverview(
+      overview({ ...withoutReceipt, requests: [request({ replaced: true })] })
+    );
+    renderPanel();
+    expect(await screen.findByText('CA revocation')).toBeInTheDocument();
+    expect(screen.getByText('No issuance record.')).toBeInTheDocument();
+    expect(screen.getByText(/Confirmed revocation/)).toBeInTheDocument();
+  });
+
   it('shows the request button when eligible', async () => {
     mockOverview(overview());
     renderPanel();
@@ -171,7 +199,7 @@ describe('IssuerRevocationPanel: eligibility', () => {
           eligible: false,
           approvalRequired: true,
           reasons: [
-            { code: 'receipt_missing', message: 'No issuance receipt exists.' },
+            { code: 'agent_unavailable', message: 'The agent is gone.' },
             { code: 'role_required', message: 'A manager must request this.' },
             { code: 'request_exists', message: 'A request is already open.' },
           ],
@@ -179,9 +207,7 @@ describe('IssuerRevocationPanel: eligibility', () => {
       })
     );
     renderPanel();
-    expect(
-      await screen.findByText('No issuance receipt exists.')
-    ).toBeInTheDocument();
+    expect(await screen.findByText('The agent is gone.')).toBeInTheDocument();
     expect(
       screen.getByText('A manager must request this.')
     ).toBeInTheDocument();
