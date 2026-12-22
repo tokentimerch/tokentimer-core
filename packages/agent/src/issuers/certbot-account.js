@@ -10,7 +10,8 @@ function resolveAccount({ job, mappings, stateDir, policyEngine }) {
   const url = new URL(tuple.directoryUrl);
   if (url.protocol !== "https:" || url.username || url.password || url.hash || policyEngine.checkCaEndpoint(tuple.directoryUrl)?.allowed !== true) throw new Error("certbot account policy unavailable");
   const candidates = mappings.filter((m) => m && m.workspaceId === job.workspaceId && m.agentId === job.agentId && m.accountId === tuple.accountId && m.accountUri === tuple.accountUri && m.directoryUrl === tuple.directoryUrl && m.approvedOrigin === url.origin);
-  if (candidates.length !== 1) throw new Error("certbot account policy unavailable");
+  // One account may serve several registrations, each with its own mapping.
+  if (new Set(candidates.map((m) => m.accountDirectory)).size !== 1) throw new Error("certbot account policy unavailable");
   const dir = candidates[0].accountDirectory;
   const root = path.join(stateDir, "acme", "certbot", "config", "accounts");
   if (!path.isAbsolute(dir) || path.basename(dir) !== tuple.accountId || !path.relative(root, dir) || path.relative(root, dir).startsWith(`..${path.sep}`) || path.isAbsolute(path.relative(root, dir))) throw new Error("certbot account policy unavailable");
@@ -23,6 +24,19 @@ function resolveAccount({ job, mappings, stateDir, policyEngine }) {
   const registration = readRegistration(dir);
   if (registration.uri !== tuple.accountUri) throw new Error("certbot account policy unavailable");
   return { ...tuple, accountDirectory: dir };
+}
+
+// The account that the protected local configuration maps to the renewed
+// registration, or null: a renewal continues without account evidence.
+function mappedAccount({ job, mappings, stateDir, policyEngine, onUnusable = () => {} }) {
+  if (job.certbotAccountEvidence !== true || !Array.isArray(mappings)) return null;
+  const mapped = mappings.filter((m) => m && m.workspaceId === job.workspaceId && m.agentId === job.agentId && m.registrationId === job.certificateId && m.directoryUrl === job.caEndpoint);
+  if (mapped.length === 0) return null;
+  if (mapped.length > 1) { onUnusable(); return null; }
+  const { accountId, accountUri, directoryUrl } = mapped[0];
+  try {
+    return resolveAccount({ job: { ...job, certbotAccount: { accountId, accountUri, directoryUrl } }, mappings: mapped, stateDir, policyEngine });
+  } catch (_) { onUnusable(); return null; }
 }
 
 function readRegistration(dir) {
@@ -48,4 +62,4 @@ function receiptFor({ account, certificatePem, operationId }) {
     return { operationId, accountId: account.accountId, accountUri: account.accountUri, directoryUrl: account.directoryUrl, certificatePem: leaf.toString(), certificateSha256: digest(leaf), issuerPem: issuer.toString(), issuerSha256: digest(issuer) };
   } catch (_) { return null; }
 }
-module.exports = { resolveAccount, receiptFor };
+module.exports = { mappedAccount, resolveAccount, receiptFor };

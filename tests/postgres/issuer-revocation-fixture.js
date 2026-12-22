@@ -18,7 +18,7 @@ const { requestStatusCheck, sweepIssuerRevocations } = require("../../apps/api/s
 const CAPABILITIES = JSON.stringify(["issuer-acme-revocation-v1", "evidence-claim-binding-v1"]);
 const ACTIONS = ["revoke-from-issuer", "verify-issuer-revocation"];
 const read = file => fs.readFileSync(path.resolve(__dirname, "../../packages/agent/src/verify/fixtures", file), "utf8").trim();
-const leafPem = read("chain-leaf.crt.pem"), issuerPem = read("ca.crt.pem");
+const leafPem = read("leaf.crt.pem"), issuerPem = read("ca.crt.pem");
 const sha256 = pem => createHash("sha256").update(new X509Certificate(pem).raw).digest("hex");
 const fingerprint = sha256(leafPem), issuerFingerprint = sha256(issuerPem);
 
@@ -38,7 +38,7 @@ async function user(label) {
 
 // One workspace with a requester (owner), a manager who approves, an issuing
 // agent and an active certificate with its issuance receipt.
-async function createWorkspace({ approval = true } = {}) {
+async function createWorkspace({ approval = true, receipt = true } = {}) {
   const workspaceId = randomUUID(), registrationId = randomUUID(), agentRowId = randomUUID();
   const owner = await user("Owner"), requester = await user("Requester"), approver = await user("Approver");
   const env = { ...process.env, TT_MODE: "oss", TT_DEPLOYMENT: "self-hosted", CERTOPS_ENABLED: "true", CERTOPS_DISABLE_JOB_APPROVALS: "true" };
@@ -54,7 +54,7 @@ async function createWorkspace({ approval = true } = {}) {
   const [period] = await query("SELECT id, current_identity_id FROM certops_management_periods WHERE managed_certificate_id = $1 AND ended_at IS NULL", [registrationId]);
   const [issuance] = await query(`INSERT INTO certificate_jobs(workspace_id, operation, status, source, executor_kind, subject_type, subject_id, assigned_agent_id)
     VALUES ($1, 'issue', 'succeeded', 'api', 'agent', 'managed_certificate', $2, $3) RETURNING id`, [workspaceId, registrationId, agentRowId]);
-  await query(`INSERT INTO certops_acme_file_issuance_receipts(workspace_id, job_id, claim_id, attempt_count, agent_id, managed_certificate_id,
+  if (receipt) await query(`INSERT INTO certops_acme_file_issuance_receipts(workspace_id, job_id, claim_id, attempt_count, agent_id, managed_certificate_id,
       certificate_identity_id, certificate_pem, issuer_pem, operation_id, fingerprint_sha256, issuer_fingerprint_sha256, directory_url, account_id, account_uri)
     VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, $10, $11, 'https://ca.example/directory', $12, 'https://ca.example/acct/1')`,
   [workspaceId, issuance.id, randomUUID(), agentRowId, registrationId, period.current_identity_id, leafPem, issuerPem, issuance.id,
@@ -76,6 +76,7 @@ async function createWorkspace({ approval = true } = {}) {
     confirm: (jobId, userId = requester) => confirmIssuerRevocationAgain({ workspaceId, registrationId, jobId, userId, env,
       body: { confirmed: true, expectedFingerprintSha256: fingerprint } }),
     check: (jobId, userId = requester) => requestStatusCheck({ workspaceId, registrationId, jobId, userId, env }),
+    deps, envelope,
     claim: async () => (await claimJobs({ agent, envelope: envelope(), body: { supportedActions: ACTIONS, maxJobs: 5 }, env, deps })).jobs,
     start: signed => renewJobLease({ agent, jobId: signed.jobId, claimId: signed.claimId, envelope: envelope(), env, deps }),
     report: (signed, body) => ingestResult({ agent, envelope: envelope(), env, deps,
@@ -113,4 +114,4 @@ async function createWorkspace({ approval = true } = {}) {
   return f;
 }
 
-module.exports = { createWorkspace, pool, query, useSharedSigningKey };
+module.exports = { createWorkspace, issuerPem, pool, query, useSharedSigningKey };

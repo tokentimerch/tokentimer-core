@@ -81,6 +81,7 @@ const {
 } = require("./agentRegistry");
 const {
   ADCS_ENROLL_CAPABILITY,
+  CERTBOT_ACCOUNT_EVIDENCE_CAPABILITY,
   EVIDENCE_CLAIM_BINDING_CAPABILITY,
   TRUST_ANCHOR_DEPLOY_CAPABILITY,
   evaluateAgentJobEligibility,
@@ -1825,6 +1826,16 @@ async function claimJobs({
         basePayload.certificateId = String(job.subject_id);
       }
 
+      if (job.operation === "renew" && caps.platform === "linux" &&
+          [CERTBOT_ACCOUNT_EVIDENCE_CAPABILITY, EVIDENCE_CLAIM_BINDING_CAPABILITY].every(capability => hasFreshCapability({
+            declaredCapabilities: caps.declared_capabilities, capabilitiesUpdatedAt: caps.capabilities_updated_at, capability, env,
+          })) &&
+          require("./acmeFileIssuanceReceipts").acceptsAccountEvidence({
+            operation: job.operation, payload, mode: basePayload.mode, subjectType: job.subject_type, env,
+          })) {
+        basePayload.certbotAccountEvidence = true;
+      }
+
       if (trustAnchorPem) {
         // Only distribute-trust sets trustAnchorPem (revoke-trust gets
         // undefined); trust-job-payload.schema.json's allOf forbids "pem"
@@ -2908,6 +2919,7 @@ async function ingestResult({
   envelope = {},
   body = {},
   outboxPassId = null,
+  env = process.env,
   deps = {},
 } = {}) {
   const consume = deps.consumeNonce || consumeNonce;
@@ -3117,7 +3129,10 @@ async function ingestResult({
       });
     }
 
-    if (body.fileAcmeIssuanceReceipt && (jobStatus !== "succeeded" || !["issue", "renew"].includes(job.operation) || !job.payload?.certbotAccount)) {
+    // An ordinary renewal is bound to no account: its evidence is optional.
+    const optionalAccountEvidence = job.operation === "renew" && !job.payload?.certbotAccount;
+    if (body.fileAcmeIssuanceReceipt && (jobStatus !== "succeeded" || !["issue", "renew"].includes(job.operation) ||
+        !(job.payload?.certbotAccount || optionalAccountEvidence))) {
       throw serviceError("Unexpected ACME file issuance receipt", CERTOPS_AGENT_RESULT_STATUS_INVALID);
     }
     const materialJob = job.payload?.publication || job.payload?.materialDeployment || job.payload?.materialCleanup;
@@ -3459,14 +3474,23 @@ async function ingestResult({
         });
       }
       if (body.fileAcmeIssuanceReceipt) {
-        if (job.lease_live !== true || !(provisioned?.promoted || refreshed?.refreshed)) {
-          throw serviceError("ACME receipt requires a live claim and reconciled certificate", CERTOPS_AGENT_RESULT_STATUS_INVALID);
-        }
         assertNoPrivateKeyMaterial(body.fileAcmeIssuanceReceipt);
-        await require("./acmeFileIssuanceReceipts").admitAcmeFileIssuanceReceipt({
-          client, agent, jobId: String(job.id), claimId: String(job.claim_id),
-          attemptCount: job.attempt_count, receipt: body.fileAcmeIssuanceReceipt,
-        });
+        const { acceptsAccountEvidence, admitAcmeFileIssuanceReceipt, recordAccountEvidence } = require("./acmeFileIssuanceReceipts");
+        const usable = job.lease_live === true && Boolean(provisioned?.promoted || refreshed?.refreshed);
+        const claim = { client, agent, jobId: String(job.id), claimId: String(job.claim_id),
+          attemptCount: job.attempt_count, receipt: body.fileAcmeIssuanceReceipt };
+        if (optionalAccountEvidence) {
+          const accepted = usable && acceptsAccountEvidence({
+            operation: job.operation, payload: job.payload, mode: job.mode, subjectType: job.subject_type, env,
+          });
+          if (!accepted || !await recordAccountEvidence(claim)) {
+            log.warn?.("Certbot account evidence was not usable; the renewal result is unchanged", { jobId: String(job.id), workspaceId: agent.workspaceId });
+          }
+        } else if (!usable) {
+          throw serviceError("ACME receipt requires a live claim and reconciled certificate", CERTOPS_AGENT_RESULT_STATUS_INVALID);
+        } else {
+          await admitAcmeFileIssuanceReceipt(claim);
+        }
       }
       if (job.operation === "continue-enrollment" && !job.enrollment_id &&
           job.payload?.target?.type === "windows-cert-store" &&

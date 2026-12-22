@@ -88,6 +88,10 @@
       ],
       "description": "Public certificate lifecycle action requested by the control plane. continue-enrollment is a follow-up step (retrieve, deferred validation, install recovery, or freeing the key after cancellation) of an enrollment an earlier job started (ADR-0014 decision 2)."
     },
+    "certbotAccountEvidence": {
+      "const": true,
+      "description": "Set by the control plane at signed dispatch of a file renewal. The agent may return an issuance receipt for the Certbot account mapped to this registration; a renewal never depends on it."
+    },
     "certbotAccount": {
       "type": "object",
       "additionalProperties": false,

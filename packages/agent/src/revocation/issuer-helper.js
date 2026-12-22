@@ -54,7 +54,8 @@ function invokeHelper({ target, assertClaim, signal, timeoutMs, spawnImpl = spaw
     try {
       child = spawnImpl(resolveHelperPath(), ["acme-revoke"], { stdio: ["pipe", "pipe", "ignore"], shell: false, env: {} });
       child.once("error", abort);
-      child.stdin.on("error", () => finish(unknown, true));
+      // A final answer already received stands; "close" settles it.
+      child.stdin.on("error", () => { if (!final) abort(); });
       child.stdout.on("error", () => finish(unknown, true));
       child.stdout.on("data", (chunk) => {
         bytes += chunk.length;

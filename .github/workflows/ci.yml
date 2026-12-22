@@ -701,7 +701,7 @@ jobs:
           CERTOPS_ENABLED: "true"
         run: |
           node apps/api/migrations/migrate.js
-          node --test --test-force-exit --test-concurrency=1 tests/postgres/acme-issuance-receipts.test.js tests/postgres/issuer-revocation-authority.test.js tests/postgres/issuer-revocation-lifecycle.test.js tests/postgres/issuer-revocation-records.test.js tests/postgres/issuer-revocation-verification.test.js
+          node --test --test-force-exit --test-concurrency=1 tests/postgres/acme-issuance-receipts.test.js tests/postgres/acme-renewal-account-evidence.test.js tests/postgres/issuer-revocation-authority.test.js tests/postgres/issuer-revocation-lifecycle.test.js tests/postgres/issuer-revocation-records.test.js tests/postgres/issuer-revocation-verification.test.js
       - name: Replay all supported immutable migration histories
         run: pnpm exec mocha --no-config tests/integration/certops-distribution-upgrade.test.js tests/integration/certops-distribution-compatibility.test.js --timeout 120000 --exit
       - name: Verify material provider version pins and retained-version rollback

@@ -888,7 +888,7 @@ function validateIssueDeploymentTargets(payload, operation) {
 // from the control plane's issuer and enrollment records (ADR-0014). Signed
 // dispatch spreads the stored payload, so a client-supplied value would be
 // signed as if the control plane had resolved it. Refused even when null.
-const DISPATCH_ATTACHED_FIELD_NAMES = Object.freeze(["issuerKind", "enrollment", "acmeStoreEnrollment", "adcsProof"]);
+const DISPATCH_ATTACHED_FIELD_NAMES = Object.freeze(["issuerKind", "enrollment", "acmeStoreEnrollment", "adcsProof", "certbotAccountEvidence"]);
 
 function validateExecutionFields(payload, operation, { adcsEnrollmentIssue = false } = {}) {
   for (const fieldName of DISPATCH_ATTACHED_FIELD_NAMES) {

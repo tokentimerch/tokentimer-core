@@ -12,7 +12,7 @@ const REASONS = Object.freeze({
   workspace_paused: "Certificate Operations is paused for this workspace.",
   role_required: "Only a workspace admin or manager can request a revocation.",
   certificate_not_active: "Only an active certificate can be revoked from here.",
-  receipt_missing: "TokenTimer has no proof of which Certbot account issued this certificate. Only a certificate issued by a Linux agent with its registered Certbot account can be revoked from here.",
+  receipt_missing: "TokenTimer has no proof of which Certbot account issued this certificate. Map the account of this registration on its Linux agent; the next renewal records it.",
   receipt_ambiguous: "Several issuance records exist for this certificate, so the issuing account is not certain.",
   agent_unavailable: "The Linux agent that issued this certificate is no longer available.",
   agent_capability_missing: "The agent that issued this certificate has not recently declared support for CA revocation.",
