@@ -81,13 +81,20 @@ A revocation confirmed earlier stays visible until a later check replaces it.
 | **Server unreachable** | The connection failed or timed out. | From the agent host, check DNS, the firewall, and the server. |
 | **Address refused for safety** | The name resolves to a loopback, link-local, or cloud metadata address. | Correct the DNS record or remove the origin. |
 | **Server sent a redirect** | Redirects are never followed. | Publish the response at the address in the certificate. |
+| **Server returned an error** | An approved address answered with an HTTP error. | Check that the CRL or OCSP service is published at this address. |
+| **Server certificate not trusted** | The HTTPS certificate of an approved address could not be verified. | Correct that certificate, or install its CA in the trust store of the host. |
 | **Response too large** | The response exceeds 8 MiB. | Use OCSP or a smaller CRL. |
 | **Response out of date** | The next update time has passed. | Publish a new CRL or OCSP response, then check the host clock. |
 | **Response could not be verified** | The response is malformed or not signed by the issuing CA. | Check which CA the server publishes for. |
+| **Certificate unknown to the server** | The OCSP server does not know the certificate. | Check that it is configured for the issuing CA. |
 | **Format not supported** | The certificate offers only LDAP or a restricted CRL scope. | Publish an HTTP CRL or an OCSP address. |
+| **No address in the certificate** | The certificate or a CA above it lists neither a CRL nor an OCSP address. | Add one to the CA configuration. New certificates will include it. |
 | **Chain not trusted** | The agent host does not trust the root CA. | Install the root, or list it in `trustAnchorFiles`. |
+| **CA certificates unavailable** | The agent cannot read its trusted CAs, or an intermediate CA is missing. | Check that the files in `trustAnchorFiles` and `intermediateFiles` exist and are readable. |
 | **Several CA chains found** | A cross-signed CA gives the certificate more than one trusted chain. | Remove the cross-signed CA certificate from the certificate file, `intermediateFiles`, or the CA store of the host. |
 | **Too many CA certificates** | The host supplies more CA certificates than one check accepts. | Remove the CA certificates you do not need. |
+| **Check could not run** | The verification program returned no result. | Check that the installation is complete, then restart the agent. |
+| **Report not usable** | The last report was incomplete or inconsistent. | Check the host clock, update the agent, then wait for the next scan. |
 | **No reason reported** | The agent is older and does not report reasons. | [Update the agent](../operations.md#upgrade-and-uninstall). |
 
 Results that are unknown, disabled, or out of date never count as a valid
