@@ -5,7 +5,9 @@
 // intended, then update docs/authentication/roles.md with this file.
 
 const crypto = require("node:crypto");
+const { Pool } = require("pg");
 const { expect, request, TestUtils } = require("./setup");
+const { approveJob, requestApprovalReview } = require("../../apps/api/services/certops/jobApprovals");
 
 const BASE = process.env.TEST_API_URL || "http://localhost:4000";
 
@@ -87,9 +89,28 @@ describe("Workspace role boundaries (real API and database)", function () {
     details: { email: `${crypto.randomUUID()}@example.com` },
   });
   const newInvitation = () => ({ email: `${crypto.randomUUID()}@example.com`, role: "viewer" });
+  const emergencyException = () => ({
+    expectedAuthorizationRevision: 1,
+    policy: {
+      method: "reload",
+      disruptive: true,
+      requiresApproval: true,
+      timezone: "UTC",
+      windows: [],
+      blackouts: [],
+      validUntil: null,
+      emergency: {
+        start: new Date().toISOString(),
+        end: new Date(Date.now() + 3600000).toISOString(),
+        reference: "change-1",
+      },
+    },
+  });
+  const group = `${root}/certops/distribution-groups/${crypto.randomUUID()}`;
+  const consumer = `${group}/consumers/${crypto.randomUUID()}`;
   const exportPath = `/api/account/export-audit?scope=workspace&workspace_id=${workspaceId}&format=json`;
-  // Statuses are for the workspace owner, a manager and a viewer. A 400 means
-  // the role check passed and the empty request was then refused.
+  // Statuses are for the workspace owner, a manager and a viewer. A 400, 404 or
+  // 422 means the role check passed and the incomplete request was then refused.
   const cases = [
     ["read the workspace", "get", root, undefined, 200, 200, 200],
     ["list members", "get", `${root}/members`, undefined, 200, 200, 200],
@@ -120,6 +141,10 @@ describe("Workspace role boundaries (real API and database)", function () {
     ],
     ["pause certificate operations", "put", `${root}/certops/settings`, { certOpsPaused: false }, 200, 403, 403],
     ["list trust anchors", "get", `${root}/certops/trust-anchors`, undefined, 200, 403, 403],
+    ["request exact-version cleanup", "post", `${group}/cleanups`, {}, 422, 403, 403],
+    ["grant an emergency exception", "post", `${consumer}/emergency`, emergencyException, 404, 403, 403],
+    ["register a diagnostic agent", "post", `${root}/certops/agents/diagnostic-bootstrap`, {}, 400, 403, 403],
+    ["move assets between contact groups", "post", `${root}/tokens/reassign-contact-group`, {}, 400, 403, 403],
   ];
 
   for (const [action, method, path, body, admin, manager, viewer] of cases) {
@@ -203,6 +228,67 @@ describe("Workspace role boundaries (real API and database)", function () {
       const response = await call(requester, "post", `${job}/approve`, {});
       expect(response.status, JSON.stringify(response.body)).to.equal(403);
       expect(response.body.code).to.equal("CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN");
+    }
+  });
+
+  it("refuses solo confirmation unless the installation enables it", async () => {
+    for (const requester of ["manager", "admin"]) {
+      const job = await createPendingJob(requester);
+      const response = await call(requester, "post", `${job}/approve`, { soloConfirm: true });
+      expect(response.status, JSON.stringify(response.body)).to.equal(403);
+      expect(response.body.code).to.equal("CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE");
+    }
+  });
+
+  it("lets a manager or the owner confirm their own job only while Job approval is off", async () => {
+    // The running API keeps the default setting, so the service gets the
+    // self-hosted option directly and uses the real membership and job rows.
+    const pool = new Pool({
+      host: process.env.DB_HOST || "localhost",
+      port: Number(process.env.DB_PORT || 5432),
+      database: process.env.DB_NAME || "tokentimer",
+      user: process.env.DB_USER || "tokentimer",
+      password: process.env.DB_PASSWORD || "password",
+      max: 1,
+    });
+    const client = await pool.connect();
+    const env = { CERTOPS_DISABLE_JOB_APPROVALS: "true" };
+    const setJobApproval = (required) =>
+      client.query("UPDATE workspaces SET certops_require_approval_always = $2 WHERE id = $1", [
+        workspaceId,
+        required,
+      ]);
+    const confirm = async (actor, requester) => {
+      const jobId = (await createPendingJob(requester)).split("/").pop();
+      const userId = users[actor].id;
+      const review = await requestApprovalReview({ client, workspaceId, jobId, viewerUserId: userId, env });
+      try {
+        const decision = await approveJob({
+          client,
+          workspaceId,
+          jobId,
+          approverUserId: userId,
+          soloConfirm: true,
+          soloReviewHash: review.soloReview.reviewHash,
+          env,
+        });
+        return decision.approvalAuthority;
+      } catch (error) {
+        return error.code;
+      }
+    };
+
+    try {
+      expect(await confirm("manager", "manager")).to.equal("solo_confirmation");
+      expect(await confirm("admin", "admin")).to.equal("solo_confirmation");
+      expect(await confirm("viewer", "viewer")).to.equal("CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE");
+      expect(await confirm("outsider", "outsider")).to.equal("CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE");
+      await setJobApproval(true);
+      expect(await confirm("admin", "admin")).to.equal("CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE");
+    } finally {
+      await setJobApproval(false);
+      client.release();
+      await pool.end();
     }
   });
 

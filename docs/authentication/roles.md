@@ -24,10 +24,15 @@ Workspaces created after the grant are added at the administrator's next sign-in
 | Invite and remove members, switch them between Viewer and Manager | No | Yes | Yes |
 | Request certificate jobs; manage issuers, profiles and machine tokens | No | Yes | Yes |
 | Approve or reject a job requested by someone else | No | Yes | Yes |
+| Confirm your own job with **Confirm execution** | No | Only with [solo confirmation](../CONFIGURATION.md#certops-job-approval) | Only with [solo confirmation](../CONFIGURATION.md#certops-job-approval) |
 | Rename or delete the workspace | No | No | Yes |
 | Change **Job approval**, pause certificate operations, manage trust anchors | No | No | Yes |
+| Grant an **Administrator emergency exception** or use **Request cleanup approval** in certificate distribution | No | No | Yes |
+| See and revoke other members' connections in **MCP assistants** | No | No | Yes |
+| Register a diagnostic agent, or move all assets from one contact group to another (API only) | No | No | Yes |
 
-- **Your own certificate jobs:** when a job needs approval, someone else must approve it. You can withdraw your pending request with **Reject**. Self-hosted installations can allow [solo confirmation](../CONFIGURATION.md#certops-job-approval) for eligible jobs.
+- **Your own certificate jobs:** when a job needs approval, someone else must approve it. You can withdraw your pending request with **Reject**.
+- **Solo confirmation** is off by default. A Manager or owner can confirm their own pending job only when the self-hosted installation enables it and workspace **Job approval** is off. Some jobs, such as exact-version cleanup and requests from assistants or machine tokens, always need another person. See [Job approval](../CONFIGURATION.md#certops-job-approval).
 - **Machine tokens and agents** can use only the endpoints their scope or credential allows. They cannot approve jobs.
 - **Assistant (MCP) connections** are limited by their scopes and by the user's current role. They cannot approve jobs. See the [MCP settings](../CONFIGURATION.md#mcp-operator-interface).
 - **A creator without a membership** keeps owner access through most workspace API endpoints, but the workspace does not appear in their list. [Check workspace access](administration.md#check-workspace-access) to find these cases.
