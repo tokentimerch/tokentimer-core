@@ -156,6 +156,34 @@ describe('IssuerRevocationPanel: loading and absence', () => {
 });
 
 describe('IssuerRevocationPanel: eligibility', () => {
+  const withoutReceipt = {
+    certificate: null,
+    eligibility: {
+      eligible: false,
+      approvalRequired: false,
+      reasons: [{ code: 'receipt_missing', message: 'No issuance record.' }],
+    },
+  };
+
+  it('stays hidden for a certificate without an issuance record or a request', async () => {
+    mockOverview(overview(withoutReceipt));
+    renderPanel();
+    await flush();
+    expect(apiClient.get).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('CA revocation')).not.toBeInTheDocument();
+    expect(screen.queryByText('Not available now')).not.toBeInTheDocument();
+  });
+
+  it('keeps showing a request after a renewal without an issuance record', async () => {
+    mockOverview(
+      overview({ ...withoutReceipt, requests: [request({ replaced: true })] })
+    );
+    renderPanel();
+    expect(await screen.findByText('CA revocation')).toBeInTheDocument();
+    expect(screen.getByText('No issuance record.')).toBeInTheDocument();
+    expect(screen.getByText(/Confirmed revocation/)).toBeInTheDocument();
+  });
+
   it('shows the request button when eligible', async () => {
     mockOverview(overview());
     renderPanel();
@@ -171,7 +199,7 @@ describe('IssuerRevocationPanel: eligibility', () => {
           eligible: false,
           approvalRequired: true,
           reasons: [
-            { code: 'receipt_missing', message: 'No issuance receipt exists.' },
+            { code: 'agent_unavailable', message: 'The agent is gone.' },
             { code: 'role_required', message: 'A manager must request this.' },
             { code: 'request_exists', message: 'A request is already open.' },
           ],
@@ -179,9 +207,7 @@ describe('IssuerRevocationPanel: eligibility', () => {
       })
     );
     renderPanel();
-    expect(
-      await screen.findByText('No issuance receipt exists.')
-    ).toBeInTheDocument();
+    expect(await screen.findByText('The agent is gone.')).toBeInTheDocument();
     expect(
       screen.getByText('A manager must request this.')
     ).toBeInTheDocument();
@@ -507,6 +533,36 @@ describe('IssuerRevocationPanel: the four stages', () => {
 });
 
 describe('IssuerRevocationPanel: cleared and reconfirmation', () => {
+  it('says why a request ended without being sent', async () => {
+    mockOverview(
+      overview({
+        requests: [
+          request({
+            jobStatus: 'rejected',
+            request: {
+              state: 'cancelled',
+              by: 'Ana Admin',
+              at: '2026-12-01T10:00:00Z',
+              clearedAt: null,
+              clearedMessage: 'The certificate changed. Nothing was sent.',
+            },
+            approval: { state: 'not_given', by: null, at: null },
+          }),
+        ],
+      })
+    );
+    renderPanel();
+    expect(
+      await screen.findByText('The certificate changed. Nothing was sent.')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Not given before the request ended')
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Confirm again' })
+    ).not.toBeInTheDocument();
+  });
+
   it('explains the cleared request and reopens the dialog in review mode', async () => {
     mockOverview(
       overview({

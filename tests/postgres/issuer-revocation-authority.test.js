@@ -2,9 +2,17 @@
 
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
+const { createRequire } = require("node:module");
+const supertest = require("supertest");
 const { createWorkspace, pool, query } = require("./issuer-revocation-fixture");
+const { createCertOpsExecutorRouter } = require("../../apps/api/routes/certops-executor");
+const { createApiToken } = require("../../apps/api/services/certops/apiTokens");
+const { rejectJob } = require("../../apps/api/services/certops/jobApprovals");
+const { cancelCertificateJob } = require("../../apps/api/services/certops/jobCancellation");
 const { ensureActiveSigningKey } = require("../../apps/api/services/certops/jobSigning");
 
+const apiRequire = createRequire(require.resolve("../../apps/api/routes/certops-executor"));
 const CLEARED = "CERTOPS_ISSUER_REVOCATION_CONFIRMATION_CLEARED";
 const reviews = jobId => query(`SELECT sequence, requires_independent_approval AS independent, approved_by_user_id AS approver, cleared_reason AS cleared
   FROM certops_issuer_revocation_reviews WHERE job_id = $1 ORDER BY sequence`, [jobId]);
@@ -128,6 +136,7 @@ test("a busy row leaves the request untouched, a replaced certificate ends it un
   assert.deepEqual([row.status, row.error_code, row.issuer_revocation_started_at], ["rejected", "CERTOPS_ISSUER_REVOCATION_TARGET_CHANGED", null]);
   const shown = await only(f);
   assert.deepEqual([shown.request.state, shown.caResponse.state, shown.replaced], ["cancelled", "none", true]);
+  assert.match(shown.request.clearedMessage, /Nothing was sent to the CA/);
 });
 
 test("a short lock while the agent confirms its claim does not end the request", async () => {
@@ -172,4 +181,50 @@ test("the reasons follow the paused workspace, the viewer role and the agent", a
   await f.replace();
   assert.deepEqual(await codes(), ["workspace_paused", "receipt_missing"]);
   assert.equal((await f.read()).certificate, null);
+});
+
+test("a request refused by the approver or cancelled before approval does not wait for one", async () => {
+  const f = await createWorkspace({ approval: true });
+  const refused = await f.request();
+  await rejectJob({ workspaceId: f.workspaceId, jobId: refused.job.id, approverUserId: f.approver, env: f.env });
+  assert.deepEqual([(await only(f)).request.state, (await only(f)).approval.state], ["cancelled", "rejected"]);
+  const { job } = await f.request();
+  assert.equal((await only(f)).approval.state, "pending");
+  await cancelCertificateJob({ client: pool, workspaceId: f.workspaceId, jobId: job.id, actorUserId: f.owner });
+  const shown = await only(f);
+  assert.deepEqual([shown.request.state, shown.approval.state, shown.request.clearedMessage], ["cancelled", "not_given", null]);
+});
+
+test("an executor token cannot move a revocation or its status check", async () => {
+  const f = await createWorkspace({ approval: false });
+  const { plaintextToken } = await createApiToken({ workspaceId: f.workspaceId, name: "Executor", createdBy: f.owner,
+    scopes: ["certops:events:write"], expiresAt: new Date(Date.now() + 3600000) });
+  const app = apiRequire("express")();
+  app.use(apiRequire("express").json(), createCertOpsExecutorRouter());
+  const refused = async jobId => {
+    const before = (await f.job(jobId)).status;
+    for (const [eventType, status] of [["job.started", "running"], ["job.progress", "running"], ["job.completed", "succeeded"]]) {
+      const response = await supertest(app).post(`/api/v1/certops/jobs/${jobId}/events`).set("Authorization", `Bearer ${plaintextToken}`)
+        .send({ schemaVersion: 1, eventId: randomUUID(), eventType, status, occurredAt: new Date().toISOString(), message: "executor" });
+      assert.deepEqual([response.status, response.body.code], [409, "CERTOPS_EXECUTOR_JOB_AGENT_CLAIMED"], eventType);
+    }
+    assert.equal((await f.job(jobId)).status, before);
+  };
+  const { job } = await f.request();
+  await refused(job.id);
+  const [signed] = await f.claim();
+  await f.start(signed);
+  await f.report(signed, { status: "succeeded", issuerRevocationResult: { outcome: "ca_accepted" } });
+  await refused((await f.check(job.id)).job.id);
+  await f.observe();
+  assert.equal((await only(f)).confirmation.state, "confirmed");
+});
+
+test("a certificate without a receipt only says so, one that is no longer managed is not active", async () => {
+  const stop = f => query("UPDATE certops_management_periods SET ended_at = NOW(), ended_reason = 'stopped' WHERE managed_certificate_id = $1 AND ended_at IS NULL", [f.registrationId]);
+  for (const [receipt, expected] of [[false, "receipt_missing"], [true, "certificate_not_active"]]) {
+    const f = await createWorkspace({ receipt });
+    await stop(f);
+    assert.deepEqual((await f.read()).eligibility.reasons.map(reason => reason.code), [expected]);
+  }
 });

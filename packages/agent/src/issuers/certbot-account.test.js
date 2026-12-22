@@ -43,11 +43,11 @@ test("first issuance maps local account without certificate ID and creates a pro
   }
   assert.equal(renewal({}, undefined)?.accountId, accountId);
   assert.equal(renewal({}, null), null);
-  assert.equal(unusable, 0);
+  assert.equal(unusable, 3, "A mapping that matches nothing is reported");
   const duplicate = { ...mappings[0], registrationId: "one" };
   assert.equal(renewal({}, [duplicate, duplicate]), null);
   assert.equal(renewal({}, [{ ...duplicate, accountUri: "https://ca.example/acct/other" }]), null);
-  assert.equal(unusable, 2);
+  assert.equal(unusable, 5);
   const chain = fs.readFileSync(path.join(__dirname, "../verify/fixtures/chain-leaf-fullchain.crt.pem"), "utf8");
   const blocks = chain.match(/-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----/g);
   const [leafPem, issuerPem] = blocks;

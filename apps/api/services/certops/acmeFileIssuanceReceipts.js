@@ -33,7 +33,6 @@ async function admitAcmeFileIssuanceReceipt({ client, agent, jobId, claimId, att
   const fail = () => { throw new Error("Invalid ACME file issuance receipt"); };
   if (!client || !agent?.id || !agent?.workspaceId || !jobId || !claimId || !Number.isSafeInteger(attemptCount) || attemptCount < 1 || !receipt) fail();
   const bounded = (s, n) => typeof s === "string" && s.length > 0 && s.length <= n && s.trim() === s;
-  // PEM normally ends with a line break, and the agent sends it that way.
   const boundedPem = s => typeof s === "string" && s.length > 0 && s.length <= 32768;
   if (receipt.operationId !== String(jobId) || !bounded(receipt.operationId, 128) || !bounded(receipt.accountId, 512) || !bounded(receipt.directoryUrl, 2048) || !bounded(receipt.accountUri, 2048) || !boundedPem(receipt.certificatePem) || !boundedPem(receipt.issuerPem)) fail();
   let directory, account, leaf, issuer;
@@ -41,6 +40,9 @@ async function admitAcmeFileIssuanceReceipt({ client, agent, jobId, claimId, att
     directory = new URL(receipt.directoryUrl); account = new URL(receipt.accountUri);
     leaf = new X509Certificate(receipt.certificatePem); issuer = new X509Certificate(receipt.issuerPem);
   } catch { fail(); }
+  // Parsing ignores what follows the first certificate, and this text is stored.
+  // The agent sends exactly the form that Node.js writes.
+  if (receipt.certificatePem !== leaf.toString() || receipt.issuerPem !== issuer.toString()) fail();
   if (directory.protocol !== "https:" || account.protocol !== "https:" || directory.username || directory.password || account.username || account.password || directory.hash || account.hash || account.origin !== directory.origin || !leaf.checkIssued(issuer) || !leaf.verify(issuer.publicKey)) fail();
   const hash = cert => createHash("sha256").update(cert.raw).digest("hex");
   const fingerprint = hash(leaf), issuerFingerprint = hash(issuer);

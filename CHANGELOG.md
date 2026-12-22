@@ -11,7 +11,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Revocation at the issuing CA (not active yet).** Certificate details show whether a file certificate issued by a Linux agent with its Certbot account can be revoked at its ACME CA. They track the request, approval, CA response and confirmed revocation separately. The packaged agent does not enable this capability until its qualification is accepted, so requests are unavailable. [Agent setup and limits](docs/certops/agent/configuration/trust.md#revoke-at-the-issuing-ca)
+- **Revocation at the issuing CA (not active yet).** A workspace admin or manager will be able to ask an ACME CA to revoke a file certificate that a Linux agent issued with its own Certbot account, and to follow the request, approval, CA response and confirmed revocation in certificate details. The packaged agent does not enable this capability until its qualification is accepted, so certificate details do not show it yet. [How it works](docs/certops/certificate-details.md#request-revocation-at-the-ca)
 - **ACME HTTP-01 on Linux.** The agent can issue and renew certificates with Certbot through a directory your web server already publishes, without DNS provider credentials. DNS-01 stays the default and is still required for wildcard certificates. **Operator action:** upgrade the agent, re-run the installer with `--acme-webroot`, then add `acmeWebroots` and `policy.allowedWebroots` to `config.json`. Port 80 must reach the agent host for every name. [HTTP-01 setup and limits](docs/certops/agent/dns-and-acme.md#use-http-01-through-a-webroot)
 
 ## [0.23.0] - 2026-12-21

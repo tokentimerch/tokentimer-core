@@ -3409,7 +3409,7 @@ async function executeRenewJob({
   } else if (AGENT_DECLARED_CAPABILITIES.includes("certbot-account-evidence-v1")) {
     certbotAccount = require("./issuers/certbot-account").mappedAccount({
       job, mappings: executionContext.issuerRevocationMappings, stateDir: path.dirname(execution.keysDir), policyEngine,
-      onUnusable: () => emitLog(log, `job ${jobId}: the Certbot account mapped to this registration is not usable; renewal continues without account evidence`),
+      onUnusable: () => emitLog(log, `job ${jobId}: no usable Certbot account is mapped to this certificate; renewal continues without account evidence`),
     });
   }
   const issuer = createAcmeIssuer({

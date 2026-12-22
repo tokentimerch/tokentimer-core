@@ -22,6 +22,7 @@ const REQUEST_STATE_TEXT = {
 const APPROVAL_STATE_TEXT = {
   not_required: 'Not required',
   pending: 'Waiting for another person to approve',
+  not_given: 'Not given before the request ended',
   approved: 'Approved',
   cleared: 'Cleared: it must be reviewed and confirmed again',
   rejected: 'Rejected',

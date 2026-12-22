@@ -229,8 +229,11 @@ async function main() {
     await pool.query("INSERT INTO workspace_memberships(workspace_id, user_id, role) VALUES ($1, $2, 'workspace_manager')", [workspaceId, reviewer.userId]);
     const bootstrap = async () => (await call(requester, "POST", "/agent-bootstrap-tokens", { name: `lab-${randomUUID().slice(0, 8)}`, expiresAt: new Date(Date.now() + 3600000).toISOString() }, 201)).plaintextToken;
 
+    // Faster than the default of 15 s, but well under the API's 120 requests per
+    // minute and agent. A refused result can outlast the short lease, and the
+    // API then rightly records no receipt.
     const operatorConfig = config => ({
-      ...config, pollIntervalMs: 1000, heartbeatIntervalMs: 5000, declaredTargetSelectors: [DOMAIN], declaredCommandProfileNames: ["lab-certbot"],
+      ...config, pollIntervalMs: 3000, heartbeatIntervalMs: 15000, declaredTargetSelectors: [DOMAIN], declaredCommandProfileNames: ["lab-certbot"],
       execution: { enabled: true, dryRun: false },
       policy: { allowedPaths: [CERTIFICATES, `${STATE}/keys`], allowedCommands: { "lab-certbot": { argv: ["certbot", "--agree-tos", "--register-unsafely-without-email"] } },
         allowedCaEndpoints: [lab.directoryUrl], allowedDnsZones: ["example.test"], allowedDnsProviders: ["pebble-challtestsrv"] },
@@ -301,12 +304,15 @@ async function main() {
       const { uri: accountUri } = JSON.parse(fs.readFileSync(`${accounts}/${accountId}/regr.json`, "utf8"));
       const root = `${STATE}/lab-ca-root.pem`;
       const { uid, gid } = fs.statSync(`${STATE}/config.json`);
-      // The documented operator step: a wide service umask leaves account files
-      // that the agent refuses because its group can change them.
+      // The documented operator step: the host's umask or default ACL can leave
+      // account files that the agent refuses because its group can change them.
       const wide = () => run("find", [`${STATE}/acme`, "-perm", "/022", "!", "-type", "l", "-printf", "%m %P\n"]).toString().trim().split("\n").filter(Boolean)
         .map(line => line.replaceAll(accountId, "<account>"));
       const accountFilesWritableByOthers = wide();
-      const serviceUmask = run("systemctl", ["show", UNIT, "-p", "UMask", "--value"]).toString().trim();
+      const pid = run("systemctl", ["show", UNIT, "-p", "MainPID", "--value"]).toString().trim();
+      const serviceUmask = fs.readFileSync(`/proc/${pid}/status`, "utf8").match(/^Umask:\s*(\d+)/m)[1];
+      const acl = spawnSync("getfacl", ["-cdp", `${STATE}/acme`], { encoding: "utf8" });
+      const defaultAcl = acl.status === 0 ? acl.stdout.split("\n").filter(Boolean) : null;
       run("chmod", ["-R", "go-w", `${STATE}/acme/certbot/config/accounts`]);
       fs.copyFileSync(lab.issuerRoot, root);
       fs.chownSync(root, uid, gid);
@@ -321,7 +327,7 @@ async function main() {
       const status = await read();
       assert.deepEqual(status.eligibility.reasons, []);
       assert.equal(status.certificate.fingerprintSha256, leaf.fingerprint);
-      return { eligible: true, sameLeafInFileInventoryReceiptAndCa: true, fingerprint: leaf.fingerprint, serviceUmask, accountFilesWritableByOthers };
+      return { eligible: true, sameLeafInFileInventoryReceiptAndCa: true, fingerprint: leaf.fingerprint, serviceUmask, defaultAcl, accountFilesWritableByOthers };
     });
 
     if (inputs.statusKind === "ocsp") await scenario("approval-required-and-duplicates", async () => {

@@ -1792,6 +1792,9 @@ jobs:
           # Match the release package toolchain, including the observed-revocation helper.
           go-version: '1.26.12'
           cache: false
+      - name: Test the revocation helper
+        working-directory: packages/agent/reference/observed-revocation
+        run: go vet ./... && go test -count=1 ./...
       - name: Install the ACME client and the disposable CA
         run: |
           sudo apt-get update -qq

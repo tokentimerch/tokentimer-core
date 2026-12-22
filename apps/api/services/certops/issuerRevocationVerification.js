@@ -217,7 +217,9 @@ async function sweepIssuerRevocations({ dbPool, env = process.env, batchSize = 1
     `SELECT v.workspace_id, v.job_id FROM certops_issuer_revocation_verifications v
        JOIN workspaces w ON w.id = v.workspace_id AND w.certops_paused = FALSE
       WHERE v.state = 'checking' AND v.next_check_at <= NOW() ORDER BY v.next_check_at LIMIT $1`, [batchSize]);
+  let failed = null;
   for (const row of due.rows) {
+    // One request that cannot be checked must not hold back the others.
     summary.checks += await inTransaction(dbPool, async client => {
       let outcome = null;
       try {
@@ -235,8 +237,9 @@ async function sweepIssuerRevocations({ dbPool, env = process.env, batchSize = 1
               ELSE NOW() + INTERVAL '12 hours' END)
           WHERE workspace_id = $1 AND job_id = $2 AND state = 'checking'`, [row.workspace_id, row.job_id]);
       return outcome?.created ? 1 : 0;
-    });
+    }).catch(error => { failed ??= error; return 0; });
   }
+  if (failed) throw failed;
   return summary;
 }
 

@@ -104,7 +104,7 @@ function RequestCard({ item, busy, onReconfirm, onCheckNow, onCancel }) {
           ) : null}
         </Box>
 
-        {cleared ? (
+        {cleared || request?.clearedMessage ? (
           <Alert status='warning' fontSize='sm' role='status'>
             <AlertIcon />
             {request?.clearedMessage || CLEARED_FALLBACK_TEXT}
@@ -267,6 +267,14 @@ export default function IssuerRevocationPanel({ workspaceId, certificateId }) {
 
   if (view.status === 'absent') return null;
   if (view.status === 'loading') return null;
+  // Without an issuance record or a request, CA revocation does not concern this
+  // certificate: it was imported, or another kind of issuer or agent made it.
+  if (
+    view.data &&
+    !view.data.requests.length &&
+    view.data.eligibility.reasons.some(({ code }) => code === 'receipt_missing')
+  )
+    return null;
 
   const runBusy = async (jobId, action) => {
     if (busyRef.current) return;

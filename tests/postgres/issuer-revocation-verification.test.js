@@ -188,7 +188,26 @@ test("automatic checks slow down and never pass the deadline", async () => {
     const [{ drift }] = await query(`SELECT ABS(EXTRACT(EPOCH FROM next_check_at - (${expected})))::float AS drift
       FROM certops_issuer_revocation_verifications WHERE job_id = $1`, [jobId]);
     assert.ok(drift < 60, `${elapsed}: ${drift} s from ${expected}`);
+    // Checks stop at the deadline, so that moment is not announced as a check.
+    assert.equal((await f.read()).requests[0].confirmation.nextCheckAt === null, expected === "deadline_at");
   }
+});
+
+test("a request that cannot be checked does not hold back the others", async () => {
+  const broken = await createWorkspace({ approval: false }), healthy = await createWorkspace({ approval: false });
+  const ids = [await broken.finish("ca_accepted", "succeeded"), await healthy.finish("ca_accepted", "succeeded")];
+  const checks = async id => (await query("SELECT COUNT(*)::int AS n FROM certificate_jobs WHERE subject_id = $1 AND operation = 'verify-issuer-revocation'", [id]))[0].n;
+  await query(`UPDATE certops_issuer_revocation_verifications SET next_check_at = NOW() - CASE job_id WHEN $1 THEN INTERVAL '2 minutes' ELSE INTERVAL '1 minute' END
+    WHERE job_id = ANY($2::uuid[])`, [ids[0], ids]);
+  await query(`CREATE FUNCTION refuse_test_check() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$`);
+  await query(`CREATE TRIGGER refuse_test_check BEFORE INSERT ON certificate_jobs FOR EACH ROW WHEN (NEW.subject_id = '${ids[0]}') EXECUTE FUNCTION refuse_test_check()`);
+  try {
+    await assert.rejects(healthy.sweep(), /refused by the test/);
+  } finally {
+    await query("DROP TRIGGER refuse_test_check ON certificate_jobs");
+    await query("DROP FUNCTION refuse_test_check()");
+  }
+  assert.deepEqual([await checks(ids[0]), await checks(ids[1])], [0, 1]);
 });
 
 test("a CA rejection and a proven non-send allow one new request", async () => {
