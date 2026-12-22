@@ -137,6 +137,7 @@
       "certops-inventory.test.js",
       "certops-inventory-import-helpers.test.js",
       "certops-agent-unmanaged-observations.test.js",
+      "certops-revocation-origins.test.js",
       "certops-iis-topology-ingestion-projection.test.js"
     ],
     "requiredTestsByFile": [
@@ -223,6 +224,16 @@
         "names": [
           "folds an old HTTP.sys location only while the newer IIS capture is attested",
           "adopts the observed SNI binding with the documented DNS selector"
+        ]
+      },
+      {
+        "file": "certops-revocation-origins.test.js",
+        "names": [
+          "follows origin discovery, approval, removal, and deactivation for managed certificates",
+          "follows origin discovery, approval, removal, and deactivation for unmanaged certificates",
+          "never exposes responder addresses through certificate reads or stored evidence",
+          "keeps older agents, other workspaces, and agents that differ apart",
+          "ignores hostile addresses without losing the observation"
         ]
       }
     ]
@@ -433,6 +444,7 @@
         "names": [
           "exposes source and location history to a manager",
           "redacts sensitive source, key and deployment references from viewer list and detail",
+          "lists revocation responder addresses for managers only",
           "rejects every management/lifecycle write from viewers",
           "isolates reads and all writes from a different workspace even with forged body workspace IDs",
           "rejects key material on identity retirement, stop and re-add without echoing it",
