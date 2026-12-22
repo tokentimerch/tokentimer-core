@@ -1002,7 +1002,7 @@ describe("registerIfNeeded", () => {
     // so whichever of them are also candidates on THIS host (win32: the three
     // Windows capabilities plus adcs-enroll-v1, and the four Store capabilities
     // on native AMD64; Linux: trust-anchor-deploy-v1
-    // when its prerequisites resolve, plus the Vault distribution trio) pass
+    // when its prerequisites resolve, plus the material distribution set) pass
     // the manifest gate and get declared. Native Windows AMD64 also
     // advertises the Store-only connector and its material providers.
     const nativeStore = process.platform === "win32" &&
@@ -1032,7 +1032,7 @@ describe("registerIfNeeded", () => {
         : [
             ...(AGENT_TRUST_STORE_PREREQUISITES.candidate ? ["trust-anchor-deploy-v1"] : []),
             ...(process.platform === "linux"
-              ? ["material-store-vault-kv2-v1", "material-store-openbao-kv2-v1", "certificate-publication-v1", "deploy-from-store-v1", "maintenance-calendar-v1"]
+              ? ["material-store-vault-kv2-v1", "material-store-openbao-kv2-v1", "material-store-azure-key-vault-v1", "deploy-from-store-v1", "certificate-publication-v1", "maintenance-calendar-v1"]
               : []),
           ]),
       "agent-id-binding-v1",
