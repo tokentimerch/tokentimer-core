@@ -32,11 +32,17 @@ A feature that your edition, plan or deployment does not offer shows **Unavailab
 | Renewals | One renewal succeeded, and each certificate set to renew has an available path | 90 days for the renewal |
 | Alert channels | The provider accepted an alert or a test message | 30 days |
 
+An import from a file, an integration, a certificate (PEM) or the domain checker counts. Hosts that the domain checker could not reach count as errors, and a cancelled import is not a completed one.
+
+A renewal that waits for the issuer counts once the certificate is installed. A job that an agent refuses counts as failed.
+
 For alert channels, the provider accepting a message does not prove that a person received it. Check the inbox or channel yourself after you set one up.
 
 ## Unconfirmed results
 
 Sometimes an action ends without a clear answer. A webhook can receive a test and fail to reply in time, or an agent can lose contact during a renewal. Repeating the action could apply it twice, so the panel asks you to check what happened first.
+
+The request stays until TokenTimer has proof of the installation. The job then counts as completed.
 
 ## Certificates with a coverage gap
 
@@ -65,6 +71,7 @@ The next step appears as a link when your role allows it. Otherwise the panel na
 |---|---|---|---|
 | Not configured | `no_import` | No import has been recorded in this workspace. | Import assets |
 | Needs attention | `import_partial` | The last import finished with errors. | Review the import |
+| Needs attention | `import_cancelled` | The last import was cancelled before it finished. | Import the remaining rows |
 | Not verified | `import_evidence_expired` | The last completed import is more than 30 days old. | Import again |
 | Ready | `import_verified` | The last import completed. | None |
 
@@ -131,6 +138,7 @@ The next step appears as a link when your role allows it. Otherwise the panel na
 | Needs attention | `email_test_failed` | The last test email was not accepted. | Review the mail server |
 | Needs attention | `channel_blocked` | The last alert was blocked before it was sent. | Review recipients |
 | Not verified | `channel_untested` | No message has been accepted in the last 30 days. | Send a test |
+| Not verified | `whatsapp_dry_run` | WhatsApp messages are not sent because WHATSAPP_DRY_RUN is on. | Review the provider |
 | Not verified | `email_untested` | No email has been accepted in the last 30 days. | Send a test email |
 | Ready | `channel_verified` | The provider accepted a recent message. This does not prove that someone received it. | None |
 
@@ -142,6 +150,7 @@ If a check itself cannot be completed, the capability shows **Not verified** wit
 
 - An integration import that stops with a server error leaves no import record. The panel keeps showing the previous import.
 - File imports made before this feature was installed are not recorded.
+- When `WHATSAPP_DRY_RUN` is on, WhatsApp stays **Not verified** because no message leaves the server.
 - A webhook test counts only when it is sent for a workspace, as the dashboard does.
 - A successful email delivery stays valid for 30 days, even if the mail server settings change in the meantime. Send a test email after you change them.
 

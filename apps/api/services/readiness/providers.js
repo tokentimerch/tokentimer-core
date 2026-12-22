@@ -31,10 +31,30 @@ const {
 // Jobs older than this cannot be proof any more, so they are never read.
 const JOB_WINDOW_DAYS = 90;
 // These jobs did not finish with an effect TokenTimer could confirm.
-const UNCERTAIN_JOB_SQL =
-  "(j.needs_operator_reconciliation OR j.status = 'orphaned_unknown_effect')";
-const FAILED_JOB_SQL = "(j.status IN ('failed', 'blocked') AND NOT j.needs_operator_reconciliation)";
-const SUCCEEDED_JOB_SQL = "(j.status = 'succeeded' AND NOT j.needs_operator_reconciliation)";
+const UNCERTAIN_JOB_SQL = "j.needs_operator_reconciliation";
+// Reconciliation keeps the original status. It clears the flag only after an
+// installation proof, so an orphaned job without the flag is a confirmed one.
+const PROVEN_JOB_SQL =
+  "(j.status IN ('succeeded', 'orphaned_unknown_effect') OR COALESCE(j.result_metadata ? 'reconciliationJobId', FALSE))";
+const SUCCEEDED_JOB_SQL = `(${PROVEN_JOB_SQL} AND NOT j.needs_operator_reconciliation)`;
+// A job rejected without a claim was declined by a person or never dispatched.
+const FAILED_JOB_SQL = `((j.status IN ('failed', 'blocked') OR (j.status = 'rejected' AND j.claimed_by_agent_id IS NOT NULL))
+  AND NOT ${PROVEN_JOB_SQL} AND NOT j.needs_operator_reconciliation)`;
+// A renewal that waits for its issuer, or is recovered, ends in a continuation
+// job. A continuation that only frees the key installs nothing.
+const RENEWAL_CONTINUATIONS_SQL = `
+  SELECT j.id
+    FROM certificate_enrollments e
+    JOIN certificate_jobs origin ON origin.workspace_id = e.workspace_id AND origin.enrollment_id = e.id AND origin.operation = 'renew'
+    JOIN certificate_jobs j ON j.workspace_id = e.workspace_id AND j.enrollment_id = e.id AND j.operation = 'continue-enrollment'
+   WHERE e.workspace_id = $1 AND e.state NOT IN ('cancelled', 'expired', 'abandoned')
+     AND (e.state = 'installed' OR j.status <> 'succeeded')
+  UNION
+  SELECT j.id
+    FROM certops_acme_store_enrollments e
+    JOIN certificate_jobs origin ON origin.workspace_id = e.workspace_id AND origin.id = e.original_job_id AND origin.operation = 'renew'
+    JOIN certificate_jobs j ON j.workspace_id = e.workspace_id AND j.subject_id = e.certificate_id::text AND j.operation = 'continue-enrollment'
+   WHERE e.workspace_id = $1 AND starts_with(j.idempotency_key, 'acme-recovery:' || e.id::text || ':')`;
 const JOB_ENDED_AT_SQL = "COALESCE(j.completed_at, j.updated_at)";
 
 function after(value, durationMs) {
@@ -53,27 +73,34 @@ async function loadAssetImport({ db, workspaceId, autoSyncSupported }) {
   const untaggedIsManual = autoSyncSupported
     ? "NOT EXISTS (SELECT 1 FROM auto_sync_configs WHERE workspace_id = $1)"
     : "TRUE";
+  // Each kind of import stores its own counts; the domain checker has no error_count.
+  const count = (field) => `COALESCE(NULLIF(metadata->>'${field}', '')::int, 0)`;
   const { rows } = await db.query(
     `SELECT occurred_at::timestamptz AS occurred_at,
-            COALESCE(NULLIF(metadata->>'error_count', '')::int, 0) AS errors
+            ${count("cancelled_count")} AS cancelled,
+            ${count("error_count")} + ${count("skipped_unreachable")} + ${count("skipped_other_invalid")} AS errors
        FROM audit_events
-      WHERE workspace_id = $1 AND action IN ('TOKENS_IMPORTED', 'DOMAIN_CHECKER_IMPORT')
-        AND (metadata->>'trigger' = 'manual'
-          OR (NOT metadata ? 'trigger' AND ${untaggedIsManual}))
+      WHERE workspace_id = $1
+        AND ((action = 'CERTOPS_CERTIFICATE_IMPORTED' AND metadata->>'source' = 'import')
+          OR (action IN ('TOKENS_IMPORTED', 'DOMAIN_CHECKER_IMPORT')
+            AND (metadata->>'trigger' = 'manual'
+              OR (NOT metadata ? 'trigger' AND ${untaggedIsManual}))))
       ORDER BY occurred_at DESC, id DESC
       LIMIT 1`,
     [workspaceId],
   );
   const last = rows[0];
-  const failed = last && last.errors > 0;
+  let problemCode = null;
+  if (last?.cancelled > 0) problemCode = "import_cancelled";
+  else if (last?.errors > 0) problemCode = "import_partial";
   return {
     checks: [
       {
         configured: Boolean(last),
         executedAt: last?.occurred_at,
-        verifiedAt: failed ? null : last?.occurred_at,
+        verifiedAt: problemCode ? null : last?.occurred_at,
         expiresAt: after(last?.occurred_at, EVIDENCE_MAX_AGE_MS.ASSET_IMPORT),
-        problem: failed ? { code: "import_partial", at: last.occurred_at } : null,
+        problem: problemCode ? { code: problemCode, at: last.occurred_at } : null,
         codes: {
           ready: "import_verified",
           unverified: "import_partial",
@@ -265,18 +292,21 @@ async function loadIssuers({ db, workspaceId }) {
             AND cp.public_metadata->'renewalProfile'->'ca'->>'endpoint' IS NOT NULL
        ), jobs AS (
          SELECT e.endpoint, j.id, ${JOB_ENDED_AT_SQL} AS at,
-                ${SUCCEEDED_JOB_SQL} AS succeeded, ${FAILED_JOB_SQL} AS failed
+                ${SUCCEEDED_JOB_SQL} AS succeeded, ${FAILED_JOB_SQL} AS failed, ${UNCERTAIN_JOB_SQL} AS uncertain
            FROM certificate_jobs j
            JOIN managed_certificates mc ON mc.workspace_id = j.workspace_id AND mc.id::text = j.subject_id
            JOIN endpoints e ON e.profile_id = mc.profile_id
           WHERE j.workspace_id = $1 AND j.subject_type = 'managed_certificate' AND j.mode = 'real'
-            AND j.operation IN ('issue', 'renew')
+            AND (j.operation IN ('issue', 'renew')
+              OR (j.operation = 'continue-enrollment' AND j.enrollment_id IS NULL))
             AND j.created_at >= NOW() - make_interval(days => $2)
        )
        SELECT known.endpoint,
               MAX(jobs.at) FILTER (WHERE jobs.succeeded) AS issued_at,
               MAX(jobs.at) FILTER (WHERE jobs.failed) AS failed_at,
-              (ARRAY_AGG(jobs.id ORDER BY jobs.at DESC) FILTER (WHERE jobs.failed))[1] AS failed_id
+              (ARRAY_AGG(jobs.id ORDER BY jobs.at DESC) FILTER (WHERE jobs.failed))[1] AS failed_id,
+              MAX(jobs.at) FILTER (WHERE jobs.uncertain) AS uncertain_at,
+              (ARRAY_AGG(jobs.id ORDER BY jobs.at DESC) FILTER (WHERE jobs.uncertain))[1] AS uncertain_id
          FROM (SELECT DISTINCT endpoint FROM endpoints) known
          LEFT JOIN jobs ON jobs.endpoint = known.endpoint
         GROUP BY known.endpoint`,
@@ -302,7 +332,7 @@ async function loadIssuers({ db, workspaceId }) {
         verifiedAt: row.issued_at,
         expiresAt: after(row.issued_at, EVIDENCE_MAX_AGE_MS.ISSUANCE),
         uncertain: row.uncertain_at
-          ? { ...failure("issuance_uncertain", row.uncertain_at, row.uncertain_job_id) }
+          ? failure("issuance_uncertain", row.uncertain_at, row.uncertain_job_id)
           : null,
         problem,
         codes: ISSUER_CODES,
@@ -312,6 +342,9 @@ async function loadIssuers({ db, workspaceId }) {
       name: hostOf(row.endpoint),
       verifiedAt: row.issued_at,
       expiresAt: after(row.issued_at, EVIDENCE_MAX_AGE_MS.ISSUANCE),
+      uncertain: row.uncertain_id
+        ? failure("issuance_uncertain", row.uncertain_at, row.uncertain_id)
+        : null,
       problem: isNewer(row.failed_at, row.issued_at)
         ? failure("issuance_failed", row.failed_at, row.failed_id)
         : null,
@@ -342,11 +375,15 @@ async function loadRenewals({ db, workspaceId, env }) {
   const [paths, workspace, jobs] = await Promise.all([
     resolveRenewalPathsForWorkspace({ db, workspaceId, env }),
     db.query("SELECT certops_paused FROM workspaces WHERE id = $1", [workspaceId]),
+    // The last job of each certificate, beside the last success of any of them.
     db.query(
-      `SELECT DISTINCT ON (j.subject_id) j.id, j.subject_id, ${JOB_ENDED_AT_SQL} AS at,
-              ${SUCCEEDED_JOB_SQL} AS succeeded, ${UNCERTAIN_JOB_SQL} AS uncertain
+      `WITH continuations AS (${RENEWAL_CONTINUATIONS_SQL})
+       SELECT DISTINCT ON (j.subject_id) j.id, j.subject_id, ${JOB_ENDED_AT_SQL} AS at,
+              ${SUCCEEDED_JOB_SQL} AS succeeded, ${UNCERTAIN_JOB_SQL} AS uncertain,
+              MAX(${JOB_ENDED_AT_SQL}) FILTER (WHERE ${SUCCEEDED_JOB_SQL}) OVER () AS last_success_at
          FROM certificate_jobs j
-        WHERE j.workspace_id = $1 AND j.operation = 'renew' AND j.mode = 'real'
+        WHERE j.workspace_id = $1 AND j.mode = 'real'
+          AND (j.operation = 'renew' OR j.id IN (SELECT id FROM continuations))
           AND j.subject_type = 'managed_certificate'
           AND (${SUCCEEDED_JOB_SQL} OR ${FAILED_JOB_SQL} OR ${UNCERTAIN_JOB_SQL})
           AND j.created_at >= NOW() - make_interval(days => $2)
@@ -358,7 +395,7 @@ async function loadRenewals({ db, workspaceId, env }) {
   if (applicable.length === 0) return { checks: [{ configured: false, codes: RENEWAL_CODES }] };
 
   const lastJobs = new Map(jobs.rows.map((row) => [String(row.subject_id), row]));
-  const verifiedAt = latest(...jobs.rows.filter((row) => row.succeeded).map((row) => row.at));
+  const verifiedAt = jobs.rows[0]?.last_success_at ?? null;
   const expiresAt = after(verifiedAt, EVIDENCE_MAX_AGE_MS.RENEWAL);
   const affected = [];
   for (const path of applicable) {
@@ -408,8 +445,15 @@ const EMAIL_CODES = Object.freeze({
   expired: "email_untested",
 });
 
+// In dry-run mode the sender reports success without contacting the provider.
+const DRY_RUN_CODES = Object.freeze({
+  ...CHANNEL_CODES,
+  unverified: "whatsapp_dry_run",
+  expired: "whatsapp_dry_run",
+});
+
 /** Combines real deliveries with channel tests; whichever is newer decides. */
-function channelCheck({ id, name, providerReady, delivery, test }) {
+function channelCheck({ id, name, providerReady, delivery, test, codes }) {
   const isEmail = id === "email";
   const accepted = test?.outcome === TEST_OUTCOMES.ACCEPTED ? test.tested_at : null;
   const verifiedAt = latest(delivery?.success, accepted);
@@ -436,11 +480,11 @@ function channelCheck({ id, name, providerReady, delivery, test }) {
         ? { code: "channel_uncertain", at: uncertainAt }
         : null,
     problem: providerReady ? failures[0] || null : { code: "channel_provider_missing" },
-    codes: isEmail ? EMAIL_CODES : CHANNEL_CODES,
+    codes: codes || (isEmail ? EMAIL_CODES : CHANNEL_CODES),
   };
 }
 
-async function loadAlertChannels({ db, workspaceId }) {
+async function loadAlertChannels({ db, workspaceId, env }) {
   const settingsResult = await db.query(
     `SELECT email_alerts_enabled, contact_groups, webhook_urls
        FROM workspace_settings WHERE workspace_id = $1`,
@@ -468,6 +512,7 @@ async function loadAlertChannels({ db, workspaceId }) {
               MAX(sent_at) FILTER (WHERE status = 'blocked')::timestamptz AS blocked
          FROM alert_delivery_log
         WHERE workspace_id = $1 AND channel = $2 AND status IN ('success', 'failed', 'blocked')
+          AND metadata->>'messageSid' IS DISTINCT FROM 'DRY_RUN_SID'
           AND sent_at >= LOCALTIMESTAMP - make_interval(days => $3)
         GROUP BY 1`,
       [workspaceId, channel, windowDays],
@@ -512,7 +557,9 @@ async function loadAlertChannels({ db, workspaceId }) {
       channelCheck({ id: "webhooks", name: item.name, providerReady: true, delivery: webhook.get(fingerprint), test: testFor("webhooks", fingerprint) }),
     );
   }
-  if (usesWhatsApp) {
+  if (usesWhatsApp && env.WHATSAPP_DRY_RUN === "true") {
+    checks.push(channelCheck({ id: "whatsapp", name: "WhatsApp", providerReady: true, codes: DRY_RUN_CODES }));
+  } else if (usesWhatsApp) {
     checks.push(
       channelCheck({ id: "whatsapp", name: "WhatsApp", providerReady: whatsAppReady, delivery: whatsApp.get(null), test: testFor("whatsapp", whatsAppTarget) }),
     );

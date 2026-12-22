@@ -602,7 +602,11 @@ async function importWithConcurrency(
 
   return await new Promise(resolve => {
     const launchNext = () => {
-      if (abortSignal && abortSignal.aborted) return finalize();
+      if (abortSignal && abortSignal.aborted) {
+        // Rows already sent still finish, so wait for them before counting.
+        if (running === 0) finalize();
+        return;
+      }
       while (running < maxConcurrency && index < rows.length) {
         const currentIndex = index++;
         const raw = rows[currentIndex];
@@ -2353,13 +2357,15 @@ function ImportTokensModalContent({
         defaultGroupId
       );
       try {
+        const done = created.length + updated.length + errors.length;
         // A cancelled import may stop before its first row.
-        if (created.length + updated.length + errors.length > 0) {
+        if (done > 0) {
           await integrationAPI.recordFileImportResult({
             workspaceId,
             created: created.length,
             updated: updated.length,
             errors: errors.length,
+            cancelled: selectedRows.length - done,
           });
         }
       } catch (err) {

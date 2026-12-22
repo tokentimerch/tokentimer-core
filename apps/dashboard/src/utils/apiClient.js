@@ -1844,10 +1844,21 @@ export const integrationAPI = {
     }
   },
 
-  recordFileImportResult: async ({ workspaceId, created, updated, errors }) => {
+  recordFileImportResult: async ({
+    workspaceId,
+    created,
+    updated,
+    errors,
+    cancelled = 0,
+  }) => {
     await apiClient.post(
       API_ENDPOINTS.INTEGRATION_FILE_IMPORT_RESULT(workspaceId),
-      { created_count: created, updated_count: updated, error_count: errors },
+      {
+        created_count: created,
+        updated_count: updated,
+        error_count: errors,
+        cancelled_count: cancelled,
+      },
       { _suppressLog: true }
     );
   },

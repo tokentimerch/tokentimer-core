@@ -1352,8 +1352,48 @@ describe('ImportTokensModal file preview', () => {
         created: 1,
         updated: 1,
         errors: 0,
+        cancelled: 0,
       })
     );
+    window.history.pushState({}, '', '/');
+  });
+
+  it('reports the rows that a cancelled import never sent', async () => {
+    const pending = [];
+    tokenAPI.createToken
+      .mockReset()
+      .mockImplementation(() => new Promise(resolve => pending.push(resolve)));
+    window.history.pushState({}, '', '/?workspace=ws-1');
+    render(renderModal(null));
+    await screen.findByText(/CSV, XLSX, JSON or YAML/);
+    const rows = Array.from(
+      { length: 10 },
+      (_, i) => `row-${i},cert,ssl_cert,2030-01-01`
+    );
+    upload(
+      ['name,category,type,expiresAt', ...rows].join('\n'),
+      'cancelled.csv'
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Import 10 selected/ })
+    );
+    await waitFor(() => expect(pending).toHaveLength(4));
+    integrationAPI.recordFileImportResult.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    pending[0]({ id: 1 });
+    await Promise.resolve();
+    expect(integrationAPI.recordFileImportResult).not.toHaveBeenCalled();
+    pending.slice(1).forEach((resolve, i) => resolve({ id: i + 2 }));
+    await waitFor(() =>
+      expect(integrationAPI.recordFileImportResult).toHaveBeenCalledWith({
+        workspaceId: 'ws-1',
+        created: 4,
+        updated: 0,
+        errors: 0,
+        cancelled: 6,
+      })
+    );
+    expect(tokenAPI.createToken).toHaveBeenCalledTimes(4);
     window.history.pushState({}, '', '/');
   });
 
@@ -1381,6 +1421,7 @@ describe('ImportTokensModal file preview', () => {
       created: 0,
       updated: 0,
       errors: 1,
+      cancelled: 0,
     });
     window.history.pushState({}, '', '/');
   });

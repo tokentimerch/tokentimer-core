@@ -59,6 +59,8 @@ function verifyTwilioSignature(req, authToken) {
 }
 
 async function recordWhatsAppTest(req, result) {
+  // A dry run reports success without contacting the provider: it proves nothing.
+  if (process.env.WHATSAPP_DRY_RUN === "true") return;
   // SEND_ERROR means the connection broke: the provider may have the message.
   const outcome = result.success
     ? TEST_OUTCOMES.ACCEPTED

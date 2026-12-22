@@ -4665,11 +4665,19 @@ paths:
             schema:
               type: object
               required: [created_count, updated_count, error_count]
-              description: The three counts add up to between 1 and 5000 rows.
+              description: The counts add up to between 1 and 5000 rows.
               properties:
                 created_count: { type: integer, minimum: 0, maximum: 5000 }
                 updated_count: { type: integer, minimum: 0, maximum: 5000 }
                 error_count: { type: integer, minimum: 0, maximum: 5000 }
+                cancelled_count:
+                  type: integer
+                  minimum: 0
+                  maximum: 5000
+                  default: 0
+                  description: >-
+                    Rows that were not sent because the import was cancelled. The
+                    import then does not count as completed.
       responses:
         "204":
           description: Result recorded

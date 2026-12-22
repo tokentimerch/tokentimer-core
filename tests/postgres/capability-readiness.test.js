@@ -164,6 +164,7 @@ before(async () => {
   app.use(require("../../apps/api/routes/controlCenter"));
   app.use(require("../../apps/api/routes/alerts"));
   app.use(require("../../apps/api/routes/integrations"));
+  app.use(require("../../apps/api/routes/whatsapp"));
   server = await new Promise((resolve) => {
     const listening = app.listen(0, "127.0.0.1", () => resolve(listening));
   });
@@ -214,6 +215,38 @@ test("a file import counts once the browser reports how it ended", async () => {
   assert.deepEqual(await outcome(ws, "asset_import"), ["needs_attention", "import_partial"]);
   assert.equal((await post(users.manager, counts(2, 0))).status, 204);
   assert.deepEqual(await outcome(ws, "asset_import"), ["ready", "import_verified"]);
+  // Cancelled after three rows of 500: the three assets are real, the import is not complete.
+  for (const invalid of [{ ...counts(4999, 0), cancelled_count: 2 }, { ...counts(1, 0), cancelled_count: -1 }]) {
+    assert.equal((await post(users.manager, invalid)).status, 400, JSON.stringify(invalid));
+  }
+  assert.equal((await post(users.manager, { ...counts(3, 0), cancelled_count: 497 })).status, 204);
+  assert.deepEqual(await outcome(ws, "asset_import"), ["needs_attention", "import_cancelled"]);
+});
+
+test("imports: the domain checker and PEM certificates count too", async () => {
+  const add = (ws, action, metadata) => pool.query(
+    `INSERT INTO audit_events (actor_user_id, subject_user_id, workspace_id, action, target_type, metadata)
+     VALUES ($2, $2, $1, $3, 'workspace', $4)`,
+    [ws, users.admin, action, JSON.stringify(metadata)],
+  );
+  const scan = (imported, duplicate, unreachable, invalid = 0) => ({
+    trigger: "manual", imported, skipped_duplicate: duplicate, skipped_unreachable: unreachable, skipped_other_invalid: invalid,
+  });
+  const domains = await createWorkspace();
+  for (const [metadata, expected] of [
+    [scan(0, 0, 12), ["needs_attention", "import_partial"]],
+    [scan(12, 0, 0), ["ready", "import_verified"]],
+    [scan(11, 0, 0, 1), ["needs_attention", "import_partial"]],
+    [scan(0, 12, 0), ["ready", "import_verified"]],
+  ]) {
+    await add(domains, "DOMAIN_CHECKER_IMPORT", metadata);
+    assert.deepEqual(await outcome(domains, "asset_import"), expected, JSON.stringify(metadata));
+  }
+  const pem = await createWorkspace();
+  await add(pem, "CERTOPS_CERTIFICATE_REGISTERED", { source: "api", count: 1 });
+  assert.deepEqual(await outcome(pem, "asset_import"), ["not_configured", "no_import"]);
+  await add(pem, "CERTOPS_CERTIFICATE_IMPORTED", { source: "import", count: 1 });
+  assert.deepEqual(await outcome(pem, "asset_import"), ["ready", "import_verified"]);
 });
 
 test("auto-sync: never run, failed with its run reference, fixed, late, paused", async () => {
@@ -261,9 +294,111 @@ test("agents: connected is not enough, a failed job shows, a later success clear
   const uncertainJob = await addJob(ws, { agentId, status: "failed", uncertain: true });
   const uncertain = (await report(ws)).capabilities.find((item) => item.id === "agents");
   assert.deepEqual([uncertain.reason.code, uncertain.action.kind, uncertain.reference], ["agent_job_uncertain", "verify", uncertainJob]);
-  // Only the operator's decision clears an unconfirmed result.
-  await addJob(ws, { agentId });
+  // A later success says nothing about the unconfirmed job. Only its proof does.
+  await addJob(ws, { agentId, ago: "30 minutes" });
   assert.deepEqual(await outcome(ws, "agents"), ["needs_attention", "agent_job_uncertain"]);
+  await pool.query(
+    `UPDATE certificate_jobs SET needs_operator_reconciliation = FALSE, result_metadata = '{"reconciliationJobId": "synthetic"}' WHERE id = $1`,
+    [uncertainJob],
+  );
+  assert.deepEqual(await outcome(ws, "agents"), ["ready", "agent_verified"]);
+});
+
+test("a job reconciled by proof counts as confirmed, one refused by an agent as failed", async () => {
+  const ws = await createWorkspace();
+  const agentId = await createAgent(ws);
+  const job = { agentId, operation: "renew", subjectId: await createCertificate(ws, { profileId: await createProfile(ws) }) };
+  const all = async () => [await outcome(ws, "agents"), await outcome(ws, "renewals"), await outcome(ws, "issuers")];
+  const orphan = await addJob(ws, { ...job, status: "orphaned_unknown_effect", uncertain: true, ago: "3 days" });
+  assert.deepEqual(await all(), [
+    ["needs_attention", "agent_job_uncertain"], ["needs_attention", "renewal_uncertain"], ["needs_attention", "issuance_uncertain"],
+  ]);
+  await pool.query("UPDATE certificate_jobs SET needs_operator_reconciliation = FALSE, reconciliation_reason = 'installation_verified_by_proof' WHERE id = $1", [orphan]);
+  const ready = [["ready", "agent_verified"], ["ready", "renewal_verified"], ["ready", "issuer_verified"]];
+  assert.deepEqual(await all(), ready);
+  // Declined by a person before any agent took it.
+  await addJob(ws, { ...job, agentId: null, status: "rejected", ago: "2 days" });
+  assert.deepEqual(await all(), ready);
+  await addJob(ws, { ...job, status: "rejected", ago: "1 day" });
+  assert.deepEqual(await all(), [
+    ["needs_attention", "agent_job_failed"], ["needs_attention", "renewal_failed"], ["needs_attention", "issuance_failed"],
+  ]);
+});
+
+test("ACME issuers: an issuance without a confirmed result is not a missing one", async () => {
+  const ws = await createWorkspace();
+  const subjectId = await createCertificate(ws, { profileId: await createProfile(ws) });
+  const orphan = await addJob(ws, { operation: "issue", subjectId, status: "orphaned_unknown_effect", uncertain: true });
+  const issuers = (await report(ws)).capabilities.find((item) => item.id === "issuers");
+  assert.deepEqual(
+    [issuers.state, issuers.reason.code, issuers.action.kind, issuers.reference],
+    ["needs_attention", "issuance_uncertain", "verify", orphan],
+  );
+});
+
+test("a failed renewal keeps the date of an earlier success", async () => {
+  const ws = await createWorkspace();
+  const agentId = await createAgent(ws);
+  const profileId = await createProfile(ws);
+  const job = { agentId, operation: "renew", subjectId: await createCertificate(ws, { profileId }) };
+  await createCertificate(ws, { profileId });
+  await addJob(ws, { ...job, ago: "10 days" });
+  await addJob(ws, { ...job, status: "failed", ago: "1 day" });
+  const renewals = (await report(ws)).capabilities.find((item) => item.id === "renewals");
+  assert.deepEqual([renewals.state, renewals.reason.code], ["needs_attention", "renewal_failed"]);
+  assert.ok(!renewals.checks.some((check) => check.reason.code === "renewal_missing"));
+  assert.equal(Math.round((Date.now() - Date.parse(renewals.evidence.lastVerifiedAt)) / 86400000), 10);
+  assert.deepEqual(renewals.counts, { total: 2, ready: 1 });
+});
+
+test("a renewal finished by a continuation job counts", async () => {
+  const bytes = Buffer.from("{}");
+  const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+  const setUp = async () => {
+    const ws = await createWorkspace();
+    const agentId = await createAgent(ws);
+    return { ws, agentId, subjectId: await createCertificate(ws, { profileId: await createProfile(ws) }) };
+  };
+  const continued = ({ ws, agentId, subjectId }, extra) => addJob(ws, { agentId, subjectId, operation: "continue-enrollment", ...extra });
+
+  // The issuer approves later.
+  const adcs = await setUp();
+  const { id: issuerId } = await one("INSERT INTO certificate_issuers (workspace_id, kind, name, current_version) VALUES ($1, 'adcs', 'Corp CA', 1) RETURNING id", [adcs.ws]);
+  await pool.query(
+    "INSERT INTO certificate_issuer_versions (workspace_id, issuer_id, version, ca_config, template) VALUES ($1, $2, 1, 'ca.example.test\\Corp CA', 'WebServer')",
+    [adcs.ws, issuerId],
+  );
+  const enroll = async (state, operation) => {
+    const { id } = await one(
+      `INSERT INTO certificate_enrollments (workspace_id, certificate_id, issuer_id, issuer_version, agent_id, state, snapshot_bytes, snapshot_sha256, deploy_target)
+       VALUES ($1, $2, $3, 1, $4, $5, $6, $7, '{}') RETURNING id`,
+      [adcs.ws, adcs.subjectId, issuerId, adcs.agentId, state, bytes, sha256],
+    );
+    const bind = (jobId) => pool.query("UPDATE certificate_jobs SET enrollment_id = $2 WHERE id = $1", [jobId, id]);
+    await bind(await addJob(adcs.ws, { agentId: adcs.agentId, subjectId: adcs.subjectId, operation, status: "awaiting_issuer", ago: "2 hours" }));
+    await bind(await continued(adcs));
+  };
+  await enroll("cancelled", "renew"); // This continuation only freed the key.
+  await enroll("denied", "renew");
+  await enroll("installed", "issue"); // A first issuance, not a renewal.
+  assert.deepEqual(await outcome(adcs.ws, "renewals"), ["not_verified", "renewal_missing"]);
+  await enroll("installed", "renew");
+  assert.deepEqual(await outcome(adcs.ws, "renewals"), ["ready", "renewal_verified"]);
+
+  // An operator recovers an ACME renewal whose agent stopped answering.
+  const acme = await setUp();
+  const original = await addJob(acme.ws, { ...acme, operation: "renew", status: "failed", ago: "2 hours" });
+  const recovery = await continued(acme);
+  const enrollmentId = crypto.randomUUID();
+  await pool.query(
+    `INSERT INTO certops_acme_store_enrollments (id, workspace_id, certificate_id, agent_id, original_job_id, current_job_id, container_name, request_bytes, request_sha256, state)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'installed')`,
+    [enrollmentId, acme.ws, acme.subjectId, acme.agentId, original, recovery, `tokentimer-enr-${enrollmentId}`, bytes, sha256],
+  );
+  assert.deepEqual(await outcome(acme.ws, "issuers"), ["ready", "issuer_verified"]);
+  assert.deepEqual(await outcome(acme.ws, "renewals"), ["needs_attention", "renewal_failed"], "an unrelated continuation is no renewal");
+  await pool.query("UPDATE certificate_jobs SET idempotency_key = $2 WHERE id = $1", [recovery, `acme-recovery:${enrollmentId}:${original}`]);
+  assert.deepEqual(await outcome(acme.ws, "renewals"), ["ready", "renewal_verified"]);
 });
 
 test("renewals and ACME issuers: missing, failed, renewed, no path, paused", async () => {
@@ -351,6 +486,37 @@ test("alert channels: untested, tested, refused, recovered, provider missing", a
     assert.deepEqual(await outcome(other, "alert_channels"), ["not_verified", "channel_untested"]);
   } finally {
     await new Promise((resolve) => { receiver.close(resolve); });
+  }
+});
+
+test("WhatsApp: a dry run never counts as proof", async (t) => {
+  t.mock.method(require("../../packages/recipient-verification"), "authorizeWorkspaceTest", async ({ destination }) => ({ destination }));
+  const sender = t.mock.method(require("../../apps/api/services/twilioWhatsApp"), "sendWhatsApp", async () => ({ success: true, messageSid: "DRY_RUN_SID" }));
+  const provider = { TWILIO_ACCOUNT_SID: "synthetic", TWILIO_AUTH_TOKEN: "synthetic", TWILIO_WHATSAPP_FROM: "whatsapp:+14155550100" };
+  const saved = Object.fromEntries([...Object.keys(provider), "WHATSAPP_DRY_RUN"].map((key) => [key, process.env[key]]));
+  Object.assign(process.env, provider, { WHATSAPP_DRY_RUN: "true" });
+  try {
+    const ws = await createWorkspace({ emailAlerts: false, groups: [{ id: "ops", name: "Ops", whatsapp_contact_ids: [crypto.randomUUID()] }] });
+    const send = async () => assert.equal(
+      (await call(users.manager, "POST", "/api/test-whatsapp", { workspace_id: ws, phone_e164: "+14155550101", contact_id: "c" })).status, 200);
+    const deliver = (messageSid) => pool.query(
+      "INSERT INTO alert_delivery_log (user_id, workspace_id, channel, status, sent_at, metadata) VALUES ($1, $2, 'whatsapp', 'success', NOW(), $3)",
+      [users.admin, ws, JSON.stringify({ messageSid })],
+    );
+    await send();
+    await deliver("DRY_RUN_SID");
+    assert.equal(sender.mock.callCount(), 1);
+    assert.deepEqual(await outcome(ws, "alert_channels"), ["not_verified", "whatsapp_dry_run"]);
+    // Turning the dry run off does not turn its messages into real ones.
+    delete process.env.WHATSAPP_DRY_RUN;
+    assert.deepEqual(await outcome(ws, "alert_channels"), ["not_verified", "channel_untested"]);
+    await send();
+    assert.deepEqual(await outcome(ws, "alert_channels"), ["ready", "channel_verified"]);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 });
 

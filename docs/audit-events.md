@@ -33,7 +33,7 @@ Open **Audit** in the dashboard and select **This workspace** to include machine
 - `TOKEN_CREATED` records `name`, `type`, and `category`. An operator inventory import records type and category with operator provenance.
 - `TOKEN_UPDATED` records `fields` and optional `changes`, `name`, or `bulk`. Integration refreshes may include `reason`, `name`, `type`, `category`, `source`, `mount`, and `path`.
 - `TOKEN_DELETED` records `name` and, when available, `reason`, `bulk`, `location`, or `provider`. An obsolete-token removal uses `reason: import_cleanup`.
-- `TOKEN_IMPORTED` records `source`, `name`, `type`, `category`, and optional Vault `mount` and `path`. `TOKENS_IMPORTED` records `source`, `trigger` (`manual` for an import someone started), `created_count`, `updated_count`, `error_count`, `deleted_count`, `detached_count` and optional `filtered_out_count` or an `errors` summary.
+- `TOKEN_IMPORTED` records `source`, `name`, `type`, `category`, and optional Vault `mount` and `path`. `TOKENS_IMPORTED` records `source`, `trigger` (`manual` for an import someone started), `created_count`, `updated_count`, `error_count`, `deleted_count`, `detached_count` and optional `cancelled_count`, `filtered_out_count` or an `errors` summary.
 - `TOKENS_TRANSFERRED_BETWEEN_WORKSPACES` records `from_workspace_id`, `to_workspace_id`, `moved`, `dropped_contact_groups`, `moved_monitors`, and `moved_certificates`.
 - `TOKENS_REASSIGNED_CONTACT_GROUP` records `from_group_id`, `to_group_id`, and `updated`.
 - `INTEGRATION_SCAN` records `provider`, `itemsFound`, and, where applicable, `region` or `projectId`. `INTEGRATION_DETECT_REGIONS` records `provider` and `regionsFound`.

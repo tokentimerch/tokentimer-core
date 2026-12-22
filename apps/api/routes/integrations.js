@@ -2298,7 +2298,7 @@ router.post(
 
 // --- Record how a file import ended ---
 // The browser creates a file's assets one by one, so only it knows how many rows
-// were refused. The counts describe the caller's own import and create nothing.
+// were refused or left out by a cancellation. The counts describe the caller's own import and create nothing.
 router.post(
   "/api/v1/integrations/file-import-result",
   getApiLimiter(),
@@ -2314,6 +2314,7 @@ router.post(
       const counts = ["created_count", "updated_count", "error_count"].map(
         (field) => req.body?.[field],
       );
+      counts.push(req.body?.cancelled_count ?? 0);
       const total = counts.reduce((sum, count) => sum + count, 0);
       if (
         !counts.every((count) => Number.isInteger(count) && count >= 0) ||
@@ -2321,11 +2322,11 @@ router.post(
         total > FILE_IMPORT_MAX_ROWS
       ) {
         return res.status(400).json({
-          error: `created_count, updated_count and error_count must be whole numbers adding up to between 1 and ${FILE_IMPORT_MAX_ROWS}`,
+          error: `created_count, updated_count, error_count and cancelled_count must be whole numbers adding up to between 1 and ${FILE_IMPORT_MAX_ROWS}`,
           code: "VALIDATION_ERROR",
         });
       }
-      const [created, updated, errors] = counts;
+      const [created, updated, errors, cancelled] = counts;
       await writeAudit({
         actorUserId: req.user.id,
         subjectUserId: req.user.id,
@@ -2338,6 +2339,7 @@ router.post(
           created_count: created,
           updated_count: updated,
           error_count: errors,
+          ...(cancelled > 0 ? { cancelled_count: cancelled } : {}),
           source: "file",
           trigger: "manual",
         },

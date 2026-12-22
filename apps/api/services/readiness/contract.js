@@ -83,6 +83,7 @@ for (const [code, summary, action] of [
   ["import_verified", "The last import completed.", null],
   ["no_import", "No import has been recorded in this workspace.", { kind: SET_UP, label: "Import assets", page: "imports" }],
   ["import_partial", "The last import finished with errors.", { kind: REVIEW, label: "Review the import", page: "audit" }],
+  ["import_cancelled", "The last import was cancelled before it finished.", { kind: REVIEW, label: "Import the remaining rows", page: "imports" }],
   ["import_evidence_expired", "The last completed import is more than 30 days old.", { kind: VERIFY, label: "Import again", page: "imports" }],
   // Auto-sync
   ["sync_verified", "The last sync succeeded and the next one is on schedule.", null],
@@ -128,6 +129,7 @@ for (const [code, summary, action] of [
   ["channel_blocked", "The last alert was blocked before it was sent.", { kind: FIX, label: "Review recipients", page: "alert_preferences" }],
   ["channel_uncertain", "The last test ended without a confirmed result.", { kind: VERIFY, label: "Check the destination first", page: "alert_preferences" }],
   ["channel_untested", "No message has been accepted in the last 30 days.", { kind: VERIFY, label: "Send a test", page: "alert_preferences" }],
+  ["whatsapp_dry_run", "WhatsApp messages are not sent because WHATSAPP_DRY_RUN is on.", { kind: REVIEW, label: "Review the provider", page: "system_settings", role: SYSTEM_ADMIN }],
   ["email_untested", "No email has been accepted in the last 30 days.", { kind: VERIFY, label: "Send a test email", page: "system_settings", role: SYSTEM_ADMIN }],
   ["email_test_failed", "The last test email was not accepted.", { kind: FIX, label: "Review the mail server", page: "system_settings", role: SYSTEM_ADMIN }],
 ]) {
