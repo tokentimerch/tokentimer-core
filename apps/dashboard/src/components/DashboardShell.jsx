@@ -506,6 +506,7 @@ export default function DashboardShell({
   const workspaceMobileNavItems = dashboardCanSeeManagerNav
     ? [
         menuItems.find(item => item.key === 'workspaces'),
+        menuItems.find(item => item.key === 'automation-tokens'),
         menuItems.find(item => item.key === 'alert-settings'),
       ].filter(Boolean)
     : [];

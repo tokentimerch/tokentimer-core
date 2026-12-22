@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -15,7 +15,7 @@ import {
 } from '@chakra-ui/react';
 import DashboardPageLayout from '../components/DashboardPageLayout';
 import { DashboardPanel } from '../components/DashboardPrimitives';
-import apiClient, { formatDateTime } from '../utils/apiClient';
+import apiClient, { formatDateTime, workspaceAPI } from '../utils/apiClient';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
 
 const SCOPES = [
@@ -23,13 +23,15 @@ const SCOPES = [
   ['import', 'Import scan results'],
   ['cleanup', 'Delete obsolete items when requested'],
 ];
+const DEFAULT_SCOPES = ['scan', 'import'];
 
 function WorkspaceTokens({ workspaceId }) {
   const path = `/api/v1/workspaces/${workspaceId}/automation-tokens`;
+  const [workspace, setWorkspace] = useState(null);
   const [tokens, setTokens] = useState(null);
   const [name, setName] = useState('');
   const [days, setDays] = useState('90');
-  const [scopes, setScopes] = useState(['scan', 'import']);
+  const [scopes, setScopes] = useState(DEFAULT_SCOPES);
   const [track, setTrack] = useState(true);
   const [secret, setSecret] = useState('');
   const [copyStatus, setCopyStatus] = useState('');
@@ -37,22 +39,39 @@ function WorkspaceTokens({ workspaceId }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const [needsReload, setNeedsReload] = useState(false);
+  const [restoreFocus, setRestoreFocus] = useState(false);
+  const copyButton = useRef(null);
+  const nameInput = useRef(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    apiClient.get(path, { signal: controller.signal }).then(
-      ({ data }) => setTokens(data.tokens),
+    Promise.all([
+      workspaceAPI.get(workspaceId),
+      apiClient.get(path, { signal: controller.signal }),
+    ]).then(
+      ([details, { data }]) => {
+        if (controller.signal.aborted) return;
+        setWorkspace(details);
+        setTokens(data.tokens);
+        setNeedsReload(false);
+      },
       () => {
         if (!controller.signal.aborted)
-          setError('Could not load automation tokens.');
+          setError('Could not load the workspace and its automation tokens.');
       }
     );
     return () => controller.abort();
-  }, [path, attempt]);
+  }, [path, workspaceId, attempt]);
+
+  useEffect(() => {
+    if (secret) copyButton.current?.focus();
+    else if (restoreFocus) nameInput.current?.focus();
+  }, [secret, restoreFocus]);
 
   async function create(event) {
     event.preventDefault();
-    if (busy || secret || !tokens) return;
+    if (busy || secret || !tokens || needsReload) return;
     setBusy(true);
     setError('');
     try {
@@ -66,9 +85,13 @@ function WorkspaceTokens({ workspaceId }) {
       setSecret(data.plaintextToken);
       setCopyStatus('');
       setName('');
+      setDays('90');
+      setScopes(DEFAULT_SCOPES);
+      setTrack(true);
     } catch {
+      setNeedsReload(true);
       setError(
-        'Could not confirm token creation. Reload the list before retrying.'
+        'Could not confirm token creation. Refresh the list before trying again.'
       );
     } finally {
       setBusy(false);
@@ -94,7 +117,7 @@ function WorkspaceTokens({ workspaceId }) {
   return (
     <VStack align='stretch' spacing={4}>
       {error && <Alert status='error'>{error}</Alert>}
-      {!tokens &&
+      {(!tokens || needsReload) &&
         (error ? (
           <Button
             onClick={() => {
@@ -102,7 +125,7 @@ function WorkspaceTokens({ workspaceId }) {
               setAttempt(value => value + 1);
             }}
           >
-            Retry
+            {needsReload ? 'Refresh token list' : 'Retry'}
           </Button>
         ) : (
           <Text role='status'>Loading automation tokens…</Text>
@@ -114,7 +137,8 @@ function WorkspaceTokens({ workspaceId }) {
               <VStack align='stretch' spacing={3}>
                 <Heading size='sm'>Save your token</Heading>
                 <Text>
-                  Copy this secret now. You won’t be able to see it again.
+                  Copy this secret now and save it securely. It is shown only
+                  once and only works in <strong>{workspace.name}</strong>.
                 </Text>
                 <Input
                   aria-label='Automation token secret'
@@ -122,8 +146,9 @@ function WorkspaceTokens({ workspaceId }) {
                   readOnly
                   onFocus={event => event.target.select()}
                 />
-                <HStack>
+                <HStack wrap='wrap'>
                   <Button
+                    ref={copyButton}
                     onClick={async () => {
                       try {
                         await navigator.clipboard.writeText(secret);
@@ -135,7 +160,13 @@ function WorkspaceTokens({ workspaceId }) {
                   >
                     Copy token
                   </Button>
-                  <Button variant='outline' onClick={() => setSecret('')}>
+                  <Button
+                    variant='outline'
+                    onClick={() => {
+                      setRestoreFocus(true);
+                      setSecret('');
+                    }}
+                  >
                     Done
                   </Button>
                   <Text role='status'>{copyStatus}</Text>
@@ -144,9 +175,15 @@ function WorkspaceTokens({ workspaceId }) {
             ) : (
               <VStack as='form' align='stretch' spacing={4} onSubmit={create}>
                 <Heading size='sm'>Create automation token</Heading>
+                <Text>
+                  This token will only work in <strong>{workspace.name}</strong>
+                  .
+                </Text>
                 <FormControl isRequired>
-                  <FormLabel>Name</FormLabel>
+                  <FormLabel>Token name</FormLabel>
                   <Input
+                    ref={nameInput}
+                    placeholder='e.g. Nightly Vault sync'
                     value={name}
                     onChange={event => setName(event.target.value)}
                     minLength={3}
@@ -196,7 +233,12 @@ function WorkspaceTokens({ workspaceId }) {
                   type='submit'
                   colorScheme='blue'
                   isLoading={busy && !revokeId}
-                  isDisabled={busy || !scopes.length || name.trim().length < 3}
+                  isDisabled={
+                    busy ||
+                    needsReload ||
+                    !scopes.length ||
+                    name.trim().length < 3
+                  }
                 >
                   Create token
                 </Button>
@@ -205,7 +247,7 @@ function WorkspaceTokens({ workspaceId }) {
           </DashboardPanel>
           <DashboardPanel>
             <VStack align='stretch' spacing={3}>
-              <Heading size='sm'>Workspace tokens</Heading>
+              <Heading size='sm'>Tokens in {workspace.name}</Heading>
               {tokens.length === 0 && <Text>No automation tokens yet.</Text>}
               {tokens.map(token => (
                 <Box key={token.id} borderTopWidth='1px' pt={3}>
@@ -280,6 +322,7 @@ export default function AutomationTokens({
       {workspaceId && (
         <WorkspaceTokens key={workspaceId} workspaceId={workspaceId} />
       )}
+      {!workspaceId && <Text>Select a workspace to manage its tokens.</Text>}
     </DashboardPageLayout>
   );
 }
