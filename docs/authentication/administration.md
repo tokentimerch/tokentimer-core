@@ -27,7 +27,7 @@ Set `DISABLE_MANUAL_INVITES=true` to block both new manual invitations and direc
 People delete their own account in **Account Settings**. TokenTimer then handles their workspaces as follows:
 
 - A workspace they created is deleted when they are its only member.
-- A workspace they own with other members is listed first. It is deleted with its data only after they confirm.
+- Any other workspace they own is listed first. It is deleted with its data only after they confirm, even if it has other members.
 - Every other workspace stays, and its members keep their access. If the deleted account created it, the workspace owner becomes its recorded creator.
 
 A remaining workspace may have no owner. The API then logs `Account deletion leaves workspaces without an admin` with the workspace IDs.
