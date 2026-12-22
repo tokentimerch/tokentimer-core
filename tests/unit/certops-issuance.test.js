@@ -1324,8 +1324,9 @@ describe("migration 34 issue job operation", () => {
     // Migration 34 is a historical snapshot: it widened the constraint to the
     // operations the service layer declared as of that migration. Migration
     // 40 widens the same constraint again for protocol_smoke (ADR-0012
-    // decision 7) and migration 44 widens it a third time for
-    // distribute-trust/revoke-trust (ADR-0012 decisions 4-6), so this
+    // decision 7), migration 44 widens it a third time for
+    // distribute-trust/revoke-trust (ADR-0012 decisions 4-6) and migration
+    // 142 adds the deployment destination operations, so this
     // assertion excludes every operation introduced by those later
     // migrations rather than comparing against the current live
     // JOB_OPERATIONS, which would make this historical test fail every time
@@ -1336,7 +1337,7 @@ describe("migration 34 issue job operation", () => {
       .split(",")
       .map((entry) => entry.trim().replace(/^'|'$/g, ""));
     const operationsAsOfMigration34 = JOB_OPERATIONS.filter(
-      (operation) => !["continue-enrollment", "protocol_smoke", "deploy-from-store", "cleanup-from-store", "reconcile-from-store", "adcs-preflight", "adcs-installation-proof"].includes(operation) && !isTrustAnchorOperation(operation),
+      (operation) => !["continue-enrollment", "protocol_smoke", "deploy-from-store", "cleanup-from-store", "reconcile-from-store", "adcs-preflight", "adcs-installation-proof", "validate-deployment-destination", "execute-deployment-destination", "observe-deployment-destination"].includes(operation) && !isTrustAnchorOperation(operation),
     );
     assert.deepEqual([...values].sort(), [...operationsAsOfMigration34].sort());
   });
