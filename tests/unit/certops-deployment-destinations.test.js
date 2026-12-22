@@ -501,6 +501,16 @@ for (const renewal of [false, true]) test(
       assert.equal(await reserveDestinationOperation({ ...args, job: altered }), null);
     }
     assert.equal(updated, false);
+    // Moving the destination to another managed certificate needs its own permission.
+    const otherMaterial = { ...nextJob, payload: { ...nextJob.payload,
+      deploymentDestination: { ...nextScope, materialRef: "other" } } };
+    const replace = (allowed) => reserveDestinationOperation({ ...args, job: otherMaterial,
+      policy: { ...policy, authorizeOwnerReplacement: ({ evidence }) => evidence.replacement === true && allowed } });
+    assert.equal(await replace(false), null);
+    assert.equal(updated, false);
+    assert.match((await replace(true)).operationId, /^[a-f0-9]{64}$/);
+    updated = false;
+    authorizeHandoffPhases.length = 0;
   }
   const prepared = await prepareDestinationJob({ ...queue, deploymentDestinationPolicy: policy }, workspaceId, EXECUTE);
   assert.deepEqual(prepared.payload, nextJob.payload);

@@ -178,6 +178,7 @@ async function loadOwnershipTransition({ client, agent, scope, validation, domai
   // An uncertain or blocked owner proves nothing about the appliance. Only its
   // own agent may continue, from what a fresh observation actually found.
   const recovery = row.execution_status !== undefined && row.execution_status !== "succeeded";
+  const replacement = row.owner_agent_id === agent.id && scope.materialRef !== priorScope.materialRef;
   if (recovery && (row.owner_agent_id !== agent.id || !unconfirmedOutcome(outcome, row.owner_wire_id, outgoing.claimId))) return null;
   const affectedServiceRefs = recovery ? [validation.affectedServiceRefs]
     : [outcome?.receipt?.outcome?.verifiedServiceRefs, validation.affectedServiceRefs];
@@ -204,9 +205,8 @@ async function loadOwnershipTransition({ client, agent, scope, validation, domai
   // appliance already serves it.
   if (recovery) {
     const { verifiedFingerprintSha256 } = observed.receipt.observation;
-    if (row.owner_wire_id !== agent.agentId || scope.materialRef !== priorScope.materialRef ||
-        scope.fingerprintSha256 === verifiedFingerprintSha256) return null;
-    return Object.freeze({ predecessorOperationId: row.operation_id, observationJobId, recovery: true,
+    if (row.owner_wire_id !== agent.agentId || scope.fingerprintSha256 === verifiedFingerprintSha256) return null;
+    return Object.freeze({ predecessorOperationId: row.operation_id, observationJobId, recovery: true, ...(replacement && { replacement }),
       evidenceSha256: hashPublic({ execution: { status: row.execution_status, operation: dispatch.operation,
         authoritySha256: dispatch.authoritySha256 }, observation: observed.receipt }),
       predecessorAgentRowId: row.owner_agent_id, previousFingerprintSha256: verifiedFingerprintSha256 });
@@ -214,10 +214,10 @@ async function loadOwnershipTransition({ client, agent, scope, validation, domai
 
   // Renewal is a distinct opt-in, never implied by cross-platform handoff permission.
   if (row.owner_agent_id === agent.id && (row.owner_wire_id !== agent.agentId ||
-      scope.materialRef !== priorScope.materialRef || scope.materialRevision === priorScope.materialRevision ||
+      scope.materialRevision === priorScope.materialRevision ||
       scope.fingerprintSha256 === priorScope.fingerprintSha256 ||
       outcome.receipt.outcome.verifiedFingerprintSha256 !== priorScope.fingerprintSha256)) return null;
-  return Object.freeze({ predecessorOperationId: row.operation_id, observationJobId,
+  return Object.freeze({ predecessorOperationId: row.operation_id, observationJobId, ...(replacement && { replacement }),
     evidenceSha256: hashPublic({ execution: outcome.confirmedEvidenceSha256, observation: observed.receipt }),
     predecessorAgentRowId: row.owner_agent_id, previousFingerprintSha256: outcome.receipt.outcome.verifiedFingerprintSha256 });
 }
@@ -238,10 +238,14 @@ async function authorizeOwnershipTransition({ client, agent, job, policy, domain
   // Each permission is a distinct opt-in. Recovery is never implied by renewal.
   const sameAgentHook = evidence.recovery ? policy.authorizeOwnerRecovery : policy.authorizeOwnerRenewal;
   const authorize = sameAgent ? sameAgentHook : policy.authorizeOwnershipTransition;
-  if (typeof authorize === "function" && await authorize.call(policy, { client, phase, evidence, scope: Object.freeze(structuredClone(scope)),
+  const context = Object.freeze({ client, phase, evidence, scope: Object.freeze(structuredClone(scope)),
     workspaceId: agent.workspaceId, agentRowId: agent.id, jobId: job.id ?? null,
-    requestedByUserId: job.requested_by_user_id, approvedByUserId: job.approved_by_user_id ?? null }) === true) return evidence;
-  return null;
+    requestedByUserId: job.requested_by_user_id, approvedByUserId: job.approved_by_user_id ?? null });
+  if (typeof authorize !== "function" || await authorize.call(policy, context) !== true) return null;
+  // Replacing the managed certificate itself is never implied by a renewal.
+  if (evidence.replacement && (typeof policy.authorizeOwnerReplacement !== "function" ||
+      await policy.authorizeOwnerReplacement(context) !== true)) return null;
+  return evidence;
 }
 
 // The caller holds the job row and has rechecked approval and the receipt.
@@ -738,7 +742,7 @@ async function assertDestinationExecutionSource({ client, workspaceId, jobId, as
 }
 
 module.exports = {
-  VALIDATE, EXECUTE, OBSERVE, UNAVAILABLE, INVALID_RECEIPT, isDestinationOperation,
+  VALIDATE, EXECUTE, OBSERVE, UNAVAILABLE, INVALID_RECEIPT, REFUSED_BEFORE_HOLD, isDestinationOperation,
   persistSignedDestinationDispatch, requireDestinationPolicy, checkDestinationResult,
   prepareDestinationJob, loadDestinationValidation, assertDestinationExecutionSource,
   assertSignedDestinationAuthority, reserveDestinationOperation, assertDestinationOperationLease,
