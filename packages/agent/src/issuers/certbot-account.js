@@ -31,8 +31,7 @@ function resolveAccount({ job, mappings, stateDir, policyEngine }) {
 function mappedAccount({ job, mappings, stateDir, policyEngine, onUnusable = () => {} }) {
   if (job.certbotAccountEvidence !== true || !Array.isArray(mappings)) return null;
   const mapped = mappings.filter((m) => m && m.workspaceId === job.workspaceId && m.agentId === job.agentId && m.registrationId === job.certificateId && m.directoryUrl === job.caEndpoint);
-  if (mapped.length === 0) return null;
-  if (mapped.length > 1) { onUnusable(); return null; }
+  if (mapped.length !== 1) { onUnusable(); return null; }
   const { accountId, accountUri, directoryUrl } = mapped[0];
   try {
     return resolveAccount({ job: { ...job, certbotAccount: { accountId, accountUri, directoryUrl } }, mappings: mapped, stateDir, policyEngine });
