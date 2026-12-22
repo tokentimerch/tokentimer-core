@@ -5,10 +5,10 @@ const { pool } = require("../../db/database");
 const MAX_AGENTS = 200;
 const MAX_ORIGINS = 1000;
 
-// The latest result for each place an agent currently observes. A slot row is
-// used only when the same observation has no certificate instance.
+// The last result for each place where an agent observed a certificate. A slot
+// row is used only when the same observation has no certificate instance.
 const OBSERVED = `
-  SELECT split_part(observed.source_ref, '/', 1) AS agent_id,
+  SELECT split_part(observed.source_ref, '/', 1) AS agent_id, observed.source,
          certops_normalize_fingerprint(observed.observed_fingerprint_sha256) AS fingerprint,
          observed.public_metadata->'observedRevocation' AS result, observed.observed_at AS seen_at, observed.id
     FROM certificate_instances observed
@@ -16,7 +16,7 @@ const OBSERVED = `
      AND observed.presence_state IS DISTINCT FROM 'confirmed_absent'
      AND observed.public_metadata ? 'observedRevocation'
   UNION ALL
-  SELECT split_part(observed.source_ref, '/', 1), observed.fingerprint_sha256,
+  SELECT split_part(observed.source_ref, '/', 1), observed.source, observed.fingerprint_sha256,
          observed.observed_revocation, observed.captured_at, observed.id
     FROM certops_slot_observations observed
    WHERE observed.workspace_id = $1 AND observed.source IN ('agent_filesystem', 'agent_windows')
@@ -26,6 +26,21 @@ const OBSERVED = `
          AND instance.source = observed.source AND instance.source_ref = observed.source_ref
          AND certops_normalize_fingerprint(instance.observed_fingerprint_sha256) = observed.fingerprint_sha256
          AND instance.presence_state IS DISTINCT FROM 'confirmed_absent')`;
+
+// A replaced or deleted certificate file keeps its last result. Only the latest
+// scan of each source describes the agent's present policy, so an approval that
+// was removed since cannot be shown, or prepared again, as current. The scan
+// revision orders results; other evidence can move the observation time alone.
+const CURRENT = `
+  SELECT * FROM (
+    SELECT ranked.*, max(ranked.revision) OVER (PARTITION BY ranked.agent_id, ranked.source) AS latest_revision
+      FROM (SELECT observed.*, CASE WHEN jsonb_typeof(observed.result->'revision') = 'number'
+              THEN (observed.result->>'revision')::numeric END AS revision FROM observed) ranked) scanned
+   WHERE scanned.revision IS NOT DISTINCT FROM scanned.latest_revision`;
+
+const LATEST = `
+  SELECT DISTINCT ON (agent_id) agent_id, result, seen_at FROM scan
+   ORDER BY agent_id, revision DESC NULLS LAST, seen_at DESC NULLS LAST, id DESC`;
 
 const iso = (value) => (value ? new Date(value).toISOString() : null);
 
@@ -42,14 +57,12 @@ function monitoringState(verdict) {
 async function listRevocationOrigins({ client = pool, workspaceId, fingerprintSha256 = null }) {
   const fingerprint = fingerprintSha256 || null;
   const { rows: agents } = await client.query(
-    `WITH observed AS (${OBSERVED}),
-     latest AS (
-       SELECT DISTINCT ON (agent_id) agent_id, result, seen_at FROM observed
-        ORDER BY agent_id, seen_at DESC NULLS LAST, id DESC)
+    `WITH observed AS (${OBSERVED}), scan AS (${CURRENT}), latest AS (${LATEST})
      SELECT agent.agent_id, agent.name, agent.hostname, agent.platform, agent.status, latest.seen_at,
             latest.result->>'verdict' AS verdict,
             latest.result->'diagnostics'->'approvedOriginCount' AS approved_origin_count,
-            latest.result ? 'diagnostics' AS reports_addresses
+            EXISTS (SELECT 1 FROM scan WHERE scan.agent_id = latest.agent_id
+              AND jsonb_typeof(scan.result->'diagnostics'->'endpointCount') = 'number') AS reports_addresses
        FROM latest JOIN certops_agents agent
          ON agent.workspace_id = $1 AND agent.agent_id = latest.agent_id AND agent.status <> 'retired'
       WHERE $2::text IS NULL OR EXISTS (
@@ -62,17 +75,21 @@ async function listRevocationOrigins({ client = pool, workspaceId, fingerprintSh
   const ids = listed.map((agent) => agent.agent_id);
   if (!ids.length) return { items: [], truncated: false };
 
-  // An origin is described by the most recent observation that names it.
+  // An origin is described by the most recent scan that names it.
   const { rows: origins } = await client.query(
-    `WITH observed AS (${OBSERVED}),
+    `WITH observed AS (${OBSERVED}), scan AS (${CURRENT}), latest AS (${LATEST}),
      advertised AS (
-       SELECT observed.agent_id, observed.fingerprint, observed.seen_at, entry
-         FROM observed CROSS JOIN LATERAL jsonb_array_elements(
-           CASE WHEN jsonb_typeof(observed.result->'diagnostics'->'endpoints') = 'array'
-             THEN observed.result->'diagnostics'->'endpoints' ELSE '[]'::jsonb END) AS entry
-        WHERE observed.agent_id = ANY($3::text[]) AND entry->>'origin' IS NOT NULL)
+       SELECT scan.agent_id, scan.fingerprint, scan.seen_at, scan.revision, entry
+         FROM scan JOIN latest ON latest.agent_id = scan.agent_id
+          -- A source without certificates any more is not scanned again. Its
+          -- results are dropped once the size of the allowlist has changed.
+          AND latest.result->'diagnostics'->'approvedOriginCount' IS NOT DISTINCT FROM scan.result->'diagnostics'->'approvedOriginCount'
+        CROSS JOIN LATERAL jsonb_array_elements(
+           CASE WHEN jsonb_typeof(scan.result->'diagnostics'->'endpoints') = 'array'
+             THEN scan.result->'diagnostics'->'endpoints' ELSE '[]'::jsonb END) AS entry
+        WHERE scan.agent_id = ANY($3::text[]) AND entry->>'origin' IS NOT NULL)
      SELECT agent_id, entry->>'origin' AS origin,
-            (array_agg(entry->>'approval' ORDER BY seen_at DESC NULLS LAST))[1] AS approval,
+            (array_agg(entry->>'approval' ORDER BY revision DESC NULLS LAST, seen_at DESC NULLS LAST))[1] AS approval,
             array_agg(DISTINCT entry->>'kind') AS kinds,
             (array_agg(DISTINCT entry->>'ca') FILTER (WHERE entry->>'ca' IS NOT NULL))[1:10] AS cas,
             array_agg(DISTINCT entry->>'outcome') AS outcomes,
@@ -108,13 +125,14 @@ async function listRevocationOrigins({ client = pool, workspaceId, fingerprintSh
       agentId: agent.agent_id, name: agent.name, hostname: agent.hostname, platform: agent.platform, status: agent.status,
       monitoring: monitoringState(agent.verdict),
       // Older agents report a verdict but neither addresses nor an origin count.
+      // A failed or older helper leaves the count without the addresses.
       reportsAddresses: agent.reports_addresses === true,
       approvedOriginCount: agent.approved_origin_count ?? null,
       reportedAt: iso(agent.seen_at),
       origins: byAgent.get(agent.agent_id),
       ...(fingerprint ? {
         certificateEndpoints: certificates.get(agent.agent_id)?.endpoints || [],
-        certificateEndpointCount: certificates.get(agent.agent_id)?.endpointCount ?? 0,
+        certificateEndpointCount: certificates.get(agent.agent_id)?.endpointCount ?? null,
       } : {}),
     })),
     truncated: agents.length > MAX_AGENTS || origins.length > MAX_ORIGINS,

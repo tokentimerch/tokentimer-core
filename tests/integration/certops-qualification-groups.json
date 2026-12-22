@@ -232,7 +232,10 @@
           "follows origin discovery, approval, removal, and deactivation for managed certificates",
           "follows origin discovery, approval, removal, and deactivation for unmanaged certificates",
           "never exposes responder addresses through certificate reads or stored evidence",
+          "lists internal hosts with an underscore or a final dot",
           "keeps older agents, other workspaces, and agents that differ apart",
+          "never shows an approval that only a replaced certificate file remembers",
+          "separates addresses that are not known from no address",
           "ignores hostile addresses without losing the observation"
         ]
       }

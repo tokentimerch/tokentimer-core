@@ -26,14 +26,14 @@ const ORIGIN = "http://crl.internal.example";
 
 const address = (over = {}) => JSON.stringify({ u: `${over.o || ORIGIN}/ca.crl`, o: ORIGIN, k: "crl", s: "leaf", c: "Example Issuing CA", a: "not_approved", r: "origin_not_allowed", ...over });
 let revision = 0;
-const report = (state, { reason, origins = 0, addresses = [address()] } = {}) => [
+const report = (state, { reason, origins = 0, addresses = [address()], total = addresses.length } = {}) => [
   ...(["disabled", "not_configured"].includes(state)
     ? [["observedRevocationState", state]]
     : [["observedRevocationVerdict", state], ["observedChainStatus", "valid"], ["observedRevocationCheckedAt", new Date(Date.now() - 1000).toISOString()],
       ...(state === "unknown" ? [] : [["observedRevocationValidUntil", new Date(Date.now() + 3600000).toISOString()]])]),
   ["observedRevocationRevision", String(++revision)],
   ...(reason ? [["observedRevocationReason", reason]] : []),
-  ["observedRevocationPolicy", JSON.stringify({ v: 1, origins, endpoints: addresses.length })],
+  ["observedRevocationPolicy", JSON.stringify({ v: 1, origins, ...(total === null ? {} : { endpoints: total }) })],
   ...addresses.map((value, index) => [`observedRevocationEndpoint${index + 1}`, value]),
 ].map(([name, value]) => ({ name, value }));
 
@@ -136,6 +136,12 @@ describe("Revocation origins on real PostgreSQL", function () {
     assert.ok(rows.some(({ metadata }) => metadata.observedRevocationReason === "responder_unreachable"));
   });
 
+  it("lists internal hosts with an underscore or a final dot", async () => {
+    const workspaceId = await workspace(5), { send } = await agent(workspaceId), hosts = ["http://pki.corp.example.", "http://pki_srv.corp"];
+    await send(report("not_configured", { addresses: hosts.map((o) => address({ u: `${o}/ca.crl`, o })) }));
+    assert.deepEqual((await origins(workspaceId)).items[0].origins.map(({ origin }) => origin), hosts);
+  });
+
   it("keeps older agents, other workspaces, and agents that differ apart", async () => {
     const workspaceId = await workspace(5), older = await agent(workspaceId), current = await agent(workspaceId);
     await older.send([["observedRevocationVerdict", "unknown"], ["observedChainStatus", "valid"], ["observedRevocationCheckedAt", new Date().toISOString()]].map(([name, value]) => ({ name, value })));
@@ -153,15 +159,35 @@ describe("Revocation origins on real PostgreSQL", function () {
     assert.deepEqual((await origins(workspaceId)).items.map((item) => item.agentId), [older.agentId]);
   });
 
+  it("never shows an approval that only a replaced certificate file remembers", async () => {
+    const workspaceId = await workspace(5), { send } = await agent(workspaceId), renewed = "http://new.internal.example";
+    await send(report("unknown", { reason: "responder_unreachable", origins: 1, addresses: [address({ a: "approved", r: "responder_unreachable" })] }), "/etc/ssl/old.pem");
+    await send(report("not_configured", { addresses: [address({ u: `${renewed}/ca.crl`, o: renewed })] }), "/etc/ssl/new.pem");
+    const { items: [item] } = await origins(workspaceId, fingerprint);
+    assert.equal(item.approvedOriginCount, 0);
+    assert.deepEqual(item.origins.map(({ origin, approval }) => [origin, approval]), [[renewed, "not_approved"]]);
+  });
+
+  it("separates addresses that are not known from no address", async () => {
+    const workspaceId = await workspace(5), { send } = await agent(workspaceId);
+    const read = async () => (await origins(workspaceId, fingerprint)).items[0];
+    await send(report("unknown", { reason: "verification_failed", origins: 2, addresses: [], total: null }));
+    const failed = await read();
+    assert.deepEqual([failed.reportsAddresses, failed.approvedOriginCount, failed.certificateEndpointCount], [false, 2, null]);
+    await send(report("unknown", { reason: "no_endpoint_published", origins: 2, addresses: [] }));
+    const none = await read();
+    assert.deepEqual([none.reportsAddresses, none.approvedOriginCount, none.certificateEndpointCount], [true, 2, 0]);
+  });
+
   it("ignores hostile addresses without losing the observation", async () => {
     const workspaceId = await workspace(5), { send } = await agent(workspaceId);
     await send(report("unknown", { reason: "<script>", origins: 1, addresses: [
-      address({ o: "javascript:alert(1)" }), address({ o: "http://user@pki.example" }), address({ c: "Trusted\u202eCA" }), "{not json", address({ k: "ldap" }),
+      address({ o: "javascript:alert(1)" }), address({ o: "http://user@pki.example" }), address({ c: "Trusted\u202eCA" }), "{not json", address({ k: "ldap" }), address({ c: `${"a".repeat(127)}\ud83d` }),
       address({ u: "ldap:///CN=CA", o: "", a: "unsupported", r: "unsupported_format" }), address(),
     ] }));
     const { items: [item] } = await origins(workspaceId, fingerprint);
     assert.deepEqual(item.origins.map(({ origin }) => origin), [ORIGIN]);
-    assert.deepEqual(item.certificateEndpoints.map(({ approval, ca }) => [approval, ca]), [["not_approved", null], ["unsupported", "Example Issuing CA"], ["not_approved", "Example Issuing CA"]]);
+    assert.deepEqual(item.certificateEndpoints.map(({ approval, ca }) => [approval, ca]), [["not_approved", null], ["not_approved", null], ["unsupported", "Example Issuing CA"], ["not_approved", "Example Issuing CA"]]);
     const identity = (await listCertificateIdentities({ client: db, workspaceId, limit: 1 })).items[0];
     assert.equal(identity.observedRevocation.verdict, "unknown");
     assert.equal(identity.observedRevocation.reasonCode, "reason_not_reported");

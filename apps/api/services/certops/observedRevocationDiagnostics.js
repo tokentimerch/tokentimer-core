@@ -10,10 +10,12 @@ const APPROVALS = new Set(contract.endpoint.approvals);
 const OUTCOMES = new Set([...contract.endpoint.outcomes, ...AGENT_REASONS]);
 const ENDPOINT_KEY = /^observedRevocationEndpoint[1-9][0-9]?$/;
 const POLICY_KEY = "observedRevocationPolicy";
-const ORIGIN = /^https?:\/\/(?:[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?|\[[0-9a-f:.]{2,45}\])(?::[1-9][0-9]{0,4})?$/;
+// Underscores and a final dot are valid in an agent allowlist.
+const ORIGIN = /^https?:\/\/(?:[a-z0-9_](?:[a-z0-9._-]{0,251}[a-z0-9_.])?|\[[0-9a-f:.]{2,45}\])(?::[1-9][0-9]{0,4})?$/;
 // Control and direction-changing characters could disguise an address or a CA
-// name when an operator decides what to approve.
-const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+// name when an operator decides what to approve. PostgreSQL refuses half of a
+// surrogate pair, which would reject the whole report.
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 const VERIFIED = new Set(["good", "revoked", "issuer_revoked"]);
 const STATE_REASONS = { disabled: "monitoring_disabled", not_configured: "origins_not_configured", invalid_observation: "observation_invalid" };
 
@@ -45,7 +47,10 @@ function parseRevocationDiagnostics(metadata) {
   if (policy?.v !== 1) return null;
   const endpoints = Object.keys(metadata).filter((key) => ENDPOINT_KEY.test(key)).sort((a, b) => a.length - b.length || a.localeCompare(b))
     .map((key) => parseEndpoint(metadata[key])).filter(Boolean);
-  return { approvedOriginCount: count(policy.origins), endpointCount: Math.max(count(policy.endpoints) ?? 0, endpoints.length), endpoints };
+  // Without a count the agent could not list the addresses: they are unknown,
+  // not absent.
+  const total = count(policy.endpoints);
+  return { approvedOriginCount: count(policy.origins), endpointCount: total === null && !endpoints.length ? null : Math.max(total ?? 0, endpoints.length), endpoints };
 }
 
 function reasonCodeFor(result, reported) {
