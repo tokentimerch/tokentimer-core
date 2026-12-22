@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- An automatic ACME renewal that fails before a certificate is issued is retried up to seven times over about four days, instead of waiting for a manual renewal. Only the first failure and the last retry's failure alert. Uncertain, refused and cancelled jobs are never retried. [Recover a failed job](docs/certops/agent/operations.md#recover-a-failed-job)
+
 ## [0.23.0] - 2026-12-21
 
 ### Added
