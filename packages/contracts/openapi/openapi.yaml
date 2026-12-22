@@ -7648,6 +7648,48 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /api/v1/workspaces/{id}/certops/revocation-origins:
+    get:
+      tags: [CertOps]
+      operationId: listCertOpsRevocationOrigins
+      summary: List revocation responder origins advertised by observed certificates
+      description: >-
+        Requires workspace_manager or higher. For each agent that currently
+        observes a certificate, lists the HTTP(S) origins found in certificate
+        OCSP and CRL extensions and whether that agent's local configuration
+        approves them. The control plane never contacts these addresses and
+        cannot change an agent's approved origins; an operator does that in the
+        agent configuration file and then restarts the agent.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - in: query
+          name: fingerprintSha256
+          description: >-
+            Limit the result to agents that observe this certificate and add
+            its own addresses. Each agent still lists every origin it reports,
+            so a configuration can be prepared without dropping one.
+          schema: { type: string, pattern: '^[a-f0-9]{64}$' }
+      responses:
+        "200":
+          description: Responder origins by agent
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, truncated]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CertOpsAgentRevocationOrigins"
+                  truncated:
+                    type: boolean
+                    description: More agents or origins exist than this response lists.
+        "400": { description: Invalid certificate fingerprint }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /api/v1/workspaces/{id}/certops/certificate-identities/{identityId}/windows-renewal:
     get:
       tags: [CertOps]
@@ -16159,6 +16201,67 @@ components:
         code: VALIDATION_ERROR
         details:
           - email is required
+    CertOpsAgentRevocationOrigins:
+      type: object
+      additionalProperties: false
+      required: [agentId, name, hostname, platform, status, monitoring, reportsAddresses, approvedOriginCount, reportedAt, origins]
+      properties:
+        agentId: { type: string }
+        name: { type: string, nullable: true }
+        hostname: { type: string, nullable: true }
+        platform: { type: string, nullable: true, enum: [linux, darwin, win32, null] }
+        status: { type: string, enum: [active, offline] }
+        monitoring:
+          type: string
+          enum: [enabled, not_configured, disabled, unknown]
+          description: Revocation monitoring state in the agent's most recent observation.
+        reportsAddresses:
+          type: boolean
+          description: False for an older agent that reports neither responder addresses nor an approved-origin count.
+        approvedOriginCount:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: Origins approved in the agent configuration, including any that no observed certificate advertises.
+        reportedAt: { type: string, format: date-time, nullable: true }
+        origins:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [origin, approval, kinds, certificateAuthorities, outcomes, certificateCount, lastSeenAt]
+            properties:
+              origin: { type: string }
+              approval: { type: string, enum: [approved, not_approved] }
+              kinds: { type: array, items: { type: string, enum: [ocsp, crl, delta_crl] } }
+              certificateAuthorities: { type: array, maxItems: 10, items: { type: string, maxLength: 128 } }
+              outcomes:
+                type: array
+                items: &revocationEndpointOutcome
+                  type: string
+                  enum: [answered, not_contacted, origin_not_allowed, responder_unreachable, responder_address_denied, responder_redirected, responder_http_error, responder_tls_untrusted, response_too_large, response_stale, response_invalid, responder_unknown_status, unsupported_format, no_endpoint_published, chain_untrusted, chain_unavailable, verification_failed]
+              certificateCount: { type: integer, minimum: 1 }
+              usedByCertificate: { type: boolean, description: Present only with the fingerprintSha256 filter. }
+              lastSeenAt: { type: string, format: date-time, nullable: true }
+        certificateEndpoints:
+          type: array
+          description: Addresses of the filtered certificate and its chain. Present only with the fingerprintSha256 filter.
+          items:
+            type: object
+            additionalProperties: false
+            required: [url, origin, kind, source, ca, approval, outcome]
+            properties:
+              url: { type: string, maxLength: 512, description: Untrusted text read from a certificate. Do not open it automatically. }
+              origin: { type: string, nullable: true }
+              kind: { type: string, enum: [ocsp, crl, delta_crl] }
+              source: { type: string, enum: [leaf, issuer, ocsp_responder] }
+              ca: { type: string, nullable: true, maxLength: 128 }
+              approval: { type: string, enum: [approved, not_approved, unsupported] }
+              outcome: *revocationEndpointOutcome
+        certificateEndpointCount:
+          type: integer
+          minimum: 0
+          description: Addresses found, including any beyond the reporting limit.
     CertOpsManagedCertificate:
       type: object
       additionalProperties: false
@@ -16206,6 +16309,14 @@ components:
             revision: { type: integer, minimum: 1, maximum: 9007199254740991, description: Agent scan ordering revision. }
             validUntil: { type: string, format: date-time, nullable: true }
             detail: { type: string, nullable: true, maxLength: 256 }
+            reasonCode:
+              type: string
+              enum: [monitoring_disabled, origins_not_configured, origin_not_allowed, responder_unreachable, responder_address_denied, responder_redirected, responder_http_error, responder_tls_untrusted, response_too_large, response_stale, response_invalid, responder_unknown_status, unsupported_format, no_endpoint_published, chain_untrusted, chain_unavailable, verification_failed, observation_invalid, reason_not_reported]
+              description: >-
+                Stable reason why there is no current verdict; never present with
+                good, revoked, or issuer_revoked. The meaning of each code is in
+                packages/contracts/certops/observed-revocation-reasons.json. Treat
+                an unknown code as not verified.
             revokedIssuerFingerprintSha256: { type: string, pattern: '^[a-f0-9]{64}$', description: 'Exact revoked intermediate certificate, when supplied by a qualified agent.' }
             derivedFromIssuerChain: { type: boolean, description: This CA status was derived from an observed certificate chain. }
             lastVerified:

@@ -6,13 +6,12 @@ import (
 	"crypto/sha1"
 	"crypto/tls"
 	"crypto/x509"
-	"fmt"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"strings"
 	"time"
 )
 
@@ -22,6 +21,8 @@ import (
 func FetchPublicStatus(ctx context.Context, raw string, allowedOrigins []string, post []byte, tlsRoots []*x509.Certificate) ([]byte, error) {
 	return FetchPublicStatusWithDistrust(ctx, raw, allowedOrigins, post, tlsRoots, nil)
 }
+
+var errDistrustedResponder = errors.New("HTTPS responder certificate chain explicitly distrusted")
 
 func statusTLSConfig(pool *x509.CertPool, denied map[[sha1.Size]byte]bool) *tls.Config {
 	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, VerifyConnection: func(state tls.ConnectionState) error {
@@ -37,7 +38,7 @@ func statusTLSConfig(pool *x509.CertPool, denied map[[sha1.Size]byte]bool) *tls.
 				return nil
 			}
 		}
-		return fmt.Errorf("HTTPS responder certificate chain explicitly distrusted")
+		return errDistrustedResponder
 	}}
 }
 
@@ -46,7 +47,7 @@ func statusTLSConfig(pool *x509.CertPool, denied map[[sha1.Size]byte]bool) *tls.
 func FetchPublicStatusWithDistrust(ctx context.Context, raw string, allowedOrigins []string, post []byte, tlsRoots []*x509.Certificate, denied map[[sha1.Size]byte]bool) ([]byte, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.User != nil || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return nil, fmt.Errorf("invalid responder URL")
+		return nil, because(ReasonUnsupportedFormat, "invalid responder URL")
 	}
 	port := u.Port()
 	if port == "" {
@@ -56,40 +57,20 @@ func FetchPublicStatusWithDistrust(ctx context.Context, raw string, allowedOrigi
 			port = "80"
 		}
 	}
-	origin := strings.ToLower(u.Scheme + "://" + net.JoinHostPort(u.Hostname(), port))
-	allowed := false
-	for _, candidate := range allowedOrigins {
-		a, e := url.Parse(candidate)
-		if e != nil || a.User != nil || a.Hostname() == "" || a.RawQuery != "" || a.Fragment != "" || (a.Path != "" && a.Path != "/") {
-			continue
-		}
-		ap := a.Port()
-		if ap == "" {
-			if a.Scheme == "https" {
-				ap = "443"
-			} else if a.Scheme == "http" {
-				ap = "80"
-			}
-		}
-		if strings.ToLower(a.Scheme+"://"+net.JoinHostPort(a.Hostname(), ap)) == origin {
-			allowed = true
-			break
-		}
-	}
-	if !allowed {
-		return nil, fmt.Errorf("responder origin not allowed")
+	if !originAllowed(u, allowedOrigins) {
+		return nil, because(ReasonOriginNotAllowed, "responder origin not allowed")
 	}
 	// A non-system pool prevents platform chain builders from fetching AIA or
 	// revocation URLs outside this module's egress policy during TLS setup.
 	var pool *x509.CertPool
 	if u.Scheme == "https" {
 		if len(tlsRoots) == 0 {
-			return nil, fmt.Errorf("HTTPS trust anchors unavailable")
+			return nil, because(ReasonResponderTLSUntrusted, "HTTPS trust anchors unavailable")
 		}
 		pool = x509.NewCertPool()
 		for _, root := range tlsRoots {
 			if root == nil {
-				return nil, fmt.Errorf("invalid HTTPS trust anchor")
+				return nil, because(ReasonResponderTLSUntrusted, "invalid HTTPS trust anchor")
 			}
 			pool.AddCert(root)
 		}
@@ -98,11 +79,11 @@ func FetchPublicStatusWithDistrust(ctx context.Context, raw string, allowedOrigi
 	defer cancel()
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", u.Hostname())
 	if err != nil || len(ips) == 0 {
-		return nil, fmt.Errorf("responder DNS unavailable")
+		return nil, because(ReasonResponderUnreachable, "responder DNS unavailable")
 	}
 	for _, ip := range ips {
 		if !safeResponderIP(ip) {
-			return nil, fmt.Errorf("responder resolves to denied address")
+			return nil, because(ReasonResponderAddressDenied, "responder resolves to denied address")
 		}
 	}
 	transport := &http.Transport{Proxy: nil, TLSClientConfig: statusTLSConfig(pool, denied), DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -134,19 +115,22 @@ func FetchPublicStatusWithDistrust(ctx context.Context, raw string, allowedOrigi
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, because(transportReason(err), "responder request failed: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, because(ReasonResponderRedirected, "responder returned HTTP %d", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("responder returned HTTP %d", resp.StatusCode)
+		return nil, because(ReasonResponderHTTPError, "responder returned HTTP %d", resp.StatusCode)
 	}
 	const maxBytes = 8 << 20
 	result, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, because(ReasonResponderUnreachable, "responder response interrupted: %w", err)
 	}
 	if len(result) > maxBytes {
-		return nil, fmt.Errorf("response too large")
+		return nil, because(ReasonResponseTooLarge, "response too large")
 	}
 	return result, nil
 }

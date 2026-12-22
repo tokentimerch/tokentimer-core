@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 )
@@ -187,5 +188,40 @@ func TestUnsupportedSystemTrustDoesNotPoisonValidExplicitTrust(t *testing.T) {
 				t.Fatalf("unexpected result: %+v", result)
 			}
 		})
+	}
+}
+
+func TestInspectListsAddressesWithoutTrustOrVerdict(t *testing.T) {
+	now := time.Now().UTC()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "app"}, Issuer: pkix.Name{CommonName: "app"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), CRLDistributionPoints: []string{"http://pki.example.test/a.crl"}}
+	issuer := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Example CA"}, IsCA: true, BasicConstraintsValid: true, NotBefore: template.NotBefore, NotAfter: template.NotAfter}
+	der, err := x509.CreateCertificate(rand.Reader, template, issuer, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	for _, mode := range []string{"inspect", ""} {
+		input, _ := json.Marshal(map[string]any{"leaf": leaf, "mode": mode, "allowedOrigins": []string{"http://pki.example.test"}, "intermediates": []string{"unreadable"}})
+		var output bytes.Buffer
+		if err := run(bytes.NewReader(input), &output, now); err != nil {
+			t.Fatal(err)
+		}
+		var got response
+		if err := json.Unmarshal(output.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Verdict != "unknown" || got.ValidUntil != nil || len(got.Endpoints) != 1 || got.Endpoints[0].Outcome != "not_contacted" || got.Endpoints[0].CA != "Example CA" || got.Endpoints[0].Approval != "approved" {
+			t.Fatalf("mode %q: %+v", mode, got)
+		}
+		if want := map[string]string{"inspect": "", "": "chain_unavailable"}[mode]; got.Reason != want {
+			t.Fatalf("mode %q: reason %q", mode, got.Reason)
+		}
+	}
+	if err := run(strings.NewReader(`{"leaf":"","mode":"fetch"}`), &bytes.Buffer{}, now); err == nil {
+		t.Fatal("accepted an unknown mode")
 	}
 }

@@ -1,18 +1,32 @@
 "use strict";
 
 const { revocationStatus } = require("./status");
-const { loadTrustMaterial } = require("./config");
-const { checkObservedCertificate } = require("./helper");
+const { loadTrustMaterial, readConfiguredIntermediates } = require("./config");
+const { checkObservedCertificate, inspectObservedCertificate } = require("./helper");
+const { appendDiagnostics } = require("./diagnostics");
 const { createHash } = require("node:crypto");
 
-async function createScanChecker(config, { load = loadTrustMaterial, check = checkObservedCertificate } = {}) {
-  if (!config?.enabled) return config?.explicitlyDisabled ? async () => ({ state: "disabled" }) : null;
+async function createScanChecker(config, options = {}) {
+  const checker = await selectChecker(config, options);
+  if (!checker) return null;
+  const approvedOriginCount = config.allowedOrigins?.length || 0;
+  return async (certificate) => ({ ...(await checker(certificate)), approvedOriginCount });
+}
+
+async function selectChecker(config, { load = loadTrustMaterial, check = checkObservedCertificate, inspect = inspectObservedCertificate } = {}) {
+  // Reading addresses from a local certificate lets an operator decide what to
+  // approve. It uses no trust store and never contacts an address.
+  const localOnly = (state, intermediates = []) => async (certificate) => {
+    const found = await inspect({ ...certificate, intermediates: [...intermediates, ...(certificate.intermediateCertificates || [])], allowedOrigins: config.allowedOrigins || [] });
+    return { state, ...(found || {}) };
+  };
+  if (!config?.enabled) return config?.explicitlyDisabled ? localOnly("disabled") : null;
   // Report the policy state without making a network request or inventing a
   // check time. This also supersedes a formerly good observation when an
   // operator removes all permitted responder origins.
-  if (!config.allowedOrigins?.length) return async () => ({ state: "not_configured" });
+  if (!config.allowedOrigins?.length) return localOnly("not_configured", readConfiguredIntermediates(config));
   let material;
-  try { material = await load(config); } catch (_) { return async () => ({ verdict: "unknown", chainStatus: "unknown", detail: "local trust material unavailable" }); }
+  try { material = await load(config); } catch (_) { return async (certificate) => ({ verdict: "unknown", chainStatus: "unknown", detail: "local trust material unavailable", reason: "chain_unavailable", ...(await inspect({ ...certificate, intermediates: certificate.intermediateCertificates || [], allowedOrigins: config.allowedOrigins }) || {}) }); }
   return (certificate) => check({ ...certificate, roots: material.roots, intermediates: [...material.intermediates, ...(certificate.intermediateCertificates || [])], systemRoots: material.systemRoots || [], systemIntermediates: material.systemIntermediates || [], deniedFingerprints: material.deniedFingerprints || [], allowedOrigins: config.allowedOrigins });
 }
 
@@ -31,8 +45,15 @@ async function enrichObservedItems(entries, check, { concurrency = 4, now = () =
         const attemptedAt = new Date(now()).toISOString();
         let result;
         try { result = await check({ certificatePem: entry.certificatePem, fingerprintSha256, intermediateCertificates: chain }); } catch (_) { result = null; }
-        if (["not_configured", "disabled"].includes(result?.state)) return { state: result.state };
+        // Older callers supply no address list; report nothing in that case.
+        const describe = (reason) => (Array.isArray(result?.endpoints) || reason
+          ? { diagnostics: { reason, endpoints: result?.endpoints || [], endpointCount: result?.endpointCount || 0 }, approvedOriginCount: result?.approvedOriginCount || 0 }
+          : {});
+        if (["not_configured", "disabled"].includes(result?.state)) return { state: result.state, ...describe() };
         const checked = revocationStatus(result, now());
+        // A reason only ever explains a missing verdict.
+        const reason = checked.verdict !== "unknown" ? undefined
+          : result?.reason || (result?.verdict === "unknown" ? undefined : "verification_failed");
         const chainStatus = ["valid", "invalid", "unknown"].includes(result?.chainStatus) ? result.chainStatus : "unknown";
         return {
           verdict: checked.verdict,
@@ -40,6 +61,7 @@ async function enrichObservedItems(entries, check, { concurrency = 4, now = () =
           validUntil: checked.validUntil,
           chainStatus,
           detail: typeof result?.detail === "string" ? result.detail.slice(0, 256) : null,
+          ...describe(reason),
           ...(checked.verdict === "issuer_revoked" && /^[a-f0-9]{64}$/.test(result?.revokedIssuerFingerprintSha256 || "") ? { revokedIssuerFingerprintSha256: result.revokedIssuerFingerprintSha256 } : {}),
         };
       })());
@@ -52,6 +74,7 @@ async function enrichObservedItems(entries, check, { concurrency = 4, now = () =
     }
     if (result.state) {
       metadata.push({ name: "observedRevocationState", value: result.state });
+      appendDiagnostics(metadata, result.diagnostics, result);
       return;
     }
     metadata.push({ name: "observedRevocationVerdict", value: result.verdict });
@@ -60,6 +83,7 @@ async function enrichObservedItems(entries, check, { concurrency = 4, now = () =
     if (result.validUntil) metadata.push({ name: "observedRevocationValidUntil", value: result.validUntil });
     if (result.revokedIssuerFingerprintSha256) metadata.push({ name: "observedRevokedIssuerFingerprintSha256", value: result.revokedIssuerFingerprintSha256 });
     if (result.detail) metadata.push({ name: "observedRevocationDetail", value: result.detail });
+    appendDiagnostics(metadata, result.diagnostics, result);
   }
   const count = Math.min(Math.max(1, Math.floor(concurrency)), 8, entries.length);
   await Promise.all(Array.from({ length: count }, async () => {

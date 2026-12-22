@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Guided revocation checks.** Certificate details and onboarding list the CRL and OCSP addresses that certificates advertise, show why a check has no result, and prepare the agent setting that approves or removes an address. Agents never contact an address before you approve it locally. **Operator action:** Upgrade the control plane before agents. To start checks, apply the prepared setting on the agent host and restart the agent. [Check revocation](docs/certops/agent/configuration/trust.md#check-revocation)
+
 ## [0.23.0] - 2026-12-21
 
 ### Added
