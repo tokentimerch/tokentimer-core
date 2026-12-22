@@ -23,6 +23,8 @@ services:
       PEBBLE_VA_NOSLEEP: "1"
       # Every order must be validated again, so a renewal proves HTTP-01 too.
       PEBBLE_AUTHZREUSE: "0"
+      # Pebble rejects 5% of valid nonces by default and Certbot retries only once.
+      PEBBLE_WFE_NONCEREJECT: "0"
       PEBBLE_VA_ALWAYS_VALID: "0"
     volumes:
       - ./pebble.json:/lab/pebble.json:ro
