@@ -847,6 +847,36 @@
       "workflowJob": "backend_quality"
     },
     {
+      "id": "84eb2187b64006b3b3f9",
+      "file": "packages/agent/src/deployment-destinations/execution.test.js",
+      "line": 18,
+      "name": "(unknown - no enclosing describe()/it()/test() title found above this line)",
+      "kind": "it(..., { skip }) option-object",
+      "reason": "platform",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "47b8dc1eaad3225561d8",
+      "file": "packages/agent/src/deployment-destinations/execution.test.js",
+      "line": 309,
+      "name": "without supported durable ownership a writer is refused",
+      "kind": "test(..., { skip }) option-object",
+      "reason": "platform",
+      "environment": "windows-elevated",
+      "workflowJob": "windows_agent_quality"
+    },
+    {
+      "id": "91de8049727e0384fbaa",
+      "file": "packages/agent/src/deployment-destinations/ownership.test.js",
+      "line": 14,
+      "name": "(unknown - no enclosing describe()/it()/test() title found above this line)",
+      "kind": "it(..., { skip }) option-object",
+      "reason": "platform",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
       "id": "3df89c260dedffe07e62",
       "file": "packages/agent/src/discovery/discovery.test.js",
       "line": 332,
@@ -948,7 +978,7 @@
     {
       "id": "b45f65881e8f3ba572b1",
       "file": "packages/agent/src/index.test.js",
-      "line": 4476,
+      "line": 4540,
       "name": "refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities",
       "kind": "it(..., { skip }) option-object",
       "reason": "platform",
