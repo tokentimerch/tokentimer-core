@@ -18,14 +18,19 @@ For a controlled reinstall of an enrolled agent, use `--prepare-only` from the [
 
 ## Repair a package with bundled Node.js
 
-For a damaged application, use the same [verified package](verify-archive.md#check-a-package-with-bundled-nodejs) that was installed. Run both commands from its `package` folder, with the original API URL and Workspace ID and no token:
+For a damaged application, use the same [verified package](verify-archive.md#check-a-package-with-bundled-nodejs) that was installed. In an elevated PowerShell session, run these commands from its `package` folder. Use the original API URL and Workspace ID, saved as `serverUrl` and `workspaceId` in `C:\Program Files\TokenTimerAgent\state\config.json`. No token is needed:
 
 ```powershell
+$workspaceId = Read-Host 'Workspace ID'
 .\scripts\install-agent.ps1 --uninstall
 .\scripts\install-agent.ps1 --api-url https://tokentimer.example.com --workspace-id $workspaceId
 ```
 
-The first command removes the service and the app. It keeps `state` and `installed-package.json` in `C:\Program Files\TokenTimerAgent`. The second restores the app and restarts the same enrolled agent. It refuses another version, another server or another workspace. Any administrator can run it. Options added by hand to the Windows service are not kept. If either command refuses, keep all files and contact support. Repair needs an agent that registered at least once. If the agent never appeared in **Agents**, run `--uninstall`, delete `C:\Program Files\TokenTimerAgent`, then install again with a new token.
+The uninstall removes the service and the app. It keeps `state` and `installed-package.json` in `C:\Program Files\TokenTimerAgent`. The last command restores the app and restarts the same enrolled agent. In **Agents**, check that this agent shows a new heartbeat.
+
+Any administrator can run the repair. It refuses another version, another server or another workspace. Options added by hand to the Windows service are not kept. The agent reserves some files and folders for itself: repair keeps them and lists them as `Not checked`, which does not block it.
+
+If a command refuses, keep all files and contact support. Repair needs an agent that registered at least once. If the agent never appeared in **Agents**, run `--uninstall`, delete `C:\Program Files\TokenTimerAgent`, then install again with a new token.
 
 ## Retained staging or `recovery_required`
 

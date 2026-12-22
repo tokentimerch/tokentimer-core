@@ -221,7 +221,7 @@ function Stop-Process { param($Id,[switch]$Force,$ErrorAction) $script:log += "k
 function Invoke-ServiceDelete { $script:log += 'sc-delete'; if ($script:deleteCode -eq 0) { $script:svc = $null; $script:registryPresent = $false }; return $script:deleteCode }
 function Remove-Item { param($LiteralPath,[switch]$Recurse,[switch]$Force,$ErrorAction) $script:log += "remove:$LiteralPath"; if ($script:removeFails) { throw 'access denied' }; $script:present = @($script:present | Where-Object { $_ -ne $LiteralPath }) }
 function Read-InstalledPackageRecord { return $script:record }
-function Read-RestoredPreparationConfig { param([string[]]$AdditionalTrustedSids = @()) $script:trusted = @($AdditionalTrustedSids); if ($script:restoreError) { throw $script:restoreError }; return [pscustomobject]@{ serverUrl = $script:restoredUrl } }
+function Read-RestoredPreparationConfig { param([string[]]$AdditionalTrustedSids = @()) $script:trusted = @($AdditionalTrustedSids); $script:UncheckedStateEntries = @($script:privateEntries); if ($script:restoreError) { throw $script:restoreError }; return [pscustomobject]@{ serverUrl = $script:restoredUrl } }
 function Invoke-PackagedNode { param([string[]]$NodeArguments) $global:LASTEXITCODE = 0; return ([string]$NodeArguments[1]).TrimEnd('/') }
 function Expect-Refusal([string]$Name,[string]$Pattern,[scriptblock]$Operation) {
     try { & $Operation } catch {
@@ -238,6 +238,7 @@ function Reset-BundledScenario {
     $script:rootEntries = @([pscustomobject]@{ Name = 'state'; PSIsContainer = $true }, [pscustomobject]@{ Name = 'installed-package.json'; PSIsContainer = $false })
     $script:appEntries = @([pscustomobject]@{ Name = 'bin'; PSIsContainer = $true; FullName = (Join-Path $AppDir 'bin'); Attributes = [IO.FileAttributes]::Directory })
     $script:parentsBad = $false; $script:rootError = ''; $script:linkedPath = ''; $script:removeFails = $false; $script:quarantine = $false
+    $script:privateEntries = @(); $script:UncheckedStateEntries = @()
     $script:restoreError = ''; $script:restoredUrl = 'https://ex.test'; $script:DryRun = $false; $script:BundledRepair = $false
     $script:BootstrapToken = ''; $script:CaBundle = ''; $script:AuthorizedLauncherTransaction = $null; $script:ObservationRunId = ''
     $script:record = [pscustomobject]@{ schemaVersion = 1; version = '0.23.0'; architecture = 'amd64'; packageFingerprint = ('a1' * 32); installedBy = 'S-1-5-21-1-2-3-1001' }
@@ -353,6 +354,10 @@ Expect-Refusal 'repair: mismatched workspace' 'requested workspace' { Resolve-Bu
 Reset-BundledScenario
 $script:restoredUrl = 'https://other.test'
 Expect-Refusal 'repair: mismatched server' 'does not match --api-url' { Resolve-BundledRepair }
+Reset-BundledScenario
+$script:privateEntries = @("$StateDir\outbox")
+Expect-Accept 'repair: names the state entries that it could not check' { Resolve-BundledRepair }
+if (@($script:log | Where-Object { $_ -like "log:Not checked*$StateDir\outbox" }).Count -ne 1) { throw 'unchecked state entries were not reported' }
 Reset-BundledScenario
 Expect-Accept 'repair: enrolled state accepted without any token' { Resolve-BundledRepair }
 if (-not $script:BundledRepair -or $script:BootstrapToken -ne '') { throw 'enrolled repair did not select repair mode without a token' }

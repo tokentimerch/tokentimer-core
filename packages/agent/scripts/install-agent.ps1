@@ -116,6 +116,7 @@ $script:RequiresBundledRuntime = $false
 # Set when a bundled install repairs an enrolled installation (no token, no new root).
 $script:BundledRepair = $false
 $script:BundledRepairCandidate = $false
+$script:UncheckedStateEntries = @()
 
 function Write-Log {
     param([string]$Message)
@@ -285,40 +286,33 @@ function Assert-NoExistingPreparedInstall {
     }
 }
 
-function Test-InstallAclReadable {
-    param([Parameter(Mandatory)][string]$Path)
-    try {
-        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
-        if ($PSVersionTable.PSEdition -eq 'Desktop') { $null = $item.GetAccessControl() }
-        else { $null = [IO.FileSystemAclExtensions]::GetAccessControl($item) }
-        return $true
-    } catch { return $false }
-}
-
 function Read-RestoredPreparationConfig {
     # Repair passes the current user and the recorded installing user: the platform
     # module grants the installing user access to the state, so a normal installed
     # state would otherwise be refused.
-    # The agent restricts its own files to SYSTEM, which an elevated installer
-    # cannot read. Repair may skip only those unreadable entries, never the state
-    # root, and never a container it cannot list. The agent verifies them as SYSTEM.
+    # The agent restricts some files and folders to SYSTEM, so an elevated installer
+    # may be denied. Repair leaves those entries unchecked, with their contents,
+    # and names them in UncheckedStateEntries. The state root must be readable.
     param([string[]]$AdditionalTrustedSids = @(), [switch]$AgentPrivateEntriesMayBeUnreadable)
+    $script:UncheckedStateEntries = @()
     $null = Get-UnlinkedInstallItem -Path $StateDir -Directory
     $pending = [Collections.Generic.Stack[string]]::new()
     $pending.Push($StateDir)
     while ($pending.Count) {
         $item = Get-UnlinkedInstallItem -Path $pending.Pop()
-        if (-not (Test-InstallAclReadable -Path $item.FullName)) {
+        try {
+            Assert-TrustedInstallAccess -Path $item.FullName -MutationMask -1 -AdditionalTrusted $AdditionalTrustedSids
+            if ($item.PSIsContainer) {
+                foreach ($child in Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction Stop) {
+                    $pending.Push($child.FullName)
+                }
+            }
+        } catch {
+            if ($_.Exception.GetBaseException() -isnot [UnauthorizedAccessException]) { throw }
             if (-not $AgentPrivateEntriesMayBeUnreadable -or $item.FullName -ieq $StateDir) {
-                throw 'restored state contains an entry whose access control cannot be verified'
+                throw "restored state contains an entry whose access control cannot be verified: $($item.FullName)"
             }
-            continue
-        }
-        Assert-TrustedInstallAccess -Path $item.FullName -MutationMask -1 -AdditionalTrusted $AdditionalTrustedSids
-        if ($item.PSIsContainer) {
-            foreach ($child in Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction Stop) {
-                $pending.Push($child.FullName)
-            }
+            $script:UncheckedStateEntries += $item.FullName
         }
     }
     foreach ($registrationFile in @('bootstrap.env', 'registration.pending.json', 'registration-id.json')) {
@@ -1584,6 +1578,9 @@ function Resolve-BundledRepair {
     if (-not [string]::IsNullOrEmpty($script:CaBundle)) { throw '--ca-bundle cannot change an enrolled installation' }
     Assert-BundledRepairShape
     Assert-BundledRepairEnrollment
+    if ($script:UncheckedStateEntries.Count) {
+        Write-Log "Not checked, access is reserved for the agent (folders include their contents): $($script:UncheckedStateEntries -join ', ')"
+    }
     if (-not [string]::IsNullOrEmpty($script:BootstrapToken)) {
         Write-Log 'ignoring the bootstrap token: repairing an enrolled installation does not use one'
         $script:BootstrapToken = ''
