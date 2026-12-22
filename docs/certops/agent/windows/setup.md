@@ -2,9 +2,9 @@
 
 ## Choose a host
 
-Use a supported Windows Server host, Node.js 22 or 24, and an elevated PowerShell session. The host needs outbound HTTPS to the TokenTimer API. For IIS work, create the site and listener first. The agent updates bindings; it does not create sites.
+Use a supported Windows Server host, machine-wide Node.js 22 or 24, and an elevated PowerShell session. The host needs outbound HTTPS to the TokenTimer API. For IIS work, create the site and listener first. The agent updates bindings; it does not create sites.
 
-For **Windows Certificate Store only**, use the generic signed agent with system Node.js. The 0.22.0 checks cover [AD CS](../adcs.md) and [ACME](../dns-and-acme.md#windows-acme-store-only-issuance) on Windows Server 2019 and 2025 (AMD64, en-US, RSA 2048), in addition to Server 2022. AD CS needs a domain member. These checks do not qualify IIS consumer updates on the two additional versions. [Qualification details](../../../../.github/maintainers/certops/e2e-qualification.md#store-only-evidence-for-0220)
+For **Windows Certificate Store only**, use the generic signed agent with machine-wide Node.js. The 0.22.0 checks cover [AD CS](../adcs.md) and [ACME](../dns-and-acme.md#windows-acme-store-only-issuance) on Windows Server 2019 and 2025 (AMD64, en-US, RSA 2048), in addition to Server 2022. AD CS needs a domain member. These checks do not qualify IIS consumer updates on the two additional versions. [Qualification details](../../../../.github/maintainers/certops/e2e-qualification.md#store-only-evidence-for-0220)
 
 The agent also needs Windows PowerShell 5.1 (`powershell.exe`, present by default on Windows Server) at runtime to read the machine certificate store and the `http.sys` bindings. Without it, discovery and IIS deploys fail closed. It works on any display language and under Constrained Language Mode. It is verified on Windows Server 2019 and 2022 (en-US) and Windows Server 2025 (de-DE and fr-FR).
 
@@ -28,7 +28,7 @@ For a private API CA, set `caBundlePath` in the agent configuration. `--ca-bundl
 
 ## Package availability
 
-A package with bundled Node.js is in preparation for Windows Server 2019, 2022 and 2025 on amd64. It is not published yet: the exact publisher-signed files must first pass installation tests on all three versions. It installs the app and state in `C:\Program Files\TokenTimerAgent`, needs no Node.js on the server and leaves the machine PATH unchanged. It supports new installations, [repair](recovery.md#repair-a-package-with-bundled-nodejs) and uninstall. It refuses to replace another version or a generic installation. Upgrades, rollback and ARM64 need separate tests. Until a release lists `tokentimer-agent-<version>-windows-amd64.tgz`, use the generic archive with system Node.js.
+A package with bundled Node.js is in preparation for Windows Server 2019, 2022 and 2025 on amd64. It is not published yet: the exact publisher-signed files must first pass installation tests on all three versions. It installs the app and state in `C:\Program Files\TokenTimerAgent`, needs no Node.js on the server and leaves the machine PATH unchanged. It supports new installations, [repair](recovery.md#repair-a-package-with-bundled-nodejs) and uninstall. It refuses to replace another version or a generic installation. Upgrades, rollback and ARM64 need separate tests. Until a release lists `tokentimer-agent-<version>-windows-amd64.tgz`, use the generic archive with machine-wide Node.js.
 
 Follow the [bundled runtime](https://github.com/tokentimerch/tokentimer-core/issues/542) and [release signatures and SBOM](https://github.com/tokentimerch/tokentimer-core/issues/537) issues for packaging updates.
 

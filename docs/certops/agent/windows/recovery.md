@@ -18,6 +18,8 @@ For a controlled reinstall of an enrolled agent, use `--prepare-only` from the [
 
 ## Repair a package with bundled Node.js
 
+This package is not published yet. See [package availability](setup.md#package-availability).
+
 For a damaged application, use the same [verified package](verify-archive.md#check-a-package-with-bundled-nodejs) that was installed. In an elevated PowerShell session, run these commands from its `package` folder. Use the original API URL and Workspace ID, saved as `serverUrl` and `workspaceId` in `C:\Program Files\TokenTimerAgent\state\config.json`. No token is needed:
 
 ```powershell
