@@ -301,6 +301,13 @@ async function main() {
       const { uri: accountUri } = JSON.parse(fs.readFileSync(`${accounts}/${accountId}/regr.json`, "utf8"));
       const root = `${STATE}/lab-ca-root.pem`;
       const { uid, gid } = fs.statSync(`${STATE}/config.json`);
+      // The documented operator step: a wide service umask leaves account files
+      // that the agent refuses because its group can change them.
+      const wide = () => run("find", [`${STATE}/acme`, "-perm", "/022", "!", "-type", "l", "-printf", "%m %P\n"]).toString().trim().split("\n").filter(Boolean)
+        .map(line => line.replaceAll(accountId, "<account>"));
+      const accountFilesWritableByOthers = wide();
+      const serviceUmask = run("systemctl", ["show", UNIT, "-p", "UMask", "--value"]).toString().trim();
+      run("chmod", ["-R", "go-w", `${STATE}/acme/certbot/config/accounts`]);
       fs.copyFileSync(lab.issuerRoot, root);
       fs.chownSync(root, uid, gid);
       fs.chmodSync(root, 0o600);
@@ -314,7 +321,7 @@ async function main() {
       const status = await read();
       assert.deepEqual(status.eligibility.reasons, []);
       assert.equal(status.certificate.fingerprintSha256, leaf.fingerprint);
-      return { eligible: true, sameLeafInFileInventoryReceiptAndCa: true, fingerprint: leaf.fingerprint };
+      return { eligible: true, sameLeafInFileInventoryReceiptAndCa: true, fingerprint: leaf.fingerprint, serviceUmask, accountFilesWritableByOthers };
     });
 
     if (inputs.statusKind === "ocsp") await scenario("approval-required-and-duplicates", async () => {
@@ -429,7 +436,7 @@ async function main() {
         assert.equal(await checks(), before, "No automatic check after the deadline");
         await checkNow(id);
         assert.equal(lab.posts(leaf.fingerprint).length, 1);
-        return { killedAfterTheCaApplied: true, revocationRequestsAtCa: 1, deadlineShown: true, automaticChecksAfterDeadline: 0, manualCheckConfirmed: true };
+        return { killedAfterTheCaApplied: true, revocationRequestsAtCa: 1, deadlineRecordShiftedByLab: true, sevenDaysElapsed: false, deadlineShown: true, automaticChecksAfterDeadline: 0, manualCheckConfirmed: true };
       });
 
       await scenario("automatic-status-checks-on-schedule", async () => {
