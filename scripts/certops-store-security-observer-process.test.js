@@ -582,9 +582,9 @@ test("distinguishes ending ACK, named events, publication and cursor after the r
   }
 });
 
-test("a mismatched durable readback cancels the original reader before any startup claim", async (t) => {
+test("a mismatched signed readback cancels the original reader before any startup claim", async (t) => {
   for (const corruption of ["bytes", "signature"]) {
-    const { source, options, published } = await setup(t, corruption);
+    const { source, options, published } = await setup(t, corruption, { memoryRetention: true });
     await source.arm(protectedBinding, options);
     await assert.rejects(source.closeAndPublishWindow(protectedBinding, options), error =>
       error instanceof StoreAuditRetentionError && error.step === "receipt-readback" &&
@@ -620,7 +620,7 @@ test("the CNG startup diagnostic preserves the original reader failure category 
 
 test("independent CNG child advances only on its armed absent machine-key Open", async t => {
   const timeline = [];
-  const { source, options, readBack } = await setup(t, false, { cng: true, traceEvent: event => timeline.push(event) });
+  const { source, options, readBack } = await setup(t, false, { cng: true, memoryRetention: true, traceEvent: event => timeline.push(event) });
   await source.arm(protectedBinding, options);
   await source.closeAndPublishWindow(protectedBinding, options);
   const confirmed = timeline.find(event => event.event === "reader-startup-reply");

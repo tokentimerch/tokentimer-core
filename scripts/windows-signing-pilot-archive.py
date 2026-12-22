@@ -91,10 +91,10 @@ def extract(members, stage):
                 output.write(data)
 
 
-def repack(members, stage, signed_targets, output):
+def repack(members, stage, signed_targets, output, *, expected_count=14):
     target_names = {"package/" + name for name in signed_targets}
-    if len(signed_targets) != 14 or len(target_names) != 14:
-        raise ValueError("Pilot requires fourteen distinct signing targets")
+    if expected_count < 1 or len(signed_targets) != expected_count or len(target_names) != expected_count:
+        raise ValueError(f"Expected {expected_count} distinct signing targets")
     if not target_names <= {name for name, _, data in members if data is not None}:
         raise ValueError("Signing target absent from the unsigned archive")
 

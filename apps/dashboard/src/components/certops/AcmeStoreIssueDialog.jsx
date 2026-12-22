@@ -31,6 +31,7 @@ export default function AcmeStoreIssueDialog({
     name: '',
     endpoint: '',
     command: '',
+    acmeKind: 'certbot',
     provider: '',
     zone: '',
   });
@@ -64,6 +65,7 @@ export default function AcmeStoreIssueDialog({
           },
           caEndpoint: fields.endpoint.trim(),
           commandRef: fields.command.trim(),
+          acmeKind: fields.acmeKind,
           dnsProvider: fields.provider.trim(),
           dnsZone: fields.zone.trim(),
           keyAlgorithm: 'rsa',
@@ -106,6 +108,17 @@ export default function AcmeStoreIssueDialog({
                     {agent.name || agent.id}
                   </option>
                 ))}
+              </Select>
+            </FormControl>
+            <FormControl>
+              <FormLabel htmlFor='acme-store-client'>ACME client</FormLabel>
+              <Select
+                id='acme-store-client'
+                value={fields.acmeKind}
+                onChange={e => change('acmeKind', e.target.value)}
+              >
+                <option value='certbot'>certbot</option>
+                <option value='acme.sh'>acme.sh</option>
               </Select>
             </FormControl>
             {['name', 'endpoint', 'command', 'provider', 'zone'].map(

@@ -3,7 +3,8 @@
 const crypto = require("node:crypto");
 const { pool } = require("../../db/database");
 const material = require("./materialDistribution");
-const { createCertificateJob, getCertificateJobById, assertSafePublicValue } = require("./jobs");
+const { createCertificateJob, getCertificateJobById, assertSafePublicValue, jobCreationRequestFingerprint } = require("./jobs");
+const { SOLO_CONFIRMATION } = require("./jobApprovalAuthority");
 const { assertDistributionPolicy: lockWorkspaceForCertOpsSideEffect } = require("./distributionPolicy");
 
 function fail(code, statusCode = 409) { const e = new Error(code); e.code = code; e.statusCode = statusCode; throw e; }
@@ -30,15 +31,23 @@ async function putBinding({ workspaceId, groupId, bindingId = crypto.randomUUID(
           AND (j.status IN ('claimed','running','orphaned_unknown_effect') OR j.needs_operator_reconciliation IS TRUE OR d.stage='orphaned_unknown_effect') LIMIT 1`, [workspaceId, bindingId]);
       if (live.rowCount) fail("CERTOPS_CONSUMER_REASSIGNMENT_REQUIRES_RECONCILIATION");
     }
-    if (binding.verificationPolicy === "installed") {
-      const agent = (await client.query("SELECT platform FROM certops_agents WHERE workspace_id=$1 AND id=$2", [workspaceId,binding.agentId])).rows[0];
-      if (agent?.platform === "win32") fail("CERTOPS_DEPLOYMENT_ASSURANCE_MISMATCH",422);
+    const storeOnly = binding.connector === "windows-material-store-only-v1";
+    const agent = (await client.query("SELECT platform,declared_capabilities,capabilities_updated_at FROM certops_agents WHERE workspace_id=$1 AND id=$2", [workspaceId,binding.agentId])).rows[0];
+    if (storeOnly && (agent?.platform !== "win32" || binding.verificationPolicy !== "installed" ||
+      !require("./agentJobEligibility").hasFreshCapability({declaredCapabilities:agent.declared_capabilities,capabilitiesUpdatedAt:agent.capabilities_updated_at,capability:"windows-material-store-only-v1"})))
+      fail("CERTOPS_DEPLOYMENT_ASSURANCE_MISMATCH",422);
+    if (!storeOnly && binding.verificationPolicy === "installed" && agent?.platform === "win32") fail("CERTOPS_DEPLOYMENT_ASSURANCE_MISMATCH",422);
+    if (storeOnly) {
+      const policy = (await client.query("SELECT policy FROM certops_consumer_lifecycle WHERE workspace_id=$1 AND binding_id=$2", [workspaceId,bindingId])).rows[0]?.policy;
+      if (policy?.independentStaging === true) fail("CERTOPS_DEPLOYMENT_STAGING_UNSUPPORTED",422);
+      if (!require("./distributionMaintenance").supportedActivation(policy,binding.verificationPolicy,agent.platform,binding.connector))
+        fail("CERTOPS_ACTIVATION_CONNECTOR_UNSUPPORTED",422);
     }
     // Compare validated typed values while holding the group and binding locks.
     // An identical PUT must preserve approvals, proofs and local authorization.
     const authorization = { assigned_agent_id: binding.agentId, deployment_profile_ref: binding.deploymentProfileRef,
       profile_revision: binding.profileRevision, required: binding.required, wave: binding.wave,
-      verification_policy: binding.verificationPolicy, freshness_seconds: binding.freshnessSeconds, state: binding.state };
+      verification_policy: binding.verificationPolicy, connector: binding.connector || null, freshness_seconds: binding.freshnessSeconds, state: binding.state };
     if (old && Object.entries(authorization).every(([key,value]) => old[key] === value)) return old;
     if (old) {
       const unresolved = await client.query(`SELECT 1 FROM certops_consumer_deployments d
@@ -51,16 +60,16 @@ async function putBinding({ workspaceId, groupId, bindingId = crypto.randomUUID(
     }
     let row;
     try { row = (await client.query(`INSERT INTO certops_consumer_bindings(id,workspace_id,group_id,assigned_agent_id,deployment_profile_ref,
-      profile_revision,required,wave,verification_policy,freshness_seconds,state)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+      profile_revision,required,wave,verification_policy,freshness_seconds,state,connector)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
       ON CONFLICT(id) DO UPDATE SET assigned_agent_id=EXCLUDED.assigned_agent_id,
       deployment_profile_ref=EXCLUDED.deployment_profile_ref,profile_revision=EXCLUDED.profile_revision,
       required=EXCLUDED.required,wave=EXCLUDED.wave,verification_policy=EXCLUDED.verification_policy,
-      freshness_seconds=EXCLUDED.freshness_seconds,state=EXCLUDED.state,
+      freshness_seconds=EXCLUDED.freshness_seconds,state=EXCLUDED.state,connector=EXCLUDED.connector,
       authorization_revision=certops_consumer_bindings.authorization_revision+1
       WHERE certops_consumer_bindings.workspace_id=EXCLUDED.workspace_id RETURNING *`,
     [bindingId,workspaceId,groupId,binding.agentId,binding.deploymentProfileRef,binding.profileRevision,
-      binding.required,binding.wave,binding.verificationPolicy,binding.freshnessSeconds,binding.state])).rows[0];
+      binding.required,binding.wave,binding.verificationPolicy,binding.freshnessSeconds,binding.state,binding.connector || null])).rows[0];
     } catch (error) {
       // The profile reservation survives removal; do not replace its history.
       if (error.code === "23505" && error.constraint === "certops_consumer_bindings_workspace_id_assigned_agent_id_de_key") {
@@ -77,7 +86,7 @@ async function putBinding({ workspaceId, groupId, bindingId = crypto.randomUUID(
     return row;
   });
 }
-async function requestRollout({ workspaceId, groupId, materialVersionId, maxParallel = 1, verificationOnly = false, requiresApproval = false, actorUserId, idempotencyKey, client: transactionClient, dbPool = pool }) {
+async function requestRollout({ workspaceId, groupId, materialVersionId, maxParallel = 1, verificationOnly = false, requiresApproval = false, soloConfirm = false, expectedBindings, actorUserId, idempotencyKey, client: transactionClient, dbPool = pool }) {
   workspaceId = material.normalizeDistributionId(workspaceId);
   groupId = material.normalizeDistributionId(groupId);
   materialVersionId = material.normalizeDistributionId(materialVersionId);
@@ -87,7 +96,7 @@ async function requestRollout({ workspaceId, groupId, materialVersionId, maxPara
     idempotencyKey = idempotencyKey.trim() || null;
     if (idempotencyKey) assertSafePublicValue(idempotencyKey);
   }
-  const requestHash = rolloutRequestHash({groupId,materialVersionId,maxParallel,verificationOnly,requiresApproval,actorUserId});
+  const requestHash = rolloutRequestHash({groupId,materialVersionId,maxParallel,verificationOnly,requiresApproval,soloConfirm,actorUserId});
   const work = async (client) => {
     await lockWorkspaceForCertOpsSideEffect({client,workspaceId});
     if (idempotencyKey) {
@@ -103,11 +112,12 @@ async function requestRollout({ workspaceId, groupId, materialVersionId, maxPara
         return getCertificateJobById({client,workspaceId,jobId:existing.id});
       }
     }
-    const { group, intent } = await material.buildRolloutIntent({ client, workspaceId, groupId, materialVersionId, maxParallel, verificationOnly });
+    const { group, intent, bindings } = await material.buildRolloutIntent({ client, workspaceId, groupId, materialVersionId, maxParallel, verificationOnly });
+    if (soloConfirm) require("./jobApprovalAuthority").assertReviewedDistributionBindings(expectedBindings, bindings);
     const job = await createCertificateJob({ client, workspaceId, operation: "noop", source: "control-plane",
       subjectType: "managed_certificate", subjectId: group.managed_certificate_id,
       assignedAgentId: group.issuer_agent_id, requestedByUserId: actorUserId,
-      requiresApproval:requiresApproval || (!verificationOnly && (group.latest_material_version_id && materialVersionId!==group.latest_material_version_id || intent.bindings.some(b=>b.activationPolicy?.requiresApproval || b.activationPolicy?.disruptive))),
+      requiresApproval:requiresApproval || soloConfirm || (!verificationOnly && (group.latest_material_version_id && materialVersionId!==group.latest_material_version_id || intent.bindings.some(b=>b.activationPolicy?.requiresApproval || b.activationPolicy?.disruptive))),
       idempotencyKey, payload: { distributionRollout: intent } });
     await client.query("UPDATE certificate_jobs SET distribution_request_hash=$3 WHERE workspace_id=$1 AND id=$2",[workspaceId,job.id,requestHash]);
     if (job.status === "pending") {
@@ -119,14 +129,15 @@ async function requestRollout({ workspaceId, groupId, materialVersionId, maxPara
       await client.query("UPDATE certificate_jobs SET status='succeeded',completed_at=clock_timestamp(),updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2 AND status='pending'",[workspaceId,job.id]);
       return getCertificateJobById({ client, workspaceId, jobId: job.id });
     }
-    await require("./distributionLifecycle").notifyApproval(client,workspaceId,job);
-    return job;
+    const confirmed = await require("./jobApprovals").confirmNewJob({ client, job, soloConfirm, actorUserId });
+    await require("./distributionLifecycle").notifyApproval(client,workspaceId,confirmed);
+    return confirmed;
   };
   return transactionClient ? work(transactionClient) : transaction(work, dbPool);
 }
-function rolloutRequestHash({groupId,materialVersionId,maxParallel=1,verificationOnly=false,requiresApproval=false,actorUserId}) {
+function rolloutRequestHash({groupId,materialVersionId,maxParallel=1,verificationOnly=false,requiresApproval=false,soloConfirm=false,actorUserId}) {
   // Keep the legacy/default request hash stable across the upgrade.
-  return material.hashIntent({groupId:groupId.toLowerCase(),materialVersionId:materialVersionId.toLowerCase(),maxParallel,verificationOnly,...(requiresApproval?{requiresApproval:true}:{}),actorUserId:actorUserId==null?null:String(actorUserId)});
+  return material.hashIntent({groupId:groupId.toLowerCase(),materialVersionId:materialVersionId.toLowerCase(),maxParallel,verificationOnly,...(requiresApproval?{requiresApproval:true}:{}),...(soloConfirm?{soloConfirm:true}:{}),actorUserId:actorUserId==null?null:String(actorUserId)});
 }
 async function setRolloutState({ workspaceId, groupId, rolloutId, state, actorUserId }) {
   if (!["paused","deploying","retired"].includes(state)) fail("CERTOPS_ROLLOUT_STATE_INVALID",422);
@@ -244,7 +255,7 @@ async function advanceRollout(client, workspaceId, groupId, rolloutId) {
     if (preparationOnly && d.staging_job_id) continue;
     if(!rollout.verification_only && d.activation_policy) {
       const maintenance=require("./distributionMaintenance");
-      if(!maintenance.supportedActivation(d.activation_policy,d.verification_policy,d.agent_platform || "linux"))continue;
+      if(!maintenance.supportedActivation(d.activation_policy,d.verification_policy,d.agent_platform || "linux",d.connector))continue;
       if(d.activation_policy.validUntil && Date.parse(d.activation_policy.validUntil) <= now)continue;
       if(!preparationOnly && !maintenance.activationDecision(d.activation_policy).allowed)continue;
     }
@@ -259,6 +270,7 @@ async function advanceRollout(client, workspaceId, groupId, rolloutId) {
           fingerprintSha256:rollout.fingerprint_sha256,generation:Number(rollout.generation),
           deploymentProfileRef:d.deployment_profile_ref,profileRevision:d.profile_revision,
           authorizationRevision:d.authorization_revision,verificationPolicy:d.verification_policy,
+          ...(d.connector ? {connector:d.connector} : {}),
           ...(d.activation_policy?{activationPolicy:d.activation_policy}:{}),
           ...(preparationOnly?{preparationOnly:true}:{}),
           ...(rollout.verification_only?{verificationOnly:true}:{}) } } });
@@ -301,7 +313,7 @@ async function processDistributionIntent({client,row,payload}) {
           "CERTOPS_DISTRIBUTION_POLICY_STALE","CERTOPS_ROLLOUT_REQUIRES_RECONCILIATION"].includes(error.code)) throw error;
         await client.query(`UPDATE certificate_jobs SET status='failed',error_code='CERTOPS_ROLLOUT_APPROVAL_STALE',
           error_message='Rollout authorization changed; request a new rollout approval',completed_at=clock_timestamp(),updated_at=clock_timestamp(),
-          approved_by_user_id=NULL,approved_at=NULL,approved_payload_hash=NULL,approved_canonical_intent_hash=NULL
+          approved_by_user_id=NULL,approved_at=NULL,approved_payload_hash=NULL,approved_canonical_intent_hash=NULL,approval_authority=NULL
           WHERE workspace_id=$1 AND id=$2`,[row.workspace_id,job.id]);
         await client.query(`INSERT INTO certops_job_approvals(workspace_id,job_id,decision,payload_hash,reason)
           VALUES($1,$2,'invalidated',$3,$4)`,[row.workspace_id,job.id,job.approved_payload_hash,error.code]);
@@ -327,8 +339,10 @@ async function retryDistributionJob({ workspaceId,jobId,actorUserId }) {
     const group=await material.lockGroup(client,workspaceId,intent.groupId);
     if(!["failed","blocked","orphaned_unknown_effect"].includes(job.status) || job.attempt_count>=3)fail("CERTOPS_MATERIAL_RETRY_UNAVAILABLE");
     let degradedRolloutId=null;
+    let rolloutHasSoloApproval = false;
+    let retainsSoloApproval = false;
     if(job.payload.materialDeployment){
-      const current=(await client.query(`SELECT d.authorization_revision,b.authorization_revision AS current_revision,
+      const current=(await client.query(`SELECT d.stage,d.authorization_revision,b.authorization_revision AS current_revision,
         d.assigned_agent_id,b.assigned_agent_id AS current_agent,b.state AS binding_state,r.generation,r.material_version_id,
         r.id AS rollout_id,r.state AS rollout_state,r.verification_only,r.approval_job_id,s.desired_generation,s.desired_material_version_id
         FROM certops_consumer_deployments d JOIN certops_consumer_bindings b ON b.workspace_id=d.workspace_id AND b.id=d.binding_id
@@ -342,7 +356,24 @@ async function retryDistributionJob({ workspaceId,jobId,actorUserId }) {
         Number(current.generation)!==Number(current.desired_generation) || current.material_version_id!==intent.materialVersionId ||
         current.desired_material_version_id!==intent.materialVersionId)fail("CERTOPS_MATERIAL_RETRY_AUTHORIZATION_STALE");
       await material.assertDeployableVersion(client,workspaceId,intent.groupId,intent.materialVersionId);
-      await require("./distributionLifecycle").assertAutomaticRolloutAuthorized(client,workspaceId,group,current.approval_job_id);
+      const rolloutAuthority = await require("./distributionLifecycle").assertAutomaticRolloutAuthorized(client,workspaceId,group,current.approval_job_id);
+      rolloutHasSoloApproval = rolloutAuthority === SOLO_CONFIRMATION;
+      if (rolloutHasSoloApproval && !job.approved_payload_hash &&
+          job.status !== "orphaned_unknown_effect" && !job.needs_operator_reconciliation &&
+          current.stage !== "orphaned_unknown_effect" && job.source === "control-plane" &&
+          !job.requested_by_user_id && !job.requested_by_api_token_id && !job.requested_by_connection_id &&
+          job.creation_request_hash === jobCreationRequestFingerprint({
+            status: "pending", operation: job.operation, source: job.source, mode: job.mode,
+            subjectType: job.subject_type, subjectId: job.subject_id, payload: job.payload,
+          })) {
+        // Only resume the original job that entered the queue under the exact
+        // parent. An individually held job has a different creation digest.
+        const exact = await material.resolveDistributionJobDefaults({
+          client, workspaceId, operation: job.operation, subjectId: job.subject_id,
+          payload: job.payload, assignedAgentId: job.assigned_agent_id, jobId, forRetry: true,
+        });
+        retainsSoloApproval = exact.rolloutApprovalAuthority === SOLO_CONFIRMATION;
+      }
       if(degradedDeployment)degradedRolloutId=current.rollout_id;
     }else if(job.payload.materialCleanup){
       await require("./materialCleanup").resolveCleanupDefaults({client,workspaceId,operation:job.operation,subjectId:job.subject_id,payload:job.payload,assignedAgentId:job.assigned_agent_id,jobId:job.id});
@@ -359,7 +390,9 @@ async function retryDistributionJob({ workspaceId,jobId,actorUserId }) {
     // The payload/version/approval/consumer membership remain unchanged.
     // An uncertain local deployment still needs read-only reconciliation.
     const workspace=(await client.query(`SELECT certops_require_approval_always FROM workspaces WHERE id=$1 FOR SHARE`,[workspaceId])).rows[0];
-    const status=workspace.certops_require_approval_always&&!job.approved_payload_hash?"pending_approval":"pending";
+    const needsReview = (workspace.certops_require_approval_always || rolloutHasSoloApproval) &&
+      !job.approved_payload_hash && !retainsSoloApproval;
+    const status = needsReview ? "pending_approval" : "pending";
     await client.query(`UPDATE certificate_jobs SET status=$3,claim_id=NULL,claimed_by_agent_id=NULL,lease_expires_at=NULL,
       lease_renewed_at=NULL,completed_at=NULL,started_at=NULL,next_attempt_at=NULL,error_code=NULL,error_message=NULL,updated_at=clock_timestamp()
       WHERE workspace_id=$1 AND id=$2`,[workspaceId,jobId,status]);

@@ -10,7 +10,7 @@
  * remove exact shadow, then fresh public renewal changes leaf/SPKI/serial/key and succeeds. Borrowed
  * predecessor/failed accepted key stay for parent cleanup. Sticky nonce/private ownership guards
  * preserve unknown states. Required in ten cells;2 extra renewal waits<=180s each;
- * native32m/producer34m/receipt37m/task38m/job51m. Not bind-failure, failed-rollback, expiry,
+ * native48m/producer50m/receipt53m/task54m/job68m. Not bind-failure, failed-rollback, expiry,
  * IPv6/CCS/multi-target scope.
  */
 "use strict";
@@ -24,8 +24,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs"),
   path = require("node:path"),
   crypto = require("node:crypto"),
-  net = require("node:net"),
-  tls = require("node:tls");
+  net = require("node:net");
 const { isDeepStrictEqual } = require("node:util");
 const installed = require("./certops-windows-installed-paths");
 const controls = require("./certops-windows-service-controls");
@@ -335,11 +334,14 @@ try {
 }finally{if($chain){$chain.Dispose()};if($public){$public.Dispose()};if($key){$key.Dispose()};$c.Dispose()}
 `;
 }
+function nativeBindingThumbprintScript() {
+  return "$h=$b[0].certificateHash;if($h -is [byte[]]){$thumb=([BitConverter]::ToString($h)).Replace('-','')}elseif($h -is [string] -and $h -match '^[0-9a-fA-F]{40}$'){$thumb=$h.ToUpperInvariant()}else{throw 'Invalid IIS binding certificate hash'};if($thumb -cnotmatch '^[0-9A-F]{40}$'){throw 'Invalid IIS binding certificate hash'};";
+}
 function nativeSiteScript(site, domain, port) {
   assert.match(site, /^[A-Za-z0-9_-]{1,128}$/);
   assert.match(domain, /^[a-z0-9.-]+$/);
   assert.ok(Number.isSafeInteger(port) && port > 0 && port <= 65535);
-  return `Import-Module WebAdministration;$s=Get-Website -Name '${site}' -ErrorAction Stop;$b=@(Get-WebBinding -Name '${site}' -Protocol https);if(!$s-or$b.Count-ne 1-or[string]$b[0].bindingInformation-cne '*:${port}:${domain}'-or[int]$b[0].sslFlags-ne 1-or[string]$b[0].certificateStoreName-ine 'My'){throw 'Exact owned SNI site required'};@{site=$s.Name;id=[long]$s.Id;path=[string]$s.physicalPath;coordinates=[string]$b[0].bindingInformation;flags=[int]$b[0].sslFlags;store=[string]$b[0].certificateStoreName;thumb=([BitConverter]::ToString([byte[]]$b[0].certificateHash)).Replace('-','')}|ConvertTo-Json -Compress`;
+  return `Import-Module WebAdministration;$s=Get-Website -Name '${site}' -ErrorAction Stop;$b=@(Get-WebBinding -Name '${site}' -Protocol https);if(!$s-or$b.Count-ne 1-or[string]$b[0].bindingInformation-cne '*:${port}:${domain}'-or[int]$b[0].sslFlags-ne 1-or[string]$b[0].certificateStoreName-ine 'My'){throw 'Exact owned SNI site required'};${nativeBindingThumbprintScript()}@{site=$s.Name;id=[long]$s.Id;path=[string]$s.physicalPath;coordinates=[string]$b[0].bindingInformation;flags=[int]$b[0].sslFlags;store=[string]$b[0].certificateStoreName;thumb=$thumb}|ConvertTo-Json -Compress`;
 }
 function removeOwnedSiteScript(site, domain, port, expected) {
   // Re-observe the complete original site tuple in the SAME invocation as the
@@ -348,28 +350,7 @@ function removeOwnedSiteScript(site, domain, port, expected) {
   return `$actual=& {${nativeSiteScript(site, domain, port)}};$a=$actual|ConvertFrom-Json;$e=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}'))|ConvertFrom-Json;foreach($name in @('site','id','path','coordinates','flags','store','thumb')){if([string]$a.$name-cne[string]$e.$name){throw 'Changed owned sibling site preserved'}};Remove-Website -Name '${site}';if(Get-Website -Name '${site}' -ErrorAction SilentlyContinue){throw 'Owned sibling site remains'}`;
 }
 function peer(c, port = c.port) {
-  return new Promise((resolve, reject) => {
-    let leaf, failure;
-    const socket = tls.connect({ ...controls.tlsOptions(c), port }, () => {
-      try {
-        assert.equal(socket.authorized, true);
-        leaf = new crypto.X509Certificate(socket.getPeerCertificate().raw);
-      } catch {
-        failure = true;
-      }
-      socket.end();
-    });
-    socket.setTimeout(10000, () =>
-      socket.destroy(new Error("Owned verification TLS timeout")),
-    );
-    socket.on("error", () => {
-      failure = true;
-    });
-    socket.once("close", () => {
-      if (!failure && leaf) resolve(leaf);
-      else reject(new Error("Owned trusted TLS observation/drain failed"));
-    });
-  });
+  return controls.trustedCertificate({ ...c, port });
 }
 async function freePort() {
   const server = net.createServer((socket) => socket.destroy());
@@ -441,16 +422,22 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
   };
   const hostSelector = `hostnameport=${c.domain}:${c.port}`,
     shadowSelector = `ipport=127.0.0.1:${c.port}`;
+  if (typeof c.mark === "function") c.mark("rollback-original");
   const originalLeaf = await peer(c),
     originalThumb = originalLeaf.fingerprint.replaceAll(":", "");
   assert.equal(originalThumb, c.thumbprint);
-  const originalNative = JSON.parse(ps(nativeCertificateScript(originalThumb))),
-    originalSni = await endpoint(hostSelector),
-    originalSite = JSON.parse(ps(nativeSiteScript(c.site, c.domain, c.port)));
+  if (typeof c.mark === "function") c.mark("rollback-original-native");
+  const originalNative = JSON.parse(ps(nativeCertificateScript(originalThumb)));
+  if (typeof c.mark === "function") c.mark("rollback-original-sni");
+  const originalSni = await endpoint(hostSelector);
+  if (typeof c.mark === "function") c.mark("rollback-original-iis");
+  const originalSite = JSON.parse(ps(nativeSiteScript(c.site, c.domain, c.port)));
+  if (typeof c.mark === "function") c.mark("rollback-original-binding");
   if (rollbackFailure) assert.equal(originalNative.bits, 2048);
   assert.equal(originalSni?.thumbprint, originalThumb);
   assert.equal(String(originalSni.storeName).toLowerCase(), "my");
   assert.equal(originalSite.thumb, originalThumb);
+  if (typeof c.mark === "function") c.mark("rollback-original-shadow");
   assertNoShadow(await listing(), c.port, c.domain);
   const files = () =>
     ["config.json", "credential", "signing-key-pin.json"].map((name) =>
@@ -463,6 +450,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
         [workspaceId, certificateId],
       )
     ).rows;
+  if (typeof c.mark === "function") c.mark("rollback-original-profile");
   const protectedBefore = files(),
     profileBefore = await profile();
   assert.equal(profileBefore.length, 1);
@@ -472,6 +460,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
   assert.equal(storedProfile.target.binding.site, c.site);
   assert.equal(storedProfile.target.binding.port, c.port);
   assert.equal(storedProfile.target.binding.sniHost, c.domain);
+  if (typeof c.mark === "function") c.mark("rollback-original-agent");
   const agentRows = (
     await pool.query(
       "SELECT id FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2",
@@ -479,6 +468,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
     )
   ).rows;
   assert.equal(agentRows.length, 1);
+  if (typeof c.mark === "function") c.mark("rollback-original-port");
   const siblingPort = await freePort();
   assert.notEqual(siblingPort, c.port);
   const siblingSite = `CertOpsVerify-${crypto.randomUUID()}`,
@@ -490,6 +480,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
       ) === siblingPort,
   );
   assert.equal(siblingConflicts.length, 0);
+  if (typeof c.mark === "function") c.mark("rollback-original-sibling");
   assert.equal(
     ps(
       `Import-Module WebAdministration;[string][bool](Get-Website -Name '${siblingSite}' -ErrorAction SilentlyContinue)`,
@@ -510,6 +501,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
   ps(
     `Import-Module WebAdministration;New-Website -Name '${siblingSite}' -PhysicalPath '${siblingDirectory.replaceAll("'", "''")}' -IPAddress '*' -Port ${siblingPort} -HostHeader '${c.domain}' -Ssl|Out-Null;Set-WebBinding -Name '${siblingSite}' -BindingInformation '*:${siblingPort}:${c.domain}' -PropertyName sslFlags -Value 1;$b=Get-WebBinding -Name '${siblingSite}' -Protocol https;$b.AddSslCertificate('${originalThumb}','My')`,
   );
+  if (typeof c.mark === "function") c.mark("rollback-sibling");
   const siblingNative = await endpoint(siblingSelector),
     siblingIis = JSON.parse(
       ps(nativeSiteScript(siblingSite, c.domain, siblingPort)),
@@ -520,6 +512,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
   assert.equal(siblingIis.thumb, originalThumb);
   assert.equal(sha((await peer(c, siblingPort)).raw), sha(originalLeaf.raw));
   const shadowAppId = crypto.randomUUID();
+  if (typeof c.mark === "function") c.mark("rollback-shadow");
   let shadowNative;
   if (!bindFailure) {
   run("netsh.exe", [
@@ -610,6 +603,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
     assert.ok(uuid(response.body.job.id));
     return response.body.job.id;
   };
+  if (typeof c.mark === "function") c.mark("rollback-failure");
   const failedJobId = await submit();
   if (bindFailure) c.nativeBindInterposer.admit(failedJobId);
   const failed = await waitUntil(async () => {
@@ -640,6 +634,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
       ? /IIS binding deploy failed \(VERIFY_FAILED\).*rolledBack: false/
       : bindFailure ? /IIS binding deploy failed \(BIND_FAILED\).*rolledBack: true/ : /IIS binding deploy failed \(VERIFY_FAILED\).*rolledBack: true/,
   );
+  if (typeof c.mark === "function") c.mark("rollback-evidence");
   const failures = (
     await pool.query(
       "SELECT e.metadata FROM certificate_evidence e JOIN certificate_jobs j ON j.workspace_id=e.workspace_id AND j.id=e.job_id WHERE e.workspace_id=$1 AND e.job_id=$2 AND e.claim_id=j.claim_id AND e.evidence_type='validation.failed' AND e.metadata->>'step'='iis-bind'",
@@ -732,6 +727,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
   assert.equal(await endpoint(shadowSelector), undefined);
   if (rollbackFailure) assert.equal(await endpoint(hostSelector), undefined);
   else assert.equal(sha((await peer(c)).raw), sha(originalLeaf.raw));
+  if (typeof c.mark === "function") c.mark("rollback-retry");
   const retryJobId = await submit(),
     retry = await waitUntil(async () => {
       const row = await job(retryJobId);
@@ -882,6 +878,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
   fs.rmdirSync(siblingDirectory);
   owned();
   guarded.release();
+  if (typeof c.mark === "function") c.mark("rollback-final");
   const failedContract = rollbackFailure
     ? require("./certops-windows-installed-failed-rollback")
     : null;
@@ -944,6 +941,7 @@ module.exports = {
   validateClaim,
   validateIssued,
   nativeCertificateScript,
+  nativeBindingThumbprintScript,
   nativeSiteScript,
   removeOwnedSiteScript,
   readOwned,

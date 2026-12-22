@@ -144,6 +144,9 @@ export function availableProviders(capabilities, allProviders) {
  * that choice made no other agent does.
  */
 function agentStepDone(certops, saved, objective) {
+  // A new journey has no platform yet. The Linux default must not
+  // complete installation before the operator chooses a destination.
+  if (!saved.objective) return false;
   const agents = certops?.agents;
   // The Kubernetes controller is not an agent: it counts once it has
   // reported from a cluster (the one named in the guide, when it names one).

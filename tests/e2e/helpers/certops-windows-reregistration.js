@@ -9,8 +9,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 
-async function qualifyWindowsReregistration({ baseUrl, workspaceId, oldAgentId, pool, createBootstrap, packageRoot, workDir }) {
+async function qualifyWindowsReregistration({ baseUrl, workspaceId, oldAgentId, pool, createBootstrap, packageRoot, workDir, installedPathReceipt }) {
   assert.equal(process.platform, "win32");
+  require("./certops-windows-installed-handoff").assertHandoffRoot(workDir, installedPathReceipt);
+  const { timestamp } = require("./certops-windows-capability-refresh");
   const oldAgent = (await pool.query("SELECT id,status,credential_hash FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, oldAgentId])).rows[0];
   assert.equal(oldAgent?.status, "retired", "re-registration fixture requires an actually retired predecessor");
   const oldJobs = async () => (await pool.query("SELECT id,status,attempt_count,claim_id FROM certificate_jobs WHERE workspace_id=$1 AND assigned_agent_id=$2 ORDER BY id", [workspaceId, oldAgent.id])).rows;
@@ -55,10 +57,10 @@ async function qualifyWindowsReregistration({ baseUrl, workspaceId, oldAgentId, 
     do {
       assert.equal(replacement.exitCode, null); assert.equal(replacement.signalCode, null);
       registered = (await pool.query("SELECT id,status,platform,created_at,last_seen_at,declared_target_selectors FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, config.agentId])).rows[0];
-      if (registered && Date.parse(registered.last_seen_at) > Date.parse(registered.created_at)) break;
+      if (registered && timestamp(registered.last_seen_at) > timestamp(registered.created_at)) break;
       await new Promise(resolve => setTimeout(resolve, 100));
     } while (Date.now() < deadline);
-    assert.ok(registered && Date.parse(registered.last_seen_at) > Date.parse(registered.created_at), "replacement must register and subsequently heartbeat using its real persisted credential");
+    assert.ok(registered && timestamp(registered.last_seen_at) > timestamp(registered.created_at), "replacement must register and subsequently heartbeat using its real persisted credential");
     assert.equal(registered.status, "active"); assert.equal(registered.platform, "win32"); assert.notEqual(registered.id, oldAgent.id);
     assert.deepEqual(registered.declared_target_selectors, config.declaredTargetSelectors);
     assert.ok(fs.statSync(path.join(state, "credential")).size > 0);
@@ -73,7 +75,7 @@ async function qualifyWindowsReregistration({ baseUrl, workspaceId, oldAgentId, 
     await closed;
   }
   const refreshed = await require("./certops-windows-capability-refresh").qualifyWindowsCapabilityRefresh({
-    pool, workspaceId, agentId: config.agentId, state, packageRoot,
+    pool, workspaceId, agentId: config.agentId, state, packageRoot, installedPathReceipt,
   });
   return { ...registrationResult, ...refreshed };
 }

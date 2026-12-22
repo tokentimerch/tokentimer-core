@@ -22,8 +22,13 @@ test("cross-store proof refuses missing, coerced and unbounded native facts", ()
 test("clean Windows host lanes build the current metadata helper before any host cleanup case", () => {
   const yaml = require("node:module").createRequire(require.resolve("../node_modules/mocha/package.json"))("js-yaml");
   const workflows = path.join(root, ".github/workflows");
-  const windows = yaml.load(fs.readFileSync(path.join(workflows, "certops-qualification.yml"), "utf8")).jobs.windows;
-  const releaseGo = yaml.load(fs.readFileSync(path.join(workflows, "windows-agent-signing-pilot.yml"), "utf8")).env.PILOT_GO_VERSION;
+  const jobs = file => yaml.load(fs.readFileSync(path.join(workflows, file), "utf8")).jobs;
+  const windows = jobs("certops-qualification.yml").windows;
+  // The signing pilot builds historical sources. Follow the agent that ships from main.
+  const releaseGo = jobs("release.yml")["pack-agent"].env.GO_VERSION;
+  const signing = jobs("windows-agent-release-signing.yml").build;
+  const signingGo = signing.steps.find(step => step.uses?.startsWith("actions/setup-go@"));
+  const preflight = jobs("windows-agent-signing-preflight.yml");
   const { steps } = windows;
   const setup = steps.findIndex(step => typeof step.uses === "string" && step.uses.startsWith("actions/setup-go@"));
   const build = steps.findIndex(step => step.run === "node packages/agent/scripts/build-windows-chain-helper.js");
@@ -31,7 +36,10 @@ test("clean Windows host lanes build the current metadata helper before any host
   assert.ok(setup >= 0 && setup < build && build < host, "Go setup must precede the metadata helper build and host tests");
   assert.match(steps[setup].uses, /^actions\/setup-go@[a-f0-9]{40}$/, "Go setup must use a commit SHA pin");
   assert.match(releaseGo, /^\d+\.\d+\.\d+$/);
-  assert.equal(steps[setup].with["go-version"], releaseGo);
+  assert.equal(signingGo.with["go-version"], releaseGo, "Windows release signing must use the packaged Go version");
+  assert.equal(preflight.build.env.GO_VERSION, releaseGo, "Windows preflight must use the packaged Go version");
+  assert.equal(preflight["sbom-preflight"].env.GO_VERSION, releaseGo, "SBOM preflight must use the packaged Go version");
+  assert.equal(steps[setup].with["go-version"], releaseGo, "Windows host qualification must use the packaged Go version");
   assert.equal(windows.env.GOTOOLCHAIN, "local");
 });
 

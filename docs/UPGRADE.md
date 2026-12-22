@@ -15,7 +15,11 @@ Follow [fingerprint inventory upgrade guidance](CONFIGURATION.md#upgrading-to-fi
 
 ## Docker Compose
 
-From the installed Compose directory, update the deployment files to the target release and review `.env.example` changes without overwriting your `.env`. Set `TT_IMAGE_TAG` to the selected published release in `.env`, then:
+From the installed Compose directory, update the deployment files to the target release and review `.env.example` changes without overwriting your `.env`. Set `TT_IMAGE_TAG` to the selected published release in `.env`. If `TT_IMAGE_TAG` was exported in the current shell, run `unset TT_IMAGE_TAG` so Compose reads the value from `.env`.
+
+Keep the original Compose project name, environment-file options and additional `-f` files in their original order for every command below.
+
+Then run:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.images.yml pull
@@ -36,6 +40,7 @@ read -r -p 'Target Core chart version: ' CORE_CHART_VERSION
 helm upgrade tokentimer oci://ghcr.io/tokentimerch/charts/tokentimer \
   --version "$CORE_CHART_VERSION" -f my-values.yaml -n tokentimer --wait
 kubectl rollout status deployment/tokentimer-api -n tokentimer
+kubectl rollout status deployment/tokentimer-dashboard -n tokentimer
 kubectl get jobs,cronjobs -n tokentimer
 ```
 
@@ -46,6 +51,10 @@ Check that the API, dashboard, and six worker CronJobs reference the target imag
 Sign in, check the inventory and workspace recipients, run the SMTP test, and inspect discovery/delivery worker results. Follow [First asset and alert check](FIRST_ASSET.md) when verifying the full notification path. If you use CertOps, confirm agent compatibility and renewal state before scheduling real work.
 
 If you adopt a database with SSO, verify local administrator access and select a single enabled provider in **SSO Providers** if more than one is enabled. Verify sign-in through the selected provider before directing users to the new installation. See [changing providers](AUTHENTICATION.md#single-sign-on).
+
+### Weekly digest schedules
+
+**Operator action:** Existing workspaces default to Monday after upgrading. If a custom cron previously sent your digest on another day, select the previous **Weekly digest day** in **Alert Preferences**. The worker checks hourly by default. For narrower windows, set `WORKER_WEEKLY_DIGEST_CRON` in Compose or `worker.cronjobs.weeklyDigest.schedule` in Helm to `*/15 * * * *` and make sure a check falls inside the window. [Worker schedules](../apps/worker/queue-architecture.md#default-schedules)
 
 ## Recover a failed upgrade
 

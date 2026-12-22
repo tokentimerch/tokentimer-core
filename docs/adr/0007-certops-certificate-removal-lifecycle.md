@@ -108,6 +108,13 @@ lifecycle unchanged and show the conflict. Revoked/decommissioned certificates
 with fresh presence remain available through the Revoked and Decommissioned
 status filters, labeled **Still observed**.
 
+A signed-in workspace operator can correct a decommission decision with an
+explicit restore of the same fingerprint and a non-secret reason. The
+transaction records the audit event and updates matching sources and linked
+assets together. Management periods stay closed and suppressed alerts stay
+in history. Starting management again uses normal quota admission. Revocation
+remains terminal.
+
 Revocation can be recorded while a mutating job is claimed or running. Such jobs
 retain their claim and lease and require operator reconciliation. A completion
 that overlaps retirement retains the executor's reported outcome but cannot

@@ -221,7 +221,8 @@
       {
         "file": "certops-iis-topology-ingestion-projection.test.js",
         "names": [
-          "folds an old HTTP.sys location only while the newer IIS capture is attested"
+          "folds an old HTTP.sys location only while the newer IIS capture is attested",
+          "adopts the observed SNI binding with the documented DNS selector"
         ]
       }
     ]
@@ -332,6 +333,11 @@
           "endpoint deletion/recreation preserves identity, observations and separate source periods",
           "deletion closes a Domain Checker source reused by an endpoint",
           "retired rediscovery remains retired; revoked A does not leak into rotated B",
+          "records the checker removal, decommissioned and same-certificate re-add sequence",
+          "records the checker removal, revoked and same-certificate re-add sequence",
+          "restores a decommissioned identity atomically while preserving closed management",
+          "refuses restoration of a revoked identity",
+          "rolls back both the restore and audit with a caller-owned transaction",
           "late A observations update history without moving B's management association backwards",
           "retirement and rotation respect active fingerprints sharing one token",
           "database lifecycle rejects retired reactivation and revoked downgrade",
@@ -409,6 +415,7 @@
           "late claimed results cannot update a re-added provisioning source or a rotated active source",
           "filters grouped inventory by Windows observation source",
           "keeps an active renewal profile representative when later discovery observes the same leaf",
+          "matches only the owning identity when a certificate source rotates",
           "searches every associated managed certificate's public properties",
           "transfers several tokens with managed certificate histories atomically",
           "refuses transfer during an active AD CS enrollment without moving any token",
@@ -619,6 +626,7 @@
         "file": "certops-agent-job-logs.test.js",
         "names": [
           "opens the stream inside the claim and leaves the signed job untouched",
+          "keeps the original log decision after the agent refreshes its capabilities",
           "answers a retried batch with the stored ack and never charges it twice",
           "never overspends the shared daily quota under concurrent ingest",
           "runs claims, ingest, reaper closes and both sweeps concurrently without deadlocking",

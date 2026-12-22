@@ -93,16 +93,18 @@ the Helm CronJob schedules.
 |-----|--------------|--------------------------|---------------|
 | Alert Discovery | `*/5 * * * *` | `WORKER_DISCOVERY_CRON` | No |
 | Alert Delivery | `1/5 * * * *` | `WORKER_DELIVERY_CRON` | No |
-| Weekly Digest | `0 9 * * 1` | `WORKER_WEEKLY_DIGEST_CRON` | No |
+| Weekly Digest | `0 * * * *` | `WORKER_WEEKLY_DIGEST_CRON` | No |
 | Endpoint Check | `*/1 * * * *` | `WORKER_ENDPOINT_CHECK_CRON` | No |
 | Auto Sync | `*/1 * * * *` | `WORKER_AUTO_SYNC_CRON` | No |
 | CertOps Maintenance | `*/1 * * * *` | `WORKER_CERTOPS_CRON` | No |
 
-A Monday run in the scheduler's timezone can send or retry weekly digests
-while the delivery window is open in each workspace's configured timezone.
-Compose uses `TZ` (UTC by default). Helm uses `worker.cronjobs.weeklyDigest.timeZone`
-(`Etc/UTC` by default). If a workspace window is closed at the scheduled time,
-another Monday run during that window can deliver the digest.
+The scheduler checks at the start of each hour by default. Each workspace chooses a delivery day
+in **Alert Preferences** (Monday by default). The weekday and weekly
+deduplication use the scheduler timezone: `TZ` for Compose or
+`worker.cronjobs.weeklyDigest.timeZone` for Helm (UTC by default).
+The delivery window uses the workspace timezone. For a window shorter than an hour,
+use `*/15 * * * *` if at least one check will fall inside it. Changing the day
+preserves the current week's delivery receipts.
 
 The runner also supports legacy interval mode for local testing or special
 deployments: set a worker cron variable to `interval`, then configure the

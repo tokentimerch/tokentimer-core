@@ -5,6 +5,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const STORE_CONNECTOR = "src/windows-material/store-connector.ps1";
+const CAPABILITY_MANIFEST = "src/capabilities/qualified-capabilities.json";
+const STORE_CAPABILITY = "windows-material-store-only-v1";
 
 const OWNED = Object.freeze([
   "scripts/install-agent.ps1",
@@ -20,6 +23,11 @@ const OWNED = Object.freeze([
     `bin/tokentimer-observed-revocation-windows-${arch}.exe`,
   ]),
 ]);
+
+function ownedSigningTargets(manifest, hasStoreConnector = false) {
+  return hasStoreConnector || manifest?.qualified?.includes(STORE_CAPABILITY)
+    ? [...OWNED, STORE_CONNECTOR] : OWNED;
+}
 
 // Unknown native modules and installer formats must never slip past the
 // explicitly selected signing targets. JavaScript remains a required payload.
@@ -43,7 +51,16 @@ function collect(root, architecture) {
   const rootStat = fs.lstatSync(root);
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw new Error("Invalid package root");
   const found = new Set();
-  const expected = new Set(OWNED);
+  const manifestPath = path.join(root, CAPABILITY_MANIFEST);
+  const manifestStat = fs.lstatSync(manifestPath, { throwIfNoEntry: false });
+  if (manifestStat && (!manifestStat.isFile() || manifestStat.isSymbolicLink() || manifestStat.nlink !== 1)) {
+    throw new Error("Invalid package capability manifest");
+  }
+  const manifest = manifestStat ? JSON.parse(fs.readFileSync(manifestPath, "utf8")) : null;
+  const storeConnector = fs.lstatSync(path.join(root, STORE_CONNECTOR), { throwIfNoEntry: false });
+  // The older pinned signing-pilot archives predate this source file.
+  const owned = ownedSigningTargets(manifest, Boolean(storeConnector));
+  const expected = new Set(owned);
   if (architecture !== "generic") expected.add(`runtime/${architecture}/node.exe`);
   function walk(dir, relative) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -66,7 +83,7 @@ function collect(root, architecture) {
   }
   walk(root, "");
   if (found.size !== expected.size || [...found].some(name => !expected.has(name))) throw new Error("Unexpected or missing executable signing target");
-  return OWNED.map(name => path.join(root, ...name.split("/")));
+  return owned.map(name => path.join(root, ...name.split("/")));
 }
 
 if (require.main === module) {
@@ -91,4 +108,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { collect, OWNED };
+module.exports = { collect, OWNED, ownedSigningTargets };

@@ -1,5 +1,5 @@
 "use strict";
-/** Owned hosted-image PostgreSQL prerequisite for the separate manual lane.
+/** Owned PostgreSQL prerequisite shared by hosted Windows qualification lanes.
  * An unknown start never grants stop authority. Cleanup stops only the captured
  * cluster and preserves its private files; it never deletes an adopted root. */
 const assert = require("node:assert/strict"),
@@ -17,20 +17,31 @@ function identity(file) {
     birth: String(s.birthtimeNs),
   };
 }
-function run(exe, args) {
+const publicSpawnErrors = new Set([
+  "EACCES",
+  "ENOBUFS",
+  "ENOENT",
+  "EPERM",
+  "ETIMEDOUT",
+]);
+function run(stage, exe, args, { ignoreOutput = false } = {}) {
   const r = spawnSync(exe, args, {
     encoding: "utf8",
     windowsHide: true,
     timeout: 180000,
     maxBuffer: 65536,
+    ...(ignoreOutput ? { stdio: "ignore" } : {}),
   });
-  assert.ifError(r.error);
-  assert.equal(
-    r.status,
-    0,
-    "Owned PostgreSQL prerequisite failed; output withheld",
-  );
-  return r.stdout.trim();
+  if (r.error || r.status !== 0) {
+    const status = Number.isInteger(r.status) ? String(r.status) : "unavailable";
+    const errorCode = publicSpawnErrors.has(r.error?.code)
+      ? r.error.code
+      : "unavailable";
+    throw new Error(
+      "Owned PostgreSQL " + stage + " failed (exit " + status + ", spawn " + errorCode + ")",
+    );
+  }
+  return r.stdout?.trim() ?? "";
 }
 function native(script) {
   const env = { ...process.env };
@@ -99,8 +110,80 @@ function validateArguments(argv, data) {
     path.win32.normalize(data).toLowerCase(),
   );
 }
-function setup() {
+function postgresVersion(bin) {
+  const output = run("probe-version", path.join(bin, "postgres.exe"), ["--version"]);
+  return /^postgres \(PostgreSQL\) (\d+\.\d+)\b/.exec(output)?.[1];
+}
+
+async function selectPostgresBin(root, hostedBin) {
+  const tools = ["postgres", "initdb", "pg_ctl", "psql", "createdb"];
+  if (
+    hostedBin &&
+    path.isAbsolute(hostedBin) &&
+    tools.every((name) => fs.existsSync(path.join(hostedBin, name + ".exe")))
+  ) {
+    const version = postgresVersion(hostedBin);
+    if (version?.startsWith("17.")) {
+      console.log("Using hosted PostgreSQL " + version);
+      return hostedBin;
+    }
+  }
+
+  // Reuse the reviewed EDB x64 bytes already used by the ARM64 emulation lane.
+  const lock = require("./certops-arm64-postgres-lock.json");
+  const { download } = require("./certops-arm64-postgres");
+  const {
+    verifyPeArchitecture,
+  } = require("../packages/agent/scripts/host/package-fixture");
+  const rootIdentity = identity(root);
+  const archive = path.join(root, "postgres.zip");
+  const extract = path.join(root, "postgres");
+  fs.mkdirSync(extract);
+  const extractIdentity = identity(extract);
+  await download(archive);
+  assert.deepEqual(identity(root), rootIdentity);
+  assert.deepEqual(identity(extract), extractIdentity);
+  run("extract-portable", path.join(process.env.SystemRoot, "System32", "tar.exe"), [
+    "-xf",
+    archive,
+    "-C",
+    extract,
+  ]);
+  assert.deepEqual(identity(extract), extractIdentity);
+  const bin = path.join(extract, "pgsql", "bin");
+  for (const tool of tools) {
+    verifyPeArchitecture(path.join(bin, tool + ".exe"), 0x8664);
+  }
+  assert.equal(postgresVersion(bin), lock.version, "Unexpected pinned PostgreSQL version");
+  console.log(
+    "Using pinned PostgreSQL " + lock.build + " (" + lock.sha256 + ")",
+  );
+  return bin;
+}
+
+function initializeData(bin, data) {
+  assert.ok(!fs.existsSync(data), "Owned PostgreSQL initdb data directory must be absent");
+  const quote = (value) => "'" + value.replaceAll("'", "''") + "'";
+  // The earlier hosted fixture invoked initdb through pwsh and let it create
+  // the data directory. Do not take initdb's pre-existing-directory ACL path.
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$PSNativeCommandUseErrorActionPreference = $false",
+    "& " + quote(path.join(bin, "initdb.exe")) + " -D " + quote(data) +
+      " -U postgres -A trust --encoding=UTF8 *> $null",
+    "exit $LASTEXITCODE",
+  ].join("\n");
+  run("initdb", "pwsh.exe", [
+    "-NoProfile",
+    "-NonInteractive",
+    "-EncodedCommand",
+    Buffer.from(script, "utf16le").toString("base64"),
+  ], { ignoreOutput: true });
+}
+
+async function setup() {
   assert.equal(process.platform, "win32");
+  assert.equal(process.arch, "x64");
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
   const nonce = crypto.randomBytes(16).toString("hex"),
@@ -111,15 +194,13 @@ function setup() {
     data = path.join(root, "data");
   assert.equal(fs.existsSync(root), false);
   fs.mkdirSync(root);
-  fs.mkdirSync(data);
   const r = {
     schemaVersion: 1,
     nonce,
     root,
     data,
     rootIdentity: identity(root),
-    dataIdentity: identity(data),
-    bin: path.resolve(process.env.PGBIN),
+    bin: await selectPostgresBin(root, process.env.PGBIN),
   };
   // No cleanup environment is published until initdb/start and independent SQL,
   // listener, command-line and native process observations all succeed.
@@ -131,32 +212,31 @@ function setup() {
     "0",
   );
   assert.deepEqual(identity(root), r.rootIdentity);
-  assert.deepEqual(identity(data), r.dataIdentity);
-  run(exe("initdb"), [
-    "-D",
-    data,
-    "-U",
-    "postgres",
-    "-A",
-    "trust",
-    "--encoding=UTF8",
-  ]);
+  initializeData(r.bin, data);
   assert.deepEqual(identity(root), r.rootIdentity);
-  assert.deepEqual(identity(data), r.dataIdentity);
-  run(exe("pg_ctl"), [
-    "-D",
-    data,
-    "-l",
-    path.join(root, "private-pg.log"),
-    "-o",
-    "-h 127.0.0.1 -p 55432",
-    "-w",
+  assert.equal(fs.lstatSync(data).isDirectory(), true);
+  r.dataIdentity = identity(data);
+  // The Windows server can inherit pg_ctl's captured pipes and keep Node
+  // waiting after pg_ctl exits. The server has its own private log file.
+  run(
     "start",
-  ]);
+    exe("pg_ctl"),
+    [
+      "-D",
+      data,
+      "-l",
+      path.join(root, "private-pg.log"),
+      "-o",
+      "-h 127.0.0.1 -p 55432",
+      "-w",
+      "start",
+    ],
+    { ignoreOutput: true },
+  );
   assert.equal(
     path.win32
       .normalize(
-        run(exe("psql"), [
+        run("verify-data-directory", exe("psql"), [
           "-h",
           "127.0.0.1",
           "-p",
@@ -171,6 +251,24 @@ function setup() {
       )
       .toLowerCase(),
     path.win32.normalize(data).toLowerCase(),
+  );
+  const versionNum = Number(
+    run("verify-server-version", exe("psql"), [
+      "-h",
+      "127.0.0.1",
+      "-p",
+      "55432",
+      "-U",
+      "postgres",
+      "-d",
+      "postgres",
+      "-Atc",
+      "SHOW server_version_num",
+    ]),
+  );
+  assert.ok(
+    versionNum >= 170000 && versionNum < 180000,
+    "Owned listener must run PostgreSQL 17",
   );
   r.pidFileSha256 = sha(fs.readFileSync(path.join(data, "postmaster.pid")));
   const pid = Number(
@@ -205,7 +303,7 @@ function setup() {
     ),
   );
   validateArguments(argv, data);
-  run(exe("createdb"), [
+  run("create-db", exe("createdb"), [
     "-h",
     "127.0.0.1",
     "-p",
@@ -259,14 +357,23 @@ function cleanup() {
   native(cleanupScript(r));
 }
 if (require.main === module) {
-  try {
-    const mode = process.argv[2];
-    assert.ok(["setup", "cleanup"].includes(mode));
-    if (mode === "setup") setup();
-    else cleanup();
-  } catch (error) {
-    console.error(error.message);
-    process.exitCode = 1;
-  }
+  Promise.resolve()
+    .then(() => {
+      const mode = process.argv[2];
+      assert.ok(["setup", "cleanup"].includes(mode));
+      return mode === "setup" ? setup() : cleanup();
+    })
+    .catch((error) => {
+      console.error(error.message);
+      process.exitCode = 1;
+    });
 }
-module.exports = { identity, validate, validateArguments, cleanupScript };
+module.exports = {
+  identity,
+  validate,
+  validateArguments,
+  cleanupScript,
+  selectPostgresBin,
+  initializeData,
+  run,
+};

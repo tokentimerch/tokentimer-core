@@ -18,6 +18,8 @@ Optional: copy `.env.example` to `.env` when you need custom values (without it,
 - Dashboard on http://localhost:5173
 - Worker runner for discovery, delivery, auto-sync, endpoint checks, and weekly digest scheduling
 
+The dashboard dev server listens locally by default. The Docker dev profile publishes port 5173 on loopback. Dashboard builds expose only the public `VITE_*` settings listed in `apps/dashboard/vite.config.js`.
+
 Use `pnpm run dev:noDB` to skip the Docker PostgreSQL step when you already run the database yourself. Run migrations yourself first:
 
 ```bash
@@ -86,7 +88,7 @@ API_URL=http://localhost:4000
 # WORKER_DELIVERY_CRON="1/5 * * * *"
 # WORKER_AUTO_SYNC_CRON="*/1 * * * *"
 # WORKER_ENDPOINT_CHECK_CRON="*/1 * * * *"
-# WORKER_WEEKLY_DIGEST_CRON="0 9 * * 1"
+# WORKER_WEEKLY_DIGEST_CRON="0 * * * *"
 # WORKER_CERTOPS_CRON="*/1 * * * *"
 ```
 
@@ -167,13 +169,14 @@ pnpm --filter @tokentimer/worker start:certops
 
 ## Helm smoke test
 
-The Helm smoke test deploys TokenTimer into an ephemeral Kubernetes cluster and verifies that the API is reachable through its Kubernetes Service and returns a healthy response from `/health`.
+The Helm smoke test verifies API health, dashboard and CertOps controller readiness, and completion of one Job from each of the six worker CronJobs in a disposable cluster.
 
 ### Prerequisites
 
 - Docker
 - `kubectl`
 - Helm
+- Python 3
 - [kind](https://kind.sigs.k8s.io/)
 - A working internet connection to pull the required container images and Helm charts
 
@@ -184,13 +187,13 @@ Create a Kubernetes cluster using a version compatible with the chart requiremen
 ```bash
 kind create cluster \
   --name ephemeral-smoke-test-cluster \
-  --image kindest/node:v1.29.14
+  --image kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
 
 kubectl cluster-info \
   --context kind-ephemeral-smoke-test-cluster
 ```
 
-Install the chart prerequisites (ServiceMonitor CRD and CloudNativePG operator), using the same versions and commands as the CI workflow:
+Install the chart prerequisites (ServiceMonitor CRD, CloudNativePG and cert-manager), using the same versions and commands as the CI workflow:
 
 ```bash
 helm repo add cnpg https://cloudnative-pg.github.io/charts
@@ -208,7 +211,16 @@ helm install cnpg-operator cnpg/cloudnative-pg \
   --create-namespace \
   --version 0.23.0 \
   --wait
+
+helm install cert-manager oci://quay.io/jetstack/charts/cert-manager \
+  --version v1.20.4 --namespace cert-manager --create-namespace \
+  --set crds.enabled=true --wait --timeout 5m
+kubectl create namespace tokentimer
+kubectl create secret generic certops-api-token --namespace tokentimer \
+  --from-literal=token="$(printf 'ttx_%016x_%064x' 0 0)"
 ```
+
+For unreleased changes, build and load the API, dashboard, worker and controller images and pass their tags as shown in the [CI Helm smoke job](.github/workflows/ci.yml).
 
 Install TokenTimer using the smoke-test values. `config.adminEmail` is required by the chart even when the smoke-test values leave it empty:
 
@@ -221,12 +233,10 @@ helm install tokentimer ./deploy/helm \
   --set api.env.NODE_ENV=development
 ```
 
-Wait for the API deployment:
+Run the CI check with the disposable cluster context. It waits for the Deployments and launches each unsuspended CronJob once. The run uses an empty queue to check startup and database access.
 
 ```bash
-kubectl rollout status deployment/tokentimer-api \
-  -n tokentimer \
-  --timeout=240s
+bash scripts/helm-smoke-verify.sh kind-ephemeral-smoke-test-cluster
 ```
 
 Run the health check from inside the cluster. Use `--attach` so the command waits for the curl response. The test pod must use labels permitted by the API NetworkPolicy:
@@ -266,11 +276,11 @@ The check fails unless the response is HTTP `200` with a JSON body containing `"
 
 ### Troubleshooting
 
-Inspect the API deployment, Service endpoints, NetworkPolicies and pod logs:
+Inspect the Deployments, Jobs, recent events and pod logs:
 
 ```bash
-kubectl get pods,svc,endpoints -n tokentimer
-kubectl get networkpolicy -n tokentimer
+kubectl get deployment,cronjob,job,pod -n tokentimer
+kubectl get events -n tokentimer --sort-by=.metadata.creationTimestamp
 kubectl logs -n tokentimer deployment/tokentimer-api
 helm status tokentimer -n tokentimer
 ```
@@ -310,7 +320,7 @@ Schedules are explicit and configurable. Cron defaults match
 | Alert Delivery | `WORKER_DELIVERY_CRON` | `1/5 * * * *` | No |
 | Auto Sync | `WORKER_AUTO_SYNC_CRON` | `*/1 * * * *` | No |
 | Endpoint Check | `WORKER_ENDPOINT_CHECK_CRON` | `*/1 * * * *` | No |
-| Weekly Digest | `WORKER_WEEKLY_DIGEST_CRON` | `0 9 * * 1` | No |
+| Weekly Digest | `WORKER_WEEKLY_DIGEST_CRON` | `0 * * * *` | No |
 | CertOps Maintenance | `WORKER_CERTOPS_CRON` | `*/1 * * * *` | No |
 
 ```bash
@@ -318,15 +328,16 @@ WORKER_DISCOVERY_CRON="*/5 * * * *"
 WORKER_DELIVERY_CRON="1/5 * * * *"
 WORKER_AUTO_SYNC_CRON="*/1 * * * *"
 WORKER_ENDPOINT_CHECK_CRON="*/1 * * * *"
-WORKER_WEEKLY_DIGEST_CRON="0 9 * * 1"
+WORKER_WEEKLY_DIGEST_CRON="0 * * * *"
 WORKER_CERTOPS_CRON="*/1 * * * *"
 WORKER_RUN_ON_START=false
 WORKER_EXIT_ON_ERROR=false
 ```
 
-Cron schedules use the process/container timezone. Worker Compose services set
-`TZ: ${TZ:-UTC}`; change `TZ` in `deploy/compose/.env` to shift cron times
-(for example `TZ=Europe/Zurich` for 09:00 local weekly digest).
+Cron schedules use the process/container timezone. Set `TZ` in
+`deploy/compose/.env` to change the scheduler timezone. The worker evaluates the
+chosen digest weekday in that timezone. The delivery window uses the workspace
+timezone. For 15-minute checks, set `WORKER_WEEKLY_DIGEST_CRON` to `*/15 * * * *`.
 
 ### Supported cron syntax
 

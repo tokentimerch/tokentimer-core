@@ -25,7 +25,7 @@ api:
   image:
     registry: ""
     repository: tokentimer-core-api
-    tag: "0.21.1"  # align with Chart.appVersion; release workflow updates this per tag
+    tag: "0.23.0"  # align with Chart.appVersion; release workflow updates this per tag
     digest: ""    # takes precedence over tag; pin from release-manifest.json for reproducible deploys (:latest is not the source of truth)
     pullPolicy: IfNotPresent
 
@@ -118,7 +118,7 @@ dashboard:
   image:
     registry: ""
     repository: tokentimer-core-dashboard
-    tag: "0.21.1"  # align with Chart.appVersion; release workflow updates this per tag
+    tag: "0.23.0"  # align with Chart.appVersion; release workflow updates this per tag
     digest: ""
     pullPolicy: IfNotPresent
 
@@ -165,7 +165,7 @@ worker:
   image:
     registry: ""
     repository: tokentimer-core-worker
-    tag: "0.21.1"  # align with Chart.appVersion; release workflow updates this per tag
+    tag: "0.23.0"  # align with Chart.appVersion; release workflow updates this per tag
     digest: ""
     pullPolicy: IfNotPresent
 
@@ -231,7 +231,7 @@ worker:
     # Weekly Digest -- sends weekly token-expiry summaries
     weeklyDigest:
       enabled: true
-      schedule: "0 9 * * 1"
+      schedule: "0 * * * *"
       timeZone: "Etc/UTC"
       concurrencyPolicy: Forbid
       startingDeadlineSeconds: 300
@@ -320,7 +320,7 @@ certops:
     image:
       registry: ""
       repository: tokentimer-core-k8s-controller
-      tag: "0.21.1"  # align with Chart.appVersion; release workflow updates this per tag
+      tag: "0.23.0"  # align with Chart.appVersion; release workflow updates this per tag
       digest: ""
       pullPolicy: IfNotPresent
 
@@ -359,7 +359,7 @@ ingress:
     # cert-manager.io/cluster-issuer: letsencrypt-prod
   hosts:
     - host: tokentimer.local
-      paths:
+      paths: &defaultWebPaths
         - path: /api
           pathType: Prefix
           service: api
@@ -388,6 +388,15 @@ ingress:
     # - secretName: tokentimer-tls
     #   hosts:
     #     - tokentimer.local
+
+# -- Gateway API v1 (alternative to Ingress) ------------------------------------
+httpRoute:
+  enabled: false
+  annotations: {}
+  parentRefs: []  # Reference an existing Gateway by name, optionally namespace and sectionName.
+  hostnames: []   # Empty matches every hostname allowed by the listener.
+  # Both modes start with the same paths. Override each list independently.
+  paths: *defaultWebPaths
 
 # -- PostgreSQL ----------------------------------------------------------------
 postgresql:
@@ -564,6 +573,8 @@ config:
   # false to disable the /certops API surface and worker monitor bridge.
   # Precedence: this value > System Settings DB > code default (disabled).
   certopsEnabled: true
+  # Self-hosted solo confirmation. Applies to the API and CertOps worker.
+  certopsDisableJobApprovals: false
   # Cleanup also requires qualified agents and group/local opt-in.
   certopsMaterialCleanupEnabled: false
   certopsDistributionSchedulerEnabled: true

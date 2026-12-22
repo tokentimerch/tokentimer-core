@@ -236,6 +236,7 @@ describe("CertOps route hardening", () => {
       "POST /api/v1/workspaces/:id/certops/agent-bootstrap-tokens/:tokenId/revoke",
       "POST /api/v1/workspaces/:id/certops/agents/:agentId/retire",
       "POST /api/v1/workspaces/:id/certops/agents/diagnostic-bootstrap",
+      "POST /api/v1/workspaces/:id/certops/certificate-identities/:identityId/restore",
       "POST /api/v1/workspaces/:id/certops/certificate-identities/:identityId/retire",
       "POST /api/v1/workspaces/:id/certops/certificates",
       "POST /api/v1/workspaces/:id/certops/certificates/:certId/renewal-setup",
@@ -415,6 +416,16 @@ describe("CertOps route hardening", () => {
     // authority is exactly what an operator may need during an incident.
     assert.doesNotMatch(block, /requireWorkspaceCertOpsActive/);
     assert.match(block, /detachRenewalProfile/);
+  });
+
+  it("requires a human manager for certificate identity restoration", () => {
+    const block = routeBlock("post", "/api/v1/workspaces/:id/certops/certificate-identities/:identityId/restore");
+    assert.match(block, /rejectKeyMaterial/);
+    assert.match(block, /requireCertOpsEnabled/);
+    assert.match(block, /requireCertOpsWriteRole/);
+    assert.match(block, /req\.isWorkerCall/);
+    assert.match(block, /Number\.isInteger\(req\.user\?\.id\)/);
+    assert.match(block, /CERTOPS_RESTORE_SESSION_REQUIRED/);
   });
 
   it("gates adoption as a manager write behind the pause gate and a human session", () => {

@@ -82,6 +82,7 @@ test("alive default-grace timeout nests every finite layer without changing norm
     6000000,
   );
   assert.equal(evaluate({}), 1920000);
+  assert.equal(evaluate({ CERTOPS_REPORT_SCOPE: "real-agent-windows-acme-iis/rsa-2048" }), 2880000);
   assert.equal(
     evaluate({ CERTOPS_WINDOWS_STOP_OFFLINE_REQUIRED: "1" }),
     2400000,

@@ -68,6 +68,8 @@ Hierarchy, issuer reassignment, standalone CA feasibility, response-loss/journal
 
 ## Signed Windows Store recovery
 
+For a Store-only campaign, select Windows Server 2019, 2022, or 2025 in the protected no-IIS preparation workflow. The default is Server 2022. The member must report the matching build, AMD64 and en-US before preparation records the member as ready. Preparation proves a clean member without IIS and leaves the agent absent. Use the signed generic package and the capability checklist to qualify the installed journey. The pinned Server 2022 diagnostic procedures below keep their original scope.
+
 Release evidence for `windows-store-only-adcs-v1`, `adcs-store-proof-only-v1`, `windows-store-only-acme-v1`, and `windows-store-iis-consumers-v1` is the proportionate checklist in the [certificate lifecycle qualification guide](../../e2e-qualification.md#windows-store-capability-evidence). The separate calibration procedure is available for diagnostics with admitted main media. Runtime authorization, signature verification, claim fencing, and capability admission are unchanged.
 
 The Store preparation pins for [#947](https://github.com/tokentimerch/tokentimer-core/pull/947) and [#920](https://github.com/tokentimerch/tokentimer-core/pull/920), including #920's calibration-source review, are retired. The [controller pins](../../../../../infra/certops-adcs/store-noiis-controller-pins.json), [source-review records](../../../../../infra/certops-adcs/store-controller-source-review-pins.json), and [admitted main record](../../../../../infra/certops-adcs/store-admitted-main-candidate.json) retain the original commit and tree identities, CI runs, and custody digests. Use the admitted main record for the remaining diagnostic path.

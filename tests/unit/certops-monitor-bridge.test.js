@@ -138,6 +138,20 @@ function createIdentityStore() {
       }
 
       if (
+        normalized.includes("FROM managed_certificates") &&
+        normalized.includes("token_id = $2") &&
+        normalized.includes("fingerprint_sha256 = $3") &&
+        normalized.includes("status IN ('decommissioned', 'revoked')")
+      ) {
+        const rows = [...managed.values()].filter(row =>
+          row.workspace_id === params[0] && row.token_id === params[1] &&
+          ['endpoint_monitor', 'domain_checker'].includes(row.source) &&
+          row.fingerprint_sha256 === params[2] && isRetiredStatus(row.status)
+        ).sort((a, b) => a.id.localeCompare(b.id)).slice(0, 2);
+        return { rows };
+      }
+
+      if (
         normalized.includes("FROM certificate_instances ci") &&
         normalized.includes("JOIN managed_certificates mc") &&
         normalized.includes("ci.domain_monitor_id = $2")
@@ -505,6 +519,27 @@ describe("CertOps monitor bridge zero-custody", () => {
 });
 
 describe("CertOps monitor bridge identity (monitor-source)", () => {
+  it("reuses one matching retired record without reopening its status", async () => {
+    const store = createIdentityStore();
+    const certificate = { issuer: 'Probe CA', subject: 'CN=www.example.com', fingerprintSha256: SHARED_FINGERPRINT, notAfter: '2099-01-01' };
+    const first = await bridgeObservation(store, { domainMonitorId: MONITOR_A, certificate });
+    [...store.managed.values()][0].status = 'decommissioned';
+    const second = await bridgeObservation(store, { domainMonitorId: MONITOR_B, certificate });
+    assert.equal(second.managedCertificate.id, first.managedCertificate.id);
+    assert.equal(second.managedCertificate.status, 'decommissioned');
+    assert.equal(store.managed.size, 1);
+  });
+
+  it("does not reuse an ambiguous retired fingerprint match", async () => {
+    const store = createIdentityStore();
+    const certificate = { issuer: 'Probe CA', subject: 'CN=www.example.com', fingerprintSha256: SHARED_FINGERPRINT, notAfter: '2099-01-01' };
+    await bridgeObservation(store, { domainMonitorId: MONITOR_A, certificate });
+    await bridgeObservation(store, { domainMonitorId: MONITOR_B, certificate });
+    for (const row of store.managed.values()) row.status = 'decommissioned';
+    const third = await bridgeObservation(store, { domainMonitorId: '660e8400-e29b-41d4-a716-446655440003', certificate });
+    assert.equal(third.managedCertificate.status, 'discovered');
+    assert.equal(store.managed.size, 3);
+  });
   it("exports upsertManagedCertificateByMonitorSource", () => {
     assert.equal(typeof upsertManagedCertificateByMonitorSource, "function");
   });

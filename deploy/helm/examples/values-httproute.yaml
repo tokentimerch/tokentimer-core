@@ -1,0 +1,16 @@
+# Overlay for an existing Gateway. Replace the hostname and Gateway listener details.
+config:
+  baseUrl: https://tokentimer.example.com
+  apiUrl: https://tokentimer.example.com
+  trustProxyHops: 1
+
+ingress:
+  enabled: false
+
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: public
+      namespace: networking
+      sectionName: https
+  hostnames: [tokentimer.example.com]

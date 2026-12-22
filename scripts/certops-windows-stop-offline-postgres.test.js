@@ -51,3 +51,28 @@ test("actual stop script releases the validated PID file before ordinary Postgre
     /Stop-Process|TerminateProcess|taskkill|Remove-Item/,
   );
 });
+
+test("PostgreSQL child failures expose a fixed stage and exit status without child data", () => {
+  const { run } = require("./certops-windows-stop-offline-postgres");
+  assert.throws(
+    () => run("initdb", process.execPath, [
+      "-e",
+      "console.log('private stdout'); console.error('private stderr'); process.exit(7)",
+    ]),
+    { message: "Owned PostgreSQL initdb failed (exit 7, spawn unavailable)" },
+  );
+  assert.equal(
+    run("start", process.execPath, ["-e", "console.log('private stdout')"], {
+      ignoreOutput: true,
+    }),
+    "",
+  );
+});
+
+test("initdb refuses to initialize a pre-existing data directory", () => {
+  const { initializeData } = require("./certops-windows-stop-offline-postgres");
+  assert.throws(
+    () => initializeData(__dirname, __dirname),
+    { message: "Owned PostgreSQL initdb data directory must be absent" },
+  );
+});

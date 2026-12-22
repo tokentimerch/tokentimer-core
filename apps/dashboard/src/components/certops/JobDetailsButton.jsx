@@ -45,7 +45,10 @@ function ApprovedByLine({ job }) {
   if (!name) return null;
   return (
     <Text fontSize='xs' color={muted}>
-      Approved by {name}
+      {job?.approvalAuthority === 'solo_confirmation'
+        ? 'Confirmed'
+        : 'Approved'}{' '}
+      by {name}
     </Text>
   );
 }
@@ -156,7 +159,13 @@ function JobMetadataDetails({ job, agentsById }) {
         </MetadataField>
       ) : null}
       {job?.approvedAt ? (
-        <MetadataField label='Approved'>
+        <MetadataField
+          label={
+            job.approvalAuthority === 'solo_confirmation'
+              ? 'Confirmed'
+              : 'Approved'
+          }
+        >
           <Text fontSize='xs'>{formatDateTime(job.approvedAt)}</Text>
         </MetadataField>
       ) : null}

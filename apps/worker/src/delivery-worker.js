@@ -30,6 +30,7 @@ import crypto from "node:crypto";
 import { logger } from "./logger.js";
 import emailAddress from "../../../packages/email-address/index.js";
 import { computeDaysLeft } from "./shared/thresholds.js";
+import { rotationDeadlineLabel } from "./shared/rotationDeadlineLabel.js";
 import { sanitizeWhatsAppTemplateVars } from "./shared/whatsappTemplateVars.js";
 import {
   resolveContactGroupsForAsset,
@@ -182,16 +183,20 @@ function buildEmailContent(alert, resolvedDays) {
   // Handle expired tokens (negative days) with appropriate messaging
   const isExpired = days <= 0;
   const daysText = isExpired ? Math.abs(days) : days;
-  const timePhrase = isExpired ? "expired" : "expiring";
+  const rotationSource = alert.rotation_date_source;
+  const deadlineLabel = rotationSource ? rotationDeadlineLabel(rotationSource) : "Expiration date";
+  const timePhrase = rotationSource ? (isExpired ? "was due for rotation" : "is due for rotation") : (isExpired ? "expired" : "expiring");
   const subject = `${name} ${timePhrase} ${isExpired ? `${daysText} day(s) ago` : `in ${daysText} day(s)`}`;
 
   const lines = [];
-  if (isExpired) {
+  if (rotationSource) {
+    lines.push(subject + ".");
+  } else if (isExpired) {
     lines.push(`${name} expired ${daysText} day(s) ago.`);
   } else {
     lines.push(`${name} is scheduled to expire in ${daysText} day(s).`);
   }
-  if (expires) lines.push(`Expiration date: ${expires}`);
+  if (expires) lines.push(`${deadlineLabel}: ${expires}`);
   lines.push("");
 
   const fields = [
@@ -232,7 +237,9 @@ function buildEmailContent(alert, resolvedDays) {
 
   // Build HTML content for template
   const htmlContentLines = [];
-  if (isExpired) {
+  if (rotationSource) {
+    htmlContentLines.push(`<p><strong>${name}</strong> ${timePhrase} <strong>${daysText}</strong> day(s) ${isExpired ? "ago" : "from now"}.</p>`);
+  } else if (isExpired) {
     htmlContentLines.push(
       `<p><strong>${name}</strong> expired <strong>${daysText}</strong> day(s) ago.</p>`,
     );
@@ -243,7 +250,7 @@ function buildEmailContent(alert, resolvedDays) {
   }
   if (expires)
     htmlContentLines.push(
-      `<p><strong>Expiration date:</strong> ${expires}</p>`,
+      `<p><strong>${deadlineLabel}:</strong> ${expires}</p>`,
     );
   htmlContentLines.push(
     '<h3 style="color: #1a202c; font-size: 18px; font-weight: 600; margin: 20px 0 10px;">Details</h3>',
@@ -1572,6 +1579,7 @@ function webhookEndpointTerminal(result) {
 
 // Exported for direct unit testing without spinning up the full worker job.
 export const _test = {
+  buildEmailContent,
   DEGRADED_ATTEMPTS_THRESHOLD,
   incidentAssetLabel,
   writeAlertAudit,
@@ -1689,6 +1697,8 @@ export async function deliveryWorkerJob({
          COALESCE(ws.delivery_window_tz, wsf.delivery_window_tz, wjj.delivery_window_tz) AS delivery_window_tz,
          COALESCE(ws.webhooks_alerts_enabled, wsf.webhooks_alerts_enabled, wjj.webhooks_alerts_enabled, FALSE) AS webhooks_alerts_enabled,
          t.name, t.type, t.category, t.expiration::date AS expiration,
+         CASE WHEN t.source_dimensions->>'kvDeadline' = 'rotation_policy'
+              THEN t.source_dimensions->'kvRotation'->>'dateSource' END AS rotation_date_source,
          t.domains, t.location, t.used_by, t.issuer, t.serial_number, t.subject, 
          t.key_size, t.algorithm, t.license_type, t.vendor, t.cost, 
          t.renewal_url, t.renewal_date::date AS renewal_date, t.contacts, 
@@ -2005,6 +2015,14 @@ export async function deliveryWorkerJob({
           alert.channels,
           { isRetry: Number(alert.attempts || 0) > 0 },
         );
+        // Context is captured at the attempt, since assignments can change
+        // after enqueue. It does not assert that every group was delivered to.
+        const renewalAlertGroups = String(alert.alert_key || '').startsWith('cert_renewal_failed:')
+          ? { renewalAlertGroups: eligibleGroups.map(group => ({
+              id: String(group.id).slice(0, 128),
+              name: String(group.name || '').slice(0, 256),
+            })) }
+          : {};
         let priorDeliveryRows = [];
         try {
           const priorDeliveryRes = await client.query(
@@ -2230,7 +2248,7 @@ export async function deliveryWorkerJob({
                     alert.workspace_id,
                     infrastructure ? "failed" : "blocked",
                     errorCode,
-                    JSON.stringify({ group_id: groupIdUsed, code: errorCode }),
+                    JSON.stringify({ group_id: groupIdUsed, code: errorCode, ...renewalAlertGroups }),
                   ],
                 );
               } else if (trimmed.length === 0) {
@@ -2316,7 +2334,7 @@ export async function deliveryWorkerJob({
                           "email",
                           "failed",
                           liveCode,
-                          JSON.stringify({ group_id: groupIdUsed, code: liveCode, recipient: rcpt }),
+                          JSON.stringify({ group_id: groupIdUsed, code: liveCode, recipient: rcpt, ...renewalAlertGroups }),
                         ],
                       );
                       continue;
@@ -2334,7 +2352,7 @@ export async function deliveryWorkerJob({
                         "email",
                         "blocked",
                         errorCode,
-                        JSON.stringify({ group_id: groupIdUsed, code: errorCode, recipient: rcpt }),
+                        JSON.stringify({ group_id: groupIdUsed, code: errorCode, recipient: rcpt, ...renewalAlertGroups }),
                       ],
                     );
                     continue;
@@ -2374,6 +2392,7 @@ export async function deliveryWorkerJob({
                       JSON.stringify({
                         group_id: groupIdUsed,
                         recipient: rcpt,
+                        ...renewalAlertGroups,
                       }),
                     ],
                   );
@@ -2493,6 +2512,7 @@ export async function deliveryWorkerJob({
                           urlDomain: null,
                           urlHash: blankHash,
                           group_id: groupIdUsedForWebhooks,
+                          ...renewalAlertGroups,
                           terminal: true,
                           code: "WEBHOOK_INVALID_URL",
                           retryGeneration: webhookGeneration,
@@ -2615,11 +2635,18 @@ export async function deliveryWorkerJob({
                         (expires ? ` (on ${expires})` : "") +
                         `.`;
 
+                    if (alert.rotation_date_source) {
+                      text = `${name}: ${rotationDeadlineLabel(alert.rotation_date_source)}: ${expires}.`;
+                    }
                     tokenData = {
                       token_id: alert.token_id,
                       name: alert.name,
                       type: alert.type,
                       expiration: expires,
+                      ...(alert.rotation_date_source ? {
+                        rotation_deadline: expires,
+                        rotation_date_source: alert.rotation_date_source,
+                      } : {}),
                       daysLeft: daysLeft,
                       ...(alert.renewal_url && {
                         renewal_url: alert.renewal_url,
@@ -2772,6 +2799,7 @@ export async function deliveryWorkerJob({
                         urlHash,
                         ...(kind === "pagerduty" && { destination_id: urlHash }),
                         group_id: groupIdUsedForWebhooks,
+                        ...renewalAlertGroups,
                         payload_type: isDistributionAlert(alert) ? "certops_distribution" : isEndpointHealthWebhook
                           ? "endpoint_health"
                           : isCertRenewalFailedWebhook
@@ -2998,6 +3026,8 @@ export async function deliveryWorkerJob({
                     // Build smart details based on token type and available information
                     const buildDetails = (tokenData) => {
                       const details = [];
+                      if (tokenData.rotation_date_source)
+                        details.push(rotationDeadlineLabel(tokenData.rotation_date_source));
                       if (tokenData.issuer)
                         details.push(`Issuer: ${tokenData.issuer}`);
                       if (tokenData.location)

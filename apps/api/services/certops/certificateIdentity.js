@@ -44,13 +44,12 @@ function normalizeCertificateSearchQuery(value) {
     .trim()
     .slice(0, 256);
   if (!q) return null;
-  const fingerprintNeedle = q.replace(/[^a-fA-F0-9]/g, "").toLowerCase();
-  return {
-    q,
-    // Short hex fragments match too many SHA-256 values to be useful.
-    fingerprintNeedle:
-      fingerprintNeedle.length >= 4 ? fingerprintNeedle : null,
-  };
+  // Only compact actual hex input. Dropping letters from a hostname or ID
+  // can otherwise turn an unrelated text query into a fingerprint match.
+  const hex = /^(?:[a-f0-9]+|[a-f0-9]{2}(?:[:\s-]+[a-f0-9]{2})+)$/i.test(q)
+    ? q.replace(/[:\s-]/g, "").toLowerCase()
+    : "";
+  return { q, fingerprintNeedle: hex.length >= 4 ? hex : null };
 }
 
 function reasonFor(value) {
@@ -273,6 +272,12 @@ async function listCertificateIdentities({
   if (search) {
     params.push(search.q.toLowerCase());
     const textParam = params.length;
+    const hexParam = search.fingerprintNeedle ? params.push(search.fingerprintNeedle) : null;
+    // Windows and OpenSSL display byte separators differently. Match serials
+    // in both live records and retained snapshots, never in restricted search.
+    const propertyMatch = `position($${textParam} in lower(property.value)) > 0` +
+      (hexParam ? ` OR (property.key = 'serialNumber' AND
+        position($${hexParam} in translate(lower(property.value), ': -', '')) > 0)` : "");
     // Operator connections search only what the operator projection can show:
     // names, issuer and subject alternative names. The full search below also
     // reads certificate bodies, lifecycle reasons, key references and deployed
@@ -304,7 +309,10 @@ async function listCertificateIdentities({
         SELECT 1 FROM managed_certificates searchable
         WHERE searchable.workspace_id = $1 AND (
           (kind = 'provisional' AND searchable.id = candidates.id) OR
-          (kind = 'identity' AND EXISTS (
+          -- A source can rotate. Its live fields only describe the current
+          -- fingerprint. Older identities retain their own snapshots below.
+          (kind = 'identity' AND
+            certops_normalize_fingerprint(searchable.fingerprint_sha256) = candidates.fingerprint_sha256 AND EXISTS (
             SELECT 1 FROM certops_management_associations a
             JOIN certops_management_periods p ON p.id = a.period_id AND p.workspace_id = a.workspace_id
             WHERE a.workspace_id = $1 AND a.identity_id = candidates.id
@@ -323,23 +331,19 @@ async function listCertificateIdentities({
             'keyMode', searchable.key_mode, 'createdAt', searchable.created_at,
             'updatedAt', searchable.updated_at
           )) property
-          WHERE position($${textParam} in lower(property.value)) > 0
+          WHERE ${propertyMatch}
         )
       ) OR EXISTS (
         SELECT 1 FROM certops_identity_detail_history history
         WHERE kind = 'identity' AND history.workspace_id = $1 AND history.identity_id = candidates.id
           AND EXISTS (SELECT 1 FROM jsonb_each_text(history.certificate_details) property
-            WHERE position($${textParam} in lower(property.value)) > 0)
+            WHERE ${propertyMatch})
       )
     )`;
     const textMatch = restrictedSearch === true ? restrictedTextMatch : fullTextMatch;
-    if (search.fingerprintNeedle) {
-      params.push(search.fingerprintNeedle);
+    if (hexParam) {
       conditions.push(
-        `(${textMatch} OR (
-          fingerprint_sha256 IS NOT NULL AND
-          position($${params.length} in fingerprint_sha256) > 0
-        ))`,
+        `(${textMatch} OR position($${hexParam} in fingerprint_sha256) > 0)`,
       );
     } else {
       conditions.push(textMatch);
@@ -1292,6 +1296,82 @@ async function retireCertificateIdentity({
   });
 }
 
+// Restore lifecycle only; a new management period requires a separate admission.
+async function restoreCertificateIdentity({
+  workspaceId, identityId, expectedFingerprintSha256, reason,
+  actorUserId, client = pool,
+}) {
+  if (!Number.isInteger(actorUserId) || actorUserId < 1) {
+    fail("CERTOPS_RESTORE_SESSION_REQUIRED", "A signed-in workspace operator is required");
+  }
+  const fingerprint = normalizeFingerprint(expectedFingerprintSha256);
+  if (!fingerprint) fail("CERTOPS_IDENTITY_PRECONDITION_REQUIRED", "The certificate fingerprint is required");
+  if (!UUID_PATTERN.test(String(identityId || ""))) fail("CERTOPS_CERTIFICATE_NOT_FOUND", "Certificate not found");
+  const normalizedReason = reasonFor(reason);
+  return inTransaction(client, async (tx) => {
+    await acquireManagedCertificateImportLock(tx, workspaceId);
+    const locked = await tx.query(
+      `SELECT * FROM certops_certificate_identities WHERE workspace_id=$1 AND id=$2 FOR NO KEY UPDATE`,
+      [workspaceId, identityId],
+    );
+    const identity = locked.rows[0];
+    if (!identity) fail("CERTOPS_CERTIFICATE_NOT_FOUND", "Certificate not found");
+    if (identity.fingerprint_sha256 !== fingerprint)
+      fail("CERTOPS_IDENTITY_PRECONDITION_FAILED", "Certificate fingerprint changed; refresh and retry");
+    if (identity.lifecycle_status === "revoked")
+      fail("CERTOPS_LIFECYCLE_DOWNGRADE", "A revoked certificate cannot be restored");
+    if (identity.lifecycle_status !== "decommissioned")
+      fail("CERTOPS_IDENTITY_NOT_DECOMMISSIONED", "Certificate is not decommissioned");
+
+    // Fail rather than wait behind ingestion while holding the identity lock.
+    const tokens = await tx.query(
+      `SELECT t.id FROM tokens t WHERE t.workspace_id=$1 AND EXISTS
+        (SELECT 1 FROM managed_certificates mc WHERE mc.workspace_id=$1 AND mc.token_id=t.id
+         AND certops_normalize_fingerprint(mc.fingerprint_sha256)=$2)
+       ORDER BY t.id FOR NO KEY UPDATE OF t NOWAIT`, [workspaceId, fingerprint],
+    );
+    const tokenIds = tokens.rows.map((row) => row.id);
+    const sources = await tx.query(
+      `SELECT mc.id, mc.token_id FROM managed_certificates mc WHERE mc.workspace_id=$1
+        AND certops_normalize_fingerprint(mc.fingerprint_sha256)=$2
+       ORDER BY mc.id FOR NO KEY UPDATE NOWAIT`, [workspaceId, fingerprint],
+    );
+    const lockedTokenIds = new Set(tokenIds);
+    if (sources.rows.some(source => source.token_id != null && !lockedTokenIds.has(source.token_id))) {
+      fail("CERTOPS_IDENTITY_BUSY", "Certificate inventory changed; refresh and try again");
+    }
+    const audit = await tx.query(
+      `INSERT INTO audit_events(actor_user_id, subject_user_id, action, target_type, target_id, channel, metadata, workspace_id)
+       VALUES ($1,$1,'CERTOPS_CERTIFICATE_RESTORED','managed_certificate',NULL,NULL,$2::jsonb,$3) RETURNING id`,
+      [actorUserId, JSON.stringify({ identityId: identity.id, fingerprintSha256: fingerprint, actorUserId, reason: normalizedReason }), workspaceId],
+    );
+    const changed = await tx.query(
+      `UPDATE certops_certificate_identities SET lifecycle_status='active', lifecycle_reason=$3,
+        retired_at=NULL, restore_audit_event_id=$4, updated_at=NOW()
+       WHERE workspace_id=$1 AND id=$2 RETURNING *`,
+      [workspaceId, identityId, normalizedReason, audit.rows[0].id],
+    );
+    await tx.query(
+      `UPDATE managed_certificates SET status=CASE WHEN source='agent_issuance' THEN 'active' ELSE 'discovered' END,
+        updated_at=NOW() WHERE workspace_id=$1 AND id=ANY($2::uuid[])`,
+      [workspaceId, sources.rows.map(source => source.id)],
+    );
+    await tx.query(
+      `UPDATE tokens t SET cert_lifecycle_status=projected.lifecycle_status, updated_at=NOW()
+       FROM (SELECT mc.token_id, CASE
+        WHEN bool_or(i.lifecycle_status='active' OR (i.id IS NULL AND mc.status NOT IN ('revoked','decommissioned'))) THEN 'active'
+        WHEN bool_or(i.lifecycle_status='revoked') THEN 'revoked'
+        WHEN bool_or(i.lifecycle_status='decommissioned') THEN 'decommissioned' ELSE NULL END AS lifecycle_status
+        FROM managed_certificates mc LEFT JOIN certops_certificate_identities i
+          ON i.workspace_id=mc.workspace_id AND i.fingerprint_sha256=certops_normalize_fingerprint(mc.fingerprint_sha256)
+        WHERE mc.workspace_id=$1 AND mc.token_id=ANY($2::int[]) GROUP BY mc.token_id) projected
+       WHERE t.workspace_id=$1 AND t.id=projected.token_id
+        AND t.cert_lifecycle_status IS DISTINCT FROM projected.lifecycle_status`, [workspaceId, tokenIds],
+    );
+    return identityRecord(changed.rows[0]);
+  });
+}
+
 // Workspace-scoped on purpose: callers reach this only through a write-role
 // route, and nothing here reads another workspace's rows. No key material.
 async function loadOpenPeriodSummary(tx, workspaceId, managedCertificateId) {
@@ -1641,6 +1721,7 @@ module.exports = {
   normalizeCertificateSearchQuery,
   listCertificateIdentities,
   retireCertificateIdentity,
+  restoreCertificateIdentity,
   stopManagingSource,
   readdManagingSource,
   replaceManagingSource,

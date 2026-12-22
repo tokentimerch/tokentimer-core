@@ -218,13 +218,15 @@ function resolveBindingPolicy(job, bindings, policyEngine, { platform = process.
     binding.agentId !== job.agentId || binding.materialStoreRef !== intent.materialStoreRef ||
     binding.deploymentProfileRef !== intent.deploymentProfileRef || binding.profileRevision !== intent.profileRevision ||
     binding.authorizationRevision !== intent.authorizationRevision || binding.verificationPolicy !== intent.verificationPolicy ||
-    !["endpoint","windows-iis"].includes(binding.target?.type)) throw failure("material_binding_policy_denied");
+    !["endpoint","windows-iis","windows-cert-store"].includes(binding.target?.type)) throw failure("material_binding_policy_denied");
   // Platform qualification is independent of release capability advertisement.
   // Enforce before any lock, staging, provider read, native helper or reload.
   if (!(platform === "linux" && binding.target.type === "endpoint") &&
-    !(platform === "win32" && binding.target.type === "windows-iis")) throw failure("material_platform_unqualified");
-  // Installed-only assurance is exclusively the Linux filesystem path. IIS
-  // always proves a binding and served TLS, even when a job requests less.
+    !(platform === "win32" && ["windows-iis", "windows-cert-store"].includes(binding.target.type))) throw failure("material_platform_unqualified");
+  if (binding.target.type === "windows-cert-store") {
+    require("../windows-material/store-only-policy").validateStoreOnlyBinding(intent,binding,policyEngine);
+  } else if (intent.connector !== undefined) throw failure("material_binding_policy_denied");
+  // IIS always proves a binding and served TLS.
   if (filesOnly && binding.target.type === "windows-iis") throw failure("material_windows_policy_denied");
   if ((!filesOnly && (!Array.isArray(binding.probes) || binding.probes.length < 1 || binding.probes.length > 16)) ||
     (filesOnly && (binding.probes !== undefined && (!Array.isArray(binding.probes) || binding.probes.length !== 0) ||
@@ -245,6 +247,7 @@ function resolveBindingPolicy(job, bindings, policyEngine, { platform = process.
       : ["none", "reload", ...(intent.verificationOnly === true ? ["manual"] : [])];
     if (intent.activationPolicy.method !== localMethod || !supported.includes(localMethod)) throw failure("material_activation_policy_denied");
   }
+  if (binding.target.type === "windows-cert-store") return { intent,binding };
   if (binding.target.type === "windows-iis") {
     require("../windows-material").validateWindowsBinding(binding,policyEngine);
     return { intent,binding };
@@ -364,6 +367,35 @@ async function executePinnedDeployment({ job, stores, bindings, stateDir, policy
           writeProtectedJson(record, {generation:intent.generation,intentHash:hash,intent,originalJobId:job.jobId,phase:"staged",uncertain:false,receipt});
         return {status:"succeeded",deploymentReceipt:receipt,errorMessage:null};
       }
+    }
+    if (binding.target.type === "windows-cert-store") {
+      require("../windows-material").validateWindowsKey(certificate.publicKey);
+      const connector = windowsConnector || require("../windows-material/store-only-connector").createStoreOnlyConnector({binding,stateDir});
+      return connector.withLock(async lockSignal => {
+        const signal=jobSignal&&lockSignal?AbortSignal.any([jobSignal,lockSignal]):jobSignal||lockSignal;
+        const receipt={schemaVersion:1,workspaceId:intent.workspaceId,groupId:intent.groupId,bindingId:intent.bindingId,
+          materialVersionId:intent.materialVersionId,generation:intent.generation,fetched:true,installed:false,bound:false,
+          servedVerified:false,trustValidated:false,...facts,observedAt:new Date().toISOString()};
+        let prepared=false,mutated=false;
+        try {
+          await checkLease(); signal?.throwIfAborted();
+          if (intent.verificationOnly !== true) {
+            writeProtectedJson(record,{generation:intent.generation,intentHash:hash,intent,originalJobId:job.jobId,uncertain:true,certificatePem:bundle.certificatePem});
+            prepared=true; onBeforeMutation("material_windows_store_import");
+            await activationAdmission(signal); mutated=true;
+            await connector.import(bundle,signal);
+          }
+          receipt.installed=await connector.verify(bundle,signal)===true;
+          if (!receipt.installed) throw failure("material_install_readback_failed");
+          await checkLease(); signal?.throwIfAborted();
+          writeProtectedJson(record,{generation:intent.generation,intentHash:hash,intent,originalJobId:job.jobId,uncertain:false,receipt,certificatePem:bundle.certificatePem});
+          return {status:"succeeded",deploymentReceipt:receipt,errorMessage:null};
+        } catch(error) {
+          if(prepared&&!mutated) { if(previous)writeProtectedJson(record,previous);else fs.rmSync(record,{force:true}); }
+          return {status:mutated?"orphaned_unknown_effect":"failed",deploymentReceipt:receipt,
+            errorMessage:/^material_[a-z_]+$/.test(error.code||"")?error.code:"material_windows_deployment_failed"};
+        }
+      });
     }
     if (binding.target.type === "windows-iis") {
       require("../windows-material").validateWindowsKey(certificate.publicKey);
@@ -543,6 +575,18 @@ async function reconcilePinnedDeployment({ job,bindings,stateDir,policyEngine,wi
       validateBundle(bundle,intent,store.scope);
       return complete({reconciled:true,staged:true,bindingId:intent.bindingId,generation:intent.generation,fingerprintSha256:intent.fingerprintSha256},
         {...previous,phase:"staged",reconciledAt:new Date().toISOString()});
+    }
+    if(binding.target.type==="windows-cert-store") {
+      const certificatePem=previous.certificatePem;
+      let certificate;
+      try { certificate=new crypto.X509Certificate(certificatePem); } catch { throw failure("material_reconciliation_mismatch"); }
+      if(crypto.createHash("sha256").update(certificate.raw).digest("hex")!==intent.fingerprintSha256) throw failure("material_reconciliation_mismatch");
+      const connector=windowsConnector||require("../windows-material/store-only-connector").createStoreOnlyConnector({binding,stateDir});
+      return connector.withLock(async signal=>{
+        if(!await connector.verify({certificatePem,fingerprintSha256:intent.fingerprintSha256},signal))throw failure("material_reconciliation_mismatch");
+        return complete({reconciled:true,bindingId:intent.bindingId,generation:intent.generation,fingerprintSha256:intent.fingerprintSha256},
+          {...previous,uncertain:false,reconciledAt:new Date().toISOString()});
+      });
     }
     if(binding.target.type==="windows-iis") {
       const certificatePem=previous.certificatePem;

@@ -22,13 +22,18 @@ import {
 } from './vaultGuideApi.js';
 import { verificationStages } from '../certops/distributionFormat.js';
 import { buildVaultConsumerAssignment } from './certopsConfig.js';
-import { useObservedJob, VaultRolloutGuide } from './VaultGuidedOperations.jsx';
+import {
+  DistributionReviewLink,
+  useObservedJob,
+  VaultRolloutGuide,
+} from './VaultGuidedOperations.jsx';
 import {
   ApprovalPolicyNote,
   ApprovalWaitPanel,
   useJobApprovalPolicy,
 } from './approvalPolicy.jsx';
 import JobActivity from './JobActivity.jsx';
+import WindowsStoreBindingGuide from './WindowsStoreBindingGuide.jsx';
 import { useSummaryPolling } from './useSummaryPolling.js';
 import { LocalStoreFields, materialActionError } from './materialStoreStep.jsx';
 import {
@@ -51,6 +56,7 @@ function VerificationRequest({
   disabled,
   real = false,
   selectedAgentId,
+  soloConfirmation = false,
 }) {
   const saved = certopsProgress(ctx);
   const field = real ? 'materialIisRollout' : 'materialVerification';
@@ -198,15 +204,25 @@ function VerificationRequest({
           execution on the consumer
         </Checkbox>
       )}
-      <PrimaryButton
-        onClick={request}
-        isLoading={busy}
-        isDisabled={requestBlocked}
-      >
-        {real
-          ? 'Request real IIS deployment'
-          : 'Check installed material (no deployment)'}
-      </PrimaryButton>
+      {real && soloConfirmation && !current ? (
+        <DistributionReviewLink
+          workspaceId={ctx.workspaceId}
+          groupId={group.id}
+          materialVersionId={group.publication?.materialVersionId}
+          maxParallel={1}
+          disabled={requestBlocked || busy}
+        />
+      ) : (
+        <PrimaryButton
+          onClick={request}
+          isLoading={busy}
+          isDisabled={requestBlocked}
+        >
+          {real
+            ? 'Request real IIS deployment'
+            : 'Check installed material (no deployment)'}
+        </PrimaryButton>
+      )}
       {current?.jobId && (
         <>
           <ApprovalWaitPanel job={observed.job} />
@@ -257,7 +273,9 @@ function IisConsumerEvidence({ ctx, groupId, enabled }) {
         if (active)
           setState({
             rows: result.consumers.filter(
-              row => row.agent_platform === 'win32'
+              row =>
+                row.agent_platform === 'win32' &&
+                row.connector !== 'windows-material-store-only-v1'
             ),
             error: '',
           });
@@ -334,7 +352,7 @@ function IisConsumerEvidence({ ctx, groupId, enabled }) {
   );
 }
 
-function IisBindingGuide({ ctx, setup, agents, enabled }) {
+function IisBindingGuide({ ctx, setup, agents, enabled, soloConfirmation }) {
   const saved = certopsProgress(ctx);
   const certificate = materialCertificateInput(saved);
   const alive = useRef(true);
@@ -559,6 +577,7 @@ function IisBindingGuide({ ctx, setup, agents, enabled }) {
           key={`real/${group.id}`}
           ctx={ctx}
           group={group}
+          soloConfirmation={soloConfirmation}
           real
           disabled={!enabled || !bindingMatches || requirements.length > 0}
         />
@@ -579,7 +598,9 @@ export function MaterialConsumerStep({ ctx }) {
 function MaterialConsumerForm({ ctx }) {
   const saved = certopsProgress(ctx),
     setup = materialSetup(saved);
-  const [platform, setPlatform] = useState('linux');
+  const [destination, setDestination] = useState('linux');
+  const storeOnly = destination === 'windows-store';
+  const platform = storeOnly ? 'win32' : destination;
   const [address, setAddress] = useState(''),
     [mount, setMount] = useState('secret');
   const [caFile, setCaFile] = useState('');
@@ -599,7 +620,7 @@ function MaterialConsumerForm({ ctx }) {
   );
   const [probeCa, setProbeCa] = useState(saved.vaultProbeCa || '');
   const [error, setError] = useState('');
-  const { required } = useJobApprovalPolicy(ctx.workspaceId);
+  const { required, soloConfirmation } = useJobApprovalPolicy(ctx.workspaceId);
   const manager = canManageMaterial(ctx);
   useSummaryPolling(ctx.refresh, manager);
   const providerQualified = materialProviderReady(ctx, setup.provider);
@@ -643,6 +664,8 @@ function MaterialConsumerForm({ ctx }) {
   const local = materialConfigs({ ...config, setup, address });
   const wEnabled =
     ready && featureReady(ctx.capabilities, 'certops.windows_material_iis');
+  const storeEnabled =
+    ready && featureReady(ctx.capabilities, 'certops.windows_material_store');
   return (
     <StepFrame
       title='Connect and validate consumers'
@@ -680,10 +703,16 @@ function MaterialConsumerForm({ ctx }) {
         )}
         <FormControl>
           <FormLabel>Consumer destination</FormLabel>
-          <Select value={platform} onChange={e => setPlatform(e.target.value)}>
+          <Select
+            value={destination}
+            onChange={e => setDestination(e.target.value)}
+          >
             <option value='linux'>Linux endpoint</option>
             <option value='win32'>
               Windows / IIS (qualification required)
+            </option>
+            <option value='windows-store'>
+              Windows / machine certificate store
             </option>
           </Select>
         </FormControl>
@@ -867,6 +896,7 @@ function MaterialConsumerForm({ ctx }) {
                   materialConfigs({ ...values, setup, address, mount })
                 }
                 approvalRequired={required}
+                soloConfirmation={soloConfirmation}
               />
             ) : (
               <Text fontSize='sm'>
@@ -875,6 +905,15 @@ function MaterialConsumerForm({ ctx }) {
               </Text>
             )}
           </>
+        ) : storeOnly ? (
+          <WindowsStoreBindingGuide
+            key={setup.groupId}
+            ctx={ctx}
+            setup={setup}
+            agents={consumers}
+            enabled={storeEnabled}
+            group={group}
+          />
         ) : (
           <IisBindingGuide
             key={setup.groupId}
@@ -882,6 +921,7 @@ function MaterialConsumerForm({ ctx }) {
             setup={setup}
             agents={consumers}
             enabled={wEnabled}
+            soloConfirmation={soloConfirmation}
           />
         )}
         <DetailsSection summary='Safe verification and recovery' defaultOpen>
@@ -898,7 +938,11 @@ function MaterialConsumerForm({ ctx }) {
                 selectedAgentId={
                   platform === 'linux' ? firstAgentId : undefined
                 }
-                disabled={!ready || (platform === 'win32' && !wEnabled)}
+                disabled={
+                  !ready ||
+                  (platform === 'win32' &&
+                    !(storeOnly ? storeEnabled : wEnabled))
+                }
               />
             )}
             <Text fontSize='sm'>

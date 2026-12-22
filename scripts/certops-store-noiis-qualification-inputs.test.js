@@ -174,6 +174,26 @@ test("the live continuation entry refuses a receiver without completed success",
   await assert.rejects(verifyInputs(env, continuation, "calibration-continuation"), /receiver did not succeed/);
 });
 
+test("versioned preparation proof binds the selected member platform to measured readiness", () => {
+  for (const [windowsVersion, windowsBuild] of [["2019", "17763"], ["2022", "20348"], ["2025", "26100"]]) {
+    const registration = { schema: "certops-adcs-store-registration-v2", windowsVersion, language: "en-US" };
+    const readiness = { windowsVersion, windowsBuild, language: "en-US" };
+    const member = { windowsBuild, language: "en-US" };
+    const verified = verifyReceipts(...preparation({ registration, readiness, member }), context, now);
+    assert.deepEqual([verified.windowsVersion, verified.windowsBuild, verified.language], [windowsVersion, windowsBuild, "en-US"]);
+    for (const change of [
+      { registration: { ...registration, windowsVersion: Number(windowsVersion) } },
+      { registration: { ...registration, windowsVersion: "2016" } },
+      { registration: { ...registration, language: "de-DE" } },
+      { readiness: { ...readiness, windowsBuild: "99999" } },
+      { member: { ...member, windowsBuild: "99999" } },
+      { member: { ...member, language: undefined } },
+      { member: { ...member, iisAbsent: false } },
+    ]) assert.throws(() => verifyReceipts(...preparation({ registration, readiness, member, ...change }), context, now));
+  }
+  assert.throws(() => verifyReceipts(...preparation({ member: { windowsBuild: "26100" } }), context, now));
+});
+
 test("exact prepare attempt requires separate successful evidence for registration, verification and preparation", () => {
   const run = {
     id: 100, path: ".github/workflows/certops-adcs-store-noiis-prepare.yml", event: "workflow_dispatch",

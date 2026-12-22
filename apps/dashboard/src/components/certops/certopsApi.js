@@ -701,3 +701,15 @@ export async function getManagedCertificateForToken(
   );
   return resolveTokenCertificate(certs).certificate;
 }
+
+export async function restoreCertificate(
+  workspaceId,
+  identityId,
+  { expectedFingerprintSha256, reason }
+) {
+  const res = await apiClient.post(
+    `${workspaceBase(workspaceId)}/certificate-identities/${encodeURIComponent(identityId)}/restore`,
+    { expectedFingerprintSha256, reason }
+  );
+  return res.data;
+}

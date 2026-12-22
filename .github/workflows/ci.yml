@@ -49,7 +49,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: "11.28.8"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: pnpm
@@ -92,7 +92,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -117,7 +117,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -151,7 +151,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -182,7 +182,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: "pnpm"
@@ -207,7 +207,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -238,7 +238,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -248,6 +248,9 @@ jobs:
 
       - name: Run unit tests
         run: pnpm run test:unit
+
+      - name: Verify Windows release archive repacking
+        run: python3 scripts/windows-release-artifact-binding.test.py StandardRepackTests PilotRepackTests -v
 
       - name: Validate contracts manifest
         run: pnpm run check:contracts
@@ -301,7 +304,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -343,7 +346,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -377,7 +380,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -482,7 +485,11 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docker-logs
-          path: artifacts/*.txt
+          # The test runner writes its own logs before tearing down its stack;
+          # the capture above only sees containers still running afterwards.
+          path: |
+            artifacts/*.txt
+            logs/*.log
           if-no-files-found: ignore
 
   vault_cleanup_regression:
@@ -513,7 +520,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: "11.28.8"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: pnpm
@@ -592,6 +599,7 @@ jobs:
           }
           main().catch(error => { console.error(error.message); process.exitCode = 1; });
           NODE
+          git fetch --no-tags --depth=1 origin d72d7b9c941c8b1ac040f4106bafb22fe502e813
           node --test --test-force-exit tests/postgres/distribution-migration-upgrade.test.js
       - name: Upgrade released Core to the distribution lifecycle
         env:
@@ -649,7 +657,7 @@ jobs:
           CERTOPS_ENABLED: "true"
         run: |
           node apps/api/migrations/migrate.js
-          node --test --test-force-exit --test-concurrency=1 tests/postgres/distribution-lifecycle.test.js tests/postgres/distribution-cleanup.test.js tests/postgres/distribution-staging.test.js tests/postgres/material-reconciliation.test.js
+          node --test --test-force-exit --test-concurrency=1 tests/postgres/distribution-lifecycle.test.js tests/postgres/distribution-cleanup.test.js tests/postgres/distribution-staging.test.js tests/postgres/material-reconciliation.test.js tests/postgres/store-only-distribution.test.cjs
       - name: Prove real Vault cleanup completion and receipt retry through HTTP
         run: node scripts/run-cleanup-completion-acceptance.cjs
       - name: Prove separate OpenBao cleanup identity and real provider completion
@@ -751,7 +759,7 @@ jobs:
         with:
           version: "11.28.8"
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: pnpm
@@ -835,7 +843,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - name: Exercise real KV v2 publication, access control and recovery
@@ -873,7 +881,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: "11.28.8"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: pnpm
@@ -939,7 +947,7 @@ jobs:
 
       - name: Create Ephemeral Local Cluster
         run: |
-          kind create cluster --name ephemeral-smoke-test-cluster --image kindest/node:v1.29.14
+          kind create cluster --name ephemeral-smoke-test-cluster --image kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
           kubectl cluster-info --context kind-ephemeral-smoke-test-cluster
       
       - name: Install Prerequisite
@@ -955,6 +963,12 @@ jobs:
             --timeout=30s
 
           helm install cnpg-operator cnpg/cloudnative-pg --namespace cnpg-system --create-namespace --version 0.23.0 --wait
+          helm install cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.20.4 --namespace cert-manager --create-namespace --set crds.enabled=true --wait --timeout 5m
+          kubectl create namespace tokentimer
+          # An empty observe-mode cluster only requires a readable token mount.
+          # The separate controller qualification exercises authenticated API calls.
+          kubectl create secret generic certops-api-token --namespace tokentimer \
+            --from-literal=token="$(printf 'ttx_%016x_%064x' 0 0)"
 
       - name: Install TokenTimer
         env:
@@ -971,6 +985,12 @@ jobs:
              "ghcr.io/tokentimerch/tokentimer-core-${component}:${TT_SMOKE_IMAGE_TAG}" \
              --name ephemeral-smoke-test-cluster
          done
+         docker build -f apps/k8s-controller/Dockerfile \
+           --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+           -t "ghcr.io/tokentimerch/tokentimer-core-k8s-controller:${TT_SMOKE_IMAGE_TAG}" .
+         kind load docker-image \
+           "ghcr.io/tokentimerch/tokentimer-core-k8s-controller:${TT_SMOKE_IMAGE_TAG}" \
+           --name ephemeral-smoke-test-cluster
 
          helm lint ./deploy/helm \
           --set config.adminEmail=admin@example.com \
@@ -984,11 +1004,11 @@ jobs:
            --set config.adminEmail=admin@example.com \
            --set-string api.image.tag="$TT_SMOKE_IMAGE_TAG" \
            --set-string dashboard.image.tag="$TT_SMOKE_IMAGE_TAG" \
-           --set-string worker.image.tag="$TT_SMOKE_IMAGE_TAG"
+           --set-string worker.image.tag="$TT_SMOKE_IMAGE_TAG" \
+           --set-string certops.controller.image.tag="$TT_SMOKE_IMAGE_TAG"
 
-      - name: Wait for workloads
-        run: |
-          kubectl rollout status deployment/tokentimer-api -n tokentimer --timeout=240s
+      - name: Verify Deployments and one-shot CronJobs
+        run: bash scripts/helm-smoke-verify.sh kind-ephemeral-smoke-test-cluster
 
       - name: Verify SSO keyring survives Helm upgrade
         run: |
@@ -1048,8 +1068,16 @@ jobs:
           kubectl get all -A || true
           kubectl get pods -n tokentimer -o wide || true
           kubectl describe pods -n tokentimer || true
-          kubectl logs deployment/tokentimer-api \
-            -n tokentimer --all-containers=true --tail=100 || true
+          kubectl get deployment,cronjob,job -n tokentimer -o wide || true
+          kubectl get events -n tokentimer --sort-by=.metadata.creationTimestamp || true
+          for deployment in api dashboard certops-controller; do
+            kubectl logs "deployment/tokentimer-$deployment" \
+              -n tokentimer --all-containers=true --tail=100 || true
+          done
+          kubectl get jobs -n tokentimer -o name | grep '^job.batch/helm-smoke-' | while read -r job; do
+            kubectl describe "$job" -n tokentimer || true
+            kubectl logs "$job" -n tokentimer --all-containers=true --tail=100 || true
+          done || true
           kubectl logs smoke-test -n tokentimer || true
           helm status tokentimer -n tokentimer || true
           helm status kube-prom-stack -n monitoring || true
@@ -1251,7 +1279,7 @@ jobs:
   windows_agent_quality:
     name: Windows Agent Quality Checks
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1262,7 +1290,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -1365,7 +1393,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - name: Prepare native IIS on the disposable Server runner
@@ -1609,7 +1637,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: '11.28.8'
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: pnpm

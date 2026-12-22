@@ -1,10 +1,18 @@
-Prerequisites: Kubernetes 1.29+, Helm 3.14+, and access to a published Core chart. The commands use Bash.
-
 # Install Core with Helm
 
-The chart deploys the API and dashboard as Deployments, the workers as CronJobs, and PostgreSQL as a CloudNativePG `Cluster` by default (an existing external PostgreSQL is also supported). Optional resources (disabled by default): Ingress, HPA, PDB, ServiceMonitor, PrometheusRule, NetworkPolicy.
+Deploy the API and dashboard with in-cluster PostgreSQL and six scheduled workers. You’ll sign in through one HTTPS hostname and check that a sample reminder reaches your inbox.
 
-## Step 1 - Install the CloudNativePG operator (if using in-cluster PostgreSQL)
+You need Kubernetes 1.29+, Helm 3.14+, `kubectl`, Bash, an Ingress controller and access to the published Core chart. For an existing database or Secrets, [prepare those settings](install/helm-options.md) before installing.
+
+Use a cluster where you can install the operator or ask a cluster administrator to do it. You need permission to deploy in `tokentimer` and read the bootstrap Secret. The default database needs persistent storage for three instances, 10 GiB each.
+
+**Tested on Core 0.21.1** with CloudNativePG and Traefik on a local Kubernetes cluster. Fresh installs with generated and pre-existing Secrets both passed HTTPS sign-in and a page refresh in Chromium. A separate upgrade from 0.21.0 preserved the sample asset and Secrets. A scheduled reminder reached a local Mailpit inbox after the upgrade.
+
+<a id="step-1---install-the-cloudnativepg-operator-if-using-in-cluster-postgresql"></a>
+
+## Prepare PostgreSQL
+
+Skip this step for external PostgreSQL. If CloudNativePG is already installed, skip to the `kubectl` check below. Otherwise install the operator.
 
 ```bash
 helm repo add cnpg https://cloudnative-pg.github.io/charts
@@ -15,50 +23,78 @@ helm install cnpg-operator cnpg/cloudnative-pg \
   --wait
 ```
 
-Verify the CRDs are registered:
+Check that Kubernetes recognizes the cluster resource. If the resource is missing, check the operator installation before continuing.
 
 ```bash
 kubectl get crd clusters.postgresql.cnpg.io
 ```
 
-If you already have PostgreSQL, skip the operator and point the chart at your database:
+<a id="step-2---install-the-chart"></a>
 
-```yaml
-postgresql:
-  cloudnative:
-    enabled: false
-  external:
-    enabled: true
-    host: "db.example.com"
-    port: 5432
-    database: tokentimer
-    username: tokentimer
-    password: "secret"       # or use existingSecret
-    sslMode: require
-```
+## Install the chart
 
-## Step 2 - Install the chart
+Point DNS at your Ingress controller. Create the `tokentimer` namespace and a TLS Secret named `tokentimer-tls` there for your hostname. The chart does not issue that certificate.
 
-Select a published chart version and save it with your deployment configuration. Point DNS at your Ingress controller, create the `tokentimer` namespace, and create a TLS Secret named `tokentimer-tls` in the `tokentimer` namespace for your hostname before installing. Replace the example hostname and secret name consistently. The chart does not issue the Ingress certificate for you.
+Choose a [published chart version](https://github.com/tokentimerch/tokentimer-core/releases) without `v`. Run these commands in an empty directory: the last command overwrites `my-values.yaml`. Keep the version with your settings for upgrades.
 
 ```bash
 read -r -p 'Core chart version: ' CORE_CHART_VERSION
-helm install tokentimer oci://ghcr.io/tokentimerch/charts/tokentimer \
-  --namespace tokentimer --create-namespace \
-  --version "$CORE_CHART_VERSION" \
-  --set config.baseUrl="https://tokentimer.example.com" \
-  --set config.apiUrl="https://tokentimer.example.com" \
-  --set config.adminEmail="admin@your-company.com" \
-  --set config.adminPassword="SecurePassword123!" \
-  --set config.sessionSecret="replace-with-long-random-value" \
-  --set postgresql.auth.password="your-db-password" \
-  --set ingress.enabled=true \
-  --set 'ingress.hosts[0].host=tokentimer.example.com' \
-  --set 'ingress.tls[0].hosts[0]=tokentimer.example.com' \
-  --set 'ingress.tls[0].secretName=tokentimer-tls'
+chart=oci://ghcr.io/tokentimerch/charts/tokentimer
+helm show values "$chart" --version "$CORE_CHART_VERSION" > my-values.yaml
 ```
 
-For production, prefer a values file (`cp deploy/helm/values.yaml my-values.yaml`, edit, then `-f my-values.yaml`) and pre-existing Kubernetes Secrets instead of plaintext values:
+Compare `ingress.hosts` in the downloaded defaults with the example. Helm replaces the entire list when you override a host. Setting only the hostname drops the routes. If your chart has different paths, preserve that version’s full `paths` list.
+
+For the default database, replace the file contents with this complete override. Change the email and every occurrence of `tokentimer.example.com`. Set `className` if your cluster has no default Ingress class. The example trusts one proxy. Set `trustProxyHops` to the actual number of trusted proxies, restrict direct API access and make sure the proxy removes untrusted forwarding headers.
+
+```yaml
+config:
+  adminEmail: admin@example.com
+  baseUrl: https://tokentimer.example.com
+  apiUrl: https://tokentimer.example.com
+  trustProxyHops: 1
+
+ingress:
+  enabled: true
+  className: ""
+  hosts:
+    - host: tokentimer.example.com
+      paths:
+        - path: /api
+          pathType: Prefix
+          service: api
+        - path: /.well-known/oauth-protected-resource
+          pathType: Prefix
+          service: api
+        - path: /.well-known/oauth-authorization-server
+          pathType: Prefix
+          service: api
+        - path: /auth
+          pathType: Prefix
+          service: api
+        - path: /metrics
+          pathType: Prefix
+          service: api
+        - path: /verify/recipient
+          pathType: Prefix
+          service: api
+        - path: /webhooks/twilio/whatsapp/inbound
+          pathType: Exact
+          service: api
+        - path: /
+          pathType: Prefix
+          service: dashboard
+  tls:
+    - secretName: tokentimer-tls
+      hosts:
+        - tokentimer.example.com
+```
+
+Helm generates the admin password, session secret, bundled database password and both CertOps keys. [Back up the database and keys together](BACKUP_RESTORE.md). Keep credentials out of command arguments and source control.
+
+**Bundled database with generated Secrets.** Skip the two Secret examples and continue with `helm install`.
+
+**Existing Secrets.** Merge only the entries for your setup into the existing sections. For bundled PostgreSQL, use the `custom-app` and `custom-db` example below instead of the external database example. For [external PostgreSQL](install/helm-options.md#external-postgresql), use the full database block there. Each Secret replaces a whole group of generated keys. Omit `smtp.existingSecret` unless you have already created that Secret. Check the [required keys and server-side validation](install/helm-options.md#existing-secrets) before installing.
 
 ```yaml
 config:
@@ -72,107 +108,51 @@ smtp:
   existingSecret: "my-smtp-secret"         # all SMTP_* + FROM_* keys
 ```
 
-Two further variants exist:
+For `config.existingSecret`, include both `ADMIN_EMAIL` and `ADMIN_PASSWORD` for first login and [both encryption keys](install/helm-options.md#certops-keys) when CertOps is enabled (the default).
 
-- `postgresql.auth.existingSecret` supplies the credentials for the in-cluster CloudNativePG cluster. It must be of type `kubernetes.io/basic-auth` with `username` and `password` keys, and because it only feeds CNPG bootstrap you must **also** provide `DB_PASSWORD` to the app through `config.existingSecret`.
-- `twilio.existingSecret` supplies the Twilio credentials and template SIDs.
+**Bundled PostgreSQL:** If you supply the application Secret, pair it with a CloudNativePG bootstrap Secret instead of the `postgresql.external` block above. In the release namespace, create `custom-db` of type `kubernetes.io/basic-auth` with `username` set to the database owner (default `tokentimer`) and `password` identical to `DB_PASSWORD` in `custom-app`. Merge these settings into your values:
 
-Setting any `existingSecret` makes the chart stop emitting that group's generated keys entirely, so your Secret has to be complete for that group.
+```yaml
+config:
+  existingSecret: custom-app
+postgresql:
+  auth:
+    existingSecret: custom-db
+```
 
-> **`config.existingSecret` replaces the whole generated Secret**
->
-> Setting it makes the chart skip its entire generated Secret, not just `SESSION_SECRET`. Your own Secret must therefore carry every key the chart would have produced:
->
-> | Key | When required |
-> |---|---|
-> | `SESSION_SECRET` | Always |
-> | `CERTOPS_SIGNING_ENCRYPTION_KEY` | While CertOps is enabled (`config.certopsEnabled` defaults to `true`) |
-> | `CERTOPS_REGISTRATION_ENCRYPTION_KEY` | While CertOps is enabled |
-> | `ADMIN_PASSWORD` | When you bootstrap an admin with `config.adminEmail` |
-> | `DB_PASSWORD` | Unless supplied through `postgresql.external.existingSecret`; a CNPG `postgresql.auth.existingSecret` does not provide the application environment |
-> | `SMTP_PASS` | When `smtp.password` is set and `smtp.existingSecret` is absent |
-> | `TWILIO_AUTH_TOKEN` | When `twilio.authToken` is set and `twilio.existingSecret` is absent |
-> | `WEEKLY_DIGEST_RECIPIENT_KEY` | When `config.weeklyDigestRecipientKey` is set |
->
-> The CertOps pair is the easy one to miss: `CERTOPS_ENABLED` still renders as `"true"`, so the deployment comes up looking healthy and then fails closed on every agent register and job dispatch. Verify with `kubectl get secret my-tokentimer-secrets -n tokentimer -o jsonpath='{.data}'` before cutting over, or set `config.certopsEnabled=false` if you are not using CertOps.
+Install from the same shell.
 
-> **Note**
->
-> The chart generates and preserves `SESSION_SECRET`, `ADMIN_PASSWORD` (when bootstrapping an admin), and the bundled CloudNativePG password. For external PostgreSQL, supply its password or a Secret as described in [Secrets Management](../deploy/helm/README.md#secrets-management). For GitOps and upgrades with existing SSO data, see [SSO keyring setup](../deploy/helm/README.md#sso-keyring).
+```bash
+helm install tokentimer "$chart" -n tokentimer --version "$CORE_CHART_VERSION" -f my-values.yaml
+```
 
-> **CertOps requires two encryption keys in Kubernetes too**
->
->
-> `config.certopsEnabled` defaults to `true`, and the API **fails closed** without `CERTOPS_SIGNING_ENCRYPTION_KEY` and `CERTOPS_REGISTRATION_ENCRYPTION_KEY`: agent registration and signed job dispatch reject with `CERTOPS_REGISTRATION_ENCRYPTION_KEY_MISSING` / `CERTOPS_SIGNING_ENCRYPTION_KEY_MISSING`, so the CertOps UI appears but no agent can ever register.
->
-> The chart generates both when unset and preserves them on upgrade like the secrets above. To set them explicitly:
->
-> ```yaml
-> config:
->   certopsSigningEncryptionKey: "<64 hex chars>"      # openssl rand -hex 32
->   certopsRegistrationEncryptionKey: "<64 hex chars>"
-> ```
->
-> `CERTOPS_SIGNING_ENCRYPTION_KEY` wraps the stored job-signing private keys. Preserve it with backups; replacing it alone makes those keys unreadable. Operational signing-key rotation does not change this wrapping key; replacing it requires a separate encrypted-record migration.
->
-> `CERTOPS_REGISTRATION_ENCRYPTION_KEY` wraps only short-lived registration-replay credentials used to recover a lost registration response. Changing it can invalidate outstanding replay recovery, but enrolled-agent credentials are stored as hashes: existing agents do not inherently need to re-register. Preserve the matching key during backup/recovery.
+<a id="step-3---wait-for-pods-and-access-the-dashboard"></a>
 
-## Step 3 - Wait for pods and access the dashboard
+## Verify
 
 ```bash
 kubectl get pods -n tokentimer -w
 ```
 
-**You should see:** API and dashboard pods reach `Running`/`Ready`, and the PostgreSQL cluster become healthy.
-
-Also confirm all six worker CronJobs exist, since a missing one fails silently (nothing crashes, the work just never runs):
+Wait for the bundled PostgreSQL pods, API and dashboard to show `Running` with all containers ready, then press Ctrl+C to stop watching. The API connects to PostgreSQL and runs migrations during startup. If it stays unready, check database availability, the API logs and the configured Secret keys before continuing. If migrations fail, preserve the volumes and keys. Record the chart version and redacted error before seeking help.
 
 ```bash
 kubectl get cronjobs -n tokentimer
 ```
 
-**You should see** six entries: `tokentimer-alert-discovery`, `tokentimer-alert-delivery`, `tokentimer-weekly-digest`, `tokentimer-endpoint-check`, `tokentimer-auto-sync` and `tokentimer-certops`. If `tokentimer-certops` is absent, certificates never renew automatically and offline agents are never marked offline; re-check `worker.cronjobs.certops.enabled` (default `true`).
+Check that [all six worker CronJobs](install/helm-options.md#check-worker-schedules) exist and are not suspended. Run `kubectl get jobs -n tokentimer` after a scheduled run and check that the corresponding Job completed. The weekly digest runs on a different schedule from the discovery and delivery workers. Without `tokentimer-certops`, automatic renewals and offline-agent detection stop.
 
-Open the configured HTTPS dashboard URL. For local diagnostics, use `kubectl port-forward svc/tokentimer-dashboard 8080:80 -n tokentimer` and open `http://localhost:8080`; the API also needs a reachable local URL for browser calls. See the [URL and cookie reference](CONFIGURATION.md).
+## First login
 
-If the admin password was auto-generated, retrieve it with:
+If Helm generated your password, use `config.adminEmail` and read the password in a private terminal. If you supplied `config.existingSecret`, skip this command and use the email and password from that Secret.
 
 ```bash
 kubectl get secret -n tokentimer tokentimer-secrets \
   -o go-template='{{index .data "ADMIN_PASSWORD" | base64decode}}{{println}}'
 ```
 
-> **Warning**
->
-> With `NODE_ENV=production`, the API sets the `Secure` flag on session cookies. Browsers will not persist or send secure cookies over plain HTTP. For anything beyond local port-forwarding, place HTTPS in front of the API and dashboard (Ingress with TLS or a reverse proxy).
+Sign in at your HTTPS URL with the administrator email and password. Open the default workspace and refresh the page. You should stay signed in. If login loops, check TLS, the public URLs and the Ingress paths. Production session cookies require HTTPS.
 
-<a id="first-login"></a>
+If you supplied `config.adminPassword`, remove it from your values after login. Keep the shared Secret intact. [Send your first reminder](FIRST_ASSET.md) and confirm delivery in both **Activity** and your inbox.
 
-## First login
-
-TokenTimer creates the admin user automatically on first startup from `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
-
-1. Navigate to your dashboard URL and open the login page.
-2. Log in with your configured `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
-3. **You should see** your default admin workspace.
-
-> **Warning**
->
-> After first login, remove `ADMIN_PASSWORD` from your `.env` file (or values). It is only needed for the bootstrap on first start.
-
-Recommended next steps: invite team members (Workspace Settings, Members), add your first [token](https://tokentimer.ch/docs/self-hosted/tokens), configure alert thresholds and channels in [Expiry reminders and thresholds](https://tokentimer.ch/docs/self-hosted/alerts), and configure SMTP (via System Settings UI or [env vars](CONFIGURATION.md)).
-
-Continue with [First asset and alert check](FIRST_ASSET.md). Optional network policy, monitoring, and scaling are covered in [Kubernetes operations](KUBERNETES_OPERATIONS.md).
-
-When using `config.existingSecret`, run a server-side Helm dry-run against the
-target namespace before installation or upgrade. The chart validates both
-CertOps keys on a readable existing Secret as 64 hexadecimal characters.
-Offline `helm template` cannot inspect cluster Secrets; a successful offline
-render is not key validation. Create the Secret first and use
-`helm upgrade --install ... --dry-run=server --hide-secret` with your normal
-release name, chart, namespace and values. Treat dry-run output as sensitive.
-Helm worker CronJobs currently inherit the shared application Secret through
-`envFrom`; they therefore receive the wrapping keys although maintenance
-sweeps do not decrypt records. Deployments requiring separate worker secret
-permissions must supply a reviewed chart override. Enterprise Compose limits
-these wrapping keys to the API.
+[Database and Secret options](install/helm-options.md) · [Kubernetes operations](KUBERNETES_OPERATIONS.md) · [Backup and recovery](BACKUP_RESTORE.md)

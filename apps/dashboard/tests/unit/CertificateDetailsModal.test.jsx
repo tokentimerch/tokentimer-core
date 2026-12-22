@@ -154,6 +154,40 @@ describe('CertificateDetailsModal', () => {
     updateTokenMock.mockReset();
   });
 
+  it('compares complete SHA-256 values locally and discards input when closed', () => {
+    renderModal();
+    const diagnostics = screen.getByTestId('certificate-diagnostics');
+    const button = screen.getByText('Compare SHA-256');
+    expect(diagnostics).toContainElement(button);
+    expect(button).not.toBeVisible();
+    fireEvent.click(screen.getByText('Advanced certificate diagnostics'));
+    expect(button).toBeVisible();
+    fireEvent.click(button);
+    const input = screen.getByLabelText('Observed SHA-256 fingerprint');
+    fireEvent.change(input, { target: { value: 'a'.repeat(40) } });
+    expect(screen.getByText(/Enter all 64/)).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: 'a'.repeat(63) + 'b' } });
+    expect(screen.getByText('Fingerprints do not match')).toBeInTheDocument();
+    fireEvent.change(input, {
+      target: { value: Array(32).fill('AA').join(':') },
+    });
+    expect(screen.getByText('Exact match')).toBeInTheDocument();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(screen.getByLabelText('Observed SHA-256 fingerprint')).toHaveValue(
+      ''
+    );
+  });
+
+  it('omits the comparison when there is no complete certificate fingerprint', () => {
+    const partial = { fingerprintSha256: 'a'.repeat(40) };
+    renderModal({ certificate: partial, certOps: { certificate: partial } });
+    fireEvent.click(screen.getByText('Advanced certificate diagnostics'));
+    expect(
+      screen.queryByRole('button', { name: 'Compare SHA-256' })
+    ).toBeNull();
+  });
+
   it('shows observation history without current locations when history exists', async () => {
     apiClient.get.mockImplementation(url =>
       Promise.resolve({

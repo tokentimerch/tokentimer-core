@@ -788,10 +788,14 @@ function storePreparePolicy(workflow, errors) {
   const { jobs, on, permissions, concurrency, env } = workflow;
   const inputs = on?.workflow_dispatch?.inputs;
   const inputNames = ["reviewed_workflow_sha", "media_source_sha", "media_receipt_sha256", "location"];
+  const windowsVersion = inputs?.windows_version;
   const modesWithOptIn = ["prepare_recovery_infrastructure", "prepare_acme_controller_measurement"];
   if (!keys(workflow, ["name", "on", "permissions", "concurrency", "env", "jobs"]) ||
       !keys(on, ["workflow_dispatch"]) || !keys(on.workflow_dispatch, ["inputs"]) ||
-      !keys(inputs, [...inputNames, "manual_janitor_run_id", ...modesWithOptIn]) ||
+      !keys(inputs, [...inputNames, "manual_janitor_run_id", "windows_version", ...modesWithOptIn]) ||
+      !keys(windowsVersion, ["description", "type", "required", "default", "options"]) ||
+      windowsVersion.type !== "choice" || windowsVersion.required !== true ||
+      windowsVersion.default !== "2022" || !same(windowsVersion.options, ["2019", "2022", "2025"]) ||
       inputNames.some(input => !keys(inputs[input], ["description", "type", "required"]) ||
         inputs[input].type !== "string" || inputs[input].required !== true) ||
       !keys(inputs.manual_janitor_run_id, ["description", "type", "required"]) ||
@@ -800,7 +804,8 @@ function storePreparePolicy(workflow, errors) {
         inputs[name].type !== "boolean" || inputs[name].required !== false || inputs[name].default !== false) ||
       !same(permissions, { contents: "read" }) ||
       !same(concurrency, { group: "certops-adcs-store-prepare-${{ github.run_id }}-${{ github.run_attempt }}", "cancel-in-progress": false }) ||
-      !same(env, { STORE_GROUP }) || !keys(jobs, ["register", "verify", "prepare", "cleanup-failed"])) {
+      !same(env, { STORE_GROUP, STORE_WINDOWS_VERSION: "${{ inputs.windows_version }}" }) ||
+      !keys(jobs, ["register", "verify", "prepare", "cleanup-failed"])) {
     errors.push("AD CS no-IIS lab requires its exact manual, run-owned preparation and cleanup workflow");
     return;
   }
@@ -843,7 +848,7 @@ function storePreparePolicy(workflow, errors) {
         "$path = Join-Path $env:RUNNER_TEMP 'store-registration.json'",
         "try {",
         "  [IO.File]::WriteAllText($path,$env:STORE_REGISTRATION_RECEIPT,[Text.UTF8Encoding]::new($false))",
-        "  ./infra/certops-adcs/provision-lab.ps1 -ResourceGroup $env:STORE_GROUP -WindowsVersion 2022 -Language en-US -Location $env:STORE_LOCATION -StoreNoIisPrepare 1 -StoreRegistrationReceipt $path -StoreRegistrationSha256 $env:STORE_REGISTRATION_SHA256 -StoreRecoveryInfrastructure $env:STORE_RECOVERY_INFRASTRUCTURE",
+        "  ./infra/certops-adcs/provision-lab.ps1 -ResourceGroup $env:STORE_GROUP -WindowsVersion $env:STORE_WINDOWS_VERSION -Language en-US -Location $env:STORE_LOCATION -StoreNoIisPrepare 1 -StoreRegistrationReceipt $path -StoreRegistrationSha256 $env:STORE_REGISTRATION_SHA256 -StoreRecoveryInfrastructure $env:STORE_RECOVERY_INFRASTRUCTURE",
         "} finally {",
         "  Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue",
         "}",
@@ -999,7 +1004,7 @@ function storeCalibrationPolicy(workflow, errors) {
   }
   const [checkout, setup, run, upload] = calibration.steps;
   if (!same(checkout, { uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", with: { "persist-credentials": false } }) ||
-      !same(setup, { uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1", with: { "node-version": "24.22.3" } }) ||
+      !same(setup, { uses: "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce", with: { "node-version": "24.22.3" } }) ||
       !same(run, { name: "Run calibration on the original Windows member", shell: "pwsh",
         run: "./infra/certops-adcs/run-store-calibration-continuation.ps1" }) ||
       !same(upload, { name: "Preserve the sanitized calibration result", if: "always()",
@@ -1039,7 +1044,7 @@ function iisReceiverPolicy(workflow, errors) {
     }) || receiver.steps?.length !== 4 ||
     !same(checkout, { uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
       with: { ref: "${{ github.sha }}", "persist-credentials": false } }) ||
-    !same(node, { uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1", with: { "node-version": "24.22.3" } }) ||
+    !same(node, { uses: "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce", with: { "node-version": "24.22.3" } }) ||
     !same(readback, { name: "Verify the original IIS member and issue its bootstrap readback",
       run: "node infra/certops-adcs/signed-iis/open-signed-iis-receiver.cjs" }) ||
     !same(upload, { uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", if: "success()", with: {

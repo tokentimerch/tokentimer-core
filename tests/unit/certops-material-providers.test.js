@@ -176,3 +176,20 @@ test("issue and renewal dispatch require Windows OpenBao publication qualificati
     }
   }
 });
+
+test("store-only dispatch requires Win32 and its own fresh capabilities", () => {
+  const now = Date.now();
+  const capabilities = [providerCapability("vault-kv2"), "deploy-from-store-v1", "evidence-claim-binding-v1", "windows-material-store-only-v1", "windows-cert-store-v1"];
+  const agent = {id, agentId:id, platform:"win32", status:"active", supportedOperations:["deploy-from-store"], targetSelectors:[id], declaredCapabilities:capabilities, capabilitiesUpdatedAt:new Date(now).toISOString(), dnsProviders:[], commandProfiles:[]};
+  const job = {operation:"deploy-from-store", assignedAgentId:id, payload:{keyMode:"vault-managed",target:{type:"endpoint",reference:id},materialDeployment:{connector:"windows-material-store-only-v1"}}};
+  const options = {agent, job, compatibility:{compatibilityState:"compatible"}, now, env:{}};
+  assert.equal(evaluateAgentJobEligibility(options).eligible,true);
+  agent.platform="linux";
+  assert.equal(evaluateAgentJobEligibility(options).eligible,false);
+  agent.platform="win32";
+  agent.declaredCapabilities=capabilities.filter(c=>c!=="windows-material-store-only-v1");
+  assert.equal(evaluateAgentJobEligibility(options).eligible,false);
+  agent.declaredCapabilities=capabilities;
+  agent.capabilitiesUpdatedAt="2020-01-01T00:00:00.000Z";
+  assert.equal(evaluateAgentJobEligibility(options).eligible,false);
+});

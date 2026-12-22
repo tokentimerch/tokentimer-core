@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
+const { spawnProtectedTestNode } = require("../tests/e2e/helpers/certops-windows-installed-paths");
 const CAPABILITIES = Object.freeze([
   "windows",
   "system",
@@ -115,8 +116,7 @@ function createProducer({
     }));
     await gate.scenario(proof.SCENARIO, async () => {
       await require("./certops-real-acme").withPebble((fixtureEnv) => {
-        const result = spawnSync(
-          process.execPath,
+        const result = spawnProtectedTestNode(
           [
             "--test",
             "--test-name-pattern=real Windows:",

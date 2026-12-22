@@ -17,6 +17,13 @@ function Assert-CertOpsStorePreparationWorkflow {
     throw 'Protected Store preparation workflow and exact run group are required'
   }
 }
+function Get-CertOpsStorePlatform {
+  param([string]$WindowsVersion)
+  $policy = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'store-noiis-platforms.json') -Raw | ConvertFrom-Json -AsHashtable
+  if(!$policy.builds.Contains($WindowsVersion)){throw 'Supported Store member versions are Windows Server 2019, 2022 and 2025'}
+  return @{windowsVersion=$WindowsVersion;windowsBuild=$policy.builds[$WindowsVersion];language=$policy.language}
+}
+
 function Get-CertOpsStoreRegistrationHours {
   param([string]$MediaSource,[string]$MediaReceiptSha256)
   $pins = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'store-noiis-controller-pins.json') -Raw | ConvertFrom-Json -AsHashtable
@@ -51,7 +58,7 @@ function Assert-CertOpsStoreRegistrationTime {
 }
 
 function Read-CertOpsStoreRegistration {
-  param([string]$Path,[string]$ExpectedSha256,[string]$ResourceGroup,[string]$Location,
+  param([string]$Path,[string]$ExpectedSha256,[string]$ResourceGroup,[string]$Location,[string]$WindowsVersion,
     [DateTimeOffset]$Now=[DateTimeOffset]::UtcNow)
   Assert-CertOpsStorePreparationWorkflow -ResourceGroup $ResourceGroup
   if([string]::IsNullOrWhiteSpace($Path) -or $ExpectedSha256 -cnotmatch '^[a-f0-9]{64}$'){
@@ -67,13 +74,14 @@ function Read-CertOpsStoreRegistration {
     throw 'Store registration receipt digest mismatch'
   }
   $receipt = [Text.UTF8Encoding]::new($false,$true).GetString($bytes) | ConvertFrom-Json -AsHashtable -DateKind String
-  $keys = @('schema','resourceGroup','subscriptionSha256','location','workflowCommit','runId','runAttempt',
+  $platform = Get-CertOpsStorePlatform -WindowsVersion $WindowsVersion
+  $keys = @('schema','resourceGroup','subscriptionSha256','location','workflowCommit','runId','runAttempt','windowsVersion','language',
     'mediaSourceCommit','mediaReceiptSha256','registrationNonce','createdAt','expiresAt','observedAt',
     'cleanupClientSha256','provisionClientSha256','workflowOwnedGroupVerified','independentExpiryVerified','janitorRunId','janitorCommit')
   if($receipt -isnot [System.Collections.IDictionary] -or (Compare-Object $keys @($receipt.Keys) -CaseSensitive)){
     throw 'Unsupported Store registration receipt schema'
   }
-  if($receipt.schema -cne 'certops-adcs-store-registration-v1' -or $receipt.resourceGroup -cne $ResourceGroup -or
+  if($receipt.schema -cne 'certops-adcs-store-registration-v2' -or $receipt.resourceGroup -cne $ResourceGroup -or
     $receipt.subscriptionSha256 -cne (Get-CertOpsStoreHash $env:AZURE_SUBSCRIPTION_ID) -or
     $receipt.location -cne $Location -or $receipt.workflowCommit -cne $env:GITHUB_SHA -or
     $receipt.runId -isnot [string] -or $receipt.runId -cne $env:GITHUB_RUN_ID -or
@@ -86,6 +94,10 @@ function Read-CertOpsStoreRegistration {
     $receipt.independentExpiryVerified -ne $true -or $receipt.janitorRunId -isnot [string] -or
     $receipt.janitorRunId -cnotmatch '^[1-9][0-9]*$' -or $receipt.janitorCommit -cnotmatch '^[a-f0-9]{40}$'){
     throw 'Store registration is not bound to this exact owned run with independent cleanup'
+  }
+  if($receipt.windowsVersion -isnot [string] -or $receipt.windowsVersion -cne $platform.windowsVersion -or
+    $receipt.language -isnot [string] -or $receipt.language -cne $platform.language){
+    throw 'Store registration platform differs from the selected member'
   }
   Assert-CertOpsStoreRegistrationTime -Registration $receipt -Now $Now
   return $receipt
@@ -152,12 +164,13 @@ function Read-CertOpsStoreMemberVmId {
 }
 
 function Read-CertOpsStoreGuestReceipt {
-  param([string]$Encoded)
+  param([string]$Encoded,[System.Collections.IDictionary]$Platform)
   if($Encoded -cnotmatch '^[A-Za-z0-9+/=]{20,1024}$'){throw 'Bounded Store member readiness receipt required'}
   $bytes = [Convert]::FromBase64String($Encoded)
   $text = [Text.UTF8Encoding]::new($false,$true).GetString($bytes)
   $proof = $text | ConvertFrom-Json -AsHashtable
-  $expected = [ordered]@{scope='store-noiis-clean-member-readiness';windowsBuild='20348';architecture='x64';
+  $expected = [ordered]@{scope='store-noiis-clean-member-readiness';windowsBuild=$Platform.windowsBuild;
+    language=$Platform.language;architecture='x64';
     localSystem=$true;ownedDomain=$true;iisAbsent=$true;agentServiceAbsent=$true;caRpcPing=$true}
   if($proof -isnot [System.Collections.IDictionary] -or (Compare-Object @($expected.Keys) @($proof.Keys) -CaseSensitive)){
     throw 'Unrecognized Store member readiness receipt schema'

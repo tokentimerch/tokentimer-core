@@ -42,6 +42,7 @@ const requiredScenarios = [
 const requiredSources = [
   "tests/e2e/helpers/certops-windows-second-rename.js",
   "tests/e2e/helpers/certops-windows-second-rename-driver.ps1",
+  "tests/e2e/helpers/certops-windows-installed-paths.js",
   "packages/agent/scripts/install-agent.ps1",
   "scripts/certops-installer-second-rename-support.js",
   "scripts/certops-installer-swap.test.ps1",
@@ -445,6 +446,18 @@ async function runActivationFault({
     ownedChildDrained: true,
   };
 }
+function assertInstalledRenameRoot(receipt, workDir, programFiles) {
+  const installed = require("./certops-windows-installed-paths");
+  installed.assertOwnedRoot(receipt);
+  assert.equal(receipt.historicalSupportingOnly, false);
+  assert.equal(receipt.acmeScratch, undefined);
+  assert.equal(receipt.root, workDir);
+  assert.ok(path.isAbsolute(workDir) && path.isAbsolute(programFiles));
+  assert.equal(path.dirname(workDir).toLowerCase(), path.resolve(programFiles).toLowerCase());
+  const suffix = path.basename(workDir).slice(installed.PREFIX.length);
+  assert.match(suffix, /^[a-f0-9]{16}$/);
+}
+
 async function qualifySecondRename(context) {
   const {
     repoRoot,
@@ -465,10 +478,10 @@ async function qualifySecondRename(context) {
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.env.CERTOPS_REAL_WINDOWS_REQUIRED, "1");
   assert.ok(process.env.RUNNER_TEMP);
-  assert.ok(
-    path
-      .resolve(workDir)
-      .startsWith(path.resolve(process.env.RUNNER_TEMP) + path.sep),
+  assertInstalledRenameRoot(
+    context.receipt,
+    workDir,
+    ps("[Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)"),
   );
   assert.equal(process.env.CERTOPS_WINDOWS_KEY_PROFILE, "rsa-2048");
   const hash = (file) => ({
@@ -864,6 +877,7 @@ function verifyLocalContract(value) {
 }
 
 module.exports = {
+  assertInstalledRenameRoot,
   assertCleanupSafe,
   runActivationFault,
   publishActivationSignal,

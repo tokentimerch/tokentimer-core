@@ -629,229 +629,122 @@ describe("platform: durability limits", () => {
 });
 
 describe("platform: clearWindowsServiceBootstrapToken", () => {
-  const REG_KEY = "HKLM\\SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent";
-  function registrySpawn(entries, alternate) {
-    return fakeSpawn({ "reg.exe": (args) => args[0] === "query" ? {
-      status: 0, stdout: "Environment REG_MULTI_SZ " + (args[5] === "^" && alternate ? alternate : entries).join(args[5]),
-    } : { status: 0 } });
+  const subkey = "SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent";
+  const digest = Buffer.alloc(32, 0xa5).toString("base64");
+  const ready = (owner, snapshot = digest) => ({ state: "ready", owner, digest: snapshot });
+  const options = { configDir: "C:\\state", platform: "win32" };
+
+  function registrySpawn(read, write = { state: "cleared" }) {
+    const calls = [];
+    const spawn = (file, args, launch) => {
+      assert.equal(path.basename(file).toLowerCase(), "powershell.exe");
+      assert.deepEqual(args.slice(0, 3), ["-NoProfile", "-NonInteractive", "-EncodedCommand"]);
+      assert.equal(launch.encoding, "utf8");
+      assert.deepEqual(launch.stdio, ["ignore", "pipe", "ignore"]);
+      const snapshot = launch.env.TOKENTIMER_BOOTSTRAP_REGISTRY_SNAPSHOT;
+      calls.push({ subkey: launch.env.TOKENTIMER_BOOTSTRAP_REGISTRY_SUBKEY, snapshot, args });
+      assert.ok(!Object.keys(launch.env).some(key => /^TOKENTIMER_AGENT_BOOTSTRAP_TOKEN(?:_ID)?$/i.test(key)));
+      return { status: 0, stdout: JSON.stringify(snapshot ? write : read) };
+    };
+    return Object.assign(spawn, { calls });
   }
 
-  it("scrubs only the selected generation's service after checking ownership", () => {
-    const serviceName = `TokenTimerAgent-${"a".repeat(64)}`;
-    const key = `HKLM\\SYSTEM\\CurrentControlSet\\Services\\${serviceName}`;
-    const entries = ["TOKENTIMER_AGENT_CONFIG_DIR=C:\\generation\\state", "TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_secret"];
-    const spawn = registrySpawn(entries);
-    assert.equal(platform.clearWindowsServiceBootstrapToken({ configDir: "C:\\generation\\state", serviceName, platform: "win32", spawn }).cleared, true);
-    assert.deepEqual(spawn.calls.map((call) => call.args[1]), [key, key, key]);
-    const wrongOwner = registrySpawn(entries);
-    assert.equal(platform.clearWindowsServiceBootstrapToken({ configDir: "C:\\other\\state", serviceName, platform: "win32", spawn: wrongOwner }).cleared, false);
-    assert.deepEqual(wrongOwner.calls.map((call) => call.args[0]), ["query"]);
+  it("uses a Unicode owner and scrubs only the selected generation's existing service", () => {
+    const serviceName = `TokenTimerAgent-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`;
+    const owner = "C:\\phase-é [literal]\\state";
+    const spawn = registrySpawn(ready(owner));
+    const result = platform.clearWindowsServiceBootstrapToken({
+      configDir: "C:/phase-é [literal]/state/", serviceName, platform: "win32", spawn,
+    });
+    assert.deepEqual(result, { attempted: true, cleared: true });
+    assert.deepEqual(spawn.calls.map(call => [call.subkey, call.snapshot]), [
+      [subkey + "-" + "a".repeat(64), ""],
+      [subkey + "-" + "a".repeat(64), digest],
+    ]);
+    const script = Buffer.from(spawn.calls[0].args[3], "base64").toString("utf16le");
+    assert.match(script, /OpenSubKey\(/);
+    assert.doesNotMatch(script, /CreateSubKey|reg\.exe/);
+    assert.match(script, /GetValueKind\('Environment'\).*RegistryValueKind\]::MultiString/);
+    assert.match(script, /SetValue\('Environment', \$retained, \[Microsoft\.Win32\.RegistryValueKind\]::MultiString\)/);
+    assert.match(script, /TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=/);
+    assert.match(script, /TOKENTIMER_AGENT_BOOTSTRAP_TOKEN_ID=/);
   });
 
   it("rejects malformed service names without querying the registry", () => {
-    for (const serviceName of [null, "", "OtherService", "TokenTimerAgent-", `TokenTimerAgent-${"A".repeat(64)}`, `TokenTimerAgent-${"a".repeat(63)}`, `TokenTimerAgent-${"a".repeat(64)}\\Other`, `TokenTimerAgent-${"a".repeat(64)}\n`, `TokenTimerAgent-${"a".repeat(64)}\0`, "TokenTimerAgent\\Other", "../TokenTimerAgent", "TokenTimerAgent\nOther"]) {
-      const spawn = registrySpawn([]);
-      const result = platform.clearWindowsServiceBootstrapToken({ configDir: "C:\\state", serviceName, platform: "win32", spawn });
+    for (const serviceName of [null, "", "OtherService", "TokenTimerAgent-", "TokenTimerAgent-" + "A".repeat(64),
+      "TokenTimerAgent-" + "a".repeat(63), "TokenTimerAgent-" + "a".repeat(64) + "\\Other",
+      "TokenTimerAgent-" + "a".repeat(64) + "\n", "TokenTimerAgent-" + "a".repeat(64) + "\0",
+      "TokenTimerAgent\\Other", "../TokenTimerAgent", "TokenTimerAgent\nOther"]) {
+      const spawn = registrySpawn({});
+      const result = platform.clearWindowsServiceBootstrapToken({ ...options, serviceName, spawn });
       assert.deepEqual(result, { attempted: false, cleared: false, reason: "invalid Windows service name" });
       assert.deepEqual(spawn.calls, []);
     }
   });
 
-  it("refuses a manually run agent whose config does not own the installed service", () => {
-    const spawn = registrySpawn(["TOKENTIMER_AGENT_CONFIG_DIR=C:\\installed\\state", "TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_other"]);
-    const result = platform.clearWindowsServiceBootstrapToken({ configDir: "C:\\manual\\state", platform: "win32", spawn });
-    assert.equal(result.cleared, false);
-    assert.equal(result.reason, "service config directory does not match this agent");
-    assert.deepEqual(spawn.calls.map((call) => call.args[0]), ["query"]);
-  });
-
-  it("preserves unrelated entries and literal backslash-zero paths while removing both bootstrap values", () => {
-    const retained = ["TOKENTIMER_AGENT_CONFIG_DIR=C:\\state", "PATH=C:\\0sdk;C:\\Program Files\\Node;C:\\PROGRA~1\\Tools", "CUSTOM= spaces = values "];
-    const spawn = registrySpawn([...retained, "TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_secret", "tokentimer_agent_bootstrap_token_id=token-id"]);
-    assert.equal(platform.clearWindowsServiceBootstrapToken({ configDir: "C:/state/", platform: "win32", spawn }).cleared, true);
-    const write = spawn.calls.find((call) => call.args[0] === "add").args;
-    assert.equal(write[write.indexOf("/d") + 1], retained.join("|"));
-    assert.equal(write[write.indexOf("/s") + 1], "|");
-  });
-
-  it("removes a token-id-only residue for its owning config", () => {
-    const spawn = registrySpawn(["TOKENTIMER_AGENT_CONFIG_DIR=C:\\state", "TOKENTIMER_AGENT_BOOTSTRAP_TOKEN_ID=residue"]);
-    assert.equal(platform.clearWindowsServiceBootstrapToken({ configDir: "C:\\state", platform: "win32", spawn }).cleared, true);
-  });
-
-  it("refuses absent or duplicated config ownership and unsafe caller paths", () => {
-    for (const entries of [["TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_secret"],
-      ["TOKENTIMER_AGENT_CONFIG_DIR=C:\\state", "tokentimer_agent_config_dir=C:\\state", "TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_secret"]]) {
-      const spawn = registrySpawn(entries);
-      assert.equal(platform.clearWindowsServiceBootstrapToken({ configDir: "C:\\state", platform: "win32", spawn }).cleared, false);
-      assert.equal(spawn.calls.some((call) => call.args[0] === "add"), false);
+  it("refuses a non-owning or ambiguous service config", () => {
+    for (const state of [ready("C:\\foreign\\state"), ready("c:\\state"), { state: "owner-mismatch" }]) {
+      const spawn = registrySpawn(state);
+      const result = platform.clearWindowsServiceBootstrapToken({ ...options, spawn });
+      assert.equal(result.reason, "service config directory does not match this agent");
+      assert.deepEqual(spawn.calls.map(call => call.snapshot), [""]);
     }
+  });
+
+  it("refuses unsafe caller paths without querying the registry", () => {
     for (const configDir of [undefined, "state", "C:state", "\\state", "\\\\?\\C:\\state", "C:\\state\nother"]) {
-      const spawn = registrySpawn([]);
-      assert.equal(platform.clearWindowsServiceBootstrapToken({ configDir, platform: "win32", spawn }).attempted, false);
+      const spawn = registrySpawn({});
+      assert.equal(platform.clearWindowsServiceBootstrapToken({ ...options, configDir, spawn }).attempted, false);
       assert.equal(spawn.calls.length, 0);
     }
   });
 
-  it("refuses separator collisions instead of corrupting unrelated service values", () => {
-    for (const entry of ["CUSTOM=value|LOOKS_LIKE_AN_ENTRY=other", "CUSTOM=value^LOOKS_LIKE_AN_ENTRY=other"]) {
-      const spawn = registrySpawn(["TOKENTIMER_AGENT_CONFIG_DIR=C:\\state", "TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_secret", entry]);
-      assert.equal(platform.clearWindowsServiceBootstrapToken({ configDir: "C:\\state", platform: "win32", spawn }).cleared, false);
-      assert.equal(spawn.calls.some((call) => call.args[0] === "add"), false);
+  it("avoids writes for an absent key or value, an ambiguous REG_MULTI_SZ, or a value already scrubbed", () => {
+    const cases = [
+      [{ state: "missing" }, "no service Environment registry value is present"],
+      [{ state: "invalid" }, "service Environment is not an unambiguous REG_MULTI_SZ"],
+      [ready("C:\\state", null), "registry value already has no token"],
+    ];
+    for (const [state, reason] of cases) {
+      const spawn = registrySpawn(state);
+      assert.deepEqual(platform.clearWindowsServiceBootstrapToken({ ...options, spawn }), {
+        attempted: true, cleared: false, reason,
+      });
+      assert.deepEqual(spawn.calls.map(call => call.snapshot), [""]);
     }
   });
 
-  it("refuses an environment changed between its independent native renderings", () => {
-    const spawn = registrySpawn(["TOKENTIMER_AGENT_CONFIG_DIR=C:\\state", "TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_secret"],
-      ["TOKENTIMER_AGENT_CONFIG_DIR=C:\\other-state", "TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_secret"]);
-    assert.equal(platform.clearWindowsServiceBootstrapToken({ configDir: "C:\\state", platform: "win32", spawn }).cleared, false);
-    assert.equal(spawn.calls.length, 2);
+  it("does not confirm a clear after the typed environment changes before the write", () => {
+    for (const state of ["changed", "invalid", "missing", "owner-mismatch"]) {
+      const spawn = registrySpawn(ready("C:\\state"), { state });
+      const result = platform.clearWindowsServiceBootstrapToken({ ...options, spawn });
+      assert.deepEqual(result, {
+        attempted: true, cleared: false, reason: "service Environment changed before the registry update",
+      });
+      assert.deepEqual(spawn.calls.map(call => call.snapshot), ["", digest]);
+    }
   });
 
-  it("reports thrown native launch errors without failing registration", () => {
-    const result = platform.clearWindowsServiceBootstrapToken({ configDir: "C:\\state", platform: "win32",
-      spawn: () => { throw Object.assign(new Error("sensitive native details"), { code: "ENOENT" }); } });
-    assert.equal(result.cleared, false);
-    assert.equal(result.reason, "reg.exe is not available on this host");
+  it("reports unsupported native output, launch failures and write failures without exposing details", () => {
+    const readers = [
+      [() => { throw Object.assign(new Error("sensitive"), { code: "ENOENT" }); }, "PowerShell is not available on this host"],
+      [() => ({ status: 1, stdout: "ttboot-sensitive", stderr: "private" }), "could not read the Windows service Environment"],
+      [() => ({ status: 0, stdout: "ttboot-sensitive" }), "could not read the Windows service Environment"],
+      [registrySpawn(ready("C:\\state", "ttboot-sensitive")), "could not read the Windows service Environment"],
+      [registrySpawn(ready("C:\\state"), { state: "unavailable", error: "ttboot-sensitive" }), "could not update the Windows service Environment"],
+    ];
+    for (const [spawn, reason] of readers) {
+      assert.deepEqual(platform.clearWindowsServiceBootstrapToken({ ...options, spawn }), {
+        attempted: true, cleared: false, reason,
+      });
+    }
   });
 
   it("is a no-op on a non-Windows platform", () => {
     const spawn = fakeSpawn({});
-    const result = platform.clearWindowsServiceBootstrapToken({
-      configDir: "/state",
-      platform: "linux",
-      spawn,
+    assert.deepEqual(platform.clearWindowsServiceBootstrapToken({ configDir: "/state", platform: "linux", spawn }), {
+      attempted: false, cleared: false, reason: "not running on Windows",
     });
-    assert.deepEqual(result, { attempted: false, cleared: false, reason: "not running on Windows" });
     assert.deepEqual(spawn.calls, []);
-  });
-
-  it("rewrites the registry Environment value, dropping the token but keeping the config dir", () => {
-    const spawn = fakeSpawn({
-      "reg.exe": (args) => {
-        if (args[0] === "query") {
-          assert.deepEqual(args, [
-            "query",
-            REG_KEY,
-            "/v",
-            "Environment",
-            "/se",
-            args[5],
-          ]);
-          assert.ok(["|", "^"].includes(args[5]));
-          return {
-            status: 0,
-            stdout:
-              ["TOKENTIMER_AGENT_CONFIG_DIR=C:\\ProgramData\\TokenTimerAgent\\state", "TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_secret"].join(args[5]).replace(/^/, "    Environment    REG_MULTI_SZ    "),
-          };
-        }
-        if (args[0] === "add") {
-          assert.deepEqual(args, [
-            "add",
-            REG_KEY,
-            "/v",
-            "Environment",
-            "/t",
-            "REG_MULTI_SZ",
-            "/d",
-            "TOKENTIMER_AGENT_CONFIG_DIR=C:\\ProgramData\\TokenTimerAgent\\state",
-            "/s",
-            "|",
-            "/f",
-          ]);
-          return { status: 0 };
-        }
-        throw new Error(`unexpected reg.exe invocation: ${args.join(" ")}`);
-      },
-    });
-    const result = platform.clearWindowsServiceBootstrapToken({
-      configDir: "C:\\ProgramData\\TokenTimerAgent\\state",
-      platform: "win32",
-      spawn,
-    });
-    assert.deepEqual(result, { attempted: true, cleared: true });
-    assert.equal(spawn.calls.length, 3);
-  });
-
-  it("does not write anything when the registry value already has no token", () => {
-    const spawn = fakeSpawn({
-      "reg.exe": (args) => {
-        assert.equal(args[0], "query");
-        return {
-          status: 0,
-          stdout: "    Environment    REG_MULTI_SZ    TOKENTIMER_AGENT_CONFIG_DIR=C:\\state",
-        };
-      },
-    });
-    const result = platform.clearWindowsServiceBootstrapToken({
-      configDir: "C:\\state",
-      platform: "win32",
-      spawn,
-    });
-    assert.deepEqual(result, {
-      attempted: true,
-      cleared: false,
-      reason: "registry value already has no token",
-    });
-    assert.equal(spawn.calls.length, 1);
-  });
-
-  it("does not write anything, and does not create the key, when the service is not installed", () => {
-    const spawn = fakeSpawn({
-      "reg.exe": (args) => {
-        assert.equal(args[0], "query");
-        return { status: 1, stdout: "", stderr: "ERROR: The system was unable to find the specified registry key." };
-      },
-    });
-    const result = platform.clearWindowsServiceBootstrapToken({
-      configDir: "C:\\state",
-      platform: "win32",
-      spawn,
-    });
-    assert.deepEqual(result, {
-      attempted: true,
-      cleared: false,
-      reason: "no service Environment registry value is present",
-    });
-    assert.equal(spawn.calls.length, 1);
-    assert.equal(spawn.calls[0].args[0], "query");
-  });
-
-  it("reports, rather than throws, when reg.exe is unavailable", () => {
-    const spawn = () => ({ error: Object.assign(new Error("nope"), { code: "ENOENT" }) });
-    const result = platform.clearWindowsServiceBootstrapToken({
-      configDir: "C:\\state",
-      platform: "win32",
-      spawn,
-    });
-    assert.deepEqual(result, {
-      attempted: true,
-      cleared: false,
-      reason: "reg.exe is not available on this host",
-    });
-  });
-
-  it("reports, rather than throws, when the rewrite itself fails", () => {
-    const spawn = fakeSpawn({
-      "reg.exe": (args) => {
-        if (args[0] === "query") {
-          return {
-            status: 0,
-            stdout: "Environment REG_MULTI_SZ " + ["TOKENTIMER_AGENT_CONFIG_DIR=C:\\state", "TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_secret"].join(args[5]),
-          };
-        }
-        return { status: 1, stderr: "access denied" };
-      },
-    });
-    const result = platform.clearWindowsServiceBootstrapToken({
-      configDir: "C:\\state",
-      platform: "win32",
-      spawn,
-    });
-    assert.deepEqual(result, {
-      attempted: true,
-      cleared: false,
-      reason: "reg.exe add exited 1",
-    });
   });
 });

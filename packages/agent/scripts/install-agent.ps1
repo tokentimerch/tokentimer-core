@@ -650,7 +650,7 @@ function Assert-PendingServiceCaRecovery {
         throw 'refusing an unsafe upgrade recovery record'
     }
     Assert-UpgradeRecoveryAcl -JournalPath $journal
-    $record = Get-Content -LiteralPath $journal -Raw | ConvertFrom-Json -ErrorAction Stop
+    $record = Get-Content -LiteralPath $journal -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
     $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'" -ErrorAction Stop
     $command = if ($service) { [string]$service.PathName } else { '' }
     Assert-ServiceCaRecoveryCommand -CurrentCommand $command -PreviousCommand ([string]$record.previousServicePath)
@@ -1931,7 +1931,7 @@ function Recover-InterruptedUpgrade {
         throw 'refusing an unsafe upgrade recovery record'
     }
     Assert-UpgradeRecoveryAcl -JournalPath $journal
-    $record = Get-Content -LiteralPath $journal -Raw | ConvertFrom-Json -ErrorAction Stop
+    $record = Get-Content -LiteralPath $journal -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
     # A launcher-backed upgrade can have external actors even if its marker
     # later disappeared. A transaction is a denial signal, never authority to
     # replay or delete any staging path.
@@ -2270,7 +2270,7 @@ if (-not $script:DryRun -and (Test-Path -LiteralPath $configPath)) {
     $lines.Add("}")
     $configContent = ($lines -join "`n") + "`n"
     [System.IO.File]::WriteAllText($configTmp, $configContent, (New-Object System.Text.UTF8Encoding($false)))
-    Move-Item -Force $configTmp $configPath
+    Move-Item -LiteralPath $configTmp -Destination $configPath -Force
     # Sanity-parse the result with the node we already verified, so a bad
     # value can never install an unreadable config.
     Invoke-PackagedNode -NodeArguments @('-e', "JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'))", $configPath)
@@ -2347,7 +2347,7 @@ if ($script:DryRun) {
         $bootstrapEnvTmp,
         "TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=$($script:BootstrapToken)`n",
         (New-Object System.Text.UTF8Encoding($false)))
-    Move-Item -Force $bootstrapEnvTmp $bootstrapEnvPath
+    Move-Item -LiteralPath $bootstrapEnvTmp -Destination $bootstrapEnvPath -Force
     Invoke-PlatformAcl -TargetPath $bootstrapEnvPath -Kind "file"
 }
 

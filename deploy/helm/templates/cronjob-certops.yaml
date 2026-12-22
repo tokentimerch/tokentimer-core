@@ -57,7 +57,7 @@ spec:
                 {{- with .Values.worker.envFrom }}
                 {{- include "tokentimer.renderEnvFromExtras" (dict "root" $ "entries" .) | nindent 16 }}
                 {{- end }}
-              {{- $workerExtraEnv := omit .Values.worker.env "OP_NOTIFICATION_EMAIL_DAILY_CAP" "ALERT_DEGRADED_ATTEMPTS_THRESHOLD" "AUTO_SYNC_CRITICAL_THRESHOLD" }}
+              {{- $workerExtraEnv := omit .Values.worker.env "OP_NOTIFICATION_EMAIL_DAILY_CAP" "ALERT_DEGRADED_ATTEMPTS_THRESHOLD" "AUTO_SYNC_CRITICAL_THRESHOLD" "CERTOPS_DISABLE_JOB_APPROVALS" }}
               {{- if $workerExtraEnv }}
               env:
                 {{- range $key, $value := $workerExtraEnv }}

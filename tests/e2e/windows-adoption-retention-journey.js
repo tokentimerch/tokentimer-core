@@ -28,11 +28,145 @@ const net = require("node:net");
 const { pathToFileURL } = require("node:url");
 const { createHostGate } = require("../../packages/agent/scripts/host-gate");
 const { createApiFixture } = require("./helpers/certops-api-fixture");
+const protocol = require("../../packages/contracts/certops/agent-protocol.schema.json");
+const renewalFailureStatuses = new Set(["failed", "rejected", "cancelled"]);
+const protocolRejections = protocol.definitions.resultBody.properties.rejectionReason.enum.filter(Boolean);
+const renewalFailureCodes = new Set([
+  ...protocolRejections, "AGENT_RESULT_FAILED", "AGENT_RESULT_REJECTED", "AGENT_RESULT_CANCELLED",
+  "CERTOPS_AUTOMATION_SUPERSEDED_BEFORE_CLAIM", "CERTOPS_IIS_REASSOCIATION_UNSAFE",
+]);
+const renewalEvidenceTypes = new Set(["validation.failed", "validation.passed", "deployment.updated", "deployment.checked", "policy.checked"]);
+const renewalEvidenceSteps = new Set(["acme", "cng-accept", "cng-mirror", "iis-bind", "rollback", "store-verify", "verify"]);
+const renewalFailurePrefixes = [
+  ["reportEvidence failed with HTTP ", "evidence-transport"],
+  ["CNG CSR generation failed (exit code ", "cng-csr"],
+  ["ACME_CERTIFICATE_KEY_MISMATCH:", "acme-key-mismatch"],
+  ["acme step failed with exit code ", "acme-order"],
+  ["acme step reported success but produced no certificate file:", "acme-certificate-missing"],
+  ["issuer returned ", "issuer-outcome"],
+  ["CNG certificate acceptance failed (exit code ", "cng-accept"],
+  ["CNG certificate mirror failed at ", "cng-mirror"],
+  ["IIS binding deploy failed (", "iis-bind"],
+];
+
+async function readRenewalFailure(pool, workspaceId, jobId) {
+  // Only return a fixed class from the private error text. The text itself
+  // must never leave PostgreSQL as part of a qualification receipt.
+  const { rows: [job] } = await pool.query(
+    `SELECT status, error_code, result_metadata->>'rejectionReason' AS rejection_reason, claim_id,
+            (SELECT class FROM unnest($3::text[], $4::text[]) AS known(prefix, class)
+              WHERE starts_with(j.error_message, known.prefix) LIMIT 1) AS failure_class
+       FROM certificate_jobs j WHERE workspace_id=$1 AND id=$2`,
+    [workspaceId, jobId, renewalFailurePrefixes.map(([prefix]) => prefix),
+      renewalFailurePrefixes.map(([, failureClass]) => failureClass)],
+  );
+  if (!renewalFailureStatuses.has(job?.status)) return null;
+  const receipt = {
+    status: job.status,
+    errorCode: renewalFailureCodes.has(job.error_code) ? job.error_code : null,
+    rejectionReason: protocolRejections.includes(job.rejection_reason) ? job.rejection_reason : null,
+    failureClass: renewalFailurePrefixes.some(([, name]) => name === job.failure_class) ? job.failure_class : null,
+    evidence: [],
+  };
+  if (job.claim_id) {
+    const result = await pool.query(
+      `SELECT DISTINCT evidence_type, CASE WHEN metadata->>'step'=ANY($5::text[])
+                   THEN metadata->>'step' END AS step,
+              CASE WHEN evidence_type='validation.failed' AND metadata->>'step'='acme'
+                AND metadata->>'exitCode' ~ '^(0|[1-9][0-9]{0,2})$'
+                THEN metadata->>'exitCode' END AS exit_code
+         FROM certificate_evidence WHERE workspace_id=$1 AND job_id=$2 AND claim_id=$3
+          AND evidence_type=ANY($4::text[]) ORDER BY evidence_type, step LIMIT 16`,
+      [workspaceId, jobId, job.claim_id, [...renewalEvidenceTypes], [...renewalEvidenceSteps]],
+    );
+    receipt.evidence = result.rows.filter(row => renewalEvidenceTypes.has(row.evidence_type))
+      .map(row => {
+        const item = { type: row.evidence_type, step: renewalEvidenceSteps.has(row.step) ? row.step : null };
+        if (item.type === "validation.failed" && item.step === "acme" &&
+            typeof row.exit_code === "string" && /^(0|[1-9][0-9]{0,2})$/.test(row.exit_code) && Number(row.exit_code) <= 255) {
+          item.exitCode = Number(row.exit_code);
+        }
+        return item;
+      });
+  }
+  return receipt;
+}
+
+const adoptionJobStatuses = new Set(["pending_approval", "approved", "pending", "claimed", "running", "succeeded", "failed", "rejected", "blocked", "cancelled", "dry_run_complete"]);
+function observeDnsWindow(count) {
+  const read = () => {
+    try {
+      const value = count?.();
+      return Number.isSafeInteger(value) && value >= 0 ? value : null;
+    } catch { return null; }
+  };
+  const before = read();
+  return () => {
+    const after = read();
+    return before === null || after === null || after < before ? null : after > before;
+  };
+}
+function adoptionTimeoutReceipt(status, observedDnsRequest) {
+  return { lastJobStatus: adoptionJobStatuses.has(status) ? status : null,
+    dnsProxyRequestObserved: typeof observedDnsRequest === "boolean" ? observedDnsRequest : null };
+}
+
+const { knownHints } = require("./helpers/certops-windows-output-child");
+// Report only known codes from new receipts. Never copy child output or arbitrary fields.
+function snapshotWrapperReceipts(directory, runId, io = fs) {
+  try {
+    if (typeof directory !== "string" || !/^[a-f0-9]{32}$/.test(runId || "")) return null;
+    const names = io.readdirSync(directory);
+    if (names.length > 64) return null;
+    const records = new Map();
+    for (const name of names) {
+      if (!/^[0-9]+-[a-f0-9-]+\.json$/.test(name)) continue;
+      const file = path.join(directory, name), stat = io.lstatSync(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) return null;
+      const receipt = JSON.parse(io.readFileSync(file, "utf8"));
+      if (receipt.runId !== runId) continue;
+      if (receipt.schemaVersion !== 1 || receipt.platform !== "win32") return null;
+      const exit = receipt.delegatedExit;
+      const code = Number.isInteger(exit) && exit >= 0 && exit <= 255 ? exit : null;
+      records.set(name, { code, hints: code ? knownHints(receipt.acmeHints) : [] });
+    }
+    return records;
+  } catch { return null; }
+}
+function summarizeWrapperReceipts(before, after) {
+  if (!(before instanceof Map) || !(after instanceof Map)) return { available: false };
+  if ([...before.keys()].some(name => !after.has(name))) return { available: false };
+  const added = [...after].filter(([name]) => !before.has(name)).map(([, record]) => record);
+  if (added.length > 32) return { available: false };
+  const codes = added.map(record => record.code).filter(code => code !== null);
+  const hints = knownHints(added.flatMap(record => record.hints));
+  return { available: true, beforeCount: before.size, afterCount: after.size,
+    newCount: added.length, completedCount: codes.length,
+    ...(hints.length ? { acmeHints: hints } : {}),
+    delegatedExitCodes: [...new Set(codes)].sort((a,b) => a-b) };
+}
+
 const required = ["windows-adoption-native-operator-cng-discovered", "windows-adoption-dry-run-does-not-arm-renewal", "windows-adoption-public-confirm-renews-and-derives-profile", "windows-adoption-preexisting-predecessor-preserved", "windows-adoption-owned-cleanup"];
-async function wait(check, timeout = 180000) { const deadline = Date.now() + timeout; do { const result = await check(); if (result) return result; await new Promise(resolve => setTimeout(resolve, 500)); } while (Date.now() < deadline); throw new Error("Native Windows adoption exceeded its deadline"); }
+async function wait(check, timeout = 180000, allowCompletion) {
+  const deadline = Date.now() + timeout;
+  do {
+    const result = await check();
+    if (result) return result;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  } while (Date.now() < deadline);
+  // Wait once for the existing job to finish IIS activation and report back.
+  // Never retry the submission or accept a successful client exit as a job result.
+  if (allowCompletion?.()) return wait(check, 90000);
+  throw new Error("Native Windows adoption exceeded its deadline");
+}
+function canAwaitCompletion(status, dnsObserved, receipts) {
+  return status === "running" && dnsObserved === true && receipts?.available === true &&
+    receipts.newCount === 1 && receipts.completedCount === 1 &&
+    receipts.delegatedExitCodes?.length === 1 && receipts.delegatedExitCodes[0] === 0;
+}
 async function freePort() { return new Promise((resolve, reject) => { const server = net.createServer(); server.once("error", reject); server.listen(0, "127.0.0.1", () => { const port = server.address().port; server.close(error => error ? reject(error) : resolve(port)); }); }); }
 async function peer(port, domain, ca) { return new Promise((resolve, reject) => { const socket = tls.connect({ host: "127.0.0.1", port, servername: domain, ca, rejectUnauthorized: true }, () => { try { assert.equal(socket.authorized, true); resolve(new crypto.X509Certificate(socket.getPeerCertificate().raw)); } catch (error) { reject(error); } finally { socket.destroy(); } }); socket.once("error", reject); socket.setTimeout(10000, () => socket.destroy(new Error("Trusted adoption TLS observation timed out"))); }); }
-module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, agentId, configDir, workDir, repoRoot, domain, keyProfile, caEndpoint, caRoots, ps, command }) {
+module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, agentId, configDir, workDir, repoRoot, dnsRequestCount, wrapperReceipts, domain, keyProfile, caEndpoint, caRoots, ps, command, assertSniEndpointAbsent, removeFixtureSniEndpoint }) {
   assert.equal(process.platform, "win32"); assert.equal(process.env.CERTOPS_PROTOCOL_DISPOSABLE_STACK, "1"); assert.equal(process.env.CERTOPS_CSR_DISPOSABLE_STACK, "1");
   assert.match(domain, /^certops-adopt-[a-f0-9]{12}\.example\.test$/);
   const build = Number(ps("(Get-CimInstance Win32_OperatingSystem).BuildNumber")); const osVersion = build === 20348 ? "2022" : build === 26100 ? "2025" : null; assert.ok(osVersion);
@@ -53,13 +187,33 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
       const fact = JSON.parse(ps(`$p=[Security.Cryptography.CngKeyCreationParameters]::new();$p.Provider=[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider;$p.KeyCreationOptions=[Security.Cryptography.CngKeyCreationOptions]::MachineKey;$p.ExportPolicy=[Security.Cryptography.CngExportPolicies]::None;$p.KeyUsage=[Security.Cryptography.CngKeyUsages]::AllUsages;$p.Parameters.Add([Security.Cryptography.CngProperty]::new('Length',[BitConverter]::GetBytes([int]2048),[Security.Cryptography.CngPropertyOptions]::None));$k=[Security.Cryptography.CngKey]::Create([Security.Cryptography.CngAlgorithm]::Rsa,'${container}',$p);$rsa=[Security.Cryptography.RSACng]::new($k);try{$r=[Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=${domain}',$rsa,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1);$san=[Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new();$san.AddDnsName('${domain}');$r.CertificateExtensions.Add($san.Build());$oids=[Security.Cryptography.OidCollection]::new();$null=$oids.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.1'));$r.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($oids,$false));$c=$r.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-1),[DateTimeOffset]::UtcNow.AddDays(2));try{$store=[Security.Cryptography.X509Certificates.X509Store]::new('My','LocalMachine');$store.Open('ReadWrite');try{$store.Add($c)}finally{$store.Close()};[pscustomobject]@{thumbprint=$c.Thumbprint;pem=[Convert]::ToBase64String($c.RawData);container=$k.KeyName;exportPolicy=[string]$k.ExportPolicy}|ConvertTo-Json -Compress}finally{$c.Dispose()}}finally{$rsa.Dispose();$k.Dispose()}`));
       oldThumbprint = fact.thumbprint; oldCertificateOwned = true; assert.match(oldThumbprint, /^[A-F0-9]{40}$/); assert.equal(fact.container, container); assert.equal(fact.exportPolicy, "None");
       const old = new crypto.X509Certificate(Buffer.from(fact.pem, "base64")); assert.equal(old.checkHost(domain), domain); assert.equal(old.verify(old.publicKey), true);
-      ps(`Import-Module WebAdministration;if(Test-Path 'IIS:\\Sites\\${site}'){throw 'Foreign fixture site'};& netsh.exe http show sslcert hostnameport=${domain}:${port} | Out-Null;if($LASTEXITCODE -eq 0){throw 'Foreign SNI endpoint'}`);
+      ps(`Import-Module WebAdministration;if(Test-Path 'IIS:\\Sites\\${site}'){throw 'Foreign fixture site'}`);
+      assertSniEndpointAbsent(domain, port);
       siteOwned = true; endpointOwned = true;
       ps(`Import-Module WebAdministration;New-Website -Name '${site}' -PhysicalPath '${quote(directory)}' -IPAddress '*' -Port ${port} -HostHeader '${domain}' -Ssl | Out-Null;Set-WebBinding -Name '${site}' -BindingInformation '*:${port}:${domain}' -PropertyName sslFlags -Value 1;(Get-WebBinding -Name '${site}' -Protocol https).AddSslCertificate('${oldThumbprint}','My')`);
       assert.equal((await peer(port, domain, old.toString())).fingerprint, old.fingerprint);
-      const managed = await wait(async () => (await pool.query("SELECT id,key_mode,profile_id,deployed_agent_id FROM managed_certificates WHERE workspace_id=$1 AND fingerprint_sha256=$2", [workspaceId, old.fingerprint256.replace(/:/g, "").toLowerCase()])).rows[0]);
-      certificateId = managed.id; assert.equal(managed.key_mode, "os-store-managed"); assert.equal(managed.profile_id, null); assert.equal(managed.deployed_agent_id, agentId);
-      assert.ok((await pool.query("SELECT 1 FROM certificate_instances WHERE workspace_id=$1 AND managed_certificate_id=$2 AND observed_fingerprint_sha256=$3", [workspaceId, certificateId, old.fingerprint256.replace(/:/g, "").toLowerCase()])).rows.length);
+      const fingerprint = old.fingerprint256.replace(/:/g, "").toLowerCase();
+      const managed = await wait(async () => (await pool.query(
+        `SELECT mc.id, mc.key_mode, mc.profile_id, mc.deployed_agent_id
+           FROM managed_certificates mc
+           JOIN certificate_instances ci
+             ON ci.workspace_id=mc.workspace_id AND ci.managed_certificate_id=mc.id
+           JOIN certificate_targets ct
+             ON ct.workspace_id=ci.workspace_id AND ct.id=ci.target_id
+          WHERE mc.workspace_id=$1 AND mc.fingerprint_sha256=$2
+            AND ci.observed_fingerprint_sha256=$2 AND ci.location_kind='iis_binding'
+            AND ct.windows_site=$3 AND ct.windows_port=$4 AND ct.windows_sni_host=$5`,
+        [workspaceId, fingerprint, site, port, domain],
+      )).rows[0]);
+      certificateId = managed.id;
+      assert.equal(managed.key_mode, "os-store-managed");
+      assert.equal(managed.profile_id, null);
+      const owner = await pool.query(
+        "SELECT 1 FROM certops_agents WHERE workspace_id=$1 AND id=$2 AND agent_id=$3 AND retired_at IS NULL",
+        [workspaceId, managed.deployed_agent_id, agentId],
+      );
+      assert.equal(owner.rows.length, 1, "Expected the enrolled agent to own the discovered certificate");
+      assert.ok((await pool.query("SELECT 1 FROM certificate_instances WHERE workspace_id=$1 AND managed_certificate_id=$2 AND observed_fingerprint_sha256=$3", [workspaceId, certificateId, fingerprint])).rows.length);
       gate.report.nativePredecessor = { thumbprint: oldThumbprint, keyProvider: "Microsoft Software Key Storage Provider", exportPolicy: "None", creation: "operator-CngKey-and-CertificateRequest", observation: "actual-installed-agent" };
       const reopened = JSON.parse(ps(`$c=Get-Item 'Cert:\\LocalMachine\\My\\${oldThumbprint}';$k=$null;try{$k=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c);[pscustomobject]@{name=$k.Key.KeyName;exportPolicy=[string]$k.Key.ExportPolicy;bits=$k.KeySize}|ConvertTo-Json -Compress}finally{if($k){$k.Dispose()};$c.Dispose()}`)); assert.equal(reopened.name, container); assert.equal(reopened.exportPolicy, "None"); assert.equal(reopened.bits, 2048);
       publicSession = await createApiFixture(baseUrl); await pool.query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES ($1,$2,'admin')", [workspaceId, publicSession.userId]);
@@ -76,8 +230,40 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
       assert.ok(command("certutil.exe", ["-csp", "Microsoft Software Key Storage Provider", "-key"]).includes(container));
     });
     await gate.scenario(required[2], async () => {
+      const observedDnsRequest = observeDnsWindow(dnsRequestCount);
+      const wrapperBefore = snapshotWrapperReceipts(wrapperReceipts?.directory, wrapperReceipts?.runId);
       const admitted = await publicSession.request(`/api/v1/workspaces/${workspaceId}/certops/certificates/${certificateId}/renewal-setup`, "POST", { idempotencyKey: crypto.randomUUID(), payload }); assert.equal(admitted.status, 201); ownedJobs.push(admitted.body.job.id);
-      await wait(async () => { const row = (await pool.query("SELECT status FROM certificate_jobs WHERE workspace_id=$1 AND id=$2", [workspaceId, admitted.body.job.id])).rows[0]; if (["failed", "rejected", "cancelled"].includes(row?.status)) throw new Error("Real native adoption renewal failed"); return row?.status === "succeeded"; });
+      let lastJobStatus = null;
+      try {
+        await wait(async () => {
+          const row = (await pool.query(
+            "SELECT status FROM certificate_jobs WHERE workspace_id=$1 AND id=$2",
+            [workspaceId, admitted.body.job.id],
+          )).rows[0];
+          lastJobStatus = row?.status ?? null;
+          if (renewalFailureStatuses.has(row?.status)) {
+            try {
+              gate.report.renewalFailure = (await readRenewalFailure(pool, workspaceId, admitted.body.job.id))
+                ?? { status: row.status, evidenceUnavailable: true };
+            } catch {
+              gate.report.renewalFailure = { status: row.status, evidenceUnavailable: true };
+            }
+            // Expose only whether the local DNS proxy saw traffic. Never include names, records or client output.
+            if (gate.report.renewalFailure.failureClass === "acme-order") {
+              gate.report.renewalFailure.dnsProxyRequestObserved = observedDnsRequest();
+            }
+            throw new Error("Real native adoption renewal failed");
+          }
+          return row?.status === "succeeded";
+        }, 180000, () => canAwaitCompletion(lastJobStatus, observedDnsRequest(),
+          summarizeWrapperReceipts(wrapperBefore, snapshotWrapperReceipts(wrapperReceipts?.directory, wrapperReceipts?.runId))));
+      } catch (error) {
+        gate.report.wrapperReceipts = summarizeWrapperReceipts(wrapperBefore, snapshotWrapperReceipts(wrapperReceipts?.directory, wrapperReceipts?.runId));
+        if (error?.message === "Native Windows adoption exceeded its deadline") {
+          gate.report.renewalTimeout = adoptionTimeoutReceipt(lastJobStatus, observedDnsRequest());
+        }
+        throw error;
+      }
       const current = await peer(port, domain, caRoots); newThumbprint = current.fingerprint.replace(/:/g, ""); assert.notEqual(newThumbprint, oldThumbprint); assert.equal(current.checkHost(domain), domain);
       const key = JSON.parse(ps(`$c=Get-Item 'Cert:\\LocalMachine\\My\\${newThumbprint}';$k=$null;try{$k=${keyProfile.keyAlgorithm === "rsa" ? "[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c)" : "[Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($c)"};[pscustomobject]@{name=$k.Key.KeyName;bits=$k.KeySize;exportPolicy=[string]$k.Key.ExportPolicy}|ConvertTo-Json -Compress}finally{if($k){$k.Dispose()};$c.Dispose()}`));
       assert.notEqual(key.name, container); assert.equal(key.bits, keyProfile.keySize); assert.equal(key.exportPolicy, "None");
@@ -98,16 +284,42 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
     });
   } catch (error) { primaryError = error; } finally {
     try { await gate.scenario(required[4], async () => {
-      const clean = async action => { try { await action(); } catch (error) { cleanupErrors.push(error); } };
+      const cleanupFailureStages = new Set();
+      const clean = async (action, stage) => {
+        try { await action(); } catch (error) {
+          cleanupErrors.push(error);
+          if (stage) cleanupFailureStages.add(stage);
+        }
+      };
+      const cleanNative = action => clean(action, "native-cleanup");
       if (primaryError) await clean(async () => { const service = JSON.parse(ps("$s=Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\";[pscustomobject]@{path=$s.PathName;state=$s.State}|ConvertTo-Json -Compress")); assert.ok(service.path.toLowerCase().includes(workDir.toLowerCase()), "Refusing to stop a foreign service during failed adoption cleanup"); ps("Stop-Service TokenTimerAgent -ErrorAction Stop"); await wait(() => ps("(Get-Service TokenTimerAgent).Status") === "Stopped", 30000); });
-      if(publicSession&&certificateId)await clean(async()=>assert.equal((await publicSession.request(`/api/v1/workspaces/${workspaceId}/certops/certificates/${certificateId}/profile`,"DELETE")).status,200,"Owned adoption automation must be detached before removing its target"));
-      if (siteOwned) await clean(async () => ps(`Import-Module WebAdministration;if(Test-Path 'IIS:\\Sites\\${site}'){Remove-Website -Name '${site}'};if(Test-Path 'IIS:\\Sites\\${site}'){throw 'Owned adoption site remains'}`));
-      if (endpointOwned) await clean(async () => ps(`& netsh.exe http show sslcert hostnameport=${domain}:${port} | Out-Null;if($LASTEXITCODE -eq 0){& netsh.exe http delete sslcert hostnameport=${domain}:${port} | Out-Null;if($LASTEXITCODE -ne 0){throw 'Owned adoption endpoint cleanup failed'}};& netsh.exe http show sslcert hostnameport=${domain}:${port} | Out-Null;if($LASTEXITCODE -eq 0){throw 'Owned adoption endpoint remains'}`));
-      for (const thumbprint of [newThumbprint, oldCertificateOwned ? oldThumbprint : null].filter(Boolean)) await clean(async () => ps(`$p='Cert:\\LocalMachine\\My\\${thumbprint}';if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -DeleteKey};if(Test-Path -LiteralPath $p){throw 'Owned adoption certificate remains'}`));
-      if (keyOwned && !oldThumbprint) await clean(async () => ps(`Get-ChildItem Cert:\\LocalMachine\\My | Where-Object Subject -eq 'CN=${domain}' | ForEach-Object {$c=$_;$k=$null;try{$k=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c);if($k -and $k.Key.KeyName -eq '${container}') {Remove-Item -LiteralPath ('Cert:\\LocalMachine\\My\\'+$c.Thumbprint) -DeleteKey}}finally{if($k){$k.Dispose()};$c.Dispose()}}`));
-      if (keyOwned) await clean(async () => ps(`if([Security.Cryptography.CngKey]::Exists('${container}',[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider,[Security.Cryptography.CngKeyOpenOptions]::MachineKey)){$k=[Security.Cryptography.CngKey]::Open('${container}',[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider,[Security.Cryptography.CngKeyOpenOptions]::MachineKey);try{$k.Delete()}finally{$k.Dispose()}};if([Security.Cryptography.CngKey]::Exists('${container}',[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider,[Security.Cryptography.CngKeyOpenOptions]::MachineKey)){throw 'Owned operator key remains'}`));
+      if (publicSession && certificateId) await clean(async () => {
+        const detached = await publicSession.request(
+          `/api/v1/workspaces/${workspaceId}/certops/certificates/${certificateId}/profile`, "DELETE",
+        );
+        if (detached.status === 200) return;
+        assert.equal(detached.status, 422, "Owned adoption automation must be detached before cleanup");
+        assert.equal(detached.body?.code, "CERTOPS_CERTIFICATE_NOT_PROFILED");
+        const unprofiled = await pool.query(
+          `SELECT mc.profile_id IS NULL AS unprofiled,
+                  EXISTS (SELECT 1 FROM certops_outbox o
+                           WHERE o.workspace_id=mc.workspace_id AND o.event_type='profile_derivation_requested'
+                             AND o.status IN ('pending', 'failed') AND o.payload->>'certificateId'=mc.id::text
+                         ) AS unsettled_intent
+             FROM managed_certificates mc WHERE mc.workspace_id=$1 AND mc.id=$2::uuid`,
+          [workspaceId, certificateId],
+        );
+        const state = unprofiled.rows[0];
+        if (state?.unsettled_intent === true) cleanupFailureStages.add("profile-derivation-unsettled");
+        assert.ok(state?.unprofiled === true && state.unsettled_intent === false, "An undetached profile or pending adoption intent remains");
+      }, "profile-cleanup");
+      if (siteOwned) await cleanNative(async () => ps(`Import-Module WebAdministration;if(Test-Path 'IIS:\\Sites\\${site}'){Remove-Website -Name '${site}'};if(Test-Path 'IIS:\\Sites\\${site}'){throw 'Owned adoption site remains'}`));
+      if (endpointOwned) await cleanNative(async () => removeFixtureSniEndpoint(domain, port));
+      for (const thumbprint of [newThumbprint, oldCertificateOwned ? oldThumbprint : null].filter(Boolean)) await cleanNative(async () => ps(`$p='Cert:\\LocalMachine\\My\\${thumbprint}';if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -DeleteKey};if(Test-Path -LiteralPath $p){throw 'Owned adoption certificate remains'}`));
+      if (keyOwned && !oldThumbprint) await cleanNative(async () => ps(`Get-ChildItem Cert:\\LocalMachine\\My | Where-Object Subject -eq 'CN=${domain}' | ForEach-Object {$c=$_;$k=$null;try{$k=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c);if($k -and $k.Key.KeyName -eq '${container}') {Remove-Item -LiteralPath ('Cert:\\LocalMachine\\My\\'+$c.Thumbprint) -DeleteKey}}finally{if($k){$k.Dispose()};$c.Dispose()}}`));
+      if (keyOwned) await cleanNative(async () => ps(`if([Security.Cryptography.CngKey]::Exists('${container}',[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider,[Security.Cryptography.CngKeyOpenOptions]::MachineKey)){$k=[Security.Cryptography.CngKey]::Open('${container}',[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider,[Security.Cryptography.CngKeyOpenOptions]::MachineKey);try{$k.Delete()}finally{$k.Dispose()}};if([Security.Cryptography.CngKey]::Exists('${container}',[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider,[Security.Cryptography.CngKeyOpenOptions]::MachineKey)){throw 'Owned operator key remains'}`));
       const receipts=path.join(configDir,"windows-cert-store","issued-containers");
-      if(certificateId&&fs.existsSync(receipts))for(const file of fs.readdirSync(receipts))await clean(async()=>{
+      if(certificateId&&fs.existsSync(receipts))for(const file of fs.readdirSync(receipts))await cleanNative(async()=>{
         const record=JSON.parse(fs.readFileSync(path.join(receipts,file),"utf8"));if(String(record.certificateId)!==String(certificateId))return;
         const store=require("../../packages/agent/src/windows-cert-store");assert.equal(store.isAgentOwnedContainerName(record.containerName),true);
         const acceptedPresent = record.acceptedThumbprint && ps(`[bool](Test-Path 'Cert:\\LocalMachine\\${record.acceptedStore||"My"}\\${record.acceptedThumbprint}')`) === "True";
@@ -116,7 +328,10 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
       });
       for (const jobId of ownedJobs) { await clean(() => pool.query("DELETE FROM certificate_evidence WHERE workspace_id=$1 AND job_id=$2", [workspaceId, jobId])); await clean(() => pool.query("DELETE FROM certificate_job_log WHERE workspace_id=$1 AND job_id=$2", [workspaceId, jobId])); await clean(() => pool.query("DELETE FROM certificate_jobs WHERE workspace_id=$1 AND id=$2", [workspaceId, jobId])); }
       if (publicSession) await clean(() => publicSession.cleanup());
-      if (cleanupErrors.length) throw new AggregateError(cleanupErrors, "Native adoption fixture cleanup failed");
+      if (cleanupErrors.length) {
+        if (cleanupFailureStages.size) gate.report.cleanupFailureStages = [...cleanupFailureStages];
+        throw new AggregateError(cleanupErrors, "Native adoption fixture cleanup failed");
+      }
     }); } catch (error) { if (!cleanupErrors.includes(error)) cleanupErrors.push(error); }
     try { await gate.finish({ requiredScenarios: required }); } catch (error) { cleanupErrors.push(error); }
   }
@@ -125,3 +340,10 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
   if (cleanupErrors.length) throw new AggregateError(cleanupErrors, "Native adoption cleanup/report verification failed");
 };
 module.exports.requiredScenarios = required;
+module.exports.readRenewalFailure = readRenewalFailure;
+module.exports.observeDnsWindow = observeDnsWindow;
+module.exports.adoptionTimeoutReceipt = adoptionTimeoutReceipt;
+module.exports.canAwaitCompletion = canAwaitCompletion;
+
+module.exports.snapshotWrapperReceipts = snapshotWrapperReceipts;
+module.exports.summarizeWrapperReceipts = summarizeWrapperReceipts;

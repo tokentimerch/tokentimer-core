@@ -19,7 +19,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const tls = require("node:tls");
+const https = require("node:https");
 const { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
 const installed = require("./certops-windows-installed-paths");
@@ -87,13 +87,19 @@ function classifyControlResult(control, result) {
     "SCM accepted-control contract changed",
   );
 }
-function custodyScript({ thumbprint, domain, port }) {
+function bindingScript({ thumbprint, domain, port }) {
   assert.match(thumbprint, /^[A-F0-9]{40}$/);
   assert.match(domain, /^[a-z0-9.-]+$/);
   assert.ok(Number.isSafeInteger(port) && port > 0 && port <= 65535);
-  return `$c=Get-Item -LiteralPath 'Cert:\\LocalMachine\\My\\${thumbprint}' -ErrorAction Stop;$k=$null;try{if($c.PublicKey.Oid.Value -eq '1.2.840.113549.1.1.1'){$k=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c)}else{$k=[Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($c)};if(!$k -or !$k.Key.IsMachineKey -or [int]$k.Key.ExportPolicy -ne 0){throw 'Protected installed CNG custody required'};$b=Get-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\HTTP\\Parameters\\SslSniBindingInfo\\${domain}:${port}' -ErrorAction Stop;$hash=([BitConverter]::ToString([byte[]]$b.SslCertHash)).Replace('-','');if($hash -cne '${thumbprint}' -or [string]$b.SslCertStoreName -ine 'My'){throw 'Owned native hostname binding changed'};@{thumb=$c.Thumbprint;unique=$k.Key.UniqueName;container=$k.Key.KeyName;provider=$k.Key.Provider.Provider;policy=[int]$k.Key.ExportPolicy;machine=$k.Key.IsMachineKey;bits=$k.KeySize;bindingHash=$hash;bindingStore=$b.SslCertStoreName;bindingAppId=[string]$b.AppId}|ConvertTo-Json -Compress}finally{if($k){$k.Dispose()};$c.Dispose()}`;
+  return `$bindings=@(Get-ChildItem -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\HTTP\\Parameters\\SslSniBindingInfo' -ErrorAction Stop|ForEach-Object {Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction Stop}|Where-Object {[string]$_.HostnamePort -ieq '${domain}:${port}'});if($bindings.Count -ne 1){throw 'Exact native hostname binding required'};$b=$bindings[0];$hash=([BitConverter]::ToString([byte[]]$b.SslCertHash)).Replace('-','');if($hash -cne '${thumbprint}' -or [string]$b.SslCertStoreName -ine 'My'){throw 'Owned native hostname binding changed'};`;
+}
+function custodyScript({ thumbprint, domain, port }) {
+  const binding = bindingScript({ thumbprint, domain, port });
+  return `$c=Get-Item -LiteralPath 'Cert:\\LocalMachine\\My\\${thumbprint}' -ErrorAction Stop;$k=$null;try{if($c.PublicKey.Oid.Value -eq '1.2.840.113549.1.1.1'){$k=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c)}else{$k=[Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($c)};if(!$k -or !$k.Key.IsMachineKey -or [int]$k.Key.ExportPolicy -ne 0){throw 'Protected installed CNG custody required'};${binding}@{thumb=$c.Thumbprint;unique=$k.Key.UniqueName;container=$k.Key.KeyName;provider=$k.Key.Provider.Provider;policy=[int]$k.Key.ExportPolicy;machine=$k.Key.IsMachineKey;bits=$k.KeySize;bindingHash=$hash;bindingStore=$b.SslCertStoreName;bindingAppId=[string]$b.AppId}|ConvertTo-Json -Compress}finally{if($k){$k.Dispose()};$c.Dispose()}`;
 }
 function tlsOptions({ domain, port, roots }) {
+  assert.match(domain, /^[a-z0-9.-]+$/);
+  assert.ok(Number.isSafeInteger(port) && port > 0 && port <= 65535);
   assert.ok(Array.isArray(roots) && roots.length > 0);
   const ca = roots.map((root) => {
     assert.ok(
@@ -112,30 +118,60 @@ function tlsOptions({ domain, port, roots }) {
     rejectUnauthorized: true,
   };
 }
-function trustedLeaf({ domain, port, roots }) {
+function trustedCertificate({ domain, port, roots }) {
+  const options = tlsOptions({ domain, port, roots });
   return new Promise((resolve, reject) => {
-    let fingerprint;
-    const socket = tls.connect(tlsOptions({ domain, port, roots }), () => {
-      const leaf = socket.getPeerCertificate().raw;
-      if (!socket.authorized || !Buffer.isBuffer(leaf)) {
-        socket.destroy();
-        reject(new Error("Owned trusted TLS observation unavailable"));
-        return;
+    // HTTP.sys may reset a bare TLS connection. Complete a read-only HTTP
+    // exchange even when the owned IIS site denies directory browsing.
+    let certificate, socket, complete = false, failed = false;
+    const request = https.request(
+      {
+        ...options,
+        method: "HEAD",
+        path: "/",
+        agent: false,
+        headers: { Host: domain, Connection: "close" },
+      },
+      (response) => {
+        response.once("error", fail);
+        response.once("aborted", fail);
+        response.once("end", () => { complete = response.complete === true; });
+        response.resume();
+      },
+    );
+    const timer = setTimeout(() => {
+      fail();
+      reject(new Error("Owned IIS observation timed out"));
+    }, 10000);
+    function fail() {
+      failed = true;
+      request.destroy();
+      if (!socket) {
+        clearTimeout(timer);
+        reject(new Error("Owned IIS connection failed"));
       }
-      fingerprint = crypto.createHash("sha256").update(leaf).digest("hex");
-      socket.end();
+    }
+    request.once("socket", (connection) => {
+      socket = connection;
+      socket.once("secureConnect", () => {
+        try {
+          assert.equal(socket.authorized, true);
+          certificate = new crypto.X509Certificate(socket.getPeerCertificate().raw);
+        } catch { fail(); }
+      });
+      socket.once("close", (hadError) => {
+        clearTimeout(timer);
+        if (!failed && !hadError && complete && certificate) resolve(certificate);
+        else reject(new Error("Owned trusted IIS response and closure required"));
+      });
     });
-    socket.setTimeout(10000, () =>
-      socket.destroy(new Error("Owned SCM TLS observation timed out")),
-    );
-    socket.on("error", () =>
-      reject(new Error("Owned SCM trusted TLS observation failed")),
-    );
-    socket.once("close", (hadError) => {
-      if (!hadError && fingerprint) resolve(fingerprint);
-      else reject(new Error("Owned SCM TLS drainage unproven"));
-    });
+    request.on("error", fail);
+    request.end();
   });
+}
+async function trustedLeaf(c) {
+  const certificate = await trustedCertificate(c);
+  return crypto.createHash("sha256").update(certificate.raw).digest("hex");
 }
 function hasFreshHeartbeat(before, after) {
   const uptime = (value) => {
@@ -322,8 +358,11 @@ module.exports = {
   assertCleanupSafe,
   classifyControlResult,
   hasFreshHeartbeat,
+  bindingScript,
   custodyScript,
   tlsOptions,
+  trustedLeaf,
+  trustedCertificate,
   qualifyServiceControls,
   GUARD,
 };

@@ -316,7 +316,7 @@
     {
       "id": "804b1b181b6fdb25eaba",
       "file": "packages/agent/scripts/host/windows-installed-paths-filesystem.test.js",
-      "line": 253,
+      "line": 281,
       "name": "installer rejects writable and unverified predecessor applications",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -424,7 +424,7 @@
     {
       "id": "308cb32922acb66234c1",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 130,
+      "line": 133,
       "name": "restores the original application after a process dies between renames",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -434,7 +434,7 @@
     {
       "id": "39737d1a97acd47c327c",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 132,
+      "line": 135,
       "name": "restores the original application and service after activation",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -444,7 +444,7 @@
     {
       "id": "642f268099ad659b54d6",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 135,
+      "line": 138,
       "name": "recovery refuses any quarantined launcher intent and enumeration errors",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -454,7 +454,7 @@
     {
       "id": "89941a0b0e6fc5666021",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 165,
+      "line": 168,
       "name": "launcher authorization fails closed on missing or unrelated intent",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -464,7 +464,7 @@
     {
       "id": "0a0c6558cc43b6aee7ce",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 204,
+      "line": 207,
       "name": "launcher authorization rejects an invalid inherited handle before package Node is used",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -474,7 +474,7 @@
     {
       "id": "37f5b1994b9e008e9c0b",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 249,
+      "line": 252,
       "name": "launcher intent ACL validation rejects a user-owned marker",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -484,7 +484,7 @@
     {
       "id": "986110b88c8c5a84c4cb",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 277,
+      "line": 280,
       "name": "launcher-associated recovery refuses replay even if its markers disappeared",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -494,7 +494,7 @@
     {
       "id": "510353baf0a2b162d7d4",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 312,
+      "line": 315,
       "name": "upgrade journal persists the authorized launcher transaction",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -504,7 +504,7 @@
     {
       "id": "fba59215143685f149fb",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 354,
+      "line": 357,
       "name": "launcher-backed health failure preserves application and backup",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -514,7 +514,7 @@
     {
       "id": "f35cc299a49e02804ffc",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 377,
+      "line": 380,
       "name": "launcher-backed healthy upgrade retains recovery journal and backup",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -524,7 +524,7 @@
     {
       "id": "a9f0bb5cd5f906cd2ee3",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 400,
+      "line": 403,
       "name": "launcher-backed activation failure preserves both staged directories",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -534,7 +534,7 @@
     {
       "id": "8ab337c13acfbddaff43",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 432,
+      "line": 435,
       "name": "uninstall refuses an existing recovery barrier even without launcher markers",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -544,7 +544,7 @@
     {
       "id": "071598b6ec94fb078b1b",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 467,
+      "line": 470,
       "name": "uninstall fails closed on journal access error but permits the absent case",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -554,7 +554,7 @@
     {
       "id": "953f939ea68a34332613",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 503,
+      "line": 506,
       "name": "rejects an oversized recovery record before touching the existing application",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -564,7 +564,7 @@
     {
       "id": "f391783eec0f41b05b73",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 526,
+      "line": 529,
       "name": "installer Node helper rejects inherited preloads and restores the caller environment",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -574,7 +574,7 @@
     {
       "id": "b166f90b3ddb3472a9ec",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 560,
+      "line": 563,
       "name": "runtime package marker selects bundled Node and rejects incomplete bundles",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -584,7 +584,7 @@
     {
       "id": "e206633c7ffba2503490",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 649,
+      "line": 652,
       "name": "service health requires the expected child to survive a second observation",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -594,7 +594,7 @@
     {
       "id": "8a6e5fa21999c27b909a",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 678,
+      "line": 681,
       "name": "bundled bootstrap rejects ancestor permissions that can alter a reparse point",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -604,7 +604,7 @@
     {
       "id": "6f5c2bc6d58a2f302b18",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 719,
+      "line": 722,
       "name": "bundled bootstrap rejects a user-owned extraction directory",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -614,7 +614,7 @@
     {
       "id": "97a7e8b69c71ba14dbcd",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 750,
+      "line": 753,
       "name": "recovery refuses a journal with inherited, unprotected ACL",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -624,7 +624,7 @@
     {
       "id": "78715685e64f31f1566b",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 785,
+      "line": 788,
       "name": "validated bundled runtime stays locked against replacement during bootstrap",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
@@ -634,7 +634,7 @@
     {
       "id": "b622704734dee294a540",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 790,
+      "line": 793,
       "name": "validated bundled runtime stays locked against replacement during bootstrap",
       "environment": "windows-elevated",
       "workflowJob": "windows_agent_quality"
@@ -948,7 +948,7 @@
     {
       "id": "b45f65881e8f3ba572b1",
       "file": "packages/agent/src/index.test.js",
-      "line": 4458,
+      "line": 4476,
       "name": "refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities",
       "kind": "it(..., { skip }) option-object",
       "reason": "platform",
@@ -1308,7 +1308,7 @@
     {
       "id": "7b2ab3b4f83534cb1504",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 486,
+      "line": 495,
       "name": "happy path: register, heartbeat, claim, verify, result, idempotent duplicate ack",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1316,7 +1316,7 @@
     {
       "id": "3caaac79423f621511de",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 602,
+      "line": 611,
       "name": "tamper: mutating a signed field fails agent-side verification",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1324,7 +1324,7 @@
     {
       "id": "6429a45a3d220ddac5ba",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 616,
+      "line": 625,
       "name": "bootstrap token reuse is rejected with 401",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1332,7 +1332,7 @@
     {
       "id": "5858eb73c41787ba2fbf",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 634,
+      "line": 643,
       "name": "bad agent credential is rejected with 401",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1340,7 +1340,7 @@
     {
       "id": "95791b18f12fc411afa8",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 650,
+      "line": 659,
       "name": "retired agent gets 410 on heartbeat, claim, and results",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1348,7 +1348,7 @@
     {
       "id": "3a1aff6c52424cf713a9",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 685,
+      "line": 694,
       "name": "workspace kill switch blocks claims with 409",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1356,7 +1356,7 @@
     {
       "id": "dac270688885dadbf536",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 708,
+      "line": 717,
       "name": "evidence is accepted; private key material is rejected with 422",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1364,7 +1364,7 @@
     {
       "id": "8783b84579370930cc83",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 750,
+      "line": 759,
       "name": "second claim returns no jobs while the lease is held",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1372,7 +1372,7 @@
     {
       "id": "2d9f67c60fc3db22c132",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 772,
+      "line": 781,
       "name": "lease reaper defers, then requeues once the claiming agent goes silent",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1380,7 +1380,7 @@
     {
       "id": "536d9158d0e1632620bc",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 834,
+      "line": 843,
       "name": "lease reaper fails an expired job with exhausted retry budget",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1388,7 +1388,7 @@
     {
       "id": "cb85f5d48f404a1d5905",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 889,
+      "line": 898,
       "name": "sequence enforcement: monotonic accepted, regression 409, re-register resets the generation, sequence-less accepted",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"

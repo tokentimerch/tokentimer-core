@@ -2,8 +2,32 @@
 // Public archive provenance/extraction and upgrade oracles are portable here.
 // These checks never execute either installer or mutate a real service.
 const {test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
-const {baseline,validateMembers,laterVersion,verifyReleaseMetadata}=require("./certops-linux-published-package");
+const {baseline,baselineForTag,validateMembers,laterVersion,verifyReleaseMetadata,requireExactCandidate}=require("./certops-linux-published-package");
 const {verifyProof}=require("../tests/e2e/helpers/linux-systemd-published-upgrade");
+test("signed candidate binds embedded capabilities to reviewed checkout scope", t => {
+  const { execFileSync } = require("node:child_process");
+  const { verifySignedCandidateCapabilities } = require("./certops-linux-published-package");
+  const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "tt-capabilities-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, "package/src/capabilities"); fs.mkdirSync(dir, { recursive: true });
+  const expected = require("../packages/agent/src/capabilities/qualified-capabilities.json").qualified;
+  const generated = require("../packages/agent/scripts/build-qualified-capabilities").renderGeneratedModule(expected);
+  const archive = path.join(root, "candidate.tgz");
+  const tar = process.platform === "win32" ? path.join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
+  const pack = () => execFileSync(tar, ["-czf", archive, "-C", root, "package"]);
+  fs.writeFileSync(path.join(dir, "qualified-capabilities.json"), JSON.stringify({ qualified: expected }));
+  fs.writeFileSync(path.join(dir, "qualified-capabilities.generated.js"), generated); pack();
+  assert.doesNotThrow(() => verifySignedCandidateCapabilities(archive));
+  fs.writeFileSync(path.join(dir, "qualified-capabilities.json"), JSON.stringify({ qualified: expected.slice(1) })); pack();
+  assert.throws(() => verifySignedCandidateCapabilities(archive));
+  fs.writeFileSync(path.join(dir, "qualified-capabilities.json"), JSON.stringify({ qualified: expected }));
+  fs.writeFileSync(path.join(dir, "qualified-capabilities.generated.js"), generated + "// changed"); pack();
+  assert.throws(() => verifySignedCandidateCapabilities(archive));
+  const qualification = [...expected, ...require("./certops-linux-cleanup-case.cjs").distribution.capabilities];
+  fs.writeFileSync(path.join(dir, "qualified-capabilities.json"), JSON.stringify({ qualified: qualification }));
+  fs.writeFileSync(path.join(dir, "qualified-capabilities.generated.js"), require("../packages/agent/scripts/build-qualified-capabilities").renderGeneratedModule(qualification)); pack();
+  assert.throws(() => verifySignedCandidateCapabilities(archive));
+});
 test("native OpenBao packaging refuses a Vault candidate before extraction", () => {
   const { inspectLinuxCandidate } = require("./certops-linux-published-package");
   const cleanupCase = require("./certops-linux-cleanup-case.cjs");
@@ -32,39 +56,6 @@ test("native staging keeps the Vault candidate separate and requires the shared 
     "material-consumer-staging-v1",
   ]);
 });
-test("the distribution producer and inspector refuse IIS in the baseline", t => {
-  const { buildCandidate, digest } = require("./certops-agent-package");
-  const { inspectLinuxCandidate } = require("./certops-linux-published-package");
-  const { distribution } = require("./certops-linux-cleanup-case.cjs");
-  const manifest = require("../packages/agent/src/capabilities/qualified-capabilities.json");
-  const baseline = manifest.qualified;
-  const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "tt-linux-baseline-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const sourcePackage = path.join(root, "source");
-  const manifestFile = path.join(sourcePackage, "src/capabilities/qualified-capabilities.json");
-  fs.mkdirSync(path.dirname(manifestFile), { recursive: true });
-  fs.writeFileSync(manifestFile, JSON.stringify({ qualified: [...baseline, "windows-material-iis-v1"] }));
-  assert.throws(() => buildCandidate({
-    sourcePackage, outputRoot: path.join(root, "output"), candidateSha: "a".repeat(40),
-    capabilities: distribution.capabilities, linuxCleanup: distribution,
-  }), /Windows IIS must remain absent/);
-  const version = require("../packages/agent/package.json").version;
-  const receipt = {
-    schemaVersion: 1, buildMode: distribution.buildMode, sourceKind: "workflow-checkout",
-    candidateSha: "a".repeat(40), sha256: "b".repeat(64), nodeVersion: "v24.22.3", npmVersion: "11.19.1",
-    version, packageVersion: version, archive: `tokentimer-agent-${version}.tgz`,
-    packagerSha256: digest(path.resolve(__dirname, "../packages/agent/scripts/pack-release.js")),
-    capabilities: [...baseline, "windows-material-iis-v1", ...distribution.capabilities],
-  };
-  try {
-    manifest.qualified = [...baseline, "windows-material-iis-v1"];
-    assert.throws(() => inspectLinuxCandidate(path.join(root, receipt.archive), receipt, "vault-kv2", false, {
-      distribution: true,
-    }), /Windows IIS must remain absent/);
-  } finally {
-    manifest.qualified = baseline;
-  }
-});
 test("exact release candidate requires a digest and rejects changed tarball bytes", t => {
   const { digest, verifyReleaseDistributionCandidate } = require("./certops-agent-package");
   const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "tt-release-distribution-digest-"));
@@ -72,14 +63,15 @@ test("exact release candidate requires a digest and rejects changed tarball byte
   const versions = { nodeVersion: "24.22.3", npmVersion: "11.19.1", goVersion: "1.26.10" };
   assert.throws(() => verifyReleaseDistributionCandidate(root, undefined, versions), /expected package SHA-256 is required/);
 
-  const archive = "tokentimer-agent-0.20.0.tgz";
+  const version = require("../packages/agent/package.json").version;
+  const archive = `tokentimer-agent-${version}.tgz`;
   const candidateSha = "a".repeat(40);
   const artifacts = path.join(root, "artifacts");
   const tarball = path.join(artifacts, archive);
   fs.mkdirSync(artifacts);
   fs.writeFileSync(tarball, "synthetic package bytes");
   const sha256 = digest(tarball);
-  fs.writeFileSync(path.join(root, "artifact.json"), JSON.stringify({ archive, candidateSha, sha256,
+  fs.writeFileSync(path.join(root, "artifact.json"), JSON.stringify({ archive, candidateSha, sha256, packageVersion: version,
     nodeVersion: `v${versions.nodeVersion}`, npmVersion: versions.npmVersion }));
   fs.writeFileSync(path.join(root, "native-provenance.json"), JSON.stringify({ archive, status: "passed",
     sourceSha: candidateSha, archiveSha256: sha256, goVersion: `go${versions.goVersion}` }));
@@ -88,13 +80,35 @@ test("exact release candidate requires a digest and rejects changed tarball byte
   fs.writeFileSync(tarball, "different package bytes");
   assert.throws(() => verifyReleaseDistributionCandidate(root, sha256, versions), /tarball bytes differ from the expected SHA-256/);
 });
-test("published predecessor is exact and true upgrade rejects same/older candidate versions",()=>{assert.equal(baseline.assetId,612562598);assert.equal(baseline.sha256,"c602fe36825c74d423c2c9b89680df3b1ac76542f71804de14dc5e2ec5aa85bf");assert.equal(laterVersion("0.17.3"),"0.17.3");assert.equal(laterVersion("0.17.3-rc.1"),"0.17.3-rc.1");assert.equal(laterVersion("1.0.0"),"1.0.0");for(const value of ["0.17.2","0.17.2-rc.1","0.17.1","0.16.9","0.17.3-beta","0.17.3-rc.01","latest","v0.17.3"])assert.throws(()=>laterVersion(value));});
+test("published predecessor is exact and true upgrade rejects same/older candidate versions",()=>{assert.equal(baseline.assetId,612562598);assert.equal(baseline.sha256,"c602fe36825c74d423c2c9b89680df3b1ac76542f71804de14dc5e2ec5aa85bf");assert.equal(laterVersion("0.17.3"),"0.17.3");assert.equal(laterVersion("0.17.3-rc.1"),"0.17.3-rc.1");assert.equal(laterVersion("0.17.3-beta.1"),"0.17.3-beta.1");assert.equal(laterVersion("1.0.0"),"1.0.0");for(const value of ["0.17.2","0.17.2-rc.1","0.17.1","0.16.9","0.17.3-beta","0.17.3-rc.01","latest","v0.17.3"])assert.throws(()=>laterVersion(value));});
 test("archive member guard rejects traversal roots alternate separators control text and duplicates",()=>{validateMembers(["package/package.json","package/scripts/install-agent.sh"]);for(const members of [[],["/etc/passwd"],["package/../escape"],["package/a\\b"],["package/a\nfile"],["package/a","package/a"]])assert.throws(()=>validateMembers(members));});
 function proof(){return {baselineVersion:"0.17.2",publishedAssetId:baseline.assetId,publishedArchiveSha256:baseline.sha256,publishedArchiveSize:baseline.size,candidateVersion:require("../packages/agent/package.json").version,candidateArchiveSha256:"a".repeat(64),publishedFilesVerified:true,baselineJobExecuted:true,candidateFilesVerified:true,configBytesPreserved:true,credentialBytesPreserved:true,sameRegistration:true,bootstrapUnconsumed:true,freshHeartbeat:true,candidateJobExecuted:true,oldJobHistoryUnchanged:true,oldReplayEntryPreserved:true,privatePermissionsPreserved:true,originalConfigRestored:true,beforePid:123,afterPid:456,rollbackClaimed:false};}
 test("published upgrade proof refuses invented archive identity history authority or same process",()=>{assert.equal(verifyProof(proof()),true);for(const field of Object.keys(proof()).filter(key=>proof()[key]===true))assert.throws(()=>verifyProof({...proof(),[field]:false}));for(const change of [{publishedAssetId:1},{publishedArchiveSha256:"a".repeat(64)},{candidateVersion:"0.17.2"},{candidateVersion:"99.0.0"},{afterPid:123},{rollbackClaimed:true}])assert.throws(()=>verifyProof({...proof(),...change}));});
 test("published workflow uploads only independent upgrade and installed discovery reports",()=>{const yaml=require("node:module").createRequire(require.resolve("../node_modules/mocha/package.json"))("js-yaml"),workflow=yaml.load(fs.readFileSync(path.join(__dirname,"../.github/workflows/certops-linux-published-upgrade.yml"),"utf8")),job=workflow.jobs["linux-systemd"],steps=job.steps;assert.deepEqual(job.strategy.matrix.os,["ubuntu-22.04","ubuntu-24.04"]);assert.equal(job.if,"github.ref == 'refs/heads/main'");assert.ok(steps.some(step=>step.run?.includes("node packages/agent/scripts/pack-release.js")));assert.ok(steps.some(step=>step.run?.includes("CERTOPS_LINUX_PUBLISHED_INPUTS=")));const upload=steps.find(step=>step.uses?.startsWith("actions/upload-artifact@"));assert.deepEqual(upload.with.path.trim().split(/\r?\n/).map(value=>value.trim()),["qualification-results/linux-systemd-published-upgrade.json","qualification-results/linux-installed-file-discovery.json"]);assert.ok(steps.some(step=>step.if==="always()"&&step.run?.includes("certops-linux-systemd-cleanup.js")));});
 
 test("official release metadata must retain the exact published asset ID hash size and URL",()=>{const value={tag_name:baseline.tag,draft:false,prerelease:false,assets:[{id:baseline.assetId,name:`tokentimer-agent-${baseline.version}.tgz`,size:baseline.size,digest:`sha256:${baseline.sha256}`,browser_download_url:baseline.url}]};assert.equal(verifyReleaseMetadata(value),true);for(const field of ["id","size","digest","browser_download_url"]){const changed=structuredClone(value);changed.assets[0][field]="foreign";assert.throws(()=>verifyReleaseMetadata(changed));}assert.throws(()=>verifyReleaseMetadata({...value,draft:true}));});
+
+test("0.22 qualification requires a newer version and an independently pinned main archive", () => {
+  const predecessor = baselineForTag("v0.22.0");
+  assert.equal(predecessor.assetId, 895357538);
+  assert.equal(laterVersion("0.23.0-rc.1", predecessor), "0.23.0-rc.1");
+  assert.throws(() => laterVersion("0.22.0", predecessor));
+  assert.throws(() => baselineForTag("latest"));
+  const candidate = { archiveSha256: "c".repeat(64) };
+  const sha = "a".repeat(40);
+  const env = {
+    GITHUB_REF: "refs/heads/main", GITHUB_SHA: sha,
+    CERTOPS_LINUX_UPGRADE_CANDIDATE_SHA: sha,
+    CERTOPS_LINUX_UPGRADE_ARCHIVE_SHA256: candidate.archiveSha256,
+  };
+  assert.doesNotThrow(() => requireExactCandidate(candidate, predecessor, env));
+  for (const [key, value] of [
+    ["GITHUB_REF", "refs/heads/feat/local"],
+    ["GITHUB_SHA", "b".repeat(40)],
+    ["CERTOPS_LINUX_UPGRADE_CANDIDATE_SHA", ""],
+    ["CERTOPS_LINUX_UPGRADE_ARCHIVE_SHA256", "d".repeat(64)],
+  ]) assert.throws(() => requireExactCandidate(candidate, predecessor, { ...env, [key]: value }));
+});
 
 // Use the real replay producer and its persisted file, not a fabricated expiry
 // field: the historical/candidate qualification reads this same disk schema.

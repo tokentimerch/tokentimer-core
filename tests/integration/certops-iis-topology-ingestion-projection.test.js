@@ -15,7 +15,7 @@ const fingerprint=cert.fingerprint256.replaceAll(":","").toLowerCase(),thumbprin
 
 describe("IIS topology attestation from agent to location projection",function(){
   this.timeout(120000);let db,agent,workspaceId;
-  before(async()=>{
+  beforeEach(async()=>{
     const admin=new Client({...connection,database:process.env.DB_NAME||"tokentimer"});await admin.connect();await admin.query(`CREATE DATABASE ${database}`);await admin.end();
     db=new Pool({...connection,database});for(const migration of migrations)await db.query(migration.sql);
     const email=`iis-proof-${crypto.randomUUID()}@example.test`;
@@ -25,7 +25,7 @@ describe("IIS topology attestation from agent to location projection",function()
     const agentRow=(await db.query("INSERT INTO certops_agents(workspace_id,agent_id,agent_version,protocol_version,credential_prefix,credential_hash) VALUES($1,$2,'test','1.0.0',$3,$4) RETURNING id",[workspaceId,agentId,`ttagent_${crypto.randomBytes(8).toString("hex")}`,crypto.createHash("sha256").update(agentId).digest("hex")])).rows[0];
     agent=bindAuthenticatedCredential({id:agentRow.id,workspaceId,agentId,hostname:os.hostname()},agentId);
   });
-  after(async()=>{if(db)await db.end();const admin=new Client({...connection,database:process.env.DB_NAME||"tokentimer"});await admin.connect();await admin.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);await admin.end()});
+  afterEach(async()=>{if(db)await db.end();const admin=new Client({...connection,database:process.env.DB_NAME||"tokentimer"});await admin.connect();await admin.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);await admin.end()});
   it("folds an old HTTP.sys location only while the newer IIS capture is attested",async()=>{
     let sequence=0;
     const send=async evidenceItems=>persistAgentDiscoveryEvidenceBatch({dbPool:db,agent,envelope:{sequence:++sequence},evidenceItems});
@@ -48,5 +48,74 @@ describe("IIS topology attestation from agent to location projection",function()
     assert.equal(unproved.iisTopologyProof,undefined);
     result=await listCertificateIdentities({client:db,workspaceId,includeDetails:true});identity=result.items.find(item=>item.fingerprintSha256===fingerprint);
     assert.deepEqual(identity.locations.map(item=>item.locationKind).sort(),["http_sys","iis_binding"]);
+  });
+
+  it("adopts the observed SNI binding with the documented DNS selector", async () => {
+    const { renewalSetupJobCreator } = require("../../apps/api/services/certops/renewalAdoption");
+    const sniHost = "certops.example";
+    const siteName = "Default Web Site";
+    const port = 18450;
+    const declare = selectors => db.query(
+      `UPDATE certops_agents SET platform='win32', declared_target_selectors=$3::jsonb,
+          declared_capabilities='["windows-cert-store-v1","iis-binding-v1"]'::jsonb,
+          capabilities_updated_at=NOW() WHERE workspace_id=$1 AND id=$2`,
+      [workspaceId, agent.id, JSON.stringify(selectors)],
+    );
+    await declare([sniHost]);
+    let sequence = 0;
+    const client = { reportEvidence: body => persistAgentDiscoveryEvidenceBatch({
+      dbPool: db,
+      agent,
+      envelope: { sequence: ++sequence },
+      evidenceItems: body.evidenceItems.map(item => ({ ...item, evidenceId: crypto.randomUUID() })),
+    }) };
+    const common = {
+      fingerprintSha256: fingerprint,
+      thumbprint,
+      subject: cert.subject,
+      issuer: cert.issuer,
+      serialNumber: cert.serialNumber,
+      notBefore: new Date(cert.validFrom).toISOString(),
+      notAfter: new Date(cert.validTo).toISOString(),
+      subjectAltNames: [sniHost],
+      storeLocation: "LocalMachine",
+      storeName: "My",
+      keyPresent: true,
+    };
+    await runWindowsDiscoveryScan({
+      client,
+      collect: async () => [
+        { ...common, locationKind: "windows_store", locationSlot: `LocalMachine/My/${sniHost}` },
+        { ...common, locationKind: "iis_binding", locationSlot: `${siteName}:${port}#${sniHost}`, siteName, port, sniHost },
+      ],
+    });
+    const rows = (await db.query(
+      `SELECT managed_certificate_id, location_kind FROM certificate_instances
+        WHERE workspace_id=$1 AND observed_fingerprint_sha256=$2`,
+      [workspaceId, fingerprint],
+    )).rows;
+    const store = rows.find(row => row.location_kind === "windows_store");
+    const iis = rows.find(row => row.location_kind === "iis_binding");
+    assert.ok(store && iis);
+    assert.notEqual(store.managed_certificate_id, iis.managed_certificate_id);
+
+    let dispatched;
+    const setup = renewalSetupJobCreator({
+      certificateId: iis.managed_certificate_id,
+      createJob: async options => {
+        dispatched = options;
+        return { created: true, job: { mode: "dry_run" } };
+      },
+    });
+    const request = { client: db, workspaceId, mode: "dry_run", payload: { commandRef: "qualification-acmesh" } };
+    await setup(request);
+    assert.equal(dispatched.assignedAgentId, agent.id);
+    assert.equal(dispatched.payload.target.reference, sniHost);
+    assert.deepEqual(dispatched.payload.target.binding, { site: siteName, port, sniHost });
+
+    await declare(["other.example.com"]);
+    dispatched = null;
+    await assert.rejects(() => setup(request), { code: "CERTOPS_RENEWAL_SETUP_WINDOWS_TOPOLOGY_INCOMPLETE" });
+    assert.equal(dispatched, null);
   });
 });

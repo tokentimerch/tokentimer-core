@@ -88,7 +88,6 @@ function verifyProof(proof) {
 // private original configuration backup; no PID termination is attempted.
 const fs = require("node:fs");
 const path = require("node:path");
-const tls = require("node:tls");
 const { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
 const installed = require("./certops-windows-installed-paths");
@@ -180,31 +179,32 @@ function writeOwnedConfig(fd, file, expectedId, expectedBytes, nextBytes) {
   fs.fsyncSync(fd);
   assert.equal(id(file), expectedId);
 }
-function peer(c) {
-  return new Promise((resolve, reject) => {
-    let result;
-    const socket = tls.connect(scm.tlsOptions(c), () => {
-      const leaf = socket.getPeerCertificate().raw;
-      if (!socket.authorized || !Buffer.isBuffer(leaf)) {
-        socket.destroy(new Error("Owned TLS leaf unavailable"));
-        return;
-      }
-      result = crypto.createHash("sha256").update(leaf).digest("hex");
-      socket.end();
-    });
-    socket.setTimeout(10000, () =>
-      socket.destroy(new Error("Owned encoding TLS deadline")),
-    );
-    socket.once("error", () =>
-      reject(new Error("Owned encoding trusted TLS failed")),
-    );
-    socket.once("close", (bad) =>
-      !bad && result
-        ? resolve(result)
-        : reject(new Error("Owned encoding TLS drainage unproven")),
-    );
-  });
+// The host prefixes each stderr line. Only the agent's fatal error record
+// contains the structured exception. Its JSON escapes Windows separators.
+function expectedWeakAclFailure(file) {
+  return `tokentimer-agent platform: refusing to use credential file ${file}: [REDACTED] ACL grants access to S-1-1-0 (`;
 }
+function hasStartupFailure(fresh, expectedError, file) {
+  for (const line of fresh.split(/\r?\n/)) {
+    const match = /^\S+ tokentimer-agent \(stderr\): \S+ tokentimer-agent: fatal error (.+)$/.exec(line);
+    if (!match) continue;
+    let message;
+    try {
+      message = JSON.parse(match[1])?.message;
+    } catch {
+      continue;
+    }
+    if (typeof message !== "string" || !message.includes(expectedError)) continue;
+    if (!file) return true;
+    if (expectedError === "is corrupted (expected") {
+      if (message.startsWith(`tokentimer-agent: ${file} ${expectedError}`)) return true;
+    } else if (message.startsWith(`tokentimer-agent: ${expectedError} ${file}:`)) {
+      return true;
+    }
+  }
+  return false;
+}
+const peer = scm.trustedLeaf;
 async function until(read, label) {
   const start = performance.now();
   do {
@@ -237,6 +237,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
     : null;
   assert.equal(process.platform, "win32");
   const { receipt, configDir, ps, pool, workspaceId, agentId } = c;
+  c.checkpoint?.journeyStep("encoding-service");
   installed.assertOwnedRoot(receipt);
   assert.equal(receipt.historicalSupportingOnly, false);
   assertCleanupSafe(receipt.root);
@@ -286,6 +287,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
     noFixtureProcesses,
     "preexisting stopped fixture process drainage",
   );
+  c.checkpoint?.journeyStep("encoding-input");
   const originalService = stopped(),
     file = path.join(
       configDir,
@@ -297,7 +299,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
     ),
     fileId = id(file),
     original = fs.readFileSync(file),
-    cases = aclMode ? [{id:"weak-credential-dacl",content:original,expectedError:"tokentimer-agent platform: refusing to use credential file: its ACL grants access to S-1-1-0"}] : pinMode
+    cases = aclMode ? [{id:"weak-credential-dacl",content:original,expectedError:expectedWeakAclFailure(file)}] : pinMode
       ? pin.pinCases(original)
       : credentialMode
         ? credential.credentialCases(original)
@@ -330,6 +332,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
         .update(fs.readFileSync(f))
         .digest("hex"),
     }));
+  c.checkpoint?.journeyStep("encoding-custody");
   const originalNative = native(),
     originalFiles = protectedFiles(),
     originalPeer = await peer(c);
@@ -364,6 +367,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
     assert.ok(rows.length <= 1000);
     return rows;
   };
+  c.checkpoint?.journeyStep("encoding-inventory");
   const originalAgents = await agentInventory();
   const originalJobs = await jobs(),
     originalAgent = await agents();
@@ -420,6 +424,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
       "Encoding refusal replaced registered identity",
     );
   };
+  c.checkpoint?.journeyStep("encoding-backup");
   fs.writeFileSync(backup, original, { flag: "wx", mode: 0o600 });
   applyRestrictivePermissions(backup, { kind: "file" });
   const backupId = id(backup);
@@ -435,6 +440,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
     fdClosed = false;
   try {
     const runCase=async row=>{
+      if (mode === "encoding") c.checkpoint?.journeyStep(`encoding-${row.id}`);
       assert.ok(
         isDeepStrictEqual(stopped(), originalService),
         "Stopped service identity changed",
@@ -473,9 +479,10 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
           "Startup log ownership bound changed",
         );
         const fresh = fs.readFileSync(log).subarray(logSize).toString("utf8");
-        return (
-          fresh.includes(row.expectedError || "failed to parse") &&
-          (policyMode || credentialMode || fresh.includes(file))
+        return hasStartupFailure(
+          fresh,
+          row.expectedLogError || row.expectedError || "failed to parse",
+          policyMode || credentialMode ? null : file,
         );
       }, row.id);
       await until(
@@ -492,6 +499,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
       const restored=await require("../../../packages/agent/scripts/host/credential-weak-acl-fixture").withInstalledCredential({workDir:receipt.root,configDir,onWeak:()=>runCase(cases[0])});
       assert.deepEqual(restored,{originalHandleRestored:true,exactCredentialBytesPreserved:true,actualWeakAclReadRefused:true});
     }else for(const row of cases)await runCase(row);
+    c.checkpoint?.journeyStep("encoding-restore");
     assert.ok(isDeepStrictEqual(stopped(), originalService));
     assert.equal(id(file), fileId);
     assert.ok(fs.readFileSync(file).equals(lastWritten));
@@ -499,6 +507,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
     lastWritten = original;
     assert.equal(id(file), fileId);
     assert.ok(fs.readFileSync(file).equals(original));
+    c.checkpoint?.journeyStep("encoding-restart");
     const started = spawnSync("sc.exe", ["start", "TokenTimerAgent"], {
       encoding: "utf8",
       windowsHide: true,
@@ -522,6 +531,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
         return false;
       }
     }, "repaired owned SYSTEM child");
+    c.checkpoint?.journeyStep("encoding-heartbeat");
     await until(async () => {
       const now = await agents();
       return (
@@ -530,6 +540,7 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
         String(now.uptime_seconds) !== String(originalAgent.uptime_seconds)
       );
     }, "actual repaired heartbeat uptime");
+    c.checkpoint?.journeyStep("encoding-proof");
     await same(true);
     const observed = JSON.parse(ps(installed.observationScript()));
     installed.validateObservation(observed, {
@@ -625,6 +636,8 @@ module.exports = {
   encodingCases,
   verifyProof,
   validateStoppedService,
+  hasStartupFailure,
+  expectedWeakAclFailure,
   writeOwnedConfig,
   assertCleanupSafe,
   qualifyConfigEncoding,

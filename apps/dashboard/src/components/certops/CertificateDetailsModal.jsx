@@ -187,6 +187,7 @@ function DetailRow({
 // Collapsed by default; lives at the end of Certificate operations.
 function CertificateDiagnostics({
   certificate,
+  canCompare,
   uncheckedRevocation,
   workspaceId,
   tableStyle,
@@ -220,6 +221,11 @@ function CertificateDiagnostics({
               size='sm'
               color='dashboard.modal.text'
             />
+            {canCompare ? (
+              <FingerprintComparison
+                fingerprint={certificate.fingerprintSha256}
+              />
+            ) : null}
           </DetailRow>
         ) : null}
         {hasValue(certificate?.id) ? (
@@ -237,6 +243,100 @@ function CertificateDiagnostics({
           </DetailRow>
         ) : null}
       </Box>
+    </Box>
+  );
+}
+
+function normalizeFingerprint(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (
+    !/^(?:[a-f0-9]{64}|(?:[a-f0-9]{2}[:-]){31}[a-f0-9]{2}|(?:[a-f0-9]{2}\s+){31}[a-f0-9]{2})$/i.test(
+      trimmed
+    )
+  )
+    return null;
+  return trimmed.replace(/[:\s-]/g, '').toLowerCase();
+}
+
+function FingerprintComparison({ fingerprint }) {
+  const [expanded, setExpanded] = useState(false);
+  const [input, setInput] = useState('');
+  const id = useId();
+  const expected = normalizeFingerprint(fingerprint);
+  if (!expected) return null;
+  const observed = normalizeFingerprint(input);
+  const matches = observed === expected;
+
+  return (
+    <Box mt={2}>
+      <Button
+        type='button'
+        size='sm'
+        variant='outline'
+        aria-expanded={expanded}
+        aria-controls={expanded ? id : undefined}
+        onClick={() => {
+          setInput('');
+          setExpanded(!expanded);
+        }}
+      >
+        Compare SHA-256
+      </Button>
+      {expanded ? (
+        <VStack
+          id={id}
+          align='stretch'
+          mt={2}
+          borderWidth='1px'
+          borderColor='dashboard.modal.border'
+          borderRadius='md'
+          p={3}
+          spacing={2}
+        >
+          <Text
+            as='label'
+            htmlFor={`${id}-value`}
+            fontSize='sm'
+            fontWeight='medium'
+          >
+            Observed SHA-256 fingerprint
+          </Text>
+          <Input
+            id={`${id}-value`}
+            size='sm'
+            maxLength={256}
+            spellCheck={false}
+            autoComplete='off'
+            fontFamily='mono'
+            value={input}
+            placeholder='Paste the full fingerprint from the other location'
+            onChange={event => setInput(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === 'Enter') event.preventDefault();
+            }}
+          />
+          <Text
+            role='status'
+            fontSize='sm'
+            color={
+              observed
+                ? matches
+                  ? 'dashboard.state.success'
+                  : 'dashboard.state.danger'
+                : 'dashboard.modal.muted'
+            }
+          >
+            {!input.trim()
+              ? 'Compared only in this browser. This does not verify TLS.'
+              : !observed
+                ? 'Enter all 64 hexadecimal digits of a SHA-256 fingerprint.'
+                : matches
+                  ? 'Exact match'
+                  : 'Fingerprints do not match'}
+          </Text>
+        </VStack>
+      ) : null}
     </Box>
   );
 }
@@ -971,7 +1071,14 @@ export default function CertificateDetailsModal({
                 footer={
                   hasDiagnostics ? (
                     <CertificateDiagnostics
+                      key={JSON.stringify([
+                        workspaceId ||
+                          certOps.workspaceId ||
+                          token.workspace_id,
+                        certificate?.fingerprintSha256,
+                      ])}
                       certificate={certificate}
+                      canCompare={isOpen && !isEditing}
                       uncheckedRevocation={uncheckedRevocation}
                       workspaceId={
                         isViewer || identityPanel

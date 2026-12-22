@@ -20,7 +20,17 @@ param(
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $root=[IO.Path]::GetFullPath($OwnedRoot).TrimEnd('\')
-if(-not [IO.Path]::IsPathRooted($OwnedRoot) -or [IO.Path]::GetFileName($root) -notmatch '^certops-(windows-journey|second-rename-support)-'){throw 'Refuse an unowned activation root'}
+# The installed journey allocates an exact Unicode name under native Program Files.
+# Keep this file ASCII for Windows PowerShell 5.1.
+function Test-ActivationRoot([string]$Path) {
+ $leaf = [IO.Path]::GetFileName($Path)
+ if ($leaf -cmatch '^certops-second-rename-support-[a-zA-Z0-9]{6}\z') {
+  return [IO.Path]::GetDirectoryName($Path) -ieq [IO.Path]::GetTempPath().TrimEnd('\')
+ }
+ return $leaf -cmatch '^certops Windows-\u00e9-\[literal\]-[a-f0-9]{16}\z' -and
+  [IO.Path]::GetDirectoryName($Path) -ieq [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
+}
+if(-not [IO.Path]::IsPathRooted($OwnedRoot) -or -not (Test-ActivationRoot $root)){throw 'Refuse an unowned activation root'}
 foreach($file in @($ReceiptPrefix,$GoPath,$ReleasePath)){
  if(-not [IO.Path]::GetFullPath($file).StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Protocol file outside owned root'}
 }

@@ -169,11 +169,20 @@ function evaluateAgentJobEligibility({
       (job.issuerKind ?? job.payload.issuerKind ?? "acme") !== "acme" || job.payload.acmeKind !== "acme.sh")) {
     return result(false, "material_capability_unavailable");
   }
+  const connector = job.operation === "reconcile-from-store"
+    ? job.payload?.materialReconciliation?.intent?.connector
+    : job.payload?.materialDeployment?.connector;
+  const storeOnly = connector === "windows-material-store-only-v1";
+  if (connector != null && !storeOnly) return result(false, "material_capability_unavailable");
+  if (storeOnly && agent.platform !== "win32") return result(false, "material_capability_unavailable");
+  const windowsCapabilities = storeOnly
+    ? ["windows-material-store-only-v1", "windows-cert-store-v1"]
+    : ["windows-material-iis-v1", "windows-cert-store-v1", "iis-binding-v1"];
   const materialCapabilities = job.payload?.publication
     ? [materialProviderCapability, "certificate-publication-v1", EVIDENCE_CLAIM_BINDING_CAPABILITY,
       ...(windowsPublication ? ["windows-openbao-publication-v1"] : [])]
     : job.operation === "deploy-from-store" ? [materialProviderCapability, "deploy-from-store-v1", EVIDENCE_CLAIM_BINDING_CAPABILITY,
-      ...(agent.platform === "win32" ? ["windows-material-iis-v1", "windows-cert-store-v1", "iis-binding-v1"] : [])] : [];
+      ...(agent.platform === "win32" ? windowsCapabilities : [])] : [];
   if(job.operation==="cleanup-from-store") {
     const cleanupProvider=providerOf(job.payload?.materialCleanup);
     materialCapabilities.push(providerCapability(cleanupProvider),
@@ -184,7 +193,7 @@ function evaluateAgentJobEligibility({
     if(!intent)return result(false,"material_reconciliation_scope_missing");
     if(!["linux","win32"].includes(agent.platform))return result(false,"material_capability_unavailable");
     materialCapabilities.push(providerCapability(providerOf(intent)),"deploy-from-store-v1",EVIDENCE_CLAIM_BINDING_CAPABILITY,
-      ...(agent.platform==="win32"?["windows-material-iis-v1","windows-cert-store-v1","iis-binding-v1"]:[]));
+      ...(agent.platform==="win32"?windowsCapabilities:[]));
     if(intent.activationPolicy)materialCapabilities.push("maintenance-calendar-v1");
     if(intent.activationPolicy?.independentStaging===true || intent.preparationOnly===true)materialCapabilities.push("material-consumer-staging-v1");
   }

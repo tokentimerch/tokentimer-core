@@ -1,6 +1,6 @@
 # Build context must be the repo root.
 # Prefer deploy/compose/Dockerfile.dashboard for production Compose/CI images.
-FROM node:22.23.5-slim AS build
+FROM node:22.24.0-slim AS build
 
 ARG VITE_API_URL=
 ARG API_URL=
@@ -45,6 +45,7 @@ RUN apk update && apk upgrade --no-cache \
         nginx-module-xslt \
     && apk add --no-cache 'nginx~1.28.3' \
     && apk info --exists "libcrypto3>=3.5.9-r1" "libssl3>=3.5.9-r1" "zlib>=1.3.2-r1" "curl>=8.23.0-r0" "libcurl>=8.23.0-r0" \
+        "busybox>=1.37.0-r34" "busybox-binsh>=1.37.0-r34" "ssl_client>=1.37.0-r34" \
     && apk info --exists 'nginx>=1.28.3-r10' \
     && mkdir -p /run/nginx
 

@@ -10,6 +10,7 @@ const { test } = require("node:test"),
   { spawn } = require("node:child_process");
 const {
   verifyProof,
+  assertInstalledRenameRoot,
   publishActivationSignal,
 } = require("../tests/e2e/helpers/certops-windows-second-rename");
 // Independent committed expectation: removing an oracle from the producer's
@@ -32,6 +33,30 @@ const expectedProof = () => ({
   ownedStagingRemoved: true,
   ownedChildDrained: true,
 });
+test("second rename uses only the current protected installation with its original identity", (t) => {
+  const installed = require("../tests/e2e/helpers/certops-windows-installed-paths");
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), "tt-rename-parent-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  function create(name) {
+    const root = path.join(parent, name);
+    fs.mkdirSync(root);
+    const stat = fs.lstatSync(root, { bigint: true });
+    return { root, identity: `${stat.dev}:${stat.ino}`, historicalSupportingOnly: false };
+  }
+  const receipt = create(installed.PREFIX + "0123456789abcdef");
+  const other = create(installed.PREFIX + "0123456789abcdee");
+  const wrongName = create(installed.PREFIX + "unowned");
+  assertInstalledRenameRoot(receipt, receipt.root, parent);
+  assert.throws(() => assertInstalledRenameRoot(receipt, other.root, parent));
+  assert.throws(() => assertInstalledRenameRoot(receipt, receipt.root, path.dirname(parent)));
+  assert.throws(() => assertInstalledRenameRoot(wrongName, wrongName.root, parent));
+  assert.throws(() => assertInstalledRenameRoot({ ...receipt, historicalSupportingOnly: true }, receipt.root, parent));
+  assert.throws(() => assertInstalledRenameRoot({ ...receipt, acmeScratch: true }, receipt.root, parent));
+  fs.renameSync(receipt.root, receipt.root + "-retained");
+  fs.mkdirSync(receipt.root);
+  assert.throws(() => assertInstalledRenameRoot(receipt, receipt.root, parent));
+});
+
 test("activation proof requires every restoration custody heartbeat and cleanup oracle", () => {
   const facts = {
     ...expectedProof(),

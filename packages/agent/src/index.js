@@ -456,8 +456,17 @@ const WINDOWS_OPENBAO_PUBLICATION_CAPABILITIES = [
 ];
 const WINDOWS_OPENBAO_PUBLICATION_QUALIFIED = isWindows() &&
   filterQualifiedCapabilities(WINDOWS_OPENBAO_PUBLICATION_CAPABILITIES).length === WINDOWS_OPENBAO_PUBLICATION_CAPABILITIES.length;
-const WINDOWS_MATERIAL_IIS_QUALIFIED = isWindows() &&
-  filterQualifiedCapabilities(["windows-material-iis-v1"]).length === 1;
+const WINDOWS_MATERIAL_STORE_CONNECTOR = "windows-material-store-only-v1";
+const QUALIFIED_WINDOWS_MATERIAL_CONNECTORS = isWindows()
+  ? filterRuntimeQualifiedCapabilities(["windows-material-iis-v1", WINDOWS_MATERIAL_STORE_CONNECTOR])
+  : [];
+
+function windowsMaterialRequirements(intent) {
+  if (!isWindows()) return [];
+  return intent?.connector === WINDOWS_MATERIAL_STORE_CONNECTOR
+    ? [WINDOWS_MATERIAL_STORE_CONNECTOR, "windows-cert-store-v1"]
+    : ["windows-material-iis-v1", "windows-cert-store-v1", "iis-binding-v1"];
+}
 
 const AGENT_CANDIDATE_CAPABILITIES = Object.freeze(
   isWindows()
@@ -491,14 +500,15 @@ const AGENT_CANDIDATE_CAPABILITIES = Object.freeze(
  */
 const AGENT_DECLARED_CAPABILITIES = filterRuntimeQualifiedCapabilities(
   [...AGENT_CANDIDATE_CAPABILITIES, ...(process.platform === "linux" ||
-    WINDOWS_MATERIAL_IIS_QUALIFIED ? [
+    QUALIFIED_WINDOWS_MATERIAL_CONNECTORS.length > 0 ? [
     "material-store-vault-kv2-v1", "material-store-openbao-kv2-v1", "material-store-azure-key-vault-v1",
-    ...(process.platform === "linux" ? ["certificate-publication-v1", "deploy-from-store-v1"] : ["deploy-from-store-v1", "windows-material-iis-v1"]),
+    "deploy-from-store-v1",
+    ...(process.platform === "linux" ? ["certificate-publication-v1"] : QUALIFIED_WINDOWS_MATERIAL_CONNECTORS),
     "maintenance-calendar-v1",
     ...(process.platform === "linux" ? ["material-consumer-staging-v1", "material-cleanup-vault-kv2-v1", "material-cleanup-openbao-kv2-v1"] : []),
   ] : []), ...(WINDOWS_OPENBAO_PUBLICATION_QUALIFIED ? [
     ...WINDOWS_OPENBAO_PUBLICATION_CAPABILITIES.filter((capability) =>
-      !WINDOWS_MATERIAL_IIS_QUALIFIED || capability !== "material-store-openbao-kv2-v1"),
+      QUALIFIED_WINDOWS_MATERIAL_CONNECTORS.length === 0 || capability !== "material-store-openbao-kv2-v1"),
   ] : [])],
 );
 
@@ -2710,7 +2720,7 @@ async function executeJob({
       return {status:"blocked",errorMessage:"material_reconciliation_scope_invalid"};
     const {providerOf,providerCapability}=require("../vendor/contracts/material-provider.cjs");
     const required=[providerCapability(providerOf(scope.intent)),"deploy-from-store-v1",
-      ...(process.platform==="win32"?["windows-material-iis-v1","windows-cert-store-v1","iis-binding-v1"]:[])];
+      ...windowsMaterialRequirements(scope.intent)];
     if(scope.intent.activationPolicy?.independentStaging===true || scope.intent.preparationOnly===true)required.push("material-consumer-staging-v1");
     if(required.some(capability=>!AGENT_DECLARED_CAPABILITIES.includes(capability)))return {status:"blocked",errorMessage:"material_capability_unqualified"};
     if(!["linux","win32"].includes(process.platform))return {status:"blocked",errorMessage:"material_platform_unqualified"};
@@ -2745,7 +2755,7 @@ async function executeJob({
       requiredMaterialCapabilities.push(
         materialProviderCapability,
         "deploy-from-store-v1",
-        ...(process.platform === "win32" ? ["windows-material-iis-v1", "windows-cert-store-v1", "iis-binding-v1"] : []),
+        ...windowsMaterialRequirements(job.materialDeployment),
       );
       if (job.materialDeployment?.activationPolicy?.independentStaging === true || job.materialDeployment?.preparationOnly === true)
         requiredMaterialCapabilities.push("material-consumer-staging-v1");
@@ -7738,10 +7748,19 @@ async function runAgent(_argv, {
   const startedAtMs = Date.now();
   const supportedDnsProviders = listConfiguredDnsProviderIds(config.dnsProviders);
 
+  // The first claim negotiates logging against the last heartbeat on record.
+  // Wait for this process to refresh it, even if the startup NTP probe is slow.
+  const firstHeartbeatAttempt = Promise.withResolvers();
+  let heartbeatAcknowledged = false;
   const heartbeatLoop = startPollLoop({
     intervalMs: config.heartbeatIntervalMs,
     signal: controller.signal,
     startImmediately: true,
+    onError: (err) => {
+      // Keep retrying the outbox while heartbeat retries on its own schedule.
+      firstHeartbeatAttempt.resolve();
+      defaultAgentLogger.error("poll loop tick failed", err);
+    },
     onTick: async () => {
       // Independent of execution mode: this reports host-level NTP sync
       // health (observe-only agents benefit from the drift signal just as
@@ -7809,6 +7828,8 @@ async function runAgent(_argv, {
           log: (msg, details) => defaultAgentLogger.error(msg, details),
         });
       }
+      heartbeatAcknowledged = true;
+      firstHeartbeatAttempt.resolve();
     },
   });
 
@@ -7820,6 +7841,8 @@ async function runAgent(_argv, {
   // B3: observe-only agents never poll claim (and advertise no actions).
   // Heartbeat + discovery stay fully independent of the execution plane.
   if (shouldPollForJobs(executionContext)) {
+    // Retirement can stop the heartbeat loop before an acknowledgement.
+    const startup = Promise.race([firstHeartbeatAttempt.promise, heartbeatLoop]);
     loops.push(
       startPollLoop({
         intervalMs: config.pollIntervalMs,
@@ -7852,6 +7875,8 @@ async function runAgent(_argv, {
               defaultAgentLogger.error("outbox retention pass failed; will retry", err);
             }
           }
+          await startup;
+          if (!heartbeatAcknowledged || controller.signal.aborted) return;
           const supportedActions = resolveClaimSupportedActions(executionContext);
           const jobs = await client.claim({
             maxJobs: 1,
