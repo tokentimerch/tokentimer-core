@@ -1,6 +1,6 @@
 "use strict";
 
-const { containsPrivateKeyMaterial } = require("../evidence");
+const { containsPrivateKeyMaterial, redactGenericSecrets } = require("../evidence");
 
 // The control plane accepts at most 32 metadata entries per observation and
 // 512 characters per value (agent-protocol.schema.json), so each address is a
@@ -38,10 +38,14 @@ function parseDiagnostics(result) {
 function encodeEndpoint(endpoint) {
   const encode = (url, ca) => JSON.stringify({ u: url, o: endpoint.origin, k: endpoint.kind, s: endpoint.source, c: ca, a: endpoint.approval, r: endpoint.outcome });
   // The origin is what an operator approves, so shorten the path and the CA
-  // label first and drop the entry rather than report a partial origin.
-  for (const [url, ca] of [[endpoint.url, endpoint.ca], [cut(endpoint.url, 160), cut(endpoint.ca, 48)], [endpoint.origin || cut(endpoint.url, 80), ""]]) {
+  // label first and drop the entry rather than report a partial origin. Text
+  // that looks like a secret is redacted before sending, which lengthens the
+  // value and breaks its encoding, so report the origin without that text.
+  const base = endpoint.origin || cut(endpoint.url, 80);
+  for (const [url, ca] of [[endpoint.url, endpoint.ca], [cut(endpoint.url, 160), cut(endpoint.ca, 48)], [base, cut(endpoint.ca, 48)], [base, ""]]) {
     const value = encode(url, ca);
-    if (value.length <= MAX_VALUE_LENGTH) return containsPrivateKeyMaterial(value) ? null : value;
+    if (containsPrivateKeyMaterial(value)) return null;
+    if (value.length <= MAX_VALUE_LENGTH && redactGenericSecrets(value) === value) return value;
   }
   return null;
 }

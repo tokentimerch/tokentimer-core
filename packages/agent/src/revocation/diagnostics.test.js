@@ -2,6 +2,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const contract = require("../../../contracts/certops/observed-revocation-reasons.json");
+const { buildMetadataEntry } = require("../evidence");
 const { parseDiagnostics, appendDiagnostics, MAX_REPORTED_ENDPOINTS } = require("./diagnostics");
 
 const endpoint = (over = {}) => ({ url: "http://pki.example/ca.crl", origin: "http://pki.example", kind: "crl", source: "leaf", ca: "Example CA", approval: "not_approved", outcome: "origin_not_allowed", ...over });
@@ -46,6 +47,24 @@ test("stays inside the evidence limits and reports the addresses that need a dec
   const full = Array.from({ length: 32 }, () => ({ name: "n", value: "v" }));
   appendDiagnostics(full, { reason: "origin_not_allowed", endpoints: [endpoint()], endpointCount: 1 });
   assert.equal(full.length, 32);
+});
+
+test("an address that looks like it holds a secret keeps its origin", () => {
+  const sent = (over) => {
+    const metadata = [];
+    appendDiagnostics(metadata, { endpoints: [endpoint(over)], endpointCount: 1 });
+    return metadata.slice(1).map(({ name, value }) => buildMetadataEntry(name, value).value);
+  };
+  const urls = ["http://pki.example/ca.crl?token=abc", "http://pki.example/password=hunter2/ca.crl", "http://pki.example/Cookie: a"];
+  for (let length = 300; length < 480; length += 1) urls.push(`http://pki.example/${"p".repeat(length)}/token=a`);
+  for (const url of urls) {
+    const [value] = sent({ url });
+    assert.ok(value.length <= 512, url);
+    const { u, o, c } = JSON.parse(value);
+    assert.deepEqual([o, c, u.includes("token=") || u.includes("hunter2")], ["http://pki.example", "Example CA", false]);
+  }
+  assert.deepEqual(sent({ ca: "password=x" }).map((value) => { const { u, o, c } = JSON.parse(value); return [u, o, c]; }), [["http://pki.example", "http://pki.example", ""]]);
+  assert.deepEqual(sent({ url: "ldap://pki.example/token=a", origin: "", approval: "unsupported" }), []);
 });
 
 test("an address that looks like key material cannot block the observation", () => {
