@@ -16,6 +16,10 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   HELM_OCI_REGISTRY: ghcr.io
   HELM_OCI_REPO: ghcr.io/${{ github.repository_owner }}/charts
+  # Owner switch for the Windows bundled-runtime archives. `withheld` keeps them out of the
+  # GitHub Release even when their publication lock passes. Changing it to `enabled` is a
+  # separate, reviewed change; any other value fails the release.
+  WINDOWS_BUNDLE_PUBLICATION: withheld
 
 jobs:
   verify-provenance:
@@ -340,6 +344,18 @@ jobs:
     outputs:
       artifact-id: ${{ steps.upload-agent.outputs.artifact-id }}
       archive-sha256: ${{ steps.checksum.outputs.sha256 }}
+      bundle-present: ${{ steps.bundle.outputs.present }}
+      bundle-candidate-run-id: ${{ steps.bundle.outputs.candidate-run-id }}
+      bundle-candidate-artifact-id: ${{ steps.bundle.outputs.candidate-artifact-id }}
+      bundle-qualification-run-id: ${{ steps.bundle.outputs.qualification-run-id }}
+      bundle-qualification-artifact-id: ${{ steps.bundle.outputs.qualification-artifact-id }}
+      bundle-archive-sha256: ${{ steps.bundle-lock.outputs.archive-sha256 }}
+      bundle-checksum-sha256: ${{ steps.bundle-lock.outputs.checksum-sha256 }}
+      bundle-sbom-sha256: ${{ steps.bundle-lock.outputs.sbom-sha256 }}
+      bundle-inventory-sha256: ${{ steps.bundle-lock.outputs.inventory-sha256 }}
+      bundle-inventory-signature-sha256: ${{ steps.bundle-lock.outputs.inventory-signature-sha256 }}
+      bundle-receipt-sha256: ${{ steps.bundle-lock.outputs.receipt-sha256 }}
+      bundle-qualification-sha256: ${{ steps.bundle-lock.outputs.qualification-sha256 }}
     env:
       GO_VERSION: "1.26.12"
       GOTOOLCHAIN: local
@@ -426,6 +442,45 @@ jobs:
           test "${#archive[@]}" -eq 1
           sha256sum -c "${archive[0]}.sha256"
           echo "sha256=$(sha256sum "${archive[0]}" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve the optional Windows bundle publication lock
+        id: bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_RELEASE_COMMIT: ${{ needs.verify-provenance.outputs.commit }}
+          EXPECTED_RELEASE_TAG_OBJECT: ${{ needs.verify-provenance.outputs.tag-object }}
+        run: node scripts/check-windows-bundle-publication.cjs resolve
+
+      - name: Download the signed Windows bundle candidate
+        if: steps.bundle.outputs.present == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.bundle.outputs.candidate-run-id }}
+          artifact-ids: ${{ steps.bundle.outputs.candidate-artifact-id }}
+          path: windows-bundle/candidate
+          digest-mismatch: error
+
+      - name: Download the Windows bundle qualification record
+        if: steps.bundle.outputs.present == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.bundle.outputs.qualification-run-id }}
+          artifact-ids: ${{ steps.bundle.outputs.qualification-artifact-id }}
+          path: windows-bundle/qualification
+          digest-mismatch: error
+
+      - name: Verify the Windows bundle candidate against its qualification
+        id: bundle-lock
+        if: steps.bundle.outputs.present == 'true'
+        env:
+          EXPECTED_RELEASE_COMMIT: ${{ needs.verify-provenance.outputs.commit }}
+          TT_BUNDLE_RUN_ID: ${{ steps.bundle.outputs.candidate-run-id }}
+          TT_BUNDLE_RUN_ATTEMPT: ${{ steps.bundle.outputs.candidate-run-attempt }}
+          TT_BUNDLE_ARTIFACT_ID: ${{ steps.bundle.outputs.candidate-artifact-id }}
+          TT_BUNDLE_ARTIFACT_DIGEST: ${{ steps.bundle.outputs.candidate-digest }}
+        run: node scripts/check-windows-bundle-publication.cjs verify windows-bundle/candidate windows-bundle/qualification
 
       - name: Upload native package verification evidence
         if: always()
@@ -636,11 +691,13 @@ jobs:
     timeout-minutes: 10
     needs:
       - verify-provenance
+      - pack-agent
       - verify-release
       - publish-helm-chart
     if: needs.verify-provenance.outputs.prerelease == 'false'
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -653,6 +710,27 @@ jobs:
         with:
           artifact-ids: ${{ needs.verify-release.outputs.agent-artifact-id }}
           path: agent-dist
+          digest-mismatch: error
+
+      # Downloaded only when enabled: the bytes are re-checked against the lock digests before attaching.
+      - name: Download the locked Windows bundle candidate
+        if: env.WINDOWS_BUNDLE_PUBLICATION == 'enabled' && needs.pack-agent.outputs.bundle-present == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.pack-agent.outputs.bundle-candidate-run-id }}
+          artifact-ids: ${{ needs.pack-agent.outputs.bundle-candidate-artifact-id }}
+          path: windows-bundle/candidate
+          digest-mismatch: error
+
+      - name: Download the locked Windows bundle qualification record
+        if: env.WINDOWS_BUNDLE_PUBLICATION == 'enabled' && needs.pack-agent.outputs.bundle-present == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.pack-agent.outputs.bundle-qualification-run-id }}
+          artifact-ids: ${{ needs.pack-agent.outputs.bundle-qualification-artifact-id }}
+          path: windows-bundle/qualification
           digest-mismatch: error
 
       - name: Detect existing GitHub Release for tag
@@ -680,6 +758,15 @@ jobs:
           EXPECTED_RELEASE_COMMIT: ${{ needs.verify-provenance.outputs.commit }}
           EXPECTED_RELEASE_TAG_OBJECT: ${{ needs.verify-provenance.outputs.tag-object }}
           EXPECTED_ARCHIVE_SHA256: ${{ needs.verify-release.outputs.agent-archive-sha256 }}
+          WINDOWS_BUNDLE_PUBLICATION: ${{ env.WINDOWS_BUNDLE_PUBLICATION }}
+          BUNDLE_PRESENT: ${{ needs.pack-agent.outputs.bundle-present }}
+          BUNDLE_ARCHIVE_SHA256: ${{ needs.pack-agent.outputs.bundle-archive-sha256 }}
+          BUNDLE_CHECKSUM_SHA256: ${{ needs.pack-agent.outputs.bundle-checksum-sha256 }}
+          BUNDLE_SBOM_SHA256: ${{ needs.pack-agent.outputs.bundle-sbom-sha256 }}
+          BUNDLE_INVENTORY_SHA256: ${{ needs.pack-agent.outputs.bundle-inventory-sha256 }}
+          BUNDLE_INVENTORY_SIGNATURE_SHA256: ${{ needs.pack-agent.outputs.bundle-inventory-signature-sha256 }}
+          BUNDLE_RECEIPT_SHA256: ${{ needs.pack-agent.outputs.bundle-receipt-sha256 }}
+          BUNDLE_QUALIFICATION_SHA256: ${{ needs.pack-agent.outputs.bundle-qualification-sha256 }}
         run: |
           set -euo pipefail
           TAG_NAME="${GITHUB_REF#refs/tags/}"
@@ -688,9 +775,43 @@ jobs:
           test -f "$AGENT_ARCHIVE"
           test -f "${AGENT_ARCHIVE}.sha256"
           test -s agent-dist/windows-authenticode.json
-          if compgen -G 'agent-dist/*-windows-*.tgz' >/dev/null; then
-            echo '::warning::Windows bundled-runtime archives are withheld pending signed, digest-bound pre-publication qualification.'
-          fi
+          case "$WINDOWS_BUNDLE_PUBLICATION" in
+            withheld)
+              if compgen -G 'agent-dist/*-windows-*.tgz' >/dev/null; then
+                echo '::warning::Windows bundled-runtime archives are withheld pending signed, digest-bound pre-publication qualification.'
+              fi
+              NOTES="Automated placeholder release for ${TAG_NAME}. Windows bundled-runtime archives are withheld pending qualification. See CHANGELOG.md; finalized release notes are added shortly after publication."
+              bundle_attach=()
+              ;;
+            enabled)
+              if [ "$BUNDLE_PRESENT" != true ]; then
+                echo "::error::Windows bundle publication is enabled, but the tag does not pin a verified bundle lock."
+                exit 1
+              fi
+              bundle_prefix="tokentimer-agent-${AGENT_VERSION}-windows-amd64"
+              bundle_attach=(
+                "windows-bundle/candidate/${bundle_prefix}.tgz"
+                "windows-bundle/candidate/${bundle_prefix}.tgz.sha256"
+                "windows-bundle/candidate/${bundle_prefix}.cdx.json"
+                "windows-bundle/candidate/${bundle_prefix}.inventory.json"
+                "windows-bundle/candidate/${bundle_prefix}.inventory.json.p7"
+                "windows-bundle/candidate/windows-bundle-authenticode.json"
+                "windows-bundle/qualification/windows-bundle-qualification.json"
+              )
+              bundle_digests=("$BUNDLE_ARCHIVE_SHA256" "$BUNDLE_CHECKSUM_SHA256" "$BUNDLE_SBOM_SHA256"
+                "$BUNDLE_INVENTORY_SHA256" "$BUNDLE_INVENTORY_SIGNATURE_SHA256" "$BUNDLE_RECEIPT_SHA256"
+                "$BUNDLE_QUALIFICATION_SHA256")
+              # Re-check the downloaded bytes against the digests recorded by the lock step.
+              for index in "${!bundle_attach[@]}"; do
+                printf '%s  %s\n' "${bundle_digests[$index]}" "${bundle_attach[$index]}" | sha256sum -c -
+              done
+              NOTES="Automated placeholder release for ${TAG_NAME}. Windows bundled-runtime archives are attached from the verified publication lock. See CHANGELOG.md; finalized release notes are added shortly after publication."
+              ;;
+            *)
+              echo "::error::WINDOWS_BUNDLE_PUBLICATION must be withheld or enabled."
+              exit 1
+              ;;
+          esac
           printf '%s  %s\n' "$EXPECTED_ARCHIVE_SHA256" "$AGENT_ARCHIVE" | sha256sum -c -
           (cd agent-dist && sha256sum -c "tokentimer-agent-${AGENT_VERSION}.tgz.sha256")
           node scripts/check-release-provenance.cjs --verify-tag
@@ -698,5 +819,5 @@ jobs:
             --repo "${{ github.repository }}" \
             --verify-tag \
             --title "${TAG_NAME}" \
-            --notes "Automated placeholder release for ${TAG_NAME}. Windows bundled-runtime archives are withheld pending qualification. See CHANGELOG.md; finalized release notes are added shortly after publication." \
-            "$AGENT_ARCHIVE" "${AGENT_ARCHIVE}.sha256" agent-dist/windows-authenticode.json
+            --notes "$NOTES" \
+            "$AGENT_ARCHIVE" "${AGENT_ARCHIVE}.sha256" agent-dist/windows-authenticode.json "${bundle_attach[@]}"

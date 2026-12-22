@@ -778,6 +778,7 @@ docs/certops/agent/windows-runtime.md#windows-runtime-reference
 docs/certops/agent/windows/recovery.md#check-an-existing-installation
 docs/certops/agent/windows/recovery.md#no-heartbeat
 docs/certops/agent/windows/recovery.md#reinstall-an-enrolled-agent
+docs/certops/agent/windows/recovery.md#repair-a-package-with-bundled-nodejs
 docs/certops/agent/windows/recovery.md#retained-staging-or-recovery_required
 docs/certops/agent/windows/recovery.md#windows-agent-registration-and-recovery
 docs/certops/agent/windows/rollout.md#install-windows-agents-across-a-fleet
@@ -788,6 +789,7 @@ docs/certops/agent/windows/setup.md#package-availability
 docs/certops/agent/windows/setup.md#prepare-configjson
 docs/certops/agent/windows/setup.md#private-api-ca
 docs/certops/agent/windows/setup.md#windows-agent-requirements-and-configuration
+docs/certops/agent/windows/verify-archive.md#check-a-package-with-bundled-nodejs
 docs/certops/agent/windows/verify-archive.md#check-a-signed-package
 docs/certops/agent/windows/verify-archive.md#extract-into-a-protected-directory
 docs/certops/agent/windows/verify-archive.md#install-manually
