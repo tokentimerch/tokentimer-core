@@ -2,9 +2,11 @@
 
 ## Status
 
-Proposed (2026-12-02), updated 2026-12-22 with the implemented choices, limits
-and activation conditions. First step for
-[issuer connectors and revocation jobs](https://github.com/tokentimerch/tokentimer-core/issues/246).
+Accepted (2026-12-22). Proposed 2026-12-02, updated 2026-12-22 with the
+implemented choices, limits and activation conditions. Acceptance does not
+activate the capability: the
+[conditions before activation](#conditions-before-activation) still apply.
+First step for [issuer connectors and revocation jobs](https://github.com/tokentimerch/tokentimer-core/issues/246).
 
 ## Context
 
