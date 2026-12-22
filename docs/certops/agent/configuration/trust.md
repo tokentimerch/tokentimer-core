@@ -79,13 +79,15 @@ A revocation confirmed earlier stays visible until a later check replaces it.
 | **No address approved** | Monitoring is on with an empty allowlist. | Approve the advertised addresses. |
 | **Address not approved** | The certificate or its chain uses another origin. | Approve it if you recognize it. |
 | **Server unreachable** | The connection failed or timed out. | From the agent host, check DNS, the firewall, and the server. |
-| **Address refused for safety** | The name resolves to a loopback or link-local address. | Correct the DNS record or remove the origin. |
+| **Address refused for safety** | The name resolves to a loopback, link-local, or cloud metadata address. | Correct the DNS record or remove the origin. |
 | **Server sent a redirect** | Redirects are never followed. | Publish the response at the address in the certificate. |
 | **Response too large** | The response exceeds 8 MiB. | Use OCSP or a smaller CRL. |
 | **Response out of date** | The next update time has passed. | Publish a new CRL or OCSP response, then check the host clock. |
 | **Response could not be verified** | The response is malformed or not signed by the issuing CA. | Check which CA the server publishes for. |
 | **Format not supported** | The certificate offers only LDAP or a restricted CRL scope. | Publish an HTTP CRL or an OCSP address. |
 | **Chain not trusted** | The agent host does not trust the root CA. | Install the root, or list it in `trustAnchorFiles`. |
+| **Several CA chains found** | A cross-signed CA gives the certificate more than one trusted chain. | Remove the cross-signed CA certificate from the certificate file, `intermediateFiles`, or the CA store of the host. |
+| **Too many CA certificates** | The host supplies more CA certificates than one check accepts. | Remove the CA certificates you do not need. |
 | **No reason reported** | The agent is older and does not report reasons. | [Update the agent](../operations.md#upgrade-and-uninstall). |
 
 Results that are unknown, disabled, or out of date never count as a valid
@@ -93,7 +95,7 @@ certificate status.
 
 ### Network and trust limits
 
-Revocation checks connect directly to each responder; they do not use proxy environment variables or follow redirects. DNS answers containing loopback or link-local addresses are refused, as are responses larger than 8 MiB. Publish a directly reachable HTTP(S) endpoint and allow its origin.
+Revocation checks connect directly to each responder; they do not use proxy environment variables or follow redirects. DNS answers containing loopback, link-local, or cloud metadata addresses are refused, as are responses larger than 8 MiB. Publish a directly reachable HTTP(S) endpoint and allow its origin.
 
 Private addresses are permitted once you approve their origin, because internal
 PKI servers use them. Approve only servers you know.
