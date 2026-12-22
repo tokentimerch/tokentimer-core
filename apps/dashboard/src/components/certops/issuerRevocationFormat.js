@@ -43,7 +43,7 @@ const CONFIRMATION_TEXT = {
   checking: 'Not confirmed yet. Checking the published CA status.',
   confirmed: 'Revocation confirmed by the published CA status.',
   deadline_passed:
-    'Not confirmed. The checking period ended. Confirm the status with the CA; a manual check is still possible.',
+    'Not confirmed. The checking period ended. Ask the CA for the status. If the certificate is not revoked, revoke it directly with the CA. A manual check is still possible.',
 };
 
 const VERDICT_TEXT = {

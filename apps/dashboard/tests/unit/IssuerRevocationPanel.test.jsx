@@ -184,6 +184,31 @@ describe('IssuerRevocationPanel: eligibility', () => {
     expect(screen.getByText(/Confirmed revocation/)).toBeInTheDocument();
   });
 
+  it('names the agent only when the answer contains it', async () => {
+    mockOverview(overview());
+    const { unmount } = renderPanel();
+    expect(
+      await screen.findByText(
+        'CA directory: https://ca.example. Agent: edge-agent-1.'
+      )
+    ).toBeInTheDocument();
+    unmount();
+
+    // What a viewer receives.
+    mockOverview(
+      overview({
+        certificate: { ...CERT, agentName: undefined },
+        deployments: { items: [], total: 1 },
+        requests: [request()],
+      })
+    );
+    renderPanel();
+    expect(
+      await screen.findByText('CA directory: https://ca.example.')
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Agent:/)).not.toBeInTheDocument();
+  });
+
   it('shows the request button when eligible', async () => {
     mockOverview(overview());
     renderPanel();
@@ -472,7 +497,7 @@ describe('IssuerRevocationPanel: the four stages', () => {
     renderPanel();
     expect(
       await screen.findByText(
-        /Confirm the status with the CA; a manual check is still possible/
+        /If the certificate is not revoked, revoke it directly with the CA/
       )
     ).toBeInTheDocument();
     expect(

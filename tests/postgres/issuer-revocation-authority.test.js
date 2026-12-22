@@ -7,6 +7,8 @@ const { createRequire } = require("node:module");
 const supertest = require("supertest");
 const { createWorkspace, pool, query } = require("./issuer-revocation-fixture");
 const { createCertOpsExecutorRouter } = require("../../apps/api/routes/certops-executor");
+const { requireAuth } = require("../../apps/api/middleware/auth");
+const { loadWorkspace, requireWorkspaceMembership } = require("../../apps/api/services/rbac");
 const { createApiToken } = require("../../apps/api/services/certops/apiTokens");
 const { rejectJob } = require("../../apps/api/services/certops/jobApprovals");
 const { cancelCertificateJob } = require("../../apps/api/services/certops/jobCancellation");
@@ -218,6 +220,66 @@ test("an executor token cannot move a revocation or its status check", async () 
   await refused((await f.check(job.id)).job.id);
   await f.observe();
   assert.equal((await only(f)).confirmation.state, "confirmed");
+});
+
+test("a viewer follows a revocation without agent, host and deployment names", async t => {
+  const names = { agent: "edge-agent-private", host: "web-host-private", reference: "/srv/private/app.pem", detail: "private check detail" };
+  const settings = { TT_MODE: "oss", TT_DEPLOYMENT: "self-hosted", CERTOPS_ENABLED: "true" };
+  const saved = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
+  Object.assign(process.env, settings);
+  t.after(() => Object.entries(saved).forEach(([key, value]) => {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }));
+
+  const f = await createWorkspace({ approval: false });
+  await query("UPDATE certops_agents SET agent_id = $2 WHERE id = $1", [f.agentRowId, names.agent]);
+  f.agent.agentId = names.agent;
+  const [target] = await query(`INSERT INTO certificate_targets(workspace_id, name, hostname, target_type, deployment_reference)
+    VALUES ($1, $2, $2, 'host', $3) RETURNING id`, [f.workspaceId, names.host, names.reference]);
+  await query(`INSERT INTO certificate_instances(workspace_id, managed_certificate_id, target_id, deployment_reference, observed_fingerprint_sha256, observed_at)
+    VALUES ($1, $2, $3, $4, $5, NOW())`, [f.workspaceId, f.registrationId, target.id, names.reference, f.fingerprint]);
+  const jobId = await f.finish("ca_accepted", "succeeded");
+  const checkId = (await f.check(jobId)).job.id;
+  await f.observe({ verdict: "good", detail: names.detail });
+  await f.setRole(f.approver, "viewer");
+
+  const app = apiRequire("express")();
+  app.use((req, _res, next) => {
+    req.user = { id: Number(req.get("X-Test-Session")), auth_method: "local" };
+    req.isAuthenticated = () => true;
+    next();
+  });
+  app.use("/api/v1/workspaces/:id", requireAuth, loadWorkspace, requireWorkspaceMembership);
+  app.use(require("../../apps/api/routes/certops"));
+  const get = async (userId, path) => {
+    const response = await supertest(app).get(`/api/v1/workspaces/${f.workspaceId}/certops/${path}`).set("X-Test-Session", String(userId));
+    assert.equal(response.status, 200, `${path}: ${JSON.stringify(response.body)}`);
+    return response.body;
+  };
+  const revocation = `certificates/${f.registrationId}/issuer-revocation`;
+
+  for (const manager of [f.owner, f.requester]) {
+    const full = await get(manager, revocation);
+    assert.equal(full.certificate.agentName, names.agent);
+    assert.deepEqual(full.deployments.items.map(item => item.label), [names.host]);
+    assert.equal(full.requests[0].confirmation.lastObservation.detail, names.detail);
+    assert.equal((await get(manager, `jobs/${jobId}`)).job.payload.issuerRevocation.agentId, names.agent);
+  }
+
+  const view = await get(f.approver, revocation);
+  assert.deepEqual(view.deployments, { items: [], total: 1 });
+  assert.equal(view.certificate.fingerprintSha256, f.fingerprint);
+  assert.equal(view.certificate.directoryOrigin, "https://ca.example");
+  const [followed] = view.requests;
+  assert.deepEqual([followed.jobId, followed.request.state, followed.request.by, followed.caResponse.state, followed.confirmation.state,
+    followed.confirmation.lastObservation.verdict], [jobId, "done", "Requester", "accepted", "checking", "good"]);
+  assert.deepEqual(followed.actions, { reconfirm: false, cancel: false, checkNow: false });
+  assert.equal((await get(f.approver, `jobs/${jobId}`)).job.payload.issuerRevocation.certificateSha256, f.fingerprint);
+  // The job log is shared by every operation and is not covered here.
+  for (const path of [revocation, "jobs", ...[jobId, checkId].flatMap(id => [`jobs/${id}`, `jobs/${id}/evidence`])]) {
+    const body = JSON.stringify(await get(f.approver, path));
+    for (const name of Object.values(names)) assert.equal(body.includes(name), false, `${path} shows ${name}`);
+  }
 });
 
 test("a certificate without a receipt only says so, one that is no longer managed is not active", async () => {
