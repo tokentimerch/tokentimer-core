@@ -105,7 +105,14 @@ test("helper re-authorization is bounded and each POST needs a live claim", { sk
     assert.equal((await run(scenario(4, '{status:"ca_accepted"}'), c.claim)).status, "outcome_unknown");
     assert.equal(c.calls(), 5);
     fs.rmSync(path.join(stateDir, "issuer-revocation-journal"), { recursive: true, force: true });
-    assert.equal((await run(scenario(1, '{status:"pre_send_failure"}'), async () => {})).status, "outcome_unknown");
+    // The helper's deadline passed during its first authorization: nothing was sent.
+    assert.equal((await run(scenario(1, '{status:"pre_send_failure"}'), async () => {})).status, "pre_send_failure");
+    fs.rmSync(path.join(stateDir, "issuer-revocation-journal"), { recursive: true, force: true });
+    assert.equal((await run(scenario(2, '{status:"pre_send_failure"}'), async () => {})).status, "outcome_unknown");
+    fs.rmSync(path.join(stateDir, "issuer-revocation-journal"), { recursive: true, force: true });
+    // An interruption after the final answer does not change it.
+    const lingering = scenario(1, '{status:"ca_accepted"}').replace("()=>process.exit(0)", "()=>{}");
+    assert.equal((await run(lingering, async () => {})).status, "ca_accepted");
     fs.rmSync(path.join(stateDir, "issuer-revocation-journal"), { recursive: true, force: true });
     assert.equal((await run('process.stdout.write(\'{"status":"ca_rejected"}\\n\',()=>process.exit(0));setInterval(()=>{},1000);', async () => {})).status, "outcome_unknown");
     fs.rmSync(path.join(stateDir, "issuer-revocation-journal"), { recursive: true, force: true });

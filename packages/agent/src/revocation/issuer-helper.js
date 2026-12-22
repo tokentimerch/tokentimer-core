@@ -49,12 +49,13 @@ function invokeHelper({ target, assertClaim, signal, timeoutMs, spawnImpl = spaw
       child?.stdout.destroy();
       resolve(result);
     };
-    const abort = () => finish(checking || authorizations === 0 ? notInFlight() : unknown, true);
+    // A final answer already received stands.
+    const abort = () => finish(final ?? (checking || authorizations === 0 ? notInFlight() : unknown), true);
     const timer = setTimeout(abort, timeoutMs);
     try {
       child = spawnImpl(resolveHelperPath(), ["acme-revoke"], { stdio: ["pipe", "pipe", "ignore"], shell: false, env: {} });
       child.once("error", abort);
-      // A final answer already received stands; "close" settles it.
+      // "close" settles a final answer already received.
       child.stdin.on("error", () => { if (!final) abort(); });
       child.stdout.on("error", () => finish(unknown, true));
       child.stdout.on("data", (chunk) => {
@@ -76,8 +77,10 @@ function invokeHelper({ target, assertClaim, signal, timeoutMs, spawnImpl = spaw
               child.stdin.write('{"authorized":true}\n');
             }, () => finish(notInFlight(), true));
           } else if (FINAL_STATUSES.includes(message.status) && !checking && !final) {
-            const preSend = message.status === "pre_send_failure";
-            if (preSend !== (authorizations === 0)) { finish(unknown, true); return; }
+            // The helper's deadline can pass while it waits for its first
+            // authorization. It then sends nothing and says so.
+            const plausible = message.status === "pre_send_failure" ? authorizations <= 1 : authorizations > 0;
+            if (!plausible) { finish(unknown, true); return; }
             final = message;
             child.stdin.end();
           } else { finish(unknown, true); return; }

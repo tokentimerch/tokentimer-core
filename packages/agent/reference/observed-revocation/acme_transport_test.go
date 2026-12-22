@@ -27,6 +27,7 @@ func TestACMETransport(t *testing.T) {
 		{"already revoked", "already", ACMEAccepted, 1},
 		{"redirect", "redirect", ACMEPreSendFailure, 0},
 		{"hook denied", "hook", ACMEPreSendFailure, 0},
+		{"deadline passed during authorization", "expired", ACMEPreSendFailure, 0},
 		{"lost response", "lost", ACMEOutcomeUnknown, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,13 +91,18 @@ func TestACMETransport(t *testing.T) {
 			defer server.Close()
 			roots := x509.NewCertPool()
 			roots.AddCert(server.Certificate())
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 			hook := func() error {
 				if tc.mode == "hook" {
 					return errors.New("denied")
 				}
+				if tc.mode == "expired" {
+					cancel()
+				}
 				return nil
 			}
-			result := revokeACME(context.Background(), ACMERequest{DirectoryURL: server.URL + "/directory", AccountKID: server.URL + "/account/1", AccountKey: key, CertificateDER: server.Certificate().Raw, Roots: roots, BeforeSend: hook}, true)
+			result := revokeACME(ctx, ACMERequest{DirectoryURL: server.URL + "/directory", AccountKID: server.URL + "/account/1", AccountKey: key, CertificateDER: server.Certificate().Raw, Roots: roots, BeforeSend: hook}, true)
 			if result != tc.want || posts.Load() != tc.posts {
 				t.Fatalf("result=%s posts=%d, want %s/%d", result, posts.Load(), tc.want, tc.posts)
 			}

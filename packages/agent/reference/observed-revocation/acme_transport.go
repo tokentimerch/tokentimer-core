@@ -98,6 +98,10 @@ func (g *acmeGuard) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err := g.before(); err != nil {
 		return nil, errors.New("ACME send authorization failed")
 	}
+	// The authorization can outlast the deadline. Then nothing is sent.
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
 	g.posts++
 	g.answer = answerPending
 	res, err := g.base.RoundTrip(r)

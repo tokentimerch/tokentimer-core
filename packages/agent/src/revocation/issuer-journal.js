@@ -2,7 +2,8 @@
 
 // A permanent, per-leaf send fence. A live file is always a fence: it must
 // never be removed or read as permission to send. Only a file created by this
-// run may be archived, and only after proving that nothing was sent.
+// run may be archived, and only after proof that nothing was sent or that the CA
+// refused the request.
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash, X509Certificate } = require("node:crypto");
