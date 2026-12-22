@@ -66,7 +66,7 @@ vi.mock('../../src/utils/apiClient', () => ({
       .fn()
       .mockResolvedValue({ duplicate_count: 0, duplicates: [] }),
     import: vi.fn(),
-    recordFileImportResult: vi.fn(),
+    recordFileImportResult: vi.fn(async () => {}),
   },
   formatDate: d => String(d),
   showSuccessMessage: vi.fn(),
@@ -1399,6 +1399,10 @@ describe('ImportTokensModal file preview', () => {
 
   it('reports a failed row by its line in the file, not its position among kept rows', async () => {
     tokenAPI.createToken.mockRejectedValueOnce(new Error('Invalid date'));
+    // The failed row shows even while this record never gets an answer.
+    integrationAPI.recordFileImportResult.mockReturnValueOnce(
+      new Promise(() => {})
+    );
     window.history.pushState({}, '', '/?workspace=ws-1');
     render(renderModal(null));
     await screen.findByText(/CSV, XLSX, JSON or YAML/);

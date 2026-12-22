@@ -112,11 +112,30 @@ describe('ReadinessPanel', () => {
     expect(within(cards[0]).getByText('edge-1')).toBeVisible();
     expect(within(cards[0]).getByText('Reference job-1')).toBeVisible();
     expect(within(cards[0]).getByText('2 of 3 ready')).toBeVisible();
-    expect(within(cards[0]).getByText(/^Last success/)).toBeVisible();
+    // The success can belong to another agent than the one named above.
+    expect(
+      within(cards[0]).getByText(/^Last success in this workspace .*\d:\d\d/)
+    ).toBeVisible();
     expect(within(cards[1]).getByText('Ready')).toBeVisible();
     expect(
       screen.getByRole('link', { name: 'Open the job, Agents' })
     ).toHaveAttribute('href', `/certops/jobs?workspace=${WS}&job=job-1`);
+  });
+
+  it('says "Never checked" only for what nobody has run yet', () => {
+    const undated = {
+      lastCheckedAt: null,
+      evidence: { configured: true, executed: false, lastVerifiedAt: null },
+    };
+    renderPanel(
+      report([
+        capability({ ...undated, state: 'needs_attention' }),
+        capability({ ...undated, id: 'issuers', state: 'not_verified' }),
+      ])
+    );
+    const cards = screen.getAllByRole('listitem');
+    expect(within(cards[0]).queryByText('Never checked')).toBeNull();
+    expect(within(cards[1]).getByText('Never checked')).toBeVisible();
   });
 
   it('says who can act instead of linking to a page the viewer cannot open', () => {
@@ -242,6 +261,16 @@ describe('readiness links', () => {
     ).toBe(
       `/dashboard?workspace=${WS}&import=gitlab&autoSyncConfigId=c1&autoSyncManage=1`
     );
+  });
+
+  it.each([
+    ['auto_sync', {}, '&import=github'],
+    ['audit', { auditAction: 'TOKENS_IMPORTED' }, '&q=TOKENS_IMPORTED'],
+    ['renewals', { issuerId: 'i1' }, '&action=check-adcs-issuer&issuerId=i1'],
+    ['renewals', {}, ''],
+  ])('opens %s where the next step can be done: %o', (page, params, query) => {
+    const path = readinessActionPath(action({ page, params }), WS);
+    expect(path.endsWith(`?workspace=${WS}${query}`)).toBe(true);
   });
 
   it('never follows a page name inherited from Object', () => {

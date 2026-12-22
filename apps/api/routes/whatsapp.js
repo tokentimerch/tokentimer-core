@@ -250,6 +250,7 @@ router.post(
           codeStr === "WABA_63016" ||
           /outside\s+the\s+allowed\s+window/i.test(String(result.error || ""));
         const retryTemplateSid = configuredTestTemplateSid;
+        let lastResult = result;
         if (!useTemplate && maybeOutsideWindow && retryTemplateSid) {
           try {
             const retry = await sendWhatsApp({
@@ -259,6 +260,7 @@ router.post(
               contentVariables: { time: new Date().toISOString() },
               idempotencyKey: `test:${req.workspace.id}:${req.body?.contact_id}:${Date.now()}:tpl`,
             });
+            lastResult = retry;
             if (retry.success) {
               await recordWhatsAppTest(req, retry);
               try {
@@ -313,7 +315,7 @@ router.post(
             });
           }
         }
-        await recordWhatsAppTest(req, result);
+        await recordWhatsAppTest(req, lastResult);
         // Audit failure
         try {
           await writeAudit({

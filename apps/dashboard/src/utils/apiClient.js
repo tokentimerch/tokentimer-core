@@ -994,7 +994,9 @@ export const alertAPI = {
       showSuccessMessage('Webhook test message sent successfully');
       return response.data;
     } catch (error) {
-      throw new Error(handleApiError(error));
+      const failure = new Error(handleApiError(error));
+      failure.code = error?.response?.data?.code;
+      throw failure;
     }
   },
   // Bulk requeue alerts (optionally by workspace)

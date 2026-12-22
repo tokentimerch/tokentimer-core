@@ -1,6 +1,6 @@
 # Capability readiness
 
-The **Readiness** panel at the top of the Control Center shows what works in a workspace, what does not and what to do next. It covers imports, auto-sync, agents, issuers, renewals and alert channels.
+The **Workspace readiness** panel at the top of the Control Center shows what works in a workspace, what does not and what to do next. It covers imports, auto-sync, agents, issuers, renewals and alert channels.
 
 Workspace managers and admins can see it. Viewers cannot open the Control Center.
 
@@ -32,9 +32,13 @@ A feature that your edition, plan or deployment does not offer shows **Unavailab
 | Renewals | One renewal succeeded, and each certificate set to renew has an available path | 90 days for the renewal |
 | Alert channels | The provider accepted an alert or a test message | 30 days |
 
-An import from a file, an integration, a certificate (PEM) or the domain checker counts. Hosts that the domain checker could not reach count as errors, and a cancelled import is not a completed one.
+An import from a file, an integration, a certificate (PEM) or the domain checker counts. Hosts that the domain checker could not reach count as errors. The dashboard sends these hosts in batches, and a missing batch counts as an error too. A cancelled import is not a completed one.
 
-A renewal that waits for the issuer counts once the certificate is installed. A job that an agent refuses counts as failed.
+A sync that stops before it finishes, for example because the worker restarted, shows **Needs attention** until a later sync completes.
+
+A certificate is set to renew when TokenTimer manages it, it has a renewal profile and automatic renewal is on. A renewal that waits for the issuer counts once the certificate is installed. A job that an agent refuses counts as failed.
+
+An AD CS renewal needs a CA check from the last 24 hours. TokenTimer requests one when a renewal is due, so an older check is not a problem before that.
 
 For alert channels, the provider accepting a message does not prove that a person received it. Check the inbox or channel yourself after you set one up.
 
@@ -42,7 +46,10 @@ For alert channels, the provider accepting a message does not prove that a perso
 
 Sometimes an action ends without a clear answer. A webhook can receive a test and fail to reply in time, or an agent can lose contact during a renewal. Repeating the action could apply it twice, so the panel asks you to check what happened first.
 
-The request stays until TokenTimer has proof of the installation. The job then counts as completed.
+The panel stops asking when one of these happens:
+
+- For an alert channel, a later test or alert is accepted.
+- For an agent job, TokenTimer gets proof that the certificate is installed, or a later job succeeds for the same certificate and the same kind of work.
 
 ## Certificates with a coverage gap
 
@@ -82,6 +89,7 @@ The next step appears as a link when your role allows it. Otherwise the panel na
 | Not configured | `no_auto_sync` | No auto-sync is set up. | Set up auto-sync |
 | Needs attention | `sync_failed` | The last sync failed. | Review the connection |
 | Needs attention | `sync_partial` | The last sync finished with errors. | Review the last sync |
+| Needs attention | `sync_interrupted` | The last sync stopped before it finished. | Review the last sync |
 | Not verified | `sync_never_ran` | This auto-sync has never run. | Run a sync |
 | Not verified | `sync_overdue` | The next sync is more than one hour late. | Check the schedule |
 | Not verified | `sync_paused` | Auto-sync is paused. | Review auto-sync |
@@ -137,6 +145,8 @@ The next step appears as a link when your role allows it. Otherwise the panel na
 | Needs attention | `channel_failed` | The provider did not accept the last message. | Review the channel |
 | Needs attention | `email_test_failed` | The last test email was not accepted. | Review the mail server |
 | Needs attention | `channel_blocked` | The last alert was blocked before it was sent. | Review recipients |
+| Needs attention | `channel_over_limit` | The monthly alert limit is reached. Alerts are not sent through this channel. | Review the channel |
+| Needs attention | `channel_not_in_plan` | The current plan does not send alerts through this channel. | Review the channel |
 | Not verified | `channel_untested` | No message has been accepted in the last 30 days. | Send a test |
 | Not verified | `whatsapp_dry_run` | WhatsApp messages are not sent because WHATSAPP_DRY_RUN is on. | Review the provider |
 | Not verified | `email_untested` | No email has been accepted in the last 30 days. | Send a test email |
@@ -160,9 +170,10 @@ If a check itself cannot be completed, the capability shows **Not verified** wit
 
 - `state` is one of `ready`, `needs_attention`, `not_verified` or `not_configured`. It is `null` when `availability.available` is `false`.
 - `evidence` keeps three facts apart: `configured`, `executed` and `verified`.
+- `evidence.lastVerifiedAt` is the last success of the capability in this workspace. It can belong to another item than the one in `reason.subject`.
 - `lastCheckedAt` is the date of the last result. `expiresAt` is when it stops being proof.
 - `reference` identifies the job or sync run behind a problem. Quote it when you ask for help.
-- `action.kind` is `set_up`, `fix`, `review` or `verify`. With `verify`, look at the result before you act again.
+- `action.kind` is `set_up`, `fix`, `review` or `verify`. `verify` means that a result is not confirmed or that recent proof is missing. When a reason says that a result is not confirmed, look at it before you act again.
 - `isComplete` is `false` when at least one source could not be read.
 
 New capability ids and reason codes can appear in any release. Show `title` and `summary` when you do not recognize one.

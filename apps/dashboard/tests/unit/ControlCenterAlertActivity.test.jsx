@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ControlCenter from '../../src/pages/ControlCenter.jsx';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
-import { workspaceAPI } from '../../src/utils/apiClient';
+import apiClient, { workspaceAPI } from '../../src/utils/apiClient';
 
 window.scrollTo = vi.fn();
 beforeEach(() => {
@@ -20,7 +20,8 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-const { loadMoreMock, changeEligibilityPageMock } = vi.hoisted(() => ({
+const { access, loadMoreMock, changeEligibilityPageMock } = vi.hoisted(() => ({
+  access: { manager: true },
   loadMoreMock: vi.fn(),
   changeEligibilityPageMock: vi.fn(),
 }));
@@ -116,9 +117,9 @@ vi.mock('../../src/hooks/useControlCenterData', () => ({
     planInfo: { plan: 'oss', alertLimitMonth: 0, memberCount: 1 },
     workspaceTokenCount: 1,
     retryHintDate: null,
-    eligibleWorkspaces: [
-      { id: 'workspace-1', name: 'Workspace', role: 'admin' },
-    ],
+    eligibleWorkspaces: access.manager
+      ? [{ id: 'workspace-1', name: 'Workspace', role: 'admin' }]
+      : [],
     queueSummary: {},
     canRequeue: true,
     requeueDisabledReason: '',
@@ -154,6 +155,45 @@ vi.mock('../../src/components/certops/useCertOps.js', () => ({
   useCertOpsAvailability: () => ({ ready: true, enabled: false }),
   useWorkspaceCertOps: () => ({ items: [], loading: false }),
 }));
+
+describe('Control Center readiness', () => {
+  afterEach(() => {
+    access.manager = true;
+  });
+
+  it.each([true, false])(
+    'reads and shows readiness only for a manager (%s)',
+    async manager => {
+      access.manager = manager;
+      const get = vi.spyOn(apiClient, 'get').mockResolvedValue({
+        data: { capabilities: [], coverage: null, isComplete: true },
+      });
+      render(
+        <ChakraProvider>
+          <DashboardThemeProvider>
+            <MemoryRouter>
+              <ControlCenter session={{ displayName: 'Admin' }} />
+            </MemoryRouter>
+          </DashboardThemeProvider>
+        </ChakraProvider>
+      );
+      // Without a workspace to manage, the page shows its other sections.
+      await waitFor(() =>
+        expect(screen.getByTestId('shell-notification-count')).toBeVisible()
+      );
+      const reads = () =>
+        get.mock.calls.filter(([url]) => /\/readiness$/.test(url));
+      if (manager) {
+        expect(await screen.findByText('Workspace readiness')).toBeVisible();
+        await waitFor(() => expect(reads()).toHaveLength(1));
+        expect(reads()[0][0]).toContain('/workspace-1/');
+      } else {
+        expect(screen.queryByText('Workspace readiness')).toBeNull();
+        expect(reads()).toHaveLength(0);
+      }
+    }
+  );
+});
 
 describe('Control Center recent alert activity', () => {
   it('passes persisted notifications and unread count to its shell', async () => {

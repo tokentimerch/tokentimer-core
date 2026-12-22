@@ -22,10 +22,11 @@ const apiRequire = createRequire(require.resolve("../../apps/api/package.json"))
 const express = apiRequire("express");
 const { pool } = require("../../apps/api/db/database");
 const { fetchCapabilityReadiness } = require("../../apps/api/services/readiness");
-const { listCertificateIdentities, retireCertificateIdentity } = require("../../apps/api/services/certops/certificateIdentity");
+const { listCertificateIdentities, retireCertificateIdentity, stopManagingSource } = require("../../apps/api/services/certops/certificateIdentity");
 const {
   recordAlertChannelTest,
   emailProviderFingerprint,
+  webhookFingerprint,
 } = require("../../apps/api/services/readiness/alertChannelTests");
 const schema = require("../../packages/contracts/api/capability-readiness.schema.json");
 
@@ -91,12 +92,13 @@ async function createAgent(workspaceId, { lastSeen = "0 seconds" } = {}) {
   return id;
 }
 
-async function addJob(workspaceId, { agentId = null, status = "succeeded", operation = "noop", subjectId = null, uncertain = false, ago = "0 seconds" }) {
+async function addJob(workspaceId, { agentId = null, assignedAgentId = null, errorCode = null, payload = {}, status = "succeeded", operation = "noop", subjectId = null, uncertain = false, ago = "0 seconds" }) {
   const { id } = await one(
     `INSERT INTO certificate_jobs (workspace_id, operation, status, claimed_by_agent_id, subject_type, subject_id,
-       needs_operator_reconciliation, created_at, updated_at, completed_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, NOW() - $8::interval, NOW() - $8::interval, NOW() - $8::interval) RETURNING id`,
-    [workspaceId, operation, status, agentId, subjectId ? "managed_certificate" : null, subjectId, uncertain, ago],
+       needs_operator_reconciliation, created_at, updated_at, completed_at, assigned_agent_id, error_code, payload)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, NOW() - $8::interval, NOW() - $8::interval, NOW() - $8::interval, $9, $10, $11) RETURNING id`,
+    [workspaceId, operation, status, agentId, subjectId ? "managed_certificate" : null, subjectId, uncertain, ago,
+      assignedAgentId, errorCode, JSON.stringify(payload)],
   );
   return id;
 }
@@ -249,6 +251,58 @@ test("imports: the domain checker and PEM certificates count too", async () => {
   assert.deepEqual(await outcome(pem, "asset_import"), ["ready", "import_verified"]);
 });
 
+test("imports: batches of one domain checker import are judged together", async () => {
+  const ws = await createWorkspace();
+  const batch = (importId, submitted, unreachable, total, ago) => pool.query(
+    `INSERT INTO audit_events (occurred_at, actor_user_id, subject_user_id, workspace_id, action, target_type, metadata)
+     VALUES (NOW() - $3::interval, $2, $2, $1, 'DOMAIN_CHECKER_IMPORT', 'workspace', $4)`,
+    [ws, users.admin, ago, JSON.stringify({
+      trigger: "manual", import_id: importId, import_total: total, submitted, imported: submitted - unreachable, skipped_unreachable: unreachable,
+    })],
+  );
+  const [failed, lost, complete] = [hex(16), hex(16), hex(16)];
+  await batch(failed, 25, 3, 50, "60 minutes");
+  await batch(failed, 25, 0, 50, "59 minutes");
+  assert.deepEqual(await outcome(ws, "asset_import"), ["needs_attention", "import_partial"]);
+  await batch(lost, 25, 0, 50, "40 minutes");
+  assert.deepEqual(await outcome(ws, "asset_import"), ["needs_attention", "import_partial"], "the second batch never arrived");
+  await batch(complete, 25, 0, 50, "20 minutes");
+  await batch(complete, 25, 0, 50, "19 minutes");
+  const item = (await report(ws)).capabilities.find((entry) => entry.id === "asset_import");
+  assert.deepEqual([item.state, item.reason.code], ["ready", "import_verified"]);
+});
+
+test("auto-sync: a worker that dies during every run does not stay ready", async () => {
+  const ws = await createWorkspace();
+  const { id } = await one(
+    `INSERT INTO auto_sync_configs (workspace_id, provider, credentials_encrypted, created_by, connection_key, last_sync_status, last_sync_at, next_sync_at)
+     VALUES ($1, 'github', 'synthetic', $2, 'main', 'success', NOW() - INTERVAL '2 days', NOW() + INTERVAL '1 day') RETURNING id`,
+    [ws, users.admin],
+  );
+  const addRun = (generation, status, scanVersion = 1) => one(
+    `INSERT INTO auto_sync_runs (config_id, config_id_snapshot, workspace_id, provider, name_snapshot, trigger, generation, scan_version, status, started_at)
+     VALUES ($1, $1, $2, 'github', 'main', 'schedule', $3, $4, $5, NOW() - INTERVAL '1 day') RETURNING run_id`,
+    [id, ws, generation, scanVersion, status],
+  );
+  const lease = (runId, until) =>
+    pool.query("UPDATE auto_sync_configs SET active_run_id = $2, lease_until = NOW() + $3::interval WHERE id = $1", [id, runId, until]);
+  const first = await addRun(1, "running");
+  await lease(first.run_id, "5 minutes");
+  assert.deepEqual(await outcome(ws, "auto_sync"), ["ready", "sync_verified"], "a run in progress is no problem");
+  // No worker is left to replace the run.
+  await lease(first.run_id, "-61 minutes");
+  assert.deepEqual(await outcome(ws, "auto_sync"), ["not_verified", "sync_overdue"]);
+  // Another worker replaced it, as claimDueAutoSyncRuns does.
+  await pool.query("UPDATE auto_sync_runs SET status = 'superseded', finished_at = NOW() WHERE run_id = $1", [first.run_id]);
+  const second = await addRun(2, "running");
+  await lease(second.run_id, "5 minutes");
+  const item = (await report(ws)).capabilities.find((entry) => entry.id === "auto_sync");
+  assert.deepEqual([item.state, item.reason.code, item.reference], ["needs_attention", "sync_interrupted", first.run_id]);
+  // Changing the settings also replaces a run. That is not a failure.
+  await pool.query("UPDATE auto_sync_configs SET scan_version = 2 WHERE id = $1", [id]);
+  assert.deepEqual(await outcome(ws, "auto_sync"), ["ready", "sync_verified"]);
+});
+
 test("auto-sync: never run, failed with its run reference, fixed, late, paused", async () => {
   const ws = await createWorkspace();
   const { id } = await one(
@@ -323,6 +377,87 @@ test("a job reconciled by proof counts as confirmed, one refused by an agent as 
   assert.deepEqual(await all(), [
     ["needs_attention", "agent_job_failed"], ["needs_attention", "renewal_failed"], ["needs_attention", "issuance_failed"],
   ]);
+});
+
+test("a job that lost its agent stays visible until the same work succeeds", async () => {
+  const ws = await createWorkspace();
+  const agentId = await createAgent(ws);
+  const subjectId = await createCertificate(ws, { profileId: await createProfile(ws) });
+  await addJob(ws, { agentId, ago: "5 days" });
+  // The lease reaper clears claimed_by_agent_id on both kinds of rows.
+  const reaped = { assignedAgentId: agentId, subjectId, uncertain: true, status: "orphaned_unknown_effect" };
+  const lost = await addJob(ws, { ...reaped, operation: "deploy", ago: "4 days" });
+  let agents = (await report(ws)).capabilities.find((item) => item.id === "agents");
+  assert.deepEqual([agents.reason.code, agents.reference, agents.reason.subject.name], ["agent_job_uncertain", lost, "edge"]);
+  await addJob(ws, { agentId, subjectId, operation: "revoke", ago: "3 days" });
+  assert.deepEqual(await outcome(ws, "agents"), ["needs_attention", "agent_job_uncertain"], "other work proves nothing");
+  await addJob(ws, { agentId, subjectId, operation: "renew", ago: "2 days" });
+  assert.deepEqual(await outcome(ws, "agents"), ["ready", "agent_verified"]);
+  assert.deepEqual(await outcome(ws, "issuers"), ["ready", "issuer_verified"]);
+
+  await addJob(ws, { assignedAgentId: agentId, subjectId, status: "failed", errorCode: "lease_expired", operation: "deploy", ago: "1 day" });
+  assert.deepEqual(await outcome(ws, "agents"), ["needs_attention", "agent_job_failed"]);
+  await addJob(ws, { agentId, subjectId, operation: "deploy", ago: "12 hours" });
+
+  // A renewal still settles an earlier issuance on the issuer card.
+  await addJob(ws, { ...reaped, operation: "renew", ago: "10 hours" });
+  assert.deepEqual(await outcome(ws, "issuers"), ["needs_attention", "issuance_uncertain"]);
+  await addJob(ws, { agentId, subjectId, operation: "renew", ago: "8 hours" });
+  assert.deepEqual(await outcome(ws, "issuers"), ["ready", "issuer_verified"]);
+
+  const nobody = await addJob(ws, { ...reaped, assignedAgentId: null, operation: "deploy" });
+  agents = (await report(ws)).capabilities.find((item) => item.id === "agents");
+  assert.deepEqual([agents.reason.code, agents.reason.subject, agents.reference], ["agent_job_uncertain", null, nobody]);
+  assert.deepEqual(agents.counts, { total: 1, ready: 1 }, "the lost job is not an agent");
+});
+
+test("ACME issuers: a success counts for the authority that issued", async () => {
+  const ws = await createWorkspace();
+  const subjectId = await createCertificate(ws, { profileId: await createProfile(ws) });
+  const issue = (caEndpoint) => addJob(ws, { operation: "issue", subjectId, payload: { caEndpoint } });
+  await issue("https://staging.example.test/directory");
+  assert.deepEqual(await outcome(ws, "issuers"), ["not_verified", "issuance_missing"]);
+  await issue("https://acme.example.test/directory");
+  assert.deepEqual(await outcome(ws, "issuers"), ["ready", "issuer_verified"]);
+});
+
+test("renewals: only certificates that TokenTimer renews are judged", async () => {
+  const ws = await createWorkspace();
+  const agentId = await createAgent(ws, { lastSeen: "1 day" });
+  const profileId = await createProfile(ws);
+  await createCertificate(ws, { profileId, automation: false });
+  assert.deepEqual(await outcome(ws, "renewals"), ["not_configured", "no_renewal"]);
+  const certificateId = await createCertificate(ws, { profileId });
+  assert.deepEqual(await outcome(ws, "renewals"), ["needs_attention", "renewal_path_unavailable"]);
+  const period = await one("SELECT id FROM certops_management_periods WHERE managed_certificate_id = $1 AND ended_at IS NULL", [certificateId]);
+  await stopManagingSource({ workspaceId: ws, periodId: period.id, actorUserId: users.admin });
+  assert.deepEqual(await outcome(ws, "renewals"), ["not_configured", "no_renewal"]);
+  assert.ok(agentId);
+});
+
+test("renewals: an AD CS certificate waiting for its next CA check is healthy", async (t) => {
+  const ws = await createWorkspace();
+  const agentId = await createAgent(ws);
+  const certificateId = await createCertificate(ws, { profileId: await createProfile(ws) });
+  await addJob(ws, { agentId, subjectId: certificateId, operation: "renew" });
+  const health = require("../../apps/api/services/certops/renewalPathHealth");
+  let reason = health.RENEWAL_PATH_REASONS.WAITING_FOR_FRESH_PREFLIGHT;
+  // The resolver needs a real CA answer to reach this state.
+  t.mock.method(health, "resolveRenewalPathsForWorkspace", async () => [
+    { certificateId, commonName: "app.example.com", renewalPathState: health.RENEWAL_PATH_STATES.UNAVAILABLE, renewalPathReason: reason },
+  ]);
+  const providersPath = require.resolve("../../apps/api/services/readiness/providers");
+  const cached = require.cache[providersPath];
+  delete require.cache[providersPath];
+  try {
+    const { loadRenewals } = require(providersPath);
+    const codes = async () => (await loadRenewals({ db: pool, workspaceId: ws, env: process.env })).checks.map((check) => check.problem?.code || null);
+    assert.deepEqual(await codes(), [null]);
+    reason = health.RENEWAL_PATH_REASONS.NO_AGENT || "no_agent";
+    assert.deepEqual(await codes(), [null, "renewal_path_unavailable"]);
+  } finally {
+    require.cache[providersPath] = cached;
+  }
 });
 
 test("ACME issuers: an issuance without a confirmed result is not a missing one", async () => {
@@ -489,6 +624,48 @@ test("alert channels: untested, tested, refused, recovered, provider missing", a
   }
 });
 
+test("PagerDuty: incidents count for the destination they were sent to", async () => {
+  const webhook = { name: "Pager", kind: "pagerduty", url: "https://events.pagerduty.com/v2/enqueue", routingKey: "synthetic-routing-key" };
+  const ws = await createWorkspace({ emailAlerts: false, groups: [{ id: "ops", name: "Ops", webhook_names: ["Pager"] }], webhooks: [webhook] });
+  // The shape pagerduty-incidents.js writes: a destination, no urlHash.
+  const deliver = (status, ago) => pool.query(
+    `INSERT INTO alert_delivery_log (user_id, workspace_id, channel, status, sent_at, metadata)
+     VALUES ($1, $2, 'webhooks', $3, NOW() - $4::interval, $5)`,
+    [users.admin, ws, status, ago, JSON.stringify({ kind: "pagerduty", event_action: "trigger", destination_id: webhookFingerprint(ws, webhook) })],
+  );
+  assert.deepEqual(await outcome(ws, "alert_channels"), ["not_verified", "channel_untested"]);
+  await deliver("success", "2 hours");
+  assert.deepEqual(await outcome(ws, "alert_channels"), ["ready", "channel_verified"]);
+  await deliver("failed", "1 hour");
+  assert.deepEqual(await outcome(ws, "alert_channels"), ["needs_attention", "channel_failed"]);
+});
+
+test("alert channels: the plan and its monthly limit stop alerts, not tests", async () => {
+  const url = "https://hooks.example.test/limit";
+  const ws = await createWorkspace({
+    emailAlerts: false, groups: [{ id: "ops", name: "Ops", webhook_names: ["Hook"] }], webhooks: [{ name: "Hook", kind: "generic", url }],
+  });
+  const urlHash = crypto.createHash("sha256").update(url).digest("hex");
+  const log = (status, error, metadata, at) => pool.query(
+    `INSERT INTO alert_delivery_log (user_id, workspace_id, channel, status, error_message, sent_at, metadata)
+     VALUES ($1, $2, 'webhooks', $3, $4, ${at}, $5)`,
+    [users.admin, ws, status, error, JSON.stringify(metadata)],
+  );
+  await log("success", null, { urlHash }, "NOW() - INTERVAL '20 seconds'");
+  // Last month's limit no longer applies.
+  await log("blocked", "PLAN_LIMIT", { limit: 1 }, "date_trunc('month', NOW() AT TIME ZONE 'UTC') - INTERVAL '1 minute'");
+  assert.deepEqual(await outcome(ws, "alert_channels"), ["ready", "channel_verified"]);
+  await log("blocked", "PLAN_LIMIT", { limit: 1 }, "NOW()");
+  await recordAlertChannelTest(pool, {
+    workspaceId: ws, channel: "webhooks", fingerprint: urlHash, outcome: "accepted", userId: users.admin,
+  });
+  assert.deepEqual(await outcome(ws, "alert_channels"), ["needs_attention", "channel_over_limit"]);
+  assert.deepEqual(
+    await outcome(ws, "alert_channels", { channelsNotInPlan: ["webhooks"] }),
+    ["needs_attention", "channel_not_in_plan"],
+  );
+});
+
 test("WhatsApp: a dry run never counts as proof", async (t) => {
   t.mock.method(require("../../packages/recipient-verification"), "authorizeWorkspaceTest", async ({ destination }) => ({ destination }));
   const sender = t.mock.method(require("../../apps/api/services/twilioWhatsApp"), "sendWhatsApp", async () => ({ success: true, messageSid: "DRY_RUN_SID" }));
@@ -512,6 +689,10 @@ test("WhatsApp: a dry run never counts as proof", async (t) => {
     assert.deepEqual(await outcome(ws, "alert_channels"), ["not_verified", "channel_untested"]);
     await send();
     assert.deepEqual(await outcome(ws, "alert_channels"), ["ready", "channel_verified"]);
+    // Twilio took the message, then reported that it never arrived.
+    await deliver("SM_later");
+    await pool.query("UPDATE alert_delivery_log SET metadata = metadata || '{\"status\": \"undelivered\"}' WHERE metadata->>'messageSid' = 'SM_later' AND workspace_id = $1", [ws]);
+    assert.deepEqual(await outcome(ws, "alert_channels"), ["needs_attention", "channel_failed"]);
   } finally {
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];

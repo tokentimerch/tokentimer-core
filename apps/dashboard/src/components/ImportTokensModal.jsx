@@ -2356,23 +2356,26 @@ function ImportTokensModalContent({
         4,
         defaultGroupId
       );
-      try {
-        const done = created.length + updated.length + errors.length;
-        // A cancelled import may stop before its first row.
-        if (done > 0) {
-          await integrationAPI.recordFileImportResult({
-            workspaceId,
-            created: created.length,
-            updated: updated.length,
-            errors: errors.length,
-            cancelled: selectedRows.length - done,
+      const done = created.length + updated.length + errors.length;
+      // A cancelled import may stop before its first row.
+      if (done > 0) {
+        // Not awaited: the result below must not wait for this record.
+        Promise.resolve()
+          .then(() =>
+            integrationAPI.recordFileImportResult({
+              workspaceId,
+              created: created.length,
+              updated: updated.length,
+              errors: errors.length,
+              cancelled: selectedRows.length - done,
+            })
+          )
+          .catch(err => {
+            // The assets are saved; only the Control Center misses this result.
+            logger.warn('File import result was not recorded', {
+              error: err?.message,
+            });
           });
-        }
-      } catch (err) {
-        // The assets are saved; only the Control Center misses this result.
-        logger.warn('File import result was not recorded', {
-          error: err?.message,
-        });
       }
       if (errors.length > 0) {
         // Keep a sanitized, concise preview of errors

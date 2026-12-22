@@ -13,6 +13,37 @@ vi.mock('../../src/utils/onboardingActions.js', () => ({
 }));
 
 describe('onboarding webhook save recovery', () => {
+  it.each([
+    ['WEBHOOK_TIMEOUT', 'No answer. It may have arrived.'],
+    ['WEBHOOK_UNREACHABLE', 'Test failed. No answer. It may have arrived.'],
+  ])('words a %s without claiming more than it knows', async (code, text) => {
+    api.test
+      .mockReset()
+      .mockRejectedValue(
+        Object.assign(new Error('No answer. It may have arrived.'), { code })
+      );
+    render(
+      <ChakraProvider>
+        <DashboardThemeProvider>
+          <WebhookForm
+            workspaceId='ws'
+            existing={[]}
+            onSaved={() => {}}
+            onCancel={() => {}}
+          />
+        </DashboardThemeProvider>
+      </ChakraProvider>
+    );
+    fireEvent.change(screen.getByPlaceholderText('Ops channel'), {
+      target: { value: 'Ops' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('https://'), {
+      target: { value: 'https://example.test/hook' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send test and save' }));
+    expect(await screen.findByText(text)).toBeVisible();
+  });
+
   it('keeps the tested draft and retries saving without sending another test', async () => {
     api.test.mockReset().mockResolvedValue({});
     api.get

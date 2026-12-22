@@ -85,19 +85,22 @@ function unavailableReason(definition, editionCapabilities) {
  * @param {object} input
  * @param {object[]} input.editionCapabilities evaluated onboarding capabilities
  * @param {{workspaceRole: string|null, isSystemAdmin: boolean}} input.viewer
+ * @param {("email"|"webhooks"|"whatsapp")[]} [input.channelsNotInPlan] channels
+ *   the edition's plan never sends through, even when they are configured
  */
 async function fetchCapabilityReadiness({
   db,
   workspaceId,
   viewer,
   editionCapabilities = [],
+  channelsNotInPlan = [],
   env = process.env,
   now = Date.now(),
 }) {
   let isComplete = true;
   const autoSync = capabilities.get("auto_sync").definition;
   const autoSyncSupported = unavailableReason(autoSync, editionCapabilities) !== UNAVAILABLE.supported;
-  const ctx = Object.freeze({ db, workspaceId, env, now, autoSyncSupported });
+  const ctx = Object.freeze({ db, workspaceId, env, now, autoSyncSupported, channelsNotInPlan });
   const items = await Promise.all(
     [...capabilities.values()].map(async ({ definition, load }) => {
       const reason = unavailableReason(definition, editionCapabilities);

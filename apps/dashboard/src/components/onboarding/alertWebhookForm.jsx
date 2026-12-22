@@ -103,7 +103,9 @@ export default function WebhookForm({
       setError(
         testPassed
           ? `Test passed, but saving was not confirmed. ${detail}`
-          : `Test failed. ${detail}`
+          : e?.code === 'WEBHOOK_TIMEOUT'
+            ? detail
+            : `Test failed. ${detail}`
       );
     } finally {
       setPhase('');

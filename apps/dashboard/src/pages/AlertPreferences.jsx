@@ -2261,7 +2261,10 @@ export default function AlertPreferences({
         _verifiedSnapshot: null,
       }));
       const message = e?.message || 'Webhook test failed';
-      setWebhookEditorError(`Test failed. ${message}`);
+      // No answer in time is not a failure: the test may have arrived.
+      setWebhookEditorError(
+        e?.code === 'WEBHOOK_TIMEOUT' ? message : `Test failed. ${message}`
+      );
       showError(message);
     } finally {
       setTestingWebhookDraft(false);

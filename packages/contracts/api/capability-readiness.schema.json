@@ -45,7 +45,7 @@
       "required": ["kind", "label", "page", "params", "requiredRole", "allowed"],
       "properties": {
         "kind": {
-          "description": "verify means the outcome is unknown: look before acting again.",
+          "description": "verify means the outcome is unknown, or recent proof is missing. Read the label: when a reason says that a result is not confirmed, look before acting again.",
           "enum": ["set_up", "fix", "verify", "review"]
         },
         "label": { "type": "string", "minLength": 1 },

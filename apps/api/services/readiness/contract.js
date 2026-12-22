@@ -87,9 +87,10 @@ for (const [code, summary, action] of [
   ["import_evidence_expired", "The last completed import is more than 30 days old.", { kind: VERIFY, label: "Import again", page: "imports" }],
   // Auto-sync
   ["sync_verified", "The last sync succeeded and the next one is on schedule.", null],
-  ["no_auto_sync", "No auto-sync is set up.", { kind: SET_UP, label: "Set up auto-sync", page: "imports" }],
+  ["no_auto_sync", "No auto-sync is set up.", { kind: SET_UP, label: "Set up auto-sync", page: "auto_sync" }],
   ["sync_failed", "The last sync failed.", { kind: FIX, label: "Review the connection", page: "auto_sync" }],
   ["sync_partial", "The last sync finished with errors.", { kind: REVIEW, label: "Review the last sync", page: "auto_sync" }],
+  ["sync_interrupted", "The last sync stopped before it finished.", { kind: REVIEW, label: "Review the last sync", page: "auto_sync" }],
   ["sync_never_ran", "This auto-sync has never run.", { kind: VERIFY, label: "Run a sync", page: "auto_sync" }],
   ["sync_overdue", "The next sync is more than one hour late.", { kind: VERIFY, label: "Check the schedule", page: "auto_sync" }],
   ["sync_paused", "Auto-sync is paused.", { kind: REVIEW, label: "Review auto-sync", page: "auto_sync" }],
@@ -127,6 +128,9 @@ for (const [code, summary, action] of [
   ["channel_provider_missing", "The delivery provider is not configured.", { kind: FIX, label: "Configure the provider", page: "system_settings", role: SYSTEM_ADMIN }],
   ["channel_failed", "The provider did not accept the last message.", { kind: FIX, label: "Review the channel", page: "alert_preferences" }],
   ["channel_blocked", "The last alert was blocked before it was sent.", { kind: FIX, label: "Review recipients", page: "alert_preferences" }],
+  // Only editions with plans or a monthly limit report these two.
+  ["channel_not_in_plan", "The current plan does not send alerts through this channel.", { kind: REVIEW, label: "Review the channel", page: "alert_preferences" }],
+  ["channel_over_limit", "The monthly alert limit is reached. Alerts are not sent through this channel.", { kind: REVIEW, label: "Review the channel", page: "alert_preferences" }],
   ["channel_uncertain", "The last test ended without a confirmed result.", { kind: VERIFY, label: "Check the destination first", page: "alert_preferences" }],
   ["channel_untested", "No message has been accepted in the last 30 days.", { kind: VERIFY, label: "Send a test", page: "alert_preferences" }],
   ["whatsapp_dry_run", "WhatsApp messages are not sent because WHATSAPP_DRY_RUN is on.", { kind: REVIEW, label: "Review the provider", page: "system_settings", role: SYSTEM_ADMIN }],

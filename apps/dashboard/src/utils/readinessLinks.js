@@ -1,21 +1,34 @@
+import { ADCS_RECHECK_ACTION } from '../components/certops/adcsIssuerLink.js';
+
 /**
  * Turns the page name of a readiness action into a link. The API names a page
  * instead of a URL because editions mount their pages differently.
  */
 const PAGES = {
   imports: () => ['/dashboard', { import: 'file' }],
-  audit: () => ['/audit', {}],
-  auto_sync: params => [
-    '/dashboard',
-    {
-      import: params.provider,
-      autoSyncConfigId: params.autoSyncConfigId,
-      autoSyncManage: '1',
-    },
-  ],
+  // A search opens the workspace's events instead of only the viewer's own.
+  audit: params => ['/audit', { q: params.auditAction }],
+  // Without a connection, open a source that offers auto-sync after a scan.
+  auto_sync: params =>
+    params.provider
+      ? [
+          '/dashboard',
+          {
+            import: params.provider,
+            autoSyncConfigId: params.autoSyncConfigId,
+            autoSyncManage: '1',
+          },
+        ]
+      : ['/dashboard', { import: 'github' }],
   agents: params => ['/certops/agents', { agentId: params.agentId }],
   jobs: params => ['/certops/jobs', { job: params.jobId }],
-  renewals: () => ['/certops/renewals', {}],
+  // The issuer section stays closed unless the link names an issuer.
+  renewals: params => [
+    '/certops/renewals',
+    params.issuerId
+      ? { action: ADCS_RECHECK_ACTION, issuerId: params.issuerId }
+      : {},
+  ],
   certificates: params => [
     '/certops/certificates',
     { certificateId: params.certificateId },

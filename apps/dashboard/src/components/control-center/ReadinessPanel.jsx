@@ -19,7 +19,7 @@ import {
   DashboardState,
 } from '../DashboardPrimitives';
 import { useDashboardTheme } from '../../hooks/useDashboardTheme';
-import { formatDate } from '../../utils/apiClient';
+import { formatDateTime } from '../../utils/apiClient';
 import {
   coverageGapPath,
   readinessActionPath,
@@ -121,22 +121,33 @@ function NextAction({ action, workspaceId, subject, onRefresh }) {
 
 function lastCheckText(item) {
   if (item.lastCheckedAt) {
-    return `Last check ${formatDate(item.lastCheckedAt)}`;
+    return `Last check ${formatDateTime(item.lastCheckedAt)}`;
   }
-  return item.state === 'not_configured' ? null : 'Never checked';
+  // A problem without a date was found just now.
+  return item.state === 'not_verified' && item.evidence?.executed === false
+    ? 'Never checked'
+    : null;
+}
+
+function lastSuccessText(item) {
+  const at = item.evidence?.lastVerifiedAt;
+  // A failure or an old result still deserves its last known success.
+  if (item.state === 'ready' || !at) return null;
+  // The card names one item, but this success can belong to another one.
+  const label = item.reason?.subject
+    ? 'Last success in this workspace'
+    : 'Last success';
+  return `${label} ${formatDateTime(at)}`;
 }
 
 function CapabilityCard({ item, workspaceId, onRefresh }) {
   const { text, muted, border } = useDashboardTheme();
   const available = item.availability?.available !== false;
-  const { counts, evidence } = item;
+  const { counts } = item;
   const lines = available
     ? [
         lastCheckText(item),
-        // A failure or an old result still deserves its last known success.
-        item.state !== 'ready' && evidence?.lastVerifiedAt
-          ? `Last success ${formatDate(evidence.lastVerifiedAt)}`
-          : null,
+        lastSuccessText(item),
         counts?.total > 1 ? `${counts.ready} of ${counts.total} ready` : null,
         item.reference ? `Reference ${item.reference}` : null,
       ].filter(Boolean)

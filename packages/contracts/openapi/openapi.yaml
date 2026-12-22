@@ -7324,6 +7324,20 @@ paths:
                   items:
                     type: object
                     additionalProperties: true
+                importRun:
+                  type: object
+                  description: Send the same value with each request when one import is split into several requests. The Control Center then reports them as one import.
+                  required: [id, total]
+                  properties:
+                    id:
+                      type: string
+                      description: Random value that identifies the import.
+                      pattern: "^[A-Za-z0-9_-]{16,64}$"
+                    total:
+                      type: integer
+                      description: Number of hosts in the whole import.
+                      minimum: 1
+                      maximum: 100000
                 monitorOptions:
                   type: object
                   description: Optional block enabling bulk creation of endpoint monitors for the imported hostnames.

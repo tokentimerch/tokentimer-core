@@ -26,4 +26,4 @@ CREATE INDEX IF NOT EXISTS idx_delivery_log_workspace_channel_status_time
 -- Latest import per workspace without reading its whole audit history.
 CREATE INDEX IF NOT EXISTS idx_audit_import_workspace_time
   ON audit_events (workspace_id, occurred_at DESC)
-  WHERE action IN ('TOKENS_IMPORTED', 'DOMAIN_CHECKER_IMPORT');
+  WHERE action IN ('TOKENS_IMPORTED', 'DOMAIN_CHECKER_IMPORT', 'CERTOPS_CERTIFICATE_IMPORTED');
