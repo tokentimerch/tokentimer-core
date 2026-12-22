@@ -8,6 +8,7 @@ const { describe, it, beforeEach, afterEach } = require("node:test");
 
 const platform = require("./index.js");
 const durability = require("./durability.js");
+const { spawnInConstrainedLanguage } = require("../../scripts/constrained-language-spawn.js");
 
 const IS_WIN32 = process.platform === "win32";
 const OWN_SID = "S-1-5-21-1-2-3-1001";
@@ -547,6 +548,63 @@ describe("platform: permission verification", () => {
   });
 });
 
+describe("platform: owner check under PowerShell Constrained Language Mode", () => {
+  const owner = (stdout) => platform.readWindowsOwnerSid("C:\\state\\credential", {
+    spawn: fakeSpawn({ powershell: () => ({ stdout }) }),
+  });
+
+  it("reads the owner from the security descriptor text", () => {
+    const rest = "G:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)\r\n";
+    assert.equal(owner(`sddl=O:SY${rest}`), platform.SYSTEM_SID);
+    assert.equal(owner(`sddl=O:BA${rest}`), platform.ADMINISTRATORS_SID);
+    assert.equal(owner(`sddl=O:${OWN_SID}${rest}`), OWN_SID);
+    assert.equal(owner(`sddl=O:${OWN_SID}`), OWN_SID);
+  });
+
+  it("refuses an absent, ambiguous or malformed owner", () => {
+    for (const sddl of [
+      "", // Get-Acl returned no descriptor
+      "G:SYD:P(A;;FA;;;S-1-5-18)", // the only SID belongs to an access entry
+      "D:P(A;;FA;;;SY)O:SY", // the owner is not where the format puts it
+      "O:LAG:SYD:P(A;;FA;;;SY)", // built-in Administrator, not one fixed SID
+      "O:DAG:SYD:P(A;;FA;;;SY)",
+      "O:SYSTEMG:SYD:P(A;;FA;;;SY)",
+      "O:S-1-5-18xG:SYD:P(A;;FA;;;SY)",
+      "O:G:SYD:P(A;;FA;;;SY)",
+    ]) {
+      assert.throws(() => owner(`sddl=${sddl}\r\n`), /could not parse an owner SID/, sddl);
+    }
+  });
+
+  it("does not search for a SID inside unexpected output", () => {
+    for (const stdout of ["", "O:SYG:SYD:P(A;;FA;;;S-1-5-18)", "owner S-1-5-18", "S-1-5-18 S-1-5-32-544"]) {
+      assert.throws(() => owner(stdout), /could not parse an owner SID/, stdout);
+    }
+  });
+
+  // skip-reason: platform - requires Windows PowerShell and a real Windows filesystem ACL
+  it("gives the same decisions as Full Language Mode on real files", { skip: !IS_WIN32 }, () => {
+    const spawn = spawnInConstrainedLanguage;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-owner-é [x] $p "));
+    const filePath = path.join(dir, "credential");
+    try {
+      fs.writeFileSync(filePath, "x");
+      platform.applyRestrictivePermissions(filePath, { spawn });
+      const check = platform.assertRestrictivePermissions(filePath, { label: "credential file", requireProtected: true, spawn });
+      assert.equal(check.mechanism, "windows-acl");
+      assert.equal(platform.readWindowsOwnerSid(filePath, { spawn }), platform.readWindowsOwnerSid(filePath));
+
+      const foreign = process.env.SystemRoot || "C:\\Windows"; // owned by TrustedInstaller
+      assert.equal(platform.readWindowsOwnerSid(foreign, { spawn }), platform.readWindowsOwnerSid(foreign));
+      const allowed = new Set([platform.SYSTEM_SID, platform.ADMINISTRATORS_SID, platform.currentUserSid()]);
+      assert.throws(() => platform.assertTrustedOwner(foreign, allowed, { spawn }), /not one of the trusted owners/);
+      assert.throws(() => platform.readWindowsOwnerSid(path.join(dir, "missing"), { spawn }), /powershell exited 1/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("platform: durability limits", () => {
   beforeEach(() => durability.resetDurabilityLimits());
   afterEach(() => durability.resetDurabilityLimits());
@@ -723,6 +781,30 @@ describe("platform: clearWindowsServiceBootstrapToken", () => {
       });
       assert.deepEqual(spawn.calls.map(call => call.snapshot), ["", digest]);
     }
+  });
+
+  it("confirms the approved owner instead of a digest in Constrained Language Mode", () => {
+    const restricted = (owner, hasToken = true) => ({
+      state: "ready", ownerCodeUnits: Array.from({ length: owner.length }, (_, i) => owner.charCodeAt(i)), hasToken,
+    });
+    const configDir = "C:\\phase-é 🔑\\state";
+    const run = (state, write) => {
+      const spawn = registrySpawn(state, write);
+      const result = platform.clearWindowsServiceBootstrapToken({ ...options, configDir, spawn });
+      return { result, snapshots: spawn.calls.map(call => call.snapshot) };
+    };
+    assert.deepEqual(run(restricted(configDir)), {
+      result: { attempted: true, cleared: true }, snapshots: ["", `owner=${configDir}`],
+    });
+    assert.deepEqual(run(restricted("C:\\foreign\\state")), {
+      result: { attempted: true, cleared: false, reason: "service config directory does not match this agent" }, snapshots: [""],
+    });
+    for (const hasToken of [false, null, "true"]) {
+      const { result, snapshots } = run(restricted(configDir, hasToken));
+      assert.equal(result.cleared, false);
+      assert.deepEqual(snapshots, [""]);
+    }
+    assert.equal(run(restricted(configDir), { state: "changed" }).result.cleared, false);
   });
 
   it("reports unsupported native output, launch failures and write failures without exposing details", () => {
