@@ -6,7 +6,7 @@ certificates.
 
 Package version tracks the TokenTimer Core release line; see `package.json` for the checkout version. Use the version of the tarball you downloaded when following the commands below. For a complete operator installation guide, see [Linux agent installation](https://tokentimer.ch/docs/self-hosted/runbooks/certops-agent-install) or [Windows agent installation](https://tokentimer.ch/docs/self-hosted/runbooks/certops-agent-install-windows).
 
-**Windows with bundled Node.js:** the candidate is fresh-install only and remains unavailable for deployment pending Microsoft publisher-signing verification and acceptance of the exact signed package. See the [Core Windows installation guide](../../docs/certops/agent/install-windows.md) for current prerequisites and acceptance status.
+**Windows with bundled Node.js:** the amd64 candidate supports new installation, repair and uninstall, and is not published yet, pending Microsoft publisher-signing verification and acceptance of the exact signed package. See the [Core Windows installation guide](../../docs/certops/agent/install-windows.md) for current prerequisites and acceptance status.
 
 ## Distribution model
 

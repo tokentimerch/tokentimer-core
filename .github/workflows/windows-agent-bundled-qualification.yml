@@ -1,0 +1,177 @@
+name: Qualify the signed Windows agent package with bundled Node.js
+
+# Installs the exact signed package on Windows Server 2022 and 2025, and combines
+# the results with the Windows Server 2019 report. It neither signs nor publishes.
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_artifact:
+        description: Package identity from the signing run, as run/attempt/artifact sha256:digest
+        required: true
+        type: string
+      server_2019_report:
+        description: Base64 of the acceptance report from the disposable Windows Server 2019 machine
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: windows-agent-bundled-qualification-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  NODE_VERSION: '24.22.3'
+
+jobs:
+  candidate:
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.report.outputs.version }}
+      run-id: ${{ steps.resolve.outputs.run-id }}
+      run-attempt: ${{ steps.resolve.outputs.run-attempt }}
+      artifact-id: ${{ steps.resolve.outputs.artifact-id }}
+      digest: ${{ steps.resolve.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Resolve the signed package of this exact commit
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TT_BUNDLE_ARTIFACT: ${{ inputs.bundle_artifact }}
+        run: node scripts/check-windows-bundle-publication.cjs resolve-candidate
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.resolve.outputs.artifact-id }}
+          run-id: ${{ steps.resolve.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+          digest-mismatch: error
+      - name: Check that the Windows Server 2019 report covers the same bytes
+        id: report
+        env:
+          SERVER_2019_REPORT: ${{ inputs.server_2019_report }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/report"
+          report="$RUNNER_TEMP/report/windows-2019.json"
+          printf '%s' "$SERVER_2019_REPORT" | base64 --decode > "$report"
+          node scripts/check-windows-bundle-publication.cjs report "$report" --candidate "$RUNNER_TEMP/candidate" | tee "$RUNNER_TEMP/result.json"
+          jq -e '.system == "windows-server-2019"' "$RUNNER_TEMP/result.json" > /dev/null
+          echo "version=$(node -p 'require("./packages/agent/package.json").version')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-bundle-report-windows-2019-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/report/windows-2019.json
+          if-no-files-found: error
+          retention-days: 7
+
+  install:
+    needs: candidate
+    strategy:
+      fail-fast: false
+      matrix:
+        windows_server: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.windows_server }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.artifact-id }}
+          run-id: ${{ needs.candidate.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+          digest-mismatch: error
+      - name: Install, repair and uninstall the signed package without Node.js on the server
+        shell: pwsh
+        env:
+          TT_VERSION: ${{ needs.candidate.outputs.version }}
+          TT_REPORT: ${{ runner.temp }}/${{ matrix.windows_server }}.json
+        run: |
+          ./scripts/windows-bundle-hosted-acceptance.ps1 -CandidateDirectory "$env:RUNNER_TEMP/candidate" -Version $env:TT_VERSION `
+            -SourceCommit $env:GITHUB_SHA -ReportPath $env:TT_REPORT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-bundle-report-${{ matrix.windows_server }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ matrix.windows_server }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  record:
+    needs: [candidate, install]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env:
+      TT_BUNDLE_RUN_ID: ${{ needs.candidate.outputs.run-id }}
+      TT_BUNDLE_RUN_ATTEMPT: ${{ needs.candidate.outputs.run-attempt }}
+      TT_BUNDLE_ARTIFACT_ID: ${{ needs.candidate.outputs.artifact-id }}
+      TT_BUNDLE_ARTIFACT_DIGEST: ${{ needs.candidate.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.artifact-id }}
+          run-id: ${{ needs.candidate.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: windows-bundle-report-*-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reports
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Bind the three reports to the signed package
+        run: |
+          mkdir "$RUNNER_TEMP/qualification"
+          node scripts/check-windows-bundle-publication.cjs record --candidate "$RUNNER_TEMP/candidate" --reports "$RUNNER_TEMP/reports" \
+            --out "$RUNNER_TEMP/qualification/windows-bundle-qualification.json"
+          node scripts/check-windows-bundle-publication.cjs verify "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/qualification"
+      - name: Upload the qualification record
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-bundle-qualification-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qualification/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Record the release tag lines
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          {
+            echo "## Qualified for new installations on Windows Server amd64"
+            echo "Add both lines to the signed release tag, after the \`Windows-Agent-Artifact\` line:"
+            echo
+            echo "    Windows-Bundle-Artifact: $TT_BUNDLE_RUN_ID/$TT_BUNDLE_RUN_ATTEMPT/$TT_BUNDLE_ARTIFACT_ID $TT_BUNDLE_ARTIFACT_DIGEST"
+            echo "    Windows-Bundle-Qualification: $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$ARTIFACT_ID sha256:$ARTIFACT_DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -28,6 +28,11 @@
 #      restarted service and rolls back to the previous app version, with
 #      the credential and configuration preserved and its ACL re-asserted,
 #      if the health check fails.
+#   8. Bundled Windows package only (Program Files\TokenTimerAgent): records
+#      the installed package in installed-package.json; --uninstall removes
+#      the service and app folder but keeps state and that record; running
+#      the same bundled package again repairs an enrolled installation
+#      without a bootstrap token. Upgrades to another package are refused.
 #
 # Security notes:
 #   - config.json and the credential file get a restricted ACL (see
@@ -109,6 +114,10 @@ $script:LauncherExpectedStages = @()
 $script:LauncherExpectedIdentities = @()
 # The release packer changes this constant only in Windows-specific archives.
 $script:RequiresBundledRuntime = $false
+# Set when a bundled install repairs an enrolled installation (no token, no new root).
+$script:BundledRepair = $false
+$script:BundledRepairCandidate = $false
+$script:UncheckedStateEntries = @()
 
 function Write-Log {
     param([string]$Message)
@@ -141,7 +150,8 @@ function Get-UnlinkedInstallItem {
 }
 
 function Assert-TrustedInstallAccess {
-    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][int]$MutationMask, [switch]$PackageRoot)
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][int]$MutationMask, [switch]$PackageRoot,
+        [string[]]$AdditionalTrusted = @())
     $item = Get-UnlinkedInstallItem -Path $Path
     # Read the native ACL directly so Windows PowerShell does not auto-load a
     # different PowerShell edition's security module via inherited PSModulePath.
@@ -153,6 +163,7 @@ function Assert-TrustedInstallAccess {
     $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
     $trusted = @($script:SystemSid, $script:AdministratorsSid)
     if (-not $PackageRoot) { $trusted += $script:TrustedInstallerSid }
+    $trusted += @($AdditionalTrusted)
     if ($descriptor.Owner.Value -notin $trusted -or $null -eq $descriptor.DiscretionaryAcl -or
         ($PackageRoot -and -not $acl.AreAccessRulesProtected)) {
         throw "refusing an installation path without trusted ownership and access control: $Path"
@@ -277,16 +288,32 @@ function Assert-NoExistingPreparedInstall {
 }
 
 function Read-RestoredPreparationConfig {
+    # Repair passes the current user and the recorded installing user: the platform
+    # module grants the installing user access to the state, so a normal installed
+    # state would otherwise be refused.
+    # The agent restricts some files and folders to SYSTEM, so an elevated installer
+    # may be denied. Repair leaves those entries unchecked, with their contents,
+    # and names them in UncheckedStateEntries. The state root must be readable.
+    param([string[]]$AdditionalTrustedSids = @(), [switch]$AgentPrivateEntriesMayBeUnreadable)
+    $script:UncheckedStateEntries = @()
     $null = Get-UnlinkedInstallItem -Path $StateDir -Directory
     $pending = [Collections.Generic.Stack[string]]::new()
     $pending.Push($StateDir)
     while ($pending.Count) {
         $item = Get-UnlinkedInstallItem -Path $pending.Pop()
-        Assert-TrustedInstallAccess -Path $item.FullName -MutationMask -1
-        if ($item.PSIsContainer) {
-            foreach ($child in Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction Stop) {
-                $pending.Push($child.FullName)
+        try {
+            Assert-TrustedInstallAccess -Path $item.FullName -MutationMask -1 -AdditionalTrusted $AdditionalTrustedSids
+            if ($item.PSIsContainer) {
+                foreach ($child in Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction Stop) {
+                    $pending.Push($child.FullName)
+                }
             }
+        } catch {
+            if ($_.Exception.GetBaseException() -isnot [UnauthorizedAccessException]) { throw }
+            if (-not $AgentPrivateEntriesMayBeUnreadable -or $item.FullName -ieq $StateDir) {
+                throw "restored state contains an entry whose access control cannot be verified: $($item.FullName)"
+            }
+            $script:UncheckedStateEntries += $item.FullName
         }
     }
     foreach ($registrationFile in @('bootstrap.env', 'registration.pending.json', 'registration-id.json')) {
@@ -809,12 +836,13 @@ Options:
   --prepare-for-observation <id>
                          Verified bundled install through the official launcher.
                          Leave the fresh service disabled with the given observation run ID.
-  --uninstall            For the generic archive only, stop and remove
-                         the TokenTimerAgent service and
-                         the app dir. The state dir (credential, keys) is
-                         preserved; remove it manually once you are sure
-                         (Remove-Item -Recurse -Force
-                         C:\ProgramData\TokenTimerAgent).
+  --uninstall            Stop and remove the TokenTimerAgent service and the
+                         app dir. The state dir (credential, keys) is kept;
+                         remove it manually once you are sure. Bundled package:
+                         the same installer run again repairs an enrolled
+                         installation without a token. Generic archive:
+                         remove the state with Remove-Item -Recurse -Force
+                         C:\ProgramData\TokenTimerAgent.
   -h, --help             Show this help.
 
 Layout created under the installation root:
@@ -1150,8 +1178,9 @@ if (-not $script:DryRun) {
     }
 }
 
-# The bundled flavor is restricted to a first installation.  The generic
-# installer retains its existing upgrade and uninstall behavior.
+# The bundled flavor supports a first installation, a repair of an enrolled
+# installation and uninstall. It never upgrades. The generic installer keeps its
+# existing upgrade and uninstall behavior.
 function Test-FreshPathExists {
     param([Parameter(Mandatory)][string]$Path)
     try { $null = Get-Item -LiteralPath $Path -Force -ErrorAction Stop; return $true }
@@ -1271,6 +1300,292 @@ function Assert-FreshAgentServiceRegistry {
     })
     if ($registryMatches.Count -ne 0) { throw 'existing agent service registry state is present' }
 }
+
+# Bundled-only helpers for uninstall and enrolled repair. They throw and never
+# call Fail. They may use only functions defined above this point, because the
+# uninstall branch runs before the later definitions in this file.
+function Get-CurrentUserSid {
+    return [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+}
+
+function Get-InstalledPackageRecordPath {
+    return (Join-Path $InstallRoot 'installed-package.json')
+}
+
+function Wait-BoundedCondition {
+    # Bounded by attempts (two per second), so the limit does not depend on the clock.
+    param([Parameter(Mandatory)][int]$Seconds, [Parameter(Mandatory)][scriptblock]$Condition)
+    for ($attempt = 0; $attempt -le ($Seconds * 2); $attempt++) {
+        if (& $Condition) { return $true }
+        if ($attempt -lt ($Seconds * 2)) { Start-Sleep -Milliseconds 500 }
+    }
+    return $false
+}
+
+function Get-BundledServiceRecord {
+    return (Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'" -ErrorAction Stop)
+}
+
+function Test-ServiceRegistryAbsent {
+    return -not (Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName")
+}
+
+function Get-AppDirProcesses {
+    $prefix = $AppDir.TrimEnd('\') + '\'
+    return @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | Where-Object {
+        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+    })
+}
+
+function Invoke-ServiceDelete {
+    & sc.exe delete $ServiceName | Out-Null
+    return $LASTEXITCODE
+}
+
+# Accepts only the command this bundled installation writes: the host in
+# $Application\bin, node.exe below $Application and the entry point in bin.
+function Test-BundledServiceOwnership {
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$PathName, [Parameter(Mandatory)][string]$Application)
+    $app = [IO.Path]::GetFullPath($Application).TrimEnd('\')
+    $info = Get-ServiceCommandNodeInfo -ServiceCommand $PathName
+    $hostPattern = '^"' + [regex]::Escape($app) + '\\bin\\tokentimer-agent-host-(?:amd64|arm64)\.exe" '
+    $entryPattern = '"' + [regex]::Escape($app) + '\\bin\\tokentimer-agent\.js"$'
+    if (-not ($PathName -imatch $hostPattern) -or -not ($PathName -imatch $entryPattern) -or
+        -not $info.NodePath.StartsWith($app + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "the $ServiceName service does not run from this bundled installation"
+    }
+}
+
+function Assert-NoLinkedTree {
+    param([Parameter(Mandatory)][string]$Directory)
+    $null = Get-UnlinkedInstallItem -Path $Directory -Directory
+    $pending = New-Object 'System.Collections.Generic.Stack[string]'
+    $pending.Push($Directory)
+    while ($pending.Count) {
+        foreach ($entry in Get-ChildItem -LiteralPath $pending.Pop() -Force -ErrorAction Stop) {
+            if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'refusing linked content in the application folder' }
+            if ($entry.PSIsContainer) { $pending.Push($entry.FullName) }
+        }
+    }
+}
+
+function Assert-BundledUninstallLauncherState {
+    Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Security.psd1')) -NoClobber -ErrorAction Stop
+    $launcherParent = Get-NativeProgramFiles
+    Assert-ProtectedIntentDirectory -Directory $launcherParent
+    Assert-NoQuarantinedLauncherIntent -LauncherParent $launcherParent
+    if (Test-Path -LiteralPath (Join-Path $StateDir 'upgrade-recovery.json') -ErrorAction Stop) { throw 'upgrade recovery record exists' }
+}
+
+function Assert-BundledUninstallTarget {
+    Assert-FreshInstallParents
+    if (Test-FreshPathExists -Path $InstallRoot) {
+        Assert-FreshInstallDirectoryAccess -Directory $InstallRoot -ProtectedRoot
+    }
+    $service = Get-BundledServiceRecord
+    if ($service) { Test-BundledServiceOwnership -PathName ([string]$service.PathName) -Application $AppDir }
+    if (Test-FreshPathExists -Path $AppDir) { Assert-NoLinkedTree -Directory $AppDir }
+}
+
+# Each step is idempotent, so running uninstall again finishes a partial removal.
+# The service is deleted before the folder it runs from.
+function Remove-BundledInstallation {
+    param([int]$TimeoutSeconds = 30)
+    $secondWait = [int][Math]::Min($TimeoutSeconds, 15)
+    $service = Get-BundledServiceRecord
+    if ($service -and [string]$service.State -ne 'Stopped') {
+        # A start in progress reaches Running and then needs a stop request, so the
+        # request is sent from inside the wait whenever the state is Running or Paused.
+        $stopped = Wait-BoundedCondition -Seconds $TimeoutSeconds -Condition {
+            $current = Get-BundledServiceRecord
+            if (-not $current -or [string]$current.State -eq 'Stopped') { return $true }
+            if ([string]$current.State -eq 'Running' -or [string]$current.State -eq 'Paused') {
+                Stop-Service -Name $ServiceName -Force -NoWait -ErrorAction Stop
+            }
+            return $false
+        }
+        if (-not $stopped) { throw "the service did not stop within $TimeoutSeconds seconds" }
+    }
+    $quiet = Wait-BoundedCondition -Seconds $TimeoutSeconds -Condition { return (@(Get-AppDirProcesses).Count -eq 0) }
+    if (-not $quiet) {
+        # Only processes whose executable is inside the application folder are stopped.
+        foreach ($process in Get-AppDirProcesses) { Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop }
+        if (-not (Wait-BoundedCondition -Seconds $secondWait -Condition { return (@(Get-AppDirProcesses).Count -eq 0) })) {
+            throw 'processes still run from the application folder'
+        }
+    }
+    $current = Get-BundledServiceRecord
+    if ($current) {
+        Test-BundledServiceOwnership -PathName ([string]$current.PathName) -Application $AppDir
+        $code = Invoke-ServiceDelete
+        if ($code -notin @(0, 1060, 1072)) { throw "sc.exe delete returned $code" }
+    }
+    $gone = Wait-BoundedCondition -Seconds $TimeoutSeconds -Condition {
+        return ((-not (Get-BundledServiceRecord)) -and (Test-ServiceRegistryAbsent))
+    }
+    if (-not $gone) { throw 'the service is still registered with the Service Control Manager' }
+    if (Test-FreshPathExists -Path $AppDir) {
+        if (@(Get-AppDirProcesses).Count -ne 0) { throw 'processes still run from the application folder' }
+        Remove-Item -LiteralPath $AppDir -Recurse -Force -ErrorAction Stop
+        if (Test-FreshPathExists -Path $AppDir) { throw 'the application folder remains' }
+    }
+}
+
+function Invoke-BundledUninstall {
+    if ($script:DryRun) {
+        Write-Host "[dry-run] verify $InstallRoot (protected ACL, no links) and that no launcher or upgrade recovery marker remains"
+        Write-Host "[dry-run] verify that service $ServiceName, if present, runs from $AppDir"
+        Write-Host "[dry-run] Stop-Service $ServiceName and wait until it is Stopped"
+        Write-Host "[dry-run] stop processes running from $AppDir after a bounded wait"
+        Write-Host "[dry-run] sc.exe delete $ServiceName and wait until it leaves the service manager and registry"
+        Write-Host "[dry-run] Remove-Item -Recurse -Force $AppDir"
+        Write-Host "[dry-run] keep $StateDir and $(Get-InstalledPackageRecordPath)"
+        return
+    }
+    try { Assert-BundledUninstallLauncherState }
+    catch { Fail "recovery_required: uninstall refused, nothing was changed ($($_.Exception.Message)); keep the files and contact support" }
+    if ((-not (Test-FreshPathExists -Path $InstallRoot)) -and (-not (Get-BundledServiceRecord)) -and (Test-ServiceRegistryAbsent)) {
+        Write-Log "No bundled installation found at $InstallRoot; nothing to remove."
+        return
+    }
+    try { Assert-BundledUninstallTarget }
+    catch { Fail "uninstall refused, nothing was changed ($($_.Exception.Message))" }
+    try { Remove-BundledInstallation }
+    catch { Fail "uninstall stopped after a partial removal ($($_.Exception.Message)); the state and install record were kept. Run --uninstall again from the extracted package; contact support if it repeats." }
+    Write-Log ""
+    Write-Log "Uninstalled the service and application."
+    Write-Log "Kept (remove manually only when no longer needed):"
+    Write-Log "  - $StateDir (agent credential, keys, replay store)"
+    Write-Log "  - $(Get-InstalledPackageRecordPath) (install record used by repair)"
+}
+
+# Install record: written exclusively once per fresh bundled activation.
+function Read-InstalledPackageRecord {
+    $path = Get-InstalledPackageRecordPath
+    $item = Get-UnlinkedInstallItem -Path $path
+    if ($item.PSIsContainer -or $item.Length -le 0 -or $item.Length -gt 4096) { throw 'installation record is not a bounded file' }
+    Assert-TrustedInstallAccess -Path $path -MutationMask -1
+    return (ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($path)) -ErrorAction Stop)
+}
+
+function Assert-InstalledPackageRecord {
+    param([Parameter(Mandatory)][AllowNull()]$Record, [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$Architecture, [Parameter(Mandatory)][string]$Fingerprint)
+    if ($null -eq $Record -or $null -eq $Record.PSObject.Properties['schemaVersion'] -or
+        $null -eq $Record.PSObject.Properties['version'] -or $null -eq $Record.PSObject.Properties['architecture'] -or
+        $null -eq $Record.PSObject.Properties['packageFingerprint'] -or $null -eq $Record.PSObject.Properties['installedBy']) {
+        throw 'installation record is incomplete'
+    }
+    if ([string]$Record.schemaVersion -cne '1') { throw 'installation record has an unsupported schema' }
+    if (-not (Test-BundledPackageVersion -Version ([string]$Record.version))) { throw 'installation record version is malformed' }
+    if ([string]$Record.packageFingerprint -cnotmatch '^[0-9a-f]{64}$') { throw 'installation record fingerprint is malformed' }
+    if ([string]$Record.installedBy -cnotmatch '^S-1-[0-9]+(-[0-9]+)+$') { throw 'installation record account is malformed' }
+    if ([string]$Record.version -cne $Version) {
+        throw "a different package version ($($Record.version)) is installed; the bundled package does not support upgrades"
+    }
+    if ([string]$Record.architecture -cne $Architecture) {
+        throw 'installed package architecture differs from this package; the bundled package does not support upgrades'
+    }
+    if ([string]$Record.packageFingerprint -cne $Fingerprint.ToLowerInvariant()) {
+        throw 'installed package differs from this package; the bundled package does not support upgrades'
+    }
+}
+
+# Shared by the fresh path, repair and the record: a safe, file-name-sized version.
+function Test-BundledPackageVersion {
+    param([AllowNull()][string]$Version)
+    return ($Version -cmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$')
+}
+
+function Write-InstalledPackageRecord {
+    param([Parameter(Mandatory)][string]$Fingerprint)
+    if (-not (Test-BundledPackageVersion -Version ([string]$package.version))) { throw 'package version is malformed' }
+    $record = [ordered]@{
+        schemaVersion = 1
+        version = [string]$package.version
+        architecture = $runtimeArch
+        packageFingerprint = $Fingerprint.ToLowerInvariant()
+        installedBy = Get-CurrentUserSid
+    }
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($record | ConvertTo-Json -Compress))
+    $stream = [IO.File]::Open((Get-InstalledPackageRecordPath), [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush($true)
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+# Structure check for repair: one protected root holding only the state
+# directory and the install record, with no service, registry or legacy root.
+function Assert-BundledRepairShape {
+    Assert-FreshInstallParents
+    if (-not (Test-FreshPathExists -Path $InstallRoot)) { throw 'no bundled installation root exists' }
+    if (Test-FreshPathExists -Path $LegacyInstallRoot) { throw 'a legacy generic installation is present' }
+    Assert-FreshInstallDirectoryAccess -Directory $InstallRoot -ProtectedRoot
+    foreach ($entry in @(Get-ChildItem -LiteralPath $InstallRoot -Force -ErrorAction Stop)) {
+        if ($entry.Name -ieq 'state' -and $entry.PSIsContainer) { continue }
+        if ($entry.Name -ieq 'installed-package.json' -and -not $entry.PSIsContainer) { continue }
+        if ($entry.Name -ieq 'app') {
+            throw 'the application folder is still present; run --uninstall first (the bundled package does not support upgrades)'
+        }
+        throw "unexpected entry in the installation root: $($entry.Name)"
+    }
+    if (-not (Test-FreshPathExists -Path $StateDir)) { throw 'the installation has no state directory' }
+    if (-not (Test-FreshPathExists -Path (Get-InstalledPackageRecordPath))) { throw 'the installation has no install record' }
+    Assert-FreshAgentServiceRegistry
+    $services = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName' OR Name LIKE '$ServiceName-%'" -ErrorAction Stop)
+    if ($services.Count -ne 0) { throw 'existing agent service is present' }
+}
+
+# Enrolled repair: the record matches this package and the state holds a
+# credential for the same workspace and server. No token is needed.
+function Assert-BundledRepairEnrollment {
+    $record = Read-InstalledPackageRecord
+    Assert-InstalledPackageRecord -Record $record -Version ([string]$package.version) `
+        -Architecture $runtimeArch -Fingerprint $sourceFingerprint
+    # Repair resumes only a completed enrollment; a half-finished one is kept for support.
+    if (-not (Test-FreshPathExists -Path (Join-Path $StateDir 'credential'))) {
+        throw 'the state has no stored credential, so enrollment never completed; repair does not resume it (keep the files and contact support)'
+    }
+    foreach ($leftover in @('bootstrap.env', 'registration.pending.json', 'registration-id.json')) {
+        if (Test-FreshPathExists -Path (Join-Path $StateDir $leftover)) {
+            throw 'the state holds incomplete enrollment data; repair refuses it (keep the files and contact support)'
+        }
+    }
+    # The record is protected like the root, so any administrator can repair
+    # an installation made by another one.
+    $config = Read-RestoredPreparationConfig -AdditionalTrustedSids @((Get-CurrentUserSid), [string]$record.installedBy) -AgentPrivateEntriesMayBeUnreadable
+    Assert-RestoredOriginMatches -RestoredServerUrl ([string]$config.serverUrl)
+}
+
+function Assert-BundledInstallSlot {
+    if ($script:BundledRepair) {
+        Assert-BundledRepairShape
+        Assert-BundledRepairEnrollment
+    } else {
+        Assert-BundledFreshMachine
+    }
+}
+
+function Resolve-BundledRepair {
+    if ($null -ne $script:AuthorizedLauncherTransaction -or $script:ObservationRunId) {
+        throw 'the launcher route supports fresh installation only'
+    }
+    if (-not [string]::IsNullOrEmpty($script:CaBundle)) { throw '--ca-bundle cannot change an enrolled installation' }
+    Assert-BundledRepairShape
+    Assert-BundledRepairEnrollment
+    if ($script:UncheckedStateEntries.Count) {
+        Write-Log "Not checked, access is reserved for the agent (folders include their contents): $($script:UncheckedStateEntries -join ', ')"
+    }
+    if (-not [string]::IsNullOrEmpty($script:BootstrapToken)) {
+        Write-Log 'ignoring the bootstrap token: repairing an enrolled installation does not use one'
+        $script:BootstrapToken = ''
+    }
+    $script:BundledRepair = $true
+}
+
 if (-not $script:RequiresBundledRuntime -and -not $script:DryRun) {
     try {
         if (Test-FreshPathExists -Path $BundledInstallRoot) {
@@ -1278,11 +1593,20 @@ if (-not $script:RequiresBundledRuntime -and -not $script:DryRun) {
         }
     } catch { Fail "generic installer cannot proceed; existing state was preserved ($($_.Exception.Message))" }
 }
-if ($script:RequiresBundledRuntime) {
-    if ($script:Uninstall) { Fail 'bundled package supports first installation only; uninstall is unavailable' }
+if ($script:RequiresBundledRuntime -and -not $script:Uninstall) {
     if (-not $script:DryRun) {
         try { Assert-BundledFreshMachine }
-        catch { Fail "bundled package requires a fresh installation; existing state was preserved ($($_.Exception.Message))" }
+        catch {
+            $freshReason = $_.Exception.Message
+            # Only an existing root can be repaired, and never through the launcher or observation routes.
+            if ($null -ne $script:AuthorizedLauncherTransaction -or $script:ObservationRunId -or
+                $script:StoreObservationStageOnly -or -not (Test-FreshPathExists -Path $InstallRoot)) {
+                Fail "bundled package requires a fresh installation; existing state was preserved ($freshReason)"
+            }
+            try { Assert-BundledRepairShape }
+            catch { Fail "bundled package requires a fresh installation; existing state was preserved ($($_.Exception.Message))" }
+            $script:BundledRepairCandidate = $true
+        }
     } else {
         Write-Log 'dry-run: a real bundled install requires an empty agent slot and ancestors protected against replacement'
     }
@@ -1292,6 +1616,10 @@ if ($script:RequiresBundledRuntime) {
 if ($script:Uninstall) {
     if (-not $script:DryRun -and -not (Test-IsAdministrator)) {
         Fail "uninstall must run from an elevated (Administrator) PowerShell session"
+    }
+    if ($script:RequiresBundledRuntime) {
+        Invoke-BundledUninstall
+        exit 0
     }
     if (-not $script:DryRun) {
         try {
@@ -1450,12 +1778,32 @@ try {
 }
 if ([string]::IsNullOrEmpty($script:ApiUrl)) { Fail "--api-url is required (control plane base URL)" }
 if ([string]::IsNullOrEmpty($script:WorkspaceId)) { Fail "--workspace-id is required" }
+if ($script:RequiresBundledRuntime -and -not $script:DryRun -and -not (Test-BundledPackageVersion -Version ([string]$package.version))) {
+    Fail 'the bundled package version is malformed; no installation changes were made'
+}
+
+# Runs packaged code, so it is defined after the package source check.
+function Assert-RestoredOriginMatches {
+    param([Parameter(Mandatory)][string]$RestoredServerUrl)
+    $flags = if ($script:AllowInsecureLocalHttp) { @('--allow-insecure-local-http') } else { @() }
+    $expected = Invoke-PackagedNode -NodeArguments (@($ValidateServerUrlJs, $script:ApiUrl) + $flags) 2>$null
+    if ($LASTEXITCODE -ne 0) { throw '--api-url was rejected by the agent runtime rule' }
+    $actual = Invoke-PackagedNode -NodeArguments (@($ValidateServerUrlJs, $RestoredServerUrl) + $flags) 2>$null
+    if ($LASTEXITCODE -ne 0 -or ([string]$actual).Trim() -cne ([string]$expected).Trim()) {
+        throw 'restored agent server does not match --api-url'
+    }
+}
+
+if ($script:RequiresBundledRuntime -and $script:BundledRepairCandidate -and -not $script:DryRun) {
+    try { Resolve-BundledRepair }
+    catch { Fail "bundled repair refused; existing state was preserved ($($_.Exception.Message))" }
+}
 
 # Hidden interactive prompt (preferred path): the dashboard's copyable
 # command carries no token; the operator pastes it here, with terminal echo
 # disabled (Read-Host -AsSecureString), so it never touches shell history or
 # process listings.
-if (-not $script:PrepareOnly -and -not $script:StoreObservationStageOnly -and
+if (-not $script:PrepareOnly -and -not $script:StoreObservationStageOnly -and -not $script:BundledRepair -and
     [string]::IsNullOrEmpty($script:BootstrapToken) -and -not $script:DryRun) {
     if ([System.Environment]::UserInteractive) {
         $secure = Read-Host -Prompt "install-agent: paste the bootstrap token (input hidden)" -AsSecureString
@@ -1471,6 +1819,8 @@ if ($script:StoreObservationStageOnly) {
     Write-Log 'Staging fresh media for observation without enrollment.'
 } elseif ($script:PrepareOnly) {
     Write-Log "Preparing an already enrolled state without a bootstrap token."
+} elseif ($script:BundledRepair) {
+    Write-Log "Repairing the enrolled installation; no bootstrap token is used."
 } elseif ([string]::IsNullOrEmpty($script:BootstrapToken) -and $script:DryRun) {
     Write-Log "dry-run: no bootstrap token supplied; a real install prompts for it interactively."
 } else {
@@ -2064,8 +2414,12 @@ if (-not $script:DryRun) {
     Assert-ServiceTrustSnapshot -Expected $script:ServiceTrustSnapshot
     try { Assert-WindowsPackageHelpers -PackageDirectory $PackageDir -Architecture $arch }
     catch { Fail "native package preflight failed before installation changes ($($_.Exception.Message))" }
-    if (Test-Path -LiteralPath $StateDir -PathType Container) {
-        if ($script:RequiresBundledRuntime) { Fail 'existing agent state appeared; preserve it for inspection' }
+    # Re-check the slot under the install lock before the first change.
+    if ($script:RequiresBundledRuntime) {
+        try { Assert-BundledInstallSlot }
+        catch { Fail "installation slot changed since preflight; existing state was preserved ($($_.Exception.Message))" }
+    }
+    if ((Test-Path -LiteralPath $StateDir -PathType Container) -and -not $script:RequiresBundledRuntime) {
         try {
             $null = Get-PackageDirectoryIdentity -Directory $StateDir
             Assert-UpgradeRecoveryAcl -JournalPath $StateDir -Kind "directory"
@@ -2079,8 +2433,10 @@ if (-not $script:DryRun) {
 Write-Log "Installing agent package from $PackageDir to $AppDir"
 if (-not $script:DryRun) {
     if ($script:RequiresBundledRuntime) {
-        try { New-BundledFreshInstallRoot }
-        catch { Fail "fresh installation root creation refused; preserve any created files ($($_.Exception.Message))" }
+        if (-not $script:BundledRepair) {
+            try { New-BundledFreshInstallRoot }
+            catch { Fail "fresh installation root creation refused; preserve any created files ($($_.Exception.Message))" }
+        }
     } else {
         try {
             if (-not (Test-Path -LiteralPath $InstallRoot) -and (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue)) {
@@ -2201,12 +2557,18 @@ if ($script:DryRun) {
         }
         Fail $activationError
     }
+    # The record is created exclusively once, after activation and before the service exists.
+    if ($script:RequiresBundledRuntime -and -not $script:BundledRepair -and -not $script:StoreObservationStageOnly) {
+        try { Write-InstalledPackageRecord -Fingerprint $fingerprint }
+        catch { Fail "installed package record could not be written; preserve $AppDir and $InstallRoot for review ($($_.Exception.Message))" }
+    }
 }
 
 if (-not $script:DryRun) {
     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
 }
-if (-not $script:StoreObservationStageOnly) {
+# A repaired state is checked by Read-RestoredPreparationConfig, not relaxed here.
+if (-not $script:StoreObservationStageOnly -and -not $script:BundledRepair) {
     Invoke-Step "apply restricted ACL to $StateDir" { Invoke-PlatformAcl -TargetPath $StateDir -Kind "directory" -IncludeAdministrators }
 }
 
@@ -2281,7 +2643,7 @@ if (-not $script:DryRun -and (Test-Path -LiteralPath $configPath)) {
 
 # Repair legacy SYSTEM-only configuration ACLs on upgrade without rewriting
 # the operator's configuration or changing the credential's separate ACL.
-if (-not $script:StoreObservationStageOnly) {
+if (-not $script:StoreObservationStageOnly -and -not $script:BundledRepair) {
     Invoke-Step "apply operator ACL to $configPath" { Invoke-PlatformAcl -TargetPath $configPath -Kind "file" -IncludeAdministrators }
 }
 
@@ -2339,7 +2701,9 @@ if ($script:StoreObservationStageOnly) {
 # registration. The service itself gets the token via its own registry
 # Environment value, set below.
 $bootstrapEnvPath = Join-Path $StateDir "bootstrap.env"
-if ($script:DryRun) {
+if ($script:BundledRepair) {
+    Write-Log "Repair keeps the enrolled state; no bootstrap file is written."
+} elseif ($script:DryRun) {
     Write-Host "[dry-run] write $bootstrapEnvPath with TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=<redacted>"
 } else {
     $bootstrapEnvTmp = "$bootstrapEnvPath.tmp.$PID"
@@ -2569,24 +2933,34 @@ if (-not $healthy) {
 }
 
 Write-Log ""
-Write-Log "Install complete. Existing Windows Error Reporting policy was preserved."
+if ($script:BundledRepair) {
+    Write-Log "Repair complete. The enrolled state, configuration and credential were kept."
+} else {
+    Write-Log "Install complete. Existing Windows Error Reporting policy was preserved."
+}
 Write-Log "Windows crash-dump containment is not qualified."
 Write-Log "Next steps:"
 Write-Log "  1. Check the service:      Get-Service $ServiceName"
-Write-Log "  2. Confirm registration in the dashboard (CertOps > Agent fleet):"
-Write-Log "     the agent should appear as active within about a minute."
-Write-Log "     (The agent deletes the single-use $bootstrapEnvPath itself after"
-Write-Log "     registering; no manual cleanup is needed.)"
-Write-Log "  3. Configure agent-local policy and discovery in $configPath"
+$nextStep = 2
+if (-not $script:BundledRepair) {
+    Write-Log "  $nextStep. Confirm registration in the dashboard (CertOps > Agent fleet):"
+    Write-Log "     the agent should appear as active within about a minute."
+    Write-Log "     (The agent deletes the single-use $bootstrapEnvPath itself after"
+    Write-Log "     registering; no manual cleanup is needed.)"
+    $nextStep++
+}
+Write-Log "  $nextStep. Configure agent-local policy and discovery in $configPath"
 Write-Log "     (allowlists are default-deny until you set them), then:"
 Write-Log "     Restart-Service $ServiceName"
-Write-Log "  4. Trust-store: LocalSystem already has LocalMachine\Root and"
+$nextStep++
+Write-Log "  $nextStep. Trust-store: LocalSystem already has LocalMachine\Root and"
 Write-Log "     LocalMachine\CA on Windows Server 2016+ (verified 2019/2022/2025)."
 if ($script:NoTrustStore) {
     Write-Log "     --no-trust-store has no effect; the service still runs as LocalSystem."
 }
 if ($script:WritePaths.Count -gt 0) {
-    Write-Log "  5. Ensure the LocalSystem service account can write the configured cert paths:"
+    $nextStep++
+    Write-Log "  $nextStep. Ensure the LocalSystem service account can write the configured cert paths:"
     foreach ($writePath in $script:WritePaths) {
         Write-Log "       $writePath"
     }
@@ -2594,7 +2968,8 @@ if ($script:WritePaths.Count -gt 0) {
     Write-Log "     config.json's own write-path allowlist, not an OS-level grant.)"
 }
 if ($script:ReloadServices.Count -gt 0) {
-    Write-Log "  6. Reload authorization is enforced by agent-local policy on Windows"
+    $nextStep++
+    Write-Log "  $nextStep. Reload authorization is enforced by agent-local policy on Windows"
     Write-Log "     (no polkit/sudoers equivalent needed): configure policy"
     Write-Log "     commandProfiles.reloadArgv for: $($script:ReloadServices -join ', ')"
 }
