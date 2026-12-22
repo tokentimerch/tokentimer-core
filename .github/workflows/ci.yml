@@ -1768,7 +1768,10 @@ jobs:
           mkdir "$RUNNER_TEMP/unpacked-shipped" "$RUNNER_TEMP/unpacked-candidate"
           tar xzf "$RUNNER_TEMP"/shipped/*.tgz -C "$RUNNER_TEMP/unpacked-shipped"
           find "$RUNNER_TEMP/candidate" -name '*.tgz' -exec tar xzf {} -C "$RUNNER_TEMP/unpacked-candidate" \;
-          git show HEAD:packages/agent/bin/tokentimer-observed-revocation-linux-amd64 | cmp - "$RUNNER_TEMP/unpacked-candidate/package/bin/tokentimer-observed-revocation-linux-amd64"
+          for arch in amd64 arm64; do
+            helper="bin/tokentimer-observed-revocation-linux-$arch"
+            git show "HEAD:packages/agent/$helper" | cmp - "$RUNNER_TEMP/unpacked-candidate/package/$helper"
+          done
           diff -rq "$RUNNER_TEMP/unpacked-shipped" "$RUNNER_TEMP/unpacked-candidate" > "$RUNNER_TEMP/archive-differences" || true
           cat "$RUNNER_TEMP/archive-differences"
           test "$(wc -l < "$RUNNER_TEMP/archive-differences")" = 2
