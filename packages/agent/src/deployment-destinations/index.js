@@ -453,7 +453,7 @@ async function observeDeploymentDestination({
       await lease.refresh();
       if (!hasDestinationOwnership(ownership)) return blockedOwnership;
 
-      rememberOwnerObservation(stateDir, job, observation);
+      rememberOwnerObservation(stateDir, job, observation, registry.windowsLedger);
       if (!hasDestinationOwnership(ownership)) return blockedOwnership;
       return {
         status: "succeeded",

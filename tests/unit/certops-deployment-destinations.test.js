@@ -423,7 +423,8 @@ for (const renewal of [false, true]) test(
     if (sql.includes("JOIN certops_agents successor")) {
       assert.deepEqual(params, [workspaceId, domain, successor.id, observationJobId, 900]);
       assert.match(sql, /original.platform <> successor.platform/);
-      assert.match(sql, /h.owner_agent_id = successor.id AND original.platform = 'linux'/);
+      assert.match(sql, /original.platform IN \('linux','win32'\) AND successor.platform IN \('linux','win32'\)/);
+      assert.match(sql, /OR h.owner_agent_id = successor.id\)/);
       assert.match(sql, /prior.status = 'succeeded'/);
       assert.match(sql, /prior.lease_expires_at <= clock_timestamp\(\)/);
       assert.match(sql, /obs.completed_at >= prior.completed_at/);

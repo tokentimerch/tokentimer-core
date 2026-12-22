@@ -80,7 +80,7 @@ function createWindowsApplianceLedger(hostPath) {
   }
   function exchange(command, bytes, extra) {
     const output = request(command, bytes, extra);
-    const reply = /^\{"status":"(ready|created|held|verified|checkpoint-created|vendor-exclusion-owned|vendor-exclusion-acquired)"\}\r?\n$/.exec(output);
+    const reply = /^\{"status":"(ready|created|held|verified|checkpoint-created|vendor-exclusion-owned|vendor-exclusion-acquired|owner-observed|owner-extended)"\}\r?\n$/.exec(output);
     if (!reply || reply[0] !== output) throw unavailable();
     return reply[1];
   }
@@ -105,6 +105,21 @@ function createWindowsApplianceLedger(hostPath) {
     read(bytes) {
       if (exchange("read", bytes) !== "verified") throw unavailable();
       return bytes;
+    },
+    currentOwner(bytes) {
+      const output = request("owner-current", bytes);
+      const reply = JSON.parse(output);
+      if (reply?.status !== "owner-current" || Object.keys(reply).length !== 2 || typeof reply.owner !== "string" ||
+          ![JSON.stringify(reply) + "\n", JSON.stringify(reply) + "\r\n"].includes(output)) throw unavailable();
+      return Buffer.from(reply.owner, "base64");
+    },
+    observeOwner(bytes, { observationSha256, fingerprintSha256 }) {
+      if (exchange("owner-observe", bytes, { observationSha256, fingerprintSha256 }) !== "owner-observed") throw unavailable();
+    },
+    extendOwner(bytes, { previousSha256, observationSha256, fingerprintSha256 }) {
+      const status = exchange("owner-extend", bytes, { previousSha256, observationSha256, fingerprintSha256 });
+      if (status !== "owner-extended" && status !== "held") throw unavailable();
+      return status === "owner-extended";
     },
     acquireVendorExclusion(stateDir, intent, identity) {
       return vendorExclusion("vendor-exclusion-acquire", stateDir, intent, identity, "vendor-exclusion-acquired");
@@ -325,7 +340,11 @@ function readProtectedRecord({ stateDir, directory, filename, contents, windowsL
 // A renewal extends the original hold. Nothing overwrites a prior owner.
 // The exclusive filename is derived from the predecessor, so even competing
 // signed jobs cannot create two successors. A torn link blocks the chain.
-function currentHold(stateDir, first) {
+function currentHold(stateDir, first, windowsLedger) {
+  if (process.platform === "win32") {
+    const contents = windowsLedger.currentOwner(first.contents);
+    return { contents, row: JSON.parse(contents.toString("utf8")) };
+  }
   let filename = first.filename;
   let current;
   const visited = new Set();
@@ -343,43 +362,56 @@ function currentHold(stateDir, first) {
   throw unavailable();
 }
 
-function observationName(owner, agentId, id, scope, facts) {
+function observationDigest(owner, agentId, id, scope, facts) {
   if (!WORKSPACE_ID.test(id) || !agentId || !DIGEST.test(facts.observedStateSha256) ||
       !Array.isArray(facts.affectedServiceRefs) || !facts.affectedServiceRefs.length) throw unavailable();
   const fields = [owner, agentId, id, scope.destinationKind, scope.destinationRef, scope.zoneRef,
     facts.observedStateSha256, [...facts.affectedServiceRefs].sort()];
-  return "observed-" + createHash("sha256").update(JSON.stringify(fields)).digest("hex") + ".json";
+  return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 }
 
 // Local evidence only. Recording an observation never grants another write.
-function rememberOwnerObservation(stateDir, job, observed) {
+function rememberOwnerObservation(stateDir, job, observed, windowsLedger) {
   const scope = job.deploymentDestinationObservation;
-  if (process.platform !== "linux" || !scope?.destinationKind ||
+  if (!["linux", "win32"].includes(process.platform) || !scope?.destinationKind ||
       observed.state !== "observed" || !DIGEST.test(observed.verifiedFingerprintSha256) ||
       !WORKSPACE_ID.test(job.jobId)) return;
-  const first = destinationHoldIdentity({ stateDir, workspaceId: job.workspaceId, jobId: scope.ownerJobId, operation: scope });
-  const tip = currentHold(stateDir, first);
+  const first = destinationHoldIdentity({ stateDir, workspaceId: job.workspaceId, jobId: scope.ownerJobId, operation: scope, windowsLedger });
+  const tip = currentHold(stateDir, first, windowsLedger);
   if (!tip.contents.equals(first.contents)) throw unavailable();
+  const observationSha256 = observationDigest(tip.row, job.agentId, job.jobId, scope, observed);
+  if (process.platform === "win32") {
+    windowsLedger.observeOwner(first.contents, { observationSha256, fingerprintSha256: observed.verifiedFingerprintSha256 });
+    return;
+  }
   const record = { stateDir, directory: HOLD_DIRECTORY,
-    filename: observationName(tip.row, job.agentId, job.jobId, scope, observed),
+    filename: "observed-" + observationSha256 + ".json",
     contents: Buffer.from(observed.verifiedFingerprintSha256, "ascii") };
   if (!createProtectedRecord(record)) readProtectedRecord(record);
 }
 
 function extendHold(input, first) {
-  const { stateDir, job } = input;
+  const { stateDir, job, windowsLedger } = input;
   const scope = job?.deploymentDestination;
   const observationId = job?.deploymentDestinationExecution?.handoffObservationJobId;
-  if (process.platform !== "linux" || !observationId || !scope?.destinationKind ||
+  if (!["linux", "win32"].includes(process.platform) || !observationId || !scope?.destinationKind ||
       job.jobId !== input.jobId || job.workspaceId !== input.workspaceId ||
       job.deploymentDestinationOperation?.operationId !== input.operation.operationId ||
       !DIGEST.test(scope.fingerprintSha256) || !DIGEST.test(job.deploymentDestinationApproval?.intentSha256)) return false;
-  const tip = currentHold(stateDir, first);
+  const tip = currentHold(stateDir, first, windowsLedger);
   if (tip.row.operationId !== job.deploymentDestinationExecution.renewalPredecessorOperationId ||
       tip.row.operationId === input.operation.operationId || tip.row.jobId === input.jobId ||
       tip.row.ownerClaimId === input.operation.ownerClaimId) return false;
-  const filename = observationName(tip.row, job.agentId, observationId, scope,
+  const observationSha256 = observationDigest(tip.row, job.agentId, observationId, scope,
     job.deploymentDestinationExecution.receipt.validation);
+  if (process.platform === "win32") {
+    // The native host checks the observation and fingerprint before it appends.
+    return windowsLedger.extendOwner(first.contents, {
+      previousSha256: createHash("sha256").update(tip.contents).digest("hex"),
+      observationSha256, fingerprintSha256: scope.fingerprintSha256,
+    });
+  }
+  const filename = "observed-" + observationSha256 + ".json";
   const previous = readProtectedRecord({ stateDir, directory: HOLD_DIRECTORY, filename, maxBytes: 64, optional: true });
   if (!previous || !DIGEST.test(previous.toString("utf8")) || previous.toString("utf8") === scope.fingerprintSha256) return false;
   return createProtectedRecord({ stateDir, directory: HOLD_DIRECTORY, filename: tip.filename, contents: first.contents });

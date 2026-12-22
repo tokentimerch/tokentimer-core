@@ -117,7 +117,7 @@ async function loadOwnershipTransition({ client, agent, scope, validation, domai
       WHERE h.workspace_id = $1 AND h.mutation_domain_sha256 = $2 AND h.superseded_by_operation_id IS NULL
         AND original.platform IN ('linux','win32') AND successor.platform IN ('linux','win32')
         AND ((h.owner_agent_id <> successor.id AND original.platform <> successor.platform)
-          OR (h.owner_agent_id = successor.id AND original.platform = 'linux'))
+          OR h.owner_agent_id = successor.id)
         AND original.status = 'active' AND successor.status = 'active'
         AND prior.operation = 'execute-deployment-destination' AND prior.mode = 'real' AND prior.status = 'succeeded'
         AND prior.claim_id = h.owner_claim_id AND prior.assigned_agent_id = h.owner_agent_id
