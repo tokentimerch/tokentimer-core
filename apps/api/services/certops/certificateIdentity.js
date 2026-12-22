@@ -16,6 +16,10 @@ const {
 const { resolveListSort } = require("./listSorting");
 const { classifyCertificateSecurity, observedRevocationKnownSql, observedRevocationPrioritySql, issuerEvidenceSql } = require("./certificateSecurity");
 const { foldWindowsLocations } = require("./windowsLocationProjection");
+const {
+  failureAlertGaps,
+  renewalCoverageSelection,
+} = require("./renewalCoverage");
 
 const FINGERPRINT_PATTERN = /^[a-f0-9]{64}$/;
 const UUID_PATTERN =
@@ -152,6 +156,12 @@ async function listCertificateIdentities({
   q,
   restrictedSearch = false,
   expiresBefore = null,
+  noRenewalProfile,
+  renewalDisabled,
+  keyNotAgentDeployable,
+  noFailureAlerts,
+  // Opt-in: states per row why a renewal failure would alert nobody.
+  includeAlertCoverage = false,
   sort,
   direction,
   canReadTopology = false,
@@ -268,6 +278,21 @@ async function listCertificateIdentities({
   if (expiresBefore instanceof Date && !Number.isNaN(expiresBefore.getTime())) {
     params.push(expiresBefore.toISOString());
     conditions.push(`(not_after IS NOT NULL AND not_after <= $${params.length}::timestamptz)`);
+  }
+  const coverage = await renewalCoverageSelection({
+    db: client,
+    workspaceId,
+    params,
+    filters: Object.fromEntries(
+      Object.entries({ noRenewalProfile, renewalDisabled, keyNotAgentDeployable, noFailureAlerts })
+        .map(([field, value]) => [field, normalizeCertificateFlagFilter(value, field)]),
+    ),
+  });
+  if (coverage) {
+    // A certificate nobody manages, or that is already retired, is not
+    // expected to renew, so it is neither covered nor a gap.
+    conditions.push(`open_period_id IS NOT NULL AND managed_id IN (${coverage})`);
+    if (!normalizedStatus) conditions.push("display_status NOT IN ('revoked', 'decommissioned')");
   }
   if (search) {
     params.push(search.q.toLowerCase());
@@ -893,6 +918,18 @@ async function listCertificateIdentities({
             : [],
         },
   );
+  if (includeAlertCoverage) {
+    const expected = (row) =>
+      row.open_period_id && !["revoked", "decommissioned"].includes(row.display_status);
+    const gaps = await failureAlertGaps({
+      db: client,
+      workspaceId,
+      certificateIds: rows.filter(expected).map((row) => row.managed_id),
+    });
+    rows.forEach((row, index) => {
+      items[index].failureAlertGap = (expected(row) && gaps.get(String(row.managed_id))) || null;
+    });
+  }
   return {
     items,
     pagination: {

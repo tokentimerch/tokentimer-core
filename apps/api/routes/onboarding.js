@@ -20,13 +20,12 @@ const {
   writeSession,
   resetSession,
 } = require("../services/onboarding/sessionStore");
+const { getDocsBaseUrl } = require("../services/onboarding/capabilities");
 const {
-  evaluateCapabilities,
-  getDocsBaseUrl,
-  hasCapabilityContextProviders,
-  readCapabilityContext,
-  UNKNOWN,
-} = require("../services/onboarding/capabilities");
+  evaluateRequestCapabilities,
+  resolveIsSystemAdmin,
+  settle,
+} = require("../services/onboarding/requestCapabilities");
 const { buildSummary, hasSummaryProviders } = require("../services/onboarding/summary");
 const { loadCertopsReality } = require("../services/onboarding/certopsReality");
 
@@ -34,34 +33,6 @@ const router = express.Router({ mergeParams: true });
 const BASE = "/api/v1/workspaces/:id/onboarding";
 
 const guards = [getApiLimiter(), requireAuth, loadWorkspace, requireWorkspaceMembership];
-
-async function settle(fn, fallback = UNKNOWN) {
-  try {
-    return await fn();
-  } catch (e) {
-    logger.warn("Onboarding signal unavailable", { error: e.message });
-    return fallback;
-  }
-}
-
-// Mirrors the admin guard: trust a hydrated flag, otherwise ask the database.
-async function resolveIsSystemAdmin(req) {
-  if (req.user?.is_admin === true) return true;
-  return settle(async () => {
-    const { rows } = await pool.query(
-      "SELECT is_admin FROM users WHERE id = $1 LIMIT 1",
-      [req.user.id],
-    );
-    return rows[0]?.is_admin === true;
-  }, false);
-}
-async function readSignals() {
-  const [smtpConfigured, certopsEnabled] = await Promise.all([
-    settle(() => isSmtpConfigured(pool)),
-    settle(() => isCertOpsEnabled({ dbPool: pool })),
-  ]);
-  return { smtpConfigured, certopsEnabled };
-}
 
 function audit(req, action, metadata = {}) {
   return writeAudit({
@@ -95,33 +66,9 @@ function handleError(res, e, label) {
 
 router.get(`${BASE}/capabilities`, ...guards, async (req, res) => {
   try {
-    const signals = await readSignals();
-    const isSystemAdmin = await resolveIsSystemAdmin(req);
-    const edition = hasCapabilityContextProviders()
-      ? await readCapabilityContext(pool, {
-          workspaceId: req.workspace.id,
-          user: {
-            id: req.user.id,
-            workspaceRole: req.authz?.workspaceRole || null,
-            isSystemAdmin,
-          },
-        })
-      : undefined;
-    const items = evaluateCapabilities({
-      workspaceRole: req.authz?.workspaceRole,
-      isSystemAdmin,
-      ...signals,
-      edition,
-    });
+    const { items, viewer } = await evaluateRequestCapabilities(req);
     res.set("Cache-Control", "no-store");
-    res.json({
-      items,
-      docsBaseUrl: getDocsBaseUrl(),
-      viewer: {
-        workspaceRole: req.authz?.workspaceRole || null,
-        isSystemAdmin,
-      },
-    });
+    res.json({ items, docsBaseUrl: getDocsBaseUrl(), viewer });
   } catch (e) {
     handleError(res, e, "capabilities");
   }

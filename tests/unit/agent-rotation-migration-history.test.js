@@ -87,8 +87,8 @@ test("reviewed rotation preview remains exact and rejects gaps or swapped rows",
   assert.equal(withRetirement.find(x => x.name === "certops_material_reconciliation").version, 121);
   const previous = composeMigrations(migrations.filter(({ version }) => version < 136), withRetirement);
   const upgraded = composeMigrations(migrations, withRetirement);
-  assert.deepEqual(upgraded.slice(0, -4), previous);
-  const [digest, logReason, storeOnly, restore] = upgraded.slice(-4);
+  assert.deepEqual(upgraded.slice(0, -5), previous);
+  const [digest, logReason, storeOnly, restore, channelTests] = upgraded.slice(-5);
   assert.equal(digest.name, "workspace_weekly_digest_day");
   assert.equal(digest.version, previous.at(-1).version + 1);
   assert.equal(logReason.name, "certops_agent_log_disabled_reason");
@@ -97,11 +97,13 @@ test("reviewed rotation preview remains exact and rejects gaps or swapped rows",
   assert.equal(storeOnly.version, logReason.version + 1);
   assert.equal(restore.name, "certops_identity_restore");
   assert.equal(restore.version, storeOnly.version + 1);
+  assert.equal(channelTests.name, "alert_channel_tests");
+  assert.equal(channelTests.version, restore.version + 1);
   for (let length = withRetirement.length; length <= upgraded.length; length++) {
     assert.deepEqual(composeMigrations(migrations, upgraded.slice(0, length)), upgraded);
   }
   assert.throws(() => composeMigrations(migrations, [...previous, { ...digest, version: digest.version + 1 }]), /Unsupported Core migration history/);
-  assert.throws(() => composeMigrations(migrations, [...upgraded, { ...digest, version: restore.version + 1 }]), /duplicate entries/);
+  assert.throws(() => composeMigrations(migrations, [...upgraded, { ...digest, version: channelTests.version + 1 }]), /duplicate entries/);
   assert.throws(() => composeMigrations(migrations, history.filter(x => x.version !== 105)), /Unsupported Core migration history/);
   const swapped = history.map(x => x.version === 110 ? { ...x, version: 111 } : x.version === 111 ? { ...x, version: 110 } : x);
   assert.throws(() => composeMigrations(migrations, swapped), /Unsupported Core migration history/);

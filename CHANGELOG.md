@@ -9,6 +9,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Readiness in the Control Center.** See whether imports, auto-sync, agents, issuers, renewals and alert channels work, why not and what to do next. A configuration that was never tested shows **Not verified**, and an unconfirmed result asks you to check before you try again. [Capability readiness](docs/CAPABILITY_READINESS.md)
+- **Certificate coverage gaps.** Control Center counts managed certificates without renewal failure alerts or without a working renewal setup. Each count opens the matching certificate list, which also has these filters. [Coverage gaps](docs/CAPABILITY_READINESS.md#certificates-with-a-coverage-gap)
+
+### Changed
+
+- The Control Center list of assets close to expiry is now called **Due soon**.
+- Webhook tests sent from **Alert Preferences** need the workspace manager role and are kept as the latest result for that webhook. When the endpoint does not answer in time, the message asks you to check the destination before you send another test.
+
 ## [0.23.0] - 2026-12-21
 
 ### Added

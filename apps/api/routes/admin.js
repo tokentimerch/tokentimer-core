@@ -1817,6 +1817,7 @@ router.post(
           monitors_created: monitorsCreated,
           monitors_existing: monitorsExisting,
           monitors_blocked: blockedMonitorUrls.size,
+          trigger: "manual",
         };
         if (createMonitors) {
           auditMetadata.monitor_check_interval = monitorCheckInterval;

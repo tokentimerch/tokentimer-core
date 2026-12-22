@@ -1,0 +1,189 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://tokentimer.io/contracts/api/capability-readiness.schema.json",
+  "title": "Capability Readiness",
+  "description": "Readiness of each capability of one workspace. Capability ids and reason codes are open sets: a consumer must display title and summary for one it does not know. States are closed. See docs/CAPABILITY_READINESS.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contractVersion", "capabilities", "coverage", "generatedAt", "isComplete"],
+  "properties": {
+    "contractVersion": { "const": 1 },
+    "generatedAt": { "type": "string", "format": "date-time" },
+    "isComplete": {
+      "description": "false when at least one source could not be read.",
+      "type": "boolean"
+    },
+    "capabilities": { "type": "array", "items": { "$ref": "#/definitions/capability" } },
+    "coverage": {
+      "description": "Managed certificates with an alerting or renewal gap. null when certificate operations are unavailable or the count failed.",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/coverage" }]
+    }
+  },
+  "definitions": {
+    "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+    "nullableDate": { "type": ["string", "null"], "format": "date-time" },
+    "state": { "enum": ["ready", "needs_attention", "not_verified", "not_configured"] },
+    "subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name"],
+      "properties": { "id": { "type": ["string", "null"] }, "name": { "type": ["string", "null"] } }
+    },
+    "reason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "summary", "subject"],
+      "properties": {
+        "code": { "$ref": "#/definitions/code" },
+        "summary": { "type": "string", "minLength": 1 },
+        "subject": { "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/subject" }] }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "label", "page", "params", "requiredRole", "allowed"],
+      "properties": {
+        "kind": {
+          "description": "verify means the outcome is unknown: look before acting again.",
+          "enum": ["set_up", "fix", "verify", "review"]
+        },
+        "label": { "type": "string", "minLength": 1 },
+        "page": { "description": "A destination name, not a URL.", "type": "string", "minLength": 1 },
+        "params": { "type": "object", "additionalProperties": { "type": ["string", "null"] } },
+        "requiredRole": { "enum": ["workspace_manager", "admin", "system_admin"] },
+        "allowed": { "type": "boolean" }
+      }
+    },
+    "nullableAction": { "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/action" }] },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "state", "reason", "lastCheckedAt", "expiresAt", "reference", "action"],
+      "properties": {
+        "id": { "type": ["string", "null"] },
+        "name": { "type": ["string", "null"] },
+        "state": { "$ref": "#/definitions/state" },
+        "reason": { "$ref": "#/definitions/reason" },
+        "lastCheckedAt": { "$ref": "#/definitions/nullableDate" },
+        "expiresAt": { "$ref": "#/definitions/nullableDate" },
+        "reference": { "type": ["string", "null"] },
+        "action": { "$ref": "#/definitions/nullableAction" }
+      }
+    },
+    "capability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "availability", "state", "reason", "evidence", "lastCheckedAt", "expiresAt", "reference", "action", "counts", "checks"],
+      "properties": {
+        "id": { "$ref": "#/definitions/code" },
+        "title": { "type": "string", "minLength": 1 },
+        "availability": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["available", "reason"],
+          "properties": {
+            "available": { "type": "boolean" },
+            "reason": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["code", "summary"],
+                  "properties": {
+                    "code": { "$ref": "#/definitions/code" },
+                    "summary": { "type": "string", "minLength": 1 }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "state": {
+          "description": "null when the capability is unavailable.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/state" }]
+        },
+        "reason": { "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/reason" }] },
+        "evidence": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["configured", "executed", "verified", "lastVerifiedAt"],
+              "properties": {
+                "configured": { "type": "boolean" },
+                "executed": { "type": "boolean" },
+                "verified": { "type": "boolean" },
+                "lastVerifiedAt": { "$ref": "#/definitions/nullableDate" }
+              }
+            }
+          ]
+        },
+        "lastCheckedAt": { "$ref": "#/definitions/nullableDate" },
+        "expiresAt": { "$ref": "#/definitions/nullableDate" },
+        "reference": {
+          "description": "Reference of the failure behind the state, such as a job or sync run id.",
+          "type": ["string", "null"]
+        },
+        "action": { "$ref": "#/definitions/nullableAction" },
+        "counts": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["total", "ready"],
+              "properties": {
+                "total": { "type": "integer", "minimum": 0 },
+                "ready": { "type": "integer", "minimum": 0 }
+              }
+            }
+          ]
+        },
+        "checks": {
+          "description": "Up to five checks, most urgent first.",
+          "type": "array",
+          "maxItems": 5,
+          "items": { "$ref": "#/definitions/check" }
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "gaps"],
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "title", "count", "reasons", "filter"],
+            "properties": {
+              "code": { "$ref": "#/definitions/code" },
+              "title": { "type": "string", "minLength": 1 },
+              "count": { "type": "integer", "minimum": 0 },
+              "filter": { "description": "List parameter that selects the same certificates.", "type": "string" },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["code", "summary", "count"],
+                  "properties": {
+                    "code": { "$ref": "#/definitions/code" },
+                    "summary": { "type": "string", "minLength": 1 },
+                    "count": { "type": "integer", "minimum": 0 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

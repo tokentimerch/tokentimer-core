@@ -51,6 +51,18 @@ export const CERTOPS_CERTIFICATE_FILTERS = {
   source: { label: 'Source', default: '' },
   showUnmanaged: { label: 'Management', default: '' },
   management: { label: 'Management', default: '' },
+  coverage: { label: 'Coverage', default: '' },
+};
+
+/**
+ * Why a managed certificate would fail quietly or not renew. Each key is the
+ * list parameter the server takes, so one value selects one gap.
+ */
+export const CERTOPS_COVERAGE_FILTERS = {
+  noFailureAlerts: 'No renewal failure alerts',
+  noRenewalProfile: 'No renewal profile',
+  renewalDisabled: 'Renewal turned off',
+  keyNotAgentDeployable: 'Key not deployable by an agent',
 };
 
 /**

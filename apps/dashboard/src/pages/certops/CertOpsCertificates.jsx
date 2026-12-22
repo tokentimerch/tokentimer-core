@@ -91,6 +91,7 @@ import {
 } from '../../components/certops/CertOpsResponsiveTable.jsx';
 import {
   CERTOPS_CERTIFICATE_FILTERS,
+  CERTOPS_COVERAGE_FILTERS,
   CERTOPS_PAGE_SIZE_OPTIONS,
   useCertOpsListUrlState,
 } from '../../hooks/useCertOpsUrlState.js';
@@ -386,6 +387,10 @@ export default function CertOpsCertificates() {
     filters.status
   );
   const excludeRetired = retiredStatusSelected ? undefined : true;
+  // The URL can hold anything; only a known gap becomes a request parameter.
+  const coverage = Object.hasOwn(CERTOPS_COVERAGE_FILTERS, filters.coverage)
+    ? filters.coverage
+    : undefined;
   const [sort, setSort] = useState({ key: 'expiry', direction: 'asc' });
   const [searchResetSignal, setSearchResetSignal] = useState(0);
   const clearAllFilters = useCallback(() => {
@@ -403,6 +408,7 @@ export default function CertOpsCertificates() {
       includeObservedRetired: retiredStatusSelected,
       unmanaged:
         showUnmanaged || filters.status === 'revoked' ? undefined : false,
+      coverage,
       q: filters.q || undefined,
       sort: sort.key,
       direction: sort.direction,
@@ -808,6 +814,20 @@ export default function CertOpsCertificates() {
             </option>
           ))}
         </Select>
+        <Select
+          size='sm'
+          maxW='240px'
+          value={coverage || ''}
+          onChange={event => setFilter('coverage', event.target.value)}
+          aria-label='Filter by alert and renewal coverage'
+        >
+          <option value=''>All coverage</option>
+          {Object.entries(CERTOPS_COVERAGE_FILTERS).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </Select>
         <Checkbox
           isChecked={showUnmanaged}
           onChange={event =>
@@ -830,7 +850,14 @@ export default function CertOpsCertificates() {
               ...(filters.q ? [{ label: 'Search', value: filters.q }] : []),
               ...visibleFilterLabels,
             ]
-              .map(entry => `${entry.label}: ${entry.value}`)
+              .map(
+                entry =>
+                  `${entry.label}: ${
+                    entry.key === 'coverage' && coverage
+                      ? CERTOPS_COVERAGE_FILTERS[coverage]
+                      : entry.value
+                  }`
+              )
               .join(', ')}
           </Text>
           <Button size='xs' variant='ghost' onClick={clearAllFilters}>
@@ -1128,6 +1155,12 @@ export default function CertOpsCertificates() {
                               Unreconciled
                             </CertOpsBadge>
                           </Tooltip>
+                        ) : null}
+                        {certificate.failureAlertGap ? (
+                          <Text color={muted} fontSize='xs' mt={1}>
+                            No failure alerts:{' '}
+                            {certificate.failureAlertGap.summary}
+                          </Text>
                         ) : null}
                       </Td>
                       <Td

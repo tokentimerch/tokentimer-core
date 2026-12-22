@@ -611,6 +611,47 @@ describe('CertOpsCertificates list states', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('opens on one coverage gap, says why, and lets the operator change it', () => {
+    useCertOpsCertificatesMock.mockReturnValue(
+      certState({
+        certificates: [
+          certificate({
+            failureAlertGap: {
+              code: 'no_channel',
+              summary: 'No email or webhook in its contact groups',
+            },
+          }),
+        ],
+      })
+    );
+    renderPage(['/?coverage=noFailureAlerts']);
+    expect(useCertOpsCertificatesMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ coverage: 'noFailureAlerts' })
+    );
+    expect(
+      screen.getByText(/No failure alerts:.*No email or webhook/)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Coverage: No renewal failure alerts/)
+    ).toBeInTheDocument();
+    fireEvent.change(
+      screen.getByRole('combobox', {
+        name: 'Filter by alert and renewal coverage',
+      }),
+      { target: { value: 'renewalDisabled' } }
+    );
+    expect(useCertOpsCertificatesMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ coverage: 'renewalDisabled' })
+    );
+  });
+
+  it('never turns an unknown coverage value into a request parameter', () => {
+    renderPage(['/?coverage=workspaceId']);
+    expect(useCertOpsCertificatesMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ coverage: undefined })
+    );
+  });
+
   it.each(['revoked', 'decommissioned'])(
     'keeps a %s still-observed certificate visible under its specific status filter',
     status => {

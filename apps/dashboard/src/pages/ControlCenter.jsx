@@ -76,6 +76,8 @@ import {
   useControlCenterStats,
   useControlCenterListPage,
 } from '../hooks/useControlCenterStats';
+import { useCapabilityReadiness } from '../hooks/useCapabilityReadiness';
+import ReadinessPanel from '../components/control-center/ReadinessPanel.jsx';
 import { useDashboardTheme } from '../hooks/useDashboardTheme';
 import { useDashboardShellProps } from '../hooks/useDashboardShellProps';
 import { formatDate, API_ENDPOINTS } from '../utils/apiClient';
@@ -1002,6 +1004,13 @@ export default function ControlCenter({ session, onLogout, onAccountClick }) {
 
   const assetStats = useControlCenterStats();
   const alertData = useControlCenterData();
+  // Readiness is for people who can act on it, like the rest of this page.
+  const canReadReadiness = alertData.eligibleWorkspaces.some(
+    workspace => workspace.id === alertData.selectedWorkspaceId
+  );
+  const readiness = useCapabilityReadiness(
+    canReadReadiness ? alertData.selectedWorkspaceId : null
+  );
   const alertActivity = alertData.alertActivity || EMPTY_LIST;
   const workspaceAlertingPanelRef = useRef(null);
   // Keep Queue / Eligibility / Activity panes a stable height so empty states
@@ -1244,6 +1253,7 @@ export default function ControlCenter({ session, onLogout, onAccountClick }) {
   const handleRefreshAll = () => {
     assetStats.refetch();
     alertData.refresh();
+    readiness.refetch();
   };
 
   const dashboardShellProps = useControlCenterShellProps({
@@ -1289,6 +1299,12 @@ export default function ControlCenter({ session, onLogout, onAccountClick }) {
             data-tour='control-center-page'
           >
             <VStack spacing={6} align='stretch'>
+              {canReadReadiness ? (
+                <ReadinessPanel
+                  readiness={readiness}
+                  workspaceId={alertData.selectedWorkspaceId}
+                />
+              ) : null}
               <Box>
                 <SectionState
                   status={
@@ -1360,7 +1376,7 @@ export default function ControlCenter({ session, onLogout, onAccountClick }) {
                     >
                       <ControlCenterPanel
                         gridColumn={{ md: '1 / -1', xl: 'auto' }}
-                        title='Needs attention'
+                        title='Due soon'
                       >
                         <InsightPanelBody>
                           {needsAttention.length === 0 ? (
@@ -1372,7 +1388,7 @@ export default function ControlCenter({ session, onLogout, onAccountClick }) {
                               <InsightPanelSummary
                                 icon={AlertTriangle}
                                 accent='#f97316'
-                                label='Due soon'
+                                label='Assets'
                                 value={needsAttention.length}
                                 detail='Sorted by nearest expiry'
                               />

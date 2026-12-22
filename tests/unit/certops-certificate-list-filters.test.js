@@ -309,7 +309,7 @@ describe("CertOps managed certificate list filters", () => {
     assert.equal(disabled.where.includes("mc.profile_id IS NULL"), false);
 
     assert.ok(
-      keyBound.where.includes("NOT IN ('agent-local', 'proxy-agent-local')"),
+      keyBound.where.includes("NOT IN ('agent-local', 'proxy-agent-local', 'os-store-managed')"),
     );
     assert.equal(keyBound.where.includes("cp.status"), false);
   });

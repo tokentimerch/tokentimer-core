@@ -42,6 +42,8 @@ Saving the asset does not send an email immediately. The discovery worker queues
 
 Open **Control Center → Workspace alerting**. Check **Activity** for a successful email delivery for `Documentation expiry check` and look for that reminder in your inbox. Once both checks pass, you can delete the sample.
 
+The **Readiness** panel on the same page shows whether imports, alert channels and certificate operations work, and what to fix next. See [Capability readiness](CAPABILITY_READINESS.md).
+
 If the message is missing, use the first matching row.
 
 | What you see | What to check |

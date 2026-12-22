@@ -58,6 +58,9 @@ const {
 } = require("../services/azureScanUserMessages");
 const { scanGCP } = require("../services/gcpIntegration");
 const { formatDateYmd } = require("../services/integrationUtils");
+
+// Same limit as the dashboard's file import.
+const FILE_IMPORT_MAX_ROWS = 5000;
 const {
   validateFilterRules,
   applyFilterRules,
@@ -973,6 +976,7 @@ router.post(
             deleted_count: autoCleanupResult?.deleted ?? cleanupDeleted.length,
             detached_count: autoCleanupResult?.detached || 0,
             source: "vault",
+            trigger: autoSyncRun ? "auto_sync" : "manual",
           },
         });
       } catch (_err) {
@@ -2292,6 +2296,65 @@ router.post(
   },
 );
 
+// --- Record how a file import ended ---
+// The browser creates a file's assets one by one, so only it knows how many rows
+// were refused. The counts describe the caller's own import and create nothing.
+router.post(
+  "/api/v1/integrations/file-import-result",
+  getApiLimiter(),
+  requireAuth,
+  loadWorkspace,
+  requireWorkspaceMembership,
+  async (req, res) => {
+    try {
+      const role = req.authz?.workspaceRole;
+      if (!role || !["admin", "workspace_manager"].includes(role)) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
+      const counts = ["created_count", "updated_count", "error_count"].map(
+        (field) => req.body?.[field],
+      );
+      const total = counts.reduce((sum, count) => sum + count, 0);
+      if (
+        !counts.every((count) => Number.isInteger(count) && count >= 0) ||
+        total < 1 ||
+        total > FILE_IMPORT_MAX_ROWS
+      ) {
+        return res.status(400).json({
+          error: `created_count, updated_count and error_count must be whole numbers adding up to between 1 and ${FILE_IMPORT_MAX_ROWS}`,
+          code: "VALIDATION_ERROR",
+        });
+      }
+      const [created, updated, errors] = counts;
+      await writeAudit({
+        actorUserId: req.user.id,
+        subjectUserId: req.user.id,
+        action: "TOKENS_IMPORTED",
+        targetType: "workspace",
+        targetId: null,
+        channel: null,
+        workspaceId: req.workspace.id,
+        metadata: {
+          created_count: created,
+          updated_count: updated,
+          error_count: errors,
+          source: "file",
+          trigger: "manual",
+        },
+      });
+      return res.status(204).end();
+    } catch (error) {
+      logger.error("File import result was not recorded", {
+        error: error.message,
+        workspaceId: req.workspace?.id,
+      });
+      return res
+        .status(500)
+        .json({ error: "Failed to record the import result" });
+    }
+  },
+);
+
 // --- Check for duplicate tokens before import ---
 // Note: Utility endpoint for import, allowed for free users
 router.post(
@@ -2987,6 +3050,7 @@ router.post(
             deleted_count: autoCleanupResult?.deleted ?? cleanupDeleted.length,
             detached_count: autoCleanupResult?.detached || 0,
             source: "integration",
+            trigger: autoSyncRun ? "auto_sync" : "manual",
           },
         });
       } catch (_err) {

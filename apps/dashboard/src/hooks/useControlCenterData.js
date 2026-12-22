@@ -564,10 +564,13 @@ export function useControlCenterData(initialWorkspaceId = '') {
         await loadData(true);
     } catch (err) {
       logger.warn('Failed to requeue alerts', err);
+      // Without an answer the server may already have requeued the alerts, so
+      // the next step is to look, not to send the request a second time.
       setRequeueState({
         workspaceId: targetWorkspaceId,
         pending: false,
-        message: 'Could not requeue alerts. Try again.',
+        message:
+          'Could not confirm the requeue. Refresh and check Queue and Activity before requeuing again.',
       });
     } finally {
       requeueInFlightRef.current = false;

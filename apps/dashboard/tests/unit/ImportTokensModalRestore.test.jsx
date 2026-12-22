@@ -66,6 +66,7 @@ vi.mock('../../src/utils/apiClient', () => ({
       .fn()
       .mockResolvedValue({ duplicate_count: 0, duplicates: [] }),
     import: vi.fn(),
+    recordFileImportResult: vi.fn(),
   },
   formatDate: d => String(d),
   showSuccessMessage: vi.fn(),
@@ -713,8 +714,7 @@ describe('Entra identity selection and saved filters', () => {
           .getByText(
             integrationSubTab === 'manage' ? 'Sync filters' : 'Scan Filters'
           )
-          .compareDocumentPosition(filters) &
-          Node.DOCUMENT_POSITION_FOLLOWING
+          .compareDocumentPosition(filters) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy();
       expect(
         screen.getByRole('checkbox', { name: 'Scan App Registrations' })
@@ -1346,6 +1346,14 @@ describe('ImportTokensModal file preview', () => {
     expect(
       calls.find(c => c.name === 'fresh').confirm_duplicate
     ).toBeUndefined();
+    await waitFor(() =>
+      expect(integrationAPI.recordFileImportResult).toHaveBeenCalledWith({
+        workspaceId: 'ws-1',
+        created: 1,
+        updated: 1,
+        errors: 0,
+      })
+    );
     window.history.pushState({}, '', '/');
   });
 
@@ -1368,6 +1376,12 @@ describe('ImportTokensModal file preview', () => {
     expect(await screen.findByText('Invalid date')).toBeInTheDocument();
     const row = screen.getByText('Invalid date').closest('tr');
     expect(row).toHaveTextContent('3');
+    expect(integrationAPI.recordFileImportResult).toHaveBeenLastCalledWith({
+      workspaceId: 'ws-1',
+      created: 0,
+      updated: 0,
+      errors: 1,
+    });
     window.history.pushState({}, '', '/');
   });
 });
@@ -1408,6 +1422,18 @@ describe('ImportTokensModal workspace resolution', () => {
     expect(
       screen.queryByText('Please select a workspace first.')
     ).not.toBeInTheDocument();
+  });
+
+  it('keeps the import successful when its result cannot be recorded', async () => {
+    integrationAPI.recordFileImportResult.mockRejectedValueOnce(
+      new Error('offline')
+    );
+    await importCsv();
+    await waitFor(() =>
+      expect(integrationAPI.recordFileImportResult).toHaveBeenCalledTimes(1)
+    );
+    expect(tokenAPI.createToken).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('offline')).not.toBeInTheDocument();
   });
 
   it('prefers the URL workspace over the active workspace', async () => {

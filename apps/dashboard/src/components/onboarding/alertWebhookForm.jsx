@@ -63,6 +63,7 @@ export default function WebhookForm({
         setPhase('testing');
         await alertAPI.testWebhook(draft.url.trim(), draft.kind, {
           routingKey: draft.routingKey || undefined,
+          workspace_id: workspaceId || undefined,
         });
         testPassed = true;
         setTestedDraft(draft);

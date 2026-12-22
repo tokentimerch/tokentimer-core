@@ -71,7 +71,10 @@ const MANAGED_CERTIFICATE_SOURCES = new Set([
   "agent_issuance",
 ]);
 const AUTO_RENEW_DISABLED_PROFILE_STATUS_SQL_LIST = "'disabled', 'archived'";
-const AGENT_DEPLOYABLE_KEY_MODE_SQL_LIST = "'agent-local', 'proxy-agent-local'";
+// Mirrors AGENT_DEPLOYABLE_KEY_MODES in jobs.js, held to it by a unit test:
+// requiring jobs.js here would create a cycle.
+const AGENT_DEPLOYABLE_KEY_MODE_SQL_LIST =
+  "'agent-local', 'proxy-agent-local', 'os-store-managed'";
 const CERTOPS_KEY_REFERENCE_INVALID = "CERTOPS_KEY_REFERENCE_INVALID";
 const KEY_REFERENCE_MAX_LENGTH = 256;
 const RETIRE_REASON_MAX_LENGTH = 512;
@@ -2039,6 +2042,8 @@ async function linkReconciledCertificateToken({
 }
 
 module.exports = {
+  AGENT_DEPLOYABLE_KEY_MODE_SQL_LIST,
+  AUTO_RENEW_DISABLED_PROFILE_STATUS_SQL_LIST,
   CERTOPS_CERTIFICATE_FILTER_INVALID,
   CERTOPS_CERTIFICATE_NOT_FOUND,
   CERTOPS_CERTIFICATE_PARSE_FAILED,

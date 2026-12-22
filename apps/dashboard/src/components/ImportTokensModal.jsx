@@ -2352,6 +2352,22 @@ function ImportTokensModalContent({
         4,
         defaultGroupId
       );
+      try {
+        // A cancelled import may stop before its first row.
+        if (created.length + updated.length + errors.length > 0) {
+          await integrationAPI.recordFileImportResult({
+            workspaceId,
+            created: created.length,
+            updated: updated.length,
+            errors: errors.length,
+          });
+        }
+      } catch (err) {
+        // The assets are saved; only the Control Center misses this result.
+        logger.warn('File import result was not recorded', {
+          error: err?.message,
+        });
+      }
       if (errors.length > 0) {
         // Keep a sanitized, concise preview of errors
         const safeErrors = errors.map(e => ({
