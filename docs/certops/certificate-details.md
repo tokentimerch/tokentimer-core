@@ -97,6 +97,15 @@ management period. Use **Start managing again** for eligible stopped
 registrations. Follow the [AD CS handover steps](./agent/adcs.md) if the IIS
 registration already has its own renewal profile.
 
+## Revocation check
+
+This section answers **“Has the issuing CA revoked this certificate?”** When
+there is no current result, it shows the cause and the next action. Managers can
+select **Review addresses** to see the CRL and OCSP addresses that each agent
+found, then prepare the agent setting that approves or removes them. Follow
+[Approve origins](agent/configuration/trust.md#approve-origins) to apply it.
+Viewers see the result without the addresses.
+
 ## Lifecycle is separate
 
 An agent can report a certificate or its issuing CA as revoked. That security
