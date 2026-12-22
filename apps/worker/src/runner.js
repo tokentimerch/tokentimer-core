@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { isNodeEntrypoint } from "./is-node-entrypoint.js";
-import { pool } from "./db.js";
+import { databaseFailureMetadata, pool } from "./db.js";
 import { logger } from "./logger.js";
 import { warnIfNodeUseEnvProxyUnsupported } from "./proxy-compat-check.js";
 import recipientVerification from "../../../packages/recipient-verification/index.js";
@@ -452,6 +452,7 @@ export async function runWorkerOnce(
       worker: worker.name,
       trigger,
       durationMs,
+      ...databaseFailureMetadata(error),
     });
     if (exitOnError) throw error;
     return { status: "failed", error, durationMs };

@@ -48,8 +48,19 @@ export const pool = new Pool({
   connectionTimeoutMillis: 10000,
 });
 
+const refusedConnections = new WeakSet();
+
+export function databaseFailureMetadata(error) {
+  return refusedConnections.has(error)
+    ? { failureCode: "DB_CONNECTION_REFUSED" }
+    : {};
+}
+
 export async function withClient(fn) {
-  const client = await pool.connect();
+  const client = await pool.connect().catch((error) => {
+    if (error?.code === "ECONNREFUSED") refusedConnections.add(error);
+    throw error;
+  });
   try {
     return await fn(client);
   } finally {
