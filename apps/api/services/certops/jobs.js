@@ -195,6 +195,7 @@ const JOB_OPERATIONS = Object.freeze([
   "reconcile-from-store",
   "reload",
   "revoke",
+  "revoke-from-issuer",
   "noop",
   "protocol_smoke",
   "distribute-trust",
@@ -797,6 +798,7 @@ const EXECUTION_FIELDS_BY_OPERATION = Object.freeze({
   ]),
   reload: new Set(["reloadService", "verifyHost", "verifyPort"]),
   revoke: new Set(),
+  "revoke-from-issuer": new Set(),
   // AD CS continuation carries the same Windows key custody marker as the
   // original renew. The scheduler copies that payload forward.
   "continue-enrollment": new Set(["keyMode"]),
@@ -1970,6 +1972,20 @@ async function createCertificateJob(options) {
     "operation",
   );
   if(operation==="reconcile-from-store" && options.allowMaterialReconciliation!==true) throw serviceError("Material reconciliation can only be requested through its dedicated service",CERTOPS_JOB_OPERATION_INVALID);
+  if (operation === "revoke-from-issuer" &&
+      (options.allowIssuerRevocation !== true || !options.client || !options.requestedByUserId ||
+       options.requestedByApiTokenId || options.requestedByConnectionId || !options.assignedAgentId ||
+       options.source !== "api" || options.mode !== "real" || options.subjectType !== "managed_certificate")) {
+    throw serviceError("Issuer revocation requires a confirmed workspace session and an exact issuance receipt", CERTOPS_JOB_OPERATION_INVALID);
+  }
+  if (operation !== "revoke-from-issuer" && options.payload &&
+      Object.keys(options.payload).some(key => key.startsWith("issuerRevocation"))) {
+    throw serviceError("Issuer revocation fields require the dedicated request", CERTOPS_JOB_OPERATION_INVALID);
+  }
+  if (options.payload?.certbotAccount !== undefined &&
+      (options.allowCertbotAccount !== true || operation !== "issue" || !options.client)) {
+    throw serviceError("Certbot account evidence requires the dedicated issuance service", CERTOPS_JOB_OPERATION_INVALID);
+  }
   // protocol_smoke is diagnostic-only and must never enter through the
   // general-purpose job-creation path: allowing it here would let a
   // protocol_smoke job pick up an approval gate, a per-CA cap check, a

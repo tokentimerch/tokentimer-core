@@ -456,8 +456,8 @@ const AGENT_CANDIDATE_CAPABILITIES = Object.freeze(
         "adcs-store-proof-only-v1",
       ]
     : AGENT_TRUST_STORE_PREREQUISITES.candidate
-      ? ["evidence-claim-binding-v1", "job-log-stream-v1", "trust-anchor-deploy-v1"]
-      : ["evidence-claim-binding-v1", "job-log-stream-v1"],
+      ? ["evidence-claim-binding-v1", "job-log-stream-v1", "trust-anchor-deploy-v1", ...(process.platform === "linux" ? ["certbot-account-evidence-v1", "issuer-acme-revocation-v1"] : [])]
+      : ["evidence-claim-binding-v1", "job-log-stream-v1", ...(process.platform === "linux" ? ["certbot-account-evidence-v1", "issuer-acme-revocation-v1"] : [])],
 );
 
 /**
@@ -529,9 +529,14 @@ const OBSERVE_ONLY_CLAIM_ACTIONS = Object.freeze([]);
  */
 function resolveClaimSupportedActions(executionContext) {
   if (executionContext !== null && executionContext !== undefined && executionContext.enabled === true) {
-    return AGENT_DECLARED_CAPABILITIES.includes("adcs-store-proof-only-v1")
-      ? Object.freeze([...EXECUTABLE_JOB_ACTIONS, "adcs-installation-proof"])
-      : EXECUTABLE_JOB_ACTIONS;
+    const qualifiedActions = [];
+    if (AGENT_DECLARED_CAPABILITIES.includes("adcs-store-proof-only-v1")) {
+      qualifiedActions.push("adcs-installation-proof");
+    }
+    if (process.platform === "linux" && AGENT_DECLARED_CAPABILITIES.includes("issuer-acme-revocation-v1")) {
+      qualifiedActions.push("revoke-from-issuer");
+    }
+    return qualifiedActions.length ? Object.freeze([...EXECUTABLE_JOB_ACTIONS, ...qualifiedActions]) : EXECUTABLE_JOB_ACTIONS;
   }
   return OBSERVE_ONLY_CLAIM_ACTIONS;
 }
@@ -2298,6 +2303,8 @@ async function handleSignedJob({
         // Only trust-anchor jobs produce this; omitted (not null) for every
         // other job family so their result bodies stay byte-identical.
         ...(outcome.trustResult ? { trustResult: outcome.trustResult } : {}),
+        ...(outcome.fileAcmeIssuanceReceipt ? { fileAcmeIssuanceReceipt: outcome.fileAcmeIssuanceReceipt } : {}),
+        ...(outcome.issuerRevocationResult ? { issuerRevocationResult: outcome.issuerRevocationResult } : {}),
         ...(outcome.publicationReceipt ? { publicationReceipt: outcome.publicationReceipt,
           publicationCertificatePem: outcome.publicationCertificatePem } : {}),
         ...(outcome.deploymentReceipt ? { deploymentReceipt: outcome.deploymentReceipt } : {}),
@@ -2484,6 +2491,12 @@ async function executeJob({
 }) {
   const { execution } = executionContext;
   const action = job.action;
+  if (job.certbotAccount && !AGENT_DECLARED_CAPABILITIES.includes("certbot-account-evidence-v1")) {
+    return { status: "blocked", errorMessage: "certbot account evidence is not qualified in this build" };
+  }
+  if (job.certbotAccount && (action !== "renew" || (job.issuerKind || "acme") !== "acme" || (job.acmeKind || "certbot") !== "certbot" || job.keyMode === "os-store-managed")) {
+    return { status: "blocked", errorMessage: "certbot account requires Linux file ACME renewal" };
+  }
   if (executionContext.observedAdmission &&
       (!OBSERVED_STORE_ACTIONS.has(action) ||
         (action !== "noop" && action !== "adcs-preflight" && job?.target?.type !== "windows-cert-store"))) {
@@ -2568,6 +2581,24 @@ async function executeJob({
         "revoke jobs are not executable by this agent version (revocation " +
         "execution is not supported yet)",
     };
+  }
+
+  if (action === "revoke-from-issuer") {
+    if (process.platform !== "linux" || !AGENT_DECLARED_CAPABILITIES.includes("issuer-acme-revocation-v1")) {
+      return { status: "blocked", errorMessage: "issuer revocation is not qualified in this build" };
+    }
+    const snapshot = job.payload?.issuerRevocation;
+    if (jobMode !== "real" || execution.dryRun !== false || !claimId || job.claimId !== claimId || job.jobId !== jobId || !snapshot || snapshot.workspaceId !== job.workspaceId || snapshot.agentId !== job.agentId || !stateDir) {
+      return { status: "blocked", errorMessage: "issuer revocation execution prerequisites unavailable" };
+    }
+    const assertClaim = async () => {
+      if (signal?.aborted) throw new Error("claim unavailable");
+      const gate = await renewJobLeaseOrAbort({ ...leaseOpts, required: true });
+      if (!gate || gate.ok === false || signal?.aborted) throw new Error("claim unavailable");
+    };
+    const { executeIssuerRevocation, reportIssuerRevocation } = require("./revocation/issuer-execution");
+    const result = await executeIssuerRevocation({ snapshot, jobId, claimId, stateDir, mappings: executionContext.issuerRevocationMappings, observedRevocation: executionContext.observedRevocation, policyEngine, assertClaim, signal });
+    return reportIssuerRevocation(result);
   }
 
   if (action === "deploy" && typeof job.certificatePem !== "string") {
@@ -3302,12 +3333,21 @@ async function executeRenewJob({
   }
 
   const acmeKind = SUPPORTED_ACME_KINDS.includes(job.acmeKind) ? job.acmeKind : "certbot";
+  let certbotAccount = null;
+  if (job.certbotAccount) {
+    try {
+      certbotAccount = require("./issuers/certbot-account").resolveAccount({ job, mappings: executionContext.issuerRevocationMappings, stateDir: path.dirname(execution.keysDir), policyEngine });
+    } catch (_) {
+      return { status: "blocked", errorMessage: "certbot account policy unavailable" };
+    }
+  }
   const issuer = createAcmeIssuer({
     acmeKind,
     signal,
     argv: commandVerdict.argv,
     caEndpoint: job.caEndpoint,
     preferredChain: resolveJobPreferredChain(job),
+    certbotAccountId: certbotAccount?.accountId,
     eabCredentials,
     // ACME account/state nests under the agent config/state dir. keysDir
     // defaults to <configDir>/keys, so its parent is that state dir.
@@ -3453,7 +3493,13 @@ async function executeRenewJob({
   if (tail.status !== "succeeded") {
     discardStagedKeyReportingResidue({ keyPath, stagedKeyPath, log, jobId });
   }
-  return { ...tail, keyRotated };
+  const fileAcmeIssuanceReceipt = tail.status === "succeeded" && certbotAccount
+    ? require("./issuers/certbot-account").receiptFor({ account: certbotAccount, certificatePem, operationId: jobId })
+    : null;
+  if (tail.status === "succeeded" && certbotAccount && !fileAcmeIssuanceReceipt) {
+    emitLog(log, `job ${jobId}: Certbot account evidence unavailable after issuance`);
+  }
+  return { ...tail, keyRotated, ...(fileAcmeIssuanceReceipt ? { fileAcmeIssuanceReceipt } : {}) };
 }
 
 /**
@@ -7410,6 +7456,8 @@ function buildExecutionContext({ config, acmeExecFileImpl, windowsExecFileImpl, 
     clockEstimator,
     pinnedSigningKey: config.pinnedSigningKey,
     acmeAccounts: config.acmeAccounts || null,
+    issuerRevocationMappings: config.issuerRevocationMappings || null,
+    observedRevocation: config.observedRevocation || null,
     materialStores: config.materialStores || null,
     materialBindings: config.materialBindings || null,
     acmeExecFileImpl,

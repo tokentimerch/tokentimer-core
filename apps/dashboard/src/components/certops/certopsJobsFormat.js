@@ -38,6 +38,7 @@ const JOB_OPERATION_LABELS = {
   deploy: 'Deploy',
   reload: 'Reload',
   revoke: 'Revoke',
+  'revoke-from-issuer': 'Request CA revocation',
   noop: 'No-op',
   protocol_smoke: 'Protocol smoke',
   'distribute-trust': 'Distribute trust',

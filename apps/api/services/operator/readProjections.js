@@ -307,6 +307,8 @@ const PENDING_WORDING = Object.freeze({
   iis_explicit_ip_capability_unavailable: "The assigned agent has not recently declared support for IIS bindings on a specific IP address.",
   adcs_proof_capability_unavailable: "The assigned agent cannot provide the AD CS recovery proof this job needs.",
   windows_store_only_unavailable: "The assigned agent cannot currently install certificates directly into the Windows store.",
+  issuer_revocation_capability_unavailable: "The assigned Linux agent has not recently declared support for requesting revocation from the certificate authority.",
+  certbot_account_evidence_capability_unavailable: "The assigned Linux agent has not recently declared support for recording the Certbot account that issues a certificate.",
   trust_anchor_deploy_capability_unavailable: "The assigned agent has not recently declared support for trust-anchor distribution.",
   agent_kind_mismatch: "The assigned agent is not of the kind this job needs.",
   assigned_agent_mismatch: "This job is assigned to a different agent.",

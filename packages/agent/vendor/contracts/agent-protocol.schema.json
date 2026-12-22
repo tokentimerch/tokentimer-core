@@ -436,6 +436,7 @@
               "protocol_smoke",
               "distribute-trust",
               "revoke-trust",
+              "revoke-from-issuer",
               "adcs-preflight",
               "deploy-from-store",
               "cleanup-from-store",
@@ -555,6 +556,84 @@
             "null"
           ],
           "description": "Typed trust-anchor result for a distribute-trust/revoke-trust job, absent (or null) for every other job family. Deliberately shape-only here: this envelope's scope is shape/enum/type checks, and the authoritative contract is trust-result-contract.schema.json, which the control plane validates at result ingestion before cross-checking the result against the signed job and touching the installation row. It is not $ref'd because the agent's vendored validator is compiled from this file alone and cannot resolve a sibling schema at build time; duplicating the trust contract's body here would create a second source of truth that could silently drift."
+        },
+        "issuerRevocationResult": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "outcome"
+          ],
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "refused",
+                "pre_send_failure",
+                "ca_rejected",
+                "ca_accepted",
+                "outcome_unknown",
+                "status_only"
+              ]
+            }
+          },
+          "description": "Issuer revocation submission outcome. It is not proof of certificate status."
+        },
+        "fileAcmeIssuanceReceipt": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operationId",
+            "accountId",
+            "accountUri",
+            "directoryUrl",
+            "certificatePem",
+            "certificateSha256",
+            "issuerPem",
+            "issuerSha256"
+          ],
+          "properties": {
+            "operationId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            },
+            "accountId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "accountUri": {
+              "type": "string",
+              "maxLength": 2048,
+              "pattern": "^https://[^\\s/?#@]+(?:[/?#][^\\s]*)?$"
+            },
+            "directoryUrl": {
+              "type": "string",
+              "maxLength": 2048,
+              "pattern": "^https://[^\\s/?#@]+(?:[/?#][^\\s]*)?$"
+            },
+            "certificatePem": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768,
+              "pattern": "^-----BEGIN CERTIFICATE-----\\r?\\n[A-Za-z0-9+/=\\r\\n]+-----END CERTIFICATE-----\\r?\\n?$"
+            },
+            "certificateSha256": {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{64}$"
+            },
+            "issuerPem": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768,
+              "pattern": "^-----BEGIN CERTIFICATE-----\\r?\\n[A-Za-z0-9+/=\\r\\n]+-----END CERTIFICATE-----\\r?\\n?$"
+            },
+            "issuerSha256": {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{64}$"
+            }
+          }
         },
         "publicationReceipt": {
           "$ref": "#/definitions/materialDistribution_publicationReceipt"

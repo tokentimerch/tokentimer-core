@@ -498,6 +498,7 @@ describe("CertOps agent protocol contracts", () => {
       "protocol_smoke",
       "distribute-trust",
       "revoke-trust",
+      "revoke-from-issuer",
       "adcs-preflight",
     ];
     assert.deepEqual(

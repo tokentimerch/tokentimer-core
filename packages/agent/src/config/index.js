@@ -1177,6 +1177,15 @@ function loadAgentConfig({ configDir } = {}) {
   // Opaque ACME account / EAB credential refs (ca.accountRef / ca.eabRef).
   // Paths only here; secrets stay in 0600 files via resolveAcmeAccountCredentials.
   const acmeAccounts = validateAcmeAccountsObject(fileConfig.acmeAccounts);
+  let issuerRevocationMappings = null;
+  if (fileConfig.issuerRevocationMappings !== undefined) {
+    const configPath = path.join(resolvedDir, CONFIG_FILE_NAME);
+    const stat = fs.lstatSync(configPath);
+    if (process.platform !== "linux" || !stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.geteuid() || (stat.mode & 0o077) || !Array.isArray(fileConfig.issuerRevocationMappings) || fileConfig.issuerRevocationMappings.length > 100) {
+      throw new Error("tokentimer-agent: issuer revocation mappings require a private owner-controlled Linux config file");
+    }
+    issuerRevocationMappings = fileConfig.issuerRevocationMappings;
+  }
 
   // DNS-01 propagation wait (authoritative + optional recursive polling).
   const dnsPropagation = normalizeDnsPropagationConfig(fileConfig.dnsPropagation);
@@ -1204,6 +1213,7 @@ function loadAgentConfig({ configDir } = {}) {
     pinnedSigningKey,
     dnsProviders,
     acmeAccounts,
+    issuerRevocationMappings,
     materialStores: fileConfig.materialStores || null,
     materialBindings: fileConfig.materialBindings || null,
     dnsPropagation,

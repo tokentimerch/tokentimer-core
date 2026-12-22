@@ -587,6 +587,7 @@ jobs:
               await client.query('CREATE DATABASE wildcard_candidate_ci_test');
               await client.query('CREATE DATABASE pr329_issuance_path_reuse_ci_test');
               await client.query('CREATE DATABASE pr329_workspace_delete_ci_test');
+              await client.query('CREATE DATABASE issuer_revocation_ci_test');
               await client.query('CREATE DATABASE recipient_delivery_worker_ci_test');
               await client.query('CREATE DATABASE pagerduty_ci_issue364_test');
               for (const history of ['78','80','81','82','92','94','legacy79','legacy81']) {
@@ -694,6 +695,13 @@ jobs:
           node apps/api/migrations/migrate.js
           # These files share a database; the creator-deletion test alters tables.
           node --test --test-force-exit --test-concurrency=1 tests/postgres/workspace-delete-certops.test.js tests/postgres/certops-period-creator-delete.test.js tests/postgres/retired-identity-periods.test.js tests/postgres/distribution-claim-locking.test.js
+      - name: Bind ACME issuance receipts and revocation authority on isolated PostgreSQL
+        env:
+          DB_NAME: issuer_revocation_ci_test
+          CERTOPS_ENABLED: "true"
+        run: |
+          node apps/api/migrations/migrate.js
+          node --test --test-force-exit --test-concurrency=1 tests/postgres/acme-issuance-receipts.test.js tests/postgres/issuer-revocation-authority.test.js tests/postgres/issuer-revocation-lifecycle.test.js
       - name: Replay all supported immutable migration histories
         run: pnpm exec mocha --no-config tests/integration/certops-distribution-upgrade.test.js tests/integration/certops-distribution-compatibility.test.js --timeout 120000 --exit
       - name: Verify material provider version pins and retained-version rollback
