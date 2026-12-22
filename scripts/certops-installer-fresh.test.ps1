@@ -240,7 +240,7 @@ function Reset-BundledScenario {
     $script:parentsBad = $false; $script:rootError = ''; $script:linkedPath = ''; $script:removeFails = $false; $script:quarantine = $false
     $script:restoreError = ''; $script:restoredUrl = 'https://ex.test'; $script:DryRun = $false; $script:BundledRepair = $false
     $script:BootstrapToken = ''; $script:CaBundle = ''; $script:AuthorizedLauncherTransaction = $null; $script:ObservationRunId = ''
-    $script:record = [pscustomobject]@{ schemaVersion = 1; version = '0.23.0'; architecture = 'amd64'; packageFingerprint = ('a1' * 32) }
+    $script:record = [pscustomobject]@{ schemaVersion = 1; version = '0.23.0'; architecture = 'amd64'; packageFingerprint = ('a1' * 32); installedBy = 'S-1-5-21-1-2-3-1001' }
 }
 
 # Uninstall: accepted and refused conditions.
@@ -356,7 +356,10 @@ Expect-Refusal 'repair: mismatched server' 'does not match --api-url' { Resolve-
 Reset-BundledScenario
 Expect-Accept 'repair: enrolled state accepted without any token' { Resolve-BundledRepair }
 if (-not $script:BundledRepair -or $script:BootstrapToken -ne '') { throw 'enrolled repair did not select repair mode without a token' }
-if (@($script:trusted).Count -ne 1) { throw 'repair did not pass the current user SID to the state check' }
+if (@($script:trusted).Count -ne 2 -or $script:trusted[0] -cne (Get-CurrentUserSid) -or $script:trusted[1] -cne 'S-1-5-21-1-2-3-1001') { throw 'repair did not trust the current and the recorded administrator' }
+Reset-BundledScenario
+$script:record.installedBy = 'Everyone'
+Expect-Refusal 'repair: malformed installing account' 'account is malformed' { Resolve-BundledRepair }
 Reset-BundledScenario
 $script:BootstrapToken = 'ttboot_synthetic'
 Expect-Accept 'repair: a supplied token is dropped, not used' { Resolve-BundledRepair }
@@ -376,7 +379,7 @@ Expect-Refusal 'malformed service command refused' 'unsupported|must|previous' {
 Expect-Refusal 'wait with zero attempts reports failure' 'x' { if (-not (Wait-BoundedCondition -Seconds 0 -Condition { $false })) { throw 'x' } }
 Expect-Accept 'wait returns as soon as the condition holds' { if (-not (Wait-BoundedCondition -Seconds 0 -Condition { $true })) { throw 'no' } }
 Expect-Accept 'record with matching fields is accepted' { Assert-InstalledPackageRecord -Record $script:record -Version '0.23.0' -Architecture 'amd64' -Fingerprint ('A1' * 32) }
-Expect-Refusal 'record with unsupported schema refused' 'unsupported schema' { Assert-InstalledPackageRecord -Record ([pscustomobject]@{ schemaVersion = 2; version = '0.23.0'; architecture = 'amd64'; packageFingerprint = ('a1' * 32) }) -Version '0.23.0' -Architecture 'amd64' -Fingerprint ('A1' * 32) }
+Expect-Refusal 'record with unsupported schema refused' 'unsupported schema' { Assert-InstalledPackageRecord -Record ([pscustomobject]@{ schemaVersion = 2; version = '0.23.0'; architecture = 'amd64'; packageFingerprint = ('a1' * 32); installedBy = 'S-1-5-18' }) -Version '0.23.0' -Architecture 'amd64' -Fingerprint ('A1' * 32) }
 Expect-Refusal 'incomplete record refused' 'incomplete' { Assert-InstalledPackageRecord -Record ([pscustomobject]@{ schemaVersion = 1 }) -Version '0.23.0' -Architecture 'amd64' -Fingerprint ('A1' * 32) }
 # Stop requests: a service still starting is stopped once it runs; a stopping service is only awaited.
 Reset-BundledScenario

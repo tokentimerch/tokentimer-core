@@ -138,6 +138,28 @@ function Invoke-Installer([string]$PackageRoot, [string[]]$Arguments, [string]$T
     [pscustomobject]@{ ExitCode = $code; Output = $output -join "`n" }
 }
 
+# Runs the installer as an account other than the one that installed the agent.
+function Invoke-InstallerAsSystem([string]$PackageRoot, [string[]]$Arguments) {
+    $task = "TokenTimerAcceptance-$([Guid]::NewGuid().ToString('N'))"
+    $log = "$work\system-installer.txt"
+    $command = '/d /c ""{0}\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{1}\scripts\install-agent.ps1" {2} > "{3}" 2>&1"' -f
+        (Join-Path $env:SystemRoot 'System32'), $PackageRoot, ($Arguments -join ' '), $log
+    $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\cmd.exe') -Argument $command
+    $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+    $null = Register-ScheduledTask -TaskName $task -Action $action -Principal $principal
+    try {
+        Start-ScheduledTask -TaskName $task
+        # 267009 means still running and 267011 not started yet.
+        Wait-Until 'installer run by another account' 300 { (Get-ScheduledTaskInfo -TaskName $task).LastTaskResult -notin 267009, 267011 }
+        $code = (Get-ScheduledTaskInfo -TaskName $task).LastTaskResult
+    } finally {
+        Unregister-ScheduledTask -TaskName $task -Confirm:$false
+    }
+    $output = @(Get-Content -LiteralPath $log)
+    $output | ForEach-Object { Write-Host "  | $_" }
+    [pscustomobject]@{ ExitCode = $code; Output = $output -join "`n" }
+}
+
 function Assert-InstallerRefusal($Result, [string]$Reason) {
     if ($Result.ExitCode -eq 0) { throw "installer accepted what it must refuse: $Reason" }
     # PowerShell wraps redirected error lines at the console width.
@@ -207,6 +229,15 @@ function Assert-Uninstalled([string[]]$State) {
     if (Test-Path -LiteralPath $appRoot) { throw 'agent application is still installed' }
     if (Get-AgentProcess) { throw 'an agent process is still running' }
     if (Compare-Object $State @(Get-StateSnapshot)) { throw 'agent state changed' }
+}
+
+function Assert-Repaired($Result, $Before, [string[]]$State) {
+    if ($Result.ExitCode -ne 0) { throw "repair failed with exit code $($Result.ExitCode)" }
+    Assert-AgentRunning
+    Wait-Until 'heartbeats after repair' 120 { (Get-Status).heartbeats -ge $Before.heartbeats + 2 }
+    $after = Get-Status
+    if ($after.registrations -ne 1 -or $after.rejected -ne 0 -or $after.agentId -cne $agent.agentId) { throw 'repair did not keep the agent identity' }
+    if (Compare-Object $State @(Get-StateSnapshot)) { throw 'repair changed the agent state' }
 }
 
 function Assert-MachineUntouched {
@@ -335,13 +366,19 @@ try {
     Assert-InstallerRefusal (Invoke-Installer "$work\modified\package" $install) 'installed package differs from this package'
     Assert-Uninstalled $state
     $before = Get-Status
-    $result = Invoke-Installer $package $install
-    if ($result.ExitCode -ne 0) { throw "repair failed with exit code $($result.ExitCode)" }
-    Assert-AgentRunning
-    Wait-Until 'heartbeats after repair' 120 { (Get-Status).heartbeats -ge $before.heartbeats + 2 }
-    $after = Get-Status
-    if ($after.registrations -ne 1 -or $after.rejected -ne 0 -or $after.agentId -cne $agent.agentId) { throw 'repair did not keep the agent identity' }
-    if (Compare-Object $state @(Get-StateSnapshot)) { throw 'repair changed the agent state' }
+    Assert-Repaired (Invoke-Installer $package $install) $before $state
+
+    Write-Host '== Repair again from another administrative account'
+    $result = Invoke-Installer $package @('--uninstall')
+    if ($result.ExitCode -ne 0) { throw "uninstall before the second repair failed with exit code $($result.ExitCode)" }
+    Assert-Uninstalled $state
+    # The state grants access to the account that installed the agent. The repair
+    # must recognize that account from the install record.
+    $installer = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $granted = (Get-Item -LiteralPath "$installRoot\state" -Force).GetAccessControl().GetAccessRules($true, $true, $installer.GetType())
+    if ($granted.IdentityReference.Value -notcontains $installer.Value) { throw 'the state does not cover a repair by another account' }
+    $before = Get-Status
+    Assert-Repaired (Invoke-InstallerAsSystem $package $install) $before $state
     $checks.repair = $true
 
     Write-Host '== Uninstall'

@@ -25,7 +25,7 @@ For a damaged application, use the same [verified package](verify-archive.md#che
 .\scripts\install-agent.ps1 --api-url https://tokentimer.example.com --workspace-id $workspaceId
 ```
 
-The first command removes the service and the app. It keeps `state` and `installed-package.json` in `C:\Program Files\TokenTimerAgent`. The second restores the app and restarts the same enrolled agent. It refuses another version, another server or another workspace. If either command refuses, keep all files and contact support. Repair needs an agent that registered at least once. If the agent never appeared in **Agents**, run `--uninstall`, delete `C:\Program Files\TokenTimerAgent`, then install again with a new token.
+The first command removes the service and the app. It keeps `state` and `installed-package.json` in `C:\Program Files\TokenTimerAgent`. The second restores the app and restarts the same enrolled agent. It refuses another version, another server or another workspace. Any administrator can run it. Options added by hand to the Windows service are not kept. If either command refuses, keep all files and contact support. Repair needs an agent that registered at least once. If the agent never appeared in **Agents**, run `--uninstall`, delete `C:\Program Files\TokenTimerAgent`, then install again with a new token.
 
 ## Retained staging or `recovery_required`
 

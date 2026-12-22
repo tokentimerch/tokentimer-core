@@ -296,8 +296,9 @@ function Test-InstallAclReadable {
 }
 
 function Read-RestoredPreparationConfig {
-    # Repair passes the current user's SID: the platform module grants that SID
-    # on state it creates, so a normal installed state would otherwise be refused.
+    # Repair passes the current user and the recorded installing user: the platform
+    # module grants the installing user access to the state, so a normal installed
+    # state would otherwise be refused.
     # The agent restricts its own files to SYSTEM, which an elevated installer
     # cannot read. Repair may skip only those unreadable entries, never the state
     # root, and never a container it cannot list. The agent verifies them as SYSTEM.
@@ -1469,12 +1470,13 @@ function Assert-InstalledPackageRecord {
         [Parameter(Mandatory)][string]$Architecture, [Parameter(Mandatory)][string]$Fingerprint)
     if ($null -eq $Record -or $null -eq $Record.PSObject.Properties['schemaVersion'] -or
         $null -eq $Record.PSObject.Properties['version'] -or $null -eq $Record.PSObject.Properties['architecture'] -or
-        $null -eq $Record.PSObject.Properties['packageFingerprint']) {
+        $null -eq $Record.PSObject.Properties['packageFingerprint'] -or $null -eq $Record.PSObject.Properties['installedBy']) {
         throw 'installation record is incomplete'
     }
     if ([string]$Record.schemaVersion -cne '1') { throw 'installation record has an unsupported schema' }
     if (-not (Test-BundledPackageVersion -Version ([string]$Record.version))) { throw 'installation record version is malformed' }
     if ([string]$Record.packageFingerprint -cnotmatch '^[0-9a-f]{64}$') { throw 'installation record fingerprint is malformed' }
+    if ([string]$Record.installedBy -cnotmatch '^S-1-[0-9]+(-[0-9]+)+$') { throw 'installation record account is malformed' }
     if ([string]$Record.version -cne $Version) {
         throw "a different package version ($($Record.version)) is installed; the bundled package does not support upgrades"
     }
@@ -1500,6 +1502,7 @@ function Write-InstalledPackageRecord {
         version = [string]$package.version
         architecture = $runtimeArch
         packageFingerprint = $Fingerprint.ToLowerInvariant()
+        installedBy = Get-CurrentUserSid
     }
     $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($record | ConvertTo-Json -Compress))
     $stream = [IO.File]::Open((Get-InstalledPackageRecordPath), [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
@@ -1547,7 +1550,8 @@ function Assert-RestoredOriginMatches {
 # Enrolled repair: the record matches this package and the state holds a
 # credential for the same workspace and server. No token is needed.
 function Assert-BundledRepairEnrollment {
-    Assert-InstalledPackageRecord -Record (Read-InstalledPackageRecord) -Version ([string]$package.version) `
+    $record = Read-InstalledPackageRecord
+    Assert-InstalledPackageRecord -Record $record -Version ([string]$package.version) `
         -Architecture $runtimeArch -Fingerprint $sourceFingerprint
     # Repair resumes only a completed enrollment; a half-finished one is kept for support.
     if (-not (Test-FreshPathExists -Path (Join-Path $StateDir 'credential'))) {
@@ -1558,7 +1562,9 @@ function Assert-BundledRepairEnrollment {
             throw 'the state holds incomplete enrollment data; repair refuses it (keep the files and contact support)'
         }
     }
-    $config = Read-RestoredPreparationConfig -AdditionalTrustedSids @(Get-CurrentUserSid) -AgentPrivateEntriesMayBeUnreadable
+    # The record is protected like the root, so any administrator can repair
+    # an installation made by another one.
+    $config = Read-RestoredPreparationConfig -AdditionalTrustedSids @((Get-CurrentUserSid), [string]$record.installedBy) -AgentPrivateEntriesMayBeUnreadable
     Assert-RestoredOriginMatches -RestoredServerUrl ([string]$config.serverUrl)
 }
 

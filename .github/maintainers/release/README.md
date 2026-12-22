@@ -60,12 +60,15 @@ to `main` during these steps:
    gh workflow run windows-agent-bundled-signing.yml --ref main -f expected_main_sha="$sha"
    ```
 
-3. On a disposable Windows Server 2019 machine without Node.js, copy the files
-   from `windows-bundle-signed-attempt-N` into `candidate`. Beside it, copy
-   `scripts/windows-bundle-acceptance.ps1` and `scripts/windows-bundle-control-plane.js`
-   from the same commit. In an elevated Windows PowerShell session:
+3. From the signed commit, download the package with
+   `gh run download <run> -n windows-bundle-signed-attempt-N -D candidate`. Copy
+   `candidate`, `scripts/windows-bundle-acceptance.ps1` and
+   `scripts/windows-bundle-control-plane.js` into one folder on a disposable
+   Windows Server 2019 machine without Node.js. In an elevated Windows PowerShell
+   session there:
 
    ```powershell
+   Unblock-File .\windows-bundle-acceptance.ps1, .\windows-bundle-control-plane.js
    $env:TT_WINDOWS_BUNDLE_DISPOSABLE_HOST = '1'
    powershell -ExecutionPolicy RemoteSigned -File .\windows-bundle-acceptance.ps1 -CandidateDirectory .\candidate -Version X.Y.Z -SourceCommit <sha> -ReportPath .\windows-2019.json
    [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\windows-2019.json")) | Set-Content .\windows-2019.txt
