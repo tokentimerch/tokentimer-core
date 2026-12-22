@@ -196,6 +196,8 @@ const JOB_OPERATIONS = Object.freeze([
   "reload",
   "revoke",
   "revoke-from-issuer",
+  // Read-only status check of an issuer revocation request.
+  "verify-issuer-revocation",
   "noop",
   "protocol_smoke",
   "distribute-trust",
@@ -799,6 +801,7 @@ const EXECUTION_FIELDS_BY_OPERATION = Object.freeze({
   reload: new Set(["reloadService", "verifyHost", "verifyPort"]),
   revoke: new Set(),
   "revoke-from-issuer": new Set(),
+  "verify-issuer-revocation": new Set(),
   // AD CS continuation carries the same Windows key custody marker as the
   // original renew. The scheduler copies that payload forward.
   "continue-enrollment": new Set(["keyMode"]),
@@ -1978,6 +1981,13 @@ async function createCertificateJob(options) {
        options.source !== "api" || options.mode !== "real" || options.subjectType !== "managed_certificate")) {
     throw serviceError("Issuer revocation requires a confirmed workspace session and an exact issuance receipt", CERTOPS_JOB_OPERATION_INVALID);
   }
+  const issuerRevocationCheck = operation === "verify-issuer-revocation";
+  if (issuerRevocationCheck &&
+      (options.allowIssuerRevocationCheck !== true || !options.client || !options.assignedAgentId ||
+       options.source !== "control-plane" || options.mode !== "real" || options.subjectType !== "external" ||
+       !SUBJECT_ID_UUID_PATTERN.test(options.subjectId || "") || Object.keys(options.payload || {}).length > 0)) {
+    throw serviceError("Issuer revocation checks are created only for an existing revocation request", CERTOPS_JOB_OPERATION_INVALID);
+  }
   if (operation !== "revoke-from-issuer" && options.payload &&
       Object.keys(options.payload).some(key => key.startsWith("issuerRevocation"))) {
     throw serviceError("Issuer revocation fields require the dedicated request", CERTOPS_JOB_OPERATION_INVALID);
@@ -2054,9 +2064,10 @@ async function createCertificateJob(options) {
   // workspace lock may still pass the column value as a hint; an explicit
   // true is OR'd in, but an explicit false cannot override a true DB value.
   // protocol_smoke is exempt by the same by-construction exclusion as every
-  // other approval-flow concept.
+  // other approval-flow concept. An issuer revocation check is exempt because
+  // it only reads public status for a request that was already authorized.
   const workspaceForcesApproval =
-    operation !== "protocol_smoke" &&
+    operation !== "protocol_smoke" && !issuerRevocationCheck &&
     (await resolveWorkspaceRequiresApprovalAlways(
       db,
       workspaceId,

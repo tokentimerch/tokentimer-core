@@ -437,6 +437,7 @@
               "distribute-trust",
               "revoke-trust",
               "revoke-from-issuer",
+              "verify-issuer-revocation",
               "adcs-preflight",
               "deploy-from-store",
               "cleanup-from-store",
@@ -577,6 +578,65 @@
             }
           },
           "description": "Issuer revocation submission outcome. It is not proof of certificate status."
+        },
+        "issuerRevocationStatus": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "certificateSha256",
+            "issuerSha256",
+            "verdict",
+            "chainStatus",
+            "checkedAt"
+          ],
+          "properties": {
+            "certificateSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "issuerSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "revoked",
+                "good",
+                "issuer_revoked",
+                "unknown",
+                "not_configured",
+                "disabled"
+              ]
+            },
+            "chainStatus": {
+              "type": "string",
+              "enum": [
+                "valid",
+                "invalid",
+                "unknown"
+              ]
+            },
+            "checkedAt": {
+              "type": "string",
+              "format": "date-time",
+              "maxLength": 40
+            },
+            "validUntil": {
+              "type": "string",
+              "format": "date-time",
+              "maxLength": 40
+            },
+            "detail": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "revokedIssuerSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "description": "OCSP or CRL status of the exact certificate and issuer named by an issuer revocation job. The control plane decides whether it confirms the request."
         },
         "fileAcmeIssuanceReceipt": {
           "type": "object",

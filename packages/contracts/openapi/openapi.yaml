@@ -10181,7 +10181,7 @@ paths:
           name: operation
           schema:
             type: string
-            enum: [issue, renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, revoke-from-issuer, noop, protocol_smoke, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof]
+            enum: [issue, renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, revoke-from-issuer, verify-issuer-revocation, noop, protocol_smoke, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof]
         - in: query
           name: source
           schema:
@@ -17053,6 +17053,7 @@ components:
             - reload
             - revoke
             - revoke-from-issuer
+            - verify-issuer-revocation
             - noop
             - issue
             - distribute-trust
@@ -17538,7 +17539,7 @@ components:
           format: uuid
         operation:
           type: string
-          enum: [renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, revoke-from-issuer, noop, issue, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof]
+          enum: [renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, revoke-from-issuer, verify-issuer-revocation, noop, issue, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof]
         status:
           type: string
           enum: [pending_approval, approved, rejected, pending, claimed, running, succeeded, failed, blocked, cancelled, dry_run_complete, orphaned_unknown_effect, awaiting_issuer]
@@ -20467,7 +20468,7 @@ components:
                   maxItems: 16
                   items:
                     type: string
-                    enum: [renew, deploy, reload, revoke, noop, continue-enrollment, adcs-installation-proof, protocol_smoke, distribute-trust, revoke-trust, revoke-from-issuer, adcs-preflight, deploy-from-store, cleanup-from-store, reconcile-from-store]
+                    enum: [renew, deploy, reload, revoke, noop, continue-enrollment, adcs-installation-proof, protocol_smoke, distribute-trust, revoke-trust, revoke-from-issuer, verify-issuer-revocation, adcs-preflight, deploy-from-store, cleanup-from-store, reconcile-from-store]
     CertOpsAgentClaimResponse:
       type: object
       description: Signed claimed jobs. Each job is the signed dispatch payload the agent verifies before execution.
@@ -20850,6 +20851,24 @@ components:
                       type: string
                       enum: [refused, pre_send_failure, ca_rejected, ca_accepted, outcome_unknown, status_only]
                   description: Issuer revocation submission outcome. Certificate status is verified separately.
+                issuerRevocationStatus:
+                  type: object
+                  additionalProperties: false
+                  required: [certificateSha256, issuerSha256, verdict, chainStatus, checkedAt]
+                  properties:
+                    certificateSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                    issuerSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                    verdict:
+                      type: string
+                      enum: [revoked, good, issuer_revoked, unknown, not_configured, disabled]
+                    chainStatus:
+                      type: string
+                      enum: [valid, invalid, unknown]
+                    checkedAt: { type: string, format: date-time, maxLength: 40 }
+                    validUntil: { type: string, format: date-time, maxLength: 40 }
+                    detail: { type: string, maxLength: 256 }
+                    revokedIssuerSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  description: OCSP or CRL status of the exact certificate and issuer named by an issuer revocation job.
                 fileAcmeIssuanceReceipt:
                   $ref: "#/components/schemas/FileAcmeIssuanceReceipt"
                 publicationReceipt:
