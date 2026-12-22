@@ -8189,7 +8189,7 @@ paths:
         "202": { description: Status check queued }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { description: Not available in this deployment }
-        "409": { description: The request does not exist, is already confirmed or has no status to check }
+        "409": { description: "The request does not exist, is already confirmed or has no status to check" }
   /api/v1/workspaces/{id}/certops/certificates/{certId}/observations:
     get:
       tags: [CertOps]
