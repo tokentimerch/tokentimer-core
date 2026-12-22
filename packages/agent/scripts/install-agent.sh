@@ -51,6 +51,9 @@ UNINSTALL=0
 # Space-separated absolute paths for cert/deploy writes (B16). Populated via
 # repeated --write-path flags and/or --write-paths-file.
 WRITE_PATHS=""
+# Webroots served by an existing web server. The agent gets write access to
+# <webroot>/.well-known/acme-challenge only.
+ACME_WEBROOTS=""
 # Space-separated reload service names (nginx|apache|httpd|haproxy).
 RELOAD_SERVICES=""
 # 0 (default): merge --reload-service with grants from an earlier install.
@@ -111,6 +114,12 @@ Options:
                          granted automatically (see --trust-store).
   --write-paths-file F   File with one absolute write path per line (# comments
                          and blank lines allowed). Merged with --write-path.
+  --acme-webroot PATH    Existing web server directory to use for ACME HTTP-01
+                         (repeatable, Linux only). Creates
+                         PATH/.well-known/acme-challenge when missing and lets
+                         the agent write there and nowhere else in PATH. Pass
+                         it again on every re-run. Do not use --write-path for
+                         a webroot: it takes ownership of the directory.
   --trust-store          Require the OS machine trust-store grant (default
                          is to apply it automatically when this host is
                          Debian/Ubuntu or RHEL/AlmaLinux). Ubuntu/Debian:
@@ -162,7 +171,8 @@ Layout created:
                                 with dnsapi/dns_certops.sh -> app/bin symlink
   .../tokentimer-agent.service.d/override.conf
                                 generated ReadWritePaths (state + --write-path
-                                + auto-detected OS trust-store dirs)
+                                + --acme-webroot + auto-detected OS trust-store
+                                dirs)
   /etc/polkit-1/rules.d/50-tokentimer-agent.rules
                                 optional, only when --reload-service is set
                                 (re-runs merge; see --replace-reload-services)
@@ -228,6 +238,26 @@ grant_trust_store_write() {
   fi
 }
 
+# Let the agent write ACME HTTP-01 challenge files under one webroot. Existing
+# directories keep their owner and mode: the web server must still read them.
+grant_challenge_write() {
+  webroot="$1"
+  challenge_dir="$webroot/.well-known/acme-challenge"
+  for directory in "$webroot/.well-known" "$challenge_dir"; do
+    if [ ! -d "$directory" ]; then
+      run mkdir "$directory"
+      run chmod 0755 "$directory"
+    fi
+  done
+  if command -v setfacl >/dev/null 2>&1; then
+    run setfacl -m "u:${AGENT_USER}:rwx" "$challenge_dir"
+  else
+    log "setfacl not found; granting group-write on $challenge_dir to $AGENT_USER (owner unchanged)"
+    run chgrp "$AGENT_USER" "$challenge_dir"
+    run chmod g+w "$challenge_dir"
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --api-url) API_URL="${2:-}"; shift 2 ;;
@@ -245,6 +275,15 @@ while [ $# -gt 0 ]; do
       ;;
     --write-path=*)
       WRITE_PATHS="$WRITE_PATHS ${1#--write-path=}"
+      shift
+      ;;
+    --acme-webroot)
+      [ -n "${2:-}" ] || fail "--acme-webroot requires an absolute directory path"
+      ACME_WEBROOTS="$ACME_WEBROOTS ${2}"
+      shift 2
+      ;;
+    --acme-webroot=*)
+      ACME_WEBROOTS="$ACME_WEBROOTS ${1#--acme-webroot=}"
       shift
       ;;
     --write-paths-file) WRITE_PATHS_FILE="${2:-}"; shift 2 ;;
@@ -408,6 +447,21 @@ for write_path in $WRITE_PATHS; do
   VALIDATED_WRITE_PATHS="$VALIDATED_WRITE_PATHS $validated"
 done
 WRITE_PATHS=$VALIDATED_WRITE_PATHS
+
+VALIDATED_WEBROOTS=""
+for webroot in $ACME_WEBROOTS; do
+  [ "$IS_DARWIN" -eq 0 ] || fail "--acme-webroot requires a Linux host"
+  validated=$(node "$HOST_SANDBOX_JS" validate-path "$webroot") \
+    || fail "invalid --acme-webroot: $webroot"
+  [ -d "$validated" ] || fail "--acme-webroot is not an existing directory: $validated"
+  [ "$(readlink -f "$validated")" = "$validated" ] \
+    || fail "--acme-webroot goes through a symbolic link; pass the real path $(readlink -f "$validated")"
+  for directory in "$validated/.well-known" "$validated/.well-known/acme-challenge"; do
+    [ ! -L "$directory" ] || fail "$directory is a symbolic link; the agent refuses a webroot that uses one"
+  done
+  VALIDATED_WEBROOTS="$VALIDATED_WEBROOTS $validated"
+done
+ACME_WEBROOTS=$VALIDATED_WEBROOTS
 
 # OS-owned CA directories for this host family. Kept separate from
 # WRITE_PATHS so the mkdir/chown/chmod loop below never takes ownership of
@@ -679,6 +733,9 @@ OVERRIDE_ARGS="--state-dir $STATE_DIR"
 for write_path in $WRITE_PATHS; do
   OVERRIDE_ARGS="$OVERRIDE_ARGS --write-path $write_path"
 done
+for webroot in $ACME_WEBROOTS; do
+  OVERRIDE_ARGS="$OVERRIDE_ARGS --optional-write-path $webroot/.well-known/acme-challenge"
+done
 # TRUST_STORE_PATHS is newline-separated from host-sandbox.js.
 # shellcheck disable=SC2086
 for trust_path in $TRUST_STORE_PATHS; do
@@ -708,6 +765,10 @@ if [ -n "$TRUST_STORE_PATHS" ]; then
     grant_trust_store_write "$trust_path"
   done
 fi
+
+for webroot in $ACME_WEBROOTS; do
+  grant_challenge_write "$webroot"
+done
 
 # Optional polkit rule for narrowly scoped systemctl reload. Prefer polkit
 # over sudoers: NoNewPrivileges=true blocks setuid helpers such as sudo.
@@ -776,6 +837,13 @@ if [ -n "$WRITE_PATHS" ] || [ -n "$TRUST_STORE_PATHS" ]; then
   log "     (ReadWritePaths opens the sandbox; ownership/ACLs still required"
   log "      for --write-path dirs. The OS trust-store grant applies ACL or"
   log "      group-write itself and does not chown the system CA store.)"
+fi
+if [ -n "$ACME_WEBROOTS" ]; then
+  log "  -  For ACME HTTP-01, name each webroot in acmeWebroots and allow that"
+  log "     name in policy.allowedWebroots, both in $CONFIG_PATH:"
+  for webroot in $ACME_WEBROOTS; do
+    log "       $webroot"
+  done
 fi
 if [ -n "$RELOAD_SERVICES" ]; then
   log "  6. Reload authorization installed via polkit for: $RELOAD_SERVICES"

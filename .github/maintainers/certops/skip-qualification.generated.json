@@ -642,6 +642,15 @@
       "workflowJob": "backend_quality"
     },
     {
+      "id": "6b4ff606fe2a061ae987",
+      "file": "packages/agent/src/acme/http01-job.test.js",
+      "line": 122,
+      "name": "HTTP-01 renewal on a Linux host",
+      "kind": "describe(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
       "id": "aab5c156bc0b6844a353",
       "file": "packages/agent/src/acme/http01-webroot.test.js",
       "line": 173,

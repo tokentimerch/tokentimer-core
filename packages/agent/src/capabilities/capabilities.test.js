@@ -43,6 +43,7 @@ describe("qualified-capabilities manifest gate (ADR-0012 decision 14)", () => {
         "material-consumer-staging-v1",
         "certbot-account-evidence-v1",
         "issuer-acme-revocation-v1",
+        "acme-http01-webroot-v1",
       ],
     );
   });

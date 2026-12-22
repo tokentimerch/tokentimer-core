@@ -8,7 +8,7 @@ Every skip below must carry a `// skip-reason: <tag>` comment immediately above 
 - `prerequisite`: needs the fixture or privilege supplied by its owning CI job
 - `unimplemented`: skipped because the feature does not exist yet
 
-Total skips found: 221
+Total skips found: 222
 
 | File | Line | Test/suite name | Kind | Reason |
 |---|---|---|---|---|
@@ -56,6 +56,7 @@ Total skips found: 221
 | `packages/agent/src/acme/acme.test.js` | 816 | acme.sh wrapper uses the explicit runtime and never falls back to PATH | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/acme/http01-challenge.test.js` | 76 | challenge file cleanup on a POSIX host | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/src/acme/http01-challenge.test.js` | 112 | one HTTP-01 run on a POSIX host | describe(..., { skip }) option-object | `platform` |
+| `packages/agent/src/acme/http01-job.test.js` | 122 | HTTP-01 renewal on a Linux host | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/src/acme/http01-webroot.test.js` | 173 | webroot inspection on a POSIX host | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/src/config/config.test.js` | 121 | sets 0700 permissions on non-win32 platforms | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/config/config.test.js` | 129 | re-asserts 0700 on every call even if the mode was loosened | it(..., { skip }) option-object | `platform` |

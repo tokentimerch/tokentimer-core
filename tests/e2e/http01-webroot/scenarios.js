@@ -3,9 +3,8 @@
 /**
  * HTTP-01 webroot scenarios, run inside the lab's agent container.
  *
- * They use the agent's own key, CSR, webroot and process code against a real
- * Certbot, CA and web server. The other Certbot arguments come from the agent's
- * DNS-01 adapter; only the challenge arguments are replaced.
+ * They use the agent's own key, CSR, webroot, Certbot and process code against a
+ * real Certbot, CA and web server.
  *
  * `node scenarios.js issue <name>` performs one issuance as a separate agent
  * process. `node --test scenarios.js` runs everything, and LAB_PHASE selects the
@@ -23,11 +22,9 @@ const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 
 const { createAcmeAdapter } = require("/opt/agent/src/acme");
-const { execWithoutShell } = require("/opt/agent/src/acme/command");
 const { withWebrootChallenge } = require("/opt/agent/src/acme/http01-challenge");
 const {
   authorizeHttp01,
-  classifyCertbotHttp01Failure,
   inspectWebroot,
   validateAcmeWebroots,
 } = require("/opt/agent/src/acme/http01-webroot");
@@ -46,33 +43,6 @@ const COMMAND_PROFILE = {
   ],
 };
 const ACME_WEBROOTS = validateAcmeWebroots({ site: { path: "/var/www/html", domains: ["example.test"] } });
-
-/** Certbot arguments the agent uses today, with only the challenge replaced. */
-async function certbotCommand({ domains, csrPath, outCertPath, challengeArgs }) {
-  let command;
-  const adapter = createAcmeAdapter({
-    kind: "certbot",
-    commandProfile: COMMAND_PROFILE,
-    execFileImpl: (file, args, options, callback) => {
-      command = { argv: [file, ...args], env: options.env };
-      callback(null, "", "");
-    },
-  });
-  await adapter.runRenewal({
-    caEndpoint: DIRECTORY_URL,
-    domains,
-    csrPath,
-    outCertPath,
-    stateDir: STATE_DIR,
-    checkCaEndpoint: () => ({ allowed: true }),
-  });
-  const start = command.argv.indexOf("--preferred-challenges");
-  const end = command.argv.indexOf("--csr");
-  assert.ok(start > 0 && end > start);
-  command.argv.splice(start, end - start, ...challengeArgs);
-  assert.ok(!command.argv.some((argument) => /dns|manual/i.test(argument)), "no DNS argument may remain");
-  return command;
-}
 
 async function issue(domains, { signal = null } = {}) {
   const authorization = authorizeHttp01({
@@ -93,17 +63,22 @@ async function issue(domains, { signal = null } = {}) {
 
   const run = await withWebrootChallenge(
     { webroot: authorization.webroot, certbotConfigDir: CERTBOT_CONFIG_DIR, protectedPaths: [STATE_DIR], signal },
-    async (challengeArgs) => {
-      const { argv, env } = await certbotCommand({ domains, csrPath: files.csr, outCertPath: files.cert, challengeArgs });
-      return execWithoutShell(childProcess.execFile, argv, 60_000, env, signal);
-    },
+    (challengeArgs) =>
+      createAcmeAdapter({ kind: "certbot", commandProfile: COMMAND_PROFILE, signal, timeoutMs: 60_000 }).runRenewal({
+        caEndpoint: DIRECTORY_URL,
+        domains,
+        csrPath: files.csr,
+        outCertPath: files.cert,
+        stateDir: STATE_DIR,
+        checkCaEndpoint: () => ({ allowed: true }),
+        challengeArgs,
+      }),
   );
   if (!run.ok) return run;
-  const { exitCode, stdout, stderr } = run.value;
+  const { exitCode, stdoutExcerpt: stdout, stderrExcerpt: stderr, challengeFailure } = run.value;
   const removedChallengeFiles = run.removedChallengeFiles;
   if (exitCode !== 0) {
-    const failure = classifyCertbotHttp01Failure({ stdout, stderr });
-    return { ok: false, exitCode, removedChallengeFiles, issued: fs.existsSync(files.cert), stdout, stderr, ...failure };
+    return { ok: false, exitCode, removedChallengeFiles, issued: fs.existsSync(files.cert), stdout, stderr, ...challengeFailure };
   }
   const leaf = new crypto.X509Certificate(fs.readFileSync(files.cert));
   const privateKey = crypto.createPrivateKey(fs.readFileSync(files.key));

@@ -246,7 +246,7 @@ function inspectWebroot({ webrootPath, challengeDir }, { protectedPaths = [], ac
     return err.code === "EROFS"
       ? failure(
           HTTP01_CODES.WEBROOT_READ_ONLY,
-          `${challengeDir} is read-only for the agent. Add it to ReadWritePaths in the service override`,
+          `${challengeDir} is read-only for the agent. Run the installer again with --acme-webroot ${webrootPath}, or restart the agent if the directory was recreated`,
         )
       : failure(
           HTTP01_CODES.WEBROOT_NOT_WRITABLE,
