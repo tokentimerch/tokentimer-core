@@ -230,6 +230,13 @@ describe("buildCertreqInf", () => {
     assert.match(inf, /^Silent = TRUE$/m);
   });
 
+  it("enables transfer only on a dedicated new key request", async () => {
+    const dedicated = buildCertreqInf({ ...validInput, transferableKey: true });
+    assert.match(dedicated, /^Exportable = TRUE$/m);
+    assert.match(dedicated, /^UseExistingKeySet = FALSE$/m);
+    await assert.rejects(generateCsrViaCng({ transferableKey: true, workDir: os.tmpdir() }), /new RSA enrollment/);
+    assert.match(buildCertreqInf(validInput), /^Exportable = FALSE$/m);
+  });
   it("asks for keyEncipherment only on RSA keys", () => {
     const expected = {
       "rsa-2048": "0xa0",

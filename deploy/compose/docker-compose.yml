@@ -98,6 +98,8 @@ services:
       # worker below so the monitor bridge gate resolves consistently.
       CERTOPS_ENABLED: ${CERTOPS_ENABLED:-true}
       CERTOPS_MATERIAL_CLEANUP_ENABLED: ${CERTOPS_MATERIAL_CLEANUP_ENABLED:-false}
+      # Must match worker-certops, which creates the scheduled renewals.
+      CERTOPS_TRANSFERABLE_KEY_BINDINGS: ${CERTOPS_TRANSFERABLE_KEY_BINDINGS:-}
 
       # AES-256-GCM wrap keys for CertOps job-signing key custody and agent
       # registration-replay credential encryption (64 hex chars = 32 bytes
@@ -684,6 +686,8 @@ services:
       # sweep marks it offline (ms). Keep in sync with the fleet panel's
       # expectations; default is 10 minutes when unset.
       CERTOPS_AGENT_OFFLINE_AFTER_MS: ${CERTOPS_AGENT_OFFLINE_AFTER_MS:-}
+      # Must match the api service.
+      CERTOPS_TRANSFERABLE_KEY_BINDINGS: ${CERTOPS_TRANSFERABLE_KEY_BINDINGS:-}
       # Must match the api service (see its agent output console comment).
       CERTOPS_AGENT_LOG_RETENTION_DAYS: ${CERTOPS_AGENT_LOG_RETENTION_DAYS:-}
       WORKER_CERTOPS_CRON: "${WORKER_CERTOPS_CRON:-*/1 * * * *}"

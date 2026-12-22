@@ -2345,7 +2345,7 @@ async function loadReconciliationEvidence(client, workspaceId, job, agent) {
   if (acmeStore) {
     if (!agent?.id || String(job.claimed_by_agent_id) !== String(agent.id) || String(job.assigned_agent_id) !== String(agent.id) ||
         metadata.store !== "LocalMachine\\My" || metadata.keyPossessionVerified !== true ||
-        metadata.machineKey !== true || metadata.nonExportable !== true || !/^[a-f0-9]{64}$/.test(metadata.fingerprintSha256 || "")) return null;
+        metadata.machineKey !== true || !/^[a-f0-9]{64}$/.test(metadata.fingerprintSha256 || "")) return null;
     const row = (await client.query(`SELECT id,agent_id,certificate_id,original_job_id,current_job_id,container_name,
       request_bytes,request_sha256,state,csr_sha256,csr_spki_sha256,fingerprint_sha256
       FROM certops_acme_store_enrollments WHERE workspace_id=$1::uuid AND current_job_id=$2::uuid`, [workspaceId, job.id])).rows[0];
@@ -2359,7 +2359,12 @@ async function loadReconciliationEvidence(client, workspaceId, job, agent) {
     if (require("crypto").createHash("sha256").update(bytes).digest("hex") !== row.request_sha256) return null;
     let snapshot;
     try { snapshot = JSON.parse(bytes.toString("utf8")); } catch { return null; }
-    if (snapshot.workspaceId !== workspaceId || snapshot.certificateId !== String(job.subject_id) ||
+    const { TRANSFERABLE_KEY_PROFILE, TRANSFERABLE_KEY_POLICY } = require("./acmeStoreContract");
+    const transferableKey = snapshot?.keyPolicy === TRANSFERABLE_KEY_POLICY;
+    if (!snapshot || (snapshot.keyPolicy !== undefined && !transferableKey) ||
+        (snapshot.commandRef === TRANSFERABLE_KEY_PROFILE) !== transferableKey ||
+        metadata.nonExportable !== !transferableKey ||
+        snapshot.workspaceId !== workspaceId || snapshot.certificateId !== String(job.subject_id) ||
         snapshot.agentId !== String(agent.id) || snapshot.jobId !== String(row.original_job_id) ||
         snapshot.target?.type !== "windows-cert-store" || snapshot.target.store !== "My" ||
         snapshot.target.reference !== job.payload.target.reference || job.payload.target.store !== "My") return null;

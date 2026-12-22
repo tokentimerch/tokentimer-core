@@ -41,6 +41,24 @@ stays off until you enable it explicitly. The payload carries `target`, `sans`,
 consented IIS consumers** choice keeps the IIS HTTPS binding path and needs the
 IIS capabilities as well.
 
+<a id="transferable-windows-keys"></a>
+
+### Transferable Windows keys
+
+Store enrollment creates non-exportable keys. A certificate that must also be
+deployed to a device outside Windows needs a key that can leave the store. This
+option is off by default and applies to one agent and one exact DNS name at a time.
+
+- On the API and `worker-certops`, add the workspace, agent and hostname to
+  `CERTOPS_TRANSFERABLE_KEY_BINDINGS` (Helm: `config.certopsTransferableKeyBindings`).
+- On the agent, list the name in `execution.transferableKeyHosts` and declare an
+  acme.sh command profile named `acme-windows-transferable`. Restart the agent.
+- Issue a new RSA certificate with that profile. An existing certificate cannot
+  switch between protected and transferable keys at renewal.
+
+**Caveat:** an administrator of this Windows host can export this key. Use it only
+when the destination requires the key. TokenTimer never receives it.
+
 <a id="dns-01-providers"></a>
 
 ### DNS-01 providers

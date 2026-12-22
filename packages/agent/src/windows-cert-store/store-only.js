@@ -18,7 +18,7 @@ function inspectProcess(execFileImpl, command, signal) {
   return execWithoutShell(run, ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command], 60000, signal);
 }
 
-async function inspectStoreOnlyCertificate({ certificatePem, containerName, execFileImpl = execFile, signal, now = Date.now() }) {
+async function inspectStoreOnlyCertificate({ certificatePem, containerName, transferableKey = false, execFileImpl = execFile, signal, now = Date.now() }) {
   if (!isAgentOwnedContainerName(containerName)) return { status: "error", error: "invalid owned CNG container" };
   let certificate;
   try { certificate = new X509Certificate(certificatePem); }
@@ -39,8 +39,11 @@ async function inspectStoreOnlyCertificate({ certificatePem, containerName, exec
   catch { return { status: "error", error: "machine store inspection returned invalid data" }; }
   if (!observed || typeof observed !== "object" || typeof observed.present !== "boolean") return { status: "error", error: "machine store inspection is incomplete" };
   if (!observed.present) return { status: "absent", thumbprint, fingerprintSha256 };
+  const policyMatches = transferableKey === true
+    ? observed.nonExportable === false && observed.plaintextExportAllowed === true
+    : transferableKey === false && observed.nonExportable === true;
   if (observed.fingerprintSha256 !== fingerprintSha256 || String(observed.thumbprint || "").toUpperCase() !== thumbprint ||
-      observed.hasPrivateKey !== true || observed.machineKey !== true || observed.nonExportable !== true || observed.containerMatches !== true || observed.keyPossessionVerified !== true) {
+      observed.hasPrivateKey !== true || observed.machineKey !== true || !policyMatches || observed.containerMatches !== true || observed.keyPossessionVerified !== true) {
     return { status: "error", error: "machine store certificate or protected key does not match enrollment" };
   }
   const notBefore = Date.parse(observed.notBefore), notAfter = Date.parse(observed.notAfter);
@@ -56,6 +59,7 @@ async function inspectStoreOnlyCertificate({ certificatePem, containerName, exec
     serialNumber: observed.serialNumber,
     machineKey: observed.machineKey,
     nonExportable: observed.nonExportable,
+    ...(transferableKey ? { plaintextExportAllowed: observed.plaintextExportAllowed } : {}),
     keyPossessionVerified: observed.keyPossessionVerified,
   };
 }
@@ -159,7 +163,7 @@ async function awaitReceiptCheckpoint(beforeReceiptWrite, operationSignal, evide
 }
 
 async function installStoreOnlyCertificate({ certificatePem, containerName, stateDir, workDir,
-  mode, certificateValidated, onBeforeMutation, onInstallStep, onAcceptanceVerified, execFileImpl, signal,
+  mode, certificateValidated, transferableKey = false, onBeforeMutation, onInstallStep, onAcceptanceVerified, execFileImpl, signal,
   acquireLockImpl = acquireStoreLock, inspectImpl = inspectStoreOnlyCertificate,
   acceptImpl = acceptCertificateViaCng, readReceiptImpl = readIssuedContainerRecord,
   markReceiptImpl = markIssuedContainerAccepted, beforeReceiptWriteImpl }) {
@@ -189,7 +193,7 @@ async function installStoreOnlyCertificate({ certificatePem, containerName, stat
         return { status: "failed", errorMessage: "owned key receipt conflicts with issued certificate" };
       }
       const operationSignal = lockSignal && signal ? AbortSignal.any([lockSignal, signal]) : lockSignal || signal;
-      const opts = { certificatePem, containerName, execFileImpl, signal: operationSignal };
+      const opts = { certificatePem, containerName, transferableKey, execFileImpl, signal: operationSignal };
       let proof = await inspectImpl(opts);
       lock.assertHeld();
       if (operationSignal?.aborted) return { status: "failed", retryableInterrupt: true, errorMessage: "machine store inspection aborted" };

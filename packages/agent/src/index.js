@@ -5345,10 +5345,15 @@ async function executeWindowsIisRenewJob({
   });
 
   if (storeOnly) {
-    const { decodeAcmeStoreDispatch, runAcmeStoreOperationForJob } = require("./issuers/acme-store-journal");
+    const { decodeAcmeStoreDispatch, runAcmeStoreOperationForJob, TRANSFERABLE_KEY_POLICY } = require("./issuers/acme-store-journal");
     let binding;
     try { binding = decodeAcmeStoreDispatch(job); }
     catch (error) { return { status: "failed", keyRotated: null, errorMessage: boundErrorMessage(error.message) }; }
+    const transferableKey = binding.snapshot.keyPolicy === TRANSFERABLE_KEY_POLICY;
+    // The signed policy is not enough: the host operator must also list the name.
+    if (transferableKey && !execution.transferableKeyHosts?.includes(binding.snapshot.target.reference)) {
+      return { status: "blocked", keyRotated: null, errorMessage: "execution.transferableKeyHosts does not allow a transferable key for this hostname" };
+    }
     if (!journalCtx || typeof onBeforeMutation !== "function" || !receiptClient || typeof receiptClient.reportEvidence !== "function") {
       return { status: "failed", keyRotated: null, errorMessage: "ACME store execution requires a durable claim journal and acknowledged receipts" };
     }
@@ -5359,7 +5364,7 @@ async function executeWindowsIisRenewJob({
     let installedPem = null;
     const storeResult = await runAcmeStoreOperationForJob({
       stateDir, jobId: binding.originalJobId, enrollmentId: binding.enrollmentId, agentId: job.agentId,
-      domains, requestSha256: binding.requestSha256, acquireLock: acquireEnrollmentLock, recoveryOnly,
+      domains, requestSha256: binding.requestSha256, acquireLock: acquireEnrollmentLock, recoveryOnly, keyPolicy: binding.snapshot.keyPolicy,
       recordContainer: async (containerName) => {
         await ensureLease(); onBeforeMutation("keygen");
         recordWindowsCngContainer({ ...journalCtx, containerName, store: "My" });
@@ -5368,7 +5373,7 @@ async function executeWindowsIisRenewJob({
       generateCsr: async ({ enrollmentId, signal: lockSignal }) => {
         await ensureLease();
         return generateCsrViaCng({ commonName: csrCommonName, altNames: domains, jobId: job.certificateId,
-          enrollmentId, algorithm: cngAlgorithm, workDir: cngWorkDir, execFileImpl: windowsExecFileImpl,
+          enrollmentId, algorithm: cngAlgorithm, workDir: cngWorkDir, execFileImpl: windowsExecFileImpl, transferableKey,
           signal: signal && lockSignal ? AbortSignal.any([signal, lockSignal]) : signal || lockSignal });
       },
       submit: async ({ csrPem, domains: requestedDomains, signal: lockSignal }) => { await ensureLease(); onBeforeMutation("acme"); return issuer.submit({ csrPem, domains: requestedDomains, signal: lockSignal }); },
@@ -5388,7 +5393,7 @@ async function executeWindowsIisRenewJob({
       install: async ({ certificatePem, containerName: ownedContainer, recovery, signal: lockSignal }) => {
         await ensureLease(); installedPem = certificatePem;
         return require("./windows-cert-store/store-only").installStoreOnlyCertificate({ certificatePem, containerName: ownedContainer,
-          stateDir, workDir: cngWorkDir, mode: recovery ? "recovery" : "initial", certificateValidated: true,
+          stateDir, workDir: cngWorkDir, mode: recovery ? "recovery" : "initial", certificateValidated: true, transferableKey,
           onBeforeMutation, onInstallStep: async () => {}, execFileImpl: windowsExecFileImpl,
           signal: signal && lockSignal ? AbortSignal.any([signal, lockSignal]) : signal || lockSignal });
       },

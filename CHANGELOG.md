@@ -11,6 +11,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Transferable Windows ACME keys.** An approved agent can create an exportable RSA key for one exact hostname when the certificate must also be deployed outside Windows. Other Windows Store keys stay non-exportable. **Operator action:** to use it, set `CERTOPS_TRANSFERABLE_KEY_BINDINGS` on the API and CertOps worker and `execution.transferableKeyHosts` on the agent. An administrator of that host can export the key. See [Transferable Windows keys](docs/certops/agent/dns-and-acme.md#transferable-windows-keys).
 - **Alert requeue diagnostics.** Control Center shows a request reference after requeuing eligible alerts. Use it to trace the delivery outcome. See [Verify an alert](docs/FIRST_ASSET.md#4-verify-an-alert).
 - Managers can open **Renew** from eligible local deployments and review the agent, IIS binding or file paths and reload services before submitting. Approvers see the domain, assigned agent and destinations recorded on the renewal job. Windows Store settings are separate from agent issuance. Check each HTTPS hostname separately to confirm the certificate clients receive.
 

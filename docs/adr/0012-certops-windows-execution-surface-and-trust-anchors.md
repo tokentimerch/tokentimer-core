@@ -11,6 +11,14 @@ control is tested with native crash and positive-control evidence. Linux's
 independently checked `LimitCORE=0` requirement remains in force. See
 [Microsoft's LocalDumps definitions](https://learn.microsoft.com/en-us/windows/win32/wer/collecting-user-mode-dumps).
 
+**Amendment (2026-12-22), decision 9.** An operator may allow an exportable
+CNG key for one exact hostname when the certificate must also be deployed to a
+device outside Windows. The controller binding and the agent-local host list must
+both approve it; both default to deny. The signed enrollment records the policy,
+and a renewal cannot change it. All other CNG enrollments stay non-exportable.
+The key still never reaches the control plane. A local administrator can export
+it, so use this exception only when the destination requires the key.
+
 **Accepted (2026-08-03).** Proposed 2026-08-02; amended seven times against
 successive external audits, five on 2026-08-02 and two more on 2026-08-03,
 before acceptance: decisions 2, 3 and 16 first (Finding A's
