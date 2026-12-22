@@ -4,7 +4,7 @@ Use the [distribution guide](distribution-lifecycle.md) for rollouts, verificati
 
 ## Availability and qualification
 
-Vault and OpenBao KV v2 and Azure Key Vault Secrets support Linux and Windows Certificate Store distribution. Shared Windows IIS deployment, staging and exact-version cleanup have separate qualification gates. Upgrade matching API, worker and agents together and preserve applied migration identities.
+Vault and OpenBao KV v2 and Azure Key Vault Secrets are available as material-store providers. The Windows Certificate Store connector is separately available; the signed 0.23.0 Store-only campaign used OpenBao. Azure Key Vault to Windows Certificate Store requires separate native end-to-end qualification. Shared Windows IIS deployment, staging and exact-version cleanup also have separate qualification gates. Upgrade matching API, worker and agents together and preserve applied migration identities.
 
 Linux consumers support installed, served and trust assurance. The separately gated IIS connector requires served or trust verification. Store endpoints, credentials and executable target configuration remain customer-local; the API uses public aliases and references.
 
