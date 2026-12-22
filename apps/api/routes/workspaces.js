@@ -1177,7 +1177,7 @@ const AUDIT_TOPOLOGY_FIELDS_BY_ACTION = Object.freeze({
   CERTOPS_CERTIFICATE_ISSUED: ["deployedCertPath"],
   CERTOPS_ISSUER_PREFLIGHT_DISPATCHED: ["caConfig"],
   CERTOPS_ISSUER_KEY_CONFIRMED: ["caConfig"],
-  CERTOPS_WINDOWS_STORE_REASSOCIATED: ["agentId"],
+  CERTOPS_WINDOWS_STORE_REASSOCIATED: ["dnsName"],
 });
 
 // Every CertOps action also loses the location fields that the certificate and

@@ -152,6 +152,8 @@ const AUDIT_LOCATION_FIELDS = new Set([
   "filePath",
   "host",
   "hostname",
+  "issuerRef",
+  "keyLocality",
   "keyPath",
   "keyReference",
   "materialStoreRef",
@@ -170,6 +172,12 @@ const AUDIT_LOCATION_FIELDS = new Set([
   "windowsBindingSniHost",
   "windowsStore",
 ]);
+// The same details under a longer name, such as `requestClusterId`.
+const AUDIT_LOCATION_SUFFIX = /(?:ClusterId|CaConfigs?)$/;
+
+function isAuditLocation(key) {
+  return AUDIT_LOCATION_FIELDS.has(key) || AUDIT_LOCATION_SUFFIX.test(key);
+}
 
 // Agents write this sentence when they report no text of their own.
 const AGENT_RESULT_MESSAGE = /^Agent reported result: [a-z_]+$/;
@@ -385,7 +393,7 @@ function auditMetadataForViewer(metadata, extraFields = []) {
     if (Array.isArray(value)) return value.map((item) => clean(item, false));
     if (!isObject(value)) return value;
     return Object.fromEntries(Object.entries(value).flatMap(([key, entry]) => {
-      if (AUDIT_LOCATION_FIELDS.has(key) || (top && extraFields.includes(key))) {
+      if (isAuditLocation(key) || (top && extraFields.includes(key))) {
         removed = true;
         return [];
       }

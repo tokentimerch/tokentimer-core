@@ -17663,7 +17663,7 @@ components:
           type: string
           maxLength: 1024
           nullable: true
-          description: For a workspace viewer, null when an agent or executor wrote it. metadata then holds topologyRedacted true.
+          description: For a workspace viewer, null when it holds text written by an agent or executor. metadata then holds topologyRedacted true.
         metadata:
           $ref: "#/components/schemas/CertOpsPublicObject"
         createdByUserId:

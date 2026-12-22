@@ -46,5 +46,13 @@ describe("CertOps viewer visibility", () => {
       viewer.auditMetadataForViewer({ jobId: "job-1", receipts: [{ agentId: "web-01", state: "done" }], webroot: "/srv" }, ["webroot"]),
       { jobId: "job-1", receipts: [{ state: "done" }], topologyRedacted: true },
     );
+    assert.deepEqual(
+      viewer.auditMetadataForViewer({
+        reason: "cluster_mismatch", requestClusterId: "eu-prod", tokenClusterId: "eu-staging",
+        issuerRef: { kind: "ClusterIssuer", name: "corp-ca" },
+        updated: { keyCustody: "vault", keyLocality: "host:web-01", allowedCaConfigs: ["ca01\\Corp CA"] },
+      }),
+      { reason: "cluster_mismatch", updated: { keyCustody: "vault" }, topologyRedacted: true },
+    );
   });
 });
