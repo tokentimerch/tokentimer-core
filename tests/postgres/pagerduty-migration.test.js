@@ -354,11 +354,17 @@ it(`upgrades ${upgradeFrom} without replaying PagerDuty SQL or losing history`, 
     { version: 127, name: "auto_sync_creation_expiration" },
     { version: 128, name: "shared_sso_schema" },
     { version: 129, name: "certops_acme_store_cancelled" },
-    { version: 130, name: "certops_deployment_destination_operations" },
-    { version: 131, name: "certops_deployment_destination_ownership" },
-    { version: 132, name: "certops_deployment_destination_observation" },
-    { version: 133, name: "certops_controller_destination_domain_fence" },
-    { version: 134, name: "certops_destination_ownership_transition" },
+    ...migrations.filter(({ name }) => name === "certops_solo_approval_authority")
+      .map(({ version, name }) => ({ version, name })),
+    { version: 136, name: "workspace_weekly_digest_day" },
+    { version: 137, name: "certops_agent_log_disabled_reason" },
+    { version: 138, name: "certops_store_only_connector" },
+    { version: 139, name: "certops_identity_restore" },
+    { version: 142, name: "certops_deployment_destination_operations" },
+    { version: 143, name: "certops_deployment_destination_ownership" },
+    { version: 144, name: "certops_deployment_destination_observation" },
+    { version: 145, name: "certops_controller_destination_domain_fence" },
+    { version: 146, name: "certops_destination_ownership_transition" },
   ]);
   assert.equal(
     (

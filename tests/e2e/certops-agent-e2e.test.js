@@ -472,9 +472,18 @@ describe("CertOps agent surface E2E", () => {
     });
   }
   if (process.env.CERTOPS_REAL_WINDOWS_REQUIRED === "1") {
-    it("real Windows: installed agent claims ACME CNG IIS deployment and persists independently verified certificate evidence", { timeout: process.env.CERTOPS_WINDOWS_FAILED_ROLLBACK_REQUIRED === "1" ? 1200000 : process.env.CERTOPS_WINDOWS_ALIVE_GRACE_REQUIRED === "1" ? 6000000 : process.env.CERTOPS_WINDOWS_STOP_OFFLINE_REQUIRED === "1" ? 2400000 : 1920000 }, async (t) => {
-      assert.equal(dbAvailable, true, "Windows journey requires migrated PostgreSQL");
-      await require("./windows-real-journey")({ pool, baseUrl, workspaceId: seeded.workspaceId, userId: seeded.userId, createBootstrap, repoRoot, runNamedScenario: async (name, work) => { let proof; await t.test(name, async () => { proof = await work(); }); return proof; } });
+    it("real Windows: installed agent claims ACME CNG IIS deployment and persists independently verified certificate evidence", { timeout: process.env.CERTOPS_WINDOWS_FAILED_ROLLBACK_REQUIRED === "1" ? 1200000 : process.env.CERTOPS_WINDOWS_ALIVE_GRACE_REQUIRED === "1" ? 6000000 : process.env.CERTOPS_WINDOWS_STOP_OFFLINE_REQUIRED === "1" ? 2400000 : process.env.CERTOPS_REPORT_SCOPE?.startsWith("real-agent-windows-acme-iis/") ? 2880000 : 1920000 }, async (t) => {
+      const checkpoint = process.env.CERTOPS_REPORT_SCOPE?.startsWith("real-agent-windows-acme-iis/")
+        ? require("./helpers/certops-windows-native-checkpoint").createNativeCheckpoint(repoRoot)
+        : undefined;
+      try {
+        assert.equal(dbAvailable, true, "Windows journey requires migrated PostgreSQL");
+        await require("./windows-real-journey")({ pool, baseUrl, workspaceId: seeded.workspaceId, userId: seeded.userId, createBootstrap, repoRoot, checkpoint, runNamedScenario: (name, work) => require("./helpers/certops-windows-native-checkpoint").runNamedScenario(t, name, work) });
+        checkpoint?.finish();
+      } catch (error) {
+        checkpoint?.fail(error);
+        throw error;
+      }
     });
   }
 

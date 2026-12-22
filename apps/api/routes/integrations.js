@@ -71,6 +71,7 @@ const {
   persistScan,
 } = require("../services/integrationScans");
 const { bindImportItemsToScan } = require("../services/scanBinding");
+const { vaultImportBindingsAreValid, vaultKvDeadlineDimensions, isVaultKvMetadataDeadline, annotateVaultRotationPreview } = require("../services/vaultKvMetadata");
 
 const router = require("express").Router();
 
@@ -318,10 +319,7 @@ router.post(
       const result = await scanVault({
         address,
         ...parsedAuth.credentials,
-        include: {
-          kv: include && typeof include.kv === "boolean" ? include.kv : true,
-          pki: include && typeof include.pki === "boolean" ? include.pki : true,
-        },
+        include,
         mounts: Array.isArray(mounts) ? mounts : null,
         maxItemsPerMount:
           Number.isFinite(maxItemsPerMount) && maxItemsPerMount > 0
@@ -359,16 +357,23 @@ router.post(
                 mount: item.mount,
                 path: item.path,
                 category: item.category,
+                ...vaultKvDeadlineDimensions(item),
               }),
             })),
             subScopes: (result.summary || []).map((s) => ({
               sourceKind: s.sourceKind,
               dimensions: s.dimensions || { mount: s.mount },
               complete: s.complete === true,
+              ...(s.kvMetadataOnly ? { kvMetadataOnly: true } : {}),
               reason: s.error ? "error" : s.truncated ? "truncated" : s.hasErrors ? "read_errors" : s.hasExcludedPaths ? "protected_material_paths" : null,
             })),
           });
           result.scan_id = scan.scanId;
+          if (result.kvMetadata?.mode === "rotation" && !req.isWorkerCall) {
+            await annotateVaultRotationPreview(pool, workspaceId, scan, result.items).catch((error) => {
+              logger.warn("Vault rotation preview could not load existing dates", { error: error.message });
+            });
+          }
         }
       } catch (scanPersistErr) {
         logger.warn("Vault scan persistence failed (cleanup will be unavailable for this scan)", {
@@ -675,12 +680,15 @@ router.post(
       // that only set it there) and fall back to the top-level id, so an
       // import with cleanup off still gets attributed instead of staying
       // permanently ambiguous once cleanup is turned on later.
-      const { resolveForItem } = await bindImportItemsToScan({
+      const { scan, resolveForItem } = await bindImportItemsToScan({
         scanId: effectiveCleanup?.scanId || scanId || null,
         workspaceId,
         provider: "vault",
         pairs: bindingPairs,
       });
+      if (!vaultImportBindingsAreValid(scan, itemsToImport, resolveForItem)) {
+        return res.status(409).json({ error: "Vault metadata items require a matching completed scan" });
+      }
       let autoSyncRun;
       try {
         autoSyncRun = await resolveAutoSyncImportContext(
@@ -2435,16 +2443,23 @@ router.post(
           // enabled. Prefer the cleanup-nested id and fall back to the
           // top-level id (see the vault/import route above for the same
           // pattern).
-          const { resolveForItem } = await bindImportItemsToScan({
+          const { scan, resolveForItem } = await bindImportItemsToScan({
             scanId: effectiveCleanup?.scanId || scanId || null,
             workspaceId,
             provider,
             pairs,
           });
+          if (provider === "vault" &&
+              !vaultImportBindingsAreValid(scan, indices.map((i) => itemsToImport[i]), resolveForItem)) {
+            return res.status(409).json({ error: "Vault metadata items require a matching completed scan" });
+          }
           indices.forEach((originalIdx, i) => {
             resolvers[originalIdx] = resolveForItem(i);
           });
         } catch (bindErr) {
+          if (provider === "vault" && indices.some((i) => isVaultKvMetadataDeadline(itemsToImport[i]?.kvDeadline))) {
+            return res.status(409).json({ error: "Vault metadata items require a matching completed scan" });
+          }
           logger.warn("Scan binding failed for provider group", {
             provider,
             error: bindErr.message,

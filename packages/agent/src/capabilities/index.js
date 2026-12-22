@@ -50,6 +50,7 @@ const AMD64_WINDOWS_STORE_CAPABILITIES = new Set([
   "windows-store-only-adcs-v1",
   "windows-store-only-acme-v1",
   "windows-store-iis-consumers-v1",
+  "windows-material-store-only-v1",
   "adcs-store-proof-only-v1",
 ]);
 

@@ -23,6 +23,11 @@ on:
         required: false
         default: false
         type: boolean
+      native_windows_bundle:
+        description: Also install the unsigned Windows package with bundled Node.js on disposable Servers
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -31,7 +36,7 @@ permissions:
 
 concurrency:
   # Keep the push run required by Release independent of manual CI and Windows qualification.
-  group: ci-${{ github.event_name }}-${{ github.ref }}${{ inputs.native_windows_revocation && '-revocation' || '' }}${{ inputs.native_windows_material && '-material' || '' }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}${{ inputs.native_windows_revocation && '-revocation' || '' }}${{ inputs.native_windows_material && '-material' || '' }}${{ inputs.native_windows_bundle && '-bundle' || '' }}
   cancel-in-progress: true
 
 env:
@@ -49,7 +54,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: "11.28.8"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: pnpm
@@ -92,7 +97,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -117,7 +122,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -151,7 +156,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -182,7 +187,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: "pnpm"
@@ -207,7 +212,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -238,7 +243,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -248,6 +253,18 @@ jobs:
 
       - name: Run unit tests
         run: pnpm run test:unit
+
+      - name: Verify Windows release archive repacking
+        run: python3 scripts/windows-release-artifact-binding.test.py StandardRepackTests PilotRepackTests -v
+
+      - name: Test the Windows package with bundled Node.js and its publication lock
+        run: >-
+          node --test
+          scripts/windows-bundle.test.js
+          scripts/windows-node-pins.test.js
+          scripts/windows-bundle-control-plane.test.js
+          scripts/check-windows-bundle-publication.test.js
+          scripts/verify-agent-release-assets.test.js
 
       - name: Validate contracts manifest
         run: pnpm run check:contracts
@@ -301,7 +318,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -343,7 +360,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -377,7 +394,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -482,7 +499,11 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docker-logs
-          path: artifacts/*.txt
+          # The test runner writes its own logs before tearing down its stack;
+          # the capture above only sees containers still running afterwards.
+          path: |
+            artifacts/*.txt
+            logs/*.log
           if-no-files-found: ignore
 
   vault_cleanup_regression:
@@ -513,7 +534,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: "11.28.8"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: pnpm
@@ -592,6 +613,7 @@ jobs:
           }
           main().catch(error => { console.error(error.message); process.exitCode = 1; });
           NODE
+          git fetch --no-tags --depth=1 origin d72d7b9c941c8b1ac040f4106bafb22fe502e813
           node --test --test-force-exit tests/postgres/distribution-migration-upgrade.test.js
       - name: Upgrade released Core to the distribution lifecycle
         env:
@@ -649,7 +671,7 @@ jobs:
           CERTOPS_ENABLED: "true"
         run: |
           node apps/api/migrations/migrate.js
-          node --test --test-force-exit --test-concurrency=1 tests/postgres/distribution-lifecycle.test.js tests/postgres/distribution-cleanup.test.js tests/postgres/distribution-staging.test.js tests/postgres/material-reconciliation.test.js
+          node --test --test-force-exit --test-concurrency=1 tests/postgres/distribution-lifecycle.test.js tests/postgres/distribution-cleanup.test.js tests/postgres/distribution-staging.test.js tests/postgres/material-reconciliation.test.js tests/postgres/store-only-distribution.test.cjs
       - name: Prove real Vault cleanup completion and receipt retry through HTTP
         run: node scripts/run-cleanup-completion-acceptance.cjs
       - name: Prove separate OpenBao cleanup identity and real provider completion
@@ -751,7 +773,7 @@ jobs:
         with:
           version: "11.28.8"
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: pnpm
@@ -835,7 +857,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - name: Exercise real KV v2 publication, access control and recovery
@@ -873,7 +895,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: "11.28.8"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: pnpm
@@ -939,7 +961,7 @@ jobs:
 
       - name: Create Ephemeral Local Cluster
         run: |
-          kind create cluster --name ephemeral-smoke-test-cluster --image kindest/node:v1.29.14
+          kind create cluster --name ephemeral-smoke-test-cluster --image kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
           kubectl cluster-info --context kind-ephemeral-smoke-test-cluster
       
       - name: Install Prerequisite
@@ -955,6 +977,12 @@ jobs:
             --timeout=30s
 
           helm install cnpg-operator cnpg/cloudnative-pg --namespace cnpg-system --create-namespace --version 0.23.0 --wait
+          helm install cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.20.4 --namespace cert-manager --create-namespace --set crds.enabled=true --wait --timeout 5m
+          kubectl create namespace tokentimer
+          # An empty observe-mode cluster only requires a readable token mount.
+          # The separate controller qualification exercises authenticated API calls.
+          kubectl create secret generic certops-api-token --namespace tokentimer \
+            --from-literal=token="$(printf 'ttx_%016x_%064x' 0 0)"
 
       - name: Install TokenTimer
         env:
@@ -971,6 +999,12 @@ jobs:
              "ghcr.io/tokentimerch/tokentimer-core-${component}:${TT_SMOKE_IMAGE_TAG}" \
              --name ephemeral-smoke-test-cluster
          done
+         docker build -f apps/k8s-controller/Dockerfile \
+           --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+           -t "ghcr.io/tokentimerch/tokentimer-core-k8s-controller:${TT_SMOKE_IMAGE_TAG}" .
+         kind load docker-image \
+           "ghcr.io/tokentimerch/tokentimer-core-k8s-controller:${TT_SMOKE_IMAGE_TAG}" \
+           --name ephemeral-smoke-test-cluster
 
          helm lint ./deploy/helm \
           --set config.adminEmail=admin@example.com \
@@ -984,11 +1018,11 @@ jobs:
            --set config.adminEmail=admin@example.com \
            --set-string api.image.tag="$TT_SMOKE_IMAGE_TAG" \
            --set-string dashboard.image.tag="$TT_SMOKE_IMAGE_TAG" \
-           --set-string worker.image.tag="$TT_SMOKE_IMAGE_TAG"
+           --set-string worker.image.tag="$TT_SMOKE_IMAGE_TAG" \
+           --set-string certops.controller.image.tag="$TT_SMOKE_IMAGE_TAG"
 
-      - name: Wait for workloads
-        run: |
-          kubectl rollout status deployment/tokentimer-api -n tokentimer --timeout=240s
+      - name: Verify Deployments and one-shot CronJobs
+        run: bash scripts/helm-smoke-verify.sh kind-ephemeral-smoke-test-cluster
 
       - name: Verify SSO keyring survives Helm upgrade
         run: |
@@ -1048,8 +1082,16 @@ jobs:
           kubectl get all -A || true
           kubectl get pods -n tokentimer -o wide || true
           kubectl describe pods -n tokentimer || true
-          kubectl logs deployment/tokentimer-api \
-            -n tokentimer --all-containers=true --tail=100 || true
+          kubectl get deployment,cronjob,job -n tokentimer -o wide || true
+          kubectl get events -n tokentimer --sort-by=.metadata.creationTimestamp || true
+          for deployment in api dashboard certops-controller; do
+            kubectl logs "deployment/tokentimer-$deployment" \
+              -n tokentimer --all-containers=true --tail=100 || true
+          done
+          kubectl get jobs -n tokentimer -o name | grep '^job.batch/helm-smoke-' | while read -r job; do
+            kubectl describe "$job" -n tokentimer || true
+            kubectl logs "$job" -n tokentimer --all-containers=true --tail=100 || true
+          done || true
           kubectl logs smoke-test -n tokentimer || true
           helm status tokentimer -n tokentimer || true
           helm status kube-prom-stack -n monitoring || true
@@ -1213,12 +1255,20 @@ jobs:
           if (-not $?) { throw 'Synthetic installer policy failed in Windows PowerShell' }
           pwsh -NoProfile -NonInteractive -File ./scripts/certops-installer-fresh.test.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic installer policy failed in PowerShell 7' }
+      - name: Check the published verification of the Windows package
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          & ./scripts/windows-package-guide.test.ps1
+          pwsh -NoProfile -NonInteractive -File ./scripts/windows-package-guide.test.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'The published verification failed in PowerShell 7' }
       - name: Exercise installer activation using owned temporary files
         if: runner.os == 'Windows'
         shell: powershell
         run: |
           if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Windows PowerShell 5.1 is required for installer compatibility' }
           & ./scripts/certops-installer-swap.test.ps1
+          & ./scripts/certops-installer-repair-state.test.ps1
           $env:PSExecutionPolicyPreference = 'Restricted'
           node scripts/certops-installer-second-rename-support.js
           if ($LASTEXITCODE -ne 0) { throw 'Restricted-parent installer activation control failed' }
@@ -1251,7 +1301,7 @@ jobs:
   windows_agent_quality:
     name: Windows Agent Quality Checks
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1262,7 +1312,7 @@ jobs:
           version: "11.28.8"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -1365,7 +1415,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - name: Prepare native IIS on the disposable Server runner
@@ -1592,6 +1642,126 @@ jobs:
             grype-results-k8s-controller.sarif
           if-no-files-found: ignore
 
+  # The package built here is unsigned. These jobs test it and never qualify a release.
+  windows_bundle_build:
+    name: Build unsigned Windows bundled package
+    if: github.event_name == 'workflow_dispatch' && inputs.native_windows_bundle == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -buildvcs=false
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Build the package twice and describe it
+        id: package
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./packages/agent/package.json").version')"
+          archive="tokentimer-agent-$version-windows-amd64.tgz"
+          inputs="$RUNNER_TEMP/bundle-inputs"
+          node scripts/windows-bundle.cjs fetch --out "$inputs" --verify-node-release
+          for build in first second; do
+            node packages/agent/scripts/pack-release.js --windows-runtime-dir "$inputs" --windows-architecture amd64 --out-dir "$RUNNER_TEMP/$build"
+          done
+          cmp "$RUNNER_TEMP/first/$archive" "$RUNNER_TEMP/second/$archive"
+          sha256="$(sha256sum "$RUNNER_TEMP/first/$archive" | cut -d ' ' -f 1)"
+          mkdir "$RUNNER_TEMP/candidate"
+          cp "$RUNNER_TEMP/first/$archive" "$RUNNER_TEMP/first/$archive.sha256" "$RUNNER_TEMP/candidate/"
+          node scripts/windows-bundle.cjs describe --archive "$RUNNER_TEMP/candidate/$archive" --sha256 "$sha256" --inputs "$inputs" --source-commit "$GITHUB_SHA" --out "$RUNNER_TEMP/candidate"
+          node scripts/windows-bundle.cjs check --dir "$RUNNER_TEMP/candidate" --version "$version" --source-commit "$GITHUB_SHA"
+          printf 'version=%s\nsha256=%s\n' "$version" "$sha256" >> "$GITHUB_OUTPUT"
+          echo "Unsigned test package $version, SHA-256 $sha256" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-bundle-unsigned-test-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 3
+
+  windows_bundle_install:
+    name: Windows bundled package lifecycle (${{ matrix.windows_server }})
+    if: github.event_name == 'workflow_dispatch' && inputs.native_windows_bundle == true
+    needs: windows_bundle_build
+    strategy:
+      fail-fast: false
+      matrix:
+        windows_server: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.windows_server }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-bundle-unsigned-test-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+      - name: Install, repair and uninstall without Node.js on the server
+        shell: pwsh
+        env:
+          TT_VERSION: ${{ needs.windows_bundle_build.outputs.version }}
+        run: |
+          ./scripts/windows-bundle-hosted-acceptance.ps1 -CandidateDirectory "$env:RUNNER_TEMP/candidate" -Version $env:TT_VERSION `
+            -SourceCommit $env:GITHUB_SHA -ReportPath "$env:RUNNER_TEMP/unsigned-report.json" -UnsignedTest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-bundle-unsigned-report-${{ matrix.windows_server }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unsigned-report.json
+          if-no-files-found: error
+          retention-days: 30
+
+  windows_bundle_signing_rehearsal:
+    name: Windows bundled package signing rehearsal
+    if: github.event_name == 'workflow_dispatch' && inputs.native_windows_bundle == true
+    needs: windows_bundle_build
+    # Runs every step of the protected signing job that needs no signing access.
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      TT_AGENT_VERSION: ${{ needs.windows_bundle_build.outputs.version }}
+      TT_ARCHIVE_SHA256: ${{ needs.windows_bundle_build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - id: stage
+        shell: pwsh
+        run: |
+          $stage = & ./scripts/windows-signing-pilot-stage.ps1 -RunnerTemp $env:RUNNER_TEMP
+          "path=$stage" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-bundle-unsigned-test-attempt-${{ github.run_attempt }}
+          path: ${{ steps.stage.outputs.path }}/unsigned
+      - name: Describe the package, compile the inventory signer and refuse the unsigned files
+        shell: pwsh
+        env:
+          TT_SIGNING_STAGE: ${{ steps.stage.outputs.path }}
+        run: ./scripts/windows-bundle-signing.ps1 -Operation Rehearse -Stage $env:TT_SIGNING_STAGE
+
   windows_observed_revocation_native:
     name: Windows native observed revocation
     if: github.event_name == 'workflow_dispatch' && inputs.native_windows_revocation == true
@@ -1609,7 +1779,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: '11.28.8'
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: pnpm

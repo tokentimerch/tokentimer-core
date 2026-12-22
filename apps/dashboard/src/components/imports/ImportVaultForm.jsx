@@ -38,11 +38,29 @@ import {
   canonicalContactGroupFields,
   contactGroupFieldsForImportDefaults,
 } from '../../utils/contactGroupAssignment.js';
-import FilterRulesEditor, { sanitizeFilterRules } from '../FilterRulesEditor';
+import FilterRulesEditor from '../FilterRulesEditor';
+import {
+  restoreVaultFilters,
+  VaultAssetKinds,
+  VaultRotationRules,
+  useVaultRotationRules,
+  vaultMetadataMode,
+  vaultScanInclude,
+  VaultModeCards,
+  vaultFiltersForScan,
+} from './VaultImportControls';
 
 const VAULT_CATEGORY_OPTIONS = [
-  { value: 'cert', label: 'Certificates' },
-  { value: 'key_secret', label: 'Secrets & keys' },
+  {
+    value: 'cert',
+    label: 'Certificates',
+    hint: 'PKI and certificates stored in secrets',
+  },
+  {
+    value: 'key_secret',
+    label: 'Secrets & keys',
+    hint: 'KV secrets and credentials',
+  },
 ];
 
 function vaultMountSummaryBadge(s) {
@@ -168,14 +186,18 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   const [vaultSecretId, setVaultSecretId] = React.useState('');
   const [vaultAuthMount, setVaultAuthMount] = React.useState('approle');
   const [vaultNamespace, setVaultNamespace] = React.useState('');
-  const [includeKV, setIncludeKV] = React.useState(() => {
+  const [kvMode, setKvMode] = React.useState(() => {
     try {
-      return (
-        (localStorage.getItem(`${storagePrefix}_include_kv`) || 'true') ===
-        'true'
-      );
+      const saved = localStorage.getItem(`${storagePrefix}_kv_mode`);
+      if (['manual', 'rotation', 'content', 'off'].includes(saved))
+        return saved;
+      const legacy = localStorage.getItem(`${storagePrefix}_include_kv`);
+      if (legacy !== null) return legacy === 'true' ? 'content' : 'off';
+      return localStorage.getItem(`${storagePrefix}_address`)
+        ? 'content'
+        : 'manual';
     } catch (_) {
-      return true;
+      return 'manual';
     }
   });
   const [includePKI, setIncludePKI] = React.useState(() => {
@@ -188,6 +210,9 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
       return true;
     }
   });
+  const [rotationRules, setRotationRules] =
+    useVaultRotationRules(storagePrefix);
+  const scanInclude = vaultScanInclude(kvMode, includePKI, rotationRules);
   const [pathPrefix, setPathPrefix] = React.useState(() => {
     try {
       return localStorage.getItem(`${storagePrefix}_path_prefix`) || '';
@@ -216,8 +241,23 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   const [selectedCategories, setSelectedCategories] = React.useState(
     new Set(VAULT_CATEGORY_OPTIONS.map(c => c.value))
   );
+  const vaultScanCategories =
+    kvMode === 'content'
+      ? Array.from(selectedCategories)
+      : VAULT_CATEGORY_OPTIONS.map(category => category.value);
 
   const [filterRules, setFilterRules] = React.useState([]);
+  const scanFilters = vaultFiltersForScan(filterRules);
+  const lastKvMode = React.useRef('manual');
+  React.useEffect(() => {
+    if (kvMode !== 'off') lastKvMode.current = kvMode;
+  }, [kvMode]);
+  const changeKvMode = value => {
+    setKvMode(value);
+    try {
+      localStorage.setItem(storagePrefix + '_kv_mode', value);
+    } catch (_) {}
+  };
   const [filterSummary, setFilterSummary] = React.useState(null);
   const [previewReady, setPreviewReady] = React.useState(false);
   const [cleanupObsolete, setCleanupObsolete] = React.useState(false);
@@ -243,10 +283,19 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
     const sp = initialScanParams;
     setVaultAddress(sp.address || '');
     setVaultNamespace(sp.namespace || '');
-    setIncludeKV(sp.include?.kv ?? true);
+    const savedMode = sp.include?.kvMetadata?.mode;
+    setKvMode(
+      vaultMetadataMode(savedMode)
+        ? savedMode
+        : sp.include?.kv === false
+          ? 'off'
+          : 'content'
+    );
+    if (savedMode === 'rotation')
+      setRotationRules(sp.include.kvMetadata.rules || []);
     setIncludePKI(sp.include?.pki ?? true);
     setPathPrefix(sp.pathPrefix || '');
-    setFilterRules(Array.isArray(sp.filterRules) ? sp.filterRules : []);
+    setFilterRules(restoreVaultFilters(sp.filterRules));
     setSelectedCategories(
       new Set(sp.categories || VAULT_CATEGORY_OPTIONS.map(c => c.value))
     );
@@ -370,7 +419,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
       onError && onError(selectionError);
       return;
     }
-    if (selectedCategories.size === 0) {
+    if (vaultScanCategories.length === 0) {
       onError && onError('Select at least one asset kind to scan.');
       return;
     }
@@ -385,14 +434,22 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
         workspaceId,
         address: vaultAddress,
         ...vaultAuthPayload(),
-        include: { kv: includeKV, pki: includePKI },
+        include: scanInclude,
         mounts: mountsFilterForScan(),
         maxItemsPerMount,
         pathPrefix,
-        categories: Array.from(selectedCategories),
-        filterRules: sanitizeFilterRules(filterRules),
+        categories: vaultScanCategories,
+        filterRules: scanFilters,
       });
       if (!isScanCurrent(scanTicket)) return;
+      if (
+        vaultMetadataMode(kvMode) &&
+        (res?.kvMetadata?.mode !== kvMode || !res?.scan_id)
+      ) {
+        throw new Error(
+          'Vault metadata scan could not be confirmed. Check the server version or try again.'
+        );
+      }
       const items = Array.isArray(res?.items) ? res.items : [];
       setVaultItems(items);
       setSummary(Array.isArray(res?.summary) ? res.summary : []);
@@ -472,7 +529,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
       const result = await vaultAPI.import({
         workspaceId,
         items: selected,
-        filterRules: sanitizeFilterRules(filterRules),
+        filterRules: scanFilters,
         defaults: {
           ...vaultDefaults,
           ...contactGroupFieldsForImportDefaults(bulkContactGroupIds),
@@ -482,7 +539,9 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
         // depend on the cleanup toggle (see apiClient.js).
         scanId: lastScanId || undefined,
         cleanup:
-          cleanupObsolete && lastScanId
+          cleanupObsolete &&
+          lastScanId &&
+          (!vaultMetadataMode(kvMode) || includePKI)
             ? {
                 enabled: true,
                 provider: 'vault',
@@ -501,12 +560,12 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
     scanParams: {
       address: vaultAddress,
       namespace: vaultNamespace.trim(),
-      include: { kv: includeKV, pki: includePKI },
+      include: scanInclude,
       pathPrefix: pathPrefix || '',
       maxItemsPerMount,
       mounts: mountsFilterForScan(),
-      categories: Array.from(selectedCategories),
-      filterRules: sanitizeFilterRules(filterRules),
+      categories: vaultScanCategories,
+      filterRules: scanFilters,
     },
   });
   const { beginScanVerification, completeScanVerification, isScanCurrent } =
@@ -542,17 +601,6 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   return (
     <VStack align='stretch' spacing={3}>
       <Box>
-        <Text fontSize='sm' color={helpTextColor}>
-          <strong>Scope:</strong> Scans KV v2 and PKI engines to extract
-          expirations. Base64 certificates are decoded to read expiry. <br />
-          <strong>Access:</strong> Authenticate with a static token or AppRole
-          (role ID and secret ID). <br />
-          <strong>Credentials:</strong> Used for scanning and stored encrypted
-          if auto-sync is enabled. TokenTimer does not mint or rotate them.{' '}
-          <br />
-          <strong>TLS:</strong> The server must have a valid TLS certificate for
-          the import to work.
-        </Text>
         {hideDocs ? null : (
           <LearnMorePanel
             variant='compact'
@@ -688,34 +736,12 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
           </HStack>
         )}
 
+        <VaultModeCards
+          mode={kvMode}
+          onChange={changeKvMode}
+          borderColor={borderColor}
+        />
         <HStack spacing={4} flexWrap='wrap'>
-          <HStack>
-            <Text fontSize='sm'>Scan KV v2</Text>
-            <Tooltip
-              label='Scan KV v2 secrets recursively to detect expirations and PEM/base64 certificates.'
-              fontSize='xs'
-            >
-              <IconButton
-                aria-label='KV help'
-                icon={<FiHelpCircle />}
-                size='xs'
-                variant='ghost'
-              />
-            </Tooltip>
-            <Switch
-              isChecked={includeKV}
-              onChange={e => {
-                setIncludeKV(e.target.checked);
-                try {
-                  localStorage.setItem(
-                    `${storagePrefix}_include_kv`,
-                    String(e.target.checked)
-                  );
-                } catch (_) {}
-              }}
-              colorScheme='blue'
-            />
-          </HStack>
           <HStack>
             <Text fontSize='sm'>Scan PKI</Text>
             <Tooltip
@@ -743,6 +769,17 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
               colorScheme='blue'
             />
           </HStack>
+          <HStack>
+            <Switch
+              aria-label='Scan KV v2'
+              colorScheme='blue'
+              isChecked={kvMode !== 'off'}
+              onChange={e =>
+                changeKvMode(e.target.checked ? lastKvMode.current : 'off')
+              }
+            />
+            <Text fontSize='sm'>Scan KV v2</Text>
+          </HStack>
           <Button
             colorScheme='blue'
             onClick={doVaultScan}
@@ -753,99 +790,43 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
           </Button>
         </HStack>
         {errorContent}
+        {kvMode === 'rotation' ? (
+          <VaultRotationRules
+            rules={rotationRules}
+            onChange={setRotationRules}
+            borderColor={borderColor}
+            helpTextColor={helpTextColor}
+          />
+        ) : null}
 
-        <Box>
-          <Text fontSize='sm' mb={1}>
-            Asset kinds to scan
-          </Text>
-          <HStack spacing={4} flexWrap='wrap'>
-            {VAULT_CATEGORY_OPTIONS.map(opt => (
-              <Checkbox
-                key={opt.value}
-                size='sm'
-                isChecked={selectedCategories.has(opt.value)}
-                onChange={() => toggleCategory(opt.value)}
-              >
-                {opt.label}
-              </Checkbox>
-            ))}
-          </HStack>
-          <Text fontSize='xs' color={helpTextColor} mt={1}>
-            All kinds are scanned by default. Uncheck a kind to skip it, e.g.
-            uncheck Secrets &amp; keys to only import certificates.
-          </Text>
-        </Box>
-
-        <Box
-          border='1px solid'
-          borderColor={borderColor}
-          borderRadius='md'
-          p={3}
-        >
-          <VStack align='stretch' spacing={2}>
-            <Checkbox
-              isChecked={cleanupObsolete}
-              onChange={e => setCleanupObsolete(e.target.checked)}
-              size='sm'
-              colorScheme='red'
-              isDisabled={!lastScanId}
-            >
-              Remove previously imported items missing from this scan, including
-              items excluded by filters
-            </Checkbox>
-            {!lastScanId ? (
-              <Text fontSize='xs' color={helpTextColor} pl={6}>
-                Run a scan first; cleanup is driven by the backend's record of
-                what that scan covered.
-              </Text>
-            ) : summary.some(s => s.complete === false) ? (
-              <Text
-                fontSize='sm'
-                color='orange.400'
-                pl={6}
-                role='alert'
-                p={3}
-                borderWidth='1px'
-                borderRadius='md'
-                _light={{ color: 'orange.800', bg: 'orange.50' }}
-                _dark={{ color: 'orange.100', bg: 'orange.900' }}
-              >
-                <strong>Incomplete scan:</strong> Some mounts did not finish.
-                See errors below. Cleanup affects only fully scanned mounts and
-                asset kinds; incomplete, truncated, or failed results are
-                excluded.
-              </Text>
-            ) : null}
-            {cleanupObsolete ? (
-              <Alert status='warning' borderRadius='md' alignItems='start'>
-                <AlertIcon mt='1' />
-                <Box>
-                  <AlertTitle fontSize='sm'>Items will be deleted</AlertTitle>
-                  <AlertDescription fontSize='sm'>
-                    Previously imported items missing from this scan will be
-                    deleted, even if they are not selected below. This cannot be
-                    undone. Only fully scanned mounts and selected asset kinds
-                    are affected.
-                  </AlertDescription>
-                </Box>
-              </Alert>
-            ) : null}
-          </VStack>
-        </Box>
-
-        {/* Advanced options - collapsible */}
-        <Accordion allowToggle>
+        <Accordion key={storagePrefix} allowToggle>
           <AccordionItem border='none'>
             <AccordionButton px={0}>
               <Box flex='1' textAlign='left'>
                 <Text fontSize='sm' color={helpTextColor}>
-                  Advanced: Secrets engines and path filtering
+                  Advanced scan options
                 </Text>
               </Box>
               <AccordionIcon />
             </AccordionButton>
             <AccordionPanel pb={4} px={0}>
               <VStack align='stretch' spacing={4}>
+                {kvMode === 'content' ? (
+                  <VaultAssetKinds
+                    options={VAULT_CATEGORY_OPTIONS}
+                    selected={selectedCategories}
+                    onToggle={toggleCategory}
+                    borderColor={borderColor}
+                    helpTextColor={helpTextColor}
+                  />
+                ) : null}
+                <FilterRulesEditor
+                  rules={filterRules}
+                  onChange={setFilterRules}
+                  borderColor={borderColor}
+                  helpTextColor={helpTextColor}
+                  pathRules
+                />
                 <Box>
                   <HStack justify='space-between' mb={1}>
                     <Text fontSize='sm'>Secrets engines (mounts)</Text>
@@ -959,12 +940,65 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
           </AccordionItem>
         </Accordion>
 
-        <FilterRulesEditor
-          rules={filterRules}
-          onChange={setFilterRules}
+        <Box
+          border='1px solid'
           borderColor={borderColor}
-          helpTextColor={helpTextColor}
-        />
+          borderRadius='md'
+          p={3}
+        >
+          <VStack align='stretch' spacing={2}>
+            <Checkbox
+              isChecked={cleanupObsolete}
+              onChange={e => setCleanupObsolete(e.target.checked)}
+              size='sm'
+              colorScheme='red'
+              isDisabled={
+                !lastScanId || (vaultMetadataMode(kvMode) && !includePKI)
+              }
+            >
+              Remove previously imported items missing from this scan, including
+              items excluded by filters
+            </Checkbox>
+            {!lastScanId ? (
+              <Text fontSize='xs' color={helpTextColor} pl={6}>
+                Run a scan first; cleanup is driven by the backend's record of
+                what that scan covered.
+              </Text>
+            ) : summary.some(s => s.complete === false) ? (
+              <Text
+                fontSize='sm'
+                color='orange.400'
+                pl={6}
+                role='alert'
+                p={3}
+                borderWidth='1px'
+                borderRadius='md'
+                _light={{ color: 'orange.800', bg: 'orange.50' }}
+                _dark={{ color: 'orange.100', bg: 'orange.900' }}
+              >
+                <strong>Incomplete scan:</strong> Some mounts did not finish.
+                See errors below. Cleanup affects only fully scanned mounts and
+                asset kinds; incomplete, truncated, or failed results are
+                excluded.
+              </Text>
+            ) : null}
+            {cleanupObsolete ? (
+              <Alert status='warning' borderRadius='md' alignItems='start'>
+                <AlertIcon mt='1' />
+                <Box>
+                  <AlertTitle fontSize='sm'>Items will be deleted</AlertTitle>
+                  <AlertDescription fontSize='sm'>
+                    Previously imported items missing from this scan will be
+                    deleted, even if they are not selected below. This cannot be
+                    undone. Only fully scanned mounts and selected asset kinds
+                    are affected.
+                  </AlertDescription>
+                </Box>
+              </Alert>
+            ) : null}
+          </VStack>
+        </Box>
+
         {filterSummary ? (
           <HStack spacing={2}>
             <Badge colorScheme='green'>

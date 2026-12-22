@@ -11,6 +11,7 @@ const { fixture } = require("../../helpers/distribution-lifecycle-fixture.cjs");
 const operations = require("../../../apps/api/services/certops/distributionOperations");
 const { activationDecision } = require("../../../packages/contracts/certops/activation-calendar.cjs");
 const watchDestination = require("./linux-staging-destination");
+const stagingDiagnostic = require("./linux-staging-diagnostic");
 
 function issueFixtureCertificate(command, stateDir, name, san, authority = false) {
   const certificate = path.join(stateDir, name + ".crt");
@@ -110,8 +111,10 @@ module.exports = async function qualifyStaging({
     const bound = await actor.request(bindingRoute, "PUT", binding);
     assert.equal(bound.status, 200);
     const now = Date.now();
+    const activationScenario = process.env.TT_STAGING_ACTIVATION_SCENARIO === "1";
+    const blackoutEnd = now + (activationScenario ? 60000 : 600000);
     const policy = { method: "none", disruptive: false, requiresApproval: true, timezone: "UTC", windows: [],
-      blackouts: [{ start: new Date(now - 60000).toISOString(), end: new Date(now + 600000).toISOString() }],
+      blackouts: [{ start: new Date(now - 60000).toISOString(), end: new Date(blackoutEnd).toISOString() }],
       validUntil: null, emergency: null, independentStaging: true };
     const authorization = await actor.request(`${bindingRoute}/activation-policy`, "PUT",
       { expectedAuthorizationRevision: bound.body.authorization_revision, policy });
@@ -149,7 +152,7 @@ module.exports = async function qualifyStaging({
     config.materialBindings = { [f.bindingId]: { workspaceId, groupId: f.groupId, agentId, materialStoreRef: "customer",
       deploymentProfileRef: binding.deploymentProfileRef, profileRevision: binding.profileRevision,
       authorizationRevision: authorization.body.authorizationRevision, verificationPolicy: "installed",
-      independentStaging: true, target: { type: "endpoint", certPath, keyPath } } };
+      independentStaging: true, target: { type: "endpoint", reference: "qualification-staging", certPath, keyPath } } };
     fs.writeFileSync(configPath, JSON.stringify(config) + "\n");
     command("systemctl", ["start", "tokentimer-agent.service"]);
     const originalPid = await identity();
@@ -214,8 +217,43 @@ module.exports = async function qualifyStaging({
     assert.equal((await deployment()).job_id, null);
     const authenticatedReads = endpoint.authenticatedReads();
     assert.equal(authenticatedReads, 1, "One complete authenticated provider read for the pinned version");
-    return { provider, authenticatedAttempts: staged.attempt_count, authenticatedReads, destinationMutations,
+    const proof = { provider, authenticatedAttempts: staged.attempt_count, authenticatedReads, destinationMutations,
       stagedAcrossRestart: true, activationBlocked: true, destinationUnchanged: true };
+    if (!activationScenario) return proof;
+
+    // Keep the authorization and material scope unchanged while its blackout expires.
+    await waitFor(() => activationDecision(policy).allowed, "activation window opens", 90000);
+    await advance();
+    const activation = await deployment();
+    assert.ok(activation.job_id);
+    assert.notEqual(activation.job_id, activation.staging_job_id);
+    const job = async () => (await pool.query(`SELECT j.status,j.claimed_by_agent_id,j.payload,j.error_code,j.error_message,j.attempt_count,j.completed_at,d.failure_code
+      FROM certificate_jobs j LEFT JOIN certops_consumer_deployments d ON d.workspace_id=j.workspace_id AND d.job_id=j.id
+      WHERE j.workspace_id=$1 AND j.id=$2`, [workspaceId, activation.job_id])).rows[0];
+    let lastJob;
+    try {
+      await waitFor(async () => {
+        lastJob = await job();
+        if (["failed", "blocked", "rejected", "cancelled"].includes(lastJob?.status)) throw new Error(stagingDiagnostic.encode(lastJob));
+        return lastJob?.status === "succeeded";
+      }, "installed agent activates recovered material");
+    } catch (error) {
+      if (error.message === "Timed out: installed agent activates recovered material") throw new Error(stagingDiagnostic.encode(lastJob));
+      throw error;
+    }
+    const completed = await job();
+    assert.equal(completed.claimed_by_agent_id, agentRowId);
+    const { preparationOnly: _preparationOnly, ...stagedScope } = staged.payload.materialDeployment;
+    assert.deepEqual(completed.payload.materialDeployment, stagedScope);
+    const installed = new X509Certificate(fs.readFileSync(certPath));
+    assert.equal(installed.fingerprint256, cert.fingerprint256);
+    assert.ok(installed.checkPrivateKey(createPrivateKey(fs.readFileSync(keyPath))));
+    const observed = (await pool.query("SELECT observed_material_version_id,accepted_generation,observed_fingerprint_sha256,verification_method FROM certops_consumer_current_state WHERE workspace_id=$1 AND binding_id=$2", [workspaceId, f.bindingId])).rows[0];
+    assert.equal(observed.observed_material_version_id, f.materialVersionId);
+    assert.equal(Number(observed.accepted_generation), Number(rollout.generation));
+    assert.equal(observed.observed_fingerprint_sha256, fingerprint);
+    assert.equal(observed.verification_method, "installed");
+    return { ...proof, activationAfterRestart: { installedVerified: true, servedVerified: false } };
   } catch (error) {
     primaryError = error;
     throw error;

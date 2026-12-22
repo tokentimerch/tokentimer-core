@@ -270,6 +270,7 @@ describe("store-only qualification boundary", () => {
       "adcs-store-proof-only-v1",
       "windows-store-only-acme-v1",
       "windows-store-iis-consumers-v1",
+      "windows-material-store-only-v1",
     ]) {
       assert.equal(AGENT_DECLARED_CAPABILITIES.includes(capability), native);
     }
@@ -1024,15 +1025,32 @@ describe("registerIfNeeded", () => {
     // Windows capabilities plus adcs-enroll-v1, and the four Store capabilities
     // on native AMD64; Linux: trust-anchor-deploy-v1
     // when its prerequisites resolve, plus the Vault distribution trio) pass
-    // the manifest gate and get declared.
+    // the manifest gate and get declared. Native Windows AMD64 also
+    // advertises the Store-only connector and its material providers.
     const nativeStore = process.platform === "win32" &&
       require("./capabilities/store-platform").isNativeWindowsAmd64();
     const expectedDeclaredCapabilities = [
       "evidence-claim-binding-v1",
       "job-log-stream-v1",
       ...(process.platform === "win32"
-        ? ["windows-cert-store-v1", "iis-binding-v1", "trust-anchor-deploy-v1", "adcs-enroll-v1",
-          ...(nativeStore ? ["windows-store-only-adcs-v1", "windows-store-only-acme-v1", "windows-store-iis-consumers-v1", "adcs-store-proof-only-v1"] : [])]
+        ? [
+            "windows-cert-store-v1",
+            "iis-binding-v1",
+            "trust-anchor-deploy-v1",
+            "adcs-enroll-v1",
+            ...(nativeStore ? [
+              "windows-store-only-adcs-v1",
+              "windows-store-only-acme-v1",
+              "windows-store-iis-consumers-v1",
+              "adcs-store-proof-only-v1",
+              "material-store-vault-kv2-v1",
+              "material-store-openbao-kv2-v1",
+              "material-store-azure-key-vault-v1",
+              "deploy-from-store-v1",
+              "windows-material-store-only-v1",
+              "maintenance-calendar-v1",
+            ] : []),
+          ]
         : [
             ...(AGENT_TRUST_STORE_PREREQUISITES.candidate ? ["trust-anchor-deploy-v1"] : []),
             ...(process.platform === "linux"

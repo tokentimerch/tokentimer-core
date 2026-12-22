@@ -4,7 +4,7 @@
  * unique operator-created non-exportable CNG certificate and IIS endpoint, uses
  * independent trusted TLS before/after the actual candidate installer, and
  * removes exactly those resources. This is historical SOURCE build evidence;
- * it cannot qualify the incomplete published predecessor archive.
+ * it does not qualify the separately distributed archive.
  */
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto"),net=require("node:net"),tls=require("node:tls");
 const {createHostGate}=require("../../../packages/agent/scripts/host-gate");
@@ -18,8 +18,24 @@ function verifyUpgradeFacts(facts){
  assert.match(facts.historicalArchiveSha256,/^[a-f0-9]{64}$/);for(const arch of ["amd64","arm64"])assert.match(facts.historicalHelpers[arch],/^[a-f0-9]{64}$/);
  for(const field of fields)assert.equal(facts[field],true,field);return true;
 }
+function historicalDryRunNoop(row, expectedId){
+ if(!row)return null;
+ assert.equal(row.id,expectedId,"Historical noop job identity changed");
+ assert.equal(row.operation,"noop","Historical job must be a noop");
+ assert.equal(row.mode,"dry_run","Historical noop must remain a dry run");
+ if(row.status==="dry_run_complete"){
+  assert.ok(row.completed_at,"Historical dry-run completion timestamp required");
+  assert.ok(row.claimed_by_agent_id,"Historical dry-run claim identity required");
+  return row;
+ }
+ if(["pending_approval","approved","pending","claimed","running"].includes(row.status))return null;
+ throw new Error("Historical dry-run noop reached an unexpected terminal or unknown status");
+}
 async function freePort(){const socket=net.createServer();await new Promise((resolve,reject)=>{socket.once("error",reject);socket.listen(0,"127.0.0.1",resolve);});const port=socket.address().port;await new Promise((resolve,reject)=>socket.close(error=>error?reject(error):resolve()));return port;}
 function peer(port,pem){return new Promise((resolve,reject)=>{const socket=tls.connect({host:"127.0.0.1",port,servername:"localhost",ca:pem,rejectUnauthorized:true},()=>{try{assert.equal(socket.authorized,true);resolve(socket.getPeerCertificate().fingerprint.replace(/:/g,""));}catch(error){reject(error);}finally{socket.destroy();}});socket.once("error",reject);socket.setTimeout(10000,()=>socket.destroy(new Error("Upgrade TLS observation timed out")));});}
+function runSourceUpgradeScenario(gate, execute){
+ return gate.scenario(required[0],execute,{oracle:"Real distinct-version product installer and authenticated historical/candidate heartbeats; fresh native CNG, IIS and authenticated TLS observations across SCM migration"});
+}
 async function qualifySourceUpgrade({workDir,repoRoot,ps,waitUntil,reportDirectory,historicalEvidence,candidateVersion,migrate}){
  const site=`CertOpsUpgrade-${crypto.randomUUID()}`,subject=`CN=${site}`,directory=path.join(workDir,site),receipt=path.join(directory,"certificate.receipt"),port=await freePort();
  const quote=value=>value.replace(/'/g,"''"),endpoint=`ipport=127.0.0.1:${port}`;
@@ -27,7 +43,7 @@ async function qualifySourceUpgrade({workDir,repoRoot,ps,waitUntil,reportDirecto
  await gate.preflight();gate.report.qualificationEnvironment.identity="LocalSystem";let ownedKeyName;let siteOwned=false,sslOwned=false,certificateOwned=false;let primary;const errors=[];
  const facts={provenance:"historical-source-build",publishedArchiveUsedForInstallation:false,historicalCommit:historicalEvidence.commit,historicalVersion:historicalEvidence.version,historicalArchiveSha256:historicalEvidence.archiveSha256,historicalHelpers:historicalEvidence.helpers,candidateVersion};
  try{
- await gate.scenario(required[0],async()=>{
+ await runSourceUpgradeScenario(gate,async()=>{
  fs.mkdirSync(directory);fs.writeFileSync(path.join(directory,"index.htm"),"Owned upgrade fixture");
  ps(`if(Get-ChildItem Cert:\\LocalMachine\\My | Where-Object Subject -eq '${subject}'){throw 'Certificate collision'}; & netsh.exe http show sslcert ${endpoint} | Out-Null; if($LASTEXITCODE -eq 0){throw 'Existing native binding'};Import-Module WebAdministration;if(Test-Path 'IIS:\\Sites\\${site}'){throw 'Existing IIS site'}`);
  certificateOwned=true;
@@ -44,8 +60,24 @@ async function qualifySourceUpgrade({workDir,repoRoot,ps,waitUntil,reportDirecto
  assert.deepEqual(key(),beforeKey);assert.equal(binding(),beforeBinding);await waitUntil(async()=>await peer(port,pem)===certificate.thumbprint);
  assert.equal(ps("$s=Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\";$p=Get-CimInstance Win32_Process -Filter \"ProcessId=$($s.ProcessId)\";(Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid).Sid"),beforeIdentity);
  Object.assign(facts,{nonExportableCngKeyPreserved:true,iisBindingPreserved:true,trustedTlsPreserved:true,serviceIdentityPreserved:true});
- },{evidenceLevel:"real-host",oracle:"Real distinct-version product installer and authenticated historical/candidate heartbeats; fresh native CNG, IIS and authenticated TLS observations across SCM migration"});
- }catch(error){primary=error;}finally{
+ });
+ }catch(error){
+   primary=error;
+   const code = error instanceof Error ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
+   if ([
+     "ERR_WINDOWS_INSTALL_TIMEOUT", "ERR_WINDOWS_INSTALL_SOURCE_PREFLIGHT", "ERR_WINDOWS_INSTALL_RUNTIME_PREFLIGHT",
+     "ERR_WINDOWS_INSTALL_ROOT_PREFLIGHT", "ERR_WINDOWS_INSTALL_FAILED",
+     "ERR_WINDOWS_INSTALL_PACKAGE_PREFLIGHT",
+     "ERR_WINDOWS_INSTALL_RECOVERY",
+     "ERR_WINDOWS_INSTALL_STAGING",
+     "ERR_WINDOWS_INSTALL_PREPARATION",
+     "ERR_WINDOWS_INSTALL_ACTIVATION",
+     "ERR_WINDOWS_INSTALL_HEALTH",
+     "ERR_WINDOWS_INSTALL_ROLLED_BACK",
+   ].includes(code)) {
+     gate.report.installerFailure = code;
+   }
+ }finally{
  const clean=action=>{try{action();}catch(error){errors.push(error);}};
  if(sslOwned)clean(()=>ps(`& netsh.exe http delete sslcert ${endpoint} | Out-Null; if($LASTEXITCODE -ne 0){throw 'Owned endpoint cleanup failed'}`));
  if(siteOwned)clean(()=>ps(`Import-Module WebAdministration;if(Test-Path 'IIS:\\Sites\\${site}'){Remove-Website -Name '${site}'};if(Test-Path 'IIS:\\Sites\\${site}'){throw 'Site survived cleanup'}`));
@@ -64,4 +96,4 @@ function verifySourceUpgradeReport(report,{expectedSha=process.env.GITHUB_SHA}={
  for(const file of ["tests/e2e/helpers/certops-windows-source-upgrade.js","tests/e2e/windows-real-journey.js","scripts/certops-historical-windows-package.js"]){const sources=report.fixtureSources.filter(source=>source.file===file);assert.equal(sources.length,1);assert.equal(sources[0].sha256,crypto.createHash("sha256").update(fs.readFileSync(path.join(__dirname,"../../..",file))).digest("hex"));}
  return verifyUpgradeFacts(report.sourceUpgrade);
 }
-module.exports={qualifySourceUpgrade,verifyUpgradeFacts,verifySourceUpgradeReport,requiredScenarios:required};
+module.exports={runSourceUpgradeScenario,qualifySourceUpgrade,verifyUpgradeFacts,verifySourceUpgradeReport,historicalDryRunNoop,requiredScenarios:required};

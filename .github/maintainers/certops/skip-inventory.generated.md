@@ -8,7 +8,7 @@ Every skip below must carry a `// skip-reason: <tag>` comment immediately above 
 - `prerequisite`: needs the fixture or privilege supplied by its owning CI job
 - `unimplemented`: skipped because the feature does not exist yet
 
-Total skips found: 213
+Total skips found: 216
 
 | File | Line | Test/suite name | Kind | Reason |
 |---|---|---|---|---|
@@ -19,60 +19,63 @@ Total skips found: 213
 | `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 41 | installer isolates Node environment without changing the caller | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 63 | privileged installer paths verify source and stage before executing package code | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 175 | actual installer filesystem branches preserve literal brackets and wildcard siblings | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 253 | installer rejects writable and unverified predecessor applications | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 281 | installer rejects writable and unverified predecessor applications | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/install-agent-sh.test.js` | 36 | install-agent.sh polkit grants on re-run | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/install-agent-sh.test.js` | 128 | install-agent.sh Linux systemd dry runs | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-revocation-default.test.js` | 30 | Linux installer writes the requested default only to a new config | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-revocation-default.test.js` | 57 | Windows installer writes the requested default only to a new config | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-smoke.test.js` | 223 | selects the protected bundled root and refuses an occupied legacy or bundled slot | it(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-smoke.test.js` | 461 | reaches Running and survives a Stop-Service / Start-Service cycle | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `packages/agent/scripts/pack-release.test.js` | 229 | tracks install-agent.sh as executable in git (mode 100755) | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `packages/agent/scripts/pack-release.test.js` | 238 | assertExecutableEntries rejects a tarball whose installer lost the exec bit | dynamic (this.skip() / t.skip()) | `platform` |
+| `packages/agent/scripts/pack-release.test.js` | 241 | tracks install-agent.sh as executable in git (mode 100755) | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `packages/agent/scripts/pack-release.test.js` | 250 | assertExecutableEntries rejects a tarball whose installer lost the exec bit | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/scripts/windows-node-preflight.test.js` | 9 | checks external Node trust before any runtime probe | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/windows-service-ca.test.js` | 32 | Windows service CA arguments | describe(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 130 | restores the original application after a process dies between renames | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 132 | restores the original application and service after activation | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 135 | recovery refuses any quarantined launcher intent and enumeration errors | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 165 | launcher authorization fails closed on missing or unrelated intent | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 204 | launcher authorization rejects an invalid inherited handle before package Node is used | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 249 | launcher intent ACL validation rejects a user-owned marker | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 277 | launcher-associated recovery refuses replay even if its markers disappeared | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 312 | upgrade journal persists the authorized launcher transaction | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 354 | launcher-backed health failure preserves application and backup | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 377 | launcher-backed healthy upgrade retains recovery journal and backup | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 400 | launcher-backed activation failure preserves both staged directories | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 432 | uninstall refuses an existing recovery barrier even without launcher markers | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 467 | uninstall fails closed on journal access error but permits the absent case | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 503 | rejects an oversized recovery record before touching the existing application | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 526 | installer Node helper rejects inherited preloads and restores the caller environment | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 560 | runtime package marker selects bundled Node and rejects incomplete bundles | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 649 | service health requires the expected child to survive a second observation | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 678 | bundled bootstrap rejects ancestor permissions that can alter a reparse point | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 719 | bundled bootstrap rejects a user-owned extraction directory | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 750 | recovery refuses a journal with inherited, unprotected ACL | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 785 | validated bundled runtime stays locked against replacement during bootstrap | test(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 790 | validated bundled runtime stays locked against replacement during bootstrap | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 133 | restores the original application after a process dies between renames | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 135 | restores the original application and service after activation | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 138 | recovery refuses any quarantined launcher intent and enumeration errors | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 168 | launcher authorization fails closed on missing or unrelated intent | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 207 | launcher authorization rejects an invalid inherited handle before package Node is used | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 252 | launcher intent ACL validation rejects a user-owned marker | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 280 | launcher-associated recovery refuses replay even if its markers disappeared | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 315 | upgrade journal persists the authorized launcher transaction | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 357 | launcher-backed health failure preserves application and backup | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 380 | launcher-backed healthy upgrade retains recovery journal and backup | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 403 | launcher-backed activation failure preserves both staged directories | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 435 | uninstall refuses an existing recovery barrier even without launcher markers | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 470 | uninstall fails closed on journal access error but permits the absent case | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 506 | rejects an oversized recovery record before touching the existing application | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 529 | installer Node helper rejects inherited preloads and restores the caller environment | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 563 | runtime package marker selects bundled Node and rejects incomplete bundles | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 652 | service health requires the expected child to survive a second observation | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 681 | bundled bootstrap rejects ancestor permissions that can alter a reparse point | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 722 | bundled bootstrap rejects a user-owned extraction directory | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 753 | recovery refuses a journal with inherited, unprotected ACL | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 788 | validated bundled runtime stays locked against replacement during bootstrap | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/windows-upgrade-recovery.test.js` | 793 | validated bundled runtime stays locked against replacement during bootstrap | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/acme/acme.test.js` | 278 | POSIX hook executes non-executable archive bytes with spaces and quotes in the path | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/acme/acme.test.js` | 796 | acme.sh wrapper uses the explicit runtime and never falls back to PATH | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/config/config.test.js` | 121 | sets 0700 permissions on non-win32 platforms | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/config/config.test.js` | 129 | re-asserts 0700 on every call even if the mode was loosened | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/config/config.test.js` | 139 | applies a real restricted ACL on win32 | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/config/config.test.js` | 148 | re-asserts the ACL when a foreign principal was granted (win32) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 946 | sets 0600 permissions on the pin file on non-win32 platforms | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1043 | refuses to write the pin through a symlink | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1090 | keeps administrator access on config but not on credential files after restart (win32) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1159 | sets 0600 permissions on the credential file on non-win32 platforms | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1219 | refuses a credential file whose ACL grants Everyone (win32) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1234 | refuses a credential file owned by an untrusted principal (win32) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1247 | refuses a credential file owned by an untrusted principal (win32) | dynamic (this.skip() / t.skip()) | `platform` |
-| `packages/agent/src/config/config.test.js` | 1561 | refuses a group/other-readable credentials file (POSIX) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1571 | refuses a credentials file whose ACL grants Everyone (win32) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1582 | accepts a credentials file restricted to the agent and SYSTEM (win32) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1658 | refuses a group/other-readable credentials file (POSIX) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1670 | refuses an ACL granting Everyone and never falls back to a skip (win32) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1683 | fails closed when the ACL cannot be inspected at all (win32) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 951 | sets 0600 permissions on the pin file on non-win32 platforms | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1048 | refuses to write the pin through a symlink | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1095 | keeps administrator access on config but not on credential files after restart (win32) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1164 | sets 0600 permissions on the credential file on non-win32 platforms | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1224 | refuses a credential file whose ACL grants Everyone (win32) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1239 | refuses a credential file owned by an untrusted principal (win32) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1252 | refuses a credential file owned by an untrusted principal (win32) | dynamic (this.skip() / t.skip()) | `platform` |
+| `packages/agent/src/config/config.test.js` | 1566 | refuses a group/other-readable credentials file (POSIX) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1576 | refuses a credentials file whose ACL grants Everyone (win32) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1587 | accepts a credentials file restricted to the agent and SYSTEM (win32) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1663 | refuses a group/other-readable credentials file (POSIX) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1675 | refuses an ACL granting Everyone and never falls back to a skip (win32) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1688 | fails closed when the ACL cannot be inspected at all (win32) | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/deploy/deploy.test.js` | 564 | rejects a symlinked destination escaping the allowed root (realpath re-check) | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/deploy/deploy.test.js` | 593 | rejects a symlinked parent directory escaping the allowed root | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/deployment-destinations/execution.test.js` | 18 | (unknown - no enclosing describe()/it()/test() title found above this line) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/deployment-destinations/execution.test.js` | 309 | without supported durable ownership a writer is refused | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/deployment-destinations/ownership.test.js` | 14 | (unknown - no enclosing describe()/it()/test() title found above this line) | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/discovery/discovery.test.js` | 332 | rejects symbolic-link certificate candidates | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/src/discovery/discovery.test.js` | 367 | parses a real self-signed certificate and extracts public fields, normalizing the fingerprint | it(..., { skip }) option-object | `prerequisite` |
 | `packages/agent/src/discovery/discovery.test.js` | 396 | never reads private key bytes into the returned certificate entry, even when it peeks the key | it(..., { skip }) option-object | `prerequisite` |
@@ -84,7 +87,7 @@ Total skips found: 213
 | `packages/agent/src/discovery/windows.test.js` | 568 | unions binding-referenced stores and resolves a duplicate thumbprint in the binding's declared store | it(..., { skip }) option-object | `prerequisite` |
 | `packages/agent/src/discovery/windows.test.js` | 622 | reports an http.sys binding with no matching IIS site as http_sys, not iis_binding | it(..., { skip }) option-object | `prerequisite` |
 | `packages/agent/src/discovery/windows.test.js` | 710 | reports real subjectAltNames end-to-end from the certificate's raw bytes | it(..., { skip }) option-object | `prerequisite` |
-| `packages/agent/src/index.test.js` | 4458 | refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/index.test.js` | 4540 | refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/issuers/adcs-enrollment-reconcile.test.js` | 420 | skips E_ACCESSDENIED and denied probes so a later unique match can attach | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/issuers/adcs-enrollment.test.js` | 170 | pins a CA cert under stateDir/adcs-ca and refuses a pin mismatch | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/keys/keys.test.js` | 180 | sets 0600 on the key file and 0700 on the parent dir on non-win32 | it(..., { skip }) option-object | `platform` |
@@ -122,17 +125,17 @@ Total skips found: 213
 | `packages/mcp/src/credentialStore.test.js` | 343 | rejects a symbolic link and a missing file | it(..., { skip }) option-object | `platform` |
 | `tests/e2e/certops-adcs-gates-api-e2e.test.js` | 17 | unqualified AD CS onboarding and dispatch gates through real API | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/e2e/certops-agent-alert-e2e.test.js` | 16 | agent alert governance persists policy and rejects foreign groups and unauthorized roles | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 486 | happy path: register, heartbeat, claim, verify, result, idempotent duplicate ack | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 602 | tamper: mutating a signed field fails agent-side verification | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 616 | bootstrap token reuse is rejected with 401 | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 634 | bad agent credential is rejected with 401 | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 650 | retired agent gets 410 on heartbeat, claim, and results | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 685 | workspace kill switch blocks claims with 409 | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 708 | evidence is accepted; private key material is rejected with 422 | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 750 | second claim returns no jobs while the lease is held | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 772 | lease reaper defers, then requeues once the claiming agent goes silent | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 834 | lease reaper fails an expired job with exhausted retry budget | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 889 | sequence enforcement: monotonic accepted, regression 409, re-register resets the generation, sequence-less accepted | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 495 | happy path: register, heartbeat, claim, verify, result, idempotent duplicate ack | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 611 | tamper: mutating a signed field fails agent-side verification | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 625 | bootstrap token reuse is rejected with 401 | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 643 | bad agent credential is rejected with 401 | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 659 | retired agent gets 410 on heartbeat, claim, and results | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 694 | workspace kill switch blocks claims with 409 | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 717 | evidence is accepted; private key material is rejected with 422 | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 759 | second claim returns no jobs while the lease is held | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 781 | lease reaper defers, then requeues once the claiming agent goes silent | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 843 | lease reaper fails an expired job with exhausted retry budget | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 898 | sequence enforcement: monotonic accepted, regression 409, re-register resets the generation, sequence-less accepted | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/e2e/certops-agent-lease-api-e2e.test.js` | 18 | active claim force retirement fences real agent HTTP | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/e2e/certops-agent-log-boundaries-e2e.test.js` | 18 | agent log size and ownership boundaries through real API | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/e2e/certops-agent-log-order-e2e.test.js` | 18 | actual agent telemetry ordering, conflict and final closure | dynamic (this.skip() / t.skip()) | `prerequisite` |

@@ -1,14 +1,19 @@
-# Configuration Reference
+# Configuration reference
 
-Environment variables for TokenTimer Core, plus one CertOps workspace
-setting that is not an env var (`certOpsRequireApprovalAlways`; see
-[Job approval](#certops-job-approval)).
+For a first installation, use [Compose](INSTALL_COMPOSE.md) or [Helm](INSTALL_HELM.md). To set up email or apply a change, start with [configuration basics](CONFIGURATION_BASICS.md).
 
-Start with [Configuration basics](CONFIGURATION_BASICS.md) for precedence, SMTP, restarts, and recovery keys. This page remains the exhaustive variable reference.
+| I need to configure | Jump to |
+|---|---|
+| Server | [Startup](#core-runtime-and-bootstrap) · [URLs](#canonical-urls-and-api-docs) · [Database](#database-and-pooling) · [Proxy](#proxy) |
+| Access | [Authentication](#authentication-and-security) · [Single sign-on](#single-sign-on) · [MCP assistants](#mcp-operator-interface) |
+| Reminders | [Email](#email-and-delivery) · [Recipient verification](#recipient-verification) · [Alerts and webhooks](#alerts-limits-and-webhooks) · [WhatsApp](#whatsapp-twilio) · [PagerDuty](#pagerduty-expiration-incidents) |
+| Inventory | [Vault](configuration/vault.md) · [Azure](configuration/azure.md) · [Integration URLs](#integration-base-urls) · [Auto-sync](AUTO_SYNC.md) |
+| Certificates | [CertOps keys and limits](#certops-certificate-operations) · [Agent policy](certops/agent/configuration.md) · [Job approval](#certops-job-approval) · [Maintenance](#certops-maintenance-sweeps-worker) |
+| Operations | [Metrics](#metrics-and-observability) · [Legacy settings](#legacy-and-compatibility) |
 
-Defaults come from code fallbacks in `apps/*` and `packages/config/*`, then from compose/examples where applicable.
+Check your deployment values first. Compose and Helm can override the defaults in `apps/*` and `packages/config/*`.
 
-`unset` means optional and disabled unless you set it. `required` means you must provide a value for production.
+`unset` means there is no configured value. Check the row for the default behavior. Supply every `required` value for production.
 
 ## Core runtime and bootstrap
 
@@ -24,8 +29,8 @@ distribution rollout requests and approvals, in the CertOps worker logs.
 | `TT_MODE`                 | Core variant mode                        | `oss`                          | App mode               |
 | `NODE_ENV`                | Runtime environment                      | `development`                  | API, worker, dashboard |
 | `SESSION_SECRET`          | Session signing and stored-settings encryption secret; preserve on restore | `required`                     | API, worker            |
-| `ADMIN_EMAIL`             | First admin bootstrap email              | `admin@your-company.com`       | API bootstrap          |
-| `ADMIN_PASSWORD`          | First admin bootstrap password           | `ChangeThisSecurePassword123!` | API bootstrap          |
+| `ADMIN_EMAIL`             | First administrator email | Required for [first startup with bootstrap enabled](authentication/administration.md#first-startup) | API bootstrap |
+| `ADMIN_PASSWORD`          | First administrator password, not a reset option | Required for bootstrap. [Helm can generate it](INSTALL_HELM.md#first-login). | API bootstrap |
 | `ADMIN_NAME`              | First admin bootstrap display name       | `Administrator`                | API bootstrap          |
 | `DISABLE_ADMIN_BOOTSTRAP` | Skip first admin auto-create when `true` | `false`                        | API bootstrap          |
 | `DISABLE_MANUAL_INVITES`  | Block new manual workspace invites/direct-adds when `true` | `false`      | API                    |
@@ -265,90 +270,13 @@ The three operational notification settings accept integers of at least `1`.
 
 ## Vault AppRole authentication
 
-Inventory import can authenticate to Vault with a static token **or**
-AppRole (role ID and secret ID). The two modes are exclusive. A Vault
-Enterprise namespace is optional and applies to both modes
-(`X-Vault-Namespace` on every Vault HTTP call, including login). The
-Vault address must use `http` or `https`. For a private Vault CA, set
-`NODE_EXTRA_CA_CERTS` on the API (Node reads it at process start; see also
-the Proxy section below). Core scheduled auto-sync stays GitHub/GitLab;
-Vault AppRole auto-sync is offered where the edition already schedules
-Vault scans.
+<a id="minimum-policy"></a>
+<a id="custom-auth-mount"></a>
+<a id="client-token-ttl-and-re-authentication"></a>
+<a id="revocation"></a>
+<a id="secret-id-lifetime"></a>
 
-### Minimum policy
-
-Grant the scan token the permissions for the engines you scan.
-
-```hcl
-path "sys/mounts" {
-  capabilities = ["read"]
-}
-
-path "secret/metadata/*" {
-  capabilities = ["list"]
-}
-
-path "secret/data/*" {
-  capabilities = ["read"]
-}
-
-path "pki/certs" {
-  capabilities = ["list"]
-}
-```
-
-Adjust the mount names to match your deployment. The scanner reads
-`sys/mounts` to discover engines. The `secret/metadata/*` rule allows
-listing the KV v2 mount root and its subfolders. For PKI, TokenTimer lists
-stored serials on `pki/certs` and fetches public certificates by serial
-from `pki/cert/:serial`, which Vault and OpenBao expose without authentication.
-
-TokenTimer processes KV v2 secret data and public certificates in memory
-to discover expiry and type. It retains only the resulting metadata.
-
-### Custom auth mount
-
-If AppRole is enabled at a path other than `approle`, set `authMount` to
-that path (no leading or trailing slashes). TokenTimer POSTs
-`/v1/auth/<authMount>/login`. Dot segments (`.` / `..`) are rejected.
-
-### Client-token TTL and re-authentication
-
-TokenTimer reads TTL from `auth.lease_duration` on the login response
-(not the top-level `lease_duration`, which is typically 0). When that
-TTL is positive, it logs in again after 80% of the lease, measured from
-when the login response is received. `auth.lease_duration` of exactly 0
-keeps the client token for that scan only. A downstream Vault `403` is
-not retried as expiry; it stays a permission or revocation failure. A
-scan that cannot list mounts after a successful login is HTTP 403 with
-`code: VAULT_PERMISSION_DENIED`, not 502. A scan that can list a mount but
-cannot read some objects reports `hasErrors` / `permissionDenied` on that
-mount. The import UI shows a warning, not a green success badge.
-
-Load engines and Scan are separate API calls, so a manual import
-performs two AppRole logins.
-
-### Revocation
-
-TokenTimer does not revoke Vault tokens or secret IDs. Revoking the
-AppRole role or a secret ID stops future logins. An already-issued
-client token remains valid until its own TTL ends or an operator
-revokes it in Vault. Prefer short role and token TTLs.
-
-### Secret ID lifetime
-
-AppRole secret IDs can have a TTL and a finite `secret_id_num_uses`.
-Each login consumes a use when that limit is set. TokenTimer does not
-issue or rotate secret IDs. Recurring TokenTimer authentication
-requires either a reusable SecretID (`secret_id_num_uses=0`) or an
-external SecretID rotation mechanism; finite-use SecretIDs are
-preferable when such rotation is available. `secret_id_num_uses=0` is
-the practical configuration when TokenTimer stores a reusable SecretID
-and no external rotation exists, not HashiCorp's recommended security
-posture.
-
-Kubernetes auth is out of scope unless operators confirm AppRole is
-insufficient.
+Choose a [static token or AppRole](configuration/vault.md) and check the [minimum policy](configuration/vault.md#minimum-policy) and [auth mount](configuration/vault.md#custom-auth-mount). For failed scans, check [client-token lifetime and permission errors](configuration/vault.md#client-token-ttl-and-re-authentication), [revocation](configuration/vault.md#revocation) and [Secret ID use limits](configuration/vault.md#secret-id-lifetime).
 
 ## Single sign-on
 
@@ -359,11 +287,11 @@ To manage provider secrets in the dashboard, give every API replica the same `SS
 - **Bootstrap.** Supply the referenced environment variables for every listed provider, including disabled entries. Set `enabled: true` on at most one manifest entry. Core rejects a manifest with multiple enabled providers at startup. To recover an adopted database with multiple enabled providers through GitOps, name one of the currently enabled providers as the only enabled entry and make sure a local administrator can sign in.
 - **Network.** The API blocks private IdP addresses by default. Set `SSO_ALLOWED_IDP_CIDRS` to the intended IPv4 CIDRs in the Compose `.env` or Helm `api.env`. If the shared outbound policy is enabled, also add each IdP host to `OUTBOUND_ALLOWLIST`. Discovery and metadata requests then connect directly to the validated endpoint. Recreate the API containers or roll out the pods after changing the settings.
 - **Logout and secrets.** Set `SSO_POST_LOGOUT_REDIRECT=true` in the Compose `.env` or Helm `api.env` only after the IdP is registered to return users to `${APP_URL}/login`. File-based bootstrap refuses the provider when `SSO_SECRETS_KEYRING` or `SSO_SECRETS_KEYRING_FILE` cannot store a manifest secret. Dashboard edits keep the provider and warn instead.
-- **Linking and strict sync.** `SSO_ALLOW_AUTO_LINK_LOCAL_ACCOUNTS` and `SSO_STRICT_MEMBERSHIP_SYNC` default off. Forward them from the Compose `.env` or Helm `api.env` the same way as the other SSO settings. Leave them empty or unset so System Settings stays editable. Setting either value forces that policy on every API replica. See [authentication](AUTHENTICATION.md#single-sign-on).
+- **Linking and strict sync.** `SSO_ALLOW_AUTO_LINK_LOCAL_ACCOUNTS` and `SSO_STRICT_MEMBERSHIP_SYNC` default off. Forward them from the Compose `.env` or Helm `api.env` the same way as the other SSO settings. Leave them empty or unset so System Settings stays editable. Setting either value forces that policy on every API replica. See [authentication](authentication/sso.md).
 - **First administrator.** Keep the local bootstrap enabled for recovery. To skip it on a fresh SSO-only installation, bootstrap one working provider with `config.bootstrap_admin_groups` set to groups emitted for the intended administrator. Sign in and verify access to System Settings before inviting users.
 - **Rotation and rollback.** Distribute the new key to all replicas while retaining the old key. Switch the primary, restart the API and run `node apps/api/scripts/rotate-sso-secrets.js` inside the API container. Keep old keys with backups that need them. Before adopting an existing database, back up PostgreSQL, the manifest, external secret references and matching keyring together. To roll back, stop writers and restore that set with the previous images.
 
-See [authentication and provider setup](AUTHENTICATION.md#single-sign-on).
+See [authentication and provider setup](authentication/sso.md).
 
 ## Integration base URLs
 
@@ -397,10 +325,9 @@ actually reads. Docker Compose sources each one from a dedicated,
 `TOKENTIMER_HTTP_PROXY`, `TOKENTIMER_HTTPS_PROXY`, `TOKENTIMER_NO_PROXY`)
 rather than the bare name, so a corporate shell's own ambient `HTTP_PROXY` (or
 `NODE_USE_ENV_PROXY`) can never silently apply to your containers. Set
-`TOKENTIMER_USE_ENV_PROXY=1` whenever you set the proxy URLs in `.env`, or the
-API's `fetch` stays unproxied (the Test button keeps failing) while worker
-webhook delivery still proxies -- exactly the half-on state this release
-fixes.
+`TOKENTIMER_USE_ENV_PROXY=1` whenever you set the proxy URLs in `.env`.
+Without this setting, worker webhook delivery uses the proxy, but the API's
+**Test** button does not.
 
 | Variable              | Description                                                                     | Default value | Scope       |
 | --------------------- | -------------------------------------------------------------------------------- | -------------- | ----------- |
@@ -425,72 +352,37 @@ a NetworkPolicy that blocks the proxy it was just told to use). See
 
 ## Azure inventory authentication
 
-Azure Key Vault and Microsoft Entra (Azure AD) inventory scans accept either
-a pasted access token or an Entra app (`authMethod: client_credentials`,
-with tenant ID, client ID, and client secret). TokenTimer mints a token from
-`https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token`.
+<a id="multiple-auto-sync-configurations"></a>
 
-Commercial Azure only (`login.microsoftonline.com`, `vault.azure.net`,
-`graph.microsoft.com`). National clouds are not supported.
-`AZURE_VAULT_ADDRESS_ALLOWLIST` cannot make China or US Government Azure
-work, because token minting is hardcoded to those commercial endpoints.
-
-| Surface | Audience / scope | Least privilege |
-| ------- | ---------------- | --------------- |
-| Azure Key Vault inventory | `https://vault.azure.net/.default` | Key Vault Reader on the vault. Inventory lists secret, certificate, and key metadata; it does not fetch secret **values**. Public certificate material (`cer`) may be read to enrich subject/issuer. |
-| Entra (Azure AD) inventory | `https://graph.microsoft.com/.default` | Application.Read.All as an application permission (metadata only: names, `endDateTime`, key ids; no secret values). Directory.Read.All also works and is broader than this inventory needs. |
-
-Granting Microsoft Graph **application** permissions requires admin consent
-from a **Global Administrator** or **Privileged Role Administrator**
-(Application Administrator / Cloud Application Administrator cannot consent
-to Graph application permissions).
-
-This is not CertOps Azure DNS. CertOps DNS-01 still uses its own Entra app
-with DNS Zone Contributor on the DNS zone as documented in
-[`docs/certops/agent.md`](certops/agent.md). Do not reuse that app for
-inventory unless you intentionally want both roles on one identity.
-Client-credential Entra scans attribute results to the tenant GUID from
-OpenID discovery (`/{tenant}/v2.0/.well-known/openid-configuration`); a
-tenant domain is canonicalized to that GUID before minting. Key Vault
-client-credential mint uses the tenant GUID or domain as supplied.
-
-### Multiple auto-sync configurations
-
-Configuration names are editable and unique without regard to case within a
-workspace and provider. Each configuration has its own schedule, credentials,
-scan settings, run history, and token associations. A token discovered by
-several configurations with the same canonical source identity remains one inventory row. Only tokens originally
-created by a fenced auto-sync run are eligible for automatic deletion after
-all associations disappear; manual imports make an existing token unmanaged.
-Deleting a configuration detaches its tokens and retains them in inventory.
-Legacy tokens start unmanaged and are associated only when rediscovered.
-
-The multi-configuration capability is off after migration. A system
-administrator activates it from **System settings** (Auto-sync configurations)
-after draining old auto-sync workers and verifying the fencing-aware worker
-image, or with `POST /api/v1/admin/auto-sync/activation` and JSON
-`{"workers_drained":true,"worker_image_verified":true}`.
-That settings card is shown only until activation.
-The corresponding GET route reports activation state. From activation onward,
-worker imports without a current fenced run ID are rejected. Run-now clicks
-during a run are persisted as one follow-up manual run. A scan setting or
-enabled-state edit supersedes the current run and queues a replacement.
-An incomplete scan never removes associations. See [Auto-sync lifecycle and rollout](AUTO_SYNC.md) for the exact identity, fencing, cleanup, history, and verification contracts.
-
-Once multiple configurations exist, older API and worker images cannot be
-rolled back into that installation. Restore from a pre-activation backup or
-roll forward to a fencing-aware image instead.
-
-Pasted-token scans still work. Existing auto-sync configs keep their stored
-token until you use **Replace credentials**. Core scheduled auto-sync stays
-GitHub and GitLab; Azure Key Vault and Entra auto-sync remain an Enterprise
-capability.
-
-`AZURE_VAULT_ADDRESS_ALLOWLIST` still applies to Key Vault URLs for both
-auth methods (`token` and `client_credentials`). It does not change the
-commercial mint endpoints above.
+For manual imports, check [Key Vault and Entra permissions](configuration/azure.md). Core schedules only GitHub and GitLab scans. Before enabling [multiple auto-sync configurations](configuration/azure.md#multiple-auto-sync-configurations), review the worker and rollback requirements.
 
 ## CertOps (certificate operations)
+
+For a new installation, keep both encryption keys with your [backups](BACKUP_RESTORE.md). See [agent setup](certops/agent.md) for the host configuration.
+
+| Variable           | Description                                                                                                                                                                                                                                                                                                                                 | Default value | Scope  |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- | ------ |
+| `CERTOPS_ENABLED`  | Enable the certificate operations layer. When enabled, TokenTimer maintains a managed-certificate inventory linked to cert-category tokens, accepts public certificate (PEM) import, and bridges observations from HTTPS endpoint/domain monitors into the inventory (when the monitor has a linked token). When disabled, CertOps API endpoints return 404. Precedence: this env var > System Settings DB > code default. | `false` (app default when unset) | CertOps |
+| `CERTOPS_SIGNING_ENCRYPTION_KEY` | AES-256-GCM wrap key for the control-plane's Ed25519 job-signing private key at rest (64 hex chars = 32 bytes). Required the first time any agent registers, when the signing key is first generated; encrypt/decrypt fail closed when unset or malformed, so registration and job dispatch cannot proceed without it. `pnpm certops:rotate-signing-key` rotates the operational signing key, not this wrapping key. Replacing this value requires a separate encrypted-record migration; changing it alone makes existing signing private keys unreadable. | unset (required before registering any agent) | API |
+| `CERTOPS_REGISTRATION_ENCRYPTION_KEY` | AES-256-GCM wrap key for CertOps agent registration-replay credentials at rest (64 hex chars = 32 bytes). Required for agent registration; encrypt/decrypt fail closed when unset or malformed. Never store replay credentials as plaintext. | unset (required when registering agents) | API |
+| `CERTOPS_AGENT_ROTATION_ALL_API_FENCED` | Experimental; do not enable in production. An unexpired preparation pauses new job claims; once committed, claims remain paused until a separately gated acknowledgement. Expired preparations allow claims again until the same candidate is explicitly retried and checks pass. Enabling requires every API instance to enforce credential and job-claim fencing and a client that durably prepares its new credential. It cannot prove workspace-wide quiescence or stop effects already in flight, and does not isolate an older privileged process on the same host. | `false` | API |
+| `CERTOPS_AGENT_ROTATION_ACK_ENABLED` | Experimental; keep disabled in production until a qualified client verifies durable storage and coordinates concurrent local processes before acknowledging. The server cannot verify client disk durability. Unknown workspace effects block the first ACK, and no supported in-product closure path currently exists. This gate also requires `CERTOPS_AGENT_ROTATION_ALL_API_FENCED=true`. | `false` | API |
+| `CERTOPS_REGISTRATION_REPLAY_TTL_MS` | Short TTL for registrationId → credential replay rows after a successful register (lost-response recovery). Expired rows are swept by the CertOps maintenance worker. | `900000` (15 minutes) | API |
+| `CERTOPS_AGENT_OFFLINE_AFTER_MS` | How long an agent may go without a heartbeat (`last_seen_at`, or `created_at` if it never heartbeated) before it is treated as not-live. Read independently by two places that must be kept in sync if overridden: the API's `livenessState` fleet field (real-time, computed on every list/read call) and the CertOps maintenance worker's stale-agent sweep (periodic, persists `status='offline'`; requires the `certops` worker/CronJob target to actually be scheduled — see `docs/certops/agent.md`). | `600000` (10 minutes) | API + Worker |
+| `CERTOPS_CAPABILITY_FRESHNESS_MS` | How recently `certops_agents.capabilities_updated_at` must have been stamped (by a `register` or `heartbeat` that included `declaredCapabilities`) for a capability-gated job format to dispatch, e.g. the v2 signed-payload-b64 envelope (`signed-payload-b64-v1`) or `evidence-claim-binding-v1`-gated jobs. Merely having declared a capability at some point in the past is not enough once its declaration is older than this window; an agent that stops heartbeating for longer than the window is dispatched the legacy/ungated format on its next claim, and reverts automatically once its next heartbeat lands. Deliberately reuses `CERTOPS_AGENT_OFFLINE_AFTER_MS`'s value rather than an independently chosen number (see ADR-0012 decision on capability epochs and ADR-0003's addendum), on the reasoning that an agent whose capability assertion is already stale enough to be liveness-stale has no business being offered a capability-gated job either. | `600000` (10 minutes) | API |
+| `CERTOPS_TRANSFERABLE_KEY_BINDINGS` | JSON array of `{ workspaceId, agentId, hostname }` entries, at most 256, allowed to create [transferable Windows ACME keys](certops/agent/dns-and-acme.md#transferable-windows-keys). The agent must also list the hostname. Use the same value on both services. Helm: `config.certopsTransferableKeyBindings`. | unset (denied) | API, CertOps worker |
+| `CERTOPS_AGENT_MIN_PROTOCOL_VERSION` / `CERTOPS_AGENT_MAX_PROTOCOL_VERSION` | Supported agent protocol version window used to compute fleet `compatibilityState`. | `1.0.0` / `1.999.999` | API |
+| `CERTOPS_AGENT_MIN_AGENT_VERSION` / `CERTOPS_AGENT_MAX_AGENT_VERSION` | Supported agent build version window used to compute fleet `compatibilityState` (`blocked` outside this window). `MAX` is intentionally an unbounded reject-ceiling so the control plane never blocks an agent purely for being newer than this server knows about; it is not the reference used for the `outdated` label below. | `0.1.0` / `99.999.999` | API |
+| `CERTOPS_AGENT_LATEST_KNOWN_VERSION` | Reference agent build version used only to compute the `outdated` fleet label (more than one minor behind this value, but still inside the min/max window above). Defaults to the version of the agent package this server actually ships (`packages/agent/package.json`), so it tracks every release automatically; override only if the API is intentionally serving a different agent build than the one bundled with it. | shipped agent package version | API |
+| `CERTOPS_AGENT_CLOCK_DRIFT_WARN_MS` / `CERTOPS_AGENT_CLOCK_DRIFT_ALERT_MS` | Absolute clock-offset thresholds used to compute fleet `clockDriftState` (`warn`/`alert`). | `5000` / `30000` | API |
+| `CERTOPS_RENEWAL_THRESHOLD_DAYS` | Fleet-wide renewal lead time in days. A renewal profile's lead time takes priority. With neither set, certificates valid for under 10 days renew no earlier than halfway through their lifetime; certificates valid for 10 to under 90 days use about one-third of their lifetime before expiry, with a 7-day minimum. The sweep cadence and job execution time must fit the remaining lifetime. Certificate details show suggested alert thresholds for lifetimes of at least two days. Disabled and archived profiles are excluded from automatic renewal. | Adaptive for known short lifetimes, otherwise `30` days | API + Worker |
+| `CERTOPS_RENEWAL_PER_CA_CAP` | Maximum in-flight renewals per CA endpoint per workspace, so one CA cannot be flooded. Enforced on **every** renew creation path (scheduler sweep, manual job, bulk renew): the sweep skips over-cap certificates and retries them next tick, while manual and bulk creation fail with `409 CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED`. Certificates waiting on this cap show a distinct **At CA capacity** badge and a separate, non-alarming notice in Upcoming renewals, instead of looking like a healthy auto-renewing certificate. The wait clears automatically once earlier renewals for that CA finish. | `5` | API + Worker |
+| `CERTOPS_JOB_LEASE_SECONDS` | How long an agent's claim on a job stays valid before it must be renewed. Raise this if legitimate renewals routinely take longer. | `900` | API |
+| `CERTOPS_LEASE_HARD_GRACE_MS` | Extra time a still-heartbeating agent gets before its expired-lease job is judged. | `3600000` (1 hour) | API + Worker |
+| `CERTOPS_AGENT_LOG_RETENTION_DAYS` | Days to keep agent execution-console lines (the job's **Agent output** panel). `0` turns storage off: claims stop offering a log stream, agents send nothing, the panel reports storage as disabled, and the next retention sweep deletes every line already stored. Per-claim stream status rows are kept 30 days longer than lines. Valid integers are `0`–`3650` (10 years), bounded so purge interval math stays inside PostgreSQL `int`. Helm `config.certopsAgentLogRetentionDays` rejects out-of-range values at template time; invalid Compose or env values fall back to `30` with an API boot warning. Set the same value on the API and the `certops` worker; Compose forwards it to both. Empty Helm value omits the env so the code default applies. | `30` | API + Worker |
+| `CERTOPS_AGENT_LOG_DAILY_BYTES` | Per-workspace daily byte quota for stored console lines, shared by every job and agent in the workspace. Lines over the quota are acknowledged and counted as dropped, never retried; the panel shows how many. `0` means no quota. Valid integers are `0`–`9007199254740991` (JavaScript safe integer); Helm `config.certopsAgentLogDailyBytes` rejects out-of-range values at template time. Invalid Compose or env values fail closed at API boot (`CERTOPS_AGENT_LOG_DAILY_BYTES_INVALID`) so a mistyped quota cannot silently become unlimited. | `0` | API |
+| `TT_AGENT_LOG_STREAM` | Set to `off` on an agent to stop it streaming console lines even when the server offers a stream. Job execution and results are unaffected either way. | unset (stream when offered) | Agent |
+| `CERTOPS_AGENT_REQUIRE_SIGNED_AGENT_ID` | Agent-side flag governing only the compatibility decoder's tolerance for a signed job whose `agentId` is **missing** entirely (ADR-0012 decision 3). It has zero effect on a job whose `agentId` is present but does not match this agent's own id: a mismatch always fails closed, regardless of this flag's value, and is logged/counted as a distinct mismatch-observability event an operator can alert on (never conflated with the generic "signature verification failed" log line). It also has zero effect on the control-plane producer schema, which requires `agentId` unconditionally. By default (`true`), a signed job missing `agentId` fails closed with a distinct incompatibility error rather than a generic verification failure. Set to `false` (env var or config.json) as a **temporary rollback** only while this agent still talks to a control plane that has not finished emitting `agentId` on every signed dispatch; while overridden, the decoder tolerates absence and proceeds. The `agent-id-binding-v1` capability is advertised only from this flag's effective runtime value, never from its compiled-in default: overriding to `false` withdraws the capability on the agent's next heartbeat, and removing the override (or setting it back to `true`) restores it on the next heartbeat after that, with no agent restart required either way. **Sunset:** this flag and the absence-tolerant decoder branch it gates are a temporary rollout bridge, not a permanent option, and are expected to be removed entirely in a later release once no fleet still needs the override back to `false`. | `true` | Agent |
 
 ### Upgrading to fingerprint inventory
 
@@ -523,68 +415,35 @@ the final Core pin, contract digests, matching image/chart versions and release
 notes together after green release CI; an unreleased local composition is not
 a published compatibility guarantee.
 
-| Variable           | Description                                                                                                                                                                                                                                                                                                                                 | Default value | Scope  |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- | ------ |
-| `CERTOPS_ENABLED`  | Enable the certificate operations layer. When enabled, TokenTimer maintains a managed-certificate inventory linked to cert-category tokens, accepts public certificate (PEM) import, and bridges observations from HTTPS endpoint/domain monitors into the inventory (when the monitor has a linked token). When disabled, CertOps API endpoints return 404. Precedence: this env var > System Settings DB > code default. | `false` (app default when unset) | CertOps |
-| `CERTOPS_SIGNING_ENCRYPTION_KEY` | AES-256-GCM wrap key for the control-plane's Ed25519 job-signing private key at rest (64 hex chars = 32 bytes). Required the first time any agent registers, when the signing key is first generated; encrypt/decrypt fail closed when unset or malformed, so registration and job dispatch cannot proceed without it. `pnpm certops:rotate-signing-key` rotates the operational signing key, not this wrapping key. Replacing this value requires a separate encrypted-record migration; changing it alone makes existing signing private keys unreadable. | unset (required before registering any agent) | API |
-| `CERTOPS_REGISTRATION_ENCRYPTION_KEY` | AES-256-GCM wrap key for CertOps agent registration-replay credentials at rest (64 hex chars = 32 bytes). Required for agent registration; encrypt/decrypt fail closed when unset or malformed. Never store replay credentials as plaintext. | unset (required when registering agents) | API |
-| `CERTOPS_AGENT_ROTATION_ALL_API_FENCED` | Experimental; do not enable in production. An unexpired preparation pauses new job claims; once committed, claims remain paused until a separately gated acknowledgement. Expired preparations allow claims again until the same candidate is explicitly retried and checks pass. Enabling requires every API instance to enforce credential and job-claim fencing and a client that durably prepares its new credential. It cannot prove workspace-wide quiescence or stop effects already in flight, and does not isolate an older privileged process on the same host. | `false` | API |
-| `CERTOPS_AGENT_ROTATION_ACK_ENABLED` | Experimental; keep disabled in production until a qualified client verifies durable storage and coordinates concurrent local processes before acknowledging. The server cannot verify client disk durability. Unknown workspace effects block the first ACK, and no supported in-product closure path currently exists. This gate also requires `CERTOPS_AGENT_ROTATION_ALL_API_FENCED=true`. | `false` | API |
-| `CERTOPS_REGISTRATION_REPLAY_TTL_MS` | Short TTL for registrationId → credential replay rows after a successful register (lost-response recovery). Expired rows are swept by the CertOps maintenance worker. | `900000` (15 minutes) | API |
-| `CERTOPS_AGENT_OFFLINE_AFTER_MS` | How long an agent may go without a heartbeat (`last_seen_at`, or `created_at` if it never heartbeated) before it is treated as not-live. Read independently by two places that must be kept in sync if overridden: the API's `livenessState` fleet field (real-time, computed on every list/read call) and the CertOps maintenance worker's stale-agent sweep (periodic, persists `status='offline'`; requires the `certops` worker/CronJob target to actually be scheduled — see `docs/certops/agent.md`). | `600000` (10 minutes) | API + Worker |
-| `CERTOPS_CAPABILITY_FRESHNESS_MS` | How recently `certops_agents.capabilities_updated_at` must have been stamped (by a `register` or `heartbeat` that included `declaredCapabilities`) for a capability-gated job format to dispatch, e.g. the v2 signed-payload-b64 envelope (`signed-payload-b64-v1`) or `evidence-claim-binding-v1`-gated jobs. Merely having declared a capability at some point in the past is not enough once its declaration is older than this window; an agent that stops heartbeating for longer than the window is dispatched the legacy/ungated format on its next claim, and reverts automatically once its next heartbeat lands. Deliberately reuses `CERTOPS_AGENT_OFFLINE_AFTER_MS`'s value rather than an independently chosen number (see ADR-0012 decision on capability epochs and ADR-0003's addendum), on the reasoning that an agent whose capability assertion is already stale enough to be liveness-stale has no business being offered a capability-gated job either. | `600000` (10 minutes) | API |
-| `CERTOPS_TRANSFERABLE_KEY_BINDINGS` | JSON array of `{ workspaceId, agentId, hostname }` entries, at most 256, allowed to create [transferable Windows ACME keys](certops/agent/dns-and-acme.md#transferable-windows-keys). The agent must also list the hostname. Use the same value on both services. Helm: `config.certopsTransferableKeyBindings`. | unset (denied) | API, CertOps worker |
-| `CERTOPS_AGENT_MIN_PROTOCOL_VERSION` / `CERTOPS_AGENT_MAX_PROTOCOL_VERSION` | Supported agent protocol version window used to compute fleet `compatibilityState`. | `1.0.0` / `1.999.999` | API |
-| `CERTOPS_AGENT_MIN_AGENT_VERSION` / `CERTOPS_AGENT_MAX_AGENT_VERSION` | Supported agent build version window used to compute fleet `compatibilityState` (`blocked` outside this window). `MAX` is intentionally an unbounded reject-ceiling so the control plane never blocks an agent purely for being newer than this server knows about; it is not the reference used for the `outdated` label below. | `0.1.0` / `99.999.999` | API |
-| `CERTOPS_AGENT_LATEST_KNOWN_VERSION` | Reference agent build version used only to compute the `outdated` fleet label (more than one minor behind this value, but still inside the min/max window above). Defaults to the version of the agent package this server actually ships (`packages/agent/package.json`), so it tracks every release automatically; override only if the API is intentionally serving a different agent build than the one bundled with it. | shipped agent package version | API |
-| `CERTOPS_AGENT_CLOCK_DRIFT_WARN_MS` / `CERTOPS_AGENT_CLOCK_DRIFT_ALERT_MS` | Absolute clock-offset thresholds used to compute fleet `clockDriftState` (`warn`/`alert`). | `5000` / `30000` | API |
-| `CERTOPS_RENEWAL_THRESHOLD_DAYS` | Fleet-wide renewal lead time in days. A renewal profile's lead time takes priority. With neither set, certificates valid for under 10 days renew no earlier than halfway through their lifetime; certificates valid for 10 to under 90 days use about one-third of their lifetime before expiry, with a 7-day minimum. The sweep cadence and job execution time must fit the remaining lifetime. Certificate details show suggested alert thresholds for lifetimes of at least two days. Disabled and archived profiles are excluded from automatic renewal. | Adaptive for known short lifetimes, otherwise `30` days | API + Worker |
-| `CERTOPS_RENEWAL_PER_CA_CAP` | Maximum in-flight renewals per CA endpoint per workspace, so one CA cannot be flooded. Enforced on **every** renew creation path (scheduler sweep, manual job, bulk renew): the sweep skips over-cap certificates and retries them next tick, while manual and bulk creation fail with `409 CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED`. Certificates waiting on this cap show a distinct **At CA capacity** badge and a separate, non-alarming notice in Upcoming renewals, instead of looking like a healthy auto-renewing certificate. The wait clears automatically once earlier renewals for that CA finish. | `5` | API + Worker |
-| `CERTOPS_JOB_LEASE_SECONDS` | How long an agent's claim on a job stays valid before it must be renewed. Raise this if legitimate renewals routinely take longer. | `900` | API |
-| `CERTOPS_LEASE_HARD_GRACE_MS` | Extra time a still-heartbeating agent gets before its expired-lease job is judged. | `3600000` (1 hour) | API + Worker |
-| `CERTOPS_AGENT_LOG_RETENTION_DAYS` | Days to keep agent execution-console lines (the job's **Agent output** panel). `0` turns storage off: claims stop offering a log stream, agents send nothing, the panel reports storage as disabled, and the next retention sweep deletes every line already stored. Per-claim stream status rows are kept 30 days longer than lines. Valid integers are `0`–`3650` (10 years), bounded so purge interval math stays inside PostgreSQL `int`. Helm `config.certopsAgentLogRetentionDays` rejects out-of-range values at template time; invalid Compose or env values fall back to `30` with an API boot warning. Set the same value on the API and the `certops` worker; Compose forwards it to both. Empty Helm value omits the env so the code default applies. | `30` | API + Worker |
-| `CERTOPS_AGENT_LOG_DAILY_BYTES` | Per-workspace daily byte quota for stored console lines, shared by every job and agent in the workspace. Lines over the quota are acknowledged and counted as dropped, never retried; the panel shows how many. `0` means no quota. Valid integers are `0`–`9007199254740991` (JavaScript safe integer); Helm `config.certopsAgentLogDailyBytes` rejects out-of-range values at template time. Invalid Compose or env values fail closed at API boot (`CERTOPS_AGENT_LOG_DAILY_BYTES_INVALID`) so a mistyped quota cannot silently become unlimited. | `0` | API |
-| `TT_AGENT_LOG_STREAM` | Set to `off` on an agent to stop it streaming console lines even when the server offers a stream. Job execution and results are unaffected either way. | unset (stream when offered) | Agent |
-| `CERTOPS_AGENT_REQUIRE_SIGNED_AGENT_ID` | Agent-side flag governing only the compatibility decoder's tolerance for a signed job whose `agentId` is **missing** entirely (ADR-0012 decision 3). It has zero effect on a job whose `agentId` is present but does not match this agent's own id: a mismatch always fails closed, regardless of this flag's value, and is logged/counted as a distinct mismatch-observability event an operator can alert on (never conflated with the generic "signature verification failed" log line). It also has zero effect on the control-plane producer schema, which requires `agentId` unconditionally. By default (`true`), a signed job missing `agentId` fails closed with a distinct incompatibility error rather than a generic verification failure. Set to `false` (env var or config.json) as a **temporary rollback** only while this agent still talks to a control plane that has not finished emitting `agentId` on every signed dispatch; while overridden, the decoder tolerates absence and proceeds. The `agent-id-binding-v1` capability is advertised only from this flag's effective runtime value, never from its compiled-in default: overriding to `false` withdraws the capability on the agent's next heartbeat, and removing the override (or setting it back to `true`) restores it on the next heartbeat after that, with no agent restart required either way. **Sunset:** this flag and the absence-tolerant decoder branch it gates are a temporary rollout bridge, not a permanent option, and are expected to be removed entirely in a later release once no fleet still needs the override back to `false`. | `true` | Agent |
+<a id="job-approval-certops-job-approval"></a>
+<a id="certops-job-approval"></a>
 
-### Job approval {#certops-job-approval}
+### Job approval
 
-Workspace admins can require approval for new certificate jobs, regardless
-of the per-job checkbox. This is a workspace setting, not an env var.
-Fail-closed: the server reads `workspaces.certops_require_approval_always`
-at job creation, so omitting `requiresApproval` or passing `false` cannot
-bypass it.
+Workspace admins set **Job approval** under **Certificate Management → Settings**.
+When on, new certificate jobs, including scheduled renewals, wait for a different
+authorized approver. This takes precedence over the per-job setting. Changing
+the setting requires a fresh decision on unclaimed jobs whose authorization
+is no longer valid.
 
-| Setting | Description | Default | Scope |
-| ------- | ----------- | ------- | ----- |
-| `certOpsRequireApprovalAlways` | When on, new certificate jobs start `pending_approval`, including jobs from the dashboard, machine API tokens, bulk or scheduled renewals, and trust-anchor distribute/revoke. Diagnostic smoke checks are exempt. | `false` | Workspace |
+**Solo confirmation (self-hosted, off by default).** Set
+`CERTOPS_DISABLE_JOB_APPROVALS=true` for the Compose API and CertOps worker, or
+`config.certopsDisableJobApprovals: true` in Helm. When workspace **Job approval**
+is off, review eligible jobs and choose **Confirm execution**. Assistant,
+machine-token, and controller requests keep their established approval rules.
+Exact-version cleanup, reconciliation, retained-version rollouts, disruptive or
+approval-required deployments, and enabling automatic distribution require a
+different approver. Diagnostic smoke checks run without approval.
 
-Toggle it from **Certificate Management → Settings** under **Job approval** (badges
-**On** / **Off**; switch label **Require workspace job approval**), or via
-`GET`/`PUT /api/v1/workspaces/:id/certops/settings` (admin-only for the
-`PUT`). It shares that endpoint with the pause/resume kill switch: a
-request that sets both together applies them as one transaction, so a
-failure partway through leaves neither changed. Enabling or disabling it is
-audited (`CERTOPS_WORKSPACE_APPROVAL_POLICY_ENABLED` /
-`CERTOPS_WORKSPACE_APPROVAL_POLICY_DISABLED`).
+The settings API is `GET`/`PUT /api/v1/workspaces/:id/certops/settings`. The
+workspace setting defaults to `false`. Administrators can update it with the
+pause switch in one transaction. Changes are audited as
+`CERTOPS_WORKSPACE_APPROVAL_POLICY_ENABLED` or
+`CERTOPS_WORKSPACE_APPROVAL_POLICY_DISABLED`.
 
-Leave **Job approval off** for unattended scheduled renewals and ordinary
-latest-version rollouts. A request can still opt in with
-`requiresApproval: true`. With the setting on, scheduled jobs wait for a
-different authorized user. Turning it off affects new jobs only.
-
-Exact-version Vault/OpenBao cleanup, read-only reconciliation of an uncertain
-deployment, retained-version rollouts, disruptive or approval-required
-deployments, and enabling preauthorized automatic distribution require separate
-approval even when **Job approval** is off. Diagnostic transport smoke checks
-run in dry-run mode without job approval. See the
-[distribution lifecycle guide](certops/distribution-lifecycle.md) for details.
-
-**Operator guidance for upgrades from 0.18.0:** if an ordinary latest-version
-Vault rollout is already waiting for approval and you want to proceed alone,
-cancel that pending job, leave workspace Job approval off, and submit a new
-rollout with a new `Idempotency-Key`. Reusing the old key returns the original
-gated request.
+**Operator guidance:** to replace an ordinary pending rollout, cancel it and
+submit a fresh request with a new `Idempotency-Key`. Reusing the old key returns
+the original job.
 
 Vault publication and rollout are separate operations. A scheduled renewal can
 publish a new version, but publication alone does not request a rollout to
@@ -705,81 +564,14 @@ last-success timestamps; no Pushgateway is required. See
 | `WHATSAPP_RATE_PER_MIN`                                | Outbound WhatsApp message rate cap                 | `60`          | WhatsApp throttling |
 | `WHATSAPP_DRY_RUN`                                     | Log messages without sending when `true`           | `false`       | WhatsApp testing    |
 
-### Admin Setup: Twilio WhatsApp
+<a id="1-configure-twilio-credentials-in-system-settings"></a>
+<a id="2-configure-endpoint-alert-template-sids-at-deployment-level"></a>
+<a id="3-create-twilio-content-templates"></a>
+<a id="4-verification-checklist"></a>
 
-Use this flow when an admin wants to enable WhatsApp notifications, expiry templates, weekly digest, and endpoint alert templates.
+<a id="admin-setup-twilio-whatsapp"></a>
 
-#### 1. Configure Twilio credentials in System Settings
-
-As an admin, open `System Settings` -> `WhatsApp (Twilio)` and fill:
-
-- `Account SID`
-- `Auth Token`
-- `WhatsApp From Number`
-
-Optional template SIDs that can already be configured in the UI:
-
-- `Alert (Expires) Template SID`
-- `Alert (Expired) Template SID`
-- `Test Message Template SID`
-- `Weekly Digest Template SID`
-
-#### 2. Configure endpoint alert template SIDs at deployment level
-
-Endpoint down and endpoint recovered WhatsApp alerts use dedicated deployment variables:
-
-- `TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_DOWN`
-- `TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_RECOVERED`
-
-Set them in your deployment method:
-
-- local compose: `deploy/compose/.env`
-- Helm: `deploy/helm/values.yaml`
-- Kubernetes manifests or secret/config injection in your runtime environment
-
-After changing these values, restart the delivery worker so it picks up the new template SIDs.
-
-#### 3. Create Twilio content templates
-
-Create 2 approved Twilio WhatsApp templates with these exact variable names.
-
-**Endpoint down template:**
-
-```text
-Hello {{recipient_name}},
-
-TokenTimer detected that endpoint {{endpoint_name}} is DOWN.
-URL: {{endpoint_url}}
-Linked token: {{token_name}}
-Detected at: {{detected_at}}
-```
-
-**Endpoint recovered template:**
-
-```text
-Hello {{recipient_name}},
-
-TokenTimer detected that endpoint {{endpoint_name}} has RECOVERED.
-URL: {{endpoint_url}}
-Linked token: {{token_name}}
-Detected at: {{detected_at}}
-```
-
-Variables sent by TokenTimer for endpoint WhatsApp alerts:
-
-- `recipient_name`
-- `endpoint_name`
-- `endpoint_url`
-- `token_name`
-- `detected_at`
-
-#### 4. Verification checklist
-
-- Use `Send test WhatsApp` in `System Settings` to verify base Twilio credentials and sender configuration.
-- Trigger an endpoint outage and confirm the delivery log shows channel `whatsapp`.
-- Confirm the delivery metadata records:
-  - `template_kind = endpoint_down` for outage alerts
-  - `template_kind = endpoint_recovered` for recovery alerts
+[Set up the sender](configuration/whatsapp.md) for expiry reminders and weekly digests. For endpoint alerts, [create both templates](configuration/whatsapp.md#create-the-endpoint-templates), [set their IDs](configuration/whatsapp.md#set-the-endpoint-template-ids) and [check delivery](configuration/whatsapp.md#verification-checklist).
 
 ## PagerDuty expiration incidents
 

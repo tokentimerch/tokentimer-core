@@ -1,6 +1,5 @@
 "use strict";
-/** Offline contract/adversarial checks; no SCM control, certificate, CNG or TLS
- * action executes here. Native success remains a qualified Windows prerequisite. */
+/** Offline contracts and loopback HTTPS. Native service controls require Windows. */
 const test = require("node:test"),
   assert = require("node:assert/strict"),
   fs = require("node:fs"),
@@ -71,6 +70,10 @@ test("native custody script binds exact protected machine key and hostname store
     port: 44321,
   });
   assert.match(script, /SslSniBindingInfo/);
+  assert.match(script, /Get-ChildItem -LiteralPath/);
+  assert.match(script, /Get-ItemProperty -LiteralPath \$_.PSPath/);
+  assert.match(script, /HostnamePort -ieq 'owned.example.test:44321'/);
+  assert.match(script, /\$bindings.Count -ne 1/);
   assert.match(script, /SslCertStoreName -ine 'My'/);
   assert.match(script, /IsMachineKey/);
   assert.match(script, /ExportPolicy -ne 0/);
@@ -88,6 +91,24 @@ test("native custody script binds exact protected machine key and hostname store
       port: 0,
     }),
   );
+});
+
+test("SNI selection reads GUID-key values and fails closed for missing or ambiguous bindings", { skip: process.platform !== "win32" }, () => {
+  const { spawnSync } = require("node:child_process");
+  const selected = h.bindingScript({ thumbprint: "A".repeat(40), domain: "owned.example.test", port: 44321 });
+  const run = (rows) => {
+    const encoded = Buffer.from(JSON.stringify(rows), "utf8").toString("base64");
+    const script = `$ErrorActionPreference='Stop';$global:fixture=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}'))|ConvertFrom-Json;function Get-ChildItem {param($LiteralPath,$ErrorAction) foreach($row in $global:fixture){[pscustomobject]@{PSPath=$row.key}}};function Get-ItemProperty {param($LiteralPath,$ErrorAction) $row=@($global:fixture|Where-Object {$_.key -ceq $LiteralPath});if($row.Count -ne 1){throw 'fixture key'};[pscustomobject]@{HostnamePort=$row[0].hostname;SslCertHash=[byte[]]$row[0].hash;SslCertStoreName=$row[0].store;AppId=$row[0].appId}};${selected}if([string]$b.AppId -cne 'fixture-app'){throw 'wrong app'};'matched'`;
+    return spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", timeout: 15000, windowsHide: true });
+  };
+  const row = { key: "{GUID}", hostname: "OWNED.EXAMPLE.TEST:44321", hash: Array(20).fill(170), store: "MY", appId: "fixture-app" };
+  const other = { ...row, key: "{OTHER}", hostname: "other.example.test:44321" };
+  const ok = run([other, row]);
+  assert.equal(ok.status, 0, ok.stderr); assert.match(ok.stdout, /matched/);
+  for (const rows of [[], [other], [row, { ...row, key: "{DUPLICATE}" }], [{ ...row, hash: Array(20).fill(187) }], [{ ...row, store: "Root" }]]) {
+    const result = run(rows);
+    assert.notEqual(result.status, 0, result.stdout);
+  }
 });
 
 test("claim polling last-seen advancement cannot replace real heartbeat uptime", () => {
@@ -249,4 +270,94 @@ test("sticky SCM guard precedes the first native identity observation", () => {
   const guard = source.indexOf("active.add(receipt.root)");
   const observe = source.indexOf("const original = observe()");
   assert.ok(guard > 0 && observe > guard);
+});
+
+async function withOwnedSite(handler, check) {
+  const { generateSelfSignedCert } = require("./proxy-smoke/cert-gen");
+  const domain = "owned.example.test";
+  const { keyPem, certPem } = generateSelfSignedCert({
+    commonName: domain, dnsNames: [domain], ipAddresses: [],
+  });
+  const server = require("node:https").createServer({ key: keyPem, cert: certPem }, handler);
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    await check({ domain, port: server.address().port, roots: [{ pem: certPem }] });
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+test("IIS observation verifies the SNI leaf even when browsing is forbidden", async () => {
+  let seen;
+  await withOwnedSite((req, res) => {
+    seen = [req.method, req.headers.host, req.socket.servername, req.headers.connection];
+    res.writeHead(403, { Connection: "close" });
+    res.end();
+  }, async (c) => {
+    const crypto = require("node:crypto");
+    const certificate = new crypto.X509Certificate(c.roots[0].pem);
+    assert.equal(
+      await h.trustedLeaf(c),
+      crypto.createHash("sha256").update(certificate.raw).digest("hex"),
+    );
+    assert.deepEqual(seen, ["HEAD", c.domain, c.domain, "close"]);
+    assert.equal((await h.trustedCertificate(c)).fingerprint, certificate.fingerprint);
+  });
+});
+
+test("IIS observation rejects untrusted chains and mismatched hostnames", async () => {
+  await withOwnedSite((req, res) => res.end(), async (c) => {
+    const { certPem } = require("./proxy-smoke/cert-gen").generateSelfSignedCert();
+    await assert.rejects(h.trustedLeaf({ ...c, roots: [{ pem: certPem }] }));
+    await assert.rejects(h.trustedLeaf({ ...c, domain: "other.example.test" }));
+  });
+});
+
+test("IIS observation rejects an incomplete response after a trusted handshake", async () => {
+  await withOwnedSite((req) => {
+    req.socket.end("HTTP/1.1 200 OK\r\nX-Incomplete: yes\r\n");
+  }, async (c) => assert.rejects(h.trustedLeaf(c)));
+});
+
+test("IIS observation times out if the peer never responds", { timeout: 20000 }, async () => {
+  await withOwnedSite(() => {}, async (c) => assert.rejects(h.trustedLeaf(c), /timed out/));
+});
+
+test("a trusted response must drain without a late socket error", async (t) => {
+  const { EventEmitter } = require("node:events");
+  const { certPem } = require("./proxy-smoke/cert-gen").generateSelfSignedCert();
+  const raw = new (require("node:crypto").X509Certificate)(certPem).raw;
+  const https = require("node:https");
+  let request, socket;
+  t.mock.method(https, "request", (_options, onResponse) => {
+    request = new EventEmitter();
+    socket = new EventEmitter();
+    socket.authorized = true;
+    socket.getPeerCertificate = () => ({ raw });
+    request.destroy = () => {};
+    request.end = () => {
+      request.emit("socket", socket);
+      socket.emit("secureConnect");
+      const response = new EventEmitter();
+      response.complete = true;
+      response.resume = () => response.emit("end");
+      onResponse(response);
+    };
+    return request;
+  });
+  for (const lateFailure of [false, true]) {
+    let settled = false;
+    const observed = h.trustedCertificate({
+      domain: "localhost", port: 443, roots: [{ pem: certPem }],
+    }).then(() => true, () => false).finally(() => { settled = true; });
+    if (lateFailure) request.emit("error", new Error("reset"));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false);
+    socket.emit("close", lateFailure);
+    assert.equal(await observed, !lateFailure);
+  }
 });

@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -213,6 +214,113 @@ class PilotRepackTests(unittest.TestCase):
             (stage / runtime).write_bytes(b"different runtime")
             with self.assertRaisesRegex(ValueError, "Unexpected signing delta"):
                 pilot.repack(unsigned_members, stage, targets, root / "modified-runtime.tgz")
+
+
+    def test_repack_is_deterministic_and_carries_no_gzip_name(self):
+        scripts = Path(__file__).resolve().parent
+        spec = importlib.util.spec_from_file_location("pilot_archive_det", scripts / "windows-signing-pilot-archive.py")
+        pilot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pilot)
+        members = [("package/a.txt", 0o644, b"one"), ("package/b.exe", 0o755, b"two")]
+        with tempfile.TemporaryDirectory() as temporary:
+            outputs = []
+            for name, mtime in (("first", 1_000_000_000), ("second", 2_000_000_000)):
+                stage = Path(temporary) / name / "stage"
+                stage.parent.mkdir(parents=True)
+                pilot.extract(members, stage)
+                (stage / "package" / "a.txt").write_bytes(b"signed")
+                for path in (stage / "package").rglob("*"):
+                    if path.is_file():
+                        os.utime(path, (mtime, mtime))
+                output = Path(temporary) / name / "out.tgz"
+                pilot.repack(members, stage, ["a.txt"], output, expected_count=1)
+                outputs.append(output.read_bytes())
+            self.assertEqual(sha(outputs[0]), sha(outputs[1]))
+            self.assertEqual(outputs[0][4:8], b"\0\0\0\0")
+            self.assertEqual(outputs[0][3] & 0x08, 0, "gzip FNAME flag must be clear")
+            with tarfile.open(fileobj=io.BytesIO(outputs[0]), mode="r:gz") as archive:
+                for member in archive.getmembers():
+                    self.assertEqual((member.mtime, member.uid, member.gid, member.uname, member.gname), (0, 0, 0, "", ""))
+                    self.assertEqual(member.pax_headers, {})
+
+
+class StandardRepackTests(unittest.TestCase):
+    def test_repack_accepts_the_store_signature_and_preserves_other_package_files(self):
+        scripts = Path(__file__).resolve().parent
+        baseline = json.loads(subprocess.check_output([
+            "node", "-e", "console.log(JSON.stringify(require(process.argv[1]).OWNED))",
+            str(scripts / "windows-signing-targets.cjs"),
+        ]))
+        connector = "src/windows-material/store-connector.ps1"
+        manifest = "package/src/capabilities/qualified-capabilities.json"
+        archive_name = "tokentimer-agent-1.2.3.tgz"
+        for store_qualified in (False, True):
+            with self.subTest(store_qualified=store_qualified), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                targets = [*baseline, connector] if store_qualified else baseline
+                qualified = ["windows-material-store-only-v1"] if store_qualified else []
+                settings = json.dumps({"qualified": qualified}).encode()
+                contents = [(f"package/{target}", b"unsigned", tarfile.REGTYPE) for target in targets]
+                contents += [
+                    ("package/package.json", b'{"name":"@tokentimer/agent","private":true,"version":"1.2.3"}',
+                     tarfile.REGTYPE),
+                    (manifest, settings, tarfile.REGTYPE),
+                ]
+                unsigned = root / archive_name
+                archive = make_archive(contents)
+                unsigned.write_bytes(archive)
+                stage = root / "stage"
+                command = [sys.executable, str(scripts / "windows-agent-release-archive.py")]
+                args = ["--archive", str(unsigned), "--sha256", sha(archive),
+                        "--version", "1.2.3", "--stage", str(stage)]
+                subprocess.run([*command, "extract", *args], check=True, capture_output=True)
+                for target in targets:
+                    (stage / "package" / target).write_bytes(b"signed")
+
+                signed = root / "signed"
+                signed.mkdir()
+                output = signed / archive_name
+                result = subprocess.run([*command, "repack", *args, "--output", str(output)],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                digest = sha(output.read_bytes())
+                self.assertEqual(result.stdout.strip(), digest)
+                self.assertEqual(output.with_name(archive_name + ".sha256").read_text("ascii"),
+                                 f"{digest}  {archive_name}\n")
+                with tarfile.open(output, "r:gz") as candidate:
+                    for target in targets:
+                        self.assertEqual(candidate.extractfile(f"package/{target}").read(), b"signed")
+                    self.assertEqual(candidate.extractfile(manifest).read(), settings)
+
+                tampered = root / "tampered"
+                tampered.mkdir()
+                (stage / manifest).write_bytes(settings + b"\n")
+                refused = subprocess.run([*command, "repack", *args, "--output", str(tampered / archive_name)],
+                                         capture_output=True, text=True)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(f"Unexpected signing delta for {manifest}", refused.stderr)
+
+
+    def test_amd64_bundle_requires_the_bundled_flag_and_the_pinned_runtime(self):
+        scripts = Path(__file__).resolve().parent
+        command = [sys.executable, str(scripts / "windows-agent-release-archive.py")]
+        runtime = "package/runtime/amd64/node.exe"
+        for package, runtime_bytes, reason in (
+            (b'{"name":"@tokentimer/agent","private":true,"version":"1.2.3"}', b"not node", "windowsBundledRuntime"),
+            (b'{"name":"@tokentimer/agent","private":true,"version":"1.2.3","windowsBundledRuntime":true}', b"not node", "pinned digest"),
+        ):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                archive_name = "tokentimer-agent-1.2.3-windows-amd64.tgz"
+                archive = root / archive_name
+                contents = [("package/package.json", package, tarfile.REGTYPE), (runtime, runtime_bytes, tarfile.REGTYPE)]
+                data = make_archive(contents)
+                archive.write_bytes(data)
+                args = ["--archive", str(archive), "--sha256", sha(data), "--version", "1.2.3",
+                        "--architecture", "amd64", "--stage", str(root / "stage")]
+                result = subprocess.run([*command, "extract", *args], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("windowsBundledRuntime" if reason == "windowsBundledRuntime" else "pinned digest", result.stderr)
 
 
 if __name__ == '__main__':

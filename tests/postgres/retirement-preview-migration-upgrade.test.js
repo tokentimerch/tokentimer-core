@@ -12,6 +12,7 @@ const { composeMigrations } = require("../../apps/api/migrations/compose-migrati
 
 test("an applied retirement preview upgrades and replays without rewriting its ledger", async () => {
   const full = migrations.slice();
+  const soloApproval = full.some(({ name }) => name === "certops_solo_approval_authority");
   try {
     assert.equal((await pool.query("SELECT to_regclass('public.migrations') AS name")).rows[0].name, null);
     const retirement = full.find((entry) => entry.name === "certops_retirement_dossiers");
@@ -44,11 +45,16 @@ test("an applied retirement preview upgrades and replays without rewriting its l
       { version: 127, name: "auto_sync_creation_expiration" },
       { version: 128, name: "shared_sso_schema" },
       { version: 129, name: "certops_acme_store_cancelled" },
-      { version: 130, name: "certops_deployment_destination_operations" },
-      { version: 131, name: "certops_deployment_destination_ownership" },
-      { version: 132, name: "certops_deployment_destination_observation" },
-      { version: 133, name: "certops_controller_destination_domain_fence" },
-      { version: 134, name: "certops_destination_ownership_transition" },
+      ...(soloApproval ? [{ version: 130, name: "certops_solo_approval_authority" }] : []),
+      { version: soloApproval ? 131 : 130, name: "workspace_weekly_digest_day" },
+      { version: soloApproval ? 132 : 131, name: "certops_agent_log_disabled_reason" },
+      { version: soloApproval ? 133 : 132, name: "certops_store_only_connector" },
+      { version: soloApproval ? 134 : 133, name: "certops_identity_restore" },
+      { version: soloApproval ? 135 : 134, name: "certops_deployment_destination_operations" },
+      { version: soloApproval ? 136 : 135, name: "certops_deployment_destination_ownership" },
+      { version: soloApproval ? 137 : 136, name: "certops_deployment_destination_observation" },
+      { version: soloApproval ? 138 : 137, name: "certops_controller_destination_domain_fence" },
+      { version: soloApproval ? 139 : 138, name: "certops_destination_ownership_transition" },
     ]);
     await runMigrations();
     assert.deepEqual((await pool.query("SELECT * FROM migrations ORDER BY version")).rows, upgraded);

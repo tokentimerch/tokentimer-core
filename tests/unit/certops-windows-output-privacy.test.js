@@ -5,13 +5,38 @@
  * create certificates or qualify Windows certificate execution. */
 const {test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http=require("node:http"),{spawnSync}=require("node:child_process");
 const {prepareOutputPrivacy,verifyPrivacyReport}=require("../e2e/helpers/certops-windows-output-privacy");
+test("ACME diagnostics recognize split markers without retaining arbitrary output",()=>{
+ const {acmeErrorObserver,knownHints}=require("../e2e/helpers/certops-windows-output-child");
+ const observer=acmeErrorObserver();
+ for(const text of ["opaque data Sign fa","iled: synthetic-path"," Error registering account: example.test"," Sign failed: other"]){
+  observer.observe(Buffer.from(text));
+ }
+ assert.deepEqual(observer.codes(),["account","signature"]);
+ assert.deepEqual(knownHints(["signature","untrusted",{},"signature"]),["signature"]);
+ assert.deepEqual(knownHints("signature"),[]);
+});
 test("real output child preserves executable argv environment and nonzero exit without publishing raw sentinels",async()=>{
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),"certops-output-child-"));let proof;
  try{
-  proof=await prepareOutputPrivacy(directory,process.execPath,["-e","process.stdout.write('actual-delegate:'+process.env.QUALIFICATION_BENIGN+':'+process.argv[1]);process.exitCode=17","argument with spaces"],"http://127.0.0.1:1");
+  proof=await prepareOutputPrivacy(directory,process.execPath,["-e","process.stdout.write('actual-delegate:'+process.env.QUALIFICATION_BENIGN+':'+process.argv[1]);process.stderr.write('Error getting authz. synthetic-detail');process.exitCode=17","argument with spaces"],"http://127.0.0.1:1");
   const child=spawnSync(proof.argv[0],proof.argv.slice(1),{encoding:"utf8",timeout:30000,env:{...process.env,QUALIFICATION_BENIGN:"present"}});assert.ifError(child.error);assert.equal(child.status,17);
   assert.equal(child.stdout.includes("actual-delegate:present:argument with spaces"),true);for(const value of [proof.recipe.bearer,proof.recipe.password,proof.recipe.pemPayload]){assert.equal(child.stdout.includes(value),true);assert.equal(child.stderr.includes(value),true);}
-  const files=fs.readdirSync(proof.directory);assert.equal(files.length,1);const receipt=JSON.parse(fs.readFileSync(path.join(proof.directory,files[0]),"utf8"));assert.equal(receipt.stdoutEmitted,true);assert.equal(receipt.stderrEmitted,true);assert.equal(receipt.delegatedExit,17);assert.equal(JSON.stringify(receipt).includes(proof.recipe.password),false);
+  const files=fs.readdirSync(proof.directory);assert.equal(files.length,1);const receipt=JSON.parse(fs.readFileSync(path.join(proof.directory,files[0]),"utf8"));assert.equal(receipt.stdoutEmitted,true);assert.equal(receipt.stderrEmitted,true);assert.equal(receipt.delegatedExit,17);
+  assert.ok(child.stderr.includes("Error getting authz. synthetic-detail"));
+  assert.deepEqual(receipt.acmeHints,["authorization"]);
+  assert.doesNotMatch(JSON.stringify(receipt),/synthetic-detail/);assert.equal(JSON.stringify(receipt).includes(proof.recipe.password),false);
+ }finally{if(proof)await proof.close();fs.rmSync(directory,{recursive:true,force:true});}
+});
+test("wrapper redirects only ACME home and refuses replacement or ambiguous flags",async()=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),"certops-acme-test-"));let proof;
+ try{
+  const root=path.join(directory,"certops-acme-"+require("node:crypto").randomBytes(8).toString("hex"));fs.mkdirSync(root);
+  proof=await prepareOutputPrivacy(directory,process.execPath,["-e","process.stdout.write('DELEGATE:'+JSON.stringify({args:process.argv.slice(1),home:process.env.LE_CONFIG_HOME}))","--","--home","Unicode é [fixture]","--config-home","Unicode é [fixture]","--csr","Unicode é [fixture]/request.csr","--domain","example.test"],"http://127.0.0.1:1",{acmeRoot:root});
+  const launch=()=>spawnSync(proof.argv[0],proof.argv.slice(1),{encoding:"utf8",timeout:30000});
+  const result=launch();assert.equal(result.status,0);const delegated=JSON.parse(result.stdout.split("DELEGATE:")[1]);
+  assert.deepEqual(delegated.args,["--home",proof.recipe.acmeHome,"--config-home",proof.recipe.acmeHome,"--csr","Unicode é [fixture]/request.csr","--domain","example.test"]);assert.equal(delegated.home,proof.recipe.acmeHome);
+  assert.notEqual(spawnSync(proof.argv[0],[...proof.argv.slice(1),"--home","other"],{encoding:"utf8",timeout:30000}).status,0);
+  fs.renameSync(root,root+"-old");fs.mkdirSync(root);assert.notEqual(launch().status,0);
  }finally{if(proof)await proof.close();fs.rmSync(directory,{recursive:true,force:true});}
 });
 test("owned observer forwards real upload unchanged while detecting synthetic secret exposure",async()=>{
@@ -36,8 +61,43 @@ test("observer refuses absolute, traversing, encoded or foreign paths and drains
 });
 
 test("privacy proof requires actual emission, withholding, HTTP persistence and both producer hashes",()=>{
- const crypto=require("node:crypto");const sourceFiles=["tests/e2e/helpers/certops-windows-output-child.js","tests/e2e/helpers/certops-windows-output-privacy.js","tests/e2e/windows-real-journey.js"];
+ const crypto=require("node:crypto");const sourceFiles=["tests/e2e/helpers/certops-windows-output-child.js","tests/e2e/helpers/certops-windows-output-privacy.js","tests/e2e/windows-real-journey.js","packages/agent/bin/dns_certops.sh"];
  const report={startedAt:new Date(Date.now()-1000).toISOString(),finishedAt:new Date().toISOString(),schemaVersion:1,suite:"windows-native-child-output-privacy",status:"passed",strict:true,requiredScenarios:["windows-native-child-output-withheld"],scenarios:[{id:"windows-native-child-output-withheld",status:"passed"}],candidateSha:process.env.GITHUB_SHA||"a".repeat(40),qualificationEnvironment:{osFamily:"windows",osVersion:"2022",build:"20348",identity:"LocalSystem",measurement:"native",keyProfile:"rsa-2048",keyAlgorithm:"rsa",keySize:2048},actualNativeIdentity:"LocalSystem",actualStdoutAndStderrEmission:true,actualDelegatedSuccess:true,actualAcmeSuccessLogObserved:true,actualHttpUploadsSecretFree:true,persistedLogsEvidenceResultsSecretFree:true,scmConsoleSecretFree:true,childOutputPolicy:"captured-and-withheld-not-live-forwarded",nativeCertificateOutcome:"parent-independent-CNG-IIS-trusted-TLS",receiptCount:1,jobLogCount:2,evidenceCount:3,httpUploadCount:4,fixtureSources:sourceFiles.map(file=>({file,sha256:crypto.createHash("sha256").update(fs.readFileSync(path.resolve(__dirname,"../..",file))).digest("hex")}))};
  assert.equal(verifyPrivacyReport(report),true);assert.throws(()=>verifyPrivacyReport(report,{expectedSha:"f".repeat(40)}));
  for(const change of [{actualStdoutAndStderrEmission:false},{actualDelegatedSuccess:false},{actualHttpUploadsSecretFree:false},{scmConsoleSecretFree:false},{httpUploadCount:0},{receiptCount:33},{fixtureSources:[]},{childOutputPolicy:"live-console-lines"},{qualificationEnvironment:{...report.qualificationEnvironment,build:"26100"}}])assert.throws(()=>verifyPrivacyReport({...report,...change}));
+});
+
+test("DNS diagnostics distinguish the shell, configuration and hook without logging input", () => {
+  const { acmeErrorObserver, knownHints } = require("../e2e/helpers/certops-windows-output-child");
+  for (const [hint, first, last] of [
+    ["dns-path", "dns_certops: CERTOPS_DNS_", "HOOK is unset"],
+    ["dns-input", "certops-dns-hook: no zoneProvider", "Map entry covers private.invalid"],
+    ["dns-client", "certops-dns-hook: fat", "al error: private payload"],
+    ["dns-config", "certops-dns-hook: tokentimer-", "agent: private payload"],
+    ["dns-local", "certops-dns-hook: fetch ", "failed: private payload"],
+    ["dns-runtime", "certops-dns-hook: EP", "ERM: private payload"],
+    ["dns-module", "certops-dns-hook: Cannot find mo", "dule private payload"],
+    ["dns-file", "certops-dns-hook: ENO", "ENT private payload"],
+    ["dns-permission", "certops-dns-hook: EAC", "CES private payload"],
+    ["dns-parse", "certops-dns-hook: Syntax", "Error private payload"],
+  ]) {
+    const observer = acmeErrorObserver();
+    observer.observe(Buffer.from(first));
+    observer.observe(Buffer.from(last));
+    const expected = [hint, "dns-hook"];
+    if (hint === "dns-input") expected.push("dns-config-map");
+    if (hint === "dns-runtime") expected.push("dns-permission");
+    if (hint === "dns-local") expected.push("dns-network");
+    if (hint === "dns-permission" || hint === "dns-file") expected.push("dns-runtime");
+    assert.deepEqual(knownHints([...observer.codes(), last]).sort(), expected.sort());
+  }
+  // acme.sh reports this even when the hook never started.
+  const observer = acmeErrorObserver();
+  observer.observe(Buffer.from("Error adding TXT rec"));
+  observer.observe(Buffer.from("ord: private payload"));
+  assert.deepEqual(knownHints(observer.codes()), ["dns-add"]);
+  const dnsObserver = acmeErrorObserver();
+  dnsObserver.observe(Buffer.from('{"ok":false,"provider":"pebble-challtestsrv",'));
+  dnsObserver.observe(Buffer.from('"detail":"presentChallenge failed: fetch failed"}'));
+  assert.deepEqual(knownHints(dnsObserver.codes()), ["dns-network", "dns-provider-fetch"]);
 });

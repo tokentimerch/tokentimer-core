@@ -75,7 +75,7 @@ test("Windows binding admission rejects installed-only assurance without writing
     statements.push(sql);
     if (sql.includes("FROM workspaces")) return { rows: [{ id: randomUUID(), certops_paused: false }] };
     if (sql.includes("FROM system_settings")) return { rows: [{ certops_settings: { enabled: true } }] };
-    if (sql.includes("SELECT platform FROM certops_agents")) return { rows: [{ platform: "win32" }] };
+    if (sql.includes("FROM certops_agents")) return { rows: [{ platform: "win32" }] };
     return { rows: [], rowCount: 0 };
   }, release() {} };
   t.mock.method(database.pool, "connect", async () => client);

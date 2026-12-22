@@ -12,8 +12,41 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **Transferable Windows ACME keys.** An approved agent can create an exportable RSA key for one exact hostname when the certificate must also be deployed outside Windows. Other Windows Store keys stay non-exportable. **Operator action:** to use it, set `CERTOPS_TRANSFERABLE_KEY_BINDINGS` on the API and CertOps worker and `execution.transferableKeyHosts` on the agent. An administrator of that host can export the key. See [Transferable Windows keys](docs/certops/agent/dns-and-acme.md#transferable-windows-keys).
+
+## [0.23.0] - 2026-12-21
+
+### Added
+
+- **Shared certificate distribution to the Windows Certificate Store.** Set up a Windows consumer to import the selected certificate and private key into `LocalMachine\My`, with an explicit service-account ACL and a non-exportable machine key. TokenTimer verifies installation. Verify application use separately. [Windows consumer setup](docs/certops/distribution-extensions.md#windows-certificate-store)
+- **Renewal alert timeline.** Failed renewal jobs show alert requests, queued or skipped outcomes, and recorded delivery attempts. Group context is captured when available; queueing alone does not confirm delivery. [Job timeline](docs/certops/executor-api.md#8-timeline-in-the-dashboard)
+- **CI renewal examples.** Use the manual GitHub Actions or GitLab CI examples to preview a certificate renewal, submit the reviewed plan and check its status. Protect the CI environment and follow workspace approval policy. [CI examples](examples/ci/README.md)
+- **Certificate restoration.** Workspace operators can restore an incorrectly decommissioned fingerprint with a reason recorded in audit history. Resume management separately through normal admission.
+- **Helm Gateway API support.** Enable `httpRoute.enabled` to serve the API and dashboard through an existing Gateway with Gateway API v1. Keep `ingress.enabled` off. [Helm configuration](deploy/helm/README.md#gateway-api-httproute)
+- Vault and OpenBao can track KV v2 expiry with metadata permissions. Set dates in TokenTimer or calculate rotation deadlines with a duration and date source per path prefix. [Vault configuration](docs/configuration/vault.md)
+
+### Fixed
+
+- Re-adding a checker for the same retired certificate reuses its existing asset and matching certificate record when the match is unambiguous. The certificate remains retired.
+
+### Security
+
+- Core Alpine dashboard and worker images require patched BusyBox packages, including the fix for CVE-2026-38753. Rebuild custom images to pick up the updated packages.
+
+## [0.22.0] - 2026-12-17
+
+### Added
+
+- **Provider sync diagnostics.** Open a failed or partial run for recovery guidance. Give your administrator the Run ID to correlate the scan or import request with worker logs. See [Auto-sync](docs/AUTO_SYNC.md).
+- Workspaces can choose the weekly digest delivery day in **Alert Preferences**. Monday remains the default, and the worker checks hourly. **Operator action:** If a custom cron previously sent on another day, select that day for each affected workspace after upgrading. [Upgrade guidance](docs/UPGRADE.md#weekly-digest-schedules)
+- **Solo CertOps confirmation.** Self-hosted installations can enable solo confirmation for eligible certificate jobs when workspace **Job approval** is off. It defaults to off. [Configuration](docs/CONFIGURATION.md#certops-job-approval)
 - **Alert requeue diagnostics.** Control Center shows a request reference after requeuing eligible alerts. Use it to trace the delivery outcome. See [Verify an alert](docs/FIRST_ASSET.md#4-verify-an-alert).
+- Compare a certificate’s SHA-256 fingerprint in the browser. Jobs show approval, scheduling and agent contact before the first pickup.
 - Managers can open **Renew** from eligible local deployments and review the agent, IIS binding or file paths and reload services before submitting. Approvers see the domain, assigned agent and destinations recorded on the renewal job. Windows Store settings are separate from agent issuance. Check each HTTPS hostname separately to confirm the certificate clients receive.
+
+### Changed
+
+- **Windows Certificate Store without IIS.** AD CS issuance, recovery and read-only verification, plus ACME issuance, are now qualified on Windows Server 2019 and 2025 (AMD64, en-US) with RSA 2048. Use the [signed generic agent with system Node.js](docs/certops/agent/install-windows.md). Both systems recovered the original certificate. The interruption just before the AD CS receipt was saved was simulated locally.
+- **Compose recovery.** Rehearse a host restart and a separate backup restore with the matching deployment configuration and encryption keys. [VM recovery guide](docs/INSTALL_COMPOSE.md#recover-a-single-vm-after-host-failure)
 
 ### Fixed
 
@@ -21,6 +54,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - SSO bootstrap preserves saved claim mapping and provider security settings when the manifest omits them. Explicit replacements and resets still apply.
 - Open certificate details refresh the last renewal status even after rotation. Follow **Open current certificate** to inspect the new fingerprint. The original import fingerprint is labeled as historical.
 - The Jobs list refreshes when the agent log finishes, even while the job dialog stays open.
+- Restarted CertOps agents refresh their capabilities before claiming work so the first job can stream logs. Job output explains when streaming was unavailable because the capability was missing or stale.
+- The Windows agent removes the used bootstrap token and its ID from the service registry when the configuration path contains non-ASCII characters. Recovery after an interrupted upgrade also preserves non-ASCII service paths.
+- Set up automatic renewal for a discovered IIS SNI certificate using the DNS name declared by its owning Windows agent.
+
+### Security
+
+- **Container runtimes.** Rebuild and upgrade Core images with Node.js 22.24.0 to receive runtime security fixes.
+- **API and agent builds.** Rebuilt the API discovery component with Go 1.26.12 and `golang.org/x/net` 0.64.0. The Linux revocation helpers and Windows agent binaries also use Go 1.26.12. **Operator action:** upgrade the API image and agent packages to pick up the updates.
 
 ## [0.21.1] - 2026-12-11
 

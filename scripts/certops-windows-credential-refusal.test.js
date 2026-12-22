@@ -63,8 +63,15 @@ test("actual protected credential reader refuses empty and malformed owned files
       fs.writeFileSync(file, row.content);
       assert.throws(
         () => readCredential(root),
-        (error) =>
-          error instanceof Error && error.message.includes(row.expectedError),
+        (error) => {
+          assert.ok(error instanceof Error && error.message.includes(row.expectedError));
+          const { formatAgentLogMessage } = require("../packages/agent/src/logging");
+          const { hasStartupFailure } = require("../tests/e2e/helpers/certops-windows-config-encoding");
+          const line = "2026-01-01T00:00:00Z tokentimer-agent (stderr): " +
+            formatAgentLogMessage("fatal error", error);
+          assert.ok(!line.includes("ttagent_"));
+          return hasStartupFailure(line, row.expectedLogError || row.expectedError, null);
+        },
       );
       assert.ok(fs.readFileSync(file).equals(row.content));
     }

@@ -1,0 +1,45 @@
+# Copy into the consuming project's CI configuration. Disable pipeline variable
+# overrides and use only these inputs. Restrict the tokentimer environment and
+# run from the protected default branch on a trusted runner.
+spec:
+  inputs:
+    operation:
+      options: [preview, submit, status]
+      default: preview
+    identity_id:
+      default: ''
+      regex: '^([0-9a-fA-F-]{36})?$'
+    plan_id:
+      default: ''
+      regex: '^([0-9a-fA-F-]{36})?$'
+    plan_hash:
+      default: ''
+      regex: '^([0-9a-f]{64})?$'
+    request_id:
+      default: ''
+      regex: '^([0-9a-fA-F-]{36})?$'
+    request_record_id:
+      default: ''
+      regex: '^([0-9a-fA-F-]{36})?$'
+---
+stages: [renewal]
+
+certificate-renewal:
+  stage: renewal
+  image: node:24-alpine
+  environment:
+    name: tokentimer
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"'
+      when: manual
+      allow_failure: false
+    - when: never
+  variables:
+    TOKENTIMER_OPERATION: $[[ inputs.operation ]]
+    TOKENTIMER_IDENTITY_ID: $[[ inputs.identity_id ]]
+    TOKENTIMER_PLAN_ID: $[[ inputs.plan_id ]]
+    TOKENTIMER_PLAN_HASH: $[[ inputs.plan_hash ]]
+    TOKENTIMER_REQUEST_ID: $[[ inputs.request_id ]]
+    TOKENTIMER_REQUEST_RECORD_ID: $[[ inputs.request_record_id ]]
+  script:
+    - node examples/ci/renew-certificate.cjs "$TOKENTIMER_OPERATION"

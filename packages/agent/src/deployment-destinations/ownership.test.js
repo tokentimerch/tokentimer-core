@@ -10,6 +10,7 @@ const { promisify } = require("node:util");
 const { hasProtectedDeploymentDestinationState, holdDestinationOwnership } = require("./ownership");
 
 const directory = "deployment-destination-ownership";
+// skip-reason: platform - durable destination ownership uses Linux filesystem guarantees
 const linuxOnly = { skip: process.platform !== "linux" };
 const initial = {
   workspaceId: "00000000-0000-4000-8000-000000000001",

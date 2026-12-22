@@ -37,7 +37,20 @@ function node() {
 function gh() { printf 'ARG:%s\\n' "$@"; }
 `;
 
-function runRelease({ windows = false, generic = true, receipt = true, tagMatches = true, tampered = false } = {}) {
+// Locked bundle files in the order the release step checks and attaches them.
+const bundlePrefix = `tokentimer-agent-${fixtureVersion}-windows-amd64`;
+const lockedBundle = [
+  ["candidate", `${bundlePrefix}.tgz`, "BUNDLE_ARCHIVE_SHA256"],
+  ["candidate", `${bundlePrefix}.tgz.sha256`, "BUNDLE_CHECKSUM_SHA256"],
+  ["candidate", `${bundlePrefix}.cdx.json`, "BUNDLE_SBOM_SHA256"],
+  ["candidate", `${bundlePrefix}.inventory.json`, "BUNDLE_INVENTORY_SHA256"],
+  ["candidate", `${bundlePrefix}.inventory.json.p7`, "BUNDLE_INVENTORY_SIGNATURE_SHA256"],
+  ["candidate", "windows-bundle-authenticode.json", "BUNDLE_RECEIPT_SHA256"],
+  ["qualification", "windows-bundle-qualification.json", "BUNDLE_QUALIFICATION_SHA256"],
+];
+
+function runRelease({ windows = false, generic = true, receipt = true, tagMatches = true, tampered = false,
+  publication = "withheld", locked = false, bundleTampered = false, bundlePresent = locked } = {}) {
   const parent = fs.realpathSync(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(parent, "tt-release-assets-"));
   try {
@@ -57,6 +70,17 @@ function runRelease({ windows = false, generic = true, receipt = true, tagMatche
       const content = name.endsWith(".sha256") ? `${digest}  ${name.slice(0, -7)}\n` : tampered ? "changed" : "fixture";
       fs.writeFileSync(path.join(artifacts, name), content);
     }
+    // The lock digests are recorded from the verified bytes; a tampered download differs from them.
+    const lockEnv = Object.fromEntries(lockedBundle.map(([, , key]) => [key, ""]));
+    for (const [directory, name, key] of lockedBundle) {
+      const bytes = `bundle ${name}\n`;
+      if (locked) {
+        const target = path.join(dir, "windows-bundle", directory);
+        fs.mkdirSync(target, { recursive: true });
+        fs.writeFileSync(path.join(target, name), bundleTampered && key === "BUNDLE_ARCHIVE_SHA256" ? "changed" : bytes);
+      }
+      lockEnv[key] = createHash("sha256").update(bytes).digest("hex");
+    }
     const result = spawnSync(bash, ["-c", mockCommands + script], {
       cwd: dir,
       env: {
@@ -65,6 +89,9 @@ function runRelease({ windows = false, generic = true, receipt = true, tagMatche
         EXPECTED_RELEASE_COMMIT: expectedCommit,
         EXPECTED_ARCHIVE_SHA256: digest,
         MOCK_RELEASE_TAG_MATCHES: String(tagMatches),
+        WINDOWS_BUNDLE_PUBLICATION: publication,
+        BUNDLE_PRESENT: String(bundlePresent),
+        ...lockEnv,
       },
       encoding: "utf8",
     });
@@ -115,4 +142,45 @@ test("a missing Windows verification receipt blocks publication", () => {
   const result = runRelease({ receipt: false });
   assert.notEqual(result.status, 0);
   assert.doesNotMatch(result.stdout, /CHECK_TAG|ARG:release/);
+});
+
+const bundleArgs = lockedBundle.map(([directory, name]) => `ARG:windows-bundle/${directory}/${name}`);
+
+test("the default switch withholds the locked bundle even when its lock passed", () => {
+  const result = runRelease({ windows: true, locked: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Windows bundled-runtime archives are withheld/);
+  for (const arg of bundleArgs) assert.ok(!result.stdout.includes(arg), arg);
+  const args = result.stdout.split("\n").filter(line => line.startsWith("ARG:agent-dist/"));
+  assert.equal(args.length, 3);
+});
+
+test("enabled attaches the locked bundle only after re-checking its bytes against the lock", () => {
+  const result = runRelease({ windows: true, locked: true, publication: "enabled" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /withheld/);
+  const args = result.stdout.split("\n").filter(line => line.startsWith("ARG:windows-bundle/"));
+  assert.deepEqual(args, bundleArgs);
+});
+
+test("enabled refuses a locked bundle whose bytes differ from the recorded digest", () => {
+  const result = runRelease({ windows: true, locked: true, publication: "enabled", bundleTampered: true });
+  assert.notEqual(result.status, 0);
+  assert.doesNotMatch(result.stdout, /ARG:release/);
+});
+
+test("enabled without a verified bundle lock fails instead of publishing unlocked bytes", () => {
+  const result = runRelease({ windows: true, publication: "enabled" });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /does not pin a verified bundle lock/);
+  assert.doesNotMatch(result.stdout, /ARG:release/);
+});
+
+test("any other publication switch value fails the release", () => {
+  for (const publication of ["maybe", "", "Enabled"]) {
+    const result = runRelease({ windows: true, locked: true, publication });
+    assert.notEqual(result.status, 0, publication);
+    assert.match(result.stdout, /must be withheld or enabled/);
+    assert.doesNotMatch(result.stdout, /ARG:release/);
+  }
 });

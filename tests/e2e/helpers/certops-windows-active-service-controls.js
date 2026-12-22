@@ -106,34 +106,9 @@ function pendingKeyScript(container) {
   assert.match(container, /^tokentimer-[A-Za-z0-9_-]{1,64}-[a-f0-9]{8}$/);
   return `$k=$null;try{$k=[Security.Cryptography.CngKey]::Open('${container}',[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider,[Security.Cryptography.CngKeyOpenOptions]::MachineKey);if(!$k.IsMachineKey -or [int]$k.ExportPolicy -ne 0){throw 'Pending protected machine key required'};@{available=$true;name=$k.KeyName;unique=$k.UniqueName;provider=$k.Provider.Provider;machine=$k.IsMachineKey;export=[int]$k.ExportPolicy}|ConvertTo-Json -Compress}catch{@{available=$false}|ConvertTo-Json -Compress}finally{if($k){$k.Dispose()}}`;
 }
-function trustedBoundLeaf(c, connect = require("node:tls").connect) {
-  return new Promise((resolve, reject) => {
-    let accepted = false,
-      failed = false;
-    const socket = connect(controls.tlsOptions(c), () => {
-      try {
-        const fingerprint = socket.getPeerCertificate().fingerprint;
-        accepted =
-          socket.authorized &&
-          typeof fingerprint === "string" &&
-          fingerprint.replace(/:/g, "") === c.thumbprint;
-      } catch {
-        failed = true;
-      }
-      socket.end();
-    });
-    socket.setTimeout(10000, () =>
-      socket.destroy(new Error("Active SCM TLS timeout")),
-    );
-    socket.on("error", () => {
-      failed = true;
-    });
-    socket.once("close", (hadError) =>
-      accepted && !failed && !hadError
-        ? resolve()
-        : reject(new Error("Active SCM trusted TLS failed after drainage")),
-    );
-  });
+async function trustedBoundLeaf(c, observe = controls.trustedCertificate) {
+  const certificate = await observe(c);
+  assert.equal(certificate.fingerprint.replace(/:/g, ""), c.thumbprint);
 }
 async function qualifyActiveServiceControls(c) {
   assert.equal(process.platform, "win32");

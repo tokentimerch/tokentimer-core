@@ -601,34 +601,65 @@ function assertRestrictivePermissions(
 const SERVICE_NAME = "TokenTimerAgent";
 const GENERATION_SERVICE_NAME = /^TokenTimerAgent-[a-f0-9]{64}$/;
 
+const WINDOWS_BOOTSTRAP_REGISTRY_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$expected = $env:TOKENTIMER_BOOTSTRAP_REGISTRY_SNAPSHOT
+$write = ![string]::IsNullOrEmpty($expected)
+$ordinal = [StringComparison]::OrdinalIgnoreCase
+$ownerPrefix = 'TOKENTIMER_AGENT_CONFIG_DIR='
+$key = $null
+try {
+  $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($env:TOKENTIMER_BOOTSTRAP_REGISTRY_SUBKEY, $write)
+  if ($null -eq $key) { '{"state":"missing"}'; return }
+  $entries = $key.GetValue('Environment', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+  if ($null -eq $entries) { '{"state":"missing"}'; return }
+  if ($key.GetValueKind('Environment') -ne [Microsoft.Win32.RegistryValueKind]::MultiString -or $entries -isnot [string[]] -or $entries.Count -eq 0) {
+    '{"state":"invalid"}'; return
+  }
+  foreach ($entry in $entries) {
+    if ([string]::IsNullOrEmpty($entry) -or $entry.IndexOf('=') -le 0 -or $entry -match '[\0\r\n]') {
+      '{"state":"invalid"}'; return
+    }
+  }
+  $owners = @($entries | Where-Object { $_.StartsWith($ownerPrefix, $ordinal) })
+  if ($owners.Count -ne 1) { '{"state":"owner-mismatch"}'; return }
+  $retained = [string[]]@($entries | Where-Object {
+    !$_.StartsWith('TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=', $ordinal) -and
+    !$_.StartsWith('TOKENTIMER_AGENT_BOOTSTRAP_TOKEN_ID=', $ordinal)
+  })
+  $digest = $null
+  if ($retained.Count -ne $entries.Count) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+      $encoding = [Text.UnicodeEncoding]::new($false, $false, $true)
+      $digest = [Convert]::ToBase64String($sha.ComputeHash($encoding.GetBytes([string]::Join([string][char]0, $entries))))
+    } finally { $sha.Dispose() }
+  }
+  if (!$write) {
+    @{state='ready'; owner=$owners[0].Substring($ownerPrefix.Length); digest=$digest} | ConvertTo-Json -Compress
+    return
+  }
+  if ($digest -cne $expected) { '{"state":"changed"}'; return }
+  $key.SetValue('Environment', $retained, [Microsoft.Win32.RegistryValueKind]::MultiString)
+  '{"state":"cleared"}'
+} catch {
+  '{"state":"unavailable"}'
+} finally {
+  if ($null -ne $key) { $key.Dispose() }
+}
+`;
+
+const WINDOWS_BOOTSTRAP_REGISTRY_COMMAND = Buffer.from(WINDOWS_BOOTSTRAP_REGISTRY_SCRIPT, "utf16le").toString("base64");
+
 /**
- * Rewrites the Windows service's registry `Environment` value (written by
- * install-agent.ps1's `Set-ServiceEnvironment`) to drop the single-use
- * bootstrap token immediately after it has been exchanged for a stored
- * credential, preserving the owning config directory and unrelated values. Without
- * this, a secret documented and enforced everywhere else as single-use
- * would otherwise sit in `HKLM` in cleartext for the entire lifetime of
- * the install, readable by anything that can read a LocalSystem service's
- * configuration (Administrators).
+ * Remove the consumed bootstrap token and ID from the owning Windows service.
+ * Keep the typed Unicode REG_MULTI_SZ in PowerShell and compare a snapshot
+ * before the write. Only the owner path, snapshot digest and bounded state
+ * cross the subprocess boundary. Opening an existing subkey cannot create it.
  *
- * Reuses reg.exe rather than a registry-editing npm dependency, matching
- * this codebase's "native Windows tooling only" policy (see the icacls
- * and sc.exe usage elsewhere) and check-shipped-sources.js's zero-runtime
- * dependency rule.
- *
- * Queries before writing so this can never *create* a Services key that
- * did not already exist: a `reg.exe add` alone would silently fabricate
- * `HKLM\SYSTEM\CurrentControlSet\Services\TokenTimerAgent` on a host
- * where the service was never installed (a manual/dev run of the agent),
- * which is a strictly worse outcome than leaving an already-scrubbed
- * environment (this process's own, and bootstrap.env) alone.
- *
- * Best-effort and Windows-only: clearing a bonus copy of an
- * already-consumed, already-rotated-out secret must never be allowed to
- * fail agent startup or registration, which is guarded by assertions with
- * much higher stakes (the ACL checks elsewhere in this module). Every
- * failure mode here is reported back to the caller for logging, never
- * thrown.
+ * Best-effort and Windows-only: failures are reported without raw registry
+ * contents or native errors so they cannot fail registration or expose secrets.
  *
  * @param {{ configDir: string, serviceName?: string, spawn?: Function, platform?: string }} options
  * @returns {{ attempted: boolean, cleared: boolean, reason?: string }}
@@ -647,7 +678,7 @@ function clearWindowsServiceBootstrapToken({
       serviceName.length !== SERVICE_NAME.length + 65 || !GENERATION_SERVICE_NAME.test(serviceName))) {
     return { attempted: false, cleared: false, reason: "invalid Windows service name" };
   }
-  const serviceRegistryKey = `HKLM\\SYSTEM\\CurrentControlSet\\Services\\${serviceName}`;
+  const serviceRegistryKey = `SYSTEM\\CurrentControlSet\\Services\\${serviceName}`;
 
   const normalizeOwnedPath = (value) => {
     if (typeof value !== "string" || /[\0\r\n]/.test(value) ||
@@ -658,75 +689,56 @@ function clearWindowsServiceBootstrapToken({
   };
   const callerPath = normalizeOwnedPath(configDir);
   if (!callerPath) return { attempted: false, cleared: false, reason: "caller config directory is not an unambiguous absolute Windows path" };
-  const runRegExe = (args) => {
-    try { return spawn("reg.exe", args, { encoding: "utf8", windowsHide: true, timeout: 30000 }); }
-    catch (error) { return { error }; }
-  };
 
-  // Two explicit separators make ambiguous native rendering fail closed:
-  // neither literal "\\0" nor an embedded separator may corrupt an entry.
-  const queryArgs = (separator) => ["query", serviceRegistryKey, "/v", "Environment", "/se", separator];
-  const parseEnvironment = (result, separator) => {
-    if (!result || result.error || result.status !== 0) return null;
-    const matches = String(result.stdout || "").split(/\r?\n/).map((line) => /^[ \t]*Environment[ \t]+REG_MULTI_SZ[ \t]+(.*)$/i.exec(line)).filter(Boolean);
-    if (matches.length !== 1) return null;
-    const entries = matches[0][1].split(separator);
-    // Empty terminal strings terminate REG_MULTI_SZ; empty interior entries
-    // are ambiguous and must never cause an environment rewrite.
-    while (entries.at(-1) === "") entries.pop();
-    if (!entries.length || entries.some((entry) => entry.indexOf("=") <= 0 || /[\0\r\n]/.test(entry))) return null;
-    return entries;
+  const runRegistry = (expected = "") => {
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (/^(?:PSMODULEPATH|TOKENTIMER_BOOTSTRAP_REGISTRY_(?:SUBKEY|SNAPSHOT)|TOKENTIMER_AGENT_BOOTSTRAP_TOKEN(?:_ID)?)$/i.test(key)) {
+        delete env[key];
+      }
+    }
+    env.TOKENTIMER_BOOTSTRAP_REGISTRY_SUBKEY = serviceRegistryKey;
+    env.TOKENTIMER_BOOTSTRAP_REGISTRY_SNAPSHOT = expected;
+    const powershell = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    try {
+      const result = spawn(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", WINDOWS_BOOTSTRAP_REGISTRY_COMMAND], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 30000,
+        stdio: ["ignore", "pipe", "ignore"],
+        env,
+      });
+      if (result?.error?.code === "ENOENT") return { state: "powershell-missing" };
+      if (result?.error || result?.status !== 0) return { state: "unavailable" };
+      return JSON.parse(result.stdout) ?? { state: "unavailable" };
+    } catch (error) {
+      return { state: error?.code === "ENOENT" ? "powershell-missing" : "unavailable" };
+    }
   };
-  const queryResult = runRegExe(queryArgs("|"));
-  if (!queryResult || (queryResult.error && queryResult.error.code === "ENOENT")) {
-    return { attempted: true, cleared: false, reason: "reg.exe is not available on this host" };
+  const refused = (reason) => ({ attempted: true, cleared: false, reason });
+  const snapshot = runRegistry();
+  switch (snapshot.state) {
+    case "missing": return refused("no service Environment registry value is present");
+    case "invalid": return refused("service Environment is not an unambiguous REG_MULTI_SZ");
+    case "owner-mismatch": return refused("service config directory does not match this agent");
+    case "powershell-missing": return refused("PowerShell is not available on this host");
+    case "ready": break;
+    default: return refused("could not read the Windows service Environment");
   }
-  if (queryResult.status !== 0) {
-    // No such key/value: this process is not running as the installed
-    // Windows service (a manual/dev run, or the service predates this
-    // registry value), so there is no registry copy of the token to clear.
-    return {
-      attempted: true,
-      cleared: false,
-      reason: "no service Environment registry value is present",
-    };
+  if (normalizeOwnedPath(snapshot.owner) !== callerPath) {
+    return refused("service config directory does not match this agent");
   }
-  const environment = parseEnvironment(queryResult, "|");
-  if (!environment) return { attempted: true, cleared: false, reason: "service Environment is not an unambiguous REG_MULTI_SZ" };
-  const ownerEntries = environment.filter((entry) => /^TOKENTIMER_AGENT_CONFIG_DIR=/i.test(entry));
-  if (ownerEntries.length !== 1 || normalizeOwnedPath(ownerEntries[0].slice(ownerEntries[0].indexOf("=") + 1)) !== callerPath) {
-    return { attempted: true, cleared: false, reason: "service config directory does not match this agent" };
-  }
-  const isBootstrap = (entry) => /^TOKENTIMER_AGENT_BOOTSTRAP_TOKEN(?:_ID)?=/i.test(entry);
-  if (!environment.some(isBootstrap)) {
-    return { attempted: true, cleared: false, reason: "registry value already has no token" };
-  }
-  const corroborated = parseEnvironment(runRegExe(queryArgs("^")), "^");
-  if (!corroborated || JSON.stringify(corroborated) !== JSON.stringify(environment)) {
-    return { attempted: true, cleared: false, reason: "service Environment changed or has ambiguous separators" };
+  if (snapshot.digest === null) return refused("registry value already has no token");
+  if (typeof snapshot.digest !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(snapshot.digest)) {
+    return refused("could not read the Windows service Environment");
   }
 
-  const addResult = runRegExe([
-    "add",
-    serviceRegistryKey,
-    "/v",
-    "Environment",
-    "/t",
-    "REG_MULTI_SZ",
-    "/d",
-    environment.filter((entry) => !isBootstrap(entry)).join("|"),
-    "/s",
-    "|",
-    "/f",
-  ]);
-  if (!addResult || addResult.status !== 0) {
-    return {
-      attempted: true,
-      cleared: false,
-      reason: `reg.exe add exited ${addResult ? addResult.status : "(no result)"}`,
-    };
+  const updated = runRegistry(snapshot.digest);
+  if (updated.state === "cleared") return { attempted: true, cleared: true };
+  if (["changed", "invalid", "missing", "owner-mismatch"].includes(updated.state)) {
+    return refused("service Environment changed before the registry update");
   }
-  return { attempted: true, cleared: true };
+  return refused("could not update the Windows service Environment");
 }
 
 module.exports = {

@@ -20,6 +20,7 @@ const REF = "refs/heads/main";
 const WORKFLOW = ".github/workflows/certops-adcs-store-qualification-preflight.yml";
 const RECEIVER_WORKFLOW = ".github/workflows/certops-adcs-store-private-receiver.yml";
 const CONTINUATION_WORKFLOW = ".github/workflows/certops-adcs-store-calibration.yml";
+const storePlatforms = require("./store-noiis-platforms.json");
 const PREPARE = ".github/workflows/certops-adcs-store-noiis-prepare.yml";
 const REQUIRED_JOBS = ["register", "verify", "prepare"];
 const ID = /^[1-9][0-9]{0,15}$/;
@@ -193,7 +194,19 @@ function verifyReceipts(registration, readiness, context, now) {
   assert.equal(utf8.decode(registration.get("store-noiis-registration.sha256")).trimEnd(), registrationDigest);
   const registered = parse(registrationBytes);
   const resourceGroup = "tt-certops-" + context.runId + "-" + context.attempt;
-  assert.equal(registered.schema, "certops-adcs-store-registration-v1");
+  const versionedPlatform = registered.schema === "certops-adcs-store-registration-v2";
+  if (versionedPlatform) {
+    assert.ok(typeof registered.windowsVersion === "string" && Object.hasOwn(storePlatforms.builds, registered.windowsVersion),
+      "Unsupported registered Windows Store member");
+    assert.equal(registered.language, storePlatforms.language);
+    if (pin || isAdmittedMainCandidate(context.mediaSource)) {
+      assert.equal(registered.windowsVersion, "2022", "Pinned diagnostic Store preparation requires the original Windows Server 2022 member");
+    }
+  } else {
+    assert.equal(registered.schema, "certops-adcs-store-registration-v1");
+    assert.equal(registered.windowsVersion, undefined);
+    assert.equal(registered.language, undefined);
+  }
   assert.equal(registered.resourceGroup, resourceGroup);
   assert.equal(registered.runId, context.runId);
   assert.equal(registered.runAttempt, context.attempt);
@@ -220,6 +233,10 @@ function verifyReceipts(registration, readiness, context, now) {
   assert.ok(created <= observed && observed <= now && now < expires, "Original lab lease is unavailable");
   const prepared = parse(readiness.get("store-noiis-infrastructure.json"));
   assert.equal(prepared.scope, "store-noiis-infrastructure-preparation");
+  const build = storePlatforms.builds[versionedPlatform ? registered.windowsVersion : "2022"];
+  assert.equal(prepared.windowsVersion, registered.windowsVersion);
+  assert.equal(prepared.windowsBuild, versionedPlatform ? build : undefined);
+  assert.equal(prepared.language, registered.language);
   const recoveryInfra = prepared.status === "store-noiis-recovery-infrastructure-prepared";
   if (recoveryInfra) {
     assert.match(prepared.controllerTlsCertificateSha256, DIGEST);
@@ -281,7 +298,8 @@ function verifyReceipts(registration, readiness, context, now) {
   assert.equal(prepared.agentInstalledByPreparation, false);
   assert.deepEqual(parse(memberBytes), {
     scope: "store-noiis-clean-member-readiness",
-    windowsBuild: "20348",
+    windowsBuild: build,
+    ...(versionedPlatform && { language: storePlatforms.language }),
     architecture: "x64",
     localSystem: true,
     ownedDomain: true,
@@ -291,6 +309,7 @@ function verifyReceipts(registration, readiness, context, now) {
   });
   return {
     scope: "store-preparation-inputs-only",
+    ...(versionedPlatform && { windowsVersion: registered.windowsVersion, windowsBuild: build, language: registered.language }),
     resourceGroup,
     memberVmId: prepared.memberVmId,
     registrationDigest,

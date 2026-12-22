@@ -172,6 +172,22 @@ test("native process-job receipt requires actual descendant drainage and exact w
     );
 });
 
+test("refresh state requires the owned current root and preserves timestamp precision",()=>{
+ const paths=require("../tests/e2e/helpers/certops-windows-installed-paths"), refresh=require("../tests/e2e/helpers/certops-windows-capability-refresh");
+ const base=path.resolve(__dirname,"../.build"), root=paths.createOwnedRoot(base), other=paths.createOwnedRoot(base), historical=paths.createOwnedRoot(base,true);
+ const state=path.join(root.root,"fresh-registration-state"); fs.mkdirSync(state);
+ try {
+  assert.equal(refresh.assertRefreshState(state,root),true);
+  assert.throws(()=>refresh.assertRefreshState(state,other));
+  assert.throws(()=>refresh.assertRefreshState(state,historical));
+  assert.throws(()=>refresh.assertRefreshState(path.join(root.root,"other"),root));
+  assert.throws(()=>refresh.assertRefreshState(state,undefined));
+  const a=new Date("2026-01-01T00:00:00.100Z"),b=new Date("2026-01-01T00:00:00.900Z");
+  assert.ok(refresh.timestamp(b)>refresh.timestamp(a));
+  assert.equal(refresh.timestamp(b.toISOString()),b.getTime());
+  assert.ok(Number.isNaN(refresh.timestamp(null)));
+ } finally { fs.rmdirSync(state); fs.rmdirSync(root.root); fs.rmdirSync(other.root); fs.rmdirSync(historical.root); }
+});
 test("installed handoff accepts only the current original Unicode root receipt",()=>{
  const paths=require("../tests/e2e/helpers/certops-windows-installed-paths");const base=path.resolve(__dirname,"../.build");const normal=paths.createOwnedRoot(base),historical=paths.createOwnedRoot(base,true);
  try{assert.equal(helper.assertHandoffRoot(normal.root,normal),true);assert.throws(()=>helper.assertHandoffRoot(historical.root,historical));assert.throws(()=>helper.assertHandoffRoot(historical.root,normal));assert.throws(()=>helper.assertHandoffRoot(normal.root,undefined));}

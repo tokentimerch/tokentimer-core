@@ -208,6 +208,7 @@ DB_SSL: {{ .Values.postgresql.external.sslMode | quote }}
 ALERT_THRESHOLDS: {{ .Values.config.alertThresholds | quote }}
 {{- end }}
 CERTOPS_ENABLED: {{ ternary "true" "false" (not (eq .Values.config.certopsEnabled false)) | quote }}
+CERTOPS_DISABLE_JOB_APPROVALS: {{ .Values.config.certopsDisableJobApprovals | default false | quote }}
 CERTOPS_MATERIAL_CLEANUP_ENABLED: {{ .Values.config.certopsMaterialCleanupEnabled | default false | quote }}
 CERTOPS_TRANSFERABLE_KEY_BINDINGS: {{ .Values.config.certopsTransferableKeyBindings | default list | toJson | quote }}
 CERTOPS_SWEEP_DISTRIBUTION_SCHEDULER_ENABLED: {{ ternary "true" "false" (not (eq .Values.config.certopsDistributionSchedulerEnabled false)) | quote }}

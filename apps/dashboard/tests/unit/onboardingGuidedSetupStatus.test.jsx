@@ -243,21 +243,40 @@ describe('shipped register', () => {
       /end to end before 0\.21\.0/
     );
     expect(WINDOWS_STORE_EVIDENCE.guidedStore).toMatch(
-      /ACME and AD CS.*private.*generic signed agent package/
+      /ACME and AD CS.*generic signed agents.*2022, 2019 and 2025/
+    );
+    expect(WINDOWS_STORE_EVIDENCE.guidedStore).toMatch(
+      /ACME continuations required manual certificate installation/
     );
     const native = WINDOWS_STORE_EVIDENCE.native.join(' ');
     expect(native).toMatch(/Windows Server 2022 AMD64/);
     expect(native).toMatch(
-      /Windows Server 2019, Windows Server 2025, ARM64 and Linux Store runs are unexecuted/
+      /AD CS Store issuance and recovery, proof-only verification and ACME Store installation passed on Windows Server 2019 and 2025 AMD64 en-US/
+    );
+    expect(native).toMatch(
+      /AD CS recovery combines native recovery after installation with a simulated interruption/
+    );
+    expect(native).toMatch(
+      /exact interval after native acceptance was not observed/
+    );
+    expect(native).toMatch(
+      /IIS consumer renewal on Windows Server 2019 and 2025 remains unexecuted/
     );
     expect(native).toMatch(
       /ACME Store installation was executed on the qualification-profile package/
     );
     const adcs =
       GUIDED_SETUP_STATUS['certops_adcs:windows:store'].untested.join(' ');
-    expect(adcs).toMatch(
-      /2019 and 2025, ARM64 and Linux Store runs are unexecuted/
-    );
+    expect(adcs).toMatch(/ARM64 and Linux Store runs are unexecuted/);
+    expect(adcs).toMatch(/exact AD CS recovery interval/);
+    expect(adcs).not.toMatch(/ACME guided recovery/);
+    const acme =
+      GUIDED_SETUP_STATUS['certops_automate:windows:store'].untested.join(' ');
+    expect(acme).toMatch(/ACME guided recovery without manual intervention/);
+    expect(acme).not.toMatch(/exact AD CS recovery interval/);
+    expect(
+      GUIDED_SETUP_STATUS['certops_adcs:windows'].untested.join(' ')
+    ).toMatch(/Windows Server 2019 and 2025/);
     expect(GUIDED_SETUP_STATUS['certops_adcs'].untested.join(' ')).toMatch(
       /IIS listener address in consent/
     );

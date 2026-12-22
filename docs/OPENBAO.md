@@ -2,7 +2,7 @@
 
 In **Import tokens**, select **OpenBao**. Enter your OpenBao address and
 authenticate with a read-only token or AppRole. Follow the
-[Vault inventory policy](CONFIGURATION.md#minimum-policy) for the OpenBao
+[Vault inventory policy](configuration/vault.md#minimum-policy) for the OpenBao
 mounts you want to scan. Review the scan preview before importing. OpenBao
 2.4.1 was verified for KV v2 and PKI inventory. For private addresses,
 see [integration address settings](CONFIGURATION.md#integration-base-urls).
@@ -11,8 +11,11 @@ for automated refreshes.
 
 ## KV v2 expiration
 
-Set `expires_at` at the top level of the KV v2 secret data. Use an ISO 8601
-string in UTC with a trailing `Z`.
+- **Read secret values** reads expiration fields and TLS certificates stored in KV v2 fields. Add [read access to the data paths](configuration/vault.md#read-secret-values) to the metadata listing policy. For an expiration field, use top-level `expires_at` in ISO 8601 UTC with a trailing `Z`.
+- **Set dates manually** uses metadata to discover secret paths. Grant `list` and `read` on the metadata paths and assign dates in TokenTimer.
+- **Apply rotation rules** uses the same metadata permissions. Set a duration and date source per prefix. See [Rotation rules](configuration/vault.md#rotation-rules).
+
+You can scan PKI alongside any mode.
 
 ```json
 {"expires_at": "2030-01-15T12:00:00Z"}

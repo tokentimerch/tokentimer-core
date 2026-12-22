@@ -54,7 +54,7 @@ const ADCS_UNTESTED = [
   'Non-English display languages',
 ];
 
-// Windows Store setups in 0.21.0 keep three kinds of evidence apart. Do not
+// Windows Store setups keep three kinds of evidence apart. Do not
 // merge them: a native qualification is not a guided run, and a unit test is
 // not a native run. Release record: .github/maintainers/certops/e2e-qualification.md.
 export const WINDOWS_STORE_EVIDENCE = Object.freeze({
@@ -62,17 +62,26 @@ export const WINDOWS_STORE_EVIDENCE = Object.freeze({
   guidedPath:
     'The IIS-oriented Windows guides were run end to end before 0.21.0.',
   guidedStore:
-    'The ACME and AD CS Windows Store guides were run end to end in a private Windows Server 2022 AMD64 lab with the generic signed agent package.',
+    'The ACME and AD CS Windows Store guides were exercised with generic signed agents on Windows Server 2022, 2019 and 2025 AMD64. The 2019 and 2025 ACME continuations required manual certificate installation after repairing the lab chain.',
   // 2. Native product qualification of the four Windows Store capabilities.
   native: Object.freeze([
     'Passed on Windows Server 2022 AMD64 on 2026-12-09 for AD CS Store issuance and recovery, proof-only verification, ACME Store installation and IIS consumer renewal.',
     'ACME Store installation was executed on the qualification-profile package; the guided private lab also used the generic signed package.',
-    'Windows Server 2019, Windows Server 2025, ARM64 and Linux Store runs are unexecuted.',
+    'AD CS Store issuance and recovery, proof-only verification and ACME Store installation passed on Windows Server 2019 and 2025 AMD64 en-US. AD CS recovery combines native recovery after installation with a simulated interruption before the installed state. The exact interval after native acceptance was not observed.',
+    'IIS consumer renewal on Windows Server 2019 and 2025 remains unexecuted. ARM64 and Linux Store runs remain unexecuted.',
   ]),
 });
 
-const WINDOWS_STORE_REMAINING = [
-  'Windows Server 2019 and 2025, ARM64 and Linux Store runs are unexecuted',
+const WINDOWS_STORE_REMAINING = ['ARM64 and Linux Store runs are unexecuted'];
+
+const ACME_STORE_REMAINING = [
+  'ACME guided recovery without manual intervention on Windows Server 2019 and 2025',
+  ...WINDOWS_STORE_REMAINING,
+];
+
+const ADCS_STORE_REMAINING = [
+  'The exact AD CS recovery interval between native acceptance and the durable installed state on Windows Server 2019 and 2025',
+  ...WINDOWS_STORE_REMAINING,
 ];
 
 const WINDOWS_IIS_JOURNEY_UNTESTED = [
@@ -114,21 +123,21 @@ export const GUIDED_SETUP_STATUS = {
   certops_automate: verified([
     ...AUTOMATE_LINUX_UNTESTED,
     ...AUTOMATE_WINDOWS_UNTESTED,
-    ...WINDOWS_STORE_REMAINING,
+    ...ACME_STORE_REMAINING,
     ...WINDOWS_IIS_JOURNEY_UNTESTED,
   ]),
   'certops_automate:linux': verified(AUTOMATE_LINUX_UNTESTED),
   // The IIS destination on Windows: its existing guided evidence.
   'certops_automate:windows': verified(AUTOMATE_WINDOWS_UNTESTED),
-  'certops_automate:windows:store': verified(WINDOWS_STORE_REMAINING),
+  'certops_automate:windows:store': verified(ACME_STORE_REMAINING),
   certops_adcs: verified([
     ...ADCS_UNTESTED,
-    ...WINDOWS_STORE_REMAINING,
+    ...ADCS_STORE_REMAINING,
     ...WINDOWS_IIS_JOURNEY_UNTESTED,
   ]),
   // The IIS destination on Windows: its existing guided evidence.
   'certops_adcs:windows': verified(ADCS_UNTESTED),
-  'certops_adcs:windows:store': verified(WINDOWS_STORE_REMAINING),
+  'certops_adcs:windows:store': verified(ADCS_STORE_REMAINING),
   certops_vault: verified(VAULT_UNTESTED),
   'certops_vault:linux': verified(VAULT_UNTESTED),
 };

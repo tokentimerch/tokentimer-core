@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "repo": "tokentimer-core",
   "contractsPackage": "@tokentimer/contracts",
-  "version": "0.21.1",
+  "version": "0.23.0",
   "namespaces": [
     {
       "name": "queue",
@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "ca7b199bd8983a4e8fc9b16e2bbc69d39c62a773ece7b9bcf67221d2505f24bd"
+          "sha256": "aff52d789e3e8c2830b2d3f0ae0cae56a4f24a75bcd516a5e46fbd2595fa46b5"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "ca7b199bd8983a4e8fc9b16e2bbc69d39c62a773ece7b9bcf67221d2505f24bd"
+          "sha256": "aff52d789e3e8c2830b2d3f0ae0cae56a4f24a75bcd516a5e46fbd2595fa46b5"
         },
         {
           "id": "auth-route-compat-contract",
@@ -184,14 +184,14 @@
           "kind": "schema",
           "path": "packages/contracts/certops/job-payload.schema.json",
           "status": "existing",
-          "sha256": "307efcd3df18b8bbcbee76a4532f4e84db81fe4e33f2bbce14d32e5ab4f247bb"
+          "sha256": "1a06b9b1b10b10e09fc038778a20ff1294c5472424c9f11811ac43e0d9c2dc4f"
         },
         {
           "id": "certops-renewal-profile-schema",
           "kind": "schema",
           "path": "packages/contracts/certops/renewal-profile.schema.json",
           "status": "existing",
-          "sha256": "a5a97d972d43b25a3f73722815abdaec7561422cff99faf3efaed9ebfdb5708b"
+          "sha256": "dc1e28636f74afc877317176852eb3632c784842ec46b16ec97732d646056887"
         },
         {
           "id": "certops-signed-dispatch-payload-schema",
@@ -253,7 +253,7 @@
           "kind": "schema",
           "path": "packages/contracts/certops/agent-protocol.schema.json",
           "status": "existing",
-          "sha256": "04c675a91798c2c47754423157798e1b0873fb8c3b3c8569bdc6c24d2f2cca1c"
+          "sha256": "4fe4dff9f2515e7f99dd68a1d0ae4f0a7b63a47b43e1fce2aadb9e076165db86"
         },
         {
           "id": "certops-deployment-destination-schema",
@@ -348,7 +348,7 @@
           "kind": "schema",
           "path": "packages/contracts/certops/material-distribution.schema.json",
           "status": "existing",
-          "sha256": "9d1b88d5b140020d62698445f128708673f238a55994b835c630aad6fd8dee3b"
+          "sha256": "e54c36b1210c35724ca3acff1904432f828f35dd40a4ed4e93a56f5a45eb25cd"
         },
         {
           "id": "certops-material-distribution-validator",
@@ -539,7 +539,7 @@
           "kind": "module",
           "path": "apps/dashboard/src/components/certops/CertOpsWorkspaceControls.jsx",
           "status": "existing",
-          "sha256": "8e6ec76a80320251f77e72f217197a61a3dace1ce9971773e4cda19274cc046f"
+          "sha256": "34035d177349078240c8583f6f4391fe4d22262ff7b63e8d14604243df8ed2c5"
         },
         {
           "id": "mcp-inventory-tools-schema",

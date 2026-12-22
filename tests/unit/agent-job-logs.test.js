@@ -78,6 +78,29 @@ function batchFrom(lines, final = false, droppedBefore = 0) {
 }
 
 describe("agent job log read", () => {
+  it("only exposes known reasons for disabled streams, without inferring past capabilities", () => {
+    const stream = { status: "disabled", streamingEnabled: false };
+    const shape = (value) => shapeAgentLogRead({ streams: [value], includeText: false });
+    for (const [disabledReason, message] of [
+      ["capability_stale", /recent heartbeat/],
+      ["capability_not_declared", /did not declare/],
+    ]) {
+      const view = shape({ ...stream, disabledReason });
+      assert.equal(view.streams[0].disabledReason, disabledReason);
+      assert.match(deliveryState(view), message);
+      assert.deepEqual(view.items, []);
+      assert.match(deliveryState({ ...view, storageEnabled: false }), /storage is disabled/);
+      assert.match(deliveryState({ ...view, linesVisible: false }), /manager access/);
+    }
+    for (const disabledReason of [null, undefined, "unexpected"]) {
+      const view = shape({ ...stream, disabledReason });
+      assert.equal(Object.hasOwn(view.streams[0], "disabledReason"), false);
+      assert.equal(deliveryState(view), "This agent did not stream logs for this attempt");
+    }
+    const active = shape({ status: "pending", streamingEnabled: true, disabledReason: "capability_stale" });
+    assert.equal(Object.hasOwn(active.streams[0], "disabledReason"), false);
+  });
+
   const secret = "visible-only-to-managers";
   const streams = [{
     claimId: "claim-1",

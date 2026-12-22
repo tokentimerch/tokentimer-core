@@ -4,13 +4,20 @@ Use Distribution to publish a certificate to a customer-controlled store, deploy
 
 ## Before you start
 
-Use matching API, worker and agent versions. Follow [Set up certificate distribution](vault-first-distribution.md) to register agents, configure local store and deployment profiles, and explicitly choose shared-key mode. Vault and OpenBao KV v2 and Azure Key Vault Secrets support Linux distribution. Shared Windows/IIS material deployment, independent Linux staging and exact-version Vault/OpenBao cleanup remain disabled. Existing Windows certificate automation is unaffected.
+Use matching API, worker and agent versions. Follow [Set up certificate distribution](vault-first-distribution.md) to register agents, configure local store and deployment profiles, and explicitly choose shared-key mode. Vault, OpenBao KV v2 and Azure Key Vault Secrets are material-store providers. The signed 0.23.0 [Windows Certificate Store](distribution-extensions.md#windows-certificate-store) campaign used OpenBao; Azure Key Vault to Windows needs separate native end-to-end qualification. Shared Windows IIS deployment, independent Linux staging and exact-version Vault/OpenBao cleanup are gated separately.
 
 ## Configure consumers and rollout
 
 Open **Certificate Management → Distribution**, or select **Manage distribution** from a certificate's Deployments view. Add consumers using registered agents and customer-local deployment-profile aliases. Mark each consumer required or optional and configure its wave, activation method and verification policy. Disabling a binding does not release its agent/profile alias. A binding cannot be reassigned while its previous destination has live or uncertain work.
 
-Select a published version and request a rollout. Reviewers approve the exact version, consumer scope and policy in Jobs when required. Manual distribution is the default; approval requests and reviewed automatic distribution require explicit configuration. A change to the authorized scope, relevant membership or policy can require a new independent review. A non-verification rollout of a known-revoked published version fails with `CERTOPS_ROLLOUT_VERSION_INVALID`.
+Select a published version and review the exact destinations. With workspace
+**Job approval** on, a different authorized operator approves the request in
+**Jobs**. When it is off and [solo confirmation](../CONFIGURATION.md#certops-job-approval)
+is enabled, you can confirm an eligible rollout yourself. Retained versions
+and disruptive or approval-required deployments still need a second operator.
+Manual distribution is the default. Changes to scope, membership or policy
+can require a fresh review. A deployment of a known-revoked published version
+fails with `CERTOPS_ROLLOUT_VERSION_INVALID`.
 
 ## Maintenance and activation
 
@@ -32,6 +39,6 @@ Use preflight to check current prerequisites without deploying material. For unc
 
 ## Retention
 
-Retention starts in report-only mode. Preview the protection reasons before requesting any action. Referenced, uncertain and rollback-protected versions remain protected. Exact-version Vault/OpenBao soft deletion requires a qualified cleanup capability, explicit local and group opt-ins and independent approval; it does not destroy versions, delete metadata or purge a store. See [Retention and cleanup](distribution-retention-cleanup.md).
+Retention starts in report-only mode. Preview the protection reasons before requesting any action. Referenced, uncertain and rollback-protected versions remain protected. For the qualification, opt-ins and exact-version review required for Vault/OpenBao soft deletion, see [Retention and cleanup](distribution-retention-cleanup.md).
 
 For upgrade precautions, see [Migration compatibility](distribution-compatibility.md).

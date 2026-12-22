@@ -235,6 +235,8 @@ describe("Core distribution and lifecycle migration histories", function () {
         ).rows;
         if (retained) {
           const expected = structuredClone(retained.before);
+          // Historical bindings continue using their existing connector selection.
+          expected.rows[2].connector = null;
           if (companions.includes('certops_consumer_verification_failures')) {
             Object.assign(expected.state, {
               verification_failure_count: '0', verification_failure_revision: null,
@@ -307,7 +309,13 @@ describe("Core distribution and lifecycle migration histories", function () {
               : ["canonical-core", "mainline-alert-context"].includes(history)
                 ? { ...oldJob, distribution_request_hash: null, certificate_token_id: null }
                 : { ...oldJob, certificate_token_id: null };
+          assert.equal(
+            Object.hasOwn(oldJob, "approval_authority"),
+            false,
+            "historical jobs predate solo approval authority",
+          );
           expectedJob.requested_by_connection_id = null;
+          expectedJob.approval_authority = null;
           assert.deepEqual(
             (
               await db.query("SELECT * FROM certificate_jobs WHERE id=$1", [

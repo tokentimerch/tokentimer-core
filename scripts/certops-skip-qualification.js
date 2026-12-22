@@ -48,6 +48,8 @@ function environmentFor(site) {
   if (["packages/agent/scripts/install-agent-sh.test.js", "packages/agent/scripts/pack-release.test.js", "packages/agent/src/material-preflight.test.js"].includes(site.file)) return "linux-filesystem";
   if (["packages/agent/src/index.test.js", "packages/agent/scripts/windows-upgrade-recovery.test.js", "packages/agent/src/protocol/bound-rotation-startup.test.js", "packages/agent/src/protocol/credential-pipe.test.js"].includes(site.file)) return "windows-elevated";
   if (["packages/agent/scripts/windows-node-preflight.test.js", "packages/agent/scripts/windows-service-ca.test.js"].includes(site.file)) return "windows-elevated";
+  if (site.file.startsWith("packages/agent/src/deployment-destinations/"))
+    return site.name.startsWith("without supported") ? "windows-elevated" : "linux-filesystem";
   if (site.file === "packages/agent/src/issuers/adcs-enrollment-reconcile.test.js") return "openssl-fixtures";
   if (site.file === "packages/agent/src/material-store/material-store.test.js" && site.name.startsWith("real ")) return "distribution-vault-adapter";
   if (site.file === windowsPathFile) return "windows-powershell-filesystem";

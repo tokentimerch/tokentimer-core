@@ -311,7 +311,7 @@ describe("Windows service CA arguments", { skip: process.platform !== "win32" },
     function Test-Path { [CmdletBinding()] param($LiteralPath) return $true }
     function Get-Item { [CmdletBinding()] param($LiteralPath,[switch]$Force) return [pscustomobject]@{PSIsContainer=$false;Attributes=0;Length=256} }
     function Assert-UpgradeRecoveryAcl { param($JournalPath) }
-    function Get-Content { [CmdletBinding()] param($LiteralPath,[switch]$Raw) return (@{previousServicePath=$script:previous}|ConvertTo-Json -Compress) }
+    function Get-Content { [CmdletBinding()] param($LiteralPath,[switch]$Raw,[string]$Encoding) if ($Encoding -ne "UTF8") { throw "Expected UTF-8 recovery journal" }; return (@{previousServicePath=$script:previous}|ConvertTo-Json -Compress) }
     function Get-CimInstance { [CmdletBinding()] param($ClassName,$Filter) return [pscustomobject]@{PathName='"C:\\host.exe" "C:\\node.exe" "C:\\agent.js"'} }
     function Invoke-PlatformAcl { throw 'state ACL must never be changed by preflight' }
     $refused=$false; try { Assert-PendingServiceCaRecovery } catch { $refused=$_.Exception.Message -match '^recovery_required: service CA arguments' }; if (-not $refused) { throw 'pending CA recovery accepted' }

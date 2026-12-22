@@ -56,6 +56,8 @@ const releaseTail = [
   "auto_sync_creation_expiration",
   "shared_sso_schema",
   "certops_acme_store_cancelled",
+];
+const destinationTail = [
   "certops_deployment_destination_operations",
   "certops_deployment_destination_ownership",
   "certops_deployment_destination_observation",
@@ -64,13 +66,21 @@ const releaseTail = [
 ];
 const rotationNames = new Set(["agent_credential_rotations", "agent_credential_rotation_ack"]);
 const rowsAt = (names, first) => names.map((name, index) => ({ version: first + index, name }));
-const combinedUpgradeTail = releaseTail.filter(name => !rotationNames.has(name));
+const logReason = { version: 137, name: "certops_agent_log_disabled_reason" };
+const storeOnly = { version: 138, name: "certops_store_only_connector" };
+const restore = { version: 139, name: "certops_identity_restore" };
+const digest = { version: 136, name: "workspace_weekly_digest_day" };
+const soloApproval = require(entry).migrations.filter(({ name }) => name === "certops_solo_approval_authority")
+  .map(({ version, name }) => ({ version, name }));
+const canonicalUpgradeTail = [...rowsAt(releaseTail, 114), ...soloApproval, digest, logReason, storeOnly, restore, ...rowsAt(destinationTail, 142)];
+const independentTail = [...soloApproval.map(({ name }) => name), digest.name, logReason.name, storeOnly.name, restore.name, ...destinationTail];
+const combinedUpgradeTail = [...releaseTail.filter(name => !rotationNames.has(name)), ...independentTail];
 
 test("fresh database applies the canonical rotation pair and restarts unchanged", { timeout: 120000 }, async () => {
   await withDatabase(async ({ target, migrate }) => {
     migrate();
     const before = await ledger(target);
-    assert.deepEqual(before.filter(row => row.version >= 114).map(({ version, name }) => ({ version, name })), rowsAt(releaseTail, 114));
+    assert.deepEqual(before.filter(row => row.version >= 114).map(({ version, name }) => ({ version, name })), canonicalUpgradeTail);
     migrate();
     assert.deepEqual(await ledger(target), before);
   });
@@ -125,7 +135,7 @@ for (const version of [108, 111, 113, 114]) {
       migrate();
       const after = await ledger(target);
       assert.deepEqual(after.filter(row => row.version <= version), before);
-      assert.deepEqual(after.filter(row => row.version >= 114).map(({ version: n, name }) => ({ version: n, name })), rowsAt(releaseTail, 114));
+      assert.deepEqual(after.filter(row => row.version >= 114).map(({ version: n, name }) => ({ version: n, name })), canonicalUpgradeTail);
       const relation = await target.query("SELECT to_regclass('certops_agent_credential_rotations') AS name");
       assert.equal(relation.rows[0].name, "certops_agent_credential_rotations");
       migrate();
@@ -151,12 +161,7 @@ test("reviewed noncanonical preview retains applied rotation identities on resta
         "certops_adcs_expected_identity_receipts", "certops_windows_iis_consent",
         "certops_material_adcs_operation_union", "certops_iis_absence_proofs", "certops_enrollment_jobs_index",
         "certops_adcs_preflight_lookup_index", "certops_adcs_receipt_deadline",
-        "shared_sso_schema", "certops_acme_store_cancelled",
-        "certops_deployment_destination_operations",
-        "certops_deployment_destination_ownership",
-        "certops_deployment_destination_observation",
-        "certops_controller_destination_domain_fence",
-        "certops_destination_ownership_transition",
+        "shared_sso_schema", "certops_acme_store_cancelled", ...independentTail,
       ], 120));
     migrate();
     assert.deepEqual(await ledger(target), after);

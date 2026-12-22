@@ -32,7 +32,24 @@ See [QUICKSTART.md](QUICKSTART.md) for deployment options.
    feat(core-api): add new endpoint for X
    fix(core-ui): resolve rendering issue in Y
    ```
-5. Open a Pull Request against `main`
+5. Open a pull request against `main` and complete the
+   [pre-review checklist](#before-requesting-review) before requesting approval.
+
+### Before requesting review
+
+1. Scan the complete diff and public metadata, including filenames, fixtures,
+   branch and commit names, and the pull request title and body. Use
+   functionality-oriented names and public GitHub references. Keep private
+   tracker IDs and links, internal discussions, credentials, and machine-local
+   paths out of public contributions.
+2. Keep the change focused and read it as a developer who has never seen the
+   implementation. Name behavior clearly and explain important design choices,
+   security constraints, and non-obvious behavior where they matter. Remove
+   comments that repeat the code.
+3. Describe the problem, scope, behavior and actual validation results in the
+   pull request. For complex changes, give reviewers a recommended file order
+   and explain what each part does. Run the relevant checks for the revision
+   under review and disclose any gaps before requesting approval.
 
 ### Maintainer pre-merge validation
 
@@ -51,6 +68,8 @@ disposable API process. With the test stack running, use
 After a change is merged, the push CI run on `main` remains the authoritative post-merge validation and must be green before a release.
 
 ### Maintainer documentation
+
+Run `node scripts/ci-guards/doc-anchors.cjs` after editing guides. If you rename a heading, keep its old ID on the original page with `<a id="old-name"></a>`. If the section moved, link to its new location beside the alias. Run the same command with `--update` to add new bookmarks and review the additions to `doc-anchors.txt`.
 
 Repository maintenance workflows live under
 [.github/maintainers/](.github/maintainers/README.md), separate from the

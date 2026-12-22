@@ -16,14 +16,17 @@ Every request/response example in this document is exercised verbatim in
 If validation or response shape changes, that test fails before this doc
 goes stale.
 
+To request a renewal from CI, see the [CI examples](../../examples/ci/README.md).
+They use a workspace-bound operator connection. A request may require human
+Job approval. Check the final job and its installation evidence separately.
+
 ## 1. Create an executor token
 
 Machine tokens are scoped API keys for non-human callers (scripts, CI jobs,
 certbot/ACME hooks). Create one from the dashboard: workspace manager or
 admin role, `/certops/settings` page (Settings tab), "Machine API tokens" panel.
-The same Settings tab holds the **Job approval** workspace setting
-(`certOpsRequireApprovalAlways`); that is not an env var. See
-`docs/CONFIGURATION.md`.
+The same Settings tab holds the [workspace Job approval setting](../CONFIGURATION.md#job-approval)
+(`certOpsRequireApprovalAlways`).
 
 - Format: `ttx_<id>_<secret>` (`apps/api/services/certops/apiTokens.js`).
 - The plaintext token is shown exactly once, in the create-token response.
@@ -327,11 +330,16 @@ links where available. See
 Use **Timeline order** under Preferences, Appearance, to switch between **Oldest first**
 and **Newest first**. The browser remembers the choice. It is not stored on the server.
 The jobs list and **Agent output** keep their own order.
-A job sitting at `pending_approval` shows inline **Approve**/**Reject**
-buttons on its row (manager/admin only, via `ApprovalDecisionModal.jsx` inside
-`apps/dashboard/src/pages/certops/CertOpsJobs.jsx`); see the
-approval policy enforced by the API: the requester cannot approve their own
-request; approval releases eligible work and rejection prevents execution.
+For failed renewals, the timeline shows when an alert was requested, queued,
+skipped, and any recorded channel delivery attempts. Queueing is not delivery;
+review each result, including partial failures. Group names are snapshots of
+the eligible groups at queue or delivery time, not proof that every group
+received a message. Older alerts may not have group context. The timeline shows
+at most the 100 most recent delivery receipts; use Alert History for more.
+In **Jobs**, workspace managers and admins can review held jobs. A different
+authorized operator chooses **Approve** in independent mode. Eligible jobs
+offer **Confirm execution** when [solo confirmation](../CONFIGURATION.md#job-approval)
+is enabled. **Reject** is available in either mode.
 
 Workspace managers and admins can choose **Cancel job** for an agent job that
 is awaiting approval, assigned to an agent, or already held by an agent. The

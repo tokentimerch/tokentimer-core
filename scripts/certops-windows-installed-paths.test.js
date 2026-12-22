@@ -6,6 +6,154 @@ const test = require("node:test"),
   os = require("node:os"),
   path = require("node:path");
 const helper = require("../tests/e2e/helpers/certops-windows-installed-paths");
+const { writeOwnedInstallerAdapter, refusedUnreadableSource } = require("../tests/e2e/windows-real-journey");
+const { installerEnvironment } = require("../tests/e2e/helpers/certops-windows-rename-refusal");
+const { refusedSourceJunction } = require("../tests/e2e/helpers/certops-windows-source-junction");
+
+test("installer fault fixtures pass native architecture without inheriting unrelated settings", () => {
+  const env = { PATH: "tools", PROCESSOR_ARCHITECTURE: "AMD64", NODE_OPTIONS: "private", PSModulePath: "private", TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: "private" };
+  assert.deepEqual(installerEnvironment(env), { PATH: "tools", PROCESSOR_ARCHITECTURE: "AMD64" });
+  assert.deepEqual(installerEnvironment({ PROCESSOR_ARCHITECTURE: "x86", PROCESSOR_ARCHITEW6432: "ARM64" }),
+    { PROCESSOR_ARCHITECTURE: "x86", PROCESSOR_ARCHITEW6432: "ARM64" });
+  assert.deepEqual(installerEnvironment({}), {});
+});
+
+test("installer source failures must identify the owned fixture and exact preflight", () => {
+  const prefix = "install-agent: ERROR: use a verified package extracted into a protected directory (";
+  const token = "a".repeat(32);
+  const link = prefix + "refusing linked or unexpected installation path: C:\\owned\\qualification-source-junction-" + token + ")\r\n";
+  const file = prefix + "Exception calling \"OpenRead\" with \"1\" argument(s): \"Access to the path 'C:\\owned\\qualification-copy-denied.txt' is denied.\")\r\n";
+  assert.equal(refusedSourceJunction(link, token), true);
+  assert.equal(refusedSourceJunction(link, "b".repeat(32)), false);
+  assert.equal(refusedUnreadableSource(file), true);
+  for (const other of ["", "unsupported architecture", "failed to stage the agent package", link.slice(prefix.length), file.slice(prefix.length)]) {
+    assert.equal(refusedSourceJunction(other, token), false);
+    assert.equal(refusedUnreadableSource(other), false);
+  }
+  assert.equal(refusedUnreadableSource(file.replace("OpenRead", "Write")), false);
+  assert.equal(refusedUnreadableSource(file.replace("qualification-copy-denied", "unrelated")), false);
+});
+
+function withInstallerPackage(t, source, manifest = {}) {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "tt-windows-adapter-"));
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(fixture, "scripts"));
+  fs.writeFileSync(path.join(fixture, "package.json"), JSON.stringify(manifest));
+  const original = path.join(fixture, "scripts/install-agent.ps1");
+  fs.writeFileSync(original, source);
+  return { fixture, original };
+}
+
+test("qualification Node is a fresh copy and only its child PATH selects it", (t) => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "tt-windows-node-fixture-"));
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  const root = path.join(fixture, "owned runtime");
+  fs.mkdirSync(root);
+  const original = path.join(fixture, "workflow-node.exe");
+  const contents = Buffer.from([0x4d, 0x5a, 0x00, 0xff]);
+  fs.writeFileSync(original, contents);
+  const staged = helper.stageQualificationNode(root, original);
+  assert.equal(staged.executable, path.join(root, "node.exe"));
+  assert.deepEqual(fs.readFileSync(staged.executable), contents);
+  assert.deepEqual(fs.readFileSync(original), contents);
+  assert.throws(() => helper.stageQualificationNode(root, original), { code: "EEXIST" });
+
+  const caller = { PATH: "C:\\verified-workflow-tools", KEEP_ME: "yes" };
+  assert.deepEqual(helper.qualificationNodeEnvironment(root, caller), {
+    Path: root + ";C:\\verified-workflow-tools",
+    KEEP_ME: "yes",
+  });
+  assert.equal(caller.PATH, "C:\\verified-workflow-tools");
+});
+
+test("protected install root uses the native allocator and keeps its owned path identity", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tt-windows-protected-root-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  for (const historical of [false, true]) {
+    const receipt = helper.createProtectedOwnedRoot((script) => {
+      const [, encoded] = script.match(/^\$name = .*FromBase64String\('([^']+)'\)/m);
+      const name = Buffer.from(encoded, "base64").toString("utf8");
+      assert.ok(name.startsWith(historical ? "certops-historical-supporting-" : helper.PREFIX));
+      let previous = script.indexOf("$root =");
+      for (const command of [
+        "Join-Path (Get-NativeProgramFiles) $name",
+        "Assert-TrustedInstallAncestors -Path $root",
+        "New-FreshInstallDirectoryNative -Directory $root",
+        "Assert-TrustedInstallAccess -Path $root -MutationMask 0 -PackageRoot",
+      ]) {
+        const current = script.indexOf(command);
+        assert.ok(current >= 0 && current > previous);
+        previous = current;
+      }
+      const root = path.join(temporary, name);
+      fs.mkdirSync(root);
+      return JSON.stringify(root);
+    }, path.join(temporary, "product installer.ps1"), historical);
+    assert.equal(receipt.historicalSupportingOnly, historical);
+    assert.equal(helper.assertOwnedRoot(receipt), true);
+  }
+});
+
+test("ACME scratch root uses the protected native allocator and retains its identity", (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tt-acme-root-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const receipt = helper.createProtectedOwnedRoot((script) => {
+    const [, encoded] = script.match(/^\$name = .*FromBase64String\('([^']+)'\)/m);
+    const name = Buffer.from(encoded, "base64").toString("utf8");
+    assert.match(name, /^certops-acme-[a-f0-9]{16}$/);
+    assert.match(script, /Join-Path \(\$env:SystemDrive/);
+    assert.match(script, /New-FreshInstallDirectoryNative -Directory \$root/);
+    assert.match(script, /Assert-TrustedInstallAccess -Path \$root -MutationMask 0 -PackageRoot/);
+    const root = path.join(temporary, name); fs.mkdirSync(root); return JSON.stringify(root);
+  }, "installer.ps1", false, { acmeScratch: true });
+  assert.equal(helper.assertOwnedRoot(receipt), true);
+  fs.renameSync(receipt.root, receipt.root + "-old"); fs.mkdirSync(receipt.root);
+  assert.throws(() => helper.assertOwnedRoot(receipt));
+  assert.throws(() => helper.createProtectedOwnedRoot(() => "", "installer.ps1", true, { acmeScratch: true }));
+});
+
+test("installer adapters change only the owned root in staged generic and historical scripts", (t) => {
+  const generic = fs.readFileSync(path.join(__dirname, "../packages/agent/scripts/install-agent.ps1"), "utf8");
+  const historical = '$script:RequiresBundledRuntime = $false\r\n$LegacyInstallRoot = "C:\\ProgramData\\TokenTimerAgent"\r\n';
+  const ownedRoot = "C:\\fixture\\Unicode \u00e9 apostrophe' dollar$&";
+  const variable = "$LegacyInstallRoot";
+  for (const source of [generic, historical]) {
+    const { fixture, original } = withInstallerPackage(t, source);
+    const staged = writeOwnedInstallerAdapter(fixture, ownedRoot);
+    const expected = source.replace(/^\uFEFF/, "").replace(
+      variable + ' = "C:\\ProgramData\\TokenTimerAgent"',
+      () => variable + " = 'C:\\fixture\\Unicode \u00e9 apostrophe'' dollar$&'",
+    );
+    assert.equal(fs.readFileSync(staged, "utf8"), "\uFEFF" + expected);
+    assert.deepEqual(fs.readFileSync(original), Buffer.from(source));
+    assert.throws(() => writeOwnedInstallerAdapter(fixture, ownedRoot), { code: "EEXIST" });
+  }
+});
+
+test("installer adapter refuses unsupported, ambiguous and bundled fixtures before writing", (t) => {
+  const selector = "$script:RequiresBundledRuntime = $false";
+  const fixed = '$LegacyInstallRoot = "C:\\ProgramData\\TokenTimerAgent"';
+  const generic = selector + "\n" + fixed + "\n";
+  const duplicate = generic + "  $legacyinstallroot = 'other'\n";
+  const cases = [
+    ['$InstallRoot = "C:\\ProgramData\\TokenTimerAgent"\n', undefined, /Unexpected installer runtime selector/],
+    [selector, undefined, /exactly one installer fixture root/],
+    [duplicate, undefined, /exactly one installer fixture root/],
+    [generic.replace("C:", "D:"), undefined, /Unexpected installer fixture root/],
+    [generic.replace("$false", "$true"), undefined, /Expected the generic installer runtime/],
+    [generic + selector, undefined, /Unexpected installer runtime selector/],
+    [generic, { windowsBundledRuntime: {} }, /Expected an unbundled Windows qualification package/],
+  ];
+  for (const [source, manifest, failure] of cases) {
+    const { fixture } = withInstallerPackage(t, source, manifest);
+    assert.throws(() => writeOwnedInstallerAdapter(fixture, "C:\\fixture"), failure);
+    assert.ok(!fs.existsSync(path.join(fixture, "scripts/qualification-install.ps1")));
+  }
+  const { fixture } = withInstallerPackage(t, generic);
+  fs.mkdirSync(path.join(fixture, "runtime"));
+  assert.throws(() => writeOwnedInstallerAdapter(fixture, "C:\\fixture"), /Expected an unbundled Windows qualification package/);
+});
+
 test("historical supporting cleanup precedes current qualification and failures preserve sequence", async () => {
   for (const failure of [null, "supporting", "current"]) {
     const environment = {

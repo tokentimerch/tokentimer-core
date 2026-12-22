@@ -17,6 +17,7 @@ const cleanupVaultStaging = process.argv.includes("--cleanup-native-staging");
 const nativeOpenBaoStaging = process.argv.includes("--native-openbao-staging");
 const cleanupOpenBaoStaging = process.argv.includes("--cleanup-native-openbao-staging");
 const nativeStaging = nativeVaultStaging || nativeOpenBaoStaging;
+const stagingActivation = process.argv.includes("--staging-activation");
 const cleanupStaging = cleanupVaultStaging || cleanupOpenBaoStaging;
 const distributionCandidate = process.env.TT_CLEANUP_DISTRIBUTION_CANDIDATE === "1";
 const selectedOpenBao = nativeOpenBao || cleanupOpenBao || nativeOpenBaoStaging || cleanupOpenBaoStaging;
@@ -29,6 +30,7 @@ const keepLab = process.argv.includes("--keep-lab");
 const native = nativeVault || nativeOpenBao || nativeStaging;
 const cleanupNative = cleanupVault || cleanupOpenBao || cleanupStaging;
 function validateNativePreconditions() {
+  if (stagingActivation && !nativeStaging) throw new Error("Activation requires a native staging scenario");
  if (!(native || cleanupNative)) return;
   const assert = require("node:assert/strict");
   require("./certops-linux-systemd-ownership").validateHostedEnvironment(process.env);
@@ -157,6 +159,7 @@ async function main() {
       DB_HOST: "127.0.0.1", DB_PORT: pgPort, DB_NAME: database, DB_USER: "certops_fixture", DB_PASSWORD: "synthetic-completion-only",
       CERTOPS_SIGNING_ENCRYPTION_KEY: crypto.randomBytes(32).toString("hex"), CERTOPS_REGISTRATION_ENCRYPTION_KEY: crypto.randomBytes(32).toString("hex"),
       TT_CLEANUP_COMPLETION_DISPOSABLE: "1", TT_CLEANUP_VAULT_ADDRESS: vaultAddress, TT_CLEANUP_PROVIDER: provider, TT_CLEANUP_EVIDENCE_DIR: output };
+    env.TT_STAGING_ACTIVATION_SCENARIO = stagingActivation ? "1" : "0";
     if (keepLab) {
       const config = path.join(root, ".tmp", `cleanup-ui-${nonce}`, "private.json");
       require("../packages/agent/src/material-store/index").writeProtectedJson(config, {
@@ -213,6 +216,7 @@ async function main() {
         assert.equal(nativeFacts.authenticatedReads, 1);
         assert.equal(nativeFacts.destinationMutations, 0);
         for (const fact of ["stagedAcrossRestart", "activationBlocked", "destinationUnchanged"]) assert.equal(nativeFacts[fact], true);
+        if (stagingActivation) assert.deepEqual(nativeFacts.activationAfterRestart, { installedVerified: true, servedVerified: false });
       } else {
         assert.equal(nativeFacts.actualDeleteRequests, 1);
         assert.equal(nativeFacts.authenticatedAttempts, 2);
@@ -246,21 +250,32 @@ async function main() {
       require("node:assert/strict").match(osRelease, /^ID=ubuntu$/m);
       require("node:assert/strict").equal(process.arch, "x64");
       require("node:assert/strict").ok(process.report.getReport().header.glibcVersionRuntime);
-      const matrix = require("./certops-qualification-manifest");
-      const { source, requiredSources } = matrix.slots.find(slot => slot.id === suite);
-      const sourceRecord = file => ({ file, sha256: require("./certops-agent-package").digest(path.join(root, file)) });
-      fs.writeFileSync(path.join(root, "qualification-results", suite + ".json"), JSON.stringify({
-        schemaVersion: 1, suite, strict: true, status: "passed", evidenceLevel: "real-host",
-        candidateSha: summary.candidateSha, fixtureSource: sourceRecord(source), fixtureSources: requiredSources.map(sourceRecord),
-        artifactQualification: "workflow-checkout-source", platform: "linux", architecture: "x64",
-        qualificationEnvironment: { measurement: "native", osFamily: "linux", distributionId: "ubuntu",
-          distributionVersion: "24.04", executionSurface: "host", libc: "glibc" },
-        startedAt: summary.startedAt, finishedAt: summary.finishedAt, requiredCapabilities: ["linux", "systemd"],
-        capabilities: { linux: { available: true }, systemd: { available: true } },
-        missingCapabilities: [], requiredScenarios: [suite], missingScenarios: [],
-        scenarios: [{ id: suite, status: "passed", evidenceLevel: "real-host", startedAt: summary.startedAt, finishedAt: summary.finishedAt }],
-        cleanup: { status: "passed" }, [proofField]: nativeFacts,
-      }), { flag: "wx" });
+      {
+        const matrix = require("./certops-qualification-manifest");
+        const { source, requiredSources } = matrix.slots.find(slot => slot.id === suite);
+        const sourceRecord = file => ({ file, sha256: require("./certops-agent-package").digest(path.join(root, file)) });
+        fs.writeFileSync(path.join(root, "qualification-results", suite + ".json"), JSON.stringify({
+          schemaVersion: 1, suite, strict: true, status: "passed", evidenceLevel: "real-host",
+          candidateSha: summary.candidateSha, fixtureSource: sourceRecord(source), fixtureSources: requiredSources.map(sourceRecord),
+          artifactQualification: "workflow-checkout-source", platform: "linux", architecture: "x64",
+          qualificationEnvironment: { measurement: "native", osFamily: "linux", distributionId: "ubuntu",
+            distributionVersion: "24.04", executionSurface: "host", libc: "glibc" },
+          startedAt: summary.startedAt, finishedAt: summary.finishedAt, requiredCapabilities: ["linux", "systemd"],
+          capabilities: { linux: { available: true }, systemd: { available: true } },
+          missingCapabilities: [], requiredScenarios: [suite], missingScenarios: [],
+          scenarios: [{ id: suite, status: "passed", evidenceLevel: "real-host", startedAt: summary.startedAt, finishedAt: summary.finishedAt }],
+          cleanup: { status: "passed" }, [proofField]: nativeFacts,
+        }), { flag: "wx" });
+        if (stagingActivation) {
+          // Keep activation distinct from the established staging collector receipt.
+          fs.writeFileSync(path.join(root, "qualification-results", `${suite}-activation.json`), JSON.stringify({
+            schemaVersion: 1, scope: `${suite}-activation`, status: "passed", candidateSha: summary.candidateSha,
+            fixtureSource: sourceRecord(source), fixtureSources: requiredSources.map(sourceRecord),
+            artifactId: nativeFacts.artifactId, packageSha256: nativeFacts.packageSha256,
+            cleanup: { status: "passed" }, facts: nativeFacts,
+          }, null, 2) + "\n", { flag: "wx" });
+        }
+      }
     }
     console.log(`Cleanup completion evidence: ${output}`);
   }

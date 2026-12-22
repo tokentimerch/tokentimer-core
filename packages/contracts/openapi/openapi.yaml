@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: TokenTimer Core API Contract
-  version: 0.21.1
+  version: 0.23.0
   description: |
     TokenTimer Core API for authentication, workspaces, token lifecycle management,
     alerts, audit, and integration import/scan workflows.
@@ -2477,14 +2477,16 @@ paths:
   /api/v1/workspaces/{id}/certops/jobs/{jobId}/approval-review:
     get:
       tags: [CertOps]
-      summary: Review an assistant-originated renewal before human approval
+      summary: Review the decision scope of a pending CertOps job
       operationId: reviewCertOpsJobApproval
       description: >-
         Session-only workspace manager/admin surface. Returns assistant origin,
         requester, advisory client label, connection and approval deadlines and
-        the complete public renewal snapshot. Does not grant approval. A null
-        review identifies an ordinary job. Accepted requests remain reviewable
-        after their preview submission deadline. Responses must not be cached.
+        the public renewal snapshot for assistant-originated jobs. A null
+        review identifies an ordinary job. Self-hosted solo mode may also
+        return the current operator's eligibility and exact decision binding.
+        Accepted assistant requests remain reviewable after their preview
+        submission deadline. Responses must not be cached.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - in: path
@@ -2506,6 +2508,17 @@ paths:
                   jobId:
                     type: string
                     format: uuid
+                  soloReview:
+                    type: object
+                    nullable: true
+                    additionalProperties: false
+                    properties:
+                      canConfirm:
+                        type: boolean
+                      reviewHash:
+                        type: string
+                        nullable: true
+                        pattern: '^[a-f0-9]{64}$'
                   review:
                     type: object
                     nullable: true
@@ -7493,11 +7506,35 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
   /api/v1/workspaces/{id}/alert-settings:
+    get:
+      tags: [Alerts]
+      summary: Get workspace alert settings
+      operationId: getWorkspaceAlertSettings
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+      responses:
+        "200":
+          description: Workspace alert settings
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                required: [weekly_digest_day]
+                properties:
+                  weekly_digest_day:
+                    $ref: "#/components/schemas/WorkspaceWeeklyDigestDay"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
     put:
       tags: [Alerts]
       summary: Update workspace alert settings
       operationId: updateWorkspaceAlertSettings
-      description: Updates workspace-level alert thresholds, channels, windows, and contact groups.
+      description: Updates workspace-level alert thresholds, channels, delivery windows, weekly digest day, and contact groups.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
       requestBody:
@@ -7507,6 +7544,9 @@ paths:
             schema:
               type: object
               additionalProperties: true
+              properties:
+                weekly_digest_day:
+                  $ref: "#/components/schemas/WorkspaceWeeklyDigestDay"
       responses:
         "200":
           description: Alert settings update result
@@ -7746,6 +7786,45 @@ paths:
         "412": { description: Fingerprint precondition failed }
         "422": { description: Private key material rejected }
         "428": { description: Missing fingerprint precondition or visibility acknowledgment }
+  /api/v1/workspaces/{id}/certops/certificate-identities/{identityId}/restore:
+    post:
+      tags: [CertOps]
+      summary: Restore a decommissioned certificate identity to active
+      operationId: restoreCertOpsCertificateIdentity
+      description: Revoked identities cannot be restored. This does not reopen management periods.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - in: path
+          name: identityId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedFingerprintSha256, reason]
+              properties:
+                expectedFingerprintSha256:
+                  type: string
+                  pattern: '^[a-fA-F0-9:]{64,95}$'
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  description: Non-secret audit reason, without control characters.
+      responses:
+        "200": { description: Updated fingerprint lifecycle }
+        "400": { description: Invalid request or reason }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: Revoked identity or conflicting mutation }
+        "412": { description: Fingerprint precondition failed }
+        "422": { description: Private key material rejected }
+        "428": { description: Missing fingerprint precondition }
   /api/v1/workspaces/{id}/certops/management-periods/{periodId}/stop:
     post:
       tags: [CertOps]
@@ -10447,9 +10526,10 @@ paths:
       operationId: approveCertOpsJob
       description: >-
         Grants the human approval a gated job needs before an agent can claim
-        it. Session-only manager surface (internal worker credentials are
-        rejected) with a non-requester rule: the user who requested the job
-        cannot approve it. The approval is bound to a canonical SHA256 hash of
+        it. This session-only manager surface normally requires a second
+        authorized person. A supported self-hosted deployment can allow an
+        eligible requester to confirm the exact job with solo review evidence.
+        The decision is bound to a canonical SHA256 hash of
         the job payload at decision time; if the payload changes afterwards
         the claim path voids the approval and returns the job to
         pending_approval. Available while the workspace kill switch is paused. Assistant jobs additionally
@@ -10475,6 +10555,13 @@ paths:
                   type: string
                   pattern: '^[a-f0-9]{64}$'
                   description: Required for assistant jobs; binds the displayed human review.
+                soloConfirm:
+                  type: boolean
+                  description: Explicit operator confirmation in self-hosted solo mode.
+                soloReviewHash:
+                  type: string
+                  pattern: '^[a-f0-9]{64}$'
+                  description: Binds solo confirmation of a pending job to its current review.
                 reason:
                   type: string
                   maxLength: 1024
@@ -10491,7 +10578,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: Caller lacks the manager role, is the job requester, or uses non-session credentials (CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN)
+          description: Caller lacks the appropriate role, session, or solo confirmation authority
           content:
             application/json:
               schema:
@@ -12946,7 +13033,9 @@ paths:
         Cloud additionally applies paid-plan and frozen-workspace policy. Public metadata only.
         The workspace Job approval policy applies. With approval off, the request freezes
         its intent and queues the rollout without a second user. With approval on or
-        requiresApproval true, a different authorized user must approve it first.
+        requiresApproval true, a different authorized user approves it by default.
+        On self-hosted installations with solo confirmation enabled, the requesting
+        operator can confirm the exact destination revisions in the same request.
       parameters:
         - in: header
           name: Idempotency-Key
@@ -12991,6 +13080,10 @@ paths:
                   type: boolean
                   default: false
                   description: Opt in to human approval for this rollout. False cannot override workspace Job approval.
+                soloConfirm:
+                  $ref: "#/components/schemas/CertOpsSoloConfirm"
+                expectedBindings:
+                  $ref: "#/components/schemas/CertOpsReviewedDistributionBindings"
       responses:
         '201':
           description: Public distribution metadata
@@ -13100,6 +13193,16 @@ paths:
           in: path
           required: true
           schema: { type: string, format: uuid }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                soloConfirm:
+                  $ref: "#/components/schemas/CertOpsSoloConfirm"
       responses:
         '200':
           description: Existing or newly requested reconciliation job
@@ -13561,8 +13664,7 @@ paths:
     post:
       tags:
         - CertOps
-      summary: Request independently approved exact-version customer-side Vault or OpenBao soft
-        deletion
+      summary: Request reviewed exact-version customer-side Vault or OpenBao soft deletion
       description: Administrator session only. Requires an active workspace, enabled
         non-report-only retention policy, an explicitly enabled runtime cleanup
         setting and a freshly declared qualified customer agent capability.
@@ -13605,10 +13707,11 @@ paths:
                 reauthorize:
                   type: boolean
                   default: false
+                soloConfirm:
+                  $ref: "#/components/schemas/CertOpsSoloConfirm"
       responses:
         "200":
-          description: Genuine pending approval or existing request metadata; never proof
-            of deletion
+          description: Pending, confirmed or existing request metadata; never proof of deletion
         "403":
           description: Administrator session required
         "409":
@@ -15518,6 +15621,11 @@ components:
     MaterialDistribution_materialDeployment:
       type: object
       additionalProperties: false
+      not:
+        required: [connector]
+        properties:
+          verificationPolicy:
+            enum: [served, trust]
       required:
         - groupId
         - bindingId
@@ -15554,8 +15662,10 @@ components:
           $ref: '#/components/schemas/MaterialDistribution_revision'
         authorizationRevision:
           $ref: '#/components/schemas/MaterialDistribution_revision'
+        connector:
+          $ref: '#/components/schemas/MaterialDistribution_windowsStoreConnector'
         verificationPolicy:
-          enum: [served, trust]
+          enum: [installed, served, trust]
         verificationOnly:
           type: boolean
           description: Approved read-only verification without installation or reload.
@@ -15668,6 +15778,11 @@ components:
     MaterialDistribution_consumerBinding:
       type: object
       additionalProperties: false
+      not:
+        required: [connector]
+        properties:
+          verificationPolicy:
+            enum: [served, trust]
       required:
         - agentId
         - deploymentProfileRef
@@ -15684,6 +15799,8 @@ components:
           $ref: '#/components/schemas/MaterialDistribution_alias'
         profileRevision:
           $ref: '#/components/schemas/MaterialDistribution_revision'
+        connector:
+          $ref: '#/components/schemas/MaterialDistribution_windowsStoreConnector'
         required:
           type: boolean
         wave:
@@ -15691,13 +15808,18 @@ components:
           minimum: 0
           maximum: 1000
         verificationPolicy:
-          enum: [served, trust]
+          enum: [installed, served, trust]
         freshnessSeconds:
           type: integer
           minimum: 60
           maximum: 604800
         state:
           enum: [active, removed]
+
+    MaterialDistribution_windowsStoreConnector:
+      type: string
+      enum: [windows-material-store-only-v1]
+      description: Windows LocalMachine personal certificate store installation with no service activation.
 
     CertOpsCsrWorkflow:
       type: object
@@ -16644,6 +16766,27 @@ components:
           description: |
             Outstanding profile-derivation intents cancelled in the same
             transaction, so a detach cannot be undone by an in-flight setup.
+    CertOpsSoloConfirm:
+      type: boolean
+      default: false
+      description: Confirm this request as its authorized human requester when the self-hosted installation enables solo confirmation.
+    CertOpsReviewedDistributionBindings:
+      type: array
+      description: Complete set of destination revisions reviewed by the requesting operator. Required for solo confirmation of a rollout or automatic distribution.
+      items:
+        type: object
+        additionalProperties: false
+        required: [bindingId, authorizationRevision]
+        properties:
+          bindingId:
+            type: string
+            format: uuid
+          authorizationRevision:
+            oneOf:
+              - type: integer
+                minimum: 1
+              - type: string
+                pattern: '^[1-9][0-9]*$'
     CertOpsRenewalSetupRequest:
       type: object
       additionalProperties: false
@@ -16676,6 +16819,8 @@ components:
         requiresApproval:
           type: boolean
           default: false
+        soloConfirm:
+          $ref: "#/components/schemas/CertOpsSoloConfirm"
     CertOpsManagedCertificateListResponse:
       type: object
       additionalProperties: false
@@ -16842,6 +16987,13 @@ components:
         - createdAt
         - updatedAt
       properties:
+        soloConfirmationEligible:
+          type: boolean
+          description: Included in Jobs list items. Job origin permits solo confirmation. The deployment mode, current job status and viewer's approval role determine whether a confirmation is available.
+        approvalAuthority:
+          type: string
+          enum: [solo_confirmation]
+          description: Present when the requesting operator confirmed the job in solo mode.
         id:
           type: string
           format: uuid
@@ -16972,6 +17124,8 @@ components:
         either operation requires the certops.trust_anchor.manage permission rather
         than the workspace manager role that every other operation accepts."
       properties:
+        soloConfirm:
+          $ref: "#/components/schemas/CertOpsSoloConfirm"
         mode:
           type: string
           enum: [real, dry_run]
@@ -17096,6 +17250,8 @@ components:
           description: >-
             True makes every created job start at pending_approval, matching
             the per-job approval gate of single manual job creation.
+        soloConfirm:
+          $ref: "#/components/schemas/CertOpsSoloConfirm"
         idempotencyKey:
           type: string
           minLength: 1
@@ -17150,6 +17306,10 @@ components:
           type: string
           nullable: true
           description: SHA256 hex of the canonical job intent bound by this decision. Null on reject.
+        approvalAuthority:
+          type: string
+          enum: [solo_confirmation]
+          description: Present for audited solo confirmation.
         approval:
           type: object
           additionalProperties: false
@@ -17172,6 +17332,10 @@ components:
               type: integer
               format: int64
               nullable: true
+            approvalAuthority:
+              type: string
+              enum: [solo_confirmation]
+              description: Present for an audited solo confirmation.
             payloadHash:
               type: string
               nullable: true
@@ -17287,9 +17451,12 @@ components:
         certOpsRequireApprovalAlways:
           type: boolean
           description: >-
-            True when Job approval is on for this workspace. Every new job
-            starts `pending_approval` until a different workspace manager
-            approves it.
+            True when Job approval is on for this workspace. The effective
+            deployment mode determines who can confirm a pending job.
+        jobApprovalMode:
+          type: string
+          enum: [independent, solo_confirmation]
+          description: Effective deployment approval mode for authorized human operations.
         changed:
           type: boolean
           description: Present on updates; false means the requested state already existed and no transition audit was written.
@@ -17308,7 +17475,15 @@ components:
         - source
         - createdAt
         - updatedAt
+        - soloConfirmationEligible
       properties:
+        soloConfirmationEligible:
+          type: boolean
+          description: Job origin permits solo confirmation. The deployment mode, current job status and viewer's approval role determine whether a confirmation is available.
+        approvalAuthority:
+          type: string
+          enum: [solo_confirmation]
+          description: Present when the requesting operator confirmed the job in solo mode.
         canCancel:
           type: boolean
           description: The job has an active agent dispatch path eligible for operator cancellation.
@@ -17478,6 +17653,27 @@ components:
             $ref: "#/components/schemas/CertOpsJobLogEntry"
         pagination:
           $ref: "#/components/schemas/Pagination"
+        alertItems:
+          description: Renewal alert lifecycle facts, independent of log pagination. At most 100 recent delivery receipts are included; an additional item indicates truncation.
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, eventType, createdAt, message, metadata]
+            properties:
+              id:
+                type: string
+              eventType:
+                type: string
+                enum: [alert.requested, alert.queued, alert.skipped, alert.failed, alert.delivery, alert.state]
+              createdAt:
+                type: string
+                format: date-time
+              message:
+                type: string
+              metadata:
+                type: object
+                additionalProperties: false
     CertOpsEvidenceItem:
       type: object
       additionalProperties: false
@@ -18520,6 +18716,8 @@ components:
         expiresAt:
           type: string
           format: date
+          nullable: true
+          description: Null when a Vault KV v2 metadata-only asset needs an expiration date.
         location:
           type: string
           maxLength: 500
@@ -18588,6 +18786,12 @@ components:
         expiresAt: "2027-12-31"
         created_at: "2026-03-13T18:00:00.000Z"
         updated_at: "2026-03-13T18:00:00.000Z"
+    WorkspaceWeeklyDigestDay:
+      type: integer
+      minimum: 1
+      maximum: 7
+      default: 1
+      description: ISO weekday for the workspace's weekly digest (1 for Monday, 7 for Sunday).
     AlertState:
       type: object
       required: [eligibility, delivery]
@@ -19167,6 +19371,40 @@ components:
             include:
               type: object
               additionalProperties: true
+              properties:
+                kv:
+                  type: boolean
+                  description: Read KV v2 secret values. Supply false for metadata-only KV scans.
+                pki:
+                  type: boolean
+                kvMetadata:
+                  type: object
+                  required: [mode]
+                  properties:
+                    mode:
+                      type: string
+                      enum: [manual, rotation]
+                      description: Set dates manually or calculate a rotation deadline from metadata.
+                    rules:
+                      type: array
+                      maxItems: 50
+                      items:
+                        $ref: '#/components/schemas/VaultRotationRule'
+                  oneOf:
+                    - properties:
+                        mode:
+                          enum: [manual]
+                    - required: [rules]
+                      properties:
+                        mode:
+                          enum: [rotation]
+              anyOf:
+                - not:
+                    required: [kvMetadata]
+                - required: [kv]
+                  properties:
+                    kv:
+                      enum: [false]
             mounts:
               type: array
               items:
@@ -19241,6 +19479,32 @@ components:
                   description: AppRole auth mount path. Defaults to approle.
               not:
                 required: [token]
+    VaultKvMetadata:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [manual, rotation]
+          description: Effective metadata-only scan mode.
+    VaultRotationRule:
+      type: object
+      required: [prefix, months, dateSource]
+      properties:
+        prefix:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: Mount-qualified path prefix with segment boundaries. The first matching rule wins.
+          example: secret/production
+        months:
+          type: integer
+          minimum: 1
+          maximum: 120
+        dateSource:
+          type: string
+          enum: [updated_time, custom_metadata.last_rotated_at]
+          description: updated_time can change when a secret is updated without rotating the credential.
     VaultMountsRequest:
       allOf:
         - type: object
@@ -19328,8 +19592,10 @@ components:
           type: string
           format: uuid
           description: >-
-            Persisted scan id used by import cleanup. Omitted if
-            persistence failed.
+            Persisted scan id used by import cleanup and required to import Vault
+            KV v2 metadata-only results. Omitted if persistence failed.
+        kvMetadata:
+          $ref: "#/components/schemas/VaultKvMetadata"
         quota:
           type: object
           additionalProperties: true
@@ -19337,6 +19603,42 @@ components:
       type: object
       additionalProperties: true
       properties:
+        kvDeadline:
+          type: string
+          enum: [needed, rotation_policy]
+          description: A Vault KV v2 item awaiting a date or dated by a rotation rule.
+        kvRotation:
+          type: object
+          properties:
+            prefix:
+              type: string
+            months:
+              type: integer
+            dateSource:
+              type: string
+              enum: [updated_time, custom_metadata.last_rotated_at]
+            referenceDate:
+              type: string
+              format: date
+            deadline:
+              type: string
+              format: date
+            reason:
+              type: string
+              enum: [no_rule, missing_date, invalid_date]
+        kvRetainedDeadline:
+          type: object
+          description: Existing date kept on a rotation import, based on inventory at scan time.
+          required: [date, reason]
+          properties:
+            date:
+              type: string
+              format: date
+              nullable: true
+              description: Existing date, or null if explicitly set to never expire.
+            reason:
+              type: string
+              enum: [manual, unavailable]
         location:
           type: string
           description: >-
@@ -20386,6 +20688,13 @@ components:
           type: array
           items:
             type: object
+            properties:
+              disabledReason:
+                type: string
+                enum: [capability_stale, capability_not_declared]
+                description: >-
+                  Why streaming was disabled when this attempt was claimed.
+                  Omitted for enabled streams and attempts without a recorded reason.
         storageEnabled:
           type: boolean
     CertOpsAgentIisAbsenceProofBody:
@@ -20880,6 +21189,10 @@ components:
           type: integer
           minimum: 0
           maximum: 2147483647
+        soloConfirm:
+          $ref: "#/components/schemas/CertOpsSoloConfirm"
+        expectedBindings:
+          $ref: "#/components/schemas/CertOpsReviewedDistributionBindings"
     DistributionLifecycle_activationRequest:
       type: object
       additionalProperties: false

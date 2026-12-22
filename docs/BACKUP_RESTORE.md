@@ -17,6 +17,8 @@ Store secrets under your organization's access and backup controls. They can be 
 > **Warning**
 >
 > Restore the matching keys before starting the API and workers. Verify local administrator access, each active SSO provider, settings decryption, and a test alert. If you use CertOps, also verify agent communication.
+>
+> When rehearsing with a production backup, isolate outbound delivery before starting the API or workers. Block production SMTP, WhatsApp and webhook destinations. Use a test sink for delivery checks.
 
 <a id="compose"></a>
 
@@ -39,13 +41,27 @@ docker compose exec -T postgres pg_dump -U tokentimer tokentimer | gzip > "token
 
 ### Restore
 
-Prefer a fresh, isolated restore environment with an empty database, the original
-application/database versions, and the matching configuration and encryption
-keys. Provision the database and its application role before restoring; keep the
-API, migrations and workers stopped until the import succeeds. A dump does not
-include cluster-wide roles.
+For a `.sql.gz` backup, check it and decompress it in a private directory before running the SQL import below. Replace the archive name with yours. The command protects an existing `backup.sql` from being overwritten. If either check fails, stop and remove only a partial output file from this attempt.
 
-For an existing deployment, enter maintenance first: stop incoming requests,
+```bash
+BACKUP_GZ="tokentimer-YYYY-MM-DD.sql.gz"
+gzip -t -- "$BACKUP_GZ" && (umask 077; set -C; gzip -dc -- "$BACKUP_GZ" > backup.sql)
+```
+
+Keep the extracted SQL under the same access controls as the backup. Remove it after verification according to your retention policy.
+
+**Empty replacement host with bundled PostgreSQL.** Keep the old host offline. Install Docker with Compose and recover the original Core release files and matching image tag, PostgreSQL version, `.env`, mounted files and keys. Work from the recovered Compose directory. Insert the original project, environment file and ordered `-f` options after `docker compose` in every example. For released images, include `-f docker-compose.yml -f docker-compose.images.yml` before any local overlays.
+
+Start only PostgreSQL on an empty volume. If your version of Compose lacks `--wait`, update the Compose plugin first. Its first startup creates the database and role from your original settings. Keep the API, migrations and workers stopped.
+
+```bash
+docker compose up -d --no-deps --wait postgres
+docker compose ps -a
+```
+
+Stop if startup fails or if `postgres` is unhealthy or any other service is running. Confirm the target database is empty. A SQL dump does not create cluster roles. Continue at **Import the backup**. For an external database, have its administrator prepare the empty target and matching role instead.
+
+**Existing installation.** Enter maintenance first. Stop incoming requests,
 external writers, the API and all deployed workers. From the same Compose
 directory and with the same Compose files you normally use:
 
@@ -55,7 +71,7 @@ docker compose stop api worker-discovery worker-delivery worker-weekly-digest \
 docker compose ps -a
 ```
 
-Confirm those services have stopped and no migration job or other client is
+**Import the backup.** Confirm the API and workers are stopped and no migration job or other client is
 writing. Keep PostgreSQL running. Restore only into an empty database; use a
 fresh database/volume if the current database contains data. Do not overlay a
 dump onto existing tables.
@@ -66,8 +82,13 @@ docker compose exec -T postgres psql -U tokentimer --dbname=tokentimer \
 ```
 
 Check that the import exited successfully, expected records and ownership are
-present, and the matching keys are configured. Then start only the API/workers
-that were running before maintenance:
+present, and the matching keys are configured. On a fresh VM,
+follow the [released-image startup](INSTALL_COMPOSE.md#compose-start) with the
+original release tag and the same Compose overrides. The `up -d --no-build`
+step creates the application containers after the import.
+
+For an existing installation, use the same Compose files and start only the
+API and workers that were running before maintenance:
 
 ```bash
 docker compose start api worker-discovery worker-delivery worker-weekly-digest \
@@ -82,13 +103,15 @@ If you changed `DB_USER` or `DB_NAME` in your `.env`, use those values in the co
 
 ## Kubernetes (Helm / CloudNativePG)
 
+For a manual SQL restore from `.sql.gz`, [check and decompress the archive](#restore) before importing. Use the operator’s recovery procedure for CNPG-native backups.
+
 For the default release named `tokentimer`, the Helm chart provisions the CloudNativePG `Cluster` `tokentimer-pg`. Use the actual Cluster name from your deployment if you changed the release name or fullname override.
 
 ### Option A - CNPG-native backups (recommended)
 
-If you enabled the chart's backup support (`postgresql.cloudnative.backup.enabled`), CloudNativePG handles base backups and WAL archiving to object storage (barman object store with S3 credentials and a retention policy). Prefer this for production: it gives you point-in-time recovery and does not depend on manual dumps.
+`postgresql.cloudnative.backup.enabled` configures backup storage on the CloudNativePG Cluster. It does not schedule base backups.
 
-Trigger an on-demand backup with a CNPG `Backup` resource, and restore by bootstrapping a new cluster from the object store (see the CloudNativePG recovery documentation for your operator version).
+Configure the object store, credentials and retention. Create a CNPG `Backup` and confirm it completes. Set up a `ScheduledBackup` for recurring base backups and verify that they succeed and PostgreSQL continuously archives its write-ahead log (WAL). Before relying on point-in-time recovery, follow the recovery instructions for your operator version to restore a new, isolated cluster from object storage to a time after the base backup. Verify the expected records and matching application keys.
 
 ### Option B - Manual pg_dump against the current primary
 
@@ -124,7 +147,9 @@ and database before importing; a database dump does not include cluster-wide
 roles. Keep the TokenTimer API, workers and migration jobs stopped until the
 restore completes.
 
-For an existing deployment, enter maintenance before the import:
+**New Kubernetes target.** Install the matching operator and prepare the database cluster, application role and empty database first. Keep the application release and reconcilers off until the import and ownership checks pass. Recover the original values and Secrets before starting the application. Skip the steps for stopping an existing release.
+
+**Existing Kubernetes deployment.** Enter maintenance before the import.
 
 1. Record the API replica count and each worker CronJob's current suspend state.
    Pause reconcilers/autoscalers that could restart application writers.

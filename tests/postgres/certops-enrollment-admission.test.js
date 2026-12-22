@@ -1754,3 +1754,46 @@ test("Store renewal limits IIS consent under concurrent enablement and survives 
   await consent(overflow, false);
   assert.equal((await snapshot()).length, 32);
 });
+
+test("detaching renewal leaves inventory free to update the same certificate", async () => {
+  const { detachRenewalProfile } = require("../../apps/api/services/certops/renewalAdoption");
+  const f = await fixture();
+  const token = (await pool.query(`INSERT INTO tokens(user_id,workspace_id,created_by,name,expiration,type,category)
+    VALUES($1,$2,$1,'Observed certificate',CURRENT_DATE + 30,'ssl_cert','cert') RETURNING id`, [f.actor, f.workspaceId])).rows[0].id;
+  await pool.query("UPDATE managed_certificates SET token_id=$1 WHERE id=$2", [token, f.certificate.id]);
+  const inventory = await pool.connect();
+  const detach = await pool.connect();
+  let pending;
+  try {
+    await inventory.query("BEGIN");
+    await inventory.query("SELECT id FROM tokens WHERE id=$1 FOR UPDATE", [token]);
+    pending = Promise.allSettled([detachRenewalProfile({
+      dbPool: { connect: async () => ({ query: detach.query.bind(detach), release() {} }) },
+      workspaceId: f.workspaceId, certificateId: f.certificate.id, actorUserId: f.actor,
+    })]);
+    // Wait until PostgreSQL confirms the ordering instead of relying on timing.
+    const deadline = Date.now() + 5000;
+    while (true) {
+      const { rows } = await pool.query("SELECT $1 = ANY(pg_blocking_pids($2)) AS waiting",
+        [inventory.processID, detach.processID]);
+      if (rows[0].waiting) break;
+      assert.ok(Date.now() < deadline, "detach did not wait on the inventory token");
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    // The lifecycle trigger also locks the token. Taking the certificate first
+    // would leave inventory blocked here and create a cycle on its next write.
+    await inventory.query("SELECT id FROM managed_certificates WHERE id=$1 FOR UPDATE NOWAIT", [f.certificate.id]);
+    await inventory.query("UPDATE managed_certificates SET name='Refreshed' WHERE id=$1", [f.certificate.id]);
+    await inventory.query("COMMIT");
+    const [result] = await pending;
+    if (result.status === "rejected") throw result.reason;
+    assert.equal(result.value.detachedProfileId, String(f.profile.id));
+    const { rows } = await pool.query("SELECT name,profile_id,token_id FROM managed_certificates WHERE id=$1", [f.certificate.id]);
+    assert.deepEqual(rows[0], { name: "Refreshed", profile_id: null, token_id: token });
+  } finally {
+    await inventory.query("ROLLBACK");
+    await pending;
+    detach.release();
+    inventory.release();
+  }
+});

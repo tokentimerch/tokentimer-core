@@ -14,6 +14,7 @@ const {
 const { preflightDeploymentDestinationExecution, registerDeploymentDestinations } = require("./index");
 const { hasDestinationOwnership, readDestinationExecutionIntent } = require("./ownership");
 
+// skip-reason: platform - durable destination ownership uses Linux filesystem guarantees
 const linuxOnly = { skip: process.platform !== "linux" };
 const validationJobId = "validation-job";
 const validationClaimId = "validation-claim";
@@ -304,6 +305,7 @@ test("a writer cannot dispatch an effect omitted from the signed plan", linuxOnl
   });
 });
 
+// skip-reason: platform - only an unsupported platform refuses the writer
 test("without supported durable ownership a writer is refused", { skip: process.platform === "linux" }, async (t) => {
   const stateDir = stateDirectory(t);
   const adapter = writer({

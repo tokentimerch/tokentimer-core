@@ -15,12 +15,14 @@ test("normal Windows real-renewal budget nests every layer and leaves the stoppe
   const expression = native.match(
     /it\("real Windows: installed agent claims ACME CNG IIS deployment and persists independently verified certificate evidence", \{ timeout: ([^}]+) \}/,
   )[1];
-  const evaluate = (value) =>
+  const evaluate = (value, scope) =>
     vm.runInNewContext(expression, {
-      process: { env: { CERTOPS_WINDOWS_STOP_OFFLINE_REQUIRED: value } },
+      process: { env: { CERTOPS_WINDOWS_STOP_OFFLINE_REQUIRED: value, CERTOPS_REPORT_SCOPE: scope } },
     });
   assert.equal(evaluate("0"), 32 * 60000);
   assert.equal(evaluate("1"), 40 * 60000);
+  assert.equal(evaluate("0", "real-agent-windows-acme-iis/rsa-2048"), 48 * 60000);
+  assert.equal(evaluate("1", "real-agent-windows-acme-iis/rsa-2048"), 40 * 60000);
   const source = fs.readFileSync(
       path.join(root, "scripts/certops-windows-e2e.js"),
       "utf8",
@@ -35,9 +37,9 @@ test("normal Windows real-renewal budget nests every layer and leaves the stoppe
     require(name) {
       if (name === "node:assert/strict") return assert;
       if (name === "node:fs") return { mkdirSync() {} };
-      if (name === "node:child_process")
+      if (name === "../tests/e2e/helpers/certops-windows-installed-paths")
         return {
-          spawnSync(_exe, _args, value) {
+          spawnProtectedTestNode(_args, value) {
             options = value;
             throw sentinel;
           },
@@ -52,7 +54,7 @@ test("normal Windows real-renewal budget nests every layer and leaves the stoppe
     console,
   });
   await assert.rejects(module.exports.main(), (error) => error === sentinel);
-  assert.equal(options.timeout, 34 * 60000);
+  assert.equal(options.timeout, 50 * 60000);
   const workflow = fs.readFileSync(
     path.join(root, ".github/workflows/certops-windows-e2e.yml"),
     "utf8",
@@ -63,14 +65,14 @@ test("normal Windows real-renewal budget nests every layer and leaves the stoppe
     ),
     job = Number(workflow.match(/timeout-minutes: (\d+)/)[1]);
   assert.deepEqual(
-    [evaluate("0") / 60000, options.timeout / 60000, receipt, task, job],
-    [32, 34, 37, 38, 51],
+    [evaluate("0", "real-agent-windows-acme-iis/rsa-2048") / 60000, options.timeout / 60000, receipt, task, job],
+    [48, 50, 53, 54, 68],
   );
   assert.ok(
     receipt - options.timeout / 60000 >= 3 &&
       task - receipt >= 1 &&
       job - task >= 13,
   );
-  // Exactly two additional 180-second waits, rather than an unbounded multiplier.
-  assert.equal(evaluate("0") - 26 * 60000, 2 * 180000);
+  // Other Windows scopes keep their existing bounded deadlines.
+  assert.equal(evaluate("0", "real-agent-windows-other/rsa-2048"), 32 * 60000);
 });

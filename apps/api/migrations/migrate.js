@@ -5472,33 +5472,63 @@ migrations.push({
 });
 
 migrations.push({
-  version: 130,
-  name: "certops_deployment_destination_operations",
-  sql: fs.readFileSync(require("path").join(__dirname, "130-certops-deployment-destination-operations.sql"), "utf8"),
-});
-
-migrations.push({
-  version: 131,
-  name: "certops_deployment_destination_ownership",
-  sql: fs.readFileSync(require("path").join(__dirname, "131-certops-deployment-destination-ownership.sql"), "utf8"),
-});
-
-migrations.push({
-  version: 132,
-  name: "certops_deployment_destination_observation",
-  sql: fs.readFileSync(require("path").join(__dirname, "132-certops-deployment-destination-observation.sql"), "utf8"),
-});
-
-migrations.push({
-  version: 133,
-  name: "certops_controller_destination_domain_fence",
-  sql: fs.readFileSync(require("path").join(__dirname, "133-certops-controller-destination-domain-fence.sql"), "utf8"),
-});
-
-migrations.push({
   version: 134,
+  name: "certops_solo_approval_authority",
+  sql: fs.readFileSync(require("path").join(__dirname, "134-certops-solo-approval-authority.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 136,
+  name: "workspace_weekly_digest_day",
+  sql: fs.readFileSync(require("path").join(__dirname, "136-workspace-weekly-digest-day.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 137,
+  name: "certops_agent_log_disabled_reason",
+  sql: fs.readFileSync(require("path").join(__dirname, "137-certops-agent-log-disabled-reason.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 138,
+  name: "certops_store_only_connector",
+  sql: fs.readFileSync(require("path").join(__dirname, "138-certops-store-only-connector.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 139,
+  name: "certops_identity_restore",
+  sql: fs.readFileSync(require("path").join(__dirname, "139-certops-identity-restore.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 142,
+  name: "certops_deployment_destination_operations",
+  sql: fs.readFileSync(require("path").join(__dirname, "142-certops-deployment-destination-operations.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 143,
+  name: "certops_deployment_destination_ownership",
+  sql: fs.readFileSync(require("path").join(__dirname, "143-certops-deployment-destination-ownership.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 144,
+  name: "certops_deployment_destination_observation",
+  sql: fs.readFileSync(require("path").join(__dirname, "144-certops-deployment-destination-observation.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 145,
+  name: "certops_controller_destination_domain_fence",
+  sql: fs.readFileSync(require("path").join(__dirname, "145-certops-controller-destination-domain-fence.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 146,
   name: "certops_destination_ownership_transition",
-  sql: fs.readFileSync(require("path").join(__dirname, "134-certops-destination-ownership-transition.sql"), "utf8"),
+  sql: fs.readFileSync(require("path").join(__dirname, "146-certops-destination-ownership-transition.sql"), "utf8"),
 });
 
 // Main may already contain v60 when PR #140's v58-v59 migrations arrive.

@@ -233,6 +233,7 @@ async function qualifyInstalledStateHandoff({
   assertHandoffRoot(workDir, installedPathReceipt);
   assert.match(thumbprint, /^[a-f0-9]{40}$/i);
   assert.match(site, /^CertOps-[a-f0-9-]{36}$/i);
+  const { timestamp } = require("./certops-windows-capability-refresh");
   const platform = require(path.join(packageRoot, "src/platform")),
     oldConfig = JSON.parse(
       fs.readFileSync(path.join(configDir, "config.json")),
@@ -698,7 +699,7 @@ async function qualifyInstalledStateHandoff({
           [workspaceId, replacementAgentId],
         )
       ).rows[0];
-      return row && Date.parse(row.last_seen_at) > Date.parse(row.created_at)
+      return row && timestamp(row.last_seen_at) > timestamp(row.created_at)
         ? row
         : null;
     }, 45000);
@@ -726,14 +727,14 @@ async function qualifyInstalledStateHandoff({
     await waitUntil(() => freshServiceOwned().state === "Running", 30000);
     await waitUntil(
       async () =>
-        Date.parse(
+        timestamp(
           (
             await pool.query(
               "SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND id=$2",
               [workspaceId, replacementId],
             )
           ).rows[0].last_seen_at,
-        ) > Date.parse(marker),
+        ) > timestamp(marker),
       45000,
     );
     const running = freshServiceOwned();

@@ -94,10 +94,13 @@ test("shared native engine refuses empty or ambiguous process counts and protect
     ),
     "utf8",
   );
-  assert.ok(
-    source.includes("(policyMode || credentialMode || fresh.includes(file))"),
-    "policy validation error has no config pathname, unlike parse failures",
-  );
+  const { formatAgentLogMessage } = require("../packages/agent/src/logging");
+  const diagnostic = "windows.sweepIntervalMs must be a positive integer";
+  const line = "2026-01-01T00:00:00Z tokentimer-agent (stderr): " +
+    formatAgentLogMessage("fatal error", new Error(diagnostic));
+  assert.ok(engine.hasStartupFailure(line, diagnostic, null));
+  assert.ok(!engine.hasStartupFailure(line, diagnostic, "config.json"));
+  assert.ok(!engine.hasStartupFailure(line, "failed to parse", null));
   assert.ok(source.includes("policy.policyCases(original)"));
 });
 test("actual policy reporter requires full sidecar for each Windows key profile", () => {

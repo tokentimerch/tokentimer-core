@@ -149,7 +149,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -283,7 +283,7 @@ jobs:
     env:
       NODE_VERSION: '24.22.3'
       NPM_VERSION: '11.19.1'
-      GO_VERSION: '1.26.10'
+      GO_VERSION: '1.26.12'
       GOTOOLCHAIN: local
       NATIVE_CASE: release-distribution
     outputs:
@@ -307,7 +307,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_CANDIDATE"
           test "$CLEANUP_SELECTED" = false
           test "$STAGING_SELECTED" = false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ${{ env.NODE_VERSION }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
@@ -373,12 +373,14 @@ jobs:
           TT_CLEANUP_ARTIFACT_ID: ${{ needs.release-distribution-candidate.outputs.artifact_id }}
           TT_CLEANUP_ARTIFACT_SHA256: ${{ needs.release-distribution-candidate.outputs.package_sha256 }}
         run: |
+          activation=()
+          if [[ "$NATIVE_CASE" == staging || "$NATIVE_CASE" == openbao-staging ]]; then activation=(--staging-activation); fi
           sudo env PATH="$PATH" GITHUB_ACTIONS=true GITHUB_SHA="$GITHUB_SHA" GITHUB_REF="$GITHUB_REF" \
             GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
             RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" CERTOPS_LINUX_SYSTEMD_DISPOSABLE_HOST=1 \
             TT_CLEANUP_DISTRIBUTION_CANDIDATE=1 TT_CLEANUP_ARTIFACT_ID="$TT_CLEANUP_ARTIFACT_ID" \
             TT_CLEANUP_ARTIFACT_SHA256="$TT_CLEANUP_ARTIFACT_SHA256" \
-            "$(command -v node)" scripts/run-cleanup-completion-acceptance.cjs "$NATIVE_MODE"
+            "$(command -v node)" scripts/run-cleanup-completion-acceptance.cjs "$NATIVE_MODE" "${activation[@]}"
       - name: Verify teardown of only the owned host and containers
         if: always()
         run: |
@@ -392,6 +394,13 @@ jobs:
         with:
           name: linux-${{ env.NATIVE_CASE }}-receipt
           path: qualification-results/linux-${{ env.NATIVE_CASE }}-restart.json
+          if-no-files-found: error
+      - name: Preserve the staging activation receipt
+        if: success() && (env.NATIVE_CASE == 'staging' || env.NATIVE_CASE == 'openbao-staging')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-${{ env.NATIVE_CASE }}-activation-receipt
+          path: qualification-results/linux-${{ env.NATIVE_CASE }}-restart-activation.json
           if-no-files-found: error
       - name: Preserve the bounded native failure report
         if: failure()

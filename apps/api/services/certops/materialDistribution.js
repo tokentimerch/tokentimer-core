@@ -72,7 +72,7 @@ async function lockGroup(client, workspaceId, groupId, { allowInactive = false, 
   return group;
 }
 
-async function resolveDistributionJobDefaults({ client, workspaceId, operation, subjectId, payload, assignedAgentId, jobId, forClaim = false }) {
+async function resolveDistributionJobDefaults({ client, workspaceId, operation, subjectId, payload, assignedAgentId, jobId, forClaim = false, forRetry = false }) {
   const intent = validateDistributionContract(payload.publication ? "publication" : "materialDeployment", payload.publication || payload.materialDeployment);
   const group = await lockGroup(client, workspaceId, intent.groupId, { forClaim });
   if (providerOf(intent) !== (group.material_store_provider || "vault-kv2")) fail("CERTOPS_MATERIAL_PROVIDER_MISMATCH");
@@ -80,6 +80,7 @@ async function resolveDistributionJobDefaults({ client, workspaceId, operation, 
   // group's issuer; an explicitly different agent remains forbidden.
   if (payload.publication && !assignedAgentId) assignedAgentId = group.issuer_agent_id;
   if (!assignedAgentId || group.managed_certificate_id !== subjectId || group.material_store_ref !== intent.materialStoreRef) fail("CERTOPS_MATERIAL_ASSIGNMENT_REQUIRED", 422);
+  let rolloutApprovalAuthority = null;
   if (payload.publication) {
     if (!["issue", "renew"].includes(operation) || group.issuer_agent_id !== assignedAgentId ||
       group.management_period_id !== intent.managementPeriodId || group.issuance_profile_ref !== intent.issuanceProfileRef ||
@@ -98,24 +99,34 @@ async function resolveDistributionJobDefaults({ client, workspaceId, operation, 
       JOIN certops_agents a ON a.workspace_id=d.workspace_id AND a.id=d.assigned_agent_id
       WHERE d.workspace_id=$1 AND d.group_id=$2 AND d.rollout_id=$3 AND d.binding_id=$4 FOR UPDATE OF d`,
     [workspaceId, group.id, intent.rolloutId, intent.bindingId])).rows[0];
-    if (!binding || jobId && (intent.preparationOnly === true ? binding.staging_job_id : binding.job_id) !== jobId || operation !== "deploy-from-store" || binding.assigned_agent_id !== assignedAgentId ||
-      (intent.verificationOnly === true) !== binding.verification_only || binding.binding_state !== "active" || !["pending","deploying"].includes(binding.rollout_state) || binding.current_revision !== intent.authorizationRevision ||
+    const validRolloutState = binding && (["pending", "deploying"].includes(binding.rollout_state) ||
+      forRetry && (binding.rollout_state === "paused" || binding.rollout_state === "degraded" && !binding.verification_only));
+    if (!validRolloutState || jobId && (intent.preparationOnly === true ? binding.staging_job_id : binding.job_id) !== jobId || operation !== "deploy-from-store" || binding.assigned_agent_id !== assignedAgentId ||
+      (intent.verificationOnly === true) !== binding.verification_only || binding.binding_state !== "active" || binding.current_revision !== intent.authorizationRevision ||
       Number(binding.generation) !== intent.generation || Number(binding.desired_generation) !== intent.generation ||
       binding.material_version_id !== intent.materialVersionId || versionOf(binding) !== intent.providerVersion ||
       binding.fingerprint_sha256 !== intent.fingerprintSha256 || binding.deployment_profile_ref !== intent.deploymentProfileRef ||
-      binding.profile_revision !== intent.profileRevision || binding.verification_policy !== intent.verificationPolicy) fail("CERTOPS_DEPLOYMENT_INTENT_MISMATCH");
-    await require("./distributionLifecycle").assertAutomaticRolloutAuthorized(client,workspaceId,group,binding.approval_job_id);
+      binding.profile_revision !== intent.profileRevision || binding.verification_policy !== intent.verificationPolicy || (binding.connector || null) !== (intent.connector || null)) fail("CERTOPS_DEPLOYMENT_INTENT_MISMATCH");
+    if (binding.connector === "windows-material-store-only-v1" &&
+      (binding.agent_platform !== "win32" || intent.verificationPolicy !== "installed" || intent.preparationOnly === true))
+      fail("CERTOPS_DEPLOYMENT_ASSURANCE_MISMATCH", 422);
+    rolloutApprovalAuthority = await require("./distributionLifecycle").assertAutomaticRolloutAuthorized(client,workspaceId,group,binding.approval_job_id);
     if(hashIntent({policy:binding.activation_policy || null})!==hashIntent({policy:intent.activationPolicy || null}))fail("CERTOPS_DEPLOYMENT_ACTIVATION_POLICY_MISMATCH");
     if (intent.preparationOnly === true && (binding.verification_only || binding.activation_policy?.independentStaging !== true || binding.agent_platform === "win32"))
       fail("CERTOPS_DEPLOYMENT_STAGING_UNSUPPORTED");
     if(!binding.verification_only && binding.activation_policy) {
       const maintenance=require("./distributionMaintenance");
-      if(!maintenance.supportedActivation(binding.activation_policy,binding.verification_policy,binding.agent_platform || "linux") ||
-        (intent.preparationOnly !== true && !maintenance.activationDecision(binding.activation_policy).allowed) ||
+      // A retry may queue before resume or before the next window. Dispatch
+      // still requires a deployable rollout state and an open window.
+      if(!maintenance.supportedActivation(binding.activation_policy,binding.verification_policy,binding.agent_platform || "linux",binding.connector) ||
+        (!forRetry && intent.preparationOnly !== true && !maintenance.activationDecision(binding.activation_policy).allowed) ||
         binding.activation_policy.validUntil && Date.parse(binding.activation_policy.validUntil) <= Date.now()) fail("CERTOPS_DEPLOYMENT_OUTSIDE_MAINTENANCE");
     }
   }
-  return { autoAssignedAgentId: assignedAgentId };
+  return {
+    autoAssignedAgentId: assignedAgentId,
+    ...(rolloutApprovalAuthority ? { rolloutApprovalAuthority } : {}),
+  };
 }
 
 async function createGroupForSource({ client, workspaceId, certificateId, issuerAgentId, materialStoreRef, issuanceProfileRef, profileRevision, type = "vault-kv2", groupId = crypto.randomUUID() }) {
@@ -227,6 +238,8 @@ async function buildRolloutIntent({ client, workspaceId, groupId, materialVersio
   const bindings = (await client.query(`SELECT b.*,c.policy AS activation_policy FROM certops_consumer_bindings b
     LEFT JOIN certops_consumer_lifecycle c ON c.workspace_id=b.workspace_id AND c.binding_id=b.id
     WHERE b.workspace_id=$1 AND b.group_id=$2 AND b.state='active' ORDER BY b.id FOR SHARE OF b`, [workspaceId, groupId])).rows;
+  if (bindings.some(b => b.connector === "windows-material-store-only-v1" && b.activation_policy?.independentStaging === true))
+    fail("CERTOPS_DEPLOYMENT_STAGING_UNSUPPORTED", 422);
   if (!bindings.length || bindings.length > 1000 || !Number.isInteger(maxParallel) || maxParallel < 1 || maxParallel > 16) fail("CERTOPS_ROLLOUT_POLICY_INVALID", 422);
   const generation = Number(group.generation) + 1;
   if (typeof verificationOnly !== "boolean") fail("CERTOPS_ROLLOUT_POLICY_INVALID",422);
@@ -239,7 +252,7 @@ async function buildRolloutIntent({ client, workspaceId, groupId, materialVersio
     bindingId: b.id, agentId: b.assigned_agent_id, profileRef: b.deployment_profile_ref,
     profileRevision: b.profile_revision, authorizationRevision: b.authorization_revision,
     required: b.required, wave: b.wave, verificationPolicy: b.verification_policy, freshnessSeconds: b.freshness_seconds,
-    ...(b.activation_policy?{activationPolicy:b.activation_policy}:{}) })) };
+    ...(b.connector?{connector:b.connector}:{}), ...(b.activation_policy?{activationPolicy:b.activation_policy}:{}) })) };
   return { group, bindings, intent };
 }
 
@@ -285,9 +298,9 @@ async function createRolloutSnapshot({ client, workspaceId, groupId, materialVer
   [rolloutId, workspaceId, groupId, materialVersionId, generation, approvedIntentHash, approvalJobId, maxParallel, verificationOnly]);
   for (const b of bindings) {
     await client.query(`INSERT INTO certops_consumer_deployments(workspace_id,group_id,rollout_id,binding_id,
-      assigned_agent_id,deployment_profile_ref,profile_revision,authorization_revision,required,wave,verification_policy,freshness_seconds,activation_policy)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, [workspaceId, groupId, rolloutId, b.id,
-      b.assigned_agent_id, b.deployment_profile_ref, b.profile_revision, b.authorization_revision, b.required, b.wave, b.verification_policy, b.freshness_seconds,b.activation_policy || null]);
+      assigned_agent_id,deployment_profile_ref,profile_revision,authorization_revision,required,wave,verification_policy,freshness_seconds,activation_policy,connector)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, [workspaceId, groupId, rolloutId, b.id,
+      b.assigned_agent_id, b.deployment_profile_ref, b.profile_revision, b.authorization_revision, b.required, b.wave, b.verification_policy, b.freshness_seconds,b.activation_policy || null,b.connector || null]);
     await client.query(`INSERT INTO certops_consumer_current_state(workspace_id,group_id,binding_id,desired_material_version_id,desired_generation)
       VALUES($1,$2,$3,$4,$5) ON CONFLICT(workspace_id,binding_id) DO UPDATE
       SET desired_material_version_id=EXCLUDED.desired_material_version_id, desired_generation=EXCLUDED.desired_generation`,
@@ -318,14 +331,17 @@ async function acceptDeploymentReceipt({ client, workspaceId, agentId, job, rece
   if (!row || (preparationOnly ? row.staging_job_id : row.job_id) !== job.id || row.assigned_agent_id !== agentId ||
     job.claimed_by_agent_id !== agentId || receipt.workspaceId !== workspaceId || receipt.groupId !== row.group_id ||
     receipt.bindingId !== row.binding_id || receipt.materialVersionId !== row.material_version_id ||
-    intent.verificationPolicy !== row.verification_policy ||
+    intent.verificationPolicy !== row.verification_policy || (intent.connector || null) !== (row.connector || null) ||
     intent.authorizationRevision !== row.authorization_revision ||
     intent.deploymentProfileRef !== row.deployment_profile_ref || intent.profileRevision !== row.profile_revision ||
     receipt.generation !== Number(row.generation) || receipt.fingerprintSha256 !== row.fingerprint_sha256 ||
     receipt.validTo !== new Date(row.valid_to).toISOString()) fail("CERTOPS_DEPLOYMENT_RECEIPT_MISMATCH");
   if (receipt.trustValidated && !receipt.servedVerified || receipt.servedVerified && !receipt.bound || receipt.bound && !receipt.installed || receipt.installed && !receipt.fetched) fail("CERTOPS_DEPLOYMENT_STAGES_INVALID", 422);
+  if (row.connector === "windows-material-store-only-v1" &&
+    (row.agent_platform !== "win32" || row.verification_policy !== "installed" || preparationOnly))
+    fail("CERTOPS_DEPLOYMENT_ASSURANCE_MISMATCH", 422);
   const filesOnly = row.verification_policy === "installed";
-  if (filesOnly && row.agent_platform === "win32") fail("CERTOPS_DEPLOYMENT_ASSURANCE_MISMATCH", 422);
+  if (filesOnly && row.agent_platform === "win32" && row.connector !== "windows-material-store-only-v1") fail("CERTOPS_DEPLOYMENT_ASSURANCE_MISMATCH", 422);
   if (filesOnly && (receipt.bound || receipt.servedVerified || receipt.trustValidated)) fail("CERTOPS_DEPLOYMENT_ASSURANCE_MISMATCH", 422);
   if (preparationOnly && (row.activation_policy?.independentStaging !== true || receipt.installed || receipt.bound || receipt.servedVerified || receipt.trustValidated))
     fail("CERTOPS_DEPLOYMENT_STAGES_INVALID", 422);
@@ -373,7 +389,7 @@ async function acceptDeploymentReceipt({ client, workspaceId, agentId, job, rece
 
 async function consumerMatrix({ client, workspaceId, groupId, groupIds }) {
   const ids = groupIds ? groupIds.map(normalizeDistributionId) : [normalizeDistributionId(groupId)];
-  return (await client.query(`SELECT b.id AS binding_id,b.group_id,b.assigned_agent_id,b.required,b.verification_policy,
+  return (await client.query(`SELECT b.id AS binding_id,b.group_id,b.assigned_agent_id,b.required,b.verification_policy,b.connector,
     b.state AS binding_state,b.deployment_profile_ref,b.freshness_seconds,
     b.profile_revision,b.authorization_revision,b.wave,c.policy AS activation_policy,
     a.status AS agent_status,a.last_seen_at AS agent_last_seen_at,desired.fingerprint_sha256 AS desired_fingerprint_sha256,
@@ -400,7 +416,7 @@ async function consumerMatrix({ client, workspaceId, groupId, groupIds }) {
               AND failed_rollout.verification_only AND failed_rollout.generation>s.accepted_generation AND failure.event_type='job.failed')
       )) AND s.observed_material_version_id=s.desired_material_version_id
       AND s.observed_valid_to>clock_timestamp() AND b.state='active'
-      AND (b.verification_policy<>'installed' OR a.platform IS DISTINCT FROM 'win32')
+      AND (b.verification_policy<>'installed' OR a.platform IS DISTINCT FROM 'win32' OR b.connector='windows-material-store-only-v1')
       AND EXISTS (SELECT 1 FROM certops_consumer_deployments proof
         JOIN certops_distribution_rollouts rollout ON rollout.workspace_id=proof.workspace_id AND rollout.id=proof.rollout_id
         JOIN certops_material_versions material ON material.workspace_id=rollout.workspace_id AND material.id=rollout.material_version_id
@@ -432,7 +448,8 @@ async function consumerMatrix({ client, workspaceId, groupId, groupIds }) {
     LEFT JOIN certops_material_versions observed ON observed.workspace_id=s.workspace_id AND observed.id=s.observed_material_version_id
     WHERE b.workspace_id=$1 AND b.group_id=ANY($2::uuid[]) ORDER BY b.id`,
   [workspaceId, ids])).rows.map(row => ({ ...row,
-    files_installed: row.converged === true && row.verification_policy === "installed",
+    files_installed: row.converged === true && row.verification_policy === "installed" && row.connector == null,
+    store_installed: row.converged === true && row.verification_policy === "installed" && row.connector === "windows-material-store-only-v1",
     live_verified: row.converged === true && ["served", "trust"].includes(row.verification_policy),
   }));
 }

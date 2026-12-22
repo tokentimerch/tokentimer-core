@@ -88,9 +88,14 @@ test("actual producer uses the separate finite native scope and waits for fixtur
             return false;
           },
         };
-      if (name === "node:child_process")
+      if (name === "../tests/e2e/helpers/certops-windows-installed-paths")
         return {
-          spawnSync(_exe, _args, options) {
+          spawnProtectedTestNode(args, options) {
+            assert.deepEqual(Array.from(args), [
+              "--test",
+              "--test-name-pattern=real Windows:",
+              "tests/e2e/certops-agent-e2e.test.js",
+            ]);
             calls.push({
               timeout: options.timeout,
               scope: options.env.CERTOPS_REPORT_SCOPE,

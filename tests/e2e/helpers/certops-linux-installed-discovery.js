@@ -442,6 +442,25 @@ function freshAuthenticatedHeartbeat(before, row) {
     Number(row.uptime_seconds) !== Number(before.uptime_seconds),
   );
 }
+function parseStartLimitInterval(value) {
+  const match = /^(0|[1-9][0-9]{0,5})(us|ms|s|min)?$/.exec(value);
+  assert.ok(match, "Unsupported systemd start-limit interval");
+  const multiplier = { us: 0.001, ms: 1, s: 1000, min: 60000 }[match[2] || "us"];
+  const milliseconds = Number(match[1]) * multiplier;
+  assert.ok(milliseconds <= 60000, "Systemd start-limit interval exceeds the bounded fixture wait");
+  return milliseconds;
+}
+async function waitForStartWindow({ serviceProperty, checkProcess, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+  const interval = parseStartLimitInterval(serviceProperty("StartLimitIntervalUSec"));
+  const burst = serviceProperty("StartLimitBurst");
+  assert.match(burst, /^[1-9][0-9]{0,5}$/);
+  assert.equal(serviceProperty("ActiveState"), "active", "Service must be active before the fixture boundary");
+  const initialIdentity = await checkProcess();
+  if (interval) await sleep(interval + 100);
+  assert.equal(serviceProperty("ActiveState"), "active", "Service must remain active across the fixture boundary");
+  const after = await checkProcess();
+  assert.deepEqual(after, initialIdentity, "Service identity changed across the fixture boundary");
+}
 async function qualifyInstalledDiscovery(context) {
   const {
     pool,
@@ -749,6 +768,7 @@ async function qualifyInstalledDiscovery(context) {
     await gate.scenario(
       "linux-installed-systemd-public-discovery",
       async () => {
+        await waitForStartWindow({ serviceProperty, checkProcess });
         await stopAndDrain();
         let changed;
         try {
@@ -850,10 +870,12 @@ async function qualifyInstalledDiscovery(context) {
       },
     );
   } catch (error) {
+    if (error.systemdDiagnostic) gate.report.systemdFailure = error.systemdDiagnostic;
     primary = error;
   } finally {
     try {
       if (held) {
+        if (mainPid() > 0) await waitForStartWindow({ serviceProperty, checkProcess });
         await stopAndDrain();
         held.restore();
         assert.ok(held.assertUnchanged().equals(held.original));
@@ -942,7 +964,8 @@ async function qualifyInstalledDiscovery(context) {
         assertCompletion(receipt, runnerTemp);
         complete = true;
       }
-    } catch {
+    } catch (error) {
+      if (error.systemdDiagnostic) gate.report.systemdRecoveryFailure = error.systemdDiagnostic;
       primary = new Error(
         "Installed discovery restoration unknown; preserve configuration, guard and owned inputs",
       );
@@ -996,6 +1019,8 @@ module.exports = {
   FLAGS,
   verifyProof,
   qualifyInstalledDiscovery,
+  parseStartLimitInterval,
+  waitForStartWindow,
   REQUIRED_SOURCES,
   freshAuthenticatedHeartbeat,
 };

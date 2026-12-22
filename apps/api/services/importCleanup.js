@@ -88,6 +88,7 @@ const PARENT_SCOPED_KINDS = new Set([
 
 function isCompleteCleanupScope(scope) {
   if (scope?.complete !== true) return false;
+  if (scope.sourceKind === "vault-kv" && scope.kvMetadataOnly === true) return false;
   if (scope.sourceKind === "gitlab-pat") {
     // Older scan records could claim PAT coverage while excluding live tokens.
     return scope.gitLabPatCleanupExcludedByFilter !== true &&
@@ -104,7 +105,8 @@ function isCompleteAutoSyncScope(scope) {
   // The built-in filter may intentionally omit PATs during a successful run.
   // This scope contributes to run status but grants no deletion authority.
   return isCompleteCleanupScope(scope) || (scope?.complete === true &&
-    scope.sourceKind === "gitlab-pat" && scope.gitLabPatCleanupExcludedByFilter === true);
+    ((scope.sourceKind === "gitlab-pat" && scope.gitLabPatCleanupExcludedByFilter === true) ||
+      (scope.sourceKind === "vault-kv" && scope.kvMetadataOnly === true)));
 }
 
 // A sub-scope's dimension filter narrows which candidate tokens fall inside
