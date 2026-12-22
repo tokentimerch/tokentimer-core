@@ -28,7 +28,7 @@ For a private API CA, set `caBundlePath` in the agent configuration. `--ca-bundl
 
 ## Package availability
 
-Bundled Node.js packages remain unavailable for deployment. They use the Windows Program Files folder for both the app and state under `TokenTimerAgent`, with a protected installation ACL. The installer accepts only fresh installations and refuses existing agent directories, state or services, upgrades and uninstall. Preserve retained files after failure and contact support. Windows Server 2019/2022/2025 amd64 acceptance and the publisher-signed install command remain pending. Rollback and ARM64 require separate qualification. Use the generic archive and protected system Node.js below.
+A package with bundled Node.js is in preparation for Windows Server 2019, 2022 and 2025 on amd64. It is not published yet: the exact publisher-signed files must first pass installation tests on all three versions. It installs the app and state in `C:\Program Files\TokenTimerAgent`, needs no Node.js on the server and leaves the machine PATH unchanged. It supports new installations, [repair](recovery.md#repair-a-package-with-bundled-nodejs) and uninstall. It refuses to replace another version or a generic installation. Upgrades, rollback and ARM64 need separate tests. Until a release lists `tokentimer-agent-<version>-windows-amd64.tgz`, use the generic archive with system Node.js.
 
 Follow the [bundled runtime](https://github.com/tokentimerch/tokentimer-core/issues/542) and [release signatures and SBOM](https://github.com/tokentimerch/tokentimer-core/issues/537) issues for packaging updates.
 
