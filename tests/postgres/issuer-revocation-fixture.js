@@ -17,7 +17,7 @@ const { requestStatusCheck, sweepIssuerRevocations } = require("../../apps/api/s
 
 const CAPABILITIES = JSON.stringify(["issuer-acme-revocation-v1", "evidence-claim-binding-v1"]);
 const ACTIONS = ["revoke-from-issuer", "verify-issuer-revocation"];
-const read = file => fs.readFileSync(path.resolve(__dirname, "../../packages/agent/src/verify/fixtures", file), "utf8").trim();
+const read = file => new X509Certificate(fs.readFileSync(path.resolve(__dirname, "../../packages/agent/src/verify/fixtures", file))).toString();
 const leafPem = read("leaf.crt.pem"), issuerPem = read("ca.crt.pem");
 const sha256 = pem => createHash("sha256").update(new X509Certificate(pem).raw).digest("hex");
 const fingerprint = sha256(leafPem), issuerFingerprint = sha256(issuerPem);

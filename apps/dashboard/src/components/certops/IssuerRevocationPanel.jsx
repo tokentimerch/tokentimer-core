@@ -57,8 +57,10 @@ function confirmationDetail(confirmation) {
   if (!confirmation || confirmation.state === 'not_started') return null;
   const observation = confirmation?.lastObservation;
   const parts = [];
-  if (confirmation?.deadlineAt)
+  if (confirmation?.state === 'checking' && confirmation?.deadlineAt)
     parts.push(`Checking ends ${formatWhen(confirmation.deadlineAt)}.`);
+  if (confirmation?.state === 'deadline_passed' && confirmation?.deadlineAt)
+    parts.push(`Checking ended ${formatWhen(confirmation.deadlineAt)}.`);
   if (confirmation?.state === 'checking' && confirmation?.nextCheckAt)
     parts.push(`Next check ${formatWhen(confirmation.nextCheckAt)}.`);
   if (observation) {
