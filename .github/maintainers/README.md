@@ -15,6 +15,8 @@ from end-user installation, configuration and operations documentation.
   [generated skip inventory](certops/skip-inventory.generated.md).
 - [Core release runbook](release/README.md) for candidate CI, Windows signature
   verification, publication and recovery.
+- [Core source upgrade qualification](core-upgrade-qualification.md) for the
+  published-source rehearsal, logical restore and evidence verifier.
 - Historical release records: [preparation](release/0.18.0-release-preparation.md),
   [change ledger](release/0.18.0-core-change-ledger.md),
   [remediation](release/0.18.0-remediation.md) and

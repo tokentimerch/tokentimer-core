@@ -249,7 +249,7 @@ describe('ImportTokensModal source options', () => {
       target: { value: 'test-token' },
     });
     fireEvent.click(
-      screen.getByRole('button', { name: /Secrets engines and path filtering/ })
+      screen.getByRole('button', { name: 'Advanced scan options' })
     );
     fireEvent.click(
       await screen.findByRole('button', { name: 'Load engines' })
@@ -279,6 +279,7 @@ describe('ImportTokensModal source options', () => {
         ],
         summary: [],
         scan_id: 'first-scan',
+        kvMetadata: { mode: 'manual' },
       });
 
       renderPlain({ initialSource: from });

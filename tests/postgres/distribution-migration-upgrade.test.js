@@ -180,7 +180,7 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
       expectedJobs,
     );
     assert.deepEqual((await pool.query("SELECT * FROM certops_consumer_deployments WHERE workspace_id=$1 ORDER BY id",[f.workspaceId])).rows,
-      oldDeployments.map(row=>({...row,staging_job_id:null,staging_receipt:null})));
+      oldDeployments.map(row=>({...row,staging_job_id:null,staging_receipt:null,connector:null})));
     assert.deepEqual((await pool.query("SELECT * FROM migrations WHERE version<=72 ORDER BY version")).rows, originalLedger);
     assert.deepEqual((await pool.query("SELECT * FROM migrations WHERE version<=80 ORDER BY version")).rows, currentMainLedger);
     const upgradedLedger = (await pool.query("SELECT * FROM migrations ORDER BY version")).rows;
@@ -330,6 +330,9 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
   ...migrations.filter(({ name }) => name === "certops_solo_approval_authority").map(({ version, name }) => ({ version, name })),
   {"version":136,"name":"workspace_weekly_digest_day"},
   {"version":137,"name":"certops_agent_log_disabled_reason"},
+  {"version":138,"name":"certops_store_only_connector"},
+  {"version":139,"name":"certops_identity_restore"},
+  {"version":140,"name":"certops_acme_file_issuance_receipts"},
 ]);
     const constraints =
       await pool.query(`SELECT conname, pg_get_constraintdef(oid) AS definition

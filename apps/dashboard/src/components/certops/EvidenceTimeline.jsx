@@ -192,7 +192,18 @@ function TimelineItem({
   const dotBg = dashboard.bg.panel;
   const isEvidence = item.kind === 'evidence';
   const { entry } = item;
-  const type = isEvidence ? entry.evidenceType : entry.eventType;
+  const queueSnapshot =
+    !isEvidence &&
+    entry.eventType === 'job.progress' &&
+    entry.message === 'Renewal alert queued' &&
+    entry.metadata?.renewalAlert === 'queued' &&
+    !entry.createdByUserId &&
+    !entry.createdByApiTokenId;
+  const type = isEvidence
+    ? entry.evidenceType
+    : queueSnapshot
+      ? 'alert.queued'
+      : entry.eventType;
   const isLateReport =
     !isEvidence &&
     entry.metadata?.jobStatusTransitionIgnoredReason === 'terminal_regression';
@@ -219,9 +230,24 @@ function TimelineItem({
   const metadataSummary = isEvidence
     ? evidenceMetadataSummary(entry.metadata)
     : '';
+  const snapshotGroups =
+    queueSnapshot && Array.isArray(entry.metadata.groups)
+      ? entry.metadata.groups
+          .map(group => group?.name || group?.id)
+          .filter(Boolean)
+          .join(', ')
+      : '';
+  const snapshotChannels =
+    queueSnapshot && Array.isArray(entry.metadata.channels)
+      ? entry.metadata.channels
+          .filter(channel => ['email', 'webhooks'].includes(channel))
+          .join(', ')
+      : '';
   const detail = isEvidence
     ? metadataSummary || subjectLabel || 'No subject recorded'
-    : entry.message || entry.status || '';
+    : queueSnapshot
+      ? `Eligible groups: ${snapshotGroups || 'none'}; channels: ${snapshotChannels || 'none'}.`
+      : entry.message || entry.status || '';
   const decidedByName =
     !isEvidence &&
     ['approval.granted', 'approval.rejected', 'job.cancelled'].includes(type)
@@ -549,7 +575,10 @@ export default function EvidenceTimeline({
   }
 
   const logTruncation = truncationSummary({
-    shown: Array.isArray(logEntries) ? logEntries.length : 0,
+    shown: Array.isArray(logEntries)
+      ? logEntries.filter(entry => !String(entry.id).startsWith('alert-'))
+          .length
+      : 0,
     pagination: logPagination,
     noun: 'log entries',
   });

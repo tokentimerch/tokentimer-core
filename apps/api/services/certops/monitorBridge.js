@@ -358,6 +358,25 @@ async function upsertObservedManagedCertificate(client, certificate, options, ta
     );
   }
 
+  // A deleted checker has a new monitor id when re-added. Reuse only an
+  // unambiguous retired record attached to the same asset and fingerprint;
+  // observation must never reopen its closed management period.
+  if (options.tokenId && certificate.fingerprintSha256) {
+    const retired = await client.query(
+      `SELECT * FROM managed_certificates
+        WHERE workspace_id = $1 AND token_id = $2
+          AND source IN ('endpoint_monitor', 'domain_checker')
+          AND fingerprint_sha256 = $3 AND status IN ('decommissioned', 'revoked')
+        ORDER BY id LIMIT 2 FOR UPDATE`,
+      [options.workspaceId, options.tokenId, certificate.fingerprintSha256],
+    );
+    if (retired.rows.length === 1) {
+      return updateManagedCertificateFromObservation(
+        client, toInventoryRecord(retired.rows[0]), certificate, options,
+      );
+    }
+  }
+
   const managedCertificate = await upsertManagedCertificateByMonitorSource(
     client,
     certificate,

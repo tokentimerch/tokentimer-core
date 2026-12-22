@@ -108,6 +108,16 @@ statuses. Root trust anchors are not revocation-checked. Separately,
 **Mark revoked** or **Decommission** retires the selected fingerprint in
 TokenTimer, closes its current management periods and can cancel queued jobs;
 it does not contact the CA. Rediscovery preserves the recorded retirement.
+When a checker is re-added for the same certificate and existing asset, an
+unambiguous matching retired certificate record is reused. The certificate
+stays retired and its management period stays closed.
+
+To restore a decommissioned certificate, select **Decommissioned**, choose
+**Change lifecycle** on its row, then confirm the fingerprint and provide a
+reason in **Restore certificate**. The
+reason appears in audit history. Use **Start managing** separately to reopen
+management under the ordinary quota. Previously suppressed alerts remain in
+history, and revoked certificates stay retired.
 
 ## Renewal identities and the linked token
 

@@ -43,6 +43,20 @@ test("generic release requires both architectures and excludes runtime and launc
   assert.throws(() => collect(root, "generic"), /missing/);
 });
 
+test("the release Store-only connector must be present and signed", t => {
+  const root = fixture(t);
+  fs.unlinkSync(path.join(root, "runtime/amd64/node.exe"));
+  const manifest = path.join(root, "src/capabilities/qualified-capabilities.json");
+  fs.mkdirSync(path.dirname(manifest), { recursive: true });
+  fs.writeFileSync(manifest, JSON.stringify({ qualified: ["windows-material-store-only-v1"] }));
+  const connector = path.join(root, "src/windows-material/store-connector.ps1");
+  assert.throws(() => collect(root, "generic"), /missing/);
+  fs.writeFileSync(connector, "fixture");
+  const files = collect(root, "generic");
+  assert.equal(files.length, OWNED.length + 1);
+  assert.ok(files.includes(connector));
+});
+
 test("fails closed for unexpected, missing or linked executable material", async t => {
   await t.test("unexpected executable", t => {
     const root = fixture(t);

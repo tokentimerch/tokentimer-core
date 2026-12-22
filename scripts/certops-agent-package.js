@@ -174,7 +174,6 @@ function buildCandidate({ sourcePackage, outputRoot, capabilities, candidateSha,
   fs.cpSync(sourcePackage, staging, { recursive: true, filter: file => !path.relative(sourcePackage, file).split(path.sep).some(part => ["node_modules", "dist", ".git"].includes(part)) });
   const input = path.join(staging, "src/capabilities/qualified-capabilities.json");
   const original = JSON.parse(fs.readFileSync(input, "utf8"));
-  if (distribution) assert.equal(original.qualified.includes("windows-material-iis-v1"), false, "Windows IIS must remain absent from the qualification baseline");
   const selected = [...new Set([...original.qualified, ...capabilities])];
   if (linuxCleanup) {
     assert.deepEqual(capabilities, linuxCleanup.capabilities ?? [linuxCleanup.capability]);
@@ -236,7 +235,9 @@ function verifyReleaseDistributionCandidate(directory, expectedSha256, { nodeVer
   assert.match(expectedSha256 || "", /^[a-f0-9]{64}$/, "An exact expected package SHA-256 is required");
   const receipt = JSON.parse(fs.readFileSync(path.join(directory, "artifact.json"), "utf8"));
   const provenance = JSON.parse(fs.readFileSync(path.join(directory, "native-provenance.json"), "utf8"));
-  assert.equal(receipt.archive, "tokentimer-agent-0.20.0.tgz");
+  const version = require("../packages/agent/package.json").version;
+  assert.equal(receipt.packageVersion, version);
+  assert.equal(receipt.archive, `tokentimer-agent-${version}.tgz`);
   assert.equal(receipt.nodeVersion, `v${nodeVersion}`, "Unexpected candidate Node version");
   assert.equal(receipt.npmVersion, npmVersion, "Unexpected candidate npm version");
   assert.equal(provenance.goVersion, `go${goVersion}`, "Unexpected candidate Go version");

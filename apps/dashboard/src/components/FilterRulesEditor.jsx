@@ -277,12 +277,20 @@ export default function FilterRulesEditor({
   onChange,
   borderColor,
   helpTextColor,
+  pathRules = false,
 }) {
   const addRule = () => {
     if (rules.length >= MAX_RULES) return;
     onChange([
       ...rules,
-      { action: 'exclude', matchType: 'exact', field: 'name', value: '' },
+      pathRules
+        ? {
+            action: 'include',
+            matchType: 'prefix',
+            field: 'location',
+            value: '',
+          }
+        : { action: 'exclude', matchType: 'exact', field: 'name', value: '' },
     ]);
   };
 
@@ -313,10 +321,19 @@ export default function FilterRulesEditor({
   const hasIncludeRules = rules.some(r => r.action === 'include');
 
   return (
-    <Box border='1px solid' borderColor={borderColor} borderRadius='md' p={3}>
+    <Box
+      id={pathRules ? 'vault-path-filters' : undefined}
+      role={pathRules ? 'group' : undefined}
+      aria-label={pathRules ? 'Path filters' : undefined}
+      tabIndex={pathRules ? -1 : undefined}
+      border='1px solid'
+      borderColor={borderColor}
+      borderRadius='md'
+      p={3}
+    >
       <HStack justify='space-between' mb={2}>
         <Text fontSize='sm' fontWeight='medium'>
-          Filter rules
+          {pathRules ? 'Path filters' : 'Filter rules'}
         </Text>
         <Button
           size='xs'
@@ -325,24 +342,30 @@ export default function FilterRulesEditor({
           onClick={addRule}
           isDisabled={rules.length >= MAX_RULES}
         >
-          Add rule
+          {pathRules ? 'Add path' : 'Add rule'}
         </Button>
       </HStack>
-      <Text fontSize='xs' color={helpTextColor} mb={rules.length > 0 ? 3 : 0}>
-        Rules apply to scan results before import. Exclude rules always win.
-        {hasIncludeRules
-          ? ' Since include rules are defined, only items matching an include rule are kept.'
-          : ' Without include rules, everything not excluded is kept.'}
-        {
-          ' Regex patterns use JavaScript (ECMAScript) regular expression syntax, matched case-sensitively unless you wrap the pattern as a literal with flags, e.g. /foo/i.'
-        }
-        {
-          ' The description field falls back to the item name when the source has no separate description.'
-        }
-        {
-          ' The location field matches the provider-side path shown in the preview table, e.g. gitlab:projects/42/access_tokens/7.'
-        }
-      </Text>
+      {pathRules ? (
+        <Text fontSize='xs' color={helpTextColor} mb={rules.length > 0 ? 3 : 0}>
+          Add paths or path prefixes. Exclusions take priority.
+        </Text>
+      ) : (
+        <Text fontSize='xs' color={helpTextColor} mb={rules.length > 0 ? 3 : 0}>
+          Rules apply to scan results before import. Exclude rules always win.
+          {hasIncludeRules
+            ? ' Since include rules are defined, only items matching an include rule are kept.'
+            : ' Without include rules, everything not excluded is kept.'}
+          {
+            ' Regex patterns use JavaScript (ECMAScript) regular expression syntax, matched case-sensitively unless you wrap the pattern as a literal with flags, e.g. /foo/i.'
+          }
+          {
+            ' The description field falls back to the item name when the source has no separate description.'
+          }
+          {
+            ' The location field matches the provider-side path shown in the preview table, e.g. gitlab:projects/42/access_tokens/7.'
+          }
+        </Text>
+      )}
       {rules.length > 0 && (
         <VStack align='stretch' spacing={2}>
           {rules.map((rule, i) => {
@@ -352,6 +375,7 @@ export default function FilterRulesEditor({
                 <HStack spacing={2} align='center' flexWrap='wrap'>
                   <Select
                     size='xs'
+                    aria-label={'Rule ' + (i + 1) + ' action'}
                     w='96px'
                     value={rule.action}
                     onChange={e => updateRule(i, { action: e.target.value })}
@@ -361,31 +385,53 @@ export default function FilterRulesEditor({
                   </Select>
                   <Select
                     size='xs'
+                    aria-label={'Rule ' + (i + 1) + ' field'}
                     w='110px'
                     value={rule.field}
-                    onChange={e => updateRule(i, { field: e.target.value })}
+                    onChange={e =>
+                      updateRule(i, {
+                        field: e.target.value,
+                        ...(rule.matchType === 'prefix' &&
+                        e.target.value !== 'location'
+                          ? { matchType: 'exact' }
+                          : {}),
+                      })
+                    }
                   >
                     <option value='name'>Name</option>
                     <option value='description'>Description</option>
-                    <option value='location'>Location</option>
+                    <option value='location'>
+                      {pathRules ? 'Path' : 'Location'}
+                    </option>
                   </Select>
                   <Select
                     size='xs'
+                    aria-label={'Rule ' + (i + 1) + ' match'}
                     w='96px'
                     value={rule.matchType}
                     onChange={e => updateRule(i, { matchType: e.target.value })}
                   >
+                    {pathRules && rule.field === 'location' && (
+                      <option value='prefix'>Prefix</option>
+                    )}
                     <option value='exact'>Exact</option>
                     <option value='regex'>Regex</option>
                   </Select>
                   <Input
                     size='xs'
+                    aria-label={'Rule ' + (i + 1) + ' value'}
                     flex='1'
                     minW='140px'
                     placeholder={
-                      rule.matchType === 'regex'
-                        ? 'e.g. ^iac-provisioned:.*'
-                        : 'exact value'
+                      pathRules && rule.field === 'location'
+                        ? {
+                            prefix: 'secret/production',
+                            exact: 'secret/production/database',
+                            regex: '^vault:secret/production/',
+                          }[rule.matchType]
+                        : rule.matchType === 'regex'
+                          ? 'e.g. ^iac-provisioned:.*'
+                          : 'exact value'
                     }
                     value={rule.value}
                     maxLength={500}
@@ -397,7 +443,9 @@ export default function FilterRulesEditor({
                     variant='ghost'
                     colorScheme='red'
                     icon={<FiTrash2 />}
-                    aria-label='Remove rule'
+                    aria-label={
+                      pathRules ? 'Remove path rule ' + (i + 1) : 'Remove rule'
+                    }
                     onClick={() => removeRule(i)}
                   />
                 </HStack>

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: TokenTimer Core API Contract
-  version: 0.22.0
+  version: 0.23.0
   description: |
     TokenTimer Core API for authentication, workspaces, token lifecycle management,
     alerts, audit, and integration import/scan workflows.
@@ -7786,6 +7786,45 @@ paths:
         "412": { description: Fingerprint precondition failed }
         "422": { description: Private key material rejected }
         "428": { description: Missing fingerprint precondition or visibility acknowledgment }
+  /api/v1/workspaces/{id}/certops/certificate-identities/{identityId}/restore:
+    post:
+      tags: [CertOps]
+      summary: Restore a decommissioned certificate identity to active
+      operationId: restoreCertOpsCertificateIdentity
+      description: Revoked identities cannot be restored. This does not reopen management periods.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - in: path
+          name: identityId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedFingerprintSha256, reason]
+              properties:
+                expectedFingerprintSha256:
+                  type: string
+                  pattern: '^[a-fA-F0-9:]{64,95}$'
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  description: Non-secret audit reason, without control characters.
+      responses:
+        "200": { description: Updated fingerprint lifecycle }
+        "400": { description: Invalid request or reason }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: Revoked identity or conflicting mutation }
+        "412": { description: Fingerprint precondition failed }
+        "422": { description: Private key material rejected }
+        "428": { description: Missing fingerprint precondition }
   /api/v1/workspaces/{id}/certops/management-periods/{periodId}/stop:
     post:
       tags: [CertOps]
@@ -15610,6 +15649,11 @@ components:
     MaterialDistribution_materialDeployment:
       type: object
       additionalProperties: false
+      not:
+        required: [connector]
+        properties:
+          verificationPolicy:
+            enum: [served, trust]
       required:
         - groupId
         - bindingId
@@ -15646,8 +15690,10 @@ components:
           $ref: '#/components/schemas/MaterialDistribution_revision'
         authorizationRevision:
           $ref: '#/components/schemas/MaterialDistribution_revision'
+        connector:
+          $ref: '#/components/schemas/MaterialDistribution_windowsStoreConnector'
         verificationPolicy:
-          enum: [served, trust]
+          enum: [installed, served, trust]
         verificationOnly:
           type: boolean
           description: Approved read-only verification without installation or reload.
@@ -15774,6 +15820,11 @@ components:
     MaterialDistribution_consumerBinding:
       type: object
       additionalProperties: false
+      not:
+        required: [connector]
+        properties:
+          verificationPolicy:
+            enum: [served, trust]
       required:
         - agentId
         - deploymentProfileRef
@@ -15790,6 +15841,8 @@ components:
           $ref: '#/components/schemas/MaterialDistribution_alias'
         profileRevision:
           $ref: '#/components/schemas/MaterialDistribution_revision'
+        connector:
+          $ref: '#/components/schemas/MaterialDistribution_windowsStoreConnector'
         required:
           type: boolean
         wave:
@@ -15797,13 +15850,18 @@ components:
           minimum: 0
           maximum: 1000
         verificationPolicy:
-          enum: [served, trust]
+          enum: [installed, served, trust]
         freshnessSeconds:
           type: integer
           minimum: 60
           maximum: 604800
         state:
           enum: [active, removed]
+
+    MaterialDistribution_windowsStoreConnector:
+      type: string
+      enum: [windows-material-store-only-v1]
+      description: Windows LocalMachine personal certificate store installation with no service activation.
 
     CertOpsCsrWorkflow:
       type: object
@@ -17637,6 +17695,27 @@ components:
             $ref: "#/components/schemas/CertOpsJobLogEntry"
         pagination:
           $ref: "#/components/schemas/Pagination"
+        alertItems:
+          description: Renewal alert lifecycle facts, independent of log pagination. At most 100 recent delivery receipts are included; an additional item indicates truncation.
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, eventType, createdAt, message, metadata]
+            properties:
+              id:
+                type: string
+              eventType:
+                type: string
+                enum: [alert.requested, alert.queued, alert.skipped, alert.failed, alert.delivery, alert.state]
+              createdAt:
+                type: string
+                format: date-time
+              message:
+                type: string
+              metadata:
+                type: object
+                additionalProperties: false
     CertOpsEvidenceItem:
       type: object
       additionalProperties: false
@@ -18679,6 +18758,8 @@ components:
         expiresAt:
           type: string
           format: date
+          nullable: true
+          description: Null when a Vault KV v2 metadata-only asset needs an expiration date.
         location:
           type: string
           maxLength: 500
@@ -19332,6 +19413,40 @@ components:
             include:
               type: object
               additionalProperties: true
+              properties:
+                kv:
+                  type: boolean
+                  description: Read KV v2 secret values. Supply false for metadata-only KV scans.
+                pki:
+                  type: boolean
+                kvMetadata:
+                  type: object
+                  required: [mode]
+                  properties:
+                    mode:
+                      type: string
+                      enum: [manual, rotation]
+                      description: Set dates manually or calculate a rotation deadline from metadata.
+                    rules:
+                      type: array
+                      maxItems: 50
+                      items:
+                        $ref: '#/components/schemas/VaultRotationRule'
+                  oneOf:
+                    - properties:
+                        mode:
+                          enum: [manual]
+                    - required: [rules]
+                      properties:
+                        mode:
+                          enum: [rotation]
+              anyOf:
+                - not:
+                    required: [kvMetadata]
+                - required: [kv]
+                  properties:
+                    kv:
+                      enum: [false]
             mounts:
               type: array
               items:
@@ -19406,6 +19521,32 @@ components:
                   description: AppRole auth mount path. Defaults to approle.
               not:
                 required: [token]
+    VaultKvMetadata:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [manual, rotation]
+          description: Effective metadata-only scan mode.
+    VaultRotationRule:
+      type: object
+      required: [prefix, months, dateSource]
+      properties:
+        prefix:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: Mount-qualified path prefix with segment boundaries. The first matching rule wins.
+          example: secret/production
+        months:
+          type: integer
+          minimum: 1
+          maximum: 120
+        dateSource:
+          type: string
+          enum: [updated_time, custom_metadata.last_rotated_at]
+          description: updated_time can change when a secret is updated without rotating the credential.
     VaultMountsRequest:
       allOf:
         - type: object
@@ -19493,8 +19634,10 @@ components:
           type: string
           format: uuid
           description: >-
-            Persisted scan id used by import cleanup. Omitted if
-            persistence failed.
+            Persisted scan id used by import cleanup and required to import Vault
+            KV v2 metadata-only results. Omitted if persistence failed.
+        kvMetadata:
+          $ref: "#/components/schemas/VaultKvMetadata"
         quota:
           type: object
           additionalProperties: true
@@ -19502,6 +19645,42 @@ components:
       type: object
       additionalProperties: true
       properties:
+        kvDeadline:
+          type: string
+          enum: [needed, rotation_policy]
+          description: A Vault KV v2 item awaiting a date or dated by a rotation rule.
+        kvRotation:
+          type: object
+          properties:
+            prefix:
+              type: string
+            months:
+              type: integer
+            dateSource:
+              type: string
+              enum: [updated_time, custom_metadata.last_rotated_at]
+            referenceDate:
+              type: string
+              format: date
+            deadline:
+              type: string
+              format: date
+            reason:
+              type: string
+              enum: [no_rule, missing_date, invalid_date]
+        kvRetainedDeadline:
+          type: object
+          description: Existing date kept on a rotation import, based on inventory at scan time.
+          required: [date, reason]
+          properties:
+            date:
+              type: string
+              format: date
+              nullable: true
+              description: Existing date, or null if explicitly set to never expire.
+            reason:
+              type: string
+              enum: [manual, unavailable]
         location:
           type: string
           description: >-

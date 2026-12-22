@@ -215,5 +215,62 @@ class PilotRepackTests(unittest.TestCase):
                 pilot.repack(unsigned_members, stage, targets, root / "modified-runtime.tgz")
 
 
+class StandardRepackTests(unittest.TestCase):
+    def test_repack_accepts_the_store_signature_and_preserves_other_package_files(self):
+        scripts = Path(__file__).resolve().parent
+        baseline = json.loads(subprocess.check_output([
+            "node", "-e", "console.log(JSON.stringify(require(process.argv[1]).OWNED))",
+            str(scripts / "windows-signing-targets.cjs"),
+        ]))
+        connector = "src/windows-material/store-connector.ps1"
+        manifest = "package/src/capabilities/qualified-capabilities.json"
+        archive_name = "tokentimer-agent-1.2.3.tgz"
+        for store_qualified in (False, True):
+            with self.subTest(store_qualified=store_qualified), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                targets = [*baseline, connector] if store_qualified else baseline
+                qualified = ["windows-material-store-only-v1"] if store_qualified else []
+                settings = json.dumps({"qualified": qualified}).encode()
+                contents = [(f"package/{target}", b"unsigned", tarfile.REGTYPE) for target in targets]
+                contents += [
+                    ("package/package.json", b'{"name":"@tokentimer/agent","private":true,"version":"1.2.3"}',
+                     tarfile.REGTYPE),
+                    (manifest, settings, tarfile.REGTYPE),
+                ]
+                unsigned = root / archive_name
+                archive = make_archive(contents)
+                unsigned.write_bytes(archive)
+                stage = root / "stage"
+                command = [sys.executable, str(scripts / "windows-agent-release-archive.py")]
+                args = ["--archive", str(unsigned), "--sha256", sha(archive),
+                        "--version", "1.2.3", "--stage", str(stage)]
+                subprocess.run([*command, "extract", *args], check=True, capture_output=True)
+                for target in targets:
+                    (stage / "package" / target).write_bytes(b"signed")
+
+                signed = root / "signed"
+                signed.mkdir()
+                output = signed / archive_name
+                result = subprocess.run([*command, "repack", *args, "--output", str(output)],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                digest = sha(output.read_bytes())
+                self.assertEqual(result.stdout.strip(), digest)
+                self.assertEqual(output.with_name(archive_name + ".sha256").read_text("ascii"),
+                                 f"{digest}  {archive_name}\n")
+                with tarfile.open(output, "r:gz") as candidate:
+                    for target in targets:
+                        self.assertEqual(candidate.extractfile(f"package/{target}").read(), b"signed")
+                    self.assertEqual(candidate.extractfile(manifest).read(), settings)
+
+                tampered = root / "tampered"
+                tampered.mkdir()
+                (stage / manifest).write_bytes(settings + b"\n")
+                refused = subprocess.run([*command, "repack", *args, "--output", str(tampered / archive_name)],
+                                         capture_output=True, text=True)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(f"Unexpected signing delta for {manifest}", refused.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

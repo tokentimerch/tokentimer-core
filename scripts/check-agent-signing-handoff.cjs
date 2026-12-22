@@ -4,10 +4,11 @@ const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const { OWNED } = require("./windows-signing-targets.cjs");
+const { ownedSigningTargets } = require("./windows-signing-targets.cjs");
 const { releaseVersion } = require("./check-release-provenance.cjs");
 const { sha256File } = require("../packages/agent/scripts/pack-release.js");
 const { version } = require("../packages/agent/package.json");
+const qualifiedCapabilities = require("../packages/agent/src/capabilities/qualified-capabilities.json");
 
 const repo = "tokentimerch/tokentimer-core";
 const workflow = ".github/workflows/windows-agent-release-signing.yml";
@@ -50,9 +51,10 @@ function assertReceipt(receipt, identity) {
     receipt.fileDigest === "SHA256" && receipt.timestampProtocol === "RFC3161" && receipt.timestampDigest === "SHA256",
   "Windows Authenticode receipt differs from the expected archive, source or producer attempt");
   assert.deepEqual(receipt.architectures, architectures, "Windows receipt must cover both executable architectures");
-  assert.ok(Array.isArray(receipt.files) && receipt.files.length === OWNED.length, "Incomplete Windows signature inventory");
+  const targets = ownedSigningTargets(qualifiedCapabilities);
+  assert.ok(Array.isArray(receipt.files) && receipt.files.length === targets.length, "Incomplete Windows signature inventory");
   for (const [index, file] of receipt.files.entries()) {
-    const target = OWNED[index];
+    const target = targets[index];
     const architecture = target.endsWith(".exe") ? target.match(/-(amd64|arm64)\.exe$/)[1] : null;
     assert.ok(file.path === target && file.architecture === architecture && digestPattern.test(file.sha256) &&
       digestPattern.test(file.publisherSha256) && typeof file.publisher === "string" && file.publisher &&
@@ -91,6 +93,19 @@ function main([operation, directory]) {
     assertArtifact(query(`actions/artifacts/${identity.artifactId}`),
       { ...identity, name: `agent-signed-release-attempt-${identity.attempt}` });
     output({ "artifact-id": identity.artifactId, "run-id": identity.runId, "run-attempt": identity.attempt });
+  } else if (operation === "resolve-qualification") {
+    assert.equal(env.GITHUB_REF, "refs/heads/main", "Qualification must use trusted main");
+    assert.equal(sourceSha, env.GITHUB_SHA, "Qualification must use the checked-out commit");
+    assert.equal(sourceSha, env.CERTOPS_LINUX_UPGRADE_CANDIDATE_SHA, "Unexpected qualification commit");
+    assert.match(env.CERTOPS_LINUX_UPGRADE_ARCHIVE_SHA256 || "", digestPattern, "Expected independent archive digest");
+    const identity = {
+      ...parseAnnotation(`Windows-Agent-Artifact: ${env.TT_QUALIFICATION_ARTIFACT || ""}`),
+      sourceSha, repositoryId,
+    };
+    assertProducer(query(`actions/runs/${identity.runId}/attempts/${identity.attempt}`), identity);
+    assertArtifact(query(`actions/artifacts/${identity.artifactId}`),
+      { ...identity, name: `agent-signed-release-attempt-${identity.attempt}` });
+    output({ "artifact-id": identity.artifactId, "run-id": identity.runId, "run-attempt": identity.attempt });
   } else if (operation === "transfer") {
     const { GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: attempt, TT_ARTIFACT_ID: artifactId, TT_ARTIFACT_DIGEST: digest,
       TT_ARTIFACT_STAGE: stage } = env;
@@ -107,7 +122,7 @@ function main([operation, directory]) {
       runId: env.TT_PRODUCER_RUN, attempt: env.TT_PRODUCER_ATTEMPT });
     output({ "archive-sha256": archiveSha256 });
   } else {
-    throw new Error("Expected resolve, transfer or receipt");
+    throw new Error("Expected resolve, resolve-qualification, transfer or receipt");
   }
 }
 

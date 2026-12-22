@@ -106,6 +106,7 @@ export function materialSetupPatch(saved, next) {
           materialVerification: null,
           materialIisRollout: null,
           materialIisBinding: null,
+          materialWindowsStoreBinding: null,
         }
       : {}),
     materialSetup: next,
@@ -118,7 +119,7 @@ export function agentRequirements(
   agent,
   provider,
   role = 'issuer',
-  { allowStoppedIssuer = false } = {}
+  { allowStoppedIssuer = false, windowsStoreOnly = false } = {}
 ) {
   if (!agent) return ['Register and select an agent in this workspace.'];
   const required = [
@@ -126,12 +127,16 @@ export function agentRequirements(
     'evidence-claim-binding-v1',
     role === 'issuer' ? 'certificate-publication-v1' : 'deploy-from-store-v1',
   ];
-  if (role === 'consumer' && agent.platform === 'win32')
-    required.push(
-      'windows-material-iis-v1',
-      'windows-cert-store-v1',
-      'iis-binding-v1'
-    );
+  if (role === 'consumer' && agent.platform === 'win32') {
+    if (windowsStoreOnly)
+      required.push('windows-material-store-only-v1', 'windows-cert-store-v1');
+    else
+      required.push(
+        'windows-material-iis-v1',
+        'windows-cert-store-v1',
+        'iis-binding-v1'
+      );
+  }
   const errors = required
     .filter(
       cap =>
@@ -153,8 +158,10 @@ export function agentRequirements(
     errors.push(
       'Use a Linux issuer with the registered certbot command profile.'
     );
-  if (role === 'consumer' && !['linux', 'win32'].includes(agent.platform))
-    errors.push('Only Linux endpoint and Windows/IIS consumers are supported.');
+  if (role === 'consumer' && windowsStoreOnly && agent.platform !== 'win32')
+    errors.push('Select a Windows agent for the machine certificate store.');
+  else if (role === 'consumer' && !['linux', 'win32'].includes(agent.platform))
+    errors.push('Only Linux and Windows consumers are supported.');
   if (
     !Array.isArray(agent.supportedOperations) ||
     !agent.supportedOperations.includes(

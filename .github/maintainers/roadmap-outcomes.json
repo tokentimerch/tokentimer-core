@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedAt": "2026-12-16",
+  "reviewedAt": "2026-12-21",
   "repository": "tokentimerch/tokentimer-core",
   "outcomes": [
     {
@@ -42,7 +42,8 @@
       "issue": 246,
       "edition": "core",
       "horizon": "pre-v1",
-      "inRoadmap": true
+      "inRoadmap": true,
+      "implementationPrs": [1107]
     },
     {
       "id": "diagnostics",
@@ -265,6 +266,7 @@
       "edition": "core",
       "horizon": "later",
       "inRoadmap": true,
+      "implementationPrs": [1111],
       "feedback": [
         {
           "slug": "create-playbooks-and-cicd-templates-to-ease-lifecycle-management",

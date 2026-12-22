@@ -216,6 +216,9 @@ test("release distribution requires four isolated jobs consuming the one verifie
     jobs => { jobs["release-native-linux-staging-openbao"].env.NATIVE_MODE = "--native-staging"; },
     jobs => { jobs["release-native-linux-staging-vault"].steps.find(step => step.uses?.startsWith("actions/download-artifact@")).with["artifact-ids"] = "1"; },
     jobs => { jobs["release-native-openbao-cleanup"].steps.find(step => step.name === "Verify teardown of only the owned host and containers").if = "success()"; },
+    jobs => { jobs["release-native-linux-staging-vault"].steps.find(step => step.name === "Run the selected installed restart case").run = "true"; },
+    jobs => { jobs["release-native-linux-staging-openbao"].steps.find(step => step.name === "Preserve the staging activation receipt").if = "always()"; },
+    jobs => { jobs["release-native-linux-staging-vault"].steps.find(step => step.name === "Preserve the staging activation receipt").with["if-no-files-found"] = "warn"; },
   ]) {
     const bad = structuredClone(workflow);
     change(bad.jobs);

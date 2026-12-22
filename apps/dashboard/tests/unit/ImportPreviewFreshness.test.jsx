@@ -10,6 +10,10 @@ import {
 import { ChakraProvider } from '@chakra-ui/react';
 import { MemoryRouter } from 'react-router';
 import ImportVaultForm from '../../src/components/imports/ImportVaultForm.jsx';
+import {
+  restoreVaultFilters,
+  vaultFiltersForScan,
+} from '../../src/components/imports/VaultImportControls.jsx';
 import ImportAWSForm from '../../src/components/imports/ImportAWSForm.jsx';
 import ImportAzureForm from '../../src/components/imports/ImportAzureForm.jsx';
 import ImportGCPForm from '../../src/components/imports/ImportGCPForm.jsx';
@@ -125,9 +129,203 @@ beforeEach(() => {
     iam: { keysCount: 0 },
   });
   for (const [, , scan] of providers) scan.mockResolvedValue(preview);
+  mocks.vaultScan.mockImplementation(async ({ include }) => ({
+    ...preview,
+    ...(include.kvMetadata
+      ? { kvMetadata: { mode: include.kvMetadata.mode } }
+      : {}),
+  }));
 });
 
 describe('Import preview freshness', () => {
+  it('only applies asset kind filters to content scans and their scheduled settings', async () => {
+    const { ref } = renderForm(ImportVaultForm);
+    await connect('Vault', 'https://vault.your-org.com');
+    const readValues = screen.getByRole('radio', {
+      name: /Read secret values/,
+    });
+    const manual = screen.getByRole('radio', { name: /Set dates manually/ });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Advanced scan options' })
+    );
+    await screen.findByRole('group', { name: 'Path filters' });
+    expect(manual).toBeChecked();
+    expect(
+      screen.queryByRole('group', { name: 'Asset kinds to scan' })
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(readValues);
+    const secrets = screen.getByRole('checkbox', { name: /Secrets & keys/ });
+    fireEvent.click(secrets);
+    fireEvent.click(scanButton('Vault'));
+    await screen.findByText('1 matched');
+    expect(mocks.vaultScan).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        include: { kv: true, pki: true },
+        categories: ['cert'],
+      })
+    );
+    expect(ref.current.getCredentials().scanParams.categories).toEqual([
+      'cert',
+    ]);
+
+    fireEvent.click(manual);
+    expect(
+      screen.queryByRole('group', { name: 'Asset kinds to scan' })
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('1 matched')).toBeNull();
+    fireEvent.click(scanButton('Vault'));
+    await screen.findByText('1 matched');
+    expect(mocks.vaultScan).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        include: { kv: false, pki: true, kvMetadata: { mode: 'manual' } },
+        categories: ['cert', 'key_secret'],
+      })
+    );
+    expect(ref.current.getCredentials().scanParams.categories).toEqual([
+      'cert',
+      'key_secret',
+    ]);
+
+    fireEvent.click(readValues);
+    expect(
+      screen.getByRole('checkbox', { name: /Secrets & keys/ })
+    ).not.toBeChecked();
+  });
+
+  it('submits an ordered list of Vault rotation rules without reading secret values', async () => {
+    const { ref } = renderForm(ImportVaultForm);
+    await connect('Vault', 'https://vault.your-org.com');
+    fireEvent.click(
+      screen.getByRole('radio', { name: /Apply rotation rules/ })
+    );
+    const rules = screen.getByRole('group', { name: 'Rules by path prefix' });
+    expect(rules).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+    fireEvent.change(screen.getByLabelText('Rotation rule 1 path prefix'), {
+      target: { value: 'secret/production' },
+    });
+    fireEvent.change(screen.getByLabelText('Rotation rule 1 months'), {
+      target: { value: '6' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+    fireEvent.change(screen.getByLabelText('Rotation rule 2 path prefix'), {
+      target: { value: 'secret/staging' },
+    });
+    fireEvent.change(screen.getByLabelText('Rotation rule 2 date source'), {
+      target: { value: 'updated_time' },
+    });
+    const include = {
+      kv: false,
+      pki: true,
+      kvMetadata: {
+        mode: 'rotation',
+        rules: [
+          {
+            prefix: 'secret/production',
+            months: 6,
+            dateSource: 'custom_metadata.last_rotated_at',
+          },
+          { prefix: 'secret/staging', months: 3, dateSource: 'updated_time' },
+        ],
+      },
+    };
+    fireEvent.click(scanButton('Vault'));
+    await screen.findByText('1 matched');
+    expect(mocks.vaultScan).toHaveBeenCalledWith(
+      expect.objectContaining({ include })
+    );
+    expect(ref.current.getCredentials().scanParams.include).toEqual(include);
+    fireEvent.change(screen.getByLabelText('Rotation rule 2 months'), {
+      target: { value: '5' },
+    });
+    expect(screen.queryByText('1 matched')).toBeNull();
+  });
+
+  it('toggles advanced scan options without losing path filters', async () => {
+    renderForm(ImportVaultForm);
+    await connect('Vault', 'https://vault.your-org.com');
+    const toggle = screen.getByRole('button', {
+      name: 'Advanced scan options',
+    });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await screen.findByRole('group', { name: 'Path filters' });
+    expect(
+      screen.getByRole('button', { name: 'Load engines' })
+    ).toBeInTheDocument();
+    for (let index = 1; index <= 3; index++) {
+      fireEvent.click(await screen.findByRole('button', { name: 'Add path' }));
+    }
+    fireEvent.change(screen.getByLabelText('Rule 1 value'), {
+      target: { value: 'secret/prod/' },
+    });
+    fireEvent.change(screen.getByLabelText('Rule 2 value'), {
+      target: { value: 'secret/staging' },
+    });
+    fireEvent.change(screen.getByLabelText('Rule 3 action'), {
+      target: { value: 'exclude' },
+    });
+    fireEvent.change(screen.getByLabelText('Rule 3 match'), {
+      target: { value: 'exact' },
+    });
+    fireEvent.change(screen.getByLabelText('Rule 3 value'), {
+      target: { value: 'secret/prod/db' },
+    });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: 'Add path' })
+      ).not.toBeInTheDocument()
+    );
+    fireEvent.click(scanButton('Vault'));
+    await screen.findByText('1 matched');
+    expect(mocks.vaultScan).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        filterRules: [
+          {
+            action: 'include',
+            field: 'location',
+            matchType: 'regex',
+            value: '^vault:secret/prod(?:/|$)',
+          },
+          {
+            action: 'include',
+            field: 'location',
+            matchType: 'regex',
+            value: '^vault:secret/staging(?:/|$)',
+          },
+          {
+            action: 'exclude',
+            field: 'location',
+            matchType: 'exact',
+            value: 'vault:secret/prod/db',
+          },
+        ],
+      })
+    );
+    fireEvent.click(toggle);
+    await screen.findByRole('group', { name: 'Path filters' });
+    expect(screen.getByLabelText('Rule 2 value')).toHaveValue('secret/staging');
+  });
+
+  it('requires server confirmation before enabling a metadata-only import', async () => {
+    mocks.vaultScan.mockResolvedValueOnce(preview);
+    const { ref, onError } = renderForm(ImportVaultForm);
+    await connect('Vault', 'https://vault.your-org.com');
+    fireEvent.click(scanButton('Vault'));
+    await waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(
+        expect.stringContaining('Vault metadata scan could not be confirmed')
+      )
+    );
+    expect(screen.queryByText('1 matched')).toBeNull();
+    await act(() => ref.current.importSelected());
+    expect(mocks.import).not.toHaveBeenCalled();
+  });
+
   it.each(providers)(
     '%s clears selections and provenance on a raw rule edit and permits a rescan',
     async (provider, Form, scan, placeholder) => {
@@ -137,7 +335,16 @@ describe('Import preview freshness', () => {
       await screen.findByText('1 matched');
       fireEvent.click(screen.getByRole('button', { name: 'select-first-1' }));
       await waitFor(() => expect(ref.current.getSelectedCount()).toBe(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+      if (provider === 'Vault') {
+        fireEvent.click(
+          screen.getByRole('button', { name: 'Advanced scan options' })
+        );
+        fireEvent.click(
+          await screen.findByRole('button', { name: 'Add path' })
+        );
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+      }
       expect(ref.current.getSelectedCount()).toBe(0);
       expect(onSelectionChange).toHaveBeenLastCalledWith(0);
       expect(
@@ -182,7 +389,16 @@ describe('Import preview freshness', () => {
       const { ref } = renderForm(Form);
       await connect(provider, placeholder);
       fireEvent.click(scanButton(provider));
-      fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+      if (provider === 'Vault') {
+        fireEvent.click(
+          screen.getByRole('button', { name: 'Advanced scan options' })
+        );
+        fireEvent.click(
+          await screen.findByRole('button', { name: 'Add path' })
+        );
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+      }
       await act(async () => {
         finish(preview);
       });
@@ -243,7 +459,7 @@ describe('Restored Vault mount restrictions', () => {
       const { ref, onError } = renderForm(ImportVaultForm);
       await connect('Vault', 'https://vault.your-org.com');
       fireEvent.click(
-        screen.getByRole('button', { name: /Advanced: Secrets engines/ })
+        screen.getByRole('button', { name: 'Advanced scan options' })
       );
       fireEvent.click(
         await screen.findByRole('button', { name: 'Load engines' })
@@ -298,7 +514,7 @@ describe('Restored Vault mount restrictions', () => {
     const { ref } = renderForm(ImportVaultForm);
     await connect('Vault', 'https://vault.your-org.com');
     fireEvent.click(
-      screen.getByRole('button', { name: /Advanced: Secrets engines/ })
+      screen.getByRole('button', { name: 'Advanced scan options' })
     );
     fireEvent.click(
       await screen.findByRole('button', { name: 'Load engines' })
@@ -348,7 +564,7 @@ describe('Restored Vault mount restrictions', () => {
         mocks.listMounts.mockRejectedValue(new Error('Discovery failed'));
       else mocks.listMounts.mockResolvedValue([]);
       fireEvent.click(
-        screen.getByRole('button', { name: /Advanced: Secrets engines/ })
+        screen.getByRole('button', { name: 'Advanced scan options' })
       );
       fireEvent.click(
         await screen.findByRole('button', { name: 'Load engines' })
@@ -394,7 +610,7 @@ describe('Restored Vault mount restrictions', () => {
         target: { value: 'secret' },
       });
       fireEvent.click(
-        screen.getByRole('button', { name: /Advanced: Secrets engines/ })
+        screen.getByRole('button', { name: 'Advanced scan options' })
       );
       fireEvent.click(
         await screen.findByRole('button', { name: 'Load engines' })
@@ -420,4 +636,31 @@ describe('Restored Vault mount restrictions', () => {
       }
     }
   );
+});
+
+it('keeps existing exact Vault locations and regex filters when a schedule is reopened', () => {
+  const rules = [
+    {
+      action: 'exclude',
+      field: 'location',
+      matchType: 'exact',
+      value: 'secret/prod/db',
+    },
+    {
+      action: 'include',
+      field: 'location',
+      matchType: 'exact',
+      value: 'vault:secret/prod/api',
+    },
+    {
+      action: 'include',
+      field: 'location',
+      matchType: 'regex',
+      value: '/^vault:secret\/prod/i',
+    },
+  ];
+  const restored = restoreVaultFilters(rules);
+  expect(vaultFiltersForScan(restored)).toEqual(rules);
+  restored[0].value = 'secret/prod/new';
+  expect(vaultFiltersForScan(restored)[0].value).toBe('vault:secret/prod/new');
 });
