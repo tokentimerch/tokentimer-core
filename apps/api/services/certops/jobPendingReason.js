@@ -104,6 +104,9 @@ function isAgentOffline(agent) {
 }
 
 function pendingReasonForJob(job, agent) {
+  if (job?.status === "pending_approval" && job.errorCode === "CERTOPS_ISSUER_REVOCATION_CONFIRMATION_CLEARED") {
+    return { code: "issuer_revocation_confirmation_required", message: job.errorMessage };
+  }
   if (!job || !AWAITING_EXECUTION_STATUSES.has(job.status)) return null;
 
   if (job.errorCode === IIS_STORE_OWNERSHIP_CHANGED) {

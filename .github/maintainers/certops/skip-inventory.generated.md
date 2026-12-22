@@ -8,7 +8,7 @@ Every skip below must carry a `// skip-reason: <tag>` comment immediately above 
 - `prerequisite`: needs the fixture or privilege supplied by its owning CI job
 - `unimplemented`: skipped because the feature does not exist yet
 
-Total skips found: 222
+Total skips found: 229
 
 | File | Line | Test/suite name | Kind | Reason |
 |---|---|---|---|---|
@@ -111,9 +111,16 @@ Total skips found: 222
 | `packages/agent/src/protocol/credential-pipe.test.js` | 148 | disposing an in-flight session refuses a proof made with the cleared key and sends no credential | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/src/replay/replay.test.js` | 144 | writes the store file with 0600 permissions on non-win32 | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/revocation/issuer-helper.test.js` | 11 | helper gate, claim loss, and duplicate gate fail closed | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-helper.test.js` | 77 | helper re-authorization is bounded and each POST needs a live claim | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/revocation/issuer-journal.test.js` | 29 | crash after durable intent never sends again | test(..., { skip }) option-object | `platform` |
-| `packages/agent/src/revocation/issuer-journal.test.js` | 45 | marker fences concurrent calls and later retries | test(..., { skip }) option-object | `platform` |
-| `packages/agent/src/revocation/issuer-journal.test.js` | 61 | journal refuses a group-accessible state directory | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 46 | marker fences concurrent calls and later retries | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 62 | journal refuses a group-accessible state directory | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 85 | pre-send failure archives the fence and a new job may send | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 100 | CA rejection archives the fence and the same job never resends | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 111 | a live file is a fence even when the claim is lost or the file is unreadable | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 124 | a failed archive rename leaves the leaf closed | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 136 | a claim lost before send is archived as refused and invalid job IDs create nothing | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 150 | an unsafe account directory is refused before the journal is written | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/trust-store/receipt.test.js` | 559 | reports {corrupt: true} for a symlink at the receipt path, never following it | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/src/windows-material/pkcs12.test.js` | 14 | Windows CryptoAPI parses encrypted PKCS#12 and proves private-key association without persisting a key | test(..., { skip }) option-object | `platform` |
 | `packages/mcp/src/config.test.js` | 168 | refuses a stored credential that other users can read, and says how to fix it | it(..., { skip }) option-object | `platform` |

@@ -2,6 +2,31 @@
 
 const { X509Certificate, createHash } = require("node:crypto");
 
+// A renewal names no account. The agent answers with the account that its
+// local mapping selects for the registration, so this evidence is optional.
+function acceptsAccountEvidence({ operation, payload, mode, subjectType, env }) {
+  return operation === "renew" && mode === "real" && subjectType === "managed_certificate" &&
+    !payload?.certbotAccount && !payload?.publication && !payload?.materialDeployment &&
+    typeof payload?.caEndpoint === "string" && (payload.acmeKind ?? "certbot") === "certbot" &&
+    ["agent-local", "proxy-agent-local"].includes(payload.keyMode ?? "agent-local") &&
+    !["windows-cert-store", "windows-iis"].includes(payload.target?.type) &&
+    require("./issuerRevocationJobs").isCoreIssuerRevocationDeployment(env);
+}
+
+// The certificate is already installed, so unusable evidence only leaves the
+// new certificate without CA revocation. It never changes the renewal result.
+async function recordAccountEvidence({ client, ...claim }) {
+  await client.query("SAVEPOINT acme_account_evidence");
+  try {
+    await admitAcmeFileIssuanceReceipt({ client, ...claim });
+    await client.query("RELEASE SAVEPOINT acme_account_evidence");
+    return true;
+  } catch (_) {
+    await client.query("ROLLBACK TO SAVEPOINT acme_account_evidence");
+    return false;
+  }
+}
+
 // Call only within the credential-fenced evidence transaction after the claim
 // owner and sequence have been checked. No revocation authority is granted here.
 async function admitAcmeFileIssuanceReceipt({ client, agent, jobId, claimId, attemptCount, receipt }) {
@@ -22,14 +47,16 @@ async function admitAcmeFileIssuanceReceipt({ client, agent, jobId, claimId, att
     JOIN managed_certificates mc ON mc.workspace_id=j.workspace_id AND mc.id::text=j.subject_id
     JOIN certops_management_periods mp ON mp.workspace_id=j.workspace_id AND mp.id=j.management_period_id AND mp.managed_certificate_id=mc.id
     WHERE j.workspace_id=$1 AND j.id=$2::uuid AND j.claim_id=$3::uuid AND j.attempt_count=$4
-      AND j.claimed_by_agent_id=$5::uuid AND j.assigned_agent_id=$5::uuid
+      AND j.claimed_by_agent_id=$5::uuid
       AND j.status='succeeded' AND mc.fingerprint_sha256=$7
       AND j.mode='real' AND j.operation IN ('issue','renew')
       AND j.payload->'target'->>'type' IN ('domain','endpoint','kubernetes','appliance','load-balancer','external')
-      AND j.payload->>'keyMode' IN ('agent-local','proxy-agent-local') AND j.payload->>'caEndpoint'=$6
-      AND j.payload->'certbotAccount'->>'directoryUrl'=$6
-      AND j.payload->'certbotAccount'->>'accountId'=$8
-      AND j.payload->'certbotAccount'->>'accountUri'=$9
+      AND COALESCE(j.payload->>'keyMode','agent-local') IN ('agent-local','proxy-agent-local') AND j.payload->>'caEndpoint'=$6
+      AND CASE WHEN j.payload ? 'certbotAccount' THEN j.assigned_agent_id=$5::uuid
+          AND j.payload->'certbotAccount'->>'directoryUrl'=$6
+          AND j.payload->'certbotAccount'->>'accountId'=$8
+          AND j.payload->'certbotAccount'->>'accountUri'=$9
+        ELSE j.operation='renew' END
       AND j.subject_type='managed_certificate'
       AND EXISTS (SELECT 1 FROM certificate_evidence e WHERE e.workspace_id=j.workspace_id
         AND e.job_id=j.id AND e.claim_id=j.claim_id AND e.attempt_count=j.attempt_count
@@ -74,4 +101,4 @@ async function assertReplayedAcmeFileIssuanceReceipt({ client, workspaceId, jobI
   }
 }
 
-module.exports = { admitAcmeFileIssuanceReceipt, assertReplayedAcmeFileIssuanceReceipt };
+module.exports = { acceptsAccountEvidence, admitAcmeFileIssuanceReceipt, assertReplayedAcmeFileIssuanceReceipt, recordAccountEvidence };

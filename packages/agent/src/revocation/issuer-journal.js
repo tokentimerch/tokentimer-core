@@ -1,10 +1,14 @@
 "use strict";
 
-// A permanent, per-leaf send fence. An incomplete file is deliberately a
-// fence too: it must never be removed or interpreted as permission to send.
+// A permanent, per-leaf send fence. A live file is always a fence: it must
+// never be removed or read as permission to send. Only a file created by this
+// run may be archived, and only after proving that nothing was sent.
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash, X509Certificate } = require("node:crypto");
+
+const SAFE_JOB_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const ARCHIVE_OUTCOMES = { "not-sent": "refused", "ca-rejected": "ca_rejected" };
 
 function syncDirectory(dir) {
   const fd = fs.openSync(dir, "r");
@@ -13,6 +17,11 @@ function syncDirectory(dir) {
 
 function privateOwner(stat) {
   return typeof process.geteuid === "function" && stat.uid === process.geteuid() && (stat.mode & 0o077) === 0;
+}
+
+// Only a definite absence counts as "no file"; any other error fails closed.
+function exists(file) {
+  try { fs.lstatSync(file); return true; } catch (error) { return !(error.code === "ENOENT" || error.code === "ENOTDIR"); }
 }
 
 function cert(pem) {
@@ -27,6 +36,7 @@ function snapshot(identity) {
     if (typeof identity?.[field] !== "string" || !identity[field] || identity[field].length > 2048) throw new Error(`Invalid ${field}`);
     result[field] = identity[field];
   }
+  if (!SAFE_JOB_ID.test(result.jobId)) throw new Error("Invalid jobId");
   if (!Number.isInteger(identity.reason) || identity.reason < 0 || identity.reason > 10 || identity.reason === 7) throw new Error("Invalid reason");
   result.reason = identity.reason;
   const leaf = cert(identity.certificatePem);
@@ -38,55 +48,101 @@ function snapshot(identity) {
   return Object.freeze(result);
 }
 
-/** A callback must throw on a lost claim; `send` must enforce outbound policy. */
-async function executeRevocation({ stateDir, identity, assertClaim, send, checkStatus }) {
-  if (typeof assertClaim !== "function" || typeof send !== "function" || typeof checkStatus !== "function") throw new Error("Missing callbacks");
-  const target = snapshot(identity);
+// Observe the certificate from the signed request, never from the stored file.
+async function statusOnly(target, assertClaim, checkStatus) {
+  try { await assertClaim(); } catch (_) { return { status: "status_only" }; }
   try {
+    return { status: "status_only", observation: await checkStatus(target) };
+  } catch (_) { return { status: "outcome_unknown" }; }
+}
+
+// Move a file created by this run to its archive name. A failed rename leaves
+// the live file in place, which keeps the fence closed.
+function archive(dir, file, target, kind) {
+  const to = path.join(dir, `${target.certificateSha256}.${target.jobId}.${kind}.json`);
+  try {
+    if (exists(to)) return false;
+    fs.renameSync(file, to);
+    syncDirectory(dir);
+    return true;
+  } catch (_) { return false; }
+}
+
+function archivedOutcome(dir, target) {
+  let names;
+  try { names = fs.readdirSync(dir); } catch (error) { if (error.code === "ENOENT" || error.code === "ENOTDIR") return null; throw error; }
+  for (const [kind, outcome] of Object.entries(ARCHIVE_OUTCOMES)) {
+    if (names.includes(`${target.certificateSha256}.${target.jobId}.${kind}.json`)) return outcome;
+  }
+  return null;
+}
+
+/** A callback must throw on a lost claim; `send` must enforce outbound policy. */
+async function executeRevocation({ stateDir, identity, assertClaim, send, checkStatus, verifyDirectory = () => {} }) {
+  if (typeof assertClaim !== "function" || typeof send !== "function" || typeof checkStatus !== "function" || typeof verifyDirectory !== "function") throw new Error("Missing callbacks");
+  let target;
+  try {
+    target = snapshot(identity);
     const root = fs.lstatSync(stateDir);
     if (!path.isAbsolute(stateDir) || !root.isDirectory() || root.isSymbolicLink() || !privateOwner(root)) throw new Error("Unsafe state directory");
   } catch (_) { return { status: "refused", detail: "journal unavailable" }; }
   const dir = path.join(stateDir, "issuer-revocation-journal");
   const file = path.join(dir, `${target.certificateSha256}.json`);
+  let live;
+  try {
+    live = exists(file);
+    if (!live) {
+      const info = fs.lstatSync(dir);
+      live = !info.isDirectory() || info.isSymbolicLink() || !privateOwner(info);
+    }
+  } catch (error) {
+    live = !(error.code === "ENOENT" || error.code === "ENOTDIR");
+  }
+  if (live) return statusOnly(target, assertClaim, checkStatus);
+  let archived;
+  try { archived = archivedOutcome(dir, target); } catch (_) { return statusOnly(target, assertClaim, checkStatus); }
+  if (archived) return { status: archived };
+  try { verifyDirectory(); } catch (_) { return { status: "refused", detail: "account directory unavailable" }; }
   try { await assertClaim(); } catch (_) { return { status: "refused", detail: "claim unavailable" }; }
   try {
     fs.mkdirSync(dir, { mode: 0o700 });
   } catch (error) {
     if (error.code !== "EEXIST") return { status: "refused", detail: "claim or journal unavailable" };
   }
+  let created = false;
   try {
     syncDirectory(stateDir);
     const info = fs.lstatSync(dir);
     if (!info.isDirectory() || info.isSymbolicLink() || !privateOwner(info)) throw new Error("Unsafe journal directory");
-    const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
+    let fd;
+    try {
+      fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
+    } catch (error) {
+      if (error.code === "EEXIST") return statusOnly(target, assertClaim, checkStatus);
+      throw error;
+    }
+    created = true;
     try {
       fs.writeFileSync(fd, JSON.stringify(target));
       fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
     syncDirectory(dir);
-  } catch (error) {
-    if (error.code !== "EEXIST") return { status: "refused", detail: "journal unavailable" };
-    try {
-      const info = fs.lstatSync(file);
-      if (!info.isFile() || info.isSymbolicLink() || !privateOwner(info) || info.nlink !== 1 || info.size > 65536) throw new Error("Unsafe journal");
-      const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-      let stored;
-      try {
-        const opened = fs.fstatSync(fd);
-        if (!opened.isFile() || !privateOwner(opened) || opened.nlink !== 1 || opened.size > 65536 || opened.ino !== info.ino || opened.dev !== info.dev) throw new Error("Unsafe journal");
-        stored = JSON.parse(fs.readFileSync(fd, "utf8"));
-      } finally { fs.closeSync(fd); }
-      if (JSON.stringify(stored) !== JSON.stringify(target)) return { status: "refused", detail: "request identity mismatch" };
-      await assertClaim();
-      return { status: "status_only", observation: await checkStatus(Object.freeze(stored)) };
-    } catch (_) { return { status: "refused", detail: "journal or status unavailable" }; }
+    await assertClaim();
+  } catch (_) {
+    if (!created) return { status: "refused", detail: "journal unavailable" };
+    return archive(dir, file, target, "not-sent") ? { status: "refused", detail: "claim lost or write failed before send" } : { status: "outcome_unknown" };
   }
-  try { await assertClaim(); } catch (_) { return { status: "refused", detail: "claim lost before send" }; }
+  let result;
   try {
-    const result = await send(target);
-    if (!["pre_send_failure", "outcome_unknown", "ca_accepted", "ca_rejected"].includes(result?.status)) return { status: "outcome_unknown" };
-    return result;
+    result = await send(target);
   } catch (_) { return { status: "outcome_unknown" }; }
+  const status = result?.status;
+  if (status === "pre_send_failure" || status === "ca_rejected") {
+    const kind = status === "pre_send_failure" ? "not-sent" : "ca-rejected";
+    return archive(dir, file, target, kind) ? { status } : { status: "outcome_unknown" };
+  }
+  if (status === "outcome_unknown" || status === "ca_accepted") return { status };
+  return { status: "outcome_unknown" };
 }
 
 module.exports = { executeRevocation };

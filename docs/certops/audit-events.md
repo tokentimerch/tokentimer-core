@@ -69,6 +69,8 @@ included in the audit metadata.
 - **CERTOPS_JOB_APPROVAL_GRANTED** metadata: `{ jobId, status, payloadHash, canonicalIntentHash, reason }` (`reason` present only when the approver supplied one).
 - **CERTOPS_JOB_SOLO_CONFIRMED** records the confirming operator, the same job hashes, and `approvalAuthority: solo_confirmation`.
 - **CERTOPS_JOB_APPROVAL_REJECTED** metadata: `{ jobId, status, reason }` (`reason` present only when the approver supplied one).
+- **CERTOPS_ISSUER_REVOCATION_RECONFIRMED** metadata: `{ jobId, certificateId, status }`. The requester confirmed a CA revocation again after a policy or permission change.
+- **CERTOPS_ISSUER_REVOCATION_VERIFIED** metadata: `{ jobId, fingerprintSha256, sourceJobId, checkedAt }`. Signed OCSP or CRL evidence confirmed the revocation of the original certificate; machine-initiated.
 - **CERTOPS_JOB_CANCELLED** records the operator, job ID, previous status, terminal status and whether host reconciliation is required.
 - **CERTOPS_WORKSPACE_APPROVAL_POLICY_ENABLED** / **CERTOPS_WORKSPACE_APPROVAL_POLICY_DISABLED** metadata: `{ workspaceId, previousRequireApprovalAlways, certOpsRequireApprovalAlways }`.
 - **CERTOPS_WORKSPACE_PAUSED** / **CERTOPS_WORKSPACE_RESUMED** metadata: `{ workspaceId, previousCertOpsPaused, certOpsPaused, certOpsEnabled, certOpsActive, reason }`.

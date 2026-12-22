@@ -2,6 +2,7 @@
 
 const { X509Certificate, createHash } = require("node:crypto");
 const { executeWithHelper } = require("./issuer-helper");
+const { issuerRevocationStatus } = require("./issuer-verification");
 
 // Mapping and responder policy must come from locally protected agent config.
 async function executeIssuerRevocation({ snapshot, jobId, claimId, stateDir, mappings, observedRevocation, policyEngine, assertClaim, signal, execute = executeWithHelper }) {
@@ -22,15 +23,25 @@ async function executeIssuerRevocation({ snapshot, jobId, claimId, stateDir, map
     if (matches.length !== 1 || policyEngine?.checkCaEndpoint?.(snapshot.directoryUrl)?.allowed !== true) return refuse();
     const mapping = matches[0];
     const identity = Object.freeze({ ...snapshot, jobId, accountDirectory: mapping.accountDirectory, approvedOrigin: mapping.approvedOrigin });
-    return await execute({ stateDir, identity, approvedAccountDirectory: mapping.accountDirectory, assertClaim, observedRevocation, signal });
+    const attemptedAt = new Date().toISOString();
+    let result;
+    // Once execution starts, any failure may follow a send, so it is never a refusal.
+    try {
+      result = await execute({ stateDir, identity, approvedAccountDirectory: mapping.accountDirectory, assertClaim, observedRevocation, signal });
+    } catch (_) { return { status: "outcome_unknown" }; }
+    if (result?.status === "status_only" && result.observation !== undefined) {
+      return { ...result, issuerRevocationStatus: issuerRevocationStatus({ certificateSha256: snapshot.certificateSha256, issuerSha256: snapshot.issuerSha256, observation: result.observation, attemptedAt }) };
+    }
+    return result;
   } catch (_) { return refuse(); }
 }
 
 function reportIssuerRevocation(result) {
   const outcome = ["refused", "pre_send_failure", "ca_rejected", "ca_accepted", "outcome_unknown", "status_only"].includes(result?.status) ? result.status : "outcome_unknown";
   const issuerRevocationResult = { outcome };
+  const statusReport = outcome === "status_only" && result?.issuerRevocationStatus ? { issuerRevocationStatus: result.issuerRevocationStatus } : {};
   if (outcome === "ca_accepted") return { status: "succeeded", issuerRevocationResult };
-  if (outcome === "outcome_unknown" || outcome === "status_only") return { status: "orphaned_unknown_effect", issuerRevocationResult, errorMessage: "Issuer revocation outcome is unknown; reconciliation is required" };
+  if (outcome === "outcome_unknown" || outcome === "status_only") return { status: "orphaned_unknown_effect", issuerRevocationResult, ...statusReport, errorMessage: "Issuer revocation outcome is unknown; reconciliation is required" };
   return { status: "blocked", issuerRevocationResult };
 }
 

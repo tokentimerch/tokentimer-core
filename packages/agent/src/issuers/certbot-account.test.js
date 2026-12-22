@@ -1,7 +1,7 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { resolveAccount, receiptFor } = require("./certbot-account");
+const { mappedAccount, resolveAccount, receiptFor } = require("./certbot-account");
 test("legacy account absence remains compatible", () => {
   assert.equal(resolveAccount({ job: {} }), null);
 });
@@ -27,6 +27,27 @@ test("first issuance maps local account without certificate ID and creates a pro
   const job = { action: "renew", workspaceId: "workspace-1", agentId: "agent-1", caEndpoint: directoryUrl, certbotAccount: { accountId, accountUri, directoryUrl } };
   const mappings = [{ workspaceId: job.workspaceId, agentId: job.agentId, accountId, accountUri, directoryUrl, approvedOrigin: "https://ca.example", accountDirectory }];
   const account = resolveAccount({ job, mappings, stateDir, policyEngine: { checkCaEndpoint: () => ({ allowed: true }) } });
+  const select = (entries) => resolveAccount({ job, mappings: entries, stateDir, policyEngine: { checkCaEndpoint: () => ({ allowed: true }) } });
+  // Two registrations may share the account; two directories stay ambiguous.
+  assert.equal(select([{ ...mappings[0], registrationId: "one" }, { ...mappings[0], registrationId: "two" }]).accountDirectory, accountDirectory);
+  assert.throws(() => select([mappings[0], { ...mappings[0], accountDirectory: `${accountDirectory}-other` }]), /policy unavailable/);
+  // A renewal uses the account mapped to its own registration, or none at all.
+  let unusable = 0;
+  const renewal = (changes = {}, entries = [{ ...mappings[0], registrationId: "one" }]) => mappedAccount({
+    job: { ...job, certbotAccount: undefined, certbotAccountEvidence: true, certificateId: "one", ...changes }, mappings: entries, stateDir,
+    policyEngine: { checkCaEndpoint: () => ({ allowed: true }) }, onUnusable: () => { unusable++; },
+  });
+  assert.deepEqual(renewal(), { accountId, accountUri, directoryUrl, accountDirectory });
+  for (const changes of [{ certbotAccountEvidence: undefined }, { certificateId: "two" }, { workspaceId: "other" }, { caEndpoint: "https://other.example/directory" }]) {
+    assert.equal(renewal(changes), null);
+  }
+  assert.equal(renewal({}, undefined)?.accountId, accountId);
+  assert.equal(renewal({}, null), null);
+  assert.equal(unusable, 0);
+  const duplicate = { ...mappings[0], registrationId: "one" };
+  assert.equal(renewal({}, [duplicate, duplicate]), null);
+  assert.equal(renewal({}, [{ ...duplicate, accountUri: "https://ca.example/acct/other" }]), null);
+  assert.equal(unusable, 2);
   const chain = fs.readFileSync(path.join(__dirname, "../verify/fixtures/chain-leaf-fullchain.crt.pem"), "utf8");
   const blocks = chain.match(/-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----/g);
   const [leafPem, issuerPem] = blocks;

@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Revocation at the issuing CA (not active yet).** Certificate details show whether a file certificate issued by a Linux agent with its Certbot account can be revoked at its ACME CA. They track the request, approval, CA response and confirmed revocation separately. The packaged agent does not enable this capability until its qualification is accepted, so requests are unavailable. [Agent setup and limits](docs/certops/agent/configuration/trust.md#revoke-at-the-issuing-ca)
+
 ## [0.23.0] - 2026-12-21
 
 ### Added

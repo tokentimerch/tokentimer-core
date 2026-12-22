@@ -308,6 +308,7 @@ const PENDING_WORDING = Object.freeze({
   adcs_proof_capability_unavailable: "The assigned agent cannot provide the AD CS recovery proof this job needs.",
   windows_store_only_unavailable: "The assigned agent cannot currently install certificates directly into the Windows store.",
   issuer_revocation_capability_unavailable: "The assigned Linux agent has not recently declared support for requesting revocation from the certificate authority.",
+  issuer_revocation_confirmation_required: "The workspace settings or a permission changed. The person who requested this revocation must confirm it again.",
   certbot_account_evidence_capability_unavailable: "The assigned Linux agent has not recently declared support for recording the Certbot account that issues a certificate.",
   acme_http01_capability_unavailable: "The assigned Linux agent has not recently declared support for ACME HTTP-01 with an allowed webroot.",
   trust_anchor_deploy_capability_unavailable: "The assigned agent has not recently declared support for trust-anchor distribution.",

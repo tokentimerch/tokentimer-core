@@ -453,12 +453,45 @@ async function attachAgentContactGroupIds(client, workspaceId, agents) {
   return agents;
 }
 
+// The path identifiers are UUIDs, and a database error detail never reaches the client.
+function issuerRevocationHandler(message, action) {
+  return async (req, res) => {
+    const { certId, jobId = certId } = req.params;
+    if (!UUID_PATTERN.test(certId) || !UUID_PATTERN.test(jobId)) {
+      return res.status(404).json({ error: "Certificate not found", code: "CERTOPS_CERTIFICATE_NOT_FOUND" });
+    }
+    try {
+      return await action(req, res, { workspaceId: req.workspace.id, registrationId: certId.toLowerCase() });
+    } catch (error) {
+      if (error.code === CERTOPS_WORKSPACE_PAUSED || error.code === CERTOPS_DISABLED) {
+        return res.status(error.code === CERTOPS_WORKSPACE_PAUSED ? 409 : 404).json({
+          error: error.message, code: error.code,
+        });
+      }
+      if (error.code === "23505" && error.constraint === "uq_certops_issuer_revocation_leaf") {
+        return res.status(409).json({ error: "An issuer revocation request already exists for this certificate.", code: "CERTOPS_ISSUER_REVOCATION_EXISTS" });
+      }
+      if (error.code === "CERTOPS_JOB_IDEMPOTENCY_CONFLICT") {
+        return res.status(409).json({ error: "The request ID was used for a different job.", code: error.code });
+      }
+      if (error.statusCode && /^(CERTOPS_ISSUER_REVOCATION_|CERTOPS_CERTIFICATE_NOT_FOUND$|INSUFFICIENT_ROLE$)/.test(error.code || "")) {
+        return res.status(error.statusCode).json({ error: error.message, code: error.code });
+      }
+      logger.error(message, { code: error.code || null, workspaceId: req.workspace?.id });
+      return res.status(500).json({ error: message, code: "INTERNAL_ERROR" });
+    }
+  };
+}
+
 function handleCertOpsError(res, err) {
   if (err?.code === "CERTOPS_ACME_STORE_INVALID") {
     return res.status(400).json({ error: err.message, code: err.code });
   }
   if (err?.code === "CERTOPS_ACME_STORE_ORDER_UNCERTAIN") {
     return res.status(409).json({ error: err.message, code: err.code });
+  }
+  if (err?.statusCode && /^CERTOPS_ISSUER_REVOCATION_/.test(err.code || "")) {
+    return res.status(err.statusCode).json({ error: err.message, code: err.code });
   }
   if (err?.code === "CERTOPS_WINDOWS_CONSENT_REFUSED") return res.status(409).json({ error:err.message,code:err.code });
   if (err?.statusCode && /^CERTOPS_(MATERIAL|DISTRIBUTION|PUBLICATION)_/.test(err.code || "")) {
@@ -2697,6 +2730,18 @@ router.put(
   },
 );
 
+router.get(
+  "/api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation",
+  getApiLimiter(),
+  requireCertOpsEnabled,
+  issuerRevocationHandler("Failed to load the issuer revocation status", async (req, res, target) => {
+    res.set("Cache-Control", "no-store");
+    return res.json(await require("../services/certops/issuerRevocationRead").readIssuerRevocation({
+      ...target, viewerUserId: req.user?.id ?? null,
+    }));
+  }),
+);
+
 router.post(
   "/api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation",
   getApiLimiter(),
@@ -2705,36 +2750,48 @@ router.post(
   requireCertOpsSessionUser,
   requireCertOpsWriteRole,
   requireWorkspaceCertOpsActive,
-  async (req, res) => {
-    try {
-      const { job, created } = await require("../services/certops/issuerRevocationJobs").requestIssuerRevocation({
-        workspaceId: req.workspace.id,
-        registrationId: req.params.certId,
-        userId: req.user?.id,
-        body: req.body,
-      });
-      return res.status(created ? 201 : 200).json({
-        job: redactClaimIdForNonAdmins(req, jobDetail(job, req.authz?.workspaceRole)),
-      });
-    } catch (error) {
-      if (error.code === CERTOPS_WORKSPACE_PAUSED || error.code === CERTOPS_DISABLED) {
-        return res.status(error.code === CERTOPS_WORKSPACE_PAUSED ? 409 : 404).json({
-          error: error.message, code: error.code,
-        });
-      }
-      if (error.code === "23505" && error.constraint === "uq_certops_issuer_revocation_leaf") {
-        return res.status(409).json({ error: "An issuer revocation request already exists for this certificate.", code: "CERTOPS_ISSUER_REVOCATION_EXISTS" });
-      }
-      if (error.code === "CERTOPS_JOB_IDEMPOTENCY_CONFLICT") {
-        return res.status(409).json({ error: "The request ID was used for a different job.", code: error.code });
-      }
-      if (/^CERTOPS_ISSUER_REVOCATION_/.test(error.code || "") || error.code === "INSUFFICIENT_ROLE") {
-        return res.status(error.statusCode).json({ error: error.message, code: error.code });
-      }
-      logger.error("Issuer revocation request failed", { code: error.code || null, workspaceId: req.workspace?.id });
-      return res.status(500).json({ error: "Failed to request issuer revocation", code: "INTERNAL_ERROR" });
-    }
-  },
+  issuerRevocationHandler("Failed to request issuer revocation", async (req, res, target) => {
+    const { job, created } = await require("../services/certops/issuerRevocationJobs").requestIssuerRevocation({
+      ...target, userId: req.user.id, body: req.body,
+    });
+    return res.status(created ? 201 : 200).json({
+      job: redactClaimIdForNonAdmins(req, jobDetail(job, req.authz?.workspaceRole)),
+    });
+  }),
+);
+
+router.post(
+  "/api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation/:jobId/confirm",
+  getApiLimiter(),
+  rejectKeyMaterial,
+  requireCertOpsEnabled,
+  requireCertOpsSessionUser,
+  requireCertOpsWriteRole,
+  requireWorkspaceCertOpsActive,
+  issuerRevocationHandler("Failed to confirm the issuer revocation", async (req, res, target) => {
+    const job = await require("../services/certops/issuerRevocationJobs").confirmIssuerRevocationAgain({
+      ...target, jobId: req.params.jobId, userId: req.user.id, body: req.body,
+    });
+    return res.json({ job: redactClaimIdForNonAdmins(req, jobDetail(job, req.authz?.workspaceRole)) });
+  }),
+);
+
+// Reads the public OCSP or CRL status through the issuing agent. It never
+// contacts the ACME API and never sends the revocation request again.
+router.post(
+  "/api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation/:jobId/check",
+  getApiLimiter(),
+  rejectKeyMaterial,
+  requireCertOpsEnabled,
+  requireCertOpsSessionUser,
+  requireCertOpsWriteRole,
+  requireWorkspaceCertOpsActive,
+  issuerRevocationHandler("Failed to check the issuer revocation status", async (req, res, target) => {
+    const { job } = await require("../services/certops/issuerRevocationVerification").requestStatusCheck({
+      ...target, jobId: req.params.jobId, userId: req.user.id,
+    });
+    return res.status(202).json({ job: redactClaimIdForNonAdmins(req, jobDetail(job, req.authz?.workspaceRole)) });
+  }),
 );
 
 router.post(

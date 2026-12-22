@@ -24,6 +24,11 @@ and a reference to the issuing account. Keep this reference separate from
 The signing key stays on the agent. Older registrations become eligible when
 a new issuance records the account.
 
+For a renewal, the agent selects the account that its protected local
+configuration maps to the registration, uses it for the issuance, then returns
+the receipt. Missing or unusable evidence leaves the new certificate ineligible;
+it never fails the renewal.
+
 The receipt must come from the authenticated agent under the issuing job's
 current claim, and bind the registration and issued leaf fingerprint to the
 exact directory, issuer and local account reference used for that issuance.
@@ -92,12 +97,14 @@ to the job and any approval. Keep the job closed and ignore duplicate results.
 - After a timeout, crash or missing reply where the request may have reached
   the CA, only check status. Cancellation or loss of permission stops new sends.
 
-Use the existing OCSP/CRL verifier and signed reports. The verifier needs
+Use the existing OCSP/CRL verifier and signed reports, through a read-only
+signed action, `verify-issuer-revocation`. The verifier needs
 current permission for the request. Check the original certificate and issuer
 even after replacement. Only fresh, authentic evidence that the certificate
 is revoked confirms the request. Keep the CA reply, observations and the
 identity of each user separate. Explain when status evidence is missing, out of
-date or only about the issuer. At the saved deadline, stop automatic checks
+date or only about the issuer. Save a deadline of 7 days after the submission,
+or the certificate's expiry if earlier. At that deadline, stop automatic checks
 and tell the operator to confirm status with the CA. Fresh evidence can still
 resolve the request without sending it again.
 

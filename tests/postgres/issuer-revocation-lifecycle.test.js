@@ -9,7 +9,7 @@ const path = require("node:path");
 test("a migrated database binds revocation approval, signed claim, lease and CA submission", async () => {
   assert.equal(process.env.DB_HOST, "127.0.0.1");
   assert.match(process.env.DB_NAME, /_test$/);
-  process.env.CERTOPS_SIGNING_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+  require("./issuer-revocation-fixture").useSharedSigningKey();
   const { pool } = require("../../apps/api/db/database");
   const { requestIssuerRevocation } = require("../../apps/api/services/certops/issuerRevocationJobs");
   const { approveJob } = require("../../apps/api/services/certops/jobApprovals");

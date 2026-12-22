@@ -33,6 +33,65 @@ test("issuer revocation accepts only its typed snapshot", () => {
   }
 });
 
+test("a signed status check names the exact certificate and carries no ACME authority", () => {
+  const check = () => {
+    const job = fixture();
+    const { workspaceId, agentId, certificatePem, certificateSha256, issuerPem, issuerSha256 } = job.payload.issuerRevocation;
+    job.action = "verify-issuer-revocation";
+    job.payload = { issuerRevocationCheck: { workspaceId, agentId, requestJobId: "123e4567-e89b-12d3-a456-426614174009",
+      certificatePem, certificateSha256, issuerPem, issuerSha256 } };
+    return job;
+  };
+  assert.equal(validateSignedJob(check()).valid, true, JSON.stringify(validateSignedJob(check()).errors));
+  for (const mutation of [
+    x => { x.payload.issuerRevocationCheck.workspaceId = "123e4567-e89b-12d3-a456-426614174001"; },
+    x => { x.payload.issuerRevocationCheck.agentId = "other-agent"; },
+    x => { x.payload.issuerRevocationCheck.accountUri = "https://ca.example/acct/1"; },
+    x => { x.payload.issuerRevocationCheck.directoryUrl = "https://ca.example/directory"; },
+    x => { x.payload.issuerRevocationCheck.reason = 1; },
+    x => { delete x.payload.issuerRevocationCheck.requestJobId; },
+    x => { delete x.payload.issuerRevocationCheck.issuerPem; },
+    x => { x.payload.issuerRevocation = fixture().payload.issuerRevocation; },
+    x => { x.action = "revoke-from-issuer"; },
+  ]) {
+    const invalid = check(); mutation(invalid);
+    assert.equal(validateSignedJob(invalid).valid, false, String(mutation));
+  }
+});
+
+test("agent result accepts only a bounded revocation status", () => {
+  const validate = require("../../packages/agent/vendor/contracts/agent-protocol-validator.generated.js");
+  const status = { certificateSha256: "a".repeat(64), issuerSha256: "b".repeat(64), verdict: "revoked", chainStatus: "valid",
+    checkedAt: "2026-01-01T00:00:00Z", validUntil: "2026-01-02T00:00:00Z", detail: "checked" };
+  const message = { schemaVersion: 1, protocolVersion: "1.0.0", messageType: "result", agentId: "agent-1", sentAt: "2026-01-01T00:00:00Z",
+    body: { jobId: "job-1", attemptId: "attempt-1", status: "succeeded", issuerRevocationStatus: status } };
+  assert.equal(validate(message), true, JSON.stringify(validate.errors));
+  for (const mutation of [
+    s => { delete s.issuerSha256; },
+    s => { s.verdict = "accepted"; },
+    s => { s.chainStatus = "trusted"; },
+    s => { s.checkedAt = "yesterday"; },
+    s => { s.detail = "x".repeat(257); },
+    s => { s.certificatePem = "unexpected"; },
+  ]) {
+    const invalid = structuredClone(message); mutation(invalid.body.issuerRevocationStatus);
+    assert.equal(validate(invalid), false, String(mutation));
+  }
+});
+
+test("a status check is created only by its dedicated service", async () => {
+  const { createCertificateJob } = require("../../apps/api/services/certops/jobs");
+  const exact = { client: { query: async () => { throw new Error("reached the database"); } }, workspaceId: "123e4567-e89b-12d3-a456-426614174000",
+    operation: "verify-issuer-revocation", source: "control-plane", mode: "real", subjectType: "external",
+    subjectId: "123e4567-e89b-12d3-a456-426614174009", assignedAgentId: "123e4567-e89b-12d3-a456-426614174008" };
+  for (const change of [{}, { allowIssuerRevocationCheck: true, source: "api" }, { allowIssuerRevocationCheck: true, mode: "dry_run" },
+    { allowIssuerRevocationCheck: true, assignedAgentId: null }, { allowIssuerRevocationCheck: true, subjectId: "example.com" },
+    { allowIssuerRevocationCheck: true, payload: { reason: 1 } }]) {
+    await assert.rejects(createCertificateJob({ ...exact, ...change }), { code: "CERTOPS_JOB_OPERATION_INVALID" });
+  }
+  await assert.rejects(createCertificateJob({ ...exact, allowIssuerRevocationCheck: true }), /reached the database/);
+});
+
 test("agent result accepts only a bounded public issuance receipt", () => {
   const validate = require("../../packages/agent/vendor/contracts/agent-protocol-validator.generated.js");
   const snapshot = fixture().payload.issuerRevocation;

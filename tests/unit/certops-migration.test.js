@@ -1549,7 +1549,7 @@ describe("migration 68 AD CS awaiting_issuer and continue-enrollment", () => {
     const operationValues = operationDeclared[1]
       .split(",")
       .map((entry) => entry.trim().replace(/^'|'$/g, ""));
-    assert.deepEqual([...operationValues].sort(), JOB_OPERATIONS.filter(operation => !["deploy-from-store", "cleanup-from-store", "reconcile-from-store", "adcs-preflight", "adcs-installation-proof", "revoke-from-issuer"].includes(operation)).sort());
+    assert.deepEqual([...operationValues].sort(), JOB_OPERATIONS.filter(operation => !["deploy-from-store", "cleanup-from-store", "reconcile-from-store", "adcs-preflight", "adcs-installation-proof", "revoke-from-issuer", "verify-issuer-revocation"].includes(operation)).sort());
   });
 });
 
@@ -1559,14 +1559,14 @@ describe("migration 74 distribution operation compatibility", () => {
     const declared = migration.sql.match(/operation IN\s*\(([^)]+)\)/);
     assert.ok(declared);
     const values = declared[1].split(",").map(value => value.trim().replace(/^'|'$/g, ""));
-    assert.deepEqual(values.sort(), JOB_OPERATIONS.filter(operation=>!["reconcile-from-store", "cleanup-from-store", "adcs-installation-proof", "revoke-from-issuer"].includes(operation)).sort());
+    assert.deepEqual(values.sort(), JOB_OPERATIONS.filter(operation=>!["reconcile-from-store", "cleanup-from-store", "adcs-installation-proof", "revoke-from-issuer", "verify-issuer-revocation"].includes(operation)).sort());
   });
 });
 describe("exact-version cleanup migration compatibility",()=>{
   it("adds cleanup without changing historical operation constraints or permitting fence release",()=>{
     const migration=migrations.find(entry=>entry.name==="certops_material_cleanup"),declared=migration.sql.match(/operation IN\s*\(([^)]+)\)/);
     const values=declared[1].split(",").map(value=>value.trim().replace(/^'|'$/g,""));
-    assert.deepEqual(values.sort(),JOB_OPERATIONS.filter(operation=>!["reconcile-from-store", "adcs-installation-proof", "revoke-from-issuer"].includes(operation)).sort());
+    assert.deepEqual(values.sort(),JOB_OPERATIONS.filter(operation=>!["reconcile-from-store", "adcs-installation-proof", "revoke-from-issuer", "verify-issuer-revocation"].includes(operation)).sort());
     assert.match(migration.sql,/material cleanup fence is immutable/);assert.match(migration.sql,/trg_certops_cleanup_consumer_reference/);
     assert.match(migration.sql,/FOR UPDATE/);
   });
@@ -1685,7 +1685,7 @@ describe("migration 44 trust-anchor job operation and subject type", () => {
     const operationValues = operationDeclared[1]
       .split(",")
       .map((entry) => entry.trim().replace(/^'|'$/g, ""));
-    assert.deepEqual([...operationValues].sort(), [...JOB_OPERATIONS].filter((operation)=>!["reconcile-from-store", "deploy-from-store", "cleanup-from-store", "adcs-preflight", "continue-enrollment", "adcs-installation-proof", "revoke-from-issuer"].includes(operation)).sort());
+    assert.deepEqual([...operationValues].sort(), [...JOB_OPERATIONS].filter((operation)=>!["reconcile-from-store", "deploy-from-store", "cleanup-from-store", "adcs-preflight", "continue-enrollment", "adcs-installation-proof", "revoke-from-issuer", "verify-issuer-revocation"].includes(operation)).sort());
 
     const subjectTypeDeclared = migration.sql.match(
       /subject_type IS NULL OR subject_type IN \(([^)]+)\)/,
@@ -2239,7 +2239,7 @@ describe("original material reconciliation migration", () => {
   it("adds the supported read-only action and one live inspection per original job", () => {
     const migration = migrations.find(entry=>entry.name==="certops_material_reconciliation");
     const declared = migration.sql.match(/operation IN\s*\(([^)]+)\)/);
-    assert.deepEqual(declared[1].split(",").map(value=>value.trim().replace(/^'|'$/g,"")).sort(), JOB_OPERATIONS.filter(operation=>!["adcs-installation-proof", "revoke-from-issuer"].includes(operation)).sort());
+    assert.deepEqual(declared[1].split(",").map(value=>value.trim().replace(/^'|'$/g,"")).sort(), JOB_OPERATIONS.filter(operation=>!["adcs-installation-proof", "revoke-from-issuer", "verify-issuer-revocation"].includes(operation)).sort());
     assert.match(migration.sql,/CREATE UNIQUE INDEX certops_one_live_material_reconciliation/);
     assert.match(migration.sql,/originalJobId/);
     assert.match(migration.sql,/status IN \('pending_approval',\s*'pending',\s*'claimed',\s*'running'\)/);
