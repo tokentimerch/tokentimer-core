@@ -2,17 +2,69 @@
 
 <a id="dns-and-acme-configuration"></a>
 
-The bundled agent uses **DNS-01**. It proves domain control by publishing a TXT record and supports wildcard certificates. Configure the provider, zone, CA endpoint, and local command profile before requesting issuance. The agent does not pass `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE` to the ACME client or DNS hook. Configure private CA trust for those programs separately.
+The certificate authority (CA) checks that you control each name before it issues a certificate. The agent supports two checks:
 
-For **HTTP-01**, use an external ACME client or cert-manager and connect its public certificate results through the executor/controller workflow. The native agent does not switch to HTTP-01 by changing its command profile. See [challenge selection and the HTTP-01 webroot example](https://tokentimer.ch/docs/self-hosted/certops/acme-challenges).
+| | DNS-01 (default) | HTTP-01 |
+|---|---|---|
+| What the agent publishes | A TXT record | A file in a directory your web server already serves |
+| What you need | A DNS provider API credential on the agent host | Port 80 open to the CA for every name |
+| Wildcard certificates | Yes | No |
+| Supported setup | Linux or Windows, `certbot` or `acme.sh` | Linux, `certbot`, certificates installed as files |
 
-The bundled executor also has no native TLS-ALPN-01 solver. Native DNS-01,
-external HTTP-01 and controller HTTP-01 qualification use separate execution
-reports; success in one does not qualify another challenge method.
+For either check, configure the CA endpoint and local command profile before requesting issuance. The agent does not pass `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE` to the ACME client or DNS hook. Configure private CA trust for those programs separately.
+
+If another ACME client or cert-manager already handles HTTP-01, it stays responsible for its own renewals. Connect its public certificate results through the [executor or controller workflow](https://tokentimer.ch/docs/self-hosted/certops/acme-challenges). TokenTimer does not run or configure that client. The agent has no TLS-ALPN-01 support.
 
 ## Request your first certificate
 
 Follow the [self-hosted Cloudflare walkthrough](https://tokentimer.ch/docs/self-hosted/runbooks/certops-cloudflare-worked-example) or the [Cloud walkthrough](https://tokentimer.ch/docs/cloud/runbooks/certops-cloudflare-worked-example) for installation, credentials, `config.json` and the job payload. See [ACME client troubleshooting](dns/troubleshooting.md#check-the-acme-client) for certbot registration and chain paths.
+
+## Use HTTP-01 through a webroot
+
+You need agent 0.24.0 or later on the Linux host that serves the site, `certbot`, and a web server that already answers on port 80 for every name in the certificate. The agent does not open port 80 or change the web server configuration.
+
+1. Re-run the [Linux installer](linux/installer.md#installer-flags) with your original options and the site's directory, for example `--acme-webroot /var/www/html`. The installer creates `.well-known/acme-challenge` there and lets the agent write to that directory only. Use the real path, without symbolic links. Do not use `--write-path` for a website: it changes the directory owner and the site can return 403.
+2. Add the directory to `config.json` under a name you choose, and allow that name. Keep your other settings, and keep this directory out of `policy.allowedPaths`. Restart the agent.
+
+   ```json
+   {
+     "acmeWebroots": {
+       "public-site": { "path": "/var/www/html", "domains": ["example.com"] }
+     },
+     "policy": { "allowedWebroots": ["public-site"] }
+   }
+   ```
+
+   `domains` lists the names this directory may validate. Each entry includes its subdomains.
+3. Check the site from outside your network. This must print `ok`:
+
+   ```sh
+   echo ok | sudo tee /var/www/html/.well-known/acme-challenge/test
+   curl http://www.example.com/.well-known/acme-challenge/test   # from another network
+   sudo rm /var/www/html/.well-known/acme-challenge/test
+   ```
+
+4. Create an **Issue** job and select this agent, or choose **Set up automatic renewal** on an existing certificate. Set **Domain validation** to **HTTP-01** and enter the **Webroot name**, here `public-site`. After a successful run, TokenTimer renews the certificate the same way.
+
+If several servers answer for a name, requests for `/.well-known/acme-challenge/` must reach the agent's host. The guided setup and AI assistants request new certificates with DNS-01 only.
+
+### Fix a failed HTTP-01 check
+
+The job error starts with one of these codes. A failed run leaves the installed certificate in place.
+
+| Code | Cause | What to do |
+|---|---|---|
+| `HTTP01_PORT80_UNREACHABLE` | The CA could not connect | Open inbound TCP port 80 to this host |
+| `HTTP01_CHALLENGE_NOT_SERVED` | The site returned another response | Check the directory, redirects, login pages and load balancer |
+| `HTTP01_DNS_LOOKUP_FAILED` | The name does not resolve publicly | Correct the A or AAAA record |
+| `HTTP01_CAA_DENIED` | A CAA record forbids this CA | Allow the CA in the CAA record |
+| `HTTP01_WEBROOT_*` | The agent cannot use the directory | Follow the message, then re-run the installer with `--acme-webroot` if access is missing |
+
+Start the renewal again yourself after fixing the cause. TokenTimer does not retry a failed ACME renewal for the same expiry date.
+
+### Change the check of an existing certificate
+
+A renewal profile keeps the check it was created with. To switch in either direction, **Detach** the profile, then use **Set up automatic renewal** with the other check. The installed certificate stays in place, but automatic renewal is off until the new setup succeeds. Before you detach, make sure the certificate is installed in one location and its profile was not edited: [setup cannot finish otherwise](../../adr/0020-certops-acme-http01-webroot.md#changing-the-challenge-later).
 
 ## DNS-01 providers
 

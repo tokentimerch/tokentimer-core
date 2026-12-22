@@ -264,7 +264,7 @@ step("the agent offers HTTP-01 once a webroot is configured", async () => {
     execution: { enabled: true, dryRun: false },
     acmeWebroots: { site: { path: webroot, domains: ["example.test"] } },
     policy: {
-      allowedPaths: [deployDir],
+      allowedPaths: [deployDir, path.join(STATE, "keys")],
       allowedCaEndpoints: [CA],
       allowedWebroots: ["site"],
       allowedCommands: {

@@ -68,9 +68,10 @@ state directory or its key directory.
 
 ### Checks before contacting the CA
 
-The operator creates `<webroot>/.well-known/acme-challenge` once and gives the
-agent user write access to that directory only. Before each order the agent
-checks that:
+The installer option `--acme-webroot` creates
+`<webroot>/.well-known/acme-challenge` and gives the agent write access to that
+directory only, in the file system and in the service sandbox. The webroot keeps
+its owner. Before each order the agent checks that:
 
 - the path contains no symbolic link, so the configured path is the real one;
 - the webroot, `.well-known` and `acme-challenge` are directories and are not
@@ -154,7 +155,7 @@ Two cases must be checked before detaching, because setup cannot finish for them
   running web server and with the outbound-only agent model.
 - **Reuse `--write-path` for the webroot.** Rejected: the installer changes that
   directory's owner and sets mode `0750`, which makes the web server return 403.
-  A dedicated installer option is needed.
+  `--acme-webroot` is a separate option for that reason.
 - **Follow symbolic links.** Rejected: whoever controls the link would choose
   where the agent writes. The error reports the real path to configure.
 
@@ -167,5 +168,6 @@ Two cases must be checked before detaching, because setup cannot finish for them
 - The checks run just before Certbot. A user who can already rename directories
   inside the webroot could still change them in between. The service sandbox
   limits what the agent can write in that case.
-- Renewal profile derivation, routing, approval review and issuance requests
-  assume a DNS provider today and must accept its absence for HTTP-01.
+- Issuance requests from assistants stay DNS-01 only. They select a DNS provider
+  and an eligible agent, while HTTP-01 needs a webroot that exists on one host.
+  Assistants can renew a certificate whose profile uses HTTP-01.
