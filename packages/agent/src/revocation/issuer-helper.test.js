@@ -7,6 +7,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { executeWithHelper } = require("./issuer-helper");
 
+// skip-reason: platform
 test("helper gate, claim loss, and duplicate gate fail closed", { skip: process.platform !== "linux" }, async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "issuer-helper-"));
   const accountDirectory = path.join(stateDir, "acme/certbot/config/accounts/ca/directory/account");

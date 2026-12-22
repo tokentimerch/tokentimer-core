@@ -3,11 +3,16 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const { Client } = require("pg");
-const { loadAuthorizedIssuerRevocation } = require("./issuerRevocationJobs");
-const { computeJobPayloadApprovalHash } = require("./jobApprovals");
+const { loadAuthorizedIssuerRevocation } = require("../../apps/api/services/certops/issuerRevocationJobs");
+const { computeJobPayloadApprovalHash } = require("../../apps/api/services/certops/jobApprovals");
 
-test("issuer authority rechecks workspace policy revision and issuance binding in PostgreSQL", { skip: !process.env.ISSUER_AUTHORITY_TEST_URL }, async () => {
-  const db = new Client({ connectionString: process.env.ISSUER_AUTHORITY_TEST_URL });
+assert.equal(process.env.DB_HOST, "127.0.0.1");
+assert.match(process.env.DB_NAME || "", /_test$/);
+const connection = { host: process.env.DB_HOST, port: Number(process.env.DB_PORT), user: process.env.DB_USER,
+  password: process.env.DB_PASSWORD, database: process.env.DB_NAME };
+
+test("issuer authority rechecks workspace policy revision and issuance binding in PostgreSQL", async () => {
+  const db = new Client(connection);
   await db.connect();
   const schema = `issuer_${randomUUID().replaceAll("-", "")}`;
   try {

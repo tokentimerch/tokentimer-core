@@ -12,6 +12,7 @@ test("receipt is omitted without authoritative registration and certificate proo
   assert.equal(receiptFor({ account: { accountDirectory: "/nonexistent" }, certificatePem: "", operationId: "job-1" }), null);
 });
 
+// skip-reason: platform
 test("first issuance maps local account without certificate ID and creates a proven receipt", { skip: process.platform !== "linux" }, (t) => {
   const fs = require("node:fs");
   const os = require("node:os");

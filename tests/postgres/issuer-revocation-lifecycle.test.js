@@ -6,25 +6,23 @@ const { randomUUID, randomBytes, X509Certificate, createHash } = require("node:c
 const fs = require("node:fs");
 const path = require("node:path");
 
-test("a migrated database binds revocation approval, signed claim, lease and CA submission", {
-  skip: process.env.CERTOPS_ISSUER_REVOCATION_MIGRATED_TEST !== "1",
-}, async () => {
+test("a migrated database binds revocation approval, signed claim, lease and CA submission", async () => {
   assert.equal(process.env.DB_HOST, "127.0.0.1");
   assert.match(process.env.DB_NAME, /_test$/);
   process.env.CERTOPS_SIGNING_ENCRYPTION_KEY = randomBytes(32).toString("hex");
-  const { pool } = require("../../db/database");
-  const { requestIssuerRevocation } = require("./issuerRevocationJobs");
-  const { approveJob } = require("./jobApprovals");
-  const { ensureActiveSigningKey } = require("./jobSigning");
-  const { claimJobs, renewJobLease, ingestResult } = require("./agentDispatch");
-  const { validateSignedJob } = require("../../../../packages/contracts/certops/validate-signed-job.cjs");
-  const { verifyJobEnvelope } = require("../../../../packages/agent/src/signing");
+  const { pool } = require("../../apps/api/db/database");
+  const { requestIssuerRevocation } = require("../../apps/api/services/certops/issuerRevocationJobs");
+  const { approveJob } = require("../../apps/api/services/certops/jobApprovals");
+  const { ensureActiveSigningKey } = require("../../apps/api/services/certops/jobSigning");
+  const { claimJobs, renewJobLease, ingestResult } = require("../../apps/api/services/certops/agentDispatch");
+  const { validateSignedJob } = require("../../packages/contracts/certops/validate-signed-job.cjs");
+  const { verifyJobEnvelope } = require("../../packages/agent/src/signing");
 
   const workspaceId = randomUUID(), agentId = randomUUID(), registrationId = randomUUID();
   const agent = { id: agentId, workspaceId, agentId: "issuer-fixture", agentVersion: "0.23.0", protocolVersion: "1.0.0" };
   const env = { ...process.env, TT_MODE: "oss", TT_DEPLOYMENT: "self-hosted", CERTOPS_ENABLED: "true" };
   const deps = { assertCurrentAgentCredential: async () => {} };
-  const cert = fs.readFileSync(path.resolve(__dirname, "../../../../packages/agent/src/verify/fixtures/selfsigned.crt.pem"), "utf8").trim();
+  const cert = fs.readFileSync(path.resolve(__dirname, "../../packages/agent/src/verify/fixtures/selfsigned.crt.pem"), "utf8").trim();
   const fingerprint = createHash("sha256").update(new X509Certificate(cert).raw).digest("hex");
   const directory = "https://issuer.example/directory", accountUri = "https://issuer.example/acct/1";
   const account = "a".repeat(32);

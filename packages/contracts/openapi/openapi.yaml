@@ -8095,14 +8095,14 @@ paths:
                     code: CERTOPS_CERTIFICATE_NOT_FOUND
         "500":
           $ref: "#/components/responses/InternalError"
-  /api/v1/workspaces/{id}/certops/certificates/{certificateId}/issuer-revocation:
+  /api/v1/workspaces/{id}/certops/certificates/{certId}/issuer-revocation:
     post:
       tags: [CertOps]
       summary: Request issuer revocation of a certificate
       operationId: requestCertOpsIssuerRevocation
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
-        - { in: path, name: certificateId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: certId, required: true, schema: { type: string, format: uuid } }
       requestBody:
         required: true
         content:
@@ -8113,7 +8113,7 @@ paths:
               required: [confirmed, expectedFingerprintSha256, reason, idempotencyKey]
               properties:
                 confirmed: { type: boolean, enum: [true] }
-                expectedFingerprintSha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+                expectedFingerprintSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
                 reason: { type: integer, enum: [0, 1, 3, 4, 5] }
                 idempotencyKey: { type: string, format: uuid }
       responses:
@@ -10181,7 +10181,7 @@ paths:
           name: operation
           schema:
             type: string
-            enum: [issue, renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, noop, protocol_smoke, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof]
+            enum: [issue, renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, revoke-from-issuer, noop, protocol_smoke, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof]
         - in: query
           name: source
           schema:
@@ -17052,6 +17052,7 @@ components:
             - reconcile-from-store
             - reload
             - revoke
+            - revoke-from-issuer
             - noop
             - issue
             - distribute-trust
@@ -17537,7 +17538,7 @@ components:
           format: uuid
         operation:
           type: string
-          enum: [renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, noop, issue, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof]
+          enum: [renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, revoke-from-issuer, noop, issue, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof]
         status:
           type: string
           enum: [pending_approval, approved, rejected, pending, claimed, running, succeeded, failed, blocked, cancelled, dry_run_complete, orphaned_unknown_effect, awaiting_issuer]

@@ -2698,7 +2698,7 @@ router.put(
 );
 
 router.post(
-  "/api/v1/workspaces/:id/certops/certificates/:certificateId/issuer-revocation",
+  "/api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation",
   getApiLimiter(),
   rejectKeyMaterial,
   requireCertOpsEnabled,
@@ -2709,7 +2709,7 @@ router.post(
     try {
       const { job, created } = await require("../services/certops/issuerRevocationJobs").requestIssuerRevocation({
         workspaceId: req.workspace.id,
-        registrationId: req.params.certificateId,
+        registrationId: req.params.certId,
         userId: req.user?.id,
         body: req.body,
       });

@@ -25,6 +25,7 @@ test("denied claim refuses before writing or sending", async () => {
   } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
 });
 
+// skip-reason: platform
 test("crash after durable intent never sends again", { skip: process.platform === "win32" }, async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "revoke-crash-"));
   try {
@@ -40,6 +41,7 @@ test("crash after durable intent never sends again", { skip: process.platform ==
   } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
 });
 
+// skip-reason: platform
 test("marker fences concurrent calls and later retries", { skip: process.platform === "win32" }, async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "revoke-"));
   let sends = 0;
@@ -55,6 +57,7 @@ test("marker fences concurrent calls and later retries", { skip: process.platfor
   } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
 });
 
+// skip-reason: platform
 test("journal refuses a group-accessible state directory", { skip: process.platform === "win32" }, async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "revoke-insecure-"));
   try {

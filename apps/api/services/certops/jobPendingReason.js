@@ -64,6 +64,20 @@ function messageForEligibility({ job, agent, reason }) {
       "adcs-enroll-v1 and has heartbeated recently."
     );
   }
+  if (reason === "issuer_revocation_capability_unavailable") {
+    return (
+      "This agent has not declared (or recently re-declared) support for " +
+      "requesting revocation from the certificate authority. Confirm that the " +
+      "assigned Linux agent runs a qualified build and has heartbeated recently."
+    );
+  }
+  if (reason === "certbot_account_evidence_capability_unavailable") {
+    return (
+      "This agent has not declared (or recently re-declared) support for " +
+      "recording the Certbot account that issues a certificate. Confirm that the " +
+      "assigned Linux agent runs a qualified build and has heartbeated recently."
+    );
+  }
   if (reason === "trust_anchor_deploy_capability_unavailable") {
     return (
       "This agent has not declared (or recently re-declared) support for " +
