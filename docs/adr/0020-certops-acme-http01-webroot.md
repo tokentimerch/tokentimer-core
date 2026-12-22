@@ -39,6 +39,10 @@ A renewal profile gains an optional `challenge`:
 - A job carries `challengeType` and `webrootRef` only for HTTP-01. DNS-01 jobs
   keep the same bytes, so signatures, approval hashes and older agents see no
   change.
+- The choice is made when a certificate is issued or when renewal is set up. The
+  profile derived from that successful run keeps it. Like `dns`, `challenge`
+  cannot be edited afterwards
+  ([ADR-0010](0010-certops-derived-renewal-profiles.md)).
 
 ### The webroot stays a local decision
 
@@ -90,7 +94,7 @@ bound to the agent's own ACME account (`<token>.<account key thumbprint>`), so
 files from another ACME client are never touched.
 
 One HTTP-01 run at a time uses a given agent state directory. A second process
-waits, then fails with a retryable error. A lock left by a dead process is
+waits, then fails without contacting the CA. A lock left by a dead process is
 recovered without a delay.
 
 ### Older agents
@@ -112,15 +116,27 @@ standard error first. HTTP-01 failures are therefore classified from both:
 | `HTTP01_PORT80_UNREACHABLE` | The CA could not connect | Open inbound TCP 80 to this host |
 | `HTTP01_CHALLENGE_NOT_SERVED` | Another response was served | Check the webroot, rewrites, login pages and other backends |
 | `HTTP01_DNS_LOOKUP_FAILED` | The name does not resolve publicly | Fix the A or AAAA record |
-| `HTTP01_CLIENT_BUSY` | Another run is active | Retry later |
+| `HTTP01_CAA_DENIED` | A CAA record forbids this CA | Allow the CA in the CAA record |
+| `HTTP01_CLIENT_BUSY` | Another run is active | Wait for it to finish, then start the renewal again |
 
 Local refusals use `HTTP01_WEBROOT_*`, `HTTP01_DOMAIN_NOT_ALLOWED` and
 `HTTP01_WILDCARD_UNSUPPORTED`. Policy refusals reuse the existing
 `path_not_allowlisted` and `target_out_of_scope` reasons. A failed order leaves
-the deployed certificate and key in place, and the normal job retry applies.
+the deployed certificate and key in place.
 
-To return to DNS-01, set the profile back to a DNS provider and zone. The next
-renewal uses it. Certificates already issued remain valid.
+A failed job is final. For an ACME certificate, the scheduler does not create
+another job for the same expiry date, with either challenge. After fixing the
+cause, the operator starts the renewal by hand.
+
+### Changing the challenge later
+
+To return to DNS-01, or to move an existing certificate to HTTP-01, the operator
+detaches the renewal profile and sets renewal up again with the other challenge.
+Setup runs one real renewal, and the new profile comes from that success. The
+current certificate stays deployed until then.
+
+A profile edited in the dashboard is protected from replacement, so this path
+does not apply to it. The operator issues the certificate again instead.
 
 ## Alternatives considered
 
