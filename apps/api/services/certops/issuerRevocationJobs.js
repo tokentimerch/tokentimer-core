@@ -290,6 +290,7 @@ async function confirmIssuerRevocationAgain({ workspaceId, registrationId, jobId
 module.exports = {
   OPERATION,
   CAPABILITY,
+  TARGET_CHANGED,
   authorizeIssuerRevocation,
   confirmIssuerRevocationAgain,
   inTransaction,

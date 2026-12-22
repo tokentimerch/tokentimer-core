@@ -104,7 +104,7 @@ function RequestCard({ item, busy, onReconfirm, onCheckNow, onCancel }) {
           ) : null}
         </Box>
 
-        {cleared ? (
+        {cleared || request?.clearedMessage ? (
           <Alert status='warning' fontSize='sm' role='status'>
             <AlertIcon />
             {request?.clearedMessage || CLEARED_FALLBACK_TEXT}

@@ -533,6 +533,36 @@ describe('IssuerRevocationPanel: the four stages', () => {
 });
 
 describe('IssuerRevocationPanel: cleared and reconfirmation', () => {
+  it('says why a request ended without being sent', async () => {
+    mockOverview(
+      overview({
+        requests: [
+          request({
+            jobStatus: 'rejected',
+            request: {
+              state: 'cancelled',
+              by: 'Ana Admin',
+              at: '2026-12-01T10:00:00Z',
+              clearedAt: null,
+              clearedMessage: 'The certificate changed. Nothing was sent.',
+            },
+            approval: { state: 'not_given', by: null, at: null },
+          }),
+        ],
+      })
+    );
+    renderPanel();
+    expect(
+      await screen.findByText('The certificate changed. Nothing was sent.')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Not given before the request ended')
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Confirm again' })
+    ).not.toBeInTheDocument();
+  });
+
   it('explains the cleared request and reopens the dialog in review mode', async () => {
     mockOverview(
       overview({

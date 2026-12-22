@@ -8188,8 +8188,8 @@ paths:
       responses:
         "202": { description: Status check queued }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { description: Request or endpoint not found }
-        "409": { description: The revocation is already confirmed or its status cannot be checked }
+        "404": { description: Not available in this deployment }
+        "409": { description: The request does not exist, is already confirmed or has no status to check }
   /api/v1/workspaces/{id}/certops/certificates/{certId}/observations:
     get:
       tags: [CertOps]
@@ -11832,6 +11832,8 @@ paths:
             share one certificate_jobs table but the executor lane holds no
             lease, so allowing an executor token to end a job an agent is still
             executing would land the agent's side effects against a terminal row.
+            Jobs that ask the CA for a revocation or check its status return the
+            same code for every executor event.
           content:
             application/json:
               schema:
@@ -11936,6 +11938,8 @@ paths:
             share one certificate_jobs table but the executor lane holds no
             lease, so allowing an executor token to end a job an agent is still
             executing would land the agent's side effects against a terminal row.
+            Jobs that ask the CA for a revocation or check its status return the
+            same code for every executor event.
           content:
             application/json:
               schema:
@@ -12207,6 +12211,8 @@ paths:
             executor lane holds no lease, so allowing an executor token to end a
             job an agent is still executing would land the agent's side effects
             against a terminal row.
+            Jobs that ask the CA for a revocation or check its status return the
+            same code for every executor event.
           content:
             application/json:
               schema:
@@ -14372,7 +14378,7 @@ components:
               approval:
                 type: object
                 properties:
-                  state: { type: string, enum: [not_required, pending, approved, cleared, rejected] }
+                  state: { type: string, enum: [not_required, pending, not_given, approved, cleared, rejected] }
                   by: { type: string, nullable: true }
                   at: { type: string, format: date-time, nullable: true }
               caResponse:

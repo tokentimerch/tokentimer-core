@@ -6,7 +6,7 @@ const { EVIDENCE_CLAIM_BINDING_CAPABILITY, hasFreshCapability } = require("./age
 const { dateToIso } = require("./jobs");
 const { displayNameForUserId, lookupUserDisplayNames } = require("./userDisplayNames");
 const { CLEARED_MESSAGES, clearedReason, failure, loadPolicy } = require("./issuerRevocationReviews");
-const { CAPABILITY, OPERATION, isCoreIssuerRevocationDeployment, loadIssuance } = require("./issuerRevocationJobs");
+const { CAPABILITY, OPERATION, TARGET_CHANGED, isCoreIssuerRevocationDeployment, loadIssuance } = require("./issuerRevocationJobs");
 
 const REASONS = Object.freeze({
   workspace_paused: "Certificate Operations is paused for this workspace.",
@@ -121,6 +121,7 @@ function approvalOf(row, cleared, names) {
     return { state: "rejected", by: null, at: dateToIso(row.completed_at) };
   }
   if (!review?.requires_independent_approval) return { state: "not_required", by: null, at: null };
+  if (requestState(row, cleared) === "cancelled" && (!row.approved_at || row.cleared_at)) return { state: "not_given", by: null, at: null };
   if (cleared) return { state: "cleared", by: null, at: null };
   return row.approved_at
     ? { state: "approved", by: displayNameForUserId(names, review.approved_by_user_id), at: dateToIso(row.approved_at) }
@@ -193,14 +194,15 @@ async function readIssuerRevocation({ workspaceId, registrationId, viewerUserId,
       certificate: describeCertificate(row.certificate_pem, row.fingerprint_sha256),
       request: {
         state, by: displayNameForUserId(names, row.requested_by_user_id), at: dateToIso(row.created_at),
-        clearedAt: reason ? dateToIso(row.cleared_at) : null, clearedMessage: reason ? CLEARED_MESSAGES[reason] : null,
+        clearedAt: reason ? dateToIso(row.cleared_at) : null, clearedMessage: reason ? CLEARED_MESSAGES[reason] : row.error_code === TARGET_CHANGED ? row.error_message : null,
       },
       approval: approvalOf(row, reason, names),
       caResponse: caResponseOf(row),
       confirmation: {
         state: row.verification_state ?? "not_started",
         startedAt: dateToIso(row.verification_started_at), deadlineAt: dateToIso(row.deadline_at),
-        nextCheckAt: dateToIso(row.next_check_at), checkInProgress: row.check_in_progress,
+        // Automatic checks stop at the deadline, so none runs at that moment.
+        nextCheckAt: row.next_check_at < row.deadline_at ? dateToIso(row.next_check_at) : null, checkInProgress: row.check_in_progress,
         confirmedAt: dateToIso(row.revocation_confirmed_at),
         lastObservation: row.verdict ? {
           verdict: row.verdict, chainStatus: row.chain_status, checkedAt: dateToIso(row.checked_at),
