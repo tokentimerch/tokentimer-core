@@ -215,12 +215,11 @@ before(async () => {
   compose("cp", "ca:/test/certs/pebble.minica.pem", caRoot);
   fs.chmodSync(caRoot, 0o644);
 
-  // The capability is added to this package copy only, never to the source.
   const candidate = path.join(lab, "candidate");
   const { archive } = buildCandidate({
     sourcePackage: path.join(REPO, "packages/agent"),
     outputRoot: candidate,
-    capabilities: [CAPABILITY],
+    capabilities: [],
     candidateSha: run("git", ["-c", `safe.directory=${REPO}`, "-C", REPO, "rev-parse", "HEAD"]),
   });
   const unpacked = path.join(lab, "package");

@@ -86,6 +86,10 @@ Multi-source calibration, including the four-source Security, ETW, SCM, and CNG 
 
 The four names are in `qualified-capabilities.json`, and `qualified-capabilities.generated.js` is regenerated from that list. A generic archive keeps all four. A qualification profile build drops every Store capability and then appends only the requested profile. On Windows Server 2022, `certreq -q -machine -accept` accepts a two-certificate PEM when the intermediate is already in `LocalMachine\CA` and the root is in `LocalMachine\Root`. The same PEM fails with `CERT_E_CHAINING` (`0x800b010a`) when the intermediate is present only in the PEM. The agent still passes the ACME full chain through unchanged.
 
+## ACME HTTP-01 on Linux
+
+The **ACME HTTP-01 on an installed Linux agent** job in `ci.yml` is the evidence for `acme-http01-webroot-v1`. It installs the agent package on Ubuntu 24.04 with the real installer and systemd unit, then uses the API, Certbot 4.2.0, a Pebble test CA and nginx. It covers issuance without a DNS provider, the wildcard refusal, a missing challenge directory and its recovery, scheduled renewal after a restart, and an unchanged DNS-01 wildcard on the same agent. Restarting the service stands in for a host reboot. A public CA, other Linux distributions and acme.sh are not covered. [First passing run](https://github.com/tokentimerch/tokentimer-core/actions/runs/51102425039/job/157801369314)
+
 ## Store-only evidence for 0.22.0
 
 The generic signed service ran with system Node.js and RSA 2048 on domain members without IIS. Both hosts used AMD64 and en-US. The machine keys remained non-exportable. The agent checks architecture, not the server version. The following results do not extend IIS consumer, ARM64 or bundled runtime coverage.
