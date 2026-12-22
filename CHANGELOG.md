@@ -13,6 +13,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Workspace automation tokens.** Run provider scans and imports from a script or scheduler without a user session, CertOps, or MCP. Tokens expire after 90 days by default. Imports must match findings from the referenced scan, and obsolete-item cleanup requires a separate scope. With CertOps enabled, the `renew` scope lets CI preview, submit and check certificate renewals without an MCP connection. Workspace **Job approval** and pause still apply. [Token setup](docs/AUTHENTICATION.md#workspace-automation-tokens) · [CI setup and migration](examples/ci/README.md)
 
+### Changed
+
+- **Windows agent verification.** From version 0.24.0, the generic archive comes with a signed inventory of its files. The guide and dashboard commands use it to check every file and the TokenTimer publisher, and stop if it is missing. Versions 0.21.0 to 0.23.0 keep their current check. **Operator action:** if you mirror or script the download, also fetch `tokentimer-agent-X.Y.Z.inventory.json` and `tokentimer-agent-X.Y.Z.inventory.json.p7`. [Verify the archive](docs/certops/agent/windows/verify-archive.md#check-a-signed-package)
+
 ### Fixed
 
 - The Windows agent can read its credential and remove its used bootstrap token when PowerShell runs in Constrained Language Mode. File owner checks stay as strict. App Control for Business and AppLocker enforcement are not qualified yet. [Windows runtime](docs/certops/agent/windows-runtime.md#restricted-powershell)

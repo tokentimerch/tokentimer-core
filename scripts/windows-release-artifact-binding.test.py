@@ -280,10 +280,35 @@ class StandardRepackTests(unittest.TestCase):
                 signed = root / "signed"
                 signed.mkdir()
                 output = signed / archive_name
-                result = subprocess.run([*command, "repack", *args, "--output", str(output)],
+                result = subprocess.run([*command, "repack", *args, "--output", str(output), "--inventory-commit", "a" * 40],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 digest = sha(output.read_bytes())
+                with tarfile.open(output, "r:gz") as candidate:
+                    files = [{"path": name, "sha256": sha(data), "size": len(data)} for name, data in
+                             sorted((entry.name, candidate.extractfile(entry).read()) for entry in candidate)]
+                self.assertEqual(json.loads((signed / "tokentimer-agent-1.2.3.inventory.json").read_text("ascii")), {
+                    "schemaVersion": 1, "sourceCommit": "a" * 40, "version": "1.2.3", "architecture": "generic",
+                    "archive": {"name": archive_name, "sha256": digest}, "files": files,
+                })
+                handoff = '''const { assertInventory } = require(process.argv[1]);
+                    const { sha256File: sha } = require(process.argv[2]);
+                    const [directory, archive, sourceSha] = process.argv.slice(3);
+                    const name = archive.replace(".tgz", ".inventory.json");
+                    const entry = file => ({ name: file, sha256: sha(`${directory}/${file}`) });
+                    const publisherSha256 = "b".repeat(64);
+                    assertInventory(directory, { inventory: entry(name), inventorySignature: entry(`${name}.p7`),
+                        inventoryPublisherSha256: publisherSha256, files: [{ publisherSha256 }] },
+                        { archive, archiveSha256: sha(`${directory}/${archive}`), sourceSha, version: "1.2.3" });'''
+                (signed / "tokentimer-agent-1.2.3.inventory.json.p7").write_bytes(b"signature")
+                accepted = subprocess.run(["node", "-e", handoff, str(scripts / "check-agent-signing-handoff.cjs"),
+                                           str(scripts.parent / "packages/agent/scripts/pack-release.js"),
+                                           str(signed), archive_name, "a" * 40], capture_output=True, text=True)
+                self.assertEqual(accepted.returncode, 0, accepted.stderr)
+                plain = root / "plain"
+                plain.mkdir()
+                subprocess.run([*command, "repack", *args, "--output", str(plain / archive_name)], check=True, capture_output=True)
+                self.assertEqual(sorted(file.name for file in plain.iterdir()), [archive_name, archive_name + ".sha256"])
                 self.assertEqual(result.stdout.strip(), digest)
                 self.assertEqual(output.with_name(archive_name + ".sha256").read_text("ascii"),
                                  f"{digest}  {archive_name}\n")
