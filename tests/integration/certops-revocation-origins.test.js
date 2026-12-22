@@ -11,6 +11,7 @@ const { bindAuthenticatedCredential } = require("../../apps/api/services/certops
 const { listCertificateIdentities } = require("../../apps/api/services/certops/certificateIdentity");
 const { listManagedCertificates } = require("../../apps/api/services/certops/inventory");
 const { listRevocationOrigins } = require("../../apps/api/services/certops/revocationOrigins");
+const { validateObservedRevocation } = require("../../packages/agent/src/revocation/config");
 
 const pem = readFileSync(join(__dirname, "../fixtures/certops-public-observation.txt"), "utf8");
 const certificate = new X509Certificate(pem);
@@ -142,6 +143,21 @@ describe("Revocation origins on real PostgreSQL", function () {
     assert.deepEqual((await origins(workspaceId)).items[0].origins.map(({ origin }) => origin), hosts);
   });
 
+  it("never offers an origin that the agent configuration refuses", async () => {
+    const workspaceId = await workspace(5), { send } = await agent(workspaceId);
+    const refused = ["http://pki.example:99999", "http://pki.corp.300", "http://[::1::2]"], accepted = ["http://[2001:db8::1]:8080", "http://pki.example:8080"];
+    await send(report("not_configured", { addresses: [...refused, ...accepted].map((o) => address({ u: `${o}/ca.crl`, o })) }));
+    const { items: [item] } = await origins(workspaceId, fingerprint);
+    assert.deepEqual(item.origins.map(({ origin }) => origin), accepted);
+    const allow = (allowedOrigins) => validateObservedRevocation({ enabled: true, allowedOrigins });
+    assert.deepEqual(allow(accepted).allowedOrigins, accepted);
+    for (const origin of refused) assert.throws(() => allow([origin]), /invalid origin/);
+    // The address stays visible, as one that cannot be checked.
+    assert.deepEqual(item.certificateEndpoints.map(({ url, origin, approval, outcome }) => [url, origin, approval, outcome]), [
+      ...refused.map((o) => [`${o}/ca.crl`, null, "unsupported", "unsupported_format"]),
+      ...accepted.map((o) => [`${o}/ca.crl`, o, "not_approved", "origin_not_allowed"])]);
+  });
+
   it("keeps older agents, other workspaces, and agents that differ apart", async () => {
     const workspaceId = await workspace(5), older = await agent(workspaceId), current = await agent(workspaceId);
     await older.send([["observedRevocationVerdict", "unknown"], ["observedChainStatus", "valid"], ["observedRevocationCheckedAt", new Date().toISOString()]].map(([name, value]) => ({ name, value })));
@@ -166,6 +182,19 @@ describe("Revocation origins on real PostgreSQL", function () {
     const { items: [item] } = await origins(workspaceId, fingerprint);
     assert.equal(item.approvedOriginCount, 0);
     assert.deepEqual(item.origins.map(({ origin, approval }) => [origin, approval]), [[renewed, "not_approved"]]);
+  });
+
+  it("never describes a certificate with an approval from a past scan", async () => {
+    const workspaceId = await workspace(5), { send } = await agent(workspaceId), replaced = "0".repeat(64);
+    await send(report("unknown", { reason: "responder_unreachable", origins: 1, addresses: [address({ a: "approved", r: "responder_unreachable" })] }), "/etc/ssl/old.pem");
+    await db.query("UPDATE certificate_instances SET observed_fingerprint_sha256=$2 WHERE workspace_id=$1", [workspaceId, replaced]);
+    await db.query("UPDATE certops_slot_observations SET fingerprint_sha256=$2 WHERE workspace_id=$1", [workspaceId, replaced]);
+    const read = async () => (await origins(workspaceId, replaced)).items[0];
+    assert.equal((await read()).certificateEndpoints[0].approval, "approved");
+    await send(report("not_configured"), "/etc/ssl/new.pem");
+    const past = await read();
+    assert.deepEqual([past.approvedOriginCount, past.certificateEndpoints, past.certificateEndpointCount], [0, [], null]);
+    assert.deepEqual(past.origins.map(({ origin, approval, usedByCertificate }) => [origin, approval, usedByCertificate]), [[ORIGIN, "not_approved", false]]);
   });
 
   it("separates addresses that are not known from no address", async () => {

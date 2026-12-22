@@ -42,6 +42,11 @@ const LATEST = `
   SELECT DISTINCT ON (agent_id) agent_id, result, seen_at FROM scan
    ORDER BY agent_id, revision DESC NULLS LAST, seen_at DESC NULLS LAST, id DESC`;
 
+// A source without certificates any more is not scanned again. Its results are
+// dropped once the size of the allowlist has changed.
+const PRESENT_POLICY = `scan JOIN latest ON latest.agent_id = scan.agent_id
+          AND latest.result->'diagnostics'->'approvedOriginCount' IS NOT DISTINCT FROM scan.result->'diagnostics'->'approvedOriginCount'`;
+
 const iso = (value) => (value ? new Date(value).toISOString() : null);
 
 function monitoringState(verdict) {
@@ -80,10 +85,7 @@ async function listRevocationOrigins({ client = pool, workspaceId, fingerprintSh
     `WITH observed AS (${OBSERVED}), scan AS (${CURRENT}), latest AS (${LATEST}),
      advertised AS (
        SELECT scan.agent_id, scan.fingerprint, scan.seen_at, scan.revision, entry
-         FROM scan JOIN latest ON latest.agent_id = scan.agent_id
-          -- A source without certificates any more is not scanned again. Its
-          -- results are dropped once the size of the allowlist has changed.
-          AND latest.result->'diagnostics'->'approvedOriginCount' IS NOT DISTINCT FROM scan.result->'diagnostics'->'approvedOriginCount'
+         FROM ${PRESENT_POLICY}
         CROSS JOIN LATERAL jsonb_array_elements(
            CASE WHEN jsonb_typeof(scan.result->'diagnostics'->'endpoints') = 'array'
              THEN scan.result->'diagnostics'->'endpoints' ELSE '[]'::jsonb END) AS entry
@@ -103,10 +105,10 @@ async function listRevocationOrigins({ client = pool, workspaceId, fingerprintSh
   let certificateRows = [];
   if (fingerprint) {
     ({ rows: certificateRows } = await client.query(
-      `WITH observed AS (${OBSERVED})
-       SELECT DISTINCT ON (agent_id) agent_id, result FROM observed
-        WHERE fingerprint = $2 AND agent_id = ANY($3::text[])
-        ORDER BY agent_id, seen_at DESC NULLS LAST, id DESC`,
+      `WITH observed AS (${OBSERVED}), scan AS (${CURRENT}), latest AS (${LATEST})
+       SELECT DISTINCT ON (scan.agent_id) scan.agent_id, scan.result FROM ${PRESENT_POLICY}
+        WHERE scan.fingerprint = $2 AND scan.agent_id = ANY($3::text[])
+        ORDER BY scan.agent_id, scan.revision DESC NULLS LAST, scan.seen_at DESC NULLS LAST, scan.id DESC`,
       [workspaceId, fingerprint, ids],
     ));
   }

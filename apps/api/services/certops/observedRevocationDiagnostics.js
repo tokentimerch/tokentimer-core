@@ -30,6 +30,12 @@ function parseObject(value) {
   } catch (_) { return null; }
 }
 
+// The agent parses each approved origin as a URL and refuses to start when one
+// is invalid, for example with an impossible port. Never offer such an origin.
+function agentAccepts(origin) {
+  try { return Boolean(new URL(origin)); } catch (_) { return false; }
+}
+
 function parseEndpoint(value) {
   const entry = parseObject(value);
   if (!entry || !KINDS.has(entry.k) || !SOURCES.has(entry.s) || !APPROVALS.has(entry.a) || !OUTCOMES.has(entry.r)) return null;
@@ -38,7 +44,8 @@ function parseEndpoint(value) {
   const origin = typeof entry.o === "string" && ORIGIN.test(entry.o) ? entry.o : null;
   // Only an exact HTTP(S) origin can be approved in an agent configuration.
   if (!origin && entry.a !== "unsupported") return null;
-  return { url, origin, kind: entry.k, source: entry.s, ca: text(entry.c, 128) || null, approval: entry.a, outcome: entry.r };
+  const endpoint = { url, origin, kind: entry.k, source: entry.s, ca: text(entry.c, 128) || null, approval: entry.a, outcome: entry.r };
+  return origin && !agentAccepts(origin) ? { ...endpoint, origin: null, approval: "unsupported", outcome: "unsupported_format" } : endpoint;
 }
 
 // Diagnostics never influence a verdict. A malformed entry is dropped alone.
