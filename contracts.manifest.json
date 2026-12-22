@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "1575481543cf6c82d304855a2524eb24fcf01edb8fc8b9dab740990d0417ad82"
+          "sha256": "56f29084e6ddb4e97686b0e35451aa7d92f99394e294e29087864390e88a3a97"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "1575481543cf6c82d304855a2524eb24fcf01edb8fc8b9dab740990d0417ad82"
+          "sha256": "56f29084e6ddb4e97686b0e35451aa7d92f99394e294e29087864390e88a3a97"
         },
         {
           "id": "auth-route-compat-contract",
@@ -184,14 +184,14 @@
           "kind": "schema",
           "path": "packages/contracts/certops/job-payload.schema.json",
           "status": "existing",
-          "sha256": "4dd46adfbee610bc21d3922eef1dc9a9ef03027ae540d26bd419cbff6bcb30e1"
+          "sha256": "fbe23fd5d0fbb0904de21c23ab53ca69346c29ae4a637fff07a527e01b00d767"
         },
         {
           "id": "certops-renewal-profile-schema",
           "kind": "schema",
           "path": "packages/contracts/certops/renewal-profile.schema.json",
           "status": "existing",
-          "sha256": "dc1e28636f74afc877317176852eb3632c784842ec46b16ec97732d646056887"
+          "sha256": "00e6b7ed42ecdffc0cb35784d46e4c2661b210dcb67593beeaf82426c9b922a2"
         },
         {
           "id": "certops-signed-dispatch-payload-schema",

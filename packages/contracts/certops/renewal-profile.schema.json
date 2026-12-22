@@ -14,7 +14,6 @@
     "preferredChain",
     "ca",
     "acme",
-    "dns",
     "deploymentTargets",
     "target",
     "verification"
@@ -177,6 +176,21 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 255
+        }
+      }
+    },
+    "challenge": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "ACME HTTP-01 through a webroot that the agent names in its local configuration. Absent means DNS-01, which requires dns instead.",
+      "required": ["type", "webrootRef"],
+      "properties": {
+        "type": { "type": "string", "enum": ["http-01"] },
+        "webrootRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
         }
       }
     },
@@ -1452,6 +1466,19 @@
     }
   },
   "allOf": [
+    {
+      "description": "A profile uses DNS-01 (dns) or HTTP-01 (challenge), never both.",
+      "if": { "required": ["challenge"] },
+      "then": {
+        "properties": {
+          "acme": { "properties": { "kind": { "const": "certbot" } } },
+          "sanPolicy": { "properties": { "sans": { "items": { "not": { "pattern": "[*]" } } } } },
+          "target": { "not": { "required": ["type"], "properties": { "type": { "enum": ["windows-iis", "windows-cert-store"] } } } }
+        },
+        "not": { "anyOf": [ { "required": ["dns"] }, { "required": ["publicationDestination"] } ] }
+      },
+      "else": { "required": ["dns"] }
+    },
     {
       "if": {
         "required": ["target"],

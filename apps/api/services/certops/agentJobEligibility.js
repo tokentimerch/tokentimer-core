@@ -7,6 +7,7 @@
  */
 
 const { certopsCapabilityFreshnessMs } = require("./agentRegistry");
+const { HTTP01_CAPABILITY, HTTP01_CAPABILITY_REASON } = require("./acmeChallenge");
 
 const EVIDENCE_CLAIM_BINDING_CAPABILITY = "evidence-claim-binding-v1";
 // ADR-0012 decisions 17/20i: freshness-gated capability an agent must
@@ -122,6 +123,13 @@ function evaluateAgentJobEligibility({
          hasFreshCapability({ declaredCapabilities: agent.declaredCapabilities,
            capabilitiesUpdatedAt: agent.capabilitiesUpdatedAt, capability, env, now })))) {
     return result(false, "certbot_account_evidence_capability_unavailable");
+  }
+  // An older agent would ignore the challenge fields and try DNS-01.
+  if (job.payload?.challengeType !== undefined &&
+      (agent.platform !== "linux" || !job.assignedAgentId ||
+       !hasFreshCapability({ declaredCapabilities: agent.declaredCapabilities,
+         capabilitiesUpdatedAt: agent.capabilitiesUpdatedAt, capability: HTTP01_CAPABILITY, env, now }))) {
+    return result(false, HTTP01_CAPABILITY_REASON);
   }
   const binding = job.payload?.target?.type === "windows-iis" ? job.payload.target.binding : null;
   if (binding?.address != null && binding.address !== "*" && binding.address !== "0.0.0.0" &&
