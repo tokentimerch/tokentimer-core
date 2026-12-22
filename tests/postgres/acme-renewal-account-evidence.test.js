@@ -13,7 +13,7 @@ const { createCertificateJob } = require("../../apps/api/services/certops/jobs")
 const { claimJobs } = require("../../apps/api/services/certops/agentDispatch");
 const { validateSignedJob } = require("../../packages/contracts/certops/validate-signed-job.cjs");
 
-const renewedPem = fs.readFileSync(path.resolve(__dirname, "../../packages/agent/src/verify/fixtures/wrong-san.crt.pem"), "utf8").trim();
+const renewedPem = new X509Certificate(fs.readFileSync(path.resolve(__dirname, "../../packages/agent/src/verify/fixtures/wrong-san.crt.pem"))).toString();
 const digest = pem => createHash("sha256").update(new X509Certificate(pem).raw).digest("hex");
 const renewed = digest(renewedPem);
 const DIRECTORY = "https://ca.example/directory";
