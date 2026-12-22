@@ -159,6 +159,9 @@ async function main() {
   // ---- operator actions, through the public API
   let requester, reviewer, workspaceId, registrationId;
   const call = async (session, method, route, body, expected) => {
+    // A blocking step can outlast the API's idle timeout. Notice closed
+    // connections before reusing one.
+    await delay(20);
     const response = await session.request(`/api/v1/workspaces/${workspaceId}/certops${route}`, method, body);
     assert.ok([expected].flat().includes(response.status), `${method} ${route}: ${response.status} ${JSON.stringify(response.body)}`);
     return response.body;
