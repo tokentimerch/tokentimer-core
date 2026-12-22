@@ -63,6 +63,25 @@ jobs:
         run: |
           sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" CERTOPS_LINUX_SYSTEMD_DISPOSABLE_HOST=1 \
             "$(command -v node)" scripts/certops-linux-systemd-cleanup.js
+      - name: Start the dashboard for the operator journey
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          VITE_API_URL=http://localhost:4000 pnpm --filter @tokentimer/dashboard dev --host 127.0.0.1 > "$RUNNER_TEMP/dashboard.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/dashboard.pid"
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:5173/ >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Qualify revocation origin approval with the installed agent
+        run: |
+          sudo env PATH="$PATH" NODE_ENV=test CERTOPS_CSR_DISPOSABLE_STACK=1 CERTOPS_LINUX_SYSTEMD_DISPOSABLE_HOST=1 \
+            DB_HOST=127.0.0.1 DB_PORT=5432 DB_NAME=tokentimer DB_USER=tokentimer DB_PASSWORD=password \
+            CERTOPS_BROWSER_URL=http://localhost:5173 PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" \
+            "$(command -v node)" scripts/certops-linux-revocation.js
+      - name: Stop the dashboard
+        if: always()
+        run: if [ -f "$RUNNER_TEMP/dashboard.pid" ]; then kill "$(cat "$RUNNER_TEMP/dashboard.pid")" || true; fi
       - name: Destroy disposable database stack
         if: always()
         env:
@@ -81,4 +100,5 @@ jobs:
             qualification-results/linux-systemd-writepath.json
             qualification-results/linux-systemd-reapply.json
             qualification-results/linux-installed-file-discovery.json
+            qualification-results/linux-revocation.json
           if-no-files-found: error
