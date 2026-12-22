@@ -1236,6 +1236,14 @@ describe("CertOps contract skeletons", () => {
     assert.match(metadataComponent, /case\/separator normalization/i);
   });
 
+  it("lists every public deployment destination operation and the job runner", () => {
+    const operations = openApiPropertyEnum("CertOpsJob", "operation");
+    for (const operation of ["validate", "execute", "observe"]) {
+      assert.ok(operations.includes(`${operation}-deployment-destination`));
+    }
+    assert.match(openApiComponentBlock("CertOpsJob"), /executorKind:\s+type: string\s+enum: \[agent, controller\]/);
+  });
+
   it("uses only canonical job and executor event statuses", () => {
     assert.deepEqual(
       openApiPropertyEnum("CertOpsJob", "status"),

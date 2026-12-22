@@ -17017,6 +17017,13 @@ components:
             - continue-enrollment
             - adcs-preflight
             - adcs-installation-proof
+            - validate-deployment-destination
+            - execute-deployment-destination
+            - observe-deployment-destination
+        executorKind:
+          type: string
+          enum: [agent, controller]
+          description: Runner that owns the job.
         status:
           type: string
           enum:
