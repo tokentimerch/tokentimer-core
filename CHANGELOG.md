@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The agent now requests the site by name (SNI) when it checks a deployed certificate file. On a server with several sites, a correct deployment is no longer rolled back because the default site answered. When `verifyHost` is an IP address, the agent requests the job's target name or a name from the certificate. **Operator action:** upgrade the agent. [Deployment check](docs/certops/agent/execution.md#renewal-execution-chain)
+
 ## [0.23.0] - 2026-12-21
 
 ### Added
