@@ -317,11 +317,11 @@ async function executeOwnedDestination({
   function unknownResult() {
     const recorded = readDestinationExecutionIntent(stateDir, intent, windowsLedger);
     const receipt = recorded && bindDeploymentDestinationExecutionReceipt(job, recorded, { state: "unknown" });
-    return {
-      status: "orphaned_unknown_effect",
-      errorMessage: "destination_execution_unknown_effect",
-      ...(receipt ? { deploymentDestinationExecutionReceipt: receipt } : {}),
-    };
+    // The protocol refuses an error message next to an execution receipt. The
+    // receipt already states that the outcome is unknown.
+    return receipt
+      ? { status: "orphaned_unknown_effect", errorMessage: null, deploymentDestinationExecutionReceipt: receipt }
+      : { status: "orphaned_unknown_effect", errorMessage: "destination_execution_unknown_effect" };
   }
 
   try {
