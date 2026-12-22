@@ -19,7 +19,7 @@ if [ "${EXIT_STATUS:-}" = KILL ] && [ "${kills:-0}" -gt 0 ]; then
     reason="the kernel killed it at its memory limit ($limit)"
   else
     reason="the kernel killed it because the whole host ran out of memory"
-    advice="Free memory on the host: a higher limit for the agent does not help."
+    advice="Free memory on the host: a higher memory limit for the agent does not help."
   fi
 elif [ "${EXIT_STATUS:-}" = ABRT ]; then
   reason="the Node.js process aborted, usually because its heap was full (service memory limit: $limit)"
