@@ -347,6 +347,7 @@ export default function CertificateDetailsModal({
   isOpen,
   onClose,
   isViewer,
+  canManageRevocation = !isViewer,
   contactGroups = [],
   workspaceContacts = [],
   onTokenUpdated,
@@ -1067,7 +1068,7 @@ export default function CertificateDetailsModal({
                 workspaceId={
                   workspaceId || certOps.workspaceId || token.workspace_id
                 }
-                canManage={!isViewer}
+                canManage={canManageRevocation}
                 enclosed={compactTableSections}
               />
             ) : null}

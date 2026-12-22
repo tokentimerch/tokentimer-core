@@ -65,7 +65,13 @@ function outcomeText(outcomes) {
 }
 
 function EndpointList({ endpoints, total }) {
-  if (!endpoints.length)
+  if (total === null)
+    return (
+      <Text fontSize='sm'>
+        The agent could not list the addresses in this certificate.
+      </Text>
+    );
+  if (!endpoints.length && total === 0)
     return (
       <Text fontSize='sm'>
         The agent found no CRL or OCSP address in this certificate or its chain.
@@ -220,7 +226,7 @@ function AgentOrigins({ agent, showCertificate }) {
           ? ' This agent is offline, so the information may be out of date.'
           : ''}
       </Text>
-      {!agent.reportsAddresses ? (
+      {!agent.reportsAddresses && agent.approvedOriginCount === null ? (
         <StatusPanel
           status='info'
           title='This agent does not report addresses'
@@ -238,7 +244,7 @@ function AgentOrigins({ agent, showCertificate }) {
               </Text>
               <EndpointList
                 endpoints={agent.certificateEndpoints || []}
-                total={agent.certificateEndpointCount || 0}
+                total={agent.certificateEndpointCount ?? null}
               />
             </Box>
           ) : null}
@@ -260,7 +266,17 @@ function AgentOrigins({ agent, showCertificate }) {
               These addresses come from the certificates themselves. Approve
               only the ones you recognize: the agent will send requests to them.
             </Text>
-            {agent.origins.length === 0 ? (
+            {!agent.reportsAddresses ? (
+              <StatusPanel
+                status='warning'
+                title='The addresses are unknown'
+                testId='revocation-addresses-unknown'
+              >
+                The agent could not read the addresses in its certificates.
+                Check that its installation is complete and up to date, then
+                restart it.
+              </StatusPanel>
+            ) : agent.origins.length === 0 ? (
               <Text fontSize='sm'>
                 No certificate on this agent advertises an HTTP CRL or OCSP
                 address.

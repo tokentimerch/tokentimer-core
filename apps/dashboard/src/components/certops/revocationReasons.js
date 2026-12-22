@@ -105,6 +105,20 @@ export const REVOCATION_REASONS = {
     action:
       'Check that trustAnchorFiles and intermediateFiles exist and that the agent can read them.',
   },
+  chain_ambiguous: {
+    title: 'Several CA chains found',
+    cause:
+      'The certificate leads to more than one trusted CA, for example through a cross-signed CA. The agent checks only an unambiguous chain.',
+    action:
+      'Remove the cross-signed CA certificate from the certificate file, intermediateFiles, or the CA store of the agent host, so that one chain remains.',
+  },
+  trust_limits_exceeded: {
+    title: 'Too many CA certificates',
+    cause:
+      'The agent host supplies more CA certificates than the agent accepts for one check.',
+    action:
+      'Remove the CA certificates you do not need from trustAnchorFiles, intermediateFiles, and the trust store of the agent host.',
+  },
   verification_failed: {
     title: 'Check could not run',
     cause: 'The verification program did not return a result.',

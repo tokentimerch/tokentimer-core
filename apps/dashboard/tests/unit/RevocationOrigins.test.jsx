@@ -248,6 +248,50 @@ describe('RevocationOriginsPanel', () => {
     expect(screen.queryByRole('checkbox')).toBeNull();
   });
 
+  it('says that addresses are unknown and still prepares deactivation', async () => {
+    answer(
+      agent({
+        monitoring: 'enabled',
+        reportsAddresses: false,
+        approvedOriginCount: 2,
+        origins: [],
+        certificateEndpoints: [],
+        certificateEndpointCount: null,
+      })
+    );
+    show(
+      <RevocationOriginsPanel
+        workspaceId='w1'
+        fingerprintSha256={FINGERPRINT}
+      />
+    );
+    await screen.findByTestId('revocation-addresses-unknown');
+    expect(screen.getByText(/could not list the addresses/)).toBeTruthy();
+    expect(screen.queryByText(/found no CRL or OCSP address/)).toBeNull();
+    expect(screen.queryByText(/No certificate on this agent/)).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Check revocation/ }));
+    expect(screen.getByTestId('revocation-change').textContent).toContain(
+      'Keep 2 other approved addresses'
+    );
+  });
+
+  it('says when a certificate has no address', async () => {
+    answer(
+      agent({
+        origins: [],
+        certificateEndpoints: [],
+        certificateEndpointCount: 0,
+      })
+    );
+    show(
+      <RevocationOriginsPanel
+        workspaceId='w1'
+        fingerprintSha256={FINGERPRINT}
+      />
+    );
+    await screen.findByText(/found no CRL or OCSP address/);
+  });
+
   it('keeps agents apart and drops a selection after a refresh', async () => {
     answer(
       agent(),
