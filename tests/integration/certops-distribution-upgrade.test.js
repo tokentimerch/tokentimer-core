@@ -316,6 +316,8 @@ describe("Core distribution and lifecycle migration histories", function () {
           );
           expectedJob.requested_by_connection_id = null;
           expectedJob.approval_authority = null;
+          expectedJob.issuer_revocation_started_at = null;
+          expectedJob.issuer_revocation_release = null;
           assert.deepEqual(
             (
               await db.query("SELECT * FROM certificate_jobs WHERE id=$1", [
