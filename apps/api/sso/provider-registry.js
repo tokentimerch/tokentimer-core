@@ -603,7 +603,9 @@ async function deleteProvider(pool, slug, opts = {}) {
         "DELETE FROM sso_system_admin_grants WHERE provider_slug = $1 RETURNING user_id",
         [slug],
       );
-      for (const grant of rows) await recomputeSystemAdmin(client, grant.user_id);
+      for (const grant of rows) {
+        await recomputeSystemAdmin(client, grant.user_id, { actorUserId: userId ?? null });
+      }
       // The retiring provider cannot be the source of the recovery account's admin rights.
       await requireLocalAdmin(client);
     }

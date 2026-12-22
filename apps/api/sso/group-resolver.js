@@ -117,10 +117,13 @@ async function resolveSsoBindings({
   // can use the dashboard and manage tokens without a separate global mapping.
   // Manual system admins and durable SSO admin grants count even when the
   // current login no longer matches an admin mapping (grant-only SSO model).
+  const systemAdminGrants = {};
   if (effectiveSystemAdmin) {
     for (const { id } of await loadAllWorkspaces()) {
-      const existing = grantsByWorkspace.get(id);
-      grantsByWorkspace.set(id, pickHighest(existing, "workspace_manager"));
+      const mapped = grantsByWorkspace.get(id);
+      if (ROLE_RANK[mapped] >= ROLE_RANK.workspace_manager) continue;
+      grantsByWorkspace.set(id, "workspace_manager");
+      systemAdminGrants[id] = mapped ? "raised" : "created";
     }
   }
 
@@ -150,6 +153,7 @@ async function resolveSsoBindings({
     isAdmin,
     effectiveSystemAdmin,
     workspaceGrants,
+    systemAdminGrants,
     revoked,
     matchedGroups: Array.from(new Set(matchedGroups)),
   };
@@ -225,26 +229,58 @@ async function applyResolution({
     adminRevoked = adminSync.adminRevoked;
     adminRevokeSkippedLastAdmin = adminSync.skippedLastAdmin;
     promotedSystemAdmin = adminSync.isAdmin === true;
+    if (resolution.effectiveSystemAdmin !== true) {
+      // The role may have been given since the mappings were read.
+      const { rows } = await client.query(
+        "SELECT is_admin FROM users WHERE id = $1 FOR SHARE",
+        [userId],
+      );
+      promotedSystemAdmin = rows?.[0]?.is_admin === true;
+    }
 
-    if (resolution.workspaceGrants.length > 0) {
-      const wsIds = resolution.workspaceGrants.map((g) => g.workspace_id);
-      const roles = resolution.workspaceGrants.map((g) => g.role);
+    // The role may have been removed since the mappings were read.
+    const origins = resolution.systemAdminGrants || {};
+    const grants = resolution.workspaceGrants.flatMap(({ workspace_id, role }) => {
+      const origin = origins[workspace_id] || null;
+      if (!origin || promotedSystemAdmin) return [{ workspace_id, role, origin }];
+      return origin === "raised" ? [{ workspace_id, role: "viewer", origin: null }] : [];
+    });
+    if (grants.length > 0) {
+      const wsIds = grants.map((g) => g.workspace_id);
+      const roles = grants.map((g) => g.role);
+      const grantOrigins = grants.map((g) => g.origin);
+      // A group mapping takes over access that so far came from the system admin role.
+      await client.query(
+        `UPDATE workspace_memberships m
+            SET source = 'sso', source_provider_slug = $4, system_admin_grant = t.origin
+           FROM UNNEST($2::text[], $3::text[]) AS t(ws_id, origin)
+          WHERE m.user_id = $1 AND m.workspace_id = t.ws_id::uuid
+            AND ((m.system_admin_grant = 'created' AND t.origin IS DISTINCT FROM 'created')
+              OR (m.system_admin_grant = 'raised' AND t.origin IS NULL
+                AND m.source = 'sso' AND m.source_provider_slug = $4))`,
+        [userId, wsIds, grantOrigins, slug],
+      );
+      // An existing row is older than this grant, so losing the role never deletes it.
       const grantQuery = await client.query(
         `INSERT INTO workspace_memberships
-           (user_id, workspace_id, role, invited_by, source, source_provider_slug)
-         SELECT $1::int, t.ws_id::uuid, t.role, NULL, 'sso', $4::text
-           FROM UNNEST($2::text[], $3::text[]) AS t(ws_id, role)
+           (user_id, workspace_id, role, invited_by, source, source_provider_slug, system_admin_grant)
+         SELECT $1::int, t.ws_id::uuid, t.role, NULL, 'sso', $4::text, t.origin
+           FROM UNNEST($2::text[], $3::text[], $5::text[]) AS t(ws_id, role, origin)
          ON CONFLICT (user_id, workspace_id) DO UPDATE
            SET role = EXCLUDED.role,
                source = 'sso',
-               source_provider_slug = EXCLUDED.source_provider_slug
+               source_provider_slug = EXCLUDED.source_provider_slug,
+               system_admin_grant = CASE
+                 WHEN EXCLUDED.system_admin_grant IS NOT NULL
+                   AND workspace_memberships.role = 'viewer' THEN 'raised'
+               END
            WHERE (
              workspace_memberships.source = 'sso'
              AND workspace_memberships.source_provider_slug = $4
              AND workspace_memberships.role IS DISTINCT FROM EXCLUDED.role
            )
          RETURNING workspace_id, role AS new_role, xmax = 0 AS inserted`,
-        [userId, wsIds, roles, slug],
+        [userId, wsIds, roles, slug, grantOrigins],
       );
       for (const row of grantQuery.rows) {
         appliedGrants.push({

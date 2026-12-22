@@ -38,31 +38,26 @@ async function countOtherActiveSystemAdmins(queryable, userId) {
 }
 
 /**
- * Grant workspace_manager on every workspace for installation system admins.
- * On conflict, upgrades viewer to workspace_manager only. Existing workspace
- * admin memberships are preserved. Inserts workspace_manager where missing.
+ * Give an installation system admin workspace_manager on every workspace.
+ * Missing memberships are created and viewers are raised. Both are marked in
+ * system_admin_grant so that removing the role can undo them. Other
+ * memberships stay unchanged.
  *
  * @returns {{ applied: number }}
  */
 async function ensureSystemAdminWorkspaceAccess(db, userId) {
-  const { rows: adminRows } = await db.query(
-    "SELECT is_admin FROM users WHERE id = $1 LIMIT 1",
-    [userId],
-  );
-  if (adminRows.length === 0 || adminRows[0].is_admin !== true) {
-    return { applied: 0 };
-  }
-
+  // The row lock keeps a concurrent removal of the role from missing new rows.
   const result = await db.query(
-    `INSERT INTO workspace_memberships (user_id, workspace_id, role, invited_by)
-     SELECT $1::int, w.id, 'workspace_manager', NULL
-       FROM workspaces w
+    `WITH admin AS MATERIALIZED (
+       SELECT id FROM users WHERE id = $1 AND is_admin = TRUE FOR SHARE
+     )
+     INSERT INTO workspace_memberships
+       (user_id, workspace_id, role, invited_by, system_admin_grant)
+     SELECT admin.id, w.id, 'workspace_manager', NULL, 'created'
+       FROM admin CROSS JOIN workspaces w
      ON CONFLICT (user_id, workspace_id) DO UPDATE
-       SET role = CASE
-             WHEN workspace_memberships.role = 'viewer'
-               THEN 'workspace_manager'
-             ELSE workspace_memberships.role
-           END
+       SET role = EXCLUDED.role, system_admin_grant = 'raised'
+     WHERE workspace_memberships.role = 'viewer'
      RETURNING workspace_id`,
     [userId],
   );

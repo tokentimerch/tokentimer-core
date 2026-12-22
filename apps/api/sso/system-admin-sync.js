@@ -1,9 +1,10 @@
 "use strict";
 
 const {
-  ensureSystemAdminWorkspaceAccess: coreEnsure,
+  ensureSystemAdminWorkspaceAccess,
   lockSystemAdminMutation,
 } = require("../services/systemAdmin.js");
+const { revokeSystemAdminWorkspaceAccess } = require("../services/systemAdminAccess.js");
 
 /**
  * Whether the user should receive all-workspace workspace_manager access.
@@ -28,34 +29,11 @@ async function hasPersistentSystemAdminAccess(db, userId) {
   return rows.length > 0;
 }
 
-async function ensureSystemAdminWorkspaceAccess(db, userId) {
-  const result = await coreEnsure(db, userId);
-  if (result.applied === 0) {
-    return result;
-  }
-
-  // Track membership provenance for strict SSO sync.
-  await db.query(
-    `UPDATE workspace_memberships
-        SET source = CASE
-              WHEN source = 'sso' THEN source
-              ELSE 'manual'
-            END,
-            source_provider_slug = CASE
-              WHEN source = 'sso' THEN source_provider_slug
-              ELSE NULL
-            END
-      WHERE user_id = $1
-        AND role = 'workspace_manager'`,
-    [userId],
-  );
-  return result;
-}
-
 /**
- * Recompute users.is_admin from manual flag + durable SSO grant rows.
+ * Recompute users.is_admin from manual flag + durable SSO grant rows. Without
+ * the role, the workspace access it created is removed in the same transaction.
  */
-async function recomputeSystemAdmin(client, userId) {
+async function recomputeSystemAdmin(client, userId, { actorUserId = null } = {}) {
   const { rows } = await client.query(
     `UPDATE users
         SET is_admin = (
@@ -71,7 +49,12 @@ async function recomputeSystemAdmin(client, userId) {
       RETURNING id, is_admin, is_admin_manual`,
     [userId],
   );
-  return rows[0] || null;
+  const updated = rows[0] || null;
+  if (!updated || updated.is_admin === true) return updated;
+  return {
+    ...updated,
+    workspaceAccess: await revokeSystemAdminWorkspaceAccess(client, { userId, actorUserId }),
+  };
 }
 
 /**
@@ -99,8 +82,9 @@ async function syncSsoSystemAdminGrant(
     };
   }
 
+  // Lock first, so that a removal committed meanwhile is visible below.
   const before = await client.query(
-    "SELECT is_admin FROM users WHERE id = $1",
+    "SELECT is_admin FROM users WHERE id = $1 FOR NO KEY UPDATE",
     [userId],
   );
 
@@ -133,7 +117,7 @@ async function syncSsoSystemAdminGrant(
 /**
  * Manual system-admin toggle from Workspaces UI / PATCH API.
  */
-async function applyManualSystemAdmin(client, { userId, isAdminManual }) {
+async function applyManualSystemAdmin(client, { userId, isAdminManual, actorUserId = null }) {
   await lockSystemAdminMutation(client);
 
   if (isAdminManual === false) {
@@ -149,7 +133,7 @@ async function applyManualSystemAdmin(client, { userId, isAdminManual }) {
       WHERE id = $1`,
     [userId, isAdminManual === true],
   );
-  const updated = await recomputeSystemAdmin(client, userId);
+  const updated = await recomputeSystemAdmin(client, userId, { actorUserId });
   if (isAdminManual === true) {
     await ensureSystemAdminWorkspaceAccess(client, userId);
   }

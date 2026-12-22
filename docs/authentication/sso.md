@@ -13,7 +13,7 @@ Select **Save and run test** to save changes and check connectivity. **Test** ch
 
 ## Map groups and recover access
 
-In **Single Sign-On (SSO)**, map a group to Viewer or Workspace Manager for a workspace, or grant System Admin globally. Preview a sample claim in the provider editor’s Group mapping simulator. Removing a mapping revokes unmatched SSO-managed workspace memberships at the next sign-in only when `SSO_STRICT_MEMBERSHIP_SYNC` is enabled. It defaults off. Remove a System Admin grant explicitly in **Workspaces → Members**.
+In **Single Sign-On (SSO)**, map a group to Viewer or Workspace Manager for a workspace, or grant System Admin globally. Preview a sample claim in the provider editor’s Group mapping simulator. Removing a mapping revokes unmatched SSO-managed workspace memberships at the next sign-in only when `SSO_STRICT_MEMBERSHIP_SYNC` is enabled. It defaults off. Remove a System Admin grant explicitly in **Workspaces → Members**. This also removes the workspace access that the grant added.
 
 The provider slug and subject identify a returning user. Keep the slug stable. Local-account email linking is disabled by default, and sign-in then refuses an existing local email with `local_account_exists_auto_link_disabled`.
 
@@ -25,7 +25,7 @@ To accept a pending workspace invitation during SSO sign-in, the IdP must send t
 
 Create a new provider to change the OIDC issuer after accounts have linked. Disable the current provider before enabling its replacement. If an adopted database has multiple enabled providers, Core pauses SSO until a local recovery administrator selects one in **SSO Providers**. GitOps leaves every provider enabled when that administrator does not exist. After the selection, the other providers are disabled, and their settings and identity links are retained.
 
-Preview access changes in the provider editor. To delete a used provider, keep a working local administrator and explicitly choose how to handle provider-managed memberships and linked identities. Existing manually managed memberships stay in place.
+Preview access changes in the provider editor. To delete a used provider, keep a working local administrator and explicitly choose how to handle provider-managed memberships and linked identities. Existing manually managed memberships stay in place. People who were System Admin only through this provider lose the workspace access that the role added.
 
 See [provider configuration notes](#provider-configuration-notes) and [deployment, key rotation and rollback](../CONFIGURATION.md#single-sign-on).
 

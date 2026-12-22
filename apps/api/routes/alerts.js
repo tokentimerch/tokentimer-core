@@ -2418,8 +2418,9 @@ router.patch(
       try {
         await client.query("BEGIN");
         await lockSystemAdminMutation(client);
+        // NO KEY lets a member change that holds the membership finish its audit event.
         const target = await client.query(
-          "SELECT email, display_name, is_admin FROM users WHERE id = $1 FOR UPDATE",
+          "SELECT email, display_name, is_admin FROM users WHERE id = $1 FOR NO KEY UPDATE",
           [targetUserId],
         );
         if (target.rowCount === 0) {
@@ -2434,7 +2435,9 @@ router.patch(
           await client.query("ROLLBACK");
           return res.status(403).json({ error: "Cannot demote the last system admin", code: "FORBIDDEN" });
         }
-        updated = await applyManualSystemAdmin(client, { userId: targetUserId, isAdminManual: nextIsAdmin });
+        updated = await applyManualSystemAdmin(client, {
+          userId: targetUserId, isAdminManual: nextIsAdmin, actorUserId: req.user.id,
+        });
         await client.query("COMMIT");
       } catch (err) {
         try {
@@ -2454,7 +2457,7 @@ router.patch(
         targetId: targetUserId,
         channel: null,
         workspaceId: null,
-        metadata: { is_admin: nextIsAdmin },
+        metadata: { is_admin: nextIsAdmin, ...updated?.workspaceAccess },
       });
       return res.json({
         user_id: targetUserId,

@@ -10,6 +10,8 @@
 
 Granting system admin access gives the user at least Manager access in every workspace. Owners keep their role. This applies to manual grants, SSO group grants and accounts updated at sign-in.
 
+Removing system admin access also removes the workspace access it added. People leave the workspaces they reached only through that role, and Viewers raised to Manager become Viewers again. Accepted invitations, roles given in a workspace and SSO group mappings stay. Access added before version 0.24.0 has no recorded origin, so it stays until you [review it](administration.md#former-system-administrators).
+
 ## Default workspace on join
 
 When someone signs in without a workspace, Core checks for invitations and available workspaces.

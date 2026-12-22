@@ -62,6 +62,8 @@ function fixture({
         state.role = args[0];
         return { rowCount: 1, rows: [] };
       }
+      if (/^UPDATE workspace_memberships SET system_admin_grant = NULL/.test(sql))
+        return { rowCount: 0, rows: [] };
       if (sql.startsWith("DELETE FROM workspace_memberships")) {
         state.role = null;
         return { rowCount: 1, rows: [] };
@@ -298,6 +300,7 @@ test("role changes audit the locked prior role before commit", async () => {
   await value.run();
   assert.equal(value.response.statusCode, 200);
   assert.equal(value.state.audits.length, 1);
+  assert.equal(value.state.role, "viewer");
 });
 
 test("reports a missing member without writing a role change", async () => {

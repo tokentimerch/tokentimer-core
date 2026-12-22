@@ -526,6 +526,7 @@ docs/audit-events.md#workspaces-and-membership
 docs/authentication/administration.md#account-administration
 docs/authentication/administration.md#auth-tuning
 docs/authentication/administration.md#first-startup
+docs/authentication/administration.md#former-system-administrators
 docs/authentication/administration.md#invitations
 docs/authentication/administration.md#password-recovery
 docs/authentication/api.md#accept-invitation-public

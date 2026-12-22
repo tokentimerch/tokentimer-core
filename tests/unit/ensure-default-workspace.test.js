@@ -478,8 +478,10 @@ describe("ensureInitialWorkspaceForUser (pending invitation matching)", () => {
       "Accepted User",
     );
 
+    // The system admin statement runs at every sign-in and adds nothing for others.
     assert.strictEqual(
-      queryLog.some((q) => q.text.includes("INSERT INTO workspace_memberships")),
+      queryLog.some((q) => q.text.includes("INSERT INTO workspace_memberships") &&
+        !q.text.includes("system_admin_grant")),
       false,
     );
     assert.strictEqual(

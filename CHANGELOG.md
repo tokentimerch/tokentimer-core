@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **System admin removal.** Removing the role also removes the workspace access it added, for manual and SSO grants. Accepted invitations, roles given in a workspace and SSO group mappings stay. **Operator action:** Access added before this release has no recorded origin and stays. List it and remove what is no longer needed. [Former system administrators](docs/authentication/administration.md#former-system-administrators)
+
 ## [0.23.0] - 2026-12-21
 
 ### Added

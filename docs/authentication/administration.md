@@ -22,6 +22,24 @@ If the link expires, request a new one. If no email arrives, confirm the address
 
 Set `DISABLE_MANUAL_INVITES=true` to block both new manual invitations and direct additions of existing users. Pending invitations stay valid until accepted or cancelled. Cancel one with `DELETE /api/v1/workspaces/:id/invitations/:invitationId`. See [invitation and session endpoints](api.md).
 
+## Former system administrators
+
+Removing **System admin** also removes the workspace access that the role added. Access added before version 0.24.0 has no recorded origin. TokenTimer keeps it, and the API logs `Former system admin keeps workspace access of unknown origin` with the workspace IDs.
+
+To list former system administrators who still have such access, run this command. It only reads the database.
+
+```bash
+docker compose exec -T api node /app/apps/api/scripts/former-system-admin-access.js
+```
+
+For Helm, replace the namespace and deployment name if yours differ. `kubectl get deployments -n <namespace>` lists them.
+
+```bash
+kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scripts/former-system-admin-access.js
+```
+
+`former_system_admins` gives the user and workspace IDs, the SSO provider if one manages the access, and the last role found in the audit history. Ask the workspace owner, then remove access that is no longer needed in **Workspaces → Members**. For SSO access, check the [group mappings](sso.md#map-groups-and-recover-access) first. `other_user_ids_without_recorded_grant` lists people with unexplained Manager access but no system admin event on record.
+
 ## Auth tuning
 
 These settings have no effect in Core.

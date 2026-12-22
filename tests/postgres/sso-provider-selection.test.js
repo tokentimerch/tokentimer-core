@@ -8,6 +8,7 @@ const { join } = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { Pool } = require("pg");
 const { MIGRATION_V1_SQL, MIGRATION_V2_SQL } = require("../../apps/api/migrations/sso-schema.js");
+const { migrations } = require("../../apps/api/migrations/migrate.js");
 const registry = require("../../apps/api/sso/provider-registry.js");
 const { reconcileSsoProvidersFromEnv, upsertManifestProvider } = require("../../apps/api/sso/bootstrap-from-env.js");
 
@@ -43,7 +44,8 @@ before(async () => {
     );
     CREATE TABLE audit_events (
       id BIGSERIAL PRIMARY KEY, actor_user_id INTEGER REFERENCES users, subject_user_id INTEGER,
-      action TEXT NOT NULL, target_type TEXT, target_id INTEGER, channel TEXT, metadata JSONB, workspace_id UUID
+      action TEXT NOT NULL, target_type TEXT, target_id INTEGER, channel TEXT, metadata JSONB, workspace_id UUID,
+      occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE TABLE system_settings (id INTEGER PRIMARY KEY, sso_config_version BIGINT, updated_at TIMESTAMPTZ, sso_global_settings JSONB DEFAULT '{}');
     INSERT INTO system_settings VALUES (1, 1, NOW());
@@ -51,6 +53,7 @@ before(async () => {
     VALUES (1, TRUE, 'local', '$2b$12$' || repeat('A', 53), TRUE, 'admin@example.test', 'Local Admin');
     ${MIGRATION_V1_SQL}
     ${MIGRATION_V2_SQL}
+    ${migrations.find(({ name }) => name === "system_admin_membership_origin").sql}
   `);
 });
 
@@ -406,6 +409,113 @@ it("keeps an accepted explicit invitation after IdP group access is removed", as
   }
 });
 
+async function withSystemAdminProvider(userId, groups, run) {
+  const { resolveSsoBindings, applyResolution } = require("../../apps/api/sso/group-resolver.js");
+  const { applyManualSystemAdmin } = require("../../apps/api/sso/system-admin-sync.js");
+  const workspaces = Object.fromEntries(["manager", "viewer", "unmapped"].map((name) => [name, randomUUID()]));
+  await pool.query("INSERT INTO users(id, email) VALUES($1, $2)", [userId, `person-${userId}@example.test`]);
+  for (const id of Object.values(workspaces)) await pool.query("INSERT INTO workspaces VALUES($1, 1)", [id]);
+  await pool.query(
+    `INSERT INTO sso_group_role_mappings (provider_slug, idp_group, role, workspace_id)
+     VALUES ('openid', 'platform', 'admin', NULL),
+            ('openid', 'team', 'workspace_manager', $1), ('openid', 'team', 'viewer', $2)`,
+    [workspaces.manager, workspaces.viewer],
+  );
+  await registry.updateProvider(pool, "openid", { enabled: true });
+  const resolve = () => resolveSsoBindings({ pool, providerSlug: "openid", userId, idpGroups: groups });
+  const apply = (resolution) => applyResolution({ pool, userId, providerSlug: "openid", resolution });
+  const setSystemAdmin = async (isAdminManual) => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const updated = await applyManualSystemAdmin(client, { userId, isAdminManual, actorUserId: 1 });
+      await client.query("COMMIT");
+      return updated;
+    } finally {
+      client.release();
+    }
+  };
+  const access = async () => {
+    const { rows } = await pool.query(
+      "SELECT workspace_id, role, source FROM workspace_memberships WHERE user_id = $1", [userId]);
+    return Object.fromEntries(Object.entries(workspaces).map(([name, id]) => {
+      const row = rows.find((item) => item.workspace_id === id);
+      return [name, row ? `${row.role}/${row.source}` : null];
+    }));
+  };
+  try {
+    await run({ resolve, apply, setSystemAdmin, access });
+  } finally {
+    await pool.query("DELETE FROM sso_group_role_mappings WHERE provider_slug = 'openid'");
+    await registry.updateProvider(pool, "openid", { enabled: false });
+  }
+}
+
+const everyWorkspace = { manager: "workspace_manager/sso", viewer: "workspace_manager/sso", unmapped: "workspace_manager/sso" };
+const mappedOnly = { manager: "workspace_manager/sso", viewer: "viewer/sso", unmapped: null };
+
+it("keeps only mapped access after a group-granted system admin is removed", () =>
+  withSystemAdminProvider(30, ["platform", "team"], async ({ resolve, apply, setSystemAdmin, access }) => {
+    await apply(await resolve());
+    assert.deepEqual(await access(), everyWorkspace);
+    const updated = await setSystemAdmin(false);
+    assert.equal(updated.is_admin, false);
+    assert.deepEqual(await access(), mappedOnly);
+  }));
+
+it("lets a group mapping take over access created by the system admin role", () =>
+  withSystemAdminProvider(31, ["team"], async ({ resolve, apply, setSystemAdmin, access }) => {
+    await setSystemAdmin(true);
+    assert.equal((await access()).manager, "workspace_manager/manual");
+    await apply(await resolve());
+    await setSystemAdmin(false);
+    assert.deepEqual(await access(), mappedOnly);
+  }));
+
+it("does not restore system admin access when the role is removed during sign-in", () =>
+  withSystemAdminProvider(32, ["team"], async ({ resolve, apply, setSystemAdmin, access }) => {
+    await setSystemAdmin(true);
+    const resolution = await resolve();
+    assert.equal(resolution.effectiveSystemAdmin, true);
+    await setSystemAdmin(false);
+    await apply(resolution);
+    assert.deepEqual(await access(), mappedOnly);
+    assert.equal((await pool.query("SELECT is_admin FROM users WHERE id = 32")).rows[0].is_admin, false);
+  }));
+
+it("keeps mapped access when the mapping ends before the system admin role", () =>
+  withSystemAdminProvider(33, ["team"], async ({ resolve, apply, setSystemAdmin, access }) => {
+    await apply(await resolve());
+    await setSystemAdmin(true);
+    await pool.query("DELETE FROM sso_group_role_mappings WHERE idp_group = 'team'");
+    await apply(await resolve());
+    assert.deepEqual(await access(), { ...everyWorkspace, unmapped: "workspace_manager/manual" });
+    await setSystemAdmin(false);
+    assert.deepEqual(await access(), mappedOnly);
+  }));
+
+it("restores a mapped Viewer raised at sign-in after the mapping ended", () =>
+  withSystemAdminProvider(34, ["team"], async ({ resolve, apply, setSystemAdmin, access }) => {
+    await apply(await resolve());
+    await pool.query("UPDATE users SET is_admin = TRUE, is_admin_manual = TRUE WHERE id = 34");
+    await pool.query("DELETE FROM sso_group_role_mappings WHERE idp_group = 'team'");
+    await apply(await resolve());
+    assert.deepEqual(await access(), everyWorkspace);
+    await setSystemAdmin(false);
+    assert.deepEqual(await access(), mappedOnly);
+  }));
+
+it("keeps full access when the system admin role is given during sign-in", () =>
+  withSystemAdminProvider(35, ["team"], async ({ resolve, apply, setSystemAdmin, access }) => {
+    const resolution = await resolve();
+    assert.equal(resolution.effectiveSystemAdmin, false);
+    await setSystemAdmin(true);
+    await apply(resolution);
+    assert.deepEqual(await access(), { ...everyWorkspace, unmapped: "workspace_manager/manual" });
+    await setSystemAdmin(false);
+    assert.deepEqual(await access(), mappedOnly);
+  }));
+
 function adminProviderRoutes(t, query = pool.query.bind(pool)) {
   const express = require("node:module").createRequire(require.resolve("../../apps/api/package.json"))("express");
   const apiPool = require("../../apps/api/db/database").pool;
@@ -521,6 +631,12 @@ it("previews and retires an in-use provider with explicit cleanup and an indepen
     INSERT INTO workspace_memberships (user_id, workspace_id, role, source, source_provider_slug)
     VALUES (4, $1, 'viewer', 'sso', $2)
   `, [workspace, slug]);
+  const [createdWorkspace, raisedWorkspace] = [randomUUID(), randomUUID()];
+  await pool.query("INSERT INTO workspaces VALUES ($1, 1), ($2, 1)", [createdWorkspace, raisedWorkspace]);
+  await pool.query(`
+    INSERT INTO workspace_memberships (user_id, workspace_id, role, system_admin_grant)
+    VALUES (4, $1, 'workspace_manager', 'created'), (4, $2, 'workspace_manager', 'raised')
+  `, [createdWorkspace, raisedWorkspace]);
   const preview = await api.post(path + "/impact").send({ delete: true }).expect(200);
   assert.deepEqual(preview.body.dependency_counts, {
     identities_count: 1, memberships_count: 1, group_mappings_count: 0, admin_grants_count: 1,
@@ -537,8 +653,11 @@ it("previews and retires an in-use provider with explicit cleanup and an indepen
   await api.delete(path).query(confirm).expect(200);
   assert.equal(await registry.getProvider(pool, slug), null);
   assert.equal((await pool.query("SELECT is_admin FROM users WHERE id = 4")).rows[0].is_admin, false);
-  assert.deepEqual((await pool.query("SELECT source, source_provider_slug FROM workspace_memberships WHERE user_id = 4")).rows,
-    [{ source: "manual", source_provider_slug: null }]);
+  assert.deepEqual((await pool.query(
+    "SELECT workspace_id, role, source, source_provider_slug FROM workspace_memberships WHERE user_id = 4 ORDER BY workspace_id")).rows,
+  [workspace, raisedWorkspace].sort().map((id) => ({ workspace_id: id, role: "viewer", source: "manual", source_provider_slug: null })));
+  assert.equal((await pool.query(
+    "SELECT actor_user_id FROM audit_events WHERE action = 'MEMBER_REMOVED' AND workspace_id = $1", [createdWorkspace])).rows[0].actor_user_id, 1);
   assert.equal((await pool.query("SELECT 1 FROM sso_deleted_external_identities_archive WHERE provider_slug = $1 AND deleted_by = 1", [slug])).rowCount, 1);
 });
 

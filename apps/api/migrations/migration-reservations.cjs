@@ -57,6 +57,7 @@ const reservations = Object.freeze({
   137: "certops_agent_log_disabled_reason",
   138: "certops_store_only_connector",
   139: "certops_identity_restore",
+  147: "system_admin_membership_origin",
 });
 
 function validateMigrationReservations(migrations) {

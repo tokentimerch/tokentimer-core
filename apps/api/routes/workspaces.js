@@ -886,7 +886,15 @@ router.patch(
         async (client, currentRole) => {
           if (!currentRole) return "missing";
           if (currentRole === "admin") return "protected";
-          if (currentRole === nextRole) return "unchanged";
+          if (currentRole === nextRole) {
+            // Confirming the role keeps this access if the person stops being a system admin.
+            await client.query(
+              `UPDATE workspace_memberships SET system_admin_grant = NULL
+                WHERE user_id = $1 AND workspace_id = $2 AND system_admin_grant IS NOT NULL`,
+              [targetUserId, ws.id],
+            );
+            return "unchanged";
+          }
 
           const updated = await client.query(
             `UPDATE workspace_memberships
