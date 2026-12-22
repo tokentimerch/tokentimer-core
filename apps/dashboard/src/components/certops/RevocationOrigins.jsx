@@ -68,7 +68,7 @@ function EndpointList({ endpoints, total }) {
   if (total === null)
     return (
       <Text fontSize='sm'>
-        The agent could not list the addresses in this certificate.
+        The last scan did not list the addresses in this certificate.
       </Text>
     );
   if (!endpoints.length && total === 0)

@@ -266,7 +266,7 @@ describe('RevocationOriginsPanel', () => {
       />
     );
     await screen.findByTestId('revocation-addresses-unknown');
-    expect(screen.getByText(/could not list the addresses/)).toBeTruthy();
+    expect(screen.getByText(/did not list the addresses/)).toBeTruthy();
     expect(screen.queryByText(/found no CRL or OCSP address/)).toBeNull();
     expect(screen.queryByText(/No certificate on this agent/)).toBeNull();
     fireEvent.click(screen.getByRole('checkbox', { name: /Check revocation/ }));
