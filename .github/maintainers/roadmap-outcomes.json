@@ -208,7 +208,10 @@
       "edition": "core",
       "horizon": "later",
       "inRoadmap": true,
-      "planningStatus": "In Progress"
+      "planningStatus": "In Progress",
+      "implementationPrs": [
+        1138
+      ]
     },
     {
       "id": "discovery",
