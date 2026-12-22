@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Workspace access report.** Run a read-only command in the API container to find workspaces without an owner, accounts that may no longer need access and memberships managed by SSO. The roles guide now lists what each workspace role can do. [Check workspace access](docs/authentication/administration.md#check-workspace-access)
+
 ## [0.23.0] - 2026-12-21
 
 ### Added

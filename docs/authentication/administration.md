@@ -24,15 +24,34 @@ Set `DISABLE_MANUAL_INVITES=true` to block both new manual invitations and direc
 
 ## Check workspace access
 
-Run this command inside the API container to review who can access workspaces in an existing database:
+Find workspaces without an owner, accounts that may no longer need access and Manager access without a recorded origin. The report reads your database in a read-only transaction and changes nothing. You need permission to run commands in the API container.
+
+For Docker Compose, run it from your deployment directory:
 
 ```bash
-node /app/apps/api/scripts/workspace-access-report.js
+docker compose exec -T api node /app/apps/api/scripts/workspace-access-report.js > workspace-access.json
 ```
 
-The JSON report lists workspaces without an owner membership, creator role conflicts, inactive accounts, SSO-managed access and system administrator memberships. It runs in a read-only transaction and identifies users and workspaces by ID only. Add `--inactive-days 90` to change the 180-day sign-in threshold.
+For Helm:
 
-Treat the results as items to review. Sign-in dates and membership origins depend on the audit events you still retain. A `null` section means your database version does not record that information.
+```bash
+kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scripts/workspace-access-report.js > workspace-access.json
+```
+
+On success, the file contains one JSON document. Start with `summary`, which counts the entries in each list. If the command prints `Workspace access report failed`, check that the API container can reach PostgreSQL, then run it again.
+
+| Section | What it shows | What to do |
+|--|--|--|
+| `system_admins` | System administrators and their workspace memberships | Confirm that each person still needs installation access |
+| `admins_without_recent_sign_in` | Owners and system administrators without a recorded sign-in for 180 days. Change the period with `--inactive-days 90`. | Ask the person before revoking system administrator access. Older sign-ins may have left the audit history. |
+| `inactive_account_memberships` | Memberships of deleted or unverified accounts | In **Workspaces → Members**, remove Viewer and Manager entries you do not expect |
+| `managers_without_recorded_origin` | Manager access without a recorded inviter or accepted invitation, including access given to system administrators | Remove access that is no longer needed. For system administrators, revoke **System admin** first. Otherwise their next sign-in restores it. |
+| `sso_memberships` | Memberships managed by each SSO provider | Compare them with your [group mappings](sso.md#map-groups-and-recover-access) |
+| `workspaces_without_admin`, `creator_role_conflicts` | Workspaces without an owner, or whose creator is not the owner | Leave these creators' memberships unchanged and keep the result for a later upgrade. Core cannot assign an owner to an existing workspace yet. |
+
+The other lists are usually empty. Keep any entries with the result.
+
+The report contains user IDs, workspace IDs, roles and SSO provider slugs. It leaves out names, email addresses and secrets. To identify a person, match `user_id` with [List members](api.md#list-members). A `null` section means that your database version does not record that information.
 
 ## Auth tuning
 

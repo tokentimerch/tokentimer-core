@@ -23,7 +23,7 @@ For a new Core installation, start below. Already have an account? [Reset a loca
 You need to be the workspace owner or a Manager. If [manual invitations are disabled](authentication/administration.md#invitations), ask the system administrator how your installation provisions accounts.
 
 1. Open **Workspaces**, select the workspace and open **Members**.
-2. Invite the person by email. Choose **Viewer** unless they need **Manager** access to manage assets, alerts and invitations.
+2. Invite the person by email. Choose **Viewer** unless they need **Manager** access to manage assets, alerts and invitations. See [what each role can do](authentication/roles.md#workspace-permissions).
 3. Check the membership. A verified local user gets access immediately. Other users receive a pending invitation. Without SMTP, share the invitation link over a secure channel.
 4. Cancel unused invitations. The links never expire. See [membership audit events](audit-events.md#workspaces-and-membership).
 

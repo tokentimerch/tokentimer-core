@@ -10,7 +10,7 @@
 
 Granting system admin access gives the user at least Manager access in every workspace. Owners keep their role. This applies to manual grants, SSO group grants and accounts updated at sign-in.
 
-Workspaces created after the grant are added at the administrator's next sign-in. The system admin role itself opens no workspace. It does give read and export access to audit events across the installation.
+Workspaces created after the grant are added at the administrator's next sign-in. Inside a workspace, a system administrator has the permissions of their membership, usually Manager. The system admin role also lets them read and export audit events across the installation.
 
 ## Workspace permissions
 
@@ -27,9 +27,10 @@ Workspaces created after the grant are added at the administrator's next sign-in
 | Rename or delete the workspace | No | No | Yes |
 | Change **Job approval**, pause certificate operations, manage trust anchors | No | No | Yes |
 
+- **Your own certificate jobs:** when a job needs approval, someone else must approve it. You can withdraw your pending request with **Reject**. Self-hosted installations can allow [solo confirmation](../CONFIGURATION.md#certops-job-approval) for eligible jobs.
 - **Machine tokens and agents** can use only the endpoints their scope or credential allows. They cannot approve jobs.
 - **Assistant (MCP) connections** are limited by their scopes and by the user's current role. They cannot approve jobs. See the [MCP settings](../CONFIGURATION.md#mcp-operator-interface).
-- **Workspace creators without a membership** still act as owner on most workspace pages, but the workspace is missing from their list. [Check workspace access](administration.md#check-workspace-access) to find these cases.
+- **A creator without a membership** keeps owner access through most workspace API endpoints, but the workspace does not appear in their list. [Check workspace access](administration.md#check-workspace-access) to find these cases.
 
 ## Default workspace on join
 
