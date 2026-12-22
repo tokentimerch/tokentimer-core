@@ -37,7 +37,8 @@ test("crash after durable intent never sends again", { skip: process.platform ==
     assert.match(result.observation, /^[a-f0-9]{64}$/);
     const file = path.join(stateDir, "issuer-revocation-journal", `${result.observation}.json`);
     fs.writeFileSync(file, "{");
-    assert.equal((await executeRevocation({ stateDir, identity, assertClaim: async () => {}, send: () => assert.fail("resent"), checkStatus: () => assert.fail("corrupt journal") })).status, "refused");
+    const corrupt = await executeRevocation({ stateDir, identity, assertClaim: async () => {}, send: () => assert.fail("resent"), checkStatus: async () => "unknown" });
+    assert.deepEqual(corrupt, { status: "status_only", observation: "unknown" });
   } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
 });
 
@@ -51,9 +52,9 @@ test("marker fences concurrent calls and later retries", { skip: process.platfor
     const results = await Promise.all([executeRevocation(opts), executeRevocation(opts)]);
     assert.deepEqual(results.map((r) => r.status).sort(), ["outcome_unknown", "status_only"]);
     assert.equal((await executeRevocation(opts)).status, "status_only");
-    assert.equal((await executeRevocation({ ...opts, identity: { ...identity, jobId: "other" } })).status, "refused");
+    assert.equal((await executeRevocation({ ...opts, identity: { ...identity, jobId: "other" } })).status, "status_only");
     assert.equal(sends, 1);
-    assert.equal(checks, 2);
+    assert.equal(checks, 3);
   } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
 });
 
@@ -66,4 +67,90 @@ test("journal refuses a group-accessible state directory", { skip: process.platf
     assert.equal(result.status, "refused");
     assert.deepEqual(fs.readdirSync(stateDir), []);
   } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
+});
+
+const withState = async (fn) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "revoke-rows-"));
+  try { await fn(stateDir); } finally {
+    const dir = path.join(stateDir, "issuer-revocation-journal");
+    if (fs.existsSync(dir)) fs.chmodSync(dir, 0o700);
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+};
+const journalFiles = (stateDir) => fs.readdirSync(path.join(stateDir, "issuer-revocation-journal")).sort();
+const sha = new (require("node:crypto").X509Certificate)(identity.certificatePem);
+const leafSha = require("node:crypto").createHash("sha256").update(sha.raw).digest("hex");
+
+// skip-reason: platform
+test("pre-send failure archives the fence and a new job may send", { skip: process.platform === "win32" }, async () => {
+  await withState(async (stateDir) => {
+    const base = { stateDir, identity, assertClaim: async () => {}, checkStatus: async () => "unknown" };
+    assert.equal((await executeRevocation({ ...base, send: async () => ({ status: "pre_send_failure" }) })).status, "pre_send_failure");
+    assert.deepEqual(journalFiles(stateDir), [`${leafSha}.job.not-sent.json`]);
+    let sends = 0;
+    assert.equal((await executeRevocation({ ...base, send: () => { sends++; return { status: "refused" }; } })).status, "refused");
+    assert.equal(sends, 0);
+    const next = { ...identity, jobId: "job-2" };
+    assert.equal((await executeRevocation({ ...base, identity: next, send: async () => { sends++; return { status: "ca_accepted" }; } })).status, "ca_accepted");
+    assert.equal(sends, 1);
+  });
+});
+
+// skip-reason: platform
+test("CA rejection archives the fence and the same job never resends", { skip: process.platform === "win32" }, async () => {
+  await withState(async (stateDir) => {
+    const base = { stateDir, identity, assertClaim: async () => {}, checkStatus: async () => "unknown" };
+    assert.equal((await executeRevocation({ ...base, send: async () => ({ status: "ca_rejected" }) })).status, "ca_rejected");
+    assert.deepEqual(journalFiles(stateDir), [`${leafSha}.job.ca-rejected.json`]);
+    assert.equal((await executeRevocation({ ...base, send: () => assert.fail("resent") })).status, "ca_rejected");
+    assert.equal((await executeRevocation({ ...base, identity: { ...identity, jobId: "job-2" }, send: async () => ({ status: "ca_accepted" }) })).status, "ca_accepted");
+  });
+});
+
+// skip-reason: platform
+test("a live file is a fence even when the claim is lost or the file is unreadable", { skip: process.platform === "win32" }, async () => {
+  await withState(async (stateDir) => {
+    const dir = path.join(stateDir, "issuer-revocation-journal");
+    fs.mkdirSync(dir, { mode: 0o700 });
+    fs.writeFileSync(path.join(dir, `${leafSha}.json`), "not json", { mode: 0o600 });
+    const send = () => assert.fail("sent over a live journal");
+    assert.deepEqual(await executeRevocation({ stateDir, identity, assertClaim: async () => { throw new Error("lost"); }, send, checkStatus: async () => "unknown" }), { status: "status_only" });
+    assert.deepEqual(await executeRevocation({ stateDir, identity, assertClaim: async () => {}, send, checkStatus: async () => { throw new Error("down"); } }), { status: "outcome_unknown" });
+    assert.deepEqual(await executeRevocation({ stateDir, identity, assertClaim: async () => {}, send, checkStatus: async () => "unknown" }), { status: "status_only", observation: "unknown" });
+  });
+});
+
+// skip-reason: platform
+test("a failed archive rename leaves the leaf closed", { skip: process.platform === "win32" }, async () => {
+  await withState(async (stateDir) => {
+    const dir = path.join(stateDir, "issuer-revocation-journal");
+    const result = await executeRevocation({ stateDir, identity, assertClaim: async () => {}, checkStatus: async () => "unknown", send: async () => { fs.chmodSync(dir, 0o500); return { status: "pre_send_failure" }; } });
+    fs.chmodSync(dir, 0o700);
+    assert.equal(result.status, "outcome_unknown");
+    assert.deepEqual(journalFiles(stateDir), [`${leafSha}.json`]);
+    assert.deepEqual(await executeRevocation({ stateDir, identity, assertClaim: async () => {}, send: () => assert.fail("sent"), checkStatus: async () => "unknown" }), { status: "status_only", observation: "unknown" });
+  });
+});
+
+// skip-reason: platform
+test("a claim lost before send is archived as refused and invalid job IDs create nothing", { skip: process.platform === "win32" }, async () => {
+  await withState(async (stateDir) => {
+    let claims = 0;
+    const assertClaim = async () => { if (++claims === 2) throw new Error("lost"); };
+    assert.equal((await executeRevocation({ stateDir, identity, assertClaim, send: () => assert.fail("sent"), checkStatus: async () => "unknown" })).status, "refused");
+    assert.deepEqual(journalFiles(stateDir), [`${leafSha}.job.not-sent.json`]);
+    for (const jobId of ["../escape", "a/b", "", "x".repeat(129)]) {
+      assert.equal((await executeRevocation({ stateDir, identity: { ...identity, jobId }, assertClaim: async () => {}, send: () => assert.fail("sent"), checkStatus: async () => "unknown" })).status, "refused");
+    }
+    assert.deepEqual(journalFiles(stateDir), [`${leafSha}.job.not-sent.json`]);
+  });
+});
+
+// skip-reason: platform
+test("an unsafe account directory is refused before the journal is written", { skip: process.platform === "win32" }, async () => {
+  await withState(async (stateDir) => {
+    const result = await executeRevocation({ stateDir, identity, assertClaim: async () => {}, verifyDirectory: () => { throw new Error("unsafe"); }, send: () => assert.fail("sent"), checkStatus: () => assert.fail("checked") });
+    assert.equal(result.status, "refused");
+    assert.deepEqual(fs.readdirSync(stateDir), []);
+  });
 });

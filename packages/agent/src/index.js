@@ -534,7 +534,7 @@ function resolveClaimSupportedActions(executionContext) {
       qualifiedActions.push("adcs-installation-proof");
     }
     if (process.platform === "linux" && AGENT_DECLARED_CAPABILITIES.includes("issuer-acme-revocation-v1")) {
-      qualifiedActions.push("revoke-from-issuer");
+      qualifiedActions.push("revoke-from-issuer", "verify-issuer-revocation");
     }
     return qualifiedActions.length ? Object.freeze([...EXECUTABLE_JOB_ACTIONS, ...qualifiedActions]) : EXECUTABLE_JOB_ACTIONS;
   }
@@ -1644,6 +1644,18 @@ async function reportStepEvidence(client, jobId, items, claimId = null) {
 }
 
 function completedJobLeaseLossOutcome(job, outcome, heartbeatAbort) {
+  // A finished revocation keeps its known result, because the CA may already
+  // have been reached. Without a known result, the effect is unknown.
+  if (job?.action === "revoke-from-issuer") {
+    return outcome?.issuerRevocationResult ? outcome : {
+      status: "orphaned_unknown_effect",
+      issuerRevocationResult: { outcome: "outcome_unknown" },
+      errorMessage: "Issuer revocation outcome is unknown after lease loss; reconciliation is required",
+    };
+  }
+  if (job?.action === "verify-issuer-revocation") {
+    return { status: "failed", errorMessage: "issuer revocation check lost its lease; no request was sent" };
+  }
   if (outcome?.status === "succeeded" && job?.target?.type === "windows-cert-store" &&
       ["renew", "continue-enrollment"].includes(job?.action)) {
     return { status: "orphaned_unknown_effect", keyRotated: null,
@@ -2164,8 +2176,9 @@ async function handleSignedJob({
         attemptId,
         claimId,
         nonce,
-        status: acceptLease.abort.status,
+        status: job.action === "verify-issuer-revocation" ? "failed" : acceptLease.abort.status,
         errorMessage: acceptLease.abort.errorMessage,
+        ...(job.action === "revoke-from-issuer" ? { issuerRevocationResult: { outcome: "refused" } } : {}),
       },
       log,
     });
@@ -2230,7 +2243,7 @@ async function handleSignedJob({
         log,
         jobLog: jobLogSession?.logger,
       }));
-      if (executionContext.observedAdmission?.aborted && outcome?.status !== "awaiting_issuer") {
+      if (executionContext.observedAdmission?.aborted && outcome?.status !== "awaiting_issuer" && !outcome?.issuerRevocationResult) {
         outcome = observationInterrupted();
       }
       const heartbeatAbort = leaseHeartbeat.getAbort();
@@ -2305,6 +2318,7 @@ async function handleSignedJob({
         ...(outcome.trustResult ? { trustResult: outcome.trustResult } : {}),
         ...(outcome.fileAcmeIssuanceReceipt ? { fileAcmeIssuanceReceipt: outcome.fileAcmeIssuanceReceipt } : {}),
         ...(outcome.issuerRevocationResult ? { issuerRevocationResult: outcome.issuerRevocationResult } : {}),
+        ...(outcome.issuerRevocationStatus ? { issuerRevocationStatus: outcome.issuerRevocationStatus } : {}),
         ...(outcome.publicationReceipt ? { publicationReceipt: outcome.publicationReceipt,
           publicationCertificatePem: outcome.publicationCertificatePem } : {}),
         ...(outcome.deploymentReceipt ? { deploymentReceipt: outcome.deploymentReceipt } : {}),
@@ -2585,11 +2599,11 @@ async function executeJob({
 
   if (action === "revoke-from-issuer") {
     if (process.platform !== "linux" || !AGENT_DECLARED_CAPABILITIES.includes("issuer-acme-revocation-v1")) {
-      return { status: "blocked", errorMessage: "issuer revocation is not qualified in this build" };
+      return { status: "blocked", errorMessage: "issuer revocation is not qualified in this build", issuerRevocationResult: { outcome: "refused" } };
     }
     const snapshot = job.payload?.issuerRevocation;
     if (jobMode !== "real" || execution.dryRun !== false || !claimId || job.claimId !== claimId || job.jobId !== jobId || !snapshot || snapshot.workspaceId !== job.workspaceId || snapshot.agentId !== job.agentId || !stateDir) {
-      return { status: "blocked", errorMessage: "issuer revocation execution prerequisites unavailable" };
+      return { status: "blocked", errorMessage: "issuer revocation execution prerequisites unavailable", issuerRevocationResult: { outcome: "refused" } };
     }
     const assertClaim = async () => {
       if (signal?.aborted) throw new Error("claim unavailable");
@@ -2599,6 +2613,26 @@ async function executeJob({
     const { executeIssuerRevocation, reportIssuerRevocation } = require("./revocation/issuer-execution");
     const result = await executeIssuerRevocation({ snapshot, jobId, claimId, stateDir, mappings: executionContext.issuerRevocationMappings, observedRevocation: executionContext.observedRevocation, policyEngine, assertClaim, signal });
     return reportIssuerRevocation(result);
+  }
+
+  if (action === "verify-issuer-revocation") {
+    // Read-only: no account, journal or helper. Any failure leaves no status.
+    if (process.platform !== "linux" || !AGENT_DECLARED_CAPABILITIES.includes("issuer-acme-revocation-v1")) {
+      return { status: "failed", errorMessage: "issuer revocation check is not qualified in this build" };
+    }
+    if (!claimId || job.claimId !== claimId || job.jobId !== jobId) {
+      return { status: "failed", errorMessage: "issuer revocation check prerequisites unavailable" };
+    }
+    const { verifyIssuerRevocation } = require("./revocation/issuer-verification");
+    try {
+      return await verifyIssuerRevocation({
+        identity: { workspaceId: job.workspaceId, agentId: job.agentId },
+        check: job.payload?.issuerRevocationCheck,
+        observedRevocation: executionContext.observedRevocation,
+      });
+    } catch (_) {
+      return { status: "failed", errorMessage: "issuer revocation check could not run" };
+    }
   }
 
   if (action === "deploy" && typeof job.certificatePem !== "string") {

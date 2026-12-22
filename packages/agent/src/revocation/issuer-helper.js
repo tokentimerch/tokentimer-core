@@ -23,14 +23,22 @@ function validateAccountDirectory(stateDir, selected, accountId) {
   return selected;
 }
 
+// At most three POSTs, each preceded by its own confirmed claim. Only a
+// rejection answered by the CA lets the helper send again.
+const MAX_AUTHORIZATIONS = 3;
+const FINAL_STATUSES = ["pre_send_failure", "outcome_unknown", "ca_accepted", "ca_rejected"];
+
 function invokeHelper({ target, assertClaim, signal, timeoutMs, spawnImpl = spawn }) {
   const fields = ["accountDirectory", "accountId", "accountUri", "directoryUrl", "approvedOrigin", "certificatePem", "certificateSha256", "issuerPem", "issuerSha256", "reason"];
   const request = Object.fromEntries(fields.map((key) => [key, target[key]]));
   const unknown = { status: "outcome_unknown" };
   if (signal?.aborted || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300000 || Buffer.byteLength(JSON.stringify(request)) > 65536) return Promise.resolve({ status: "pre_send_failure" });
   return new Promise((resolve) => {
-    let child, done = false, output = "", bytes = 0, phase = "waiting", final = null;
+    let child, done = false, output = "", bytes = 0, authorizations = 0, checking = false, final = null;
     const stop = () => { try { child?.kill("SIGKILL"); } catch (_) {} };
+    // Without an authorization in flight nothing more was sent: before the first
+    // one no POST has left, and after it the CA rejected every earlier POST.
+    const notInFlight = () => (authorizations === 0 ? { status: "pre_send_failure" } : { status: "ca_rejected" });
     const finish = (result, kill = false) => {
       if (done) return;
       done = true;
@@ -41,11 +49,11 @@ function invokeHelper({ target, assertClaim, signal, timeoutMs, spawnImpl = spaw
       child?.stdout.destroy();
       resolve(result);
     };
-    const abort = () => finish(unknown, true);
+    const abort = () => finish(checking || authorizations === 0 ? notInFlight() : unknown, true);
     const timer = setTimeout(abort, timeoutMs);
     try {
       child = spawnImpl(resolveHelperPath(), ["acme-revoke"], { stdio: ["pipe", "pipe", "ignore"], shell: false, env: {} });
-      child.once("error", () => finish(unknown, true));
+      child.once("error", abort);
       child.stdin.on("error", () => finish(unknown, true));
       child.stdout.on("error", () => finish(unknown, true));
       child.stdout.on("data", (chunk) => {
@@ -56,20 +64,28 @@ function invokeHelper({ target, assertClaim, signal, timeoutMs, spawnImpl = spaw
         while ((newline = output.indexOf("\n")) >= 0 && !done) {
           const line = output.slice(0, newline); output = output.slice(newline + 1);
           let message; try { message = JSON.parse(line); } catch (_) { finish(unknown, true); return; }
-          if (!message || typeof message !== "object" || Array.isArray(message)) { finish(unknown, true); return; }
-          if (phase === "waiting" && Object.keys(message).length === 1 && message.stage === "before_send") {
-            phase = "checking";
+          if (!message || typeof message !== "object" || Array.isArray(message) || Object.keys(message).length !== 1) { finish(unknown, true); return; }
+          if (message.stage === "before_send") {
+            if (checking || final || authorizations >= MAX_AUTHORIZATIONS) { finish(unknown, true); return; }
+            checking = true;
             Promise.resolve().then(assertClaim).then(() => {
-              if (done || phase !== "checking" || signal?.aborted) return;
-              phase = "authorized";
-              child.stdin.end('{"authorized":true}\n');
-            }, () => finish({ status: "pre_send_failure" }, true));
-          } else if ((phase === "waiting" || phase === "authorized") && Object.keys(message).length === 1 && ["pre_send_failure", "outcome_unknown", "ca_accepted", "ca_rejected"].includes(message.status) && (phase === "authorized" || message.status === "pre_send_failure")) {
-            phase = "final"; final = message;
+              if (done) return;
+              checking = false;
+              authorizations++;
+              child.stdin.write('{"authorized":true}\n');
+            }, () => finish(notInFlight(), true));
+          } else if (FINAL_STATUSES.includes(message.status) && !checking && !final) {
+            const preSend = message.status === "pre_send_failure";
+            if (preSend !== (authorizations === 0)) { finish(unknown, true); return; }
+            final = message;
+            child.stdin.end();
           } else { finish(unknown, true); return; }
         }
       });
-      child.once("close", (code) => finish(code === 0 && phase === "final" && !output.trim() ? final : unknown));
+      child.once("close", (code) => {
+        if (final || output.trim()) finish(code === 0 && final && !output.trim() ? final : unknown);
+        else abort();
+      });
       child.stdin.write(`${JSON.stringify(request)}\n`);
       signal?.addEventListener("abort", abort, { once: true });
       if (signal?.aborted) abort();
@@ -92,6 +108,7 @@ async function executeWithHelper({ stateDir, identity, approvedAccountDirectory,
   });
   return executeRevocation({
     stateDir, identity, assertClaim, checkStatus: observe,
+    verifyDirectory: () => validateAccountDirectory(stateDir, approvedAccountDirectory, identity.accountId),
     send: (target) => {
       try {
         validateAccountDirectory(stateDir, approvedAccountDirectory, target.accountId);
