@@ -1,0 +1,242 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { ChakraProvider } from '@chakra-ui/react';
+import { MemoryRouter } from 'react-router';
+import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
+import CreateManualJobModal from '../../src/components/certops/CreateManualJobModal.jsx';
+import SetupRenewalModal from '../../src/components/certops/SetupRenewalModal.jsx';
+
+const mocks = vi.hoisted(() => ({
+  agents: vi.fn(),
+  createJob: vi.fn(),
+  setUpCertificateRenewal: vi.fn(),
+  listRenewalProfiles: vi.fn(),
+}));
+
+vi.mock('../../src/utils/WorkspaceContext.jsx', () => ({
+  useWorkspace: () => ({ workspaceId: 'ws-1' }),
+}));
+vi.mock('../../src/components/certops/useCertOpsAgents.js', () => ({
+  useCertOpsAgents: mocks.agents,
+}));
+vi.mock('../../src/components/certops/useCertOpsControllerClusters.js', () => ({
+  useCertOpsControllerClusters: () => ({ clusters: [] }),
+}));
+vi.mock('../../src/components/certops/useCertOps.js', () => ({
+  useCertOpsIsWorkspaceAdmin: () => false,
+  useCertOpsWorkspaceKillSwitch: () => ({ certOpsPaused: false }),
+}));
+vi.mock('../../src/components/certops/AgentShellConsole.jsx', () => ({
+  default: () => <div data-testid='agent-shell-console' />,
+}));
+vi.mock(
+  '../../src/components/certops/certopsJobsApi.js',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    createJob: mocks.createJob,
+  })
+);
+vi.mock('../../src/components/certops/certopsApi.js', async importOriginal => ({
+  ...(await importOriginal()),
+  setUpCertificateRenewal: mocks.setUpCertificateRenewal,
+}));
+vi.mock(
+  '../../src/components/certops/certopsRenewalApi.js',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    listRenewalProfiles: mocks.listRenewalProfiles,
+  })
+);
+
+const CA = 'https://acme.example.com/directory';
+const WILDCARD_MESSAGE = /HTTP-01 cannot validate wildcard names/;
+
+function show(modal) {
+  render(
+    <ChakraProvider>
+      <DashboardThemeProvider>
+        <MemoryRouter>{modal}</MemoryRouter>
+      </DashboardThemeProvider>
+    </ChakraProvider>
+  );
+}
+
+const fill = (label, value) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.agents.mockReturnValue({
+    agents: [
+      {
+        id: 'web-agent',
+        status: 'active',
+        supportedOperations: ['issue', 'renew'],
+        declaredCapabilities: ['acme-http01-webroot-v1'],
+      },
+      {
+        id: 'old-agent',
+        status: 'active',
+        supportedOperations: ['issue', 'renew'],
+        declaredCapabilities: [],
+      },
+    ],
+  });
+  mocks.createJob.mockResolvedValue({ job: { id: 'job-1' } });
+  mocks.setUpCertificateRenewal.mockResolvedValue({ job: { id: 'job-1' } });
+  mocks.listRenewalProfiles.mockResolvedValue({ items: [] });
+});
+
+describe('manual issue job', () => {
+  const create = () => screen.getByRole('button', { name: 'Create job' });
+
+  beforeEach(() => {
+    show(<CreateManualJobModal isOpen onClose={vi.fn()} />);
+    fill(/^Operation/, 'issue');
+    fill(/^Idempotency key/, 'key-1');
+    fill(/^Target domain/, 'www.example.com');
+    fill(/^Command ref/, 'certbot-csr');
+    fill(/^CA endpoint/, CA);
+    fill(/^Cert file path/, '/etc/ssl/www.pem');
+  });
+
+  it('keeps DNS-01 as the default and sends no challenge type', async () => {
+    expect(create()).toBeDisabled();
+    fill(/^DNS provider/, 'cloudflare');
+    fill(/^DNS zone/, 'example.com');
+    fireEvent.click(create());
+    await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1));
+    expect(mocks.createJob.mock.calls[0][1].payload).toEqual({
+      target: { type: 'domain', reference: 'www.example.com' },
+      commandRef: 'certbot-csr',
+      caEndpoint: CA,
+      certPath: '/etc/ssl/www.pem',
+      dnsProvider: 'cloudflare',
+      dnsZone: 'example.com',
+    });
+  });
+
+  it('requires an agent for HTTP-01 and sends no DNS field', async () => {
+    fill(/^DNS provider/, 'cloudflare');
+    fill(/^DNS zone/, 'example.com');
+    fill(/^Domain validation/, 'http-01');
+    fill(/^Webroot name/, 'site');
+    expect(create()).toBeDisabled();
+
+    fill(/^Agent/, 'old-agent');
+    expect(screen.getByText(/has not declared a webroot/)).toBeInTheDocument();
+    fill(/^Agent/, 'web-agent');
+    expect(screen.queryByText(/has not declared a webroot/)).toBeNull();
+
+    fireEvent.click(create());
+    await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1));
+    const body = mocks.createJob.mock.calls[0][1];
+    expect(body.assignedAgentId).toBe('web-agent');
+    expect(body.payload).toEqual({
+      target: { type: 'domain', reference: 'www.example.com' },
+      commandRef: 'certbot-csr',
+      caEndpoint: CA,
+      certPath: '/etc/ssl/www.pem',
+      challengeType: 'http-01',
+      webrootRef: 'site',
+    });
+  });
+
+  it('refuses a wildcard with HTTP-01 and accepts it with DNS-01', () => {
+    fill(/^SANs/, '*.example.com');
+    fill(/^Domain validation/, 'http-01');
+    fill(/^Webroot name/, 'site');
+    fill(/^Agent/, 'web-agent');
+    expect(screen.getByText(WILDCARD_MESSAGE)).toBeInTheDocument();
+    expect(create()).toBeDisabled();
+
+    fill(/^Domain validation/, 'dns-01');
+    fill(/^DNS provider/, 'cloudflare');
+    fill(/^DNS zone/, 'example.com');
+    expect(screen.queryByText(WILDCARD_MESSAGE)).toBeNull();
+    expect(create()).toBeEnabled();
+  });
+
+  it('offers HTTP-01 only for issue jobs', () => {
+    fill(/^Domain validation/, 'http-01');
+    fill(/^Operation/, 'deploy');
+    expect(screen.queryByLabelText(/^Domain validation/)).toBeNull();
+    expect(screen.getByLabelText(/^DNS zone/)).toBeInTheDocument();
+  });
+});
+
+describe('renewal setup', () => {
+  const confirm = () =>
+    screen.getByRole('button', { name: 'Renew and set up' });
+  const setUp = certificate =>
+    show(
+      <SetupRenewalModal
+        isOpen
+        onClose={vi.fn()}
+        workspaceId='ws-1'
+        certificate={{
+          id: 'cert-1',
+          commonName: 'www.example.com',
+          deployedCertPath: '/etc/ssl/www.pem',
+          ...certificate,
+        }}
+      />
+    );
+  const profile = {
+    id: 'profile-http',
+    name: 'Site over HTTP-01',
+    renewalProfile: {
+      acme: { commandRef: 'certbot-csr' },
+      ca: { endpoint: CA },
+      challenge: { type: 'http-01', webrootRef: 'site' },
+      deploymentTargets: [{ certPath: '/etc/ssl/www.pem' }],
+    },
+  };
+  const http01Payload = {
+    commandRef: 'certbot-csr',
+    caEndpoint: CA,
+    challengeType: 'http-01',
+    webrootRef: 'site',
+  };
+
+  it('sends a webroot name entered by hand', async () => {
+    setUp();
+    await screen.findByLabelText(/^ACME command profile/);
+    fill(/^ACME command profile/, 'certbot-csr');
+    fill(/^CA endpoint/, CA);
+    fill(/^Domain validation/, 'http-01');
+    expect(confirm()).toBeDisabled();
+    fill(/^Webroot name/, 'site');
+    fireEvent.click(confirm());
+    await waitFor(() =>
+      expect(mocks.setUpCertificateRenewal).toHaveBeenCalledWith(
+        'ws-1',
+        'cert-1',
+        { payload: http01Payload }
+      )
+    );
+  });
+
+  it('copies an HTTP-01 profile', async () => {
+    mocks.listRenewalProfiles.mockResolvedValue({ items: [profile] });
+    setUp();
+    expect(await screen.findByText(/HTTP-01 webroot/)).toHaveTextContent(
+      'site'
+    );
+    fireEvent.click(confirm());
+    await waitFor(() =>
+      expect(mocks.setUpCertificateRenewal).toHaveBeenCalledWith(
+        'ws-1',
+        'cert-1',
+        { payload: http01Payload }
+      )
+    );
+  });
+
+  it('refuses to copy an HTTP-01 profile for a wildcard certificate', async () => {
+    mocks.listRenewalProfiles.mockResolvedValue({ items: [profile] });
+    setUp({ subjectAltNames: ['www.example.com', '*.example.com'] });
+    expect(await screen.findByText(WILDCARD_MESSAGE)).toBeInTheDocument();
+    expect(confirm()).toBeDisabled();
+  });
+});

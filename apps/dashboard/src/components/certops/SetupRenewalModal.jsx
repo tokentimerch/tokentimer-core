@@ -7,7 +7,6 @@ import {
   Button,
   Flex,
   FormControl,
-  FormHelperText,
   FormLabel,
   HStack,
   Input,
@@ -19,7 +18,6 @@ import {
   ModalOverlay,
   Radio,
   RadioGroup,
-  SimpleGrid,
   Spinner,
   Stack,
   Switch,
@@ -35,18 +33,26 @@ import {
 import { useDashboardThemeColors } from '../../hooks/useDashboardTheme';
 import { setUpCertificateRenewal } from './certopsApi.js';
 import { listRenewalProfiles } from './certopsRenewalApi.js';
+import AcmeValidationFields from './AcmeValidationFields.jsx';
+import {
+  EMPTY_VALIDATION,
+  HTTP_01,
+  hasWildcardConflict,
+  isValidationComplete,
+  validationFromProfile,
+  validationPayload,
+} from './acmeChallenge.js';
 import AgentShellConsole from './AgentShellConsole.jsx';
 
-/** A profile is only offerable as a preset when it carries all four fields
- * this modal needs; an incomplete or pre-derivation row would just hand the
+/** A profile is only offerable as a preset when it carries every field this
+ * modal needs; an incomplete or pre-derivation row would just hand the
  * user blanks with extra steps. */
 function isUsablePreset(profile) {
   const renewal = profile?.renewalProfile;
   return Boolean(
     renewal?.acme?.commandRef &&
     renewal?.ca?.endpoint &&
-    renewal?.dns?.provider &&
-    renewal?.dns?.zone
+    isValidationComplete(validationFromProfile(renewal))
   );
 }
 
@@ -98,7 +104,7 @@ function presetMatchesCertificate(profile, certificatePath) {
  * server enforces both and this modal surfaces whichever precondition it
  * refuses on rather than guessing them client-side.
  *
- * The ACME command, CA endpoint, and DNS provider/zone are asked for because
+ * The ACME command, CA endpoint and domain validation are asked for because
  * this certificate has no prior issuance job to derive them from; a
  * certificate TokenTimer originally issued already has a profile and never
  * reaches this modal. Typing these from memory is error-prone (they must
@@ -141,8 +147,7 @@ export default function SetupRenewalModal({
 
   const [commandRef, setCommandRef] = useState('');
   const [caEndpoint, setCaEndpoint] = useState('');
-  const [dnsZone, setDnsZone] = useState('');
-  const [dnsProvider, setDnsProvider] = useState('');
+  const [validation, setValidation] = useState(EMPTY_VALIDATION);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [createdJobId, setCreatedJobId] = useState(null);
@@ -151,8 +156,7 @@ export default function SetupRenewalModal({
     if (!isOpen) return;
     setCommandRef('');
     setCaEndpoint('');
-    setDnsZone('');
-    setDnsProvider('');
+    setValidation(EMPTY_VALIDATION);
     setSubmitting(false);
     setError('');
     setCreatedJobId(null);
@@ -253,23 +257,34 @@ export default function SetupRenewalModal({
     const renewal = selectedPreset.renewalProfile || {};
     setCommandRef(renewal.acme?.commandRef || '');
     setCaEndpoint(renewal.ca?.endpoint || '');
-    setDnsZone(renewal.dns?.zone || '');
-    setDnsProvider(renewal.dns?.provider || '');
+    setValidation(validationFromProfile(renewal));
   }, [selectedPreset]);
 
-  const resolvedFields = usingPreset
-    ? {
-        commandRef: selectedPreset?.renewalProfile?.acme?.commandRef || '',
-        caEndpoint: selectedPreset?.renewalProfile?.ca?.endpoint || '',
-        dnsZone: selectedPreset?.renewalProfile?.dns?.zone || '',
-        dnsProvider: selectedPreset?.renewalProfile?.dns?.provider || '',
-      }
-    : {
-        commandRef: commandRef.trim(),
-        caEndpoint: caEndpoint.trim(),
-        dnsZone: dnsZone.trim(),
-        dnsProvider: dnsProvider.trim(),
-      };
+  const resolvedValidation = usingPreset
+    ? validationFromProfile(selectedPreset?.renewalProfile)
+    : validation;
+  const resolvedFields = {
+    ...(usingPreset
+      ? {
+          commandRef: selectedPreset?.renewalProfile?.acme?.commandRef || '',
+          caEndpoint: selectedPreset?.renewalProfile?.ca?.endpoint || '',
+        }
+      : {
+          commandRef: commandRef.trim(),
+          caEndpoint: caEndpoint.trim(),
+        }),
+    ...validationPayload(resolvedValidation),
+  };
+  const certificateNames = [
+    certificate?.commonName,
+    ...(Array.isArray(certificate?.subjectAltNames)
+      ? certificate.subjectAltNames
+      : []),
+  ];
+  const wildcardConflict = hasWildcardConflict(
+    resolvedValidation,
+    certificateNames
+  );
 
   const canSubmit =
     Boolean(workspaceId) &&
@@ -279,8 +294,8 @@ export default function SetupRenewalModal({
     (usingPreset ? Boolean(selectedPreset) : true) &&
     Boolean(resolvedFields.commandRef) &&
     Boolean(resolvedFields.caEndpoint) &&
-    Boolean(resolvedFields.dnsZone) &&
-    Boolean(resolvedFields.dnsProvider);
+    isValidationComplete(resolvedValidation) &&
+    !wildcardConflict;
 
   const handleConfirm = async () => {
     if (!canSubmit) return;
@@ -406,7 +421,7 @@ export default function SetupRenewalModal({
                     <>
                       <Text fontSize='sm' color={muted}>
                         Picking a profile copies its command, CA endpoint, and
-                        DNS settings into this setup; it does{' '}
+                        domain validation into this setup; it does{' '}
                         <Text as='span' fontWeight='medium'>
                           not
                         </Text>{' '}
@@ -457,6 +472,8 @@ export default function SetupRenewalModal({
                           <Stack spacing={2}>
                             {visiblePresets.map(preset => {
                               const renewal = preset.renewalProfile || {};
+                              const presetValidation =
+                                validationFromProfile(renewal);
                               const certPath = presetCertPath(preset);
                               const selected = preset.id === selectedPresetId;
                               const matched = Boolean(
@@ -518,8 +535,18 @@ export default function SetupRenewalModal({
                                       CA: {renewal.ca?.endpoint}
                                     </Text>
                                     <Text>
-                                      DNS: {renewal.dns?.provider} &middot;{' '}
-                                      {renewal.dns?.zone}
+                                      {presetValidation.challenge ===
+                                      HTTP_01 ? (
+                                        <>
+                                          HTTP-01 webroot:{' '}
+                                          {presetValidation.webrootRef}
+                                        </>
+                                      ) : (
+                                        <>
+                                          DNS: {presetValidation.dnsProvider}{' '}
+                                          &middot; {presetValidation.dnsZone}
+                                        </>
+                                      )}
                                     </Text>
                                     <Text noOfLines={1}>
                                       Path:{' '}
@@ -552,6 +579,19 @@ export default function SetupRenewalModal({
                           </Stack>
                         </RadioGroup>
                       )}
+                      {wildcardConflict ? (
+                        <Alert
+                          status='error'
+                          variant='subtle'
+                          borderRadius='md'
+                        >
+                          <AlertIcon boxSize={4} />
+                          <AlertDescription fontSize='sm'>
+                            HTTP-01 cannot validate wildcard names. Pick a
+                            DNS-01 profile for this certificate.
+                          </AlertDescription>
+                        </Alert>
+                      ) : null}
                       {pathMismatch ? (
                         <Alert
                           status='warning'
@@ -588,34 +628,18 @@ export default function SetupRenewalModal({
                           asking again.
                         </AlertDescription>
                       </Alert>
-                      <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={3}>
-                        <FormControl isRequired>
-                          <FormLabel fontSize='sm'>
-                            ACME command profile
-                          </FormLabel>
-                          <Input
-                            size='sm'
-                            value={commandRef}
-                            onChange={event =>
-                              setCommandRef(event.target.value)
-                            }
-                            placeholder='e.g. certbot-csr'
-                            autoComplete='off'
-                          />
-                        </FormControl>
-                        <FormControl isRequired>
-                          <FormLabel fontSize='sm'>DNS provider</FormLabel>
-                          <Input
-                            size='sm'
-                            value={dnsProvider}
-                            onChange={event =>
-                              setDnsProvider(event.target.value)
-                            }
-                            placeholder='e.g. cloudflare'
-                            autoComplete='off'
-                          />
-                        </FormControl>
-                      </SimpleGrid>
+                      <FormControl isRequired>
+                        <FormLabel fontSize='sm'>
+                          ACME command profile
+                        </FormLabel>
+                        <Input
+                          size='sm'
+                          value={commandRef}
+                          onChange={event => setCommandRef(event.target.value)}
+                          placeholder='e.g. certbot-csr'
+                          autoComplete='off'
+                        />
+                      </FormControl>
                       <FormControl isRequired>
                         <FormLabel fontSize='sm'>CA endpoint</FormLabel>
                         <Input
@@ -626,19 +650,12 @@ export default function SetupRenewalModal({
                           autoComplete='off'
                         />
                       </FormControl>
-                      <FormControl isRequired>
-                        <FormLabel fontSize='sm'>DNS zone</FormLabel>
-                        <Input
-                          size='sm'
-                          value={dnsZone}
-                          onChange={event => setDnsZone(event.target.value)}
-                          placeholder='e.g. example.com'
-                          autoComplete='off'
-                        />
-                        <FormHelperText>
-                          The zone the DNS-01 challenge record is created in.
-                        </FormHelperText>
-                      </FormControl>
+                      <AcmeValidationFields
+                        value={validation}
+                        onChange={setValidation}
+                        names={certificateNames}
+                        isRequired
+                      />
                     </>
                   )}
                 </>
