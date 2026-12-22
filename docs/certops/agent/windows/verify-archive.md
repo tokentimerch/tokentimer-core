@@ -36,40 +36,66 @@ if ($expected.Count) { throw "Missing signed files: $($expected.Keys -join ', ')
 
 ## Check a package with bundled Node.js
 
-[Not published yet](setup.md#package-availability). When a release includes it, download the `windows-amd64` archive with its `.sha256`, `.cdx.json` (SBOM), `.inventory.json` and `.inventory.json.p7` files, and `windows-bundle-authenticode.json`. In an elevated PowerShell session, run this check from the download folder. It compares the downloads with the receipt, extracts the archive into a protected folder, then checks every file and every Windows signature. For an offline server, copy the files there first.
+[Not published yet](setup.md#package-availability). When a release includes it, download these four files into one folder:
+
+- `tokentimer-agent-X.Y.Z-windows-amd64.tgz`: the package
+- `tokentimer-agent-X.Y.Z-windows-amd64.cdx.json`: the SBOM
+- `tokentimer-agent-X.Y.Z-windows-amd64.inventory.json`: the checksums of the package, the SBOM and every packaged file
+- `tokentimer-agent-X.Y.Z-windows-amd64.inventory.json.p7`: TokenTimer's signature of the inventory
+
+Open an elevated PowerShell session in that folder. Set `$version`, then run the whole block. It extracts the package into a new protected folder. It stops if a file was changed or comes from another publisher. Keep `$publisherId` as shown: it identifies TokenTimer and stays the same when the signing certificate is renewed.
 
 ```powershell
+& {
 $ErrorActionPreference = 'Stop'
 $version = 'X.Y.Z'
-$name = "tokentimer-agent-$version-windows-amd64"
-$receipt = Get-Content -LiteralPath .\windows-bundle-authenticode.json -Raw | ConvertFrom-Json
-if ($receipt.status -ne 'passed' -or $receipt.version -ne $version) { throw 'Wrong signature receipt' }
-foreach ($asset in $receipt.assets.PSObject.Properties.Value) {
-    if ((Get-FileHash -LiteralPath $asset.name).Hash -ine $asset.sha256) { throw "Checksum mismatch: $($asset.name)" }
-}
+$publisherId = '1.3.6.1.4.1.311.97.535276256.465549240.620995232.62959730'
+$name = Join-Path $PWD.ProviderPath "tokentimer-agent-$version-windows-amd64"
+# The signature must cover the inventory, and the inventory must cover the downloads.
+$bytes = [IO.File]::ReadAllBytes("$name.inventory.json")
+Add-Type -AssemblyName System.Security
+$cms = New-Object Security.Cryptography.Pkcs.SignedCms
+$cms.Decode([IO.File]::ReadAllBytes("$name.inventory.json.p7"))
+$cms.CheckSignature($true)
+if ($cms.SignerInfos.Count -ne 1 -or
+    [Convert]::ToBase64String($cms.ContentInfo.Content) -cne [Convert]::ToBase64String($bytes)) { throw 'The inventory differs from its signature' }
+$inventory = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+if ($inventory.version -cne $version -or $inventory.architecture -cne 'amd64') { throw 'The inventory describes another package' }
+if ((Get-FileHash -LiteralPath "$name.tgz").Hash -ine $inventory.archive.sha256) { throw 'The package differs from the inventory' }
+if ((Get-FileHash -LiteralPath "$name.cdx.json").Hash -ine $inventory.sbom.sha256) { throw 'The SBOM differs from the inventory' }
 $root = "$env:ProgramFiles\TokenTimerAgentPackage-$version"
 New-Item -ItemType Directory -Path $root | Out-Null
 icacls $root /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /Q
 if ($LASTEXITCODE) { throw 'Could not protect the package folder' }
-tar -xzf "$name.tgz" -C $root
-if ($LASTEXITCODE) { throw 'Could not extract the archive' }
+& "$env:SystemRoot\System32\tar.exe" -xzf "$name.tgz" -C $root
+if ($LASTEXITCODE) { throw 'Could not extract the package' }
 icacls $root /setowner '*S-1-5-32-544' /T /Q
 if ($LASTEXITCODE) { throw 'Could not set the package owner' }
-$inventory = Get-Content -LiteralPath ".\$name.inventory.json" -Raw | ConvertFrom-Json
 $listed = $inventory.files | ForEach-Object { "$($_.path) $($_.sha256)" }
 $found = Get-ChildItem -LiteralPath $root -Recurse -File -Force | ForEach-Object {
     $_.FullName.Substring($root.Length + 1).Replace('\', '/') + ' ' + (Get-FileHash -LiteralPath $_.FullName).Hash.ToLower()
 }
 if (Compare-Object $listed $found) { throw 'The extracted files differ from the inventory' }
-foreach ($entry in @($receipt.files) + $receipt.runtime) {
-    $sig = Get-AuthenticodeSignature -LiteralPath "$root\package\$($entry.path)"
-    if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw "Invalid timestamped signature: $($entry.path)" }
-    $cert = [IO.MemoryStream]::new($sig.SignerCertificate.RawData)
-    try { $publisher = (Get-FileHash -InputStream $cert).Hash } finally { $cert.Dispose() }
-    if ($publisher -ine $entry.publisherSha256) { throw "Publisher mismatch: $($entry.path)" }
+# Windows checks the publisher certificate of these files. The inventory must use the same one.
+$signer = [Convert]::ToBase64String($cms.SignerInfos[0].Certificate.RawData)
+$confirmed = 0
+foreach ($file in Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object { $_.Extension -in '.exe', '.ps1' }) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+    if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw "Invalid timestamped signature: $($file.FullName)" }
+    # The Node.js project signs its own runtime.
+    if ($file.FullName -eq "$root\package\runtime\amd64\node.exe") { continue }
+    $ids = $sig.SignerCertificate.Extensions | ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value }
+    if ($ids -cnotcontains $publisherId -or [Convert]::ToBase64String($sig.SignerCertificate.RawData) -cne $signer) {
+        throw "Unexpected publisher: $($file.FullName)"
+    }
+    $confirmed++
 }
+if (!$confirmed) { throw 'No file signed by TokenTimer was found' }
 "Verified. Install from $root\package"
+}
 ```
+
+The check works offline: copy the four files to the server first. The server must trust `Microsoft Identity Verification Root Certificate Authority 2020`, which Windows normally adds when it is online.
 
 If the check stops, do not install. Delete the extracted folder and download the files again. If it stops again, contact support.
 

@@ -83,6 +83,9 @@ foreach ($signer in @(
     }
 }
 $null = Confirm-WindowsInventoryCms -InventoryPath $inventory -SignaturePath $signature -ExpectedInventorySha256 $inventoryDigest @pins
+# Administrators compare the signatures with the publisher ID printed in the guide.
+$guide = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../docs/certops/agent/windows/verify-archive.md') -Raw
+if (!$guide.Contains("'$($env:TT_SIGNING_PROFILE_EKU)'")) { throw 'The verification guide shows another publisher ID' }
 $inventoryPublisher = $proof.Publisher.GetCertHashString('SHA256').ToLowerInvariant()
 if (@(@($files.publisherSha256) + $inventoryPublisher | Select-Object -Unique).Count -ne 1) {
     throw 'The files and the inventory must share one publisher certificate'

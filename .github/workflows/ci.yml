@@ -1255,12 +1255,20 @@ jobs:
           if (-not $?) { throw 'Synthetic installer policy failed in Windows PowerShell' }
           pwsh -NoProfile -NonInteractive -File ./scripts/certops-installer-fresh.test.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic installer policy failed in PowerShell 7' }
+      - name: Check the published verification of the Windows package
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          & ./scripts/windows-package-guide.test.ps1
+          pwsh -NoProfile -NonInteractive -File ./scripts/windows-package-guide.test.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'The published verification failed in PowerShell 7' }
       - name: Exercise installer activation using owned temporary files
         if: runner.os == 'Windows'
         shell: powershell
         run: |
           if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Windows PowerShell 5.1 is required for installer compatibility' }
           & ./scripts/certops-installer-swap.test.ps1
+          & ./scripts/certops-installer-repair-state.test.ps1
           $env:PSExecutionPolicyPreference = 'Restricted'
           node scripts/certops-installer-second-rename-support.js
           if ($LASTEXITCODE -ne 0) { throw 'Restricted-parent installer activation control failed' }

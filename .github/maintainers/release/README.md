@@ -65,7 +65,8 @@ to `main` during these steps:
    `candidate`, `scripts/windows-bundle-acceptance.ps1` and
    `scripts/windows-bundle-control-plane.js` into one folder on a disposable
    Windows Server 2019 machine without Node.js. In an elevated Windows PowerShell
-   session there:
+   session there, first run the [published check](../../../docs/certops/agent/windows/verify-archive.md#check-a-package-with-bundled-nodejs)
+   from `candidate`. It must end with `Verified.` Then run:
 
    ```powershell
    Unblock-File .\windows-bundle-acceptance.ps1, .\windows-bundle-control-plane.js

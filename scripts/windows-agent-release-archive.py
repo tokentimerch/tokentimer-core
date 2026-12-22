@@ -37,11 +37,11 @@ def main():
     args = parser.parse_args()
 
     if not archive_tools.BINDING.VERSION.fullmatch(args.version):
-        raise ValueError("Invalid generic agent archive name")
+        raise ValueError("Invalid agent version")
     name = f"tokentimer-agent-{args.version}.tgz" if args.architecture == "generic" \
         else f"tokentimer-agent-{args.version}-windows-{args.architecture}.tgz"
     if args.archive.name != name:
-        raise ValueError("Invalid generic agent archive name")
+        raise ValueError("Invalid agent archive name")
     archive = archive_tools.read_bounded(args.archive, archive_tools.BINDING.MAX_ARCHIVE)
     if hashlib.sha256(archive).hexdigest() != args.sha256:
         raise ValueError("Agent archive digest differs from the producer")

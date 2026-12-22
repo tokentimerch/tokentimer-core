@@ -33,6 +33,9 @@ if (-not $UnsignedTest) {
     $assetNames.receipt = 'windows-bundle-authenticode.json'
 }
 
+# Present in every TokenTimer signing certificate, and published in verify-archive.md.
+$publisherId = '1.3.6.1.4.1.311.97.535276256.465549240.620995232.62959730'
+
 function Get-Sha256([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
@@ -87,9 +90,16 @@ function Assert-SignedPackage([string]$PackageRoot, $Receipt) {
         if ((Get-Sha256 $path) -cne $entry.sha256) { throw "file differs from the receipt: $($entry.path)" }
         Assert-Signature $path $entry.publisherSha256
     }
+    foreach ($entry in $Receipt.files) {
+        $certificate = (Get-AuthenticodeSignature -LiteralPath (Join-Path $PackageRoot $entry.path)).SignerCertificate
+        $ids = $certificate.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value }
+        if ($ids -cnotcontains $publisherId -or $entry.publisherSha256 -cne $Receipt.inventoryPublisherSha256) {
+            throw "not signed by TokenTimer: $($entry.path)"
+        }
+    }
 
-    # Certificate chain and signing time of this CMS are verified by the signing
-    # workflow. Here it must contain the exact inventory from the same publisher.
+    # Windows has checked the publisher certificate of the files above. The inventory
+    # must be signed with that same certificate, as in the published guide.
     Add-Type -AssemblyName System.Security
     $cms = New-Object Security.Cryptography.Pkcs.SignedCms
     $cms.Decode([IO.File]::ReadAllBytes((Join-Path $candidate $assetNames.inventorySignature)))
@@ -138,19 +148,16 @@ function Invoke-Installer([string]$PackageRoot, [string[]]$Arguments, [string]$T
     [pscustomobject]@{ ExitCode = $code; Output = $output -join "`n" }
 }
 
-# Runs the installer as an account other than the one that installed the agent.
-function Invoke-InstallerAsSystem([string]$PackageRoot, [string[]]$Arguments) {
+function Invoke-AsSystem([string]$Program, [string]$Arguments) {
     $task = "TokenTimerAcceptance-$([Guid]::NewGuid().ToString('N'))"
-    $log = "$work\system-installer.txt"
-    $command = '/d /c ""{0}\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{1}\scripts\install-agent.ps1" {2} > "{3}" 2>&1"' -f
-        (Join-Path $env:SystemRoot 'System32'), $PackageRoot, ($Arguments -join ' '), $log
-    $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\cmd.exe') -Argument $command
+    $log = "$work\$task.txt"
+    $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\cmd.exe') -Argument "/d /c `"`"$Program`" $Arguments > `"$log`" 2>&1`""
     $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
     $null = Register-ScheduledTask -TaskName $task -Action $action -Principal $principal
     try {
         Start-ScheduledTask -TaskName $task
         # 267009 means still running and 267011 not started yet.
-        Wait-Until 'installer run by another account' 300 { (Get-ScheduledTaskInfo -TaskName $task).LastTaskResult -notin 267009, 267011 }
+        Wait-Until 'command run as SYSTEM' 300 { (Get-ScheduledTaskInfo -TaskName $task).LastTaskResult -notin 267009, 267011 }
         $code = (Get-ScheduledTaskInfo -TaskName $task).LastTaskResult
     } finally {
         Unregister-ScheduledTask -TaskName $task -Confirm:$false
@@ -158,6 +165,27 @@ function Invoke-InstallerAsSystem([string]$PackageRoot, [string[]]$Arguments) {
     $output = @(Get-Content -LiteralPath $log)
     $output | ForEach-Object { Write-Host "  | $_" }
     [pscustomobject]@{ ExitCode = $code; Output = $output -join "`n" }
+}
+
+# Runs the installer as an account other than the one that installed the agent.
+function Invoke-InstallerAsSystem([string]$PackageRoot, [string[]]$Arguments) {
+    Invoke-AsSystem (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') (
+        "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$PackageRoot\scripts\install-agent.ps1`" $($Arguments -join ' ')")
+}
+
+# Adds a folder to the state exactly as the running agent does for its own data:
+# created by SYSTEM and restricted with the packaged permission code.
+function Add-AgentPrivateFolder([string]$PackageRoot, [string]$Path) {
+    $script = "$work\private-folder.js"
+    [IO.File]::WriteAllText($script, @'
+const fs = require("node:fs");
+const [, , platform, folder] = process.argv;
+fs.mkdirSync(folder);
+require(platform).applyRestrictivePermissions(folder, { kind: "directory" });
+fs.writeFileSync(`${folder}/entry.json`, "{}");
+'@)
+    $result = Invoke-AsSystem "$PackageRoot\runtime\amd64\node.exe" "`"$script`" `"$PackageRoot\src\platform\index.js`" `"$Path`""
+    if ($result.ExitCode -ne 0) { throw 'could not create a private agent folder' }
 }
 
 function Assert-InstallerRefusal($Result, [string]$Reason) {
@@ -365,8 +393,13 @@ try {
     # The kept state belongs to one package: another one would be an upgrade.
     Assert-InstallerRefusal (Invoke-Installer "$work\modified\package" $install) 'installed package differs from this package'
     Assert-Uninstalled $state
+    # An agent that has worked keeps folders that administrators cannot open.
+    $private = "$installRoot\state\acceptance-private"
+    Add-AgentPrivateFolder $package $private
     $before = Get-Status
-    Assert-Repaired (Invoke-Installer $package $install) $before $state
+    $result = Invoke-Installer $package $install
+    Assert-Repaired $result $before $state
+    if (($result.Output -replace '\s+', '') -notmatch [regex]::Escape(($private -replace '\s+', ''))) { throw 'repair did not report the folder that it could not check' }
 
     Write-Host '== Repair again from another administrative account'
     $result = Invoke-Installer $package @('--uninstall')
