@@ -6,7 +6,7 @@ Use this guide after installation for upgrades, compatibility, logs, failed jobs
 
 ## Troubleshooting
 
-[Registration and heartbeat](#registration-replacement-and-declaration-refresh) · [Agent logs and job errors](operations/job-errors.md) · [Windows recovery](windows/recovery.md) · [Compatibility](operations/compatibility.md)
+[Registration and heartbeat](#registration-replacement-and-declaration-refresh) · [Agent logs and job errors](operations/job-errors.md) · [Linux memory limit](linux/installer.md#memory-limit) · [Windows recovery](windows/recovery.md) · [Compatibility](operations/compatibility.md)
 
 ## Registration replacement and declaration refresh
 
@@ -55,7 +55,7 @@ Stage the checksum-verified classic package separately. Run the installer elevat
 
 ### Linux removal behavior
 
-`install-agent.sh --uninstall` stops and disables the service, then removes the app directory, unit file, drop-in override, and polkit rule. It preserves the state directory and system user. Retire the agent in the dashboard too; otherwise the fleet continues to list it until the stale-agent sweep marks it offline. Manually delete state only after preserving required credentials, custody keys, and recovery journals.
+`install-agent.sh --uninstall` stops and disables the service, then removes the app directory, unit file, generated drop-ins, and polkit rule. It preserves the state directory and system user. Retire the agent in the dashboard too; otherwise the fleet continues to list it until the stale-agent sweep marks it offline. Manually delete state only after preserving required credentials, custody keys, and recovery journals.
 
 ## Deploy and update agents at scale
 

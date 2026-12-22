@@ -238,6 +238,16 @@
   },
   "sites": [
     {
+      "id": "cae3cc7aad8d8c524697",
+      "file": "packages/agent/scripts/host/outage-memory.test.js",
+      "line": 17,
+      "name": "a control-plane outage with a large backlog keeps the agent's memory bounded and loses no outcome",
+      "kind": "test(..., { skip }) option-object",
+      "reason": "platform",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
       "id": "15cbbffb8d4b35c15603",
       "file": "packages/agent/scripts/host/windows-contained-process.test.js",
       "line": 13,
@@ -337,8 +347,18 @@
     {
       "id": "2766ca6f6620ef329694",
       "file": "packages/agent/scripts/install-agent-sh.test.js",
-      "line": 128,
+      "line": 129,
       "name": "install-agent.sh Linux systemd dry runs",
+      "kind": "describe(..., { skip }) option-object",
+      "reason": "platform",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "70718b4d2cd8f4d45bf1",
+      "file": "packages/agent/scripts/install-agent-sh.test.js",
+      "line": 241,
+      "name": "packaged service memory limit",
       "kind": "describe(..., { skip }) option-object",
       "reason": "platform",
       "environment": "linux-filesystem",
@@ -654,6 +674,16 @@
       "file": "packages/agent/src/acme/acme.test.js",
       "line": 796,
       "name": "acme.sh wrapper uses the explicit runtime and never falls back to PATH",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "871919488280c2129740",
+      "file": "packages/agent/src/acme/command.test.js",
+      "line": 60,
+      "name": "a POSIX client killed from outside explains itself, unlike one the agent stopped",
+      "kind": "test(..., { skip }) option-object",
+      "reason": "platform",
       "environment": "linux-filesystem",
       "workflowJob": "backend_quality"
     },

@@ -44,9 +44,21 @@ the same surface with the operator-relevant caveats.
 | `--no-trust-store` | no | Linux: skip the OS trust-store sandbox/ACL grant. Windows: accepted, no effect (the service still runs as LocalSystem). |
 | `--reload-service NAME` | no | Allows `systemctl reload NAME` through a generated polkit rule. Repeatable. Allowlist: `nginx`, `apache`/`apache2`, `httpd`, `haproxy`. Polkit rather than sudoers because the unit keeps `NoNewPrivileges=true`, under which sudo cannot escalate at all. On Windows this flag is accepted for parity and does not install a polkit rule. A re-run merges with the reload grants already on the host, so adding one service never drops another. |
 | `--replace-reload-services` | no | Makes the `--reload-service` list authoritative: grants not listed are removed and the installer prints each dropped unit. With no `--reload-service` it removes the polkit rule. Linux only. |
+| `--memory-max SIZE` | no | [Memory limit](#memory-limit) of the service, for example `768M` or `1G`. Later runs keep it. `default` restores the packaged 512M and `infinity` removes the limit. |
 | `--allow-insecure-local-http` | no | Development only. Permits plain `http://` for loopback hosts only, and writes `allowInsecureLocalHttp=true` into `config.json`. |
 | `--dry-run` | no | Print every action, execute nothing. Also valid with `--uninstall`. |
 | `--uninstall` | no | See [Operations](../operations.md#upgrade-and-uninstall). |
+
+## Memory limit
+
+The service may use at most 512 MiB and no swap, so it cannot starve other applications on the host. Expect about 50 MiB at rest, 100 MiB during a Certbot renewal and up to 200 MiB during a long TokenTimer outage.
+
+- Programs the agent starts count too, such as the ACME client and reload commands. A daemon started directly by a hook also counts: let hooks use `systemctl` instead.
+- To change the limit, re-run the installer with your usual options and `--memory-max`, for example `--memory-max 1G`. Do not use `systemctl edit`: the installer replaces that file.
+- At the limit, systemd restarts the agent. Undelivered job results stay on disk.
+- To find the cause, run `journalctl -u tokentimer-agent | grep -Ei "memory limit|OOM killer"`.
+
+The Windows service has no memory limit yet.
 
 ## OS trust store
 

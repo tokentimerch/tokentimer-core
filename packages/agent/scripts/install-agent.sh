@@ -57,6 +57,8 @@ RELOAD_SERVICES=""
 # 1: the --reload-service list replaces them (see --replace-reload-services).
 POLKIT_REPLACE=0
 WRITE_PATHS_FILE=""
+# Empty: keep the limit already on the host. "default": packaged limit.
+MEMORY_MAX=""
 ALLOW_INSECURE_LOCAL_HTTP=0
 # auto: grant when Debian/RHEL trust-store tools are present (Ubuntu
 # 22/24/26 and AlmaLinux 9). on: require them. off: skip.
@@ -65,6 +67,7 @@ VALIDATE_SERVER_URL_JS="$SCRIPT_DIR/validate-server-url.js"
 
 UNIT_DROPIN_DIR="/etc/systemd/system/${UNIT_NAME}.d"
 UNIT_DROPIN_FILE="$UNIT_DROPIN_DIR/override.conf"
+MEMORY_DROPIN_FILE="$UNIT_DROPIN_DIR/memory.conf"
 POLKIT_RULE_FILE="/etc/polkit-1/rules.d/50-tokentimer-agent.rules"
 HOST_SANDBOX_JS="$SCRIPT_DIR/host-sandbox.js"
 
@@ -135,6 +138,10 @@ Options:
                          not listed are removed (the installer prints each
                          dropped unit). With no --reload-service this removes
                          the polkit rule entirely.
+  --memory-max SIZE      Memory ceiling for the agent and the processes it
+                         starts, for example 768M or 1G. "infinity" removes
+                         the ceiling. Later runs keep the value; "default"
+                         returns to the packaged limit (512M).
   --allow-insecure-local-http
                          Permit plain http:// ONLY for loopback hosts, matching
                          the runtime allowInsecureLocalHttp gate. Required for
@@ -142,7 +149,7 @@ Options:
                          writes allowInsecureLocalHttp=true into config.json.
   --dry-run              Print every action without executing anything.
   --uninstall            Stop/disable the service and remove the app dir,
-                         unit file, drop-in override, and polkit rule. The
+                         unit file, generated drop-ins, and polkit rule. The
                          state dir (credential, keys) and the system user are
                          preserved; remove them manually once you are sure
                          (rm -rf /opt/tokentimer-agent &&
@@ -163,6 +170,9 @@ Layout created:
   .../tokentimer-agent.service.d/override.conf
                                 generated ReadWritePaths (state + --write-path
                                 + auto-detected OS trust-store dirs)
+  .../tokentimer-agent.service.d/memory.conf
+                                optional, only when --memory-max is set
+                                (re-runs keep it)
   /etc/polkit-1/rules.d/50-tokentimer-agent.rules
                                 optional, only when --reload-service is set
                                 (re-runs merge; see --replace-reload-services)
@@ -259,6 +269,16 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --replace-reload-services) POLKIT_REPLACE=1; shift ;;
+    --memory-max)
+      [ -n "${2:-}" ] || fail "--memory-max requires a size such as 768M"
+      MEMORY_MAX="$2"
+      shift 2
+      ;;
+    --memory-max=*)
+      MEMORY_MAX="${1#--memory-max=}"
+      [ -n "$MEMORY_MAX" ] || fail "--memory-max requires a size such as 768M"
+      shift
+      ;;
     --allow-insecure-local-http) ALLOW_INSECURE_LOCAL_HTTP=1; shift ;;
     --trust-store)
       [ "$TRUST_STORE_MODE" = off ] && fail "cannot combine --trust-store and --no-trust-store"
@@ -310,12 +330,12 @@ if [ "$UNINSTALL" -eq 1 ]; then
     run systemctl disable "$UNIT_NAME" || true
   fi
   run rm -f "$UNIT_DEST"
-  run rm -f "$UNIT_DROPIN_FILE"
+  run rm -f "$UNIT_DROPIN_FILE" "$MEMORY_DROPIN_FILE"
   run rmdir "$UNIT_DROPIN_DIR" 2>/dev/null || true
   run rm -f "$POLKIT_RULE_FILE"
   run systemctl daemon-reload
   run rm -rf "$APP_DIR"
-  log "Uninstalled the service, drop-in override, polkit rule, and app dir."
+  log "Uninstalled the service, generated drop-ins, polkit rule, and app dir."
   log "Preserved (remove manually once you are sure):"
   log "  - $STATE_DIR (agent credential, keys, replay store)"
   log "  - system user $AGENT_USER (userdel $AGENT_USER)"
@@ -432,6 +452,11 @@ if [ "$TRUST_STORE_MODE" != off ]; then
   fi
 else
   log "Skipping OS trust-store grant (--no-trust-store)."
+fi
+
+if [ -n "$MEMORY_MAX" ] && [ "$MEMORY_MAX" != default ]; then
+  node "$HOST_SANDBOX_JS" memory-override "$MEMORY_MAX" >/dev/null \
+    || fail "invalid --memory-max: $MEMORY_MAX"
 fi
 
 VALIDATED_RELOAD_SERVICES=""
@@ -697,6 +722,22 @@ else
   node "$HOST_SANDBOX_JS" override $OVERRIDE_ARGS > "$OVERRIDE_TMP"
   chmod 0644 "$OVERRIDE_TMP"
   mv "$OVERRIDE_TMP" "$UNIT_DROPIN_FILE"
+fi
+
+# Operator memory ceiling, in its own drop-in because override.conf above is
+# rewritten on every run.
+if [ "$MEMORY_MAX" = default ]; then
+  run rm -f "$MEMORY_DROPIN_FILE"
+elif [ -n "$MEMORY_MAX" ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '%s\n' "[dry-run] write $MEMORY_DROPIN_FILE from: node $HOST_SANDBOX_JS memory-override $MEMORY_MAX"
+    node "$HOST_SANDBOX_JS" memory-override "$MEMORY_MAX" | sed 's/^/[dry-run]   /'
+  else
+    MEMORY_TMP="$MEMORY_DROPIN_FILE.tmp.$$"
+    node "$HOST_SANDBOX_JS" memory-override "$MEMORY_MAX" > "$MEMORY_TMP"
+    chmod 0644 "$MEMORY_TMP"
+    mv "$MEMORY_TMP" "$MEMORY_DROPIN_FILE"
+  fi
 fi
 
 # Write grant on OS trust-store directories. Never chown: that would steal

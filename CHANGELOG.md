@@ -9,6 +9,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Memory limit for the Linux agent.** The packaged service, including the ACME client it starts, may use at most 512 MiB and no swap. The journal explains a stop caused by memory, and undelivered job results survive the restart. **Operator action:** Upgrading the agent applies the limit. If your hooks start large programs directly, set a higher value with `--memory-max`; later upgrades keep it. [Memory limit](docs/certops/agent/linux/installer.md#memory-limit)
+
+### Fixed
+
+- After a long outage, an agent with many undelivered job results no longer loads all of them into memory, which could stop it before it delivered them.
+
 ## [0.23.0] - 2026-12-21
 
 ### Added

@@ -22,7 +22,7 @@
     "pack:release": "node scripts/pack-release.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "test": "node --test src/**/*.test.js scripts/**/*.test.js",
+    "test": "node --test src/**/*.test.js \"scripts/**/*.test.js\"",
     "build:windows-chain-helper": "node scripts/build-windows-chain-helper.js"
   },
   "files": [

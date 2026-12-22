@@ -93,6 +93,7 @@ describe(
 const installRoot = "/opt/tokentimer-agent";
 const unitPath = "/etc/systemd/system/tokentimer-agent.service";
 const dropInPath = `${unitPath}.d/override.conf`;
+const memoryDropInPath = `${unitPath}.d/memory.conf`;
 const polkitPath = "/etc/polkit-1/rules.d/50-tokentimer-agent.rules";
 
 function fileSnapshot(filename) {
@@ -114,7 +115,7 @@ function linuxHostSnapshot(writePath) {
   const paths = [
     installRoot, `${installRoot}/app`, `${installRoot}/state`,
     `${installRoot}/state/config.json`, `${installRoot}/state/bootstrap.env`,
-    unitPath, `${unitPath}.d`, dropInPath, path.dirname(polkitPath), polkitPath, writePath,
+    unitPath, `${unitPath}.d`, dropInPath, memoryDropInPath, path.dirname(polkitPath), polkitPath, writePath,
   ];
   return {
     user: user.stdout,
@@ -160,13 +161,35 @@ describe(
       assert.match(uninstall.stdout, /\[dry-run\] systemctl stop tokentimer-agent\.service/);
       assert.match(uninstall.stdout, /\[dry-run\] systemctl disable tokentimer-agent\.service/);
       assert.ok(uninstall.stdout.includes(`[dry-run] rm -f ${unitPath}`));
-      assert.ok(uninstall.stdout.includes(`[dry-run] rm -f ${dropInPath}`));
+      assert.ok(uninstall.stdout.includes(`[dry-run] rm -f ${dropInPath} ${memoryDropInPath}`));
       assert.ok(uninstall.stdout.includes(`[dry-run] rm -f ${polkitPath}`));
       assert.ok(uninstall.stdout.includes(`[dry-run] rm -rf ${installRoot}/app`));
       assert.ok(uninstall.stdout.includes(`  - ${installRoot}/state (agent credential, keys, replay store)`));
       assert.doesNotMatch(uninstall.stdout, /\[dry-run\] (?:userdel|deluser)\b/);
       assert.deepEqual(linuxHostSnapshot(writePath), before);
       assert.equal(fs.existsSync(unexpectedSystemctl), false);
+    });
+
+    it("keeps the operator's memory limit unless --memory-max is given", () => {
+      const upgrade = dryRun([]);
+      assert.equal(upgrade.status, 0, upgrade.stderr);
+      assert.doesNotMatch(upgrade.stdout, /memory\.conf/);
+
+      for (const args of [["--memory-max", "768M"], ["--memory-max=768M"]]) {
+        const raised = dryRun(args);
+        assert.equal(raised.status, 0, raised.stderr);
+        assert.ok(raised.stdout.includes(`[dry-run] write ${memoryDropInPath} from:`));
+        assert.match(raised.stdout, /^\[dry-run\] {3}MemoryMax=768M$/m);
+      }
+
+      const packaged = dryRun(["--memory-max", "default"]);
+      assert.equal(packaged.status, 0, packaged.stderr);
+      assert.ok(packaged.stdout.includes(`[dry-run] rm -f ${memoryDropInPath}`));
+
+      const invalid = dryRun(["--memory-max", "768"]);
+      assert.equal(invalid.status, 1, invalid.stdout);
+      assert.match(invalid.stderr, /invalid --memory-max: 768/);
+      assert.doesNotMatch(invalid.stdout, /\[dry-run\] (?:mkdir|write|systemctl)\b/);
     });
 
     it("fails closed on missing and invalid required arguments", () => {
@@ -208,6 +231,38 @@ describe(
       const reinstall = dryRun([], { ...env, TT_EXISTING_USER: "1", TT_EXISTING_GROUP: "1" });
       assert.equal(reinstall.status, 0, reinstall.stderr);
       assert.doesNotMatch(reinstall.stdout, /\[dry-run\] (?:groupadd|useradd|usermod)\b/);
+    });
+  },
+);
+
+describe(
+  "packaged service memory limit",
+  // skip-reason: platform - the stop explanation reads Linux cgroup files
+  { skip: process.platform !== "linux" },
+  () => {
+    const explain = (exitStatus) => {
+      const result = spawnSync("sh", [path.join(__dirname, "../bin/explain-memory-stop.sh")], {
+        encoding: "utf8",
+        timeout: 15_000,
+        env: { PATH: process.env.PATH, ...(exitStatus ? { EXIT_STATUS: exitStatus } : {}) },
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+
+    it("bounds the service and runs a stop explanation that ships in the package", () => {
+      const unit = fs.readFileSync(path.join(__dirname, "tokentimer-agent.service"), "utf8");
+      for (const setting of ["MemoryMax=512M", "MemorySwapMax=0", "OOMPolicy=continue"]) {
+        assert.match(unit, new RegExp(`^${setting}$`, "m"));
+      }
+      const script = /^ExecStopPost=-\/bin\/sh \/opt\/tokentimer-agent\/app\/(\S+)$/m.exec(unit)[1];
+      assert.ok(fs.existsSync(path.join(__dirname, "..", script)));
+    });
+
+    it("explains a full heap and stays silent on ordinary stops", () => {
+      assert.match(explain("ABRT"), /heap was full .*--memory-max SIZE/);
+      for (const status of ["", "0", "1", "86", "TERM"]) assert.equal(explain(status), "");
     });
   },
 );
