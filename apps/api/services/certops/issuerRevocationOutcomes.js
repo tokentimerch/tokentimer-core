@@ -38,4 +38,24 @@ async function recordSubmission({ client, workspaceId, jobId, agentId, claimId, 
   return { state, duplicate: true };
 }
 
-module.exports = { recordSubmission };
+// Runs after the job has its terminal status, in the same transaction. Only a
+// proven non-send or an authenticated CA rejection allows another request.
+async function settleSubmission({ client, workspaceId, jobId }) {
+  const { rows: [submission] } = await client.query(
+    "SELECT submission_state FROM certops_issuer_revocation_submissions WHERE workspace_id = $1 AND job_id = $2",
+    [workspaceId, jobId],
+  );
+  const release = { rejected: "ca_rejected", refused_before_send: "not_sent" }[submission.submission_state];
+  if (!release) {
+    await require("./issuerRevocationVerification").startVerification({ client, workspaceId, jobId });
+    return;
+  }
+  // A request that ended before its first lease confirmation needs no release.
+  await client.query(
+    `UPDATE certificate_jobs SET issuer_revocation_release = $3
+      WHERE workspace_id = $1 AND id = $2 AND status = 'blocked' AND issuer_revocation_release IS NULL`,
+    [workspaceId, jobId, release],
+  );
+}
+
+module.exports = { recordSubmission, settleSubmission };

@@ -109,7 +109,7 @@ function evaluateAgentJobEligibility({
   now = Date.now(),
 } = {}) {
   if (!agent || !job) return result(false, "facts_unavailable", false);
-  if (job.operation === "revoke-from-issuer" &&
+  if (["revoke-from-issuer", "verify-issuer-revocation"].includes(job.operation) &&
       (agent.platform !== "linux" || !job.assignedAgentId ||
        !["issuer-acme-revocation-v1", EVIDENCE_CLAIM_BINDING_CAPABILITY].every(capability =>
          hasFreshCapability({ declaredCapabilities: agent.declaredCapabilities,

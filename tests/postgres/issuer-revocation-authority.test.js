@@ -1,52 +1,165 @@
 "use strict";
-const { test } = require("node:test");
+
+const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
-const { randomUUID } = require("node:crypto");
-const { Client } = require("pg");
-const { loadAuthorizedIssuerRevocation } = require("../../apps/api/services/certops/issuerRevocationJobs");
-const { computeJobPayloadApprovalHash } = require("../../apps/api/services/certops/jobApprovals");
+const { createWorkspace, pool, query } = require("./issuer-revocation-fixture");
+const { ensureActiveSigningKey } = require("../../apps/api/services/certops/jobSigning");
 
-assert.equal(process.env.DB_HOST, "127.0.0.1");
-assert.match(process.env.DB_NAME || "", /_test$/);
-const connection = { host: process.env.DB_HOST, port: Number(process.env.DB_PORT), user: process.env.DB_USER,
-  password: process.env.DB_PASSWORD, database: process.env.DB_NAME };
+const CLEARED = "CERTOPS_ISSUER_REVOCATION_CONFIRMATION_CLEARED";
+const reviews = jobId => query(`SELECT sequence, requires_independent_approval AS independent, approved_by_user_id AS approver, cleared_reason AS cleared
+  FROM certops_issuer_revocation_reviews WHERE job_id = $1 ORDER BY sequence`, [jobId]);
+const only = async f => (await f.read()).requests[0];
 
-test("issuer authority rechecks workspace policy revision and issuance binding in PostgreSQL", async () => {
-  const db = new Client(connection);
-  await db.connect();
-  const schema = `issuer_${randomUUID().replaceAll("-", "")}`;
+before(() => ensureActiveSigningKey());
+after(() => pool.end());
+
+test("with Job approval off the confirmed request is dispatched without an approver", async () => {
+  const f = await createWorkspace({ approval: false });
+  const before = await f.read();
+  assert.deepEqual(before.eligibility, { eligible: true, approvalRequired: false, reasons: [] });
+  assert.equal(before.certificate.directoryOrigin, "https://ca.example");
+  const { job } = await f.request();
+  assert.equal(job.status, "pending");
+  assert.deepEqual(await reviews(job.id), [{ sequence: 1, independent: false, approver: null, cleared: null }]);
+  assert.equal((await only(f)).approval.state, "not_required");
+  const [signed] = await f.claim();
+  assert.equal(signed.payload.issuerRevocation.certificateSha256, f.fingerprint);
+  assert.equal(signed.payload.issuerRevocationReceiptJobId, undefined);
+});
+
+test("switching Job approval on, off or back clears the confirmation and its approval", async () => {
+  const f = await createWorkspace({ approval: true });
+  const { job } = await f.request();
+  await f.approve(job.id);
+  await f.setApproval(false);
+  await f.setApproval(true);
+  // Shown at once, before the agent or the maintenance worker looks at it.
+  let shown = await only(f);
+  assert.equal(shown.request.state, "cleared");
+  assert.equal(shown.approval.state, "cleared");
+  assert.equal(shown.actions.reconfirm, true);
+  assert.equal((await f.read(f.approver)).requests[0].actions.reconfirm, false);
+
+  assert.deepEqual(await f.claim(), []);
+  let row = await f.job(job.id);
+  assert.deepEqual([row.status, row.error_code, row.approved_at], ["pending_approval", CLEARED, null]);
+  assert.deepEqual(await reviews(job.id), [{ sequence: 1, independent: true, approver: f.approver, cleared: "workspace_policy_changed" }]);
+  // The cleared request can be neither approved nor dispatched.
+  await assert.rejects(f.approve(job.id), { code: CLEARED });
+  assert.deepEqual(await f.claim(), []);
+  await assert.rejects(f.confirm(job.id, f.approver), { code: "INSUFFICIENT_ROLE" });
+
+  assert.equal((await f.confirm(job.id)).status, "pending_approval");
+  assert.deepEqual(await f.claim(), []);
+  await f.approve(job.id);
+  shown = await only(f);
+  assert.deepEqual([shown.request.state, shown.approval.state, shown.approval.by], ["waiting", "approved", "Approver"]);
+
+  // Turning the setting off changes the kind of confirmation that is needed.
+  await f.setApproval(false);
+  assert.deepEqual(await f.claim(), []);
+  assert.equal((await reviews(job.id)).at(-1).cleared, "approval_setting_changed");
+  assert.equal((await f.confirm(job.id)).status, "pending");
+  row = await f.job(job.id);
+  assert.deepEqual([row.error_code, row.approved_by_user_id], [null, null]);
+  assert.equal((await f.claim()).length, 1);
+});
+
+test("a lost role clears the request, whether the requester or the approver lost it", async () => {
+  const f = await createWorkspace({ approval: true });
+  const { job } = await f.request();
+  await f.approve(job.id);
+  await f.setRole(f.approver, "viewer");
+  assert.deepEqual(await f.claim(), []);
+  assert.equal((await reviews(job.id))[0].cleared, "permission_changed");
+  await f.setRole(f.approver, "workspace_manager");
+  await f.confirm(job.id);
+  await assert.rejects(f.approve(job.id, f.requester), { code: "CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN" });
+  await f.setRole(f.requester, "viewer");
+  await assert.rejects(f.approve(job.id), { code: CLEARED });
+  await assert.rejects(f.confirm(job.id), { code: "INSUFFICIENT_ROLE" });
+  // The worker clears it even when no agent asks for work.
+  assert.equal((await f.sweep()).cleared >= 1, true);
+  assert.deepEqual((await reviews(job.id)).map(row => row.cleared), ["permission_changed", "permission_changed"]);
+  const [{ n }] = await query("SELECT count(*)::int AS n FROM certificate_job_log WHERE job_id = $1 AND event_type = 'approval.invalidated'", [job.id]);
+  assert.equal(n, 2);
+});
+
+test("an identical request is replayed after a policy change and a second one is refused", async () => {
+  const f = await createWorkspace({ approval: true });
+  const body = { idempotencyKey: "6f1c1d0e-8f0b-4c5e-9d53-1f2a3b4c5d6e" };
+  const first = await f.request(body);
+  await f.setApproval(false);
+  const replay = await f.request(body);
+  assert.deepEqual([replay.created, replay.job.id], [false, first.job.id]);
+  assert.equal((await reviews(first.job.id)).length, 1);
+  await assert.rejects(f.request(), { constraint: "uq_certops_issuer_revocation_leaf" });
+  await assert.rejects(f.request({ expectedFingerprintSha256: "c".repeat(64) }), { code: "CERTOPS_ISSUER_REVOCATION_INELIGIBLE" });
+  assert.deepEqual((await f.read()).eligibility.reasons.map(reason => reason.code), ["request_exists"]);
+  assert.deepEqual((await f.read(f.owner)).requests[0].actions, { reconfirm: false, cancel: true, checkNow: false });
+});
+
+test("a busy row leaves the request untouched, a replaced certificate ends it unsent", async () => {
+  const f = await createWorkspace({ approval: false });
+  const { job } = await f.request();
+  const client = await pool.connect();
   try {
-    await db.query(`CREATE SCHEMA "${schema}"`);
-    await db.query(`SET search_path TO "${schema}"`);
-    await db.query(`CREATE TABLE workspaces(id uuid primary key, created_by int, certops_manual_rollout_revision bigint, certops_require_approval_always boolean, certops_paused boolean);
-      CREATE TABLE workspace_memberships(workspace_id uuid,user_id int,role text);
-      CREATE TABLE certops_agents(id uuid primary key,workspace_id uuid,agent_id text,platform text,status text);
-      CREATE TABLE managed_certificates(id uuid,workspace_id uuid,fingerprint_sha256 text,status text);
-      CREATE TABLE certops_management_periods(id uuid,workspace_id uuid,managed_certificate_id uuid,current_identity_id uuid,ended_at timestamptz);
-      CREATE TABLE certops_certificate_identities(id uuid,workspace_id uuid,fingerprint_sha256 text,lifecycle_status text);
-      CREATE TABLE certificate_jobs(id uuid,workspace_id uuid,status text);
-      CREATE TABLE certops_acme_file_issuance_receipts(job_id uuid,workspace_id uuid,certificate_identity_id uuid,agent_id uuid,managed_certificate_id uuid,fingerprint_sha256 text,issuer_fingerprint_sha256 text,certificate_pem text,issuer_pem text,directory_url text,account_id text,account_uri text,created_at timestamptz);`);
-    const [workspaceId,agentId,registrationId,identityId,sourceId,periodId]=Array.from({length:6},randomUUID);
-    const fingerprint="a".repeat(64), issuer="b".repeat(64), requester=10, approver=11;
-    await db.query("INSERT INTO workspaces VALUES($1,$2,1,true,false)",[workspaceId,requester]);
-    await db.query("INSERT INTO workspace_memberships VALUES($1,$2,'admin')",[workspaceId,approver]);
-    await db.query("INSERT INTO certops_agents VALUES($1,$2,'agent-wire','linux','active')",[agentId,workspaceId]);
-    await db.query("INSERT INTO managed_certificates VALUES($1,$2,$3,'active')",[registrationId,workspaceId,fingerprint]);
-    await db.query("INSERT INTO certops_certificate_identities VALUES($1,$2,$3,'active')",[identityId,workspaceId,fingerprint]);
-    await db.query("INSERT INTO certops_management_periods VALUES($1,$2,$3,$4,NULL)",[periodId,workspaceId,registrationId,identityId]);
-    await db.query("INSERT INTO certificate_jobs VALUES($1,$2,'succeeded')",[sourceId,workspaceId]);
-    await db.query("INSERT INTO certops_acme_file_issuance_receipts VALUES($1,$2,$3,$4,$5,$6,$7,'leaf','issuer','https://ca.example/directory','account','https://ca.example/account/1',NOW())",[sourceId,workspaceId,identityId,agentId,registrationId,fingerprint,issuer]);
-    const snapshot={workspaceId,registrationId,agentId:"agent-wire",operationId:"op",accountId:"account",accountUri:"https://ca.example/account/1",directoryUrl:"https://ca.example/directory",certificateSha256:fingerprint,issuerSha256:issuer,reason:1};
-    const payload={issuerRevocation:snapshot,issuerRevocationReceiptJobId:sourceId,issuerRevocationPolicyRevision:"1",issuerRevocationRequiresIndependentApproval:true};
-    const job={workspace_id:workspaceId,subject_id:registrationId,assigned_agent_id:agentId,certificate_identity_id:identityId,requested_by_user_id:requester,source:"api",payload,approved_at:new Date(),approved_by_user_id:approver,approved_payload_hash:computeJobPayloadApprovalHash(payload),approved_canonical_intent_hash:"fixture"};
-    const agent={id:agentId}; const env={TT_MODE:"core",TT_DEPLOYMENT:"self-hosted"};
-    const current=async()=>Boolean(await loadAuthorizedIssuerRevocation(db,job,agent,env));
-    await db.query("BEGIN"); assert.equal(await current(),true); await db.query("COMMIT");
-    await db.query("UPDATE workspaces SET certops_manual_rollout_revision=2 WHERE id=$1",[workspaceId]);
-    await db.query("BEGIN"); assert.equal(await current(),false); await db.query("COMMIT");
-    await db.query("UPDATE workspaces SET certops_manual_rollout_revision=1 WHERE id=$1",[workspaceId]);
-    await db.query("BEGIN"); assert.equal(await current(),true); await db.query("COMMIT");
-    await db.query("UPDATE certops_acme_file_issuance_receipts SET account_id='different' WHERE job_id=$1",[sourceId]);
-    await db.query("BEGIN"); assert.equal(await current(),false); await db.query("COMMIT");
-  } finally { await db.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`); await db.end(); }
+    await client.query("BEGIN");
+    await client.query("SELECT 1 FROM managed_certificates WHERE id = $1 FOR UPDATE", [f.registrationId]);
+    assert.deepEqual(await f.claim(), []);
+    await client.query("ROLLBACK");
+  } finally { client.release(); }
+  assert.equal((await f.job(job.id)).status, "pending");
+  assert.equal((await reviews(job.id))[0].cleared, null);
+
+  await f.replace();
+  assert.deepEqual(await f.claim(), []);
+  const row = await f.job(job.id);
+  assert.deepEqual([row.status, row.error_code, row.issuer_revocation_started_at], ["rejected", "CERTOPS_ISSUER_REVOCATION_TARGET_CHANGED", null]);
+  const shown = await only(f);
+  assert.deepEqual([shown.request.state, shown.caResponse.state, shown.replaced], ["cancelled", "none", true]);
+});
+
+test("a short lock while the agent confirms its claim does not end the request", async () => {
+  const f = await createWorkspace({ approval: false });
+  const { job } = await f.request();
+  const [signed] = await f.claim();
+  for (const [table, id] of [["workspaces", f.workspaceId], ["managed_certificates", f.registrationId]]) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(`SELECT 1 FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
+      const started = f.start(signed);
+      await new Promise(resolve => setTimeout(resolve, 150));
+      await client.query("ROLLBACK");
+      await started;
+    } finally { client.release(); }
+  }
+  assert.ok((await f.job(job.id)).issuer_revocation_started_at);
+});
+
+test("a policy change after the claim stops the agent before it sends", async () => {
+  const f = await createWorkspace({ approval: false });
+  const { job } = await f.request();
+  const [signed] = await f.claim();
+  await f.setApproval(true);
+  await assert.rejects(f.start(signed), { code: "CERTOPS_AGENT_LEASE_INVALID" });
+  await f.report(signed, { status: "blocked", issuerRevocationResult: { outcome: "refused" } });
+  const row = await f.job(job.id);
+  assert.deepEqual([row.status, row.issuer_revocation_release, row.issuer_revocation_started_at], ["blocked", "not_sent", null]);
+  assert.equal((await only(f)).caResponse.state, "not_sent");
+  assert.equal((await f.request()).created, true);
+});
+
+test("the reasons follow the paused workspace, the viewer role and the agent", async () => {
+  const f = await createWorkspace({ approval: false });
+  const codes = async viewer => (await f.read(viewer)).eligibility.reasons.map(reason => reason.code);
+  await query("UPDATE certops_agents SET declared_capabilities = '[]' WHERE id = $1", [f.agentRowId]);
+  assert.deepEqual(await codes(null), ["role_required", "agent_capability_missing"]);
+  await f.retireAgent();
+  assert.deepEqual(await codes(), ["agent_unavailable"]);
+  await query("UPDATE workspaces SET certops_paused = TRUE WHERE id = $1", [f.workspaceId]);
+  await f.replace();
+  assert.deepEqual(await codes(), ["workspace_paused", "receipt_missing"]);
+  assert.equal((await f.read()).certificate, null);
 });

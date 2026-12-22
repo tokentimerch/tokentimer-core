@@ -550,6 +550,10 @@ async function approveJob(options, { newlyCreatedJob = false } = {}) {
     validateRenewalProfileOnPayload(job.payload, "renew", { required: true, adcsStoreEnrollment: Boolean(job.adcsApprovalBinding) });
   }
 
+  if (job.operation === "revoke-from-issuer") {
+    await require("./issuerRevocationReviews").approveReview({ client: db, workspaceId, jobId, approverUserId, env: options.env });
+  }
+
   const payloadHash = computeJobPayloadApprovalHash(job.payload);
   const canonicalIntentHash = computeCanonicalIntentHash(job);
   const approvalAuthority = solo ? SOLO_CONFIRMATION : null;
