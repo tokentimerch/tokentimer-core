@@ -1,5 +1,6 @@
 """Stage and repack the exact Windows pilot archive without executing its contents."""
 import argparse
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -100,19 +101,26 @@ def repack(members, stage, signed_targets, output, *, expected_count=14):
 
     # Use only names and permissions present in the reviewed source archive.
     # Do not repackage extra files created by a tool in the signing directory.
-    with output.open("xb") as destination, tarfile.open(fileobj=destination, mode="w:gz") as bundle:
-        for name, mode, unsigned in members:
-            member = tarfile.TarInfo(name)
-            member.mode = mode & 0o777
-            if unsigned is None:
-                member.type = tarfile.DIRTYPE
-                bundle.addfile(member)
-                continue
-            signed = read_bounded(stage.joinpath(*name.split("/")), BINDING.MAX_ARCHIVE)
-            if (signed != unsigned) != (name in target_names):
-                raise ValueError(f"Unexpected signing delta for {name}")
-            member.size = len(signed)
-            bundle.addfile(member, io.BytesIO(signed))
+    # A fixed gzip mtime and an empty gzip name keep the repack independent of
+    # the output path. Ownership and timestamps are fixed for the same reason.
+    with output.open("xb") as destination:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=destination, mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as bundle:
+                for name, mode, unsigned in members:
+                    member = tarfile.TarInfo(name)
+                    member.mode = mode & 0o777
+                    member.mtime = 0
+                    member.uid = member.gid = 0
+                    member.uname = member.gname = ""
+                    if unsigned is None:
+                        member.type = tarfile.DIRTYPE
+                        bundle.addfile(member)
+                        continue
+                    signed = read_bounded(stage.joinpath(*name.split("/")), BINDING.MAX_ARCHIVE)
+                    if (signed != unsigned) != (name in target_names):
+                        raise ValueError(f"Unexpected signing delta for {name}")
+                    member.size = len(signed)
+                    bundle.addfile(member, io.BytesIO(signed))
 
 
 def main():
