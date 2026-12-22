@@ -22,6 +22,7 @@ import {
 } from '@chakra-ui/react';
 import { DashboardErrorAlert } from '../DashboardPrimitives';
 import { useDashboardTheme } from '../../hooks/useDashboardTheme';
+import { KnownRevocationOrigins } from '../certops/RevocationOrigins.jsx';
 import StepFrame from './StepFrame.jsx';
 import PrimaryButton from './PrimaryButton.jsx';
 import { CopyBlock, ErrorText } from './blocks.jsx';
@@ -1095,8 +1096,18 @@ export function ConfigStep({ ctx }) {
           </FormErrorMessage>
           <Text fontSize='xs' mt={1}>
             Enter the HTTP or HTTPS origins your agent may contact, one per
-            line. Until you add them, revocation is not checked.
+            line. Until you add them, revocation is not checked. If you do not
+            know them yet, leave this empty: after its first scan, the agent
+            lists the addresses found in your certificates so you can choose.
           </Text>
+          <KnownRevocationOrigins
+            workspaceId={ctx.workspaceId}
+            value={form.revocationOrigins}
+            onChange={value => {
+              markTouched('revocationOrigins');
+              setForm(f => ({ ...f, revocationOrigins: value }));
+            }}
+          />
         </FormControl>
         {!result.ok ? (
           <Text fontSize='xs' color={muted} data-testid='config-missing'>
