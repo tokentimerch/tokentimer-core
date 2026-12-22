@@ -1530,17 +1530,6 @@ function Assert-BundledRepairShape {
     if ($services.Count -ne 0) { throw 'existing agent service is present' }
 }
 
-function Assert-RestoredOriginMatches {
-    param([Parameter(Mandatory)][string]$RestoredServerUrl)
-    $flags = if ($script:AllowInsecureLocalHttp) { @('--allow-insecure-local-http') } else { @() }
-    $expected = Invoke-PackagedNode -NodeArguments (@($ValidateServerUrlJs, $script:ApiUrl) + $flags) 2>$null
-    if ($LASTEXITCODE -ne 0) { throw '--api-url was rejected by the agent runtime rule' }
-    $actual = Invoke-PackagedNode -NodeArguments (@($ValidateServerUrlJs, $RestoredServerUrl) + $flags) 2>$null
-    if ($LASTEXITCODE -ne 0 -or ([string]$actual).Trim() -cne ([string]$expected).Trim()) {
-        throw 'restored agent server does not match --api-url'
-    }
-}
-
 # Enrolled repair: the record matches this package and the state holds a
 # credential for the same workspace and server. No token is needed.
 function Assert-BundledRepairEnrollment {
@@ -1783,6 +1772,19 @@ if ([string]::IsNullOrEmpty($script:WorkspaceId)) { Fail "--workspace-id is requ
 if ($script:RequiresBundledRuntime -and -not $script:DryRun -and -not (Test-BundledPackageVersion -Version ([string]$package.version))) {
     Fail 'the bundled package version is malformed; no installation changes were made'
 }
+
+# Runs packaged code, so it is defined after the package source check.
+function Assert-RestoredOriginMatches {
+    param([Parameter(Mandatory)][string]$RestoredServerUrl)
+    $flags = if ($script:AllowInsecureLocalHttp) { @('--allow-insecure-local-http') } else { @() }
+    $expected = Invoke-PackagedNode -NodeArguments (@($ValidateServerUrlJs, $script:ApiUrl) + $flags) 2>$null
+    if ($LASTEXITCODE -ne 0) { throw '--api-url was rejected by the agent runtime rule' }
+    $actual = Invoke-PackagedNode -NodeArguments (@($ValidateServerUrlJs, $RestoredServerUrl) + $flags) 2>$null
+    if ($LASTEXITCODE -ne 0 -or ([string]$actual).Trim() -cne ([string]$expected).Trim()) {
+        throw 'restored agent server does not match --api-url'
+    }
+}
+
 if ($script:RequiresBundledRuntime -and $script:BundledRepairCandidate -and -not $script:DryRun) {
     try { Resolve-BundledRepair }
     catch { Fail "bundled repair refused; existing state was preserved ($($_.Exception.Message))" }
