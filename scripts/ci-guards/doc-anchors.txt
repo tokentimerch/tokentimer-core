@@ -525,6 +525,7 @@ docs/audit-events.md#tokens-integrations-and-monitors
 docs/audit-events.md#workspaces-and-membership
 docs/authentication/administration.md#account-administration
 docs/authentication/administration.md#auth-tuning
+docs/authentication/administration.md#check-workspace-access
 docs/authentication/administration.md#first-startup
 docs/authentication/administration.md#invitations
 docs/authentication/administration.md#password-recovery
@@ -541,6 +542,7 @@ docs/authentication/api.md#remove-member-admin-or-manager
 docs/authentication/roles.md#default-workspace-on-join
 docs/authentication/roles.md#transfer-tokens-between-workspaces
 docs/authentication/roles.md#what-you-cannot-do-from-the-ui
+docs/authentication/roles.md#workspace-permissions
 docs/authentication/roles.md#workspace-roles-and-system-access
 docs/authentication/sso.md#change-or-retire-a-provider
 docs/authentication/sso.md#connect-a-provider

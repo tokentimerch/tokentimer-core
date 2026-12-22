@@ -10,6 +10,27 @@
 
 Granting system admin access gives the user at least Manager access in every workspace. Owners keep their role. This applies to manual grants, SSO group grants and accounts updated at sign-in.
 
+Workspaces created after the grant are added at the administrator's next sign-in. The system admin role itself opens no workspace. It does give read and export access to audit events across the installation.
+
+## Workspace permissions
+
+| Action | Viewer | Manager | Owner |
+|--|--|--|--|
+| Read assets, certificates, jobs, contacts and members | Yes | Yes | Yes |
+| Read the workspace audit feed (`GET /api/v1/audit`) | Yes, without deployment details | Yes | Yes |
+| Open the **Audit** page and export audit events | No | Yes | Yes |
+| See deployment paths and agent log text | No | Yes | Yes |
+| Change assets, contacts, integrations and alert settings | No | Yes | Yes |
+| Invite and remove members, switch them between Viewer and Manager | No | Yes | Yes |
+| Request certificate jobs; manage issuers, profiles and machine tokens | No | Yes | Yes |
+| Approve or reject a job requested by someone else | No | Yes | Yes |
+| Rename or delete the workspace | No | No | Yes |
+| Change **Job approval**, pause certificate operations, manage trust anchors | No | No | Yes |
+
+- **Machine tokens and agents** can use only the endpoints their scope or credential allows. They cannot approve jobs.
+- **Assistant (MCP) connections** are limited by their scopes and by the user's current role. They cannot approve jobs. See the [MCP settings](../CONFIGURATION.md#mcp-operator-interface).
+- **Workspace creators without a membership** still act as owner on most workspace pages, but the workspace is missing from their list. [Check workspace access](administration.md#check-workspace-access) to find these cases.
+
 ## Default workspace on join
 
 When someone signs in without a workspace, Core checks for invitations and available workspaces.
@@ -17,7 +38,9 @@ When someone signs in without a workspace, Core checks for invitations and avail
 1. Pending invitations are accepted first.
 2. Otherwise they join the installation **Default workspace** (or the sole legacy workspace).
 3. Join role is always **workspace_manager** when Default already exists, even if `users.is_admin = TRUE`.
-4. Join role is **admin** only when this login creates a brand-new Default workspace (empty install).
+4. Join role is **admin** only when this login creates a new Default workspace. This happens on an empty installation, or when several workspaces exist and none is named `Default workspace`.
+
+Core finds this workspace by its name, so keep the name unchanged.
 
 ## What you cannot do from the UI
 

@@ -22,6 +22,18 @@ If the link expires, request a new one. If no email arrives, confirm the address
 
 Set `DISABLE_MANUAL_INVITES=true` to block both new manual invitations and direct additions of existing users. Pending invitations stay valid until accepted or cancelled. Cancel one with `DELETE /api/v1/workspaces/:id/invitations/:invitationId`. See [invitation and session endpoints](api.md).
 
+## Check workspace access
+
+Run this command inside the API container to review who can access workspaces in an existing database:
+
+```bash
+node /app/apps/api/scripts/workspace-access-report.js
+```
+
+The JSON report lists workspaces without an owner membership, creator role conflicts, inactive accounts, SSO-managed access and system administrator memberships. It runs in a read-only transaction and identifies users and workspaces by ID only. Add `--inactive-days 90` to change the 180-day sign-in threshold.
+
+Treat the results as items to review. Sign-in dates and membership origins depend on the audit events you still retain. A `null` section means your database version does not record that information.
+
 ## Auth tuning
 
 These settings have no effect in Core.
