@@ -12,7 +12,7 @@ Total skips found: 216
 
 | File | Line | Test/suite name | Kind | Reason |
 |---|---|---|---|---|
-| `packages/agent/scripts/host/outage-memory.test.js` | 17 | a control-plane outage with a large backlog keeps the agent's memory bounded and loses no outcome | test(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/host/outage-memory.test.js` | 19 | a control-plane outage with a large backlog keeps the agent's memory bounded and loses no outcome | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/host/windows-contained-process.test.js` | 13 | closed gate publication prevents Windows reader sharing failures and refuses clobber | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/host/windows-contained-process.test.js` | 77 | real owned JobObject preserves suspended identity and drains an actual descendant | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/host/windows-host.test.js` | 91 | Windows real-host discovery and service-host qualification | dynamic (this.skip() / t.skip()) | `platform` |

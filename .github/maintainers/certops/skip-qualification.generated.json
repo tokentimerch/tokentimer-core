@@ -240,7 +240,7 @@
     {
       "id": "cae3cc7aad8d8c524697",
       "file": "packages/agent/scripts/host/outage-memory.test.js",
-      "line": 17,
+      "line": 19,
       "name": "a control-plane outage with a large backlog keeps the agent's memory bounded and loses no outcome",
       "kind": "test(..., { skip }) option-object",
       "reason": "platform",
