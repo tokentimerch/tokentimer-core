@@ -411,5 +411,10 @@ describe('completion follow-ups', () => {
     expect(nextSteps('certops_vault', {}).join(' ')).toMatch(
       /Run a verified rollout/
     );
+    expect(
+      nextSteps('certops_vault', { distribution: { completed: true } }, null, {
+        materialDestination: 'windows-store',
+      }).join(' ')
+    ).toMatch(/application that uses the certificate/);
   });
 });
