@@ -31,9 +31,10 @@ any mutation, on every platform including Windows: a "renew-only" agent (no
 
 ## Revoke at the issuing CA
 
-This capability is **not active in the packaged agent** while its qualification
-is pending. It covers file certificates issued by a Linux agent with its own
-Certbot account, on self-hosted Core.
+**Do not configure this yet.** The packaged agent does not offer the capability
+while its qualification is pending, so no request can be sent. The steps below
+are for a later release. They cover file certificates issued by a Linux agent
+with its own Certbot account, on self-hosted Core.
 
 1. Map the account in the agent's `config.json`, as below. The file already holds
    the workspace and agent IDs; **Certificate details** shows the managed
@@ -43,7 +44,7 @@ Certbot account, on self-hosted Core.
 3. Run `chmod -R go-w` on the `accounts` folder. The agent refuses account files
    that its group can change.
 4. Restart the agent and renew the certificate. That renewal records the account.
-   You can then [request the revocation](../../certificate-details.md#request-revocation-at-the-ca).
+   Once available, [request the revocation](../../certificate-details.md#request-revocation-at-the-ca).
    If **CA revocation** does not appear, look for `Certbot account` in the agent
    and API logs, correct the cause and renew again.
 
@@ -55,6 +56,10 @@ Certbot account, on self-hosted Core.
   "accountDirectory": "/opt/tokentimer-agent/state/acme/certbot/config/accounts/acme.example.test/directory/<accountId>"
 }]
 ```
+
+Only the current certificate can be revoked: after a renewal, contact the CA to
+revoke the previous one. The agent must reach the CA directly at a public
+address, without a proxy.
 
 Only fresh OCSP or CRL evidence confirms the revocation. Partitioned CRLs, used
 by large public CAs, are not supported yet. Automatic checks stop after 7 days or

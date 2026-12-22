@@ -505,10 +505,12 @@ docs/adr/0017-mcp-operator-interface.md#replay-capacity-and-containment
 docs/adr/0017-mcp-operator-interface.md#status
 docs/adr/0018-certops-acme-ca-revocation.md#adr-0018-ca-backed-revocation-for-agent-issued-acme-certificates
 docs/adr/0018-certops-acme-ca-revocation.md#alternatives-considered
+docs/adr/0018-certops-acme-ca-revocation.md#conditions-before-activation
 docs/adr/0018-certops-acme-ca-revocation.md#consequences
 docs/adr/0018-certops-acme-ca-revocation.md#context
 docs/adr/0018-certops-acme-ca-revocation.md#decision
 docs/adr/0018-certops-acme-ca-revocation.md#follow-the-workspace-job-approval-setting
+docs/adr/0018-certops-acme-ca-revocation.md#known-limits-of-requests
 docs/adr/0018-certops-acme-ca-revocation.md#known-limits-of-status-evidence
 docs/adr/0018-certops-acme-ca-revocation.md#recover-before-sending-again
 docs/adr/0018-certops-acme-ca-revocation.md#send-once-then-confirm-the-result

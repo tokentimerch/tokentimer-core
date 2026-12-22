@@ -8103,7 +8103,8 @@ paths:
       description: >-
         Applies the same checks as a new request without creating one, and returns the latest requests of this
         registration. A CA response and a confirmed revocation are separate states. The deployment list contains only
-        what TokenTimer knows and does not prove that no other copy exists.
+        what TokenTimer knows and does not prove that no other copy exists. Workspace viewers receive this answer
+        without agent and deployment names.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - { in: path, name: certId, required: true, schema: { type: string, format: uuid } }
@@ -14343,7 +14344,7 @@ components:
             issuer: { type: string, nullable: true }
             notAfter: { type: string, format: date-time, nullable: true }
             directoryOrigin: { type: string }
-            agentName: { type: string }
+            agentName: { type: string, description: Omitted for workspace viewers. }
         deployments:
           type: object
           required: [items, total]
@@ -14352,6 +14353,7 @@ components:
             items:
               type: array
               maxItems: 50
+              description: Empty for workspace viewers. They receive only the total.
               items:
                 type: object
                 properties:
@@ -14410,7 +14412,7 @@ components:
                       chainStatus: { type: string, enum: [valid, invalid, unknown] }
                       checkedAt: { type: string, format: date-time }
                       validUntil: { type: string, format: date-time, nullable: true }
-                      detail: { type: string, nullable: true }
+                      detail: { type: string, nullable: true, description: Omitted for workspace viewers. }
               actions:
                 type: object
                 properties:

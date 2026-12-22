@@ -336,8 +336,9 @@ export default function IssuerRevocationPanel({ workspaceId, certificateId }) {
           {data && certificate ? (
             <Text fontSize='sm' overflowWrap='anywhere'>
               CA directory:{' '}
-              {directoryOriginOf(certificate.directoryOrigin) || '--'}. Agent:{' '}
-              {certificate.agentName || '--'}.
+              {directoryOriginOf(certificate.directoryOrigin) || '--'}.
+              {/* Viewers do not receive the agent name. */}
+              {certificate.agentName ? ` Agent: ${certificate.agentName}.` : ''}
             </Text>
           ) : null}
 

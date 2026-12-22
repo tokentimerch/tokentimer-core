@@ -319,6 +319,33 @@ function redactIdentityLocationsForViewers(req, items) {
   }));
 }
 
+// A viewer follows an issuer revocation without the names of agents, hosts and
+// deployment locations. The check detail follows the observation history rule.
+function redactIssuerRevocationForViewers(req, view) {
+  if (req.isWorkerCall || hasAtLeastRole(req.authz?.workspaceRole, "workspace_manager")) {
+    return view;
+  }
+  return {
+    ...view,
+    certificate: view.certificate && { ...view.certificate, agentName: undefined },
+    deployments: { ...view.deployments, items: [] },
+    requests: view.requests.map((request) => ({ ...request,
+      confirmation: { ...request.confirmation,
+        lastObservation: request.confirmation.lastObservation &&
+          { ...request.confirmation.lastObservation, detail: undefined } } })),
+  };
+}
+
+// The signed request inside the job names the same agent.
+function redactIssuerRevocationJobForViewers(req, job) {
+  if (!job.payload?.issuerRevocation || req.isWorkerCall ||
+      hasAtLeastRole(req.authz?.workspaceRole, "workspace_manager")) {
+    return job;
+  }
+  return { ...job, payload: { ...job.payload,
+    issuerRevocation: { ...job.payload.issuerRevocation, agentId: undefined } } };
+}
+
 /**
  * Strips `claimId` from a job-detail projection before it reaches anyone
  * below admin/owner.
@@ -2736,9 +2763,10 @@ router.get(
   requireCertOpsEnabled,
   issuerRevocationHandler("Failed to load the issuer revocation status", async (req, res, target) => {
     res.set("Cache-Control", "no-store");
-    return res.json(await require("../services/certops/issuerRevocationRead").readIssuerRevocation({
+    const view = await require("../services/certops/issuerRevocationRead").readIssuerRevocation({
       ...target, viewerUserId: req.user?.id ?? null,
-    }));
+    });
+    return res.json(redactIssuerRevocationForViewers(req, view));
   }),
 );
 
@@ -3286,7 +3314,7 @@ router.get(
 
       return res.json({
         job: redactClaimIdForNonAdmins(req, {
-          ...jobDetail(job, req.authz?.workspaceRole),
+          ...redactIssuerRevocationJobForViewers(req, jobDetail(job, req.authz?.workspaceRole)),
           claimedByAgentSigningKeyId,
         }),
       });
