@@ -1,6 +1,6 @@
 # Azure Key Vault qualification
 
-Use this runbook for the protected real-Azure qualification campaign. The Azure material-store capability remains disabled until its exact native artifact and complete operator journey are accepted. A provider test or source-mounted fixture is supporting evidence only.
+Use this runbook for the protected real-Azure qualification campaign. The release agent includes the Azure material-store capability. Qualify the exact native artifact and complete operator journey for each deployment combination; provider tests and source-mounted fixtures are supporting evidence only. Azure Key Vault to Windows Certificate Store requires its own native end-to-end evidence.
 
 ## Existing infrastructure and prerequisites
 
