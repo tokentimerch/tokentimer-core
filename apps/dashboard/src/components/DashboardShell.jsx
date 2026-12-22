@@ -35,6 +35,7 @@ import {
   Building2,
   ChevronDown,
   Gauge,
+  KeyRound,
   Layers,
   LogOut,
   Moon,
@@ -459,7 +460,7 @@ export default function DashboardShell({
           {
             key: 'automation-tokens',
             label: 'Automation tokens',
-            icon: Layers,
+            icon: KeyRound,
             active: currentPath === '/automation-tokens',
             to: '/automation-tokens',
           },

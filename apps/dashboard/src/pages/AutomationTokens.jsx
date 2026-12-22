@@ -1,20 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Alert,
   Badge,
   Box,
-  Button,
   Checkbox,
   FormControl,
   FormLabel,
-  Heading,
   HStack,
   Input,
+  SimpleGrid,
   Text,
   VStack,
 } from '@chakra-ui/react';
 import DashboardPageLayout from '../components/DashboardPageLayout';
-import { DashboardPanel } from '../components/DashboardPrimitives';
+import {
+  DashboardActionButton,
+  DashboardErrorAlert,
+  DashboardPanel,
+  DashboardPanelHeader,
+  DashboardState,
+} from '../components/DashboardPrimitives';
+import { useDashboardTheme } from '../hooks/useDashboardTheme';
+import { SETTINGS_SECTION_GAP } from '../styles/dashboardLayout';
 import apiClient, { formatDateTime, workspaceAPI } from '../utils/apiClient';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
 
@@ -26,6 +32,7 @@ const SCOPES = [
 const DEFAULT_SCOPES = ['scan', 'import'];
 
 function WorkspaceTokens({ workspaceId }) {
+  const { border, muted } = useDashboardTheme();
   const path = `/api/v1/workspaces/${workspaceId}/automation-tokens`;
   const [workspace, setWorkspace] = useState(null);
   const [tokens, setTokens] = useState(null);
@@ -115,40 +122,50 @@ function WorkspaceTokens({ workspaceId }) {
   }
 
   return (
-    <VStack align='stretch' spacing={4}>
-      {error && <Alert status='error'>{error}</Alert>}
+    <VStack align='stretch' spacing={SETTINGS_SECTION_GAP}>
+      {error && <DashboardErrorAlert>{error}</DashboardErrorAlert>}
       {(!tokens || needsReload) &&
         (error ? (
-          <Button
+          <DashboardActionButton
+            alignSelf='start'
+            variant='outline'
             onClick={() => {
               setError('');
               setAttempt(value => value + 1);
             }}
           >
             {needsReload ? 'Refresh token list' : 'Retry'}
-          </Button>
+          </DashboardActionButton>
         ) : (
-          <Text role='status'>Loading automation tokens…</Text>
+          <DashboardState type='loading' title='Loading automation tokens…' />
         ))}
       {tokens && (
         <>
           <DashboardPanel>
             {secret ? (
               <VStack align='stretch' spacing={3}>
-                <Heading size='sm'>Save your token</Heading>
-                <Text>
-                  Copy this secret now and save it securely. It is shown only
-                  once and only works in <strong>{workspace.name}</strong>.
-                </Text>
+                <DashboardPanelHeader
+                  title='Save your token'
+                  description={
+                    <>
+                      Copy this secret now and save it securely. It is shown
+                      only once and only works in{' '}
+                      <strong>{workspace.name}</strong>.
+                    </>
+                  }
+                  mb={0}
+                />
                 <Input
+                  size='sm'
                   aria-label='Automation token secret'
                   value={secret}
                   readOnly
                   onFocus={event => event.target.select()}
                 />
                 <HStack wrap='wrap'>
-                  <Button
+                  <DashboardActionButton
                     ref={copyButton}
+                    colorScheme='blue'
                     onClick={async () => {
                       try {
                         await navigator.clipboard.writeText(secret);
@@ -159,8 +176,8 @@ function WorkspaceTokens({ workspaceId }) {
                     }}
                   >
                     Copy token
-                  </Button>
-                  <Button
+                  </DashboardActionButton>
+                  <DashboardActionButton
                     variant='outline'
                     onClick={() => {
                       setRestoreFocus(true);
@@ -168,41 +185,55 @@ function WorkspaceTokens({ workspaceId }) {
                     }}
                   >
                     Done
-                  </Button>
+                  </DashboardActionButton>
                   <Text role='status'>{copyStatus}</Text>
                 </HStack>
               </VStack>
             ) : (
               <VStack as='form' align='stretch' spacing={4} onSubmit={create}>
-                <Heading size='sm'>Create automation token</Heading>
-                <Text>
-                  This token will only work in <strong>{workspace.name}</strong>
-                  .
-                </Text>
-                <FormControl isRequired>
-                  <FormLabel>Token name</FormLabel>
-                  <Input
-                    ref={nameInput}
-                    placeholder='e.g. Nightly Vault sync'
-                    value={name}
-                    onChange={event => setName(event.target.value)}
-                    minLength={3}
-                    maxLength={100}
-                  />
-                </FormControl>
-                <FormControl isRequired>
-                  <FormLabel>Expires in (days)</FormLabel>
-                  <Input
-                    type='number'
-                    min={1}
-                    max={365}
-                    step={1}
-                    value={days}
-                    onChange={event => setDays(event.target.value)}
-                  />
-                </FormControl>
+                <DashboardPanelHeader
+                  title='Create automation token'
+                  description={
+                    <>
+                      Run scheduled inventory scans and imports without a user
+                      session. This token will only work in{' '}
+                      <strong>{workspace.name}</strong>.
+                    </>
+                  }
+                  mb={0}
+                />
+                <SimpleGrid
+                  templateColumns={{ base: '1fr', sm: 'minmax(0, 1fr) 10rem' }}
+                  spacing={4}
+                  maxW='40rem'
+                >
+                  <FormControl isRequired>
+                    <FormLabel fontSize='sm'>Token name</FormLabel>
+                    <Input
+                      ref={nameInput}
+                      size='sm'
+                      placeholder='e.g. Nightly Vault sync'
+                      value={name}
+                      onChange={event => setName(event.target.value)}
+                      minLength={3}
+                      maxLength={100}
+                    />
+                  </FormControl>
+                  <FormControl isRequired>
+                    <FormLabel fontSize='sm'>Expires in (days)</FormLabel>
+                    <Input
+                      size='sm'
+                      type='number'
+                      min={1}
+                      max={365}
+                      step={1}
+                      value={days}
+                      onChange={event => setDays(event.target.value)}
+                    />
+                  </FormControl>
+                </SimpleGrid>
                 <VStack as='fieldset' align='start' spacing={2}>
-                  <Text as='legend' fontWeight='medium'>
+                  <Text as='legend' fontSize='sm' fontWeight='medium' mb={2}>
                     Scopes
                   </Text>
                   {SCOPES.map(([id, label]) => (
@@ -210,7 +241,7 @@ function WorkspaceTokens({ workspaceId }) {
                       key={id}
                       isChecked={scopes.includes(id)}
                       onChange={event => {
-                        const checked = event.target.checked;
+                        const { checked } = event.target;
                         setScopes(current =>
                           checked
                             ? [...current, id]
@@ -228,7 +259,7 @@ function WorkspaceTokens({ workspaceId }) {
                 >
                   Track expiry in Tokens inventory
                 </Checkbox>
-                <Button
+                <DashboardActionButton
                   alignSelf='start'
                   type='submit'
                   colorScheme='blue'
@@ -241,56 +272,65 @@ function WorkspaceTokens({ workspaceId }) {
                   }
                 >
                   Create token
-                </Button>
+                </DashboardActionButton>
               </VStack>
             )}
           </DashboardPanel>
           <DashboardPanel>
             <VStack align='stretch' spacing={3}>
-              <Heading size='sm'>Tokens in {workspace.name}</Heading>
-              {tokens.length === 0 && <Text>No automation tokens yet.</Text>}
+              <DashboardPanelHeader
+                title={`Tokens in ${workspace.name}`}
+                mb={0}
+              />
+              {tokens.length === 0 && (
+                <DashboardState title='No automation tokens yet.' py={6} />
+              )}
               {tokens.map(token => (
-                <Box key={token.id} borderTopWidth='1px' pt={3}>
+                <Box
+                  key={token.id}
+                  borderTopWidth='1px'
+                  borderColor={border}
+                  pt={3}
+                >
                   <HStack wrap='wrap'>
-                    <Text fontWeight='medium'>{token.name}</Text>
+                    <Text fontWeight='medium' overflowWrap='anywhere'>
+                      {token.name}
+                    </Text>
                     <Badge>{token.status}</Badge>
                   </HStack>
-                  <Text fontSize='sm'>
+                  <Text color={muted} fontSize='sm'>
                     {token.token_prefix} · {token.scopes.join(', ')}
                   </Text>
-                  <Text fontSize='sm'>
+                  <Text color={muted} fontSize='sm'>
                     Expires {formatDateTime(token.expires_at)}
                   </Text>
                   {token.status !== 'revoked' &&
                     (revokeId === token.id ? (
-                      <HStack mt={2}>
-                        <Button
-                          size='sm'
+                      <HStack mt={2} wrap='wrap'>
+                        <DashboardActionButton
                           colorScheme='red'
                           isLoading={busy}
                           onClick={() => revoke(token.id)}
                         >
                           Confirm revoke
-                        </Button>
-                        <Button
-                          size='sm'
+                        </DashboardActionButton>
+                        <DashboardActionButton
                           variant='outline'
                           isDisabled={busy}
                           onClick={() => setRevokeId(null)}
                         >
                           Cancel
-                        </Button>
+                        </DashboardActionButton>
                       </HStack>
                     ) : (
-                      <Button
-                        size='sm'
+                      <DashboardActionButton
                         variant='outline'
                         mt={2}
                         isDisabled={busy || Boolean(revokeId)}
                         onClick={() => setRevokeId(token.id)}
                       >
                         Revoke
-                      </Button>
+                      </DashboardActionButton>
                     ))}
                 </Box>
               ))}
@@ -314,15 +354,16 @@ export default function AutomationTokens({
       onLogout={onLogout}
       onAccountClick={onAccountClick}
       pageTitle='Automation tokens'
+      variant='wide'
     >
-      <Text mb={4}>
-        Give scheduled inventory scans and imports access to this workspace
-        without a user session.
-      </Text>
       {workspaceId && (
         <WorkspaceTokens key={workspaceId} workspaceId={workspaceId} />
       )}
-      {!workspaceId && <Text>Select a workspace to manage its tokens.</Text>}
+      {!workspaceId && (
+        <DashboardPanel>
+          <DashboardState title='Select a workspace to manage its tokens.' />
+        </DashboardPanel>
+      )}
     </DashboardPageLayout>
   );
 }
