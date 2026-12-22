@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Windows Server in the certificate sharing setup.** Choose **Windows Server** on the first screen of **Share one certificate across servers**. The guide now remembers that choice, authorizes the agent before execution is enabled, generates its complete local configuration, and keeps a separate authorization for each Windows server. When you use an existing publication, the generated configuration now lists the names of that certificate. Installation is tested with HashiCorp Vault, OpenBao and Azure Key Vault on Windows Server 2022 and 2025. A Linux host still issues the certificate.
+
 ## [0.23.0] - 2026-12-21
 
 ### Added
