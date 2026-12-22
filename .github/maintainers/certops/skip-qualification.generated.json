@@ -658,6 +658,36 @@
       "workflowJob": "backend_quality"
     },
     {
+      "id": "e189257fd0db14dec1dd",
+      "file": "packages/agent/src/acme/http01-challenge.test.js",
+      "line": 76,
+      "name": "challenge file cleanup on a POSIX host",
+      "kind": "describe(..., { skip }) option-object",
+      "reason": "platform",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "ee2a89fdaed8518a1646",
+      "file": "packages/agent/src/acme/http01-challenge.test.js",
+      "line": 112,
+      "name": "one HTTP-01 run on a POSIX host",
+      "kind": "describe(..., { skip }) option-object",
+      "reason": "platform",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "aab5c156bc0b6844a353",
+      "file": "packages/agent/src/acme/http01-webroot.test.js",
+      "line": 173,
+      "name": "webroot inspection on a POSIX host",
+      "kind": "describe(..., { skip }) option-object",
+      "reason": "platform",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
       "id": "b124fed978bfca4e5929",
       "file": "packages/agent/src/config/config.test.js",
       "line": 121,
