@@ -25,6 +25,7 @@ Open **Audit** in the dashboard and select **This workspace** to include machine
 - `INVITATION_CANCELLED` records `email`, `role`, `workspace_name`, and `invitation_id`.
 - `WORKSPACE_MEMBERSHIP_ACCEPTED` records `role` and, for automatic setup, `kind`.
 - `MEMBER_ROLE_CHANGED` records `role` and `previous_role`. `MEMBER_REMOVED` records `removed_role` when a membership was deleted.
+- `WORKSPACE_ADMIN_RECOVERED` records an owner chosen with the [recovery command](authentication/administration.md#recover-a-workspace-without-an-owner). It has no actor. Metadata includes `role`, `previous_role`, `creator_changed`, `reason` and `via`.
 - `WORKSPACE_ALERT_SETTINGS_UPDATED` records `changed` and optional `contact_groups_changes`. Operator connections use `changed_fields` and can include `contact_group_id`.
 - `ALERT_PREFS_UPDATED` records which account preference keys `changed`.
 

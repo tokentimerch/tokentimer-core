@@ -18,6 +18,28 @@ For a local account, including the first administrator:
 
 If the link expires, request a new one. If no email arrives, confirm the address and ask a system administrator to [test SMTP](../CONFIGURATION_BASICS.md#smtp). A new workspace invitation does not reset a password. For installations without a working administrator or email recovery, use your approved database recovery procedure.
 
+## Recover a workspace without an owner
+
+A workspace can lose its owner, for example when that person deletes their account. An operator with access to the API container can choose a new one. The person needs an active account. A local account must have a verified email address.
+
+For Docker Compose, run this from your deployment directory:
+
+```bash
+docker compose exec -T api node /app/apps/api/scripts/recover-workspace-admin.js \
+  --workspace <workspace-id> --user <user-id-or-email> --reason "Owner left, approved by IT"
+```
+
+For Helm, replace the namespace and deployment name if yours differ. `kubectl get deployments -n <namespace>` lists them.
+
+```bash
+kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scripts/recover-workspace-admin.js \
+  --workspace <workspace-id> --user <user-id-or-email> --reason "Owner left, approved by IT"
+```
+
+On success, the command prints the workspace and user IDs, and the person can manage the workspace at once. If the creator's account was deleted, the new owner also becomes the recorded creator. The [audit history](../audit-events.md#workspaces-and-membership) of the workspace records `WORKSPACE_ADMIN_RECOVERED` with your reason, so leave out sensitive details.
+
+The command stops with `ACTIVE_ADMIN_EXISTS` while the workspace has an owner whose account was not deleted. This includes a creator without a membership, who still has owner access. No option overrides this check.
+
 ## Invitations
 
 Set `DISABLE_MANUAL_INVITES=true` to block both new manual invitations and direct additions of existing users. Pending invitations stay valid until accepted or cancelled. Cancel one with `DELETE /api/v1/workspaces/:id/invitations/:invitationId`. See [invitation and session endpoints](api.md).

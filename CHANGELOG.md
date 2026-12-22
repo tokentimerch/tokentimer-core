@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Workspace owner recovery.** Operators can choose a new owner for a workspace that no longer has an active one, with a command in the API container. It requires a reason, which the audit history records as `WORKSPACE_ADMIN_RECOVERED`. [Recovery command](docs/authentication/administration.md#recover-a-workspace-without-an-owner)
+
 ## [0.23.0] - 2026-12-21
 
 ### Added

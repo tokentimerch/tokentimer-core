@@ -25,6 +25,8 @@ When someone signs in without a workspace, Core checks for invitations and avail
 - **Promote** an existing member to workspace owner via the role dropdown (only Viewer and Manager).
 - **Demote or remove** a workspace owner via the Members tab (API blocks changes to `admin` membership rows).
 
+If a workspace has no owner left, an operator can [choose a new one](administration.md#recover-a-workspace-without-an-owner).
+
 See the [role roadmap](../../ROADMAP.md#v100----rbac-and-role-model-cleanup) for planned changes.
 
 ## Transfer tokens between workspaces
