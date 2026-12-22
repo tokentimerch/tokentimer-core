@@ -56,6 +56,10 @@ Certbot account, on self-hosted Core.
 }]
 ```
 
+Only the current certificate can be revoked: after a renewal, contact the CA to
+revoke the previous one. The agent must reach the CA directly at a public
+address, without a proxy.
+
 Only fresh OCSP or CRL evidence confirms the revocation. Partitioned CRLs, used
 by large public CAs, are not supported yet. Automatic checks stop after 7 days or
 at certificate expiry. If you restore both the database and the agent state from
