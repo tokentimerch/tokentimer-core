@@ -114,7 +114,7 @@ standard error first. HTTP-01 failures are therefore classified from both:
 
 | Code | Meaning | What to do |
 |------|---------|------------|
-| `HTTP01_PORT80_UNREACHABLE` | The CA could not connect | Open inbound TCP 80 to this host |
+| `HTTP01_PORT80_UNREACHABLE` | The CA could not connect | Open inbound TCP 80 to the server the name points to: this host, or the reverse proxy in front of it |
 | `HTTP01_CHALLENGE_NOT_SERVED` | Another response was served | Check the webroot, rewrites, login pages and other backends |
 | `HTTP01_DNS_LOOKUP_FAILED` | The name does not resolve publicly | Fix the A or AAAA record |
 | `HTTP01_CAA_DENIED` | A CAA record forbids this CA | Allow the CA in the CAA record |

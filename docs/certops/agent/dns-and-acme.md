@@ -21,10 +21,12 @@ Follow the [self-hosted Cloudflare walkthrough](https://tokentimer.ch/docs/self-
 
 ## Use HTTP-01 through a webroot
 
-You need agent 0.24.0 or later on the Linux host that serves the site, `certbot`, and a web server that already answers on port 80 for every name in the certificate. The agent does not open port 80 or change the web server configuration. This setup is tested on Ubuntu 24.04 with Certbot 4.2.0 and a test CA. On another distribution or with a public CA, start with one certificate.
+You need agent 0.24.0 or later, `certbot` and a web server on the same Linux host. Every name in the certificate must already answer on public port 80. The agent does not open port 80 or change the web server configuration. This setup is tested on Ubuntu 24.04 with Certbot 4.2.0 and a test CA. On another distribution or with a public CA, start with one certificate.
 
-1. Re-run the [Linux installer](linux/installer.md#installer-flags) with your original options and the site's directory, for example `--acme-webroot /var/www/html`. The installer creates `.well-known/acme-challenge` there and lets the agent write to that directory only. Use the real path, without symbolic links. Do not use `--write-path` for a website: it changes the directory owner and the site can return 403.
-2. Add the directory to `config.json` under a name you choose, and allow that name. Keep your other settings, and keep this directory out of `policy.allowedPaths`. Restart the agent.
+A certificate uses one webroot, so this directory must serve the check for all its names. If another server answers for a name on port 80, such as a reverse proxy or a load balancer, it must forward `/.well-known/acme-challenge/` to the web server on the agent's host.
+
+1. Give the agent access to the site's directory with an installer option, for example `--acme-webroot /var/www/html`. For a new agent, add it to the [install command](install-linux.md#install-and-run). For an existing agent, run the [installer](linux/installer.md#installer-flags) again with your original options and this one. The installer creates `.well-known/acme-challenge` there and lets the agent write to that directory only. Use the real path, without symbolic links. Do not use `--write-path` for a website: it changes the directory owner and the site can return 403.
+2. Add the directory to `/opt/tokentimer-agent/state/config.json` under a name you choose, and allow that name. Keep your other settings, and keep this directory out of `policy.allowedPaths`.
 
    ```json
    {
@@ -35,18 +37,23 @@ You need agent 0.24.0 or later on the Linux host that serves the site, `certbot`
    }
    ```
 
-   `domains` lists the names this directory may validate. Each entry includes its subdomains.
+   `domains` lists the names this directory may validate. Each entry includes its subdomains. Then restart the agent:
+
+   ```sh
+   sudo systemctl restart tokentimer-agent
+   ```
+
 3. Check the site from outside your network. This must print `ok`:
 
    ```sh
    echo ok | sudo tee /var/www/html/.well-known/acme-challenge/test
-   curl http://www.example.com/.well-known/acme-challenge/test   # from another network
+   curl -kL http://www.example.com/.well-known/acme-challenge/test   # from another network
    sudo rm /var/www/html/.well-known/acme-challenge/test
    ```
 
 4. Create an **Issue** job and select this agent, or choose **Set up automatic renewal** on an existing certificate. Set **Domain validation** to **HTTP-01** and enter the **Webroot name**, here `public-site`. After a successful run, TokenTimer renews the certificate the same way.
 
-If several servers answer for a name, requests for `/.well-known/acme-challenge/` must reach the agent's host. The guided setup and AI assistants request new certificates with DNS-01 only.
+The guided setup and AI assistants request new certificates with DNS-01 only.
 
 ### Fix a failed HTTP-01 check
 
@@ -54,7 +61,7 @@ The job error starts with one of these codes. A failed run leaves the installed 
 
 | Code | Cause | What to do |
 |---|---|---|
-| `HTTP01_PORT80_UNREACHABLE` | The CA could not connect | Open inbound TCP port 80 to this host |
+| `HTTP01_PORT80_UNREACHABLE` | The CA could not connect | Open inbound TCP port 80 to the server the name points to: this host, or the reverse proxy in front of it |
 | `HTTP01_CHALLENGE_NOT_SERVED` | The site returned another response | Check the directory, redirects, login pages and load balancer |
 | `HTTP01_DNS_LOOKUP_FAILED` | The name does not resolve publicly | Correct the A or AAAA record |
 | `HTTP01_CAA_DENIED` | A CAA record forbids this CA | Allow the CA in the CAA record |
