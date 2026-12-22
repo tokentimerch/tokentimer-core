@@ -1,0 +1,224 @@
+name: Sign the Windows agent package with bundled Node.js
+
+# Produces one signed amd64 package for qualification. It publishes nothing: the
+# release workflow accepts the package only with a qualification of the same bytes.
+on:
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Exact reviewed main commit with successful push CI
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: windows-agent-bundled-signing-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  NODE_VERSION: '24.22.3'
+  NODE_EXE_SHA256: '86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6'
+  GO_VERSION: '1.26.12'
+  GOTOOLCHAIN: local
+  GOFLAGS: -buildvcs=false
+
+jobs:
+  build:
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require push CI for the exact reviewed main source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_RELEASE_COMMIT: ${{ inputs.expected_main_sha }}
+        run: node scripts/check-release-provenance.cjs --verify-signing-source
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build the unsigned package twice from verified Node.js files
+        id: package
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(node --version)" = "v$NODE_VERSION"
+          test "$(npm --version)" = 11.19.1
+          test "$(go env GOVERSION)" = "go$GO_VERSION"
+          version="$(node -p 'require("./packages/agent/package.json").version')"
+          archive="tokentimer-agent-$version-windows-amd64.tgz"
+          inputs="$RUNNER_TEMP/bundle-inputs"
+          node scripts/windows-bundle.cjs fetch --out "$inputs" --verify-node-release
+          for build in first second; do
+            node packages/agent/scripts/pack-release.js --windows-runtime-dir "$inputs" --windows-architecture amd64 --out-dir "$RUNNER_TEMP/$build"
+          done
+          cmp "$RUNNER_TEMP/first/$archive" "$RUNNER_TEMP/second/$archive"
+          mkdir "$RUNNER_TEMP/unsigned"
+          cp "$RUNNER_TEMP/first/$archive" "$RUNNER_TEMP/unsigned/"
+          printf 'version=%s\nsha256=%s\n' "$version" "$(sha256sum "$RUNNER_TEMP/unsigned/$archive" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Transfer the unsigned package to the protected signing job
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-bundle-unsigned-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unsigned/
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    environment: windows-agent-signing
+    runs-on: windows-2025
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
+      profile-eku: ${{ steps.stage.outputs.profile-eku }}
+      issuer-sha256: ${{ steps.stage.outputs.issuer-sha256 }}
+    env:
+      TT_AGENT_VERSION: ${{ needs.build.outputs.version }}
+      TT_ARCHIVE_SHA256: ${{ needs.build.outputs.sha256 }}
+      TT_SIGNING_PROFILE_EKU: ${{ vars.AZURE_SIGNING_PROFILE_EKU }}
+      TT_SIGNING_ISSUER_SHA256: ${{ vars.AZURE_SIGNING_ISSUER_SHA256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Check the signing pins and prepare a private stage
+        id: stage
+        run: |
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Wrong protected signing checkout' }
+          if ($env:TT_SIGNING_PROFILE_EKU -notmatch '^1\.3\.6\.1\.4\.1\.311\.97\.(?:[0-9]+\.){2,}[0-9]+$' -or
+              $env:TT_SIGNING_ISSUER_SHA256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Signing policy pins are unavailable' }
+          $stage = & ./scripts/windows-signing-pilot-stage.ps1 -RunnerTemp $env:RUNNER_TEMP
+          "path=$stage" >> $env:GITHUB_OUTPUT
+          "profile-eku=$env:TT_SIGNING_PROFILE_EKU" >> $env:GITHUB_OUTPUT
+          "issuer-sha256=$env:TT_SIGNING_ISSUER_SHA256" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: ${{ steps.stage.outputs.path }}/unsigned
+          digest-mismatch: error
+      - name: Extract the exact unsigned package as data
+        env:
+          TT_SIGNING_STAGE: ${{ steps.stage.outputs.path }}
+        run: ./scripts/windows-bundle-signing.ps1 -Operation Extract -Stage $env:TT_SIGNING_STAGE
+      - name: Authenticode sign the Windows executables and PowerShell scripts
+        uses: ./.github/actions/windows-agent-sign
+        with:
+          package-root: ${{ steps.stage.outputs.path }}/files/package
+          architecture: amd64
+          client-id: ${{ vars.AZURE_SIGNING_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_SIGNING_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SIGNING_SUBSCRIPTION_ID }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          profile-eku: ${{ vars.AZURE_SIGNING_PROFILE_EKU }}
+          issuer-sha256: ${{ vars.AZURE_SIGNING_ISSUER_SHA256 }}
+          node-sha256: ${{ env.NODE_EXE_SHA256 }}
+      - name: Package the signed files, then write the checksum, SBOM and inventory
+        env:
+          TT_SIGNING_STAGE: ${{ steps.stage.outputs.path }}
+        run: ./scripts/windows-bundle-signing.ps1 -Operation Describe -Stage $env:TT_SIGNING_STAGE
+      - name: Sign the inventory with the same publisher certificate
+        env:
+          TT_SIGNING_STAGE: ${{ steps.stage.outputs.path }}
+          PILOT_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          PILOT_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          PILOT_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          PILOT_PROFILE_EKU: ${{ vars.AZURE_SIGNING_PROFILE_EKU }}
+          PILOT_ISSUER_SHA256: ${{ vars.AZURE_SIGNING_ISSUER_SHA256 }}
+        run: ./scripts/windows-bundle-signing.ps1 -Operation SignInventory -Stage $env:TT_SIGNING_STAGE
+      - name: Transfer the signed package for independent verification
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-bundle-unverified-attempt-${{ github.run_attempt }}
+          path: ${{ steps.stage.outputs.path }}/signed/
+          if-no-files-found: error
+          retention-days: 1
+
+  verify:
+    needs: [build, sign]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      TT_AGENT_VERSION: ${{ needs.build.outputs.version }}
+      TT_SIGNING_PROFILE_EKU: ${{ needs.sign.outputs.profile-eku }}
+      TT_SIGNING_ISSUER_SHA256: ${{ needs.sign.outputs.issuer-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact-id }}
+          path: ${{ runner.temp }}/candidate
+          digest-mismatch: error
+      - name: Verify every signature and write the receipt
+        run: |
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Wrong independent verification checkout' }
+          ./scripts/verify-windows-bundle.ps1 -Candidate "$env:RUNNER_TEMP/candidate" -Stage "$env:RUNNER_TEMP/files"
+      - name: Upload the signed package for qualification
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-bundle-signed-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Record the identity of the signed package
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          $identity = "$env:GITHUB_RUN_ID/$env:GITHUB_RUN_ATTEMPT/$env:ARTIFACT_ID sha256:$env:ARTIFACT_DIGEST"
+          @"
+          ## Signed, not qualified
+          Agent $env:TT_AGENT_VERSION from $env:GITHUB_SHA. Do not distribute this package yet.
+
+          Qualification input ``bundle_artifact``:
+
+              $identity
+
+          Release tag line, valid only with the matching ``Windows-Bundle-Qualification`` line:
+
+              Windows-Bundle-Artifact: $identity
+          "@ >> $env:GITHUB_STEP_SUMMARY
