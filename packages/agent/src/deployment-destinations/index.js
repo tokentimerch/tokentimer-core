@@ -372,6 +372,7 @@ async function preflightDeploymentDestinationExecution({
   if (!executionSignal) return blockedExecution("destination_execution_expired");
 
   const lease = createReadLeaseChecks(executionSignal, checkLease, clockOffsetMs);
+  let ownershipAttempted = false;
   try {
     const preflightSignal = adapter.execute ? destinationLifetime(job, executionSignal, clockOffsetMs) : executionSignal;
     if (!preflightSignal) return blockedExecution("destination_execution_expired");
@@ -386,6 +387,7 @@ async function preflightDeploymentDestinationExecution({
     preflightLease.assertCurrent();
     if (adapter.execute) await waitForDestinationWork(() => lease.refresh(), executionSignal);
     let held;
+    ownershipAttempted = true;
     try {
       held = holdDestinationOwnership({ stateDir, job, windowsLedger: registry.windowsLedger, workspaceId: job.workspaceId, jobId, operation });
     } catch {
@@ -406,7 +408,13 @@ async function preflightDeploymentDestinationExecution({
       operation, intent: Object.freeze(intent), lease, markMutation, clockOffsetMs,
     });
   } catch {
-    return blockedExecution(executionSignal.aborted ? "destination_execution_aborted" : "destination_execution_preflight_failed");
+    // The control plane may cancel its reservation only when this agent never
+    // tried to take the local hold. Keep that case distinguishable.
+    if (!ownershipAttempted) {
+      return blockedExecution(executionSignal.aborted
+        ? "destination_execution_preflight_aborted" : "destination_execution_preflight_failed");
+    }
+    return blockedExecution(executionSignal.aborted ? "destination_execution_aborted" : "destination_execution_failed");
   }
 }
 
