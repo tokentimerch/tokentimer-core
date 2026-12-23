@@ -50,3 +50,52 @@ describe('original-deployment reconciliation approval scope', () => {
     expect(screen.queryByText('secret-do-not-render')).not.toBeInTheDocument();
   });
 });
+
+describe('appliance deployment approval scope', () => {
+  const job = {
+    operation: 'execute-deployment-destination',
+    payload: {
+      deploymentDestination: {
+        destinationKind: 'example-appliance',
+        destinationRef: 'office-gateway',
+        zoneRef: 'office',
+        fingerprintSha256: 'b'.repeat(64),
+        privateExtra: 'secret-do-not-render',
+      },
+      deploymentDestinationExecution: {
+        receipt: {
+          leaseId: 'lease-do-not-render',
+          validation: {
+            affectedServiceRefs: ['admin', 'vpn'],
+            permittedEffects: ['import-certificate'],
+          },
+        },
+      },
+    },
+  };
+  const show = value =>
+    render(
+      <ChakraProvider>
+        <JobApprovalScope job={value} />
+      </ChakraProvider>
+    );
+
+  it('shows the appliance, services, changes and certificate that the approver authorizes', () => {
+    show(job);
+    for (const value of [
+      'example-appliance',
+      'office-gateway',
+      'office',
+      'b'.repeat(64),
+      'admin, vpn',
+      'import-certificate',
+    ])
+      expect(screen.getByText(value)).toBeInTheDocument();
+    expect(screen.queryByText(/do-not-render/)).not.toBeInTheDocument();
+  });
+
+  it('shows no deployment scope for the read-only jobs of the same appliance', () => {
+    show({ ...job, operation: 'validate-deployment-destination' });
+    expect(screen.queryByText('office-gateway')).not.toBeInTheDocument();
+  });
+});
