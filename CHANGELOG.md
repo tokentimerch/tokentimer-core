@@ -13,6 +13,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Transferable Windows ACME keys.** An approved agent can create an exportable RSA key for one exact hostname when the certificate must also be deployed outside Windows. Other Windows Store keys stay non-exportable. **Operator action:** to use it, set `CERTOPS_TRANSFERABLE_KEY_BINDINGS` on the API and CertOps worker and `execution.transferableKeyHosts` on the agent. An administrator of that host can export the key. See [Transferable Windows keys](docs/certops/agent/dns-and-acme.md#transferable-windows-keys).
 
+### Fixed
+
+- The API returns `mode` and `executorKind` with each certificate job. The job timeline shows again when a job is waiting for its agent.
+
 ## [0.23.0] - 2026-12-21
 
 ### Added

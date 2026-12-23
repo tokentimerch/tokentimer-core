@@ -17024,6 +17024,10 @@ components:
           type: string
           enum: [agent, controller]
           description: Runner that owns the job.
+        mode:
+          type: string
+          enum: [real, dry_run]
+          description: Whether the job makes changes or only rehearses them.
         status:
           type: string
           enum:
@@ -17504,6 +17508,10 @@ components:
           type: string
           enum: [agent, controller]
           description: Runner that owns the job.
+        mode:
+          type: string
+          enum: [real, dry_run]
+          description: Whether the job makes changes or only rehearses them.
         operation:
           type: string
           enum: [renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, noop, issue, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof, validate-deployment-destination, execute-deployment-destination, observe-deployment-destination]

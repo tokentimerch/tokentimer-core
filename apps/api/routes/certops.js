@@ -1608,6 +1608,8 @@ function jobSummary(job) {
     id: job.id,
     workspaceId: job.workspaceId,
     operation: job.operation,
+    mode: job.mode,
+    executorKind: job.executorKind,
     status: job.status,
     source: job.source,
     subjectType: job.subjectType,
