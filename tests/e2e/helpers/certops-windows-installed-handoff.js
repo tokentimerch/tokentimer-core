@@ -273,10 +273,12 @@ async function qualifyInstalledStateHandoff({
       .startsWith(('"' + host + '"').toLowerCase()),
     true,
   );
+  // Windows PowerShell turns a one-value list into plain text inside $(), and
+  // joins several values when an extra @() surrounds ConvertFrom-Json.
   const registry = () =>
     JSON.parse(
       ps(
-        "$k=Get-Item 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent';$exists=@($k.GetValueNames()) -contains 'Environment';@{exists=$exists;kind=$(if($exists){[string]$k.GetValueKind('Environment')}else{$null});values=$(if($exists){@($k.GetValue('Environment',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames))}else{@()})}|ConvertTo-Json -Compress",
+        "$k=Get-Item 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent';$exists=@($k.GetValueNames()) -contains 'Environment';@{exists=$exists;kind=$(if($exists){[string]$k.GetValueKind('Environment')}else{$null});values=@(if($exists){$k.GetValue('Environment',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)})}|ConvertTo-Json -Compress",
       ),
     );
   const oldRegistry = registry();
@@ -380,7 +382,7 @@ async function qualifyInstalledStateHandoff({
       "base64",
     );
     ps(
-      `$values=@([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}'))|ConvertFrom-Json);New-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent' -Name Environment -PropertyType MultiString -Value ([string[]]$values) -Force|Out-Null`,
+      `$values=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}'))|ConvertFrom-Json;New-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent' -Name Environment -PropertyType MultiString -Value ([string[]]$values) -Force|Out-Null`,
     );
   };
   const resource = createOwnedHandoffResource({

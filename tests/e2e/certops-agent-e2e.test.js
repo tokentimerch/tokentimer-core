@@ -476,9 +476,11 @@ describe("CertOps agent surface E2E", () => {
       const checkpoint = process.env.CERTOPS_REPORT_SCOPE?.startsWith("real-agent-windows-acme-iis/")
         ? require("./helpers/certops-windows-native-checkpoint").createNativeCheckpoint(repoRoot)
         : undefined;
+      // Reports name the file that declares a test, and only this one is accepted.
+      const scenarios = { test: (name, run) => t.test(name, run) };
       try {
         assert.equal(dbAvailable, true, "Windows journey requires migrated PostgreSQL");
-        await require("./windows-real-journey")({ pool, baseUrl, workspaceId: seeded.workspaceId, userId: seeded.userId, createBootstrap, repoRoot, checkpoint, runNamedScenario: (name, work) => require("./helpers/certops-windows-native-checkpoint").runNamedScenario(t, name, work) });
+        await require("./windows-real-journey")({ pool, baseUrl, workspaceId: seeded.workspaceId, userId: seeded.userId, createBootstrap, repoRoot, checkpoint, runNamedScenario: (name, work) => require("./helpers/certops-windows-native-checkpoint").runNamedScenario(scenarios, name, work) });
         checkpoint?.finish();
       } catch (error) {
         checkpoint?.fail(error);

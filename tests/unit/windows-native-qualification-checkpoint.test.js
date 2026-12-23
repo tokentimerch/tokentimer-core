@@ -400,3 +400,11 @@ test("named scenarios propagate the original child failure and return successful
   const result = {};
   assert.equal(await runNamedScenario(context, "success", async () => result), result);
 });
+
+test("each scenario is declared by the test file that the report verification accepts", () => {
+  // Node.js reports the file that calls test(), and the verification refuses
+  // any other name than this test file.
+  const source = fs.readFileSync(path.join(__dirname, "../e2e/certops-agent-e2e.test.js"), "utf8");
+  assert.match(source, /const scenarios = \{ test: \(name, run\) => t\.test\(name, run\) \};/);
+  assert.match(source, /\.runNamedScenario\(scenarios, name, work\)/);
+});
