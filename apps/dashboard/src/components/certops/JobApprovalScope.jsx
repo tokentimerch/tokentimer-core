@@ -258,6 +258,28 @@ function reviewScope(job) {
         'Inspect the original deployment only. Do not install material, reload services or substitute newer deployment evidence.',
     };
   }
+  if (
+    job?.operation === 'execute-deployment-destination' &&
+    payload?.deploymentDestination
+  ) {
+    const scope = payload.deploymentDestination;
+    const plan = payload.deploymentDestinationExecution?.receipt?.validation;
+    const refs = list =>
+      Array.isArray(list)
+        ? list.filter(ref => typeof ref === 'string').join(', ') || 'None'
+        : undefined;
+    return {
+      Operation: 'Deploy the certificate to an appliance',
+      ...fields(scope, [
+        ['destinationKind', 'Appliance type'],
+        ['destinationRef', 'Appliance'],
+        ['zoneRef', 'Zone'],
+        ['fingerprintSha256', 'Certificate SHA-256'],
+      ]),
+      Services: refs(plan?.affectedServiceRefs),
+      Changes: refs(plan?.permittedEffects),
+    };
+  }
   if (payload?.materialCleanup) {
     const intent = payload.materialCleanup;
     return {
