@@ -948,7 +948,7 @@
     {
       "id": "b45f65881e8f3ba572b1",
       "file": "packages/agent/src/index.test.js",
-      "line": 4476,
+      "line": 4527,
       "name": "refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities",
       "kind": "it(..., { skip }) option-object",
       "reason": "platform",
@@ -1033,7 +1033,7 @@
     {
       "id": "fa3bcd874625c1befd31",
       "file": "packages/agent/src/platform/platform.test.js",
-      "line": 487,
+      "line": 488,
       "name": "refuses a group/other-readable file on POSIX",
       "kind": "it(..., { skip }) option-object",
       "reason": "platform",
@@ -1043,8 +1043,28 @@
     {
       "id": "e03762e2624a4efbd711",
       "file": "packages/agent/src/platform/platform.test.js",
-      "line": 501,
+      "line": 502,
       "name": "enforces a real restricted ACL end to end on win32",
+      "kind": "it(..., { skip }) option-object",
+      "reason": "platform",
+      "environment": "windows-elevated",
+      "workflowJob": "windows_agent_quality"
+    },
+    {
+      "id": "0b3996b1b499149871b4",
+      "file": "packages/agent/src/platform/platform.test.js",
+      "line": 586,
+      "name": "gives the same decisions as Full Language Mode on real win32 files",
+      "kind": "it(..., { skip }) option-object",
+      "reason": "platform",
+      "environment": "windows-elevated",
+      "workflowJob": "windows_agent_quality"
+    },
+    {
+      "id": "b30fca90ce14e4bd7303",
+      "file": "packages/agent/src/platform/powershell-modules.test.js",
+      "line": 22,
+      "name": "uses only the modules of Windows on real win32 commands",
       "kind": "it(..., { skip }) option-object",
       "reason": "platform",
       "environment": "windows-elevated",
@@ -2037,6 +2057,16 @@
       "line": 33,
       "name": "(unknown - no enclosing describe()/it()/test() title found above this line)",
       "kind": "it(..., { skip }) option-object",
+      "reason": "platform",
+      "environment": "windows-material-iis",
+      "workflowJob": "windows_material_qualification"
+    },
+    {
+      "id": "0c8f1bb39bf8b96f914e",
+      "file": "tests/e2e/windows-store-import-real.test.js",
+      "line": 49,
+      "name": "real Windows store: a failed ${algorithm} import without effect does not block the next one, and a leftover key does",
+      "kind": "test(..., { skip }) option-object",
       "reason": "platform",
       "environment": "windows-material-iis",
       "workflowJob": "windows_material_qualification"

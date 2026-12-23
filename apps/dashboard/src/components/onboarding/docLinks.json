@@ -174,5 +174,9 @@
   "certops.azureDistribution": {
     "path": "/runbooks/certops-distribution-extensions",
     "anchor": "azure-key-vault-secrets"
+  },
+  "certops.windowsDistribution": {
+    "path": "/runbooks/certops-distribution-extensions",
+    "anchor": "windows-machine-store"
   }
 }

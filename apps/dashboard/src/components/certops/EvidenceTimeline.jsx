@@ -244,7 +244,11 @@ function TimelineItem({
           .join(', ')
       : '';
   const detail = isEvidence
-    ? metadataSummary || subjectLabel || 'No subject recorded'
+    ? metadataSummary ||
+      subjectLabel ||
+      (entry.metadata?.topologyRedacted
+        ? 'Details are visible to workspace managers.'
+        : 'No subject recorded')
     : queueSnapshot
       ? `Eligible groups: ${snapshotGroups || 'none'}; channels: ${snapshotChannels || 'none'}.`
       : entry.message || entry.status || '';
@@ -728,6 +732,12 @@ export default function EvidenceTimeline({
         </Box>
       ) : null}
 
+      {job.topologyRedacted ? (
+        <Text fontSize='xs' color={muted}>
+          Server names, paths and agent messages are visible to workspace
+          managers.
+        </Text>
+      ) : null}
       <JobExecutionSummary job={job} agentsById={agentsById} />
       <JobApprovalScope job={job} />
       {canManage && workspaceId ? (

@@ -97,8 +97,9 @@ async function requestIssuance({ client, operator, issuance, planId, planHash: s
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`operator-pending:${operator.workspaceId}`]);
   await endLapsedWindows(client, operator.workspaceId);
   if (workspace.certops_require_approval_always) {
-    const count = (await client.query(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE requested_by_connection_id=$2)::int AS mine FROM certificate_jobs
-      WHERE workspace_id=$1 AND status='pending_approval' AND requested_by_connection_id IS NOT NULL`, [operator.workspaceId, operator.connectionId])).rows[0];
+    const count = (await client.query(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE r.connection_id=$2)::int AS mine
+      FROM certificate_jobs j JOIN operator_action_requests r ON r.job_id=j.id AND r.workspace_id=j.workspace_id
+      WHERE j.workspace_id=$1 AND j.status='pending_approval'`, [operator.workspaceId, operator.connectionId])).rows[0];
     if (count.mine >= 10 || count.total >= assistantPendingLimit(resolveRenewalPerCaCap())) throw fail("OPERATOR_PENDING_LIMIT", "Too many assistant requests await approval");
   }
   await lockWorkspaceForCertOpsSideEffect({ client, workspaceId: operator.workspaceId });

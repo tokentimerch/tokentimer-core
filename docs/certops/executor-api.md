@@ -450,4 +450,6 @@ provisioning). Two related but distinct surfaces live elsewhere:
   pinned signing key, not necessarily the key pinned at the moment of that
   specific claim), `leaseExpiresAt`, `leaseRenewedAt`, `attemptCount`, and
   `maxAttempts` (`CertOpsJobDetail` in `openapi.yaml`). These render as chips
-  and plain text in the dashboard's `EvidenceTimeline.jsx`.
+  and plain text in the dashboard's `EvidenceTimeline.jsx`. Workspace viewers
+  receive a reduced response: see
+  [What each role sees](certificate-details.md#what-each-role-sees).

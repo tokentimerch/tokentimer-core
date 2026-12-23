@@ -5502,6 +5502,18 @@ migrations.push({
 });
 
 migrations.push({
+  version: 141,
+  name: "workspace_automation_tokens",
+  sql: fs.readFileSync(require("path").join(__dirname, "141-workspace-automation-tokens.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 142,
+  name: "automation_renewal_requests",
+  sql: fs.readFileSync(require("path").join(__dirname, "142-automation-renewal-requests.sql"), "utf8"),
+});
+
+migrations.push({
   version: 147,
   name: "system_admin_membership_origin",
   sql: fs.readFileSync(require("path").join(__dirname, "147-system-admin-membership-origin.sql"), "utf8"),

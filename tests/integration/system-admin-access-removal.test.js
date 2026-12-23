@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const { TestUtils, request, expect } = require("./test-server");
 const { ensureSystemAdminWorkspaceAccess } = require("../../apps/api/services/systemAdmin");
 const { runReport } = require("../../apps/api/scripts/former-system-admin-access");
+const { recoverWorkspaceAdmin } = require("../../apps/api/scripts/recover-workspace-admin");
 const { pool } = require("../../apps/api/db/database");
 
 const BASE = process.env.TEST_API_URL || "http://localhost:4000";
@@ -148,6 +149,19 @@ describe("Workspace access after system admin removal", () => {
     await setSystemAdmin(person, false);
     expect(await roleIn(manager)).to.equal("workspace_manager");
     expect(await roleIn(viewer)).to.equal("viewer");
+  });
+
+  it("keeps an owner chosen with the recovery command", async () => {
+    const [added, raised] = [await createWorkspace(), await createWorkspace([[person, "viewer"]])];
+    await setSystemAdmin(person, true);
+    for (const id of [added, raised]) {
+      await TestUtils.execQuery(
+        "UPDATE workspace_memberships SET role = 'viewer' WHERE workspace_id = $1 AND user_id = $2", [id, owner.id]);
+      await recoverWorkspaceAdmin(pool, { workspaceId: id, user: { id: person.id }, reason: "Owner left" });
+    }
+
+    await setSystemAdmin(person, false);
+    for (const id of [added, raised]) expect(await roleIn(id)).to.equal("admin");
   });
 
   it("keeps and reports access of unknown origin", async () => {

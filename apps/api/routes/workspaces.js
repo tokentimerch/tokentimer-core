@@ -28,6 +28,7 @@ const {
   transferTokenAssociations,
 } = require("../services/workspaceTokenTransfer");
 const { deleteWorkspaces } = require("../services/workspaceDeletion");
+const { auditMetadataForViewer } = require("../services/certops/viewerVisibility");
 
 const router = require("express").Router();
 
@@ -1184,29 +1185,20 @@ const AUDIT_TOPOLOGY_FIELDS_BY_ACTION = Object.freeze({
   CERTOPS_CERTIFICATE_ISSUED: ["deployedCertPath"],
   CERTOPS_ISSUER_PREFLIGHT_DISPATCHED: ["caConfig"],
   CERTOPS_ISSUER_KEY_CONFIRMED: ["caConfig"],
-  CERTOPS_WINDOWS_STORE_REASSOCIATED: ["agentId"],
+  CERTOPS_WINDOWS_STORE_REASSOCIATED: ["dnsName"],
 });
 
+// Every CertOps action also loses the location fields that the certificate and
+// job routes hide (services/certops/viewerVisibility.js). The metadata then says
+// `topologyRedacted`: null would be indistinguishable from "never recorded".
 function redactAuditTopologyForRole(row, role) {
   if (hasAtLeastRole(role, "workspace_manager")) return row;
-  const fields = AUDIT_TOPOLOGY_FIELDS_BY_ACTION[row?.action];
-  if (!fields || !row.metadata || typeof row.metadata !== "object") return row;
-
-  const metadata = { ...row.metadata };
-  let redactedAny = false;
-  for (const field of fields) {
-    if (Object.prototype.hasOwnProperty.call(metadata, field)) {
-      delete metadata[field];
-      redactedAny = true;
-    }
-  }
-  if (!redactedAny) return row;
-
-  // A marker rather than a null value: null would be indistinguishable from
-  // "this row never had a deployedCertPath", which is a different fact than
-  // "you are not allowed to see it".
-  metadata.topologyRedacted = true;
-  return { ...row, metadata };
+  if (!String(row?.action || "").startsWith("CERTOPS_")) return row;
+  const metadata = auditMetadataForViewer(
+    row.metadata,
+    AUDIT_TOPOLOGY_FIELDS_BY_ACTION[row.action],
+  );
+  return metadata === row.metadata ? row : { ...row, metadata };
 }
 
 // Audit feed (workspace-scoped)

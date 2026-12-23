@@ -55,41 +55,9 @@ $runtime = Join-Path $root 'runtime/amd64/node.exe'
 $runtimeSignature = Get-AuthenticodeSignature -LiteralPath $runtime
 if ($runtimeSignature.Status -ne 'Valid' -or !$runtimeSignature.TimeStamperCertificate) { throw 'Bundled Node.js signature is invalid' }
 
-$inventory = Join-Path $Candidate $assetNames.inventory
-$signature = Join-Path $Candidate $assetNames.inventorySignature
-$inventoryDigest = Get-Sha256 $inventory
-$verifier = Import-Module (Join-Path $PSScriptRoot 'windows-inventory-cms.psm1') -PassThru
-. (Join-Path $PSScriptRoot 'windows-signing-chain-cache.ps1')
-$proof = & $verifier {
-    param($InventoryPath, $SignaturePath, $Digest)
-    Read-WindowsInventoryCms (Read-InventoryVerificationFile $InventoryPath 16MB) (Read-InventoryVerificationFile $SignaturePath 17MB) $Digest
-} $inventory $signature $inventoryDigest
-# The strict check below reads revocation data from the Windows cache only. Fill
-# it first, and only for chains that this machine already trusts.
-foreach ($signer in @(
-        @{ Certificate = $proof.TimestampSigner; Others = $proof.TimestampCertificates; Usage = '1.3.6.1.5.5.7.3.8' }
-        @{ Certificate = $proof.Publisher; Others = $proof.PublisherCertificates; Usage = '1.3.6.1.5.5.7.3.3' })) {
-    $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
-    try {
-        $chain.ChainPolicy.ExtraStore.AddRange($signer.Others)
-        $null = $chain.ChainPolicy.ApplicationPolicy.Add([Security.Cryptography.Oid]::new($signer.Usage))
-        $chain.ChainPolicy.VerificationTime = $proof.Timestamp.UtcDateTime
-        $chain.ChainPolicy.DisableCertificateDownloads = $true
-        $chain.ChainPolicy.RevocationMode = 'NoCheck'
-        if (!$chain.Build($signer.Certificate)) { throw 'The inventory signature chain is not trusted' }
-        Assert-WindowsSigningChain -Chain $chain -Certificate $signer.Certificate
-    } finally {
-        $chain.Dispose()
-    }
-}
-$null = Confirm-WindowsInventoryCms -InventoryPath $inventory -SignaturePath $signature -ExpectedInventorySha256 $inventoryDigest @pins
-# Administrators compare the signatures with the publisher ID printed in the guide.
-$guide = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../docs/certops/agent/windows/verify-archive.md') -Raw
-if (!$guide.Contains("'$($env:TT_SIGNING_PROFILE_EKU)'")) { throw 'The verification guide shows another publisher ID' }
-$inventoryPublisher = $proof.Publisher.GetCertHashString('SHA256').ToLowerInvariant()
-if (@(@($files.publisherSha256) + $inventoryPublisher | Select-Object -Unique).Count -ne 1) {
-    throw 'The files and the inventory must share one publisher certificate'
-}
+$inventoryPublisher = & (Join-Path $PSScriptRoot 'verify-windows-inventory-signature.ps1') @pins `
+    -Inventory (Join-Path $Candidate $assetNames.inventory) -Signature (Join-Path $Candidate $assetNames.inventorySignature) `
+    -FilePublisherSha256 $files.publisherSha256
 
 $assets = [ordered]@{}
 foreach ($role in $assetNames.Keys) {

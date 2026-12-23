@@ -5,11 +5,13 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const net = require("node:net");
+const tls = require("node:tls");
 const { EventEmitter } = require("node:events");
 const { X509Certificate } = require("node:crypto");
 
 const {
   validateCertificateForDeploy,
+  resolveCheckServername,
   verifyDeployedCertificate,
   computeCertificateFingerprint,
   describeDeployedCertificate,
@@ -30,6 +32,7 @@ function readFixture(name) {
 const FIXTURE_CERT_PEM = readFixture("selfsigned.crt.pem");
 const FIXTURE_KEY_PEM = readFixture("leaf.key.pem");
 const LEAF_CERT_PEM = readFixture("leaf.crt.pem");
+const WILDCARD_CERT_PEM = readFixture("wildcard-sni-test.crt.pem");
 const LEAF_FULLCHAIN_PEM = readFixture("leaf-fullchain.crt.pem");
 const INTERMEDIATE_CERT_PEM = readFixture("intermediate.crt.pem");
 const CHAIN_LEAF_CERT_PEM = readFixture("chain-leaf.crt.pem");
@@ -245,6 +248,82 @@ test("connect options: rejectUnauthorized false, servername passthrough", async 
   assert.equal(options.host, "web-01.example.com");
   assert.equal(options.port, 8443);
   assert.equal(options.servername, "sni.example.com");
+});
+
+// ---------------------------------------------------------------------------
+// verifyDeployedCertificate: a real TLS server with two sites
+// ---------------------------------------------------------------------------
+
+/** Answers with the leaf for its own names, else with another certificate. */
+async function withTwoSites(run) {
+  const requested = [];
+  const site = tls.createSecureContext({ cert: LEAF_CERT_PEM, key: FIXTURE_KEY_PEM });
+  const server = tls.createServer({
+    cert: WRONG_SAN_CERT_PEM,
+    key: WRONG_SAN_KEY_PEM,
+    SNICallback: (name, done) => {
+      requested.push(name);
+      done(null, /(^|\.)valid\.example\.com$/.test(name) ? site : null);
+    },
+  });
+  await new Promise((resolve) => { server.listen(0, "127.0.0.1", resolve); });
+  const check = (options) =>
+    verifyDeployedCertificate({
+      port: server.address().port,
+      expectedFingerprintSha256: computeCertificateFingerprint(LEAF_CERT_PEM),
+      // The names do not exist: every one of them is this server.
+      connectImpl: (connectOptions) =>
+        tls.connect({
+          ...connectOptions,
+          lookup: (_name, lookupOptions, done) =>
+            lookupOptions.all
+              ? done(null, [{ address: "127.0.0.1", family: 4 }])
+              : done(null, "127.0.0.1", 4),
+        }),
+      ...options,
+    });
+  try {
+    await run({ check, requested });
+  } finally {
+    await new Promise((resolve) => { server.close(resolve); });
+  }
+}
+
+test("a host name reaches its own site on a server with several sites", () =>
+  withTwoSites(async ({ check, requested }) => {
+    assert.equal((await check({ host: "valid.example.com" })).verified, true);
+    assert.deepEqual(requested, ["valid.example.com"]);
+
+    const other = await check({ host: "another.example.com" });
+    assert.equal(other.verified, false);
+    assert.equal(
+      other.actualFingerprintSha256,
+      computeCertificateFingerprint(WRONG_SAN_CERT_PEM),
+    );
+  }));
+
+test("an IP address needs a name to reach the site behind it", () =>
+  withTwoSites(async ({ check, requested }) => {
+    assert.equal((await check({ host: "127.0.0.1" })).verified, false);
+    assert.deepEqual(requested, []);
+    for (const host of ["127.0.0.1", "web-01.internal"]) {
+      const servername = resolveCheckServername({ certificatePem: LEAF_CERT_PEM, host });
+      assert.equal((await check({ host, servername })).verified, true, host);
+    }
+  }));
+
+test("resolveCheckServername only picks a name the certificate covers", () => {
+  const pick = (certificatePem, host, reference) =>
+    resolveCheckServername({ certificatePem, host, reference });
+  assert.equal(pick(LEAF_CERT_PEM, "www.valid.example.com", "valid.example.com"), "www.valid.example.com");
+  assert.equal(pick(LEAF_CERT_PEM, "10.0.0.5", "www.valid.example.com"), "www.valid.example.com");
+  assert.equal(pick(LEAF_CERT_PEM, "10.0.0.5", "/etc/ssl/site.pem"), "valid.example.com");
+  assert.equal(pick(LEAF_CERT_PEM, "::1", undefined), "valid.example.com");
+  assert.equal(pick(LEAF_FULLCHAIN_PEM, "web-01.internal", "10.0.0.5"), "valid.example.com");
+  assert.equal(pick(WILDCARD_CERT_PEM, "app.example.test", undefined), "app.example.test");
+  assert.equal(pick(LEAF_CERT_PEM, "WWW.valid.example.com.", undefined), "www.valid.example.com");
+  assert.equal(pick(WILDCARD_CERT_PEM, "b\u00fccher.example", "app.example.test"), "xn--bcher-kva.example");
+  assert.equal(pick(WILDCARD_CERT_PEM, "10.0.0.5", "*.example.test"), "xn--bcher-kva.example");
 });
 
 // ---------------------------------------------------------------------------
