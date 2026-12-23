@@ -1061,6 +1061,16 @@
       "workflowJob": "windows_agent_quality"
     },
     {
+      "id": "b30fca90ce14e4bd7303",
+      "file": "packages/agent/src/platform/powershell-modules.test.js",
+      "line": 22,
+      "name": "uses only the modules of Windows on real win32 commands",
+      "kind": "it(..., { skip }) option-object",
+      "reason": "platform",
+      "environment": "windows-elevated",
+      "workflowJob": "windows_agent_quality"
+    },
+    {
       "id": "fd1f7bc50a0b5c63ee8c",
       "file": "packages/agent/src/protocol/bound-rotation-startup.test.js",
       "line": 18,

@@ -337,6 +337,28 @@ function parseDaclSddl(sddl) {
 }
 
 /**
+ * First statement of every inline PowerShell command of the agent. It loads the
+ * built-in modules from the Windows PowerShell folder and turns off automatic
+ * module loading.
+ *
+ * Automatic loading searches all installed modules in `PSModulePath` order,
+ * starting with the Documents folder of the user. On a host with many modules
+ * that takes longer than the time limit of these commands, and a module found
+ * there could replace a cmdlet that a security check relies on. `$PSHOME` is a
+ * constant that names the folder of `powershell.exe`. The statement calls no
+ * .NET method, so Constrained Language Mode accepts it.
+ */
+const LOAD_SYSTEM_MODULES =
+  "$PSModuleAutoLoadingPreference = 'None'; " +
+  "foreach ($module in 'Management', 'Security', 'Utility') { " +
+  "$module = 'Microsoft.PowerShell.' + $module; " +
+  "Import-Module ($PSHOME + '\\Modules\\' + $module + '\\' + $module + '.psd1') -ErrorAction Stop }; ";
+
+/** The same for the IIS module, after `LOAD_SYSTEM_MODULES`. */
+const LOAD_IIS_MODULE =
+  "Import-Module ($PSHOME + '\\Modules\\WebAdministration\\WebAdministration.psd1') -ErrorAction Stop";
+
+/**
  * Reads the owner SID of a path via .NET's `ObjectSecurity.GetOwner`,
  * translated to a `SecurityIdentifier` rather than an `NTAccount`.
  * Requesting the SID type directly (instead of reading the display name
@@ -356,20 +378,9 @@ function parseDaclSddl(sddl) {
  * interpolated into the PowerShell command string, so a path containing
  * quotes or `$` cannot affect what the script executes.
  *
- * That same environment is also where a subtler, host-dependent failure
- * lives: Windows PowerShell 5.1 (`powershell.exe`) resolves `Get-Acl`
- * through module auto-loading, and it trusts an inherited `PSModulePath`
- * as-is rather than recomputing it the way `pwsh` (PowerShell 7+) does. On
- * GitHub-hosted Windows runners (and any host where this process was
- * itself launched from, or inherited environment from, a PowerShell 7
- * parent), `PSModulePath` can list PowerShell 7's Core-edition module
- * paths ahead of Windows PowerShell's own Desktop-edition ones. `Get-Acl`
- * then autoloads the Core-edition `Microsoft.PowerShell.Security` binary
- * module into the Desktop CLR, which cannot load it, and fails closed with
- * `CouldNotAutoloadMatchingModule`. Deleting `PSModulePath` from the child
- * environment (rather than trying to reorder or filter it) makes
- * `powershell.exe` compute its own default, version-correct search path
- * exactly as it would with no ancestor process at all.
+ * `LOAD_SYSTEM_MODULES` provides `Get-Acl`. `PSModulePath` is also deleted from
+ * the child environment: a value inherited from PowerShell 7 lists modules that
+ * Windows PowerShell 5.1 cannot load.
  *
  * @param {string} targetPath
  * @param {{ spawn?: Function }} [options]
@@ -377,6 +388,7 @@ function parseDaclSddl(sddl) {
  */
 function readWindowsOwnerSid(targetPath, { spawn = spawnSync } = {}) {
   const script =
+    LOAD_SYSTEM_MODULES +
     "$p = $env:TOKENTIMER_ACL_PATH; " +
     "$acl = Get-Acl -LiteralPath $p -ErrorAction Stop; " +
     "if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') { " +
@@ -635,6 +647,7 @@ const GENERATION_SERVICE_NAME = /^TokenTimerAgent-[a-f0-9]{64}$/;
 // the value again and removes only the token entries.
 const WINDOWS_BOOTSTRAP_REGISTRY_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
+${LOAD_SYSTEM_MODULES}
 if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
   try {
     $expected = $env:TOKENTIMER_BOOTSTRAP_REGISTRY_SNAPSHOT
@@ -814,6 +827,8 @@ function clearWindowsServiceBootstrapToken({
 
 module.exports = {
   ADMINISTRATORS_SID,
+  LOAD_IIS_MODULE,
+  LOAD_SYSTEM_MODULES,
   SYSTEM_SID,
   applyRestrictivePermissions,
   applyWindowsAcl,

@@ -11,9 +11,8 @@ const PREFIX =
   "$ExecutionContext.SessionState.LanguageMode='ConstrainedLanguage'; " +
   "if ($ExecutionContext.SessionState.LanguageMode -ne 'ConstrainedLanguage') { exit 97 }; ";
 
-/** `spawnSync` that restricts `powershell.exe -Command` and `-EncodedCommand`. */
-function spawnInConstrainedLanguage(file, args, options) {
-  if (path.win32.basename(file).toLowerCase() !== "powershell.exe") return spawnSync(file, args, options);
+/** The arguments of `powershell.exe` with its inline command restricted. */
+function restrictToConstrainedLanguage(args) {
   const restricted = [...args];
   const command = restricted.indexOf("-Command");
   const encoded = restricted.indexOf("-EncodedCommand");
@@ -25,7 +24,13 @@ function spawnInConstrainedLanguage(file, args, options) {
   } else {
     throw new Error("expected an inline PowerShell command");
   }
-  return spawnSync(file, restricted, options);
+  return restricted;
 }
 
-module.exports = { spawnInConstrainedLanguage };
+/** `spawnSync` that restricts `powershell.exe` and runs other programs unchanged. */
+function spawnInConstrainedLanguage(file, args, options) {
+  const powershell = path.win32.basename(file).toLowerCase() === "powershell.exe";
+  return spawnSync(file, powershell ? restrictToConstrainedLanguage(args) : args, options);
+}
+
+module.exports = { restrictToConstrainedLanguage, spawnInConstrainedLanguage };
