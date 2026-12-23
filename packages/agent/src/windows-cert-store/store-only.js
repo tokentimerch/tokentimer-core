@@ -8,6 +8,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 const { execFile } = require("node:child_process");
 const { X509Certificate } = require("node:crypto");
+const { LOAD_SYSTEM_MODULES } = require("../platform");
 const { execWithoutShell, isAgentOwnedContainerName, acquireStoreLock,
   acceptCertificateViaCng, markIssuedContainerAccepted, readIssuedContainerRecord } = require("./index");
 
@@ -15,7 +16,7 @@ function inspectProcess(execFileImpl, command, signal) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (key.toLowerCase() === "psmodulepath") delete env[key];
   const run = (file, args, opts, callback) => execFileImpl(file, args, { ...opts, env, maxBuffer: 1024 * 1024 }, callback);
-  return execWithoutShell(run, ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command], 60000, signal);
+  return execWithoutShell(run, ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `${LOAD_SYSTEM_MODULES}${command}`], 60000, signal);
 }
 
 async function inspectStoreOnlyCertificate({ certificatePem, containerName, transferableKey = false, execFileImpl = execFile, signal, now = Date.now() }) {

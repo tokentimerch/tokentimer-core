@@ -24,7 +24,11 @@ import {
 } from './certopsFormat';
 import { formatRelativeDateTime } from './certopsJobsFormat';
 
+// The API hides server and agent names from viewers and marks the record.
+const HIDDEN_NAME = 'Hidden';
+
 function targetLabel(instance) {
+  if (instance.topologyRedacted) return HIDDEN_NAME;
   return (
     instance.deploymentReference ||
     instance.observedSubject ||
@@ -56,24 +60,26 @@ function connectivityDescriptor(instance) {
       help: 'No agent is responsible for observing this location.',
     };
   }
+  const agentName =
+    agent.name || agent.hostname || agent.agentId || 'The agent';
   if (agent.livenessState === 'live') {
     return {
       label: 'Reachable',
       scheme: 'green',
-      help: `${agent.name || agent.hostname || agent.agentId} last reported in.`,
+      help: `${agentName} last reported in.`,
     };
   }
   if (agent.livenessState === 'retired') {
     return {
       label: 'Agent retired',
       scheme: 'gray',
-      help: `${agent.name || agent.hostname || agent.agentId} has been retired; this location can no longer be verified.`,
+      help: `${agentName} has been retired; this location can no longer be verified.`,
     };
   }
   return {
     label: 'Agent offline',
     scheme: 'orange',
-    help: `${agent.name || agent.hostname || agent.agentId} has not reported in since ${formatDateTime(agent.lastSeenAt)}.`,
+    help: `${agentName} has not reported in since ${formatDateTime(agent.lastSeenAt)}.`,
   };
 }
 
@@ -137,7 +143,7 @@ function agentLabel(instance) {
     instance.agent?.name ||
     instance.agent?.hostname ||
     instance.agent?.agentId ||
-    '--'
+    (instance.agent && instance.topologyRedacted ? HIDDEN_NAME : '--')
   );
 }
 
@@ -261,6 +267,11 @@ export default function CertificateInstances({ instances, available, error }) {
 
   return (
     <TableContainer overflowX='auto'>
+      {instances.some(instance => instance.topologyRedacted) ? (
+        <Text fontSize='xs' color={muted} mb={2}>
+          Server and agent names are visible to workspace managers.
+        </Text>
+      ) : null}
       <Table
         size='sm'
         variant='simple'

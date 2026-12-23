@@ -260,11 +260,15 @@ test("privileged workflow jobs use the verified source and keep the release pref
   const upload = createRelease.run.slice(createRelease.run.indexOf("gh release create"));
   assert.match(upload, /--verify-tag/);
   // The locked bundle list is empty unless the publication switch is enabled.
-  assert.equal(upload.trim().split("\n").at(-1).trim(), '"$AGENT_ARCHIVE" "${AGENT_ARCHIVE}.sha256" agent-dist/windows-authenticode.json "${bundle_attach[@]}"');
+  assert.equal(upload.trim().split("\n").at(-1).trim(), '"$AGENT_ARCHIVE" "${AGENT_ARCHIVE}.sha256" "$AGENT_INVENTORY" "${AGENT_INVENTORY}.p7" agent-dist/windows-authenticode.json "${bundle_attach[@]}"');
   const packageUpload = release["pack-agent"].steps.find(step => step.id === "upload-agent");
-  assert.ok(packageUpload.with.path.split(/\s+/).includes("agent-dist/windows-authenticode.json"));
+  for (const file of ["windows-authenticode.json", "*.inventory.json", "*.inventory.json.p7"]) {
+    assert.ok(packageUpload.with.path.split(/\s+/).includes(`agent-dist/${file}`), file);
+  }
   assert.doesNotMatch(upload, /agent-dist\/\*.(?:tgz|sha256)/);
   assert.equal(createRelease.env.EXPECTED_ARCHIVE_SHA256, "${{ needs.verify-release.outputs.agent-archive-sha256 }}");
+  assert.equal(createRelease.env.EXPECTED_INVENTORY_SHA256, "${{ needs.pack-agent.outputs.inventory-sha256 }}");
+  assert.equal(createRelease.env.EXPECTED_INVENTORY_SIGNATURE_SHA256, "${{ needs.pack-agent.outputs.inventory-signature-sha256 }}");
   const manual = workflow("publish");
   assert.equal(manual["validate-tags"].permissions.contents, "read");
   assert.equal(manual["validate-tags"].permissions.packages, undefined);
@@ -295,6 +299,13 @@ test("privileged workflow jobs use the verified source and keep the release pref
   assert.equal(downloadSigned.with["artifact-ids"], "${{ steps.signed-agent.outputs.artifact-id }}");
   assert.equal(downloadSigned.with["digest-mismatch"], "error");
   assert.match(verifySigned.run, /check-agent-signing-handoff\.cjs receipt agent-dist/);
+  // Without a package profile, the handoff requires the signed release inventory.
+  assert.equal(verifySigned.env.TT_PACKAGE_PROFILE, undefined);
+  assert.equal(release["pack-agent"].outputs["inventory-sha256"], "${{ steps.receipt.outputs.inventory-sha256 }}");
+  assert.equal(verifySigned.id, "receipt");
+  const signInventory = workflow("windows-agent-release-signing").sign.steps
+    .find(step => step.run?.includes("windows-inventory-signing.ps1"));
+  assert.equal(signInventory.if, "inputs.package_profile == 'release'");
   assert.equal(agent.steps.some(step => step.run?.includes("pack-release.js")), false);
   const verifyNative = agent.steps.find(step => step.name === "Verify shipped native toolchain and provenance");
   const ordered = [setupGo, resolveSigned, downloadSigned, verifySigned, verifyNative].map(step => agent.steps.indexOf(step));

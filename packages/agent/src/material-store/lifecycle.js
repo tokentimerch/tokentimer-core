@@ -391,6 +391,7 @@ async function executePinnedDeployment({ job, stores, bindings, stateDir, policy
           writeProtectedJson(record,{generation:intent.generation,intentHash:hash,intent,originalJobId:job.jobId,uncertain:false,receipt,certificatePem:bundle.certificatePem});
           return {status:"succeeded",deploymentReceipt:receipt,errorMessage:null};
         } catch(error) {
+          if(error.nothingImported===true)mutated=false;
           if(prepared&&!mutated) { if(previous)writeProtectedJson(record,previous);else fs.rmSync(record,{force:true}); }
           return {status:mutated?"orphaned_unknown_effect":"failed",deploymentReceipt:receipt,
             errorMessage:/^material_[a-z_]+$/.test(error.code||"")?error.code:"material_windows_deployment_failed"};
@@ -583,9 +584,20 @@ async function reconcilePinnedDeployment({ job,bindings,stateDir,policyEngine,wi
       if(crypto.createHash("sha256").update(certificate.raw).digest("hex")!==intent.fingerprintSha256) throw failure("material_reconciliation_mismatch");
       const connector=windowsConnector||require("../windows-material/store-only-connector").createStoreOnlyConnector({binding,stateDir});
       return connector.withLock(async signal=>{
-        if(!await connector.verify({certificatePem,fingerprintSha256:intent.fingerprintSha256},signal))throw failure("material_reconciliation_mismatch");
+        const installed={certificatePem,fingerprintSha256:intent.fingerprintSha256};
+        try { if(!await connector.verify(installed,signal))throw failure("material_reconciliation_mismatch"); }
+        catch(error) {
+          // The import may have failed before it wrote anything. Only an
+          // unresolved import qualifies, never a certificate that disappeared.
+          if((previous.uncertain!==true && previous.installed!==false) || !await connector.absent(installed,signal).catch(()=>false))throw error;
+          const released=await complete({reconciled:true,installed:false,bindingId:intent.bindingId,generation:intent.generation},
+            {...previous,uncertain:false,installed:false,reconciledAt:new Date().toISOString()});
+          // A recovery job can only report an installed certificate.
+          if(originalJobId)throw failure("material_windows_import_failed");
+          return released;
+        }
         return complete({reconciled:true,bindingId:intent.bindingId,generation:intent.generation,fingerprintSha256:intent.fingerprintSha256},
-          {...previous,uncertain:false,reconciledAt:new Date().toISOString()});
+          {...previous,uncertain:false,installed:undefined,reconciledAt:new Date().toISOString()});
       });
     }
     if(binding.target.type==="windows-iis") {

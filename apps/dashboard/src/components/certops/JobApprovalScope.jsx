@@ -402,6 +402,8 @@ function ScopeFields({ values }) {
 
 export default function JobApprovalScope({ job }) {
   const scope = reviewScope(job);
+  // A viewer never receives the scope, so its absence is not a problem to fix.
+  if (!scope && job?.topologyRedacted) return null;
   if (!scope && job?.operation !== 'cleanup-from-store') return null;
   return (
     <Box

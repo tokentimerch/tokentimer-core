@@ -10,7 +10,7 @@ function projectRenewalAlertTimeline(intent, receipts = []) {
   const result = intent.id ? [item(`alert-request-${intent.id}`, "alert.requested", intent.created_at,
     "A renewal failure alert was requested.")] : [];
   if (intent.status === "skipped" && intent.outcome_reason !== "already_queued") {
-    const reasons = new Set(["job_or_workspace_missing", "job_not_found", "operation_not_alerting", "no_managed_certificate_subject", "managed_certificate_not_found", "no_linked_token", "certificate_retired", "no_recipient", "no_channels", "no_subject_certificate", "no_workspace_admin", "no_deliverable_channel"]);
+    const reasons = new Set(["job_or_workspace_missing", "job_not_found", "operation_not_alerting", "no_managed_certificate_subject", "managed_certificate_not_found", "no_linked_token", "certificate_retired", "no_recipient", "no_channels", "no_subject_certificate", "no_workspace_admin", "no_deliverable_channel", "automatic_retry_scheduled"]);
     const reason = reasons.has(intent.outcome_reason) ? intent.outcome_reason : "reason not recorded";
     result.push(item(`alert-skip-${intent.id}`, "alert.skipped", intent.updated_at,
       `Alert skipped: ${reason}.`));

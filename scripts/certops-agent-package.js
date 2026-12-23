@@ -8,6 +8,11 @@ const { spawnSync } = require("node:child_process");
 const assert = require("node:assert/strict");
 const { RUNTIMES, VERSION: BUNDLED_NODE_VERSION } = require("../packages/agent/scripts/windows-runtime-package");
 const linuxCase = () => require("./certops-linux-cleanup-case.cjs");
+// Where install-agent.ps1 installs each Windows package.
+const WINDOWS_INSTALL_ROOTS = Object.freeze({
+  generic: "C:\\ProgramData\\TokenTimerAgent",
+  bundled: "C:\\Program Files\\TokenTimerAgent",
+});
 const digest = file => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const ADCS_ACCEPTANCE_SCENARIOS = Object.freeze([
   "adcs-package-native-server-language-and-system-identity",
@@ -40,7 +45,9 @@ function verifyAdcsAcceptance(report, artifact, expectedSha, requireBundled = fa
   assert.equal(report.buildMode, artifact.buildMode);
   assert.match(artifact.sha256, /^[a-f0-9]{64}$/); assert.equal(report.packageSha256, artifact.sha256);
   assert.equal(report.qualificationStatus, "not-qualified"); assert.equal(report.publishedReleaseQualified, false);
-  if (requireBundled || artifact.archiveKind !== undefined) verifyBundledRuntimeEvidence(report.bundledRuntime, artifact);
+  const bundled = requireBundled || artifact.archiveKind !== undefined;
+  if (bundled) verifyBundledRuntimeEvidence(report.bundledRuntime, artifact);
+  assert.equal(report.windowsPackage, bundled ? "bundled" : "generic");
   assert.equal(report.certificateDatabaseInjection, false); assert.equal(report.workerDriven, true);
   assert.equal(report.cleanup?.status, "passed");
   verifyNativeEnvironment(report.nativeEnvironment);
@@ -60,7 +67,7 @@ function verifyBundledRuntimeEvidence(evidence, artifact) {
   assert.equal(artifact.runtimeNodeSha256, RUNTIMES.amd64.sha256);
   assert.equal(evidence?.serviceAccount, "LocalSystem");
   assert.equal(evidence?.childCount, 1);
-  assert.equal(evidence?.childPath?.toLowerCase(), "c:\\program files\\tokentimeragent\\app\\runtime\\amd64\\node.exe");
+  assert.equal(evidence?.childPath?.toLowerCase(), `${WINDOWS_INSTALL_ROOTS.bundled}\\app\\runtime\\amd64\\node.exe`.toLowerCase());
   assert.equal(evidence?.childSha256?.toLowerCase(), artifact.runtimeNodeSha256);
   return true;
 }
@@ -75,7 +82,10 @@ function verifyBundledArchive(root, files, artifact) {
   assert.ok(files["runtime/LICENSE"]);
   return true;
 }
-function verifyOperatorScope(infrastructure,report) {
+function verifyOperatorScope(infrastructure,report,windowsPackage="generic") {
+  assert.ok(Object.hasOwn(WINDOWS_INSTALL_ROOTS,windowsPackage));
+  assert.equal(infrastructure.windowsPackage,windowsPackage);assert.equal(report.windowsPackage,windowsPackage);
+  assert.equal(report.bundledRuntime!==undefined,windowsPackage==="bundled");
   assert.equal(infrastructure.candidateSha,process.env.GITHUB_SHA);
   assert.match(infrastructure.candidateSha,/^[a-f0-9]{40}$/);
   assert.equal(infrastructure.scope,"disposable-enterprise-adcs-infrastructure");
@@ -252,12 +262,12 @@ function verifyReleaseDistributionCandidate(directory, expectedSha256, { nodeVer
 }
 module.exports = { buildCandidate, extractVerified, verifyInstalled, verifyBundledArchive, verifyBundledRuntimeEvidence,
   verifyCandidateArchives, inventory, digest, verifyAdcsAcceptance, verifyOperatorScope,
-  verifyReleaseDistributionCandidate, ADCS_ACCEPTANCE_SCENARIOS };
+  verifyReleaseDistributionCandidate, ADCS_ACCEPTANCE_SCENARIOS, WINDOWS_INSTALL_ROOTS };
 if (require.main === module) {
   try {
     const [sourcePackage, outputRoot, candidateSha, capabilityList, windowsRuntimeDir] = process.argv.slice(2);
     if (sourcePackage === "verify-adcs") verifyAdcsAcceptance(JSON.parse(fs.readFileSync(outputRoot, "utf8")), JSON.parse(fs.readFileSync(candidateSha, "utf8")), capabilityList, windowsRuntimeDir === "bundled");
-    else if(sourcePackage === "verify-operator-scope")verifyOperatorScope(JSON.parse(fs.readFileSync(outputRoot,"utf8")),JSON.parse(fs.readFileSync(candidateSha,"utf8")));
+    else if(sourcePackage === "verify-operator-scope")verifyOperatorScope(JSON.parse(fs.readFileSync(outputRoot,"utf8")),JSON.parse(fs.readFileSync(candidateSha,"utf8")),capabilityList);
     else if (sourcePackage === "build-linux-vault-cleanup") buildLinuxCandidate(outputRoot, linuxCase()("vault-kv2"));
     else if (sourcePackage === "build-linux-openbao-cleanup") buildLinuxCandidate(outputRoot, linuxCase()("openbao-kv2"));
     else if (sourcePackage === "build-linux-staging") buildLinuxCandidate(outputRoot, linuxCase()("vault-kv2", true));

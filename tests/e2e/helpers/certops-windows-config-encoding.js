@@ -259,11 +259,8 @@ async function qualifyStartupConfiguration(c, mode = "encoding") {
   fs.writeFileSync(guard, guardBytes, { flag: "wx", mode: 0o600 });
   applyRestrictivePermissions(guard, { kind: "file" });
   const guardId = id(guard);
-  const expected = [
-    path.join(receipt.root, "app/bin/tokentimer-agent-host-amd64.exe"),
-    process.execPath,
-    path.join(receipt.root, "app/bin/tokentimer-agent.js"),
-  ];
+  const service = installed.installedService(receipt, configDir);
+  const expected = [service.host, service.node, service.entry];
   const stopped = () => {
     installed.assertOwnedRoot(receipt);
     const value = JSON.parse(

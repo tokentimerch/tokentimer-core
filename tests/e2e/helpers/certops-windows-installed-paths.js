@@ -25,6 +25,10 @@ const { spawnSync } = require("node:child_process");
 const PREFIX = "certops Windows-é-[literal]-";
 const SCOPE = "installed-system-agent-unicode-spaces-literal-brackets-root";
 const scenarioName = "windows-installed-unicode-spaces-literal-brackets";
+// The installer with bundled Node.js accepts no other folder than this one.
+const BUNDLED_ROOT_NAME = "TokenTimerAgent";
+const BUNDLED_SCOPE = "installed-system-agent-bundled-node-program-files-root";
+const bundledScenarioName = "windows-installed-bundled-node-program-files";
 const FLAGS = Object.freeze([
   "ownedRootIdentityPreserved",
   "exactScmArgumentPaths",
@@ -36,6 +40,7 @@ const FLAGS = Object.freeze([
   "actualCngIisTrustedTls",
 ]);
 const REQUIRED_SOURCES = Object.freeze([
+  "tests/e2e/helpers/certops-windows-bundled-package.js",
   "tests/e2e/helpers/certops-windows-installed-paths.js",
   "tests/e2e/windows-real-journey.js",
   "scripts/certops-windows-e2e.js",
@@ -171,18 +176,40 @@ function spawnProtectedTestNode(args, options) {
   }
 }
 
+// Called once the installer with bundled Node.js created its folder on a machine
+// that had none.
+function adoptBundledRoot(root) {
+  assert.equal(path.basename(root), BUNDLED_ROOT_NAME);
+  return { root, identity: identity(root), historicalSupportingOnly: false, bundled: true };
+}
+// The generic service runs the Node.js found during its installation, which is
+// the one of this test. The other package brings its own.
+function installedNode(receipt) {
+  return receipt.bundled === true
+    ? path.join(receipt.root, "app/runtime/amd64/node.exe")
+    : process.execPath;
+}
+function installedService(receipt, configDir) {
+  return {
+    host: path.join(receipt.root, "app/bin/tokentimer-agent-host-amd64.exe"),
+    node: installedNode(receipt),
+    entry: path.join(receipt.root, "app/bin/tokentimer-agent.js"),
+    config: configDir,
+  };
+}
+
 function assertOwnedRoot(receipt) {
+  assert.equal(typeof receipt?.historicalSupportingOnly, "boolean");
+  const name = path.basename(receipt.root);
   assert.ok(
-    receipt &&
-      typeof receipt.historicalSupportingOnly === "boolean" &&
-      path
-        .basename(receipt.root)
-        .startsWith(
+    receipt.bundled === true
+      ? name === BUNDLED_ROOT_NAME
+      : name.startsWith(
           receipt.acmeScratch === true
             ? "certops-acme-"
             : receipt.historicalSupportingOnly
-            ? "certops-historical-supporting-"
-            : PREFIX,
+              ? "certops-historical-supporting-"
+              : PREFIX,
         ),
   );
   assert.equal(
@@ -206,6 +233,14 @@ async function runHistoricalThenCurrent(run, environment = process.env) {
   } finally {
     environment.CERTOPS_WINDOWS_HISTORICAL_PACKAGE = historical;
   }
+}
+// A job stores the certificate profile together with its identifier and name.
+function jobRenewalProfile(row) {
+  return {
+    ...row.public_metadata.renewalProfile,
+    profileId: String(row.id),
+    profileName: row.name,
+  };
 }
 // CommandLineToArgvW independently decodes actual SCM and live process command
 // lines; substring matching cannot prove quoted argument custody.
@@ -286,13 +321,13 @@ function validateObservation(value, expected) {
   );
   return true;
 }
-function verifyProof(value) {
+function verifyProof(value, scope = SCOPE) {
   assert.ok(
     value &&
       Object.keys(value).sort().join(",") ===
         ["scope", ...FLAGS].sort().join(","),
   );
-  assert.equal(value.scope, SCOPE);
+  assert.equal(value.scope, scope);
   for (const flag of FLAGS) assert.equal(value[flag], true, flag);
   return true;
 }
@@ -315,18 +350,14 @@ async function qualifyInstalledPaths({
   );
   assertOwnedRoot(receipt);
   assert.equal(path.resolve(configDir), path.join(receipt.root, "state"));
-  const expected = {
-    host: path.join(receipt.root, "app/bin/tokentimer-agent-host-amd64.exe"),
-    node: process.execPath,
-    entry: path.join(receipt.root, "app/bin/tokentimer-agent.js"),
-    config: configDir,
-  };
+  const expected = installedService(receipt, configDir);
   validateObservation(JSON.parse(ps(observationScript())), expected);
   const hash = (file) =>
     crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
   for (const relative of [
     "bin/tokentimer-agent-host-amd64.exe",
     "bin/tokentimer-agent.js",
+    ...(receipt.bundled ? ["runtime/amd64/node.exe"] : []),
   ]) {
     const actual = path.join(receipt.root, "app", relative),
       source = path.join(candidateRoot, relative);
@@ -364,17 +395,20 @@ async function qualifyInstalledPaths({
   assert.equal(publicIssuanceFacts.nativeJobSucceeded, true);
   assert.equal(publicIssuanceFacts.nativeCngIisTrustedTlsVerified, true);
   assertOwnedRoot(receipt);
+  const scope = receipt.bundled ? BUNDLED_SCOPE : SCOPE;
   const proof = {
-    scope: SCOPE,
+    scope,
     ...Object.fromEntries(FLAGS.map((flag) => [flag, true])),
   };
-  verifyProof(proof);
+  verifyProof(proof, scope);
   return proof;
 }
 module.exports = {
   PREFIX,
   SCOPE,
+  BUNDLED_SCOPE,
   scenarioName,
+  bundledScenarioName,
   FLAGS,
   REQUIRED_SOURCES,
   createOwnedRoot,
@@ -382,8 +416,12 @@ module.exports = {
   stageQualificationNode,
   qualificationNodeEnvironment,
   spawnProtectedTestNode,
+  adoptBundledRoot,
+  installedNode,
+  installedService,
   assertOwnedRoot,
   runHistoricalThenCurrent,
+  jobRenewalProfile,
   observationScript,
   validateObservation,
   verifyProof,

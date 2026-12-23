@@ -22,6 +22,7 @@ function createStoreOnlyConnector({
   async function invoke(operation, bundle, signal) {
     const file = path.join(staging, `${crypto.randomUUID()}.json`);
     let pfx;
+    let ended = true;
     try {
       const input = {
         operation,
@@ -35,6 +36,9 @@ function createStoreOnlyConnector({
         pfx = makePkcs12(bundle, input.password);
         input.pfx = pfx.toString("base64");
       }
+      if (operation === "absent") {
+        input.certificate = new crypto.X509Certificate(bundle.certificatePem).raw.toString("base64");
+      }
       io.writeProtectedJson(file, input);
 
       const args = ["-NoProfile", "-NonInteractive", "-File", path.join(__dirname, "store-connector.ps1"), "-InputFile", file];
@@ -46,8 +50,12 @@ function createStoreOnlyConnector({
         signal,
         env: { ...process.env, PSModulePath: path.join(path.dirname(powershellPath), "Modules") },
       };
+      ended = false;
       await new Promise((resolve, reject) => {
         execFileImpl(powershellPath, args, options, (error, stdout) => {
+          // Only an exit code proves that the helper ended by itself. A stopped
+          // helper may still have a key operation in progress.
+          ended = !error || Number.isInteger(error.code);
           if (!error) {
             try {
               if (JSON.parse(stdout.trim()).ok === true) return resolve();
@@ -59,9 +67,23 @@ function createStoreOnlyConnector({
         });
       });
       return true;
+    } catch (error) {
+      throw Object.assign(error, { ended });
     } finally {
       pfx?.fill(0);
       fs.rmSync(file, { force: true });
+    }
+  }
+
+  // A failed import that provably wrote nothing does not block the destination.
+  async function importBundle(bundle, signal) {
+    try {
+      return await invoke("import", bundle, signal);
+    } catch (error) {
+      if (error.ended && !signal?.aborted) {
+        error.nothingImported = await invoke("absent", bundle, signal).catch(() => false);
+      }
+      throw error;
     }
   }
 
@@ -85,8 +107,9 @@ function createStoreOnlyConnector({
 
   return {
     withLock,
-    import: (bundle, signal) => invoke("import", bundle, signal),
+    import: importBundle,
     verify: (bundle, signal) => invoke("verify", bundle, signal),
+    absent: (bundle, signal) => invoke("absent", bundle, signal),
   };
 }
 

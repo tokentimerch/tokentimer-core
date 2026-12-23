@@ -1,7 +1,8 @@
 # Certificate distribution qualification
 
-Baseline Vault/OpenBao publication and Linux deployment are in the shipped
-agent capability manifest. Azure, shared Windows/IIS material deployment,
+Vault, OpenBao and Azure Key Vault publication, Linux deployment and Windows
+Certificate Store installation are in the shipped agent capability manifest.
+Shared Windows/IIS material deployment,
 independent staging and cleanup remain separately gated. Passing a
 source-mounted lab is supporting E2E evidence, not production release approval.
 Shared policy: [certificate lifecycle qualification](../../e2e-qualification.md).

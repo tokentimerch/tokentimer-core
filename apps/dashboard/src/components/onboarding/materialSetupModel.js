@@ -123,7 +123,11 @@ export function agentRequirements(
   agent,
   provider,
   role = 'issuer',
-  { allowStoppedIssuer = false, windowsStoreOnly = false } = {}
+  {
+    allowStoppedIssuer = false,
+    windowsStoreOnly = false,
+    forAuthorization = false,
+  } = {}
 ) {
   if (!agent) return ['Register and select an agent in this workspace.'];
   const windowsIssuer = role === 'issuer' && agent.platform === 'win32';
@@ -175,16 +179,20 @@ export function agentRequirements(
     errors.push('Select a Windows agent for the machine certificate store.');
   else if (role === 'consumer' && !['linux', 'win32'].includes(agent.platform))
     errors.push('Only Linux and Windows consumers are supported.');
-  if (
-    !Array.isArray(agent.supportedOperations) ||
-    !agent.supportedOperations.includes(
-      role === 'issuer' ? 'renew' : 'deploy-from-store'
-    )
-  )
+  if (!forAuthorization && !canRunMaterialOperation(agent, role))
     errors.push(
       'Enable the required execution operation locally, then restart/check in.'
     );
   return errors;
+}
+/** An agent reports its operations only once execution is enabled on it. */
+export function canRunMaterialOperation(agent, role = 'consumer') {
+  return Boolean(
+    Array.isArray(agent?.supportedOperations) &&
+    agent.supportedOperations.includes(
+      role === 'issuer' ? 'renew' : 'deploy-from-store'
+    )
+  );
 }
 export function selectedMaterialGroup(summary, saved) {
   const setup = materialSetup(saved);
@@ -218,12 +226,7 @@ export function materialConsumersSatisfied(summary, saved) {
 
 // Host-local configuration only. Endpoint/CA values never enter session writes
 // or job payloads. Credentials are deliberately absent; only sink paths appear.
-export function materialConfigs({
-  setup,
-  address,
-  mount = 'secret',
-  ...input
-}) {
+function materialStoreEndpoint({ setup, address, mount }) {
   if (!materialProvider(setup.provider) || setupErrors(setup).length)
     return { ok: false, problems: setupErrors(setup) };
   const azure = setup.provider === 'azure-key-vault';
@@ -266,9 +269,20 @@ export function materialConfigs({
       ok: false,
       problems: ['Use the KV v2 mount name, without a path.'],
     };
+  return { ok: true, azure, origin: endpoint.origin };
+}
+export function materialConfigs({
+  setup,
+  address,
+  mount = 'secret',
+  ...input
+}) {
+  const store = materialStoreEndpoint({ setup, address, mount });
+  if (!store.ok) return store;
+  const { azure } = store;
   const configs = buildVaultConfigs({
     ...input,
-    vaultAddress: endpoint.origin,
+    vaultAddress: store.origin,
     mount,
     provider: setup.provider,
     materialStoreRef: setup.materialStoreRef,
@@ -284,4 +298,87 @@ export function materialConfigs({
     }
   }
   return configs;
+}
+
+const WINDOWS_STATE_DIR = 'C:\\ProgramData\\TokenTimerAgent\\state';
+export const WINDOWS_STORE_TOKEN_FILE = `${WINDOWS_STATE_DIR}\\material-store-token`;
+export const WINDOWS_STORE_CONNECTOR = 'windows-material-store-only-v1';
+
+/**
+ * Settings to merge into a Windows consumer's config.json. The agent can only
+ * act on this binding, and does nothing until a rollout is requested.
+ */
+export function windowsStoreConfig({
+  setup,
+  workspaceId,
+  names,
+  address,
+  mount = 'secret',
+  caFile = '',
+  wireAgentId,
+  binding,
+}) {
+  const store = materialStoreEndpoint({ setup, address, mount });
+  if (!store.ok) return store;
+  if (caFile && !/^[A-Za-z]:\\[^"<>|?*]+$/.test(caFile))
+    return {
+      ok: false,
+      problems: ['The store CA file must be an absolute Windows path.'],
+    };
+  if (!names.length)
+    return { ok: false, problems: ['The certificate names are missing.'] };
+  const bindingId = binding.id;
+  const config = {
+    declaredTargetSelectors: [bindingId],
+    execution: {
+      enabled: true,
+      dryRun: false,
+      keysDir: `${WINDOWS_STATE_DIR}\\keys`,
+    },
+    policy: {
+      allowedTargetSelectors: [bindingId],
+      allowedPaths: [WINDOWS_STATE_DIR],
+    },
+    materialStores: {
+      [setup.materialStoreRef]: {
+        provider: setup.provider,
+        address: store.origin,
+        ...(store.azure
+          ? { auth: { type: 'managed-identity' } }
+          : {
+              mount,
+              ...(caFile ? { caFile } : {}),
+              tokenFile: WINDOWS_STORE_TOKEN_FILE,
+            }),
+        groups: {
+          [setup.groupId]: {
+            workspaceId,
+            prefix: `tokentimer/${workspaceId}/${setup.groupId}`,
+            sans: names,
+            keyAlgorithm: 'ec',
+          },
+        },
+      },
+    },
+    materialBindings: {
+      [bindingId]: {
+        workspaceId,
+        groupId: setup.groupId,
+        agentId: wireAgentId,
+        materialStoreRef: setup.materialStoreRef,
+        deploymentProfileRef: binding.deployment_profile_ref,
+        profileRevision: binding.profile_revision,
+        authorizationRevision: binding.authorization_revision,
+        verificationPolicy: 'installed',
+        connector: WINDOWS_STORE_CONNECTOR,
+        serviceAccountSids: ['S-1-5-18'],
+        target: {
+          type: 'windows-cert-store',
+          reference: bindingId,
+          store: 'My',
+        },
+      },
+    },
+  };
+  return { ok: true, config };
 }
