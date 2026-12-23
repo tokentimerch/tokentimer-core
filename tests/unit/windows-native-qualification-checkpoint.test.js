@@ -48,7 +48,7 @@ test("journey failures disclose only the selected installer check", (t) => {
   for (const stage of ["candidate-pack", "scm-install", "scm-activation", "enrollment",
     "scm-identity", "bootstrap-scrub", "adoption", "journey"]) next.checkpoint.advance(stage);
   next.checkpoint.journeyStep("second-rename");
-  next.checkpoint.journeyStep("installer-upgrade");
+  for (const step of ["installer-upgrade", "upgrade-service", "upgrade-state", "upgrade-heartbeat", "upgrade-token-file"]) next.checkpoint.journeyStep(step);
   next.checkpoint.journeyStep(null);
   next.checkpoint.fail(new Error("sensitive-input"));
   assert.deepEqual(next.read().failure, { errorClass: "Error", errorCode: null });

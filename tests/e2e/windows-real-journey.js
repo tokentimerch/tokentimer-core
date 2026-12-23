@@ -560,7 +560,6 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
         await require("./helpers/certops-windows-second-rename").qualifySecondRename({receipt:installedPathReceipt,pool,workspaceId,agentId,configDir,workDir,repoRoot,packageDir:candidateRoot,installerFixture,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil});
       }
       checkpoint?.journeyStep("installer-upgrade");
-      lastSeenBeforeRestart = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
       const preUpgradeConfig = fs.readFileSync(path.join(configDir, "config.json"));
       const preUpgradeServicePid = ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId");
       const upgradeBootstrap = await createBootstrap();
@@ -571,12 +570,19 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       if (upgrade.error || upgrade.status !== 0) {
         throw installerFailure("product installer re-run must activate the candidate through its upgrade path", upgrade, performance.now() - upgradeStart, installerFailureCode);
       }
+      const upgradedAt = Date.now();
+      checkpoint?.journeyStep("upgrade-service");
       assert.notEqual(ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId"), preUpgradeServicePid,
         "installer upgrade path must restart the real service host");
+      checkpoint?.journeyStep("upgrade-state");
       assert.deepEqual(fs.readFileSync(path.join(configDir, "config.json")), preUpgradeConfig, "installer re-run must preserve operator configuration");
       assert.equal(crypto.createHash("sha256").update(fs.readFileSync(credentialFile)).digest("hex"), credentialDigest);
-      await waitUntil(async () => { const row = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0]; return row && Date.parse(row.last_seen_at) > Date.parse(lastSeenBeforeRestart); });
+      checkpoint?.journeyStep("upgrade-heartbeat");
+      // A heartbeat sent by the previous agent during the installation does not count.
+      // The new agent removes the token file before its first heartbeat.
+      await waitUntil(async () => { const row = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0]; return row && Date.parse(row.last_seen_at) > upgradedAt; });
       assert.ok(fs.existsSync(path.join(workDir, "app/bin/tokentimer-agent.js")));
+      checkpoint?.journeyStep("upgrade-token-file");
       assert.equal(fs.existsSync(path.join(configDir, "bootstrap.env")), false, "existing credential startup must remove the newly staged bootstrap environment");
       lastSeenBeforeRestart = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
       checkpoint?.journeyStep(null);

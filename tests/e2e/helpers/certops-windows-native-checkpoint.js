@@ -19,6 +19,7 @@ const stages = [
 ];
 const journeySteps = new Set([
   "installer-swap", "installer-pe", "first-rename", "second-rename", "installer-upgrade",
+  "upgrade-service", "upgrade-state", "upgrade-heartbeat", "upgrade-token-file",
   "encoding-service", "encoding-input", "encoding-custody", "encoding-inventory",
   "encoding-backup", "encoding-utf8-bom", "encoding-utf16le-bom", "encoding-utf16be-bom",
   "encoding-restore", "encoding-restart", "encoding-heartbeat", "encoding-proof",
