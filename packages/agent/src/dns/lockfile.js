@@ -6,8 +6,12 @@
  * Each `certops-dns-hook` run is a fresh process, so the in-memory mutex in
  * src/dns/index.js cannot serialize concurrent challenges on the same
  * zone+record. This module provides flock-equivalent semantics via
- * O_EXCL create (atomic on POSIX and Windows for exclusive create) plus a
- * stale-lock reclaim window.
+ * O_EXCL create (atomic on POSIX and Windows for exclusive create).
+ *
+ * A killed hook cannot release its lock. The lock records its process, so a
+ * waiter on the same host takes over as soon as that process is gone. When
+ * this cannot be established (another host or PID namespace, an incomplete
+ * lock file, a PID already reused), only the stale-lock age applies.
  *
  * Lock files live under os.tmpdir()/certops-dns-locks/ and are keyed by a
  * sanitized `${provider}:${zone}:${recordName}` string. No credentials are
@@ -22,6 +26,8 @@ const crypto = require("node:crypto");
 const DEFAULT_STALE_MS = 5 * 60 * 1000;
 const DEFAULT_WAIT_TIMEOUT_MS = 2 * 60 * 1000;
 const DEFAULT_POLL_MS = 50;
+/** Consecutive Windows access refusals tolerated before reporting them. */
+const MAX_TRANSIENT_REFUSALS = 100;
 
 function isNonEmptyString(value) {
   return typeof value === "string" && value.length > 0;
@@ -35,6 +41,123 @@ function lockFilePathForKey(key) {
   const digest = crypto.createHash("sha256").update(key).digest("hex").slice(0, 32);
   const dir = path.join(os.tmpdir(), "certops-dns-locks");
   return path.join(dir, `${digest}.lock`);
+}
+
+/**
+ * Host and PID namespace in which this process ID is meaningful. Containers
+ * can share a temp directory, and even a hostname, but not their processes.
+ * Null when it cannot be read: such a lock only ever expires by age.
+ * @returns {string|null}
+ */
+function readProcessScope() {
+  try {
+    const namespace = process.platform === "linux" ? fs.readlinkSync("/proc/self/ns/pid") : "";
+    return `${os.hostname()} ${namespace}`.trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Only ESRCH proves that the recorded process is gone. EPERM means that it
+ * exists under another account.
+ */
+function isHolderGone(record) {
+  const scope = readProcessScope();
+  if (scope === null || record?.scope !== scope) return false;
+  if (!Number.isInteger(record.pid) || record.pid <= 0) return false;
+  try {
+    process.kill(record.pid, 0);
+    return false;
+  } catch (err) {
+    return err?.code === "ESRCH";
+  }
+}
+
+/**
+ * Creates `file` exclusively and records its holder.
+ * @returns {number|null} open handle, or null when the file already exists.
+ */
+function createExclusive(file, details) {
+  let handle;
+  try {
+    handle = fs.openSync(file, "wx");
+  } catch (err) {
+    if (err?.code === "EEXIST") return null;
+    throw err;
+  }
+  try {
+    fs.writeFileSync(handle, JSON.stringify({ pid: process.pid, scope: readProcessScope(), ...details }), "utf8");
+  } catch (err) {
+    fs.closeSync(handle);
+    fs.rmSync(file, { force: true });
+    throw err;
+  }
+  return handle;
+}
+
+/**
+ * Reads one lock file through a single handle, so that its identity, holder
+ * and age all describe the same file.
+ * @returns {{ stat: import("node:fs").BigIntStats, content: string }|null}
+ */
+function readLock(file) {
+  let handle;
+  try {
+    handle = fs.openSync(file, "r");
+    return { stat: fs.fstatSync(handle, { bigint: true }), content: fs.readFileSync(handle, "utf8") };
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    // Unreadable: the holder is unknown, so only the age of the file counts.
+    const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+    return stat ? { stat, content: "" } : null;
+  } finally {
+    if (handle !== undefined) fs.closeSync(handle);
+  }
+}
+
+/** @returns {{ id: string, abandoned: boolean }|null} null when it is gone. */
+function inspectLock(file, { staleMs, now }) {
+  const lock = readLock(file);
+  if (lock === null) return null;
+  const { stat, content } = lock;
+  let record = null;
+  try {
+    record = JSON.parse(content);
+  } catch {
+    // Created but not written yet, or its writer died in between.
+  }
+  return {
+    id: crypto.createHash("sha256").update(`${stat.ino}:${stat.mtimeNs}:${content}`).digest("hex").slice(0, 16),
+    abandoned: isHolderGone(record) || now() - Number(stat.mtimeNs / 1000000n) > staleMs,
+  };
+}
+
+/**
+ * Removes the abandoned lock `id`, never a newer one. Every waiter sees the
+ * same abandoned lock at once, so checking it and then removing it by path
+ * could remove the lock that a faster waiter has just taken. A waiter must
+ * first create a claim named after that exact lock. Only the claim holder can
+ * remove it, so it cannot change between the check and the removal.
+ * @returns {boolean} true when this waiter removed it.
+ */
+function removeAbandonedLock(file, id, options) {
+  const claim = `${file}.${id}`;
+  const handle = createExclusive(claim);
+  if (handle === null) {
+    // Another waiter is removing it. Take over only if that waiter died too.
+    const other = inspectLock(claim, options);
+    if (other?.abandoned) removeAbandonedLock(claim, other.id, options);
+    return false;
+  }
+  try {
+    if (inspectLock(file, options)?.id !== id) return false;
+    fs.unlinkSync(file);
+    return true;
+  } finally {
+    fs.closeSync(handle);
+    fs.rmSync(claim, { force: true });
+  }
 }
 
 /**
@@ -88,89 +211,50 @@ async function withFileLock(key, task, options = {}) {
 
   const startedAt = now();
   let handle = null;
+  let refusals = 0;
 
   for (;;) {
     try {
-      handle = fs.openSync(lockPath, "wx");
-      fs.writeFileSync(
-        handle,
-        JSON.stringify({ pid: process.pid, acquiredAt: now(), key }),
-        "utf8",
-      );
-      break;
+      handle = createExclusive(lockPath, { acquiredAt: now(), key });
+      if (handle !== null) break;
+
+      const current = inspectLock(lockPath, { staleMs, now });
+      // Released between our create and this read: retry at once.
+      if (current === null) continue;
+      if (current.abandoned && removeAbandonedLock(lockPath, current.id, { staleMs, now })) continue;
+      refusals = 0;
     } catch (err) {
-      if (!err || err.code !== "EEXIST") {
-        throw err;
-      }
-
-      let stale = false;
-      try {
-        const stat = fs.statSync(lockPath);
-        stale = now() - stat.mtimeMs > staleMs;
-      } catch (statErr) {
-        if (statErr && statErr.code === "ENOENT") {
-          // Race: lock released between our create and this stat; retry.
-          continue;
-        }
-        throw statErr;
-      }
-
-      if (stale) {
-        // Reclaim by atomic rename rather than unlink-by-path: renaming a
-        // stale lock file to a per-attempt-unique name is atomic on both
-        // POSIX and Windows, so at most one concurrent waiter can ever win
-        // the rename for a given on-disk lock file instance. A plain
-        // stat-then-unlink here would race: waiter B could stat, decide
-        // stale, then waiter A reclaims (unlinks the stale file and creates
-        // a fresh lock) before B's unlink runs; B's unlink-by-path would
-        // then delete A's brand-new lock, and both A and B would end up
-        // believing they hold the lock and run the task concurrently --
-        // exactly the merge-then-REPLACE clobbering scenario this lock
-        // exists to prevent.
-        const reclaimPath = `${lockPath}.reclaim.${process.pid}.${crypto
-          .randomBytes(8)
-          .toString("hex")}`;
-        try {
-          fs.renameSync(lockPath, reclaimPath);
-        } catch (renameErr) {
-          if (renameErr && renameErr.code === "ENOENT") {
-            // Another waiter already reclaimed or released it first; retry
-            // without touching anything we no longer own.
-            continue;
-          }
-          throw renameErr;
-        }
-        try {
-          fs.unlinkSync(reclaimPath);
-        } catch (unlinkErr) {
-          if (!unlinkErr || unlinkErr.code !== "ENOENT") {
-            throw unlinkErr;
-          }
-        }
-        continue;
-      }
-
-      if (now() - startedAt >= waitTimeoutMs) {
-        throw new Error(
-          `dns: timed out after ${waitTimeoutMs} ms waiting for lock ${JSON.stringify(key)}`,
-        );
-      }
-      await sleep(pollMs);
+      // Windows briefly refuses access to a file that is being deleted.
+      if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(err?.code)) throw err;
+      refusals += 1;
+      if (refusals > MAX_TRANSIENT_REFUSALS) throw err;
     }
+
+    if (now() - startedAt >= waitTimeoutMs) {
+      throw new Error(
+        `dns: timed out after ${waitTimeoutMs} ms waiting for lock ${JSON.stringify(key)}`,
+      );
+    }
+    await sleep(pollMs);
   }
 
   try {
     return await task();
   } finally {
+    // After a very long task, another waiter may have replaced this lock.
+    let owned = true;
     try {
-      if (handle !== null) {
-        fs.closeSync(handle);
-      }
+      owned = fs.fstatSync(handle, { bigint: true }).ino === fs.statSync(lockPath, { bigint: true }).ino;
+    } catch {
+      // The removal below reports anything other than an absent lock.
+    }
+    try {
+      fs.closeSync(handle);
     } catch {
       // ignore close errors; unlink is what matters
     }
     try {
-      fs.unlinkSync(lockPath);
+      if (owned) fs.unlinkSync(lockPath);
     } catch (unlinkErr) {
       if (!unlinkErr || unlinkErr.code !== "ENOENT") {
         // Best-effort release; log rather than throw from a finally block,

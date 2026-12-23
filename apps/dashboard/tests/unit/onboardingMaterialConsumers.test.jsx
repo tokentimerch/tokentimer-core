@@ -645,10 +645,21 @@ describe('Connect and validate consumers', () => {
     fireEvent.change(screen.getByLabelText('Windows store consumer agent'), {
       target: { value: CONSUMER },
     });
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', {
+          name: 'Authorize Windows store installation',
+        })
+      ).toBeEnabled()
+    );
     fireEvent.click(
       screen.getByRole('button', {
         name: 'Authorize Windows store installation',
       })
+    );
+    fireEvent.change(
+      await screen.findByLabelText('Customer-local store HTTPS address'),
+      { target: { value: 'https://store.example.test:8200' } }
     );
     const config = await screen.findByRole('group', {
       name: /Windows store binding/,
@@ -666,5 +677,263 @@ describe('Connect and validate consumers', () => {
     });
     expect(generated.materialBindings[bindingId]).not.toHaveProperty('probes');
     expect(requestRollout).not.toHaveBeenCalled();
+  });
+  describe('a Windows server chosen on the first screen', () => {
+    const connector = 'windows-material-store-only-v1';
+    const windowsContext = (certops = {}) => {
+      const ctx = materialContext('openbao-kv2');
+      ctx.capabilities.items.push({
+        id: 'certops.windows_material_store',
+        qualified: true,
+        authorized: true,
+        state: 'ready',
+      });
+      const agent = ctx.summary.certops.agents.items[1];
+      agent.platform = 'win32';
+      agent.declaredCapabilities = [
+        ...agent.declaredCapabilities,
+        connector,
+        'windows-cert-store-v1',
+      ];
+      // Installed with execution off: it reports no operation yet.
+      agent.supportedOperations = [];
+      Object.assign(ctx.session.progress.certops, {
+        materialDestination: 'windows-store',
+        ...certops,
+      });
+      return ctx;
+    };
+    const address = () =>
+      screen.findByLabelText('Customer-local store HTTPS address');
+
+    it('opens on Windows and authorizes an agent whose execution is still off', async () => {
+      const ctx = windowsContext();
+      assignConsumer.mockImplementation(async (_ws, groupId, id, body) => ({
+        binding: {
+          id,
+          group_id: groupId,
+          assigned_agent_id: body.agentId,
+          connector: body.connector,
+          deployment_profile_ref: body.deploymentProfileRef,
+          profile_revision: 1,
+          authorization_revision: 2,
+          verification_policy: body.verificationPolicy,
+        },
+      }));
+      show(ctx);
+      expect(screen.getByLabelText('Consumer destination')).toHaveValue(
+        'windows-store'
+      );
+      fireEvent.change(screen.getByLabelText('Windows store consumer agent'), {
+        target: { value: CONSUMER },
+      });
+      const authorize = screen.getByRole('button', {
+        name: 'Authorize Windows store installation',
+      });
+      await waitFor(() => expect(authorize).toBeEnabled());
+      fireEvent.click(authorize);
+      fireEvent.change(await address(), {
+        target: { value: 'https://store.example.test:8200' },
+      });
+      const block = await screen.findByRole('group', {
+        name: /Windows store binding/,
+      });
+      const config = JSON.parse(block.querySelector('pre').textContent);
+      const id = assignConsumer.mock.calls[0][2];
+      expect(config).toMatchObject({
+        declaredTargetSelectors: [id],
+        execution: { enabled: true, dryRun: false },
+        policy: { allowedTargetSelectors: [id] },
+        materialStores: {
+          customer: {
+            provider: 'openbao-kv2',
+            address: 'https://store.example.test:8200',
+            mount: 'secret',
+            tokenFile:
+              'C:\\ProgramData\\TokenTimerAgent\\state\\material-store-token',
+            groups: {
+              [GROUP]: {
+                prefix: `tokentimer/${WS}/${GROUP}`,
+                sans: ['web.example.test'],
+              },
+            },
+          },
+        },
+        materialBindings: { [id]: { authorizationRevision: 2 } },
+      });
+      // Installing still waits for the agent to report the operation.
+      expect(
+        screen.getByRole('button', { name: 'Review rollout in Distribution' })
+      ).toBeDisabled();
+      expect(requestRollout).not.toHaveBeenCalled();
+    });
+
+    it('names the server and uses the names of an existing publication', async () => {
+      const id = '66666666-6666-4666-8666-666666666666';
+      const ctx = windowsContext();
+      Object.assign(ctx.summary.certops.agents.items[1], {
+        name: '',
+        hostname: 'web-win-01',
+      });
+      ctx.summary.certops.distribution.items[0].publication.names = [
+        'published.example.test',
+      ];
+      mockDistribution([
+        {
+          binding_id: id,
+          binding_state: 'active',
+          assigned_agent_id: CONSUMER,
+          connector,
+          deployment_profile_ref: `windows-store-${id}`,
+          profile_revision: 1,
+          authorization_revision: 1,
+        },
+      ]);
+      show(ctx);
+      const picker = screen.getByLabelText('Windows store consumer agent');
+      expect(picker).toHaveTextContent('web-win-01');
+      fireEvent.change(picker, { target: { value: CONSUMER } });
+      fireEvent.change(await address(), {
+        target: { value: 'https://store.example.test' },
+      });
+      const block = await screen.findByRole('group', {
+        name: /Windows store binding/,
+      });
+      const config = JSON.parse(block.querySelector('pre').textContent);
+      expect(config.materialStores.customer.groups[GROUP].sans).toEqual([
+        'published.example.test',
+      ]);
+    });
+
+    it('shows an existing authorization again after a reload', async () => {
+      const id = '66666666-6666-4666-8666-666666666666';
+      const ctx = windowsContext({
+        materialWindowsStoreBinding: {
+          groupId: GROUP,
+          agentId: CONSUMER,
+          bindingId: id,
+          deploymentProfileRef: `windows-store-${id}`,
+        },
+      });
+      ctx.summary.certops.agents.items[1].supportedOperations = [
+        'deploy-from-store',
+      ];
+      mockDistribution([
+        {
+          binding_id: id,
+          binding_state: 'active',
+          assigned_agent_id: CONSUMER,
+          connector,
+          deployment_profile_ref: `windows-store-${id}`,
+          profile_revision: 1,
+          authorization_revision: 4,
+        },
+      ]);
+      show(ctx);
+      fireEvent.change(await address(), {
+        target: { value: 'https://store.example.test' },
+      });
+      const block = await screen.findByRole('group', {
+        name: /Windows store binding/,
+      });
+      expect(
+        JSON.parse(block.querySelector('pre').textContent).materialBindings[id]
+          .authorizationRevision
+      ).toBe(4);
+      expect(
+        screen.getByRole('link', { name: 'Review rollout in Distribution' })
+      ).toBeInTheDocument();
+      expect(assignConsumer).not.toHaveBeenCalled();
+    });
+
+    it('gives a second server its own binding and keeps the first', async () => {
+      const ctx = windowsContext();
+      const second = '77777777-7777-4777-8777-777777777777';
+      const { items } = ctx.summary.certops.agents;
+      items.push({
+        ...items[1],
+        id: second,
+        wireAgentId: 'second-wire',
+        name: 'Second',
+      });
+      const first = '66666666-6666-4666-8666-666666666666';
+      mockDistribution([
+        {
+          binding_id: first,
+          binding_state: 'active',
+          assigned_agent_id: CONSUMER,
+          connector,
+          deployment_profile_ref: `windows-store-${first}`,
+          profile_revision: 1,
+          authorization_revision: 1,
+        },
+      ]);
+      assignConsumer.mockImplementation(async (_ws, groupId, id, body) => ({
+        binding: {
+          id,
+          group_id: groupId,
+          assigned_agent_id: body.agentId,
+          connector: body.connector,
+          deployment_profile_ref: body.deploymentProfileRef,
+          profile_revision: 1,
+          authorization_revision: 1,
+          verification_policy: body.verificationPolicy,
+        },
+      }));
+      show(ctx);
+      const pick = value =>
+        fireEvent.change(
+          screen.getByLabelText('Windows store consumer agent'),
+          { target: { value } }
+        );
+      const shownBinding = async () => {
+        const block = await screen.findByRole('group', {
+          name: /Windows store binding/,
+        });
+        return Object.keys(
+          JSON.parse(block.querySelector('pre').textContent).materialBindings
+        );
+      };
+      pick(second);
+      const authorize = screen.getByRole('button', {
+        name: 'Authorize Windows store installation',
+      });
+      await waitFor(() => expect(authorize).toBeEnabled());
+      fireEvent.click(authorize);
+      fireEvent.change(await address(), {
+        target: { value: 'https://store.example.test' },
+      });
+      const assigned = assignConsumer.mock.calls[0][2];
+      expect(assigned).not.toBe(first);
+      expect(await shownBinding()).toEqual([assigned]);
+      pick(CONSUMER);
+      expect(await shownBinding()).toEqual([first]);
+    });
+
+    it('does not authorize while existing servers cannot be read', async () => {
+      const ctx = windowsContext();
+      readDistribution.mockRejectedValue(new Error('unavailable'));
+      show(ctx);
+      fireEvent.change(screen.getByLabelText('Windows store consumer agent'), {
+        target: { value: CONSUMER },
+      });
+      await screen.findByText(/Could not read the servers already authorized/);
+      expect(
+        screen.getByRole('button', {
+          name: 'Authorize Windows store installation',
+        })
+      ).toBeDisabled();
+    });
+
+    it('remembers a destination changed on this step', async () => {
+      const ctx = windowsContext();
+      show(ctx);
+      fireEvent.change(screen.getByLabelText('Consumer destination'), {
+        target: { value: 'linux' },
+      });
+      await waitFor(() =>
+        expect(ctx.session.progress.certops.materialDestination).toBe('linux')
+      );
+    });
   });
 });

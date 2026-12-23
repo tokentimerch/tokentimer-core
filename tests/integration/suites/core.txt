@@ -27,6 +27,8 @@ tests/integration/onboarding-first-value.test.js
 tests/integration/onboarding-notifications-certops.test.js
 tests/integration/contact-groups-settings.test.js
 tests/integration/workspaces-lifecycle.integration.test.js
+tests/integration/workspace-role-boundaries.integration.test.js
+tests/integration/workspace-access-report.integration.test.js
 tests/integration/workspace-transfer-tokens.test.js
 tests/integration/workspace-invitations-list.integration.test.js
 tests/integration/workspace-invitations-cancel.integration.test.js
