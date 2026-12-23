@@ -10,14 +10,25 @@ try {
   }
   $d = Get-Content -LiteralPath $InputFile -Raw | ConvertFrom-Json
   $names = @($d.PSObject.Properties.Name)
-  $allowed = @('operation','store','thumbprint','fingerprint','serviceAccountSids','pfx','password')
+  $allowed = @('operation','store','thumbprint','fingerprint','serviceAccountSids','pfx','password','certificate')
   if (@($names | Where-Object { $_ -cnotin $allowed }).Count -ne 0) { throw 'input' }
-  if ($d.operation -cnotin @('import','verify') -or $d.store -cne 'My') { throw 'input' }
+  if ($d.operation -cnotin @('import','verify','absent') -or $d.store -cne 'My') { throw 'input' }
   if ($d.thumbprint -cnotmatch '^[A-F0-9]{40}$' -or $d.fingerprint -cnotmatch '^[a-f0-9]{64}$') { throw 'input' }
   if ($null -eq $d.serviceAccountSids -or $d.serviceAccountSids -isnot [array]) { throw 'input' }
   if ($d.operation -ceq 'import' -and ($d.pfx -isnot [string] -or $d.password -isnot [string])) { throw 'input' }
-  if ($d.operation -ceq 'verify' -and ($names -ccontains 'pfx' -or $names -ccontains 'password')) { throw 'input' }
+  if ($d.operation -cne 'import' -and ($names -ccontains 'pfx' -or $names -ccontains 'password')) { throw 'input' }
+  if (($d.operation -ceq 'absent') -ne ($d.certificate -is [string])) { throw 'input' }
   Add-Type -Path (Join-Path $PSScriptRoot 'MaterialImport.cs')
+  if ($d.operation -ceq 'absent') {
+    # The helper of an agent that crashed could still be importing.
+    $helpers = ([wmisearcher]"SELECT CommandLine FROM Win32_Process WHERE Name='powershell.exe' AND ProcessId<>$PID").Get()
+    foreach ($helper in $helpers) {
+      if (-not $helper.CommandLine -or $helper.CommandLine -like '*\windows-material\*connector.ps1*') { throw 'busy' }
+    }
+    [TokenTimer.MaterialImport]::Absent('My',[string]$d.thumbprint,[Convert]::FromBase64String($d.certificate))
+    '{"ok":true}'
+    exit 0
+  }
   if ($d.operation -ceq 'import') {
     $bytes = [Convert]::FromBase64String($d.pfx)
     try { [TokenTimer.MaterialImport]::Install($bytes,[string]$d.password,'My',[string]$d.thumbprint,[string[]]$d.serviceAccountSids) }

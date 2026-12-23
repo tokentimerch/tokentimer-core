@@ -18,6 +18,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The Windows agent can read its credential and remove its used bootstrap token when PowerShell runs in Constrained Language Mode. File owner checks stay as strict. App Control for Business and AppLocker enforcement are not qualified yet. [Windows runtime](docs/certops/agent/windows-runtime.md#restricted-powershell)
 - On a server with many PowerShell modules, Windows agent commands no longer exceed their time limit. They load only the modules of Windows itself, never those of a user or another product.
 - acme.sh 3.1.2 can issue and renew certificates when the path of the agent state directory contains spaces, such as `C:\Program Files`.
+- A failed shared-certificate import into the Windows Certificate Store without IIS no longer blocks the destination when the agent confirms that nothing was written. The recovery command also releases a destination blocked by such a failure. It no longer stops with `material_reconciliation_failed` when the agent configuration has no `policy` block. If a certificate or private key remains, or the check is not possible, the destination stays blocked for review. [Recover a consumer](docs/certops/wildcard-vault-operations.md#recover-a-consumer)
 
 ## [0.23.0] - 2026-12-21
 

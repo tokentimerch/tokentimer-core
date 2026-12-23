@@ -2062,6 +2062,16 @@
       "workflowJob": "windows_material_qualification"
     },
     {
+      "id": "0c8f1bb39bf8b96f914e",
+      "file": "tests/e2e/windows-store-import-real.test.js",
+      "line": 49,
+      "name": "real Windows store: a failed ${algorithm} import without effect does not block the next one, and a leftover key does",
+      "kind": "test(..., { skip }) option-object",
+      "reason": "platform",
+      "environment": "windows-material-iis",
+      "workflowJob": "windows_material_qualification"
+    },
+    {
       "id": "de4f6cd9300734d5c6a4",
       "file": "tests/integration/certops-agent-health-alerts-worker-cron.test.js",
       "line": 50,
