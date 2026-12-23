@@ -8,7 +8,7 @@ Every skip below must carry a `// skip-reason: <tag>` comment immediately above 
 - `prerequisite`: needs the fixture or privilege supplied by its owning CI job
 - `unimplemented`: skipped because the feature does not exist yet
 
-Total skips found: 213
+Total skips found: 216
 
 | File | Line | Test/suite name | Kind | Reason |
 |---|---|---|---|---|
@@ -93,8 +93,10 @@ Total skips found: 213
 | `packages/agent/src/material-preflight.test.js` | 10 | a local material policy refusal has no uncertain side effect | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/material-store/material-store.test.js` | 102 | real isolated Vault KV v2: pinned publication and idempotent CAS | test(..., { skip }) option-object | `prerequisite` |
 | `packages/agent/src/material-store/material-store.test.js` | 187 | real Vault ACL separates issuer, consumer, scanner and customer prefixes | test(..., { skip }) option-object | `prerequisite` |
-| `packages/agent/src/platform/platform.test.js` | 487 | refuses a group/other-readable file on POSIX | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/platform/platform.test.js` | 501 | enforces a real restricted ACL end to end on win32 | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/platform/platform.test.js` | 488 | refuses a group/other-readable file on POSIX | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/platform/platform.test.js` | 502 | enforces a real restricted ACL end to end on win32 | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/platform/platform.test.js` | 586 | gives the same decisions as Full Language Mode on real win32 files | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/platform/powershell-modules.test.js` | 22 | uses only the modules of Windows on real win32 commands | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/protocol/bound-rotation-startup.test.js` | 18 | bound startup refuses a live IPv6 endpoint before opening the credential pipe | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/src/protocol/bound-rotation-startup.test.js` | 23 | bound startup refuses a live IPv6 endpoint before opening the credential pipe | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/protocol/bound-rotation-startup.test.js` | 38 | bound startup requires matching protected context, TLS CA and remote workspace | dynamic (this.skip() / t.skip()) | `platform` |
@@ -209,6 +211,7 @@ Total skips found: 213
 | `tests/e2e/material-providers-real.test.js` | 244 | real Azure Key Vault Secrets: publication, recovery and exact immutable retrieval | test(..., { skip }) option-object | `prerequisite` |
 | `tests/e2e/windows-material-custody-real.test.js` | 10 | native Windows existing-key custody and association reject unsafe reuse without mutation | test(..., { skip }) option-object | `platform` |
 | `tests/e2e/windows-material-real.test.js` | 33 | (unknown - no enclosing describe()/it()/test() title found above this line) | it(..., { skip }) option-object | `platform` |
+| `tests/e2e/windows-store-import-real.test.js` | 49 | real Windows store: a failed ${algorithm} import without effect does not block the next one, and a leftover key does | test(..., { skip }) option-object | `platform` |
 | `tests/integration/certops-agent-health-alerts-worker-cron.test.js` | 50 | (unknown - no enclosing it()/test() title found above this line) | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/integration/certops-agent-health-alerts-worker-cron.test.js` | 135 | sweepStaleAgents flips a real stale agent to offline and queues exactly one real down alert_queue row | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/integration/certops-agent-health-alerts-worker-cron.test.js` | 177 | a second sweep tick over the same still-offline agent does not queue a duplicate down alert (transition, not level) | dynamic (this.skip() / t.skip()) | `prerequisite` |

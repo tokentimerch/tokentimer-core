@@ -50,6 +50,7 @@
 
 const childProcess = require("node:child_process");
 const { X509Certificate } = require("node:crypto");
+const { LOAD_IIS_MODULE, LOAD_SYSTEM_MODULES } = require("../platform");
 
 /** Mirrors the sibling modules' shell-metacharacter pattern. */
 const SHELL_METACHARACTER_PATTERN = /[;|&$`><\r\n]/;
@@ -246,6 +247,7 @@ function execWithoutShell(execFileImpl, argv, timeoutMs, extraOptions = {}) {
 function buildStoreQueryScript(store) {
   return [
     "$ErrorActionPreference = 'Stop'",
+    LOAD_SYSTEM_MODULES,
     `$path = 'Cert:\\LocalMachine\\${store}'`,
     "$items = @()",
     "if (Test-Path -LiteralPath $path) {",
@@ -485,6 +487,7 @@ const HTTPSYS_BINDING_KINDS = Object.freeze({
 function buildHttpSysBindingQueryScript({ strict = false } = {}) {
   return [
     "$ErrorActionPreference = 'Stop'",
+    LOAD_SYSTEM_MODULES,
     "$base = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\HTTP\\Parameters'",
     ...(strict ? ["Get-Item -LiteralPath $base -ErrorAction Stop | Out-Null"] : []),
     "$items = @()",
@@ -842,7 +845,8 @@ async function listIisSites({
   // observed, but it cannot safely be attributed to an IIS site.
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    "Import-Module WebAdministration -ErrorAction Stop",
+    LOAD_SYSTEM_MODULES,
+    LOAD_IIS_MODULE,
     "$items = @(foreach ($site in @(Get-Website)) {",
     "  foreach ($binding in @(Get-WebBinding -Name $site.Name)) {",
     "    if ($binding.protocol -eq 'https') {",

@@ -7,7 +7,7 @@ const path = require("node:path");
 const http = require("node:http");
 const crypto = require("node:crypto");
 const tls = require("node:tls");
-const { readProtectedFile, writeProtectedJson } = require("./index");
+const { protectDirectory, readProtectedFile, writeProtectedJson } = require("./index");
 const { applyRestrictivePermissions } = require("../platform");
 const { computeCertificateFingerprint, parseDnsSans } = require("../verify");
 const { executePinnedDeployment, reconcilePinnedDeployment, preflightPinnedDeployment, deployWroteNothing } = require("./lifecycle");
@@ -788,7 +788,7 @@ test("Store-only gate rejects the proposed local binding on an unqualified runti
   assert.throws(()=>resolveBindingPolicy({workspaceId:"workspace",agentId:"agent",materialDeployment:intent},{[id]:binding},{checkTargetScope:()=>({allowed:true})},{platform:"win32"}),{code:"material_windows_policy_denied"});
 });
 
-test("Store-only installs and reconciles the pinned material without an IIS operation", async t => {
+async function storeOnlyFixture(t) {
   const f = await fixture(t, "win32");
   const connectorId = "windows-material-store-only-v1";
   const capabilities = require("../capabilities");
@@ -801,6 +801,12 @@ test("Store-only installs and reconciles the pinned material without an IIS oper
   Object.assign(f.binding, { connector: connectorId, verificationPolicy: "installed", serviceAccountSids: [],
     target: { type: "windows-cert-store", reference: f.bindingId, store: "My" }, probes: [] });
   delete f.binding.reloadService;
+  return { ...f, connectorId };
+}
+
+test("Store-only installs and reconciles the pinned material without an IIS operation", async t => {
+  const f = await storeOnlyFixture(t);
+  const { connectorId } = f;
   const effects = [];
   let loseResult = false;
   const native = {
@@ -832,4 +838,116 @@ test("Store-only installs and reconciles the pinned material without an IIS oper
   assert.equal(result.reconciled, true);
   assert.equal(readRecord(f.record).uncertain, false);
   assert.deepEqual(effects, ["import", "verify", "verify", "import", "verify"]);
+});
+
+// The real connector, with its Windows helper replaced by a small store model.
+// "ending" is how the next import ends; "certificate" and "key" are what it left.
+async function storeOnlyModel(t) {
+  const f = await storeOnlyFixture(t);
+  const store = { ending: "imported", certificate: false, key: false, unreadable: false, operations: [] };
+  const failed = Object.assign(new Error("Command failed"), { code: 1, killed: false, signal: null });
+  const stopped = Object.assign(new Error("Command failed"), { code: null, killed: true, signal: "SIGTERM" });
+  const connector = require("../windows-material/store-only-connector").createStoreOnlyConnector({
+    binding: f.binding,
+    stateDir: path.join(f.directory, "state"),
+    io: { protectDirectory: directory => fs.mkdirSync(directory, { recursive: true }),
+      writeProtectedJson: (file, value) => fs.writeFileSync(file, JSON.stringify(value)), readProtectedFile: file => fs.readFileSync(file) },
+    lockFactory: () => ({ run: work => work(), release: () => {} }),
+    execFileImpl: (_file, args, _options, done) => {
+      const input = JSON.parse(fs.readFileSync(args.at(-1)));
+      store.operations.push(input.operation);
+      if (input.operation === "import") {
+        if (store.ending === "stopped") return done(stopped, "");
+        if (store.ending === "failed") return done(failed, "");
+        store.certificate = store.key = true;
+      }
+      if (input.operation === "absent") {
+        assert.deepEqual([input.pfx, input.password], [undefined, undefined]);
+        assert.equal(crypto.createHash("sha256").update(Buffer.from(input.certificate, "base64")).digest("hex"), f.bundle.fingerprintSha256);
+        if (store.unreadable || store.certificate || store.key) return done(failed, "");
+      }
+      if (input.operation === "verify" && !(store.certificate && store.key)) return done(failed, "");
+      done(null, '{"ok":true}');
+    },
+  });
+  const options = generation => {
+    const value = f.options({ generation, windowsConnector: connector, intent: { connector: f.connectorId } });
+    value.job.jobId = crypto.randomUUID();
+    return value;
+  };
+  return { ...f, store, options };
+}
+
+for (const deployedBefore of [false, true]) test(`Store-only failed import without effect restores the ${deployedBefore ? "previous" : "empty"} state`, async t => {
+  const f = await storeOnlyModel(t);
+  if (deployedBefore) {
+    assert.equal((await executePinnedDeployment(f.options(1))).status, "succeeded");
+    Object.assign(f.store, { certificate: false, key: false });
+  }
+  const before = deployedBefore ? readRecord(f.record) : null;
+  f.store.ending = "failed";
+  const job = f.options(2), result = await executePinnedDeployment(job);
+  assert.equal(result.status, "failed");
+  assert.equal(result.errorMessage, "material_windows_import_failed");
+  assert.equal(result.deploymentReceipt.installed, false);
+  assert.deepEqual(fs.existsSync(f.record) ? readRecord(f.record) : null, before);
+  f.store.ending = "imported";
+  assert.equal((await executePinnedDeployment(job)).status, "succeeded");
+  assert.equal(readRecord(f.record).uncertain, false);
+});
+
+for (const [name, ending, left] of [
+  ["left a private key", "failed", { key: true }],
+  ["left a certificate", "failed", { certificate: true }],
+  ["cannot be checked", "failed", { unreadable: true }],
+  ["was stopped before it ended", "stopped", {}],
+]) test(`Store-only destination stays blocked when the failed import ${name}`, async t => {
+  const f = await storeOnlyModel(t), job = f.options(1);
+  Object.assign(f.store, left, { ending });
+  assert.equal((await executePinnedDeployment(job)).status, "orphaned_unknown_effect");
+  assert.equal(readRecord(f.record).uncertain, true);
+  f.store.ending = "imported";
+  await assert.rejects(() => executePinnedDeployment(job), { code: "material_binding_uncertain" });
+  if (ending === "failed") {
+    await assert.rejects(() => reconcilePinnedDeployment(job), { code: "material_windows_verify_failed" });
+    assert.equal(readRecord(f.record).uncertain, true);
+  }
+});
+
+test("Store-only recovery releases a destination that received nothing", async t => {
+  const f = await storeOnlyModel(t), job = f.options(2), originalJobId = job.job.jobId;
+  f.store.ending = "stopped";
+  assert.equal((await executePinnedDeployment(job)).status, "orphaned_unknown_effect");
+  // A recovery job reports an installed certificate, so this outcome must fail there.
+  let live = false;
+  const recovery = { ...job, originalJobId, checkLease: async () => { if (!live) throw Object.assign(new Error("lease"), { code: "material_lease_unavailable" }); } };
+  await assert.rejects(() => reconcilePinnedDeployment(recovery), { code: "material_lease_unavailable" });
+  assert.equal(readRecord(f.record).uncertain, true);
+  live = true;
+  await assert.rejects(() => reconcilePinnedDeployment(recovery), { code: "material_windows_import_failed" });
+  assert.equal(readRecord(f.record).uncertain, false);
+  const released = { reconciled: true, installed: false, bindingId: f.bindingId, generation: 2 };
+  assert.deepEqual(await reconcilePinnedDeployment(job), released);
+  assert.ok(!f.store.operations.slice(1).includes("import"), "Recovery only reads the store");
+  // Older generations stay refused, and the original job can be retried.
+  await assert.rejects(() => executePinnedDeployment(f.options(1)), { code: "material_stale_generation" });
+  f.store.ending = "imported";
+  assert.equal((await executePinnedDeployment(job)).status, "succeeded");
+  assert.equal(readRecord(f.record).installed, undefined);
+  // An installed certificate that disappears later is not a failed import.
+  Object.assign(f.store, { certificate: false, key: false });
+  await assert.rejects(() => reconcilePinnedDeployment(job), { code: "material_windows_verify_failed" });
+});
+
+for (const command of ["reconcile", "preflight"]) test(`the local ${command} command accepts a configuration without a policy block, as the agent does`, t => {
+  const stateDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "tt-local-command-")), "state"), bindingId = crypto.randomUUID();
+  t.after(() => fs.rmSync(path.dirname(stateDir), { recursive: true, force: true }));
+  protectDirectory(stateDir);
+  writeProtectedJson(path.join(stateDir, "config.json"), { serverUrl: "https://tokentimer.example.test", workspaceId: crypto.randomUUID(),
+    agentId: "store-agent", execution: { enabled: true, dryRun: false }, materialBindings: { [bindingId]: {} } });
+  writeProtectedJson(path.join(stateDir, "material-bindings", `${bindingId}.json`), { intent: { workspaceId: crypto.randomUUID(), bindingId } });
+  const result = require("node:child_process").spawnSync(process.execPath, [path.join(__dirname, `../../bin/${command}-material-binding.js`), bindingId],
+    { encoding: "utf8", windowsHide: true, timeout: 60000, env: { ...process.env, TOKENTIMER_AGENT_CONFIG_DIR: stateDir } });
+  // This destination is incomplete, so the command must reach that check.
+  assert.match(result.stdout + result.stderr, /material_binding_policy_denied/);
 });

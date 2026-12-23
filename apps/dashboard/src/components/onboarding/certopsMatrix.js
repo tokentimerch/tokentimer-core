@@ -113,6 +113,31 @@ export const WINDOWS_DESTINATIONS = {
   },
 };
 
+/**
+ * Where a shared certificate is installed. The issuing agent always runs on
+ * Linux, so this is the consumer's platform, not the setup's infrastructure.
+ */
+export const SHARED_DESTINATIONS = {
+  linux: {
+    label: 'Linux server',
+    detail:
+      'Certificate files on the server. systemd, Node.js 22 or 24; web server only for service activation',
+  },
+  'windows-store': {
+    label: 'Windows Server',
+    detail:
+      'Machine certificate store (LocalMachine\\My). No IIS site is needed, and IIS bindings are not changed.',
+    capability: 'certops.windows_material_store',
+  },
+};
+
+/** The saved destination of a shared certificate. Older sessions mean Linux. */
+export function sharedDestinationFor(saved) {
+  return Object.hasOwn(SHARED_DESTINATIONS, saved?.materialDestination || '')
+    ? saved.materialDestination
+    : 'linux';
+}
+
 /** The destination a Windows setup uses. Missing or unknown values mean IIS. */
 export function windowsDestinationFor(saved) {
   return saved?.windowsDestination === 'store' ? 'store' : 'iis';

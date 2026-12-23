@@ -197,6 +197,7 @@ docs/AUTHENTICATION.md#step-3-remove-admin-password
 docs/AUTHENTICATION.md#system-admin-vs-workspace-owner
 docs/AUTHENTICATION.md#tokentimer-authentication-model
 docs/AUTHENTICATION.md#what-you-cannot-do-from-the-ui
+docs/AUTHENTICATION.md#workspace-automation-tokens
 docs/AUTO_SYNC.md#asset-expiration-labels
 docs/AUTO_SYNC.md#cleanup-and-removal
 docs/AUTO_SYNC.md#connect-preview-and-import
@@ -304,6 +305,11 @@ docs/KUBERNETES_OPERATIONS.md#kubernetes-operations
 docs/KUBERNETES_OPERATIONS.md#networkpolicy
 docs/KUBERNETES_OPERATIONS.md#pinning-images-private-registries-air-gapped-reproducible-deploys
 docs/KUBERNETES_OPERATIONS.md#servicemonitor
+docs/MANUAL_INTEGRATION_SCANS.md#create-a-workspace-token
+docs/MANUAL_INTEGRATION_SCANS.md#example-preview-gitlab-inventory
+docs/MANUAL_INTEGRATION_SCANS.md#if-the-run-fails
+docs/MANUAL_INTEGRATION_SCANS.md#run-a-manual-integration-scan-with-an-automation-token
+docs/MANUAL_INTEGRATION_SCANS.md#scan-and-import
 docs/OPENBAO.md#import-openbao-inventory
 docs/OPENBAO.md#kv-v2-expiration
 docs/PAGERDUTY.md#edition-compatibility
@@ -522,12 +528,16 @@ docs/audit-events.md#authentication-and-account
 docs/audit-events.md#contacts-and-recipient-verification
 docs/audit-events.md#operator-interface
 docs/audit-events.md#tokens-integrations-and-monitors
+docs/audit-events.md#workspace-automation-renewals
 docs/audit-events.md#workspaces-and-membership
 docs/authentication/administration.md#account-administration
+docs/authentication/administration.md#account-deletion
 docs/authentication/administration.md#auth-tuning
+docs/authentication/administration.md#check-workspace-access
 docs/authentication/administration.md#first-startup
 docs/authentication/administration.md#invitations
 docs/authentication/administration.md#password-recovery
+docs/authentication/administration.md#recover-a-workspace-without-an-owner
 docs/authentication/api.md#accept-invitation-public
 docs/authentication/api.md#add-member--invite-user-admin-or-manager
 docs/authentication/api.md#authentication-and-membership-api
@@ -541,6 +551,7 @@ docs/authentication/api.md#remove-member-admin-or-manager
 docs/authentication/roles.md#default-workspace-on-join
 docs/authentication/roles.md#transfer-tokens-between-workspaces
 docs/authentication/roles.md#what-you-cannot-do-from-the-ui
+docs/authentication/roles.md#workspace-permissions
 docs/authentication/roles.md#workspace-roles-and-system-access
 docs/authentication/sso.md#change-or-retire-a-provider
 docs/authentication/sso.md#connect-a-provider
@@ -772,6 +783,7 @@ docs/certops/agent/trust-and-key-rotation.md#trust-anchor-distribution-and-revoc
 docs/certops/agent/trust-and-key-rotation.md#trust-distribution-and-signing-key-rotation
 docs/certops/agent/windows-runtime.md#8-windows-notes
 docs/certops/agent/windows-runtime.md#related
+docs/certops/agent/windows-runtime.md#restricted-powershell
 docs/certops/agent/windows-runtime.md#windows-notes
 docs/certops/agent/windows-runtime.md#windows-runtime-reference
 docs/certops/agent/windows/recovery.md#check-an-existing-installation
@@ -790,8 +802,10 @@ docs/certops/agent/windows/setup.md#private-api-ca
 docs/certops/agent/windows/setup.md#windows-agent-requirements-and-configuration
 docs/certops/agent/windows/verify-archive.md#check-a-package-with-bundled-nodejs
 docs/certops/agent/windows/verify-archive.md#check-a-signed-package
+docs/certops/agent/windows/verify-archive.md#check-versions-0210-to-0230
 docs/certops/agent/windows/verify-archive.md#extract-into-a-protected-directory
 docs/certops/agent/windows/verify-archive.md#install-manually
+docs/certops/agent/windows/verify-archive.md#offline-checks-and-refusals
 docs/certops/agent/windows/verify-archive.md#verify-the-windows-agent-archive
 docs/certops/audit-events.md#certificate-distribution-and-verification
 docs/certops/audit-events.md#certificate-signing-requests
