@@ -56,6 +56,7 @@ const {
   normalizeCaBucket,
   resolveRenewalPerCaCap,
 } = require("./renewalCapacity");
+const { nextRenewalAttempt } = require("./renewalRetry");
 const { writeAudit } = require("../audit");
 const { createEnrollment, findOpenEnrollment, dispatchPreflight, retryDryRunBlockedRenewal, isSafeRetryableAutomaticEnrollment } = require("./certificateEnrollments");
 const { validateAdcsRenewalProfile } = require("./adcsRenewalRules");
@@ -228,7 +229,8 @@ async function countInFlightRenewalJobsByCaEndpoint({
 /**
  * Stable idempotency key: cert id + not_after epoch. A renewed certificate
  * gets a new not_after, so the next expiry window produces a new key while
- * reruns within the same window replay the same job.
+ * reruns within the same window replay the same job. renewalRetry.js derives
+ * the keys of the automatic retries from it.
  */
 function renewalIdempotencyKey(certificateId, notAfter) {
   const epoch = new Date(notAfter).getTime();
@@ -686,6 +688,18 @@ async function createRenewalJobForCertificate({
       env,
     });
 
+    const next = await nextRenewalAttempt({
+      client,
+      workspaceId: certificate.workspace_id,
+      certificateId: certificate.id,
+      initialKey: renewalIdempotencyKey(certificate.id, certificate.not_after),
+    });
+    if (next.existingId) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return { job: { id: next.existingId, operation: "renew" }, created: false };
+    }
+
     const storeOnly = payload.target?.type === "windows-cert-store";
     const iisAddress = payload.target?.type === "windows-iis" ? payload.target.binding?.address : null;
     const explicitIis = iisAddress != null && iisAddress !== "*" && iisAddress !== "0.0.0.0";
@@ -709,10 +723,7 @@ async function createRenewalJobForCertificate({
       mode,
       subjectType: "managed_certificate",
       subjectId: String(certificate.id),
-      idempotencyKey: renewalIdempotencyKey(
-        certificate.id,
-        certificate.not_after,
-      ),
+      idempotencyKey: next.key,
       payload: storeOnly ? { reason: "scheduled-renewal" } : payload,
       ...(storeOnly ? { transactionOwned: true, assignedAgentId: certificate.deployed_agent_id } : {}),
       ...(explicitIis ? { assignedAgentId: certificate.deployed_agent_id } : {}),
@@ -757,6 +768,9 @@ async function createRenewalJobForCertificate({
             : null,
           source: "automation",
           trigger: "renewal_scheduler",
+          ...(next.attempt > 0
+            ? { retryAttempt: next.attempt, previousJobId: String(next.previousJobId) }
+            : {}),
           ...windowsIisTargetAuditFields(payload?.target),
         },
       });

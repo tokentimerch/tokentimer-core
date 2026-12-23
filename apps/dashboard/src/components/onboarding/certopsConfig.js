@@ -1,5 +1,10 @@
 import { WINDOWS_ACME_PROFILE } from './certopsMatrix.js';
-import { AGENT_PACKAGE_VERSION, AGENT_RELEASE_BASE } from './agentRelease.js';
+import {
+  AGENT_PACKAGE_VERSION,
+  AGENT_RELEASE_BASE,
+  hasSignedInventory,
+  WINDOWS_PUBLISHER_ID,
+} from './agentRelease.js';
 // Generates the host-side artifacts the wizard hands to the operator. The
 // control plane cannot edit agent configuration, so these are copy-paste
 // runbooks. Nothing here ever contains a credential: only file paths and
@@ -373,9 +378,43 @@ foreach ($file in (Get-ChildItem -Recurse -File -Force | Where-Object { $_.Exten
 if ($expected.Count) { throw "Missing signed files: $($expected.Keys -join ', ')" }
 'All Windows files match the release receipt.'`;
 
-export function buildWindowsPackageLinks() {
-  const base = `${AGENT_RELEASE_BASE}/v${AGENT_PACKAGE_VERSION}`;
-  const archive = `tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz`;
+/**
+ * The signature must cover the inventory, and the inventory must cover the
+ * archive. Who signed it is only known after WINDOWS_INVENTORY_CHECK.
+ */
+const WINDOWS_INVENTORY_SIGNATURE_CHECK = String.raw`$InventoryPath = (Resolve-Path -LiteralPath "tokentimer-agent-$Version.inventory.json").Path
+$bytes = [IO.File]::ReadAllBytes($InventoryPath)
+Add-Type -AssemblyName System.Security
+$cms = New-Object Security.Cryptography.Pkcs.SignedCms
+$cms.Decode([IO.File]::ReadAllBytes("$InventoryPath.p7"))
+$cms.CheckSignature($true)
+if ($cms.SignerInfos.Count -ne 1 -or [Convert]::ToBase64String($cms.ContentInfo.Content) -cne [Convert]::ToBase64String($bytes)) { throw 'The inventory differs from its signature' }
+$inventory = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+if ($inventory.version -cne $Version -or $inventory.architecture -cne 'generic' -or $inventory.archive.sha256 -ine $Actual) { throw 'The inventory describes another package' }`;
+
+/**
+ * Every extracted file must match the inventory, signed with the certificate
+ * that Windows confirmed on the TokenTimer programs and scripts. Runs after
+ * WINDOWS_AUTHENTICODE_CHECK, which sets $root.
+ */
+const WINDOWS_INVENTORY_CHECK = String.raw`$listed = @($TtInventory.files | ForEach-Object { "$($_.path) $($_.sha256)" })
+$found = @(Get-ChildItem -Recurse -File -Force | ForEach-Object {
+    'package/' + $_.FullName.Substring($root.Length + 1).Replace('\', '/') + ' ' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower()
+})
+if (Compare-Object $listed $found) { throw 'The extracted files differ from the inventory' }
+foreach ($file in (Get-ChildItem -Recurse -File -Force | Where-Object { $_.Extension -in '.exe', '.ps1' })) {
+    $cert = (Get-AuthenticodeSignature -LiteralPath $file.FullName).SignerCertificate
+    $ids = $cert.Extensions | ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value }
+    if ($ids -cnotcontains '${WINDOWS_PUBLISHER_ID}' -or [Convert]::ToBase64String($cert.RawData) -cne $TtInventorySigner) {
+        throw "Unexpected publisher: $($file.FullName)"
+    }
+}
+'Every file matches the inventory signed by TokenTimer.'`;
+
+export function buildWindowsPackageLinks(version = AGENT_PACKAGE_VERSION) {
+  const base = `${AGENT_RELEASE_BASE}/v${version}`;
+  const archive = `tokentimer-agent-${version}.tgz`;
+  const inventory = `tokentimer-agent-${version}.inventory.json`;
   return [
     { label: 'Agent archive', url: `${base}/${archive}` },
     { label: 'SHA-256 checksum', url: `${base}/${archive}.sha256` },
@@ -383,34 +422,47 @@ export function buildWindowsPackageLinks() {
       label: 'Windows signature receipt',
       url: `${base}/windows-authenticode.json`,
     },
+    ...(hasSignedInventory(version)
+      ? [
+          { label: 'File inventory', url: `${base}/${inventory}` },
+          { label: 'Inventory signature', url: `${base}/${inventory}.p7` },
+        ]
+      : []),
   ];
 }
 
 /** Separate Windows steps, run in order in the same elevated PowerShell. */
-export function buildWindowsPackageSteps() {
+export function buildWindowsPackageSteps(version = AGENT_PACKAGE_VERSION) {
+  const forInventory = (...lines) => (hasSignedInventory(version) ? lines : []);
   const download = [
     '& {',
     "$ErrorActionPreference = 'Stop'",
     '$global:TtArchiveVerified = $false; $global:TtSignatureVerified = $false; $global:TtDryRunPassed = $false',
-    `$Version = '${AGENT_PACKAGE_VERSION}'`,
+    `$Version = '${version}'`,
     `$Base = "${AGENT_RELEASE_BASE}/v$Version"`,
     '$Archive = "tokentimer-agent-$Version.tgz"',
     'Invoke-WebRequest "$Base/$Archive" -OutFile $Archive',
     'Invoke-WebRequest "$Base/$Archive.sha256" -OutFile "$Archive.sha256"',
     'Invoke-WebRequest "$Base/windows-authenticode.json" -OutFile windows-authenticode.json',
+    ...forInventory(
+      '$Inventory = "tokentimer-agent-$Version.inventory.json"',
+      'Invoke-WebRequest "$Base/$Inventory" -OutFile $Inventory',
+      'Invoke-WebRequest "$Base/$Inventory.p7" -OutFile "$Inventory.p7"'
+    ),
     '}',
   ].join('\n');
   const verifyAndExtract = [
     '& {',
     "$ErrorActionPreference = 'Stop'",
     '$global:TtArchiveVerified = $false; $global:TtSignatureVerified = $false; $global:TtDryRunPassed = $false',
-    `$Version = '${AGENT_PACKAGE_VERSION}'`,
+    `$Version = '${version}'`,
     '$Archive = "tokentimer-agent-$Version.tgz"',
     String.raw`$Expected = ((Get-Content "$Archive.sha256" -Raw).Trim() -split '\s+')[0]`,
     '$Actual = (Get-FileHash $Archive -Algorithm SHA256).Hash',
     "if ($Expected -notmatch '^[a-fA-F0-9]{64}$' -or $Actual -ine $Expected) { throw 'Agent archive checksum mismatch' }",
     '$receipt = Get-Content -LiteralPath windows-authenticode.json -Raw | ConvertFrom-Json',
     "if ($receipt.status -ne 'passed' -or $receipt.archiveSha256 -ine $Actual -or $receipt.version -ne $Version) { throw 'Signature receipt does not match this archive' }",
+    ...forInventory(WINDOWS_INVENTORY_SIGNATURE_CHECK),
     '$ReceiptPath = (Resolve-Path -LiteralPath windows-authenticode.json).Path',
     '$ReceiptHash = (Get-FileHash -LiteralPath $ReceiptPath -Algorithm SHA256).Hash',
     "if (Test-Path package) { throw 'Use an empty folder; package already exists' }",
@@ -419,6 +471,9 @@ export function buildWindowsPackageSteps() {
     'Set-Location package',
     '$global:TtVerifiedPackage = (Get-Location).Path',
     '$global:TtVerifiedReceipt = $ReceiptPath; $global:TtVerifiedReceiptHash = $ReceiptHash',
+    ...forInventory(
+      '$global:TtInventory = $inventory; $global:TtInventorySigner = [Convert]::ToBase64String($cms.SignerInfos[0].Certificate.RawData)'
+    ),
     '$global:TtArchiveVerified = $true',
     '}',
   ].join('\n');
@@ -430,6 +485,7 @@ export function buildWindowsPackageSteps() {
     '$ReceiptPath = (Resolve-Path -LiteralPath ..\\windows-authenticode.json).Path',
     "if ($ReceiptPath -ine $TtVerifiedReceipt -or (Get-FileHash -LiteralPath $ReceiptPath -Algorithm SHA256).Hash -ine $TtVerifiedReceiptHash) { throw 'The signature receipt changed; stop and repeat verification' }",
     WINDOWS_AUTHENTICODE_CHECK,
+    ...forInventory(WINDOWS_INVENTORY_CHECK),
     '$global:TtSignatureVerified = $true',
     '}',
   ].join('\n');
@@ -452,12 +508,12 @@ export function buildWindowsInstallCommands(command) {
  * its launcher are under qualification and are never offered here. Same
  * commands as the install runbook ("Verify the archive").
  */
-export function buildPackageCommand(os) {
+export function buildPackageCommand(os, version = AGENT_PACKAGE_VERSION) {
   if (os === 'windows') {
-    return Object.values(buildWindowsPackageSteps()).join('\n');
+    return Object.values(buildWindowsPackageSteps(version)).join('\n');
   }
   return [
-    `VERSION="${AGENT_PACKAGE_VERSION}"`,
+    `VERSION="${version}"`,
     `BASE_URL="${AGENT_RELEASE_BASE}/v\${VERSION}"`,
     'TARBALL="tokentimer-agent-${VERSION}.tgz"',
     'curl -fsSL -O "${BASE_URL}/${TARBALL}" &&',

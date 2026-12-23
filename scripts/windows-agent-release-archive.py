@@ -25,6 +25,19 @@ def check_amd64_bundle(members, package):
         raise ValueError("Bundled amd64 runtime does not match the pinned digest")
 
 
+def write_generic_inventory(archive, name, version, source_commit, output):
+    """List the archive and every packaged file for the publisher to sign."""
+    files = [{"path": entry, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+             for entry, _, data in archive_tools.read_members(archive) if data is not None]
+    inventory = {
+        "schemaVersion": 1, "sourceCommit": source_commit, "version": version, "architecture": "generic",
+        "archive": {"name": name, "sha256": hashlib.sha256(archive).hexdigest()},
+        "files": sorted(files, key=lambda file: file["path"]),
+    }
+    with output.open("x", encoding="ascii", newline="\n") as stream:
+        stream.write(json.dumps(inventory, indent=2) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("extract", "repack"))
@@ -34,8 +47,12 @@ def main():
     parser.add_argument("--architecture", choices=("generic", "amd64"), default="generic")
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--inventory-commit", help="also write the inventory of the generic archive built from this commit")
     args = parser.parse_args()
 
+    if args.inventory_commit is not None and (args.operation != "repack" or args.architecture != "generic"
+                                              or not archive_tools.BINDING.COMMIT.fullmatch(args.inventory_commit)):
+        parser.error("--inventory-commit requires repack of the generic archive and a full commit SHA")
     if not archive_tools.BINDING.VERSION.fullmatch(args.version):
         raise ValueError("Invalid agent version")
     name = f"tokentimer-agent-{args.version}.tgz" if args.architecture == "generic" \
@@ -73,9 +90,13 @@ def main():
         args.architecture,
     ]))
     archive_tools.repack(members, args.stage, targets, args.output, expected_count=len(targets))
-    digest = hashlib.sha256(archive_tools.read_bounded(args.output, archive_tools.BINDING.MAX_ARCHIVE)).hexdigest()
+    signed = archive_tools.read_bounded(args.output, archive_tools.BINDING.MAX_ARCHIVE)
+    digest = hashlib.sha256(signed).hexdigest()
     with args.output.with_name(name + ".sha256").open("x", encoding="ascii", newline="\n") as checksum:
         checksum.write(f"{digest}  {name}\n")
+    if args.inventory_commit is not None:
+        write_generic_inventory(signed, name, args.version, args.inventory_commit,
+                                args.output.with_name(name.removesuffix(".tgz") + ".inventory.json"))
     print(digest)
 
 

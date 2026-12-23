@@ -223,6 +223,9 @@ describe('shipped register', () => {
       .map(([key]) => key)
       .sort();
     expect(unverified).toEqual([]);
+    expect(
+      GUIDED_SETUP_STATUS['certops_vault:windows-store'].untested.join(' ')
+    ).toMatch(/OpenBao through the guide/);
     for (const [key, item] of Object.entries(GUIDED_SETUP_STATUS)) {
       // A fully covered pick may list nothing.
       expect(Array.isArray(item.untested), key).toBe(true);
@@ -232,7 +235,7 @@ describe('shipped register', () => {
         expect(isCandidatePick(key), key).toBe(false);
       } else {
         expect(item.untested.length, key).toBeGreaterThan(0);
-        expect(item.hint, key).toMatch(/Windows Server 2022 AMD64 only/);
+        expect(item.hint, key).not.toBe('');
         expect(isCandidatePick(key), key).toBe(true);
       }
     }

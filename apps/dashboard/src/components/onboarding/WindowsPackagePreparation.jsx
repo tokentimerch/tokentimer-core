@@ -15,10 +15,7 @@ export function WindowsPackageDownloads({ steps }) {
         ))}
       </HStack>
       <DetailsSection summary='Download with PowerShell instead'>
-        <CopyBlock
-          label='Download the three release files'
-          text={steps.download}
-        />
+        <CopyBlock label='Download the release files' text={steps.download} />
       </DetailsSection>
     </>
   );
