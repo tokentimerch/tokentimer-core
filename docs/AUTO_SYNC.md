@@ -1,6 +1,6 @@
 # Import assets and keep them current
 
-Use a named configuration for each provider connection and scope. Core supports scheduled GitHub and GitLab scans; Enterprise adds entitled providers, including AWS, Azure Key Vault, Entra ID and GCP. Cloud performs one-time scans and does not offer scheduled provider sync.
+Use a named configuration for each built-in schedule and provider scope. Core has built-in schedules for GitHub and GitLab. Enterprise adds entitled providers, including AWS, Azure Key Vault, Entra ID, GCP, Vault and OpenBao. Cloud has no built-in schedules. To schedule scans outside TokenTimer, start with the [workspace automation token workflow](MANUAL_INTEGRATION_SCANS.md).
 
 ## Connect, preview and import
 
@@ -9,6 +9,8 @@ Use a named configuration for each provider connection and scope. Core supports 
 3. Return to the same workspace inventory. Check the imported record's source, expiration and recipients before enabling unattended updates.
 
 TokenTimer tracks metadata rather than the secret value. A one-time scan does not create a saved sync connection; an explicitly enabled self-hosted sync keeps its credentials encrypted on your infrastructure.
+
+To run a one-time scan from a script or CI job without signing in as a user, [use a workspace automation token](MANUAL_INTEGRATION_SCANS.md). A token-authenticated scan does not create a built-in schedule.
 
 ### Filter scan results
 

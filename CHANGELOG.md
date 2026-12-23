@@ -11,6 +11,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Workspace automation tokens.** Run provider scans and imports from a script or scheduler without a user session, CertOps, or MCP. Tokens expire after 90 days by default. Imports must match findings from the referenced scan, and obsolete-item cleanup requires a separate scope. With CertOps enabled, the `renew` scope lets CI preview, submit and check certificate renewals without an MCP connection. Workspace **Job approval** and pause still apply. [Token setup](docs/AUTHENTICATION.md#workspace-automation-tokens) · [CI setup and migration](examples/ci/README.md)
 - **Memory limit for the Linux agent.** The packaged service, including the ACME client it starts, may use at most 512 MiB and no swap. The journal explains a stop caused by memory, and undelivered job results survive the restart. **Operator action:** Upgrading the agent applies the limit. If your hooks start large programs directly, re-run the installer with your original options and a higher `--memory-max`; later upgrades keep it. [Memory limit](docs/certops/agent/linux/installer.md#memory-limit)
 
 ### Fixed
