@@ -481,7 +481,7 @@ describe("Windows service lifecycle smoke (H-blocker regression guard)", () => {
     // Mirrors Set-ServiceEnvironment in install-agent.ps1, including a
     // bootstrap-token-shaped value, so the Task 2 assertion below exercises
     // the exact registry shape the real installer produces.
-    const setEnv = spawnSync("reg.exe", [
+    const setEnvArgs = [
       "add", REG_KEY,
       "/v", "Environment",
       "/t", "REG_MULTI_SZ",
@@ -490,7 +490,8 @@ describe("Windows service lifecycle smoke (H-blocker regression guard)", () => {
         "PATH=C:\\0sdk;C:\\Windows\\System32"].join("|"),
       "/s", "|",
       "/f",
-    ], { encoding: "utf8" });
+    ];
+    const setEnv = spawnSync("reg.exe", setEnvArgs, { encoding: "utf8" });
     assert.equal(setEnv.status, 0, `reg.exe add failed:\n${setEnv.stdout}\n${setEnv.stderr}`);
 
     const start = spawnSync("sc.exe", ["start", SERVICE_NAME], { encoding: "utf8" });
@@ -507,6 +508,7 @@ describe("Windows service lifecycle smoke (H-blocker regression guard)", () => {
     // and redirect only the child environment through the existing spawn seam.
     // The original PowerShell program still performs the actual registry work.
     const { clearWindowsServiceBootstrapToken } = require("../src/platform/index.js");
+    const { spawnInConstrainedLanguage } = require("./constrained-language-spawn.js");
     const registryCalls = [];
     const ownedRegistry = (file, args, options) => {
       assert.equal(path.basename(file).toLowerCase(), "powershell.exe");
@@ -548,11 +550,31 @@ describe("Windows service lifecycle smoke (H-blocker regression guard)", () => {
     );
     assert.match(queryAfterScrub.stdout, /QUALIFICATION_UNRELATED=preserved spaces/);
     assert.ok(queryAfterScrub.stdout.includes("PATH=C:\\0sdk;C:\\Windows\\System32"), "scrub must not reinterpret a literal backslash-zero path as a separator");
-    const typedEnvironment = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    const readTypedEnvironment = () => spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
       `$ErrorActionPreference='Stop'; $k=Get-Item -LiteralPath 'HKLM:${REG_KEY.slice(4)}'; if ([string]$k.GetValueKind('Environment') -ne 'MultiString') { throw 'Unexpected native environment type' }; $v=$k.GetValue('Environment',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); ConvertTo-Json -InputObject @($v) -Compress`], { encoding: "utf8" });
+    const typedEnvironment = readTypedEnvironment();
     assert.equal(typedEnvironment.status, 0, "independent typed registry observation failed");
     assert.deepEqual(JSON.parse(typedEnvironment.stdout), [`TOKENTIMER_AGENT_CONFIG_DIR=${serviceConfigDir}`,
       "QUALIFICATION_UNRELATED=preserved spaces", "PATH=C:\\0sdk;C:\\Windows\\System32"]);
+
+    // Restore the token values and scrub them again in Constrained Language Mode.
+    assert.equal(spawnSync("reg.exe", setEnvArgs, { encoding: "utf8" }).status, 0);
+    const constrainedRegistry = (file, args, options) => spawnInConstrainedLanguage(file, args, {
+      ...options, env: { ...options.env, TOKENTIMER_BOOTSTRAP_REGISTRY_SUBKEY: REG_KEY.slice(5) },
+    });
+    const beforeConstrained = spawnSync("reg.exe", ["query", REG_KEY, "/v", "Environment"], { encoding: "utf8" }).stdout;
+    assert.match(beforeConstrained, /TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=/);
+    assert.equal(clearWindowsServiceBootstrapToken({
+      configDir: path.join(serviceConfigDir, "foreign-state"), spawn: constrainedRegistry,
+    }).reason, "service config directory does not match this agent");
+    assert.equal(spawnSync("reg.exe", ["query", REG_KEY, "/v", "Environment"], { encoding: "utf8" }).stdout, beforeConstrained);
+    assert.deepEqual(clearWindowsServiceBootstrapToken({ configDir: serviceConfigDir, spawn: constrainedRegistry }),
+      { attempted: true, cleared: true });
+    const afterConstrained = readTypedEnvironment();
+    assert.equal(afterConstrained.status, 0);
+    assert.deepEqual(JSON.parse(afterConstrained.stdout), JSON.parse(typedEnvironment.stdout));
+    assert.equal(clearWindowsServiceBootstrapToken({ configDir: serviceConfigDir, spawn: constrainedRegistry }).reason,
+      "registry value already has no token");
 
     // --- Task 1 (SCM handshake) Stop/Start cycle assertion ---
     const stop = spawnSync("sc.exe", ["stop", SERVICE_NAME], { encoding: "utf8" });

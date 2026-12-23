@@ -54,6 +54,7 @@ export function LocalStoreFields({
   setMount,
   caFile,
   setCaFile,
+  caPlaceholder = '/etc/tokentimer-agent/store-ca.pem',
 }) {
   return (
     <>
@@ -81,7 +82,7 @@ export function LocalStoreFields({
           <Input
             value={caFile}
             onChange={e => setCaFile(e.target.value)}
-            placeholder='/etc/tokentimer-agent/store-ca.pem'
+            placeholder={caPlaceholder}
           />
           <Text fontSize='xs' mt={1}>
             TLS trust: Use the store's CA certificate when the agent needs a

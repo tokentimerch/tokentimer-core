@@ -5,11 +5,13 @@
 const childProcess = require("node:child_process");
 const { createHash } = require("node:crypto");
 const { isIP } = require("node:net");
+const { LOAD_IIS_MODULE, LOAD_SYSTEM_MODULES } = require("../platform");
 const { execWithoutShell, listHttpSysBindings, canonicalIisAddress } = require("../windows-discovery");
 
 const IIS_SNAPSHOT_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
-  "Import-Module WebAdministration -ErrorAction Stop",
+  LOAD_SYSTEM_MODULES,
+  LOAD_IIS_MODULE,
   "$sites = @(Get-Website -ErrorAction Stop)",
   "$items = @(foreach ($site in $sites) {",
   "  foreach ($b in @(Get-WebBinding -Name $site.Name -ErrorAction Stop)) {",
@@ -20,6 +22,7 @@ const IIS_SNAPSHOT_SCRIPT = [
 ].join("\n");
 const STORE_SNAPSHOT_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
+  LOAD_SYSTEM_MODULES,
   "$items = @(Get-ChildItem -Path 'Cert:\\LocalMachine\\My' -ErrorAction Stop | ForEach-Object { @{ thumbprint = [string]$_.Thumbprint; rawData = [int[]]$_.RawData; hasPrivateKey = [bool]$_.HasPrivateKey } })",
   "ConvertTo-Json -InputObject @{ items = $items } -Compress -Depth 4",
 ].join("\n");

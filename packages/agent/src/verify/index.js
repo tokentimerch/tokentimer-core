@@ -50,7 +50,9 @@
  */
 
 const crypto = require("node:crypto");
+const net = require("node:net");
 const tls = require("node:tls");
+const { domainToASCII } = require("node:url");
 
 const DEFAULT_TLS_PORT = 443;
 const DEFAULT_TIMEOUT_MS = 10000;
@@ -489,6 +491,42 @@ function describeDeployedCertificate(certPem) {
   };
 }
 
+const SERVER_NAME = /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/i;
+
+/**
+ * The name (SNI) to request when checking a deployed certificate.
+ *
+ * A server with several sites picks its certificate from this name, so it has
+ * to be one the deployed certificate covers. `host` does not always qualify:
+ * it can be an IP address or an internal name. The job's target comes next,
+ * then a name from the certificate itself.
+ *
+ * @param {object} options
+ * @param {string} options.certificatePem the deployed certificate or chain.
+ * @param {string} options.host the checked host.
+ * @param {string} [options.reference] the job's target reference.
+ * @returns {string|undefined} undefined when the certificate has no DNS name.
+ */
+function resolveCheckServername({ certificatePem, host, reference }) {
+  const leaf = new crypto.X509Certificate(certificatePem);
+  const covered = [host, reference]
+    // Certificates and SNI carry neither a final dot nor Unicode names.
+    .map((name) => domainToASCII(String(name ?? "").replace(/\.$/, "")))
+    .find(
+      (name) =>
+        SERVER_NAME.test(name) &&
+        net.isIP(name) === 0 &&
+        leaf.checkHost(name) !== undefined,
+    );
+  if (covered) return covered;
+  const names = parseDnsSans(leaf.subjectAltName);
+  return (
+    names.find((name) => SERVER_NAME.test(name)) ??
+    // Only wildcards: any label reaches the site behind them.
+    names[0]?.replace("*.", "tokentimer-probe.")
+  );
+}
+
 /**
  * Verifies that the certificate served at host:port matches an expected
  * sha256 fingerprint.
@@ -501,9 +539,9 @@ function describeDeployedCertificate(certPem) {
  * @param {object} options
  * @param {string} options.host hostname or IP to connect to.
  * @param {number} [options.port] TCP port, default 443.
- * @param {string} [options.servername] SNI name; defaults to `host` (node's
- *   tls.connect default), pass explicitly when verifying by IP against an
- *   SNI-routed endpoint.
+ * @param {string} [options.servername] SNI name; defaults to `host` unless
+ *   that is an IP address. Node's tls.connect sends no SNI by itself. Pass it
+ *   explicitly when verifying by IP against an SNI-routed endpoint.
  * @param {string} options.expectedFingerprintSha256 sha256 fingerprint of
  *   the deployed certificate's DER, hex, with or without colons, any case
  *   (e.g. from computeCertificateFingerprint or discovery's
@@ -521,7 +559,7 @@ function describeDeployedCertificate(certPem) {
 function verifyDeployedCertificate({
   host,
   port = DEFAULT_TLS_PORT,
-  servername,
+  servername = net.isIP(host) === 0 ? host : undefined,
   expectedFingerprintSha256,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   connectImpl = tls.connect,
@@ -644,6 +682,7 @@ function verifyDeployedCertificate({
 
 module.exports = {
   validateCertificateForDeploy,
+  resolveCheckServername,
   verifyDeployedCertificate,
   computeCertificateFingerprint,
   describeDeployedCertificate,
