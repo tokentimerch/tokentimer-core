@@ -157,7 +157,16 @@ function approvalFromRow(row) {
  * Jobs with no connection are untouched.
  */
 async function assertOperatorRequestStillApprovable(db, job) {
-  if (!job.requestedByConnectionId) return;
+  if (!job.requestedByConnectionId) {
+    if (job.operation !== "renew" || job.source !== "api" || job.requestedByUserId != null) return;
+    const { rows: [request] } = await db.query(
+      `SELECT 1 FROM operator_action_requests WHERE job_id = $1 AND workspace_id = $2
+        AND automation_token_id IS NOT NULL AND (state_override IS NOT NULL OR approval_expires_at <= NOW())`,
+      [job.id, job.workspaceId],
+    );
+    if (request) throw serviceError("This renewal request's approval window ended", CERTOPS_APPROVAL_REQUEST_STALE);
+    return;
+  }
   const allowed = await require("../operator/jobAuthority").lockOperatorJobAuthority({
     client: db, connectionId: job.requestedByConnectionId,
     workspaceId: job.workspaceId, requesterUserId: job.requestedByUserId,
