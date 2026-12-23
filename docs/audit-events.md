@@ -2,12 +2,12 @@
 
 Audit rows identify the action, timestamp, actor, subject, target, channel, workspace, and event details. A background process may have no user actor. For UUID-backed resources, look in `workspace_id` or metadata because `target_id` stores integers. Historical rows retain the metadata available when they were written. See [CertOps audit events](certops/audit-events.md) for certificate and agent activity.
 
-Open **Audit** in the dashboard and select **This workspace** to include machine activity. Enter an action name in **Exact audit action** and press Enter, then search by an identifier such as the management period ID to narrow the results. CSV and JSON exports use the active filters. CSV includes separate actor and subject user ID columns so you can identify who made a change and whose account it affected.
+Open **Audit** in the dashboard and select **This workspace** to include machine activity. Enter an action name in **Exact audit action** and press Enter, then search by an identifier such as the management period ID to narrow the results. For events authenticated with a workspace automation token, **User** shows the token name instead of a user account. CSV and JSON exports use the active filters. CSV includes separate actor and subject user ID columns so you can identify who made a change and whose account it affected.
 
 ## Authentication and account
 
 - `REGISTRATION` records an account created through an invitation. Metadata includes `method` and `invited_role`.
-- `LOGIN_SUCCESS` records the sign-in `method`. OIDC and SAML also record `provider_slug`. `LOGIN_SUCCESS_2FA` records the second `factor`.
+- `LOGIN_SUCCESS` and `LOGIN_SUCCESS_2FA` show the sign-in method under **Action**. Password sign-ins record `auth_transport: http_api`, which identifies the endpoint, not whether the dashboard or a direct client called it. OIDC and SAML record `auth_transport: browser_sso` and `provider_slug`. Two-factor sign-ins also record `factor`. Older rows without a method show **Unknown**.
 - `LOGIN_FAILED` records a `reason`. Password failures against a known account include `email`. For SSO, use `method` and `provider_slug` to investigate failures that occur before an account is identified.
 - `LOGOUT` records a session sign-out with `via`.
 - `TWO_FACTOR_ENABLED` and `TWO_FACTOR_DISABLED` record `factor` and `via`. Disabling can come from account settings or password reset.
@@ -30,6 +30,7 @@ Open **Audit** in the dashboard and select **This workspace** to include machine
 
 ## Tokens, integrations, and monitors
 
+- `AUTOMATION_TOKEN_CREATED` and `AUTOMATION_TOKEN_REVOKED` record `automation_token_id`, `automation_token_prefix`, and `automation_token_name`. Creation also records `scopes`, `expires_at`, and `inventory_token_id` when tracking is enabled. Scans, imports, cleanup and renewal requests that use the token show **Workspace automation token (HTTP API)** on the activity, not a `LOGIN_SUCCESS`. Their details include the same token identifiers, never its secret. Integration activity using a signed-in session or the internal worker also identifies that authentication method.
 - `TOKEN_CREATED` records `name`, `type`, and `category`. An operator inventory import records type and category with operator provenance.
 - `TOKEN_UPDATED` records `fields` and optional `changes`, `name`, or `bulk`. Integration refreshes may include `reason`, `name`, `type`, `category`, `source`, `mount`, and `path`.
 - `TOKEN_DELETED` records `name` and, when available, `reason`, `bulk`, `location`, or `provider`. An obsolete-token removal uses `reason: import_cleanup`.
@@ -65,6 +66,11 @@ Delivery events include `alert_id` and `alert_key` when an alert exists. Workspa
 - `WEEKLY_DIGEST_SENT` records `contact_group_id`, `contact_group_name`, `tokens_count`, `channels`, and `week_start_date`.
 - `WEBHOOK_RENAMED` records `previousName` and `name`.
 - `PAGERDUTY_ACKNOWLEDGE_REQUESTED` and `PAGERDUTY_RESOLVE_REQUESTED` record `incident_id` when an operator queues the action. Resolution includes the operator's `reason`.
+
+## Workspace automation renewals
+
+- `AUTOMATION_RENEWAL_PREVIEWED` records the reviewed plan ID. `AUTOMATION_RENEWAL_REQUESTED` records the request record ID, caller request ID, state and job ID. Both identify the automation token by ID, name and prefix rather than a user. Replaying an accepted request does not write a second request event.
+- When a person approves or rejects the associated job, the approval event identifies that person. See the [CI renewal workflow](../examples/ci/README.md).
 
 ## Operator interface
 

@@ -95,6 +95,7 @@ async function endOrphanedRequests(client, workspaceId = null) {
                   JOIN workspaces w ON w.id = r.workspace_id
                   LEFT JOIN workspace_memberships m ON m.user_id = r.user_id AND m.workspace_id = r.workspace_id
                  WHERE r.state_override IS NULL
+                   AND r.connection_id IS NOT NULL
                    AND j.status IN ('pending_approval', 'approved', 'pending')
                    -- A membership row decides; with none, the workspace creator is an admin.
                    -- No role at all, or a role below manager, means the request has lost its basis.
@@ -118,6 +119,7 @@ function endWaitingForWorkspace(client, workspaceId, operation = "renew") {
                   FROM operator_action_requests r
                   JOIN certificate_jobs j ON j.id = r.job_id AND j.workspace_id = r.workspace_id
                  WHERE r.state_override IS NULL
+                   AND r.connection_id IS NOT NULL
                    AND (j.status = 'pending_approval'
                      OR (j.status = 'pending' AND j.approved_at IS NULL))
                    AND r.workspace_id = $1::uuid

@@ -113,6 +113,7 @@ function can(userRole, action) {
 
 function resolveWorkspaceId(req) {
   return (
+    req.automationToken?.workspace_id ||
     req.params?.id ||
     req.params?.workspaceId ||
     req.query?.workspace_id ||
