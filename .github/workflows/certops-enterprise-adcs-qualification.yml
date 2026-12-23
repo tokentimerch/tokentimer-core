@@ -7,6 +7,11 @@ on:
         type: choice
         options: ['comprehensive', 'operator-acceptance', 'signed-iis-prepare']
         default: comprehensive
+      windows_package:
+        description: Installed Windows package. bundled needs operator-acceptance or the Server 2022 en-US renewals shard; it is unsigned and never release evidence
+        type: choice
+        options: ['generic', 'bundled']
+        default: generic
       location:
         description: Azure region available to the lab subscription
         type: string
@@ -66,6 +71,9 @@ jobs:
       QUALIFICATION_SCOPE: ${{ inputs.qualification_scope }}
       FAULT_PROFILE: ${{ inputs.fault_profile }}
       DEBUG_MODE: ${{ inputs.debug_mode && '1' || '0' }}
+      WINDOWS_PACKAGE: ${{ inputs.windows_package }}
+      WINDOWS_VERSION: ${{ inputs.windows_version }}
+      WINDOWS_LANGUAGE: ${{ inputs.language }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -130,6 +138,7 @@ jobs:
       LAB_HOURS: ${{ inputs.lab_hours }}
       LAB_LOCATION: ${{ inputs.location }}
       LAB_VM_SIZE: ${{ inputs.vm_size }}
+      WINDOWS_PACKAGE: ${{ inputs.windows_package }}
       WINDOWS_VERSION: ${{ inputs.windows_version }}
       WINDOWS_LANGUAGE: ${{ inputs.language }}
       FAULT_PROFILE: ${{ inputs.fault_profile }}
@@ -161,7 +170,7 @@ jobs:
           $responseLoss = if($env:FAULT_PROFILE -eq 'response-loss'){'1'}else{'0'}
           $journalPhase = if($env:FAULT_PROFILE -in @('submitting','issued','installing')){$env:FAULT_PROFILE}else{'none'}
           if($env:FAULT_PROFILE -notin @('none','submitting','issued','installing','response-loss')){throw 'Unknown fault profile'}
-          ./infra/certops-adcs/provision-lab.ps1 -ResourceGroup $env:LAB_GROUP -Hours ([int]$env:LAB_HOURS) -WindowsVersion $env:WINDOWS_VERSION -Language $env:WINDOWS_LANGUAGE -Location $env:LAB_LOCATION -VmSize $env:LAB_VM_SIZE -ResponseLossExperiment $responseLoss -JournalPhaseExperiment $journalPhase -QualificationScope $env:QUALIFICATION_SCOPE -DebugMode $env:DEBUG_MODE -ContinueOnFailure $env:CONTINUE_ON_FAILURE -Shard $env:SHARD
+          ./infra/certops-adcs/provision-lab.ps1 -ResourceGroup $env:LAB_GROUP -Hours ([int]$env:LAB_HOURS) -WindowsVersion $env:WINDOWS_VERSION -Language $env:WINDOWS_LANGUAGE -Location $env:LAB_LOCATION -VmSize $env:LAB_VM_SIZE -ResponseLossExperiment $responseLoss -JournalPhaseExperiment $journalPhase -QualificationScope $env:QUALIFICATION_SCOPE -DebugMode $env:DEBUG_MODE -ContinueOnFailure $env:CONTINUE_ON_FAILURE -Shard $env:SHARD -BundledWindowsRuntime $(if($env:WINDOWS_PACKAGE -ceq 'bundled'){'1'}else{'0'})
       - name: Assert mandatory native scenarios and candidate source evidence
         if: inputs.qualification_scope == 'comprehensive' && matrix.shard == 'all'
         run: node scripts/certops-qualification-report.js qualification-results/enterprise-adcs-real.json
@@ -170,7 +179,7 @@ jobs:
         run: node scripts/certops-adcs-shard-report.js qualification-results/enterprise-adcs-real.json "$SHARD"
       - name: Assert installed operator scope and native environment receipts
         if: inputs.qualification_scope == 'operator-acceptance'
-        run: node scripts/certops-agent-package.js verify-operator-scope qualification-results/enterprise-adcs-infrastructure.json qualification-results/enterprise-adcs-package-acceptance.json
+        run: node scripts/certops-agent-package.js verify-operator-scope qualification-results/enterprise-adcs-infrastructure.json qualification-results/enterprise-adcs-package-acceptance.json "$WINDOWS_PACKAGE"
       - name: Verify production worker startup and graceful drainage
         if: inputs.qualification_scope != 'signed-iis-prepare' && (matrix.shard == 'all' || matrix.shard == 'issuance')
         run: node scripts/certops-adcs-worker-deployment-report.js qualification-results/enterprise-adcs-acceptance-worker.json
