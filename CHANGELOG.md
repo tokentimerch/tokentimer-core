@@ -12,7 +12,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **Account deletion with shared workspaces.** Deleting an account automatically removes only the workspaces that person created and is the sole member of. Other members keep their workspaces, and the workspace owner becomes the recorded creator. Deleting a workspace you own with other members still needs confirmation. [Account deletion](docs/authentication/administration.md#account-deletion)
-- **Failed account deletion.** The API confirms a deletion only after the database saves it. If a step fails, it returns `500 INTERNAL_ERROR` and keeps the account, its workspaces and its sessions.
+- **Failed account deletion.** The API confirms a deletion only after the database saves it. If a step fails, it returns `500 INTERNAL_ERROR` and keeps the account, its workspaces and its sessions. **Account settings** now shows why a deletion failed.
 
 ## [0.23.0] - 2026-12-21
 

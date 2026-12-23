@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter, useNavigate } from 'react-router';
 import { ChakraProvider } from '@chakra-ui/react';
@@ -714,6 +714,81 @@ describe('Dashboard page smoke tests', () => {
         screen.getByPlaceholderText('Search action or metadata...')
       ).toHaveValue('job-xyz-789')
     );
+  });
+
+  describe('account deletion errors', () => {
+    const onAccountDeleted = vi.fn();
+    const onlyAdmin = {
+      response: {
+        status: 409,
+        data: {
+          error: 'You are the only admin of one or more workspaces.',
+          code: 'ONLY_ADMIN',
+          workspaces: [{ id: 'ws-1', name: 'Shared' }],
+        },
+      },
+    };
+
+    afterEach(() => vi.restoreAllMocks());
+
+    async function deleteAccount() {
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      renderWithProviders(
+        <Account {...baseProps} onAccountDeleted={onAccountDeleted} />
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Delete my account' })
+      );
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Yes, delete my account' })
+      );
+    }
+
+    it('reports a failed forced deletion instead of the admin warning', async () => {
+      apiDeleteMock.mockRejectedValueOnce(onlyAdmin).mockRejectedValueOnce({
+        response: {
+          status: 500,
+          data: { error: 'Failed to delete account', code: 'INTERNAL_ERROR' },
+        },
+      });
+
+      await deleteAccount();
+
+      expect(
+        await screen.findByText('Failed to delete account. Please try again.')
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/only admin of one or more/)).toBeNull();
+      expect(apiDeleteMock).toHaveBeenLastCalledWith('/api/account', {
+        params: { force: 1 },
+      });
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('button', { name: 'Yes, delete my account' })
+        ).toBeNull()
+      );
+      expect(onAccountDeleted).not.toHaveBeenCalled();
+    });
+
+    it('shows the reason returned by the API', async () => {
+      const reason =
+        'You are the last system administrator. Grant system admin to another user before deleting your account.';
+      apiDeleteMock.mockRejectedValueOnce({
+        response: {
+          status: 409,
+          data: { error: reason, code: 'LAST_SYSTEM_ADMIN' },
+        },
+      });
+
+      await deleteAccount();
+
+      expect(await screen.findByText(reason)).toBeInTheDocument();
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('button', { name: 'Yes, delete my account' })
+        ).toBeNull()
+      );
+      expect(onAccountDeleted).not.toHaveBeenCalled();
+    });
   });
 
   it('renders Account route fallback when session is missing', () => {
