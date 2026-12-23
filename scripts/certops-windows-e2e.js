@@ -100,12 +100,12 @@ async function main() {
     verify(fs.readFileSync(report, "utf8"), [...required, require("../tests/e2e/helpers/certops-windows-signing-pin-refusal").SCENARIO, require("../tests/e2e/helpers/certops-windows-installed-verify-rollback").SCENARIO, require("../tests/e2e/helpers/certops-windows-multi-target-admission-refusal").SCENARIO, require("../tests/e2e/helpers/certops-windows-active-service-controls").SCENARIO, require("../tests/e2e/helpers/certops-windows-credential-refusal").SCENARIO, require("../tests/e2e/helpers/certops-windows-retention-config").SCENARIO, require("../tests/e2e/helpers/certops-windows-public-retirement").SCENARIO, require("../tests/e2e/helpers/certops-windows-config-encoding").SCENARIO, require("../tests/e2e/helpers/certops-windows-service-controls").SCENARIO, journey], "certops-agent-e2e.test.js", scope);
     verify(fs.readFileSync(report, "utf8"), [...required, require("../tests/e2e/helpers/certops-windows-signing-pin-refusal").SCENARIO, require("../tests/e2e/helpers/certops-windows-installed-verify-rollback").SCENARIO, require("../tests/e2e/helpers/certops-windows-multi-target-admission-refusal").SCENARIO, require("../tests/e2e/helpers/certops-windows-active-service-controls").SCENARIO, require("../tests/e2e/helpers/certops-windows-installed-weak-acl").SCENARIO, require("../tests/e2e/helpers/certops-windows-retention-config").SCENARIO, require("../tests/e2e/helpers/certops-windows-public-retirement").SCENARIO, require("../tests/e2e/helpers/certops-windows-config-encoding").SCENARIO, require("../tests/e2e/helpers/certops-windows-service-controls").SCENARIO, journey], "certops-agent-e2e.test.js", scope);
     if (bundled) {
-      // The journey already verified each native proof. Only this summary is
-      // published, so that no report of the generic package can be replaced.
+      // The journey already verified each native proof. This summary names the package.
       const facts = JSON.parse(fs.readFileSync(`qualification-results/${bundledPackage.FACTS_NAME}`, "utf8"));
       bundledPackage.verifyBundledFacts(facts);
       fs.writeFileSync(`qualification-results/windows-installed-bundled-${keyProfile}.json`,
         `${JSON.stringify({ schemaVersion: 1, kind: "windows-installed-agent-journey", status: "passed", keyProfile, candidateSha: process.env.GITHUB_SHA, ...facts }, null, 2)}\n`, { flag: "wx" });
+      bundledPackage.renameBundledSuites("qualification-results");
       console.log("Windows installed-agent journey passed with the unsigned package with bundled Node.js");
       return;
     }

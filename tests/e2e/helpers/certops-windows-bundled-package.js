@@ -119,5 +119,15 @@ function verifyBundledFacts(facts) {
   assert.ok(facts.notApplicable.length > 0 && facts.notApplicable.every((row) => row.scenario && row.reason && !facts.scenarios.includes(row.scenario)));
   return true;
 }
+/** Release collection recognizes a report by its suite name. The shared helpers
+ * write the name of the generic package, so no report here may keep it. */
+function renameBundledSuites(directory) {
+  for (const name of fs.readdirSync(directory).filter((file) => file.endsWith(".json"))) {
+    const file = path.join(directory, name);
+    const report = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!report.suite || report.suite.endsWith("-bundled")) continue;
+    fs.writeFileSync(file, JSON.stringify({ ...report, suite: `${report.suite}-bundled` }));
+  }
+}
 
-module.exports = { PACKAGES, FACTS_NAME, NOT_APPLICABLE, selectedPackage, installBundledPackage, bundledFacts, verifyBundledFacts };
+module.exports = { PACKAGES, FACTS_NAME, NOT_APPLICABLE, selectedPackage, installBundledPackage, bundledFacts, verifyBundledFacts, renameBundledSuites };

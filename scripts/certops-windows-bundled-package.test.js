@@ -98,6 +98,23 @@ test("no release suite accepts a report of the bundled package", () => {
   assert.match(producer, /suite: bundled \? `\$\{SUITE\}-bundled` : SUITE,/);
   assert.match(producer, /bundled \? reportName\.replace\(\/\\\.json\$\/, "-bundled\.json"\) : reportName,/);
   assert.match(read("scripts/certops-windows-e2e.js"), /`real-agent-windows-acme-iis\$\{bundled \? "-bundled" : ""\}\/\$\{keyProfile\}`/);
+  assert.match(read("scripts/certops-windows-e2e.js"), /verifyBundledFacts\(facts\);[\s\S]*renameBundledSuites\("qualification-results"\);[\s\S]*?return;/);
+});
+
+test("the shared reports of a bundled journey lose the suite names of the generic package", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tt-windows-reports-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const suites = ["windows-adoption-retention-real", "windows-native-child-output-privacy", "windows-acme-wrong-spki",
+    "windows-two-unattended-renewals", "windows-certificate-dry-run"];
+  const slots = new Set(require("./certops-qualification-manifest").slots.map((slot) => slot.suite));
+  assert.ok(suites.every((suite) => slots.has(suite)));
+  suites.forEach((suite, index) => fs.writeFileSync(path.join(directory, `${index}.json`), JSON.stringify({ suite, status: "passed" })));
+  fs.writeFileSync(path.join(directory, "summary.json"), JSON.stringify({ kind: "windows-installed-agent-journey" }));
+  fs.writeFileSync(path.join(directory, "events.jsonl"), "{}\n{}\n");
+  for (let run = 0; run < 2; run++) bundledPackage.renameBundledSuites(directory);
+  suites.forEach((suite, index) => assert.deepEqual(
+    JSON.parse(fs.readFileSync(path.join(directory, `${index}.json`), "utf8")), { suite: `${suite}-bundled`, status: "passed" }));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, "summary.json"), "utf8")), { kind: "windows-installed-agent-journey" });
 });
 
 for (const [name, program] of WORKFLOWS) test(`${name} workflow offers both packages and keeps their reports apart`, () => {
