@@ -15,13 +15,13 @@ const env = {
   TOKENTIMER_URL: origin,
   TOKENTIMER_WORKSPACE_ID: workspaceId,
   TOKENTIMER_IDENTITY_ID: identityId,
-  TOKENTIMER_OPERATOR_CREDENTIAL: "synthetic-fixture-credential",
+  TOKENTIMER_AUTOMATION_TOKEN: `ttauto_${"a".repeat(16)}_${"b".repeat(64)}`,
   TOKENTIMER_PLAN_ID: planId,
   TOKENTIMER_PLAN_HASH: planHash,
   TOKENTIMER_REQUEST_ID: requestId,
   TOKENTIMER_REQUEST_RECORD_ID: requestRecordId,
 };
-const operator = { workspace: { id: workspaceId } };
+const renewalsPath = `/api/v1/workspaces/${workspaceId}/automation-renewals`;
 const requestRow = { requestId, requestRecordId, jobId: null, state: "pending_approval" };
 
 function fixture(...responses) {
@@ -31,7 +31,7 @@ function fixture(...responses) {
     fetch: async (url, options) => {
       requests.push([new URL(url).pathname, options.method, options.body]);
       assert.equal(new URL(url).origin, origin);
-      assert.equal(options.headers.Authorization, `Bearer ${env.TOKENTIMER_OPERATOR_CREDENTIAL}`);
+      assert.equal(options.headers.Authorization, `Bearer ${env.TOKENTIMER_AUTOMATION_TOKEN}`);
       assert.equal(options.redirect, "error");
       const next = responses.shift();
       if (next instanceof Error) throw next;
@@ -41,7 +41,7 @@ function fixture(...responses) {
 }
 
 test("an exact preview is returned without exposing response fields outside the example", async () => {
-  const transport = fixture([200, operator], [201, {
+  const transport = fixture([201, {
     planId, planHash, expiresAt: "2026-12-20T19:00:00.000Z",
     effect: {
       operation: "renew", lifecycleEffect: "renews_certificate", issuerEffect: "contacts_issuer",
@@ -56,38 +56,76 @@ test("an exact preview is returned without exposing response fields outside the 
   assert.equal(result.planHash, planHash);
   assert.doesNotMatch(JSON.stringify(result), /fixture private name/);
   assert.deepEqual(transport.requests, [
-    ["/api/v1/operator/whoami", "GET", undefined],
-    ["/api/v1/operator/renewals/preview", "POST", JSON.stringify({ identityId })],
+    [`${renewalsPath}/preview`, "POST", JSON.stringify({ identityId })],
   ]);
 });
 
 test("response loss leaves retries explicit and replay uses the identical plan and request ID", async () => {
-  const lost = fixture([200, operator], new Error("fixture sensitive error"));
+  const lost = fixture(new Error("fixture sensitive error"));
   await assert.rejects(() => run("submit", env, lost.fetch), /Replay the same reviewed plan and request ID/);
-  const replay = fixture([200, operator], [200, { ...requestRow, replayed: true }]);
+  const replay = fixture([200, { ...requestRow, replayed: true }]);
   const result = await run("submit", env, replay.fetch);
-  assert.deepEqual(replay.requests[1], lost.requests[1]);
-  assert.deepEqual(JSON.parse(replay.requests[1][2]), { planId, planHash, requestId });
+  assert.deepEqual(replay.requests[0], lost.requests[0]);
+  assert.deepEqual(JSON.parse(replay.requests[0][2]), { planId, planHash, requestId });
   assert.equal(result.replayed, true);
   assert.equal(result.final, false);
   assert.equal(result.waitingForHumanApproval, true);
 });
 
 test("status distinguishes a terminal job from a request waiting for approval", async () => {
-  const transport = fixture([200, operator], [200, { ...requestRow, state: "succeeded" }]);
+  const transport = fixture([200, { ...requestRow, state: "succeeded" }]);
   const result = await run("status", env, transport.fetch);
   assert.equal(result.final, true);
   assert.equal(result.waitingForHumanApproval, false);
   assert.equal(result.state, "succeeded");
-  assert.deepEqual(transport.requests[1], [`/api/v1/operator/requests/${requestRecordId}`, "GET", undefined]);
+  assert.deepEqual(transport.requests[0], [`${renewalsPath}/requests/${requestRecordId}`, "GET", undefined]);
+});
+
+test("status shows the approval deadline and distinguishes an outcome that needs reconciliation", async () => {
+  const approvalExpiresAt = "2026-12-21T19:00:00.000Z";
+  const transport = fixture(
+    [200, { ...requestRow, approvalExpiresAt }],
+    [200, { ...requestRow, approvalExpiresAt, state: "unknown_effect", stateReason: "fixture private text" }],
+  );
+  const pending = await run("status", env, transport.fetch);
+  assert.equal(pending.approvalExpiresAt, approvalExpiresAt);
+  assert.equal(pending.reconciliationRequired, false);
+  const unknown = await run("status", env, transport.fetch);
+  assert.equal(unknown.approvalExpiresAt, null);
+  assert.equal(unknown.final, true);
+  assert.equal(unknown.reconciliationRequired, true);
+  assert.doesNotMatch(JSON.stringify(unknown), /fixture private text/);
+});
+
+test("an ambiguous submit gives replay instructions even after an HTTP or response error", async () => {
+  const unavailable = fixture([502, { error: "fixture sensitive upstream error" }]);
+  await assert.rejects(() => run("submit", env, unavailable.fetch), /^Error: Submit returned HTTP 502.*Replay the same reviewed plan and request ID with the same token/);
+  const invalidJson = async () => new Response("fixture sensitive response", { status: 201 });
+  await assert.rejects(() => run("submit", env, invalidJson), /^Error: Submit returned invalid JSON.*Replay the same reviewed plan and request ID/);
+});
+
+test("renewal conflicts give recovery for known codes without echoing server text", async () => {
+  const transport = fixture(
+    [409, { code: "OPERATOR_PLAN_EXPIRED", error: "fixture private text" }],
+    [409, { code: "fixture sensitive code" }],
+  );
+  await assert.rejects(() => run("submit", env, transport.fetch), {
+    message: "Submit returned HTTP 409. Create and review a new preview.",
+  });
+  await assert.rejects(() => run("submit", env, transport.fetch), {
+    message: "Submit returned HTTP 409. Review the plan, request ID and workspace renewal policy in TokenTimer.",
+  });
 });
 
 test("wrong workspace, invalid origin and HTTP refusal keep credentials and response bodies out of errors", async () => {
-  const wrongWorkspace = fixture([200, { workspace: { id: identityId } }]);
-  await assert.rejects(() => run("submit", env, wrongWorkspace.fetch), /different workspace/);
+  const wrongWorkspace = fixture([403, { code: "AUTOMATION_WORKSPACE_MISMATCH" }]);
+  await assert.rejects(() => run("submit", env, wrongWorkspace.fetch), /HTTP 403.*token workspace/);
   assert.equal(wrongWorkspace.requests.length, 1);
   await assert.rejects(() => run("submit", { ...env, TOKENTIMER_URL: "http://tokentimer.example" }, wrongWorkspace.fetch), /HTTPS origin/);
   assert.equal(wrongWorkspace.requests.length, 1);
-  const forbidden = fixture([200, operator], [403, { message: "fixture sensitive provider response" }]);
-  await assert.rejects(() => run("submit", env, forbidden.fetch), { message: /HTTP 403.*delegated scopes/ });
+  const forbidden = fixture([403, { message: "fixture sensitive provider response" }]);
+  await assert.rejects(() => run("submit", env, forbidden.fetch), { message: /HTTP 403.*renewal scope/ });
+  assert.equal(forbidden.requests.length, 1);
+  await assert.rejects(() => run("submit", { ...env, TOKENTIMER_AUTOMATION_TOKEN: "old-credential" }, forbidden.fetch), /Set TOKENTIMER_AUTOMATION_TOKEN/);
+  assert.equal(forbidden.requests.length, 1);
 });

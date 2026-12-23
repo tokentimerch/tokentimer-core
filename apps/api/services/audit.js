@@ -1,4 +1,5 @@
 const { pool } = require("../db/database");
+const { redactAutomationToken } = require("./credentials/automationTokenFamily");
 
 const LEGACY_CERTOPS_AUDIT_ACTIONS = Object.freeze(Object.fromEntries([
   "certops.issuer.created", "certops.issuer.preflight_dispatched",
@@ -59,6 +60,11 @@ async function writeAudit({
     }
   } catch (_) {
     /* noop */
+  }
+  if (metadata != null) {
+    const serialized = JSON.stringify(metadata);
+    const redacted = redactAutomationToken(serialized);
+    if (redacted !== serialized) metadata = JSON.parse(redacted);
   }
   await db.query(
     `INSERT INTO audit_events (actor_user_id, subject_user_id, action, target_type, target_id, channel, metadata, workspace_id)

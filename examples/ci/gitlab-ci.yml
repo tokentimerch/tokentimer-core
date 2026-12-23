@@ -1,6 +1,7 @@
 # Copy into the consuming project's CI configuration. Disable pipeline variable
 # overrides and use only these inputs. Restrict the tokentimer environment and
 # run from the protected default branch on a trusted runner.
+# Set TOKENTIMER_AUTOMATION_TOKEN as a masked, protected variable.
 spec:
   inputs:
     operation:
