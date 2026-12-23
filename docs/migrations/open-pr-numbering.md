@@ -64,13 +64,15 @@ are reservations, not no-op migrations. They do not install another feature.
 | 137 | certops_agent_log_disabled_reason | Record why an attempt could not stream agent output |
 | 138 | certops_store_only_connector | Pin the Windows Store connector to each distribution approval and snapshot |
 | 139 | certops_identity_restore | Require an audited action to restore a decommissioned identity |
-| 142 | certops_deployment_destination_operations | Validate, execute and observe deployment destinations |
-| 143 | certops_deployment_destination_ownership | Record which destination owns an appliance object |
-| 144 | certops_deployment_destination_observation | Store destination observations |
-| 145 | certops_controller_destination_domain_fence | Fence controller work by destination domain |
-| 146 | certops_destination_ownership_transition | Record reviewed ownership transitions |
+| 141 | workspace_automation_tokens | Store workspace tokens for scans and renewals |
+| 142 | automation_renewal_requests | Record renewal requests from automation |
+| 143 | certops_deployment_destination_operations | Validate, execute and observe deployment destinations |
+| 144 | certops_deployment_destination_ownership | Record which destination owns an appliance object |
+| 145 | certops_deployment_destination_observation | Store destination observations |
+| 146 | certops_controller_destination_domain_fence | Fence controller work by destination domain |
+| 147 | certops_destination_ownership_transition | Record reviewed ownership transitions |
 
-Keep the solo confirmation migration at 134 and the weekly digest day at 136. The runner preserves both reviewed preview orders. Before integrating any later unpublished migration currently numbered 130–135, give it an unused reservation above 139. If a preview already applied that migration at a lower number, qualify that exact ledger and its schema dependencies before changing the canonical reservation. Versions 140 and 141 are reserved for other open work. An unpublished appliance preview that recorded destination migrations at 130–134 is not a supported history; recreate that preview database.
+Keep the solo confirmation migration at 134 and the weekly digest day at 136. The runner preserves both reviewed preview orders. Before integrating any later unpublished migration currently numbered 130–135, give it an unused reservation above 139. If a preview already applied that migration at a lower number, qualify that exact ledger and its schema dependencies before changing the canonical reservation. Version 140 is reserved for other open work. An unpublished appliance preview that recorded destination migrations at 130–134 is not a supported history; recreate that preview database.
 
 A ledger based on the released numbering that records `agent_credential_rotations` or `agent_credential_rotation_ack` at version 109 or 110 is ambiguous and is rejected before migration SQL. Preserve the database and arrange a separately reviewed recovery; do not edit or relabel its ledger.
 

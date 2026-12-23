@@ -332,11 +332,13 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
   {"version":137,"name":"certops_agent_log_disabled_reason"},
   {"version":138,"name":"certops_store_only_connector"},
   {"version":139,"name":"certops_identity_restore"},
-  {"version":142,"name":"certops_deployment_destination_operations"},
-  {"version":143,"name":"certops_deployment_destination_ownership"},
-  {"version":144,"name":"certops_deployment_destination_observation"},
-  {"version":145,"name":"certops_controller_destination_domain_fence"},
-  {"version":146,"name":"certops_destination_ownership_transition"},
+  {"version":141,"name":"workspace_automation_tokens"},
+  {"version":142,"name":"automation_renewal_requests"},
+  {"version":143,"name":"certops_deployment_destination_operations"},
+  {"version":144,"name":"certops_deployment_destination_ownership"},
+  {"version":145,"name":"certops_deployment_destination_observation"},
+  {"version":146,"name":"certops_controller_destination_domain_fence"},
+  {"version":147,"name":"certops_destination_ownership_transition"},
 ]);
     const constraints =
       await pool.query(`SELECT conname, pg_get_constraintdef(oid) AS definition

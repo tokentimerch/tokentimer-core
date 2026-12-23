@@ -91,6 +91,14 @@ For API clients, see the [authentication and membership API](authentication/api.
 
 <a id="login"></a>[Sign in](authentication/api.md#login) · <a id="logout"></a>[Sign out](authentication/api.md#logout)
 
+## Workspace automation tokens
+
+As a workspace manager or owner, open **Workspaces**, select the workspace, and choose **Manage automation tokens**. **Run provider scans** and **Import scan results** are selected by default; keep only the scopes your job needs. Leave **Delete obsolete items when requested** unchecked unless the job needs cleanup. **Expires in (days)** defaults to 90 and accepts 1 to 365. **Track expiry in Tokens inventory** is on by default and saves an expiry record, not the secret.
+
+After you select **Create token**, copy the `ttauto_` secret to your secret store before selecting **Done**. It cannot be shown again. If creation was not confirmed, select **Refresh token list**. If the new token is listed but you did not receive its secret, select **Revoke**, then **Confirm revoke**, and create a replacement. Any workspace manager can revoke it, even after the creator leaves.
+
+Send the token as `Authorization: Bearer` without cookies. Use the [manual scan guide](MANUAL_INTEGRATION_SCANS.md) for provider scans and imports; those operations do not need CertOps or MCP. For a CI job that requests a certificate renewal, select **Preview, request and check certificate renewals** (`renew`) and follow the [CI renewal examples](../examples/ci/README.md) on a build that supports this scope. Renewal requires CertOps, but not MCP. These tokens cannot authenticate a dashboard session or report executor job events.
+
 ## Contact
 
 [Support](mailto:support@tokentimer.ch) · [Sales](mailto:sales@tokentimer.ch)

@@ -58,6 +58,8 @@ const releaseTail = [
   "certops_acme_store_cancelled",
 ];
 const destinationTail = [
+  "workspace_automation_tokens",
+  "automation_renewal_requests",
   "certops_deployment_destination_operations",
   "certops_deployment_destination_ownership",
   "certops_deployment_destination_observation",
@@ -72,7 +74,7 @@ const restore = { version: 139, name: "certops_identity_restore" };
 const digest = { version: 136, name: "workspace_weekly_digest_day" };
 const soloApproval = require(entry).migrations.filter(({ name }) => name === "certops_solo_approval_authority")
   .map(({ version, name }) => ({ version, name }));
-const canonicalUpgradeTail = [...rowsAt(releaseTail, 114), ...soloApproval, digest, logReason, storeOnly, restore, ...rowsAt(destinationTail, 142)];
+const canonicalUpgradeTail = [...rowsAt(releaseTail, 114), ...soloApproval, digest, logReason, storeOnly, restore, ...rowsAt(destinationTail, 141)];
 const independentTail = [...soloApproval.map(({ name }) => name), digest.name, logReason.name, storeOnly.name, restore.name, ...destinationTail];
 const combinedUpgradeTail = [...releaseTail.filter(name => !rotationNames.has(name)), ...independentTail];
 

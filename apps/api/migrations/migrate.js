@@ -5502,33 +5502,45 @@ migrations.push({
 });
 
 migrations.push({
+  version: 141,
+  name: "workspace_automation_tokens",
+  sql: fs.readFileSync(require("path").join(__dirname, "141-workspace-automation-tokens.sql"), "utf8"),
+});
+
+migrations.push({
   version: 142,
-  name: "certops_deployment_destination_operations",
-  sql: fs.readFileSync(require("path").join(__dirname, "142-certops-deployment-destination-operations.sql"), "utf8"),
+  name: "automation_renewal_requests",
+  sql: fs.readFileSync(require("path").join(__dirname, "142-automation-renewal-requests.sql"), "utf8"),
 });
 
 migrations.push({
   version: 143,
-  name: "certops_deployment_destination_ownership",
-  sql: fs.readFileSync(require("path").join(__dirname, "143-certops-deployment-destination-ownership.sql"), "utf8"),
+  name: "certops_deployment_destination_operations",
+  sql: fs.readFileSync(require("path").join(__dirname, "143-certops-deployment-destination-operations.sql"), "utf8"),
 });
 
 migrations.push({
   version: 144,
-  name: "certops_deployment_destination_observation",
-  sql: fs.readFileSync(require("path").join(__dirname, "144-certops-deployment-destination-observation.sql"), "utf8"),
+  name: "certops_deployment_destination_ownership",
+  sql: fs.readFileSync(require("path").join(__dirname, "144-certops-deployment-destination-ownership.sql"), "utf8"),
 });
 
 migrations.push({
   version: 145,
-  name: "certops_controller_destination_domain_fence",
-  sql: fs.readFileSync(require("path").join(__dirname, "145-certops-controller-destination-domain-fence.sql"), "utf8"),
+  name: "certops_deployment_destination_observation",
+  sql: fs.readFileSync(require("path").join(__dirname, "145-certops-deployment-destination-observation.sql"), "utf8"),
 });
 
 migrations.push({
   version: 146,
+  name: "certops_controller_destination_domain_fence",
+  sql: fs.readFileSync(require("path").join(__dirname, "146-certops-controller-destination-domain-fence.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 147,
   name: "certops_destination_ownership_transition",
-  sql: fs.readFileSync(require("path").join(__dirname, "146-certops-destination-ownership-transition.sql"), "utf8"),
+  sql: fs.readFileSync(require("path").join(__dirname, "147-certops-destination-ownership-transition.sql"), "utf8"),
 });
 
 // Main may already contain v60 when PR #140's v58-v59 migrations arrive.

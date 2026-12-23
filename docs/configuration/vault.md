@@ -7,6 +7,8 @@ Enterprise namespace is optional and applies to both modes
 Vault address must use `http` or `https`. For a private Vault CA, set
 `NODE_EXTRA_CA_CERTS` on the API at startup. See [proxy settings](../CONFIGURATION.md#proxy) and [mounting a private CA in Compose](../install/compose-options.md#private-ca-vault-connections). Core schedules only GitHub and GitLab scans. Other editions can use AppRole where they support scheduled Vault scans.
 
+To run Vault discovery from a terminal or CI job, [use a workspace automation token](../MANUAL_INTEGRATION_SCANS.md) with a separate Vault credential from this guide.
+
 ## Minimum policy
 
 Choose the KV v2 import mode and grant the corresponding permissions.
