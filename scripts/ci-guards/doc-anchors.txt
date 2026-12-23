@@ -531,6 +531,7 @@ docs/audit-events.md#tokens-integrations-and-monitors
 docs/audit-events.md#workspace-automation-renewals
 docs/audit-events.md#workspaces-and-membership
 docs/authentication/administration.md#account-administration
+docs/authentication/administration.md#account-deletion
 docs/authentication/administration.md#auth-tuning
 docs/authentication/administration.md#check-workspace-access
 docs/authentication/administration.md#first-startup

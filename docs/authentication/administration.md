@@ -56,6 +56,18 @@ The report does not cover CertOps machine tokens or agents. Review them for each
 
 The report identifies people and workspaces by ID. It also contains roles, last sign-in dates and SSO provider slugs, so share it only with people who manage access. It leaves out the names of people and workspaces, email addresses and secrets. Automation tokens appear with their name and prefix, never the token itself. To identify a person, match `user_id` with [List members](api.md#list-members). A `null` section means that your database version does not record that information.
 
+## Account deletion
+
+People delete their own account in **Account Settings**. TokenTimer then handles their workspaces as follows:
+
+- A workspace they created is deleted when they are its only member.
+- Any other workspace they own is listed first. It is deleted with its data only after they confirm, even if it has other members.
+- Every other workspace stays, and its members keep their access. If the deleted account created it, the workspace owner becomes its recorded creator.
+
+A remaining workspace may have no owner. The API then logs `Account deletion leaves workspaces without an admin` with the workspace IDs.
+
+If a step fails, nothing is deleted and the person can try again. The API logs the cause as `Error deleting user account`.
+
 ## Auth tuning
 
 These settings have no effect in Core.
