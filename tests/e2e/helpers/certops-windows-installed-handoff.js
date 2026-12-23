@@ -113,9 +113,13 @@ function stateFiles(directory) {
 }
 function copyCustody(source, target, platform) {
   assert.equal(fs.existsSync(target), false);
-  fs.mkdirSync(target);
-  platform.applyRestrictivePermissions(target, { kind: "directory" });
-  platform.assertRestrictivePermissions(target);
+  // assertRestrictivePermissions accepts files only.
+  const createProtectedFolder = (folder) => {
+    fs.mkdirSync(folder);
+    platform.applyRestrictivePermissions(folder, { kind: "directory" });
+    platform.assertWindowsAcl(folder, { requireProtected: true });
+  };
+  createProtectedFolder(target);
   for (const entry of COPY_ENTRIES) {
     const from = path.join(source, entry);
     if (!fs.existsSync(from)) continue;
@@ -128,9 +132,7 @@ function copyCustody(source, target, platform) {
       );
       assert.ok(stat.isDirectory() || stat.isFile());
       if (stat.isDirectory()) {
-        fs.mkdirSync(output);
-        platform.applyRestrictivePermissions(output, { kind: "directory" });
-        platform.assertRestrictivePermissions(output);
+        createProtectedFolder(output);
         for (const name of fs.readdirSync(input))
           copy(path.join(input, name), path.join(output, name));
       } else {
@@ -273,10 +275,12 @@ async function qualifyInstalledStateHandoff({
       .startsWith(('"' + host + '"').toLowerCase()),
     true,
   );
+  // Windows PowerShell turns a one-value list into plain text inside $(), and
+  // joins several values when an extra @() surrounds ConvertFrom-Json.
   const registry = () =>
     JSON.parse(
       ps(
-        "$k=Get-Item 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent';$exists=@($k.GetValueNames()) -contains 'Environment';@{exists=$exists;kind=$(if($exists){[string]$k.GetValueKind('Environment')}else{$null});values=$(if($exists){@($k.GetValue('Environment',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames))}else{@()})}|ConvertTo-Json -Compress",
+        "$k=Get-Item 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent';$exists=@($k.GetValueNames()) -contains 'Environment';@{exists=$exists;kind=$(if($exists){[string]$k.GetValueKind('Environment')}else{$null});values=@(if($exists){$k.GetValue('Environment',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)})}|ConvertTo-Json -Compress",
       ),
     );
   const oldRegistry = registry();
@@ -380,7 +384,7 @@ async function qualifyInstalledStateHandoff({
       "base64",
     );
     ps(
-      `$values=@([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}'))|ConvertFrom-Json);New-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent' -Name Environment -PropertyType MultiString -Value ([string[]]$values) -Force|Out-Null`,
+      `$values=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}'))|ConvertFrom-Json;New-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\TokenTimerAgent' -Name Environment -PropertyType MultiString -Value ([string[]]$values) -Force|Out-Null`,
     );
   };
   const resource = createOwnedHandoffResource({
@@ -452,7 +456,7 @@ async function qualifyInstalledStateHandoff({
         "-File",
         wrapper,
         "-NodePath",
-        process.execPath,
+        require("./certops-windows-installed-paths").installedNode(installedPathReceipt),
         "-Entry",
         entry,
         "-ProtocolDirectory",
@@ -672,6 +676,9 @@ async function qualifyInstalledStateHandoff({
     // Separate identity from custody: no predecessor credential, pending
     // registration transaction, outbound queue or sequence allocator migrates.
     const copied = copyCustody(configDir, target, platform);
+    // The copy blocks this process longer than the API keeps an idle connection.
+    // Let Node.js drop that connection, or the next request fails (ECONNRESET).
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     assert.ok(copied.some((row) => row.file.startsWith("job-journal/")));
     assert.ok(copied.some((row) => row.file.startsWith("windows-cert-store/")));
     assert.ok(copied.some((row) => row.file.startsWith("windows-retention/")));

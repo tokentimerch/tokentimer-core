@@ -17,6 +17,7 @@
 .github/maintainers/certops/e2e-qualification.md#installed-iis-renewal-evidence-for-0220
 .github/maintainers/certops/e2e-qualification.md#start-and-select-workflows
 .github/maintainers/certops/e2e-qualification.md#store-only-evidence-for-0220
+.github/maintainers/certops/e2e-qualification.md#windows-package-used-by-each-workflow
 .github/maintainers/certops/e2e-qualification.md#windows-store-capability-evidence
 DEVELOPMENT.md#auto-sync-implementation-and-regression-checks
 DEVELOPMENT.md#checks
