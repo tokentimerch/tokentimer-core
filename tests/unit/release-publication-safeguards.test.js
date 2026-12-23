@@ -270,7 +270,7 @@ test("privileged workflow jobs use the verified source and keep the release pref
   assert.equal(createRelease.env.EXPECTED_INVENTORY_SHA256, "${{ needs.pack-agent.outputs.inventory-sha256 }}");
   assert.equal(createRelease.env.EXPECTED_INVENTORY_SIGNATURE_SHA256, "${{ needs.pack-agent.outputs.inventory-signature-sha256 }}");
   assert.equal(createRelease.env.EXPECTED_VERIFY_SCRIPT_SHA256, "${{ needs.pack-agent.outputs.verify-script-sha256 }}");
-  assert.match(createRelease.run, /"\$EXPECTED_VERIFY_SCRIPT_SHA256" agent-dist\/verify-agent\.ps1 \| sha256sum -c -/);
+  assert.match(createRelease.run, /"\$EXPECTED_VERIFY_SCRIPT_SHA256" agent-dist\/verify-agent\.ps1 \| sha256sum --strict -c -/);
   const manual = workflow("publish");
   assert.equal(manual["validate-tags"].permissions.contents, "read");
   assert.equal(manual["validate-tags"].permissions.packages, undefined);

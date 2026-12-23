@@ -829,7 +829,7 @@ jobs:
           printf '%s  %s\n' "$EXPECTED_ARCHIVE_SHA256" "$AGENT_ARCHIVE" | sha256sum -c -
           printf '%s  %s\n' "$EXPECTED_INVENTORY_SHA256" "$AGENT_INVENTORY" \
             "$EXPECTED_INVENTORY_SIGNATURE_SHA256" "${AGENT_INVENTORY}.p7" \
-            "$EXPECTED_VERIFY_SCRIPT_SHA256" agent-dist/verify-agent.ps1 | sha256sum -c -
+            "$EXPECTED_VERIFY_SCRIPT_SHA256" agent-dist/verify-agent.ps1 | sha256sum --strict -c -
           (cd agent-dist && sha256sum -c "tokentimer-agent-${AGENT_VERSION}.tgz.sha256")
           node scripts/check-release-provenance.cjs --verify-tag
           gh release create "$TAG_NAME" \

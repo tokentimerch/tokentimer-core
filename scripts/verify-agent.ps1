@@ -163,15 +163,15 @@ function Invoke-AllSteps {
 
     # Step 5. Extract the package into the protected folder.
     Expand-Package $package.Archive $UncheckedFolder
-    $files = @(Get-ExtractedFiles $UncheckedFolder)
+    $extractedFiles = @(Get-ExtractedFiles $UncheckedFolder)
     # Windows programs (.exe) and PowerShell scripts (.ps1) contain a signature.
-    $programs = @($files | Where-Object { $_.Path -match '\.(exe|ps1)$' })
+    $programs = @($extractedFiles | Where-Object { $_.Path -match '\.(exe|ps1)$' })
 
     # Step 6. Compare every extracted file with the signed list.
     # Most files are JavaScript and have no signature of their own. Only this list can show
     # that one of them was changed, added or removed.
     if ($package.HasFileList) {
-        Test-AllFiles $files $fileList
+        Test-AllFiles $extractedFiles $fileList
     }
 
     # Step 7. Check that TokenTimer signed the programs, the scripts and the file list.
@@ -220,8 +220,8 @@ function Write-Refusal {
     Write-Host $script:Refusal.Problem
     if ($script:Refusal.File) {
         # Show only the name of a file that is in the folder of this script.
-        $file = $script:Refusal.File.Replace("$PSScriptRoot\", '')
-        Write-Host "        File:  $file"
+        $displayedFile = $script:Refusal.File.Replace("$PSScriptRoot\", '')
+        Write-Host "        File:  $displayedFile"
     }
     # Write "To do:" before the first sentence and align the next ones below it.
     $label = 'To do:'
@@ -292,28 +292,28 @@ function Find-Package {
         )
     }
 
-    $name = if ($hasNode) { $nameWithNode } else { $genericName }
+    $packageName = if ($hasNode) { $nameWithNode } else { $genericName }
     # A prerelease such as 0.24.0-rc.1 has the same files as version 0.24.0.
     $versionNumber = [version]($Version -split '-')[0]
 
     [pscustomobject]@{
-        Archive           = "$name.tgz"
+        Archive           = "$packageName.tgz"
         Checksum          = $null # Calculated in step 3, when nobody can change the package.
         IncludesNode      = $hasNode
 
         # The signed list of the packaged files ("inventory"), and its signature.
         HasFileList       = $hasNode -or $versionNumber -ge $FirstVersionWithFileList
-        FileList          = "$name.inventory.json"
-        FileListSignature = "$name.inventory.json.p7"
+        FileList          = "$packageName.inventory.json"
+        FileListSignature = "$packageName.inventory.json.p7"
 
         # Only the generic package has a separate checksum and receipt.
         HasReceipt        = $hasGeneric
-        ChecksumFile      = "$name.tgz.sha256"
+        ChecksumFile      = "$packageName.tgz.sha256"
         Receipt           = Join-Path $PSScriptRoot 'windows-authenticode.json'
 
         # Only the package with Node.js has a list of its software components. This list is
         # often called SBOM, for "software bill of materials".
-        ComponentList     = "$name.cdx.json"
+        ComponentList     = "$packageName.cdx.json"
     }
 }
 
@@ -325,14 +325,15 @@ function Assert-VersionCanBeChecked($Package) {
 }
 
 function Assert-DownloadIsComplete($Package) {
-    $needed = @()
-    if ($Package.HasFileList) { $needed += $Package.FileList, $Package.FileListSignature }
-    if ($Package.HasReceipt) { $needed += $Package.ChecksumFile, $Package.Receipt }
-    if ($Package.IncludesNode) { $needed += $Package.ComponentList }
+    $requiredFiles = @()
+    if ($Package.HasFileList) { $requiredFiles += $Package.FileList, $Package.FileListSignature }
+    if ($Package.HasReceipt) { $requiredFiles += $Package.ChecksumFile, $Package.Receipt }
+    if ($Package.IncludesNode) { $requiredFiles += $Package.ComponentList }
 
-    $missing = @($needed | Where-Object { -not (Test-Path -LiteralPath $_) })
-    if ($missing) {
-        Stop-Check -Problem 'Some files of the release are missing' -File ($missing -join ', ') `
+    $missingFiles = @($requiredFiles | Where-Object { -not (Test-Path -LiteralPath $_) })
+    if ($missingFiles) {
+        Stop-Check -Problem 'Some files of the release are missing' `
+            -File ($missingFiles -join ', ') `
             -ToDo "Download them from $ReleasePage", "Save them in $PSScriptRoot"
     }
 }
@@ -374,8 +375,8 @@ function New-ProtectedFolder([string]$Path) {
     $windows = '*S-1-5-18:(OI)(CI)F'
     $administrators = '*S-1-5-32-544:(OI)(CI)F'
     # "/inheritance:r" removes the rights that other accounts get from the parent folder.
-    $options = '/inheritance:r', '/grant:r', $windows, $administrators, '/Q'
-    $null = Invoke-WindowsTool 'icacls' (@($Path) + $options)
+    $rights = '/inheritance:r', '/grant:r', $windows, $administrators, '/Q'
+    $null = Invoke-WindowsTool 'icacls' (@($Path) + $rights)
     if ($LASTEXITCODE -ne 0) {
         Stop-Check -Problem 'Windows could not protect the folder of the package' `
             -File $Path -ToDo $RunAgain
@@ -415,8 +416,8 @@ function Lock-File([string]$Path) {
 # Calculates the SHA-256 checksum of a file. The smallest change in the file gives another
 # checksum.
 function Get-FileSha256([string]$Path) {
-    $result = Get-FileHash -LiteralPath $Path -Algorithm SHA256
-    $result.Hash.ToLower()
+    $checksum = Get-FileHash -LiteralPath $Path -Algorithm SHA256
+    $checksum.Hash.ToLower()
 }
 
 
@@ -428,9 +429,9 @@ function Get-FileSha256([string]$Path) {
 # replaces the package can also replace its checksum file. The next checks cover this risk.
 function Test-Checksum($Package) {
     # The checksum file contains the checksum, then the name of the package.
-    $content = Get-Content -LiteralPath $Package.ChecksumFile -Raw
-    $published = ($content -split '\s+')[0]
-    if ($published -ne $Package.Checksum) {
+    $checksumLine = Get-Content -LiteralPath $Package.ChecksumFile -Raw
+    $publishedChecksum = ($checksumLine -split '\s+')[0]
+    if ($publishedChecksum -ne $Package.Checksum) {
         Stop-Check -Problem 'The package does not match its checksum' -File $Package.Archive
     }
     Write-Passed 'The package matches its checksum'
@@ -489,7 +490,8 @@ function Read-FileList($Package, $Signature) {
     $downloadedList = [Convert]::ToBase64String([IO.File]::ReadAllBytes($Package.FileList))
     $signedList = [Convert]::ToBase64String($Signature.SignedContent)
     if ($downloadedList -cne $signedList) {
-        Stop-Check -Problem 'The file list was changed after it was signed' -File $Package.FileList
+        Stop-Check -Problem 'The file list was changed after it was signed' `
+            -File $Package.FileList
     }
 
     # Without this, somebody could give you an older package of TokenTimer, with a known
@@ -534,12 +536,14 @@ function Test-ComponentList($Package, $FileList) {
 function Expand-Package([string]$Archive, [string]$Folder) {
     # "-xzf" extracts the archive, and "-C" says into which folder.
     $tar = "$env:SystemRoot\System32\tar.exe"
-    $messages = Invoke-WindowsTool $tar @('-xzf', $Archive, '-C', $Folder)
+    $tarMessages = Invoke-WindowsTool $tar @('-xzf', $Archive, '-C', $Folder)
     if ($LASTEXITCODE -ne 0) {
-        Stop-Check -Problem "The package could not be extracted ($messages)" -File $Archive -ToDo @(
-            'Make sure that the disk has enough free space, then run the check again.'
-            'If it stops again, contact TokenTimer support.'
-        )
+        Stop-Check -Problem "The package could not be extracted ($tarMessages)" `
+            -File $Archive `
+            -ToDo @(
+                'Make sure that the disk has enough free space, then run the check again.'
+                'If it stops again, contact TokenTimer support.'
+            )
     }
 
     # The owner of a file can always change its rights. Make the Administrators group the
@@ -572,11 +576,11 @@ function Get-ExtractedFiles([string]$Folder) {
 # Step 6. Compare every extracted file with the signed list
 # ==========================================================================
 
-function Test-AllFiles($Files, $FileList) {
-    $expected = @(foreach ($file in $FileList.files) { "$($file.path)|$($file.sha256)" })
-    $actual = @(foreach ($file in $Files) { "$($file.Path)|$($file.Sha256)" })
-    Assert-SameLines $expected $actual 'A file in the package differs from the file list'
-    Write-Passed "All $($Files.Count) files match the file list"
+function Test-AllFiles($ExtractedFiles, $FileList) {
+    $signedLines = @(foreach ($file in $FileList.files) { "$($file.path)|$($file.sha256)" })
+    $actualLines = @(foreach ($file in $ExtractedFiles) { "$($file.Path)|$($file.Sha256)" })
+    Assert-SameLines $signedLines $actualLines 'A file in the package differs from the file list'
+    Write-Passed "All $($ExtractedFiles.Count) files match the file list"
 }
 
 # Stops at the first line that is not in both lists. Each line starts with the path of a
@@ -585,8 +589,8 @@ function Test-AllFiles($Files, $FileList) {
 function Assert-SameLines([string[]]$Expected, [string[]]$Actual, [string]$Problem) {
     $differences = @(Compare-Object $Expected $Actual -CaseSensitive)
     if ($differences.Count -gt 0) {
-        $path = $differences[0].InputObject.Split('|')[0]
-        Stop-Check -Problem $Problem -File $path
+        $differentFile = $differences[0].InputObject.Split('|')[0]
+        Stop-Check -Problem $Problem -File $differentFile
     }
 }
 
@@ -646,7 +650,8 @@ function Test-Publisher($Programs) {
     }
     foreach ($program in $ourPrograms) {
         if ((Get-CertificateUsages $program.Certificate) -cnotcontains $TokenTimerPublisherId) {
-            Stop-Check -Problem 'A program or script was not signed by TokenTimer' -File $program.Path
+            Stop-Check -Problem 'A program or script was not signed by TokenTimer' `
+                -File $program.Path
         }
     }
 
@@ -695,9 +700,9 @@ function Get-CertificateUsages($Certificate) {
 # not another certificate with the same name.
 function Get-CertificateSha256($Certificate) {
     $algorithm = [Security.Cryptography.SHA256]::Create()
-    $bytes = $algorithm.ComputeHash($Certificate.RawData)
+    $checksumBytes = $algorithm.ComputeHash($Certificate.RawData)
     # .NET writes the bytes as "A1-B2-C3". The receipt uses "a1b2c3".
-    [BitConverter]::ToString($bytes).Replace('-', '').ToLower()
+    [BitConverter]::ToString($checksumBytes).Replace('-', '').ToLower()
 }
 
 # Returns the company name in a certificate.
@@ -712,13 +717,14 @@ function Get-SignerName($Certificate) {
 # ==========================================================================
 
 function Test-Receipt($Programs, $Receipt) {
-    $expected = @(foreach ($file in $Receipt.files) {
+    $receiptLines = @(foreach ($file in $Receipt.files) {
             "package/$($file.path)|$($file.sha256)|$($file.publisherSha256)"
         })
-    $actual = @(foreach ($program in $Programs) {
+    $actualLines = @(foreach ($program in $Programs) {
             "$($program.Path)|$($program.Sha256)|$(Get-CertificateSha256 $program.Certificate)"
         })
-    Assert-SameLines $expected $actual 'A program or script differs from the signature receipt'
+    $problem = 'A program or script differs from the signature receipt'
+    Assert-SameLines $receiptLines $actualLines $problem
     Write-Passed 'The signature receipt matches these programs and scripts'
 }
 

@@ -50,7 +50,7 @@ const lockedBundle = [
   ["qualification", "windows-bundle-qualification.json", "BUNDLE_QUALIFICATION_SHA256"],
 ];
 
-function runRelease({ windows = false, generic = true, receipt = true, inventory = "signed", signature = "signature", verifyScript = "script", tagMatches = true, tampered = false,
+function runRelease({ windows = false, generic = true, receipt = true, inventory = "signed", signature = "signature", verifyScript = "script", emptyDigest = "", tagMatches = true, tampered = false,
   publication = "withheld", locked = false, bundleTampered = false, bundlePresent = locked } = {}) {
   const parent = fs.realpathSync(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(parent, "tt-release-assets-"));
@@ -95,6 +95,7 @@ function runRelease({ windows = false, generic = true, receipt = true, inventory
         EXPECTED_INVENTORY_SHA256: createHash("sha256").update("signed").digest("hex"),
         EXPECTED_INVENTORY_SIGNATURE_SHA256: createHash("sha256").update("signature").digest("hex"),
         EXPECTED_VERIFY_SCRIPT_SHA256: createHash("sha256").update("script").digest("hex"),
+        ...(emptyDigest && { [emptyDigest]: "" }),
         MOCK_RELEASE_TAG_MATCHES: String(tagMatches),
         WINDOWS_BUNDLE_PUBLICATION: publication,
         BUNDLE_PRESENT: String(bundlePresent),
@@ -159,6 +160,14 @@ test("a missing or changed signed inventory or verification script blocks public
     { verifyScript: "" }, { verifyScript: "changed" }]) {
     const result = runRelease(change);
     assert.notEqual(result.status, 0, JSON.stringify(change));
+    assert.doesNotMatch(result.stdout, /CHECK_TAG|ARG:release/);
+  }
+});
+
+test("an empty expected digest blocks publication", () => {
+  for (const emptyDigest of ["EXPECTED_ARCHIVE_SHA256", "EXPECTED_INVENTORY_SHA256", "EXPECTED_INVENTORY_SIGNATURE_SHA256", "EXPECTED_VERIFY_SCRIPT_SHA256"]) {
+    const result = runRelease({ emptyDigest });
+    assert.notEqual(result.status, 0, emptyDigest);
     assert.doesNotMatch(result.stdout, /CHECK_TAG|ARG:release/);
   }
 });
