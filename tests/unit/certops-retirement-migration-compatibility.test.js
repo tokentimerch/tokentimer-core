@@ -224,7 +224,7 @@ test("the applied SSO preview retains 115 on released and retirement-preview his
 function independentAppends(firstVersion) {
   return ledger.filter(({ version }) =>
     (version >= 115 && version <= 126 && version !== 122) ||
-    [129, soloApproval?.version, 136, 137, 138, 139, 141, 142, 147].includes(version))
+    [129, soloApproval?.version, 136, 137, 138, 139, 141, 142, 148].includes(version))
     .map(({ name }, index) => ({ version: firstVersion + index, name }));
 }
 
