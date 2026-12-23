@@ -18,6 +18,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **Windows agent verification.** From version 0.24.0, the generic archive comes with a signed inventory of its files. The guide and dashboard commands use it to check every file and the TokenTimer publisher, and stop if it is missing. Versions 0.21.0 to 0.23.0 keep their current check. **Operator action:** if you mirror or script the download, also fetch `tokentimer-agent-X.Y.Z.inventory.json` and `tokentimer-agent-X.Y.Z.inventory.json.p7`. [Verify the archive](docs/certops/agent/windows/verify-archive.md#check-a-signed-package)
+- **Certificate details by role.** Workspace viewers follow certificates, their state, jobs and error codes. Server and agent names, paths, stores, bindings and agent messages are visible to workspace managers and admins, in the dashboard and in the certificate, location, job and audit API responses. For a viewer, the API returns these fields as null or leaves them out and adds `topologyRedacted: true`. **Operator action:** if a script reads them with a viewer session, use a manager session. [What each role sees](docs/certops/certificate-details.md#what-each-role-sees)
 
 ### Fixed
 

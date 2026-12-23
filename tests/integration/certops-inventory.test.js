@@ -695,7 +695,10 @@ describe("CertOps inventory routes", function () {
       (entry) => entry.id === instance.rows[0].id,
     );
     expect(item).to.exist;
-    expect(Object.keys(item).sort()).to.deep.equal(CERTIFICATE_INSTANCE_FIELDS);
+    expect(Object.keys(item).sort()).to.deep.equal(
+      [...CERTIFICATE_INSTANCE_FIELDS, "topologyRedacted"].sort(),
+    );
+    expect(item.topologyRedacted).to.equal(true);
     expect(item.workspaceId).to.equal(workspaceId);
     expect(item.managedCertificateId).to.equal(leafCertificate.id);
     expect(item.targetId).to.equal(targetId);
@@ -703,7 +706,7 @@ describe("CertOps inventory routes", function () {
     expect(item.tokenId).to.equal(null);
     expect(item.status).to.equal("active");
     expect(item.source).to.equal("endpoint_monitor");
-    expect(item.sourceRef).to.equal(sourceRef);
+    expect(item.sourceRef).to.equal(null);
     expect(item.observedFingerprintSha256).to.equal(
       leafCertificate.fingerprintSha256,
     );
@@ -713,13 +716,28 @@ describe("CertOps inventory routes", function () {
     expect(item.observedRevocation).to.equal(null);
     expect(item.observedNotBefore).to.equal(leafCertificate.notBefore);
     expect(item.observedNotAfter).to.equal(leafCertificate.notAfter);
-    expect(item.deploymentReference).to.equal("https://certops.example");
+    expect(item.deploymentReference).to.equal(null);
     expect(item.observedAt).to.equal("2026-06-27T12:00:00.000Z");
     expect(response.body.pagination).to.deep.equal({ limit: 10, offset: 0 });
     expectNoPrivateKeyFields(response.body);
     expect(JSON.stringify(response.body)).to.not.include("public_metadata");
     expect(JSON.stringify(response.body)).to.not.include("publicMetadata");
     expect(JSON.stringify(response.body)).to.not.include("evidence");
+
+    const managerResponse = await request(BASE)
+      .get(
+        `/api/v1/workspaces/${workspaceId}/certops/certificates/${leafCertificate.id}/instances?limit=10&offset=0`,
+      )
+      .set("Cookie", managerSession.cookie)
+      .expect(200);
+    const managerItem = managerResponse.body.items.find(
+      (entry) => entry.id === instance.rows[0].id,
+    );
+    expect(Object.keys(managerItem).sort()).to.deep.equal(
+      CERTIFICATE_INSTANCE_FIELDS,
+    );
+    expect(managerItem.sourceRef).to.equal(sourceRef);
+    expect(managerItem.deploymentReference).to.equal("https://certops.example");
   });
 
   it("allows viewers to list workspace certificate instances without a certId (flat inventory browse)", async () => {
@@ -837,10 +855,29 @@ describe("CertOps inventory routes", function () {
     expect(item.targetType).to.equal("endpoint");
     expect(item.status).to.equal("active");
     expect(item.source).to.equal("endpoint_monitor");
-    expect(item.sourceRef).to.equal(sourceRef);
-    expect(item.hostname).to.equal("targets.certops.example");
+    expect(item).to.include({
+      name: null,
+      sourceRef: null,
+      hostname: null,
+      url: null,
+      deploymentReference: null,
+      topologyRedacted: true,
+    });
     expect(response.body.pagination).to.deep.equal({ limit: 50, offset: 0 });
     expectNoPrivateKeyFields(response.body);
+
+    const managerResponse = await request(BASE)
+      .get(
+        `/api/v1/workspaces/${workspaceId}/certops/targets?limit=50&offset=0`,
+      )
+      .set("Cookie", managerSession.cookie)
+      .expect(200);
+    const managerItem = managerResponse.body.items.find(
+      (entry) => entry.id === targetId,
+    );
+    expect(managerItem.sourceRef).to.equal(sourceRef);
+    expect(managerItem.hostname).to.equal("targets.certops.example");
+    expect(managerItem).to.not.have.property("topologyRedacted");
 
     const outsiderResponse = await request(BASE)
       .get(`/api/v1/workspaces/${outsiderWorkspaceId}/certops/targets`)

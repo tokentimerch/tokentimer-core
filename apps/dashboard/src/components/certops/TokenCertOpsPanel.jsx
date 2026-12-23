@@ -177,7 +177,11 @@ function CertOpsPanelBody({ tokenId, workspaceId }) {
           keyMode={certificate.keyMode}
           keyReference={certificate.keyReference}
           locations={instances}
-          empty='Not recorded'
+          empty={
+            certificate.topologyRedacted
+              ? 'Details are visible to workspace managers.'
+              : 'Not recorded'
+          }
         />
       </Field>
 
