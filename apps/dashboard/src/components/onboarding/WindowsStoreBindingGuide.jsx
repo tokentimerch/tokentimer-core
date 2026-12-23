@@ -1,16 +1,35 @@
-import { useState } from 'react';
-import { FormControl, FormLabel, Select, Text, VStack } from '@chakra-ui/react';
+import { useEffect, useState } from 'react';
+import {
+  Button,
+  Code,
+  FormControl,
+  FormLabel,
+  ListItem,
+  OrderedList,
+  Select,
+  Text,
+  VStack,
+} from '@chakra-ui/react';
 import { CopyBlock } from './blocks.jsx';
-import { buildVaultConsumerAssignment } from './certopsConfig.js';
+import {
+  agentConfigPathFor,
+  agentRestartCommandFor,
+  buildVaultConsumerAssignment,
+  windowsCredentialAclCommand,
+} from './certopsConfig.js';
 import { certopsProgress, saveCertops } from './certopsSetupSteps.jsx';
-import { agentRequirements } from './materialSetupModel.js';
-import { materialActionError } from './materialStoreStep.jsx';
+import {
+  WINDOWS_STORE_CONNECTOR as connector,
+  WINDOWS_STORE_TOKEN_FILE,
+  agentRequirements,
+  canRunMaterialOperation,
+  windowsStoreConfig,
+} from './materialSetupModel.js';
+import { LocalStoreFields, materialActionError } from './materialStoreStep.jsx';
 import { StatusPanel } from './panels.jsx';
 import PrimaryButton from './PrimaryButton.jsx';
 import { DistributionReviewLink } from './VaultGuidedOperations.jsx';
-import { assignConsumer } from './vaultGuideApi.js';
-
-const connector = 'windows-material-store-only-v1';
+import { assignConsumer, readDistribution } from './vaultGuideApi.js';
 
 export default function WindowsStoreBindingGuide({
   ctx,
@@ -18,21 +37,59 @@ export default function WindowsStoreBindingGuide({
   agents,
   enabled,
   group,
+  names,
+  store,
 }) {
   const saved = certopsProgress(ctx).materialWindowsStoreBinding;
   const prior = saved?.groupId === setup.groupId ? saved : null;
   const [agentId, setAgentId] = useState(prior?.agentId || '');
-  const [bindingId] = useState(() => prior?.bindingId || crypto.randomUUID());
-  const profile = prior?.deploymentProfileRef || `windows-store-${bindingId}`;
-  const [binding, setBinding] = useState(null);
+  // One binding per agent: authorizing another server must never take over the
+  // binding of the first one.
+  const [newBindingIds, setNewBindingIds] = useState({});
+  const [consumers, setConsumers] = useState(null);
+  const [readAttempt, setReadAttempt] = useState(0);
+  const [readFailed, setReadFailed] = useState(false);
+  const binding =
+    consumers?.find(
+      item =>
+        item.assigned_agent_id === agentId &&
+        item.binding_state === 'active' &&
+        item.connector === connector
+    ) || null;
+  const bindingId =
+    binding?.binding_id ||
+    (prior?.agentId === agentId && prior.bindingId) ||
+    newBindingIds[agentId];
+  const profile =
+    binding?.deployment_profile_ref || `windows-store-${bindingId}`;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const agent = agents.find(item => item.id === agentId);
   const requirements = agentRequirements(agent, setup.provider, 'consumer', {
     windowsStoreOnly: true,
+    // The agent gets its execution settings from the configuration below, so
+    // it can be authorized before it is able to run the installation.
+    forAuthorization: true,
   });
   const canAssign =
-    enabled && Boolean(agent?.wireAgentId) && requirements.length === 0;
+    enabled &&
+    Boolean(consumers && bindingId && agent?.wireAgentId) &&
+    requirements.length === 0;
+  const canInstall = canAssign && canRunMaterialOperation(agent);
+
+  // Read the existing authorizations before allowing a new one.
+  useEffect(() => {
+    const abort = new AbortController();
+    setReadFailed(false);
+    readDistribution(ctx.workspaceId, setup.groupId, { signal: abort.signal })
+      .then(result => {
+        if (!abort.signal.aborted) setConsumers(result.consumers);
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) setReadFailed(true);
+      });
+    return () => abort.abort();
+  }, [ctx.workspaceId, setup.groupId, readAttempt]);
 
   async function assign() {
     if (!canAssign || busy) return;
@@ -71,7 +128,10 @@ export default function WindowsStoreBindingGuide({
         !Number.isInteger(row.authorization_revision)
       )
         throw new Error('Binding readback mismatch');
-      setBinding(row);
+      setConsumers(current => [
+        ...current.filter(item => item.binding_id !== bindingId),
+        { ...row, binding_id: row.id, binding_state: 'active' },
+      ]);
       await ctx.refresh();
     } catch (e) {
       setError(materialActionError(e));
@@ -80,31 +140,20 @@ export default function WindowsStoreBindingGuide({
     }
   }
 
-  const config =
-    binding?.assigned_agent_id === agentId && agent?.wireAgentId
-      ? {
-          declaredTargetSelectors: [bindingId],
-          materialBindings: {
-            [bindingId]: {
-              workspaceId: ctx.workspaceId,
-              groupId: setup.groupId,
-              agentId: agent.wireAgentId,
-              materialStoreRef: setup.materialStoreRef,
-              deploymentProfileRef: profile,
-              profileRevision: binding.profile_revision,
-              authorizationRevision: binding.authorization_revision,
-              verificationPolicy: 'installed',
-              connector,
-              serviceAccountSids: ['S-1-5-18'],
-              target: {
-                type: 'windows-cert-store',
-                reference: bindingId,
-                store: 'My',
-              },
-            },
-          },
-        }
+  const local =
+    binding && agent?.wireAgentId
+      ? windowsStoreConfig({
+          setup,
+          workspaceId: ctx.workspaceId,
+          names,
+          address: store.address,
+          mount: store.mount,
+          caFile: store.caFile,
+          wireAgentId: agent.wireAgentId,
+          binding: { ...binding, id: bindingId },
+        })
       : null;
+  const usesTokenFile = setup.provider !== 'azure-key-vault';
 
   return (
     <VStack align='stretch' spacing={3}>
@@ -120,13 +169,17 @@ export default function WindowsStoreBindingGuide({
           placeholder='Choose a Windows agent'
           isDisabled={!enabled || busy}
           onChange={event => {
-            setAgentId(event.target.value);
-            setBinding(null);
+            const id = event.target.value;
+            setAgentId(id);
+            setError('');
+            setNewBindingIds(ids =>
+              !id || ids[id] ? ids : { ...ids, [id]: crypto.randomUUID() }
+            );
           }}
         >
           {agents.map(item => (
             <option key={item.id} value={item.id}>
-              {item.name || item.id}
+              {item.name || item.hostname || item.wireAgentId || item.id}
             </option>
           ))}
         </Select>
@@ -137,27 +190,91 @@ export default function WindowsStoreBindingGuide({
             {reason}
           </Text>
         ))}
+      {readFailed && (
+        <StatusPanel status='error'>
+          Could not read the servers already authorized. Nothing was changed.{' '}
+          <Button
+            size='sm'
+            variant='link'
+            onClick={() => setReadAttempt(n => n + 1)}
+          >
+            Try again
+          </Button>
+        </StatusPanel>
+      )}
       <PrimaryButton isDisabled={!canAssign} isLoading={busy} onClick={assign}>
         Authorize Windows store installation
       </PrimaryButton>
       {error && <StatusPanel status='error'>{error}</StatusPanel>}
-      {config && (
+      {local && (
         <>
-          <Text fontSize='sm'>
-            Add the selector to the agent allowlist and set the permitted
-            application account SIDs. The deployment verifies installation in
-            LocalMachine\My.
-          </Text>
-          <CopyBlock
-            label='Windows store binding to merge locally'
-            text={JSON.stringify(config, null, 2)}
+          <LocalStoreFields
+            provider={setup.provider}
+            {...store}
+            caPlaceholder='C:\ProgramData\TokenTimerAgent\state\store-ca.pem'
           />
+          {!local.ok ? (
+            <Text fontSize='sm'>{local.problems.join(' ')}</Text>
+          ) : (
+            <>
+              <OrderedList fontSize='sm' spacing={1} ml={5}>
+                {usesTokenFile ? (
+                  <ListItem>
+                    Save a read-only store token for this server in{' '}
+                    <Code>{WINDOWS_STORE_TOKEN_FILE}</Code>, then restrict the
+                    file with the command below. Replace the token before it
+                    expires.
+                  </ListItem>
+                ) : (
+                  <ListItem>
+                    Give this server&apos;s managed identity read access to the
+                    published secrets.
+                  </ListItem>
+                )}
+                <ListItem>
+                  Merge the settings below into{' '}
+                  <Code>{agentConfigPathFor('windows')}</Code>. Keep the
+                  existing agentId, serverUrl and workspaceId, and add to
+                  existing lists instead of replacing them. Save as UTF-8
+                  without a byte order mark.
+                </ListItem>
+                <ListItem>
+                  If an application reads the private key under its own account,
+                  add that account&apos;s SID to serviceAccountSids.
+                </ListItem>
+                <ListItem>
+                  Restart the agent. Nothing is installed until you request the
+                  rollout.
+                </ListItem>
+              </OrderedList>
+              {usesTokenFile && (
+                <CopyBlock
+                  label='Restrict the token file (elevated PowerShell)'
+                  text={windowsCredentialAclCommand(WINDOWS_STORE_TOKEN_FILE)}
+                />
+              )}
+              <CopyBlock
+                label='Windows store binding to merge locally'
+                text={JSON.stringify(local.config, null, 2)}
+              />
+              <CopyBlock
+                label='Restart the agent'
+                text={agentRestartCommandFor('windows')}
+              />
+            </>
+          )}
+          {!canInstall && (
+            <StatusPanel status='info'>
+              Waiting for the agent to report that it can install certificates.
+              This appears after it restarts with these settings.
+            </StatusPanel>
+          )}
           <DistributionReviewLink
             workspaceId={ctx.workspaceId}
             groupId={setup.groupId}
             materialVersionId={group?.publication?.materialVersionId}
             maxParallel={1}
-            disabled={!enabled}
+            disabled={!canInstall}
           />
         </>
       )}
