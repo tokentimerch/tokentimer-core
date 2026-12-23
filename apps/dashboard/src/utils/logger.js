@@ -25,6 +25,9 @@ export function redactLogValue(value, depth = 0) {
   if (depth > 8) {
     return '[REDACTED]';
   }
+  if (typeof value === 'string') {
+    return value.replace(/ttauto_[a-f0-9]{16}_[a-f0-9]{64}/gi, '[REDACTED]');
+  }
   if (value == null || typeof value !== 'object') {
     return value;
   }

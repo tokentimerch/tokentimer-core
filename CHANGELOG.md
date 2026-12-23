@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Workspace automation tokens.** Run provider scans and imports from a script or scheduler without a user session, CertOps, or MCP. Tokens expire after 90 days by default. Imports must match findings from the referenced scan, and obsolete-item cleanup requires a separate scope. With CertOps enabled, the `renew` scope lets CI preview, submit and check certificate renewals without an MCP connection. Workspace **Job approval** and pause still apply. [Token setup](docs/AUTHENTICATION.md#workspace-automation-tokens) · [CI setup and migration](examples/ci/README.md)
+
 ### Fixed
 
 - **Account deletion with shared workspaces.** Deleting an account automatically removes only the workspaces that person created and is the sole member of. Other members keep their workspaces, and the workspace owner becomes the recorded creator. Deleting a workspace you own with other members still needs confirmation. [Account deletion](docs/authentication/administration.md#account-deletion)

@@ -197,6 +197,7 @@ docs/AUTHENTICATION.md#step-3-remove-admin-password
 docs/AUTHENTICATION.md#system-admin-vs-workspace-owner
 docs/AUTHENTICATION.md#tokentimer-authentication-model
 docs/AUTHENTICATION.md#what-you-cannot-do-from-the-ui
+docs/AUTHENTICATION.md#workspace-automation-tokens
 docs/AUTO_SYNC.md#asset-expiration-labels
 docs/AUTO_SYNC.md#cleanup-and-removal
 docs/AUTO_SYNC.md#connect-preview-and-import
@@ -304,6 +305,11 @@ docs/KUBERNETES_OPERATIONS.md#kubernetes-operations
 docs/KUBERNETES_OPERATIONS.md#networkpolicy
 docs/KUBERNETES_OPERATIONS.md#pinning-images-private-registries-air-gapped-reproducible-deploys
 docs/KUBERNETES_OPERATIONS.md#servicemonitor
+docs/MANUAL_INTEGRATION_SCANS.md#create-a-workspace-token
+docs/MANUAL_INTEGRATION_SCANS.md#example-preview-gitlab-inventory
+docs/MANUAL_INTEGRATION_SCANS.md#if-the-run-fails
+docs/MANUAL_INTEGRATION_SCANS.md#run-a-manual-integration-scan-with-an-automation-token
+docs/MANUAL_INTEGRATION_SCANS.md#scan-and-import
 docs/OPENBAO.md#import-openbao-inventory
 docs/OPENBAO.md#kv-v2-expiration
 docs/PAGERDUTY.md#edition-compatibility
@@ -522,6 +528,7 @@ docs/audit-events.md#authentication-and-account
 docs/audit-events.md#contacts-and-recipient-verification
 docs/audit-events.md#operator-interface
 docs/audit-events.md#tokens-integrations-and-monitors
+docs/audit-events.md#workspace-automation-renewals
 docs/audit-events.md#workspaces-and-membership
 docs/authentication/administration.md#account-administration
 docs/authentication/administration.md#account-deletion

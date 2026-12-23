@@ -119,7 +119,12 @@ test("retirement preview retains a recorded Store receipt deadline and appends I
   for (const tail of [[...base, recovery, observed, ...store],
     [...base, recovery, ...store.slice(0, 3), observed, store[3]], [...base, ...store, recovery, observed]]) {
     const recorded = [...preview, ...at(tail)];
-    const expected = [...recorded, ...at([...iis, "agent_credential_rotations", "agent_credential_rotation_ack", "certops_adcs_preflight_lookup_index", "auto_sync_creation_expiration", "shared_sso_schema", "certops_acme_store_cancelled", ...(soloApproval ? [soloApproval.name] : []), "workspace_weekly_digest_day", "certops_agent_log_disabled_reason", "certops_store_only_connector", "certops_identity_restore"], 110 + tail.length)];
+    const missing = [...iis, "agent_credential_rotations", "agent_credential_rotation_ack",
+      "certops_adcs_preflight_lookup_index", "auto_sync_creation_expiration", "shared_sso_schema",
+      "certops_acme_store_cancelled", ...(soloApproval ? [soloApproval.name] : []),
+      "workspace_weekly_digest_day", "certops_agent_log_disabled_reason", "certops_store_only_connector",
+      "certops_identity_restore", "workspace_automation_tokens", "automation_renewal_requests"];
+    const expected = [...recorded, ...at(missing, 110 + tail.length)];
     validateMigrationHistory(recorded);
     assert.deepEqual(identities(composeMigrations(migrations, recorded)), expected);
     validateMigrationHistory(expected);
@@ -177,6 +182,8 @@ test("retirement preview with the preflight index retains its ledger when secure
     { version: soloApproval ? 132 : 131, name: "certops_agent_log_disabled_reason" },
     { version: soloApproval ? 133 : 132, name: "certops_store_only_connector" },
     { version: soloApproval ? 134 : 133, name: "certops_identity_restore" },
+    { version: soloApproval ? 135 : 134, name: "workspace_automation_tokens" },
+    { version: soloApproval ? 136 : 135, name: "automation_renewal_requests" },
   ]);
   assert.deepEqual(composeMigrations(registry, after), after);
   const forged = after.map((row) => ({ ...row }));
@@ -214,7 +221,8 @@ test("the applied SSO preview retains 115 on released and retirement-preview his
 
 function independentAppends(firstVersion) {
   return ledger.filter(({ version }) =>
-    (version >= 115 && version <= 126 && version !== 122) || version === 129 || version === soloApproval?.version || version === 136 || version === 137 || version === 138 || version === 139)
+    (version >= 115 && version <= 126 && version !== 122) ||
+    [129, soloApproval?.version, 136, 137, 138, 139, 141, 142].includes(version))
     .map(({ name }, index) => ({ version: firstVersion + index, name }));
 }
 

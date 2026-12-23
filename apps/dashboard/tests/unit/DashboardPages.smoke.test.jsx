@@ -562,6 +562,7 @@ describe('Dashboard page smoke tests', () => {
         workspace_name: 'Workspace',
         metadata: {
           method: 'saml',
+          auth_transport: 'browser_sso',
           provider_slug: 'entra',
           protocol: 'saml',
           idp_groups_seen: 2,
@@ -579,8 +580,48 @@ describe('Dashboard page smoke tests', () => {
     renderWithProviders(<Audit {...baseProps} />);
 
     await waitFor(() => expectTextPresent(/Provider: entra/));
+    expectTextPresent('Authentication: SAML SSO (Browser SSO flow)');
+    expectTextPresent('Transport: Browser SSO flow');
     expectTextPresent(/Observed groups:/);
     expectTextPresent(/System admin after login: yes/);
+  });
+
+  it('distinguishes token activity from sign-ins in Audit', async () => {
+    workspaceListMock.mockResolvedValue({
+      items: [{ id: 'ws-1', name: 'Workspace', role: 'admin' }],
+    });
+    const occurred_at = new Date().toISOString();
+    alertGetAuditEventsMock.mockResolvedValue([
+      {
+        id: 'event-token',
+        occurred_at,
+        action: 'INTEGRATION_SCAN',
+        metadata: {
+          provider: 'vault',
+          auth_method: 'workspace_automation_token',
+          auth_transport: 'http_api',
+          automation_token_id: 'token-1',
+          automation_token_name: 'CI scan',
+          automation_token_prefix: 'ttauto_0123456789abcdef',
+        },
+      },
+      {
+        id: 'event-historical',
+        occurred_at,
+        action: 'LOGIN_SUCCESS',
+        actor_display_name: 'Test User',
+        metadata: {},
+      },
+    ]);
+
+    renderWithProviders(<Audit {...baseProps} />);
+
+    await waitFor(() =>
+      expectTextPresent('Authentication: Workspace automation token (HTTP API)')
+    );
+    expectTextPresent('Token ID: token-1');
+    expectTextPresent(/CI scan/);
+    expectTextPresent('Authentication: Unknown');
   });
 
   it('renders the newly wired CertOps audit actions without crashing', async () => {
