@@ -279,9 +279,10 @@ describe(
         ["v2 limit", "", { ...v2, "memory.events": "oom 1\noom_kill 1\n" }, /at its memory limit \(512 MiB\)/],
         ["v2 host", "", { ...v2, "memory.events": "oom 0\noom_kill 1\n" }, /whole host ran out of memory/],
         ["v2 manual kill", "", { ...v2, "memory.events": "oom 0\noom_kill 0\n" }, /^$/],
-        ["v1 limit", "memory", { ...v1, "memory.max_usage_in_bytes": limit, "memory.oom_control": "under_oom 0\noom_kill 1\n" }, /at its memory limit \(512 MiB\)/],
-        ["v1 host", "memory", { ...v1, "memory.max_usage_in_bytes": limit / 2, "memory.oom_control": "under_oom 0\noom_kill 1\n" }, /whole host ran out of memory/],
-        ["v1 manual kill", "memory", { ...v1, "memory.max_usage_in_bytes": limit, "memory.oom_control": "under_oom 0\noom_kill 0\n" }, /^$/],
+        // A refused request of several pages leaves the recorded peak just below the limit.
+        ["v1 limit", "memory", { ...v1, "memory.failcnt": 3, "memory.max_usage_in_bytes": limit - 4096, "memory.oom_control": "under_oom 0\noom_kill 1\n" }, /at its memory limit \(512 MiB\)/],
+        ["v1 host", "memory", { ...v1, "memory.failcnt": 0, "memory.max_usage_in_bytes": limit / 2, "memory.oom_control": "under_oom 0\noom_kill 1\n" }, /whole host ran out of memory/],
+        ["v1 manual kill", "memory", { ...v1, "memory.failcnt": 3, "memory.max_usage_in_bytes": limit, "memory.oom_control": "under_oom 0\noom_kill 0\n" }, /^$/],
       ];
       try {
         for (const [name, controller, files, expected] of cases) {

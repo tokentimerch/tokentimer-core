@@ -9,13 +9,12 @@ if [ -r "$cgroup/memory.max" ]; then
   kills=$(sed -n 's/^oom_kill //p' "$cgroup/memory.events" 2>/dev/null)
   at_limit=$(sed -n 's/^oom //p' "$cgroup/memory.events" 2>/dev/null)
 else
-  # cgroup v1, as on RHEL 8. It has no "oom" count: compare the peak and the limit.
+  # cgroup v1, as on RHEL 8. It has no "oom" count, only the refused requests at the
+  # limit. File cache can cause some too, so a later host shortage may be misread.
   cgroup="/sys/fs/cgroup/memory$(sed -n 's/^[0-9]*:memory://p' /proc/self/cgroup 2>/dev/null)"
   limit=$(cat "$cgroup/memory.limit_in_bytes" 2>/dev/null)
   kills=$(sed -n 's/^oom_kill //p' "$cgroup/memory.oom_control" 2>/dev/null)
-  peak=$(cat "$cgroup/memory.max_usage_in_bytes" 2>/dev/null)
-  at_limit=0
-  [ "${peak:-0}" -lt "${limit:-1}" ] || at_limit=1
+  at_limit=$(cat "$cgroup/memory.failcnt" 2>/dev/null)
 fi
 advice="If this repeats, raise the limit: re-run install-agent.sh with your original options and --memory-max SIZE."
 
