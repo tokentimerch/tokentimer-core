@@ -22,7 +22,6 @@ const assert = require("node:assert/strict"),
   fs = require("node:fs"),
   path = require("node:path"),
   crypto = require("node:crypto"),
-  tls = require("node:tls"),
   { isDeepStrictEqual } = require("node:util");
 const installed = require("./certops-windows-installed-paths"),
   controls = require("./certops-windows-service-controls"),
@@ -48,6 +47,7 @@ function ownedCommandScript({
   originalChildId,
   childArgv,
   parentArgv,
+  agentEntry,
 }) {
   for (const value of [barrier.pid, barrier.parentPid, originalChildId])
     assert.ok(Number.isSafeInteger(value) && value > 0 && value <= 0xffffffff);
@@ -57,48 +57,47 @@ function ownedCommandScript({
         argv.length >= 2 &&
         argv.every((v) => typeof v === "string" && !v.includes("\0")),
     );
+  // The agent starts every ACME client through this Job Object wrapper.
+  assert.ok(typeof agentEntry === "string" && path.win32.isAbsolute(agentEntry));
+  const wrapperArgv = [
+    "powershell.exe",
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    path.win32.join(
+      path.win32.dirname(path.win32.dirname(agentEntry)),
+      "src/acme/windows-command.ps1",
+    ),
+  ];
   const encoded = Buffer.from(
-    JSON.stringify({ childArgv, parentArgv }),
+    JSON.stringify({ childArgv, parentArgv, wrapperArgv }),
   ).toString("base64");
   return `$ErrorActionPreference='Stop'
 $null=& {${installed.observationScript()}}
 $p=Get-CimInstance Win32_Process -Filter 'ProcessId=${barrier.pid}'
 $parent=Get-CimInstance Win32_Process -Filter 'ProcessId=${barrier.parentPid}'
-if(!$p -or !$parent -or $p.ParentProcessId -ne $parent.ProcessId -or $parent.ParentProcessId -ne ${originalChildId} -or $p.CreationDate -lt $parent.CreationDate){throw 'Actual owned command ancestry required'}
+if(!$p -or !$parent -or $p.ParentProcessId -ne $parent.ProcessId -or $p.CreationDate -lt $parent.CreationDate){throw 'Actual owned command ancestry required'}
+$wrapper=Get-CimInstance Win32_Process -Filter "ProcessId=$($parent.ParentProcessId)"
+if(!$wrapper -or $wrapper.ParentProcessId -ne ${originalChildId} -or $parent.CreationDate -lt $wrapper.CreationDate){throw 'Actual owned ACME job wrapper required'}
 $e=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}'))|ConvertFrom-Json
-foreach($pair in @(@{process=$p;argv=$e.childArgv},@{process=$parent;argv=$e.parentArgv})){
+$e.wrapperArgv[0]=[IO.Path]::Combine([Environment]::GetFolderPath('System'),'WindowsPowerShell','v1.0','powershell.exe')
+$appended=@()
+foreach($pair in @(@{process=$p;argv=$e.childArgv;acme=$true},@{process=$parent;argv=$e.parentArgv;acme=$true},@{process=$wrapper;argv=$e.wrapperArgv;acme=$false})){
  $sid=Invoke-CimMethod -InputObject $pair.process -MethodName GetOwnerSid
- if($sid.Sid -ne 'S-1-5-18' -or $pair.process.ExecutablePath -ine $pair.argv[0]){throw 'Actual owned SYSTEM Node required'}
+ if($sid.Sid -ne 'S-1-5-18' -or $pair.process.ExecutablePath -ine $pair.argv[0]){throw 'Actual owned SYSTEM command required'}
  $a=@([CertOpsPathArgv]::Parse($pair.process.CommandLine));$expected=@($pair.argv)
- if($a.Count -ne $expected.Count){throw 'Exact owned command argv required'}
- for($i=0;$i -lt $a.Count;$i++){if(($i -eq 0 -and $a[$i] -ine $expected[$i]) -or ($i -ne 0 -and $a[$i] -cne $expected[$i])){throw 'Exact owned command argv required'}}
+ if($a.Count -lt $expected.Count){throw 'Exact owned command argv required'}
+ # The agent appends the ACME arguments of the job to the approved command.
+ $extra=@($a|Select-Object -Skip $expected.Count)
+ if($pair.acme){if($extra -cnotcontains '--signcsr'){throw 'Agent ACME arguments required'};$appended+=$extra.Count}elseif($extra.Count){throw 'Exact owned command argv required'}
+ for($i=0;$i -lt $expected.Count;$i++){if(($i -eq 0 -and $a[$i] -ine $expected[$i]) -or ($i -ne 0 -and $a[$i] -cne $expected[$i])){throw 'Exact owned command argv required'}}
 }
+if($appended[0] -ne $appended[1]){throw 'Agent ACME arguments must reach the owned command unchanged'}
 `;
 }
-function peer(c) {
-  return new Promise((resolve, reject) => {
-    let leaf,
-      failed = false;
-    const s = tls.connect(controls.tlsOptions(c), () => {
-      try {
-        assert.equal(s.authorized, true);
-        leaf = new crypto.X509Certificate(s.getPeerCertificate().raw);
-      } catch {
-        failed = true;
-      }
-      s.end();
-    });
-    s.setTimeout(10000, () => s.destroy());
-    s.on("error", () => {
-      failed = true;
-    });
-    s.once("close", (hadError) =>
-      leaf && !failed && !hadError
-        ? resolve(leaf)
-        : reject(Error("Owned alive-grace TLS observation failed after drain")),
-    );
-  });
-}
+const peer = controls.trustedCertificate;
 async function qualifyAliveGrace(c) {
   assert.equal(process.platform, "win32");
   assert.equal(process.env.CERTOPS_WINDOWS_ALIVE_GRACE_REQUIRED, "1");
@@ -247,7 +246,10 @@ async function qualifyAliveGrace(c) {
   });
   native.validateClaim(running, c);
   assert.ok(
-    isDeepStrictEqual(running.payload.renewalProfile, c.profile),
+    isDeepStrictEqual(
+      running.payload.renewalProfile,
+      installed.jobRenewalProfile(profileBefore[0]),
+    ),
     "Original signed execution profile changed",
   );
   assert.equal(running.claimed_by_agent_id, agentRowId);
@@ -267,6 +269,7 @@ async function qualifyAliveGrace(c) {
       originalChildId: processBefore.childId,
       childArgv: c.commandBarrier.argv,
       parentArgv: c.outputPrivacy.argv,
+      agentEntry: expected.entry,
     }),
   );
   const pending = require("./certops-windows-active-service-controls"),

@@ -119,6 +119,9 @@ function createProducer({
         const result = spawnProtectedTestNode(
           [
             "--test",
+            // A refused cleanup keeps its fixture servers open. End the run
+            // with its result instead of waiting for the time limit.
+            "--test-force-exit",
             "--test-name-pattern=real Windows:",
             "tests/e2e/certops-agent-e2e.test.js",
           ],

@@ -207,6 +207,14 @@ async function runHistoricalThenCurrent(run, environment = process.env) {
     environment.CERTOPS_WINDOWS_HISTORICAL_PACKAGE = historical;
   }
 }
+// A job stores the certificate profile together with its identifier and name.
+function jobRenewalProfile(row) {
+  return {
+    ...row.public_metadata.renewalProfile,
+    profileId: String(row.id),
+    profileName: row.name,
+  };
+}
 // CommandLineToArgvW independently decodes actual SCM and live process command
 // lines; substring matching cannot prove quoted argument custody.
 function observationScript() {
@@ -384,6 +392,7 @@ module.exports = {
   spawnProtectedTestNode,
   assertOwnedRoot,
   runHistoricalThenCurrent,
+  jobRenewalProfile,
   observationScript,
   validateObservation,
   verifyProof,

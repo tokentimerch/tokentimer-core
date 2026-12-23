@@ -180,6 +180,7 @@ async function qualifyStoppedOffline(c) {
     isDeepStrictEqual(profileBefore[0].public_metadata.renewalProfile, profile),
     "Actual stored profile required",
   );
+  const jobProfile = installed.jobRenewalProfile(profileBefore[0]);
   const initialLeaf = await peer(c);
   assert.ok(Date.parse(initialLeaf.validTo)-Date.now()>=1800000,"Serving certificate must remain valid throughout actual default-deadline recovery budget");
   assert.equal(initialLeaf.fingerprint.replaceAll(":", ""), c.thumbprint);
@@ -240,7 +241,7 @@ async function qualifyStoppedOffline(c) {
   assert.equal(original.claimed_by_agent_id, agentRowId);
   assert.equal(original.attempt_count, 1);
   assert.ok(
-    isDeepStrictEqual(original.payload.renewalProfile, profile),
+    isDeepStrictEqual(original.payload.renewalProfile, jobProfile),
     "Original signed profile changed",
   );
   const journalDir = path.join(configDir, "job-journal");
@@ -449,7 +450,7 @@ async function qualifyStoppedOffline(c) {
   assert.equal(fresh.source, "api");
   assert.equal(fresh.subject_id, certificateId);
   assert.ok(
-    isDeepStrictEqual(fresh.payload.renewalProfile, profile),
+    isDeepStrictEqual(fresh.payload.renewalProfile, jobProfile),
     "Fresh signed profile changed",
   );
   assert.notEqual(fresh.claim_id, original.claim_id);

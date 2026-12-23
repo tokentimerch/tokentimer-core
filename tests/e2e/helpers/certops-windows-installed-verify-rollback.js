@@ -343,6 +343,14 @@ function nativeSiteScript(site, domain, port) {
   assert.ok(Number.isSafeInteger(port) && port > 0 && port <= 65535);
   return `Import-Module WebAdministration;$s=Get-Website -Name '${site}' -ErrorAction Stop;$b=@(Get-WebBinding -Name '${site}' -Protocol https);if(!$s-or$b.Count-ne 1-or[string]$b[0].bindingInformation-cne '*:${port}:${domain}'-or[int]$b[0].sslFlags-ne 1-or[string]$b[0].certificateStoreName-ine 'My'){throw 'Exact owned SNI site required'};${nativeBindingThumbprintScript()}@{site=$s.Name;id=[long]$s.Id;path=[string]$s.physicalPath;coordinates=[string]$b[0].bindingInformation;flags=[int]$b[0].sslFlags;store=[string]$b[0].certificateStoreName;thumb=$thumb}|ConvertTo-Json -Compress`;
 }
+// IIS reads the binding certificate from HTTP.sys. Without an HTTP.sys entry the
+// site keeps its coordinates and reports no certificate.
+function unboundSiteScript(site, domain, port) {
+  assert.match(site, /^[A-Za-z0-9_-]{1,128}$/);
+  assert.match(domain, /^[a-z0-9.-]+$/);
+  assert.ok(Number.isSafeInteger(port) && port > 0 && port <= 65535);
+  return `Import-Module WebAdministration;$s=Get-Website -Name '${site}' -ErrorAction Stop;$b=@(Get-WebBinding -Name '${site}' -Protocol https);if(!$s-or$b.Count-ne 1-or[string]$b[0].bindingInformation-cne '*:${port}:${domain}'-or[int]$b[0].sslFlags-ne 1){throw 'Exact owned SNI site required'};if(@($b[0].certificateHash|Where-Object{$_}).Count){throw 'IIS still reports a binding certificate'};@{site=$s.Name;id=[long]$s.Id;path=[string]$s.physicalPath;coordinates=[string]$b[0].bindingInformation;flags=[int]$b[0].sslFlags}|ConvertTo-Json -Compress`;
+}
 function removeOwnedSiteScript(site, domain, port, expected) {
   // Re-observe the complete original site tuple in the SAME invocation as the
   // destructive command. A name alone never confers cleanup ownership.
@@ -701,15 +709,25 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
     owned();
     await predecessorHolder.restoreAndDrain();
   } else assertPrimaryRestored(await endpoint(hostSelector), originalSni);
-  assert.ok(
-    isDeepStrictEqual(
-      JSON.parse(ps(nativeSiteScript(c.site, c.domain, c.port))),
-      originalSite,
-    ),
-    "Original native IIS tuple not restored",
-  );
-  if (!rollbackFailure)
+  if (rollbackFailure) {
+    const { store: _store, thumb: _thumb, ...originalCoordinates } = originalSite;
+    assert.ok(
+      isDeepStrictEqual(
+        JSON.parse(ps(unboundSiteScript(c.site, c.domain, c.port))),
+        originalCoordinates,
+      ),
+      "Failed rollback must keep the original IIS site without a certificate",
+    );
+  } else {
+    assert.ok(
+      isDeepStrictEqual(
+        JSON.parse(ps(nativeSiteScript(c.site, c.domain, c.port))),
+        originalSite,
+      ),
+      "Original native IIS tuple not restored",
+    );
     assert.equal(sha((await peer(c)).raw), sha(originalLeaf.raw));
+  }
   assertOwnedEndpoint(await endpoint(siblingSelector), siblingNative);
   assert.equal(sha((await peer(c, siblingPort)).raw), sha(originalLeaf.raw));
   assert.ok(
