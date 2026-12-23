@@ -4,6 +4,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
 
 namespace TokenTimer {
   // Shared-material import is deliberately separate from CNG enrollment.
@@ -15,6 +16,15 @@ namespace TokenTimer {
     [DllImport("crypt32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
     static extern IntPtr PFXImportCertStore(ref Blob blob, string password, uint flags);
     [DllImport("crypt32.dll")] static extern bool CertCloseStore(IntPtr store, uint flags);
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    struct KeyName { public string Name; public string Algorithm; public uint LegacyKeySpec; public uint Flags; }
+    [DllImport("ncrypt.dll", CharSet=CharSet.Unicode)]
+    static extern int NCryptOpenStorageProvider(out SafeNCryptProviderHandle provider, string name, uint flags);
+    [DllImport("ncrypt.dll", CharSet=CharSet.Unicode)]
+    static extern int NCryptEnumKeys(SafeNCryptProviderHandle provider, string scope, out IntPtr key, ref IntPtr state, uint flags);
+    [DllImport("ncrypt.dll", CharSet=CharSet.Unicode)]
+    static extern int NCryptOpenKey(SafeNCryptProviderHandle provider, out SafeNCryptKeyHandle key, string name, uint legacyKeySpec, uint flags);
+    [DllImport("ncrypt.dll")] static extern int NCryptFreeBuffer(IntPtr buffer);
 
     static X509Certificate2 Find(X509Store store, string thumbprint) {
       X509Certificate2 found = null;
@@ -153,6 +163,62 @@ namespace TokenTimer {
           }
         } finally { if(handle!=IntPtr.Zero)CertCloseStore(handle,0);pinned.Free(); }
       }
+    }
+    // Read-only proof that an import left nothing: neither the certificate nor its
+    // private key, which Windows saves first. Any doubt throws.
+    public static void Absent(string storeName,string thumbprint,byte[] certificate) {
+      FailureStage="absent-access";
+      // Windows does not list the keys that this account cannot read.
+      using(var identity=WindowsIdentity.GetCurrent())
+        if(!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))throw new CryptographicException();
+      using(var cert=new X509Certificate2(certificate)) {
+        if(!String.Equals(cert.Thumbprint,thumbprint,StringComparison.OrdinalIgnoreCase))throw new CryptographicException();
+        FailureStage="absent-cert";
+        using(var store=new X509Store(storeName,StoreLocation.LocalMachine)) {
+          store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+          if(Find(store,thumbprint)!=null)throw new CryptographicException();
+        }
+        FailureStage="absent-key";
+        if(MachineKeyExists(cert))throw new CryptographicException();
+      }
+    }
+    static bool MachineKeyExists(X509Certificate2 cert) {
+      byte[] expected;bool ec;
+      using(var rsa=cert.GetRSAPublicKey() as RSACng)using(var ecdsa=cert.GetECDsaPublicKey() as ECDsaCng) {
+        if(rsa==null && ecdsa==null)throw new CryptographicException();
+        ec=rsa==null;
+        expected=(ec?ecdsa.Key:rsa.Key).Export(CngKeyBlobFormat.GenericPublicBlob);
+      }
+      SafeNCryptProviderHandle provider;IntPtr state=IntPtr.Zero;
+      Check(NCryptOpenStorageProvider(out provider,CngProvider.MicrosoftSoftwareKeyStorageProvider.Provider,0));
+      using(provider) {
+        try {
+          while(true) {
+            IntPtr item;
+            // Machine keys, without any user interface.
+            int status=NCryptEnumKeys(provider,null,out item,ref state,0x20|0x40);
+            if(status==unchecked((int)0x8009002A))return false; // NTE_NO_MORE_ITEMS
+            Check(status);
+            KeyName name;
+            try { name=(KeyName)Marshal.PtrToStructure(item,typeof(KeyName)); } finally { NCryptFreeBuffer(item); }
+            // Skip only the keys of another type. IIS keeps symmetric keys here,
+            // which have no public key to compare. An RSA key imported from a PFX
+            // has a legacy key spec, and opens with that value.
+            if(!(ec?name.Algorithm.StartsWith("EC",StringComparison.Ordinal):name.Algorithm=="RSA"))continue;
+            SafeNCryptKeyHandle handle;
+            Check(NCryptOpenKey(provider,out handle,name.Name,name.LegacyKeySpec,0x20|0x40));
+            using(handle)using(var key=CngKey.Open(handle,CngKeyHandleOpenOptions.None))
+              if(SamePublicKey(expected,key.Export(CngKeyBlobFormat.GenericPublicBlob)))return true;
+          }
+        } finally { if(state!=IntPtr.Zero)NCryptFreeBuffer(state); }
+      }
+    }
+    static void Check(int status) { if(status!=0)throw new CryptographicException(status); }
+    static bool SamePublicKey(byte[] expected,byte[] actual) {
+      // The first four bytes tell ECDSA from ECDH; a PFX import can use either.
+      if(expected.Length!=actual.Length)return false;
+      for(int i=4;i<expected.Length;i++)if(expected[i]!=actual[i])return false;
+      return true;
     }
     public static void Verify(string storeName,string thumbprint,string fingerprint,string[] sids) {
       FailureStage="verify-cert";
