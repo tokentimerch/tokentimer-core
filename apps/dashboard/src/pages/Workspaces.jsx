@@ -1011,6 +1011,23 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
 
               {currentWorkspace && (
                 <HStack spacing={3} mb={4} flexWrap='wrap'>
+                  {canManage &&
+                    String(currentWorkspace.id) === String(workspaceId) && (
+                      <DashboardActionButton
+                        variant='outline'
+                        aria-label={`Manage automation tokens for ${currentWorkspace.name}`}
+                        onClick={() =>
+                          navigate({
+                            pathname: '/automation-tokens',
+                            search: `?${new URLSearchParams({
+                              workspace: currentWorkspace.id,
+                            })}`,
+                          })
+                        }
+                      >
+                        Manage automation tokens
+                      </DashboardActionButton>
+                    )}
                   {isAdmin && (
                     <Button
                       colorScheme='red'

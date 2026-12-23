@@ -215,7 +215,7 @@ Already running Core? [Install an agent on Windows](docs/certops/agent/install-w
 | Task | Guide |
 |---|---|
 | Check your first alert | [Email settings](docs/CONFIGURATION_BASICS.md#smtp) · [Test a reminder](docs/FIRST_ASSET.md) · [Online guide](https://tokentimer.ch/docs/self-hosted/quickstart) · [Video](https://www.youtube.com/watch?v=g_EUVyACZnY) |
-| Bring in existing assets | [Import and sync](docs/AUTO_SYNC.md) · [OpenBao](docs/OPENBAO.md) · [Vault](docs/configuration/vault.md) · [Azure](docs/configuration/azure.md) · [Video](https://www.youtube.com/watch?v=RHF2afKACcE) |
+| Bring in existing assets | [Import and sync](docs/AUTO_SYNC.md) · [Manual scan API](docs/MANUAL_INTEGRATION_SCANS.md) · [OpenBao](docs/OPENBAO.md) · [Vault](docs/configuration/vault.md) · [Azure](docs/configuration/azure.md) · [Video](https://www.youtube.com/watch?v=RHF2afKACcE) |
 | Add users | [Invitations and roles](docs/AUTHENTICATION.md) · [Single sign-on](docs/authentication/sso.md) · [SSO settings](docs/CONFIGURATION.md#single-sign-on) |
 | Renew certificates | [Set up an agent](docs/certops/agent.md) · [Microsoft AD CS](docs/certops/agent/adcs.md) · [DNS and ACME](docs/certops/agent/dns-and-acme.md) · [Online guides](https://tokentimer.ch/docs/self-hosted/certificates) |
 | Share certificates | [Distribution](docs/certops/distribution-lifecycle.md) · [Providers and support](docs/certops/distribution-extensions.md) · [CA trust](docs/certops/agent/trust-and-key-rotation.md#establish-ca-trust-on-a-host) |

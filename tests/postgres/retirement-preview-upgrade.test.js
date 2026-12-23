@@ -44,6 +44,8 @@ test("retirement preview upgrades through PagerDuty recovery and survives restar
       "certops_agent_log_disabled_reason",
       "certops_store_only_connector",
       "certops_identity_restore",
+      "workspace_automation_tokens",
+      "automation_renewal_requests",
       "certops_deployment_destination_operations",
       "certops_deployment_destination_ownership",
       "certops_deployment_destination_observation",

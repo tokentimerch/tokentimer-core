@@ -12,6 +12,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **Transferable Windows ACME keys.** An approved agent can create an exportable RSA key for one exact hostname when the certificate must also be deployed outside Windows. Other Windows Store keys stay non-exportable. **Operator action:** to use it, set `CERTOPS_TRANSFERABLE_KEY_BINDINGS` on the API and CertOps worker and `execution.transferableKeyHosts` on the agent. An administrator of that host can export the key. See [Transferable Windows keys](docs/certops/agent/dns-and-acme.md#transferable-windows-keys).
+- **Workspace automation tokens.** Run provider scans and imports from a script or scheduler without a user session, CertOps, or MCP. Tokens expire after 90 days by default. Imports must match findings from the referenced scan, and obsolete-item cleanup requires a separate scope. With CertOps enabled, the `renew` scope lets CI preview, submit and check certificate renewals without an MCP connection. Workspace **Job approval** and pause still apply. [Token setup](docs/AUTHENTICATION.md#workspace-automation-tokens) · [CI setup and migration](examples/ci/README.md)
 
 ### Fixed
 

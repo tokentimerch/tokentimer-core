@@ -98,7 +98,7 @@ test("reviewed rotation preview remains exact and rejects gaps or swapped rows",
   assert.equal(restore.name, "certops_identity_restore");
   assert.equal(restore.version, storeOnly.version + 1);
   assert.deepEqual(upgraded.slice(previous.length + 4).map(({ version, name }) => ({ version, name })),
-    migrations.filter(({ version }) => version >= 142).map(({ name }, index) => ({ version: restore.version + 1 + index, name })));
+    migrations.filter(({ version }) => version >= 141).map(({ name }, index) => ({ version: restore.version + 1 + index, name })));
   for (let length = withRetirement.length; length <= upgraded.length; length++) {
     assert.deepEqual(composeMigrations(migrations, upgraded.slice(0, length)), upgraded);
   }

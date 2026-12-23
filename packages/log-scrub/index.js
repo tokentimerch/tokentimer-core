@@ -27,7 +27,7 @@ function scrubLogString(value) {
       return PRIVATE_KEY_REDACTION_PLACEHOLDER;
     }
     return redactGenericSecrets(privateKeyScrubbed)
-      .replace(/\bttop[cmrgq]_[a-f0-9]{16}_[a-f0-9]{64}\b/gi, GENERIC_SECRET_REDACTION_PLACEHOLDER)
+      .replace(/(?:ttop[cmrgq]|ttauto)_[a-f0-9]{16}_[a-f0-9]{64}/gi, GENERIC_SECRET_REDACTION_PLACEHOLDER)
       .replace(/([?&])([^=&#\s]+)=([^&#\s]*)/g, (whole, separator, rawKey) => {
         let key;
         try { key = decodeURIComponent(rawKey).toLowerCase(); } catch { return whole; }

@@ -57,11 +57,13 @@ const reservations = Object.freeze({
   137: "certops_agent_log_disabled_reason",
   138: "certops_store_only_connector",
   139: "certops_identity_restore",
-  142: "certops_deployment_destination_operations",
-  143: "certops_deployment_destination_ownership",
-  144: "certops_deployment_destination_observation",
-  145: "certops_controller_destination_domain_fence",
-  146: "certops_destination_ownership_transition",
+  141: "workspace_automation_tokens",
+  142: "automation_renewal_requests",
+  143: "certops_deployment_destination_operations",
+  144: "certops_deployment_destination_ownership",
+  145: "certops_deployment_destination_observation",
+  146: "certops_controller_destination_domain_fence",
+  147: "certops_destination_ownership_transition",
 });
 
 function validateMigrationReservations(migrations) {

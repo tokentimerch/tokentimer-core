@@ -1,0 +1,150 @@
+import { ChakraProvider } from '@chakra-ui/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import AutomationTokens from '../../src/pages/AutomationTokens.jsx';
+import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
+import apiClient, { workspaceAPI } from '../../src/utils/apiClient';
+import { useWorkspace } from '../../src/utils/WorkspaceContext.jsx';
+
+vi.mock('../../src/components/DashboardPageLayout', () => ({
+  default: ({ children }) => <main>{children}</main>,
+}));
+vi.mock('../../src/utils/WorkspaceContext.jsx', () => ({
+  useWorkspace: vi.fn(),
+}));
+vi.mock('../../src/utils/apiClient', () => ({
+  default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
+  workspaceAPI: { get: vi.fn() },
+  formatDateTime: value => value,
+}));
+
+const page = () => (
+  <ChakraProvider>
+    <DashboardThemeProvider>
+      <AutomationTokens />
+    </DashboardThemeProvider>
+  </ChakraProvider>
+);
+const tokenPath = id => `/api/v1/workspaces/${id}/automation-tokens`;
+
+describe('workspace automation token creation', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    useWorkspace.mockReturnValue({ workspaceId: 'operations' });
+    workspaceAPI.get.mockImplementation(async id => ({
+      name: id === 'operations' ? 'Operations' : 'Engineering',
+    }));
+    apiClient.get.mockResolvedValue({ data: { tokens: [] } });
+  });
+
+  it('shows the destination, submits safe defaults, and clears the secret when changing workspace', async () => {
+    apiClient.post.mockResolvedValue({
+      data: {
+        token: {
+          id: 'token-1',
+          name: 'Vault sync',
+          status: 'active',
+          scopes: ['scan', 'import'],
+        },
+        plaintextToken: 'one-time-secret',
+      },
+    });
+    const { rerender } = render(page());
+    await screen.findByRole('heading', { name: 'Tokens in Operations' });
+    expect(screen.getByRole('spinbutton', { name: /expires in/i })).toHaveValue(
+      90
+    );
+    expect(screen.getByLabelText('Run provider scans')).toBeChecked();
+    expect(screen.getByLabelText('Import scan results')).toBeChecked();
+    expect(
+      screen.getByLabelText('Track expiry in Tokens inventory')
+    ).toBeChecked();
+    expect(
+      screen.getByLabelText('Delete obsolete items when requested')
+    ).not.toBeChecked();
+    fireEvent.change(screen.getByRole('textbox', { name: /token name/i }), {
+      target: { value: 'Vault sync' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create token' }));
+    expect(apiClient.post).toHaveBeenCalledWith(tokenPath('operations'), {
+      name: 'Vault sync',
+      expires_in_days: 90,
+      scopes: ['scan', 'import'],
+      track_inventory: true,
+    });
+    expect(await screen.findByLabelText('Automation token secret')).toHaveValue(
+      'one-time-secret'
+    );
+    expect(screen.getByRole('button', { name: 'Copy token' })).toHaveFocus();
+
+    useWorkspace.mockReturnValue({ workspaceId: 'engineering' });
+    rerender(page());
+    expect(
+      screen.queryByDisplayValue('one-time-secret')
+    ).not.toBeInTheDocument();
+    await screen.findByRole('heading', { name: 'Tokens in Engineering' });
+    expect(screen.getByRole('textbox', { name: /token name/i })).toHaveValue(
+      ''
+    );
+    expect(apiClient.get).toHaveBeenLastCalledWith(
+      tokenPath('engineering'),
+      expect.any(Object)
+    );
+  });
+
+  it.each(['connection lost', 'missing secret'])(
+    'requires a successful list refresh before retrying an unconfirmed create: %s',
+    async outcome => {
+      if (outcome === 'connection lost') {
+        apiClient.post.mockRejectedValue(new Error(outcome));
+      } else {
+        apiClient.post.mockResolvedValue({
+          data: { token: { id: 'token-1' } },
+        });
+      }
+      render(page());
+      fireEvent.change(
+        await screen.findByRole('textbox', { name: /token name/i }),
+        {
+          target: { value: 'Vault sync' },
+        }
+      );
+      const create = screen.getByRole('button', { name: 'Create token' });
+      fireEvent.click(create);
+      const refresh = await screen.findByRole('button', {
+        name: 'Refresh token list',
+      });
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'revoke it before creating a replacement'
+      );
+      expect(create).toBeDisabled();
+      fireEvent.click(refresh);
+      await waitFor(() => expect(create).toBeEnabled());
+      expect(apiClient.post).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('explains the effect of revocation before confirming it', async () => {
+    const token = {
+      id: 'token-1',
+      name: 'Renewal pipeline',
+      status: 'active',
+      scopes: ['renew'],
+    };
+    apiClient.get.mockResolvedValue({ data: { tokens: [token] } });
+    apiClient.delete.mockResolvedValue({
+      data: { token: { ...token, status: 'revoked' } },
+    });
+    render(page());
+    fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
+    expect(
+      screen.getByText(/does not cancel jobs already submitted/)
+    ).toBeVisible();
+    expect(apiClient.delete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm revoke' }));
+    expect(await screen.findByText('revoked')).toBeVisible();
+    expect(apiClient.delete).toHaveBeenCalledWith(
+      `${tokenPath('operations')}/token-1`
+    );
+  });
+});
