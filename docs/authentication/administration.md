@@ -40,6 +40,8 @@ kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scrip
 
 `former_system_admins` gives the user and workspace IDs, the SSO provider if one manages the access, and the last role found in the audit history. Ask the workspace owner, then remove access that is no longer needed in **Workspaces → Members**. For SSO access, check the [group mappings](sso.md#map-groups-and-recover-access) first. `other_user_ids_without_recorded_grant` lists people with unexplained Manager access but no system admin event on record.
 
+Also review the workspace automation tokens. They belong to the workspace and keep working until they expire or are revoked, even after their creator loses **System admin**, leaves the workspace or deletes their account. The token list does not show who created a token, so look for `AUTOMATION_TOKEN_CREATED` in **Audit**. A workspace manager can revoke it in **Workspaces → Manage automation tokens**.
+
 ## Auth tuning
 
 These settings have no effect in Core.
