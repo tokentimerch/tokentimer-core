@@ -372,7 +372,7 @@ router.post(
             targetId: user.id,
             channel: null,
             workspaceId: null,
-            metadata: { method: "local" },
+            metadata: { method: "local", auth_transport: "http_api" },
           }).catch((_err) => {
             logger.warn("Audit write failed", { error: _err.message });
           });
@@ -615,7 +615,7 @@ router.post(
             targetId: user.id,
             channel: null,
             workspaceId: null,
-            metadata: { method: "local", factor: "totp" },
+            metadata: { method: "local", factor: "totp", auth_transport: "http_api" },
           }).catch((_err) => {
             logger.warn("Audit write failed", { error: _err.message });
           });
