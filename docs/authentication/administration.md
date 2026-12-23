@@ -22,6 +22,40 @@ If the link expires, request a new one. If no email arrives, confirm the address
 
 Set `DISABLE_MANUAL_INVITES=true` to block both new manual invitations and direct additions of existing users. Pending invitations stay valid until accepted or cancelled. Cancel one with `DELETE /api/v1/workspaces/:id/invitations/:invitationId`. See [invitation and session endpoints](api.md).
 
+## Check workspace access
+
+Find workspaces without an owner, accounts that may no longer need access, Manager access without a recorded origin and active automation tokens. The report reads your database in a read-only transaction and changes nothing. You need permission to run commands in the API container.
+
+For Docker Compose, run it from your deployment directory:
+
+```bash
+docker compose exec -T api node /app/apps/api/scripts/workspace-access-report.js > workspace-access.json
+```
+
+For Helm, replace the namespace and deployment name if yours differ. `kubectl get deployments -n <namespace>` lists them.
+
+```bash
+kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scripts/workspace-access-report.js > workspace-access.json
+```
+
+On success, the file contains one JSON document. Start with `summary`, which counts the entries in each list. Read `workspaces_without_admin` and `creator_role_conflicts` before you remove anyone. Do not remove the creators they name, even if another list includes them. If the command prints `Workspace access report failed`, check that the API container can reach PostgreSQL, then run it again.
+
+| Section | What it shows | What to do |
+|--|--|--|
+| `workspaces_without_admin`, `creator_role_conflicts` | Workspaces without an owner, or whose creator is not the owner | Change nothing and keep the result for a later upgrade. Core cannot assign an owner to an existing workspace yet. |
+| `system_admins` | System administrators and their workspace memberships | Confirm that each person still needs installation access |
+| `admins_without_recent_sign_in` | Owners and system administrators without a recorded sign-in for 180 days. Change the period with `--inactive-days 90`. | Ask the person before revoking system administrator access. Older sign-ins may have left the audit history. |
+| `inactive_account_memberships` | Memberships of deleted or unverified accounts | In **Workspaces → Members**, remove Viewer and Manager entries you do not expect. Owner entries cannot be changed or removed yet, so keep them with the result. |
+| `managers_without_recorded_origin` | Manager access without a recorded inviter or accepted invitation, including access given to system administrators | Remove access that is no longer needed. For system administrators, revoke **System admin** first. Otherwise their next sign-in restores it. |
+| `sso_memberships` | Memberships managed by each SSO provider | Compare them with your [group mappings](sso.md#map-groups-and-recover-access) |
+| `active_automation_tokens` | [Automation tokens](../AUTHENTICATION.md#workspace-automation-tokens) that still work, with their scopes, expiry date and creator. A `null` `creator_role` means that the creator is not a member of the workspace. | A token keeps working after its creator leaves. Check which job uses it, then revoke it in **Workspaces → Manage automation tokens** if it is no longer needed. |
+
+The other lists are usually empty. Keep any entries with the result.
+
+The report does not cover CertOps machine tokens or agents. Review them for each workspace in **Certificate Management → Settings → Machine API tokens** and **Certificate Management → Agents**.
+
+The report identifies people and workspaces by ID. It also contains roles, last sign-in dates and SSO provider slugs, so share it only with people who manage access. It leaves out the names of people and workspaces, email addresses and secrets. Automation tokens appear with their name and prefix, never the token itself. To identify a person, match `user_id` with [List members](api.md#list-members). A `null` section means that your database version does not record that information.
+
 ## Auth tuning
 
 These settings have no effect in Core.
