@@ -85,7 +85,6 @@ switch ($Action) {
             throw 'inventory does not describe this package'
         }
         New-ProtectedDirectory $work
-        New-ProtectedDirectory $options.acmeHome
         Expand-Package $archive "$work\verified"
         Assert-PackageInventory "$work\verified" $inventory
         if (-not $UnsignedTest) {
@@ -162,13 +161,12 @@ switch ($Action) {
         if (Test-Path -LiteralPath $installRoot) {
             $null = Invoke-AsSystem "$env:SystemRoot\System32\cmd.exe" "/d /c rd /s /q `"$installRoot`""
         }
-        Remove-Item -LiteralPath $options.acmeHome -Recurse -Force
         $result.certificates = @(Get-Certificates)
         $result.sites = @(Get-ChildItem -LiteralPath IIS:\Sites | ForEach-Object { $_.Name })
         $result.leftovers = @(
             $names | Where-Object { (Test-Path -LiteralPath "IIS:\Sites\$_") -or (Get-HttpBinding $_) }
             $options.certificates | Where-Object { Test-Path -LiteralPath "Cert:\LocalMachine\$_" }
-            $installRoot, $options.acmeHome | Where-Object { Test-Path -LiteralPath $_ }
+            $installRoot | Where-Object { Test-Path -LiteralPath $_ }
         )
         Remove-Item -LiteralPath $work -Recurse -Force
     }

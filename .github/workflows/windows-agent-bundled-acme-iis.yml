@@ -161,14 +161,6 @@ jobs:
           if ($LASTEXITCODE) { throw 'Owned PostgreSQL setup failed; unknown state preserved' }
           pnpm --filter @tokentimer/api migrate
           if ($LASTEXITCODE) { throw 'Migrations failed' }
-      # This image adds more than 100 PowerShell modules to those of Windows Server.
-      # The agent does not receive the module cache of the image, so each of its
-      # permission checks would search them for 12 to 39 seconds, with a limit of 30.
-      # The runner is discarded afterwards.
-      - name: Hide the PowerShell modules added by the runner image
-        run: |
-          Rename-Item -LiteralPath "$env:ProgramFiles\WindowsPowerShell\Modules" -NewName Modules-of-the-runner-image
-          [Environment]::SetEnvironmentVariable('PSModulePath', "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules", 'Machine')
       - name: Issue and renew an IIS certificate with the installed package
         env:
           VERSION: ${{ needs.package.outputs.version }}

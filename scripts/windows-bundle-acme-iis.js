@@ -42,22 +42,6 @@ const run = crypto.randomBytes(6).toString("hex");
 const names = { target: `renewed-${run}.example.test`, witness: `witness-${run}.example.test` };
 const work = path.join(process.env.ProgramFiles || "", `TokenTimerAgentAcmeIis-${run}`);
 
-// acme.sh 3.1.2 does not quote the paths of its home folder, so it fails with the
-// agent state in "C:\Program Files". Its command profile therefore replaces that
-// folder with one without spaces, as an operator has to do with this package.
-const acmeHome = path.join(process.env.SystemDrive || "", `/TokenTimerAcme-${run}`);
-const ACME_WRAPPER = `#!/usr/bin/env bash
-home="$1"; client="$2"; shift 2
-args=()
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --home|--config-home) args+=("$1" "$home"); shift 2 ;;
-    *) args+=("$1"); shift ;;
-  esac
-done
-LE_CONFIG_HOME="$home" exec bash "$client" "\${args[@]}"
-`;
-
 function powershell(argv, env = {}) {
   const clean = { ...process.env, ...env };
   // Windows PowerShell must not load the modules of PowerShell 7.
@@ -74,7 +58,7 @@ function windows(action, options = {}, env = {}) {
   const output = powershell(["-File", path.join(__dirname, "windows-bundle-acme-iis.ps1"), "-Action", action,
     "-CandidateDirectory", args.candidate, "-Version", args.version, "-SourceCommit", args["source-commit"],
     "-WorkDirectory", work, ...(args.unsigned ? ["-UnsignedTest"] : [])],
-  { TT_ACTION_OPTIONS: JSON.stringify({ ...names, acmeHome, ...options }), ...env }).split(/\r?\n/);
+  { TT_ACTION_OPTIONS: JSON.stringify({ ...names, ...options }), ...env }).split(/\r?\n/);
   const result = output.pop();
   if (output.length) console.log(output.join("\n"));
   return JSON.parse(result);
@@ -187,10 +171,6 @@ async function journey(pebble, report, owned) {
     (await pool.query("SELECT id,agent_id,agent_version FROM certops_agents WHERE workspace_id=$1 AND last_seen_at IS NOT NULL", [workspaceId])).rows[0]);
   assert.equal(agent.agent_version, args.version);
 
-  fs.cpSync(path.join(installRoot, "state", "acme", "acme.sh", "dnsapi"), path.join(acmeHome, "dnsapi"), { recursive: true });
-  const acmeWrapper = path.join(acmeHome, "acme-home.sh");
-  fs.writeFileSync(acmeWrapper, ACME_WRAPPER);
-
   // What the operator adds after the installation: DNS credentials, local policy and ACME client.
   const credentialsFile = path.join(work, "dns.json");
   fs.writeFileSync(credentialsFile, JSON.stringify({ baseUrl: pebble.CERTOPS_PEBBLE_DNS_API, allowInsecureLocalHttp: true }));
@@ -203,8 +183,8 @@ async function journey(pebble, report, owned) {
     execution: { enabled: true, dryRun: false },
     policy: {
       allowedPaths: [work], allowedCaEndpoints: [pebble.CERTOPS_PEBBLE_DIRECTORY],
-      allowedCommands: { "qualification-acmesh": { argv: [process.env.CERTOPS_WINDOWS_BASH, acmeWrapper,
-        acmeHome.replace(/\\/g, "/"), process.env.CERTOPS_WINDOWS_ACMESH, "--insecure", "--accountemail", "certops@example.test"] } },
+      allowedCommands: { "qualification-acmesh": { argv: [process.env.CERTOPS_WINDOWS_BASH, process.env.CERTOPS_WINDOWS_ACMESH,
+        "--insecure", "--accountemail", "certops@example.test"] } },
       allowedDnsZones: ["example.test"], allowedDnsProviders: ["pebble-challtestsrv"],
     },
     dnsProviders: { "pebble-challtestsrv": { credentialsFile }, zoneProviderMap: { "example.test": "pebble-challtestsrv" } },
@@ -243,7 +223,7 @@ async function journey(pebble, report, owned) {
   const control = windows("key", { thumbprint: witness.thumbprint });
   assert.deepEqual([control.usable, control.pkcs8, control.pfx], [true, "exported", "exported"]);
   report.exportControl = control;
-  report.acmeClient = "acme.sh 3.1.2, with a home folder outside the agent state";
+  report.acmeClient = "acme.sh 3.1.2, in the agent state folder";
 
   const issue = buildPublicWindowsIssue({ workspaceId, keyProfile: { keyAlgorithm: "rsa", keySize: 2048 }, domain: names.target,
     site: names.target, port, caEndpoint: pebble.CERTOPS_PEBBLE_DIRECTORY });
