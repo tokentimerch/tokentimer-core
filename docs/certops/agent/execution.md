@@ -213,6 +213,11 @@ For `renew` (`executeRenewJob`):
    against the endpoint runs only when the job provides `verifyHost`
    (port from `verifyPort`, default 443); the probe compares the served
    certificate's DER sha256 against the deployed fingerprint. The probe
+   requests `verifyHost` by name (SNI), so a server with several sites answers
+   for the right one. When `verifyHost` is an IP address or a name the
+   certificate does not cover, the agent still connects there but requests the
+   job's target name, or else the first DNS name in the certificate (for a
+   wildcard, a host under it). The probe
    deliberately uses `rejectUnauthorized: false`: fingerprint byte-identity
    is the verification, and chain trust would wrongly fail private CAs and
    staging CAs.
