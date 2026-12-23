@@ -31,7 +31,7 @@ const SYSTEMS = Object.freeze({ "windows-server-2019": 17763, "windows-server-20
 const ARCHIVE_ROLES = Object.freeze(["archive", "checksum", "sbom", "inventory", "inventorySignature"]);
 const ROLES = Object.freeze([...ARCHIVE_ROLES, "receipt"]);
 const CHECKS = Object.freeze(["signatures", "noSystemNode", "refusals", "freshInstall", "serviceRunning", "bundledRuntime",
-  "heartbeat", "discovery", "pathUnchanged", "repair", "uninstall"]);
+  "heartbeat", "discovery", "pathUnchanged", "restart", "repair", "uninstall"]);
 const LIMITS = Object.freeze({ archive: 128 << 20, checksum: 1024, sbom: 16 << 20, inventory: 16 << 20,
   inventorySignature: 1 << 20, receipt: 1 << 20, record: 4 << 20, report: 1 << 20 });
 const RECEIPT_KEYS = ["schemaVersion", "kind", "status", "sourceSha", "version", "architecture", "nodeVersion", "runId",
