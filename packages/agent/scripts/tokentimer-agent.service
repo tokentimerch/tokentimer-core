@@ -50,9 +50,9 @@ SuccessExitStatus=86
 
 # Memory ceiling for the agent and everything it starts (certbot, acme.sh, DNS
 # hooks), so that neither a long control-plane outage nor a leak can starve
-# the applications on this host. Change it with
-# `install-agent.sh --memory-max SIZE`, which writes memory.conf in the drop-in
-# directory; edits to this file and to override.conf are lost on upgrade.
+# the applications on this host. To change it, re-run install-agent.sh with the
+# original options and `--memory-max SIZE`, which writes memory.conf in the
+# drop-in directory; edits to this file and to override.conf are lost on upgrade.
 #
 # No MemoryHigh: it slows a growing process almost to a halt instead of
 # stopping it, and the agent would miss heartbeats without ever restarting.

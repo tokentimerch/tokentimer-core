@@ -264,7 +264,8 @@ describe(
     });
 
     it("explains a full heap and stays silent on ordinary stops", () => {
-      assert.match(explain("ABRT"), /heap was full .*--memory-max SIZE/);
+      // Without the original options, the installer would drop the write paths.
+      assert.match(explain("ABRT"), /heap was full .*with your original options and --memory-max SIZE/);
       for (const status of ["", "0", "1", "86", "TERM"]) assert.equal(explain(status), "");
     });
   },

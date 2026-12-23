@@ -142,6 +142,7 @@ Options:
                          starts, for example 768M or 1G, at least 128M.
                          "infinity" removes the ceiling. Later runs keep the
                          value; "default" returns to the packaged limit (512M).
+                         Pass your other original options too.
   --allow-insecure-local-http
                          Permit plain http:// ONLY for loopback hosts, matching
                          the runtime allowInsecureLocalHttp gate. Required for

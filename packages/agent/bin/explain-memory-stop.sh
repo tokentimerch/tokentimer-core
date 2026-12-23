@@ -7,7 +7,7 @@ limit=$(cat "$cgroup/memory.max" 2>/dev/null)
 # oom_kill counts every kernel kill, oom only those at this service's own limit.
 kills=$(sed -n 's/^oom_kill //p' "$cgroup/memory.events" 2>/dev/null)
 at_limit=$(sed -n 's/^oom //p' "$cgroup/memory.events" 2>/dev/null)
-advice="If this repeats, raise the limit: re-run install-agent.sh with --memory-max SIZE."
+advice="If this repeats, raise the limit: re-run install-agent.sh with your original options and --memory-max SIZE."
 
 case "$limit" in
   *[!0-9]*|"") limit="the configured limit" ;;
