@@ -10,6 +10,7 @@ const { createCertOpsExecutorRouter } = require("../../apps/api/routes/certops-e
 const { requireAuth } = require("../../apps/api/middleware/auth");
 const { loadWorkspace, requireWorkspaceMembership } = require("../../apps/api/services/rbac");
 const { createApiToken } = require("../../apps/api/services/certops/apiTokens");
+const { auditMetadataForViewer } = require("../../apps/api/services/certops/viewerVisibility");
 const { rejectJob } = require("../../apps/api/services/certops/jobApprovals");
 const { cancelCertificateJob } = require("../../apps/api/services/certops/jobCancellation");
 const { ensureActiveSigningKey } = require("../../apps/api/services/certops/jobSigning");
@@ -222,8 +223,9 @@ test("an executor token cannot move a revocation or its status check", async () 
   assert.equal((await only(f)).confirmation.state, "confirmed");
 });
 
-test("a viewer follows a revocation without agent, host and deployment names", async t => {
-  const names = { agent: "edge-agent-private", host: "web-host-private", reference: "/srv/private/app.pem", detail: "private check detail" };
+test("a viewer follows a revocation without server names, managers see them", async t => {
+  const names = { agent: "edge-agent-private", host: "web-host-private", reference: "/srv/private/app.pem", detail: "private check detail",
+    ca: "ca.example" };
   const settings = { TT_MODE: "oss", TT_DEPLOYMENT: "self-hosted", CERTOPS_ENABLED: "true" };
   const saved = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
   Object.assign(process.env, settings);
@@ -241,6 +243,8 @@ test("a viewer follows a revocation without agent, host and deployment names", a
   const jobId = await f.finish("ca_accepted", "succeeded");
   const checkId = (await f.check(jobId)).job.id;
   await f.observe({ verdict: "good", detail: names.detail });
+  await f.check(jobId);
+  await f.observe({ detail: names.detail });
   await f.setRole(f.approver, "viewer");
 
   const app = apiRequire("express")();
@@ -263,22 +267,40 @@ test("a viewer follows a revocation without agent, host and deployment names", a
     assert.equal(full.certificate.agentName, names.agent);
     assert.deepEqual(full.deployments.items.map(item => item.label), [names.host]);
     assert.equal(full.requests[0].confirmation.lastObservation.detail, names.detail);
-    assert.equal((await get(manager, `jobs/${jobId}`)).job.payload.issuerRevocation.agentId, names.agent);
+    assert.equal(full.certificate.directoryOrigin, "https://ca.example");
+    assert.equal("topologyRedacted" in full, false);
+    const { job } = await get(manager, `jobs/${jobId}`);
+    assert.deepEqual([job.payload.issuerRevocation.agentId, job.payload.issuerRevocation.directoryUrl, "topologyRedacted" in job],
+      [names.agent, "https://ca.example/directory", false]);
+    assert.match(JSON.stringify(await get(manager, `jobs/${jobId}/log`)), /edge-agent-private/);
   }
 
   const view = await get(f.approver, revocation);
   assert.deepEqual(view.deployments, { items: [], total: 1 });
   assert.equal(view.certificate.fingerprintSha256, f.fingerprint);
-  assert.equal(view.certificate.directoryOrigin, "https://ca.example");
+  assert.deepEqual([view.certificate.directoryOrigin, view.certificate.agentName, view.topologyRedacted], [null, null, true]);
   const [followed] = view.requests;
   assert.deepEqual([followed.jobId, followed.request.state, followed.request.by, followed.caResponse.state, followed.confirmation.state,
-    followed.confirmation.lastObservation.verdict], [jobId, "done", "Requester", "accepted", "checking", "good"]);
+    followed.confirmation.lastObservation.verdict], [jobId, "done", "Requester", "accepted", "confirmed", "revoked"]);
   assert.deepEqual(followed.actions, { reconfirm: false, cancel: false, checkNow: false });
-  assert.equal((await get(f.approver, `jobs/${jobId}`)).job.payload.issuerRevocation.certificateSha256, f.fingerprint);
-  // The job log is shared by every operation and is not covered here.
-  for (const path of [revocation, "jobs", ...[jobId, checkId].flatMap(id => [`jobs/${id}`, `jobs/${id}/evidence`])]) {
+  const { job } = await get(f.approver, `jobs/${jobId}`);
+  assert.deepEqual(job.payload, { mode: "real",
+    issuerRevocation: { certificateSha256: f.fingerprint, issuerSha256: f.issuerFingerprint, reason: 1 } });
+  assert.deepEqual([job.status, job.errorCode, job.resultMetadata, job.topologyRedacted],
+    ["succeeded", null, { issuerRevocationSubmissionOutcome: "ca_accepted" }, true]);
+  const { items: log } = await get(f.approver, `jobs/${jobId}/log`);
+  const confirmed = log.find(entry => entry.eventType === "evidence.attached");
+  assert.equal(confirmed.message, "Signed CA status evidence confirms that the certificate is revoked.");
+  assert.deepEqual(Object.keys(confirmed.metadata).sort(), ["checkedAt", "observationId", "sourceJobId"]);
+  for (const path of [revocation, "jobs", ...[jobId, checkId].flatMap(id => [`jobs/${id}`, `jobs/${id}/log`, `jobs/${id}/evidence`])]) {
     const body = JSON.stringify(await get(f.approver, path));
     for (const name of Object.values(names)) assert.equal(body.includes(name), false, `${path} shows ${name}`);
+  }
+  const audit = await query("SELECT action, metadata FROM audit_events WHERE workspace_id = $1 AND action LIKE 'CERTOPS_%'", [f.workspaceId]);
+  assert.ok(audit.some(row => row.action === "CERTOPS_ISSUER_REVOCATION_VERIFIED"));
+  for (const row of audit) {
+    const seen = JSON.stringify(auditMetadataForViewer(row.metadata));
+    for (const name of Object.values(names)) assert.equal(seen.includes(name), false, `${row.action} shows ${name}`);
   }
 });
 

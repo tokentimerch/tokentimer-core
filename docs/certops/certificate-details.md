@@ -142,7 +142,7 @@ does, **CA revocation** appears for file certificates whose
    **Jobs**.
 3. Follow **CA response**, then **Confirmed revocation**. An accepted request is
    not yet proof: only the published OCSP or CRL status confirms it. Viewers see
-   this section without agent and deployment names.
+   this section without the CA address, agent and deployment names.
 
 | Status | What to do |
 |--------|------------|

@@ -333,11 +333,15 @@ export default function IssuerRevocationPanel({ workspaceId, certificateId }) {
             </Alert>
           ) : null}
 
-          {data && certificate ? (
+          {data?.topologyRedacted ? (
+            <Text fontSize='xs' color='dashboard.modal.muted'>
+              The CA address, agent and server names are visible to workspace
+              managers.
+            </Text>
+          ) : data && certificate ? (
             <Text fontSize='sm' overflowWrap='anywhere'>
               CA directory:{' '}
               {directoryOriginOf(certificate.directoryOrigin) || '--'}.
-              {/* Viewers do not receive the agent name. */}
               {certificate.agentName ? ` Agent: ${certificate.agentName}.` : ''}
             </Text>
           ) : null}

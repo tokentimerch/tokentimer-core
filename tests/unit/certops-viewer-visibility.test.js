@@ -21,6 +21,23 @@ describe("CertOps viewer visibility", () => {
       { outcome: "installed", errorCode: "AGENT_RESULT_FAILED", topologyRedacted: true });
   });
 
+  const revocation = { certificateSha256: "aa".repeat(32), issuerSha256: "bb".repeat(32), reason: 4 };
+  const revocationJob = { status: "failed", errorCode: "CA_REJECTED", errorMessage: "ca01.example.com refused",
+    resultMetadata: { issuerRevocationSubmissionOutcome: "ca_rejected" },
+    payload: { mode: "real", issuerRevocationReceiptJobId: "job-1", issuerRevocation: { ...revocation, agentId: "web-01",
+      accountUri: "https://ca01.example.com/acct/1", directoryUrl: "https://ca01.example.com/directory", unlisted: "value" } } };
+
+  it("shows a viewer which certificate a revocation is for, its state and its error code", () => {
+    const seen = viewer.forRole({ authz: { workspaceRole: "viewer" } }, revocationJob, viewer.jobForViewer);
+    assert.deepEqual(seen, { status: "failed", errorCode: "CA_REJECTED", errorMessage: null,
+      resultMetadata: { issuerRevocationSubmissionOutcome: "ca_rejected" },
+      payload: { mode: "real", issuerRevocation: revocation }, topologyRedacted: true });
+  });
+
+  it("shows a manager the whole revocation", () => {
+    assert.equal(viewer.forRole({ authz: { workspaceRole: "workspace_manager" } }, revocationJob, viewer.jobForViewer), revocationJob);
+  });
+
   it("adds no marker when nothing was hidden", () => {
     const entry = { message: "Agent reported result: succeeded", metadata: { attempt: 1, groups: [{ id: "g1", name: "On call" }] } };
     assert.deepEqual(viewer.jobLogEntryForViewer(entry), entry);

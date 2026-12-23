@@ -14594,6 +14594,9 @@ components:
       type: object
       required: [eligibility, certificate, deployments, requests]
       properties:
+        topologyRedacted:
+          type: boolean
+          description: True when the CA address, agent or deployment names were hidden from a viewer. Absent otherwise.
         eligibility:
           type: object
           required: [eligible, approvalRequired, reasons]
@@ -14620,8 +14623,8 @@ components:
             serialNumber: { type: string, nullable: true }
             issuer: { type: string, nullable: true }
             notAfter: { type: string, format: date-time, nullable: true }
-            directoryOrigin: { type: string }
-            agentName: { type: string, description: Omitted for workspace viewers. }
+            directoryOrigin: { type: string, nullable: true, description: Null for a workspace viewer. }
+            agentName: { type: string, nullable: true, description: Null for a workspace viewer. }
         deployments:
           type: object
           required: [items, total]
@@ -14689,7 +14692,7 @@ components:
                       chainStatus: { type: string, enum: [valid, invalid, unknown] }
                       checkedAt: { type: string, format: date-time }
                       validUntil: { type: string, format: date-time, nullable: true }
-                      detail: { type: string, nullable: true, description: Omitted for workspace viewers. }
+                      detail: { type: string, nullable: true, description: Null for a workspace viewer. }
               actions:
                 type: object
                 properties:
