@@ -144,9 +144,21 @@ The agent supports native Windows service installation. Its runtime differs from
   Windows Server 2019), the deploy fails with `UNSUPPORTED_BINDING_SETTINGS`
   before deleting anything, and the detail names the settings involved.
   A binding already serving the target certificate is never affected.
-- **The `http.sys` and certificate-store queries run under PowerShell
-  Constrained Language Mode** (AppLocker or WDAC enforcement), since they
-  only use constructs that mode allows.
+- <a id="restricted-powershell"></a>**App Control for Business (WDAC) and
+  AppLocker enforcement are not qualified.** They put inline PowerShell
+  commands in Constrained Language Mode. The tests switch PowerShell to that
+  mode; none applies a real policy.
+  - Work in that mode: `http.sys` and certificate-store discovery queries, the
+    owner check on credential and state files, and the removal of the used
+    bootstrap token from the service registry value. The owner check refuses a
+    file owned by the built-in Administrator account, because the mode does not
+    expose that account's exact SID. SYSTEM and Administrators are accepted.
+  - Do not work: the key and certificate checks of jobs that target the Windows
+    Certificate Store destination, including the IIS updates that follow. Those
+    jobs fail.
+  - Depend on the policy, untested: the installer and the packaged scripts for
+    external ACME clients and shared certificate import. The policy must trust
+    their publisher.
 - **IIS binding precedence:** an HTTP.sys SNI binding can serve a different
   certificate from an IIS wildcard binding. For a wildcard deployment, the
   agent checks HTTP.sys bindings against the certificate's DNS names and
