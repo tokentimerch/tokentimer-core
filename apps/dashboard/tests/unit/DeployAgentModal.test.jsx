@@ -12,8 +12,10 @@ import { ChakraProvider } from '@chakra-ui/react';
 
 import DeployAgentModal from '../../src/components/certops/DeployAgentModal.jsx';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
-import { AGENT_PACKAGE_VERSION } from '../../src/components/onboarding/agentRelease.js';
-import { buildWindowsPackageSteps } from '../../src/components/onboarding/certopsConfig.js';
+import {
+  buildWindowsPackageLinks,
+  buildWindowsPackageSteps,
+} from '../../src/components/onboarding/certopsConfig.js';
 
 const {
   useWorkspaceMock,
@@ -376,12 +378,9 @@ describe('DeployAgentModal', () => {
     const links = within(
       screen.getByTestId('windows-release-links')
     ).getAllByRole('link');
-    expect(links).toHaveLength(3);
-    expect(links.map(link => link.getAttribute('href'))).toEqual([
-      `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz`,
-      `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz.sha256`,
-      `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/windows-authenticode.json`,
-    ]);
+    expect(links.map(link => link.getAttribute('href'))).toEqual(
+      buildWindowsPackageLinks().map(link => link.url)
+    );
     const packageSteps = buildWindowsPackageSteps();
     for (const [summary, label, script] of [
       [

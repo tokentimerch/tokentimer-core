@@ -54,7 +54,10 @@ import {
 import { clearGoal, skipStep } from './sessionTransitions.js';
 import { scopeCertops } from './certopsScope.js';
 import { scopeAdcs, scopeStoreIssuance } from './adcsModel.js';
-import { windowsDestinationFor } from './certopsMatrix.js';
+import {
+  sharedDestinationFor,
+  windowsDestinationFor,
+} from './certopsMatrix.js';
 import { scopeDistribution } from './distributionModel.js';
 import { resolveNavigation } from './stepNavigation.js';
 import {
@@ -152,6 +155,14 @@ export function nextSteps(goalId, certops, summary = null, saved = {}) {
         'Your setup is only proven once the first enrollment has completed against your CA.',
       ];
     case 'certops_vault':
+      if (
+        sharedDestinationFor(saved) === 'windows-store' &&
+        certops?.distribution?.completed === true
+      ) {
+        return [
+          'Configure or restart the application that uses the certificate, then check that it serves the new one.',
+        ];
+      }
       return [
         certops?.distribution?.verified === true
           ? 'Assign more consumers and request a rollout for each, or request a check-only rollout (no changes) to look for drift.'
@@ -534,6 +545,9 @@ export function DoneCard({ ctx, guidedImportSteps = GUIDED_IMPORT_STEPS }) {
       description={
         (vaultVerified &&
           'Your certificate was published to your material store and its distribution has current verification evidence. Review each consumer in the certificate details, and verify the live service independently.') ||
+        (vaultFilesInstalled &&
+          sharedDestinationFor(saved) === 'windows-store' &&
+          'Your certificate was published to your material store and installed in the Windows certificate store of the selected servers. This confirms installation, not that an application uses it.') ||
         (vaultFilesInstalled &&
           'Your certificate was published to your material store and its files were installed on the selected consumers. File-only delivery confirms installation. Use a service rollout to verify live TLS.') ||
         (storeInstalled &&

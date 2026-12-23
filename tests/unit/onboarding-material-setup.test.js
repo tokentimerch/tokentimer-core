@@ -32,13 +32,14 @@ test("onboarding publication metadata is workspace-scoped, lifecycle-checked and
     { rows: [{ groups: 1, bindings: 0 }] },
     { rows: [{ id: GROUP, active: true, material_store_ref: "customer", material_store_provider: "openbao-kv2",
       issuer_agent_id: "issuer", issuance_profile_ref: "shared", profile_revision: 2,
-      material_version_id: "version", published_at: new Date(), valid_to: new Date(Date.now() + 86400000),
+      material_version_id: "version", certificate_names: ["web.example.test"], published_at: new Date(), valid_to: new Date(Date.now() + 86400000),
       tokenFile: "/must-not-leak", privateKey: "must-not-leak", address: "must-not-leak" }] },
     { rows: [] }, { rows: [{ n: 0 }] },
   ];
   const result = await loadDistributionReality({ query: async (sql, params) => { seen.push({ sql, params }); return answers.shift(); } }, "workspace", { groupId: GROUP });
   const item = result.items[0];
   assert.equal(item.provider, "openbao-kv2"); assert.equal(item.publication.materialVersionId, "version");
+  assert.deepEqual(item.publication.names, ["web.example.test"]);
   assert.equal(item.completed, false, "publication is not consumer convergence");
   assert.equal(JSON.stringify(result).includes("must-not-leak"), false);
   assert.deepEqual(seen[1].params, ["workspace", GROUP]);

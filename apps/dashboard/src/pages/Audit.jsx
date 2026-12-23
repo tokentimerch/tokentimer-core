@@ -204,6 +204,7 @@ const ALL_ACTION_TYPES = [
   'WORKSPACE_DELETED',
   'WORKSPACE_MEMBERSHIP_ACCEPTED',
   // Member management
+  'WORKSPACE_ADMIN_RECOVERED',
   'MEMBER_INVITED_OR_UPDATED',
   'MEMBER_ROLE_CHANGED',
   'MEMBER_REMOVED',
@@ -1540,6 +1541,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
         );
       if (md.invitation_id) parts.push(`Invitation ID: ${md.invitation_id}`);
       if (md.invited_by) parts.push(`Invited by: ${md.invited_by}`);
+      if (md.reason) parts.push(`Reason: ${md.reason}`);
       return parts.length > 0 ? parts.join(' | ') : '';
     } catch (_) {
       return '';
@@ -2085,6 +2087,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
 
     // Member events
     if (
+      action === 'WORKSPACE_ADMIN_RECOVERED' ||
       action === 'MEMBER_INVITED_OR_UPDATED' ||
       action === 'MEMBER_ROLE_CHANGED' ||
       action === 'MEMBER_REMOVED' ||

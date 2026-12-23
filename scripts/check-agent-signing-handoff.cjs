@@ -7,6 +7,7 @@ const path = require("node:path");
 const { ownedSigningTargets } = require("./windows-signing-targets.cjs");
 const { releaseVersion } = require("./check-release-provenance.cjs");
 const { sha256File } = require("../packages/agent/scripts/pack-release.js");
+const { digest: sha256, readGenericArchive } = require("../packages/agent/scripts/windows-runtime-package.js");
 const { version } = require("../packages/agent/package.json");
 const qualifiedCapabilities = require("../packages/agent/src/capabilities/qualified-capabilities.json");
 
@@ -16,6 +17,7 @@ const idPattern = /^[1-9][0-9]*$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 const transportPattern = /^sha256:[a-f0-9]{64}$/;
 const architectures = ["amd64", "arm64"];
+const inventoryName = archive => archive.replace(/\.tgz$/, ".inventory.json");
 
 function parseAnnotation(message) {
   const lines = message.split(/\r?\n/).filter(line => line.startsWith("Windows-Agent-Artifact:"));
@@ -61,6 +63,36 @@ function assertReceipt(receipt, identity) {
       digestPattern.test(file.timestampSignerSha256) && Number.isFinite(Date.parse(file.timestamp)),
     `Invalid signature evidence for ${target}`);
   }
+}
+
+// The verification job checked the signature. This binds its result to the exact
+// files, and the signed inventory to every file of the archive.
+function assertInventory(directory, receipt, { archive, archiveSha256, sourceSha, version }) {
+  const name = inventoryName(archive);
+  for (const [field, file] of [["inventory", name], ["inventorySignature", `${name}.p7`]]) {
+    assert.ok(fs.existsSync(path.join(directory, file)), `The release requires ${file}`);
+    assert.deepEqual(receipt[field], { name: file, sha256: sha256File(path.join(directory, file)) },
+      `${file} differs from the verification receipt`);
+  }
+  assert.ok(digestPattern.test(receipt.inventoryPublisherSha256) &&
+    receipt.files.every(file => file.publisherSha256 === receipt.inventoryPublisherSha256),
+  "The files and the inventory must share one publisher certificate");
+  const files = [...readGenericArchive(fs.readFileSync(path.join(directory, archive)))]
+    .map(([file, bytes]) => ({ path: file, sha256: sha256(bytes), size: bytes.length }))
+    .sort((a, b) => (a.path < b.path ? -1 : 1));
+  const expected = { schemaVersion: 1, sourceCommit: sourceSha, version, architecture: "generic",
+    archive: { name: archive, sha256: archiveSha256 }, files };
+  assert.ok(fs.readFileSync(path.join(directory, name), "utf8") === `${JSON.stringify(expected, null, 2)}\n`,
+    "The signed inventory differs from the archive");
+}
+
+// The qualification archive has the same name, version and publisher as a release.
+// A signed inventory would let it pass the published check.
+function assertNoInventory(directory, receipt, { archive }) {
+  const name = inventoryName(archive);
+  assert.ok([name, `${name}.p7`].every(file => !fs.existsSync(path.join(directory, file))) &&
+    !Object.keys(receipt).some(field => field.startsWith("inventory")),
+  "A qualification archive must not have a release inventory");
 }
 
 function query(endpoint) {
@@ -118,9 +150,15 @@ function main([operation, directory]) {
     const checksum = fs.readFileSync(path.join(directory, archive + ".sha256"), "utf8");
     assert.equal(checksum, `${archiveSha256}  ${archive}\n`, "Final agent checksum differs from the archive");
     const receipt = JSON.parse(fs.readFileSync(path.join(directory, "windows-authenticode.json"), "utf8"));
-    assertReceipt(receipt, { sourceSha, version, archive, archiveSha256,
-      runId: env.TT_PRODUCER_RUN, attempt: env.TT_PRODUCER_ATTEMPT });
-    output({ "archive-sha256": archiveSha256 });
+    const identity = { sourceSha, version, archive, archiveSha256,
+      runId: env.TT_PRODUCER_RUN, attempt: env.TT_PRODUCER_ATTEMPT };
+    assertReceipt(receipt, identity);
+    const profile = env.TT_PACKAGE_PROFILE || "release";
+    assert.ok(["release", "windows-material-iis-qualification"].includes(profile), "Unknown Windows agent package profile");
+    (profile === "release" ? assertInventory : assertNoInventory)(directory, receipt, identity);
+    output({ "archive-sha256": archiveSha256, ...(profile === "release" ? {
+      "inventory-sha256": receipt.inventory.sha256, "inventory-signature-sha256": receipt.inventorySignature.sha256,
+    } : {}) });
   } else {
     throw new Error("Expected resolve, resolve-qualification, transfer or receipt");
   }
@@ -135,4 +173,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseAnnotation, assertProducer, assertArtifact, assertReceipt };
+module.exports = { parseAnnotation, assertProducer, assertArtifact, assertReceipt, assertInventory, assertNoInventory };

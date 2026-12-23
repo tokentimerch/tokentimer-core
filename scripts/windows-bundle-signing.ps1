@@ -21,7 +21,7 @@ $name = "tokentimer-agent-$version-windows-amd64"
 $unsigned = Join-Path $Stage "unsigned/$name.tgz"
 $files = Join-Path $Stage 'files'
 $signed = Join-Path $Stage 'signed'
-$dotnet = Join-Path $Stage 'dotnet/dotnet.exe'
+$signer = Join-Path $PSScriptRoot 'windows-inventory-signing.ps1'
 
 function Get-Sha256([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -49,54 +49,18 @@ function New-DescribedPackage {
     node $bundle check --dir $signed --version $version --source-commit $env:GITHUB_SHA
 }
 
-function Build-InventorySigner {
-    $sdkZip = Join-Path $Stage 'dotnet-sdk.zip'
-    Invoke-WebRequest -Uri 'https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-win-x64.zip' `
-        -OutFile $sdkZip -MaximumRedirection 2 -TimeoutSec 180
-    if ((Get-FileHash -LiteralPath $sdkZip -Algorithm SHA512).Hash -ne '330ddd2665b43cd2e428216a0d8ea1ac7bb19b5434fdc530e62010dc3b52823a620bf95489d628e1ed6f5122401793ee4887cca4a019122361a1231497f632ee') {
-        throw 'The exact Microsoft .NET SDK archive is required'
-    }
-    [IO.Compression.ZipFile]::ExtractToDirectory($sdkZip, (Split-Path -Parent $dotnet))
-    $project = (New-Item -ItemType Directory -Path (Join-Path $Stage 'signer-source')).FullName
-    foreach ($file in 'InventoryCmsSigner.csproj', 'InventoryCmsProducer.cs', 'NuGet.Config', 'Program.cs', 'packages.lock.json') {
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "windows-inventory-cms-signer/$file") -Destination $project
-    }
-    $env:DOTNET_CLI_HOME = Join-Path $Stage 'dotnet-home'
-    $env:NUGET_PACKAGES = Join-Path $Stage 'nuget-packages'
-    $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
-    $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
-    Push-Location -LiteralPath $project
-    try {
-        & $dotnet restore ./InventoryCmsSigner.csproj --configfile ./NuGet.Config --locked-mode
-        & $dotnet build ./InventoryCmsSigner.csproj --no-restore -c Release --output (Join-Path $Stage 'signer')
-    } finally {
-        Pop-Location
-    }
-}
-
 switch ($Operation) {
     'Extract' { Invoke-ArchiveTool extract }
     'Describe' { New-DescribedPackage }
     'SignInventory' {
-        # The signer refuses a certificate that rotated since the files were signed.
-        $publishers = @(Get-SigningTarget |
-            ForEach-Object { (Get-AuthenticodeSignature -LiteralPath $_).SignerCertificate.GetCertHashString('SHA256').ToLowerInvariant() } |
-            Select-Object -Unique)
-        if ($publishers.Count -ne 1) { throw 'All packaged files must share one publisher certificate' }
-        Build-InventorySigner
-        $env:PILOT_STAGE = $signed
-        $env:PILOT_VERSION = $version
-        $env:PILOT_QUALIFICATION_PROFILE = 'release'
-        $env:PILOT_INVENTORY_SHA256 = Get-Sha256 (Join-Path $signed "$name.inventory.json")
-        & $dotnet (Join-Path $Stage 'signer/InventoryCmsSigner.dll') $publishers[0]
-        if (!(Test-Path -LiteralPath (Join-Path $signed "$name.inventory.json.p7") -PathType Leaf)) { throw 'The inventory signature is missing' }
+        & $signer -Stage $Stage -Package windows-amd64 -Version $version -SignedFile (Get-SigningTarget)
     }
     'Rehearse' {
         Invoke-ArchiveTool extract
         # Signing changes exactly these files. Any other change stops the repackaging.
         foreach ($file in Get-SigningTarget) { [IO.File]::AppendAllText($file, "# signing rehearsal`n") }
         New-DescribedPackage
-        Build-InventorySigner
+        & $signer -Stage $Stage -Package windows-amd64 -Version $version -Rehearse
         # Well-formed test pins that match no certificate. The refusal below comes first.
         $env:TT_SIGNING_PROFILE_EKU = '1.3.6.1.4.1.311.97.9.9.9.9'
         $env:TT_SIGNING_ISSUER_SHA256 = '0' * 64
