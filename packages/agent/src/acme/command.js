@@ -7,13 +7,25 @@
 
 const childProcess = require("node:child_process");
 
+/**
+ * acme.sh 3.1.2 leaves its home folder unquoted in the curl command it builds, so a
+ * space in that path (as in "C:\Program Files") breaks every request. Start it in
+ * that folder and name it "." instead: same files, same permissions, no space.
+ */
+function withoutSpacesInAcmeHome(argv, env) {
+  const home = env?.LE_CONFIG_HOME;
+  if (!home || !/\s/.test(home) || !argv.includes(home)) return {argv, env};
+  return {argv: argv.map(value => value === home ? "." : value), env: {...env, LE_CONFIG_HOME: "."}, cwd: home};
+}
+
 /** Run one allowlisted command without a shell or inherited agent secrets.
  * A native POSIX child owns a fresh process group: its PGID cannot be reused
  * while any descendant remains. This lets cancellation drain that exact group
  * even when the original tool has already exited. Windows termination targets
  * a wrapper's live PID; its Job Object owns descendants even after launcher exit.
  */
-function execWithoutShell(execFileImpl, argv, timeoutMs, env, signal) {
+function execWithoutShell(execFileImpl, requestedArgv, timeoutMs, requestedEnv, signal) {
+  const {argv, env, cwd} = withoutSpacesInAcmeHome(requestedArgv, requestedEnv);
   if (signal?.aborted) {
     return Promise.resolve({exitCode: null, stdout: "", stderr: "", execError: new Error("ACME command cancelled before execution")});
   }
@@ -77,8 +89,8 @@ function execWithoutShell(execFileImpl, argv, timeoutMs, env, signal) {
         // POSIX uses a process group; Windows assigns a suspended child to a
         // kill-on-close Job Object before allowing it to execute.
         child = windowsJob
-          ? childProcess.spawn(require("node:path").join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", require("node:path").join(__dirname, "windows-command.ps1")], {windowsHide: true, env, stdio: ["pipe", "pipe", "pipe"]})
-          : childProcess.spawn(argv[0], argv.slice(1), {detached: true, windowsHide: true, env, stdio: ["ignore", "pipe", "pipe"]});
+          ? childProcess.spawn(require("node:path").join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", require("node:path").join(__dirname, "windows-command.ps1")], {windowsHide: true, env, cwd, stdio: ["pipe", "pipe", "pipe"]})
+          : childProcess.spawn(argv[0], argv.slice(1), {detached: true, windowsHide: true, env, cwd, stdio: ["ignore", "pipe", "pipe"]});
         if (windowsJob) {
           child.stdin.on("error", () => {}); // Spawn/close handlers report wrapper failure.
           // One framed request avoids waiting for Windows pipe EOF before startup.
@@ -104,6 +116,7 @@ function execWithoutShell(execFileImpl, argv, timeoutMs, env, signal) {
           windowsHide: true,
           maxBuffer: 10 * 1024 * 1024,
           env,
+          cwd,
         }, finish);
       }
       if (!settled) {

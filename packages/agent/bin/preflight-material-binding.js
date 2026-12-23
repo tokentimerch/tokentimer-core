@@ -31,7 +31,7 @@ async function main(){
   }
   const binding=config.materialBindings?.[bindingId];if(!binding)throw failure("material_binding_policy_denied");
   const report=await preflightPinnedDeployment({job:{workspaceId:binding.workspaceId,agentId:config.agentId,materialDeployment:intent},
-    stores:config.materialStores,bindings:config.materialBindings,stateDir,policyEngine:createPolicyEngine(loadPolicyConfig(config.policy),{declaredTargetSelectors:config.declaredTargetSelectors})});
+    stores:config.materialStores,bindings:config.materialBindings,stateDir,policyEngine:createPolicyEngine(loadPolicyConfig(config.policy || {}),{declaredTargetSelectors:config.declaredTargetSelectors})});
   process.stdout.write(JSON.stringify(report)+"\n");if(!report.ready)process.exitCode=1;
 }
 if(require.main===module)main().catch(error=>{process.stderr.write(`${/^material_[a-z_]+$/.test(error.code || error.message)?error.code || error.message:"material_preflight_failed"}\n`);process.exitCode=1;});
