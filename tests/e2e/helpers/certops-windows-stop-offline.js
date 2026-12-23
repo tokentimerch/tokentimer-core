@@ -142,12 +142,7 @@ async function qualifyStoppedOffline(c) {
   active.add(receipt.root);
   fs.writeFileSync(marker, markerBytes, { flag: "wx", mode: 0o600 });
   const markerStat = fs.lstatSync(marker, { bigint: true });
-  const expected = {
-    host: path.join(receipt.root, "app/bin/tokentimer-agent-host-amd64.exe"),
-    node: process.execPath,
-    entry: path.join(receipt.root, "app/bin/tokentimer-agent.js"),
-    config: configDir,
-  };
+  const expected = installed.installedService(receipt, configDir);
   const processes = () => {
     installed.assertOwnedRoot(receipt);
     const value = JSON.parse(ps(installed.observationScript()));

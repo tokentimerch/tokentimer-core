@@ -399,12 +399,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
   installed.assertOwnedRoot(receipt);
   assert.equal(receipt.historicalSupportingOnly, false);
   assertCleanupSafe(receipt.root);
-  const expectedInstalled = {
-    host: path.join(receipt.root, "app/bin/tokentimer-agent-host-amd64.exe"),
-    node: process.execPath,
-    entry: path.join(receipt.root, "app/bin/tokentimer-agent.js"),
-    config: configDir,
-  };
+  const expectedInstalled = installed.installedService(receipt, configDir);
   const observeInstalled = () => {
     const value = JSON.parse(ps(installed.observationScript()));
     installed.validateObservation(value, expectedInstalled);

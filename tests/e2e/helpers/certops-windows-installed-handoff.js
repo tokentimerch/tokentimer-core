@@ -454,7 +454,7 @@ async function qualifyInstalledStateHandoff({
         "-File",
         wrapper,
         "-NodePath",
-        process.execPath,
+        require("./certops-windows-installed-paths").installedNode(installedPathReceipt),
         "-Entry",
         entry,
         "-ProtocolDirectory",

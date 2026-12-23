@@ -18,6 +18,14 @@ on:
           - windows-2022
           - windows-2025
           - all
+      windows_package:
+        description: Windows package to install; the generic archive, the package with bundled Node.js, or both
+        type: choice
+        default: both
+        options:
+          - both
+          - generic
+          - bundled
       key_profile:
         description: Windows key profile; choose all for complete algorithm qualification
         type: choice
@@ -41,6 +49,7 @@ jobs:
       max-parallel: 2
       matrix:
         windows_server: ${{ fromJSON(inputs.windows_server == 'all' && '["windows-2022","windows-2025"]' || format('["{0}"]', inputs.windows_server)) }}
+        windows_package: ${{ fromJSON(inputs.windows_package == 'both' && '["generic","bundled"]' || format('["{0}"]', inputs.windows_package)) }}
         key_profile: ${{ fromJSON(inputs.key_profile == 'all' && '["rsa-2048","rsa-3072","rsa-4096","ec-p256","ec-p384"]' || format('["{0}"]', inputs.key_profile)) }}
     defaults:
       run:
@@ -50,6 +59,7 @@ jobs:
       CERTOPS_ENABLED: 'true'
       CERTOPS_PROTOCOL_DISPOSABLE_STACK: '1'
       CERTOPS_WINDOWS_KEY_PROFILE: ${{ matrix.key_profile }}
+      CERTOPS_WINDOWS_PACKAGE: ${{ matrix.windows_package }}
       CERTOPS_WINDOWS_DISPOSABLE_HOST: '1'
       CERTOPS_WER_EXPERIMENTAL_PROBE: ${{ inputs.wer_probe && '1' || '0' }}
       DB_HOST: '127.0.0.1'
@@ -76,14 +86,14 @@ jobs:
       - name: Verify actual benign retained-job process containment
         run: node --test packages/agent/scripts/host/windows-contained-process.test.js
       - name: Checkout immutable historical release source
-        if: inputs.historical_upgrade && matrix.key_profile == 'rsa-2048'
+        if: inputs.historical_upgrade && matrix.key_profile == 'rsa-2048' && matrix.windows_package == 'generic'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: d72d7b9c941c8b1ac040f4106bafb22fe502e813
           path: qualification-historical-source
           persist-credentials: false
       - name: Verify historical release tag and build its own Windows package
-        if: inputs.historical_upgrade && matrix.key_profile == 'rsa-2048'
+        if: inputs.historical_upgrade && matrix.key_profile == 'rsa-2048' && matrix.windows_package == 'generic'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -95,6 +105,13 @@ jobs:
           node scripts/certops-historical-windows-package.js $source $output
           if ($LASTEXITCODE) { throw 'Historical source-only native package build failed' }
           "CERTOPS_WINDOWS_HISTORICAL_PACKAGE=$output" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Download the verified Node.js archive of the bundled package
+        if: matrix.windows_package == 'bundled'
+        run: |
+          $inputs = Join-Path $env:RUNNER_TEMP 'windows-bundle-inputs'
+          node scripts/windows-bundle.cjs fetch --out $inputs
+          if ($LASTEXITCODE) { throw 'Verified Node.js download failed' }
+          "CERTOPS_WINDOWS_BUNDLE_INPUTS=$inputs" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Prepare IIS and pinned native ACME fixture tools
         run: |
           $result = Install-WindowsFeature Web-Server,Web-Scripting-Tools -IncludeManagementTools
@@ -130,7 +147,7 @@ jobs:
           $launchDir = Join-Path $env:RUNNER_TEMP $taskName
           New-Item -ItemType Directory -Path $launchDir | Out-Null
           $environment = [ordered]@{}
-          foreach ($name in @('NODE_ENV','CERTOPS_ENABLED','CERTOPS_PROTOCOL_DISPOSABLE_STACK','CERTOPS_WINDOWS_KEY_PROFILE','CERTOPS_WINDOWS_DISPOSABLE_HOST','CERTOPS_WINDOWS_HISTORICAL_PACKAGE','CERTOPS_WER_EXPERIMENTAL_PROBE','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_TEMP','DB_HOST','DB_PORT','DB_USER','DB_PASSWORD','DB_NAME','CERTOPS_WINDOWS_BASH','CERTOPS_WINDOWS_ACMESH','GITHUB_SHA','PATH')) {
+          foreach ($name in @('NODE_ENV','CERTOPS_ENABLED','CERTOPS_PROTOCOL_DISPOSABLE_STACK','CERTOPS_WINDOWS_KEY_PROFILE','CERTOPS_WINDOWS_PACKAGE','CERTOPS_WINDOWS_BUNDLE_INPUTS','CERTOPS_WINDOWS_DISPOSABLE_HOST','CERTOPS_WINDOWS_HISTORICAL_PACKAGE','CERTOPS_WER_EXPERIMENTAL_PROBE','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_TEMP','DB_HOST','DB_PORT','DB_USER','DB_PASSWORD','DB_NAME','CERTOPS_WINDOWS_BASH','CERTOPS_WINDOWS_ACMESH','GITHUB_SHA','PATH')) {
             $environment[$name] = [Environment]::GetEnvironmentVariable($name)
           }
           $environment['GIT_CONFIG_COUNT'] = '1'
@@ -184,8 +201,18 @@ jobs:
         run: |
           node scripts/certops-windows-stop-offline-postgres.js cleanup
           if ($LASTEXITCODE) { throw 'Owned PostgreSQL cleanup failed; private state preserved' }
+      - name: Preserve sanitized report of the bundled package
+        if: always() && matrix.windows_package == 'bundled'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: installed-windows-agent-acme-iis-${{ matrix.windows_server }}-${{ matrix.key_profile }}-bundled
+          path: |
+            qualification-results/windows-installed-bundled-${{ matrix.key_profile }}.json
+            qualification-results/windows-native-stage.json
+            qualification-results/windows-candidate-${{ matrix.key_profile }}.json
+          if-no-files-found: error
       - name: Preserve sanitized execution report
-        if: always()
+        if: always() && matrix.windows_package == 'generic'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: installed-windows-agent-acme-iis-${{ matrix.windows_server }}-${{ matrix.key_profile }}

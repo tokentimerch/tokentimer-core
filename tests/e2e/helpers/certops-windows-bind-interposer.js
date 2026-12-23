@@ -54,7 +54,7 @@ async function start(c) {
   installed.assertOwnedRoot(c.receipt);
   const root = c.receipt.root, directory = path.join(root, PREFIX + crypto.randomBytes(16).toString("hex"));
   assertCleanupSafe(root);
-  const expected = { host: path.join(root, "app/bin/tokentimer-agent-host-amd64.exe"), node: process.execPath, entry: path.join(root, "app/bin/tokentimer-agent.js"), config: c.configDir };
+  const expected = installed.installedService(c.receipt, c.configDir);
   const observe = () => { const result = JSON.parse(c.ps(installed.observationScript())); installed.validateObservation(result, expected); return result; };
   const original = observe();
   fs.mkdirSync(directory, { mode: 0o700 });

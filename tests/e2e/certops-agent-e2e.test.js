@@ -472,8 +472,8 @@ describe("CertOps agent surface E2E", () => {
     });
   }
   if (process.env.CERTOPS_REAL_WINDOWS_REQUIRED === "1") {
-    it("real Windows: installed agent claims ACME CNG IIS deployment and persists independently verified certificate evidence", { timeout: process.env.CERTOPS_WINDOWS_FAILED_ROLLBACK_REQUIRED === "1" ? 1200000 : process.env.CERTOPS_WINDOWS_ALIVE_GRACE_REQUIRED === "1" ? 6000000 : process.env.CERTOPS_WINDOWS_STOP_OFFLINE_REQUIRED === "1" ? 2400000 : process.env.CERTOPS_REPORT_SCOPE?.startsWith("real-agent-windows-acme-iis/") ? 2880000 : 1920000 }, async (t) => {
-      const checkpoint = process.env.CERTOPS_REPORT_SCOPE?.startsWith("real-agent-windows-acme-iis/")
+    it("real Windows: installed agent claims ACME CNG IIS deployment and persists independently verified certificate evidence", { timeout: process.env.CERTOPS_WINDOWS_FAILED_ROLLBACK_REQUIRED === "1" ? 1200000 : process.env.CERTOPS_WINDOWS_ALIVE_GRACE_REQUIRED === "1" ? 6000000 : process.env.CERTOPS_WINDOWS_STOP_OFFLINE_REQUIRED === "1" ? 2400000 : process.env.CERTOPS_REPORT_SCOPE?.startsWith("real-agent-windows-acme-iis") ? 2880000 : 1920000 }, async (t) => {
+      const checkpoint = process.env.CERTOPS_REPORT_SCOPE?.startsWith("real-agent-windows-acme-iis")
         ? require("./helpers/certops-windows-native-checkpoint").createNativeCheckpoint(repoRoot)
         : undefined;
       // Reports name the file that declares a test, and only this one is accepted.

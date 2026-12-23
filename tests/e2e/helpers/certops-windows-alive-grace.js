@@ -150,12 +150,7 @@ async function qualifyAliveGrace(c) {
       r = native.readOwned(file, 65536);
     return { file, bytes: r.bytes, dev: r.stat.dev, ino: r.stat.ino };
   });
-  const expected = {
-    host: path.join(c.receipt.root, "app/bin/tokentimer-agent-host-amd64.exe"),
-    node: process.execPath,
-    entry: path.join(c.receipt.root, "app/bin/tokentimer-agent.js"),
-    config: configDir,
-  };
+  const expected = installed.installedService(c.receipt, configDir);
   const observe = () => {
       owner.check();
       installed.assertOwnedRoot(c.receipt);

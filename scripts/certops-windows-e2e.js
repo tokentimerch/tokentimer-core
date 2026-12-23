@@ -46,6 +46,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { spawnProtectedTestNode } = require("../tests/e2e/helpers/certops-windows-installed-paths");
+const bundledPackage = require("../tests/e2e/helpers/certops-windows-bundled-package");
 const { withPebble } = require("./certops-real-acme");
 const { verify } = require("./certops-stack-report");
 const required = require("../tests/e2e/agent-protocol-required-tests.json").requiredTests;
@@ -54,10 +55,12 @@ async function main() {
   assert.equal(process.platform, "win32");
   const keyProfile = process.env.CERTOPS_WINDOWS_KEY_PROFILE || "rsa-2048";
   assert.ok(["rsa-2048", "rsa-3072", "rsa-4096", "ec-p256", "ec-p384"].includes(keyProfile));
-  const scope = `real-agent-windows-acme-iis/${keyProfile}`;
+  // The release collector accepts the first scope only, for the generic package.
+  const bundled = bundledPackage.selectedPackage() === "bundled";
+  const scope = `real-agent-windows-acme-iis${bundled ? "-bundled" : ""}/${keyProfile}`;
   fs.mkdirSync("qualification-results", { recursive: true });
   await withPebble(async (fixtureEnv) => {
-    const report = `qualification-results/windows-real-${keyProfile}.jsonl`;
+    const report = `qualification-results/windows-${bundled ? "bundled" : "real"}-${keyProfile}.jsonl`;
     const result = spawnProtectedTestNode(["--test", "--test-force-exit", "--test-reporter=./scripts/certops-stack-reporter.js", `--test-reporter-destination=${report}`, "tests/e2e/certops-agent-e2e.test.js"], { stdio: "inherit", timeout: 3000000, env: { ...process.env, ...fixtureEnv, CERTOPS_E2E_REQUIRED: "1", CERTOPS_REAL_WINDOWS_REQUIRED: "1", CERTOPS_CSR_DISPOSABLE_STACK: "1", CERTOPS_REPORT_SCOPE: scope } });
     assert.equal(result.status, 0, "Windows installed-agent journey failed");
     const adoption = JSON.parse(fs.readFileSync(`qualification-results/windows-adoption-${keyProfile}.json`, "utf8"));
@@ -79,7 +82,7 @@ async function main() {
     assert.equal(dryRun.suite, "windows-certificate-dry-run");
     assert.deepEqual(require("./certops-qualification-report").verifyReport(dryRun), []);
     require("../tests/e2e/helpers/certops-windows-certificate-dry-run").verifyProof(dryRun.nativeCertificateDryRun);
-    if (keyProfile === "rsa-2048") {
+    if (keyProfile === "rsa-2048" && !bundled) {
       const renameRefusal=JSON.parse(fs.readFileSync("qualification-results/windows-first-rename-refusal.json","utf8"));
       assert.equal(renameRefusal.suite,"windows-installer-first-rename-refusal");
       assert.deepEqual(require("./certops-qualification-report").verifyReport(renameRefusal),[]);
@@ -96,6 +99,16 @@ async function main() {
     }
     verify(fs.readFileSync(report, "utf8"), [...required, require("../tests/e2e/helpers/certops-windows-signing-pin-refusal").SCENARIO, require("../tests/e2e/helpers/certops-windows-installed-verify-rollback").SCENARIO, require("../tests/e2e/helpers/certops-windows-multi-target-admission-refusal").SCENARIO, require("../tests/e2e/helpers/certops-windows-active-service-controls").SCENARIO, require("../tests/e2e/helpers/certops-windows-credential-refusal").SCENARIO, require("../tests/e2e/helpers/certops-windows-retention-config").SCENARIO, require("../tests/e2e/helpers/certops-windows-public-retirement").SCENARIO, require("../tests/e2e/helpers/certops-windows-config-encoding").SCENARIO, require("../tests/e2e/helpers/certops-windows-service-controls").SCENARIO, journey], "certops-agent-e2e.test.js", scope);
     verify(fs.readFileSync(report, "utf8"), [...required, require("../tests/e2e/helpers/certops-windows-signing-pin-refusal").SCENARIO, require("../tests/e2e/helpers/certops-windows-installed-verify-rollback").SCENARIO, require("../tests/e2e/helpers/certops-windows-multi-target-admission-refusal").SCENARIO, require("../tests/e2e/helpers/certops-windows-active-service-controls").SCENARIO, require("../tests/e2e/helpers/certops-windows-installed-weak-acl").SCENARIO, require("../tests/e2e/helpers/certops-windows-retention-config").SCENARIO, require("../tests/e2e/helpers/certops-windows-public-retirement").SCENARIO, require("../tests/e2e/helpers/certops-windows-config-encoding").SCENARIO, require("../tests/e2e/helpers/certops-windows-service-controls").SCENARIO, journey], "certops-agent-e2e.test.js", scope);
+    if (bundled) {
+      // The journey already verified each native proof. Only this summary is
+      // published, so that no report of the generic package can be replaced.
+      const facts = JSON.parse(fs.readFileSync(`qualification-results/${bundledPackage.FACTS_NAME}`, "utf8"));
+      bundledPackage.verifyBundledFacts(facts);
+      fs.writeFileSync(`qualification-results/windows-installed-bundled-${keyProfile}.json`,
+        `${JSON.stringify({ schemaVersion: 1, kind: "windows-installed-agent-journey", status: "passed", keyProfile, candidateSha: process.env.GITHUB_SHA, ...facts }, null, 2)}\n`, { flag: "wx" });
+      console.log("Windows installed-agent journey passed with the unsigned package with bundled Node.js");
+      return;
+    }
     verify(fs.readFileSync(report, "utf8"), [...required, require("../tests/e2e/helpers/certops-windows-signing-pin-refusal").SCENARIO, require("../tests/e2e/helpers/certops-windows-installed-verify-rollback").SCENARIO, require("../tests/e2e/helpers/certops-windows-multi-target-admission-refusal").SCENARIO, require("../tests/e2e/helpers/certops-windows-active-service-controls").SCENARIO, require("../tests/e2e/helpers/certops-windows-source-junction").SCENARIO, require("../tests/e2e/helpers/certops-windows-retention-config").SCENARIO, require("../tests/e2e/helpers/certops-windows-public-retirement").SCENARIO, require("../tests/e2e/helpers/certops-windows-config-encoding").SCENARIO, require("../tests/e2e/helpers/certops-windows-service-controls").SCENARIO, journey], "certops-agent-e2e.test.js", scope);
     const journeyEvent=fs.readFileSync(report,"utf8").split(/\r?\n/).filter(Boolean).map(line=>JSON.parse(line)).find(event=>event.name===journey);
     require("../tests/e2e/helpers/certops-windows-public-issuance").verifyPublicIssuanceFacts(journeyEvent.windowsPublicIssuance);
