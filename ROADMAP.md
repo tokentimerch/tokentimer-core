@@ -47,7 +47,7 @@ called stable while they are open.
   replace-compromised, decommission, and verify-revocation. Encrypted
   issuer credentials fail closed if the key is missing.
   The first increment validates ACME directories through the issuer API.
-  The [proposed ACME revocation design](docs/adr/0018-certops-acme-ca-revocation.md)
+  The [accepted ACME revocation design](docs/adr/0018-certops-acme-ca-revocation.md)
   covers Linux agents. The next increment binds a signed revocation request
   to the original Certbot issuance, records the CA submission and confirms it
   with OCSP/CRL evidence. The capability awaits packaged-agent qualification.
