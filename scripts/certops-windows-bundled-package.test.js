@@ -115,13 +115,8 @@ for (const [name, program] of WORKFLOWS) test(`${name} workflow offers both pack
   assert.match(download, /if: matrix\.windows_package == 'bundled'\n/);
   assert.match(download, /node scripts\/windows-bundle\.cjs fetch --out /);
   const artifacts = [...workflow.matchAll(/ {10}name: (\S.*)\n/g)].map((row) => row[1]);
-  if (name === "e2e") {
-    assert.equal(artifacts.length, 2);
-    assert.equal(artifacts.filter((artifact) => artifact.endsWith("-bundled")).length, 1);
-    for (const step of workflow.split("      - ").filter((text) => /historical/i.test(text.split("\n")[0])))
-      assert.match(step, /if: [^\n]*matrix\.windows_package == 'generic'\n/);
-  } else {
-    assert.equal(artifacts.length, 1);
-    assert.ok(artifacts[0].endsWith("${{ matrix.windows_package == 'bundled' && '-bundled' || '' }}"));
-  }
+  assert.equal(artifacts.length, 1);
+  assert.ok(artifacts[0].endsWith("${{ matrix.windows_package == 'bundled' && '-bundled' || '' }}"));
+  for (const step of name === "e2e" ? workflow.split("      - ").filter((text) => /historical/i.test(text.split("\n")[0])) : [])
+    assert.match(step, /if: [^\n]*matrix\.windows_package == 'generic'\n/);
 });

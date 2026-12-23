@@ -201,23 +201,15 @@ jobs:
         run: |
           node scripts/certops-windows-stop-offline-postgres.js cleanup
           if ($LASTEXITCODE) { throw 'Owned PostgreSQL cleanup failed; private state preserved' }
-      - name: Preserve sanitized report of the bundled package
-        if: always() && matrix.windows_package == 'bundled'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: installed-windows-agent-acme-iis-${{ matrix.windows_server }}-${{ matrix.key_profile }}-bundled
-          path: |
-            qualification-results/windows-installed-bundled-${{ matrix.key_profile }}.json
-            qualification-results/windows-native-stage.json
-            qualification-results/windows-candidate-${{ matrix.key_profile }}.json
-          if-no-files-found: error
       - name: Preserve sanitized execution report
-        if: always() && matrix.windows_package == 'generic'
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: installed-windows-agent-acme-iis-${{ matrix.windows_server }}-${{ matrix.key_profile }}
+          name: installed-windows-agent-acme-iis-${{ matrix.windows_server }}-${{ matrix.key_profile }}${{ matrix.windows_package == 'bundled' && '-bundled' || '' }}
           path: |
             qualification-results/windows-real-${{ matrix.key_profile }}.jsonl
+            qualification-results/windows-bundled-${{ matrix.key_profile }}.jsonl
+            qualification-results/windows-installed-bundled-${{ matrix.key_profile }}.json
             qualification-results/windows-native-stage.json
             qualification-results/windows-installed-paths-${{ matrix.key_profile }}.json
             qualification-results/windows-installed-handoff-${{ matrix.key_profile }}.json

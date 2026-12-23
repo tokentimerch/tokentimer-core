@@ -29,7 +29,7 @@ Ordinary hosted Windows/Linux, API/PostgreSQL, browser, local ACME/DNS and kind 
 | `ci` with `native_windows_bundle` | Bundled: install, restart, repair and uninstall |
 | `windows-agent-bundled-qualification` | Bundled and signed |
 
-The generic package uses the Node.js installed on the server. The bundled package includes its own. Names of bundled reports and artifacts end in `-bundled`, and release collection refuses them. They list the scenarios that this package does not support, such as the upgrade from v0.21.1, as not applicable. An unsigned package never qualifies a release.
+The generic package uses the Node.js installed on the server. The bundled package includes its own. Artifacts of the bundled package end in `-bundled`, and release collection ignores their reports. These reports list the scenarios that this package does not support, such as the upgrade from v0.21.1, as not applicable. An unsigned package never qualifies a release.
 
 ## Find the owning source
 
