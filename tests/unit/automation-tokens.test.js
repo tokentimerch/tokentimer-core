@@ -8,7 +8,7 @@ const request = require("supertest");
 const family = require("../../apps/api/services/credentials/automationTokenFamily");
 const { parseCreation } = require("../../apps/api/services/automationTokens");
 const {
-  SCAN_ROUTES, IMPORT_ROUTES, isAutomationTokenCsrfExemptRequest, guardAutomationTokenRoutes,
+  SCAN_ROUTES, IMPORT_ROUTES, automationBearer, isAutomationTokenCsrfExemptRequest, guardAutomationTokenRoutes,
 } = require("../../apps/api/middleware/automation-token-boundary");
 const {
   allowAutomationToken, createAutomationLimiter, requireAutomationImportScan,
@@ -17,6 +17,18 @@ const {
 const { requireIntegrationQuota } = require("../../apps/api/services/rbac");
 const { getApiLimiter } = require("../../apps/api/middleware/rateLimit");
 const { scrubLogString } = require("../../apps/api/utils/logger");
+
+test("automation bearer parsing accepts HTTP whitespace and checks the credential family", () => {
+  const token = family.generate();
+  const parse = (authorization) => automationBearer({ headers: { authorization } });
+  assert.equal(parse(` \tbEaReR\t  ${token} \t`), token);
+  assert.equal(parse(`Bearer ${token.toUpperCase()}`), token.toUpperCase());
+  assert.equal(parse(`Bearer${token}`), null);
+  assert.equal(parse(`Basic ${token}`), null);
+  assert.equal(parse("Bearer other-token"), null);
+  assert.equal(parse("Bearer \t"), null);
+  assert.equal(parse([`Bearer ${token}`]), null);
+});
 
 test("only the exact cookie-free automation POST routes qualify for CSRF exemption", () => {
   const req = { method: "POST", baseUrl: "/api", headers: { authorization: `Bearer ${family.generate()}` } };

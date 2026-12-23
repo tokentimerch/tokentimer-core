@@ -18,9 +18,14 @@ const renewPost = new RegExp(`^${renewBase}/(?:preview|requests)$`);
 const renewGet = new RegExp(`^${renewBase}/requests/${UUID_SEGMENT}$`);
 
 function automationBearer(req) {
-  const match = /^\s*Bearer[ \t]+(.*)$/i.exec(req.headers?.authorization || "");
-  const raw = match?.[1].trim();
-  return raw?.toLowerCase().startsWith(family.prefix) ? raw : null;
+  const header = req.headers?.authorization;
+  if (typeof header !== "string") return null;
+  const value = header.trimStart();
+  const scheme = /^Bearer[ \t]/i.exec(value);
+  if (!scheme) return null;
+  const raw = value.slice(scheme[0].length).trim();
+  return !/[\r\n\u2028\u2029]/.test(raw) &&
+    raw.slice(0, family.prefix.length).toLowerCase() === family.prefix ? raw : null;
 }
 
 function hasCookies(req) {
