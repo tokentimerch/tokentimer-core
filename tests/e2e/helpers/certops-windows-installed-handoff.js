@@ -676,6 +676,9 @@ async function qualifyInstalledStateHandoff({
     // Separate identity from custody: no predecessor credential, pending
     // registration transaction, outbound queue or sequence allocator migrates.
     const copied = copyCustody(configDir, target, platform);
+    // The copy blocks this process longer than the API keeps an idle connection.
+    // Let Node.js drop that connection, or the next request fails (ECONNRESET).
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     assert.ok(copied.some((row) => row.file.startsWith("job-journal/")));
     assert.ok(copied.some((row) => row.file.startsWith("windows-cert-store/")));
     assert.ok(copied.some((row) => row.file.startsWith("windows-retention/")));

@@ -1039,8 +1039,10 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     require("./helpers/certops-windows-installed-iis-refusal").assertCleanupSafe(ownedIisRefusalShadows);
     for(const resource of ownedHandoffs)await cleanup(()=>resource.close());
     if(ownedHandoffs.some(resource=>resource.hasLiveChild()||resource.hasOwnershipReceipt()))throw new AggregateError([...(journeyFailure?[journeyFailure]:[]),...errors],"Preserve installed Windows fixtures while SCM handoff ownership is unresolved");
+    // The uninstall step may have removed the service. Windows PowerShell exits
+    // with 1 after an ignored lookup error; a real error still stops the script.
     if (serviceOwned) {
-      await cleanup(async () => { ps("$s=Get-Service -Name TokenTimerAgent -ErrorAction SilentlyContinue; if ($s) { if ($s.Status -ne 'Stopped') { Stop-Service -Name TokenTimerAgent }; $s.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20)) }"); });
+      await cleanup(async () => { ps("$s=Get-Service -Name TokenTimerAgent -ErrorAction SilentlyContinue; if ($s) { if ($s.Status -ne 'Stopped') { Stop-Service -Name TokenTimerAgent }; $s.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20)) }; exit 0"); });
       await cleanup(async () => { if (spawnSync("sc.exe", ["query", "TokenTimerAgent"]).status === 0) { command("sc.exe", ["delete", "TokenTimerAgent"]); await waitUntil(() => spawnSync("sc.exe", ["query", "TokenTimerAgent"]).status !== 0, 20000); } });
     }
     // An uncertain service stop must never authorize endpoint/key destruction.
