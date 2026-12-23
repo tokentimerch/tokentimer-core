@@ -113,9 +113,13 @@ function stateFiles(directory) {
 }
 function copyCustody(source, target, platform) {
   assert.equal(fs.existsSync(target), false);
-  fs.mkdirSync(target);
-  platform.applyRestrictivePermissions(target, { kind: "directory" });
-  platform.assertRestrictivePermissions(target);
+  // assertRestrictivePermissions accepts files only.
+  const createProtectedFolder = (folder) => {
+    fs.mkdirSync(folder);
+    platform.applyRestrictivePermissions(folder, { kind: "directory" });
+    platform.assertWindowsAcl(folder, { requireProtected: true });
+  };
+  createProtectedFolder(target);
   for (const entry of COPY_ENTRIES) {
     const from = path.join(source, entry);
     if (!fs.existsSync(from)) continue;
@@ -128,9 +132,7 @@ function copyCustody(source, target, platform) {
       );
       assert.ok(stat.isDirectory() || stat.isFile());
       if (stat.isDirectory()) {
-        fs.mkdirSync(output);
-        platform.applyRestrictivePermissions(output, { kind: "directory" });
-        platform.assertRestrictivePermissions(output);
+        createProtectedFolder(output);
         for (const name of fs.readdirSync(input))
           copy(path.join(input, name), path.join(output, name));
       } else {
