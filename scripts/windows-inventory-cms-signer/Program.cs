@@ -16,19 +16,21 @@ try
     string stage = RequireEnvironment("PILOT_STAGE");
     string version = RequireEnvironment("PILOT_VERSION");
     string qualificationProfile = Environment.GetEnvironmentVariable("PILOT_QUALIFICATION_PROFILE") ?? "";
-    // The release workflow signs the version it built from protected main.
-    bool release = qualificationProfile == "release";
+    // The release workflows sign the version they built from protected main.
+    bool generic = qualificationProfile == "generic-release";
+    bool release = generic || qualificationProfile == "release";
     if (!Path.IsPathFullyQualified(stage) ||
         (release ? !Regex.IsMatch(version, @"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\z")
             : version is not ("0.20.0" or "0.21.0-rc.2" or "0.21.0")))
         throw new InvalidOperationException("Expected the verified Windows package stage and version.");
     string suffix = qualificationProfile switch
     {
-        "" or "adcs-iis" or "release" => "",
+        "" or "adcs-iis" or "release" or "generic-release" => "",
         "adcs-proof-only" or "acme-store" when version != "0.20.0" => $"-qualification-{qualificationProfile}",
         _ => throw new InvalidOperationException("Expected an exact reviewed Windows Store qualification profile.")
     };
-    string inventoryPath = Path.Combine(stage, $"tokentimer-agent-{version}-windows-amd64{suffix}.inventory.json");
+    string platform = generic ? "" : "-windows-amd64";
+    string inventoryPath = Path.Combine(stage, $"tokentimer-agent-{version}{platform}{suffix}.inventory.json");
     string output = inventoryPath + ".p7";
     byte[] inventoryPin = ParseHash(RequireEnvironment("PILOT_INVENTORY_SHA256"));
     byte[] publisherPin = ParseHash(args[0]);

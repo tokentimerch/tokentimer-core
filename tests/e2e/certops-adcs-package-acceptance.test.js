@@ -11,7 +11,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const net = require("node:net");
 const { spawnSync } = require("node:child_process");
-const { extractVerified, verifyInstalled, verifyBundledArchive, verifyBundledRuntimeEvidence, digest, ADCS_ACCEPTANCE_SCENARIOS } = require("../../scripts/certops-agent-package");
+const { extractVerified, verifyInstalled, verifyBundledArchive, verifyBundledRuntimeEvidence, digest, ADCS_ACCEPTANCE_SCENARIOS, WINDOWS_INSTALL_ROOTS } = require("../../scripts/certops-agent-package");
 const { createHostGate } = require("../../packages/agent/scripts/host-gate");
 const { createApiFixture } = require("./helpers/certops-api-fixture");
 const browserJourney = require("./helpers/certops-adcs-browser-journey");
@@ -52,8 +52,8 @@ test("AD CS operator journey uses the verified package and documented installer"
     ? fs.mkdtempSync(path.join(ps("[Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)"), "TokenTimer-AdcsFixture-"))
     : workDir;
   if (bundled) applyRestrictivePermissions(extractionParent, { kind: "directory" });
-  const installedRoot = "C:\\ProgramData\\TokenTimerAgent", configDir = path.join(installedRoot, "state");
-  assert.equal(fs.existsSync(installedRoot), false, "Refuse any pre-existing canonical installation");
+  const installedRoot = WINDOWS_INSTALL_ROOTS[bundled ? "bundled" : "generic"], configDir = path.join(installedRoot, "state");
+  for (const root of Object.values(WINDOWS_INSTALL_ROOTS)) assert.equal(fs.existsSync(root), false, "Refuse any pre-existing canonical installation");
   assert.notEqual(spawnSync("sc.exe", ["query", "TokenTimerAgent"]).status, 0);
   const fixture = await createApiFixture(process.env.CERTOPS_ADCS_API_URL);
   const readonlyFixture = { ...fixture, pool: { query(sql, args) {
@@ -65,7 +65,7 @@ test("AD CS operator journey uses the verified package and documented installer"
     requiredCapabilities: ["disposable-domain", "candidate-package"],
     probeCapabilities: async () => ({ "disposable-domain": { available: ps("(Get-CimInstance Win32_ComputerSystem).Domain") === "lab.certops.test" }, "candidate-package": { available: digest(runtime.agentPackage) === artifact.sha256 } }) });
   Object.assign(gate.report, { qualificationStatus: "not-qualified", buildMode: artifact.buildMode,
-    packageSha256: artifact.sha256, operatorRunbooks: ["docs/certops/agent/install-windows.md", "docs/certops/agent/adcs.md"],
+    windowsPackage: bundled ? "bundled" : "generic", packageSha256: artifact.sha256, operatorRunbooks: ["docs/certops/agent/install-windows.md", "docs/certops/agent/adcs.md"],
     certificateDatabaseInjection: false, workerDriven: true, publishedReleaseQualified: false });
   const ownedEnrollmentIds = [], ownedThumbprints = new Set(), ownedBrowserResources = [], ownedBrowserPreflightJobIds = [], ownedTlsProbes = [];
   const run = crypto.randomBytes(5).toString("hex"), site = `TTADCS-${run}-rsa2048`, domain = `certops-adcs-${run}-rsa2048.example.test`;

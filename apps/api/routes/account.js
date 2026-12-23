@@ -76,6 +76,21 @@ router.delete(
       const forceDeleteWorkspaces =
         forceParam === "1" || forceParam === "true" || forceParam === "yes";
 
+      // Block new members until the end of the transaction: the checks below
+      // decide which workspaces are deleted.
+      await client.query(
+        `SELECT w.id
+           FROM workspaces w
+          WHERE w.created_by = $1
+             OR EXISTS (
+               SELECT 1 FROM workspace_memberships m
+                WHERE m.workspace_id = w.id AND m.user_id = $1 AND m.role = 'admin'
+             )
+          ORDER BY w.id
+            FOR UPDATE OF w`,
+        [userId],
+      );
+
       // Check for any workspaces where this user is the sole admin and there are other members
       const soleAdmin = await client.query(
         `SELECT w.id, w.name
@@ -114,12 +129,20 @@ router.delete(
         }
       }
 
-      // Delete any single-member workspaces that were created by this user
+      // Delete the workspaces this user created and is the only member of.
+      // A creator may have no membership, so the remaining member can be someone else.
       const ownedSolo = await client.query(
         `SELECT w.id
            FROM workspaces w
           WHERE w.created_by = $1
-            AND (SELECT COUNT(*) FROM workspace_memberships m WHERE m.workspace_id = w.id) = 1`,
+            AND EXISTS (
+              SELECT 1 FROM workspace_memberships m
+               WHERE m.workspace_id = w.id AND m.user_id = $1
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM workspace_memberships m
+               WHERE m.workspace_id = w.id AND m.user_id <> $1
+            )`,
         [userId],
       );
       await deleteWorkspaces(
@@ -127,15 +150,14 @@ router.delete(
         ownedSolo.rows.map((r) => r.id),
       );
 
-      // Transfer ownership of remaining workspaces created by this user to another admin (if present)
+      // Transfer ownership of remaining workspaces created by this user to their admin (if present).
+      // Never pick a manager or viewer: a creator can hold implicit admin access.
       await client.query(
         `UPDATE workspaces w
        SET created_by = sub.new_owner
        FROM (
          SELECT w.id AS workspace_id, MIN(wm2.user_id) AS new_owner
          FROM workspaces w
-         JOIN workspace_memberships wm
-           ON wm.workspace_id = w.id AND wm.user_id = $1 AND wm.role = 'admin'
          JOIN workspace_memberships wm2
            ON wm2.workspace_id = w.id AND wm2.user_id <> $1 AND wm2.role = 'admin'
          WHERE w.created_by = $1
@@ -144,6 +166,16 @@ router.delete(
        WHERE w.id = sub.workspace_id`,
         [userId],
       );
+      const withoutAdmin = await client.query(
+        "SELECT id FROM workspaces WHERE created_by = $1 ORDER BY id",
+        [userId],
+      );
+      if (withoutAdmin.rowCount > 0) {
+        logger.warn("Account deletion leaves workspaces without an admin", {
+          userId,
+          workspaceIds: withoutAdmin.rows.map((r) => r.id),
+        });
+      }
 
       const anonEmail = `deleted+${userId}@example.invalid`;
       const dummyHash = await bcrypt.hash(
@@ -195,28 +227,22 @@ router.delete(
         userId,
       ]);
 
-      // Anonymize audit trail actor references for this user.
-      try {
-        await client.query(
-          "UPDATE audit_events SET actor_user_id = NULL WHERE actor_user_id = $1",
-          [userId],
-        );
-      } catch (_err) {
-        logger.warn("Audit write failed", { error: _err.message });
-      }
+      // Remove the remaining references to this user. Do not catch an error here:
+      // PostgreSQL cancels the whole transaction after a failed statement.
+      await client.query(
+        "UPDATE audit_events SET actor_user_id = NULL WHERE actor_user_id = $1",
+        [userId],
+      );
+      await client.query(
+        "UPDATE workspace_invitations SET invited_by = NULL WHERE invited_by = $1",
+        [userId],
+      );
 
-      // Best-effort: null invited_by references
-      try {
-        await client.query(
-          "UPDATE workspace_invitations SET invited_by = NULL WHERE invited_by = $1",
-          [userId],
-        );
-      } catch (_err) {
-        logger.warn("Audit write failed", { error: _err.message });
+      // COMMIT does not throw when PostgreSQL rolls back a failed transaction.
+      const commit = await client.query("COMMIT");
+      if (commit.command !== "COMMIT") {
+        throw new Error("Account deletion was rolled back");
       }
-      // End anonymization branch
-
-      await client.query("COMMIT");
 
       res.clearCookie(
         "sessionId",
@@ -235,7 +261,8 @@ router.delete(
 
       res.json({ message: "Account deleted successfully" });
     } catch (error) {
-      await client.query("ROLLBACK");
+      // A lost connection must not prevent the error response below.
+      await client.query("ROLLBACK").catch(() => {});
       logger.error("Error deleting user account:", {
         error: error.message,
         stack: error.stack,

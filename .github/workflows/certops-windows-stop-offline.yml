@@ -2,6 +2,15 @@
 name: "CertOps / Installed Windows stopped offline renewal"
 on:
   workflow_dispatch:
+    inputs:
+      windows_package:
+        description: Windows package to install; the generic archive, the package with bundled Node.js, or both
+        type: choice
+        default: both
+        options:
+          - both
+          - generic
+          - bundled
 permissions:
   contents: read
 jobs:
@@ -15,6 +24,7 @@ jobs:
       matrix:
         windows_server: [windows-2022, windows-2025]
         key_profile: [rsa-2048]
+        windows_package: ${{ fromJSON(inputs.windows_package == 'both' && '["generic","bundled"]' || format('["{0}"]', inputs.windows_package)) }}
     defaults:
       run:
         shell: pwsh
@@ -23,6 +33,7 @@ jobs:
       CERTOPS_ENABLED: 'true'
       CERTOPS_PROTOCOL_DISPOSABLE_STACK: '1'
       CERTOPS_WINDOWS_KEY_PROFILE: ${{ matrix.key_profile }}
+      CERTOPS_WINDOWS_PACKAGE: ${{ matrix.windows_package }}
       CERTOPS_WINDOWS_DISPOSABLE_HOST: '1'
       CERTOPS_WINDOWS_STOP_OFFLINE_REQUIRED: '1'
       DB_HOST: '127.0.0.1'
@@ -48,6 +59,13 @@ jobs:
         run: node --test packages/agent/scripts/host/windows-installed-paths-filesystem.test.js scripts/certops-windows-installed-paths.test.js
       - name: Verify actual benign retained-job process containment
         run: node --test packages/agent/scripts/host/windows-contained-process.test.js
+      - name: Download the verified Node.js archive of the bundled package
+        if: matrix.windows_package == 'bundled'
+        run: |
+          $inputs = Join-Path $env:RUNNER_TEMP 'windows-bundle-inputs'
+          node scripts/windows-bundle.cjs fetch --out $inputs
+          if ($LASTEXITCODE) { throw 'Verified Node.js download failed' }
+          "CERTOPS_WINDOWS_BUNDLE_INPUTS=$inputs" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Prepare IIS and pinned native ACME fixture tools
         run: |
           $result = Install-WindowsFeature Web-Server,Web-Scripting-Tools -IncludeManagementTools
@@ -83,7 +101,7 @@ jobs:
           $launchDir = Join-Path $env:RUNNER_TEMP $taskName
           New-Item -ItemType Directory -Path $launchDir | Out-Null
           $environment = [ordered]@{}
-          foreach ($name in @('NODE_ENV','CERTOPS_ENABLED','CERTOPS_PROTOCOL_DISPOSABLE_STACK','CERTOPS_WINDOWS_KEY_PROFILE','CERTOPS_WINDOWS_DISPOSABLE_HOST','CERTOPS_WINDOWS_STOP_OFFLINE_REQUIRED','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_TEMP','DB_HOST','DB_PORT','DB_USER','DB_PASSWORD','DB_NAME','CERTOPS_WINDOWS_BASH','CERTOPS_WINDOWS_ACMESH','GITHUB_SHA','PATH')) {
+          foreach ($name in @('NODE_ENV','CERTOPS_ENABLED','CERTOPS_PROTOCOL_DISPOSABLE_STACK','CERTOPS_WINDOWS_KEY_PROFILE','CERTOPS_WINDOWS_PACKAGE','CERTOPS_WINDOWS_BUNDLE_INPUTS','CERTOPS_WINDOWS_DISPOSABLE_HOST','CERTOPS_WINDOWS_STOP_OFFLINE_REQUIRED','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_TEMP','DB_HOST','DB_PORT','DB_USER','DB_PASSWORD','DB_NAME','CERTOPS_WINDOWS_BASH','CERTOPS_WINDOWS_ACMESH','GITHUB_SHA','PATH')) {
             $environment[$name] = [Environment]::GetEnvironmentVariable($name)
           }
           $environment['GIT_CONFIG_COUNT'] = '1'
@@ -139,8 +157,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: windows-installed-stop-offline-${{ matrix.windows_server }}
+          name: windows-installed-stop-offline-${{ matrix.windows_server }}${{ matrix.windows_package == 'bundled' && '-bundled' || '' }}
           path: |
-            qualification-results/windows-installed-stop-offline.json
+            qualification-results/windows-installed-stop-offline${{ matrix.windows_package == 'bundled' && '-bundled' || '' }}.json
             qualification-results/windows-installed-interruption-native.json
           if-no-files-found: error

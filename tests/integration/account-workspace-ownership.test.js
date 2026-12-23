@@ -1,0 +1,259 @@
+"use strict";
+
+const crypto = require("node:crypto");
+const { Client } = require("pg");
+const { TestUtils, request, expect } = require("./test-server");
+
+const BASE = process.env.TEST_API_URL || "http://localhost:4000";
+const PASSWORD = "SecureTest123!@#";
+
+describe("Account deletion and workspaces shared with other people", () => {
+  async function signIn(user) {
+    const session = await TestUtils.loginTestUser(user.email, PASSWORD);
+    expect(session.cookie, "sign-in failed").to.be.ok;
+    return session.cookie;
+  }
+
+  function deleteAccount(cookie, query = {}) {
+    return request(BASE).delete("/api/account").query(query).set("Cookie", cookie);
+  }
+
+  async function createWorkspace(creator, members = []) {
+    const id = crypto.randomUUID();
+    await TestUtils.execQuery(
+      "INSERT INTO workspaces (id, name, plan, created_by) VALUES ($1, $2, 'oss', $3)",
+      [id, `Shared workspace ${id.slice(0, 8)}`, creator.id],
+    );
+    for (const [user, role] of members) {
+      await TestUtils.execQuery(
+        "INSERT INTO workspace_memberships (user_id, workspace_id, role) VALUES ($1, $2, $3)",
+        [user.id, id, role],
+      );
+    }
+    return id;
+  }
+
+  async function readWorkspace(id) {
+    const { rows } = await TestUtils.execQuery(
+      `SELECT w.created_by,
+              COALESCE(
+                (SELECT JSONB_OBJECT_AGG(m.user_id, m.role)
+                   FROM workspace_memberships m WHERE m.workspace_id = w.id),
+                '{}'::jsonb) AS roles
+         FROM workspaces w WHERE w.id = $1`,
+      [id],
+    );
+    return rows[0] || null;
+  }
+
+  let creator;
+  let colleague;
+  beforeEach(async () => {
+    creator = await TestUtils.createVerifiedTestUser();
+    colleague = await TestUtils.createVerifiedTestUser();
+  });
+
+  it("deletes a workspace whose creator is its only member", async () => {
+    const own = await createWorkspace(creator, [[creator, "admin"]]);
+
+    await deleteAccount(await signIn(creator)).expect(200);
+
+    expect(await readWorkspace(own)).to.equal(null);
+  });
+
+  it("keeps a workspace whose only member is someone else and hands it to its admin", async () => {
+    const shared = await createWorkspace(creator, [[colleague, "admin"]]);
+
+    await deleteAccount(await signIn(creator)).expect(200);
+
+    expect(await readWorkspace(shared)).to.deep.equal({
+      created_by: colleague.id,
+      roles: { [colleague.id]: "admin" },
+    });
+    await request(BASE)
+      .get(`/api/v1/workspaces/${shared}/members`)
+      .set("Cookie", await signIn(colleague))
+      .expect(200);
+  });
+
+  it("hands a workspace to its admin when the creator has a weaker role", async () => {
+    const shared = await createWorkspace(creator, [
+      [creator, "viewer"],
+      [colleague, "admin"],
+    ]);
+
+    await deleteAccount(await signIn(creator)).expect(200);
+
+    expect(await readWorkspace(shared)).to.deep.equal({
+      created_by: colleague.id,
+      roles: { [colleague.id]: "admin" },
+    });
+  });
+
+  it("never makes a manager or viewer the creator of a workspace without an admin", async () => {
+    const managed = await createWorkspace(creator, [[colleague, "workspace_manager"]]);
+    const viewed = await createWorkspace(creator, [[colleague, "viewer"]]);
+
+    await deleteAccount(await signIn(creator)).expect(200);
+
+    expect(await readWorkspace(managed)).to.deep.equal({
+      created_by: creator.id,
+      roles: { [colleague.id]: "workspace_manager" },
+    });
+    expect(await readWorkspace(viewed)).to.deep.equal({
+      created_by: creator.id,
+      roles: { [colleague.id]: "viewer" },
+    });
+  });
+
+  it("asks for confirmation, then deletes only the workspaces the person administers", async () => {
+    const administered = await createWorkspace(creator, [
+      [creator, "admin"],
+      [colleague, "viewer"],
+    ]);
+    const createdOnly = await createWorkspace(creator, [[colleague, "admin"]]);
+    const managedOnly = await createWorkspace(colleague, [
+      [colleague, "admin"],
+      [creator, "workspace_manager"],
+    ]);
+    const cookie = await signIn(creator);
+
+    const refused = await deleteAccount(cookie).expect(409);
+    expect(refused.body.code).to.equal("ONLY_ADMIN");
+    expect(refused.body.workspaces.map((w) => w.id)).to.deep.equal([administered]);
+    expect(await readWorkspace(administered)).to.not.equal(null);
+
+    await deleteAccount(cookie, { force: 1 }).expect(200);
+
+    expect(await readWorkspace(administered)).to.equal(null);
+    expect(await readWorkspace(createdOnly)).to.deep.equal({
+      created_by: colleague.id,
+      roles: { [colleague.id]: "admin" },
+    });
+    expect(await readWorkspace(managedOnly)).to.deep.equal({
+      created_by: colleague.id,
+      roles: { [colleague.id]: "admin" },
+    });
+  });
+
+  it("counts a member who joins while the account is being deleted", async () => {
+    const own = await createWorkspace(creator, [[creator, "admin"]]);
+    const cookie = await signIn(creator);
+    const joining = new Client({
+      host: process.env.DB_HOST || "localhost",
+      port: Number(process.env.DB_PORT || 5432),
+      database: process.env.DB_NAME || "tokentimer",
+      user: process.env.DB_USER || "tokentimer",
+      password: process.env.DB_PASSWORD || "password",
+    });
+    await joining.connect();
+    try {
+      await joining.query("BEGIN");
+      await joining.query(
+        "INSERT INTO workspace_memberships (user_id, workspace_id, role) VALUES ($1, $2, 'viewer')",
+        [colleague.id, own],
+      );
+      const deletion = deleteAccount(cookie).then((response) => response);
+      await waitForBlockedDeletion(joining);
+      await joining.query("COMMIT");
+
+      const response = await deletion;
+      expect(response.status).to.equal(409);
+      expect(response.body.code).to.equal("ONLY_ADMIN");
+    } finally {
+      await joining.end();
+    }
+
+    expect((await readWorkspace(own)).roles).to.deep.equal({
+      [creator.id]: "admin",
+      [colleague.id]: "viewer",
+    });
+  });
+
+  for (const { data, table, column } of [
+    { data: "the audit history", table: "audit_events", column: "actor_user_id" },
+    { data: "sent invitations", table: "workspace_invitations", column: "invited_by" },
+  ]) {
+    it(`deletes nothing and reports an error when anonymizing ${data} fails`, async () => {
+      const own = await createWorkspace(creator, [[creator, "admin"]]);
+      const joined = await createWorkspace(colleague, [
+        [colleague, "admin"],
+        [creator, "workspace_manager"],
+      ]);
+      await TestUtils.execQuery(
+        `INSERT INTO workspace_invitations (id, workspace_id, email, role, invited_by, token)
+         VALUES ($1, $2, $3, 'viewer', $4, $5)`,
+        [crypto.randomUUID(), joined, "invited@example.test", creator.id, crypto.randomUUID()],
+      );
+      await TestUtils.execQuery(
+        "INSERT INTO audit_events (actor_user_id, subject_user_id, action) VALUES ($1, $1, 'TEST_EVENT')",
+        [creator.id],
+      );
+      const cookie = await signIn(creator);
+      const before = await readAccount(creator);
+
+      const removeFailure = await failUpdates(table, column, creator.id);
+      try {
+        const response = await deleteAccount(cookie);
+        expect(response.status).to.equal(500);
+        expect(response.body.code).to.equal("INTERNAL_ERROR");
+      } finally {
+        await removeFailure();
+      }
+
+      expect(await readAccount(creator)).to.deep.equal(before);
+      expect(await readWorkspace(own)).to.deep.equal({
+        created_by: creator.id,
+        roles: { [creator.id]: "admin" },
+      });
+
+      // The session is still valid, so the person can try again.
+      await deleteAccount(cookie).expect(200);
+      expect(await readAccount(creator)).to.deep.equal({
+        email: `deleted+${creator.id}@example.invalid`,
+        audit_events: 0,
+        invitations: 0,
+      });
+      expect(await readWorkspace(own)).to.equal(null);
+    });
+  }
+
+  async function readAccount(user) {
+    const { rows } = await TestUtils.execQuery(
+      `SELECT email,
+              (SELECT COUNT(*)::int FROM audit_events WHERE actor_user_id = users.id) AS audit_events,
+              (SELECT COUNT(*)::int FROM workspace_invitations WHERE invited_by = users.id) AS invitations
+         FROM users WHERE id = $1`,
+      [user.id],
+    );
+    return rows[0];
+  }
+
+  // Makes PostgreSQL reject updates of the rows that reference one user.
+  async function failUpdates(table, column, userId) {
+    const name = `test_fail_${crypto.randomBytes(6).toString("hex")}`;
+    await TestUtils.execQuery(
+      `CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$
+       BEGIN RAISE EXCEPTION 'simulated database failure'; END $$`,
+    );
+    await TestUtils.execQuery(
+      `CREATE TRIGGER ${name} BEFORE UPDATE OF ${column} ON ${table}
+         FOR EACH ROW WHEN (OLD.${column} = ${Number(userId)}) EXECUTE FUNCTION ${name}()`,
+    );
+    return () => TestUtils.execQuery(`DROP FUNCTION ${name}() CASCADE`);
+  }
+
+  // The API request must wait on the open transaction before it commits.
+  async function waitForBlockedDeletion(client) {
+    const { rows } = await client.query("SELECT pg_backend_pid() AS pid");
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const blocked = await TestUtils.execQuery(
+        "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)) LIMIT 1",
+        [rows[0].pid],
+      );
+      if (blocked.rowCount > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error("Account deletion did not wait for the open transaction");
+  }
+});

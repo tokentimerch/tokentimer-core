@@ -48,13 +48,13 @@ export function materialActionError(error) {
 }
 export function LocalStoreFields({
   provider,
-  issuerPlatform,
   address,
   setAddress,
   mount,
   setMount,
   caFile,
   setCaFile,
+  caPlaceholder = '/etc/tokentimer-agent/store-ca.pem',
 }) {
   return (
     <>
@@ -82,11 +82,7 @@ export function LocalStoreFields({
           <Input
             value={caFile}
             onChange={e => setCaFile(e.target.value)}
-            placeholder={
-              issuerPlatform === 'win32'
-                ? 'C:\\ProgramData\\TokenTimerAgent\\state\\store-ca.pem'
-                : '/etc/tokentimer-agent/store-ca.pem'
-            }
+            placeholder={caPlaceholder}
           />
           <Text fontSize='xs' mt={1}>
             TLS trust: Use the store's CA certificate when the agent needs a
@@ -560,13 +556,18 @@ function MaterialStoreForm({ ctx }) {
             <LocalStoreFields
               {...{
                 provider: setup.provider,
-                issuerPlatform,
                 address,
                 setAddress,
                 mount,
                 setMount,
                 caFile,
                 setCaFile,
+                ...(issuerPlatform === 'win32'
+                  ? {
+                      caPlaceholder:
+                        'C:\\ProgramData\\TokenTimerAgent\\state\\store-ca.pem',
+                    }
+                  : {}),
               }}
             />
             <VStack align='stretch' spacing={1} fontSize='sm'>

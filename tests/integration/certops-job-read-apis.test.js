@@ -454,12 +454,26 @@ describe("CertOps job read APIs", function () {
     expect(
       evidence.body.items.every((item) => item.jobId === jobs.deployJob.id),
     ).to.equal(true);
-    expect(evidence.body.items[0].metadata.artifactRefs[0]).to.include({
-      type: "report",
-      reference: "reports/certops/public-observation.json",
+    expect(evidence.body.items[0].metadata).to.deep.equal({
+      artifactRefs: [{ type: "report", sha256: "a".repeat(64) }],
+      topologyRedacted: true,
     });
     expect(evidence.body.pagination).to.deep.equal({ limit: 50, offset: 0 });
     expectNoSensitiveValues(evidence.body);
+
+    const ownerEvidence = await request(BASE)
+      .get(
+        `/api/v1/workspaces/${fixture.workspaceId}/certops/jobs/${jobs.deployJob.id}/evidence`,
+      )
+      .set("Cookie", fixture.ownerSession.cookie)
+      .expect(200);
+    expect(ownerEvidence.body.items[0].metadata).to.include({
+      deploymentTarget: "kubernetes/default/web-cert",
+    });
+    expect(ownerEvidence.body.items[0].metadata.artifactRefs[0]).to.include({
+      type: "report",
+      reference: "reports/certops/public-observation.json",
+    });
 
     const cappedEvidence = await request(BASE)
       .get(

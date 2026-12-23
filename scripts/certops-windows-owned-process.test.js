@@ -129,6 +129,59 @@ test("only the original handle can confirm an exit during the final lookup", () 
   ]);
 });
 
+test("a process tree that changes during the capture is captured again before any termination", () => {
+  const source = fs.readFileSync(
+    require.resolve("../tests/e2e/helpers/certops-windows-owned-process.ps1"),
+    "utf8",
+  );
+  const capture = source.match(/^ \$capture=[\s\S]*?(?=^ # Root first prevents)/m)?.[0];
+  const close = source.match(/^function Close-RetainedHandles[^\n]+/m)?.[0];
+  const image = source.match(/^function Test-RetainedImage\([^\n]+[\s\S]*?^\}/m)?.[0];
+  const live = source.match(/^function Get-LiveProcessIdentity\(\$entry\)\{[\s\S]*?^\}/m)?.[0];
+  assert.ok(capture && close && image && live);
+  assert.doesNotMatch(capture, /Terminate/);
+  if (process.platform !== "win32") return;
+  // Simulated processes and handles. No OS process is opened or stopped.
+  const script = String.raw`
+    $ErrorActionPreference='Stop'
+    Add-Type -TypeDefinition 'using System; public sealed class RetainedFixtureProcess : IDisposable { public static int Open; public RetainedFixtureProcess(uint pid){Open++;} public string Image {get{return "C:\\agent.exe";}} public string Sid {get{return "S-1-5-18";}} public bool Exited {get{return false;}} public string CreatedTicks {get{return "1";}} public string CreatedMicroseconds {get{return "2026-01-01T00:00:00.000000Z";}} public void Dispose(){Open--;} }'
+    ${close}
+    ${image}
+    ${live}
+    function Identity($row){return @{pid=$row.ProcessId;parentPid=$row.ParentProcessId;executable='C:\agent.exe'}}
+    function Same($a,$b){return $a.pid -eq $b.pid -and $a.parentPid -eq $b.parentPid}
+    function Row($id,$parent){return [pscustomobject]@{ProcessId=$id;ParentProcessId=$parent;CreationDate=[datetime]::new(2026,1,1,0,0,0,[DateTimeKind]::Utc)}}
+    function Get-CimInstance($class,$Filter){return ($agent,$old,$new|Where-Object {$Filter -eq "ProcessId=$($_.ProcessId)"})}
+    function Start-Sleep([int]$Milliseconds){$script:waits++}
+    function Inventory(){$script:reads++;return $views[[Math]::Min($script:reads,$views.Count)-1]}
+    function Capture($views){
+      $script:reads=0;$script:waits=0;$handles=@()
+      ${capture}
+      return @{pids=@($handles|ForEach-Object {$_.identity.pid});waits=$script:waits}
+    }
+    $agent=Row 10 1;$old=Row 11 10;$new=Row 12 10
+    $root=Identity $agent
+    # One command ends and another one starts between the two inventories.
+    $result=Capture @(,@($agent,$old);,@($agent,$new);,@($agent,$new);,@($agent,$new))
+    if(($result.pids -join ',') -cne '10,12' -or $result.waits -ne 1){throw "unexpected capture $($result.pids -join ',') after $($result.waits) retries"}
+    if([RetainedFixtureProcess]::Open -ne 2){throw 'a refused capture kept its handles'}
+    # An unchanged tree needs one capture.
+    $result=Capture @(,@($agent,$old);,@($agent,$old))
+    if(($result.pids -join ',') -cne '10,11' -or $result.waits -ne 0){throw 'unchanged tree captured again'}
+    # Another process under the same ID never replaces the original one.
+    [RetainedFixtureProcess]::Open=0
+    $agent=Row 10 2
+    function Start-Sleep([int]$Milliseconds){throw 'original root is gone'}
+    try{$null=Capture @(,@($agent,$old));throw 'replaced root accepted'}catch{if($_.Exception.Message -cne 'original root is gone'){throw}}
+    if([RetainedFixtureProcess]::Open -ne 0){throw 'a refused root kept a handle'}
+    # A caught refusal must not become the exit code.
+    exit 0
+  `;
+  require("node:child_process").execFileSync("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-Command", script,
+  ]);
+});
+
 test("retained images only accept the same absolute path after folding dot segments", () => {
   const source = fs.readFileSync(
     require.resolve("../tests/e2e/helpers/certops-windows-owned-process.ps1"),

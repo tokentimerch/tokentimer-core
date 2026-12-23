@@ -4,6 +4,13 @@ $ProgressPreference = 'SilentlyContinue'
 # This is an installed, fixed connector. The input contains data only; no
 # commands, script fragments, paths to executables or application pool actions.
 try {
+  # Load the built-in modules from Windows itself. Automatic loading searches all
+  # installed modules and can take longer than the time limit of this connector.
+  $PSModuleAutoLoadingPreference = 'None'
+  foreach ($module in 'Management', 'Security', 'Utility') {
+    $module = 'Microsoft.PowerShell.' + $module
+    Import-Module ($PSHOME + '\Modules\' + $module + '\' + $module + '.psd1') -ErrorAction Stop
+  }
   $inputData = Get-Content -LiteralPath $InputFile -Raw | ConvertFrom-Json
   if ($inputData.operation -notin @('preflight','import','commit','verify')) { throw 'operation' }
   $b = $inputData.binding
