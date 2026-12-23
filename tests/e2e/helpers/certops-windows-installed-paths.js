@@ -40,6 +40,7 @@ const FLAGS = Object.freeze([
   "actualCngIisTrustedTls",
 ]);
 const REQUIRED_SOURCES = Object.freeze([
+  "tests/e2e/helpers/certops-windows-bundled-package.js",
   "tests/e2e/helpers/certops-windows-installed-paths.js",
   "tests/e2e/windows-real-journey.js",
   "scripts/certops-windows-e2e.js",

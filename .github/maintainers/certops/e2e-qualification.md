@@ -19,6 +19,18 @@ The standard `certops-qualification.yml` lanes are `tooling`, `stack` and `windo
 
 Ordinary hosted Windows/Linux, API/PostgreSQL, browser, local ACME/DNS and kind runs need no Azure domain lab. They still need their documented tools and disposable fixtures. Live DNS qualification requires an explicitly authorized disposable zone and provider credentials. Published-package cases require complete candidate artifacts. Neither is implied by a local fixture pass.
 
+### Windows package used by each workflow
+
+| Workflow | Agent package |
+| --- | --- |
+| `certops-windows-e2e`, `-alive-grace`, `-failed-rollback`, `-installed-bind-failure`, `-stop-offline` | `windows_package`: `both` (default), `generic` or `bundled` |
+| `certops-enterprise-adcs-qualification` | `windows_package`: `generic` (default) or `bundled` |
+| `certops-windows-fixed-root`, `certops-windows-published-baseline`, `windows-agent-release-signing` | Generic only |
+| `ci` with `native_windows_bundle` | Bundled: install, restart, repair and uninstall |
+| `windows-agent-bundled-qualification` | Bundled and signed |
+
+The generic package uses the Node.js installed on the server. The bundled package includes its own. Names of bundled reports and artifacts end in `-bundled`, and release collection refuses them. They list the scenarios that this package does not support, such as the upgrade from v0.21.1, as not applicable. An unsigned package never qualifies a release.
+
 ## Find the owning source
 
 - [API suite runner](../../../scripts/certops-api-qualification.js): maps suites to the actual E2E tests and report settings. Each test describes its own prerequisites and assertions.
