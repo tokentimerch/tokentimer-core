@@ -16,6 +16,17 @@ const soloVersions = soloApproval ? [134] : [];
 // Unapplied companion reservations do not create migration rows.
 const companionVersions = [130, 131, 132, 133, 134, 135].filter((version) => !soloVersions.includes(version));
 
+it("adds the issuance receipts at 140 to a new database and to one already at 142", () => {
+  const { composeMigrations } = require("../../apps/api/migrations/compose-migrations");
+  const identities = (rows) => rows.map(({ version, name }) => ({ version, name }));
+  const canonical = identities(migrations);
+  assert.deepEqual(identities(composeMigrations(migrations, [])), canonical);
+  // 141 and 142 were merged first, so a database can hold them without 140.
+  const recorded = canonical.filter(({ version }) => version <= 142 && version !== 140);
+  assert.equal(recorded.at(-1).version, 142);
+  assert.deepEqual(identities(composeMigrations(migrations, recorded)), canonical);
+});
+
 it("preserves the Store-only provider preview through its receipt deadline", () => {
   const { composeMigrations } = require("../../apps/api/migrations/compose-migrations");
   const names = new Map(migrations.map(({ version, name }) => [version, name]));
