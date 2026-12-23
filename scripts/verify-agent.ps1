@@ -38,6 +38,12 @@ One folder: C:\Program Files\TokenTimerAgentPackage-<version>. Its name ends wit
 ".unchecked" until all checks pass. If a check fails, the script deletes this folder. It
 also deletes an ".unchecked" folder that an interrupted check left behind.
 
+WHAT IT RESERVES IN WINDOWS
+
+While it works, the script reserves a name in the memory of Windows. A second check of the
+same version then stops, because both would use the same folder. Windows frees the name
+when the script ends. Nothing stays on the server.
+
 WHAT IT NEVER DOES
 
 It does not install or start the agent, and does not run any file of the package. It
@@ -138,7 +144,8 @@ function Invoke-AllSteps {
 
     # Step 3. Protect the package while the script works.
     # Another user of this server could otherwise replace the package, or an extracted
-    # file, just after its check.
+    # file, just after its check. A second check could delete the files of this one.
+    Assert-NoOtherCheckIsRunning
     Assert-FinalFolderIsFree
     New-ProtectedFolder $UncheckedFolder
     $script:PackageLock = Lock-File $package.Archive
@@ -342,6 +349,25 @@ function Assert-DownloadIsComplete($Package) {
 # ==========================================================================
 # Step 3. Protect the package while the script works
 # ==========================================================================
+
+# Two checks of the same version would use the same folder. This function reserves a name in
+# Windows, for the whole server. Windows frees it when the script ends, even after a crash.
+function Assert-NoOtherCheckIsRunning {
+    $reservedName = "Global\TokenTimerAgentPackage-$Version"
+    $isReservedNow = $false
+    try {
+        $script:Reservation = New-Object System.Threading.Mutex `
+            $false, $reservedName, ([ref]$isReservedNow)
+    } catch {
+        # Another account has reserved the name. $isReservedNow is still false.
+    }
+    if (-not $isReservedNow) {
+        Stop-Check -Problem "Another check of version $Version is running on this server" -ToDo @(
+            'Wait until it ends, or close its window.'
+            'Then run the check again.'
+        )
+    }
+}
 
 # A folder with the final name means "checked". The script never replaces its content.
 function Assert-FinalFolderIsFree {
@@ -759,6 +785,7 @@ function Rename-CheckedFolder {
 
 $script:Refusal = $null
 $script:PackageLock = $null
+$script:Reservation = $null
 $script:CreatedFolder = $false
 Write-Host "TokenTimer agent $Version"
 try {
@@ -783,6 +810,7 @@ try {
     } catch {
         Write-Host "Delete this folder, its content is not checked: $UncheckedFolder"
     }
+    if ($script:Reservation) { $script:Reservation.Dispose() }
 }
 
 Write-Host ''

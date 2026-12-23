@@ -152,6 +152,7 @@ function Test-Package([string]$Name, $Expected, [scriptblock]$Change) {
     } finally {
         $env:ProgramFiles, $env:SystemRoot = $programFiles, $systemRoot
         Pop-Location
+        if ($otherCheck) { $otherCheck.Dispose() }
     }
     $folder = "$case\installed\TokenTimerAgentPackage-$($version.TrimStart('v'))"
     if ($Expected -is [hashtable]) {
@@ -388,6 +389,10 @@ try {
     Test-Package 'folder of a check in another window' ((New-Refusal 'This folder contains two packages' "$packageFile-windows-amd64.tgz" 'Keep only the package') + @{ KeepsFolder = $true }) {
         $null = [IO.Directory]::CreateDirectory("$case\installed\TokenTimerAgentPackage-1.2.3.unchecked")
         [IO.File]::WriteAllText("$case\$packageFile-windows-amd64.tgz", 'x')
+    }
+    Test-Package 'another check is running' ((New-Refusal 'Another check of version 1.2.3 is running on this server' '' 'Wait until it ends') + @{ KeepsFolder = $true }) {
+        $otherCheck = New-Object Threading.Mutex $false, 'Global\TokenTimerAgentPackage-1.2.3'
+        $null = [IO.Directory]::CreateDirectory("$case\installed\TokenTimerAgentPackage-1.2.3.unchecked")
     }
     Test-Package 'package that cannot be extracted' ((New-Refusal 'The package could not be extracted' "$packageFile.tgz" 'Make sure that the disk has enough free space') + @{ HasReason = $true }) {
         [IO.File]::WriteAllText("$case\$packageFile.tgz", 'not an archive')
