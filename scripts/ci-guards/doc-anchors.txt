@@ -197,6 +197,7 @@ docs/AUTHENTICATION.md#step-3-remove-admin-password
 docs/AUTHENTICATION.md#system-admin-vs-workspace-owner
 docs/AUTHENTICATION.md#tokentimer-authentication-model
 docs/AUTHENTICATION.md#what-you-cannot-do-from-the-ui
+docs/AUTHENTICATION.md#workspace-automation-tokens
 docs/AUTO_SYNC.md#asset-expiration-labels
 docs/AUTO_SYNC.md#cleanup-and-removal
 docs/AUTO_SYNC.md#connect-preview-and-import
@@ -304,6 +305,11 @@ docs/KUBERNETES_OPERATIONS.md#kubernetes-operations
 docs/KUBERNETES_OPERATIONS.md#networkpolicy
 docs/KUBERNETES_OPERATIONS.md#pinning-images-private-registries-air-gapped-reproducible-deploys
 docs/KUBERNETES_OPERATIONS.md#servicemonitor
+docs/MANUAL_INTEGRATION_SCANS.md#create-a-workspace-token
+docs/MANUAL_INTEGRATION_SCANS.md#example-preview-gitlab-inventory
+docs/MANUAL_INTEGRATION_SCANS.md#if-the-run-fails
+docs/MANUAL_INTEGRATION_SCANS.md#run-a-manual-integration-scan-with-an-automation-token
+docs/MANUAL_INTEGRATION_SCANS.md#scan-and-import
 docs/OPENBAO.md#import-openbao-inventory
 docs/OPENBAO.md#kv-v2-expiration
 docs/PAGERDUTY.md#edition-compatibility
@@ -522,6 +528,7 @@ docs/audit-events.md#authentication-and-account
 docs/audit-events.md#contacts-and-recipient-verification
 docs/audit-events.md#operator-interface
 docs/audit-events.md#tokens-integrations-and-monitors
+docs/audit-events.md#workspace-automation-renewals
 docs/audit-events.md#workspaces-and-membership
 docs/authentication/administration.md#account-administration
 docs/authentication/administration.md#auth-tuning
@@ -779,6 +786,7 @@ docs/certops/agent/windows-runtime.md#windows-runtime-reference
 docs/certops/agent/windows/recovery.md#check-an-existing-installation
 docs/certops/agent/windows/recovery.md#no-heartbeat
 docs/certops/agent/windows/recovery.md#reinstall-an-enrolled-agent
+docs/certops/agent/windows/recovery.md#repair-a-package-with-bundled-nodejs
 docs/certops/agent/windows/recovery.md#retained-staging-or-recovery_required
 docs/certops/agent/windows/recovery.md#windows-agent-registration-and-recovery
 docs/certops/agent/windows/rollout.md#install-windows-agents-across-a-fleet
@@ -789,6 +797,7 @@ docs/certops/agent/windows/setup.md#package-availability
 docs/certops/agent/windows/setup.md#prepare-configjson
 docs/certops/agent/windows/setup.md#private-api-ca
 docs/certops/agent/windows/setup.md#windows-agent-requirements-and-configuration
+docs/certops/agent/windows/verify-archive.md#check-a-package-with-bundled-nodejs
 docs/certops/agent/windows/verify-archive.md#check-a-signed-package
 docs/certops/agent/windows/verify-archive.md#extract-into-a-protected-directory
 docs/certops/agent/windows/verify-archive.md#install-manually

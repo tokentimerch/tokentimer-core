@@ -116,6 +116,8 @@ function buildApp() {
   server.use(express.json());
   server.use("/api", guardOperatorCredentials);
   server.use("/auth", guardOperatorCredentials);
+  server.use(require("../../apps/api/middleware/automation-token-boundary").guardAutomationTokenRoutes);
+  server.use(require("../../apps/api/routes/automation-renewals"));
   server.use(
     "/api/v1/workspaces/:id",
     (req, res, next) => {
@@ -199,6 +201,88 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
     await pool.query("UPDATE workspaces SET certops_require_approval_always = TRUE WHERE id = $1", [workspaceId]);
     app = buildApp();
     ({ credential, id: connectionId } = await newConnection(manager));
+  });
+
+  it("keeps renewal automation workspace-owned and independent from MCP gates", async () => {
+    const { createAutomationToken, revokeAutomationToken } = require("../../apps/api/services/automationTokens");
+    const base = `/api/v1/workspaces/${workspaceId}/automation-renewals`;
+    const makeToken = scopes => createAutomationToken({
+      workspaceId, userId: manager, options: { name: "Pipeline example", scopes, days: 30, track: false },
+    });
+    const token = await makeToken(["renew"]);
+    const other = await makeToken(["renew"]);
+    const scan = await makeToken(["scan"]);
+    const raw = token.plaintextToken;
+    const setApproval = enabled => pool.query(
+      "UPDATE workspaces SET certops_require_approval_always = $2 WHERE id = $1", [workspaceId, enabled],
+    );
+    await setWorkspaceWrites(false);
+    process.env.MCP_OPERATOR_INTERFACE_ENABLED = "false";
+    process.env.MCP_OPERATOR_WRITES_ENABLED = "false";
+    try {
+      const payload = { identityId: certA.identityId };
+      assert.equal((await post(`${base}/preview`, payload, scan.plaintextToken)).status, 403);
+      assert.equal((await post(`${base}/preview`, payload, credential)).status, 403);
+      assert.equal((await post(`${base}/preview`, payload, raw).set("Cookie", "session=example")).status, 401);
+      assert.equal((await post(`/api/v1/workspaces/${otherWorkspaceId}/automation-renewals/preview`, payload, raw)).status, 403);
+      assert.equal((await post(`${base}/preview`, payload, raw)).status, 201);
+      await pool.query("UPDATE workspaces SET certops_paused = TRUE WHERE id = $1", [workspaceId]);
+      assert.equal((await post(`${base}/preview`, payload, raw)).body.code, "CERTOPS_WORKSPACE_PAUSED");
+      await pool.query("UPDATE workspaces SET certops_paused = FALSE WHERE id = $1", [workspaceId]);
+      const planned = await post(`${base}/preview`, payload, raw);
+      assert.equal(planned.status, 201, JSON.stringify(planned.body));
+      const { planId, planHash } = planned.body;
+      const submission = { planId, planHash, requestId: crypto.randomUUID() };
+      assert.equal((await post(`${base}/requests`, submission, other.plaintextToken)).status, 409);
+      assert.equal((await post(`${base}/requests`, { ...submission, planHash: "0".repeat(64) }, raw)).status, 409);
+      assert.equal((await post(`${base}/requests`, { ...submission, requiresApproval: false }, raw)).status, 400);
+      await setApproval(false);
+      assert.equal((await post(`${base}/requests`, submission, raw)).body.code, "OPERATOR_INTENT_STALE");
+      await setApproval(true);
+      const results = await Promise.all([post(`${base}/requests`, submission, raw), post(`${base}/requests`, submission, raw)]);
+      assert.deepEqual(results.map(result => result.status).sort(), [200, 201], JSON.stringify(results.map(result => result.body)));
+      const [{ body: result }] = results;
+      assert.equal(result.state, "pending_approval");
+      assert.equal(results[1].body.jobId, result.jobId);
+      assert.equal((await jobRow(result.jobId)).requested_by_user_id, null);
+      assert.equal((await get(`${base}/requests/${result.requestRecordId}`, other.plaintextToken)).status, 404);
+      await pool.query("UPDATE workspaces SET certops_paused = TRUE WHERE id = $1", [workspaceId]);
+      assert.equal((await get(`${base}/requests/${result.requestRecordId}`, raw)).body.state, "pending_approval");
+      assert.equal((await post(`${base}/requests`, submission, raw)).body.replayed, true);
+      await pool.query("UPDATE workspaces SET certops_paused = FALSE WHERE id = $1", [workspaceId]);
+      assert.equal((await post(`/api/v1/certops/jobs/${result.jobId}/approve`, {}, raw)).status, 401);
+      const events = await pool.query(
+        "SELECT actor_user_id, metadata FROM audit_events WHERE workspace_id = $1 AND action = 'AUTOMATION_RENEWAL_REQUESTED'",
+        [workspaceId],
+      );
+      assert.equal(events.rowCount, 1);
+      assert.equal(events.rows[0].actor_user_id, null);
+      assert.equal(events.rows[0].metadata.automation_token_id, token.token.id);
+      assert.equal(events.rows[0].metadata.auth_method, "workspace_automation_token");
+      assert.equal(events.rows[0].metadata.auth_transport, "http_api");
+      assert.ok(!JSON.stringify(events.rows).includes(raw));
+      await revokeAutomationToken({ workspaceId, tokenId: token.token.id, userId: owner });
+      assert.equal((await get(`${base}/requests/${result.requestRecordId}`, raw)).status, 401);
+      await approveReviewed({ workspaceId, jobId: result.jobId, approverUserId: approver });
+      const approved = await jobRow(result.jobId);
+      assert.equal(approved.status, "pending");
+      assert.equal(approved.approved_by_user_id, approver);
+      await clearInFlight();
+      await setApproval(false);
+      const queuedPlan = await post(`${base}/preview`, payload, other.plaintextToken);
+      const queued = await post(`${base}/requests`, {
+        planId: queuedPlan.body.planId, planHash: queuedPlan.body.planHash, requestId: crypto.randomUUID(),
+      }, other.plaintextToken);
+      assert.equal(queued.status, 201, JSON.stringify(queued.body));
+      assert.equal(queued.body.state, "pending");
+    } finally {
+      await clearInFlight();
+      await setApproval(true);
+      await pool.query("UPDATE workspaces SET certops_paused = FALSE WHERE id = $1", [workspaceId]);
+      await setWorkspaceWrites(true);
+      process.env.MCP_OPERATOR_INTERFACE_ENABLED = "true";
+      process.env.MCP_OPERATOR_WRITES_ENABLED = "true";
+    }
   });
 
   after(async () => {

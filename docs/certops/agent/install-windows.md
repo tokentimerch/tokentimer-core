@@ -6,7 +6,7 @@ For several hosts, [deploy and update agents in batches](operations.md#deploy-an
 
 ## Before you start
 
-Use a supported Windows Server host, Node.js 22 or 24, and an elevated PowerShell session. The host needs outbound HTTPS to the TokenTimer API. For IIS work, create the site and listener first. The agent updates bindings; it does not create sites.
+Use a supported Windows Server host, machine-wide Node.js 22 or 24, and an elevated PowerShell session. Install Node.js for all users in a folder that only administrators can change, such as `C:\Program Files\nodejs`, and keep it on the PATH. The installer refuses a per-user installation. The host needs outbound HTTPS to the TokenTimer API. For IIS work, create the site and listener first. The agent updates bindings; it does not create sites.
 
 [Check Windows requirements and package availability](windows/setup.md#choose-a-host). For an existing installation, see [registration and recovery](windows/recovery.md) before proceeding.
 

@@ -8,6 +8,7 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const {
   main,
+  parseArgs,
   sha256File,
   assertNoPrivateKeyMaterial,
   assertExecutableEntries,
@@ -69,6 +70,17 @@ describe("pack-release (H10)", () => {
     assert.match(list.stdout,/package\/src\/windows-material\/connector\.ps1/);
     assert.match(list.stdout,/package\/src\/windows-material\/MaterialImport\.cs/);
     assert.match(list.stdout,/package\/src\/material-store\/azure\.js/);
+  });
+
+  it("builds only amd64 for --windows-architecture and rejects unsupported combinations", () => {
+    assert.equal(parseArgs(["--windows-runtime-dir", "runtime", "--windows-architecture", "amd64"]).windowsArchitecture, "amd64");
+    assert.equal(parseArgs(["--windows-runtime-dir", "runtime"]).windowsArchitecture, undefined);
+    for (const argv of [
+      ["--windows-architecture", "amd64"],
+      ["--windows-runtime-dir", "runtime", "--windows-architecture"],
+      ["--windows-runtime-dir", "runtime", "--windows-architecture", "arm64"],
+      ["--linux-only", "--windows-architecture", "amd64"],
+    ]) assert.throws(() => parseArgs(argv), argv.join(" "));
   });
 
   it("rejects archive mode normalization when required executables are missing", () => {
