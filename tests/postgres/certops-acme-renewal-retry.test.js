@@ -16,6 +16,8 @@ const { ingestResult } = require("../../apps/api/services/certops/agentDispatch"
 const { persistAgentJobEvidenceBatch } = require("../../apps/api/services/certops/agentObservations");
 const { queueCertRenewalFailedAlert } = require("../../apps/api/services/certops/renewalFailureAlerts");
 const { listRenewalAlertTimeline } = require("../../apps/api/services/certops/renewalAlertTimeline");
+const { createAutomationToken, transaction } = require("../../apps/api/services/automationTokens");
+const { createRenewPlan, submitRenewRequest } = require("../../apps/api/services/operator/renewRequests");
 
 const hex = (bytes) => crypto.randomBytes(bytes).toString("hex");
 const TARGET = { type: "endpoint", reference: "host/web", certPath: "/etc/ssl/certs/app.pem", reloadService: "nginx" };
@@ -108,6 +110,28 @@ async function endedHoursAgo(job, hours) {
     "UPDATE certificate_jobs SET completed_at=NOW()-make_interval(hours => $2, mins => 1) WHERE id=$1",
     [job.id, hours],
   );
+}
+
+// A CI pipeline previews and submits a renewal with its workspace token.
+async function ciRenews() {
+  const { token: automationToken } = await createAutomationToken({
+    workspaceId, userId, options: { name: "Pipeline", scopes: ["renew"], days: 30, track: false },
+  });
+  const identity = await pool.query(
+    `SELECT i.id FROM certops_certificate_identities i JOIN managed_certificates mc
+        ON mc.workspace_id=i.workspace_id AND certops_normalize_fingerprint(mc.fingerprint_sha256)=i.fingerprint_sha256
+      WHERE mc.id=$1`,
+    [certificateId],
+  );
+  const plan = await transaction((client) =>
+    createRenewPlan({ client, automationToken, identityId: identity.rows[0].id }));
+  const { jobId } = await transaction((client) => submitRenewRequest({
+    client, automationToken, planId: plan.planId, planHash: plan.planHash, requestId: crypto.randomUUID(),
+  }));
+  const job = (await jobs()).find((row) => row.id === jobId);
+  assert.equal(job.source, "api");
+  assert.match(job.idempotency_key, /^automation-renew:/);
+  return job;
 }
 
 const alertFor = (job) =>
@@ -307,6 +331,44 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
     await endedHoursAgo(retry, 24 * 30);
     await sweep();
     await newestJob(3);
+  });
+
+  it("restarts the current delay when a CI renewal fails during a series", async () => {
+    await sweep();
+    const first = await newestJob(1);
+    await agentReports(first);
+    await endedHoursAgo(first, 1);
+    await sweep();
+    const retry = await newestJob(2);
+    await agentReports(retry);
+    await endedHoursAgo(retry, 24);
+
+    const ci = await ciRenews();
+    await sweep();
+    assert.equal((await newestJob(3)).id, ci.id, "no retry while the CI renewal is in progress");
+    await agentReports(ci);
+    await endedHoursAgo(ci, 2);
+    await sweep();
+    await newestJob(3);
+    await endedHoursAgo(ci, 3);
+    await sweep();
+    assert.match((await newestJob(4)).idempotency_key, /:retry:2$/, "the CI renewal uses no retry");
+  });
+
+  it("adds at most one order an hour to CI renewals that keep failing", async () => {
+    for (let ciOrders = 1; ciOrders <= 4; ciOrders += 1) {
+      await agentReports(await ciRenews());
+      await sweep();
+      const last = (await jobs()).at(-1);
+      if (last.status === "pending") await agentReports(last);
+      await sweep();
+      // Four failed CI orders and this one reach Let's Encrypt's hourly limit of 5.
+      assert.equal((await jobs()).filter((job) => job.source === "automation").length, 1);
+      assert.equal((await jobs()).length, ciOrders + 1);
+    }
+    await endedHoursAgo((await jobs()).at(-1), 1);
+    await sweep();
+    assert.match((await newestJob(6)).idempotency_key, /:retry:1$/);
   });
 
   it("alerts when a retry fails after the certificate was issued", async () => {
