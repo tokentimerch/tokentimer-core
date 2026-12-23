@@ -639,8 +639,8 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
   assert.match(
     failed.error_message,
     rollbackFailure
-      ? /IIS binding deploy failed \(VERIFY_FAILED\).*rolledBack: false/
-      : bindFailure ? /IIS binding deploy failed \(BIND_FAILED\).*rolledBack: true/ : /IIS binding deploy failed \(VERIFY_FAILED\).*rolledBack: true/,
+      ? /IIS binding deploy failed \(VERIFY_FAILED\).*rolledBack: false/s
+      : bindFailure ? /IIS binding deploy failed \(BIND_FAILED\).*rolledBack: true/s : /IIS binding deploy failed \(VERIFY_FAILED\).*rolledBack: true/s,
   );
   if (typeof c.mark === "function") c.mark("rollback-evidence");
   const failures = (

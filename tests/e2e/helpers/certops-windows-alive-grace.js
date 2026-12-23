@@ -98,6 +98,12 @@ if($appended[0] -ne $appended[1]){throw 'Agent ACME arguments must reach the own
 `;
 }
 const peer = controls.trustedCertificate;
+// The service host starts Node.js with CREATE_NO_WINDOW, so Windows gives it a
+// hidden console whose conhost.exe stays its child for as long as it runs.
+function nativeChildrenScript(pid) {
+  assert.ok(Number.isSafeInteger(pid) && pid > 0);
+  return `$console=Join-Path $env:SystemRoot 'System32\\conhost.exe';@(Get-CimInstance Win32_Process -Filter 'ParentProcessId=${pid}'|Where-Object{$_.ExecutablePath -ne $console}).Count`;
+}
 async function qualifyAliveGrace(c) {
   assert.equal(process.platform, "win32");
   assert.equal(process.env.CERTOPS_WINDOWS_ALIVE_GRACE_REQUIRED, "1");
@@ -399,13 +405,8 @@ async function qualifyAliveGrace(c) {
       isDeepStrictEqual(observe(), processBefore),
       "Original installed process tuple changed",
     );
-    assert.equal(
-      ps(
-        `@(Get-CimInstance Win32_Process -Filter 'ParentProcessId=${processBefore.childId}').Count`,
-      ),
-      "0",
-      "Completed execution must have no current native child",
-    );
+    // Periodic agent work, such as the retention sweep, may run a short command.
+    await c.waitUntil(() => ps(nativeChildrenScript(processBefore.childId)) === "0");
     for (const f of protectedFiles) {
       const r = native.readOwned(f.file, 65536);
       assert.ok(
