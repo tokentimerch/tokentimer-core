@@ -8,7 +8,7 @@ Every skip below must carry a `// skip-reason: <tag>` comment immediately above 
 - `prerequisite`: needs the fixture or privilege supplied by its owning CI job
 - `unimplemented`: skipped because the feature does not exist yet
 
-Total skips found: 213
+Total skips found: 214
 
 | File | Line | Test/suite name | Kind | Reason |
 |---|---|---|---|---|
@@ -209,6 +209,7 @@ Total skips found: 213
 | `tests/e2e/material-providers-real.test.js` | 244 | real Azure Key Vault Secrets: publication, recovery and exact immutable retrieval | test(..., { skip }) option-object | `prerequisite` |
 | `tests/e2e/windows-material-custody-real.test.js` | 10 | native Windows existing-key custody and association reject unsafe reuse without mutation | test(..., { skip }) option-object | `platform` |
 | `tests/e2e/windows-material-real.test.js` | 33 | (unknown - no enclosing describe()/it()/test() title found above this line) | it(..., { skip }) option-object | `platform` |
+| `tests/e2e/windows-store-import-real.test.js` | 49 | real Windows store: a failed ${algorithm} import without effect does not block the next one, and a leftover key does | test(..., { skip }) option-object | `platform` |
 | `tests/integration/certops-agent-health-alerts-worker-cron.test.js` | 50 | (unknown - no enclosing it()/test() title found above this line) | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/integration/certops-agent-health-alerts-worker-cron.test.js` | 135 | sweepStaleAgents flips a real stale agent to offline and queues exactly one real down alert_queue row | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/integration/certops-agent-health-alerts-worker-cron.test.js` | 177 | a second sweep tick over the same still-offline agent does not queue a duplicate down alert (transition, not level) | dynamic (this.skip() / t.skip()) | `prerequisite` |
