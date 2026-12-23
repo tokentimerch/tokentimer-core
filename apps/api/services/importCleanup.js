@@ -162,6 +162,7 @@ function buildDimensionFilterSql(dimensions, paramOffset) {
 async function cleanupObsoleteTokens({
   workspaceId,
   actorUserId,
+  auditMetadata,
   cleanup,
   reason = "import_cleanup",
 }) {
@@ -283,6 +284,7 @@ async function cleanupObsoleteTokens({
               provider: cleanup.provider,
               scanId: scan.id,
               sourceKind: subScope.sourceKind,
+              ...auditMetadata,
             },
           });
         } catch (delErr) {

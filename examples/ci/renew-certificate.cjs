@@ -1,10 +1,21 @@
 "use strict";
 
-const operatorPath = "/api/v1/operator";
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const tokenPattern = /^ttauto_[a-f0-9]{16}_[a-f0-9]{64}$/;
 const hashPattern = /^[a-f0-9]{64}$/;
 const activeStates = new Set(["pending", "pending_approval", "approved", "executing"]);
 const failedStates = new Set(["failed", "rejected", "expired", "cancelled", "stale", "unknown_effect"]);
+const submitRecovery = " Replay the same reviewed plan and request ID with the same token if the result is unknown.";
+const conflictGuidance = {
+  CERTOPS_WORKSPACE_PAUSED: "Check whether certificate operations should resume before retrying.",
+  CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED: "Wait for in-progress renewals to finish.",
+  OPERATOR_PENDING_LIMIT: "Review the renewals waiting for approval.",
+  OPERATOR_PLAN_EXPIRED: "Create and review a new preview.",
+  OPERATOR_INTENT_STALE: "The renewal intent changed. Create and review a new preview.",
+  OPERATOR_PLAN_USED: "Check the original submission using its request ID.",
+  OPERATOR_IDEMPOTENCY_CONFLICT: "Recover the original inputs for this request ID. Do not use a new ID to retry an unknown submission.",
+  OPERATOR_RENEWAL_NOT_POSSIBLE: "Check the certificate's renewal profile and agent in TokenTimer.",
+};
 
 function requireFormat(value, pattern, label) {
   if (typeof value !== "string" || !pattern.test(value)) throw new Error(`Invalid or missing ${label}.`);
@@ -32,13 +43,15 @@ async function run(mode, env, request = fetch) {
   if (!["preview", "submit", "status"].includes(mode)) throw new Error("Specify preview, submit, or status.");
   const origin = httpsOrigin(env.TOKENTIMER_URL);
   const workspaceId = requireUuid(env.TOKENTIMER_WORKSPACE_ID, "TOKENTIMER_WORKSPACE_ID");
-  const credential = env.TOKENTIMER_OPERATOR_CREDENTIAL;
-  if (!credential || /\s/.test(credential)) throw new Error("Set a scoped TokenTimer operator credential in CI secrets.");
+  const credential = env.TOKENTIMER_AUTOMATION_TOKEN;
+  if (!tokenPattern.test(credential || "")) throw new Error("Set TOKENTIMER_AUTOMATION_TOKEN in CI secrets.");
+  const renewalsPath = `/api/v1/workspaces/${workspaceId}/automation-renewals`;
 
   async function call(label, path, expected, body) {
+    const recoveryAfterSubmit = label === "Submit" ? submitRecovery : "";
     let response;
     try {
-      response = await request(origin + operatorPath + path, {
+      response = await request(origin + renewalsPath + path, {
         method: body ? "POST" : "GET",
         headers: {
           Authorization: `Bearer ${credential}`,
@@ -50,34 +63,36 @@ async function run(mode, env, request = fetch) {
         body: body ? JSON.stringify(body) : undefined,
       });
     } catch {
-      const recovery = label === "Submit" ? " Replay the same reviewed plan and request ID if the result is unknown." : "";
-      throw new Error(`${label} could not reach the API or received a redirect.${recovery}`);
+      throw new Error(`${label} could not reach the API or received a redirect.${recoveryAfterSubmit}`);
     }
     if (!expected.includes(response.status)) {
+      let conflict;
+      if (response.status === 409) {
+        const details = await response.json().catch(() => null);
+        if (typeof details?.code === "string" && Object.hasOwn(conflictGuidance, details.code)) {
+          conflict = conflictGuidance[details.code];
+        }
+      }
       const recovery = {
         401: "Check the credential.",
-        403: "Check the delegated scopes, workspace settings and edition eligibility.",
+        403: "Check the renewal scope, token workspace and edition eligibility.",
         404: "Check the API origin, feature availability and requested record.",
-        409: "Check for a stale preview or a request ID already bound to different input.",
+        409: conflict || "Review the plan, request ID and workspace renewal policy in TokenTimer.",
         429: "Wait before retrying. Keep the same inputs for a submission.",
       }[response.status] || "Check TokenTimer without printing the response body.";
-      throw new Error(`${label} returned HTTP ${response.status}. ${recovery}`);
+      const retry = response.status >= 500 ? recoveryAfterSubmit : "";
+      throw new Error(`${label} returned HTTP ${response.status}. ${recovery}${retry}`);
     }
     try {
       return await response.json();
     } catch {
-      throw new Error(`${label} returned invalid JSON.`);
+      throw new Error(`${label} returned invalid JSON.${recoveryAfterSubmit}`);
     }
-  }
-
-  const who = await call("Workspace check", "/whoami", [200]);
-  if (typeof who?.workspace?.id !== "string" || who.workspace.id.toLowerCase() !== workspaceId) {
-    throw new Error("The credential belongs to a different workspace.");
   }
 
   if (mode === "preview") {
     const identityId = requireUuid(env.TOKENTIMER_IDENTITY_ID, "TOKENTIMER_IDENTITY_ID");
-    const plan = await call("Preview", "/renewals/preview", [201], { identityId });
+    const plan = await call("Preview", "/preview", [201], { identityId });
     const effect = plan?.effect;
     if (effect?.operation !== "renew" || effect.lifecycleEffect !== "renews_certificate" ||
         effect.issuerEffect !== "contacts_issuer" || !["none", "other_manager_or_admin"].includes(effect.approvalAuthority) ||
@@ -107,8 +122,8 @@ async function run(mode, env, request = fetch) {
     const planId = requireUuid(env.TOKENTIMER_PLAN_ID, "TOKENTIMER_PLAN_ID");
     const planHash = requireFormat(env.TOKENTIMER_PLAN_HASH, hashPattern, "TOKENTIMER_PLAN_HASH");
     const requestId = requireUuid(env.TOKENTIMER_REQUEST_ID, "TOKENTIMER_REQUEST_ID");
-    record = await call("Submit", "/renewals/requests", [200, 201], { planId, planHash, requestId });
-    if (record?.requestId !== requestId) throw new Error("The API returned a different request ID.");
+    record = await call("Submit", "/requests", [200, 201], { planId, planHash, requestId });
+    if (record?.requestId !== requestId) throw new Error(`The API returned a different request ID.${submitRecovery}`);
   } else {
     const recordId = requireUuid(env.TOKENTIMER_REQUEST_RECORD_ID, "TOKENTIMER_REQUEST_RECORD_ID");
     record = await call("Status", `/requests/${recordId}`, [200]);
@@ -118,6 +133,10 @@ async function run(mode, env, request = fetch) {
   if (!activeStates.has(state) && state !== "succeeded" && !failedStates.has(state)) {
     throw new Error("The API returned an unknown renewal request state.");
   }
+  const approvalDeadline = state === "pending_approval" ? record.approvalExpiresAt : null;
+  if (approvalDeadline != null && (typeof approvalDeadline !== "string" || !Number.isFinite(Date.parse(approvalDeadline)))) {
+    throw new Error("The API returned an invalid approval deadline.");
+  }
   return {
     workspaceId,
     requestRecordId: requireUuid(record.requestRecordId, "request record ID"),
@@ -125,6 +144,8 @@ async function run(mode, env, request = fetch) {
     state,
     final: !activeStates.has(state),
     waitingForHumanApproval: state === "pending_approval",
+    approvalExpiresAt: approvalDeadline == null ? null : new Date(approvalDeadline).toISOString(),
+    reconciliationRequired: state === "unknown_effect",
     replayed: record.replayed === true,
   };
 }

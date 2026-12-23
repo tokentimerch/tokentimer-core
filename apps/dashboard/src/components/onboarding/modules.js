@@ -192,7 +192,7 @@ export const GOALS = {
     label: 'Share one certificate across servers',
     doneUnverified: true,
     description:
-      'Publish to your material store and connect authorized Linux consumers.',
+      'Publish to your material store and install on authorized Linux or Windows servers.',
     time: 'Needs a server, about 20 min',
     steps: [
       'certops_objective',

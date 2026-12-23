@@ -34,6 +34,7 @@
 
 const { spawnSync } = require("node:child_process");
 const { X509Certificate } = require("node:crypto");
+const { LOAD_SYSTEM_MODULES } = require("../platform");
 const {
   listMachineStoreCertificates,
   listHttpSysBindings,
@@ -61,7 +62,7 @@ const MAX_DISCOVERY_STORES = 32;
  * @returns {any[]} parsed items, or [] on any failure (never throws)
  */
 function runPowerShellJson(assignOutScript, { spawn = spawnSync, onWarning = () => {} }) {
-  const script = `${assignOutScript}\n@{ items = @($out) } | ConvertTo-Json -Compress -Depth 4`;
+  const script = `${LOAD_SYSTEM_MODULES}\n${assignOutScript}\n@{ items = @($out) } | ConvertTo-Json -Compress -Depth 4`;
   let result;
   try {
     const env = { ...process.env };

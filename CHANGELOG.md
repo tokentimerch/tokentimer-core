@@ -11,7 +11,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Workspace automation tokens.** Run provider scans and imports from a script or scheduler without a user session, CertOps, or MCP. Tokens expire after 90 days by default. Imports must match findings from the referenced scan, and obsolete-item cleanup requires a separate scope. With CertOps enabled, the `renew` scope lets CI preview, submit and check certificate renewals without an MCP connection. Workspace **Job approval** and pause still apply. [Token setup](docs/AUTHENTICATION.md#workspace-automation-tokens) · [CI setup and migration](examples/ci/README.md)
+- **Workspace access report.** Run a read-only command in the API container to find workspaces without an owner, accounts that may no longer need access, memberships managed by SSO and active automation tokens. The roles guide now lists what each workspace role can do. [Check workspace access](docs/authentication/administration.md#check-workspace-access)
 - **Workspace owner recovery.** Operators can choose a new owner for a workspace that no longer has an active one, with a command in the API container. It requires a reason, which the audit history records as `WORKSPACE_ADMIN_RECOVERED`. [Recovery command](docs/authentication/administration.md#recover-a-workspace-without-an-owner)
+
+### Fixed
+
+- The Windows agent can read its credential and remove its used bootstrap token when PowerShell runs in Constrained Language Mode. File owner checks stay as strict. App Control for Business and AppLocker enforcement are not qualified yet. [Windows runtime](docs/certops/agent/windows-runtime.md#restricted-powershell)
+- On a server with many PowerShell modules, Windows agent commands no longer exceed their time limit. They load only the modules of Windows itself, never those of a user or another product.
+- acme.sh 3.1.2 can issue and renew certificates when the path of the agent state directory contains spaces, such as `C:\Program Files`.
+- A failed shared-certificate import into the Windows Certificate Store without IIS no longer blocks the destination when the agent confirms that nothing was written. The recovery command also releases a destination blocked by such a failure. It no longer stops with `material_reconciliation_failed` when the agent configuration has no `policy` block. If a certificate or private key remains, or the check is not possible, the destination stays blocked for review. [Recover a consumer](docs/certops/wildcard-vault-operations.md#recover-a-consumer)
+- **DNS-01 retry after an interrupted renewal.** When the agent or its ACME client is killed while changing a DNS record, the next attempt for that name no longer waits two minutes and then fails.
+- **Windows Server in the certificate sharing setup.** Choose **Windows Server** on the first screen of **Share one certificate across servers**. The guide now remembers that choice, authorizes the agent before execution is enabled, generates its complete local configuration, and keeps a separate authorization for each Windows server. When you use an existing publication, the generated configuration now lists the names of that certificate. Installation is tested with HashiCorp Vault, OpenBao and Azure Key Vault on Windows Server 2022 and 2025. A Linux host still issues the certificate.
+- **Account deletion with shared workspaces.** Deleting an account automatically removes only the workspaces that person created and is the sole member of. Other members keep their workspaces, and the workspace owner becomes the recorded creator. Deleting a workspace you own with other members still needs confirmation. [Account deletion](docs/authentication/administration.md#account-deletion)
+- **Failed account deletion.** The API confirms a deletion only after the database saves it. If a step fails, it returns `500 INTERNAL_ERROR` and keeps the account, its workspaces and its sessions. **Account settings** now shows why a deletion failed.
 
 ## [0.23.0] - 2026-12-21
 

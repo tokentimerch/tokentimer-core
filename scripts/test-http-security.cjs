@@ -14,6 +14,12 @@ async function verifyHttpSecurity(apiEntry, loginLimit) {
   const endpoint = new URL("http://127.0.0.1:" + port);
   const api = spawn(process.execPath, [apiEntry], {
     stdio: ["ignore", "inherit", "inherit"],
+    env: {
+      ...process.env,
+      CERTOPS_ENABLED: "false",
+      MCP_OPERATOR_INTERFACE_ENABLED: "false",
+      MCP_OPERATOR_WRITES_ENABLED: "false",
+    },
   });
   let startupError;
   api.once("error", (error) => { startupError = error; });
@@ -91,7 +97,55 @@ async function verifyHttpSecurity(apiEntry, loginLimit) {
     assert.equal(session.status, 200);
     assert.equal((await session.json()).loggedIn, true);
 
-    console.log("Verified CSRF rejection, login throttling, and session establishment on the disposable API");
+    const userHeaders = {
+      cookie: `${sessionCookie}; ${cookie}`,
+      "x-csrf-token": csrfToken,
+      "content-type": "application/json",
+    };
+    const created = await request("/api/v1/workspaces", {
+      method: "POST", headers: userHeaders, body: JSON.stringify({ name: "Automation security fixture" }),
+    });
+    assert.equal(created.status, 201);
+    const workspaceId = (await created.json()).id;
+    const managementPath = `/api/v1/workspaces/${workspaceId}/automation-tokens`;
+    const issued = await request(managementPath, {
+      method: "POST", headers: userHeaders,
+      body: JSON.stringify({ name: "Automation fixture", scopes: ["scan", "import", "renew"] }),
+    });
+    assert.equal(issued.status, 201);
+    const { token, plaintextToken } = await issued.json();
+    assert.ok(token.inventory_token_id, "Expiry tracking is enabled by default");
+    assert.equal(new Date(token.expires_at) - new Date(token.created_at), 90 * 86400_000);
+    const auth = { authorization: `Bearer ${plaintextToken}`, "content-type": "application/json" };
+    const vaultScan = "/api/v1/integrations/vault/scan";
+    async function check(path, status, { headers = auth, body = {}, code } = {}) {
+      const response = await request(path, { method: "POST", headers, body: JSON.stringify(body) });
+      assert.equal(response.status, status, path);
+      if (code) assert.equal((await response.json()).code, code, path);
+      else await response.body?.cancel();
+    }
+    assert.equal((await request(managementPath, { headers: auth })).status, 401);
+    // The real app must reach the CertOps flag gate without a workspace session.
+    await check(`/api/v1/workspaces/${workspaceId}/automation-renewals/preview`, 404, {
+      body: { identityId: randomUUID() },
+      code: "NOT_FOUND",
+    });
+    await check(vaultScan, 400);
+    await check(vaultScan, 401, { headers: { ...auth, authorization: "Bearer ttauto_invalid" } });
+    await check(vaultScan, 403, { headers: { ...auth, cookie: userHeaders.cookie }, code: "EBADCSRFTOKEN" });
+    await check(vaultScan, 401, { headers: { ...auth, ...userHeaders } });
+    await check(`${vaultScan}/`, 403, { code: "EBADCSRFTOKEN" });
+    await check("/api/v1/integrations/vault/mounts", 403, { code: "EBADCSRFTOKEN" });
+    await check("/api/v1/integrations/vault/mounts", 401, { headers: { ...auth, ...userHeaders } });
+    await check(vaultScan, 403, { body: { workspace_id: randomUUID() }, code: "AUTOMATION_WORKSPACE_MISMATCH" });
+    await check("/api/v1/integrations/import", 403, { body: { cleanup: { enabled: true } }, code: "AUTOMATION_SCOPE_DENIED" });
+    await check("/api/v1/integrations/vault/import", 400);
+    const revoked = await request(`${managementPath}/${token.id}`, { method: "DELETE", headers: userHeaders });
+    assert.equal(revoked.status, 200);
+    assert.equal((await revoked.json()).token.status, "revoked");
+    await check(vaultScan, 401);
+
+    console.log("Verified session CSRF, login throttling, and the automation token boundary on the disposable API");
   } finally {
     api.kill();
   }
