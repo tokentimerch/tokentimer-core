@@ -42,6 +42,7 @@ const publicErrorClasses = [
 const publicErrorCodes = new Set([
   "ERR_ASSERTION",
   "ERR_WINDOWS_INSTALL_FAILED",
+  "ERR_WINDOWS_INSTALL_TIMEOUT",
   "ERR_WINDOWS_INSTALL_SOURCE_PREFLIGHT",
   "ERR_WINDOWS_INSTALL_RUNTIME_PREFLIGHT",
   "ERR_WINDOWS_INSTALL_ROOT_PREFLIGHT",
@@ -69,12 +70,47 @@ async function runNamedScenario(testContext, name, work) {
   return result;
 }
 
+/**
+ * Last installer message for the public report: the text after the last
+ * `install-agent: ERROR:`, or the start of stderr when PowerShell stopped the
+ * script itself. Tokens, addresses, paths, account names and long values are
+ * replaced before the text is shortened.
+ */
+function publicInstallerMessage(stderr) {
+  const text = String(stderr ?? "").replace(/\s+/g, " ").trim(), marker = "install-agent: ERROR: ";
+  const start = text.lastIndexOf(marker);
+  return (start < 0 ? text : text.slice(start + marker.length))
+    .replace(/tt[a-z]*_[^\s'"()]*/gi, "[token]")
+    .replace(/[a-z][a-z0-9+.-]*:\/\/[^\s'"()]*/gi, "[url]")
+    .replace(/[a-z]+:\\[^:;()'"<>|]*/gi, "[path]")
+    .replace(/[^\s'"()]*\\[^\s'"()]*/g, "[path]")
+    .replace(/[A-Za-z0-9+/=_.-]{32,}/g, "[data]")
+    .replace(/[^\x20-\x7e]/g, "?")
+    .slice(0, 400);
+}
+
+const installerFacts = new WeakMap();
+/** Error of a failed installer run, with the facts that explain it later. */
+function installerFailure(message, result, durationMs, failureCode) {
+  const error = new Error(message), timedOut = result.error?.code === "ETIMEDOUT";
+  error.code = timedOut ? "ERR_WINDOWS_INSTALL_TIMEOUT" : failureCode(result.stderr);
+  installerFacts.set(error, {
+    exitCode: Number.isInteger(result.status) ? result.status : null,
+    durationMs: Math.round(durationMs),
+    timedOut,
+    message: publicInstallerMessage(result.stderr),
+  });
+  return error;
+}
+
 function describeFailure(error) {
   const errorClass = publicErrorClasses.find(([kind]) => error instanceof kind)?.[1] ?? "Other";
   const code = error instanceof Error
     ? Object.getOwnPropertyDescriptor(error, "code")?.value
     : undefined;
-  return { errorClass, errorCode: publicErrorCodes.has(code) ? code : null };
+  const failure = { errorClass, errorCode: publicErrorCodes.has(code) ? code : null };
+  if (installerFacts.has(error)) failure.installer = installerFacts.get(error);
+  return failure;
 }
 
 function createNativeCheckpoint(repoRoot) {
@@ -139,4 +175,4 @@ function createNativeCheckpoint(repoRoot) {
   };
 }
 
-module.exports = { createNativeCheckpoint, runNamedScenario };
+module.exports = { createNativeCheckpoint, installerFailure, runNamedScenario };
