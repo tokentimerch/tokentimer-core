@@ -948,7 +948,7 @@
     {
       "id": "b45f65881e8f3ba572b1",
       "file": "packages/agent/src/index.test.js",
-      "line": 4476,
+      "line": 4527,
       "name": "refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities",
       "kind": "it(..., { skip }) option-object",
       "reason": "platform",
@@ -1328,7 +1328,7 @@
     {
       "id": "7b2ab3b4f83534cb1504",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 495,
+      "line": 497,
       "name": "happy path: register, heartbeat, claim, verify, result, idempotent duplicate ack",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1336,7 +1336,7 @@
     {
       "id": "3caaac79423f621511de",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 611,
+      "line": 613,
       "name": "tamper: mutating a signed field fails agent-side verification",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1344,7 +1344,7 @@
     {
       "id": "6429a45a3d220ddac5ba",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 625,
+      "line": 627,
       "name": "bootstrap token reuse is rejected with 401",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1352,7 +1352,7 @@
     {
       "id": "5858eb73c41787ba2fbf",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 643,
+      "line": 645,
       "name": "bad agent credential is rejected with 401",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1360,7 +1360,7 @@
     {
       "id": "95791b18f12fc411afa8",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 659,
+      "line": 661,
       "name": "retired agent gets 410 on heartbeat, claim, and results",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1368,7 +1368,7 @@
     {
       "id": "3a1aff6c52424cf713a9",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 694,
+      "line": 696,
       "name": "workspace kill switch blocks claims with 409",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1376,7 +1376,7 @@
     {
       "id": "dac270688885dadbf536",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 717,
+      "line": 719,
       "name": "evidence is accepted; private key material is rejected with 422",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1384,7 +1384,7 @@
     {
       "id": "8783b84579370930cc83",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 759,
+      "line": 761,
       "name": "second claim returns no jobs while the lease is held",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1392,7 +1392,7 @@
     {
       "id": "2d9f67c60fc3db22c132",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 781,
+      "line": 783,
       "name": "lease reaper defers, then requeues once the claiming agent goes silent",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1400,7 +1400,7 @@
     {
       "id": "536d9158d0e1632620bc",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 843,
+      "line": 845,
       "name": "lease reaper fails an expired job with exhausted retry budget",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"
@@ -1408,7 +1408,7 @@
     {
       "id": "cb85f5d48f404a1d5905",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 898,
+      "line": 900,
       "name": "sequence enforcement: monotonic accepted, regression 409, re-register resets the generation, sequence-less accepted",
       "environment": "core-protocol-stack",
       "workflow": ".github/workflows/certops-qualification.yml"

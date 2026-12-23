@@ -216,8 +216,11 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
   const owner = new AbortController();
   // Real disk flushes across 12+ backlog frames on Windows 2025 CI exceed 8s.
   const options = { signal: AbortSignal.timeout(30000) };
+  // The child can answer an acknowledgement before the write callback runs here.
+  let retainedWritten;
   const backlogRetained = backlog ? once(child, "message", options).then(([notice]) => {
     assert.equal(notice, "backlog-retained");
+    return retainedWritten;
   }) : undefined;
   let startupRequests = 0;
   const writeFrame = child.stdin.write.bind(child.stdin);
@@ -227,6 +230,12 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
     if (kind === "retained" && startupComplete && afterStartup.delivery === "ack") {
       queueMicrotask(() => args.at(-1)(new Error("fixture-private-detail")));
       return true;
+    }
+    if (kind === "retained") {
+      const written = Promise.withResolvers();
+      retainedWritten = written.promise;
+      const onWritten = args.pop();
+      args.push(error => { onWritten(error); written.resolve(); });
     }
     return writeFrame(frame, ...args);
   };

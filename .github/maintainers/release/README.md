@@ -39,7 +39,12 @@ successful signing attempt. Require `status: passed` and match `sourceSha`, `ver
 `runAttempt` and `archiveSha256` to the candidate and signing summary.
 The receipt records the SHA-256 and publisher certificate fingerprint for each
 file. Use the summary's `Windows-Agent-Artifact` annotation for the verified
-artifact. Hold the tag if evidence is missing, a signature fails, or any
+artifact. The same artifact contains `.inventory.json` and `.inventory.json.p7`,
+which cover the archive and every packaged file. A release without them fails.
+Before tagging, run the [published check](../../../docs/certops/agent/windows/verify-archive.md#check-a-signed-package)
+on that artifact in elevated Windows PowerShell 5.1 and PowerShell 7 sessions.
+It must end with `Verified.` Delete the extracted folder between the two runs.
+Hold the tag if evidence is missing, a signature fails, or any
 identity or digest differs. For a stable rehearsal and final tag, reuse the
 same verified bytes. A changed candidate requires fresh verification.
 
