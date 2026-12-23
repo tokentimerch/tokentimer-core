@@ -35,6 +35,7 @@ import {
   installerOptionsFor,
   installerOptionsKey,
   registrationNotesFor,
+  buildWindowsPackageLinks,
 } from '../../src/components/onboarding/certopsConfig.js';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
@@ -166,19 +167,16 @@ describe('agent step', () => {
     const links = within(
       screen.getByTestId('windows-release-links')
     ).getAllByRole('link');
-    expect(links).toHaveLength(3);
-    expect(links.map(link => link.getAttribute('href'))).toEqual([
-      `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz`,
-      `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz.sha256`,
-      `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/windows-authenticode.json`,
-    ]);
+    expect(links.map(link => link.getAttribute('href'))).toEqual(
+      buildWindowsPackageLinks().map(link => link.url)
+    );
     const alternative = screen
       .getByText('Download with PowerShell instead')
       .closest('details');
     expect(alternative).not.toHaveAttribute('open');
     expect(
       within(alternative).getByRole('group', {
-        name: /Download the three release files/,
+        name: /Download the release files/,
         hidden: true,
       })
     ).toBeInTheDocument();

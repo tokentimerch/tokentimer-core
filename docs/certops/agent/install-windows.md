@@ -6,7 +6,7 @@ For several hosts, [deploy and update agents in batches](operations.md#deploy-an
 
 ## Before you start
 
-Use a supported Windows Server host, Node.js 22 or 24, and an elevated PowerShell session. The host needs outbound HTTPS to the TokenTimer API. For IIS work, create the site and listener first. The agent updates bindings; it does not create sites.
+Use a supported Windows Server host, machine-wide Node.js 22 or 24, and an elevated PowerShell session. Install Node.js for all users in a folder that only administrators can change, such as `C:\Program Files\nodejs`, and keep it on the PATH. The installer refuses a per-user installation. The host needs outbound HTTPS to the TokenTimer API. For IIS work, create the site and listener first. The agent updates bindings; it does not create sites.
 
 [Check Windows requirements and package availability](windows/setup.md#choose-a-host). For an existing installation, see [registration and recovery](windows/recovery.md) before proceeding.
 
@@ -16,7 +16,7 @@ Enable CertOps and provision the signing and registration encryption keys. Prepa
 
 ## Verify the archive
 
-From the [Core release](https://github.com/tokentimerch/tokentimer-core/releases) that matches your deployment, download `tokentimer-agent-<version>.tgz`, its `.sha256` file and, for a signed stable release, `windows-authenticode.json`. Use the generic archive with machine-wide Node.js. [Verify the archive, extract it into a protected directory and check the signed files](windows/verify-archive.md) before running the installer.
+From the [Core release](https://github.com/tokentimerch/tokentimer-core/releases) that matches your deployment, download the generic archive `tokentimer-agent-<version>.tgz` and its verification files. Use it with machine-wide Node.js, protected from unprivileged changes. [Verify the archive, extract it into a protected directory and check the signed files](windows/verify-archive.md) before running the installer.
 
 ## Install
 

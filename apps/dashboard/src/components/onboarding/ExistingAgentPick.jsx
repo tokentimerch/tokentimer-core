@@ -74,6 +74,11 @@ export default function ExistingAgentPick({
           My agent is already set up
         </Text>
       </Checkbox>
+      {objective === 'vault' ? (
+        <Text fontSize='xs' color={muted}>
+          This is the Linux agent that issues the certificate.
+        </Text>
+      ) : null}
       {fitting.length === 0 ? (
         <Text fontSize='xs' color={muted} data-testid='no-fitting-agent'>
           No fitting agent found in this workspace yet.

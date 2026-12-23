@@ -118,6 +118,10 @@ const ALL_ACTION_TYPES = [
   'TOKENS_IMPORTED',
   'TOKENS_TRANSFERRED_BETWEEN_WORKSPACES',
   'TOKENS_REASSIGNED_CONTACT_GROUP',
+  'AUTOMATION_TOKEN_CREATED',
+  'AUTOMATION_TOKEN_REVOKED',
+  'AUTOMATION_RENEWAL_PREVIEWED',
+  'AUTOMATION_RENEWAL_REQUESTED',
   // CertOps machine tokens, jobs, and inventory
   'CERTOPS_API_TOKEN_CREATED',
   'CERTOPS_API_TOKEN_REVOKED',
@@ -202,6 +206,7 @@ const ALL_ACTION_TYPES = [
   'WORKSPACE_DELETED',
   'WORKSPACE_MEMBERSHIP_ACCEPTED',
   // Member management
+  'WORKSPACE_ADMIN_RECOVERED',
   'MEMBER_INVITED_OR_UPDATED',
   'MEMBER_ROLE_CHANGED',
   'MEMBER_REMOVED',
@@ -260,25 +265,78 @@ function getAuditEventKey(ev) {
   return String(ev?.id ?? `${ev?.action || 'event'}-${ev?.occurred_at || ''}`);
 }
 
+function getAuthenticationLabels({ action, metadata = {} }) {
+  const md = metadata || {};
+  const login = action === 'LOGIN_SUCCESS' || action === 'LOGIN_SUCCESS_2FA';
+  const methods = login
+    ? {
+        local: 'Password',
+        password: 'Password',
+        google: 'Google sign-in',
+        oidc: 'OIDC SSO',
+        saml: 'SAML SSO',
+        sso: 'SSO',
+      }
+    : {
+        workspace_automation_token: 'Workspace automation token',
+        internal_worker_token: 'Internal worker token',
+        user_session: 'User session',
+      };
+  const transports = { http_api: 'HTTP API', browser_sso: 'Browser SSO flow' };
+  const methodKey = login ? md.method : md.auth_method;
+  let method = Object.hasOwn(methods, methodKey) ? methods[methodKey] : '';
+  if (login && !method) method = 'Unknown';
+  if (login && (md.factor === 'totp' || md.secondFactor === 'totp'))
+    method += ' + TOTP';
+  if (
+    !login &&
+    !method &&
+    md.automation_token_id &&
+    [
+      'INTEGRATION_SCAN',
+      'TOKEN_IMPORTED',
+      'TOKENS_IMPORTED',
+      'TOKEN_UPDATED',
+      'TOKEN_DELETED',
+      'AUTOMATION_RENEWAL_PREVIEWED',
+      'AUTOMATION_RENEWAL_REQUESTED',
+    ].includes(action)
+  )
+    method = methods.workspace_automation_token;
+  const transport = Object.hasOwn(transports, md.auth_transport)
+    ? transports[md.auth_transport]
+    : '';
+  return { method, transport };
+}
+
 /** Keep full action names readable within fixed-width cells and mobile cards. */
-function AuditActionBadge({ action }) {
-  const label = action || '';
+function AuditActionBadge({ event }) {
+  const label = event.action || '';
+  const { method, transport } = getAuthenticationLabels(event);
   return (
-    <Tooltip label={label} hasArrow placement='top' openDelay={300}>
-      <Badge
-        colorScheme='blue'
-        variant='subtle'
-        display='inline-block'
-        maxW='100%'
-        minW={0}
-        whiteSpace='normal'
-        overflowWrap='anywhere'
-        textAlign='left'
-        title={label}
-      >
-        {label}
-      </Badge>
-    </Tooltip>
+    <Box minW={0}>
+      <Tooltip label={label} hasArrow placement='top' openDelay={300}>
+        <Badge
+          colorScheme='blue'
+          variant='subtle'
+          display='inline-block'
+          maxW='100%'
+          minW={0}
+          whiteSpace='normal'
+          overflowWrap='anywhere'
+          textAlign='left'
+          title={label}
+        >
+          {label}
+        </Badge>
+      </Tooltip>
+      {method && (
+        <Text fontSize='xs' mt={1} overflowWrap='anywhere'>
+          Authentication: {method}
+          {transport && ` (${transport})`}
+        </Text>
+      )}
+    </Box>
   );
 }
 
@@ -1485,6 +1543,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
         );
       if (md.invitation_id) parts.push(`Invitation ID: ${md.invitation_id}`);
       if (md.invited_by) parts.push(`Invited by: ${md.invited_by}`);
+      if (md.reason) parts.push(`Reason: ${md.reason}`);
       return parts.length > 0 ? parts.join(' | ') : '';
     } catch (_) {
       return '';
@@ -1753,6 +1812,19 @@ export default function Audit({ session, onLogout, onAccountClick }) {
   }
 
   function formatMetadata(ev) {
+    const md = ev?.metadata || {};
+    const details = formatEventMetadata(ev);
+    if (!md.automation_token_id) return details;
+    return [
+      `Automation token: ${md.automation_token_name} (${md.automation_token_prefix})`,
+      `Token ID: ${md.automation_token_id}`,
+      details,
+    ]
+      .filter(Boolean)
+      .join(' | ');
+  }
+
+  function formatEventMetadata(ev) {
     const action = String(ev?.action || '');
     const certOpsEntries = getRecentCertOpsMetadataEntries(ev);
     if (certOpsEntries) {
@@ -2017,6 +2089,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
 
     // Member events
     if (
+      action === 'WORKSPACE_ADMIN_RECOVERED' ||
       action === 'MEMBER_INVITED_OR_UPDATED' ||
       action === 'MEMBER_ROLE_CHANGED' ||
       action === 'MEMBER_REMOVED' ||
@@ -2137,12 +2210,29 @@ export default function Audit({ session, onLogout, onAccountClick }) {
   }
 
   function getMetadataEntries(ev) {
+    const { method, transport } = getAuthenticationLabels(ev);
+    const md = ev?.metadata || {};
+    const details = getEventMetadataEntries(ev);
+    const entries = [
+      ...(method ? [{ label: 'Authentication', value: method }] : []),
+      ...(transport ? [{ label: 'Transport', value: transport }] : []),
+      ...(md.automation_token_id
+        ? [
+            { label: 'Automation token', value: md.automation_token_name },
+            { label: 'Token prefix', value: md.automation_token_prefix },
+            { label: 'Token ID', value: md.automation_token_id },
+          ].filter(entry => entry.value)
+        : []),
+      ...details,
+    ];
+    return entries.length ? entries : [{ label: 'Metadata', value: '-' }];
+  }
+
+  function getEventMetadataEntries(ev) {
     const certOpsEntries = getRecentCertOpsMetadataEntries(ev);
     if (certOpsEntries?.length) return certOpsEntries;
-    const formatted = formatMetadata(ev);
-    if (!formatted) {
-      return [{ label: 'Metadata', value: '-' }];
-    }
+    const formatted = formatEventMetadata(ev);
+    if (!formatted) return [];
 
     return formatted
       .split(' | ')
@@ -2321,7 +2411,8 @@ export default function Audit({ session, onLogout, onAccountClick }) {
     const metadataEntries = getMetadataEntries(ev);
     const metadataPreview = formatMetadata(ev) || '-';
     const workspaceLabel = ev.workspace_name || ev.workspace_id || '-';
-    const userLabel = ev.actor_display_name || '-';
+    const userLabel =
+      ev.actor_display_name || ev.metadata?.automation_token_name || '-';
 
     return (
       <Box
@@ -2338,7 +2429,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       >
         <Flex align='flex-start' gap={3} minW={0}>
           <Box flex='1' minW={0}>
-            <AuditActionBadge action={ev.action} />
+            <AuditActionBadge event={ev} />
             <Text color={text} fontSize='sm' mt={2} noOfLines={1}>
               {formatDateTime(ev.occurred_at)}
             </Text>
@@ -2953,7 +3044,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                                 minW={0}
                                 py={3}
                               >
-                                <AuditActionBadge action={ev.action} />
+                                <AuditActionBadge event={ev} />
                               </Td>
                               <Td
                                 w={AUDIT_TABLE_COLUMN_WIDTHS.user}
@@ -2962,7 +3053,9 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                                 whiteSpace='nowrap'
                                 py={3}
                               >
-                                {ev.actor_display_name || ''}
+                                {ev.actor_display_name ||
+                                  ev.metadata?.automation_token_name ||
+                                  ''}
                               </Td>
                               <Td
                                 w={AUDIT_TABLE_COLUMN_WIDTHS.workspace}

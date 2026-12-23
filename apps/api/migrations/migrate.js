@@ -5507,6 +5507,18 @@ migrations.push({
   sql: fs.readFileSync(require("path").join(__dirname, "140-certops-acme-file-issuance-receipts.sql"), "utf8"),
 });
 
+migrations.push({
+  version: 141,
+  name: "workspace_automation_tokens",
+  sql: fs.readFileSync(require("path").join(__dirname, "141-workspace-automation-tokens.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 142,
+  name: "automation_renewal_requests",
+  sql: fs.readFileSync(require("path").join(__dirname, "142-automation-renewal-requests.sql"), "utf8"),
+});
+
 // Main may already contain v60 when PR #140's v58-v59 migrations arrive.
 // Apply by version rather than declaration position so each dependency exists.
 migrations.sort((a, b) => a.version - b.version);

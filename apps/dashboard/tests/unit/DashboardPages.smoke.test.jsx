@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter, useNavigate } from 'react-router';
 import { ChakraProvider } from '@chakra-ui/react';
@@ -562,6 +562,7 @@ describe('Dashboard page smoke tests', () => {
         workspace_name: 'Workspace',
         metadata: {
           method: 'saml',
+          auth_transport: 'browser_sso',
           provider_slug: 'entra',
           protocol: 'saml',
           idp_groups_seen: 2,
@@ -579,8 +580,48 @@ describe('Dashboard page smoke tests', () => {
     renderWithProviders(<Audit {...baseProps} />);
 
     await waitFor(() => expectTextPresent(/Provider: entra/));
+    expectTextPresent('Authentication: SAML SSO (Browser SSO flow)');
+    expectTextPresent('Transport: Browser SSO flow');
     expectTextPresent(/Observed groups:/);
     expectTextPresent(/System admin after login: yes/);
+  });
+
+  it('distinguishes token activity from sign-ins in Audit', async () => {
+    workspaceListMock.mockResolvedValue({
+      items: [{ id: 'ws-1', name: 'Workspace', role: 'admin' }],
+    });
+    const occurred_at = new Date().toISOString();
+    alertGetAuditEventsMock.mockResolvedValue([
+      {
+        id: 'event-token',
+        occurred_at,
+        action: 'INTEGRATION_SCAN',
+        metadata: {
+          provider: 'vault',
+          auth_method: 'workspace_automation_token',
+          auth_transport: 'http_api',
+          automation_token_id: 'token-1',
+          automation_token_name: 'CI scan',
+          automation_token_prefix: 'ttauto_0123456789abcdef',
+        },
+      },
+      {
+        id: 'event-historical',
+        occurred_at,
+        action: 'LOGIN_SUCCESS',
+        actor_display_name: 'Test User',
+        metadata: {},
+      },
+    ]);
+
+    renderWithProviders(<Audit {...baseProps} />);
+
+    await waitFor(() =>
+      expectTextPresent('Authentication: Workspace automation token (HTTP API)')
+    );
+    expectTextPresent('Token ID: token-1');
+    expectTextPresent(/CI scan/);
+    expectTextPresent('Authentication: Unknown');
   });
 
   it('renders the newly wired CertOps audit actions without crashing', async () => {
@@ -714,6 +755,81 @@ describe('Dashboard page smoke tests', () => {
         screen.getByPlaceholderText('Search action or metadata...')
       ).toHaveValue('job-xyz-789')
     );
+  });
+
+  describe('account deletion errors', () => {
+    const onAccountDeleted = vi.fn();
+    const onlyAdmin = {
+      response: {
+        status: 409,
+        data: {
+          error: 'You are the only admin of one or more workspaces.',
+          code: 'ONLY_ADMIN',
+          workspaces: [{ id: 'ws-1', name: 'Shared' }],
+        },
+      },
+    };
+
+    afterEach(() => vi.restoreAllMocks());
+
+    async function deleteAccount() {
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      renderWithProviders(
+        <Account {...baseProps} onAccountDeleted={onAccountDeleted} />
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Delete my account' })
+      );
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Yes, delete my account' })
+      );
+    }
+
+    it('reports a failed forced deletion instead of the admin warning', async () => {
+      apiDeleteMock.mockRejectedValueOnce(onlyAdmin).mockRejectedValueOnce({
+        response: {
+          status: 500,
+          data: { error: 'Failed to delete account', code: 'INTERNAL_ERROR' },
+        },
+      });
+
+      await deleteAccount();
+
+      expect(
+        await screen.findByText('Failed to delete account. Please try again.')
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/only admin of one or more/)).toBeNull();
+      expect(apiDeleteMock).toHaveBeenLastCalledWith('/api/account', {
+        params: { force: 1 },
+      });
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('button', { name: 'Yes, delete my account' })
+        ).toBeNull()
+      );
+      expect(onAccountDeleted).not.toHaveBeenCalled();
+    });
+
+    it('shows the reason returned by the API', async () => {
+      const reason =
+        'You are the last system administrator. Grant system admin to another user before deleting your account.';
+      apiDeleteMock.mockRejectedValueOnce({
+        response: {
+          status: 409,
+          data: { error: reason, code: 'LAST_SYSTEM_ADMIN' },
+        },
+      });
+
+      await deleteAccount();
+
+      expect(await screen.findByText(reason)).toBeInTheDocument();
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('button', { name: 'Yes, delete my account' })
+        ).toBeNull()
+      );
+      expect(onAccountDeleted).not.toHaveBeenCalled();
+    });
   });
 
   it('renders Account route fallback when session is missing', () => {
