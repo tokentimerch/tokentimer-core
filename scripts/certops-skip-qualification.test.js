@@ -37,6 +37,7 @@ test("distribution provider and native custody skips select their actual executa
   const cases = [
     ["tests/e2e/windows-material-real.test.js", "native IIS", "windows_material_qualification"],
     ["tests/e2e/windows-material-custody-real.test.js", "native custody", "windows_material_qualification"],
+    ["tests/e2e/windows-store-import-real.test.js", "native store import", "windows_material_qualification"],
     ["packages/agent/src/windows-material/pkcs12.test.js", "native PKCS12", "windows_agent_quality"],
     ["tests/e2e/material-providers-real.test.js", "real KV v2: exact versions", "material_store_compatibility"],
     ["tests/e2e/material-providers-real.test.js", "real Azure Key Vault Secrets: publication", "lab"],
