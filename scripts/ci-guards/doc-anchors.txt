@@ -780,6 +780,7 @@ docs/certops/agent/trust-and-key-rotation.md#trust-anchor-distribution-and-revoc
 docs/certops/agent/trust-and-key-rotation.md#trust-distribution-and-signing-key-rotation
 docs/certops/agent/windows-runtime.md#8-windows-notes
 docs/certops/agent/windows-runtime.md#related
+docs/certops/agent/windows-runtime.md#restricted-powershell
 docs/certops/agent/windows-runtime.md#windows-notes
 docs/certops/agent/windows-runtime.md#windows-runtime-reference
 docs/certops/agent/windows/recovery.md#check-an-existing-installation

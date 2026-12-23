@@ -5,6 +5,7 @@
 "use strict";
 const {test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),os=require("node:os"),cp=require("node:child_process");
 const {execWithoutShell}=require("./command");
+const {createAcmeAdapter,resolveAcmeStatePaths}=require("./index");
 const {buildMinimalSubprocessEnv}=require("../exec-env");
 // File existence signals readiness. Publish only after the entire public PID
 // receipt is written, so a concurrent reader cannot observe an empty file.
@@ -144,4 +145,26 @@ exit $LASTEXITCODE
   const args=["", "café/测试", "space value", 'embedded"quote', "trailing space \\"];
   const result=await execWithoutShell(cp.execFile,[process.execPath,"-e","process.stdout.write(JSON.stringify(process.argv.slice(1)))",...args],commandBudget,buildMinimalSubprocessEnv());
   assert.equal(result.exitCode,0);assert.deepEqual(JSON.parse(result.stdout),args);
+});
+
+// Stands in for acme.sh 3.1.2, which leaves its home folder unquoted in the curl
+// command it builds. It splits that path at spaces and writes a file with the result.
+const unquotedClient=`const fs=require("node:fs"),args=process.argv.slice(2),value=name=>args[args.indexOf(name)+1];
+const homes=[value("--home"),value("--config-home"),process.env.LE_CONFIG_HOME];
+for(const home of homes)fs.writeFileSync((home+"/http.header").split(" ")[0],"written");
+process.stdout.write(JSON.stringify({homes,cwd:process.cwd(),csr:value("--csr")}));`;
+for(const [name,folder] of [["with spaces","state in Program Files"],["without spaces","state"]])test(`acme.sh can use its home folder in an agent state path ${name}`,{timeout:testBudget},async()=>{
+ const directory=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),"certops-acme-home-"))),stateDir=path.join(directory,folder),{acmeShHome}=resolveAcmeStatePaths(stateDir);
+ try{
+  const client=path.join(directory,"client.js"),csrPath=path.join(stateDir,"request.csr");fs.writeFileSync(client,unquotedClient);fs.mkdirSync(acmeShHome,{recursive:true});
+  const adapter=createAcmeAdapter({kind:"acme.sh",commandProfile:{argv:[process.execPath,client]},timeoutMs:commandBudget});
+  const result=await adapter.runRenewal({caEndpoint:"https://ca.example.test/dir",domains:["www.example.test"],csrPath,outCertPath:path.join(stateDir,"leaf.pem"),stateDir,checkCaEndpoint:()=>({allowed:true})});
+  assert.equal(result.exitCode,0,result.stderrExcerpt);
+  assert.equal(fs.readFileSync(path.join(acmeShHome,"http.header"),"utf8"),"written");
+  const seen=JSON.parse(result.stdoutExcerpt),spaced=folder.includes(" ");
+  assert.deepEqual(seen.homes,Array(3).fill(spaced?".":acmeShHome));
+  assert.equal(fs.realpathSync(seen.cwd),spaced?acmeShHome:fs.realpathSync(process.cwd()));
+  assert.equal(seen.csr,csrPath);
+  assert.ok(result.argvUsed.includes(acmeShHome),"The evidence names the real folder");
+ }finally{fs.rmSync(directory,{recursive:true,force:true});}
 });
