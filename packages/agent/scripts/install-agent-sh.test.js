@@ -268,5 +268,39 @@ describe(
       assert.match(explain("ABRT"), /heap was full .*with your original options and --memory-max SIZE/);
       for (const status of ["", "0", "1", "86", "TERM"]) assert.equal(explain(status), "");
     });
+
+    it("tells a kill at the limit from an exhausted host on cgroup v2 and v1", () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-memory-stop-"));
+      const source = fs.readFileSync(path.join(__dirname, "../bin/explain-memory-stop.sh"), "utf8");
+      const limit = 512 * 1024 * 1024;
+      const v2 = { "memory.max": limit };
+      const v1 = { "memory.limit_in_bytes": limit };
+      const cases = [
+        ["v2 limit", "", { ...v2, "memory.events": "oom 1\noom_kill 1\n" }, /at its memory limit \(512 MiB\)/],
+        ["v2 host", "", { ...v2, "memory.events": "oom 0\noom_kill 1\n" }, /whole host ran out of memory/],
+        ["v2 manual kill", "", { ...v2, "memory.events": "oom 0\noom_kill 0\n" }, /^$/],
+        ["v1 limit", "memory", { ...v1, "memory.max_usage_in_bytes": limit, "memory.oom_control": "under_oom 0\noom_kill 1\n" }, /at its memory limit \(512 MiB\)/],
+        ["v1 host", "memory", { ...v1, "memory.max_usage_in_bytes": limit / 2, "memory.oom_control": "under_oom 0\noom_kill 1\n" }, /whole host ran out of memory/],
+        ["v1 manual kill", "memory", { ...v1, "memory.max_usage_in_bytes": limit, "memory.oom_control": "under_oom 0\noom_kill 0\n" }, /^$/],
+      ];
+      try {
+        for (const [name, controller, files, expected] of cases) {
+          const host = path.join(root, name.replaceAll(" ", "-"));
+          const cgroup = path.join(host, "cgroup", controller, "agent.service");
+          fs.mkdirSync(cgroup, { recursive: true });
+          for (const [file, value] of Object.entries(files)) fs.writeFileSync(path.join(cgroup, file), `${value}\n`);
+          fs.writeFileSync(path.join(host, "self"), `${controller ? "9:memory:/agent.service\n1:name=systemd:/agent.service\n" : ""}0::/agent.service\n`);
+          const script = source.replaceAll("/sys/fs/cgroup", `${host}/cgroup`).replaceAll("/proc/self/cgroup", `${host}/self`);
+          const result = spawnSync("sh", ["-c", script], {
+            encoding: "utf8", timeout: 15_000, env: { PATH: process.env.PATH, EXIT_STATUS: "KILL" },
+          });
+          assert.equal(result.status, 0, `${name}: ${result.stderr}`);
+          assert.equal(result.stderr, "", name);
+          assert.match(result.stdout, expected, name);
+        }
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
   },
 );

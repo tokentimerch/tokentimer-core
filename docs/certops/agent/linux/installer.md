@@ -56,6 +56,7 @@ From 0.24.0, the service may use at most 512 MiB and no swap, so it cannot starv
 - Programs the agent starts count too, such as the ACME client and reload commands. A daemon started directly by a hook also counts: let hooks use `systemctl` instead.
 - To change the limit, [re-run the installer](../operations.md#upgrade-and-uninstall) with your original options and add `--memory-max 1G`, for example. Do not use `systemctl edit`: the installer replaces that file.
 - To check the limit in bytes, run `systemctl show tokentimer-agent -p MemoryMax`.
+- On a host that still uses cgroup v1, as RHEL 8 does by default, the limit does not cover swap, which a leak could fill. Start the host with the kernel option `systemd.unified_cgroup_hierarchy=1` to cover swap too.
 - At the limit, the kernel stops the agent, which systemd restarts, or a program it started, whose job then fails. Undelivered job results stay on disk.
 - A job that was running when the agent stopped is not resumed. It shows **Needs reconciliation** once its lease and a grace period have expired, about 75 minutes by default. [Check its effects on the host](../operations.md#recover-a-failed-job) before you request new work for that certificate.
 - To find the cause, run `journalctl -u tokentimer-agent | grep -Ei "memory limit|OOM killer"`.

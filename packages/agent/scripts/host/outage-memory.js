@@ -13,7 +13,7 @@
  *   node packages/agent/scripts/host/outage-memory.js --minutes 60
  *
  * Intervals are compressed: one minute here issues about as many failing
- * requests as several hours at the default 30 s poll and 60 s heartbeat.
+ * requests as several hours at the default 15 s poll and 30 s heartbeat.
  */
 
 const assert = require("node:assert/strict");
