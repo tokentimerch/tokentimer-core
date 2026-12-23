@@ -50,7 +50,7 @@ const lockedBundle = [
   ["qualification", "windows-bundle-qualification.json", "BUNDLE_QUALIFICATION_SHA256"],
 ];
 
-function runRelease({ windows = false, generic = true, receipt = true, inventory = "signed", signature = "signature", tagMatches = true, tampered = false,
+function runRelease({ windows = false, generic = true, receipt = true, inventory = "signed", signature = "signature", verifyScript = "script", tagMatches = true, tampered = false,
   publication = "withheld", locked = false, bundleTampered = false, bundlePresent = locked } = {}) {
   const parent = fs.realpathSync(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(parent, "tt-release-assets-"));
@@ -67,7 +67,7 @@ function runRelease({ windows = false, generic = true, receipt = true, inventory
     }
     const digest = createHash("sha256").update("fixture").digest("hex");
     if (receipt) fs.writeFileSync(path.join(artifacts, "windows-authenticode.json"), JSON.stringify({ archiveSha256: digest }));
-    for (const [name, content] of [[genericInventory, inventory], [`${genericInventory}.p7`, signature]]) {
+    for (const [name, content] of [[genericInventory, inventory], [`${genericInventory}.p7`, signature], ["verify-agent.ps1", verifyScript]]) {
       if (content) fs.writeFileSync(path.join(artifacts, name), content);
     }
     for (const name of names) {
@@ -94,6 +94,7 @@ function runRelease({ windows = false, generic = true, receipt = true, inventory
         EXPECTED_ARCHIVE_SHA256: digest,
         EXPECTED_INVENTORY_SHA256: createHash("sha256").update("signed").digest("hex"),
         EXPECTED_INVENTORY_SIGNATURE_SHA256: createHash("sha256").update("signature").digest("hex"),
+        EXPECTED_VERIFY_SCRIPT_SHA256: createHash("sha256").update("script").digest("hex"),
         MOCK_RELEASE_TAG_MATCHES: String(tagMatches),
         WINDOWS_BUNDLE_PUBLICATION: publication,
         BUNDLE_PRESENT: String(bundlePresent),
@@ -109,7 +110,7 @@ function runRelease({ windows = false, generic = true, receipt = true, inventory
   }
 }
 
-test("release creation attaches the generic archive, checksum, signed inventory and receipt and withholds unqualified Windows bundles", () => {
+test("release creation attaches the generic archive, checksum, signed inventory, receipt and verification script and withholds unqualified Windows bundles", () => {
   const result = runRelease({ windows: true });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^CHECK_TAG\nARG:release$/m);
@@ -120,6 +121,7 @@ test("release creation attaches the generic archive, checksum, signed inventory 
     `ARG:agent-dist/${genericInventory}`,
     `ARG:agent-dist/${genericInventory}.p7`,
     "ARG:agent-dist/windows-authenticode.json",
+    "ARG:agent-dist/verify-agent.ps1",
   ]);
   assert.match(result.stdout, /Windows bundled-runtime archives are withheld/);
 });
@@ -152,8 +154,9 @@ test("a missing Windows verification receipt blocks publication", () => {
   assert.doesNotMatch(result.stdout, /CHECK_TAG|ARG:release/);
 });
 
-test("a missing or changed signed inventory blocks publication", () => {
-  for (const change of [{ inventory: "" }, { signature: "" }, { inventory: "changed" }, { signature: "changed" }]) {
+test("a missing or changed signed inventory or verification script blocks publication", () => {
+  for (const change of [{ inventory: "" }, { signature: "" }, { inventory: "changed" }, { signature: "changed" },
+    { verifyScript: "" }, { verifyScript: "changed" }]) {
     const result = runRelease(change);
     assert.notEqual(result.status, 0, JSON.stringify(change));
     assert.doesNotMatch(result.stdout, /CHECK_TAG|ARG:release/);
@@ -168,7 +171,7 @@ test("the default switch withholds the locked bundle even when its lock passed",
   assert.match(result.stdout, /Windows bundled-runtime archives are withheld/);
   for (const arg of bundleArgs) assert.ok(!result.stdout.includes(arg), arg);
   const args = result.stdout.split("\n").filter(line => line.startsWith("ARG:agent-dist/"));
-  assert.equal(args.length, 5);
+  assert.equal(args.length, 6);
 });
 
 test("enabled attaches the locked bundle only after re-checking its bytes against the lock", () => {

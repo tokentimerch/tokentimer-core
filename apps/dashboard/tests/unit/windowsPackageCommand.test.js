@@ -83,7 +83,7 @@ describe('Windows package command', () => {
       `& "$env:ProgramFiles\\TokenTimerAgentPackage-${AGENT_PACKAGE_VERSION}\\package\\scripts\\install-agent.ps1"`
     );
     expect(read('scripts/verify-agent.ps1')).toContain(
-      '$folder = "$env:ProgramFiles\\TokenTimerAgentPackage-$Version"'
+      '$FinalFolder = "$env:ProgramFiles\\TokenTimerAgentPackage-$Version"'
     );
     const command = buildInstallCommand({
       os: 'windows',

@@ -155,11 +155,12 @@ function Test-Package([string]$Name, $Expected, [scriptblock]$Change) {
     }
     $folder = "$case\installed\TokenTimerAgentPackage-$($version.TrimStart('v'))"
     if ($Expected -is [hashtable]) {
-        $pattern = '  STOP  ' + [regex]::Escape($Expected.Problem) + '\n' +
+        $pattern = '  STOP  ' + [regex]::Escape($Expected.Problem) + $(if ($Expected.HasReason) { ' \(tar\.exe: [^\n]+\)' }) + '\n' +
             $(if ($Expected.File) { '        File:  ' + [regex]::Escape($Expected.File) + '\n' }) +
-            '        To do: ' + [regex]::Escape($Expected.ToDo) + '[^\n]*\n\nNothing was installed\.\n$'
-        $remaining = @(Get-ChildItem -LiteralPath "$case\installed" | Where-Object { !$Expected.KeepsFolder })
-        if ($display -cnotmatch $pattern -or $exitCode -ne 1 -or $remaining) { throw "${Name}: unexpected refusal ($exitCode, $remaining):`n$display" }
+            '        To do: ' + [regex]::Escape($Expected.ToDo) + '[^\n]*\n(?: {15}\S[^\n]*\n)*\nNothing was installed\.\n$'
+        # A refusal removes the folder of this check, and no other folder.
+        $remaining = @(Get-ChildItem -LiteralPath "$case\installed")
+        if ($display -cnotmatch $pattern -or $exitCode -ne 1 -or $remaining.Count -ne [int]$Expected.KeepsFolder) { throw "${Name}: unexpected refusal ($exitCode, $remaining):`n$display" }
     } else {
         $lines = @("TokenTimer agent $($version.TrimStart('v'))") + @($Expected | ForEach-Object { "  OK    $_" }) +
             @('', 'Ready to install. Next:', "  cd `"$folder\package`"", '')
@@ -170,7 +171,7 @@ function Test-Package([string]$Name, $Expected, [scriptblock]$Change) {
     if ($env:TT_SHOW_DISPLAY) { Write-Host "--- $Name`n$($display.Replace("$case\installed", 'C:\Program Files').Replace($case, 'C:\Downloads'))" }
     $script:checks++
 }
-$downloadAgain = 'Delete the downloaded files, then get them again from https://github.com/tokentimerch/tokentimer-core/releases/tag/v'
+$downloadAgain = "Delete the downloaded files.`n               Download them again from https://github.com/tokentimerch/tokentimer-core/releases/tag/v"
 function New-Refusal([string]$Problem, [string]$File, [string]$ToDo = $downloadAgain) { @{ Problem = $Problem; File = $File; ToDo = $ToDo } }
 
 # The acceptance test runs with a signed package only during the final
@@ -226,16 +227,19 @@ try {
     }
     Test-Acceptance 'acceptance: signature without a timestamp' 'invalid signature' { $script:signatures[$scriptPath].TimeStamperCertificate = $null }
     Test-Package 'bundled: signed package' @(
+        'The signed file list belongs to this package'
+        'The list of software components is unchanged'
         'All 3 files match the file list'
         'All 2 programs and scripts have a valid signature'
-        'TokenTimer test publisher signed the file list and all of them except node.exe, signed by Node.js test publisher'
+        'TokenTimer test publisher signed them, except node.exe, signed by Node.js test publisher'
+        'The file list has the same signer'
     )
     $packageFile = 'tokentimer-agent-1.2.3-windows-amd64'
     Test-Package 'bundled: modified code, recomputed checksums, kept signature' (New-Refusal 'The file list was changed after it was signed' "$packageFile.inventory.json") {
         Add-Content -LiteralPath "$case\files\$codePath" -Value '# modified'
         Write-Downloads $case
     }
-    Test-Package 'bundled: modified code, signed again with the same publisher ID in another certificate' (New-Refusal 'The file list and the programs do not have the same signer' $scriptPath) {
+    Test-Package 'bundled: modified code, signed again with the same publisher ID in another certificate' (New-Refusal 'The file list and the programs do not have the same signer' "$packageFile.inventory.json.p7") {
         Add-Content -LiteralPath "$case\files\$codePath" -Value '# modified'
         Write-Downloads $case $samePublisherId
     }
@@ -264,9 +268,11 @@ try {
     Set-Package generic
     $passed = @(
         'The package matches its checksum'
+        'The signed file list belongs to this package'
         'All 2 files match the file list'
         'All 1 programs and scripts have a valid signature'
-        'TokenTimer test publisher signed them and the file list'
+        'TokenTimer test publisher signed them'
+        'The file list has the same signer'
         'The signature receipt matches these programs and scripts'
     )
     $packageFile = 'tokentimer-agent-1.2.3'
@@ -286,7 +292,7 @@ try {
         Add-Content -LiteralPath "$case\files\$codePath" -Value '# modified'
         Write-Downloads $case
     }
-    Test-Package 'modified code, signed again with the same publisher ID in another certificate' (New-Refusal 'The file list and the programs do not have the same signer' $scriptPath) {
+    Test-Package 'modified code, signed again with the same publisher ID in another certificate' (New-Refusal 'The file list and the programs do not have the same signer' "$packageFile.inventory.json.p7") {
         Add-Content -LiteralPath "$case\files\$codePath" -Value '# modified'
         Write-Downloads $case $samePublisherId
     }
@@ -314,11 +320,11 @@ try {
         $changeFiles = $change.Files
         Test-Package "file $($change.Name) after the inventory was signed" (New-Refusal 'A file in the package differs from the file list' $change.File) $signOtherFiles
     }
-    Test-Package 'inventory with a second signer' (New-Refusal 'The file list was changed after it was signed' "$packageFile.inventory.json") { Write-Downloads $case @($publisher, $otherPublisher) }
+    Test-Package 'inventory with a second signer' (New-Refusal 'The file list must have exactly one signer' "$packageFile.inventory.json.p7") { Write-Downloads $case @($publisher, $otherPublisher) }
     Test-Package 'older package under the new name' (New-Refusal 'The file list belongs to another package' "$packageFile.inventory.json") { Write-Downloads $case $publisher '1.2.2' }
     Test-Package 'inventory of another package type' (New-Refusal 'The file list belongs to another package' "$packageFile.inventory.json") { Write-Downloads $case $publisher '1.2.3' 'amd64' }
     $missing = 'Some files of the release are missing'
-    $download = 'Download them from https://github.com/tokentimerch/tokentimer-core/releases/tag/v1.2.3 into '
+    $download = "Download them from https://github.com/tokentimerch/tokentimer-core/releases/tag/v1.2.3`n               Save them in "
     Test-Package 'missing inventory' (New-Refusal $missing "$packageFile.inventory.json, windows-authenticode.json" $download) {
         Remove-Item -LiteralPath "$case\$packageFile.inventory.json", "$case\windows-authenticode.json"
     }
@@ -337,13 +343,14 @@ try {
     foreach ($changeReceipt in { $receipt.version = '1.2.2' }, { $receipt.status = 'failed' }, { $receipt.archiveSha256 = '0' * 64 }) {
         Test-Package "receipt of another package:$changeReceipt" (New-Refusal 'The signature receipt belongs to another package' 'windows-authenticode.json') $editReceipt
     }
+    Test-Package 'damaged receipt' (New-Refusal 'The signature receipt is damaged' 'windows-authenticode.json') { [IO.File]::WriteAllText("$case\windows-authenticode.json", '{') }
     foreach ($changeReceipt in { $receipt.files[0].sha256 = '0' * 64 }, { $receipt.files[0].publisherSha256 = '0' * 64 }, { $receipt.files = @() }) {
         Test-Package "receipt of other files:$changeReceipt" (New-Refusal 'A program or script differs from the signature receipt' $scriptPath) $editReceipt
     }
     Test-Package 'unsigned script' (New-Refusal 'A program or script is not signed' $scriptPath) { $script:signatures[$scriptPath] = @{ Status = 'NotSigned' } }
     Test-Package 'signature without a time stamp' (New-Refusal 'The signature of a program or script has no time stamp' $scriptPath) { $script:signatures[$scriptPath].TimeStamperCertificate = $null }
-    Test-Package 'signature from a Windows catalog' (New-Refusal 'The signature of a program or script has no time stamp' $scriptPath) { $script:signatures[$scriptPath].SignatureType = 'Catalog' }
-    Test-Package 'root certificate missing on an offline server' (New-Refusal 'Windows does not trust the signature of a program or script' $scriptPath 'Without internet access, Windows may lack the root certificate "Microsoft Identity Verification Root Certificate Authority 2020".') {
+    Test-Package 'signature from a Windows catalog' (New-Refusal 'A program or script does not contain its own signature' $scriptPath) { $script:signatures[$scriptPath].SignatureType = 'Catalog' }
+    Test-Package 'root certificate missing on an offline server' (New-Refusal 'Windows does not trust the signature of a program or script' $scriptPath "A server without internet access may lack this root certificate of Microsoft:`n               Microsoft Identity Verification Root Certificate Authority 2020`n") {
         $script:signatures[$scriptPath].Status = 'UnknownError'
     }
 
@@ -375,16 +382,40 @@ try {
     Test-Package 'invalid version' (New-Refusal "'latest' is not a version number" '' 'Use the version you downloaded') { $version = 'latest' }
     Test-Package 'package in another folder' (New-Refusal 'The package of version 1.2.4 is not in the folder of this script' 'tokentimer-agent-1.2.4.tgz' 'Download it from ') { $version = '1.2.4' }
     Test-Package 'two packages' (New-Refusal 'This folder contains two packages' "$packageFile-windows-amd64.tgz" 'Keep only the package') { [IO.File]::WriteAllText("$case\$packageFile-windows-amd64.tgz", 'x') }
-    Test-Package 'folder already there' ((New-Refusal 'The folder for the checked package already exists' 'installed\TokenTimerAgentPackage-1.2.3' 'If this script created it') + @{ KeepsFolder = $true }) {
+    Test-Package 'folder already there' ((New-Refusal 'The folder for the checked package already exists' 'installed\TokenTimerAgentPackage-1.2.3' 'If the last check ended with') + @{ KeepsFolder = $true }) {
         $null = [IO.Directory]::CreateDirectory("$case\installed\TokenTimerAgentPackage-1.2.3")
+    }
+    Test-Package 'folder of a check in another window' ((New-Refusal 'This folder contains two packages' "$packageFile-windows-amd64.tgz" 'Keep only the package') + @{ KeepsFolder = $true }) {
+        $null = [IO.Directory]::CreateDirectory("$case\installed\TokenTimerAgentPackage-1.2.3.unchecked")
+        [IO.File]::WriteAllText("$case\$packageFile-windows-amd64.tgz", 'x')
+    }
+    Test-Package 'package that cannot be extracted' ((New-Refusal 'The package could not be extracted' "$packageFile.tgz" 'Make sure that the disk has enough free space') + @{ HasReason = $true }) {
+        [IO.File]::WriteAllText("$case\$packageFile.tgz", 'not an archive')
+        $digest = Get-Digest "$case\$packageFile.tgz"
+        [IO.File]::WriteAllText("$case\$packageFile.tgz.sha256", $digest)
+        foreach ($file in 'windows-authenticode.json', "$packageFile.inventory.json") {
+            $content = [IO.File]::ReadAllText("$case\$file") | ConvertFrom-Json
+            if ($content.archive) { $content.archive.sha256 = $digest } else { $content.archiveSha256 = $digest }
+            [IO.File]::WriteAllText("$case\$file", ($content | ConvertTo-Json -Depth 4))
+        }
+        [IO.File]::WriteAllBytes("$case\$packageFile.inventory.json.p7", (New-Signature ([IO.File]::ReadAllBytes("$case\$packageFile.inventory.json")) $publisher))
     }
     Test-Package 'without administrator rights' (New-Refusal 'This check needs administrator rights' '' 'Open PowerShell with "Run as administrator"') {
         function New-Item { throw (New-Object UnauthorizedAccessException) }
     }
-    Test-Package 'folder protection fails' (New-Refusal "The check could not finish: could not protect the folder `$folder.unchecked" '' 'Run the check again.') {
+    Test-Package 'folder protection fails' (New-Refusal 'Windows could not protect the folder of the package' 'installed\TokenTimerAgentPackage-1.2.3.unchecked' 'Run the check again.') {
         function icacls { $global:LASTEXITCODE = 5 }
-        $Expected.Problem = $Expected.Problem.Replace('$folder', "$case\installed\TokenTimerAgentPackage-1.2.3")
     }
+    Test-Package 'folder owner fails' (New-Refusal 'Windows could not change the owner of the extracted files' 'installed\TokenTimerAgentPackage-1.2.3.unchecked' 'Run the check again.') {
+        function icacls { $global:LASTEXITCODE = if ($args -match '/setowner') { 5 } else { 0 } }
+    }
+    Test-Package 'unexpected error' (New-Refusal 'The check could not finish: disk error' '' 'Run the check again.') { function Get-FileHash { throw 'disk error' } }
+    $openPackage = $null
+    try {
+        Test-Package 'download still running' (New-Refusal 'Another program is using the package' "$packageFile.tgz" 'Wait until the download is complete') {
+            $script:openPackage = [IO.File]::Open("$case\$packageFile.tgz", 'Open', 'Write', 'ReadWrite')
+        }
+    } finally { if ($script:openPackage) { $script:openPackage.Dispose() } }
     Test-Package 'no tar.exe' (New-Refusal 'This Windows version has no tar.exe, which extracts the package' '' 'Use 64-bit PowerShell') { $noTar = $true }
 
     # A security policy such as App Control restricts the language of the script.
@@ -395,7 +426,7 @@ try {
     $null = $restricted.AddCommand("$case\verify-agent.ps1").AddParameter('Version', '1.2.3').Invoke()
     $display = Read-Display $restricted.Streams.Information
     $restricted.Dispose()
-    if ($display -cnotmatch 'STOP  A security policy on this server restricts this script\n        To do: Ask the person who manages App Control') { throw "Restricted language: $display" }
+    if ($display -cnotmatch 'STOP  A security policy on this server restricts this script\n        To do: Ask the person who manages App Control or AppLocker\n {15}to allow scripts signed by TokenTimer\.') { throw "Restricted language: $display" }
     $script:checks++
 
     # The dashboard commands find the installer only in a checked package.

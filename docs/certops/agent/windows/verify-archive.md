@@ -33,9 +33,11 @@ The status must be `Valid` and the subject must start with `CN=Tokentimer Sàrl`
 ```text
 TokenTimer agent 0.24.0
   OK    The package matches its checksum
+  OK    The signed file list belongs to this package
   OK    All 145 files match the file list
   OK    All 15 programs and scripts have a valid signature
-  OK    Tokentimer Sàrl signed them and the file list
+  OK    Tokentimer Sàrl signed them
+  OK    The file list has the same signer
   OK    The signature receipt matches these programs and scripts
 
 Ready to install. Next:
