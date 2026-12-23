@@ -44,6 +44,8 @@ test("normal Windows real-renewal budget nests every layer and leaves the stoppe
             throw sentinel;
           },
         };
+      if (name === "../tests/e2e/helpers/certops-windows-bundled-package")
+        return { selectedPackage: () => "generic" };
       if (name === "./certops-real-acme")
         return { withPebble: (fn) => fn({}) };
       if (name === "./certops-stack-report") return { verify() {} };

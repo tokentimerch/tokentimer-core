@@ -184,12 +184,7 @@ async function qualifyActiveServiceControls(c) {
     return value;
   };
   const beforeKey = pending();
-  const expected = {
-    host: path.join(receipt.root, "app/bin/tokentimer-agent-host-amd64.exe"),
-    node: process.execPath,
-    entry: path.join(receipt.root, "app/bin/tokentimer-agent.js"),
-    config: configDir,
-  };
+  const expected = installed.installedService(receipt, configDir);
   const processes = () => {
     installed.assertOwnedRoot(receipt);
     const value = JSON.parse(ps(installed.observationScript()));

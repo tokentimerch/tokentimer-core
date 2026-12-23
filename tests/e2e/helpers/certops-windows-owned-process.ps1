@@ -72,8 +72,14 @@ function Get-LiveProcessIdentity($entry){
  return (Identity $row)
 }
 function Inventory(){$rows=@(Get-CimInstance Win32_Process -ErrorAction Stop);if($rows.Count -lt 1 -or $rows.Count -gt 8192){throw 'Complete bounded native inventory required'};return $rows}
+function Close-RetainedHandles($entries){$failed=$false;foreach($entry in $entries){try{$entry.handle.Dispose()}catch{$failed=$true}};if($failed){throw 'Retained native handle release failed'}}
 $handles=@();$root=$context.identity
 try{
+ # The agent starts short commands at any time, for example to scan the
+ # certificate store. Nothing is terminated during the capture, so a tree that
+ # changes meanwhile is captured again. One capture must pass every check.
+ $capture=[Diagnostics.Stopwatch]::StartNew()
+ while($true){try{
  $before=Inventory;$rootRows=@($before|Where-Object ProcessId -eq $root.pid)
  if($rootRows.Count -ne 1 -or !(Same (Identity $rootRows[0]) $root)){throw 'Original root identity mismatch'}
  $known=@{([int]$root.pid)=$true};$targets=@($rootRows[0])
@@ -105,6 +111,12 @@ try{
   if($null -eq $fresh){continue}
   if(!(Same $fresh $entry.identity) -or $entry.handle.CreatedTicks -cne $entry.createdTicks){throw 'Captured identity changed before termination'}
  }
+ break
+ }catch{
+  Close-RetainedHandles $handles;$handles=@()
+  if($capture.ElapsedMilliseconds -ge 30000){throw}
+  Start-Sleep -Milliseconds 250
+ }}
  # Root first prevents its completion callbacks from starting another operation.
  foreach($entry in $handles){
   $fresh=Get-LiveProcessIdentity $entry
@@ -125,4 +137,4 @@ try{
  }while($clock.ElapsedMilliseconds -lt 30000)
  if(!$clear){throw 'Surviving lineage or fixture command; preserve state'}
  @{scope='exact-owned-native-process-handle-termination';rootPid=[int]$root.pid;rootNativeCreatedTicks=[string]$handles[0].createdTicks;capturedProcessCount=$handles.Count;retainedNativeHandles=$true;freshIdentityReverified=$true;capturedHandlesExited=$true;capturedLineageAbsent=$true;fixtureCommandPathsAbsent=$true;atomicTreeContainmentQualified=$false}|ConvertTo-Json -Compress
-}finally{$closeFailed=$false;foreach($entry in $handles){try{$entry.handle.Dispose()}catch{$closeFailed=$true}};if($closeFailed){throw 'Retained native handle release failed'}}
+}finally{Close-RetainedHandles $handles}

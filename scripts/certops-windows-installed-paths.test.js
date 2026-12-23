@@ -18,6 +18,25 @@ test("installer fault fixtures pass native architecture without inheriting unrel
   assert.deepEqual(installerEnvironment({}), {});
 });
 
+test("the expected job profile matches the snapshot stored by the API", () => {
+  const { deriveRenewalProfileFromIssuedCertificate } = require("../apps/api/services/certops/renewalProfileDerivation");
+  const { resolveRenewalProfileSnapshot } = require("../apps/api/services/certops/renewalProfile");
+  const domain = "agent.example.test";
+  const renewalProfile = deriveRenewalProfileFromIssuedCertificate({
+    payload: {
+      caEndpoint: "https://127.0.0.1:14000/dir", commandRef: "qualification-acmesh", acmeKind: "acme.sh",
+      dnsProvider: "pebble-challtestsrv", dnsZone: "example.test", keyAlgorithm: "rsa", keySize: 2048,
+      verifyHost: "127.0.0.1", verifyPort: 8443,
+      target: { type: "windows-iis", reference: "iis", store: "My", binding: { site: "Fixture", port: 8443, sniHost: domain } },
+    },
+    certificate: { commonName: domain, subjectAltNames: [domain] },
+  });
+  const row = { id: 7, name: "Stored profile", public_metadata: { renewalProfile } };
+  const snapshot = resolveRenewalProfileSnapshot({ id: 1, profile_id: row.id, profile_name: row.name, profile_public_metadata: row.public_metadata });
+  assert.notDeepEqual(snapshot, renewalProfile);
+  assert.deepEqual(snapshot, helper.jobRenewalProfile(row));
+});
+
 test("installer source failures must identify the owned fixture and exact preflight", () => {
   const prefix = "install-agent: ERROR: use a verified package extracted into a protected directory (";
   const token = "a".repeat(32);

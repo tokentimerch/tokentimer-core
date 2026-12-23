@@ -7,6 +7,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const { spawnProtectedTestNode } = require("../tests/e2e/helpers/certops-windows-installed-paths");
+const bundledPackage = require("../tests/e2e/helpers/certops-windows-bundled-package");
 const CAPABILITIES = Object.freeze([
   "windows",
   "system",
@@ -48,11 +49,17 @@ function createProducer({
       !process.env.CERTOPS_WINDOWS_HISTORICAL_PACKAGE,
       candidateMessage,
     );
+    // The release collector knows the suite of the generic package only.
+    const windowsPackage = bundledPackage.selectedPackage();
+    const bundled = windowsPackage === "bundled";
     const root = path.resolve(__dirname, "..");
     const output = path.join(root, "qualification-results");
     fs.mkdirSync(output, { recursive: true });
     const factsFile = path.join(output, factsName);
-    const reportPath = path.join(output, reportName);
+    const reportPath = path.join(
+      output,
+      bundled ? reportName.replace(/\.json$/, "-bundled.json") : reportName,
+    );
     if (afterReportName)
       assert.equal(
         fs.existsSync(path.join(output, afterReportName)),
@@ -66,7 +73,7 @@ function createProducer({
       "Refuse stale qualification report",
     );
     const gate = require("../packages/agent/scripts/host-gate").createHostGate({
-      suite: SUITE,
+      suite: bundled ? `${SUITE}-bundled` : SUITE,
       strict: true,
       reportPath,
       requiredCapabilities: CAPABILITIES.filter(
@@ -102,6 +109,7 @@ function createProducer({
     });
     // API/ACME capabilities become measured only inside the actual scenario;
     // host preflight must not manufacture their availability from environment flags.
+    gate.report.windowsPackage = windowsPackage;
     assert.equal(await gate.preflight(), true);
     gate.report.requiredCapabilities = [...CAPABILITIES];
     gate.report.qualificationEnvironment.identity = "LocalSystem";
@@ -119,6 +127,9 @@ function createProducer({
         const result = spawnProtectedTestNode(
           [
             "--test",
+            // A refused cleanup keeps its fixture servers open. End the run
+            // with its result instead of waiting for the time limit.
+            "--test-force-exit",
             "--test-name-pattern=real Windows:",
             "tests/e2e/certops-agent-e2e.test.js",
           ],
@@ -142,6 +153,13 @@ function createProducer({
         assert.equal(result.status, 0, failureMessage);
       });
       gate.report[reportField] = readFacts(factsFile);
+      if (bundled) {
+        const facts = JSON.parse(
+          fs.readFileSync(path.join(output, bundledPackage.FACTS_NAME), "utf8"),
+        );
+        bundledPackage.verifyBundledFacts(facts);
+        gate.report.bundledPackage = facts;
+      }
       gate.report.capabilities.api = { available: true };
       gate.report.capabilities.nativeAcme = { available: true };
     });
@@ -153,7 +171,7 @@ function createProducer({
           "Actual installed fixture and API/database cleanup completed before native facts publication",
       },
     });
-    if (afterReportName) {
+    if (afterReportName && !bundled) {
       const interruption = require("../tests/e2e/helpers/certops-windows-interruption-native");
       const derived = interruption.createReport(gate.report);
       fs.writeFileSync(
