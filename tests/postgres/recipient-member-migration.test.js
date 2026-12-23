@@ -85,8 +85,10 @@ test("normal runner appends member verification and weekly digest settings to th
     assert.equal(after.find(row => row.version === 129).name, "certops_acme_store_cancelled");
     assert.equal(after.find(row => row.version === 136).name, "workspace_weekly_digest_day");
     assert.equal(after.find(row => row.version === 137).name, "certops_agent_log_disabled_reason");
-    assert.equal(after.at(-1).version, 139);
-    assert.equal(after.at(-1).name, "certops_identity_restore");
+    assert.equal(after.find(row => row.version === 139).name, "certops_identity_restore");
+    assert.equal(after.find(row => row.version === 141).name, "workspace_automation_tokens");
+    assert.equal(after.at(-1).version, 142);
+    assert.equal(after.at(-1).name, "automation_renewal_requests");
     assert.ok((await target.query("SELECT 1 FROM information_schema.columns WHERE table_name='users' AND column_name='recipient_verified_email'")).rowCount);
     assert.ok((await target.query("SELECT 1 FROM pg_trigger WHERE tgname='recipient_member_verification_preserve_revocation'")).rowCount);
     migrate();
