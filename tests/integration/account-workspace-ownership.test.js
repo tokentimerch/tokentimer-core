@@ -170,6 +170,79 @@ describe("Account deletion and workspaces shared with other people", () => {
     });
   });
 
+  for (const { data, table, column } of [
+    { data: "the audit history", table: "audit_events", column: "actor_user_id" },
+    { data: "sent invitations", table: "workspace_invitations", column: "invited_by" },
+  ]) {
+    it(`deletes nothing and reports an error when anonymizing ${data} fails`, async () => {
+      const own = await createWorkspace(creator, [[creator, "admin"]]);
+      const joined = await createWorkspace(colleague, [
+        [colleague, "admin"],
+        [creator, "workspace_manager"],
+      ]);
+      await TestUtils.execQuery(
+        `INSERT INTO workspace_invitations (id, workspace_id, email, role, invited_by, token)
+         VALUES ($1, $2, $3, 'viewer', $4, $5)`,
+        [crypto.randomUUID(), joined, "invited@example.test", creator.id, crypto.randomUUID()],
+      );
+      await TestUtils.execQuery(
+        "INSERT INTO audit_events (actor_user_id, subject_user_id, action) VALUES ($1, $1, 'TEST_EVENT')",
+        [creator.id],
+      );
+      const cookie = await signIn(creator);
+      const before = await readAccount(creator);
+
+      const removeFailure = await failUpdates(table, column, creator.id);
+      try {
+        const response = await deleteAccount(cookie);
+        expect(response.status).to.equal(500);
+        expect(response.body.code).to.equal("INTERNAL_ERROR");
+      } finally {
+        await removeFailure();
+      }
+
+      expect(await readAccount(creator)).to.deep.equal(before);
+      expect(await readWorkspace(own)).to.deep.equal({
+        created_by: creator.id,
+        roles: { [creator.id]: "admin" },
+      });
+
+      // The session is still valid, so the person can try again.
+      await deleteAccount(cookie).expect(200);
+      expect(await readAccount(creator)).to.deep.equal({
+        email: `deleted+${creator.id}@example.invalid`,
+        audit_events: 0,
+        invitations: 0,
+      });
+      expect(await readWorkspace(own)).to.equal(null);
+    });
+  }
+
+  async function readAccount(user) {
+    const { rows } = await TestUtils.execQuery(
+      `SELECT email,
+              (SELECT COUNT(*)::int FROM audit_events WHERE actor_user_id = users.id) AS audit_events,
+              (SELECT COUNT(*)::int FROM workspace_invitations WHERE invited_by = users.id) AS invitations
+         FROM users WHERE id = $1`,
+      [user.id],
+    );
+    return rows[0];
+  }
+
+  // Makes PostgreSQL reject updates of the rows that reference one user.
+  async function failUpdates(table, column, userId) {
+    const name = `test_fail_${crypto.randomBytes(6).toString("hex")}`;
+    await TestUtils.execQuery(
+      `CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$
+       BEGIN RAISE EXCEPTION 'simulated database failure'; END $$`,
+    );
+    await TestUtils.execQuery(
+      `CREATE TRIGGER ${name} BEFORE UPDATE OF ${column} ON ${table}
+         FOR EACH ROW WHEN (OLD.${column} = ${Number(userId)}) EXECUTE FUNCTION ${name}()`,
+    );
+    return () => TestUtils.execQuery(`DROP FUNCTION ${name}() CASCADE`);
+  }
+
   // The API request must wait on the open transaction before it commits.
   async function waitForBlockedDeletion(client) {
     const { rows } = await client.query("SELECT pg_backend_pid() AS pid");

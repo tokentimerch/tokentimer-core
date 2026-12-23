@@ -32,6 +32,8 @@ People delete their own account in **Account Settings**. TokenTimer then handles
 
 A remaining workspace may have no owner. The API then logs `Account deletion leaves workspaces without an admin` with the workspace IDs.
 
+If a step fails, nothing is deleted and the person can try again. The API logs the cause as `Error deleting user account`.
+
 ## Auth tuning
 
 These settings have no effect in Core.

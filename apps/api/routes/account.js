@@ -227,28 +227,22 @@ router.delete(
         userId,
       ]);
 
-      // Anonymize audit trail actor references for this user.
-      try {
-        await client.query(
-          "UPDATE audit_events SET actor_user_id = NULL WHERE actor_user_id = $1",
-          [userId],
-        );
-      } catch (_err) {
-        logger.warn("Audit write failed", { error: _err.message });
-      }
+      // Remove the remaining references to this user. Do not catch an error here:
+      // PostgreSQL cancels the whole transaction after a failed statement.
+      await client.query(
+        "UPDATE audit_events SET actor_user_id = NULL WHERE actor_user_id = $1",
+        [userId],
+      );
+      await client.query(
+        "UPDATE workspace_invitations SET invited_by = NULL WHERE invited_by = $1",
+        [userId],
+      );
 
-      // Best-effort: null invited_by references
-      try {
-        await client.query(
-          "UPDATE workspace_invitations SET invited_by = NULL WHERE invited_by = $1",
-          [userId],
-        );
-      } catch (_err) {
-        logger.warn("Audit write failed", { error: _err.message });
+      // COMMIT does not throw when PostgreSQL rolls back a failed transaction.
+      const commit = await client.query("COMMIT");
+      if (commit.command !== "COMMIT") {
+        throw new Error("Account deletion was rolled back");
       }
-      // End anonymization branch
-
-      await client.query("COMMIT");
 
       res.clearCookie(
         "sessionId",
@@ -267,7 +261,8 @@ router.delete(
 
       res.json({ message: "Account deleted successfully" });
     } catch (error) {
-      await client.query("ROLLBACK");
+      // A lost connection must not prevent the error response below.
+      await client.query("ROLLBACK").catch(() => {});
       logger.error("Error deleting user account:", {
         error: error.message,
         stack: error.stack,
