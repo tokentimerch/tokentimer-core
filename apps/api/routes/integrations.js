@@ -7,7 +7,7 @@ const { requireAuth } = require("../middleware/auth");
 const {
   allowAutomationToken, requireAutomationImportScan, enforceAutomationImportProvenance,
 } = require("../middleware/automation-token-auth");
-const { tokenAuditMetadata } = require("../services/automationTokens");
+const { integrationAuthAuditMetadata } = require("../services/automationTokens");
 const {
   resolveAutoSyncImportContext,
   reconcileAutoSyncRun,
@@ -85,7 +85,7 @@ function writeIntegrationAudit(req, { metadata, ...event }) {
     workspaceId: req.automationToken?.workspace_id ?? event.workspaceId,
     actorUserId: req.user?.id ?? null,
     subjectUserId: req.user?.id ?? null,
-    metadata: req.automationToken ? { ...metadata, ...tokenAuditMetadata(req.automationToken) } : metadata,
+    metadata: { ...metadata, ...integrationAuthAuditMetadata(req) },
   });
 }
 
@@ -945,7 +945,7 @@ router.post(
             const cleanupResult = await cleanupObsoleteTokens({
               workspaceId,
               actorUserId: req.user?.id ?? null,
-              auditMetadata: req.automationToken ? tokenAuditMetadata(req.automationToken) : undefined,
+              auditMetadata: integrationAuthAuditMetadata(req),
               cleanup: { ...effectiveCleanup, provider: "vault" },
               reason: "import_cleanup",
             });
@@ -2948,7 +2948,7 @@ router.post(
             const cleanupResult = await cleanupObsoleteTokens({
               workspaceId,
               actorUserId: req.user?.id ?? null,
-              auditMetadata: req.automationToken ? tokenAuditMetadata(req.automationToken) : undefined,
+              auditMetadata: integrationAuthAuditMetadata(req),
               cleanup: effectiveCleanup,
               reason: "import_cleanup",
             });

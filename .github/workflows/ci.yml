@@ -906,6 +906,7 @@ jobs:
           tests/postgres/operator-enrollments.test.js
           tests/postgres/operator-enrollment-routes.test.js
           tests/postgres/operator-renew-requests.test.js
+          tests/postgres/automation-tokens.test.js
           tests/postgres/operator-oauth.test.js
           tests/postgres/operator-inventory.test.js
       - name: Adapter unit and stdio tests

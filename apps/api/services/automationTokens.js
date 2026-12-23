@@ -6,7 +6,7 @@ const { writeAudit } = require("./audit");
 const family = require("./credentials/automationTokenFamily");
 const { safeCompareSha256Hex, sha256Hex } = require("./credentials/primitives");
 
-const SCOPES = Object.freeze(["scan", "import", "cleanup"]);
+const SCOPES = Object.freeze(["scan", "import", "cleanup", "renew"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SAFE_FIELDS = `id, workspace_id, name, token_prefix, scopes,
   inventory_token_id, created_at, expires_at, revoked_at,
@@ -19,6 +19,17 @@ function tokenAuditMetadata(token) {
     automation_token_prefix: token.token_prefix,
     automation_token_name: token.name,
   };
+}
+
+function automationTokenUseAuditMetadata(token) {
+  return { ...tokenAuditMetadata(token), auth_method: "workspace_automation_token", auth_transport: "http_api" };
+}
+
+function integrationAuthAuditMetadata(req) {
+  if (req.automationToken) return automationTokenUseAuditMetadata(req.automationToken);
+  if (req.isWorkerCall) return { auth_method: "internal_worker_token", auth_transport: "http_api" };
+  if (req.isAuthenticated?.()) return { auth_method: "user_session", auth_transport: "http_api" };
+  return {};
 }
 
 async function transaction(operation) {
@@ -123,7 +134,22 @@ async function authenticateAutomationToken(raw) {
   return safeCompareSha256Hex(sha256Hex(parsed.raw), hash) ? principal : null;
 }
 
+async function lockAutomationRenewalToken(client, { id, workspace_id: workspaceId }) {
+  const { rows: [token] } = await client.query(
+    `SELECT scopes, revoked_at, expires_at FROM workspace_automation_tokens
+      WHERE workspace_id = $1 AND id = $2 FOR SHARE`,
+    [workspaceId, id],
+  );
+  if (!token || token.revoked_at || new Date(token.expires_at) <= new Date()) {
+    throw Object.assign(new Error("Invalid automation token"), { code: "AUTOMATION_TOKEN_UNAUTHORIZED" });
+  }
+  if (!token.scopes.includes("renew")) {
+    throw Object.assign(new Error("Automation token scope denied"), { code: "AUTOMATION_SCOPE_DENIED" });
+  }
+}
+
 module.exports = {
   UUID, parseCreation, createAutomationToken, listAutomationTokens, revokeAutomationToken,
-  authenticateAutomationToken, tokenAuditMetadata,
+  authenticateAutomationToken, lockAutomationRenewalToken, tokenAuditMetadata, automationTokenUseAuditMetadata,
+  integrationAuthAuditMetadata, transaction,
 };

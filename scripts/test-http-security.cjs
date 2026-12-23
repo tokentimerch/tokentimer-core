@@ -110,7 +110,7 @@ async function verifyHttpSecurity(apiEntry, loginLimit) {
     const managementPath = `/api/v1/workspaces/${workspaceId}/automation-tokens`;
     const issued = await request(managementPath, {
       method: "POST", headers: userHeaders,
-      body: JSON.stringify({ name: "Vault fixture", scopes: ["scan", "import"] }),
+      body: JSON.stringify({ name: "Automation fixture", scopes: ["scan", "import", "renew"] }),
     });
     assert.equal(issued.status, 201);
     const { token, plaintextToken } = await issued.json();
@@ -125,6 +125,11 @@ async function verifyHttpSecurity(apiEntry, loginLimit) {
       else await response.body?.cancel();
     }
     assert.equal((await request(managementPath, { headers: auth })).status, 401);
+    // The real app must reach the CertOps flag gate without a workspace session.
+    await check(`/api/v1/workspaces/${workspaceId}/automation-renewals/preview`, 404, {
+      body: { identityId: randomUUID() },
+      code: "NOT_FOUND",
+    });
     await check(vaultScan, 400);
     await check(vaultScan, 401, { headers: { ...auth, authorization: "Bearer ttauto_invalid" } });
     await check(vaultScan, 403, { headers: { ...auth, cookie: userHeaders.cookie }, code: "EBADCSRFTOKEN" });

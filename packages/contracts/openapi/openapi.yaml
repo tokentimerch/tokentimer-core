@@ -4798,7 +4798,7 @@ paths:
                 scopes:
                   type: array
                   minItems: 1
-                  items: { type: string, enum: [scan, import, cleanup] }
+                  items: { type: string, enum: [scan, import, cleanup, renew] }
                 expires_in_days: { type: integer, minimum: 1, maximum: 365, default: 90 }
                 track_inventory: { type: boolean, default: true }
       responses:
@@ -4849,6 +4849,95 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/workspaces/{workspaceId}/automation-renewals/preview:
+    parameters:
+      - { name: workspaceId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [CertOps]
+      operationId: previewAutomationRenewal
+      summary: Preview a certificate renewal using a workspace automation token
+      description: Requires the renew scope, CertOps availability and a cookie-free request. No MCP connection or flags are required. Stores a ten-minute plan but does not create a job.
+      security:
+        - automationTokenAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [identityId]
+              properties:
+                identityId: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Renewal plan
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [planId, planHash, expiresAt, effect]
+                properties:
+                  planId: { type: string, format: uuid }
+                  planHash: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  expiresAt: { type: string, format: date-time }
+                  effect: { type: object, description: Renewal effect including approval authority and standing renewal impact. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: Workspace paused or certificate is not eligible for renewal }
+        "429": { description: Rate limit exceeded }
+  /api/v1/workspaces/{workspaceId}/automation-renewals/requests:
+    parameters:
+      - { name: workspaceId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [CertOps]
+      operationId: submitAutomationRenewal
+      summary: Submit a previewed certificate renewal
+      description: Requires the renew scope and the same automation token that previewed the plan. Workspace Job approval determines whether the job waits for a person or can be claimed immediately. An identical request ID and plan replay the original request without creating a second job. A changed request using the same ID is refused.
+      security:
+        - automationTokenAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [planId, planHash, requestId]
+              properties:
+                planId: { type: string, format: uuid }
+                planHash: { type: string, pattern: '^[a-f0-9]{64}$' }
+                requestId: { type: string, format: uuid }
+      responses:
+        "200": { $ref: "#/components/responses/AutomationRenewalRequestResult" }
+        "201": { $ref: "#/components/responses/AutomationRenewalRequestResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Expired or changed plan, request conflict, pause, or renewal eligibility refusal
+        "429": { description: Rate limit or workspace renewal quota exceeded }
+  /api/v1/workspaces/{workspaceId}/automation-renewals/requests/{requestRecordId}:
+    parameters:
+      - { name: workspaceId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: requestRecordId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [CertOps]
+      operationId: getAutomationRenewal
+      summary: Check a certificate renewal request
+      description: Requires the renew scope and the originating automation token. Requests made by other tokens are not visible. Status can be checked while the workspace is paused.
+      security:
+        - automationTokenAuth: []
+      responses:
+        "200": { $ref: "#/components/responses/AutomationRenewalRequestResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { description: Rate limit exceeded }
   /api/account:
     delete:
       tags: [Account]
@@ -14034,8 +14123,9 @@ components:
       type: http
       scheme: bearer
       description: >-
-        Workspace automation token (ttauto_). Accepted only on the seven provider scan and two integration
-        import POST routes, without cookies or a session. Scans require `scan`; imports require `import`.
+        Workspace automation token (ttauto_). Accepted only on the provider scan, integration import,
+        and automation renewal routes, without cookies or a session. Scans require `scan`; imports require `import`;
+        renewal preview, submission and status require `renew`.
         A supplied workspace ID must match the token's workspace. An invalid, expired, revoked, or mixed
         session credential is refused. The token adds a limit of 30 requests per minute to existing limits.
     certOpsTokenAuth:
@@ -14301,6 +14391,21 @@ components:
       schema:
         type: string
   responses:
+    AutomationRenewalRequestResult:
+      description: Renewal request and current job state. Submission does not prove renewal.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [requestRecordId, requestId, state, stateReason, jobId, replayed, approvalExpiresAt]
+            properties:
+              requestRecordId: { type: string, format: uuid }
+              requestId: { type: string, format: uuid }
+              state: { type: string, enum: [pending, pending_approval, approved, executing, succeeded, failed, rejected, expired, cancelled, stale, unknown_effect] }
+              stateReason: { type: string, nullable: true }
+              jobId: { type: string, format: uuid, nullable: true }
+              replayed: { type: boolean }
+              approvalExpiresAt: { type: string, format: date-time, nullable: true }
     RecipientVerificationPage:
       description: Recipient verification HTML page
       content:
@@ -14383,7 +14488,7 @@ components:
         token_prefix: { type: string }
         scopes:
           type: array
-          items: { type: string, enum: [scan, import, cleanup] }
+          items: { type: string, enum: [scan, import, cleanup, renew] }
         inventory_token_id: { type: integer, nullable: true }
         created_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time }

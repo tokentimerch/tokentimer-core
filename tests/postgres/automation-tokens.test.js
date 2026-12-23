@@ -62,6 +62,7 @@ test("workspace tokens scan and import without a user and survive creator remova
   });
   app.use(require("../../apps/api/routes/integrations"));
   app.use(require("../../apps/api/routes/automation-tokens"));
+  app.use(require("../../apps/api/routes/usage"));
 
   const path = `/api/v1/workspaces/${workspace}/automation-tokens`;
   const vault = "/api/v1/integrations/vault";
@@ -162,4 +163,31 @@ test("workspace tokens scan and import without a user and survive creator remova
     assert.ok(!JSON.stringify(rows).includes(plaintextToken));
     break;
   }
+
+  const audit = `/api/v1/workspaces/${workspace}/audit-events`;
+  for (const action of ["INTEGRATION_SCAN", "TOKEN_IMPORTED", "TOKENS_IMPORTED"]) {
+    const { body: events } = await request(app).get(audit).set("x-test-user", "manager")
+      .query({ action, query: token.token_prefix }).expect(200);
+    assert.ok(events.length > 0, `No ${action} audit events`);
+    for (const event of events) {
+      assert.equal(event.action, action);
+      assert.equal(event.actor_user_id, null);
+      assert.equal(event.metadata.auth_method, "workspace_automation_token");
+      assert.equal(event.metadata.auth_transport, "http_api");
+      assert.equal(event.metadata.automation_token_id, token.id);
+      assert.equal(event.metadata.automation_token_name, token.name);
+      assert.equal(event.metadata.automation_token_prefix, token.token_prefix);
+    }
+    for (const secret of [plaintextToken, "fixture-vault-secret", "fixture-vault-value"]) {
+      assert.ok(!JSON.stringify(events).includes(secret));
+    }
+  }
+  const { body: lifecycle } = await request(app).get(audit).set("x-test-user", "manager")
+    .query({ action: "AUTOMATION_TOKEN_REVOKED", query: token.token_prefix }).expect(200);
+  assert.equal(lifecycle.length, 1);
+  assert.equal(lifecycle[0].actor_display_name, "manager");
+  assert.equal(lifecycle[0].metadata.auth_method, undefined);
+  const { body: logins } = await request(app).get(audit).set("x-test-user", "manager")
+    .query({ action: "LOGIN_SUCCESS" }).expect(200);
+  assert.deepEqual(logins, []);
 });

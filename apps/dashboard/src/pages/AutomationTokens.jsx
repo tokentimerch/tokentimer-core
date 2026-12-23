@@ -28,6 +28,7 @@ const SCOPES = [
   ['scan', 'Run provider scans'],
   ['import', 'Import scan results'],
   ['cleanup', 'Delete obsolete items when requested'],
+  ['renew', 'Preview, request and check certificate renewals'],
 ];
 const DEFAULT_SCOPES = ['scan', 'import'];
 
@@ -88,6 +89,13 @@ function WorkspaceTokens({ workspaceId }) {
         scopes,
         track_inventory: track,
       });
+      if (
+        !data?.token?.id ||
+        typeof data.plaintextToken !== 'string' ||
+        !data.plaintextToken.trim()
+      ) {
+        throw new Error('Incomplete automation token creation response');
+      }
       setTokens(current => [data.token, ...current]);
       setSecret(data.plaintextToken);
       setCopyStatus('');
@@ -98,7 +106,7 @@ function WorkspaceTokens({ workspaceId }) {
     } catch {
       setNeedsReload(true);
       setError(
-        'Could not confirm token creation. Refresh the list before trying again.'
+        'Could not confirm token creation. Refresh the list. If the new token is there but you did not receive its secret, revoke it before creating a replacement.'
       );
     } finally {
       setBusy(false);
@@ -195,9 +203,9 @@ function WorkspaceTokens({ workspaceId }) {
                   title='Create automation token'
                   description={
                     <>
-                      Run scheduled inventory scans and imports without a user
-                      session. This token will only work in{' '}
-                      <strong>{workspace.name}</strong>.
+                      Run provider scans, import findings, or request
+                      certificate renewals without a user session. This token
+                      only works in <strong>{workspace.name}</strong>.
                     </>
                   }
                   mb={0}
@@ -212,7 +220,7 @@ function WorkspaceTokens({ workspaceId }) {
                     <Input
                       ref={nameInput}
                       size='sm'
-                      placeholder='e.g. Nightly Vault sync'
+                      placeholder='e.g. Scheduled Vault scan'
                       value={name}
                       onChange={event => setName(event.target.value)}
                       minLength={3}
@@ -252,6 +260,13 @@ function WorkspaceTokens({ workspaceId }) {
                       {label}
                     </Checkbox>
                   ))}
+                  {scopes.includes('renew') && (
+                    <Text color={muted} fontSize='sm'>
+                      Renewal requests require CertOps to be enabled and the
+                      workspace to be eligible. Job approval still applies; this
+                      token cannot approve jobs.
+                    </Text>
+                  )}
                 </VStack>
                 <Checkbox
                   isChecked={track}
@@ -259,6 +274,9 @@ function WorkspaceTokens({ workspaceId }) {
                 >
                   Track expiry in Tokens inventory
                 </Checkbox>
+                <Text color={muted} fontSize='sm'>
+                  Inventory stores an expiry record, not the token secret.
+                </Text>
                 <DashboardActionButton
                   alignSelf='start'
                   type='submit'
@@ -306,22 +324,28 @@ function WorkspaceTokens({ workspaceId }) {
                   </Text>
                   {token.status !== 'revoked' &&
                     (revokeId === token.id ? (
-                      <HStack mt={2} wrap='wrap'>
-                        <DashboardActionButton
-                          colorScheme='red'
-                          isLoading={busy}
-                          onClick={() => revoke(token.id)}
-                        >
-                          Confirm revoke
-                        </DashboardActionButton>
-                        <DashboardActionButton
-                          variant='outline'
-                          isDisabled={busy}
-                          onClick={() => setRevokeId(null)}
-                        >
-                          Cancel
-                        </DashboardActionButton>
-                      </HStack>
+                      <VStack align='start' mt={2}>
+                        <Text color={muted} fontSize='sm'>
+                          Revoking blocks future calls with this token. It does
+                          not cancel jobs already submitted.
+                        </Text>
+                        <HStack wrap='wrap'>
+                          <DashboardActionButton
+                            colorScheme='red'
+                            isLoading={busy}
+                            onClick={() => revoke(token.id)}
+                          >
+                            Confirm revoke
+                          </DashboardActionButton>
+                          <DashboardActionButton
+                            variant='outline'
+                            isDisabled={busy}
+                            onClick={() => setRevokeId(null)}
+                          >
+                            Cancel
+                          </DashboardActionButton>
+                        </HStack>
+                      </VStack>
                     ) : (
                       <DashboardActionButton
                         variant='outline'

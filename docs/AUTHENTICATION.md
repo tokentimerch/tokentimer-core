@@ -93,9 +93,11 @@ For API clients, see the [authentication and membership API](authentication/api.
 
 ## Workspace automation tokens
 
-In the target workspace, open **Automation tokens** as a manager or owner. Select **Run provider scans** or **Import scan results**, or both. Leave **Delete obsolete items when requested** unchecked unless the script needs cleanup. Tokens expire after 90 days by default (365 days maximum), and expiry is tracked in Tokens inventory unless you opt out. Copy the `ttauto_` secret when you create it; only its hash is stored. Any workspace manager can revoke it, even after its creator leaves.
+As a workspace manager or owner, open **Workspaces**, select the workspace, and choose **Manage automation tokens**. **Run provider scans** and **Import scan results** are selected by default; keep only the scopes your job needs. Leave **Delete obsolete items when requested** unchecked unless the job needs cleanup. **Expires in (days)** defaults to 90 and accepts 1 to 365. **Track expiry in Tokens inventory** is on by default and saves an expiry record, not the secret.
 
-Send the token as `Authorization: Bearer` on the seven provider scan routes and the two integration import routes. Do not send cookies. Imports require a completed `scan_id` from the same workspace. Provider credentials are still sent per scan. CertOps and MCP do not need to be enabled. See the [scheduled Vault example](../examples/ci/README.md).
+After you select **Create token**, copy the `ttauto_` secret to your secret store before selecting **Done**. It cannot be shown again. If creation was not confirmed, select **Refresh token list**. If the new token is listed but you did not receive its secret, select **Revoke**, then **Confirm revoke**, and create a replacement. Any workspace manager can revoke it, even after the creator leaves.
+
+Send the token as `Authorization: Bearer` without cookies. Use the [manual scan guide](MANUAL_INTEGRATION_SCANS.md) for provider scans and imports; those operations do not need CertOps or MCP. For a CI job that requests a certificate renewal, select **Preview, request and check certificate renewals** (`renew`) and follow the [CI renewal examples](../examples/ci/README.md) on a build that supports this scope. Renewal requires CertOps, but not MCP. These tokens cannot authenticate a dashboard session or report executor job events.
 
 ## Contact
 

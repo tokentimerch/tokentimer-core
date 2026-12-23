@@ -11,6 +11,11 @@ const IMPORT_ROUTES = Object.freeze({
   general: "/api/v1/integrations/import",
 });
 const ROUTES = new Set([...Object.values(SCAN_ROUTES), ...Object.values(IMPORT_ROUTES)]);
+const WORKSPACE_RENEWALS = "/api/v1/workspaces/:workspaceId/automation-renewals";
+const UUID_SEGMENT = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
+const renewBase = WORKSPACE_RENEWALS.replace(":workspaceId", UUID_SEGMENT);
+const renewPost = new RegExp(`^${renewBase}/(?:preview|requests)$`);
+const renewGet = new RegExp(`^${renewBase}/requests/${UUID_SEGMENT}$`);
 
 function automationBearer(req) {
   const match = /^\s*Bearer[ \t]+(.*)$/i.exec(req.headers?.authorization || "");
@@ -25,7 +30,8 @@ function hasCookies(req) {
 }
 
 function isAutomationRoute(path, req) {
-  return req.method === "POST" && ROUTES.has(path);
+  return (req.method === "POST" && (ROUTES.has(path) || renewPost.test(path))) ||
+    (req.method === "GET" && renewGet.test(path));
 }
 
 function isAutomationTokenCsrfExemptRequest(path, req) {
@@ -41,6 +47,6 @@ function guardAutomationTokenRoutes(req, res, next) {
 }
 
 module.exports = {
-  SCAN_ROUTES, IMPORT_ROUTES, automationBearer, hasCookies,
+  SCAN_ROUTES, IMPORT_ROUTES, WORKSPACE_RENEWALS, automationBearer, hasCookies,
   isAutomationRoute, isAutomationTokenCsrfExemptRequest, guardAutomationTokenRoutes,
 };

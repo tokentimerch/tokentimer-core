@@ -13,7 +13,7 @@ vi.mock('../../src/utils/WorkspaceContext.jsx', () => ({
   useWorkspace: vi.fn(),
 }));
 vi.mock('../../src/utils/apiClient', () => ({
-  default: { get: vi.fn(), post: vi.fn() },
+  default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
   workspaceAPI: { get: vi.fn() },
   formatDateTime: value => value,
 }));
@@ -92,23 +92,59 @@ describe('workspace automation token creation', () => {
     );
   });
 
-  it('requires a successful list refresh before retrying an unconfirmed create', async () => {
-    apiClient.post.mockRejectedValue(new Error('connection lost'));
-    render(page());
-    fireEvent.change(
-      await screen.findByRole('textbox', { name: /token name/i }),
-      {
-        target: { value: 'Vault sync' },
+  it.each(['connection lost', 'missing secret'])(
+    'requires a successful list refresh before retrying an unconfirmed create: %s',
+    async outcome => {
+      if (outcome === 'connection lost') {
+        apiClient.post.mockRejectedValue(new Error(outcome));
+      } else {
+        apiClient.post.mockResolvedValue({
+          data: { token: { id: 'token-1' } },
+        });
       }
-    );
-    const create = screen.getByRole('button', { name: 'Create token' });
-    fireEvent.click(create);
-    const refresh = await screen.findByRole('button', {
-      name: 'Refresh token list',
+      render(page());
+      fireEvent.change(
+        await screen.findByRole('textbox', { name: /token name/i }),
+        {
+          target: { value: 'Vault sync' },
+        }
+      );
+      const create = screen.getByRole('button', { name: 'Create token' });
+      fireEvent.click(create);
+      const refresh = await screen.findByRole('button', {
+        name: 'Refresh token list',
+      });
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'revoke it before creating a replacement'
+      );
+      expect(create).toBeDisabled();
+      fireEvent.click(refresh);
+      await waitFor(() => expect(create).toBeEnabled());
+      expect(apiClient.post).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('explains the effect of revocation before confirming it', async () => {
+    const token = {
+      id: 'token-1',
+      name: 'Renewal pipeline',
+      status: 'active',
+      scopes: ['renew'],
+    };
+    apiClient.get.mockResolvedValue({ data: { tokens: [token] } });
+    apiClient.delete.mockResolvedValue({
+      data: { token: { ...token, status: 'revoked' } },
     });
-    expect(create).toBeDisabled();
-    fireEvent.click(refresh);
-    await waitFor(() => expect(create).toBeEnabled());
-    expect(apiClient.post).toHaveBeenCalledTimes(1);
+    render(page());
+    fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
+    expect(
+      screen.getByText(/does not cancel jobs already submitted/)
+    ).toBeVisible();
+    expect(apiClient.delete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm revoke' }));
+    expect(await screen.findByText('revoked')).toBeVisible();
+    expect(apiClient.delete).toHaveBeenCalledWith(
+      `${tokenPath('operations')}/token-1`
+    );
   });
 });

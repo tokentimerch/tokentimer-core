@@ -401,6 +401,9 @@ if (apiDocsEnabled) {
 
 // Remove duplicate later session initialization: session was already set up earlier
 
+// Bearer renewals authenticate independently of the workspace session gate.
+app.use(require("./routes/automation-renewals"));
+
 // Enforce workspace membership and write restrictions for all workspace routes
 app.use(
   "/api/v1/workspaces/:id/certops/settings",

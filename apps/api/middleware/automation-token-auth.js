@@ -6,11 +6,12 @@ const { automationBearer, hasCookies, isAutomationRoute } = require("./automatio
 const { authenticateAutomationToken, UUID } = require("../services/automationTokens");
 const { pool } = require("../db/database");
 
-function createAutomationLimiter({ limit = 30 } = {}) {
+function createAutomationLimiter({ limit = 30, store } = {}) {
   return rateLimit({
     windowMs: 60_000,
     limit,
-    keyGenerator: (req) => req.automationToken.id,
+    keyGenerator: (req) => `automation-token:${req.automationToken.id}`,
+    ...(store ? { store } : {}),
     standardHeaders: "draft-7",
     legacyHeaders: false,
     message: { error: "Automation token rate limit exceeded", code: "AUTOMATION_TOKEN_RATE_LIMIT" },
@@ -19,10 +20,13 @@ function createAutomationLimiter({ limit = 30 } = {}) {
 
 const automationLimiter = createAutomationLimiter();
 
-function allowAutomationToken(scope, { authenticate = authenticateAutomationToken, limiter = automationLimiter } = {}) {
+function allowAutomationToken(scope, { authenticate = authenticateAutomationToken, limiter, tokenOnly = false } = {}) {
   return async function authenticateIntegrationAutomation(req, res, next) {
     const raw = automationBearer(req);
-    if (!raw) return requireAuth(req, res, next);
+    if (!raw) {
+      if (tokenOnly) return res.status(401).json({ error: "Automation token required" });
+      return requireAuth(req, res, next);
+    }
     if (!isAutomationRoute(req.originalUrl.split("?")[0], req) ||
         hasCookies(req) || req.user || req.isAuthenticated?.() || req.isWorkerCall) {
       return res.status(401).json({ error: "Automation tokens require a listed route and a cookie-free request" });
@@ -31,7 +35,8 @@ function allowAutomationToken(scope, { authenticate = authenticateAutomationToke
       const token = await authenticate(raw);
       if (!token) return res.status(401).json({ error: "Invalid automation token" });
       req.automationToken = token;
-      return limiter(req, res, (error) => {
+      const tokenLimiter = limiter || req.app?.locals?.automationTokenLimiter || automationLimiter;
+      return tokenLimiter(req, res, (error) => {
         if (error) return next(error);
         if (!token.scopes.includes(scope)) {
           return res.status(403).json({ error: "Automation token scope denied", code: "AUTOMATION_SCOPE_DENIED" });
