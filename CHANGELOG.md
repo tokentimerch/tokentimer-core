@@ -15,6 +15,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Workspace access report.** Run a read-only command in the API container to find workspaces without an owner, accounts that may no longer need access, memberships managed by SSO and active automation tokens. The roles guide now lists what each workspace role can do. [Check workspace access](docs/authentication/administration.md#check-workspace-access)
 - **Workspace owner recovery.** Operators can choose a new owner for a workspace that no longer has an active one, with a command in the API container. It requires a reason, which the audit history records as `WORKSPACE_ADMIN_RECOVERED`. [Recovery command](docs/authentication/administration.md#recover-a-workspace-without-an-owner)
 
+### Changed
+
+- **Windows agent verification.** From version 0.24.0, the generic archive comes with a signed inventory of its files. The guide and dashboard commands use it to check every file and the TokenTimer publisher, and stop if it is missing. Versions 0.21.0 to 0.23.0 keep their current check. **Operator action:** if you mirror or script the download, also fetch `tokentimer-agent-X.Y.Z.inventory.json` and `tokentimer-agent-X.Y.Z.inventory.json.p7`. [Verify the archive](docs/certops/agent/windows/verify-archive.md#check-a-signed-package)
+
 ### Fixed
 
 - The Windows agent can read its credential and remove its used bootstrap token when PowerShell runs in Constrained Language Mode. File owner checks stay as strict. App Control for Business and AppLocker enforcement are not qualified yet. [Windows runtime](docs/certops/agent/windows-runtime.md#restricted-powershell)
