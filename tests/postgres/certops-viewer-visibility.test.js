@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
 const { createRequire } = require("node:module");
 const { after, before, describe, it } = require("node:test");
 const supertest = require("supertest");
@@ -9,9 +10,10 @@ Object.assign(process.env, { TT_MODE: "oss", TT_DEPLOYMENT: "self-hosted", CERTO
 const { createViewerWorkspace, pool } = require("./fixtures/certops-viewer-workspace");
 const { requireAuth } = require("../../apps/api/middleware/auth");
 const { loadWorkspace, requireWorkspaceMembership } = require("../../apps/api/services/rbac");
+const { createAutomationToken } = require("../../apps/api/services/automationTokens");
 
 const express = createRequire(require.resolve("../../apps/api/package.json"))("express");
-const routers = ["workspaces", "certops", "certops-enrollments"].map((name) => require(`../../apps/api/routes/${name}`));
+const routers = ["workspaces", "certops", "certops-enrollments", "automation-tokens", "automation-renewals"].map((name) => require(`../../apps/api/routes/${name}`));
 const MISSING = "00000000-0000-4000-8000-000000000000";
 const namesIn = (response) => [...new Set(response.text.match(/zz-[a-z0-9-]+/g) || [])].sort();
 
@@ -21,9 +23,9 @@ describe("CertOps details by workspace role", () => {
   const read = (user, path) => supertest(app).get(path).query({ workspace_id: world.workspaceId })
     .set("X-Test-Session", String(world[user]));
   const certops = (user, path) => read(user, `/api/v1/workspaces/${world.workspaceId}/certops/${path}`);
-  // Every read route of the three routers, so that a new route is covered too.
+  // Every read route of these routers, so that a new route is covered too.
   const readPaths = () => {
-    const ids = { id: world.workspaceId, certId: world.certificateId, identityId: world.identityId,
+    const ids = { id: world.workspaceId, workspaceId: world.workspaceId, certId: world.certificateId, identityId: world.identityId,
       agentId: world.agentRowId, managedCertificateId: world.certificateId };
     const paths = routers.flatMap((router) => router.stack)
       .filter((layer) => layer.route?.methods.get)
@@ -151,5 +153,28 @@ describe("CertOps details by workspace role", () => {
     assert.deepEqual(metadata("CERTOPS_AGENT_REGISTERED"), { agentVersion: "1.0.0", topologyRedacted: true });
     assert.equal(metadata("CERTOPS_JOB_FAILED").errorCode, "AGENT_RESULT_FAILED");
     assert.equal(metadata("CERTOPS_CERTIFICATE_ISSUED").commonName, "app.example.com");
+  });
+
+  it("shows a viewer the renewal an automation token asked for, without names", async () => {
+    const { plaintextToken } = await createAutomationToken({ workspaceId: world.workspaceId, userId: world.manager,
+      options: { name: "CI renewals", scopes: ["renew"], days: 1, track: false } });
+    const machine = express().use(express.json(), require("../../apps/api/routes/automation-renewals"));
+    const base = `/api/v1/workspaces/${world.workspaceId}/automation-renewals`;
+    const send = async (path, body) => (await supertest(machine).post(`${base}/${path}`)
+      .set("Authorization", `Bearer ${plaintextToken}`).send(body).expect(201)).body;
+    const plan = await send("preview", { identityId: world.identityId });
+    const request = await send("requests", { planId: plan.planId, planHash: plan.planHash, requestId: randomUUID() });
+    await read("viewer", `${base}/requests/${request.requestRecordId}`).expect(401);
+
+    const response = await read("viewer", "/api/v1/audit").expect(200);
+    assert.deepEqual(namesIn(response), []);
+    const rows = response.body.items.filter((item) => item.action.startsWith("AUTOMATION_"));
+    assert.deepEqual(rows.map((row) => row.action).sort(),
+      ["AUTOMATION_RENEWAL_PREVIEWED", "AUTOMATION_RENEWAL_REQUESTED", "AUTOMATION_TOKEN_CREATED"]);
+    assert.equal(rows.find((row) => row.action === "AUTOMATION_RENEWAL_REQUESTED").metadata.job_id, request.jobId);
+    assert.ok(namesIn(await certops("manager", `jobs/${request.jobId}`).expect(200)).length > 0);
+    const job = await certops("viewer", `jobs/${request.jobId}`).expect(200);
+    assert.deepEqual(namesIn(job), []);
+    assert.equal(job.body.job.topologyRedacted, true);
   });
 });
