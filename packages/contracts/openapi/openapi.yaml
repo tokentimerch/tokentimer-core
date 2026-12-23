@@ -4223,6 +4223,10 @@ paths:
     get:
       tags: [Audit]
       summary: Legacy workspace audit feed
+      description: >-
+        Any workspace member can read this feed. For a viewer, CertOps events
+        omit agent, server, path and location fields from metadata, which then
+        holds topologyRedacted true.
       parameters:
         - in: query
           name: workspace_id
@@ -7850,7 +7854,8 @@ paths:
         with sourceCount reporting all historical associations,
         activeSourceCount reporting current managed sources, and locationCount
         reporting the full observation count. Viewer
-        responses omit key, source and deployment references. Each source period
+        responses omit key, source and deployment references, renewal agent
+        names and the revocation detail. Each source period
         includes its linked tokenId when a matching token exists. Retiring an
         identity closes periods still pointing to it and releases its managed
         quota; periods already rotated to another identity remain open.
@@ -9247,7 +9252,7 @@ paths:
       tags: [CertOps]
       summary: List certificate targets
       operationId: listCertOpsTargets
-      description: Returns the workspace's certificate targets (deployment/observation locations such as hosts, endpoints, load balancers, or Kubernetes secrets). Targets never hold key material.
+      description: Returns the workspace's certificate targets (deployment/observation locations such as hosts, endpoints, load balancers, or Kubernetes secrets). Targets never hold key material. For a workspace viewer, name, sourceRef, hostname, url and deploymentReference are null and topologyRedacted is true.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - $ref: "#/components/parameters/limitParam"
@@ -9294,6 +9299,11 @@ paths:
                           nullable: true
                         name:
                           type: string
+                          nullable: true
+                          description: Null for a workspace viewer.
+                        topologyRedacted:
+                          type: boolean
+                          description: True when names or references were hidden from a viewer. Absent otherwise.
                         targetType:
                           type: string
                         status:
@@ -16543,7 +16553,12 @@ components:
         sourceRef:
           type: string
           nullable: true
-          description: Opaque non-secret source reference.
+          description: Opaque non-secret source reference. Null for a workspace viewer.
+        topologyRedacted:
+          type: boolean
+          description: >-
+            True when the server hid sourceRef, keyReference, agent names or
+            the revocation detail from a workspace viewer. Absent otherwise.
         commonName:
           type: string
           nullable: true
@@ -16598,7 +16613,7 @@ components:
           type: string
           nullable: true
           maxLength: 256
-          description: Opaque non-secret external reference. Inline secrets, private-key material, PEM markers, and control characters are rejected.
+          description: Opaque non-secret external reference. Inline secrets, private-key material, PEM markers, and control characters are rejected. Null for a workspace viewer.
         createdAt:
           type: string
           format: date-time
@@ -16685,7 +16700,7 @@ components:
               agentId:
                 type: string
                 nullable: true
-                description: Stable protocol-level agent identifier.
+                description: Stable protocol-level agent identifier. Null for a workspace viewer, like agentName and hostname.
               agentName:
                 type: string
                 nullable: true
@@ -16721,6 +16736,11 @@ components:
         - target
       properties:
         observedRevocation: *observedRevocationSchema
+        topologyRedacted:
+          type: boolean
+          description: >-
+            True when the server hid source, agent, target and deployment names
+            from a workspace viewer; those fields are then null. Absent otherwise.
         id:
           type: string
           format: uuid
@@ -16771,6 +16791,7 @@ components:
           properties:
             agentId:
               type: string
+              nullable: true
             name:
               type: string
               nullable: true
@@ -16803,6 +16824,7 @@ components:
               format: uuid
             name:
               type: string
+              nullable: true
             targetType:
               type: string
             hostname:
@@ -17275,6 +17297,9 @@ components:
         - createdAt
         - updatedAt
       properties:
+        topologyRedacted:
+          type: boolean
+          description: True when the server hid the error message from a workspace viewer. Absent otherwise.
         soloConfirmationEligible:
           type: boolean
           description: Included in Jobs list items. Job origin permits solo confirmation. The deployment mode, current job status and viewer's approval role determine whether a confirmation is available.
@@ -17765,6 +17790,14 @@ components:
         - updatedAt
         - soloConfirmationEligible
       properties:
+        topologyRedacted:
+          type: boolean
+          description: >-
+            True when the server hid details from a workspace viewer. A viewer
+            keeps the status, errorCode, certificate names, dates and
+            fingerprints. payload and resultMetadata omit every other field,
+            and errorMessage and claimedByControllerClusterId are null. Absent
+            otherwise.
         soloConfirmationEligible:
           type: boolean
           description: Job origin permits solo confirmation. The deployment mode, current job status and viewer's approval role determine whether a confirmation is available.
@@ -17918,6 +17951,7 @@ components:
           type: string
           maxLength: 1024
           nullable: true
+          description: For a workspace viewer, null when it holds text written by an agent or executor. metadata then holds topologyRedacted true.
         metadata:
           $ref: "#/components/schemas/CertOpsPublicObject"
         createdByUserId:
@@ -17965,6 +17999,7 @@ components:
     CertOpsEvidenceItem:
       type: object
       additionalProperties: false
+      description: For a workspace viewer, metadata omits agent, server, path and location fields and holds topologyRedacted true when something was omitted.
       required: [id, workspaceId, evidenceType, metadata, createdAt]
       properties:
         id:

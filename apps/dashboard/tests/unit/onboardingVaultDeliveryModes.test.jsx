@@ -382,6 +382,13 @@ describe('Vault consumer delivery choices', () => {
       'File-only delivery confirms installation. Use a service rollout to verify live TLS.'
     );
     view.unmount();
+    ctx.session.progress.certops.materialDestination = 'windows-store';
+    const windows = show(<DoneCard ctx={ctx} />);
+    expect(document.body.textContent).toContain(
+      'installed in the Windows certificate store of the selected servers'
+    );
+    expect(document.body.textContent).not.toMatch(/service rollout|File-only/);
+    windows.unmount();
     ctx.summary.certops.distribution.items[0].id = 'unrelated';
     show(<DoneCard ctx={ctx} />);
     expect(screen.getByText('Setup finished, not verified yet')).toBeVisible();

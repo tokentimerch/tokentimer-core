@@ -212,4 +212,17 @@ describe('TokenCertOpsPanel', () => {
       screen.queryByText('Renewal path unavailable')
     ).not.toBeInTheDocument();
   });
+
+  it('does not present a hidden key reference as not recorded', () => {
+    useCertOpsForTokenMock.mockReturnValue(
+      hookState({
+        certificate: cert({ keyReference: null, topologyRedacted: true }),
+      })
+    );
+    renderPanel(certToken);
+    expect(
+      screen.getByText('Details are visible to workspace managers.')
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Not recorded')).toBeNull();
+  });
 });
