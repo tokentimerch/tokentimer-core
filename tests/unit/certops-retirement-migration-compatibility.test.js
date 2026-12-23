@@ -51,6 +51,30 @@ test("retirement preview keeps an already applied rotation tail before recovery"
   }
 });
 
+test("an upgraded preview receives migrations 143 to 147 before or after 148", () => {
+  const identities = (rows) => rows.map(({ version, name }) => ({ version, name }));
+  const reserved = [143, 144, 145, 146, 147];
+  const present = new Set(migrations.map(({ version }) => version));
+  // Stand-ins until the reserved migrations are part of the registry.
+  const registry = [...migrations, ...reserved.filter((version) => !present.has(version))
+    .map((version) => ({ version, name: `reserved_${version}`, sql: "SELECT 1" }))];
+  const nameOf = (number) => registry.find(({ version }) => version === number).name;
+  const without = (excluded) => registry.filter(({ version }) => !excluded.includes(version));
+  for (const [first, next] of [[without(reserved), reserved], [without([148]), [148]]]) {
+    const applied = identities(composeMigrations(first, [...preview, ...appended]));
+    const last = applied.at(-1).version;
+    const complete = [...applied, ...next.map((number, index) => ({ version: last + 1 + index, name: nameOf(number) }))];
+    // An interrupted upgrade resumes with the same plan.
+    for (let count = applied.length; count <= complete.length; count++) {
+      assert.deepEqual(identities(composeMigrations(registry, complete.slice(0, count))), complete);
+    }
+    if (next.length > 1) {
+      const gap = [...applied, { version: last + 1, name: nameOf(144) }];
+      assert.throws(() => composeMigrations(registry, gap), /Unsupported Core/);
+    }
+  }
+});
+
 const storeDefinitions = [
   [115,"store_issuance_explicit_renewal_consent"],
   [116,"certops_acme_store_enrollment_identity"],
