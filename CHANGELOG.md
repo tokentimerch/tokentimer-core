@@ -13,6 +13,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Workspace automation tokens.** Run provider scans and imports from a script or scheduler without a user session, CertOps, or MCP. Tokens expire after 90 days by default. Imports must match findings from the referenced scan, and obsolete-item cleanup requires a separate scope. With CertOps enabled, the `renew` scope lets CI preview, submit and check certificate renewals without an MCP connection. Workspace **Job approval** and pause still apply. [Token setup](docs/AUTHENTICATION.md#workspace-automation-tokens) · [CI setup and migration](examples/ci/README.md)
 - **Workspace access report.** Run a read-only command in the API container to find workspaces without an owner, accounts that may no longer need access, memberships managed by SSO and active automation tokens. The roles guide now lists what each workspace role can do. [Check workspace access](docs/authentication/administration.md#check-workspace-access)
+- **Workspace owner recovery.** Operators can choose a new owner for a workspace that no longer has an active one, with a command in the API container. It requires a reason, which the audit history records as `WORKSPACE_ADMIN_RECOVERED`. [Recovery command](docs/authentication/administration.md#recover-a-workspace-without-an-owner)
 
 ### Fixed
 

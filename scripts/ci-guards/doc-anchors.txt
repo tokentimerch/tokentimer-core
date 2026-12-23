@@ -537,6 +537,7 @@ docs/authentication/administration.md#check-workspace-access
 docs/authentication/administration.md#first-startup
 docs/authentication/administration.md#invitations
 docs/authentication/administration.md#password-recovery
+docs/authentication/administration.md#recover-a-workspace-without-an-owner
 docs/authentication/api.md#accept-invitation-public
 docs/authentication/api.md#add-member--invite-user-admin-or-manager
 docs/authentication/api.md#authentication-and-membership-api

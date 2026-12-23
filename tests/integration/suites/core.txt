@@ -146,6 +146,7 @@ tests/integration/comprehensive-strategic-testing.test.js
 
 # Admin settings (core-only: cloud overrides API entry point)
 tests/integration/admin-system-settings.test.js
+tests/integration/workspace-admin-recovery.test.js
 
 # Security (run last to avoid rate-limit interference)
 tests/integration/security.test.js

@@ -18,6 +18,28 @@ For a local account, including the first administrator:
 
 If the link expires, request a new one. If no email arrives, confirm the address and ask a system administrator to [test SMTP](../CONFIGURATION_BASICS.md#smtp). A new workspace invitation does not reset a password. For installations without a working administrator or email recovery, use your approved database recovery procedure.
 
+## Recover a workspace without an owner
+
+A workspace can lose its owner, for example when that person [deletes their account](#account-deletion). An operator with access to the API container can choose a new one. The person needs an active account. A local account must have a verified email address.
+
+For Docker Compose, run this from your deployment directory:
+
+```bash
+docker compose exec -T api node /app/apps/api/scripts/recover-workspace-admin.js \
+  --workspace <workspace-id> --user <user-id-or-email> --reason "Owner left, approved by IT"
+```
+
+For Helm, replace the namespace and deployment name if yours differ. `kubectl get deployments -n <namespace>` lists them.
+
+```bash
+kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scripts/recover-workspace-admin.js \
+  --workspace <workspace-id> --user <user-id-or-email> --reason "Owner left, approved by IT"
+```
+
+On success, the command prints the workspace and user IDs, and the person can manage the workspace at once. If the creator's account was deleted, the new owner also becomes the recorded creator. The [audit history](../audit-events.md#workspaces-and-membership) of the workspace records `WORKSPACE_ADMIN_RECOVERED` with your reason, so leave out sensitive details.
+
+The command stops with `ACTIVE_ADMIN_EXISTS` while the workspace has an owner whose account was not deleted. This includes a creator without a membership, who still has owner access. No option overrides this check.
+
 ## Invitations
 
 Set `DISABLE_MANUAL_INVITES=true` to block both new manual invitations and direct additions of existing users. Pending invitations stay valid until accepted or cancelled. Cancel one with `DELETE /api/v1/workspaces/:id/invitations/:invitationId`. See [invitation and session endpoints](api.md).
@@ -42,10 +64,10 @@ On success, the file contains one JSON document. Start with `summary`, which cou
 
 | Section | What it shows | What to do |
 |--|--|--|
-| `workspaces_without_admin`, `creator_role_conflicts` | Workspaces without an owner, or whose creator is not the owner | Change nothing and keep the result for a later upgrade. Core cannot assign an owner to an existing workspace yet. |
+| `workspaces_without_admin`, `creator_role_conflicts` | Workspaces without an owner, or whose creator is not the owner | For a workspace without an owner, [choose a new one](#recover-a-workspace-without-an-owner). For `creator_role_conflicts`, change nothing and keep the result for a later upgrade. |
 | `system_admins` | System administrators and their workspace memberships | Confirm that each person still needs installation access |
 | `admins_without_recent_sign_in` | Owners and system administrators without a recorded sign-in for 180 days. Change the period with `--inactive-days 90`. | Ask the person before revoking system administrator access. Older sign-ins may have left the audit history. |
-| `inactive_account_memberships` | Memberships of deleted or unverified accounts | In **Workspaces → Members**, remove Viewer and Manager entries you do not expect. Owner entries cannot be changed or removed yet, so keep them with the result. |
+| `inactive_account_memberships` | Memberships of deleted or unverified accounts | In **Workspaces → Members**, remove Viewer and Manager entries you do not expect. Owner entries cannot be changed there. If the owner's account was deleted, [choose a new owner](#recover-a-workspace-without-an-owner), which also removes that entry. Keep the others with the result. |
 | `managers_without_recorded_origin` | Manager access without a recorded inviter or accepted invitation, including access given to system administrators | Remove access that is no longer needed. For system administrators, revoke **System admin** first. Otherwise their next sign-in restores it. |
 | `sso_memberships` | Memberships managed by each SSO provider | Compare them with your [group mappings](sso.md#map-groups-and-recover-access) |
 | `active_automation_tokens` | [Automation tokens](../AUTHENTICATION.md#workspace-automation-tokens) that still work, with their scopes, expiry date and creator. A `null` `creator_role` means that the creator is not a member of the workspace. | A token keeps working after its creator leaves. Check which job uses it, then revoke it in **Workspaces → Manage automation tokens** if it is no longer needed. |
@@ -64,7 +86,7 @@ People delete their own account in **Account Settings**. TokenTimer then handles
 - Any other workspace they own is listed first. It is deleted with its data only after they confirm, even if it has other members.
 - Every other workspace stays, and its members keep their access. If the deleted account created it, the workspace owner becomes its recorded creator.
 
-A remaining workspace may have no owner. The API then logs `Account deletion leaves workspaces without an admin` with the workspace IDs.
+A remaining workspace may have no owner. The API then logs `Account deletion leaves workspaces without an admin` with the workspace IDs. An operator can then [choose a new owner](#recover-a-workspace-without-an-owner).
 
 If a step fails, nothing is deleted and the person can try again. The API logs the cause as `Error deleting user account`.
 
