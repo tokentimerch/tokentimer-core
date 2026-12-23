@@ -37,6 +37,7 @@ function buildSsoLoginSuccessMetadata({
 }) {
   const meta = {
     method,
+    auth_transport: "browser_sso",
     provider_slug: providerSlug,
     protocol,
     new_user: resolved.isNewUser,

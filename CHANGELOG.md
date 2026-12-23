@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Workspace automation tokens.** Run provider scans and imports from a script or scheduler without a user session, CertOps, or MCP. Tokens expire after 90 days by default. Imports must match findings from the referenced scan, and obsolete-item cleanup requires a separate scope. With CertOps enabled, the `renew` scope lets CI preview, submit and check certificate renewals without an MCP connection. Workspace **Job approval** and pause still apply. [Token setup](docs/AUTHENTICATION.md#workspace-automation-tokens) · [CI setup and migration](examples/ci/README.md)
+
 ### Fixed
 
 - **Windows Server in the certificate sharing setup.** Choose **Windows Server** on the first screen of **Share one certificate across servers**. The guide now remembers that choice, authorizes the agent before execution is enabled, generates its complete local configuration, and keeps a separate authorization for each Windows server. When you use an existing publication, the generated configuration now lists the names of that certificate. Installation is tested with HashiCorp Vault, OpenBao and Azure Key Vault on Windows Server 2022 and 2025. A Linux host still issues the certificate.
