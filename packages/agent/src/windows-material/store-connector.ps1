@@ -1,6 +1,13 @@
 param([Parameter(Mandatory=$true)][string]$InputFile)
 $ErrorActionPreference = 'Stop'
 try {
+  # Load the built-in modules from Windows itself. Automatic loading searches all
+  # installed modules and can take longer than the time limit of this connector.
+  $PSModuleAutoLoadingPreference = 'None'
+  foreach ($module in 'Management', 'Security', 'Utility') {
+    $module = 'Microsoft.PowerShell.' + $module
+    Import-Module ($PSHOME + '\Modules\' + $module + '\' + $module + '.psd1') -ErrorAction Stop
+  }
   $d = Get-Content -LiteralPath $InputFile -Raw | ConvertFrom-Json
   $names = @($d.PSObject.Properties.Name)
   $allowed = @('operation','store','thumbprint','fingerprint','serviceAccountSids','pfx','password','certificate')
