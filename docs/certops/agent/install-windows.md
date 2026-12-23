@@ -16,7 +16,7 @@ Enable CertOps and provision the signing and registration encryption keys. Prepa
 
 ## Verify the archive
 
-From the [Core release](https://github.com/tokentimerch/tokentimer-core/releases) that matches your deployment, download the generic archive `tokentimer-agent-<version>.tgz` and its verification files. Use it with machine-wide Node.js, protected from unprivileged changes. [Verify the archive, extract it into a protected directory and check the signed files](windows/verify-archive.md) before running the installer.
+From the [Core release](https://github.com/tokentimerch/tokentimer-core/releases) that matches your deployment, download the generic archive `tokentimer-agent-<version>.tgz` and its verification files. Use it with machine-wide Node.js, protected from unprivileged changes. [Check the package with the signed `verify-agent.ps1` script](windows/verify-archive.md) before running the installer. The script extracts it into a protected directory.
 
 ## Install
 

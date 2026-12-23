@@ -1,31 +1,24 @@
-<# Runs the exact checks published in docs/certops/agent/windows/verify-archive.md,
-the commands of the dashboard and the signature checks of the acceptance test, on small
-synthetic packages. The inventory signatures are real and use temporary
+<# Runs the real verify-agent.ps1 with the commands of the guide and of the dashboard,
+and the signature checks of the acceptance test, on small synthetic packages. It compares
+what an administrator reads. The inventory signatures are real and use temporary
 certificates kept in memory. Get-AuthenticodeSignature is simulated, so nothing is
 added to a certificate store. Run with Windows PowerShell 5.1 and PowerShell 7. #>
 $ErrorActionPreference = 'Stop'
-$guide = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\docs\certops\agent\windows\verify-archive.md'))
-function Get-PublishedCheck([string]$Heading) {
-    $section = $guide.Substring($guide.IndexOf("## $Heading"))
-    [regex]::Match($section, '(?s)```powershell\r?\n(.*?)\r?\n```').Groups[1].Value
-}
-$bundledCheck = Get-PublishedCheck 'Check a package with bundled Node.js'
-$genericCheck = Get-PublishedCheck 'Check a signed package'
-$receiptCheck = Get-PublishedCheck 'Check versions 0.21.0 to 0.23.0'
-$publisherId = [regex]::Match($bundledCheck, "\`$publisherId = '([0-9.]+)'").Groups[1].Value
-foreach ($check in $bundledCheck, $genericCheck) {
-    if (!$publisherId -or $check.IndexOf("`$publisherId = '$publisherId'") -lt 0 -or $check.IndexOf("'X.Y.Z'") -lt 0) {
-        throw 'The guide no longer contains the expected check'
-    }
-}
-$bundledCheck = $bundledCheck.Replace("'X.Y.Z'", "'1.2.3'")
-$genericCheck = $genericCheck.Replace("'X.Y.Z'", "'1.2.3'")
-# The commands that the dashboard shows for a release with an inventory, and for one without.
-$config = ([Uri](Join-Path $PSScriptRoot '..\apps\dashboard\src\components\onboarding\certopsConfig.js')).AbsoluteUri
-$dashboard = node --input-type=module -e "const { buildWindowsPackageSteps: steps } = await import(process.argv[1]); console.log(JSON.stringify(['1.2.3', '0.23.0'].map(version => steps(version))))" $config | ConvertFrom-Json
-if ($LASTEXITCODE -or $dashboard[0].authenticode.IndexOf("'$publisherId'") -lt 0) { throw 'The dashboard expects another publisher' }
+$verifyScript = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'verify-agent.ps1'))
+$publisherId = [regex]::Match($verifyScript, "\`$TokenTimerPublisherId = '([0-9.]+)'").Groups[1].Value
 $acceptance = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'windows-bundle-acceptance.ps1'))
-if ($acceptance.IndexOf("'$publisherId'") -lt 0) { throw 'The acceptance test expects another publisher' }
+if (!$publisherId -or $acceptance.IndexOf("'$publisherId'") -lt 0) { throw 'The acceptance test expects another publisher' }
+# The guide and the dashboard show the same two commands.
+$guide = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\docs\certops\agent\windows\verify-archive.md'))
+$config = ([Uri](Join-Path $PSScriptRoot '..\apps\dashboard\src\components\onboarding\certopsConfig.js')).AbsoluteUri
+$dashboard = node --input-type=module -e "const { buildWindowsPackageSteps: steps, WINDOWS_INSTALLER: installer } = await import(process.argv[1]); console.log(JSON.stringify({ ...steps('X.Y.Z'), installer }))" $config | ConvertFrom-Json
+if ($LASTEXITCODE) { throw 'Could not read the dashboard commands' }
+foreach ($command in $dashboard.checkSigner, $dashboard.checkPackage) {
+    if ($guide.IndexOf("``````powershell`n$command`n``````") -lt 0) { throw "The guide does not show: $command" }
+}
+
+$help = Get-Help (Join-Path $PSScriptRoot 'verify-agent.ps1') -Full
+if ($help.Synopsis -notlike 'Checks a downloaded TokenTimer agent package*' -or !$help.examples) { throw 'Get-Help does not explain verify-agent.ps1' }
 
 Add-Type -AssemblyName System.Security
 $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -36,9 +29,9 @@ $nodePath = 'package/runtime/amd64/node.exe'
 $scriptPath = 'package/scripts/install-agent.ps1'
 $codePath = 'package/src/index.js'
 
-function New-TestPublisher([string]$Id) {
+function New-TestPublisher([string]$Id, [string]$Name = 'TokenTimer') {
     $request = New-Object Security.Cryptography.X509Certificates.CertificateRequest(
-        'CN=TokenTimer test publisher', [Security.Cryptography.RSA]::Create(2048),
+        "CN=$Name test publisher", [Security.Cryptography.RSA]::Create(2048),
         [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
     $usages = New-Object Security.Cryptography.OidCollection
     foreach ($value in '1.3.6.1.5.5.7.3.3', $Id) { $null = $usages.Add((New-Object Security.Cryptography.Oid $value)) }
@@ -48,12 +41,14 @@ function New-TestPublisher([string]$Id) {
 
 function Get-Digest([string]$Path) { (Get-FileHash -LiteralPath $Path).Hash.ToLower() }
 
-function New-Signature([byte[]]$Content, $Certificate) {
+function New-Signature([byte[]]$Content, $Certificates) {
     $cms = New-Object Security.Cryptography.Pkcs.SignedCms (New-Object Security.Cryptography.Pkcs.ContentInfo (, $Content))
-    $signer = New-Object Security.Cryptography.Pkcs.CmsSigner $Certificate
-    $signer.IncludeOption = 'EndCertOnly'
-    $signer.DigestAlgorithm = New-Object Security.Cryptography.Oid '2.16.840.1.101.3.4.2.1'
-    $cms.ComputeSignature($signer)
+    foreach ($certificate in $Certificates) {
+        $signer = New-Object Security.Cryptography.Pkcs.CmsSigner $certificate
+        $signer.IncludeOption = 'EndCertOnly'
+        $signer.DigestAlgorithm = New-Object Security.Cryptography.Oid '2.16.840.1.101.3.4.2.1'
+        $cms.ComputeSignature($signer)
+    }
     , $cms.Encode()
 }
 
@@ -86,11 +81,19 @@ function Write-Downloads([string]$Case, $Certificate, [string]$Version = '1.2.3'
 $publisher = New-TestPublisher $publisherId
 $samePublisherId = New-TestPublisher $publisherId
 $otherPublisher = New-TestPublisher '1.3.6.1.4.1.311.97.1.2.3.4'
-$nodePublisher = New-TestPublisher '1.3.6.1.4.1.311.97.5.6.7.8'
+$nodePublisher = New-TestPublisher '1.3.6.1.4.1.311.97.5.6.7.8' 'Node.js'
 
+$lockedPackage = $null
 function Get-AuthenticodeSignature([string]$LiteralPath) {
+    if ($lockedPackage) {
+        # Nobody can replace the package while verify-agent.ps1 checks it.
+        $locked = $false
+        try { [IO.File]::OpenWrite($lockedPackage).Dispose() } catch { $locked = $true }
+        if (!$locked) { throw 'The package can change during the check' }
+    }
     $path = $LiteralPath.Substring($LiteralPath.IndexOf('\package\') + 1).Replace('\', '/')
-    $result = $script:signatures[$path]
+    # Not $script:, which is the scope of verify-agent.ps1 when it calls this.
+    $result = $signatures[$path]
     if (!$result) { return [pscustomobject]@{ Status = 'NotSigned'; SignatureType = 'None'; TimeStamperCertificate = $null; SignerCertificate = $null } }
     [pscustomobject]$result
 }
@@ -110,8 +113,10 @@ function New-Case {
     foreach ($path in $nodePath, $scriptPath, $codePath) {
         if ($path -ceq $nodePath -and $script:architecture -ceq 'generic') { continue }
         $null = [IO.Directory]::CreateDirectory((Split-Path -Parent "$case\files\$path"))
-        [IO.File]::WriteAllText("$case\files\$path", "content of $path")
+        [IO.File]::WriteAllText("$case\files\$path", "'Installer called with: ' + `$args # $path")
     }
+    [IO.File]::WriteAllText("$case\verify-agent.ps1", $verifyScript)
+    $null = [IO.Directory]::CreateDirectory("$case\installed")
     $valid = @{ Status = 'Valid'; SignatureType = 'Authenticode'; TimeStamperCertificate = $publisher }
     $script:signatures[$scriptPath] = $valid + @{ SignerCertificate = $publisher }
     if ($script:architecture -ceq 'amd64') { $script:signatures[$nodePath] = $valid + @{ SignerCertificate = $nodePublisher } }
@@ -120,41 +125,53 @@ function New-Case {
 }
 
 $script:checks = 0
-# Runs a published check in the download folder. $Verified recognizes its success.
-function Test-Check([string]$Name, [string]$Refusal, [scriptblock]$Change, [string]$Check, [scriptblock]$Verified) {
+# Returns the text that the script shows, without its colors.
+function Read-Display($Records) {
+    -join ($Records | ForEach-Object {
+            if ($_ -isnot [Management.Automation.InformationRecord]) { "$_`n" }
+            elseif ($_.MessageData.NoNewLine) { $_.MessageData.Message }
+            else { "$($_.MessageData.Message)`n" }
+        })
+}
+
+# Runs the published command in the download folder. $Expected is the list of passed
+# checks, or the refusal: problem, file and the start of what to do.
+function Test-Package([string]$Name, $Expected, [scriptblock]$Change) {
     $case = New-Case
+    $version = $script:packageVersion
     if ($Change) { . $Change }
-    $null = [IO.Directory]::CreateDirectory("$case\installed")
-    $programFiles = $env:ProgramFiles
-    $message = $null
-    $output = @()
+    $lockedPackage = "$case\$($script:packageName).tgz"
+    $programFiles, $systemRoot = $env:ProgramFiles, $env:SystemRoot
     Push-Location -LiteralPath $case
     try {
         $env:ProgramFiles = "$case\installed"
-        $output = @(& ([scriptblock]::Create($Check)))
-    } catch { $message = $_.Exception.Message } finally {
-        $env:ProgramFiles = $programFiles
+        if ($noTar) { $env:SystemRoot = $case }
+        $global:LASTEXITCODE = 0
+        $display = Read-Display (& ([scriptblock]::Create($dashboard.checkPackage.Replace('X.Y.Z', $version))) *>&1)
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $env:ProgramFiles, $env:SystemRoot = $programFiles, $systemRoot
         Pop-Location
     }
-    $accepted = [bool](. $Verified)
-    if ($Refusal) {
-        if ($accepted -or !$message -or $message -notmatch $Refusal) { throw "${Name}: expected '$Refusal', got '$message'" }
-    } elseif (!$accepted -or $message) { throw "${Name}: expected a verified package, got '$message'" }
+    $folder = "$case\installed\TokenTimerAgentPackage-$($version.TrimStart('v'))"
+    if ($Expected -is [hashtable]) {
+        $pattern = '  STOP  ' + [regex]::Escape($Expected.Problem) + '\n' +
+            $(if ($Expected.File) { '        File:  ' + [regex]::Escape($Expected.File) + '\n' }) +
+            '        To do: ' + [regex]::Escape($Expected.ToDo) + '[^\n]*\n\nNothing was installed\.\n$'
+        $remaining = @(Get-ChildItem -LiteralPath "$case\installed" | Where-Object { !$Expected.KeepsFolder })
+        if ($display -cnotmatch $pattern -or $exitCode -ne 1 -or $remaining) { throw "${Name}: unexpected refusal ($exitCode, $remaining):`n$display" }
+    } else {
+        $lines = @("TokenTimer agent $($version.TrimStart('v'))") + @($Expected | ForEach-Object { "  OK    $_" }) +
+            @('', 'Ready to install. Next:', "  cd `"$folder\package`"", '')
+        if ($display -cne ($lines -join "`n") -or $exitCode) { throw "${Name}: unexpected display ($exitCode):`n$display" }
+        $files = @(Get-ChildItem -LiteralPath $folder -Recurse -File -Force)
+        if ($files.Count -ne $script:signatures.Count + 1 -or @(Get-ChildItem -LiteralPath "$case\installed").Count -ne 1) { throw "${Name}: unexpected files" }
+    }
+    if ($env:TT_SHOW_DISPLAY) { Write-Host "--- $Name`n$($display.Replace("$case\installed", 'C:\Program Files').Replace($case, 'C:\Downloads'))" }
     $script:checks++
 }
-
-$guideVerified = { @($output | Where-Object { "$_" -like 'Verified. Install from *\package' }).Count -eq 1 }
-$dashboardVerified = { $global:TtSignatureVerified }
-function Test-Guide([string]$Name, [string]$Refusal, [scriptblock]$Change) {
-    Test-Check "bundled: $Name" $Refusal $Change $bundledCheck $guideVerified
-}
-
-# The guide and the dashboard must refuse the same generic packages.
-function Test-Generic([string]$Name, [string]$Refusal, [scriptblock]$Change) {
-    Test-Check "guide: $Name" $Refusal $Change $genericCheck $guideVerified
-    $global:TtSignatureVerified = $false
-    Test-Check "dashboard: $Name" $Refusal $Change ($dashboard[0].verifyAndExtract, $dashboard[0].authenticode -join "`n") $dashboardVerified
-}
+$downloadAgain = 'Delete the downloaded files, then get them again from https://github.com/tokentimerch/tokentimer-core/releases/tag/v'
+function New-Refusal([string]$Problem, [string]$File, [string]$ToDo = $downloadAgain) { @{ Problem = $Problem; File = $File; ToDo = $ToDo } }
 
 # The acceptance test runs with a signed package only during the final
 # qualification. Exercise its signature checks here, before that.
@@ -208,98 +225,192 @@ try {
         Write-Downloads $case $otherPublisher
     }
     Test-Acceptance 'acceptance: signature without a timestamp' 'invalid signature' { $script:signatures[$scriptPath].TimeStamperCertificate = $null }
-    Test-Guide 'signed package' ''
-    Test-Guide 'modified code, recomputed checksums, kept signature' 'The inventory differs from its signature' {
-        Add-Content -LiteralPath "$case\files\$codePath" -Value '// modified'
+    Test-Package 'bundled: signed package' @(
+        'All 3 files match the file list'
+        'All 2 programs and scripts have a valid signature'
+        'TokenTimer test publisher signed the file list and all of them except node.exe, signed by Node.js test publisher'
+    )
+    $packageFile = 'tokentimer-agent-1.2.3-windows-amd64'
+    Test-Package 'bundled: modified code, recomputed checksums, kept signature' (New-Refusal 'The file list was changed after it was signed' "$packageFile.inventory.json") {
+        Add-Content -LiteralPath "$case\files\$codePath" -Value '# modified'
         Write-Downloads $case
     }
-    Test-Guide 'modified code, signed again with the same publisher ID in another certificate' 'Unexpected publisher' {
-        Add-Content -LiteralPath "$case\files\$codePath" -Value '// modified'
+    Test-Package 'bundled: modified code, signed again with the same publisher ID in another certificate' (New-Refusal 'The file list and the programs do not have the same signer' $scriptPath) {
+        Add-Content -LiteralPath "$case\files\$codePath" -Value '# modified'
         Write-Downloads $case $samePublisherId
     }
-    Test-Guide 'package fully signed by another trusted publisher' 'Unexpected publisher' {
+    Test-Package 'bundled: package fully signed by another trusted publisher' (New-Refusal 'A program or script was not signed by TokenTimer' $scriptPath) {
         $script:signatures[$scriptPath].SignerCertificate = $otherPublisher
         Write-Downloads $case $otherPublisher
     }
-    Test-Guide 'no file signed by TokenTimer' 'No file signed by TokenTimer was found' {
+    Test-Package 'bundled: no file signed by TokenTimer' (New-Refusal 'The package contains no program signed by TokenTimer') {
         Remove-Item -LiteralPath "$case\files\$scriptPath"
         Write-Downloads $case $otherPublisher
     }
-    Test-Guide 'older package under the new name' 'The inventory describes another package' { Write-Downloads $case $publisher '1.2.2' }
-    Test-Guide 'archive replaced after signing' 'The package differs from the inventory' {
-        Add-Content -LiteralPath "$case\tokentimer-agent-1.2.3-windows-amd64.tgz" -Value 'x'
-    }
-    Test-Guide 'SBOM replaced after signing' 'The SBOM differs from the inventory' {
-        Add-Content -LiteralPath "$case\tokentimer-agent-1.2.3-windows-amd64.cdx.json" -Value 'x'
-    }
-    Test-Guide 'damaged inventory signature' '.' {
-        $signature = "$case\tokentimer-agent-1.2.3-windows-amd64.inventory.json.p7"
-        $bytes = [IO.File]::ReadAllBytes($signature)
+    Test-Package 'bundled: older package under the new name' (New-Refusal 'The file list belongs to another package' "$packageFile.inventory.json") { Write-Downloads $case $publisher '1.2.2' }
+    Test-Package 'bundled: archive replaced after signing' (New-Refusal 'The file list belongs to another package' "$packageFile.inventory.json") { Add-Content -LiteralPath "$case\$packageFile.tgz" -Value 'x' }
+    Test-Package 'bundled: SBOM replaced after signing' (New-Refusal 'The list of software components (SBOM) was changed' "$packageFile.cdx.json") { Add-Content -LiteralPath "$case\$packageFile.cdx.json" -Value 'x' }
+    Test-Package 'bundled: damaged inventory signature' (New-Refusal 'The signature of the file list is damaged' "$packageFile.inventory.json.p7") {
+        $bytes = [IO.File]::ReadAllBytes("$case\$packageFile.inventory.json.p7")
         $bytes[$bytes.Length - 1] = $bytes[$bytes.Length - 1] -bxor 1
-        [IO.File]::WriteAllBytes($signature, $bytes)
+        [IO.File]::WriteAllBytes("$case\$packageFile.inventory.json.p7", $bytes)
     }
-    Test-Guide 'unsigned script' 'Invalid timestamped signature' { $script:signatures.Remove($scriptPath) }
-    Test-Guide 'signature without a timestamp' 'Invalid timestamped signature' { $script:signatures[$scriptPath].TimeStamperCertificate = $null }
-    Test-Guide 'invalid Node.js signature' 'Invalid timestamped signature' { $script:signatures[$nodePath].Status = 'HashMismatch' }
+    Test-Package 'bundled: invalid Node.js signature' (New-Refusal 'A program or script was changed after it was signed' $nodePath) { $script:signatures[$nodePath].Status = 'HashMismatch' }
+    Test-Package 'bundled: Node.js signature without a time stamp' (New-Refusal 'The signature of a program or script has no time stamp' $nodePath) { $script:signatures[$nodePath].TimeStamperCertificate = $null }
+    Set-Package amd64 '0.23.0'
+    Test-Package 'bundled: old version without an inventory' (New-Refusal 'Some files of the release are missing' `
+            'tokentimer-agent-0.23.0-windows-amd64.inventory.json, tokentimer-agent-0.23.0-windows-amd64.inventory.json.p7' 'Download them from ') { Remove-Item -Path "$case\*.inventory.json*" }
 
     Set-Package generic
-    Test-Generic 'signed package' ''
-    Test-Generic 'modified code, recomputed checksum and receipt, kept inventory' 'The inventory describes another package' {
-        $signed = [IO.File]::ReadAllBytes("$case\tokentimer-agent-1.2.3.inventory.json")
-        Add-Content -LiteralPath "$case\files\$codePath" -Value '// modified'
-        Write-Downloads $case
-        [IO.File]::WriteAllBytes("$case\tokentimer-agent-1.2.3.inventory.json", $signed)
+    $passed = @(
+        'The package matches its checksum'
+        'All 2 files match the file list'
+        'All 1 programs and scripts have a valid signature'
+        'TokenTimer test publisher signed them and the file list'
+        'The signature receipt matches these programs and scripts'
+    )
+    $packageFile = 'tokentimer-agent-1.2.3'
+    Test-Package 'signed package' $passed
+    Test-Package 'version written with a v' $passed { $version = 'v1.2.3' }
+    Test-Package 'after an interrupted check' $passed {
+        $null = [IO.Directory]::CreateDirectory("$case\installed\TokenTimerAgentPackage-1.2.3.unchecked\package")
+        [IO.File]::WriteAllText("$case\installed\TokenTimerAgentPackage-1.2.3.unchecked\package\old.js", 'old')
     }
-    Test-Generic 'modified code, recomputed checksum, receipt and inventory, kept signature' 'The inventory differs from its signature' {
-        Add-Content -LiteralPath "$case\files\$codePath" -Value '// modified'
+    Test-Package 'modified code, recomputed checksum and receipt, kept inventory' (New-Refusal 'The file list belongs to another package' "$packageFile.inventory.json") {
+        $signed = [IO.File]::ReadAllBytes("$case\$packageFile.inventory.json")
+        Add-Content -LiteralPath "$case\files\$codePath" -Value '# modified'
+        Write-Downloads $case
+        [IO.File]::WriteAllBytes("$case\$packageFile.inventory.json", $signed)
+    }
+    Test-Package 'modified code, recomputed checksum, receipt and inventory, kept signature' (New-Refusal 'The file list was changed after it was signed' "$packageFile.inventory.json") {
+        Add-Content -LiteralPath "$case\files\$codePath" -Value '# modified'
         Write-Downloads $case
     }
-    Test-Generic 'modified code, signed again with the same publisher ID in another certificate' 'Unexpected publisher' {
-        Add-Content -LiteralPath "$case\files\$codePath" -Value '// modified'
+    Test-Package 'modified code, signed again with the same publisher ID in another certificate' (New-Refusal 'The file list and the programs do not have the same signer' $scriptPath) {
+        Add-Content -LiteralPath "$case\files\$codePath" -Value '# modified'
         Write-Downloads $case $samePublisherId
     }
-    Test-Generic 'package fully signed by another trusted publisher' 'Unexpected publisher' {
+    Test-Package 'package fully signed by another trusted publisher' (New-Refusal 'A program or script was not signed by TokenTimer' $scriptPath) {
         $script:signatures[$scriptPath].SignerCertificate = $otherPublisher
         Write-Downloads $case $otherPublisher
     }
-    Test-Generic 'no file signed by TokenTimer' 'No file signed by TokenTimer was found|Missing signature evidence' {
+    Test-Package 'no file signed by TokenTimer' (New-Refusal 'The package contains no program signed by TokenTimer') {
         Remove-Item -LiteralPath "$case\files\$scriptPath"
         Write-Downloads $case $otherPublisher
     }
-    Test-Generic 'file added after the inventory was signed' 'The extracted files differ from the inventory' {
-        $name = "$case\tokentimer-agent-1.2.3"
-        $inventory = [IO.File]::ReadAllText("$name.inventory.json") | ConvertFrom-Json
-        [IO.File]::WriteAllText("$case\files\package\src\added.js", 'added')
+    # Signs an inventory that differs from the packaged files.
+    $signOtherFiles = {
+        $inventory = [IO.File]::ReadAllText("$case\$packageFile.inventory.json") | ConvertFrom-Json
+        . $changeFiles
         Write-Downloads $case
-        $inventory.archive.sha256 = Get-Digest "$name.tgz"
-        [IO.File]::WriteAllText("$name.inventory.json", ($inventory | ConvertTo-Json -Depth 4))
-        [IO.File]::WriteAllBytes("$name.inventory.json.p7", (New-Signature ([IO.File]::ReadAllBytes("$name.inventory.json")) $publisher))
+        $inventory.archive.sha256 = Get-Digest "$case\$packageFile.tgz"
+        [IO.File]::WriteAllText("$case\$packageFile.inventory.json", ($inventory | ConvertTo-Json -Depth 4))
+        [IO.File]::WriteAllBytes("$case\$packageFile.inventory.json.p7", (New-Signature ([IO.File]::ReadAllBytes("$case\$packageFile.inventory.json")) $publisher))
     }
-    Test-Generic 'older package under the new name' 'The inventory describes another package' { Write-Downloads $case $publisher '1.2.2' }
-    Test-Generic 'inventory of another package type' 'The inventory describes another package' { Write-Downloads $case $publisher '1.2.3' 'amd64' }
-    Test-Generic 'missing inventory' 'inventory\.json' { Remove-Item -LiteralPath "$case\tokentimer-agent-1.2.3.inventory.json" }
-    Test-Generic 'missing inventory signature' 'inventory\.json\.p7' { Remove-Item -LiteralPath "$case\tokentimer-agent-1.2.3.inventory.json.p7" }
-    Test-Generic 'damaged inventory signature' '.' {
-        $signature = "$case\tokentimer-agent-1.2.3.inventory.json.p7"
-        $bytes = [IO.File]::ReadAllBytes($signature)
+    foreach ($change in @(
+            @{ Name = 'added'; File = 'package/src/added.js'; Files = { [IO.File]::WriteAllText("$case\files\package\src\added.js", 'added') } }
+            @{ Name = 'removed'; File = $codePath; Files = { Remove-Item -LiteralPath "$case\files\$codePath" } }
+            @{ Name = 'changed'; File = $codePath; Files = { Add-Content -LiteralPath "$case\files\$codePath" -Value '# modified' } })) {
+        $changeFiles = $change.Files
+        Test-Package "file $($change.Name) after the inventory was signed" (New-Refusal 'A file in the package differs from the file list' $change.File) $signOtherFiles
+    }
+    Test-Package 'inventory with a second signer' (New-Refusal 'The file list was changed after it was signed' "$packageFile.inventory.json") { Write-Downloads $case @($publisher, $otherPublisher) }
+    Test-Package 'older package under the new name' (New-Refusal 'The file list belongs to another package' "$packageFile.inventory.json") { Write-Downloads $case $publisher '1.2.2' }
+    Test-Package 'inventory of another package type' (New-Refusal 'The file list belongs to another package' "$packageFile.inventory.json") { Write-Downloads $case $publisher '1.2.3' 'amd64' }
+    $missing = 'Some files of the release are missing'
+    $download = 'Download them from https://github.com/tokentimerch/tokentimer-core/releases/tag/v1.2.3 into '
+    Test-Package 'missing inventory' (New-Refusal $missing "$packageFile.inventory.json, windows-authenticode.json" $download) {
+        Remove-Item -LiteralPath "$case\$packageFile.inventory.json", "$case\windows-authenticode.json"
+    }
+    Test-Package 'missing inventory signature' (New-Refusal $missing "$packageFile.inventory.json.p7" $download) { Remove-Item -LiteralPath "$case\$packageFile.inventory.json.p7" }
+    Test-Package 'damaged inventory signature' (New-Refusal 'The signature of the file list is damaged' "$packageFile.inventory.json.p7") {
+        $bytes = [IO.File]::ReadAllBytes("$case\$packageFile.inventory.json.p7")
         $bytes[$bytes.Length - 1] = $bytes[$bytes.Length - 1] -bxor 1
-        [IO.File]::WriteAllBytes($signature, $bytes)
+        [IO.File]::WriteAllBytes("$case\$packageFile.inventory.json.p7", $bytes)
     }
-    Test-Generic 'archive replaced after signing' 'checksum' { Add-Content -LiteralPath "$case\tokentimer-agent-1.2.3.tgz" -Value 'x' }
-    Test-Generic 'receipt of another version' 'receipt' {
-        $receipt = [IO.File]::ReadAllText("$case\windows-authenticode.json").Replace('1.2.3', '1.2.2')
-        [IO.File]::WriteAllText("$case\windows-authenticode.json", $receipt)
+    Test-Package 'archive replaced after signing' (New-Refusal 'The package does not match its checksum' "$packageFile.tgz") { Add-Content -LiteralPath "$case\$packageFile.tgz" -Value 'x' }
+    $editReceipt = {
+        $receipt = [IO.File]::ReadAllText("$case\windows-authenticode.json") | ConvertFrom-Json
+        . $changeReceipt
+        [IO.File]::WriteAllText("$case\windows-authenticode.json", ($receipt | ConvertTo-Json -Depth 4))
     }
-    Test-Generic 'unsigned script' 'Invalid timestamped signature' { $script:signatures.Remove($scriptPath) }
-    Test-Generic 'signature without a timestamp' 'Invalid timestamped signature' { $script:signatures[$scriptPath].TimeStamperCertificate = $null }
+    foreach ($changeReceipt in { $receipt.version = '1.2.2' }, { $receipt.status = 'failed' }, { $receipt.archiveSha256 = '0' * 64 }) {
+        Test-Package "receipt of another package:$changeReceipt" (New-Refusal 'The signature receipt belongs to another package' 'windows-authenticode.json') $editReceipt
+    }
+    foreach ($changeReceipt in { $receipt.files[0].sha256 = '0' * 64 }, { $receipt.files[0].publisherSha256 = '0' * 64 }, { $receipt.files = @() }) {
+        Test-Package "receipt of other files:$changeReceipt" (New-Refusal 'A program or script differs from the signature receipt' $scriptPath) $editReceipt
+    }
+    Test-Package 'unsigned script' (New-Refusal 'A program or script is not signed' $scriptPath) { $script:signatures[$scriptPath] = @{ Status = 'NotSigned' } }
+    Test-Package 'signature without a time stamp' (New-Refusal 'The signature of a program or script has no time stamp' $scriptPath) { $script:signatures[$scriptPath].TimeStamperCertificate = $null }
+    Test-Package 'signature from a Windows catalog' (New-Refusal 'The signature of a program or script has no time stamp' $scriptPath) { $script:signatures[$scriptPath].SignatureType = 'Catalog' }
+    Test-Package 'root certificate missing on an offline server' (New-Refusal 'Windows does not trust the signature of a program or script' $scriptPath 'Without internet access, Windows may lack the root certificate "Microsoft Identity Verification Root Certificate Authority 2020".') {
+        $script:signatures[$scriptPath].Status = 'UnknownError'
+    }
 
-    # Published releases without an inventory keep their check.
+    # Versions without a signed inventory. The script knows their published checksums.
     Set-Package generic '0.23.0'
-    $withoutInventory = { Remove-Item -Path "$case\*.inventory.json*" }
-    Test-Check 'guide: 0.23.0' '' $withoutInventory "& '$tar' -xzf tokentimer-agent-0.23.0.tgz; Set-Location package`n$receiptCheck" {
-        "$output" -ceq 'All Windows files match the release receipt.' }
-    $global:TtSignatureVerified = $false
-    Test-Check 'dashboard: 0.23.0' '' $withoutInventory ($dashboard[1].verifyAndExtract, $dashboard[1].authenticode -join "`n") $dashboardVerified
+    $published = [regex]::Match($verifyScript, "'0\.23\.0' = '([a-f0-9]{64})'").Groups[1].Value
+    $withoutInventory = {
+        Remove-Item -Path "$case\*.inventory.json*"
+        [IO.File]::WriteAllText("$case\verify-agent.ps1", $verifyScript.Replace($published, (Get-Digest "$case\tokentimer-agent-0.23.0.tgz")))
+    }
+    Test-Package '0.23.0: published package' @(
+        'The package matches its checksum'
+        'This is the package that TokenTimer published as 0.23.0'
+        'All 1 programs and scripts have a valid signature'
+        'TokenTimer test publisher signed them'
+        'The signature receipt matches these programs and scripts'
+    ) $withoutInventory
+    Test-Package '0.23.0: another package' (New-Refusal 'This is not the package that TokenTimer published as 0.23.0' 'tokentimer-agent-0.23.0.tgz') { Remove-Item -Path "$case\*.inventory.json*" }
+    Test-Package '0.23.0: another publisher' (New-Refusal 'A program or script was not signed by TokenTimer' $scriptPath) {
+        $script:signatures[$scriptPath].SignerCertificate = $otherPublisher
+        Write-Downloads $case
+        . $withoutInventory
+    }
+    Set-Package generic '0.20.0'
+    Test-Package '0.20.0' (New-Refusal 'This script cannot check version 0.20.0' '' 'Use version 0.21.0 or later.')
+
+    # Problems that are not about the package.
+    Set-Package generic
+    Test-Package 'invalid version' (New-Refusal "'latest' is not a version number" '' 'Use the version you downloaded') { $version = 'latest' }
+    Test-Package 'package in another folder' (New-Refusal 'The package of version 1.2.4 is not in the folder of this script' 'tokentimer-agent-1.2.4.tgz' 'Download it from ') { $version = '1.2.4' }
+    Test-Package 'two packages' (New-Refusal 'This folder contains two packages' "$packageFile-windows-amd64.tgz" 'Keep only the package') { [IO.File]::WriteAllText("$case\$packageFile-windows-amd64.tgz", 'x') }
+    Test-Package 'folder already there' ((New-Refusal 'The folder for the checked package already exists' 'installed\TokenTimerAgentPackage-1.2.3' 'If this script created it') + @{ KeepsFolder = $true }) {
+        $null = [IO.Directory]::CreateDirectory("$case\installed\TokenTimerAgentPackage-1.2.3")
+    }
+    Test-Package 'without administrator rights' (New-Refusal 'This check needs administrator rights' '' 'Open PowerShell with "Run as administrator"') {
+        function New-Item { throw (New-Object UnauthorizedAccessException) }
+    }
+    Test-Package 'folder protection fails' (New-Refusal "The check could not finish: could not protect the folder `$folder.unchecked" '' 'Run the check again.') {
+        function icacls { $global:LASTEXITCODE = 5 }
+        $Expected.Problem = $Expected.Problem.Replace('$folder', "$case\installed\TokenTimerAgentPackage-1.2.3")
+    }
+    Test-Package 'no tar.exe' (New-Refusal 'This Windows version has no tar.exe, which extracts the package' '' 'Use 64-bit PowerShell') { $noTar = $true }
+
+    # A security policy such as App Control restricts the language of the script.
+    $case = New-Case
+    $state = [Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    $state.LanguageMode = 'ConstrainedLanguage'
+    $restricted = [PowerShell]::Create($state)
+    $null = $restricted.AddCommand("$case\verify-agent.ps1").AddParameter('Version', '1.2.3').Invoke()
+    $display = Read-Display $restricted.Streams.Information
+    $restricted.Dispose()
+    if ($display -cnotmatch 'STOP  A security policy on this server restricts this script\n        To do: Ask the person who manages App Control') { throw "Restricted language: $display" }
+    $script:checks++
+
+    # The dashboard commands find the installer only in a checked package.
+    $case = New-Case
+    $installer = $dashboard.installer -replace 'Package-\d+\.\d+\.\d+[^\\]*', 'Package-1.2.3'
+    $programFiles = $env:ProgramFiles
+    try {
+        $env:ProgramFiles = "$case\installed"
+        $install = [scriptblock]::Create("$installer --dry-run")
+        $refused = $false
+        try { & $install } catch [Management.Automation.CommandNotFoundException] { $refused = $true }
+        & "$case\verify-agent.ps1" -Version 1.2.3 6>$null
+        if (!$refused -or (& $install) -cne 'Installer called with: --dry-run') { throw 'The dashboard installs a package that was not checked' }
+    } finally { $env:ProgramFiles = $programFiles }
+    $script:checks++
 } finally {
     if (Test-Path -LiteralPath $base) { Remove-Item -LiteralPath $base -Recurse -Force }
 }

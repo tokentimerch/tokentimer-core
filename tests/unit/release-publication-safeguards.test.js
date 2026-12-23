@@ -260,15 +260,17 @@ test("privileged workflow jobs use the verified source and keep the release pref
   const upload = createRelease.run.slice(createRelease.run.indexOf("gh release create"));
   assert.match(upload, /--verify-tag/);
   // The locked bundle list is empty unless the publication switch is enabled.
-  assert.equal(upload.trim().split("\n").at(-1).trim(), '"$AGENT_ARCHIVE" "${AGENT_ARCHIVE}.sha256" "$AGENT_INVENTORY" "${AGENT_INVENTORY}.p7" agent-dist/windows-authenticode.json "${bundle_attach[@]}"');
+  assert.equal(upload.trim().split("\n").at(-1).trim(), '"$AGENT_ARCHIVE" "${AGENT_ARCHIVE}.sha256" "$AGENT_INVENTORY" "${AGENT_INVENTORY}.p7" agent-dist/windows-authenticode.json agent-dist/verify-agent.ps1 "${bundle_attach[@]}"');
   const packageUpload = release["pack-agent"].steps.find(step => step.id === "upload-agent");
-  for (const file of ["windows-authenticode.json", "*.inventory.json", "*.inventory.json.p7"]) {
+  for (const file of ["windows-authenticode.json", "*.inventory.json", "*.inventory.json.p7", "verify-agent.ps1"]) {
     assert.ok(packageUpload.with.path.split(/\s+/).includes(`agent-dist/${file}`), file);
   }
   assert.doesNotMatch(upload, /agent-dist\/\*.(?:tgz|sha256)/);
   assert.equal(createRelease.env.EXPECTED_ARCHIVE_SHA256, "${{ needs.verify-release.outputs.agent-archive-sha256 }}");
   assert.equal(createRelease.env.EXPECTED_INVENTORY_SHA256, "${{ needs.pack-agent.outputs.inventory-sha256 }}");
   assert.equal(createRelease.env.EXPECTED_INVENTORY_SIGNATURE_SHA256, "${{ needs.pack-agent.outputs.inventory-signature-sha256 }}");
+  assert.equal(createRelease.env.EXPECTED_VERIFY_SCRIPT_SHA256, "${{ needs.pack-agent.outputs.verify-script-sha256 }}");
+  assert.match(createRelease.run, /"\$EXPECTED_VERIFY_SCRIPT_SHA256" agent-dist\/verify-agent\.ps1 \| sha256sum -c -/);
   const manual = workflow("publish");
   assert.equal(manual["validate-tags"].permissions.contents, "read");
   assert.equal(manual["validate-tags"].permissions.packages, undefined);
@@ -306,6 +308,17 @@ test("privileged workflow jobs use the verified source and keep the release pref
   const signInventory = workflow("windows-agent-release-signing").sign.steps
     .find(step => step.run?.includes("windows-inventory-signing.ps1"));
   assert.equal(signInventory.if, "inputs.package_profile == 'release'");
+  // The verification script is signed with the package and published only with a release.
+  const signSteps = workflow("windows-agent-release-signing").sign.steps;
+  const stageScript = signSteps.find(step => step.run?.includes("Copy-Item -LiteralPath scripts/verify-agent.ps1"));
+  const signFiles = signSteps.find(step => step.uses === "./.github/actions/windows-agent-sign");
+  const inventoryIndex = signSteps.findIndex(step => step.run?.includes("windows-inventory-signing.ps1"));
+  assert.equal(stageScript.if, signInventory.if);
+  assert.ok(signSteps.indexOf(stageScript) < signSteps.indexOf(signFiles) && signSteps.indexOf(signFiles) < inventoryIndex);
+  assert.equal(signFiles.with["standalone-script"],
+    "${{ inputs.package_profile == 'release' && format('{0}/verify-agent.ps1', steps.stage.outputs.path) || '' }}");
+  assert.match(signInventory.run, /-SignedFile \(@\(\$files\) \+ \$verifyScript\.FullName\)/);
+  assert.equal(release["pack-agent"].outputs["verify-script-sha256"], "${{ steps.receipt.outputs.verify-script-sha256 }}");
   assert.equal(agent.steps.some(step => step.run?.includes("pack-release.js")), false);
   const verifyNative = agent.steps.find(step => step.name === "Verify shipped native toolchain and provenance");
   const ordered = [setupGo, resolveSigned, downloadSigned, verifySigned, verifyNative].map(step => agent.steps.indexOf(step));
