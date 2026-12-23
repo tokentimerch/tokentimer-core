@@ -20,7 +20,7 @@ Workspaces created after the grant are added at the administrator's next sign-in
 | Read the workspace audit feed (`GET /api/v1/audit`) | Yes, without deployment details | Yes | Yes |
 | Open the **Audit** page and export audit events | No | Yes | Yes |
 | See deployment paths and agent log text | No | Yes | Yes |
-| Change assets, contacts, integrations and alert settings | No | Yes | Yes |
+| Change assets, contacts, integrations and alert settings; manage automation tokens | No | Yes | Yes |
 | Invite and remove members, switch them between Viewer and Manager | No | Yes | Yes |
 | Request certificate jobs; manage issuers, profiles and machine tokens | No | Yes | Yes |
 | Approve or reject a job requested by someone else | No | Yes | Yes |

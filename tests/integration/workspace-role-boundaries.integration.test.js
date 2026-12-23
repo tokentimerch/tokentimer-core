@@ -129,6 +129,7 @@ describe("Workspace role boundaries (real API and database)", function () {
     ["list issuers", "get", `${root}/certops/issuers`, undefined, 200, 200, 403],
     ["list renewal profiles", "get", `${root}/certops/profiles`, undefined, 200, 200, 403],
     ["list machine tokens", "get", `${root}/certops/tokens`, undefined, 200, 200, 403],
+    ["list automation tokens", "get", `${root}/automation-tokens`, undefined, 200, 200, 403],
     ["rename the workspace", "patch", root, { name: "Role boundaries" }, 200, 403, 403],
     [
       "change Job approval",

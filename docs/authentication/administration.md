@@ -24,7 +24,7 @@ Set `DISABLE_MANUAL_INVITES=true` to block both new manual invitations and direc
 
 ## Check workspace access
 
-Find workspaces without an owner, accounts that may no longer need access and Manager access without a recorded origin. The report reads your database in a read-only transaction and changes nothing. You need permission to run commands in the API container.
+Find workspaces without an owner, accounts that may no longer need access, Manager access without a recorded origin and active automation tokens. The report reads your database in a read-only transaction and changes nothing. You need permission to run commands in the API container.
 
 For Docker Compose, run it from your deployment directory:
 
@@ -48,12 +48,13 @@ On success, the file contains one JSON document. Start with `summary`, which cou
 | `inactive_account_memberships` | Memberships of deleted or unverified accounts | In **Workspaces → Members**, remove Viewer and Manager entries you do not expect. Owner entries cannot be changed or removed yet, so keep them with the result. |
 | `managers_without_recorded_origin` | Manager access without a recorded inviter or accepted invitation, including access given to system administrators | Remove access that is no longer needed. For system administrators, revoke **System admin** first. Otherwise their next sign-in restores it. |
 | `sso_memberships` | Memberships managed by each SSO provider | Compare them with your [group mappings](sso.md#map-groups-and-recover-access) |
+| `active_automation_tokens` | [Automation tokens](../AUTHENTICATION.md#workspace-automation-tokens) that still work, with their scopes, expiry date and creator. A `null` `creator_role` means that the creator is not a member of the workspace. | A token keeps working after its creator leaves. Check which job uses it, then revoke it in **Workspaces → Manage automation tokens** if it is no longer needed. |
 
 The other lists are usually empty. Keep any entries with the result.
 
-The report does not cover machine tokens or agents. Review them for each workspace in **Certificate Management → Settings → Machine API tokens** and **Certificate Management → Agents**.
+The report does not cover CertOps machine tokens or agents. Review them for each workspace in **Certificate Management → Settings → Machine API tokens** and **Certificate Management → Agents**.
 
-The report identifies people and workspaces by ID. It also contains roles, last sign-in dates and SSO provider slugs, so share it only with people who manage access. It leaves out names, email addresses and secrets. To identify a person, match `user_id` with [List members](api.md#list-members). A `null` section means that your database version does not record that information.
+The report identifies people and workspaces by ID. It also contains roles, last sign-in dates and SSO provider slugs, so share it only with people who manage access. It leaves out the names of people and workspaces, email addresses and secrets. Automation tokens appear with their name and prefix, never the token itself. To identify a person, match `user_id` with [List members](api.md#list-members). A `null` section means that your database version does not record that information.
 
 ## Auth tuning
 

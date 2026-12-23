@@ -197,6 +197,62 @@ describe("Workspace access report (real database)", function () {
     });
   });
 
+  it("lists automation tokens that still work, with a creator who may have left", async () => {
+    await inRolledBackTransaction(async (client) => {
+      const owner = await addUser(client);
+      const former = await addUser(client);
+      const deleted = await addUser(client, {
+        email: `${MARKER}@example.invalid`,
+        display_name: "Deleted Account",
+      });
+      const workspace = await addWorkspace(client, owner, { [owner]: "admin" });
+      const hash = crypto.randomBytes(32).toString("hex");
+      const addToken = async (name, createdBy, { created = "0 days", revoked = false } = {}) => {
+        const prefix = `ttauto_${crypto.randomBytes(8).toString("hex")}`;
+        await client.query(
+          `INSERT INTO workspace_automation_tokens
+             (workspace_id, name, token_prefix, token_hash, scopes, created_by, created_at, expires_at, revoked_at)
+           VALUES ($1, $2, $3, $4, ARRAY['scan', 'import'], $5, NOW() - $6::interval,
+                   NOW() - $6::interval + INTERVAL '30 days', CASE WHEN $7 THEN NOW() END)`,
+          [workspace, name, prefix, hash, createdBy, created, revoked],
+        );
+        return prefix;
+      };
+      const prefixes = {
+        current: await addToken("1 current", owner),
+        former: await addToken("2 former", former),
+        deleted: await addToken("3 deleted", deleted),
+        unknown: await addToken("4 unknown", null),
+      };
+      await addToken("5 expired", former, { created: "31 days" });
+      await addToken("6 revoked", former, { revoked: true });
+      const { rows: [{ date }] } = await client.query(
+        "SELECT TO_CHAR(NOW() + INTERVAL '30 days', 'YYYY-MM-DD') AS date",
+      );
+
+      const report = await collectReport(client);
+
+      const listed = (name, prefix, id, state, role) => ({
+        workspace_id: workspace,
+        name,
+        token_prefix: prefix,
+        scopes: ["scan", "import"],
+        expiration_date: date,
+        creator_user_id: id,
+        creator_state: state,
+        creator_role: role,
+      });
+      expect(forWorkspace(report.active_automation_tokens, workspace)).to.deep.equal([
+        listed("1 current", prefixes.current, owner, "active", "admin"),
+        listed("2 former", prefixes.former, former, "active", null),
+        listed("3 deleted", prefixes.deleted, deleted, "deleted", null),
+        listed("4 unknown", prefixes.unknown, null, "missing", null),
+      ]);
+      expect(report.summary.active_automation_tokens).to.equal(report.active_automation_tokens.length);
+      expect(JSON.stringify(report)).to.not.include(hash);
+    });
+  });
+
   it("reports unavailable sections as null on an older schema", async () => {
     await inRolledBackTransaction(async (client) => {
       const schema = `access_report_${crypto.randomBytes(8).toString("hex")}`;
@@ -232,6 +288,7 @@ describe("Workspace access report (real database)", function () {
       expect(report.sso_memberships).to.equal(null);
       expect(report.connections_using_creator_access).to.equal(null);
       expect(report.summary.connections_using_creator_access).to.equal(null);
+      expect(report.active_automation_tokens).to.equal(null);
       expect(report.system_admins[0].granted_manually).to.equal(null);
     });
   });

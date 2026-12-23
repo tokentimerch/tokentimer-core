@@ -4,11 +4,12 @@
 /**
  * Report how workspace access is granted in an existing database: workspaces
  * without an admin membership, role conflicts with the workspace creator,
- * inactive accounts, access managed by SSO and access given to system
- * administrators.
+ * inactive accounts, access managed by SSO, access given to system
+ * administrators and active automation tokens.
  *
  * Every query runs in one read-only transaction that is always rolled back.
- * The JSON output identifies users and workspaces by ID only. It contains no
+ * The JSON output identifies users and workspaces by ID only. Automation tokens
+ * also show their name and public prefix. It contains no user or workspace
  * names, email addresses, credentials or connection settings.
  *
  * Usage, inside the API container:
@@ -56,7 +57,8 @@ async function detectSchema(client) {
        FROM information_schema.columns
       WHERE table_schema = ANY (current_schemas(false))
         AND table_name IN ('users', 'workspace_memberships', 'sso_providers',
-                           'sso_system_admin_grants', 'operator_connections')`,
+                           'sso_system_admin_grants', 'operator_connections',
+                           'workspace_automation_tokens')`,
   );
   const columns = new Set(rows.map((row) => `${row.table_name}.${row.column_name}`));
   return {
@@ -68,6 +70,7 @@ async function detectSchema(client) {
       columns.has("users.is_admin_manual") &&
       columns.has("sso_system_admin_grants.provider_slug"),
     operatorConnections: columns.has("operator_connections.role_ceiling"),
+    automationTokens: columns.has("workspace_automation_tokens.revoked_at"),
   };
 }
 
@@ -282,6 +285,24 @@ async function findConnectionsUsingCreatorAccess(client) {
   return rows;
 }
 
+// These tokens belong to the workspace and outlive their creator's access.
+async function findActiveAutomationTokens(client) {
+  const { rows } = await client.query(
+    `SELECT t.workspace_id, t.name, t.token_prefix, t.scopes,
+            TO_CHAR(t.expires_at, 'YYYY-MM-DD') AS expiration_date,
+            t.created_by AS creator_user_id,
+            ${accountStateSql("u")} AS creator_state,
+            m.role AS creator_role
+       FROM workspace_automation_tokens t
+       LEFT JOIN users u ON u.id = t.created_by
+       LEFT JOIN workspace_memberships m
+         ON m.workspace_id = t.workspace_id AND m.user_id = t.created_by
+      WHERE t.revoked_at IS NULL AND t.expires_at > NOW()
+      ORDER BY t.workspace_id, t.name, t.id`,
+  );
+  return rows;
+}
+
 async function hasSingleAdminIndex(client) {
   const { rows } = await client.query(
     `SELECT EXISTS (
@@ -304,6 +325,9 @@ async function collectReport(client, { inactiveDays = DEFAULT_INACTIVE_DAYS } = 
     pending_admin_invitations: await findPendingAdminInvitations(client),
     connections_using_creator_access: schema.operatorConnections
       ? await findConnectionsUsingCreatorAccess(client)
+      : null,
+    active_automation_tokens: schema.automationTokens
+      ? await findActiveAutomationTokens(client)
       : null,
   };
   const generated = await client.query(
