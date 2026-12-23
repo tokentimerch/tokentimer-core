@@ -4,7 +4,7 @@ Use the [distribution guide](distribution-lifecycle.md) for rollouts, verificati
 
 ## Availability and qualification
 
-Vault and OpenBao KV v2 and Azure Key Vault Secrets are available as material-store providers. The Windows Certificate Store connector is separately available; the signed 0.23.0 Store-only campaign used OpenBao. Azure Key Vault to Windows Certificate Store requires separate native end-to-end qualification. Shared Windows IIS deployment, staging and exact-version cleanup also have separate qualification gates. Upgrade matching API, worker and agents together and preserve applied migration identities.
+Vault and OpenBao KV v2 and Azure Key Vault Secrets are available as material-store providers. The Windows Certificate Store connector is separately available; installation was tested with the signed 0.23.0 agent on Windows Server 2022 and 2025 with OpenBao, HashiCorp Vault and Azure Key Vault (managed identity). Shared Windows IIS deployment, staging and exact-version cleanup also have separate qualification gates. Upgrade matching API, worker and agents together and preserve applied migration identities.
 
 Linux consumers support installed, served and trust assurance. The separately gated IIS connector requires served or trust verification. Store endpoints, credentials and executable target configuration remain customer-local; the API uses public aliases and references.
 
@@ -111,7 +111,7 @@ repair an uncertain rollout.
 
 ## Windows Certificate Store
 
-Install the [signed Windows agent as a service](agent/install-windows.md). In certificate distribution setup, select **Windows Certificate Store**, choose the registered consumer and apply its local binding profile. Core imports the selected certificate and private key into `LocalMachine\My` using a non-exportable machine key. Grant access only to the Windows service account SIDs that need the key.
+Install the [signed Windows agent as a service](agent/install-windows.md). In the setup guide, choose **Share one certificate across servers**, then **Windows Server**. A Linux host still issues the certificate. At **Connect and validate consumers**, select the registered agent, authorize it, and merge the generated settings into its `config.json`. Core imports the selected certificate and private key into `LocalMachine\My` using a non-exportable machine key. Grant access only to the Windows service account SIDs that need the key.
 
 Choose **Installed** verification and, if using a maintenance calendar, the **None** activation method. IIS is optional for this destination. Check that the consuming application uses the installed certificate and that its trust chain is configured.
 
