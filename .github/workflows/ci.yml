@@ -1455,6 +1455,22 @@ jobs:
         env:
           TT_WINDOWS_MATERIAL_REAL: "1"
         run: node --test tests/e2e/windows-material-custody-real.test.js tests/e2e/windows-material-real.test.js
+      # The next test covers every key type, so one job per Windows version is enough.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.store == 'fixture' && matrix.key == 'rsa'
+        with:
+          go-version-file: packages/agent/windows-service-host/go.mod
+          cache: false
+      - name: Verify a failed store import without IIS, then a successful one
+        if: matrix.store == 'fixture' && matrix.key == 'rsa'
+        env:
+          TT_WINDOWS_MATERIAL_REAL: "1"
+        shell: pwsh
+        run: |
+          node packages/agent/scripts/build-windows-service-host.js
+          if ($LASTEXITCODE -ne 0) { throw 'Service host build failed' }
+          node --test tests/e2e/windows-store-import-real.test.js
+          if ($LASTEXITCODE -ne 0) { throw 'Store import verification failed' }
       - name: Stop only the owned OpenBao process
         if: always() && matrix.store == 'openbao'
         shell: pwsh
