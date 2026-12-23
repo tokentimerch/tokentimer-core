@@ -259,13 +259,17 @@ function Assert-Uninstalled([string[]]$State) {
     if (Compare-Object $State @(Get-StateSnapshot)) { throw 'agent state changed' }
 }
 
+function Assert-SameAgent([string]$Action, $Before, [string[]]$State) {
+    Assert-AgentRunning
+    Wait-Until "heartbeats after $Action" 120 { (Get-Status).heartbeats -ge $Before.heartbeats + 2 }
+    $after = Get-Status
+    if ($after.registrations -ne 1 -or $after.rejected -ne 0 -or $after.agentId -cne $agent.agentId) { throw "$Action did not keep the agent identity" }
+    if (Compare-Object $State @(Get-StateSnapshot)) { throw "$Action changed the agent state" }
+}
+
 function Assert-Repaired($Result, $Before, [string[]]$State) {
     if ($Result.ExitCode -ne 0) { throw "repair failed with exit code $($Result.ExitCode)" }
-    Assert-AgentRunning
-    Wait-Until 'heartbeats after repair' 120 { (Get-Status).heartbeats -ge $Before.heartbeats + 2 }
-    $after = Get-Status
-    if ($after.registrations -ne 1 -or $after.rejected -ne 0 -or $after.agentId -cne $agent.agentId) { throw 'repair did not keep the agent identity' }
-    if (Compare-Object $State @(Get-StateSnapshot)) { throw 'repair changed the agent state' }
+    Assert-SameAgent 'repair' $Before $State
 }
 
 function Assert-MachineUntouched {
@@ -277,7 +281,7 @@ function Assert-MachineUntouched {
 
 $checks = [ordered]@{}
 foreach ($name in 'signatures', 'noSystemNode', 'refusals', 'freshInstall', 'serviceRunning', 'bundledRuntime',
-    'heartbeat', 'discovery', 'pathUnchanged', 'repair', 'uninstall') { $checks[$name] = $false }
+    'heartbeat', 'discovery', 'pathUnchanged', 'restart', 'repair', 'uninstall') { $checks[$name] = $false }
 $assets = [ordered]@{}
 $system = $null
 $status = 'failed'
@@ -379,8 +383,17 @@ try {
         -not (@($environment) -match 'TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=')
     }
 
-    Write-Host '== Repair a damaged application with the same package'
+    Write-Host '== Restart the service'
     $state = @(Get-StateSnapshot)
+    Stop-Service -Name $serviceName
+    Wait-Until 'agent stop' 60 { -not (Get-AgentProcess) }
+    # No agent runs here, so every later heartbeat comes from the new process.
+    $before = Get-Status
+    Start-Service -Name $serviceName
+    Assert-SameAgent 'restart' $before $state
+    $checks.restart = $true
+
+    Write-Host '== Repair a damaged application with the same package'
     $processId = (Get-AgentService).ProcessId
     Assert-InstallerRefusal (Invoke-Installer $package $install $token) 'existing'
     if ((Get-AgentService).ProcessId -ne $processId) { throw 'a refused installation changed the running service' }

@@ -208,12 +208,7 @@ async function qualifyServiceControls(c) {
   active.add(receipt.root);
   fs.writeFileSync(guard, bytes, { flag: "wx", mode: 0o600 });
   const guardId = fs.lstatSync(guard, { bigint: true });
-  const expected = {
-    host: path.join(receipt.root, "app/bin/tokentimer-agent-host-amd64.exe"),
-    node: process.execPath,
-    entry: path.join(receipt.root, "app/bin/tokentimer-agent.js"),
-    config: configDir,
-  };
+  const expected = installed.installedService(receipt, configDir);
   const observe = () => {
     installed.assertOwnedRoot(receipt);
     const value = JSON.parse(ps(installed.observationScript()));

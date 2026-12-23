@@ -162,12 +162,7 @@ async function qualifyPublicRetirement(c) {
   assert.ok(
     guardStat.isFile() && !guardStat.isSymbolicLink() && guardStat.ino > 0n,
   );
-  const expected = {
-    host: path.join(receipt.root, "app/bin/tokentimer-agent-host-amd64.exe"),
-    node: process.execPath,
-    entry: path.join(receipt.root, "app/bin/tokentimer-agent.js"),
-    config: configDir,
-  };
+  const expected = installed.installedService(receipt, configDir);
   const runtime = JSON.parse(ps(installed.observationScript()));
   installed.validateObservation(runtime, expected);
   const credentials = ["config.json", "credential", "signing-key-pin.json"].map(

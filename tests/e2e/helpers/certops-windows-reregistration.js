@@ -26,9 +26,10 @@ async function qualifyWindowsReregistration({ baseUrl, workspaceId, oldAgentId, 
   const save = () => { fs.writeFileSync(configFile, JSON.stringify(config)); platform.applyRestrictivePermissions(configFile, { kind: "file" }); };
   save();
   const entry = path.join(packageRoot, "bin/tokentimer-agent.js");
+  const node = require("./certops-windows-installed-paths").installedNode(installedPathReceipt);
   const environment = bootstrap => ({ PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, COMSPEC: process.env.COMSPEC, TEMP: process.env.TEMP, TMP: process.env.TMP, TOKENTIMER_AGENT_CONFIG_DIR: state, TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: bootstrap.plaintextToken, TOKENTIMER_AGENT_BOOTSTRAP_TOKEN_ID: String(bootstrap.token.id) });
   const conflictBootstrap = await createBootstrap();
-  const refused = spawnSync(process.execPath, [entry], { env: environment(conflictBootstrap), stdio: ["ignore", "ignore", "pipe"], timeout: 30000 });
+  const refused = spawnSync(node, [entry], { env: environment(conflictBootstrap), stdio: ["ignore", "ignore", "pipe"], timeout: 30000 });
   const nativeAssertion = (String(refused.stderr).match(/^Assertion failed:.*$/m) || [""])[0].slice(0, 200);
   assert.ifError(refused.error); assert.equal(refused.status, 1, `retired identity reuse must fail before a new credential is written ${nativeAssertion}`);
   assert.match(String(refused.stderr), /agent registration failed with HTTP 409/, "native refusal must identify actual HTTP registration failure");
@@ -47,7 +48,7 @@ async function qualifyWindowsReregistration({ baseUrl, workspaceId, oldAgentId, 
   assert.equal((await pool.query("SELECT status FROM certops_agent_bootstrap_tokens WHERE workspace_id=$1 AND id=$2", [workspaceId, conflictBootstrap.token.id])).rows[0].status, "active", "conflict transaction must not consume bootstrap authorization");
   config.agentId = `replacement-${crypto.randomUUID()}`; save();
   const replacementBootstrap = await createBootstrap();
-  const replacement = spawn(process.execPath, [entry], { env: environment(replacementBootstrap), stdio: "ignore" });
+  const replacement = spawn(node, [entry], { env: environment(replacementBootstrap), stdio: "ignore" });
   const closed = new Promise((resolve, reject) => { replacement.once("error", reject); replacement.once("close", resolve); });
   closed.catch(() => {});
   let registrationResult;

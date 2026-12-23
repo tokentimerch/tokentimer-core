@@ -109,6 +109,19 @@ test("the workflow matrix keeps release evidence serial and shards parallel with
   assert.throws(() => plan({ shard: "bogus" }), /Unknown shard/);
 });
 
+test("the bundled Windows package is planned only for its supported scopes and names its artifacts", () => {
+  const { plan } = require("./certops-adcs-shard-plan");
+  const bundled = { windowsPackage: "bundled" };
+  for (const windowsVersion of ["2019", "2022", "2025"]) {
+    assert.deepEqual(plan({ ...bundled, scope: "operator-acceptance", windowsVersion }), [{ shard: "all", suffix: "1", artifactSuffix: "-bundled" }]);
+  }
+  assert.equal(plan({ ...bundled, shard: "renewals" })[0].artifactSuffix, "-renewals-bundled");
+  for (const refused of [{}, { shard: "parallel" }, { shard: "issuance" }, { shard: "renewals", windowsVersion: "2025" }, { shard: "renewals", language: "de-DE" }, { scope: "signed-iis-prepare" }]) {
+    assert.throws(() => plan({ ...bundled, ...refused }), /bundled Windows package requires/);
+  }
+  assert.throws(() => plan({ windowsPackage: "signed" }), /Unknown Windows package/);
+});
+
 test("the 15 minute lease fixtures are split so no shard holds more than two (60 minute run-command window)", () => {
   const { phaseOf, createShard } = require("../tests/e2e/helpers/certops-adcs-shards");
   const waits = { "adcs-real-uncertain-zero-request-acknowledged-recovery": "uncertain", "adcs-real-uncertain-single-candidate-auto-installs": "recovery", "adcs-real-uncertain-operator-created-ambiguity-refuses-attachment": "recovery" };
