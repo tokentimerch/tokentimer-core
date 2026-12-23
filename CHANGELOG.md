@@ -13,6 +13,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Workspace automation tokens.** Run provider scans and imports from a script or scheduler without a user session, CertOps, or MCP. Tokens expire after 90 days by default. Imports must match findings from the referenced scan, and obsolete-item cleanup requires a separate scope. With CertOps enabled, the `renew` scope lets CI preview, submit and check certificate renewals without an MCP connection. Workspace **Job approval** and pause still apply. [Token setup](docs/AUTHENTICATION.md#workspace-automation-tokens) · [CI setup and migration](examples/ci/README.md)
 
+### Fixed
+
+- acme.sh 3.1.2 can issue and renew certificates when the path of the agent state directory contains spaces, such as `C:\Program Files`.
+
 ## [0.23.0] - 2026-12-21
 
 ### Added
