@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   AlertDescription,
@@ -48,15 +48,14 @@ import { useCertOpsCanManage } from './useCertOps.js';
 import { useCertOpsAgents } from './useCertOpsAgents.js';
 import { CopyBlock } from '../onboarding/blocks.jsx';
 import {
-  buildWindowsInstallCommands,
   buildWindowsPackageSteps,
+  WINDOWS_INSTALLER,
 } from '../onboarding/certopsConfig.js';
 import {
-  WindowsArchiveCheck,
+  WINDOWS_DOWNLOAD_NOTE,
   WindowsPackageDownloads,
-  WindowsSignatureCheck,
+  windowsPackageChecks,
 } from '../onboarding/WindowsPackagePreparation.jsx';
-import { AGENT_PACKAGE_VERSION } from '../onboarding/agentRelease.js';
 
 /** Poll cadence while waiting for the freshly installed agent to register. */
 const WAIT_POLL_INTERVAL_MS = 10000;
@@ -96,7 +95,7 @@ function defaultExpiryLocalValue() {
 function buildTokenlessInstallCommand({ apiUrl, workspaceId, os }) {
   if (os === 'windows') {
     return [
-      '.\\scripts\\install-agent.ps1 `',
+      `${WINDOWS_INSTALLER} \``,
       `  --api-url '${apiUrl}' \``,
       `  --workspace-id '${workspaceId}' \``,
       `  --trust-store`,
@@ -343,8 +342,6 @@ export default function DeployAgentModal({
   });
   const windowsPackages =
     targetOs === 'windows' ? buildWindowsPackageSteps() : null;
-  const windowsCommands =
-    targetOs === 'windows' ? buildWindowsInstallCommands(installCommand) : null;
 
   const hasUnacknowledgedSecret =
     Boolean(plaintextToken) && !secretAcknowledged;
@@ -449,42 +446,28 @@ export default function DeployAgentModal({
                 {targetOs === 'windows' ? (
                   <>
                     <Text fontSize='sm' color={muted}>
-                      Use an empty folder owned by Administrators or SYSTEM,
-                      writable only by them, with no linked paths. Install
-                      machine-wide Node.js 22 or 24 from a protected location.
-                      Download all the TokenTimer {AGENT_PACKAGE_VERSION} files
-                      below into that folder, then open elevated Windows
-                      PowerShell there.
+                      {WINDOWS_DOWNLOAD_NOTE}
                     </Text>
                     <WindowsPackageDownloads steps={windowsPackages} />
-                    <Text fontSize='sm'>
-                      Verify the archive and receipt before extraction. Stop if
-                      a check or extraction fails; use the same PowerShell
-                      session throughout.
-                    </Text>
-                    <WindowsArchiveCheck steps={windowsPackages} />
-                    <Text fontSize='sm'>
-                      Check every Windows program and script against the
-                      receipt, including its file digest, signer and
-                      Authenticode timestamp. Stop if any check fails.
-                    </Text>
-                    <WindowsSignatureCheck steps={windowsPackages} />
+                    {windowsPackageChecks(windowsPackages).map(check => (
+                      <Fragment key={check.label}>
+                        <Text fontSize='sm'>{check.text}</Text>
+                        <CopyBlock label={check.label} text={check.command} />
+                      </Fragment>
+                    ))}
                     <Text fontSize='sm'>
                       Run the dry run and review its result. It does not use a
                       bootstrap token.
                     </Text>
                     <CopyBlock
                       label='Dry-run command'
-                      text={windowsCommands.dryRun}
+                      text={`${installCommand} --dry-run`}
                     />
                     <Text fontSize='sm'>
                       After the checks and dry run pass, create a token below
                       and run the installation command.
                     </Text>
-                    <CopyBlock
-                      label='Install command'
-                      text={windowsCommands.install}
-                    />
+                    <CopyBlock label='Install command' text={installCommand} />
                   </>
                 ) : (
                   <>

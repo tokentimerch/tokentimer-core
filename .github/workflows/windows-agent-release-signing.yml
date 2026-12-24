@@ -152,11 +152,17 @@ jobs:
           $archive = Join-Path $env:TT_SIGNING_STAGE "unsigned/tokentimer-agent-$env:TT_AGENT_VERSION.tgz"
           $files = Join-Path $env:TT_SIGNING_STAGE 'files'
           python scripts/windows-agent-release-archive.py extract --archive $archive --sha256 $env:TT_ARCHIVE_SHA256 --version $env:TT_AGENT_VERSION --stage $files
+      - name: Stage the verification script published beside the release archive
+        if: inputs.package_profile == 'release'
+        env:
+          TT_SIGNING_STAGE: ${{ steps.stage.outputs.path }}
+        run: Copy-Item -LiteralPath scripts/verify-agent.ps1 -Destination $env:TT_SIGNING_STAGE
       - name: Authenticode sign the Windows executables and PowerShell scripts
         uses: ./.github/actions/windows-agent-sign
         with:
           package-root: ${{ steps.stage.outputs.path }}/files/package
           architecture: generic
+          standalone-script: ${{ inputs.package_profile == 'release' && format('{0}/verify-agent.ps1', steps.stage.outputs.path) || '' }}
           client-id: ${{ vars.AZURE_SIGNING_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_SIGNING_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SIGNING_SUBSCRIPTION_ID }}
@@ -194,7 +200,8 @@ jobs:
           $root = Join-Path $env:TT_SIGNING_STAGE 'files/package'
           $files = node -e 'for (const file of require(process.argv[1]).collect(process.argv[2], "generic")) console.log(file);' (Resolve-Path scripts/windows-signing-targets.cjs) $root
           if ($LASTEXITCODE -ne 0) { throw 'No Windows signing targets' }
-          ./scripts/windows-inventory-signing.ps1 -Stage $env:TT_SIGNING_STAGE -Package generic -Version $env:TT_AGENT_VERSION -SignedFile $files
+          $verifyScript = Copy-Item -LiteralPath (Join-Path $env:TT_SIGNING_STAGE 'verify-agent.ps1') -Destination (Join-Path $env:TT_SIGNING_STAGE 'signed') -PassThru
+          ./scripts/windows-inventory-signing.ps1 -Stage $env:TT_SIGNING_STAGE -Package generic -Version $env:TT_AGENT_VERSION -SignedFile (@($files) + $verifyScript.FullName)
       - name: Transfer the signed archive for independent Windows verification
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -264,7 +271,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'IIS qualification overlay refused' }
       - name: Exercise the native Authenticode refusal paths
         run: ./scripts/windows-release-authenticode.test.ps1
-      - name: Upload the verified release archive, signed inventory and receipt
+      - name: Upload the verified release archive, signed inventory, verification script and receipt
         if: inputs.package_profile == 'release'
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
