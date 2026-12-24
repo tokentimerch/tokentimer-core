@@ -6,7 +6,7 @@ Use this guide after installation for upgrades, compatibility, logs, failed jobs
 
 ## Troubleshooting
 
-[Registration and heartbeat](#registration-replacement-and-declaration-refresh) · [Agent logs and job errors](operations/job-errors.md) · [Windows recovery](windows/recovery.md) · [Compatibility](operations/compatibility.md)
+[Registration and heartbeat](#registration-replacement-and-declaration-refresh) · [Agent logs and job errors](operations/job-errors.md) · [Linux memory limit](linux/installer.md#memory-limit) · [Windows recovery](windows/recovery.md) · [Compatibility](operations/compatibility.md)
 
 ## Registration replacement and declaration refresh
 
@@ -41,7 +41,7 @@ If the original host is recoverable with its protected state intact, repair that
 
 [Supported versions](operations/compatibility.md#supported-platform--tool-version-matrix) · [Upgrade order](operations/compatibility.md#wire-contract-compatibility-upgrade-ordering) · [Controlled Windows reinstall](windows/recovery.md#reinstall-an-enrolled-agent)
 
-Upgrade the control plane before agents. Download and verify the new package, then re-run the platform installer using the original settings. On Linux, reapply the original write-path, CA, trust-store and service reload options. Preserve the original state directory and verify the same agent appears in the fleet. The installer still asks for a bootstrap token on an upgrade: a registered agent keeps its credential and does not use it, so paste any value that starts with `ttboot_` (or set `TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_unused`). Preserve config, credentials, signing pins, keys, and journals. Confirm a fresh heartbeat and compatibility before dispatching real work.
+Upgrade the control plane before agents. Download and verify the new package, then re-run the platform installer using the original settings. On Linux, reapply the original write-path, CA, trust-store and service reload options. The installer keeps a custom [memory limit](linux/installer.md#memory-limit). Preserve the original state directory and verify the same agent appears in the fleet. The installer still asks for a bootstrap token on an upgrade: a registered agent keeps its credential and does not use it, so paste any value that starts with `ttboot_` (or set `TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_unused`). Preserve config, credentials, signing pins, keys, and journals. Confirm a fresh heartbeat and compatibility before dispatching real work.
 
 <a id="forced-agent-retirement-and-in-flight-work"></a>
 <a id="clean-exit-on-retirement-exit-code-86"></a>
@@ -56,7 +56,7 @@ Stage the checksum-verified classic package separately. Run the installer elevat
 
 ### Linux removal behavior
 
-`install-agent.sh --uninstall` stops and disables the service, then removes the app directory, unit file, drop-in override, and polkit rule. It preserves the state directory and system user. Retire the agent in the dashboard too; otherwise the fleet continues to list it until the stale-agent sweep marks it offline. Manually delete state only after preserving required credentials, custody keys, and recovery journals.
+`install-agent.sh --uninstall` stops and disables the service, then removes the app directory, unit file, generated drop-ins, and polkit rule. It preserves the state directory and system user. Retire the agent in the dashboard too; otherwise the fleet continues to list it until the stale-agent sweep marks it offline. Manually delete state only after preserving required credentials, custody keys, and recovery journals.
 
 ## Deploy and update agents at scale
 
