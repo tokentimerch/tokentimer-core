@@ -16,7 +16,8 @@ function readSuite(repoRoot, suiteName) {
     .split(/\r?\n/)
     .map((line) => normalizeRepoPath(line.trim()))
     .filter((line) => line && !line.startsWith("#"));
-  return { suiteFile: normalizeRepoPath(path.relative(repoRoot, suiteFile)), files };
+  // The reporter records each file once, so a repeated line must not count twice.
+  return { suiteFile: normalizeRepoPath(path.relative(repoRoot, suiteFile)), files: [...new Set(files)] };
 }
 
 module.exports = { readSuite };

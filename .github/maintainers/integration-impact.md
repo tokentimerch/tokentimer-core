@@ -42,7 +42,9 @@ A cycle or an invalid model forces the full suite.
 
 `certops-shared` holds the CertOps tests that also use tokens, alerts or audit.
 It keeps a change in those domains from selecting every CertOps test. CertOps
-sources list both `certops` and `certops-shared`.
+sources list both `certops` and `certops-shared`. The CertOps services also list
+`endpoints`, because an endpoint check writes its result to the CertOps
+inventory through them.
 
 `tests/unit/integration-impact-model.test.js` reads the API paths and source
 files named in each suite file, and fails when the model would leave that test

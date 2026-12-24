@@ -193,13 +193,6 @@
       "prefix": "apps/api/services/certops/",
       "groups": [
         "certops",
-        "certops-shared"
-      ]
-    },
-    {
-      "prefix": "apps/api/services/certops/monitorBridge.js",
-      "groups": [
-        "certops",
         "certops-shared",
         "endpoints"
       ]
@@ -219,7 +212,8 @@
     {
       "prefix": "apps/api/services/alertEligibility.js",
       "groups": [
-        "alerts"
+        "alerts",
+        "frontend"
       ]
     },
     {
@@ -411,7 +405,8 @@
     {
       "prefix": "packages/alert-eligibility/",
       "groups": [
-        "alerts"
+        "alerts",
+        "frontend"
       ]
     },
     {

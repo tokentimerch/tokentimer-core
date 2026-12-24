@@ -74,6 +74,20 @@ describe("integration impact model", () => {
     assert.deepEqual(omitted, []);
   });
 
+  it("selects tests that reach a service only through the API", () => {
+    for (const [file, testFile] of [
+      ["apps/api/services/certops/monitorBridge.js", "tests/integration/endpoint-monitor.test.js"],
+      ["apps/api/services/certops/inventory.js", "tests/integration/endpoint-check-worker.integration.test.js"],
+      ["apps/api/services/certops/identitySafety.js", "tests/integration/domain-checker.integration.test.js"],
+      ["apps/api/services/alertEligibility.js", "tests/integration/frontend-integration.test.js"],
+      ["packages/alert-eligibility/index.js", "tests/integration/frontend-integration.test.js"],
+    ]) {
+      const selection = select(file);
+      assert.equal(selection.full, false, file);
+      assert.ok(selection.selectedTests.includes(testFile), file + " -> " + testFile);
+    }
+  });
+
   it("selects the full suite for services that most of the API uses", () => {
     for (const file of [
       "apps/api/services/audit.js",

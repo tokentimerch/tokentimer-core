@@ -18,6 +18,15 @@ function git(cwd, args) {
   return result.stdout.trim();
 }
 
+// The selector reads these from CI, where a tag ref would force the full suite.
+function selectorEnv() {
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) {
+    if (/^(GITHUB_|TT_INTEGRATION_)/i.test(name)) delete env[name];
+  }
+  return env;
+}
+
 function write(file, contents) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, contents);
@@ -171,7 +180,10 @@ describe("integration impact selection", () => {
       git(repo, ["init"]);
       git(repo, ["config", "user.email", "dev@example.test"]);
       git(repo, ["config", "user.name", "Dev"]);
-      write(path.join(repo, "tests/integration/suites/core.txt"), "tests/integration/tokens.test.js\n");
+      write(
+        path.join(repo, "tests/integration/suites/core.txt"),
+        "tests/integration/tokens.test.js\ntests/integration/tokens.test.js\n",
+      );
       write(path.join(repo, "tests/integration/tokens.test.js"), "console.log('token');\n");
       write(
         path.join(repo, "tests/integration/impact-model.json"),
@@ -209,7 +221,7 @@ describe("integration impact selection", () => {
             "--suite",
             "core",
           ],
-          { encoding: "utf8", shell: false },
+          { encoding: "utf8", shell: false, env: selectorEnv() },
         );
       const first = run();
       const second = run();
@@ -217,6 +229,7 @@ describe("integration impact selection", () => {
       assert.equal(first.stdout, second.stdout);
       const selection = JSON.parse(first.stdout);
       assert.equal(selection.full, false);
+      assert.equal(selection.suiteSize, 1);
       assert.deepEqual(selection.selectedTests, ["tests/integration/tokens.test.js"]);
     });
 
@@ -251,7 +264,7 @@ describe("integration impact selection", () => {
           "--head",
           head,
         ],
-        { encoding: "utf8", shell: false },
+        { encoding: "utf8", shell: false, env: selectorEnv() },
       );
       assert.equal(result.status, 0, result.stderr);
       const selection = JSON.parse(result.stdout);
