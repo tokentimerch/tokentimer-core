@@ -8,7 +8,7 @@ Every skip below must carry a `// skip-reason: <tag>` comment immediately above 
 - `prerequisite`: needs the fixture or privilege supplied by its owning CI job
 - `unimplemented`: skipped because the feature does not exist yet
 
-Total skips found: 219
+Total skips found: 226
 
 | File | Line | Test/suite name | Kind | Reason |
 |---|---|---|---|---|
@@ -87,6 +87,13 @@ Total skips found: 219
 | `packages/agent/src/discovery/windows.test.js` | 568 | unions binding-referenced stores and resolves a duplicate thumbprint in the binding's declared store | it(..., { skip }) option-object | `prerequisite` |
 | `packages/agent/src/discovery/windows.test.js` | 622 | reports an http.sys binding with no matching IIS site as http_sys, not iis_binding | it(..., { skip }) option-object | `prerequisite` |
 | `packages/agent/src/discovery/windows.test.js` | 710 | reports real subjectAltNames end-to-end from the certificate's raw bytes | it(..., { skip }) option-object | `prerequisite` |
+| `packages/agent/src/dns/lockfile.test.js` | 107 | POSIX: a waiter never removes the lock that a faster waiter has just taken | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/dns/lockfile.test.js` | 132 | POSIX: a waiter that died while removing an abandoned lock does not block the next one | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/dns/lockfile.test.js` | 193 | POSIX: a killed process that nobody has reaped does not keep its lock | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/dns/lockfile.test.js` | 233 | win32 refuses to open, move or remove the lock while it is held | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/dns/lockfile.test.js` | 284 | POSIX: a lock file that cannot be read is kept until it expires | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/dns/lockfile.test.js` | 300 | POSIX: a process that exists but cannot be signalled still holds its lock | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/dns/lockfile.test.js` | 311 | POSIX: a task that outlives its lock does not release the lock of its successor | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/index.test.js` | 4527 | refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/issuers/adcs-enrollment-reconcile.test.js` | 420 | skips E_ACCESSDENIED and denied probes so a later unique match can attach | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/issuers/adcs-enrollment.test.js` | 170 | pins a CA cert under stateDir/adcs-ca and refuses a pin mismatch | dynamic (this.skip() / t.skip()) | `prerequisite` |

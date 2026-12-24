@@ -929,6 +929,69 @@
       "workflowJob": "backend_quality"
     },
     {
+      "id": "8916d684012440a32b2c",
+      "file": "packages/agent/src/dns/lockfile.test.js",
+      "line": 107,
+      "name": "POSIX: a waiter never removes the lock that a faster waiter has just taken",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "43c1e1ad9ce24ac1774d",
+      "file": "packages/agent/src/dns/lockfile.test.js",
+      "line": 132,
+      "name": "POSIX: a waiter that died while removing an abandoned lock does not block the next one",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "9dd112b5f09b24941fb9",
+      "file": "packages/agent/src/dns/lockfile.test.js",
+      "line": 193,
+      "name": "POSIX: a killed process that nobody has reaped does not keep its lock",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "43385d210694e75f89a6",
+      "file": "packages/agent/src/dns/lockfile.test.js",
+      "line": 233,
+      "name": "win32 refuses to open, move or remove the lock while it is held",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "windows-elevated",
+      "workflowJob": "windows_agent_quality"
+    },
+    {
+      "id": "367acc15b597b9e2d93c",
+      "file": "packages/agent/src/dns/lockfile.test.js",
+      "line": 284,
+      "name": "POSIX: a lock file that cannot be read is kept until it expires",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "af81a0b4f58876254583",
+      "file": "packages/agent/src/dns/lockfile.test.js",
+      "line": 300,
+      "name": "POSIX: a process that exists but cannot be signalled still holds its lock",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "c482f882b585f7b6d4fd",
+      "file": "packages/agent/src/dns/lockfile.test.js",
+      "line": 311,
+      "name": "POSIX: a task that outlives its lock does not release the lock of its successor",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
       "id": "b45f65881e8f3ba572b1",
       "file": "packages/agent/src/index.test.js",
       "line": 4527,

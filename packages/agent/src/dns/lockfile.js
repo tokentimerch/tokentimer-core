@@ -5,13 +5,17 @@
  *
  * Each `certops-dns-hook` run is a fresh process, so the in-memory mutex in
  * src/dns/index.js cannot serialize concurrent challenges on the same
- * zone+record. This module provides flock-equivalent semantics via
- * O_EXCL create (atomic on POSIX and Windows for exclusive create).
+ * zone+record. A killed hook cannot release its lock, and its process ID may
+ * soon belong to another program. Each platform has its own way to tell:
  *
- * A killed hook cannot release its lock. The lock records its process, so a
- * waiter on the same host takes over as soon as that process is gone. When
- * this cannot be established (another host or PID namespace, an incomplete
- * lock file, a PID already reused), only the stale-lock age applies.
+ * - Windows: the lock is the open file itself, opened without sharing. Windows
+ *   refuses every other open until the holder closes the file or dies. A file
+ *   that nobody holds open is free, whatever it contains and whatever its age.
+ * - Elsewhere: the lock is an O_EXCL created file, which records the process ID
+ *   and, on Linux, the start time of its holder. A waiter on the same host takes
+ *   over as soon as that exact process is gone. When this cannot be established
+ *   (another host or PID namespace, an incomplete lock file, no start time),
+ *   only the stale-lock age applies.
  *
  * Lock files live under os.tmpdir()/certops-dns-locks/ and are keyed by a
  * sanitized `${provider}:${zone}:${recordName}` string. No credentials are
@@ -26,6 +30,12 @@ const crypto = require("node:crypto");
 const DEFAULT_STALE_MS = 5 * 60 * 1000;
 const DEFAULT_WAIT_TIMEOUT_MS = 2 * 60 * 1000;
 const DEFAULT_POLL_MS = 50;
+const IS_WINDOWS = process.platform === "win32";
+/**
+ * libuv's UV_FS_O_EXLOCK: open without sharing. Node.js passes it on but does not
+ * document it. lockfile.test.js fails if it ever stops working.
+ */
+const WINDOWS_NO_SHARING = 0x10000000;
 /** Consecutive Windows access refusals tolerated before reporting them. */
 const MAX_TRANSIENT_REFUSALS = 100;
 
@@ -59,8 +69,27 @@ function readProcessScope() {
 }
 
 /**
- * Only ESRCH proves that the recorded process is gone. EPERM means that it
- * exists under another account.
+ * State and start time, in clock ticks since boot, of a Linux process. Unlike a
+ * date, this start time does not move when the clock is adjusted.
+ * @returns {{ state: string, start: string }|null} null when it cannot be read.
+ */
+function readLinuxProcess(pid) {
+  try {
+    // The /proc of another PID namespace describes other processes.
+    if (fs.readlinkSync("/proc/self") !== String(process.pid)) return null;
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    // The command name comes first and may contain spaces and parentheses.
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return /^\d+$/.test(fields[19]) ? { state: fields[0], start: fields[19] } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * ESRCH proves that the recorded process is gone. Otherwise its ID is in use,
+ * perhaps by another account (EPERM), and the holder is gone only if that
+ * process started at another time or is a zombie, which runs nothing any more.
  */
 function isHolderGone(record) {
   const scope = readProcessScope();
@@ -68,26 +97,30 @@ function isHolderGone(record) {
   if (!Number.isInteger(record.pid) || record.pid <= 0) return false;
   try {
     process.kill(record.pid, 0);
-    return false;
   } catch (err) {
-    return err?.code === "ESRCH";
+    if (err?.code === "ESRCH") return true;
   }
+  const current = readLinuxProcess(record.pid);
+  if (current === null || typeof record.start !== "string") return false;
+  return current.start !== record.start || current.state === "Z";
 }
 
 /**
- * Creates `file` exclusively and records its holder.
- * @returns {number|null} open handle, or null when the file already exists.
+ * Takes `file` for this process and records its holder.
+ * @returns {number|null} open handle, or null when the file already exists or,
+ *   on Windows, when another process holds it open.
  */
 function createExclusive(file, details) {
   let handle;
   try {
-    handle = fs.openSync(file, "wx");
+    const { O_CREAT, O_TRUNC, O_WRONLY } = fs.constants;
+    handle = fs.openSync(file, IS_WINDOWS ? O_CREAT | O_TRUNC | O_WRONLY | WINDOWS_NO_SHARING : "wx");
   } catch (err) {
-    if (err?.code === "EEXIST") return null;
+    if (err?.code === (IS_WINDOWS ? "EBUSY" : "EEXIST")) return null;
     throw err;
   }
   try {
-    fs.writeFileSync(handle, JSON.stringify({ pid: process.pid, scope: readProcessScope(), ...details }), "utf8");
+    fs.writeFileSync(handle, JSON.stringify({ pid: process.pid, start: readLinuxProcess(process.pid)?.start, scope: readProcessScope(), ...details }), "utf8");
   } catch (err) {
     fs.closeSync(handle);
     fs.rmSync(file, { force: true });
@@ -218,14 +251,17 @@ async function withFileLock(key, task, options = {}) {
       handle = createExclusive(lockPath, { acquiredAt: now(), key });
       if (handle !== null) break;
 
-      const current = inspectLock(lockPath, { staleMs, now });
-      // Released between our create and this read: retry at once.
-      if (current === null) continue;
-      if (current.abandoned && removeAbandonedLock(lockPath, current.id, { staleMs, now })) continue;
+      // On Windows, the refusal alone proves that a live process holds the lock.
+      if (!IS_WINDOWS) {
+        const current = inspectLock(lockPath, { staleMs, now });
+        // Released between our create and this read: retry at once.
+        if (current === null) continue;
+        if (current.abandoned && removeAbandonedLock(lockPath, current.id, { staleMs, now })) continue;
+      }
       refusals = 0;
     } catch (err) {
       // Windows briefly refuses access to a file that is being deleted.
-      if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(err?.code)) throw err;
+      if (!IS_WINDOWS || !["EPERM", "EACCES"].includes(err?.code)) throw err;
       refusals += 1;
       if (refusals > MAX_TRANSIENT_REFUSALS) throw err;
     }
@@ -256,7 +292,9 @@ async function withFileLock(key, task, options = {}) {
     try {
       if (owned) fs.unlinkSync(lockPath);
     } catch (unlinkErr) {
-      if (!unlinkErr || unlinkErr.code !== "ENOENT") {
+      // On Windows, the next waiter may already hold this file, and a file
+      // left behind blocks nobody.
+      if (!IS_WINDOWS && unlinkErr?.code !== "ENOENT") {
         // Best-effort release; log rather than throw from a finally block,
         // which would otherwise replace/mask task()'s own thrown error
         // (or its return value) with this cleanup failure.
