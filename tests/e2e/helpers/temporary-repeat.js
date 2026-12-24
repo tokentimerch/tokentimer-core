@@ -135,4 +135,49 @@ async function repeatWrongLeaf(c, run) {
   times.sort((a, b) => a - b);
   note(`TOTAL ${JSON.stringify({ ...totals, p50: times[times.length >> 1], max: times.at(-1) })}`);
 }
-module.exports = { attempt, dnsSeen, forceLock, repeatCrash, repeatWrongLeaf };
+async function repeatLostClaim(c, run) {
+  const trace = require("./temporary-trace"), drain = attempt > 12, totals = { drain, rounds: 0, passed: 0, stuck: 0, failed: 0, deadClaims: 0, deadAfterCreate: 0 };
+  const worker = await import(require("node:url").pathToFileURL(c.repoWorker).href);
+  const ids = () => { try { const service = Number(c.powershell("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId")); return processes(c.powershell, `ProcessId=${service} OR ParentProcessId=${service}`).map((entry) => `${entry.name}:${entry.pid}@${entry.at?.slice(11, 23)}`).join(","); } catch (error) { return error.message.slice(0, 100); } };
+  note(`MODE drain=${drain}`);
+  for (let round = 1, end = performance.now() + 15 * 60000; performance.now() < end; round++) {
+    if (round > 1) {
+      // The first pass meets an agent that has been polling for minutes: wait for the same state.
+      const from = trace.entries.length, limit = performance.now() + 60000;
+      while (trace.entries.slice(from).filter((entry) => /claim$/.test(entry.url) && entry.delivered).length < 2 && performance.now() < limit) await wait(100);
+      await wait(Math.random() * 2000);
+    }
+    const marks = {}, before = ids(); await wait(2000 + Math.random() * 2000); const begun = trace.at(); let stuck = false;
+    const temporary = { drain, mark: (name) => { marks[name] = trace.at(); } };
+    const waitUntil = async (check) => {
+      const started = performance.now();
+      for (;;) {
+        const value = await check(), ms = Math.round(performance.now() - started);
+        if (value) return value;
+        if (!stuck && ms > 60000) {
+          stuck = true; totals.stuck++;
+          const row = (await c.pool.query("SELECT id,status,attempt_count,created_at,queued_at,updated_at,lease_expires_at,lease_renewed_at FROM certificate_jobs WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 1", [c.workspaceId])).rows[0];
+          note(`STUCK round=${round} after=${ms}ms marks=${JSON.stringify(marks)} before=${before} after=${ids()} JOB ${JSON.stringify(row)}`);
+          for (const entry of trace.entries.filter((value) => value.at >= begun && (/claim$/.test(value.url) || value.readerGone)).slice(0, 25)) note(`STUCK RELAY ${trace.line(entry)}`);
+          note(`STUCK GAPS ${trace.gaps.filter((value) => value >= begun).join(" | ")}`);
+          try { note(`STUCK HOST LOG\n${fs.readFileSync(path.join(c.configDir, "host.log"), "utf8").slice(-3500)}`); } catch (error) { note(`HOST LOG ${error.message}`); }
+          await c.pool.query("UPDATE certificate_jobs SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE id=$1", [row.id]);
+          const client = await c.pool.connect(); try { await worker.reapExpiredLeases({ client, offlineAfterMs: 1, hardGraceMs: 0 }); } finally { client.release(); }
+          await c.pool.query("UPDATE certificate_jobs SET queued_at=NOW() WHERE id=$1 AND status='pending'", [row.id]);
+          note(`STUCK REQUEUED ${JSON.stringify(await rowOf(c, row.id))}`);
+        }
+        if (ms > 240000) throw new Error("not finished after 240 s");
+        await wait(500);
+      }
+    };
+    totals.rounds++;
+    try { await run({ ...c, waitUntil, temporary }); if (!stuck) totals.passed++; }
+    catch (error) { totals.failed++; await failure(`round=${round}`, error, c); if (totals.failed > 2) break; }
+    const dead = trace.entries.filter((entry) => entry.at >= begun && entry.at >= marks.restart && entry.at <= (marks.created || "99") && /claim$/.test(entry.url) && entry.readerGone);
+    totals.deadClaims += dead.length > 0; totals.deadAfterCreate += dead.some((entry) => entry.at >= marks.create);
+    if (round <= 3 || stuck) note(`ROUND ${round} stuck=${stuck} marks=${JSON.stringify(marks)} before=${before} dead=${dead.map(trace.line).join(" | ").slice(0, 900)}`);
+    if (round === 1) note(`FIRST PASS stuck=${stuck}`);
+  }
+  note(`TOTAL ${JSON.stringify(totals)}`);
+}
+module.exports = { repeatLostClaim, attempt, dnsSeen, forceLock, repeatCrash, repeatWrongLeaf };

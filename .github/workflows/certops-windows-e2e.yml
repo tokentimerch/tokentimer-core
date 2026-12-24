@@ -46,9 +46,9 @@ jobs:
     timeout-minutes: 68
     strategy:
       fail-fast: false
-      max-parallel: 16
+      max-parallel: 8
       matrix:
-        attempt: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        attempt: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
         windows_server: ${{ fromJSON(inputs.windows_server == 'all' && '["windows-2022","windows-2025"]' || format('["{0}"]', inputs.windows_server)) }}
         windows_package: ${{ fromJSON(inputs.windows_package == 'both' && '["generic","bundled"]' || format('["{0}"]', inputs.windows_package)) }}
         key_profile: ${{ fromJSON(inputs.key_profile == 'all' && '["rsa-2048","rsa-3072","rsa-4096","ec-p256","ec-p384"]' || format('["{0}"]', inputs.key_profile)) }}

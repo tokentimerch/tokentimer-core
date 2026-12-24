@@ -33,6 +33,7 @@ async function runWrongLeaf({
   run,
   waitUntil,
   ownedJobs,
+  temporary,
 }) {
   assert.equal(process.platform, "win32");
   const configPath = path.join(configDir, "config.json"),
@@ -113,10 +114,17 @@ async function runWrongLeaf({
     require(
       path.join(repoRoot, "packages/agent/src/platform"),
     ).applyRestrictivePermissions(configPath, { kind: "file" });
-    powershell("Restart-Service TokenTimerAgent -Force");
+    temporary?.mark("restart");
+    if (temporary?.drain) {
+      powershell("Stop-Service TokenTimerAgent -Force");
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      powershell("Start-Service TokenTimerAgent");
+    } else powershell("Restart-Service TokenTimerAgent -Force");
+    temporary?.mark("restarted");
     await waitUntil(
       () => powershell("(Get-Service TokenTimerAgent).Status") === "Running",
     );
+    temporary?.mark("create");
     const response = await publicSession.request(
       `/api/v1/workspaces/${workspaceId}/certops/jobs`,
       "POST",
@@ -127,6 +135,7 @@ async function runWrongLeaf({
         idempotencyKey: crypto.randomUUID(),
       },
     );
+    temporary?.mark("created");
     assert.equal(response.status, 201);
     const jobId = response.body.job.id;
     ownedJobs.push(jobId);

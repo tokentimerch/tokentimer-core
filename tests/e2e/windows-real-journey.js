@@ -890,8 +890,8 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     reuseHelper.verifyProof(keyReuseRefusalProof);
     multiTargetAdmissionProof=await runNamedScenario(multiTargetAdmission.SCENARIO,()=>multiTargetAdmission.qualify({receipt:installedPathReceipt,configDir,ps,pool,workspaceId,certificateId,profileId:managed.profile_id,agentId,publicSession,dnsRequestCount:requestCount,acmeReceiptDirectory:outputPrivacy.directory,ownedJobs,thumbprint,domain,port,roots}));
     checkpoint?.journeyStep("wrong-key");
-    if (require("./helpers/temporary-repeat").attempt > 10) {
-      await require("./helpers/temporary-repeat").repeatWrongLeaf({publicSession,pool,workspaceId,agentId,certificateId,configDir,workDir,repoRoot,domain,port,roots,thumbprint,powershell:ps,run:command,ownedJobs}, require("./helpers/certops-windows-wrong-leaf").runWrongLeaf);
+    if (require("./helpers/temporary-repeat").attempt > 0) {
+      await require("./helpers/temporary-repeat").repeatLostClaim({repoWorker:path.join(repoRoot,"apps/worker/src/certops-worker.js"),publicSession,pool,workspaceId,agentId,certificateId,configDir,workDir,repoRoot,domain,port,roots,thumbprint,powershell:ps,run:command,ownedJobs}, require("./helpers/certops-windows-wrong-leaf").runWrongLeaf);
       throw new Error("Temporary end of the measurement");
     }
     await require("./helpers/certops-windows-wrong-leaf").qualifyWrongLeaf({publicSession,pool,workspaceId,agentId,certificateId,configDir,workDir,repoRoot,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil,ownedJobs});
