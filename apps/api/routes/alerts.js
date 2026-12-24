@@ -9,12 +9,19 @@ const recipientVerification = require("../../../packages/recipient-verification"
 const { requireAuth } = require("../middleware/auth");
 const { getApiLimiter } = require("../middleware/rateLimit");
 const {
+  hasAtLeastRole,
   loadWorkspace,
   requireWorkspaceMembership,
 } = require("../services/rbac");
 const { testWebhookUrl } = require("../config/constants");
 const { webhookHostAllowed, postWebhook, validateWebhookConfiguration } = require("../utils/webhookSafety");
 const { isValidEmail } = require("../utils/emailAddress");
+const {
+  TEST_OUTCOMES,
+  emailProviderFingerprint,
+  recordAlertChannelTest,
+  webhookFingerprint,
+} = require("../services/readiness/alertChannelTests");
 const systemSettings = require("../services/systemSettings");
 const {
   sendEmail,
@@ -381,6 +388,13 @@ router.post(
         subject: "TokenTimer SMTP Test",
         text: "This is a test email from TokenTimer. Your SMTP configuration is working correctly.",
         html: "<p>This is a test email from <strong>TokenTimer</strong>.</p><p>Your SMTP configuration is working correctly.</p>",
+      });
+      await recordAlertChannelTest(pool, {
+        channel: "email",
+        fingerprint: await emailProviderFingerprint(pool),
+        outcome: result?.success ? TEST_OUTCOMES.ACCEPTED : TEST_OUTCOMES.FAILED,
+        errorCode: result?.success ? null : result?.code || "SMTP_TEST_FAILED",
+        userId: req.user.id,
       });
       if (!result?.success) {
         return res.status(500).json({
@@ -1719,6 +1733,23 @@ router.put(
 
 // Test webhook endpoint (supports kind: slack, pagerduty, generic)
 
+// A test sent on behalf of a workspace is remembered as evidence for that
+// channel, so it needs the role that manages the channel. Without a
+// workspace_id the test still runs and nothing is stored.
+function authorizeTestWorkspace(req, res, next) {
+  if (!req.body?.workspace_id) return next();
+  return loadWorkspace(req, res, (loadError) => {
+    if (loadError) return next(loadError);
+    return requireWorkspaceMembership(req, res, (memberError) => {
+      if (memberError) return next(memberError);
+      if (!hasAtLeastRole(req.authz?.workspaceRole, "workspace_manager")) {
+        return res.status(403).json({ error: "Forbidden", code: "FORBIDDEN" });
+      }
+      return next();
+    });
+  });
+}
+
 // Specific rate limiters for webhook test (5/min and 10/5min per user/IP)
 const generateTestWebhookKey = (req) => {
   if (req.user && req.user.id) {
@@ -1772,6 +1803,7 @@ router.post(
   requireAuth,
   testWebhookLimiter1m,
   testWebhookLimiter5m,
+  authorizeTestWorkspace,
   async (req, res) => {
     try {
       // Lightweight per-user cooldown in memory (5s)
@@ -2069,6 +2101,18 @@ router.post(
         }
       }
 
+      const recordTest = (outcome, errorCode = null) =>
+        req.workspace?.id
+          ? recordAlertChannelTest(pool, {
+              workspaceId: req.workspace.id,
+              channel: "webhooks",
+              fingerprint: webhookFingerprint(req.workspace.id, { url, kind: providerKind, routingKey }),
+              outcome,
+              errorCode,
+              userId: req.user.id,
+            })
+          : Promise.resolve(false);
+
       try {
         const { status, bodyText: rawText } = await postWebhook(url, {
           body: payload,
@@ -2081,12 +2125,16 @@ router.post(
 
         // Provider-specific validation
         const k = providerKind;
-        const fail = (msg) =>
-          res
+        const fail = async (msg) => {
+          await recordTest(TEST_OUTCOMES.FAILED, "WEBHOOK_TEST_FAILED");
+          return res
             .status(400)
             .json({ success: false, error: msg, code: "WEBHOOK_TEST_FAILED" });
-        const pass = (msg) =>
-          res.json({ success: true, message: msg || `OK (${status})` });
+        };
+        const pass = async (msg) => {
+          await recordTest(TEST_OUTCOMES.ACCEPTED);
+          return res.json({ success: true, message: msg || `OK (${status})` });
+        };
 
         if (k === "slack") {
           if (status === 200 && rawText.trim().toLowerCase() === "ok") {
@@ -2140,6 +2188,11 @@ router.post(
           e.code === "WEBHOOK_DNS_UNRESOLVED" ||
           e.code === "WEBHOOK_INVALID_URL" ||
           e.code === "WEBHOOK_INVALID_SCHEME";
+        const timedOut = e.name === "AbortError" || e.code === "WEBHOOK_TIMEOUT";
+        await recordTest(
+          timedOut ? TEST_OUTCOMES.UNCERTAIN : TEST_OUTCOMES.FAILED,
+          timedOut ? "WEBHOOK_TIMEOUT" : e.code || "WEBHOOK_TEST_FAILED",
+        );
         if (!skipCooldown) {
           global.__testWebhookCooldown.set(
             userKey,
@@ -2158,10 +2211,10 @@ router.post(
             code: "WEBHOOK_REDIRECT_REFUSED",
           });
         }
-        if (e.name === "AbortError" || e.code === "WEBHOOK_TIMEOUT") {
+        if (timedOut) {
           return res.status(504).json({
             error:
-              "Timed out connecting to the webhook endpoint (5s). Please verify the URL is reachable and try again.",
+              "The webhook endpoint did not answer within 5 seconds. The test may still have arrived: check the destination before sending another one.",
             code: "WEBHOOK_TIMEOUT",
           });
         }

@@ -339,6 +339,44 @@ describe("Domain checker API import integration", function () {
     expect(JSON.stringify(privateKey.body)).to.not.include("RkFLRS1LRVk");
   });
 
+  it("records which import a batch belongs to", async () => {
+    const send = (importRun) =>
+      request(BASE)
+        .post(`/api/v1/workspaces/${workspaceId}/domain-checker/import`)
+        .set("Cookie", session.cookie)
+        .send({
+          domain: "example.com",
+          importRun,
+          certificates: [
+            {
+              id: "batch",
+              name: "batch.example.com",
+              domains: ["batch.example.com"],
+              expiration: "2099-12-31",
+            },
+          ],
+        });
+    const id = "readiness-batch-0001";
+    for (const invalid of [
+      { id: "short", total: 1 },
+      { id, total: 0 },
+      { id, total: "2" },
+      "text",
+    ]) {
+      const rejected = await send(invalid).expect(400);
+      expect(rejected.body.code).to.equal("INVALID_IMPORT_RUN");
+    }
+    expect((await send({ id, total: 2 })).status).to.be.lessThan(300);
+    const events = await TestUtils.execQuery(
+      `SELECT metadata FROM audit_events
+        WHERE workspace_id = $1 AND action = 'DOMAIN_CHECKER_IMPORT'
+          AND metadata->>'import_id' = $2`,
+      [workspaceId, id],
+    );
+    expect(events.rows).to.have.length(1);
+    expect(events.rows[0].metadata.import_total).to.equal(2);
+  });
+
   it("rejects noncanonical private-key-like import payloads before persistence", async () => {
     const response = await request(BASE)
       .post(`/api/v1/workspaces/${workspaceId}/domain-checker/import`)

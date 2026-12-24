@@ -14,6 +14,11 @@ const {
 } = require("../services/rbac");
 const { maskPhone } = require("../utils/sanitize");
 const verification = require("../../../packages/recipient-verification");
+const {
+  TEST_OUTCOMES,
+  recordAlertChannelTest,
+  whatsAppProviderFingerprint,
+} = require("../services/readiness/alertChannelTests");
 const crypto = require("crypto");
 const {
   replaceAssetContactGroups,
@@ -51,6 +56,25 @@ function verifyTwilioSignature(req, authToken) {
   } catch (_) {
     return false;
   }
+}
+
+async function recordWhatsAppTest(req, result) {
+  // A dry run reports success without contacting the provider: it proves nothing.
+  if (process.env.WHATSAPP_DRY_RUN === "true") return;
+  // SEND_ERROR means the connection broke: the provider may have the message.
+  const outcome = result.success
+    ? TEST_OUTCOMES.ACCEPTED
+    : result.code === "SEND_ERROR"
+      ? TEST_OUTCOMES.UNCERTAIN
+      : TEST_OUTCOMES.FAILED;
+  await recordAlertChannelTest(pool, {
+    workspaceId: req.workspace.id,
+    channel: "whatsapp",
+    fingerprint: await whatsAppProviderFingerprint(pool),
+    outcome,
+    errorCode: result.success ? null : result.code || "WHATSAPP_SEND_FAILED",
+    userId: req.user.id,
+  });
 }
 
 router.post(
@@ -196,6 +220,7 @@ router.post(
       });
 
       if (result.success) {
+        await recordWhatsAppTest(req, result);
         // Audit success
         try {
           await writeAudit({
@@ -225,6 +250,7 @@ router.post(
           codeStr === "WABA_63016" ||
           /outside\s+the\s+allowed\s+window/i.test(String(result.error || ""));
         const retryTemplateSid = configuredTestTemplateSid;
+        let lastResult = result;
         if (!useTemplate && maybeOutsideWindow && retryTemplateSid) {
           try {
             const retry = await sendWhatsApp({
@@ -234,7 +260,9 @@ router.post(
               contentVariables: { time: new Date().toISOString() },
               idempotencyKey: `test:${req.workspace.id}:${req.body?.contact_id}:${Date.now()}:tpl`,
             });
+            lastResult = retry;
             if (retry.success) {
+              await recordWhatsAppTest(req, retry);
               try {
                 await writeAudit({
                   actorUserId: req.user.id,
@@ -287,6 +315,7 @@ router.post(
             });
           }
         }
+        await recordWhatsAppTest(req, lastResult);
         // Audit failure
         try {
           await writeAudit({

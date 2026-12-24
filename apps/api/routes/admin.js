@@ -143,6 +143,9 @@ async function withDbTransaction(work) {
   }
 }
 
+const IMPORT_RUN_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
+const IMPORT_RUN_MAX_TOTAL = 100000;
+
 function attachLongRunningDomainImportSocket(req, res) {
   try {
     res.setHeader("X-Accel-Buffering", "no");
@@ -1415,6 +1418,23 @@ router.post(
         });
       }
 
+      // Batches of one import share an id, so their results can be read as one.
+      const importRun = req.body?.importRun ?? null;
+      if (
+        importRun !== null &&
+        !(
+          IMPORT_RUN_ID_PATTERN.test(String(importRun?.id || "")) &&
+          Number.isInteger(importRun.total) &&
+          importRun.total >= certificates.length &&
+          importRun.total <= IMPORT_RUN_MAX_TOTAL
+        )
+      ) {
+        return res.status(400).json({
+          error: "importRun needs an id of 16 to 64 letters, digits, - or _, and the total number of hosts in the import",
+          code: "INVALID_IMPORT_RUN",
+        });
+      }
+
       const tokenOptions = req.body?.tokenOptions || {};
       const importSection = normalizeTokenSectionInput(tokenOptions.section);
       if (importSection && importSection.length > 50) {
@@ -1817,6 +1837,10 @@ router.post(
           monitors_created: monitorsCreated,
           monitors_existing: monitorsExisting,
           monitors_blocked: blockedMonitorUrls.size,
+          trigger: "manual",
+          ...(importRun
+            ? { import_id: importRun.id, import_total: importRun.total }
+            : {}),
         };
         if (createMonitors) {
           auditMetadata.monitor_check_interval = monitorCheckInterval;

@@ -12,6 +12,9 @@ const {
 } = require("../services/controlCenterStats");
 const { fetchAlertLifecycle } = require("../services/alertLifecycle");
 const { countWorkspaceAlertEligibility } = require("../services/alertEligibility");
+const { pool } = require("../db/database");
+const { fetchCapabilityReadiness } = require("../services/readiness");
+const { evaluateRequestCapabilities } = require("../services/onboarding/requestCapabilities");
 
 const router = require("express").Router();
 
@@ -98,6 +101,37 @@ router.get(
       return res
         .status(500)
         .json({ error: "Failed to fetch control center stats" });
+    }
+  },
+);
+
+router.get(
+  "/api/v1/workspaces/:id/control-center/readiness",
+  getApiLimiter(),
+  requireAuth,
+  loadWorkspace,
+  requireWorkspaceMembership,
+  requireWorkspaceManagerRole,
+  async (req, res) => {
+    try {
+      const { items, viewer } = await evaluateRequestCapabilities(req);
+      const readiness = await fetchCapabilityReadiness({
+        db: pool,
+        workspaceId: req.workspace.id,
+        editionCapabilities: items,
+        viewer,
+      });
+      res.set("Cache-Control", "no-store");
+      return res.json(readiness);
+    } catch (err) {
+      logger.error("Control center readiness error", {
+        error: err.message,
+        workspaceId: req.params?.id,
+        userId: req.user?.id,
+      });
+      return res
+        .status(500)
+        .json({ error: "Failed to fetch capability readiness" });
     }
   },
 );

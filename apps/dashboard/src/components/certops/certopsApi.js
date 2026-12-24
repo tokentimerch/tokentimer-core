@@ -85,6 +85,7 @@ export async function listCertificates(
     includeObservedRetired,
     grouped = false,
     unmanaged,
+    coverage,
     q,
     sort,
     direction,
@@ -92,6 +93,7 @@ export async function listCertificates(
   } = {}
 ) {
   const params = { limit, offset };
+  if (coverage) params[coverage] = true;
   if (status) params.status = status;
   if (source) params.source = source;
   if (excludeRetired !== undefined) params.excludeRetired = excludeRetired;

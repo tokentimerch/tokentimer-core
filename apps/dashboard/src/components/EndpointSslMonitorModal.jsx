@@ -81,6 +81,13 @@ const DOMAIN_CHECKER_IMPORT_CHUNK_TIMEOUT_MS = 300_000;
 const OUTBOUND_POLICY_RECOVERY =
   'Ask your administrator to review the server’s outbound policy. Reopen this dialog after the policy changes.';
 
+// Works without HTTPS too, unlike crypto.randomUUID.
+function createImportRunId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
+    byte.toString(16).padStart(2, '0')
+  ).join('');
+}
+
 function isManualCheckBlocked(monitor) {
   return Boolean(
     monitor.outbound_policy_blocked || monitor.outbound_manual_check_blocked
@@ -701,6 +708,8 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
 
       const payloadBase = {
         domain: domainCheckerInput.trim(),
+        // Lets the server judge all batches of this import together.
+        importRun: { id: createImportRunId(), total: selected.length },
         monitorOptions: {
           enabled: domainCheckerCreateMonitors,
           health_check_enabled: domainCheckerMonitorHealthCheck,

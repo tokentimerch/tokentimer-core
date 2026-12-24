@@ -212,6 +212,13 @@ it.each([
       expect.any(Object)
     );
     expect(postRequest).toHaveBeenCalledTimes(3);
+    // Both batches say which import they belong to and how large it is.
+    const runs = postRequest.mock.calls.slice(1).map(call => call[1].importRun);
+    expect(runs[0]).toEqual({
+      id: expect.stringMatching(/^[0-9a-f]{32}$/),
+      total: 26,
+    });
+    expect(runs[1]).toEqual(runs[0]);
     if (finalBatch === 'completed') {
       expect(showSuccessMessage).toHaveBeenCalledWith(
         'Imported 26 SSL tokens (23 new monitors, 3 monitors blocked by outbound policy).'

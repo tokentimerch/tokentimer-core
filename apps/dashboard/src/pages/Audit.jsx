@@ -774,6 +774,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       if (md.created_count != null) parts.push(`Created: ${md.created_count}`);
       if (md.updated_count != null) parts.push(`Updated: ${md.updated_count}`);
       if (md.error_count) parts.push(`Errors: ${md.error_count}`);
+      if (md.cancelled_count) parts.push(`Cancelled: ${md.cancelled_count}`);
       if (Array.isArray(md.errors) && md.errors.length > 0)
         parts.push(
           `Error details: ${md.errors

@@ -207,7 +207,11 @@
       "issue": 505,
       "edition": "core",
       "horizon": "later",
-      "inRoadmap": true
+      "inRoadmap": true,
+      "planningStatus": "In Progress",
+      "implementationPrs": [
+        1138
+      ]
     },
     {
       "id": "discovery",

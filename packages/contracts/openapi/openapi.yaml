@@ -4705,6 +4705,53 @@ paths:
           $ref: "#/components/responses/AutomationRateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/v1/integrations/file-import-result:
+    post:
+      tags: [Integrations]
+      summary: Record how a file import ended
+      operationId: recordFileImportResult
+      description: >-
+        Records in the audit log the row counts of a file import whose assets
+        the caller created through POST /api/tokens. Creates no asset. Requires
+        workspace admin or workspace manager role.
+      parameters:
+        - in: query
+          name: workspace_id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [created_count, updated_count, error_count]
+              description: The counts add up to between 1 and 5000 rows.
+              properties:
+                created_count: { type: integer, minimum: 0, maximum: 5000 }
+                updated_count: { type: integer, minimum: 0, maximum: 5000 }
+                error_count: { type: integer, minimum: 0, maximum: 5000 }
+                cancelled_count:
+                  type: integer
+                  minimum: 0
+                  maximum: 5000
+                  default: 0
+                  description: >-
+                    Rows that were not sent because the import was cancelled. The
+                    import then does not count as completed.
+      responses:
+        "204":
+          description: Result recorded
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /api/v1/integrations/check-duplicates:
     post:
       tags: [Integrations]
@@ -5515,7 +5562,10 @@ paths:
         via WEBHOOK_EXTRA_PROVIDER_HOSTS; other hosts are rejected with a 400
         and code WEBHOOK_HOST_NOT_ALLOWED. Destinations resolving to
         private/reserved IPs are rejected unless WEBHOOK_ALLOW_PRIVATE_IPS is
-        enabled (self-hosted only).
+        enabled (self-hosted only). With workspace_id, the caller must manage
+        that workspace and the outcome is stored as evidence for the channel's
+        readiness. Status 504 with code WEBHOOK_TIMEOUT means the outcome is
+        unknown: the message may have been delivered.
       requestBody:
         required: true
         content:
@@ -5523,6 +5573,10 @@ paths:
             schema:
               type: object
               additionalProperties: true
+              properties:
+                workspace_id:
+                  type: string
+                  format: uuid
       responses:
         "200":
           description: Webhook test result
@@ -6045,6 +6099,40 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/v1/workspaces/{id}/control-center/readiness:
+    get:
+      tags: [Workspaces]
+      summary: Readiness of each capability of the workspace
+      operationId: getControlCenterReadiness
+      description: >-
+        States what works, what does not and what to do next for imports,
+        auto-sync, agents, issuers, renewals and alert channels, and counts
+        managed certificates with an alerting or renewal gap. The response reads
+        stored results only and never contacts an agent, issuer or provider. A
+        capability is ready only when an end-to-end result proves it and that
+        result is still recent. A capability this edition or deployment does not
+        offer has availability.available false and a null state. A source that
+        cannot be read is reported as not_verified and sets isComplete to false.
+        Follows packages/contracts/api/capability-readiness.schema.json, where
+        capability ids and reason codes are open sets. Requires workspace admin
+        or workspace manager role.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+      responses:
+        "200":
+          description: Capability readiness
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CapabilityReadiness"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "500":
@@ -7486,6 +7574,20 @@ paths:
                   items:
                     type: object
                     additionalProperties: true
+                importRun:
+                  type: object
+                  description: Send the same value with each request when one import is split into several requests. The Control Center then reports them as one import.
+                  required: [id, total]
+                  properties:
+                    id:
+                      type: string
+                      description: Random value that identifies the import.
+                      pattern: "^[A-Za-z0-9_-]{16,64}$"
+                    total:
+                      type: integer
+                      description: Number of hosts in the whole import.
+                      minimum: 1
+                      maximum: 100000
                 monitorOptions:
                   type: object
                   description: Optional block enabling bulk creation of endpoint monitors for the imported hostnames.
@@ -7876,6 +7978,19 @@ paths:
         - in: query
           name: unmanaged
           description: true selects identities with no open period; false selects currently managed identities.
+          schema: { type: boolean }
+        - $ref: "#/components/parameters/certOpsCertificateNoRenewalProfileParam"
+        - $ref: "#/components/parameters/certOpsCertificateRenewalDisabledParam"
+        - $ref: "#/components/parameters/certOpsCertificateKeyNotAgentDeployableParam"
+        - in: query
+          name: noFailureAlerts
+          description: >-
+            true selects managed certificates whose renewal failure would alert
+            nobody; false selects those with a recipient. Each row carries the
+            reason in failureAlertGap (no_linked_asset, no_recipient or
+            no_channel), or null when there is no gap. This filter and the three
+            renewal filters only consider managed certificates and leave out
+            retired ones unless status is given.
           schema: { type: boolean }
         - in: query
           name: q
@@ -14350,7 +14465,9 @@ components:
       name: renewalDisabled
       description: >-
         true selects certificates whose attached profile is disabled or archived,
-        an operator decision that is reversible from the profile controls.
+        an operator decision that is reversible from the profile controls. The
+        grouped certificate list also selects certificates whose automatic
+        renewal is turned off for the current management period.
       schema:
         type: boolean
     certOpsCertificateKeyNotAgentDeployableParam:
@@ -14488,6 +14605,17 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    CapabilityReadiness: {"description":"Readiness of each capability of one workspace. Capability ids and reason codes are open sets: a consumer must display title and summary for one it does not know. States are closed. See docs/CAPABILITY_READINESS.md.","type":"object","additionalProperties":false,"required":["contractVersion","capabilities","coverage","generatedAt","isComplete"],"properties":{"contractVersion":{"enum":[1]},"generatedAt":{"type":"string","format":"date-time"},"isComplete":{"description":"false when at least one source could not be read.","type":"boolean"},"capabilities":{"type":"array","items":{"$ref":"#/components/schemas/CapabilityReadiness_capability"}},"coverage":{"description":"Managed certificates with an alerting or renewal gap. null when certificate operations are unavailable or the count failed.","nullable":true,"allOf":[{"$ref":"#/components/schemas/CapabilityReadiness_coverage"}]}}}
+    CapabilityReadiness_code: {"type":"string","pattern":"^[a-z][a-z0-9_]{0,63}$"}
+    CapabilityReadiness_nullableDate: {"type":"string","nullable":true,"format":"date-time"}
+    CapabilityReadiness_state: {"enum":["ready","needs_attention","not_verified","not_configured"]}
+    CapabilityReadiness_subject: {"type":"object","additionalProperties":false,"required":["id","name"],"properties":{"id":{"type":"string","nullable":true},"name":{"type":"string","nullable":true}}}
+    CapabilityReadiness_reason: {"type":"object","additionalProperties":false,"required":["code","summary","subject"],"properties":{"code":{"$ref":"#/components/schemas/CapabilityReadiness_code"},"summary":{"type":"string","minLength":1},"subject":{"nullable":true,"allOf":[{"$ref":"#/components/schemas/CapabilityReadiness_subject"}]}}}
+    CapabilityReadiness_action: {"type":"object","additionalProperties":false,"required":["kind","label","page","params","requiredRole","allowed"],"properties":{"kind":{"description":"verify means the outcome is unknown: look before acting again.","enum":["set_up","fix","verify","review"]},"label":{"type":"string","minLength":1},"page":{"description":"A destination name, not a URL.","type":"string","minLength":1},"params":{"type":"object","additionalProperties":{"type":"string","nullable":true}},"requiredRole":{"enum":["workspace_manager","admin","system_admin"]},"allowed":{"type":"boolean"}}}
+    CapabilityReadiness_nullableAction: {"nullable":true,"allOf":[{"$ref":"#/components/schemas/CapabilityReadiness_action"}]}
+    CapabilityReadiness_check: {"type":"object","additionalProperties":false,"required":["id","name","state","reason","lastCheckedAt","expiresAt","reference","action"],"properties":{"id":{"type":"string","nullable":true},"name":{"type":"string","nullable":true},"state":{"$ref":"#/components/schemas/CapabilityReadiness_state"},"reason":{"$ref":"#/components/schemas/CapabilityReadiness_reason"},"lastCheckedAt":{"$ref":"#/components/schemas/CapabilityReadiness_nullableDate"},"expiresAt":{"$ref":"#/components/schemas/CapabilityReadiness_nullableDate"},"reference":{"type":"string","nullable":true},"action":{"$ref":"#/components/schemas/CapabilityReadiness_nullableAction"}}}
+    CapabilityReadiness_capability: {"type":"object","additionalProperties":false,"required":["id","title","availability","state","reason","evidence","lastCheckedAt","expiresAt","reference","action","counts","checks"],"properties":{"id":{"$ref":"#/components/schemas/CapabilityReadiness_code"},"title":{"type":"string","minLength":1},"availability":{"type":"object","additionalProperties":false,"required":["available","reason"],"properties":{"available":{"type":"boolean"},"reason":{"nullable":true,"type":"object","additionalProperties":false,"required":["code","summary"],"properties":{"code":{"$ref":"#/components/schemas/CapabilityReadiness_code"},"summary":{"type":"string","minLength":1}}}}},"state":{"description":"null when the capability is unavailable.","nullable":true,"allOf":[{"$ref":"#/components/schemas/CapabilityReadiness_state"}]},"reason":{"nullable":true,"allOf":[{"$ref":"#/components/schemas/CapabilityReadiness_reason"}]},"evidence":{"nullable":true,"type":"object","additionalProperties":false,"required":["configured","executed","verified","lastVerifiedAt"],"properties":{"configured":{"type":"boolean"},"executed":{"type":"boolean"},"verified":{"type":"boolean"},"lastVerifiedAt":{"$ref":"#/components/schemas/CapabilityReadiness_nullableDate"}}},"lastCheckedAt":{"$ref":"#/components/schemas/CapabilityReadiness_nullableDate"},"expiresAt":{"$ref":"#/components/schemas/CapabilityReadiness_nullableDate"},"reference":{"description":"Reference of the failure behind the state, such as a job or sync run id.","type":"string","nullable":true},"action":{"$ref":"#/components/schemas/CapabilityReadiness_nullableAction"},"counts":{"nullable":true,"type":"object","additionalProperties":false,"required":["total","ready"],"properties":{"total":{"type":"integer","minimum":0},"ready":{"type":"integer","minimum":0}}},"checks":{"description":"Up to five checks, most urgent first.","type":"array","maxItems":5,"items":{"$ref":"#/components/schemas/CapabilityReadiness_check"}}}}
+    CapabilityReadiness_coverage: {"type":"object","additionalProperties":false,"required":["total","gaps"],"properties":{"total":{"type":"integer","minimum":0},"gaps":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["code","title","count","reasons","filter"],"properties":{"code":{"$ref":"#/components/schemas/CapabilityReadiness_code"},"title":{"type":"string","minLength":1},"count":{"type":"integer","minimum":0},"filter":{"description":"List parameter that selects the same certificates.","type":"string"},"reasons":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["code","summary","count"],"properties":{"code":{"$ref":"#/components/schemas/CapabilityReadiness_code"},"summary":{"type":"string","minLength":1},"count":{"type":"integer","minimum":0}}}}}}}}}
     AutomationToken:
       type: object
       required: [id, workspace_id, name, token_prefix, scopes, inventory_token_id, created_at, expires_at, revoked_at, status]

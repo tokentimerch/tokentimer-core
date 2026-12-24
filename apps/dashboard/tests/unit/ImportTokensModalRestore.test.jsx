@@ -66,6 +66,7 @@ vi.mock('../../src/utils/apiClient', () => ({
       .fn()
       .mockResolvedValue({ duplicate_count: 0, duplicates: [] }),
     import: vi.fn(),
+    recordFileImportResult: vi.fn(async () => {}),
   },
   formatDate: d => String(d),
   showSuccessMessage: vi.fn(),
@@ -713,8 +714,7 @@ describe('Entra identity selection and saved filters', () => {
           .getByText(
             integrationSubTab === 'manage' ? 'Sync filters' : 'Scan Filters'
           )
-          .compareDocumentPosition(filters) &
-          Node.DOCUMENT_POSITION_FOLLOWING
+          .compareDocumentPosition(filters) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy();
       expect(
         screen.getByRole('checkbox', { name: 'Scan App Registrations' })
@@ -1346,11 +1346,63 @@ describe('ImportTokensModal file preview', () => {
     expect(
       calls.find(c => c.name === 'fresh').confirm_duplicate
     ).toBeUndefined();
+    await waitFor(() =>
+      expect(integrationAPI.recordFileImportResult).toHaveBeenCalledWith({
+        workspaceId: 'ws-1',
+        created: 1,
+        updated: 1,
+        errors: 0,
+        cancelled: 0,
+      })
+    );
+    window.history.pushState({}, '', '/');
+  });
+
+  it('reports the rows that a cancelled import never sent', async () => {
+    const pending = [];
+    tokenAPI.createToken
+      .mockReset()
+      .mockImplementation(() => new Promise(resolve => pending.push(resolve)));
+    window.history.pushState({}, '', '/?workspace=ws-1');
+    render(renderModal(null));
+    await screen.findByText(/CSV, XLSX, JSON or YAML/);
+    const rows = Array.from(
+      { length: 10 },
+      (_, i) => `row-${i},cert,ssl_cert,2030-01-01`
+    );
+    upload(
+      ['name,category,type,expiresAt', ...rows].join('\n'),
+      'cancelled.csv'
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Import 10 selected/ })
+    );
+    await waitFor(() => expect(pending).toHaveLength(4));
+    integrationAPI.recordFileImportResult.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    pending[0]({ id: 1 });
+    await Promise.resolve();
+    expect(integrationAPI.recordFileImportResult).not.toHaveBeenCalled();
+    pending.slice(1).forEach((resolve, i) => resolve({ id: i + 2 }));
+    await waitFor(() =>
+      expect(integrationAPI.recordFileImportResult).toHaveBeenCalledWith({
+        workspaceId: 'ws-1',
+        created: 4,
+        updated: 0,
+        errors: 0,
+        cancelled: 6,
+      })
+    );
+    expect(tokenAPI.createToken).toHaveBeenCalledTimes(4);
     window.history.pushState({}, '', '/');
   });
 
   it('reports a failed row by its line in the file, not its position among kept rows', async () => {
     tokenAPI.createToken.mockRejectedValueOnce(new Error('Invalid date'));
+    // The failed row shows even while this record never gets an answer.
+    integrationAPI.recordFileImportResult.mockReturnValueOnce(
+      new Promise(() => {})
+    );
     window.history.pushState({}, '', '/?workspace=ws-1');
     render(renderModal(null));
     await screen.findByText(/CSV, XLSX, JSON or YAML/);
@@ -1368,6 +1420,13 @@ describe('ImportTokensModal file preview', () => {
     expect(await screen.findByText('Invalid date')).toBeInTheDocument();
     const row = screen.getByText('Invalid date').closest('tr');
     expect(row).toHaveTextContent('3');
+    expect(integrationAPI.recordFileImportResult).toHaveBeenLastCalledWith({
+      workspaceId: 'ws-1',
+      created: 0,
+      updated: 0,
+      errors: 1,
+      cancelled: 0,
+    });
     window.history.pushState({}, '', '/');
   });
 });
@@ -1408,6 +1467,18 @@ describe('ImportTokensModal workspace resolution', () => {
     expect(
       screen.queryByText('Please select a workspace first.')
     ).not.toBeInTheDocument();
+  });
+
+  it('keeps the import successful when its result cannot be recorded', async () => {
+    integrationAPI.recordFileImportResult.mockRejectedValueOnce(
+      new Error('offline')
+    );
+    await importCsv();
+    await waitFor(() =>
+      expect(integrationAPI.recordFileImportResult).toHaveBeenCalledTimes(1)
+    );
+    expect(tokenAPI.createToken).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('offline')).not.toBeInTheDocument();
   });
 
   it('prefers the URL workspace over the active workspace', async () => {

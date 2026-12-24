@@ -129,8 +129,10 @@ does not promise a version or add a v1.0.0 gate.
   inventory are part of [release signatures and SBOM](https://github.com/tokentimerch/tokentimer-core/issues/537).
 - **Workspace readiness and actionable recovery**
   ([#505](https://github.com/tokentimerch/tokentimer-core/issues/505)):
-  persistent readiness, safe diagnostics, verified recipes and contributor
-  setup extend completed wizards; coordinate error reporting with #232.
+  the Control Center shows [readiness](docs/CAPABILITY_READINESS.md) for
+  imports, auto-sync, agents, issuers, renewals and alert channels, with
+  coverage gaps for managed certificates. Safe diagnostics, verified recipes
+  and contributor setup remain; coordinate error reporting with #232.
 - **Discovery and provider expansion**
   ([#506](https://github.com/tokentimerch/tokentimer-core/issues/506)):
   Bitbucket, registrar discovery and additional secret inventories need

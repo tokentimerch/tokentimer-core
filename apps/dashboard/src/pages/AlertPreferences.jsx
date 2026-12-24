@@ -2104,6 +2104,7 @@ export default function AlertPreferences({
         routingKey: webhook.routingKey || undefined,
         severity: webhook.severity || undefined,
         template: webhook.template || undefined,
+        workspace_id: workspaceId || undefined,
       });
       // Mark row as verified on successful test and bind to current URL
       setWebhookUrls(prev =>
@@ -2240,6 +2241,7 @@ export default function AlertPreferences({
         routingKey: draft.routingKey || undefined,
         severity: draft.severity || undefined,
         template: draft.template || undefined,
+        workspace_id: workspaceId || undefined,
       });
       setWebhookDraft(prev => ({
         ...prev,
@@ -2259,7 +2261,10 @@ export default function AlertPreferences({
         _verifiedSnapshot: null,
       }));
       const message = e?.message || 'Webhook test failed';
-      setWebhookEditorError(`Test failed. ${message}`);
+      // No answer in time is not a failure: the test may have arrived.
+      setWebhookEditorError(
+        e?.code === 'WEBHOOK_TIMEOUT' ? message : `Test failed. ${message}`
+      );
       showError(message);
     } finally {
       setTestingWebhookDraft(false);

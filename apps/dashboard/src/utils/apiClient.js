@@ -662,6 +662,8 @@ export const API_ENDPOINTS = {
     `/api/v1/workspaces/${id}/notifications/${notificationId}/read`,
   WORKSPACE_NOTIFICATIONS_READ_ALL: id =>
     `/api/v1/workspaces/${id}/notifications/read-all`,
+  WORKSPACE_CONTROL_CENTER_READINESS: id =>
+    `/api/v1/workspaces/${id}/control-center/readiness`,
   WORKSPACE_CONTROL_CENTER_STATS: id =>
     `/api/v1/workspaces/${id}/control-center/stats`,
   WORKSPACE_CONTROL_CENTER_NEVER_EXPIRES: id =>
@@ -703,6 +705,8 @@ export const API_ENDPOINTS = {
   // Generic integration import
   INTEGRATION_IMPORT: id =>
     `/api/v1/integrations/import?workspace_id=${encodeURIComponent(id)}`,
+  INTEGRATION_FILE_IMPORT_RESULT: id =>
+    `/api/v1/integrations/file-import-result?workspace_id=${encodeURIComponent(id)}`,
   INTEGRATION_CHECK_DUPLICATES: id =>
     `/api/v1/integrations/check-duplicates?workspace_id=${encodeURIComponent(id)}`,
 
@@ -990,7 +994,9 @@ export const alertAPI = {
       showSuccessMessage('Webhook test message sent successfully');
       return response.data;
     } catch (error) {
-      throw new Error(handleApiError(error));
+      const failure = new Error(handleApiError(error));
+      failure.code = error?.response?.data?.code;
+      throw failure;
     }
   },
   // Bulk requeue alerts (optionally by workspace)
@@ -1838,6 +1844,25 @@ export const integrationAPI = {
     } catch (e) {
       throw new Error(handleApiError(e, 'Integration import failed'));
     }
+  },
+
+  recordFileImportResult: async ({
+    workspaceId,
+    created,
+    updated,
+    errors,
+    cancelled = 0,
+  }) => {
+    await apiClient.post(
+      API_ENDPOINTS.INTEGRATION_FILE_IMPORT_RESULT(workspaceId),
+      {
+        created_count: created,
+        updated_count: updated,
+        error_count: errors,
+        cancelled_count: cancelled,
+      },
+      { _suppressLog: true }
+    );
   },
 
   checkDuplicates: async ({ workspaceId, items }) => {
