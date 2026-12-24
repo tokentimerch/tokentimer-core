@@ -41,13 +41,14 @@ permissions:
   contents: read
 jobs:
   windows-e2e:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref != ''
     runs-on: ${{ matrix.windows_server }}
     timeout-minutes: 68
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 12
       matrix:
+        attempt: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         windows_server: ${{ fromJSON(inputs.windows_server == 'all' && '["windows-2022","windows-2025"]' || format('["{0}"]', inputs.windows_server)) }}
         windows_package: ${{ fromJSON(inputs.windows_package == 'both' && '["generic","bundled"]' || format('["{0}"]', inputs.windows_package)) }}
         key_profile: ${{ fromJSON(inputs.key_profile == 'all' && '["rsa-2048","rsa-3072","rsa-4096","ec-p256","ec-p384"]' || format('["{0}"]', inputs.key_profile)) }}
@@ -60,6 +61,7 @@ jobs:
       CERTOPS_PROTOCOL_DISPOSABLE_STACK: '1'
       CERTOPS_WINDOWS_KEY_PROFILE: ${{ matrix.key_profile }}
       CERTOPS_WINDOWS_PACKAGE: ${{ matrix.windows_package }}
+      TEMPORARY_ATTEMPT: ${{ matrix.attempt }}
       CERTOPS_WINDOWS_DISPOSABLE_HOST: '1'
       CERTOPS_WER_EXPERIMENTAL_PROBE: ${{ inputs.wer_probe && '1' || '0' }}
       DB_HOST: '127.0.0.1'
@@ -196,6 +198,10 @@ jobs:
             if (!$cleanupTarget.StartsWith($tempRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Refusing cleanup outside runner temporary directory' }
             Remove-Item -LiteralPath $launchDir -Recurse -Force
           }
+      - name: Temporary diagnostic
+        if: always()
+        shell: pwsh
+        run: if (Test-Path qualification-results/debug-diagnostic.txt) { Get-Content qualification-results/debug-diagnostic.txt }
       - name: Stop isolated PostgreSQL
         if: always()
         run: |
@@ -205,7 +211,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: installed-windows-agent-acme-iis-${{ matrix.windows_server }}-${{ matrix.key_profile }}${{ matrix.windows_package == 'bundled' && '-bundled' || '' }}
+          name: installed-windows-agent-acme-iis-${{ matrix.windows_server }}-${{ matrix.key_profile }}${{ matrix.windows_package == 'bundled' && '-bundled' || '' }}-${{ matrix.attempt }}
           path: |
             qualification-results/windows-real-${{ matrix.key_profile }}.jsonl
             qualification-results/windows-bundled-${{ matrix.key_profile }}.jsonl
