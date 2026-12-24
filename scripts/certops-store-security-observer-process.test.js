@@ -84,9 +84,14 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
         assert.ok(!retainedFixtureBytes.has(contentSha256));
         retainedFixtureBytes.set(contentSha256, Buffer.from(bytes));
       } else {
-        const file = await fs.open(path.join(dir, contentSha256 + ".bin"), "wx");
-        try { await file.writeFile(bytes); await file.sync(); }
-        finally { await file.close(); }
+        // Temporary: measures each part of the disk write.
+        const begun = performance.now(), at = Date.now(), parts = {};
+        const mark = name => { parts[name] = Math.round((performance.now() - begun) * 10) / 10; };
+        const file = await fs.open(path.join(dir, contentSha256 + ".bin"), "wx"); mark("open");
+        try { await file.writeFile(bytes); mark("write"); await file.sync(); mark("sync"); }
+        finally { await file.close(); mark("close");
+          if (process.env.TEMPORARY_FLUSH_LOG) require("node:fs").appendFileSync(process.env.TEMPORARY_FLUSH_LOG,
+            JSON.stringify({ at: new Date(at).toISOString(), test: t.name.slice(0, 60), size: bytes.length, ...parts }) + "\n"); }
       }
       return { receiptId: contentSha256, contentSha256, storeId, flushCompleted: true };
     },

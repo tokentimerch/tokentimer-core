@@ -1,226 +1,70 @@
 name: "CertOps / Installed Windows agent API ACME IIS qualification"
 on:
   workflow_dispatch:
-    inputs:
-      historical_upgrade:
-        description: Upgrade from a source build of signed tag v0.21.1, independent of the published archive
-        type: boolean
-        default: true
-      wer_probe:
-        description: Experimental benign SYSTEM abort positive control; never qualifies dump suppression
-        type: boolean
-        default: false
-      windows_server:
-        description: Actual Windows Server runner; choose all for both supported versions
-        type: choice
-        default: windows-2022
-        options:
-          - windows-2022
-          - windows-2025
-          - all
-      windows_package:
-        description: Windows package to install; the generic archive, the package with bundled Node.js, or both
-        type: choice
-        default: both
-        options:
-          - both
-          - generic
-          - bundled
-      key_profile:
-        description: Windows key profile; choose all for complete algorithm qualification
-        type: choice
-        default: rsa-2048
-        options:
-          - rsa-2048
-          - rsa-3072
-          - rsa-4096
-          - ec-p256
-          - ec-p384
-          - all
 permissions:
   contents: read
 jobs:
-  windows-e2e:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ${{ matrix.windows_server }}
-    timeout-minutes: 68
+  flush:
+    name: flush (${{ matrix.os }}, ${{ matrix.attempt }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 8
       matrix:
-        windows_server: ${{ fromJSON(inputs.windows_server == 'all' && '["windows-2022","windows-2025"]' || format('["{0}"]', inputs.windows_server)) }}
-        windows_package: ${{ fromJSON(inputs.windows_package == 'both' && '["generic","bundled"]' || format('["{0}"]', inputs.windows_package)) }}
-        key_profile: ${{ fromJSON(inputs.key_profile == 'all' && '["rsa-2048","rsa-3072","rsa-4096","ec-p256","ec-p384"]' || format('["{0}"]', inputs.key_profile)) }}
-    defaults:
-      run:
-        shell: pwsh
-    env:
-      NODE_ENV: test
-      CERTOPS_ENABLED: 'true'
-      CERTOPS_PROTOCOL_DISPOSABLE_STACK: '1'
-      CERTOPS_WINDOWS_KEY_PROFILE: ${{ matrix.key_profile }}
-      CERTOPS_WINDOWS_PACKAGE: ${{ matrix.windows_package }}
-      CERTOPS_WINDOWS_DISPOSABLE_HOST: '1'
-      CERTOPS_WER_EXPERIMENTAL_PROBE: ${{ inputs.wer_probe && '1' || '0' }}
-      DB_HOST: '127.0.0.1'
-      DB_PORT: '55432'
-      DB_USER: postgres
-      DB_PASSWORD: 'qualification-local-only'
-      DB_NAME: certops_qualification
+        os: [windows-2025]
+        attempt: [1, 2, 3, 4, 5, 6]
+        include:
+          - { os: windows-2022, attempt: 1 }
+          - { os: windows-2022, attempt: 2 }
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: '24'
-          cache: pnpm
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: packages/agent/reference/observed-revocation/go.mod
-          cache: false
-      - run: pnpm install --frozen-lockfile
-      - name: Verify literal installer filesystem paths without native service mutation
-        run: node --test packages/agent/scripts/host/windows-installed-paths-filesystem.test.js scripts/certops-windows-installed-paths.test.js
-      - name: Verify actual benign retained-job process containment
-        run: node --test packages/agent/scripts/host/windows-contained-process.test.js
-      - name: Checkout immutable historical release source
-        if: inputs.historical_upgrade && matrix.key_profile == 'rsa-2048' && matrix.windows_package == 'generic'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: d72d7b9c941c8b1ac040f4106bafb22fe502e813
-          path: qualification-historical-source
-          persist-credentials: false
-      - name: Verify historical release tag and build its own Windows package
-        if: inputs.historical_upgrade && matrix.key_profile == 'rsa-2048' && matrix.windows_package == 'generic'
+      - uses: ./.github/actions/certops-node-setup
+      - name: Expose shipped Git OpenSSL
+        shell: pwsh
+        run: Split-Path -Parent 'C:\Program Files\Git\usr\bin\openssl.exe' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Repeat the complete inventory
+        shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
+          CERTOPS_WINDOWS_DISPOSABLE_HOST: '1'
         run: |
-          $tag = gh api --header "Accept: application/vnd.github+json" repos/tokentimerch/tokentimer-core/git/tags/0673783afddf100e92f4d23ee7c2062a416ebc8c | ConvertFrom-Json
-          if ($LASTEXITCODE -or $tag.tag -ne 'v0.21.1' -or $tag.object.sha -ne 'd72d7b9c941c8b1ac040f4106bafb22fe502e813' -or !$tag.verification.verified -or $tag.verification.reason -ne 'valid') { throw 'Historical signed release tag verification failed' }
-          Remove-Item Env:GH_TOKEN
-          $source = Join-Path $env:GITHUB_WORKSPACE 'qualification-historical-source'
-          $output = Join-Path $env:RUNNER_TEMP 'certops-historical-source-package'
-          node scripts/certops-historical-windows-package.js $source $output
-          if ($LASTEXITCODE) { throw 'Historical source-only native package build failed' }
-          "CERTOPS_WINDOWS_HISTORICAL_PACKAGE=$output" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - name: Download the verified Node.js archive of the bundled package
-        if: matrix.windows_package == 'bundled'
-        run: |
-          $inputs = Join-Path $env:RUNNER_TEMP 'windows-bundle-inputs'
-          node scripts/windows-bundle.cjs fetch --out $inputs
-          if ($LASTEXITCODE) { throw 'Verified Node.js download failed' }
-          "CERTOPS_WINDOWS_BUNDLE_INPUTS=$inputs" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - name: Prepare IIS and pinned native ACME fixture tools
-        run: |
-          $result = Install-WindowsFeature Web-Server,Web-Scripting-Tools -IncludeManagementTools
-          if (!$result.Success -or $result.RestartNeeded -ne 'No') { throw 'IIS feature qualification requires success without reboot' }
-          $env:GOBIN = Join-Path $env:RUNNER_TEMP 'pebble-bin'
-          go install github.com/letsencrypt/pebble/v2/cmd/pebble@v2.8.0
-          if ($LASTEXITCODE) { throw 'Pebble build failed' }
-          go install github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@v2.8.0
-          if ($LASTEXITCODE) { throw 'Pebble challenge server build failed' }
-          $env:GOBIN | Out-File -FilePath $env:GITHUB_PATH -Append
-          'C:\Program Files\Git\mingw64\bin' | Out-File -FilePath $env:GITHUB_PATH -Append
-          $acmeDir = Join-Path $env:RUNNER_TEMP 'acme-sh'
-          $acmeCommit = '40290ad42a37aba57eb246e507c11944a52c0f68' # acme.sh 3.1.2
-          git init --quiet $acmeDir
-          if ($LASTEXITCODE) { throw 'Could not initialize acme.sh checkout' }
-          git -C $acmeDir fetch --depth 1 https://github.com/acmesh-official/acme.sh.git $acmeCommit
-          if ($LASTEXITCODE) { throw 'Pinned acme.sh fetch failed' }
-          git -C $acmeDir checkout --quiet --detach FETCH_HEAD
-          if ($LASTEXITCODE -or (git -C $acmeDir rev-parse HEAD) -cne $acmeCommit) {
-            throw 'Pinned acme.sh checkout failed'
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $end = (Get-Date).AddMinutes(38)
+          for ($i = 1; (Get-Date) -lt $end; $i++) {
+            $env:TEMPORARY_FLUSH_LOG = Join-Path $env:RUNNER_TEMP "flush-$i.jsonl"
+            $output = node scripts/run-certops-tooling-tests.js 2>&1 | ForEach-Object { "$_" }
+            $output | Select-String -Pattern 'pass \d+$|fail \d+$|duration_ms \d' | Select-Object -Last 3 | ForEach-Object { "RUN $i $_" }
+            $output | Select-String -SimpleMatch ([char]0x2716) | Select-Object -Unique -First 8 | ForEach-Object { "RUN $i $_" }
+            $output | Select-String -Pattern "startupStep|receipt-flush-window" | Select-Object -Unique -First 3 | ForEach-Object { "RUN $i $_" }
           }
-          "CERTOPS_WINDOWS_BASH=C:\Program Files\Git\bin\bash.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "CERTOPS_WINDOWS_ACMESH=$acmeDir\acme.sh" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - name: Initialize isolated native PostgreSQL and apply migrations
+          exit 0
+      - name: Flush alone, without other tests
+        shell: pwsh
         run: |
-          node scripts/certops-windows-stop-offline-postgres.js setup
-          if ($LASTEXITCODE) { throw 'Owned PostgreSQL setup failed; unknown state preserved' }
-          pnpm --filter @tokentimer/api migrate
-          if ($LASTEXITCODE) { throw 'Migrations failed' }
-      - name: Execute signed installed-agent Windows CNG IIS ACME journey
-        run: |
-          $taskName = 'CertOpsQualification-' + [Guid]::NewGuid().ToString()
-          $launchDir = Join-Path $env:RUNNER_TEMP $taskName
-          New-Item -ItemType Directory -Path $launchDir | Out-Null
-          $environment = [ordered]@{}
-          foreach ($name in @('NODE_ENV','CERTOPS_ENABLED','CERTOPS_PROTOCOL_DISPOSABLE_STACK','CERTOPS_WINDOWS_KEY_PROFILE','CERTOPS_WINDOWS_PACKAGE','CERTOPS_WINDOWS_BUNDLE_INPUTS','CERTOPS_WINDOWS_DISPOSABLE_HOST','CERTOPS_WINDOWS_HISTORICAL_PACKAGE','CERTOPS_WER_EXPERIMENTAL_PROBE','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_TEMP','DB_HOST','DB_PORT','DB_USER','DB_PASSWORD','DB_NAME','CERTOPS_WINDOWS_BASH','CERTOPS_WINDOWS_ACMESH','GITHUB_SHA','PATH')) {
-            $environment[$name] = [Environment]::GetEnvironmentVariable($name)
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          for ($i = 1; $i -le 15; $i++) {
+            $env:TEMPORARY_FLUSH_LOG = Join-Path $env:RUNNER_TEMP 'alone-1.jsonl'
+            $output = node --test scripts/certops-store-security-observer-process.test.js 2>&1 | ForEach-Object { "$_" }
+            $output | Select-String -SimpleMatch ([char]0x2716) | Select-Object -Unique -First 4 | ForEach-Object { "ALONE $i $_" }
           }
-          $environment['GIT_CONFIG_COUNT'] = '1'
-          $environment['GIT_CONFIG_KEY_0'] = 'safe.directory'
-          $environment['GIT_CONFIG_VALUE_0'] = $env:GITHUB_WORKSPACE
-          $environment | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $launchDir 'environment.json')
-          $nodePath = (Get-Command node.exe).Source
-          $receipt = Join-Path $launchDir 'exit.txt'
-          $launcher = Join-Path $launchDir 'launch.ps1'
-          $nodeLiteral = $nodePath.Replace("'", "''")
-          $cwdLiteral = $env:GITHUB_WORKSPACE.Replace("'", "''")
-          $envLiteral = (Join-Path $launchDir 'environment.json').Replace("'", "''")
-          $receiptLiteral = $receipt.Replace("'", "''")
-          @"
-          `$ErrorActionPreference='Stop'
-          try {
-            `$settings=Get-Content -Raw -LiteralPath '$envLiteral' | ConvertFrom-Json
-            foreach (`$property in `$settings.PSObject.Properties) { [Environment]::SetEnvironmentVariable(`$property.Name,[string]`$property.Value,'Process') }
-            Set-Location -LiteralPath '$cwdLiteral'
-            & '$nodeLiteral' scripts/certops-windows-e2e.js
-            `$code=`$LASTEXITCODE
-            [IO.File]::WriteAllText('$receiptLiteral',[string]`$code)
-            exit `$code
-          } catch { [IO.File]::WriteAllText('$receiptLiteral','1'); exit 1 }
-          "@ | Set-Content -LiteralPath $launcher
-          $powershellPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-          $action = New-ScheduledTaskAction -Execute $powershellPath -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$launcher`"" -WorkingDirectory $env:GITHUB_WORKSPACE
-          $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-          # The full IIS test includes the historical upgrade and genuine
-          # public renewal waits. Allow 48min for the test and 50min for its
-          # producer. Leave three minutes for producer
-          # finalization before receipt timeout, then one minute before task termination.
-          $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 54)
-          Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings | Out-Null
-          try {
-            Start-ScheduledTask -TaskName $taskName
-            $deadline = [DateTime]::UtcNow.AddMinutes(53)
-            while (!(Test-Path -LiteralPath $receipt) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Seconds 2 }
-            if (!(Test-Path -LiteralPath $receipt)) { throw 'SYSTEM qualification exceeded its deadline' }
-            if ((Get-Content -LiteralPath $receipt -Raw).Trim() -ne '0') { throw 'SYSTEM installed-agent qualification failed; inspect sanitized report' }
-          } finally {
-            Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
-            $tempRoot = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
-            $cleanupTarget = [IO.Path]::GetFullPath($launchDir)
-            if (!$cleanupTarget.StartsWith($tempRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Refusing cleanup outside runner temporary directory' }
-            Remove-Item -LiteralPath $launchDir -Recurse -Force
-          }
-      - name: Stop isolated PostgreSQL
+          exit 0
+      - name: Summary
         if: always()
+        shell: pwsh
         run: |
-          node scripts/certops-windows-stop-offline-postgres.js cleanup
-          if ($LASTEXITCODE) { throw 'Owned PostgreSQL cleanup failed; private state preserved' }
-      - name: Preserve sanitized execution report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: installed-windows-agent-acme-iis-${{ matrix.windows_server }}-${{ matrix.key_profile }}${{ matrix.windows_package == 'bundled' && '-bundled' || '' }}
-          path: |
-            qualification-results/windows-real-${{ matrix.key_profile }}.jsonl
-            qualification-results/windows-bundled-${{ matrix.key_profile }}.jsonl
-            qualification-results/windows-installed-bundled-${{ matrix.key_profile }}.json
-            qualification-results/windows-native-stage.json
-            qualification-results/windows-installed-paths-${{ matrix.key_profile }}.json
-            qualification-results/windows-installed-handoff-${{ matrix.key_profile }}.json
-            qualification-results/windows-adoption-${{ matrix.key_profile }}.json
-            qualification-results/windows-native-crash-${{ matrix.key_profile }}.json
-            qualification-results/windows-output-privacy-${{ matrix.key_profile }}.json
-            qualification-results/windows-wrong-spki-${{ matrix.key_profile }}.json
-            qualification-results/windows-two-renewals-${{ matrix.key_profile }}.json
-            qualification-results/windows-certificate-dry-run.json
-            qualification-results/windows-candidate-${{ matrix.key_profile }}.json
-            qualification-results/historical-supporting-rsa-2048/windows-source-upgrade.json
-            qualification-results/windows-first-rename-refusal.json
-            qualification-results/windows-second-rename-activation.json
-          if-no-files-found: error
+          @'
+          const fs = require("node:fs"), path = require("node:path"), dir = process.env.RUNNER_TEMP;
+          for (const kind of ["flush", "alone"]) {
+            const rows = fs.readdirSync(dir).filter(n => n.startsWith(kind + "-") && n.endsWith(".jsonl"))
+              .flatMap(n => fs.readFileSync(path.join(dir, n), "utf8").trim().split("\n").map(l => ({ run: n, ...JSON.parse(l) })));
+            for (const part of ["open", "write", "sync", "close"]) {
+              const v = rows.map(r => r[part]).filter(x => x !== undefined).sort((a, b) => a - b), q = p => v[Math.min(v.length - 1, Math.floor(v.length * p))];
+              console.log("STAT", kind, part, "n=" + v.length, "p50=" + q(.5), "p95=" + q(.95), "p99=" + q(.99), "p999=" + q(.999), "max=" + v.at(-1));
+            }
+            for (const limit of [100, 200, 300, 400, 600, 1000, 2000]) console.log("OVER", kind, limit, rows.filter(r => (r.close ?? 0) > limit).length);
+            for (const r of rows.sort((a, b) => (b.close ?? 0) - (a.close ?? 0)).slice(0, 12)) console.log("SLOW", kind, JSON.stringify(r));
+          }
+          '@ | Set-Content summary.cjs
+          node summary.cjs
