@@ -28,6 +28,9 @@ const WORKER_IMAGE_ENTRYPOINTS = [
   "apps/worker/src/endpoint-check-worker.js",
   "apps/worker/src/certops-worker.js",
 ];
+// This entrypoint waits for PostgreSQL instead of exiting. The probe stops it
+// after 10 seconds; a clean shutdown then proves that it started.
+const LISTENER_ENTRYPOINT = "apps/worker/src/auto-sync-requests.js";
 
 const ROLES = ["api", "dashboard", "worker", "controller"];
 
@@ -96,12 +99,12 @@ function bootWorker(image) {
   assertImageRef(image);
   for (const entry of WORKER_IMAGE_ENTRYPOINTS) {
     console.log(`boot-published-images: worker ${image} ${entry}`);
-    const { result, output } = runContainer(image, [
-      "--entrypoint",
-      "node",
+    const { result, output } = runContainer(
       image,
-      entry,
-    ]);
+      entry === LISTENER_ENTRYPOINT
+        ? ["--entrypoint", "timeout", image, "10", "node", entry]
+        : ["--entrypoint", "node", image, entry],
+    );
     rejectMissingModule(output, `entrypoint ${entry}`, image);
     if (result.error && result.error.code === "ETIMEDOUT") {
       fail(

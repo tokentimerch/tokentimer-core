@@ -24,8 +24,11 @@ import {
 
 const MAX_CONCURRENT_RUNS = 5;
 const SWEEP_INTERVAL_MS = 10_000;
-const RECONNECT_DELAY_MS = 2_000;
+const RECONNECT_DELAY_MS = 5_000;
 const SHUTDOWN_TIMEOUT_MS = 30_000;
+
+// A refused PostgreSQL connection can carry a code and an empty message.
+const errorText = (error) => error?.message || error?.code;
 
 async function executeWithWorker(config) {
   const { executeAutoSyncRuns } = await import("./auto-sync-worker.js");
@@ -62,11 +65,11 @@ export function startAutoSyncRequestListener({
         // supersedes it, exactly as for an interrupted scheduled run.
         log.error("Requested auto-sync run stopped unexpectedly", {
           runId: config.runId,
-          error: error?.message,
+          error: errorText(error),
         });
       }
       await push(metricsJob).catch((error) =>
-        log.warn("Failed to push metrics", { error: error.message }),
+        log.warn("Failed to push metrics", { error: errorText(error) }),
       );
     })().finally(() => {
       activeRuns.delete(run);
@@ -84,7 +87,7 @@ export function startAutoSyncRequestListener({
         for (const config of await claim(capacity)) startRun(config);
       } catch (error) {
         log.error("Could not claim requested auto-sync runs", {
-          error: error.message,
+          error: errorText(error),
         });
       }
     } while (claimAgain);
@@ -117,7 +120,7 @@ export function startAutoSyncRequestListener({
     current.client.release(true);
     if (stopping) return;
     log.warn("Auto-sync request listener disconnected", {
-      error: error?.message,
+      error: errorText(error),
     });
     scheduleReconnect();
   }
@@ -144,7 +147,7 @@ export function startAutoSyncRequestListener({
         return;
       }
       log.warn("Auto-sync request listener could not connect", {
-        error: error.message,
+        error: errorText(error),
       });
       scheduleReconnect();
     }
