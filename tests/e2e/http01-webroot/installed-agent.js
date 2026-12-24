@@ -212,7 +212,7 @@ before(async () => {
   fs.writeFileSync(path.join(webroot, "index.html"), "site");
   fs.appendFileSync("/etc/hosts", `\n127.0.0.1 ${[...SITE_NAMES, DNS_NAMES[0]].join(" ")}\n`);
   compose("up", "--detach", "ca", "dns", "web");
-  compose("cp", "ca:/test/certs/pebble.minica.pem", caRoot);
+  fs.copyFileSync(path.join(__dirname, "pki/ca.pem"), caRoot);
   fs.chmodSync(caRoot, 0o644);
 
   const candidate = path.join(lab, "candidate");

@@ -134,13 +134,12 @@ async function renewsBySchedule() {
 before(async () => {
   compose("up", "--detach", "ca", "dns");
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "http01-reboot-"));
-  compose("cp", "ca:/test/certs/pebble.minica.pem", path.join(work, "ca.pem"));
   const { archive } = buildCandidate({
     sourcePackage: path.join(REPO, "packages/agent"), outputRoot: path.join(work, "candidate"), capabilities: [],
     candidateSha: run("git", ["-C", REPO, "rev-parse", "HEAD"]),
   });
   upload(path.join(work, "candidate/artifacts", archive), "/tmp/agent.tgz");
-  upload(path.join(work, "ca.pem"), "/tmp/ca.pem");
+  upload(path.join(LAB, "pki/ca.pem"), "/tmp/ca.pem");
   upload(path.join(__dirname, "tls-server.js"), "/tmp/tls-server.js");
   guest(`
     install -m 0644 /tmp/ca.pem /etc/lab-ca.pem
@@ -227,7 +226,8 @@ step("renews after a power cut", async () => {
 
 step("SELinux stays enforcing and refuses nothing", { skip: process.env.DISTRO !== "almalinux-9" }, () => {
   assert.equal(guest("getenforce"), "Enforcing");
-  const denials = guest("ausearch -m AVC,USER_AVC -i 2>&1 || true");
+  assert.equal(guest("systemctl is-active auditd"), "active");
+  const denials = guest("ausearch --input-logs -m AVC,USER_AVC -i 2>&1 || true");
   console.log(denials.slice(0, 4000));
   assert.doesNotMatch(denials, /comm=(nginx|certbot|node|python)/);
 });

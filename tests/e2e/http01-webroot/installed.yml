@@ -6,6 +6,8 @@ services:
     command: ["-config", "/lab/pebble.json", "-strict", "-dnsserver", "127.0.0.1:8053"]
     network_mode: host
     networks: !reset null
+    volumes:
+      - ./pki:/lab/pki:ro
 
   dns:
     command: ["-dns01", "127.0.0.1:8053", "-management", "127.0.0.1:8055", "-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", "", "-defaultIPv4", "127.0.0.1", "-defaultIPv6", ""]

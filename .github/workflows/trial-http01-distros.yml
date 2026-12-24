@@ -46,6 +46,7 @@ jobs:
       - name: Check renewals after a reboot and a power cut
         if: matrix.check == 'reboot'
         run: |
+          bash trial/http01-distros/lab-pki.sh tests/e2e/http01-webroot
           pnpm install --frozen-lockfile
           docker compose -f deploy/compose/docker-compose.test.yml up --detach --build --wait api
           node --test trial/http01-distros/reboot.js
@@ -53,4 +54,4 @@ jobs:
         if: failure()
         run: |
           tail -60 "$VM_DIR/console.log"
-          echo 'journalctl --unit tokentimer-agent.service --no-pager --lines 150; journalctl -p warning --no-pager --lines 60; ausearch -m AVC -i 2>/dev/null | tail -60 || true' | bash trial/http01-distros/vm.sh run
+          echo 'journalctl --unit tokentimer-agent.service --no-pager --lines 150; journalctl -p warning --no-pager --lines 60; ausearch --input-logs -m AVC -i 2>/dev/null | tail -60 || true' | bash trial/http01-distros/vm.sh run
