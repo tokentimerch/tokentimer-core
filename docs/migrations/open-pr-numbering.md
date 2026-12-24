@@ -64,7 +64,7 @@ are reservations, not no-op migrations. They do not install another feature.
 | 137 | certops_agent_log_disabled_reason | Record why an attempt could not stream agent output |
 | 138 | certops_store_only_connector | Pin the Windows Store connector to each distribution approval and snapshot |
 | 139 | certops_identity_restore | Require an audited action to restore a decommissioned identity |
-| 141 | alert_channel_tests | Record the latest alert channel test result per destination |
+| 148 | alert_channel_tests | Record the latest alert channel test result per destination |
 
 Keep the solo confirmation migration at 134 and the weekly digest day at 136. The runner preserves both reviewed preview orders. Before integrating any later unpublished migration currently numbered 130–135, give it an unused reservation above 139. If a preview already applied that migration at a lower number, qualify that exact ledger and its schema dependencies before changing the canonical reservation.
 

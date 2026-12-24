@@ -59,6 +59,7 @@ const reservations = Object.freeze({
   139: "certops_identity_restore",
   141: "workspace_automation_tokens",
   142: "automation_renewal_requests",
+  148: "alert_channel_tests",
 });
 
 function validateMigrationReservations(migrations) {

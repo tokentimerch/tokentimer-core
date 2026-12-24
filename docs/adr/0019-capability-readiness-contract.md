@@ -28,7 +28,7 @@ of the last check, the date it stops being proof and one next step. See
 - **States are closed; capability ids and reason codes are open.** Capabilities
   and reasons are registered, so a new source needs no change to the route, the
   schema or the panel.
-- **Results of channel tests are stored.** Migration 141 keeps the latest test per
+- **Results of channel tests are stored.** Migration 148 keeps the latest test per
   destination under a SHA-256 digest. It stores no address, secret or message.
 
 ## Alternatives considered

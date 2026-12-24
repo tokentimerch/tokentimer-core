@@ -603,6 +603,7 @@ jobs:
               await client.query('CREATE DATABASE certops_viewer_ci_test');
               await client.query('CREATE DATABASE acme_renewal_retry_ci_test');
               await client.query('CREATE DATABASE pr329_workspace_delete_ci_test');
+              await client.query('CREATE DATABASE capability_readiness_ci_test');
               await client.query('CREATE DATABASE recipient_delivery_worker_ci_test');
               await client.query('CREATE DATABASE pagerduty_ci_issue364_test');
               for (const history of ['78','80','81','82','92','94','legacy79','legacy81']) {
@@ -716,6 +717,13 @@ jobs:
         run: |
           node apps/api/migrations/migrate.js
           node --test --test-force-exit tests/postgres/certops-acme-renewal-retry.test.js
+      - name: Prove capability readiness on isolated PostgreSQL
+        env:
+          DB_NAME: capability_readiness_ci_test
+          CERTOPS_ENABLED: "true"
+        run: |
+          node apps/api/migrations/migrate.js
+          node --test --test-force-exit tests/postgres/capability-readiness.test.js
       - name: Prove workspace delete clears CertOps distribution material
         env:
           DB_NAME: pr329_workspace_delete_ci_test

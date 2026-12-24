@@ -273,6 +273,13 @@ describe('readiness links', () => {
     expect(path.endsWith(`?workspace=${WS}${query}`)).toBe(true);
   });
 
+  it('keeps the workspace on the way to the alert preferences', () => {
+    // /alert-preferences redirects here and drops the query string.
+    expect(
+      readinessActionPath(action({ page: 'alert_preferences', params: {} }), WS)
+    ).toBe(`/workspace-preferences?workspace=${WS}`);
+  });
+
   it('never follows a page name inherited from Object', () => {
     expect(readinessActionPath(action({ page: 'constructor' }), WS)).toBeNull();
     expect(coverageGapPath('renewalDisabled', '')).toBe(

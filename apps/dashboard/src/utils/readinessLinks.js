@@ -34,7 +34,8 @@ const PAGES = {
     { certificateId: params.certificateId },
   ],
   certops_settings: () => ['/certops/settings', {}],
-  alert_preferences: () => ['/alert-preferences', {}],
+  // Not /alert-preferences: that redirect drops the workspace.
+  alert_preferences: () => ['/workspace-preferences', {}],
   system_settings: () => ['/system-settings', {}],
 };
 
