@@ -621,7 +621,7 @@ describe("platform: reuse of a verified owner", () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-owner-reuse-"));
     file = path.join(dir, "credential");
     fs.writeFileSync(file, "x");
-    now = 1000;
+    now = Date.now() + 5000;
     owner = OWN_SID;
     spawn = fakeSpawn({ powershell: () => ({ stdout: `${owner}\r\n` }) });
   });
@@ -630,13 +630,29 @@ describe("platform: reuse of a verified owner", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it("reads the owner once for the same object, also after a write and a rename", () => {
+  it("reads the owner once for an unchanged object", () => {
     assert.equal(check(), OWN_SID);
-    fs.writeFileSync(file, "new content");
-    const renamed = path.join(dir, "renamed");
-    fs.renameSync(file, renamed);
-    assert.equal(check(renamed), OWN_SID);
+    assert.equal(check(), OWN_SID);
     assert.equal(reads(), 1);
+  });
+
+  it("reads the owner again after a change", () => {
+    check();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    fs.writeFileSync(file, "new content");
+    owner = "S-1-5-21-9-9-9-1002";
+    assert.throws(() => check(), /not one of the trusted owners/);
+  });
+
+  it("does not keep the owner of an object that has just changed", () => {
+    now = Number(fs.statSync(file, { bigint: true }).ctimeNs / 1_000_000n) + 999;
+    check();
+    check();
+    assert.equal(reads(), 2);
+    now += 1;
+    check();
+    check();
+    assert.equal(reads(), 3);
   });
 
   it("reads the owner again for a replaced file and after one minute", () => {
