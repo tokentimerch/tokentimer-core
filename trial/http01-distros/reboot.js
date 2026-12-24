@@ -162,7 +162,7 @@ WantedBy=multi-user.target
 UNIT
     systemctl daemon-reload
     systemctl enable --now nginx lab-tls
-    rm -rf /tmp/package && tar -xzf /tmp/agent.tgz -C /tmp
+    install -d /srv/agent && tar -xzf /tmp/agent.tgz -C /srv/agent
   `);
   fixture = await createApiFixture(API);
   keepTunnel();
@@ -182,7 +182,7 @@ const step = (name, options, task = options) => it(name, { timeout: 15 * 60_000,
 step("installs the agent and issues with the distribution's nginx and Certbot", async () => {
   const bootstrap = await api("agent-bootstrap-tokens", "POST", {
     name: `reboot-${randomUUID()}`, expiresAt: new Date(Date.now() + 3_600_000).toISOString() }, 201);
-  console.log(guest(`TOKENTIMER_AGENT_BOOTSTRAP_TOKEN='${bootstrap.plaintextToken}' sh /tmp/package/scripts/install-agent.sh \
+  console.log(guest(`TOKENTIMER_AGENT_BOOTSTRAP_TOKEN='${bootstrap.plaintextToken}' sh /srv/agent/package/scripts/install-agent.sh \
     --api-url ${API} --workspace-id ${fixture.workspaceId} --allow-insecure-local-http --write-path /etc/lab-tls --acme-webroot ${WEBROOT} 2>&1`));
   await waitFor(() => guest(`test -e ${STATE}/bootstrap.env && echo waiting || true`) === "", "agent registration");
   agentRowId = (await api("agents")).items[0].id;
@@ -227,7 +227,7 @@ step("renews after a power cut", async () => {
 
 /** Runs the installer again on the registered agent, with only the given options. */
 async function reinstall(options) {
-  guest(`TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_unused sh /tmp/package/scripts/install-agent.sh \
+  guest(`TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_unused sh /srv/agent/package/scripts/install-agent.sh \
     --api-url ${API} --workspace-id ${fixture.workspaceId} --allow-insecure-local-http --write-path /etc/lab-tls ${options} 2>&1`);
   await seenAfter(new Date());
   assert.equal((await api("agents")).items.length, 1, "the same agent must come back");

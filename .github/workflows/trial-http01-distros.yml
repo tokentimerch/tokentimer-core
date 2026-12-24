@@ -53,5 +53,5 @@ jobs:
       - name: Show the machine console
         if: failure()
         run: |
-          tail -60 "$VM_DIR/console.log"
+          sudo tail -60 "$VM_DIR/console.log"
           echo 'journalctl --unit tokentimer-agent.service --no-pager --lines 150; journalctl -p warning --no-pager --lines 60; ausearch --input-logs -m AVC -i 2>/dev/null | tail -60 || true' | bash trial/http01-distros/vm.sh run

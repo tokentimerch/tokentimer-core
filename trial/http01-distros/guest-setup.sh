@@ -4,6 +4,8 @@ set -euo pipefail
 . /etc/os-release
 case "$ID" in
   almalinux)
+    # A mirror can be out of date for a few minutes.
+    dnf() { for _ in 1 2 3 4 5; do command dnf "$@" && return; command dnf -q clean metadata; sleep 30; done; return 1; }
     dnf -yq install dnf-plugins-core epel-release
     dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
     dnf -yq install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
