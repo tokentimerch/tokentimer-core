@@ -888,6 +888,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     keyReuseRefusalProof = await runNamedScenario(reuseHelper.scenarioName, () => reuseHelper.qualifyKeyReuseRefusal({publicSession,pool,workspaceId,certificateId,profileId:managed.profile_id,configDir,domain,port,roots,thumbprint,powershell:ps,run:command,dnsRequestCount:requestCount}));
     reuseHelper.verifyProof(keyReuseRefusalProof);
     multiTargetAdmissionProof=await runNamedScenario(multiTargetAdmission.SCENARIO,()=>multiTargetAdmission.qualify({receipt:installedPathReceipt,configDir,ps,pool,workspaceId,certificateId,profileId:managed.profile_id,agentId,publicSession,dnsRequestCount:requestCount,acmeReceiptDirectory:outputPrivacy.directory,ownedJobs,thumbprint,domain,port,roots}));
+    checkpoint?.journeyStep("wrong-key");
     await require("./helpers/certops-windows-wrong-leaf").qualifyWrongLeaf({publicSession,pool,workspaceId,agentId,certificateId,configDir,workDir,repoRoot,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil,ownedJobs});
     const worker = await import(require("node:url").pathToFileURL(path.join(repoRoot, "apps/worker/src/certops-worker.js")).href);
     const renewals = require("./helpers/certops-windows-two-renewals");
@@ -1014,7 +1015,9 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
 
   } catch (error) {
     journeyFailure = error;
-    checkpoint?.fail(error);
+    // Read now: the cleanup below removes these jobs.
+    checkpoint?.fail(error, await require("./windows-adoption-retention-journey").readFailureFacts(pool, workspaceId,
+      outputPrivacy && { directory: outputPrivacy.directory, runId: outputPrivacy.recipe.runId }));
     throw error;
   } finally {
     // Startup can fail after native holder creation but before its caller gets
