@@ -1,6 +1,6 @@
 # Capability readiness
 
-The **Workspace readiness** panel at the top of the Control Center shows what works in a workspace, what does not and what to do next. It covers imports, auto-sync, agents, issuers, renewals and alert channels.
+The **Workspace readiness** panel in the Control Center, below the asset overview, shows what works in a workspace, what does not and what to do next. It covers imports, auto-sync, agents, issuers, renewals and alert channels.
 
 Workspace managers and admins can see it. Viewers cannot open the Control Center.
 

@@ -184,7 +184,19 @@ describe('Control Center readiness', () => {
       const reads = () =>
         get.mock.calls.filter(([url]) => /\/readiness$/.test(url));
       if (manager) {
-        expect(await screen.findByText('Workspace readiness')).toBeVisible();
+        const panel = await screen.findByText('Workspace readiness');
+        expect(panel).toBeVisible();
+        // The asset overview comes first, then readiness, then alert delivery.
+        const follows = (first, second) =>
+          Boolean(
+            first.compareDocumentPosition(second) &
+            Node.DOCUMENT_POSITION_FOLLOWING
+          );
+        expect(follows(screen.getByText('Total assets'), panel)).toBe(true);
+        expect(follows(screen.getByText('Never expires'), panel)).toBe(true);
+        expect(
+          follows(panel, screen.getByText('Alert delivery (this month)'))
+        ).toBe(true);
         await waitFor(() => expect(reads()).toHaveLength(1));
         expect(reads()[0][0]).toContain('/workspace-1/');
       } else {

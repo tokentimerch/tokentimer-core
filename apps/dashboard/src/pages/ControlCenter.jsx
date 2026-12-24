@@ -1299,12 +1299,6 @@ export default function ControlCenter({ session, onLogout, onAccountClick }) {
             data-tour='control-center-page'
           >
             <VStack spacing={6} align='stretch'>
-              {canReadReadiness ? (
-                <ReadinessPanel
-                  readiness={readiness}
-                  workspaceId={alertData.selectedWorkspaceId}
-                />
-              ) : null}
               <Box>
                 <SectionState
                   status={
@@ -1789,6 +1783,13 @@ export default function ControlCenter({ session, onLogout, onAccountClick }) {
                   </Box>
                 </SectionState>
               </Box>
+
+              {canReadReadiness ? (
+                <ReadinessPanel
+                  readiness={readiness}
+                  workspaceId={alertData.selectedWorkspaceId}
+                />
+              ) : null}
 
               <SectionState
                 status={
