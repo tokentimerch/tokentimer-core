@@ -18,6 +18,7 @@ const { pool } = require("../../apps/api/db/database");
 const systemSettings = require("../../apps/api/services/systemSettings");
 
 const PROVIDER_TOKEN = "synthetic-provider-credential";
+const WORKER_APPLICATION_NAME = "auto-sync-requests-test-worker";
 const workerDir = path.resolve(__dirname, "../../apps/worker");
 const listen = (server) => new Promise((resolve) => {
   server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${server.address().port}`));
@@ -63,6 +64,7 @@ function startWorker(args = ["src/runner.js", "auto-sync"]) {
   const child = spawn(process.execPath, args, {
     cwd: workerDir,
     env: { ...process.env, API_URL: apiUrl, NO_PROXY: "127.0.0.1", ENABLE_METRICS: "false",
+      PGAPPNAME: WORKER_APPLICATION_NAME,
       WORKER_AUTO_SYNC_CRON: `${later.getMinutes()} ${later.getHours()} * * *` },
   });
   const worker = { child, output: "" };
@@ -71,14 +73,21 @@ function startWorker(args = ["src/runner.js", "auto-sync"]) {
   }
   worker.exited = new Promise((resolve) => child.once("exit", resolve));
   workers.add(worker);
-  worker.ready = () => until("the listener to connect", () =>
-    worker.output.includes("Auto-sync request listener ready"));
+  worker.ready = (times = 1) => until(`the listener to connect (${times})`, () =>
+    worker.output.split("Auto-sync request listener ready").length > times);
   worker.kill = async () => {
     child.kill("SIGKILL");
     await worker.exited;
     workers.delete(worker);
   };
   return worker;
+}
+// Same effect on the worker as a PostgreSQL restart or failover.
+async function closeWorkerConnections() {
+  return (await pool.query(
+    `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+      WHERE datname = current_database() AND application_name = $1`,
+    [WORKER_APPLICATION_NAME])).rowCount;
 }
 const runScheduledPass = () => startWorker(["src/auto-sync-worker.js"]).exited;
 
@@ -306,17 +315,53 @@ describe("Requested auto-sync runs", { concurrency: false }, () => {
     assert.equal((await tokens()).length, 1);
   });
 
-  it("reconnects after PostgreSQL drops the listener", async () => {
+  it("keeps the worker and its active run when PostgreSQL closes every connection", async () => {
+    const active = await configuration();
+    const next = await configuration();
+    const worker = startWorker();
+    await worker.ready();
+    const release = hold();
+    await requestRun(active);
+    await runOf(active, 1, "running");
+    assert.ok(await closeWorkerConnections() >= 2, "the listener and an idle pool connection");
+    await worker.ready(2);
+    release();
+    assert.equal((await runOf(active, 1, "success")).trigger, "manual");
+    const reply = await requestRun(next);
+    assert.ok(delayMs(reply, await runOf(next, 1, "success")) < 5_000);
+    assert.equal(worker.child.exitCode, null);
+  });
+
+  it("keeps the worker when PostgreSQL closes a connection inside a transaction", async () => {
+    provider.state.status = 401;
     const config = await configuration();
     const worker = startWorker();
     await worker.ready();
-    const { rowCount } = await pool.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-      WHERE datname = current_database() AND query LIKE 'LISTEN auto_sync%'`);
-    assert.equal(rowCount, 1);
-    await until("the listener to reconnect", () => worker.output.split("Auto-sync request listener ready").length === 3);
-    const reply = await requestRun(config);
-    const run = await runOf(config, 1, "success");
-    assert.ok(delayMs(reply, run) < 5_000);
+    const release = hold();
+    await requestRun(config);
+    await runOf(config, 1, "running");
+    // Locking the row makes the worker wait inside the transaction that records the failure.
+    const lock = await pool.connect();
+    try {
+      await lock.query("BEGIN");
+      await lock.query("SELECT 1 FROM auto_sync_configs WHERE id = $1 FOR KEY SHARE", [config.id]);
+      release();
+      await until("the worker to wait for the row", async () => (await pool.query(
+        `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+          AND application_name = $1 AND wait_event_type = 'Lock'`,
+        [WORKER_APPLICATION_NAME])).rowCount > 0);
+      await closeWorkerConnections();
+    } finally {
+      await lock.query("ROLLBACK");
+      lock.release();
+    }
+    await worker.ready(2);
+    provider.state.status = 200;
+    assert.equal((await requestRun(config)).body.state, "queued", "the lease still protects the interrupted run");
+    await pool.query("UPDATE auto_sync_configs SET lease_until = NOW() - INTERVAL '1 second' WHERE id = $1", [config.id]);
+    await runOf(config, 2, "success");
+    assert.equal(worker.child.exitCode, null);
+    assert.equal((await tokens()).length, 1);
   });
 
   it("applies roles and workspace boundaries before saving a request", async () => {
