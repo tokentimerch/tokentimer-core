@@ -71,7 +71,7 @@ async function startLab({ directory, statusKind = "ocsp" }) {
   const undo = [];
   const revocations = [];
   const faults = { directory: null, revocation: null };
-  let statusMode = "live";
+  let statusMode = "live", partitionedReads = 0;
 
   async function close() {
     for (const server of servers) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
@@ -138,8 +138,8 @@ async function startLab({ directory, statusKind = "ocsp" }) {
     // Signs the CA's current records as the real issuer of each leaf, before
     // anyone asks. The lab stays inside two limits of the status reader: it
     // refuses an answer dated after the check started, and an OCSP answer that
-    // embeds the issuing CA certificate. CRLs here cover the whole CA, because
-    // the reader refuses partitioned CRLs.
+    // embeds the issuing CA certificate. The usual CRL covers the whole CA. The
+    // "partitioned" one carries the critical scope extension of large public CAs.
     async function publish() {
       const stamp = date => `${date.toISOString().replace(/[-:T]/g, "").slice(2, 14)}Z`;
       const lines = [];
@@ -152,11 +152,15 @@ async function startLab({ directory, statusKind = "ocsp" }) {
       fs.writeFileSync(pem(directory, "index.txt.attr"), "unique_subject = no\n");
       const openssl = args => run("openssl", args, { cwd: directory });
       if (statusKind === "crl") {
-        fs.writeFileSync(pem(directory, "crl.cnf"), "[ca]\ndefault_ca=lab\n[lab]\ndatabase=index.txt\ndefault_md=sha256\ncrlnumber=crlnumber\ncrl_extensions=ext\n[ext]\nauthorityKeyIdentifier=keyid:always\n");
+        fs.writeFileSync(pem(directory, "crl.cnf"), "[ca]\ndefault_ca=lab\n[lab]\ndatabase=index.txt\ndefault_md=sha256\ncrlnumber=crlnumber\n"
+          + "[full]\nauthorityKeyIdentifier=keyid:always\n[partitioned]\nauthorityKeyIdentifier=keyid:always\nissuingDistributionPoint=critical,@scope\n"
+          + `[scope]\nfullname=URI:http://${STATUS_HOST}/crl\nonlyuser=TRUE\n`);
         if (!fs.existsSync(pem(directory, "crlnumber"))) fs.writeFileSync(pem(directory, "crlnumber"), "1000\n");
-        openssl(["ca", "-gencrl", "-config", "crl.cnf", "-keyfile", "ca.key", "-cert", "ca.pem", "-crlhours", "2", "-out", "crl.pem"]);
-        openssl(["crl", "-in", "crl.pem", "-outform", "DER", "-out", "status.der"]);
-        published.set("crl", fs.readFileSync(pem(directory, "status.der")));
+        for (const scope of ["full", "partitioned"]) {
+          openssl(["ca", "-gencrl", "-config", "crl.cnf", "-crlexts", scope, "-keyfile", "ca.key", "-cert", "ca.pem", "-crlhours", "2", "-out", "crl.pem"]);
+          openssl(["crl", "-in", "crl.pem", "-outform", "DER", "-out", "status.der"]);
+          published.set(scope, fs.readFileSync(pem(directory, "status.der")));
+        }
         return;
       }
       for (const serial of issued.keys()) {
@@ -208,9 +212,10 @@ async function startLab({ directory, statusKind = "ocsp" }) {
       req.on("data", chunk => chunks.push(chunk));
       req.on("end", () => {
         const query = Buffer.concat(chunks);
-        const answer = statusKind === "crl" ? published.get("crl")
+        const answer = statusKind === "crl" ? published.get(statusMode === "partitioned" ? "partitioned" : "full")
           : [...published].find(([serial]) => query.includes(Buffer.from(serial, "hex")))?.[1];
         if (statusMode === "offline" || !answer) return void res.destroy();
+        if (statusMode === "partitioned") partitionedReads++;
         res.writeHead(200, { "Content-Type": statusKind === "crl" ? "application/pkix-crl" : "application/ocsp-response" }).end(answer);
       });
     });
@@ -234,7 +239,8 @@ async function startLab({ directory, statusKind = "ocsp" }) {
       issuerRoot: pem(directory, "ca-root.pem"),
       dns: { api: "http://127.0.0.1:8055", resolver: "127.0.0.1:8053" },
       interrupt,
-      setStatus(mode) { assert.ok(["live", "offline"].includes(mode)); statusMode = mode; },
+      setStatus(mode) { assert.ok(["live", "offline", ...(statusKind === "crl" ? ["partitioned"] : [])].includes(mode)); statusMode = mode; },
+      partitionedReads: () => partitionedReads,
       posts: fingerprint => revocations.filter(entry => entry.certificateSha256 === fingerprint).map(({ status: code, problem }) => ({ status: code, problem })),
       allPosts: () => revocations.length,
       // Independent of TokenTimer: what the CA itself records for this leaf.
