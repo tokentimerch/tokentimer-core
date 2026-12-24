@@ -20,4 +20,5 @@ function request(incoming, response) {
   };
 }
 const line = (entry) => `${entry.at} ${entry.url} s${entry.socket.id}(${entry.socket.first}${entry.socket.closed ? `,closed ${entry.socket.closed}${entry.socket.failed ? " error" : ""}` : ""}) -> ${entry.answered || "-"} ${entry.status || ""} jobs=${entry.jobs ?? ""} readerGone=${entry.readerGone} delivered=${entry.delivered}`;
-module.exports = { request, entries, gaps, line, at };
+const drop = (incoming, readAt) => entries.push({ at: readAt, url: incoming.url.split("/").slice(-2).join("/"), socket: sockets.get(incoming.socket) || { id: 0, first: "?" }, status: "DROPPED", readerGone: true, delivered: false });
+module.exports = { drop, request, entries, gaps, line, at };

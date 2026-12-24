@@ -64,7 +64,7 @@ async function prepareOutputPrivacy(workDir,program,args,upstreamUrl,{acmeRoot}=
  // an agent stopped meanwhile: the API would hand a new job to nobody, for its whole lease.
  const server=http.createServer((request,response)=>{
   if(!request.url.endsWith("/jobs/claim")){relay(request,response);return;}
-  setTimeout(()=>{if(!request.socket.destroyed)relay(request,response);},SENDER_CHECK_MS);
+  const readAt=require("./temporary-trace").at();setTimeout(()=>{if(!request.socket.destroyed)relay(request,response);else require("./temporary-trace").drop(request,readAt);},SENDER_CHECK_MS);
  });
  await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
  return {recipe,directory,transport,startedAt,agentUrl:`http://127.0.0.1:${server.address().port}`,
