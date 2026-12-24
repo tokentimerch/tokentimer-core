@@ -36,6 +36,11 @@ Assert-Refused {
     & (Join-Path $PSScriptRoot 'verify-windows-release-agent.ps1') -Archive $archive -Stage (Join-Path $Stage 'verification') `
         -Version $env:TT_AGENT_VERSION -PackageProfile release
 } 'signature is invalid \(NotSigned\)'
+Import-Module (Join-Path $PSScriptRoot 'windows-release-authenticode.psm1')
+Assert-Refused {
+    Confirm-ReleaseAuthenticodeSignature -Path (Join-Path $PSScriptRoot 'verify-agent.ps1') `
+        -PublisherProfileEku $env:TT_SIGNING_PROFILE_EKU -PublisherIssuerSha256 $env:TT_SIGNING_ISSUER_SHA256
+} 'signature is invalid \(NotSigned\)'
 # This timestamped signature is genuine, but its test certificate is not trusted.
 $inventory = Join-Path $Stage 'untrusted.inventory.json'
 [IO.File]::WriteAllText($inventory, '{"fixture":true}')

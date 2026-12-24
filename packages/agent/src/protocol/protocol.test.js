@@ -2,6 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { getEventListeners } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -1309,6 +1310,34 @@ test("transport: cancels an in-flight request when shutdown aborts", async () =>
     assert.equal(err.code, AGENT_PROTOCOL_ERROR_CODES.NETWORK_ERROR);
     return true;
   });
+});
+
+test("transport: leaves nothing registered on the shutdown signal after a request", async () => {
+  // The signal lives as long as the agent, so a leftover would accumulate for
+  // as long as the control plane stays down.
+  const shutdown = new AbortController();
+  const during = [];
+  const outcomes = [
+    () => Promise.reject(new Error("connect ECONNREFUSED")),
+    () => Promise.resolve(new Response("unavailable", { status: 503 })),
+    () => Promise.resolve(new Response("{}", { status: 200 })),
+  ];
+  for (const outcome of outcomes) {
+    const client = createProtocolClient({
+      serverUrl: "https://example.test",
+      agentId: "agent-1",
+      protocolVersion: "1.0.0",
+      getCredential: () => CREDENTIAL,
+      signal: shutdown.signal,
+      fetchImpl: () => {
+        during.push(getEventListeners(shutdown.signal, "abort").length);
+        return outcome();
+      },
+    });
+    await client.heartbeat({ agentVersion: "0.1.0" }).catch(() => {});
+    assert.equal(getEventListeners(shutdown.signal, "abort").length, 0);
+  }
+  assert.deepEqual(during, [1, 1, 1]);
 });
 
 test("transport: rejects bounded oversized response streams without parsing the body", async () => {

@@ -73,6 +73,7 @@ function installerEnvironment(source = process.env) {
       "USERPROFILE",
       "APPDATA",
       "LOCALAPPDATA",
+      "PSModuleAnalysisCachePath",
     ]
       .filter((name) => source[name] !== undefined)
       .map((name) => [name, source[name]]),

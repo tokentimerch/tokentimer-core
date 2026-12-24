@@ -261,9 +261,33 @@ function parseServerUrl(serverUrl, { allowInsecureLocalHttp = false } = {}) {
   throw new AgentProtocolError("serverUrl must use HTTPS (HTTP is allowed only for explicit local development)", AGENT_PROTOCOL_ERROR_CODES.INVALID_MESSAGE);
 }
 
-function combinedAbortSignal(signal, timeoutMs) {
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+/**
+ * Runs one request under a deadline and the caller's shutdown signal.
+ *
+ * Not AbortSignal.any: `signal` lives as long as the process, and Node 22
+ * keeps a record of every signal ever derived from it, so an agent polling
+ * for months would grow without bound. The listener and timer end here.
+ */
+async function withRequestDeadline(signal, timeoutMs, performRequest) {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(signal.reason);
+  const timer = setTimeout(
+    () => controller.abort(new DOMException("The request timed out", "TimeoutError")),
+    timeoutMs,
+  );
+  timer.unref();
+  if (signal?.aborted) onAbort();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    return await performRequest(controller.signal);
+  } catch (error) {
+    // Closes the connection behind a response rejected before it was read.
+    controller.abort();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
 }
 
 function createCaAwareFetch({ caBundlePem, baseFetch = fetch, maxResponseBytes = MAX_RESPONSE_BYTES } = {}) {
@@ -366,7 +390,11 @@ async function readBoundedResponseJson(response) {
   }
 }
 
-async function postJson(url, { token, envelope, signal, requestTimeoutMs = REQUEST_TIMEOUT_MS, fetchImpl = fetch, onServerDate = null, outboxPassId }) {
+function postJson(url, { signal, requestTimeoutMs = REQUEST_TIMEOUT_MS, ...options }) {
+  return withRequestDeadline(signal, requestTimeoutMs, (requestSignal) => sendEnvelope(url, { ...options, requestSignal }));
+}
+
+async function sendEnvelope(url, { token, envelope, requestSignal, fetchImpl = fetch, onServerDate = null, outboxPassId }) {
   const { envelope: safeEnvelope, serialized } = prepareOutboundEnvelope(envelope);
   const headers = { "content-type": "application/json" };
   if (token) headers.authorization = `Bearer ${token}`;
@@ -379,7 +407,7 @@ async function postJson(url, { token, envelope, signal, requestTimeoutMs = REQUE
       method: "POST",
       headers,
       body: serialized,
-      signal: combinedAbortSignal(signal, requestTimeoutMs),
+      signal: requestSignal,
       redirect: "error",
     });
   } catch (err) {
@@ -414,7 +442,11 @@ async function postJson(url, { token, envelope, signal, requestTimeoutMs = REQUE
  * (timeout, redirect refuse, bounded response, auth header) without the
  * envelope schema gate.
  */
-async function postPlainJson(url, { token, body, signal, requestTimeoutMs = REQUEST_TIMEOUT_MS, fetchImpl = fetch, onServerDate = null }) {
+function postPlainJson(url, { signal, requestTimeoutMs = REQUEST_TIMEOUT_MS, ...options }) {
+  return withRequestDeadline(signal, requestTimeoutMs, (requestSignal) => sendPlainBody(url, { ...options, requestSignal }));
+}
+
+async function sendPlainBody(url, { token, body, requestSignal, fetchImpl = fetch, onServerDate = null }) {
   if (!isPlainObject(body)) {
     throw new AgentProtocolError("plain POST body must be an object", AGENT_PROTOCOL_ERROR_CODES.INVALID_MESSAGE);
   }
@@ -435,7 +467,7 @@ async function postPlainJson(url, { token, body, signal, requestTimeoutMs = REQU
       method: "POST",
       headers,
       body: serialized,
-      signal: combinedAbortSignal(signal, requestTimeoutMs),
+      signal: requestSignal,
       redirect: "error",
     });
   } catch (err) {
@@ -1037,8 +1069,8 @@ function createProtocolClient({ serverUrl, agentId, protocolVersion, getCredenti
       return send(ROUTES.RESULTS, token, guarded
         ? { ...guarded, sentAt: new Date().toISOString(), sequence }
         : buildEnvelope({ ...envelopeOptions, sequence }), options?.outboxPassId);
-    }, guarded ? () => prepareValidationReceiptAuthority(guarded, authorizeDestinationValidationReceipt,
-      combinedAbortSignal(signal, requestTimeoutMs)) : null);
+    }, guarded ? () => withRequestDeadline(signal, requestTimeoutMs, (deadline) =>
+      prepareValidationReceiptAuthority(guarded, authorizeDestinationValidationReceipt, deadline)) : null);
     if (!ok) throw new AgentProtocolError(`reportResult failed with HTTP ${status}`, AGENT_PROTOCOL_ERROR_CODES.HTTP_ERROR, { status });
     return json ?? {};
   }

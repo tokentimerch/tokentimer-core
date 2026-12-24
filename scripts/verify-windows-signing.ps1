@@ -11,7 +11,9 @@ $paths = @($env:TT_SIGNING_FILES -split "`n" | ForEach-Object { $_.TrimEnd("`r")
 if ($env:TT_SIGNING_ARCHITECTURE -cnotin @('generic', 'amd64', 'arm64')) { throw 'Invalid signing stage architecture' }
 $selector = Join-Path $PSScriptRoot 'windows-signing-targets.cjs'
 $expected = @(node -e 'for (const file of require(process.argv[1]).collect(process.argv[2], process.argv[3])) console.log(file);' $selector $env:TT_SIGNING_PACKAGE_ROOT $env:TT_SIGNING_ARCHITECTURE)
-if ($LASTEXITCODE -ne 0 -or $expected.Count -eq 0 -or $paths.Count -ne $expected.Count) { throw 'Unexpected signing target count' }
+if ($LASTEXITCODE -ne 0 -or $expected.Count -eq 0) { throw 'No signing targets in the package stage' }
+if ($env:TT_SIGNING_STANDALONE_SCRIPT) { $expected += [IO.Path]::GetFullPath($env:TT_SIGNING_STANDALONE_SCRIPT) }
+if ($paths.Count -ne $expected.Count) { throw 'Unexpected signing target count' }
 for ($i = 0; $i -lt $paths.Count; $i++) {
     if ($paths[$i] -cne $expected[$i]) { throw 'Signing targets differ from the verified package stage' }
 }

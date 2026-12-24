@@ -1025,7 +1025,7 @@ describe("registerIfNeeded", () => {
     // so whichever of them are also candidates on THIS host (win32: the three
     // Windows capabilities plus adcs-enroll-v1, and the four Store capabilities
     // on native AMD64; Linux: trust-anchor-deploy-v1
-    // when its prerequisites resolve, plus the Vault distribution trio) pass
+    // when its prerequisites resolve, plus the material distribution set) pass
     // the manifest gate and get declared. Native Windows AMD64 also
     // advertises the Store-only connector and its material providers.
     const nativeStore = process.platform === "win32" &&
