@@ -458,13 +458,25 @@ jobs:
           DB_PASSWORD: password
         run: node scripts/certops-api-qualification.js
 
+      - name: Report proposed integration selection
+        env:
+          TT_INTEGRATION_FORCE_FULL: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '0' }}
+        run: |
+          mkdir -p test-results
+          node scripts/select-integration-tests.js --base "${{ github.event.before }}" --head "${{ github.sha }}" --suite core --json test-results/integration-selection.json --summary
+
       - name: Run integration tests (Mocha + JUnit)
         env:
           TEST_API_URL: http://localhost:4000
           NODE_ENV: test
+          TT_INTEGRATION_RESULT_JSON: test-results/integration-results.json
         run: |
           mkdir -p test-results
           pnpm run test:core
+
+      - name: Compare integration shadow selection
+        if: always()
+        run: node scripts/report-integration-shadow.js --selection test-results/integration-selection.json --results test-results/integration-results.json --json test-results/integration-shadow.json
 
       - name: Preserve verified AD CS API reports
         if: always()

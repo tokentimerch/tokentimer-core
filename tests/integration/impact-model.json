@@ -1,0 +1,590 @@
+{
+  "schemaVersion": 1,
+  "suite": "core",
+  "notes": "Reviewable map from source areas to integration-test groups. Unknown paths, cross-cutting paths, and an invalid model select the full suite. Dependencies and dependents are expanded transitively.",
+  "fullPaths": [
+    "apps/api/migrations/",
+    "apps/api/middleware/",
+    "apps/api/auth/",
+    "apps/api/db/",
+    "apps/api/config/",
+    "apps/api/sso/",
+    "apps/api/src/",
+    "apps/worker/",
+    "apps/k8s-controller/",
+    "packages/config/",
+    "packages/contracts/",
+    "packages/node-compat/",
+    "packages/mcp/",
+    "packages/agent/",
+    "tests/integration/setup.js",
+    "tests/integration/suites/",
+    "tests/integration/impact-model.json",
+    "scripts/",
+    "deploy/",
+    "infra/",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    ".github/workflows/",
+    ".env.test",
+    ".env.example"
+  ],
+  "noImpactPaths": [
+    "docs/",
+    "examples/",
+    ".github/ISSUE_TEMPLATE/",
+    ".github/FUNDING.yml",
+    ".github/CODEOWNERS",
+    ".github/maintainers/",
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md",
+    "ROADMAP.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "DEVELOPMENT.md",
+    "QUICKSTART.md",
+    "tests/unit/",
+    "tests/contract/",
+    "tests/performance/"
+  ],
+  "sources": [
+    {
+      "prefix": "apps/api/routes/auth.js",
+      "groups": [
+        "auth"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/account.js",
+      "groups": [
+        "auth"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/onboarding.js",
+      "groups": [
+        "workspaces"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/workspaces.js",
+      "groups": [
+        "workspaces"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/contacts.js",
+      "groups": [
+        "workspaces"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/controlCenter.js",
+      "groups": [
+        "workspaces"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/tokens.js",
+      "groups": [
+        "tokens"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/automation-tokens.js",
+      "groups": [
+        "tokens"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/automation-renewals.js",
+      "groups": [
+        "tokens"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/alerts.js",
+      "groups": [
+        "alerts"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/whatsapp.js",
+      "groups": [
+        "whatsapp"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/integrations.js",
+      "groups": [
+        "integrations"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/certops.js",
+      "groups": [
+        "certops"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/certops-agent.js",
+      "groups": [
+        "certops"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/certops-enrollments.js",
+      "groups": [
+        "certops"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/certops-executor.js",
+      "groups": [
+        "certops"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/admin.js",
+      "groups": [
+        "admin"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/usage.js",
+      "groups": [
+        "schema"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/health.js",
+      "groups": [
+        "schema"
+      ]
+    },
+    {
+      "prefix": "apps/api/routes/dashboardDiagnostics.js",
+      "groups": [
+        "frontend"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/certops/",
+      "groups": [
+        "certops"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/onboarding/",
+      "groups": [
+        "workspaces"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/alert",
+      "groups": [
+        "alerts"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/audit.js",
+      "groups": [
+        "audit"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/workspace",
+      "groups": [
+        "workspaces"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/githubIntegration.js",
+      "groups": [
+        "integrations"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/gitlabIntegration.js",
+      "groups": [
+        "integrations"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/awsIntegration.js",
+      "groups": [
+        "integrations"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/azure",
+      "groups": [
+        "integrations"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/gcp",
+      "groups": [
+        "integrations"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/vault",
+      "groups": [
+        "integrations"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/integration",
+      "groups": [
+        "integrations"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/import",
+      "groups": [
+        "autosync"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/autoSync",
+      "groups": [
+        "autosync"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/domainChecker.js",
+      "groups": [
+        "endpoints"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/twilioWhatsApp.js",
+      "groups": [
+        "whatsapp"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/emailService.js",
+      "groups": [
+        "alerts"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/controlCenterStats.js",
+      "groups": [
+        "workspaces"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/systemSettings.js",
+      "groups": [
+        "admin"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/systemAdmin.js",
+      "groups": [
+        "admin"
+      ]
+    },
+    {
+      "prefix": "apps/dashboard/",
+      "groups": [
+        "frontend"
+      ]
+    },
+    {
+      "prefix": "packages/alert-eligibility/",
+      "groups": [
+        "alerts"
+      ]
+    },
+    {
+      "prefix": "packages/webhook-safety/",
+      "groups": [
+        "webhooks"
+      ]
+    },
+    {
+      "prefix": "packages/email-address/",
+      "groups": [
+        "alerts"
+      ]
+    },
+    {
+      "prefix": "packages/recipient-verification/",
+      "groups": [
+        "alerts"
+      ]
+    },
+    {
+      "prefix": "packages/log-scrub/",
+      "groups": [
+        "audit"
+      ]
+    },
+    {
+      "prefix": "tests/integration/certops-",
+      "groups": [
+        "certops"
+      ]
+    }
+  ],
+  "groups": {
+    "auth": {
+      "dependsOn": [],
+      "tests": [
+        "tests/integration/auth.test.js",
+        "tests/integration/auth-invite-reset.integration.test.js",
+        "tests/integration/auth-session-invalidation.integration.test.js",
+        "tests/integration/account.test.js",
+        "tests/integration/account-last-system-admin.test.js",
+        "tests/integration/account-workspace-ownership.test.js",
+        "tests/integration/account-settings-display.test.js",
+        "tests/integration/two-factor-disable.test.js"
+      ]
+    },
+    "workspaces": {
+      "dependsOn": [
+        "auth"
+      ],
+      "tests": [
+        "tests/integration/contacts-crud.test.js",
+        "tests/integration/onboarding-sessions.test.js",
+        "tests/integration/onboarding-first-value.test.js",
+        "tests/integration/onboarding-notifications-certops.test.js",
+        "tests/integration/contact-groups-settings.test.js",
+        "tests/integration/workspaces-lifecycle.integration.test.js",
+        "tests/integration/workspace-role-boundaries.integration.test.js",
+        "tests/integration/workspace-access-report.integration.test.js",
+        "tests/integration/workspace-transfer-tokens.test.js",
+        "tests/integration/workspace-invitations-list.integration.test.js",
+        "tests/integration/workspace-invitations-cancel.integration.test.js",
+        "tests/integration/workspace-invitation-replay.integration.test.js",
+        "tests/integration/control-center-stats-rbac.integration.test.js",
+        "tests/integration/control-center-stats.integration.test.js",
+        "tests/integration/contact-group-reassignment.test.js"
+      ]
+    },
+    "tokens": {
+      "dependsOn": [
+        "auth",
+        "workspaces"
+      ],
+      "tests": [
+        "tests/integration/tokens.test.js",
+        "tests/integration/token-validation.test.js",
+        "tests/integration/token-update-validation.test.js",
+        "tests/integration/token-contact-group-ids.test.js",
+        "tests/integration/token-categories.test.js",
+        "tests/integration/tokens-extended.test.js",
+        "tests/integration/token-deletion-cleans-alert-queue.test.js",
+        "tests/integration/token-renewal-audit.test.js"
+      ]
+    },
+    "alerts": {
+      "dependsOn": [
+        "auth",
+        "workspaces",
+        "tokens"
+      ],
+      "tests": [
+        "tests/integration/alert-queue.test.js",
+        "tests/integration/alert-eligibility.test.js",
+        "tests/integration/alert-lifecycle.test.js",
+        "tests/integration/alert-notifications.test.js",
+        "tests/integration/workspace-notifications.test.js",
+        "tests/integration/alert-settings.test.js",
+        "tests/integration/alert-bug-fixes.test.js",
+        "tests/integration/alert-delivery-email-routing.test.js",
+        "tests/integration/alert-stats-whatsapp-channel.test.js",
+        "tests/integration/backoff-and-cooldown.test.js",
+        "tests/integration/delivery-degraded-threshold.test.js",
+        "tests/integration/cooldown-and-retry-ui.test.js",
+        "tests/integration/contact-group-default-fallback.test.js",
+        "tests/integration/channel-selection.test.js",
+        "tests/integration/no-eligible-channels.test.js",
+        "tests/integration/concurrent-delivery-workers.test.js",
+        "tests/integration/worker-claim-lease.test.js",
+        "tests/integration/alert-queue-retry-requeue.test.js",
+        "tests/integration/delivery-window-deferral.test.js"
+      ]
+    },
+    "whatsapp": {
+      "dependsOn": [
+        "alerts"
+      ],
+      "tests": [
+        "tests/integration/whatsapp-webhook-status.test.js",
+        "tests/integration/api-test-whatsapp.test.js"
+      ]
+    },
+    "webhooks": {
+      "dependsOn": [
+        "alerts"
+      ],
+      "tests": [
+        "tests/integration/webhook-test-endpoint.test.js",
+        "tests/integration/webhooks-settings.test.js",
+        "tests/integration/webhooks-delivery.test.js",
+        "tests/integration/pagerduty-validation.test.js",
+        "tests/integration/webhook-ssrf-protection.test.js",
+        "tests/integration/webhook-private-ip-blocking.test.js"
+      ]
+    },
+    "endpoints": {
+      "dependsOn": [
+        "auth",
+        "workspaces",
+        "alerts"
+      ],
+      "tests": [
+        "tests/integration/endpoint-monitor.test.js",
+        "tests/integration/endpoint-health-alerts.test.js",
+        "tests/integration/endpoint-check-worker.integration.test.js",
+        "tests/integration/domain-checker.integration.test.js"
+      ]
+    },
+    "integrations": {
+      "dependsOn": [
+        "auth",
+        "workspaces"
+      ],
+      "tests": [
+        "tests/integration/github.integration.test.js",
+        "tests/integration/gitlab.integration.test.js",
+        "tests/integration/integration-import.test.js",
+        "tests/integration/integrations-route-matrix.test.js"
+      ]
+    },
+    "autosync": {
+      "dependsOn": [
+        "integrations",
+        "tokens",
+        "alerts"
+      ],
+      "tests": [
+        "tests/integration/auto-sync.test.js",
+        "tests/integration/auto-sync-worker.integration.test.js",
+        "tests/integration/auto-sync-import.test.js",
+        "tests/integration/import-cleanup-scan-lifecycle.test.js",
+        "tests/integration/weekly-digest-worker.integration.test.js",
+        "tests/integration/retired-certificate-alerts.integration.test.js"
+      ]
+    },
+    "audit": {
+      "dependsOn": [
+        "auth",
+        "workspaces"
+      ],
+      "tests": [
+        "tests/integration/audit-filtering.test.js",
+        "tests/integration/audit-system-admin-org-scope.test.js"
+      ]
+    },
+    "certops": {
+      "dependsOn": [
+        "auth",
+        "workspaces"
+      ],
+      "tests": [
+        "tests/integration/certops-migration.test.js",
+        "tests/integration/certops-manager-access.test.js",
+        "tests/integration/operational-notification-migration-history.test.js",
+        "tests/integration/certops-migrations-37-38-upgrade.test.js",
+        "tests/integration/contact-groups-migrations-52-54-upgrade.test.js",
+        "tests/integration/inventory-name-length-67-upgrade.test.js",
+        "tests/integration/certops-inventory.test.js",
+        "tests/integration/certops-identity-invariants.test.js",
+        "tests/integration/certops-identity-routes.test.js",
+        "tests/integration/certops-inventory-import-helpers.test.js",
+        "tests/integration/certops-controller-observations.test.js",
+        "tests/integration/certops-controller-provisioning.test.js",
+        "tests/integration/certops-k8s-controller-provisioning-execution.test.js",
+        "tests/integration/certops-controller-e2e.test.js",
+        "tests/integration/certops-api-tokens.test.js",
+        "tests/integration/certops-api-token-routes.test.js",
+        "tests/integration/certops-api-token-auth.test.js",
+        "tests/integration/certops-machine-token-rate-limit.test.js",
+        "tests/integration/certops-jobs-evidence.test.js",
+        "tests/integration/certops-executor-events.test.js",
+        "tests/integration/certops-docs-fixtures.test.js",
+        "tests/integration/certops-fake-executor.test.js",
+        "tests/integration/certops-job-create-api.test.js",
+        "tests/integration/certops-job-read-apis.test.js",
+        "tests/integration/certops-workspace-kill-switch-api.test.js",
+        "tests/integration/certops-k8s-controller-wiring.test.js",
+        "tests/integration/certops-migration-42-windows-site-regex.test.js",
+        "tests/integration/certops-migration-45-46-agent-observation-downtime-alerts.test.js",
+        "tests/integration/certops-diagnostic-agent-orphan-retirement.test.js",
+        "tests/integration/certops-issuance-claim-gating.test.js",
+        "tests/integration/certops-adcs-enrollments.test.js",
+        "tests/integration/certops-agent-job-logs.test.js",
+        "tests/integration/certops-agent-retirement-http-race.test.js",
+        "tests/integration/certops-agent-health-alerts-worker-cron.test.js",
+        "tests/integration/certops-renewal-path-health-real-topology.test.js",
+        "tests/integration/certops-startup-encryption-keys.test.js",
+        "tests/integration/certops-identity-token-details.test.js",
+        "tests/integration/certops-agent-unmanaged-observations.test.js"
+      ]
+    },
+    "schema": {
+      "dependsOn": [
+        "auth"
+      ],
+      "tests": [
+        "tests/integration/database-schema.test.js",
+        "tests/integration/email-content-formatting.test.js",
+        "tests/integration/config-env-db-fallback.test.js",
+        "tests/integration/stale-import-threshold.test.js",
+        "tests/integration/utc-month-usage-boundary.test.js",
+        "tests/integration/pagination.test.js"
+      ]
+    },
+    "frontend": {
+      "dependsOn": [
+        "auth"
+      ],
+      "tests": [
+        "tests/integration/frontend-integration.test.js"
+      ]
+    },
+    "admin": {
+      "dependsOn": [
+        "auth",
+        "workspaces"
+      ],
+      "tests": [
+        "tests/integration/admin-system-settings.test.js",
+        "tests/integration/workspace-admin-recovery.test.js"
+      ]
+    },
+    "security": {
+      "dependsOn": [
+        "auth"
+      ],
+      "tests": [
+        "tests/integration/security.test.js",
+        "tests/integration/rate-limit-security.test.js",
+        "tests/integration/csrf-and-rate-limit.test.js",
+        "tests/integration/csrf-worker-exemption.test.js",
+        "tests/integration/csrf-login-enforcement.test.js"
+      ]
+    },
+    "comprehensive": {
+      "dependsOn": [
+        "tokens",
+        "workspaces",
+        "alerts"
+      ],
+      "tests": [
+        "tests/integration/multi-dataset.test.js",
+        "tests/integration/strategic-token-combinations.test.js",
+        "tests/integration/comprehensive-strategic-testing.test.js"
+      ]
+    }
+  }
+}

@@ -34,7 +34,9 @@ const mochaArgs = [
   "60000",
   "--exit",
   "--reporter",
-  "spec",
+  process.env.TT_INTEGRATION_RESULT_JSON
+    ? path.join(__dirname, "integration-impact", "mocha-file-reporter.js")
+    : "spec",
 ];
 function resolveLocal(specifier) {
   return require.resolve(specifier, {

@@ -5,7 +5,7 @@ from end-user installation, configuration and operations documentation.
 
 - [Roadmap maintenance](roadmap.md) and [outcome index](roadmap-outcomes.json):
   scope, status and release reconciliation.
-- Engineering references: [auto-sync internals](AUTO_SYNC_INTERNALS.md),
+- Engineering references: [integration impact selection](integration-impact.md), [auto-sync internals](AUTO_SYNC_INTERNALS.md),
   [distribution UI implementation](certops/unified-distribution-ui.md) and
   [UX review](certops/distribution-ux-review.md), [CLM domain context](certops/CONTEXT.md)
   and [agent protocol](certops/agent/protocol.md).
