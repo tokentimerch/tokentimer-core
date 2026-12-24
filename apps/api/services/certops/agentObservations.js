@@ -794,6 +794,7 @@ async function upsertInventoryForObservation(client, observation) {
         tokenNotesSourceLabel: isFilesystem
           ? "agent filesystem discovery"
           : "agent Windows discovery",
+        contactGroupsFromAgentRowId: observation.agentRowId,
       },
       existingManagedCertificate,
     );

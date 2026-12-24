@@ -368,9 +368,7 @@ export default function DeployAgentModal({
         name: name.trim(),
         expiresAt: expiresAtIso,
         downtimeAlertsEnabled,
-        ...canonicalAgentContactGroupFields(
-          downtimeAlertsEnabled ? contactGroupIds : []
-        ),
+        ...canonicalAgentContactGroupFields(contactGroupIds),
       });
       const plaintext =
         typeof result?.plaintextToken === 'string'
@@ -589,25 +587,29 @@ export default function DeployAgentModal({
                   </FormHelperText>
                 </FormControl>
 
-                {downtimeAlertsEnabled ? (
-                  <FormControl
-                    as='fieldset'
+                <FormControl
+                  as='fieldset'
+                  isDisabled={hasUnacknowledgedSecret}
+                  minW={0}
+                  overflow='hidden'
+                >
+                  <FormLabel as='legend' fontSize='sm'>
+                    Contact groups
+                  </FormLabel>
+                  <ContactGroupCheckboxGroup
+                    contactGroups={contactGroups}
+                    value={contactGroupIds}
+                    onChange={setContactGroupIds}
                     isDisabled={hasUnacknowledgedSecret}
-                    minW={0}
-                    overflow='hidden'
-                  >
-                    <FormLabel as='legend' fontSize='sm'>
-                      Contact groups
-                    </FormLabel>
-                    <ContactGroupCheckboxGroup
-                      contactGroups={contactGroups}
-                      value={contactGroupIds}
-                      onChange={setContactGroupIds}
-                      isDisabled={hasUnacknowledgedSecret}
-                      defaultContactGroupId={defaultContactGroupId}
-                    />
-                  </FormControl>
-                ) : null}
+                    defaultContactGroupId={defaultContactGroupId}
+                    helperText=''
+                  />
+                  <FormHelperText>
+                    New certificates this agent discovers start with these
+                    groups. Its downtime alerts use them too. Leave empty to use
+                    the workspace default.
+                  </FormHelperText>
+                </FormControl>
 
                 {!plaintextToken ? (
                   <Button

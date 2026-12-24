@@ -157,3 +157,5 @@ tests/integration/csrf-login-enforcement.test.js
 
 tests/integration/certops-identity-token-details.test.js
 tests/integration/certops-agent-unmanaged-observations.test.js
+tests/integration/certops-agent-discovery-contact-groups.test.js
+tests/integration/certops-agent-discovery-alert-routing.test.js

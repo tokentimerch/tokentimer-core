@@ -391,6 +391,19 @@ group tables.
    contacts, webhook URL lists, and the JSONB group documents are
    unchanged.
 
+9. **Agent-discovered certificates copy the agent's groups once.**
+
+   *(Added 2026-12-24.)* When an agent observation creates a token, that
+   token receives the agent's current membership, read from
+   `certops_agent_contact_groups` for the authenticated agent row, in the
+   admission transaction. Ids that no longer exist in the workspace are
+   left out, and an empty result keeps the workspace default. Reusing a
+   token never changes its membership: rediscovery, rotation, a second
+   agent and a later change of the agent's groups all leave it as it is.
+   `CONTACT_GROUP_PLURAL_WRITES=false` limits requests, not this copy of a
+   stored set. Manual import, endpoint monitors, cert-manager and agent
+   issuance keep their own assignment rules.
+
 ### Schema implication
 
 One migration (or a tight consecutive pair) must: add
