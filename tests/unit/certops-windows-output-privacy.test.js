@@ -3,7 +3,7 @@
  * upload observer. Real benign child processes/loopback sockets prove argv,
  * environment, exit and detection behavior; these tests do not install SCM,
  * create certificates or qualify Windows certificate execution. */
-const {test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http=require("node:http"),{spawnSync}=require("node:child_process");
+const {test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http=require("node:http"),{spawn,spawnSync}=require("node:child_process"),{subscribe,unsubscribe}=require("node:diagnostics_channel");
 const {prepareOutputPrivacy,verifyPrivacyReport}=require("../e2e/helpers/certops-windows-output-privacy");
 test("ACME diagnostics recognize split markers without retaining arbitrary output",()=>{
  const {acmeErrorObserver,knownHints}=require("../e2e/helpers/certops-windows-output-child");
@@ -60,6 +60,30 @@ test("observer refuses absolute, traversing, encoded or foreign paths and drains
  }finally{if(proof)await proof.close();upstream.closeAllConnections();await new Promise(resolve=>upstream.close(resolve));fs.rmSync(directory,{recursive:true,force:true});}
 });
 
+test("relay drops the claim of an agent that stopped while a PowerShell step blocked it",async()=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),"tt-stopped-agent-")),claims=[];let proof;
+ const upstream=http.createServer((request,response)=>{let body="";request.on("data",chunk=>{body+=chunk;});request.on("end",()=>{claims.push(body);response.end('{"jobs":[]}');});});
+ await new Promise(resolve=>upstream.listen(0,"127.0.0.1",resolve));
+ const block=milliseconds=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,milliseconds);
+ try{
+  proof=await prepareOutputPrivacy(directory,process.execPath,[],`http://127.0.0.1:${upstream.address().port}`);
+  const url=`${proof.agentUrl}/api/v1/certops/agent/jobs/claim`;
+  // A second process sends a claim, then stops 300 ms later.
+  const agent=`const socket=require("node:net").connect(${new URL(url).port},"127.0.0.1",()=>socket.write("POST /api/v1/certops/agent/jobs/claim HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nContent-Length: 7\\r\\n\\r\\nstopped",()=>setTimeout(()=>socket.end(()=>process.exit(0)),300)));`;
+  // The relay is blocked before it reads the claim, or just after.
+  for(const read of [false,true]){
+   if(read){
+    const reading=new Promise(resolve=>{const seen=message=>{if(message.socket.localPort!==Number(new URL(url).port))return;unsubscribe("http.server.request.start",seen);resolve();};subscribe("http.server.request.start",seen);});
+    const child=spawn(process.execPath,["-e",agent],{stdio:"ignore"}),exited=new Promise(resolve=>child.once("exit",resolve));
+    // Not in the read itself, which would notice the closed connection at once.
+    await reading;await new Promise(resolve=>setImmediate(resolve));block(1000);await exited;
+   }else assert.equal(spawnSync(process.execPath,["-e",agent],{timeout:10000}).status,0);
+   const answer=await fetch(url,{method:"POST",body:"running"});
+   assert.deepEqual(await answer.json(),{jobs:[]});
+   assert.deepEqual(claims.splice(0),["running"],read?"blocked after the claim was read":"blocked before the claim was read");
+  }
+ }finally{if(proof)await proof.close();await new Promise(resolve=>{upstream.closeAllConnections();upstream.close(resolve);});fs.rmSync(directory,{recursive:true,force:true});}
+});
 test("privacy proof requires actual emission, withholding, HTTP persistence and both producer hashes",()=>{
  const crypto=require("node:crypto");const sourceFiles=["tests/e2e/helpers/certops-windows-output-child.js","tests/e2e/helpers/certops-windows-output-privacy.js","tests/e2e/windows-real-journey.js","packages/agent/bin/dns_certops.sh"];
  const report={startedAt:new Date(Date.now()-1000).toISOString(),finishedAt:new Date().toISOString(),schemaVersion:1,suite:"windows-native-child-output-privacy",status:"passed",strict:true,requiredScenarios:["windows-native-child-output-withheld"],scenarios:[{id:"windows-native-child-output-withheld",status:"passed"}],candidateSha:process.env.GITHUB_SHA||"a".repeat(40),qualificationEnvironment:{osFamily:"windows",osVersion:"2022",build:"20348",identity:"LocalSystem",measurement:"native",keyProfile:"rsa-2048",keyAlgorithm:"rsa",keySize:2048},actualNativeIdentity:"LocalSystem",actualStdoutAndStderrEmission:true,actualDelegatedSuccess:true,actualAcmeSuccessLogObserved:true,actualHttpUploadsSecretFree:true,persistedLogsEvidenceResultsSecretFree:true,scmConsoleSecretFree:true,childOutputPolicy:"captured-and-withheld-not-live-forwarded",nativeCertificateOutcome:"parent-independent-CNG-IIS-trusted-TLS",receiptCount:1,jobLogCount:2,evidenceCount:3,httpUploadCount:4,fixtureSources:sourceFiles.map(file=>({file,sha256:crypto.createHash("sha256").update(fs.readFileSync(path.resolve(__dirname,"../..",file))).digest("hex")}))};
