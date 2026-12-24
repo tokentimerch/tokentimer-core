@@ -102,7 +102,7 @@ Total skips found: 223
 | `packages/agent/src/platform/platform.test.js` | 489 | refuses a group/other-readable file on POSIX | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/platform/platform.test.js` | 503 | enforces a real restricted ACL end to end on win32 | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/platform/platform.test.js` | 587 | gives the same decisions as Full Language Mode on real win32 files | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/platform/platform.test.js` | 676 | still refuses a foreign access entry on a kept owner on real win32 files | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/platform/platform.test.js` | 692 | still refuses a foreign access entry on a kept owner on real win32 files | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/platform/powershell-modules.test.js` | 22 | uses only the modules of Windows on real win32 commands | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/protocol/bound-rotation-startup.test.js` | 18 | bound startup refuses a live IPv6 endpoint before opening the credential pipe | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/src/protocol/bound-rotation-startup.test.js` | 23 | bound startup refuses a live IPv6 endpoint before opening the credential pipe | dynamic (this.skip() / t.skip()) | `prerequisite` |

@@ -31,7 +31,9 @@ const {
   readDestinationExecutionIntent,
 } = require("./ownership");
 
-const PREFLIGHT_TIMEOUT_MS = 30_000;
+// On Windows, each protected file check starts PowerShell. A validation needs
+// about twenty of them, which takes more than 30 seconds on a slow host.
+const PREFLIGHT_TIMEOUT_MS = process.platform === "win32" ? 150_000 : 30_000;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 const READ_LEASE_REUSE_MS = 1000;
 

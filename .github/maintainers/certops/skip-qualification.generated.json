@@ -1071,7 +1071,7 @@
     {
       "id": "a50e4e49cc736bb5f484",
       "file": "packages/agent/src/platform/platform.test.js",
-      "line": 676,
+      "line": 692,
       "name": "still refuses a foreign access entry on a kept owner on real win32 files",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
