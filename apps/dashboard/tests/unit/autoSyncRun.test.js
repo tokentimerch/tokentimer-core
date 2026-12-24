@@ -80,12 +80,17 @@ describe('followAutoSyncRun', () => {
 
   it('says when no worker takes the request, polls less often, then stops', async () => {
     const { result, progress, waits } = await follow([[]]);
-    expect(progress[1].delayed).toBe(false);
+    // The first progress is immediate; each later one follows a wait.
+    const waitedMs = waits.map((_, index) =>
+      waits.slice(0, index + 1).reduce((sum, ms) => sum + ms, 0)
+    );
+    const firstDelayed = progress.findIndex(value => value.delayed);
+    expect(waitedMs[firstDelayed - 1]).toBe(90 * 1000);
     expect(progress.at(-1)).toMatchObject({ phase: 'starting', delayed: true });
     expect(waits[0]).toBe(1000);
     expect(waits.at(-1)).toBe(3000);
     expect(result).toEqual({ outcome: 'timeout', phase: 'starting' });
-    expect(autoSyncProgressText(progress.at(-1))).toMatch(/request is saved/);
+    expect(autoSyncProgressText(progress.at(-1))).toMatch(/next check/);
   });
 
   it('survives a failed read and stops when the configuration is gone', async () => {

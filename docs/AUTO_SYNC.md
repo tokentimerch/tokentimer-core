@@ -50,7 +50,11 @@ Use **Manage auto-sync** to review or edit a saved connection. Disabled configur
 - **Sync queued**: a run is already active. All requests made meanwhile share one run, which starts when it ends.
 - **Sync running**: the worker has started the run. Its **Run ID** also appears in **Recent runs**, followed by the result.
 
-If the dashboard says that the worker has not started the sync, check that the worker is running: `worker-auto-sync` in Compose, or the `auto-sync-requests` Deployment in Helm. The request stays saved. It starts when that worker is back, or at the next scheduled check if only the Helm Deployment is down.
+After 90 seconds without a start, the dashboard says that the sync has not started yet. The request stays saved and starts at the worker's next check. Check the worker for your installation:
+
+- **Compose**: `worker-auto-sync` must be running.
+- **Helm**: the `auto-sync-requests` Deployment must be running. If only this Deployment is down, the next `auto-sync` CronJob run takes the request.
+- **Helm with `worker.autoSyncRequests.enabled: false`**: there is no such Deployment. Requests always wait for the next `auto-sync` CronJob run, every minute by default. With a longer schedule, this message is expected.
 
 If the worker stops during a run, the run stays protected for up to 5 minutes. The next scheduled check then replaces it with a new run.
 

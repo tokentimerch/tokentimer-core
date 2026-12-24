@@ -1,6 +1,9 @@
 const STARTING_POLL_MS = 1000;
 const RUNNING_POLL_MS = 3000;
-const DELAYED_AFTER_MS = 30 * 1000;
+const FAST_POLL_FOR_MS = 30 * 1000;
+// Without a request listener, the worker takes requests at its scheduled check,
+// every minute by default. Waiting for that check is not a delay.
+const DELAYED_AFTER_MS = 90 * 1000;
 const TIMEOUT_MS = 10 * 60 * 1000;
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -13,7 +16,8 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
  *
  * onProgress receives { phase, delayed, run, runs }. The phase is `queued`
  * while an earlier run is active, `starting` until the worker takes the
- * request, then `running`. `delayed` means the worker has not taken it yet.
+ * request, then `running`. `delayed` means that the request has waited longer
+ * than a scheduled check normally takes.
  */
 export async function followAutoSyncRun({
   request,
@@ -33,7 +37,7 @@ export async function followAutoSyncRun({
   while (now() < deadline) {
     const waitingSince = startingSince ?? now();
     await wait(
-      phase === 'starting' && now() - waitingSince < DELAYED_AFTER_MS
+      phase === 'starting' && now() - waitingSince < FAST_POLL_FOR_MS
         ? STARTING_POLL_MS
         : RUNNING_POLL_MS
     );
@@ -79,6 +83,6 @@ export function autoSyncProgressText({ phase, delayed }) {
   if (phase === 'queued')
     return 'Sync queued. It starts when the current run finishes.';
   return delayed
-    ? 'The auto-sync worker has not started this sync yet. Your request is saved and starts when the worker is available.'
+    ? "This sync has not started yet. Your request is saved and starts at the worker's next check."
     : 'Starting sync…';
 }
