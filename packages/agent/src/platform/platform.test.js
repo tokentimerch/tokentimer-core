@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { spawnSync } = require("node:child_process");
 const { describe, it, beforeEach, afterEach } = require("node:test");
 
 const platform = require("./index.js");
@@ -602,6 +603,82 @@ describe("platform: owner check under PowerShell Constrained Language Mode", () 
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("platform: reuse of a verified owner", () => {
+  const allowed = new Set([platform.SYSTEM_SID, platform.ADMINISTRATORS_SID, OWN_SID]);
+  let dir;
+  let file;
+  let now;
+  let owner;
+  let spawn;
+  const reads = () => spawn.calls.length;
+  const check = (target = file) => platform.assertTrustedOwner(target, allowed, { spawn, useCache: true, now: () => now });
+
+  beforeEach(() => {
+    platform.resetPlatformCaches();
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-owner-reuse-"));
+    file = path.join(dir, "credential");
+    fs.writeFileSync(file, "x");
+    now = 1000;
+    owner = OWN_SID;
+    spawn = fakeSpawn({ powershell: () => ({ stdout: `${owner}\r\n` }) });
+  });
+  afterEach(() => {
+    platform.resetPlatformCaches();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reads the owner once for the same object, also after a write and a rename", () => {
+    assert.equal(check(), OWN_SID);
+    fs.writeFileSync(file, "new content");
+    const renamed = path.join(dir, "renamed");
+    fs.renameSync(file, renamed);
+    assert.equal(check(renamed), OWN_SID);
+    assert.equal(reads(), 1);
+  });
+
+  it("reads the owner again for a replaced file and after one minute", () => {
+    check();
+    const next = path.join(dir, "next");
+    fs.writeFileSync(next, "x");
+    fs.renameSync(next, file);
+    check();
+    assert.equal(reads(), 2);
+    now += 59_999;
+    check();
+    assert.equal(reads(), 2);
+    now += 1;
+    owner = "S-1-5-21-9-9-9-1002";
+    assert.throws(() => check(), /not one of the trusted owners/);
+  });
+
+  it("never keeps an untrusted owner or a failed read", () => {
+    owner = "S-1-5-21-9-9-9-1002";
+    assert.throws(() => check(), /not one of the trusted owners/);
+    owner = "";
+    assert.throws(() => check(), /could not parse an owner SID/);
+    owner = OWN_SID;
+    assert.equal(check(), OWN_SID);
+    assert.equal(reads(), 3);
+  });
+
+  it("checks a kept owner against the principals of the current call", () => {
+    check();
+    assert.throws(
+      () => platform.assertTrustedOwner(file, new Set([platform.SYSTEM_SID]), { spawn, useCache: true, now: () => now }),
+      /not one of the trusted owners/,
+    );
+  });
+
+  // skip-reason: platform - requires Windows PowerShell and a real Windows filesystem ACL
+  it("still refuses a foreign access entry on a kept owner on real win32 files", { skip: !IS_WIN32 }, () => {
+    platform.applyRestrictivePermissions(file);
+    platform.assertRestrictivePermissions(file, { label: "credential file" });
+    const icacls = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "icacls.exe");
+    assert.equal(spawnSync(icacls, [file, "/grant", "*S-1-1-0:(R)"], { windowsHide: true }).status, 0);
+    assert.throws(() => platform.assertRestrictivePermissions(file, { label: "credential file" }), /grants access to S-1-1-0/);
   });
 });
 
