@@ -31,29 +31,92 @@ any mutation, on every platform including Windows: a "renew-only" agent (no
 
 ## Check revocation
 
-For example, to permit checks against a local PKI responder, add this field to
-the agent configuration and restart the agent:
+An agent can check whether the certificates it finds are revoked. It contacts
+only the CRL and OCSP origins that you approve in its local configuration.
+TokenTimer lists the addresses that certificates advertise and prepares the
+setting. It cannot change the agent, and an address read from a certificate is
+never contacted before you approve it.
+
+### Approve origins
+
+You need the workspace manager or admin role, an agent that has reported a
+certificate, and administrator access to the agent host.
+
+1. In **Certificates**, open the certificate and find **Revocation check**.
+2. Select **Review addresses**. Each address shows its CA, whether it serves a
+   CRL or OCSP, and whether the agent may contact it.
+3. Select the addresses you recognize.
+4. On the agent host, open `config.json` and set `enabled` and
+   `allowedOrigins` as shown. Keep the other settings.
+5. Restart the agent. It reads the file only when it starts.
+6. After the next scan, select **Refresh** and check the result.
+
+For example, to permit checks against a local PKI responder:
 
 ```json
 "observedRevocation": { "enabled": true, "allowedOrigins": ["http://pki.example.test"] }
 ```
 
-Revocation checks connect directly to each responder; they do not use proxy environment variables or follow redirects. DNS answers containing loopback or link-local addresses are refused, as are responses larger than 8 MiB. Publish a directly reachable HTTP(S) endpoint and allow its origin.
+An origin is a scheme, a host, and a port, without a path. Allow the origins of
+both base and delta CRLs, and of every CA in the chain except the root.
 
-HTTP(S) base and delta CRLs are supported. Allow both advertised origins.
+### Remove an origin or stop checks
+
+To remove an origin, clear it in **Review addresses**, then apply the new
+setting and restart the agent. To stop all checks, turn off **Check revocation
+on this agent** and apply the setting the same way. The agent still lists
+addresses, without contacting them.
+
+A revocation confirmed earlier stays visible until a later check replaces it.
+
+### Troubleshoot a check
+
+**Revocation check** shows why a certificate has no current result.
+
+| Message | Cause | Action |
+|---------|-------|--------|
+| **Revocation checks are turned off** | Monitoring is off on the agent. | Turn it on in the agent configuration. |
+| **No address approved** | Monitoring is on with an empty allowlist. | Approve the advertised addresses. |
+| **Address not approved** | The certificate or its chain uses another origin. | Approve it if you recognize it. |
+| **Server unreachable** | The connection failed or timed out. | From the agent host, check DNS, the firewall, and the server. |
+| **Address refused for safety** | The name resolves to a loopback, link-local, or cloud metadata address. | Correct the DNS record or remove the origin. |
+| **Server sent a redirect** | Redirects are never followed. | Publish the response at the address in the certificate. |
+| **Server returned an error** | An approved address answered with an HTTP error. | Check that the CRL or OCSP service is published at this address. |
+| **Server certificate not trusted** | The HTTPS certificate of an approved address could not be verified. | Correct that certificate, or install its CA in the trust store of the host. |
+| **Response too large** | The response exceeds 8 MiB. | Use OCSP or a smaller CRL. |
+| **Response out of date** | The next update time has passed. | Publish a new CRL or OCSP response, then check the host clock. |
+| **Response could not be verified** | The response is malformed or not signed by the issuing CA. | Check which CA the server publishes for. |
+| **Certificate unknown to the server** | The OCSP server does not know the certificate. | Check that it is configured for the issuing CA. |
+| **Format not supported** | The certificate offers only LDAP or a restricted CRL scope. | Publish an HTTP CRL or an OCSP address. |
+| **No address in the certificate** | The certificate or a CA above it lists neither a CRL nor an OCSP address. | Add one to the CA configuration. New certificates will include it. |
+| **Chain not trusted** | The agent host does not trust the root CA. | Install the root, or list it in `trustAnchorFiles`. |
+| **CA certificates unavailable** | The agent cannot read its trusted CAs, or an intermediate CA is missing. | Check that the files in `trustAnchorFiles` and `intermediateFiles` exist and are readable. |
+| **Several CA chains found** | A cross-signed CA gives the certificate more than one trusted chain. | Remove the cross-signed CA certificate from the certificate file, `intermediateFiles`, or the CA store of the host. |
+| **Too many CA certificates** | The host supplies more CA certificates than one check accepts. | Remove the CA certificates you do not need. |
+| **Check could not run** | The verification program returned no result. | Check that the installation is complete, then restart the agent. |
+| **Report not usable** | The last report was incomplete or inconsistent. | Check the host clock, update the agent, then wait for the next scan. |
+| **No reason reported** | The agent is older and does not report reasons. | [Update the agent](../operations.md#upgrade-and-uninstall). |
+
+Results that are unknown, disabled, or out of date never count as a valid
+certificate status.
+
+### Network and trust limits
+
+Revocation checks connect directly to each responder; they do not use proxy environment variables or follow redirects. DNS answers containing loopback, link-local, or cloud metadata addresses are refused, as are responses larger than 8 MiB. Publish a directly reachable HTTP(S) endpoint and allow its origin.
+
+Private addresses are permitted once you approve their origin, because internal
+PKI servers use them. Approve only servers you know.
+
+HTTP(S) base and delta CRLs are supported.
 LDAP-only locations and restricted CRL scopes are unsupported. The agent uses
 Node’s system trust API when available. If system trust is unavailable, supply
 PEM trust anchors. Root trust anchors themselves have no revocation check.
-Upgrade the control plane and console before agents.
+Upgrade the control plane and console before agents. An older agent keeps
+working, but reports neither addresses nor reasons.
 
 Each reported observation is retained as workspace evidence; the inventory shows
 the latest result and, when a check fails, the last verified result. Evidence
 has no separate revocation retention setting and is deleted with the workspace.
-
-For unknown or stale results, check allowed responder origins, network reachability,
-CA trust and published CRL/OCSP validity. Correct the cause and wait for the next
-scan; restart after changing local configuration. A retained revoked finding
-remains visible until a fresh verified result supersedes it.
 
 If IIS returns HTTP 404.11 for an AD CS delta CRL URL containing `+`, allow
 double escaping only on the dedicated CRL publication directory and verify the

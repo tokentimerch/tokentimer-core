@@ -1,0 +1,35 @@
+{
+  "contractName": "certops.observed-revocation-reasons",
+  "version": "1.0.0",
+  "description": "Stable reason codes that explain why an observed certificate has no current revocation verdict. Codes are append-only: never rename, reuse or remove one. A reason never accompanies a verified verdict, and an unknown code must be shown as not verified. The readiness value groups codes for summaries such as workspace readiness.",
+  "readinessStates": ["needs_attention", "not_configured", "not_verified"],
+  "reasons": [
+    { "code": "monitoring_disabled", "reportedBy": "control_plane", "readiness": "not_configured" },
+    { "code": "origins_not_configured", "reportedBy": "control_plane", "readiness": "not_configured" },
+    { "code": "origin_not_allowed", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "responder_unreachable", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "responder_address_denied", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "responder_redirected", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "responder_http_error", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "responder_tls_untrusted", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "response_too_large", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "response_stale", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "response_invalid", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "responder_unknown_status", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "unsupported_format", "reportedBy": "agent", "readiness": "not_verified" },
+    { "code": "no_endpoint_published", "reportedBy": "agent", "readiness": "not_verified" },
+    { "code": "chain_untrusted", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "chain_unavailable", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "chain_ambiguous", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "trust_limits_exceeded", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "verification_failed", "reportedBy": "agent", "readiness": "needs_attention" },
+    { "code": "observation_invalid", "reportedBy": "control_plane", "readiness": "needs_attention" },
+    { "code": "reason_not_reported", "reportedBy": "control_plane", "readiness": "not_verified" }
+  ],
+  "endpoint": {
+    "kinds": ["ocsp", "crl", "delta_crl"],
+    "sources": ["leaf", "issuer", "ocsp_responder"],
+    "approvals": ["approved", "not_approved", "unsupported"],
+    "outcomes": ["answered", "not_contacted"]
+  }
+}

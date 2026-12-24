@@ -26,16 +26,16 @@ func CheckCRL(der []byte, issuer *x509.Certificate, serial *big.Int, now time.Ti
 		return "unknown", time.Time{}, err
 	}
 	if list.NextUpdate.IsZero() || now.Before(list.ThisUpdate) || !now.Before(list.NextUpdate) {
-		return "unknown", list.NextUpdate, fmt.Errorf("CRL is not fresh")
+		return "unknown", list.NextUpdate, because(ReasonResponseStale, "CRL is not fresh")
 	}
 	// Delta and indirect CRLs need explicit processing; never treat them as complete.
 	for _, ext := range list.Extensions {
 		if ext.Critical || ext.Id.String() == "2.5.29.27" || ext.Id.String() == "2.5.29.28" || ext.Id.String() == "2.5.29.46" {
-			return "unknown", list.NextUpdate, fmt.Errorf("unsupported CRL scope or critical extension")
+			return "unknown", list.NextUpdate, because(ReasonUnsupportedFormat, "unsupported CRL scope or critical extension")
 		}
 	}
 	if !coverageComplete {
-		return "unknown", list.NextUpdate, fmt.Errorf("CRL coverage not established")
+		return "unknown", list.NextUpdate, because(ReasonUnsupportedFormat, "CRL coverage not established")
 	}
 	for _, entry := range list.RevokedCertificateEntries {
 		if entry.SerialNumber == nil || entry.SerialNumber.Sign() <= 0 || entry.ReasonCode == 8 {
@@ -43,7 +43,7 @@ func CheckCRL(der []byte, issuer *x509.Certificate, serial *big.Int, now time.Ti
 		}
 		for _, ext := range entry.Extensions {
 			if ext.Critical {
-				return "unknown", list.NextUpdate, fmt.Errorf("unsupported critical CRL entry extension")
+				return "unknown", list.NextUpdate, because(ReasonUnsupportedFormat, "unsupported critical CRL entry extension")
 			}
 		}
 		if entry.SerialNumber.Cmp(serial) == 0 && !entry.RevocationTime.After(now) {

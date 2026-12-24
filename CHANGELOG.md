@@ -15,6 +15,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Memory limit for the Linux agent.** The packaged service, including the ACME client it starts, may use at most 512 MiB and no swap. The journal explains a stop caused by memory, and undelivered job results survive the restart. **Operator action:** Upgrading the agent applies the limit. If your hooks start large programs directly, re-run the installer with your original options and a higher `--memory-max`; later upgrades keep it. [Memory limit](docs/certops/agent/linux/installer.md#memory-limit)
 - **Workspace access report.** Run a read-only command in the API container to find workspaces without an owner, accounts that may no longer need access, memberships managed by SSO and active automation tokens. The roles guide now lists what each workspace role can do. [Check workspace access](docs/authentication/administration.md#check-workspace-access)
 - **Workspace owner recovery.** Operators can choose a new owner for a workspace that no longer has an active one, with a command in the API container. It requires a reason, which the audit history records as `WORKSPACE_ADMIN_RECOVERED`. [Recovery command](docs/authentication/administration.md#recover-a-workspace-without-an-owner)
+- **Guided revocation checks.** Certificate details and onboarding list the CRL and OCSP addresses that certificates advertise, show why a check has no result, and prepare the agent setting that approves or removes an address. Agents never contact an address before you approve it locally. **Operator action:** Upgrade the control plane before agents. To start checks, apply the prepared setting on the agent host and restart the agent. [Check revocation](docs/certops/agent/configuration/trust.md#check-revocation)
 
 ### Changed
 
@@ -34,6 +35,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Failed account deletion.** The API confirms a deletion only after the database saves it. If a step fails, it returns `500 INTERNAL_ERROR` and keeps the account, its workspaces and its sessions. **Account settings** now shows why a deletion failed.
 - The agent now requests the site by name (SNI) when it checks a deployed certificate file. On a server with several sites, a correct deployment is no longer rolled back because the default site answered. When `verifyHost` is an IP address, the agent requests the job's target name or a name from the certificate. **Operator action:** upgrade the agent. [Deployment check](docs/certops/agent/execution.md#renewal-execution-chain)
 - An automatic ACME renewal that fails before a certificate is issued is retried up to seven times over about four days, instead of waiting for a manual renewal. Only the first failure and the last retry's failure alert. Uncertain, refused and cancelled jobs are never retried. After the update, renewals that had already failed this way restart at the scheduler's next run, so several jobs can start together, up to `CERTOPS_RENEWAL_PER_CA_CAP` (default 5) per workspace and CA. [Recover a failed job](docs/certops/agent/operations.md#recover-a-failed-job)
+
+### Security
+
+- **Revocation checks refuse more metadata addresses.** An agent no longer contacts an approved CRL or OCSP name that resolves to a known cloud metadata address outside the link-local ranges. Private PKI addresses still work.
 
 ## [0.23.0] - 2026-12-21
 
