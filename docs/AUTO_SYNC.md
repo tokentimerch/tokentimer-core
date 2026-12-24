@@ -157,7 +157,7 @@ replica before selecting these labels so all replicas recognize the settings.
 
 For an installation upgrading to multiple configurations, migration leaves activation off. As a system administrator:
 
-1. Deploy the new API fleet, drain every old worker, then deploy and verify the fencing-aware worker image.
+1. Deploy the new API fleet, drain every old worker (including the `auto-sync-requests` Deployment in Helm), then deploy and verify the fencing-aware worker image.
 2. Activate from **System settings**, or `POST /api/v1/admin/auto-sync/activation` with `{"workers_drained":true,"worker_image_verified":true}`. These are operator attestations; the API cannot inspect your external fleet. The activation card disappears afterward.
 3. After activation, never return old API/worker versions to the installation. Roll forward or restore a pre-activation backup; changing image tags back is insufficient.
 
