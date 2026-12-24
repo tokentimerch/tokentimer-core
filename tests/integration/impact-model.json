@@ -10,10 +10,14 @@
     "apps/api/config/",
     "apps/api/sso/",
     "apps/api/src/",
+    "apps/api/services/audit.js",
+    "apps/api/services/systemSettings.js",
+    "apps/api/services/systemAdmin.js",
     "apps/worker/",
     "apps/k8s-controller/",
     "packages/config/",
     "packages/contracts/",
+    "packages/log-scrub/",
     "packages/node-compat/",
     "packages/mcp/",
     "packages/agent/",
@@ -101,13 +105,16 @@
     {
       "prefix": "apps/api/routes/automation-renewals.js",
       "groups": [
-        "tokens"
+        "tokens",
+        "certops",
+        "certops-shared"
       ]
     },
     {
       "prefix": "apps/api/routes/alerts.js",
       "groups": [
-        "alerts"
+        "alerts",
+        "admin"
       ]
     },
     {
@@ -119,49 +126,61 @@
     {
       "prefix": "apps/api/routes/integrations.js",
       "groups": [
-        "integrations"
+        "integrations",
+        "security"
       ]
     },
     {
       "prefix": "apps/api/routes/certops.js",
       "groups": [
-        "certops"
+        "certops",
+        "certops-shared"
       ]
     },
     {
       "prefix": "apps/api/routes/certops-agent.js",
       "groups": [
-        "certops"
+        "certops",
+        "certops-shared"
       ]
     },
     {
       "prefix": "apps/api/routes/certops-enrollments.js",
       "groups": [
-        "certops"
+        "certops",
+        "certops-shared"
       ]
     },
     {
       "prefix": "apps/api/routes/certops-executor.js",
       "groups": [
-        "certops"
+        "certops",
+        "certops-shared"
       ]
     },
     {
       "prefix": "apps/api/routes/admin.js",
       "groups": [
-        "admin"
+        "admin",
+        "alerts",
+        "endpoints",
+        "autosync"
       ]
     },
     {
       "prefix": "apps/api/routes/usage.js",
       "groups": [
-        "schema"
+        "schema",
+        "audit",
+        "alerts"
       ]
     },
     {
       "prefix": "apps/api/routes/health.js",
       "groups": [
-        "schema"
+        "schema",
+        "security",
+        "comprehensive"
       ]
     },
     {
@@ -173,7 +192,16 @@
     {
       "prefix": "apps/api/services/certops/",
       "groups": [
-        "certops"
+        "certops",
+        "certops-shared"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/certops/monitorBridge.js",
+      "groups": [
+        "certops",
+        "certops-shared",
+        "endpoints"
       ]
     },
     {
@@ -210,12 +238,6 @@
       "prefix": "apps/api/services/alertQueue.js",
       "groups": [
         "alerts"
-      ]
-    },
-    {
-      "prefix": "apps/api/services/audit.js",
-      "groups": [
-        "audit"
       ]
     },
     {
@@ -381,18 +403,6 @@
       ]
     },
     {
-      "prefix": "apps/api/services/systemSettings.js",
-      "groups": [
-        "admin"
-      ]
-    },
-    {
-      "prefix": "apps/api/services/systemAdmin.js",
-      "groups": [
-        "admin"
-      ]
-    },
-    {
       "prefix": "apps/dashboard/",
       "groups": [
         "frontend"
@@ -407,7 +417,10 @@
     {
       "prefix": "packages/webhook-safety/",
       "groups": [
-        "webhooks"
+        "webhooks",
+        "integrations",
+        "certops",
+        "certops-shared"
       ]
     },
     {
@@ -420,12 +433,6 @@
       "prefix": "packages/recipient-verification/",
       "groups": [
         "alerts"
-      ]
-    },
-    {
-      "prefix": "packages/log-scrub/",
-      "groups": [
-        "audit"
       ]
     },
     {
@@ -573,8 +580,7 @@
         "tests/integration/auto-sync-worker.integration.test.js",
         "tests/integration/auto-sync-import.test.js",
         "tests/integration/import-cleanup-scan-lifecycle.test.js",
-        "tests/integration/weekly-digest-worker.integration.test.js",
-        "tests/integration/retired-certificate-alerts.integration.test.js"
+        "tests/integration/weekly-digest-worker.integration.test.js"
       ]
     },
     "audit": {
@@ -599,8 +605,6 @@
         "tests/integration/certops-migrations-37-38-upgrade.test.js",
         "tests/integration/contact-groups-migrations-52-54-upgrade.test.js",
         "tests/integration/inventory-name-length-67-upgrade.test.js",
-        "tests/integration/certops-inventory.test.js",
-        "tests/integration/certops-identity-invariants.test.js",
         "tests/integration/certops-identity-routes.test.js",
         "tests/integration/certops-inventory-import-helpers.test.js",
         "tests/integration/certops-controller-observations.test.js",
@@ -626,16 +630,33 @@
         "tests/integration/certops-adcs-enrollments.test.js",
         "tests/integration/certops-agent-job-logs.test.js",
         "tests/integration/certops-agent-retirement-http-race.test.js",
-        "tests/integration/certops-agent-health-alerts-worker-cron.test.js",
         "tests/integration/certops-renewal-path-health-real-topology.test.js",
         "tests/integration/certops-startup-encryption-keys.test.js",
         "tests/integration/certops-identity-token-details.test.js",
         "tests/integration/certops-agent-unmanaged-observations.test.js"
       ]
     },
+    "certops-shared": {
+      "dependsOn": [
+        "auth",
+        "workspaces",
+        "tokens",
+        "alerts",
+        "audit"
+      ],
+      "tests": [
+        "tests/integration/certops-inventory.test.js",
+        "tests/integration/certops-identity-invariants.test.js",
+        "tests/integration/certops-agent-health-alerts-worker-cron.test.js",
+        "tests/integration/retired-certificate-alerts.integration.test.js"
+      ]
+    },
     "schema": {
       "dependsOn": [
-        "auth"
+        "auth",
+        "tokens",
+        "alerts",
+        "audit"
       ],
       "tests": [
         "tests/integration/database-schema.test.js",
@@ -648,7 +669,8 @@
     },
     "frontend": {
       "dependsOn": [
-        "auth"
+        "auth",
+        "tokens"
       ],
       "tests": [
         "tests/integration/frontend-integration.test.js"

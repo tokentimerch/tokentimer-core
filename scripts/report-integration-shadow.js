@@ -16,6 +16,11 @@ function compareShadow(selection, results) {
   if (!results || results.complete !== true || !Array.isArray(results.files)) {
     return { ok: false, status: "unknown", reason: "results-incomplete", omittedFailures: [] };
   }
+  // A run that stops early leaves suite files without any result.
+  const reported = new Set(results.files.map((file) => normalizeRepoPath(file.path)));
+  if (!Number.isInteger(selection.suiteSize) || reported.size < selection.suiteSize) {
+    return { ok: false, status: "unknown", reason: "suite-files-missing", omittedFailures: [] };
+  }
   const selected = new Set(selection.selectedTests.map(normalizeRepoPath));
   const failed = results.files.filter((file) => file.status === "failed").map((file) => normalizeRepoPath(file.path));
   const omittedFailures = failed.filter((file) => !selection.full && !selected.has(file));

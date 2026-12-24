@@ -3,7 +3,9 @@
 const { spawnSync } = require("child_process");
 const { normalizeRepoPath } = require("./paths");
 
-const REF_PATTERN = /^[A-Za-z0-9._\/-]+$/;
+// Git runs without a shell, so revision suffixes such as HEAD~1 are safe here.
+// A leading dash is refused because Git would read it as an option.
+const REF_PATTERN = /^[A-Za-z0-9._\/@][A-Za-z0-9._\/~^@-]*$/;
 
 function assertSafeRef(ref, label) {
   if (typeof ref !== "string" || !REF_PATTERN.test(ref) || ref.includes("..")) {

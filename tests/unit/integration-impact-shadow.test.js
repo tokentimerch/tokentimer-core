@@ -36,7 +36,10 @@ describe("integration shadow comparison", () => {
   it("accepts a failure that the proposed selection already included", () => {
     const report = compareShadow(selection, {
       complete: true,
-      files: [{ path: "tests/integration/tokens.test.js", status: "failed" }],
+      files: [
+        { path: "tests/integration/tokens.test.js", status: "failed" },
+        { path: "tests/integration/alerts.test.js", status: "passed" },
+      ],
     });
     assert.equal(report.ok, true);
     assert.equal(report.status, "covered");
@@ -47,9 +50,22 @@ describe("integration shadow comparison", () => {
       { ...selection, full: true, selectedTests: ["tests/integration/tokens.test.js", "tests/integration/alerts.test.js"] },
       {
         complete: true,
-        files: [{ path: "tests/integration/alerts.test.js", status: "failed" }],
+        files: [
+          { path: "tests/integration/tokens.test.js", status: "passed" },
+          { path: "tests/integration/alerts.test.js", status: "failed" },
+        ],
       },
     );
     assert.equal(report.ok, true);
+  });
+
+  it("reports an unknown result when a suite file has no result", () => {
+    const report = compareShadow(selection, {
+      complete: true,
+      files: [{ path: "tests/integration/tokens.test.js", status: "passed" }],
+    });
+    assert.equal(report.ok, false);
+    assert.equal(report.status, "unknown");
+    assert.equal(report.reason, "suite-files-missing");
   });
 });

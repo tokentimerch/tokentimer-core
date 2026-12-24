@@ -8,7 +8,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const { selectIntegrationTests } = require("../../scripts/integration-impact/select");
 const { loadModel } = require("../../scripts/integration-impact/model");
-const { parseNameStatus } = require("../../scripts/integration-impact/git-diff");
+const { assertSafeRef, parseNameStatus } = require("../../scripts/integration-impact/git-diff");
 
 const repoRoot = path.resolve(__dirname, "..", "..");
 
@@ -143,6 +143,15 @@ describe("integration impact selection", () => {
         path: "tests/integration/new name.test.js",
       },
     ]);
+  });
+
+  it("accepts revision suffixes and refuses ranges, options and shell characters", () => {
+    for (const ref of ["HEAD~1", "HEAD^", "main@", "feature/a-b", "c1af70cc"]) {
+      assert.doesNotThrow(() => assertSafeRef(ref, "git"), ref);
+    }
+    for (const ref of ["--all", "-n1", "main..HEAD", "HEAD;id", "a b", "$(id)", ""]) {
+      assert.throws(() => assertSafeRef(ref, "git"), { code: "INVALID_REF" }, ref);
+    }
   });
 
   describe("temporary git repositories", () => {
