@@ -92,7 +92,46 @@ async function readRenewalFailure(pool, workspaceId, jobId) {
   return receipt;
 }
 
-const adoptionJobStatuses = new Set(["pending_approval", "approved", "pending", "claimed", "running", "succeeded", "failed", "rejected", "blocked", "cancelled", "dry_run_complete"]);
+const publicJobOperations = new Set(["issue", "renew", "deploy", "reload"]);
+const publicIisCodes = new Set([
+  "ABORTED", "BIND_FAILED", "EXPECTED_BINDING_MISSING", "QUERY_FAILED", "REASSOCIATION_CONFLICT",
+  "REASSOCIATION_CONFLICT_AFTER_MUTATION", "UNSUPPORTED_BINDING_SETTINGS", "VERIFY_FAILED",
+  "WILDCARD_DNS_SCOPE_UNAVAILABLE", "WILDCARD_PRECEDENCE_CONFLICT",
+]);
+/** What a failed journey reports: its last jobs, newest first, and its ACME clients. Never any text. */
+async function readFailureFacts(pool, workspaceId, wrapperReceipts) {
+  try {
+    const { rows } = await pool.query(
+      `SELECT j.id, j.operation, j.status, j.attempt_count,
+              (SELECT count(*)::int FROM certops_consumed_nonces n WHERE n.workspace_id=j.workspace_id AND n.job_id=j.id) AS dispatches,
+              round(extract(epoch FROM COALESCE(j.completed_at, NOW()) - j.created_at))::int AS seconds,
+              iis.code AS iis_code, iis.rolled_back
+         FROM certificate_jobs j
+         LEFT JOIN LATERAL (
+           SELECT e.metadata->>'code' AS code, e.metadata->>'rolledBack' AS rolled_back
+             FROM certificate_evidence e
+            WHERE e.workspace_id=j.workspace_id AND e.job_id=j.id AND e.claim_id=j.claim_id
+              AND e.evidence_type='validation.failed' AND e.metadata->>'step'='iis-bind'
+            LIMIT 1) iis ON TRUE
+        WHERE j.workspace_id=$1 ORDER BY j.created_at DESC, j.id LIMIT 3`,
+      [workspaceId],
+    );
+    const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+    const jobs = [];
+    for (const row of rows) {
+      jobs.push({
+        operation: publicJobOperations.has(row.operation) ? row.operation : null,
+        status: adoptionJobStatuses.has(row.status) ? row.status : null,
+        attempts: count(row.attempt_count), dispatches: count(row.dispatches), seconds: count(row.seconds),
+        failure: await readRenewalFailure(pool, workspaceId, row.id),
+        ...(publicIisCodes.has(row.iis_code) ? { iis: { code: row.iis_code, rolledBack: row.rolled_back === "true" } } : {}),
+      });
+    }
+    return { jobs, acme: summarizeWrapperReceipts(new Map(), snapshotWrapperReceipts(wrapperReceipts?.directory, wrapperReceipts?.runId)) };
+  } catch { return null; }
+}
+
+const adoptionJobStatuses = new Set(["pending_approval", "approved", "pending", "claimed", "running", "succeeded", "failed", "rejected", "blocked", "cancelled", "dry_run_complete", "orphaned_unknown_effect"]);
 function observeDnsWindow(count) {
   const read = () => {
     try {
@@ -341,6 +380,7 @@ module.exports = async function qualifyAdoption({ pool, baseUrl, workspaceId, ag
 };
 module.exports.requiredScenarios = required;
 module.exports.readRenewalFailure = readRenewalFailure;
+module.exports.readFailureFacts = readFailureFacts;
 module.exports.observeDnsWindow = observeDnsWindow;
 module.exports.adoptionTimeoutReceipt = adoptionTimeoutReceipt;
 module.exports.canAwaitCompletion = canAwaitCompletion;
