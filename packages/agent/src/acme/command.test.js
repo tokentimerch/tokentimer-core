@@ -57,6 +57,13 @@ for(const mode of ["abort","timeout"])test(`owned command ${mode} drains a leade
 for(const code of [0,17])test(`native command preserves bounded stdout stderr and actual exit ${code}`,{timeout:testBudget},async()=>{
  const result=await execWithoutShell(cp.execFile,[process.execPath,"-e",`process.stdout.write('public-output');process.stderr.write('public-diagnostic');process.exitCode=${code};`],commandBudget,buildMinimalSubprocessEnv());assert.equal(result.exitCode,code,`Native fixture failed: ${result.execError?.message}; ${result.stderr}`);assert.equal(String(result.stdout),"public-output");assert.equal(String(result.stderr),"public-diagnostic");assert.equal(Boolean(result.execError),code!==0);
 });
+// skip-reason: platform - Windows reports an exit code, not the signal that ended a process
+test("a POSIX client killed from outside explains itself, unlike one the agent stopped",{skip:windows,timeout:testBudget},async()=>{
+ const killed=await execWithoutShell(cp.execFile,[process.execPath,"-e","process.stderr.write('partial',()=>process.kill(process.pid,'SIGKILL'));setInterval(()=>{},1000)"],commandBudget,buildMinimalSubprocessEnv());
+ assert.equal(killed.exitCode,null);assert.match(killed.stderr,/^the command was killed \(SIGKILL\) .*memory limit.*\npartial$/);
+ const stopped=await execWithoutShell(cp.execFile,[process.execPath,"-e","process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"],400,buildMinimalSubprocessEnv());
+ assert.match(stopped.execError.message,/timed out/);assert.equal(stopped.stderr,"");
+});
 test("native excessive-output command fails bounded and terminates its actual process",{timeout:testBudget},async()=>{
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),"certops-acme-output-")),receipt=path.join(directory,"pid"),ac=new AbortController();let proof;
  const script=receiptPublisher+"publishReceipt(process.argv[1],String(process.pid));const chunk=Buffer.alloc(65536,65);setInterval(()=>{for(let i=0;i<8;i++)process.stdout.write(chunk);},1);";

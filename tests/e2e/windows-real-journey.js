@@ -13,6 +13,7 @@ const http = require("node:http");
 const tls = require("node:tls");
 const net = require("node:net");
 const { spawnSync } = require("node:child_process");
+const { installerFailure } = require("./helpers/certops-windows-native-checkpoint");
 // The outer API fixture must not erase database ownership after a failed
 // native cleanup. Missing/renamed root paths never release this registry.
 const unresolvedOwnedRoots = new Set();
@@ -76,6 +77,7 @@ function installerFailureCode(stderr) {
     ["preparation incomplete", "ERR_WINDOWS_INSTALL_PREPARATION"],
     ["upgrade preparation failed", "ERR_WINDOWS_INSTALL_PREPARATION"],
     ["recovery_required: package activation failed", "ERR_WINDOWS_INSTALL_ACTIVATION"],
+    ["failed to activate the staged agent package", "ERR_WINDOWS_INSTALL_ACTIVATION"],
     ["recovery_required: upgrade health check failed", "ERR_WINDOWS_INSTALL_HEALTH"],
     ["upgrade failed its health check", "ERR_WINDOWS_INSTALL_HEALTH"],
     ["upgrade failed its post-install health check and was rolled back to the previous version", "ERR_WINDOWS_INSTALL_ROLLED_BACK"],
@@ -433,13 +435,12 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       await waitUntil(() => /RUNNING/.test(command("sc.exe", ["query", "TokenTimerAgent"])), 30000);
     } else {
       checkpoint?.advance("scm-install");
+      const installStart = performance.now();
       const installed = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", initialInstaller,
         "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
       { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: plaintextToken }) });
       if (installed.status !== 0) {
-        const error = new Error("Checked product installer failed on the owned root");
-        error.code = installerFailureCode(installed.stderr);
-        throw error;
+        throw installerFailure("Checked product installer failed on the owned root", installed, performance.now() - installStart, installerFailureCode);
       }
       checkpoint?.advance("scm-activation");
     }
@@ -477,13 +478,12 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       const historicalPin = fs.readFileSync(path.join(configDir, "signing-key-pin.json"));
       const historicalSeen = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
       const migratedBootstrap = await createBootstrap();
+      const migrationStart = performance.now();
       const migrated = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", installerFixture,
         "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
       { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: migratedBootstrap.plaintextToken }) });
       if (migrated.error || migrated.status !== 0) {
-        const failure = new Error("Distinct historical-source version upgrade failed");
-        failure.code = migrated.error?.code === "ETIMEDOUT" ? "ERR_WINDOWS_INSTALL_TIMEOUT" : installerFailureCode(migrated.stderr);
-        throw failure;
+        throw installerFailure("Distinct historical-source version upgrade failed", migrated, performance.now() - migrationStart, installerFailureCode);
       }
       assert.deepEqual(readWerPolicy(),migrationWerPolicy,"Candidate upgrade must preserve existing legacy WER policy without claiming dump suppression");
       assert.deepEqual(fs.readFileSync(path.join(configDir, "credential")), historicalCredential);
@@ -560,20 +560,29 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
         await require("./helpers/certops-windows-second-rename").qualifySecondRename({receipt:installedPathReceipt,pool,workspaceId,agentId,configDir,workDir,repoRoot,packageDir:candidateRoot,installerFixture,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil});
       }
       checkpoint?.journeyStep("installer-upgrade");
-      lastSeenBeforeRestart = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
       const preUpgradeConfig = fs.readFileSync(path.join(configDir, "config.json"));
       const preUpgradeServicePid = ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId");
       const upgradeBootstrap = await createBootstrap();
+      const upgradeStart = performance.now();
       const upgrade = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", installerFixture,
         "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
       { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: upgradeBootstrap.plaintextToken }) });
-      assert.equal(upgrade.status, 0, "product installer re-run must activate the candidate through its upgrade path");
+      if (upgrade.error || upgrade.status !== 0) {
+        throw installerFailure("product installer re-run must activate the candidate through its upgrade path", upgrade, performance.now() - upgradeStart, installerFailureCode);
+      }
+      const upgradedAt = Date.now();
+      checkpoint?.journeyStep("upgrade-service");
       assert.notEqual(ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId"), preUpgradeServicePid,
         "installer upgrade path must restart the real service host");
+      checkpoint?.journeyStep("upgrade-state");
       assert.deepEqual(fs.readFileSync(path.join(configDir, "config.json")), preUpgradeConfig, "installer re-run must preserve operator configuration");
       assert.equal(crypto.createHash("sha256").update(fs.readFileSync(credentialFile)).digest("hex"), credentialDigest);
-      await waitUntil(async () => { const row = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0]; return row && Date.parse(row.last_seen_at) > Date.parse(lastSeenBeforeRestart); });
+      checkpoint?.journeyStep("upgrade-heartbeat");
+      // A heartbeat sent by the previous agent during the installation does not count.
+      // The new agent removes the token file before its first heartbeat.
+      await waitUntil(async () => { const row = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0]; return row && Date.parse(row.last_seen_at) > upgradedAt; });
       assert.ok(fs.existsSync(path.join(workDir, "app/bin/tokentimer-agent.js")));
+      checkpoint?.journeyStep("upgrade-token-file");
       assert.equal(fs.existsSync(path.join(configDir, "bootstrap.env")), false, "existing credential startup must remove the newly staged bootstrap environment");
       lastSeenBeforeRestart = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
       checkpoint?.journeyStep(null);
