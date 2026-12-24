@@ -71,6 +71,11 @@ jobs arrives as `policy.checked` items; execution steps report
 
 ## Delivery and service errors
 
+- **`acme step failed` with "the command was killed (SIGKILL) before it
+  finished"**: something stopped the ACME client, usually the memory limit of
+  the Linux service. The agent itself keeps running. [Find the cause and raise
+  the limit](../linux/installer.md#memory-limit) if needed, then
+  [recover the job](../operations.md#recover-a-failed-job).
 - **The agent ran a job to completion but the control plane never shows a
   result**: the result is most likely still sitting in the local outbox
   (`<configDir>/outbox/`), retrying delivery with backoff and jitter. Check

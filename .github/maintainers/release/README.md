@@ -40,10 +40,12 @@ successful signing attempt. Require `status: passed` and match `sourceSha`, `ver
 The receipt records the SHA-256 and publisher certificate fingerprint for each
 file. Use the summary's `Windows-Agent-Artifact` annotation for the verified
 artifact. The same artifact contains `.inventory.json` and `.inventory.json.p7`,
-which cover the archive and every packaged file. A release without them fails.
-Before tagging, run the [published check](../../../docs/certops/agent/windows/verify-archive.md#check-a-signed-package)
+which cover the archive and every packaged file, and the signed
+[`verify-agent.ps1`](../../../scripts/verify-agent.ps1) that administrators run.
+A release without them fails.
+Before tagging, follow the [published check](../../../docs/certops/agent/windows/verify-archive.md#check-the-package)
 on that artifact in elevated Windows PowerShell 5.1 and PowerShell 7 sessions.
-It must end with `Verified.` Delete the extracted folder between the two runs.
+It must end with `Ready to install.` Delete the checked folder between the two runs.
 Hold the tag if evidence is missing, a signature fails, or any
 identity or digest differs. For a stable rehearsal and final tag, reuse the
 same verified bytes. A changed candidate requires fresh verification.
@@ -69,9 +71,10 @@ to `main` during these steps:
    `gh run download <run> -n windows-bundle-signed-attempt-N -D candidate`. Copy
    `candidate`, `scripts/windows-bundle-acceptance.ps1` and
    `scripts/windows-bundle-control-plane.js` into one folder on a disposable
-   Windows Server 2019 machine without Node.js. In an elevated Windows PowerShell
-   session there, first run the [published check](../../../docs/certops/agent/windows/verify-archive.md#check-a-package-with-bundled-nodejs)
-   from `candidate`. It must end with `Verified.` Then run:
+   Windows Server 2019 machine without Node.js. Add the signed `verify-agent.ps1`
+   of the generic package to `candidate`. In an elevated Windows PowerShell
+   session there, first follow the [published check](../../../docs/certops/agent/windows/verify-archive.md#check-a-package-with-bundled-nodejs)
+   in `candidate`. It must end with `Ready to install.` Then run:
 
    ```powershell
    Unblock-File .\windows-bundle-acceptance.ps1, .\windows-bundle-control-plane.js
@@ -97,6 +100,9 @@ to `main` during these steps:
 If a step fails, do not tag. A new commit needs a new signature and all three
 installations again. CI with `native_windows_bundle` installs an unsigned package
 from a reviewed branch before signing and never qualifies it.
+The optional [IIS renewal workflow](../../workflows/windows-agent-bundled-acme-iis.yml)
+renews one certificate with a local ACME server. Give it the signed identity from
+`main`, or leave it empty for an unsigned package. It adds nothing to the tag.
 The standalone launcher is not part of this package: it checks the publisher
 certificate at the current time, and that certificate lasts three days.
 
