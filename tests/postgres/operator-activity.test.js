@@ -299,6 +299,16 @@ describe("operator connection and read auditing on PostgreSQL", { concurrency: f
     assert.equal((await audited(old.connectionId, READ)).length, 2);
   });
 
+  it("opens a new group after a handshake even when the server clock moved back", async () => {
+    const grant = await authorizeRemote();
+    await insertPastRead({ connectionId: grant.connectionId, tool: "tt_whoami", minutes: -30 });
+    await operatorGet("whoami", grant.access).expect(200);
+    assert.equal((await audited(grant.connectionId, READ)).length, 1);
+    await rpc(grant.access, initialize()).expect(200);
+    await operatorGet("whoami", grant.access).expect(200);
+    assert.equal((await audited(grant.connectionId, READ)).length, 2);
+  });
+
   it("records only reads that were allowed and found", async () => {
     const identityOnly = await localConnection({ scopes: ["mcp:identity:read"] });
     await operatorGet("tokens", identityOnly.credential).expect(403);
@@ -402,6 +412,39 @@ describe("operator connection and read auditing on PostgreSQL", { concurrency: f
     }
     await operatorGet("tokens", reader.credential).expect(200);
     assert.equal((await audited(reader.connectionId, READ)).length, 1, "recording resumes with the next read");
+  });
+
+  it("gives up quickly when the audit write has to wait, and leaves the pool usable", async () => {
+    const readers = await Promise.all(Array.from({ length: 12 }, () => localConnection()));
+    const grant = await authorizeRemote();
+    // The audit insert needs a share lock on this row, which workspace changes
+    // hold exclusively.
+    const holder = await pool.connect();
+    const timed = async (work) => {
+      const started = Date.now();
+      await work;
+      return Date.now() - started;
+    };
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT 1 FROM workspaces WHERE id=$1 FOR UPDATE", [workspace]);
+      logged.length = 0;
+      const pending = Promise.all([
+        ...readers.map((reader) => timed(operatorGet("tokens", reader.credential).expect(200))),
+        timed(rpc(grant.access, initialize()).expect(200)),
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const unrelated = await timed(pool.query("SELECT 1"));
+      const waits = await pending;
+      assert.ok(unrelated < 3000, `an unrelated query waited ${unrelated} ms`);
+      assert.ok(Math.max(...waits) < 5000, `a request waited ${Math.max(...waits)} ms`);
+      assert.equal(logged.filter((entry) => entry.includes("Operator activity audit write failed") && entry.includes("55P03")).length, 13);
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+    }
+    await operatorGet("tokens", readers[0].credential).expect(200);
+    assert.equal((await audited(readers[0].connectionId, READ)).length, 1, "recording resumes once the lock is gone");
   });
 
   it("exposes no credential, argument, result or client text in exports or logs", async () => {

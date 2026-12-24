@@ -58,7 +58,7 @@ describe("operator read activity", () => {
     }
   });
 
-  it("is applied by the shared guard to GET requests only, with the credential family as transport", async () => {
+  it("is applied by the shared guard to reads only, with the credential family as transport", async () => {
     const seen = [];
     const guard = requireOperatorConnection({
       scope: "mcp:tokens:read",
@@ -70,12 +70,12 @@ describe("operator read activity", () => {
       recordUse: async () => {},
       recordSuccessfulRead: ({ operator, transport }) => seen.push([operator.connectionId, operator.userId, operator.workspaceId, transport]),
     });
-    for (const [method, raw] of [["GET", CREDENTIAL], ["GET", ACCESS], ["POST", CREDENTIAL], ["POST", ACCESS]]) {
+    for (const [method, raw] of [["GET", CREDENTIAL], ["GET", ACCESS], ["HEAD", CREDENTIAL], ["POST", CREDENTIAL], ["POST", ACCESS]]) {
       const headers = { authorization: `Bearer ${raw}` };
       let passed = false;
       await guard({ method, originalUrl: "/api/v1/operator/tokens", headers, get: (name) => headers[name.toLowerCase()] }, response(), (error) => { passed = !error; });
       assert.ok(passed, `${method} ${raw.slice(0, 6)}`);
     }
-    assert.deepEqual(seen, [["connection", 7, "workspace", "connection_credential"], ["connection", 7, "workspace", "oauth"]]);
+    assert.deepEqual(seen, [["connection", 7, "workspace", "connection_credential"], ["connection", 7, "workspace", "oauth"], ["connection", 7, "workspace", "connection_credential"]]);
   });
 });

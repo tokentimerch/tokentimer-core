@@ -10,8 +10,8 @@
 //   requireOperatorConnection per-route guard. Authenticates the credential,
 //                             resolves live authority, enforces the scope and
 //                             sets req.operator. It never sets req.user,
-//                             req.isWorkerCall or a session. Successful GETs
-//                             are audited here, so no read route can omit it.
+//                             req.isWorkerCall or a session. Successful
+//                             reads are audited here, so no read route can omit it.
 
 const { CONNECTION_CREDENTIAL, authenticateCredential, recordUse } = require("../services/operator/connections");
 const { GRANT_CREDENTIAL } = require("../services/operator/enrollments");
@@ -182,7 +182,8 @@ function requireOperatorConnection(options = {}) {
       expiresAt: connection.expiresAt,
     });
     await touch({ client: options.client, connectionId: connection.id });
-    if (req.method === "GET") {
+    // Express answers HEAD through the GET routes.
+    if (req.method === "GET" || req.method === "HEAD") {
       // The credential family is all the API can prove: the local adapter holds
       // a connection credential, but another client could present one too.
       const transport = bearer.raw.startsWith("ttopm_") ? "oauth" : "connection_credential";
