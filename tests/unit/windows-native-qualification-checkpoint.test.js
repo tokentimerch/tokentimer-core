@@ -25,13 +25,14 @@ test("journey failures disclose only the selected installer check", (t) => {
   assert.throws(() => checkpoint.journeyStep("first-rename"));
   for (const stage of ["candidate-pack", "scm-install", "scm-activation", "enrollment",
     "scm-identity", "bootstrap-scrub", "adoption", "journey"]) checkpoint.advance(stage);
-  for (const step of ["adaptive-window", "first-renewal", "second-renewal", "streamed-logs",
+  for (const step of ["wrong-key", "adaptive-window", "first-renewal", "second-renewal", "streamed-logs",
     "interrupted-renewal", "capture-agent", "interrupt-agent", "release-dns", "reconcile-lease", "reconcile-key",
     "verified-rollback", "rollback-original", "rollback-original-native", "rollback-original-sni",
     "rollback-original-iis", "rollback-original-binding",
     "rollback-original-shadow", "rollback-original-profile", "rollback-original-agent",
     "rollback-original-port", "rollback-original-sibling", "rollback-sibling", "rollback-shadow",
-    "rollback-failure", "rollback-evidence", "rollback-retry", "rollback-final", "public-retirement", "reregistration",
+    "rollback-failure", "rollback-failure-claim", "rollback-failure-dispatch", "rollback-failure-status", "rollback-failure-message",
+    "rollback-evidence", "rollback-retry", "rollback-final", "public-retirement", "reregistration",
     "installed-handoff", "output-privacy"]) checkpoint.journeyStep(step);
   checkpoint.journeyStep("installer-swap");
   checkpoint.journeyStep("installer-pe");
@@ -353,6 +354,55 @@ test("native adoption failure receipts expose only fixed job and evidence values
   });
 });
 
+
+test("a failed journey reports its last jobs and ACME clients without any text", async (t) => {
+  const { readFailureFacts } = require("../e2e/windows-adoption-retention-journey");
+  const privateText = "synthetic-value-that-must-not-enter-receipts", runId = "a".repeat(32);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tt-failure-facts-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(directory, "1-a.json"), JSON.stringify({
+    schemaVersion: 1, platform: "win32", runId, delegatedExit: 1, acmeHints: ["dns-lock", privateText], private: privateText,
+  }));
+  const rows = [
+    [
+      { id: "failed-job", operation: "renew", status: "failed", attempt_count: 1, dispatches: 1, seconds: 151 },
+      { id: "waiting-job", operation: privateText, status: privateText, attempt_count: privateText, dispatches: 0, seconds: 3, iis_code: privateText },
+      { id: "refused-job", operation: "renew", status: "failed", attempt_count: 1, dispatches: 1, seconds: 42, iis_code: "VERIFY_FAILED", rolled_back: "true" },
+    ],
+    [{ status: "failed", claim_id: "claim", error_code: "AGENT_RESULT_FAILED", failure_class: "acme-order", error_message: privateText }],
+    [{ evidence_type: "validation.failed", step: "acme", exit_code: "1", summary: privateText }],
+    [{ status: "claimed" }],
+    [{ status: "failed", error_code: "AGENT_RESULT_FAILED", failure_class: "iis-bind" }],
+  ];
+  const facts = await readFailureFacts({ query: async (sql, params) => {
+    assert.equal(params[0], "workspace");
+    return { rows: rows.shift() };
+  } }, "workspace", { directory, runId });
+  const { checkpoint, read, readText } = fixture(t);
+  checkpoint.fail(new Error(privateText), facts);
+  assert.deepEqual(read().failure, {
+    errorClass: "Error", errorCode: null,
+    jobs: [
+      { operation: "renew", status: "failed", attempts: 1, dispatches: 1, seconds: 151, failure: {
+        status: "failed", errorCode: "AGENT_RESULT_FAILED", rejectionReason: null, failureClass: "acme-order",
+        evidence: [{ type: "validation.failed", step: "acme", exitCode: 1 }],
+      } },
+      { operation: null, status: null, attempts: null, dispatches: 0, seconds: 3, failure: null },
+      { operation: "renew", status: "failed", attempts: 1, dispatches: 1, seconds: 42, failure: {
+        status: "failed", errorCode: "AGENT_RESULT_FAILED", rejectionReason: null, failureClass: "iis-bind", evidence: [],
+      }, iis: { code: "VERIFY_FAILED", rolledBack: true } },
+    ],
+    acme: { available: true, beforeCount: 0, afterCount: 1, newCount: 1, completedCount: 1, acmeHints: ["dns-lock"], delegatedExitCodes: [1] },
+  });
+  assert.equal(readText().includes(privateText), false);
+});
+
+test("a failed journey keeps its original error when its jobs cannot be read", async (t) => {
+  const { readFailureFacts } = require("../e2e/windows-adoption-retention-journey");
+  const { checkpoint, read } = fixture(t);
+  checkpoint.fail(new TypeError("private"), await readFailureFacts({ query: async () => { throw new Error("private"); } }, "workspace"));
+  assert.deepEqual(read().failure, { errorClass: "TypeError", errorCode: null });
+});
 
 test("adoption observes only new DNS proxy traffic and distinguishes missing counters", () => {
   const { observeDnsWindow } = require("../e2e/windows-adoption-retention-journey");

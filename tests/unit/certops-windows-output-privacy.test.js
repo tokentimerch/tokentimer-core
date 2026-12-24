@@ -104,6 +104,7 @@ test("DNS diagnostics distinguish the shell, configuration and hook without logg
     ["dns-file", "certops-dns-hook: ENO", "ENT private payload"],
     ["dns-permission", "certops-dns-hook: EAC", "CES private payload"],
     ["dns-parse", "certops-dns-hook: Syntax", "Error private payload"],
+    ["dns-lock", "certops-dns-hook: dns: timed out after 120000 ms wait", "ing for lock private payload"],
   ]) {
     const observer = acmeErrorObserver();
     observer.observe(Buffer.from(first));
