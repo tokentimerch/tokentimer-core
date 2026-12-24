@@ -151,9 +151,25 @@ function currentUserSid({ spawn = spawnSync, useCache = true } = {}) {
   return match[1];
 }
 
-/** Test helper: clears the memoized process SID. */
+/** How long one owner check stays valid for the same file system object. */
+const OWNER_REUSE_MS = 60_000;
+const OWNER_CACHE_LIMIT = 512;
+const verifiedOwners = new Map();
+
+/** Test helper: clears the memoized process SID and the verified owners. */
 function resetPlatformCaches() {
   cachedUserSid = null;
+  verifiedOwners.clear();
+}
+
+/**
+ * Identifies a file system object, not its path: a replaced file has another
+ * file ID, and a renamed file keeps its own. Returns null when the volume does
+ * not report file IDs, so the owner is then read every time.
+ */
+function fileIdentity(targetPath) {
+  const { dev, ino, birthtimeNs } = fs.lstatSync(targetPath, { bigint: true });
+  return ino === 0n ? null : `${dev}:${ino}:${birthtimeNs}`;
 }
 
 /**
@@ -464,12 +480,27 @@ function parseSddlOwnerSid(sddl) {
  * semantics), which makes a DACL check that ignores the owner no
  * protection at all.
  *
+ * Each read starts PowerShell, which can take more than a second. An appliance
+ * validation needs about twenty of them within its 30-second limit, so a
+ * trusted owner is reused for one minute for the same object. Only a principal
+ * that may take ownership can change it in that time: the callers still read
+ * the DACL at every check, and it grants access to trusted principals only.
+ * An untrusted owner or a failed read is never kept.
+ *
  * @param {string} targetPath
  * @param {Set<string>} allowed
- * @param {{ label?: string, spawn?: Function }} [options]
+ * @param {{ label?: string, spawn?: Function, useCache?: boolean, now?: () => number }} [options]
  * @returns {string} the validated owner SID
  */
-function assertTrustedOwner(targetPath, allowed, { label = targetPath, spawn = spawnSync } = {}) {
+function assertTrustedOwner(
+  targetPath,
+  allowed,
+  { label = targetPath, spawn = spawnSync, useCache = spawn === spawnSync, now = () => performance.now() } = {},
+) {
+  const identity = useCache ? fileIdentity(targetPath) : null;
+  const known = identity === null ? undefined : verifiedOwners.get(identity);
+  if (known && now() - known.checkedAt < OWNER_REUSE_MS && allowed.has(known.ownerSid)) return known.ownerSid;
+  const checkedAt = now();
   const ownerSid = readWindowsOwnerSid(targetPath, { spawn });
   if (!allowed.has(ownerSid)) {
     throw buildError(
@@ -478,6 +509,10 @@ function assertTrustedOwner(targetPath, allowed, { label = targetPath, spawn = s
         "Administrators); an untrusted owner can rewrite the ACL at will, " +
         "which makes the DACL check above meaningless",
     );
+  }
+  if (identity !== null && fileIdentity(targetPath) === identity) {
+    if (verifiedOwners.size >= OWNER_CACHE_LIMIT) verifiedOwners.clear();
+    verifiedOwners.set(identity, { ownerSid, checkedAt });
   }
   return ownerSid;
 }
