@@ -61,6 +61,7 @@
  *                // explicitly. See buildDnsHookCommand.
  *                "--csr", csrPath,
  *                "--server", caEndpoint,
+ *                "--account", certbotAccountId       (optional),
  *                "-d", domain      (repeated per domain, in input order),
  *                "--cert-path", outCertPath,
  *                "--chain-path", "<outCertPath sibling>.chain.pem",
@@ -171,6 +172,7 @@ const RUN_RENEWAL_ALLOWED_KEYS = Object.freeze([
   "preferredChain",
   "eabKid",
   "eabHmacKey",
+  "certbotAccountId",
 ]);
 
 /**
@@ -409,6 +411,7 @@ function buildTypedOptionArgs({ preferredChain, eabKid, eabHmacKey }) {
  *   preferredChain?: string,
  *   eabKid?: string,
  *   eabHmacKey?: string,
+ *   certbotAccountId?: string,
  *   hookPlatform?: string,
  *   hookNodeExecPath?: string,
  * }} inputs
@@ -425,6 +428,7 @@ function buildAdapterArgs(kind, {
   preferredChain,
   eabKid,
   eabHmacKey,
+  certbotAccountId,
   hookPlatform,
   hookNodeExecPath,
 }) {
@@ -468,6 +472,7 @@ function buildAdapterArgs(kind, {
       csrPath,
       "--server",
       caEndpoint,
+      ...(certbotAccountId === undefined ? [] : ["--account", certbotAccountId]),
       ...domainFlags,
       "--cert-path",
       outputPaths.leafPath,
@@ -678,6 +683,8 @@ function createAcmeAdapter({
    *   Requires `eabKid`. Maps to `--eab-hmac-key` (redacted in argvUsed).
    * @param {(url: string) => { allowed: boolean, rejectionReason?: string, detail?: string }} options.checkCaEndpoint
    *   defense-in-depth policy re-check (policy engine's checkCaEndpoint).
+   * @param {string} [options.certbotAccountId] explicit local Certbot account ID.
+   *   Selection alone is not proof of issuance and does not enable revocation.
    * @param {boolean} [options.dryRun] map to --dry-run (certbot) / --test
    *   (acme.sh) so no real certificate is issued.
    * @returns {Promise<
@@ -712,12 +719,17 @@ function createAcmeAdapter({
       preferredChain,
       eabKid,
       eabHmacKey,
+      certbotAccountId,
     } = options;
 
     // (1) Programmer-error validation: fail loudly before any policy call
     // or exec. These are bugs in the dispatch wiring, not job outcomes.
     if (!isNonEmptyString(caEndpoint)) {
       throw new Error("acme: runRenewal requires a non-empty caEndpoint string");
+    }
+    if (certbotAccountId !== undefined &&
+        (kind !== "certbot" || typeof certbotAccountId !== "string" || !/^[a-f0-9]{32}$/.test(certbotAccountId))) {
+      throw new Error("acme: certbotAccountId requires a Certbot account ID (32 lowercase hexadecimal characters)");
     }
     if (!Array.isArray(domains) || domains.length === 0) {
       throw new Error("acme: runRenewal requires a non-empty domains array");
@@ -819,6 +831,7 @@ function createAcmeAdapter({
         preferredChain,
         eabKid,
         eabHmacKey,
+        certbotAccountId,
         hookPlatform: platform,
         hookNodeExecPath: nodeExecPath,
       }),

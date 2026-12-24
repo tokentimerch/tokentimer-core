@@ -8388,6 +8388,102 @@ paths:
                     code: CERTOPS_CERTIFICATE_NOT_FOUND
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/v1/workspaces/{id}/certops/certificates/{certId}/issuer-revocation:
+    get:
+      tags: [CertOps]
+      summary: Read issuer revocation eligibility and requests of a certificate
+      operationId: getCertOpsIssuerRevocation
+      description: >-
+        Applies the same checks as a new request without creating one, and returns the latest requests of this
+        registration. A CA response and a confirmed revocation are separate states. The deployment list contains only
+        what TokenTimer knows and does not prove that no other copy exists. Workspace viewers receive this answer
+        without agent and deployment names.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - { in: path, name: certId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Eligibility, exact certificate, known deployments and requests
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CertOpsIssuerRevocation" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: "Certificate not found, or issuer revocation is unavailable for this deployment" }
+    post:
+      tags: [CertOps]
+      summary: Request issuer revocation of a certificate
+      operationId: requestCertOpsIssuerRevocation
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - { in: path, name: certId, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirmed, expectedFingerprintSha256, reason, idempotencyKey]
+              properties:
+                confirmed: { type: boolean, enum: [true] }
+                expectedFingerprintSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                reason: { type: integer, enum: [0, 1, 3, 4, 5] }
+                idempotencyKey: { type: string, format: uuid }
+      responses:
+        "201": { description: Revocation request created }
+        "200": { description: Existing idempotent request returned }
+        "400": { description: Invalid request }
+        "403": { description: Forbidden }
+        "404": { description: Certificate or endpoint not found }
+        "409": { description: Request conflicts with current certificate or existing operation }
+  /api/v1/workspaces/{id}/certops/certificates/{certId}/issuer-revocation/{jobId}/confirm:
+    post:
+      tags: [CertOps]
+      summary: Confirm a pending issuer revocation again
+      operationId: confirmCertOpsIssuerRevocation
+      description: >-
+        A change of the Job approval setting, of a permission or of the workspace managers clears the pending
+        confirmation and its approval. Only the person who requested the revocation can confirm it again. The call
+        changes nothing while the confirmation is still valid.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - { in: path, name: certId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: jobId, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirmed, expectedFingerprintSha256]
+              properties:
+                confirmed: { type: boolean, enum: [true] }
+                expectedFingerprintSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+      responses:
+        "200": { description: Request confirmed }
+        "400": { description: Invalid confirmation }
+        "403": { description: The user did not request this revocation or has no write permission }
+        "404": { description: Request or endpoint not found }
+        "409": { description: The request is no longer waiting or its certificate changed }
+  /api/v1/workspaces/{id}/certops/certificates/{certId}/issuer-revocation/{jobId}/check:
+    post:
+      tags: [CertOps]
+      summary: Check the revocation status of a request now
+      operationId: checkCertOpsIssuerRevocation
+      description: >-
+        Asks the issuing agent to read the OCSP or CRL status of the original certificate. It never contacts the ACME
+        API and never sends the revocation request again. A check that is already waiting is returned as is.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - { in: path, name: certId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: jobId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "202": { description: Status check queued }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: Not available in this deployment }
+        "409": { description: "The request does not exist, is already confirmed or has no status to check" }
   /api/v1/workspaces/{id}/certops/certificates/{certId}/observations:
     get:
       tags: [CertOps]
@@ -10451,7 +10547,7 @@ paths:
           name: operation
           schema:
             type: string
-            enum: [issue, renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, noop, protocol_smoke, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof]
+            enum: [issue, renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, revoke-from-issuer, verify-issuer-revocation, noop, protocol_smoke, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof]
         - in: query
           name: source
           schema:
@@ -12035,6 +12131,8 @@ paths:
             share one certificate_jobs table but the executor lane holds no
             lease, so allowing an executor token to end a job an agent is still
             executing would land the agent's side effects against a terminal row.
+            Jobs that ask the CA for a revocation or check its status return the
+            same code for every executor event.
           content:
             application/json:
               schema:
@@ -12139,6 +12237,8 @@ paths:
             share one certificate_jobs table but the executor lane holds no
             lease, so allowing an executor token to end a job an agent is still
             executing would land the agent's side effects against a terminal row.
+            Jobs that ask the CA for a revocation or check its status return the
+            same code for every executor event.
           content:
             application/json:
               schema:
@@ -12410,6 +12510,8 @@ paths:
             executor lane holds no lease, so allowing an executor token to end a
             job an agent is still executing would land the agent's side effects
             against a terminal row.
+            Jobs that ask the CA for a revocation or check its status return the
+            same code for every executor event.
           content:
             application/json:
               schema:
@@ -14530,6 +14632,115 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    CertOpsIssuerRevocation:
+      type: object
+      required: [eligibility, certificate, deployments, requests]
+      properties:
+        topologyRedacted:
+          type: boolean
+          description: True when the CA address, agent or deployment names were hidden from a viewer. Absent otherwise.
+        eligibility:
+          type: object
+          required: [eligible, approvalRequired, reasons]
+          properties:
+            eligible: { type: boolean }
+            approvalRequired: { type: boolean }
+            reasons:
+              type: array
+              items:
+                type: object
+                required: [code, message]
+                properties:
+                  code:
+                    type: string
+                    enum: [workspace_paused, role_required, certificate_not_active, receipt_missing, receipt_ambiguous, agent_unavailable, agent_capability_missing, request_exists]
+                  message: { type: string }
+        certificate:
+          type: object
+          nullable: true
+          description: Exact certificate that a new request would revoke. Null without a usable issuance record.
+          properties:
+            fingerprintSha256: { type: string }
+            commonName: { type: string, nullable: true }
+            serialNumber: { type: string, nullable: true }
+            issuer: { type: string, nullable: true }
+            notAfter: { type: string, format: date-time, nullable: true }
+            directoryOrigin: { type: string, nullable: true, description: Null for a workspace viewer. }
+            agentName: { type: string, nullable: true, description: Null for a workspace viewer. }
+        deployments:
+          type: object
+          required: [items, total]
+          properties:
+            total: { type: integer, minimum: 0 }
+            items:
+              type: array
+              maxItems: 50
+              description: Empty for workspace viewers. They receive only the total.
+              items:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  label: { type: string, nullable: true }
+                  status: { type: string }
+                  lastSeenAt: { type: string, format: date-time, nullable: true }
+        requests:
+          type: array
+          maxItems: 20
+          description: Newest first.
+          items:
+            type: object
+            required: [jobId, jobStatus, reason, replaced, certificate, request, approval, caResponse, confirmation, actions]
+            properties:
+              jobId: { type: string, format: uuid }
+              jobStatus: { type: string }
+              reason: { type: integer, enum: [0, 1, 3, 4, 5] }
+              replaced: { type: boolean, description: The registration now holds another certificate. }
+              certificate: { type: object }
+              request:
+                type: object
+                properties:
+                  state: { type: string, enum: [waiting, cleared, in_progress, cancelled, done] }
+                  by: { type: string, nullable: true }
+                  at: { type: string, format: date-time, nullable: true }
+                  clearedAt: { type: string, format: date-time, nullable: true }
+                  clearedMessage: { type: string, nullable: true }
+              approval:
+                type: object
+                properties:
+                  state: { type: string, enum: [not_required, pending, not_given, approved, cleared, rejected] }
+                  by: { type: string, nullable: true }
+                  at: { type: string, format: date-time, nullable: true }
+              caResponse:
+                type: object
+                description: Answer to the request. An accepted request is not yet a confirmed revocation.
+                properties:
+                  state: { type: string, enum: [none, accepted, rejected, no_reply, not_sent] }
+                  at: { type: string, format: date-time, nullable: true }
+              confirmation:
+                type: object
+                description: Signed OCSP or CRL evidence for the original certificate.
+                properties:
+                  state: { type: string, enum: [not_started, checking, confirmed, deadline_passed] }
+                  startedAt: { type: string, format: date-time, nullable: true }
+                  deadlineAt: { type: string, format: date-time, nullable: true }
+                  nextCheckAt: { type: string, format: date-time, nullable: true }
+                  checkInProgress: { type: boolean }
+                  confirmedAt: { type: string, format: date-time, nullable: true }
+                  lastObservation:
+                    type: object
+                    nullable: true
+                    properties:
+                      verdict: { type: string, enum: [revoked, good, issuer_revoked, unknown, not_configured, disabled] }
+                      chainStatus: { type: string, enum: [valid, invalid, unknown] }
+                      checkedAt: { type: string, format: date-time }
+                      validUntil: { type: string, format: date-time, nullable: true }
+                      detail: { type: string, nullable: true, description: Null for a workspace viewer. }
+              actions:
+                type: object
+                properties:
+                  reconfirm: { type: boolean }
+                  cancel: { type: boolean }
+                  checkNow: { type: boolean }
     AutomationToken:
       type: object
       required: [id, workspace_id, name, token_prefix, scopes, inventory_token_id, created_at, expires_at, revoked_at, status]
@@ -16010,6 +16221,20 @@ components:
           type: boolean
           description: Approved read-only verification without installation or reload.
 
+    FileAcmeIssuanceReceipt:
+      type: object
+      additionalProperties: false
+      required: [operationId, accountId, accountUri, directoryUrl, certificatePem, certificateSha256, issuerPem, issuerSha256]
+      properties:
+        operationId: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.:-]+$' }
+        accountId: { type: string, minLength: 1, maxLength: 512 }
+        accountUri: { type: string, maxLength: 2048, pattern: '^https://[^\s/?#@]+(?:[/?#][^\s]*)?$' }
+        directoryUrl: { type: string, maxLength: 2048, pattern: '^https://[^\s/?#@]+(?:[/?#][^\s]*)?$' }
+        certificatePem: { type: string, minLength: 1, maxLength: 32768, pattern: '^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?$' }
+        certificateSha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+        issuerPem: { type: string, minLength: 1, maxLength: 32768, pattern: '^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?$' }
+        issuerSha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+
     MaterialDistribution_publicationReceipt:
       type: object
       additionalProperties: false
@@ -17438,6 +17663,8 @@ components:
             - reconcile-from-store
             - reload
             - revoke
+            - revoke-from-issuer
+            - verify-issuer-revocation
             - noop
             - issue
             - distribute-trust
@@ -17623,8 +17850,12 @@ components:
             accepted on an "issue" job are exactly the renew set (commandRef,
             caEndpoint, acmeKind, keyRotation, certPath, reloadService, verifyHost,
             verifyPort, dnsZone, dnsProvider); a renewalProfile snapshot is not
-            valid on an "issue" job. payload.issuerKind and payload.enrollment are
-            set by the control plane at signed dispatch and are refused on every
+            valid on an "issue" job. An "issue" pinned with assignedAgentId to a
+            Linux agent that supports account evidence may also name its Certbot
+            account in payload.certbotAccount (accountId, accountUri and a
+            directoryUrl equal to caEndpoint). The agent refuses the job unless its
+            local mapping matches. payload.issuerKind, payload.enrollment and
+            payload.certbotAccountEvidence are set by the control plane at signed dispatch and are refused on every
             operation with CERTOPS_JOB_EXECUTION_FIELD_INVALID, even when null.
         idempotencyKey:
           type: string
@@ -17931,7 +18162,7 @@ components:
           format: uuid
         operation:
           type: string
-          enum: [renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, noop, issue, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof]
+          enum: [renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, revoke-from-issuer, verify-issuer-revocation, noop, issue, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof]
         status:
           type: string
           enum: [pending_approval, approved, rejected, pending, claimed, running, succeeded, failed, blocked, cancelled, dry_run_complete, orphaned_unknown_effect, awaiting_issuer]
@@ -20862,7 +21093,7 @@ components:
                   maxItems: 16
                   items:
                     type: string
-                    enum: [renew, deploy, reload, revoke, noop, continue-enrollment, adcs-installation-proof, protocol_smoke, distribute-trust, revoke-trust, adcs-preflight, deploy-from-store, cleanup-from-store, reconcile-from-store]
+                    enum: [renew, deploy, reload, revoke, noop, continue-enrollment, adcs-installation-proof, protocol_smoke, distribute-trust, revoke-trust, revoke-from-issuer, verify-issuer-revocation, adcs-preflight, deploy-from-store, cleanup-from-store, reconcile-from-store]
     CertOpsAgentClaimResponse:
       type: object
       description: Signed claimed jobs. Each job is the signed dispatch payload the agent verifies before execution.
@@ -21236,6 +21467,35 @@ components:
                   type: string
                   maxLength: 128
                   description: Single-use dispatch nonce from the signed job payload.
+                issuerRevocationResult:
+                  type: object
+                  additionalProperties: false
+                  required: [outcome]
+                  properties:
+                    outcome:
+                      type: string
+                      enum: [refused, pre_send_failure, ca_rejected, ca_accepted, outcome_unknown, status_only]
+                  description: Issuer revocation submission outcome. Certificate status is verified separately.
+                issuerRevocationStatus:
+                  type: object
+                  additionalProperties: false
+                  required: [certificateSha256, issuerSha256, verdict, chainStatus, checkedAt]
+                  properties:
+                    certificateSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                    issuerSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                    verdict:
+                      type: string
+                      enum: [revoked, good, issuer_revoked, unknown, not_configured, disabled]
+                    chainStatus:
+                      type: string
+                      enum: [valid, invalid, unknown]
+                    checkedAt: { type: string, format: date-time, maxLength: 40 }
+                    validUntil: { type: string, format: date-time, maxLength: 40 }
+                    detail: { type: string, maxLength: 256 }
+                    revokedIssuerSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  description: OCSP or CRL status of the exact certificate and issuer named by an issuer revocation job.
+                fileAcmeIssuanceReceipt:
+                  $ref: "#/components/schemas/FileAcmeIssuanceReceipt"
                 publicationReceipt:
                   $ref: "#/components/schemas/MaterialDistribution_publicationReceipt"
                 deploymentReceipt:

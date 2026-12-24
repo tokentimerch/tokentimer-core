@@ -29,6 +29,43 @@ any mutation, on every platform including Windows: a "renew-only" agent (no
 `allowedCommands` profiles configured at all) refuses `distribute-trust`/
 `revoke-trust` the same way regardless of which platform it runs on.
 
+## Revoke at the issuing CA
+
+**Do not configure this yet.** The packaged agent does not offer the capability
+while its qualification is pending, so no request can be sent. The steps below
+are for a later release. They cover file certificates issued by a Linux agent
+with its own Certbot account, on self-hosted Core.
+
+1. Map the account in the agent's `config.json`, as below. The file already holds
+   the workspace and agent IDs; **Certificate details** shows the managed
+   certificate ID.
+2. Allow the directory in `policy.allowedCaEndpoints` and the CA's OCSP/CRL
+   origins in [`observedRevocation`](#check-revocation).
+3. Run `chmod -R go-w` on the `accounts` folder. The agent refuses account files
+   that its group can change.
+4. Restart the agent and renew the certificate. That renewal records the account.
+   Once available, [request the revocation](../../certificate-details.md#request-revocation-at-the-ca).
+   If **CA revocation** does not appear, look for `Certbot account` in the agent
+   and API logs, correct the cause and renew again.
+
+```json
+"issuerRevocationMappings": [{
+  "workspaceId": "<workspace ID>", "registrationId": "<managed certificate ID>", "agentId": "<agent ID>",
+  "accountId": "<Certbot account directory name>", "accountUri": "<uri from its regr.json>",
+  "directoryUrl": "https://acme.example.test/directory", "approvedOrigin": "https://acme.example.test",
+  "accountDirectory": "/opt/tokentimer-agent/state/acme/certbot/config/accounts/acme.example.test/directory/<accountId>"
+}]
+```
+
+Only the current certificate can be revoked: after a renewal, contact the CA to
+revoke the previous one. The agent must reach the CA directly at a public
+address, without a proxy.
+
+Only fresh OCSP or CRL evidence confirms the revocation. Partitioned CRLs, used
+by large public CAs, are not supported yet. Automatic checks stop after 7 days or
+at certificate expiry. If you restore both the database and the agent state from
+before a request, that request is sent again.
+
 ## Check revocation
 
 An agent can check whether the certificates it finds are revoked. It contacts

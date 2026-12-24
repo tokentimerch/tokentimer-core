@@ -1,5 +1,6 @@
 import { Box, Text, VStack } from '@chakra-ui/react';
 import { bindingLabel } from './WindowsCertificateUsage.jsx';
+import IssuerRevocationApprovalScope from './IssuerRevocationApprovalScope.jsx';
 
 // The request shows the current profile. A decision uses the job's frozen
 // profile instead, even if the registration has since changed.
@@ -379,6 +380,8 @@ function ScopeFields({ values }) {
 }
 
 export default function JobApprovalScope({ job }) {
+  if (job?.operation === 'revoke-from-issuer')
+    return <IssuerRevocationApprovalScope job={job} />;
   const scope = reviewScope(job);
   // A viewer never receives the scope, so its absence is not a problem to fix.
   if (!scope && job?.topologyRedacted) return null;

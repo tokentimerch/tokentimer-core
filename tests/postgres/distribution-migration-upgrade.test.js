@@ -174,7 +174,9 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
     assert.equal((await pool.query("SELECT count(*)::int AS count FROM certops_consumer_verification_outcomes WHERE workspace_id=$1",[f.workspaceId])).rows[0].count,5);
     const soloApproval = migrations.some(({ version, name }) =>
       version === 134 && name === "certops_solo_approval_authority");
-    const expectedJobs = soloApproval ? oldJobs.map((row) => ({ ...row, approval_authority: null })) : oldJobs;
+    const issuerRevocation = migrations.some(({ name }) => name === "certops_acme_file_issuance_receipts");
+    const expectedJobs = oldJobs.map((row) => ({ ...row, ...(soloApproval && { approval_authority: null }),
+      ...(issuerRevocation && { issuer_revocation_started_at: null, issuer_revocation_release: null }) }));
     assert.deepEqual(
       (await pool.query("SELECT * FROM certificate_jobs WHERE workspace_id=$1 ORDER BY id", [f.workspaceId])).rows,
       expectedJobs,
@@ -332,6 +334,7 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
   {"version":137,"name":"certops_agent_log_disabled_reason"},
   {"version":138,"name":"certops_store_only_connector"},
   {"version":139,"name":"certops_identity_restore"},
+  {"version":140,"name":"certops_acme_file_issuance_receipts"},
   {"version":141,"name":"workspace_automation_tokens"},
   {"version":142,"name":"automation_renewal_requests"},
 ]);

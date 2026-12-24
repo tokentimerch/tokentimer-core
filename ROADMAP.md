@@ -47,9 +47,11 @@ called stable while they are open.
   replace-compromised, decommission, and verify-revocation. Encrypted
   issuer credentials fail closed if the key is missing.
   The first increment validates ACME directories through the issuer API.
-  The [proposed ACME revocation design](docs/adr/0018-certops-acme-ca-revocation.md)
-  covers Linux agents. CA-backed revocation, step-ca and webhook connectors
-  remain open.
+  The [accepted ACME revocation design](docs/adr/0018-certops-acme-ca-revocation.md)
+  covers Linux agents. The next increment binds a signed revocation request
+  to the original Certbot issuance, records the CA submission and confirms it
+  with OCSP/CRL evidence. The capability awaits packaged-agent qualification.
+  Step-ca and webhook connectors remain open.
 - **Operational diagnostics**
   ([#232](https://github.com/tokentimerch/tokentimer-core/issues/232)).
   Correlate provider scan and import requests with the Run ID and show recovery

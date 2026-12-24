@@ -739,7 +739,8 @@ async function fenceAgentInFlightWork(options) {
             canceled_at = COALESCE(canceled_at, NOW()),
             updated_at = NOW()
       WHERE claimed_by_agent_id = $1
-        AND status = 'claimed'
+        -- An issuer status check only reads, so a running one has no effect to reconcile.
+        AND (status = 'claimed' OR (status = 'running' AND operation = 'verify-issuer-revocation'))
         AND lease_expires_at > NOW()
       RETURNING id, workspace_id, operation, subject_type, subject_id`,
     [options.agentId, reason],

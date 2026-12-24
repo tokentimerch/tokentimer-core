@@ -86,6 +86,7 @@ test("normal runner appends member verification and weekly digest settings to th
     assert.equal(after.find(row => row.version === 136).name, "workspace_weekly_digest_day");
     assert.equal(after.find(row => row.version === 137).name, "certops_agent_log_disabled_reason");
     assert.equal(after.find(row => row.version === 139).name, "certops_identity_restore");
+    assert.equal(after.find(row => row.version === 140).name, "certops_acme_file_issuance_receipts");
     assert.equal(after.find(row => row.version === 141).name, "workspace_automation_tokens");
     assert.equal(after.at(-1).version, 142);
     assert.equal(after.at(-1).name, "automation_renewal_requests");

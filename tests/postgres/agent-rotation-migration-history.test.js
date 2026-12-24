@@ -62,11 +62,13 @@ const rowsAt = (names, first) => names.map((name, index) => ({ version: first + 
 const logReason = { version: 137, name: "certops_agent_log_disabled_reason" };
 const storeOnly = { version: 138, name: "certops_store_only_connector" };
 const restore = { version: 139, name: "certops_identity_restore" };
+const receipts = { version: 140, name: "certops_acme_file_issuance_receipts" };
+const automation = [{ version: 141, name: "workspace_automation_tokens" }, { version: 142, name: "automation_renewal_requests" }];
 const digest = { version: 136, name: "workspace_weekly_digest_day" };
 const soloApproval = require(entry).migrations.filter(({ name }) => name === "certops_solo_approval_authority")
   .map(({ version, name }) => ({ version, name }));
-const canonicalUpgradeTail = [...rowsAt(releaseTail, 114), ...soloApproval, digest, logReason, storeOnly, restore];
-const independentTail = [...soloApproval.map(({ name }) => name), digest.name, logReason.name, storeOnly.name, restore.name];
+const canonicalUpgradeTail = [...rowsAt(releaseTail, 114), ...soloApproval, digest, logReason, storeOnly, restore, receipts, ...automation];
+const independentTail = [...soloApproval.map(({ name }) => name), digest.name, logReason.name, storeOnly.name, restore.name, receipts.name, ...automation.map(({ name }) => name)];
 const combinedUpgradeTail = [...releaseTail.filter(name => !rotationNames.has(name)), ...independentTail];
 
 test("fresh database applies the canonical rotation pair and restarts unchanged", { timeout: 120000 }, async () => {
