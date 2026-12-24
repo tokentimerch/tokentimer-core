@@ -50,6 +50,7 @@ function environmentFor(site) {
   if (["packages/agent/scripts/windows-node-preflight.test.js", "packages/agent/scripts/windows-service-ca.test.js"].includes(site.file)) return "windows-elevated";
   if (site.file === "packages/agent/src/issuers/adcs-enrollment-reconcile.test.js") return "openssl-fixtures";
   if (site.file === "packages/agent/src/material-store/material-store.test.js" && site.name.startsWith("real ")) return "distribution-vault-adapter";
+  if (site.file === "packages/agent/scripts/host/outage-memory.test.js") return "linux-filesystem";
   if (site.file === windowsPathFile) return "windows-powershell-filesystem";
   if (["tests/e2e/helpers/certops-acme-ca-watch.test.js", "tests/e2e/helpers/certops-acme-store-native-qualification.test.js"].includes(site.file)) return "windows-store-qualification-helpers";
   if (site.file === windowsContainedFile) return "windows-native-process-containment";
