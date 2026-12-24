@@ -66,7 +66,7 @@ If you set `existingSecret`, Helm stops generating the keys for that group. Supp
 
 Create the Secret before installation or upgrade. This check needs Helm 3.15 or later for `--hide-secret`. Run `helm upgrade --install` with your normal release, chart, version, namespace and values plus `--dry-run=server --hide-secret`. Protect the output. If your Helm version does not support `--hide-secret`, upgrade Helm before running the check. The chart checks both CertOps keys for 64 hexadecimal characters when it can read the Secret. Offline `helm template` cannot validate cluster Secrets.
 
-Worker CronJobs inherit the application Secret through `envFrom`, including wrapping keys. Use a reviewed chart override if workers need separate permissions.
+Worker CronJobs and the `auto-sync-requests` Deployment inherit the application Secret through `envFrom`, including wrapping keys. Use a reviewed chart override if workers need separate permissions. After you change the data in an existing Secret, [restart the API and the listener](../../deploy/helm/README.md#rotate-an-existing-secret).
 
 ## CertOps keys
 

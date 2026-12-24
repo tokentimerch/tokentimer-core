@@ -147,6 +147,7 @@ deploy/helm/README.md#pause-topology-and-operations
 deploy/helm/README.md#prerequisites
 deploy/helm/README.md#private-registry
 deploy/helm/README.md#quick-start
+deploy/helm/README.md#rotate-an-existing-secret
 deploy/helm/README.md#secrets-management
 deploy/helm/README.md#security
 deploy/helm/README.md#sso-keyring
