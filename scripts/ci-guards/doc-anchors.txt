@@ -803,8 +803,11 @@ docs/certops/agent/windows/setup.md#private-api-ca
 docs/certops/agent/windows/setup.md#windows-agent-requirements-and-configuration
 docs/certops/agent/windows/verify-archive.md#check-a-package-with-bundled-nodejs
 docs/certops/agent/windows/verify-archive.md#check-a-signed-package
+docs/certops/agent/windows/verify-archive.md#check-the-package
 docs/certops/agent/windows/verify-archive.md#check-versions-0210-to-0230
+docs/certops/agent/windows/verify-archive.md#check-without-internet-access
 docs/certops/agent/windows/verify-archive.md#extract-into-a-protected-directory
+docs/certops/agent/windows/verify-archive.md#if-windows-asks-or-refuses
 docs/certops/agent/windows/verify-archive.md#install-manually
 docs/certops/agent/windows/verify-archive.md#offline-checks-and-refusals
 docs/certops/agent/windows/verify-archive.md#verify-the-windows-agent-archive
