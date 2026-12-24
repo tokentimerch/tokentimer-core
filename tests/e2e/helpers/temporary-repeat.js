@@ -136,7 +136,7 @@ async function repeatWrongLeaf(c, run) {
   note(`TOTAL ${JSON.stringify({ ...totals, p50: times[times.length >> 1], max: times.at(-1) })}`);
 }
 async function repeatLostClaim(c, run) {
-  const trace = require("./temporary-trace"), drain = attempt > 12, totals = { drain, rounds: 0, passed: 0, stuck: 0, failed: 0, deadClaims: 0, deadAfterCreate: 0 };
+  const trace = require("./temporary-trace"), drain = attempt > 12, totals = { drain, rounds: 0, passed: 0, stuck: 0, failed: 0, deadClaims: 0, deadAfterCreate: 0, dropped: 0, deadForwarded: 0 };
   const worker = await import(require("node:url").pathToFileURL(c.repoWorker).href);
   const ids = () => { try { const service = Number(c.powershell("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId")); return processes(c.powershell, `ProcessId=${service} OR ParentProcessId=${service}`).map((entry) => `${entry.name}:${entry.pid}@${entry.at?.slice(11, 23)}`).join(","); } catch (error) { return error.message.slice(0, 100); } };
   note(`MODE drain=${drain}`);
@@ -175,6 +175,7 @@ async function repeatLostClaim(c, run) {
     catch (error) { totals.failed++; await failure(`round=${round}`, error, c); if (totals.failed > 2) break; }
     const dead = trace.entries.filter((entry) => entry.at >= begun && entry.at >= marks.restart && entry.at <= (marks.created || "99") && /claim$/.test(entry.url) && entry.readerGone);
     totals.deadClaims += dead.length > 0; totals.deadAfterCreate += dead.some((entry) => entry.at >= marks.create);
+    totals.dropped += trace.entries.filter((entry) => entry.at >= begun && entry.dropped).length; totals.deadForwarded += dead.filter((entry) => entry.forwarded).length;
     if (round <= 3 || stuck) note(`ROUND ${round} stuck=${stuck} marks=${JSON.stringify(marks)} before=${before} dead=${dead.map(trace.line).join(" | ").slice(0, 900)}`);
     if (round === 1) note(`FIRST PASS stuck=${stuck}`);
   }

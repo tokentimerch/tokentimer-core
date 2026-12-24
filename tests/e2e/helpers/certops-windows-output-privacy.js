@@ -5,8 +5,13 @@
  * this helper verifies intentional output withholding, not live forwarding of
  * child console lines. Reports contain only bounded public counts/booleans. */
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto"),http=require("node:http");
-// Long enough to notice a connection that was closed before its request was read.
-const SENDER_CHECK_MS=50;
+const FREE_RUN_MS=50;
+/* A PowerShell step of the journey blocks this process. Run `then` once the process has run freely for a moment:
+ * it then knows which connections were closed meanwhile. A late timer means that it was blocked again. */
+function afterFreeRun(then){
+ const from=performance.now();
+ setTimeout(()=>{if(performance.now()-from>2*FREE_RUN_MS)afterFreeRun(then);else then();},FREE_RUN_MS);
+}
 async function prepareOutputPrivacy(workDir,program,args,upstreamUrl,{acmeRoot}={}){
  const startedAt=new Date().toISOString();
  const upstreamOrigin=new URL(upstreamUrl);assert.equal(upstreamOrigin.protocol,"http:");assert.equal(upstreamOrigin.hostname,"127.0.0.1");assert.equal(upstreamOrigin.pathname,"/");assert.equal(upstreamOrigin.search,"");assert.equal(upstreamOrigin.hash,"");assert.equal(upstreamOrigin.username,"");assert.equal(upstreamOrigin.password,"");const upstreamPort=Number(upstreamOrigin.port);assert.ok(Number.isInteger(upstreamPort)&&upstreamPort>=1&&upstreamPort<=65535);
@@ -23,7 +28,7 @@ async function prepareOutputPrivacy(workDir,program,args,upstreamUrl,{acmeRoot}=
  require("../../../packages/agent/src/platform").applyRestrictivePermissions(recipePath,{kind:"file"});
  const transport={inspectedUploads:0,secretsObserved:false,oversizedUpload:false};
  const pendingUpstream=new Set(),heldResults=new Set(),pendingResultBodies=new Set();let resultBarrier=null;
- const relay=(request,response)=>{
+ const server=http.createServer((request,response)=>{
   const agentPath=/^\/api\/v1\/certops\/agent\/(?:register|heartbeat|jobs\/(?:claim|results|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/(?:lease|logs)))$/;
   if(request.method!=="POST"||!agentPath.test(request.url)){response.statusCode=404;response.end();return;}
   const seen=require("./temporary-trace").request(request,response);
@@ -58,13 +63,9 @@ async function prepareOutputPrivacy(workDir,program,args,upstreamUrl,{acmeRoot}=
    const chunks=[];let size=0;request.on("data",chunk=>{size+=chunk.length;if(size<=1048576)chunks.push(chunk);else transport.oversizedUpload=true;});
    request.on("end",()=>{transport.inspectedUploads++;const body=Buffer.concat(chunks).toString("utf8");for(const secret of [recipe.bearer,recipe.password,recipe.pemPayload,"-----BEGIN PRIVATE KEY-----"])if(body.includes(secret))transport.secretsObserved=true;});
   }
-  request.pipe(upstream);
- };
- // A PowerShell step of the journey blocks this process, and so this relay. The claim it reads next may come from
- // an agent stopped meanwhile: the API would hand a new job to nobody, for its whole lease.
- const server=http.createServer((request,response)=>{
-  if(!request.url.endsWith("/jobs/claim")){relay(request,response);return;}
-  const readAt=require("./temporary-trace").at();setTimeout(()=>{if(!request.socket.destroyed)relay(request,response);else require("./temporary-trace").drop(request,readAt);},SENDER_CHECK_MS);
+  if(!request.url.endsWith("/jobs/claim")){request.pipe(upstream);return;}
+  // Forwarding the claim of an agent that has stopped would give the next job to nobody, for its whole lease.
+  upstream.once("socket",socket=>socket.once("connect",()=>afterFreeRun(()=>{if(request.socket.destroyed){seen.drop();upstream.destroy();}else{seen.forward();request.pipe(upstream);}})));
  });
  await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
  return {recipe,directory,transport,startedAt,agentUrl:`http://127.0.0.1:${server.address().port}`,

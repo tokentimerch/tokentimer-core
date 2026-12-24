@@ -12,13 +12,15 @@ function request(incoming, response) {
   entries.push(entry); if (entries.length > 4000) entries.shift();
   response.once("finish", () => { entry.finished = at(); });
   response.once("close", () => { entry.delivered = response.writableFinished && !entry.readerGone; });
-  return (answer) => {
+  const seen = (answer) => {
     entry.answered = at(); entry.status = answer.statusCode; entry.readerGone = socket.destroyed || Boolean(connection.closed);
     if (!/claim$/.test(entry.url)) return;
     const chunks = []; answer.on("data", (chunk) => chunks.push(chunk));
     answer.on("end", () => { try { const text = Buffer.concat(chunks).toString("utf8"), body = JSON.parse(text); entry.jobs = (body.jobs || body.body?.jobs || []).length; } catch { entry.jobs = "?"; } });
   };
+  seen.drop = () => { entry.status = `DROPPED ${at()}`; entry.dropped = true; entry.readerGone = true; };
+  seen.forward = () => { entry.forwarded = at(); };
+  return seen;
 }
-const line = (entry) => `${entry.at} ${entry.url} s${entry.socket.id}(${entry.socket.first}${entry.socket.closed ? `,closed ${entry.socket.closed}${entry.socket.failed ? " error" : ""}` : ""}) -> ${entry.answered || "-"} ${entry.status || ""} jobs=${entry.jobs ?? ""} readerGone=${entry.readerGone} delivered=${entry.delivered}`;
-const drop = (incoming, readAt) => entries.push({ at: readAt, url: incoming.url.split("/").slice(-2).join("/"), socket: sockets.get(incoming.socket) || { id: 0, first: "?" }, status: "DROPPED", readerGone: true, delivered: false });
-module.exports = { drop, request, entries, gaps, line, at };
+const line = (entry) => `${entry.at} ${entry.url} s${entry.socket.id}(${entry.socket.first}${entry.socket.closed ? `,closed ${entry.socket.closed}${entry.socket.failed ? " error" : ""}` : ""}) forwarded=${entry.forwarded || "-"} -> ${entry.answered || "-"} ${entry.status || ""} jobs=${entry.jobs ?? ""} readerGone=${entry.readerGone} delivered=${entry.delivered}`;
+module.exports = { request, entries, gaps, line, at };

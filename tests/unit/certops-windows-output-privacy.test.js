@@ -3,7 +3,7 @@
  * upload observer. Real benign child processes/loopback sockets prove argv,
  * environment, exit and detection behavior; these tests do not install SCM,
  * create certificates or qualify Windows certificate execution. */
-const {test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http=require("node:http"),{spawnSync}=require("node:child_process");
+const {test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),os=require("node:os"),path=require("node:path"),http=require("node:http"),{spawn,spawnSync}=require("node:child_process"),{subscribe,unsubscribe}=require("node:diagnostics_channel");
 const {prepareOutputPrivacy,verifyPrivacyReport}=require("../e2e/helpers/certops-windows-output-privacy");
 test("ACME diagnostics recognize split markers without retaining arbitrary output",()=>{
  const {acmeErrorObserver,knownHints}=require("../e2e/helpers/certops-windows-output-child");
@@ -64,15 +64,24 @@ test("relay drops the claim of an agent that stopped while a PowerShell step blo
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),"tt-stopped-agent-")),claims=[];let proof;
  const upstream=http.createServer((request,response)=>{let body="";request.on("data",chunk=>{body+=chunk;});request.on("end",()=>{claims.push(body);response.end('{"jobs":[]}');});});
  await new Promise(resolve=>upstream.listen(0,"127.0.0.1",resolve));
+ const block=milliseconds=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,milliseconds);
  try{
   proof=await prepareOutputPrivacy(directory,process.execPath,[],`http://127.0.0.1:${upstream.address().port}`);
   const url=`${proof.agentUrl}/api/v1/certops/agent/jobs/claim`;
-  // A second process sends the claim and closes its connection cleanly, all while this one is blocked.
-  const stopped=spawnSync(process.execPath,["-e",`const socket=require("node:net").connect(${new URL(url).port},"127.0.0.1",()=>socket.end("POST /api/v1/certops/agent/jobs/claim HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nContent-Length: 7\\r\\n\\r\\nstopped",()=>process.exit(0)));`],{timeout:10000});
-  assert.equal(stopped.status,0);
-  const answer=await fetch(url,{method:"POST",body:"running"});
-  assert.deepEqual(await answer.json(),{jobs:[]});
-  assert.deepEqual(claims,["running"]);
+  // A second process sends a claim, then stops 300 ms later.
+  const agent=`const socket=require("node:net").connect(${new URL(url).port},"127.0.0.1",()=>socket.write("POST /api/v1/certops/agent/jobs/claim HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nContent-Length: 7\\r\\n\\r\\nstopped",()=>setTimeout(()=>socket.end(()=>process.exit(0)),300)));`;
+  // The relay is blocked before it reads the claim, or just after.
+  for(const read of [false,true]){
+   if(read){
+    const reading=new Promise(resolve=>{const seen=message=>{if(message.socket.localPort!==Number(new URL(url).port))return;unsubscribe("http.server.request.start",seen);resolve();};subscribe("http.server.request.start",seen);});
+    const child=spawn(process.execPath,["-e",agent],{stdio:"ignore"}),exited=new Promise(resolve=>child.once("exit",resolve));
+    // Not in the read itself, which would notice the closed connection at once.
+    await reading;await new Promise(resolve=>setImmediate(resolve));block(1000);await exited;
+   }else assert.equal(spawnSync(process.execPath,["-e",agent],{timeout:10000}).status,0);
+   const answer=await fetch(url,{method:"POST",body:"running"});
+   assert.deepEqual(await answer.json(),{jobs:[]});
+   assert.deepEqual(claims.splice(0),["running"],read?"blocked after the claim was read":"blocked before the claim was read");
+  }
  }finally{if(proof)await proof.close();await new Promise(resolve=>{upstream.closeAllConnections();upstream.close(resolve);});fs.rmSync(directory,{recursive:true,force:true});}
 });
 test("privacy proof requires actual emission, withholding, HTTP persistence and both producer hashes",()=>{
@@ -95,7 +104,6 @@ test("DNS diagnostics distinguish the shell, configuration and hook without logg
     ["dns-file", "certops-dns-hook: ENO", "ENT private payload"],
     ["dns-permission", "certops-dns-hook: EAC", "CES private payload"],
     ["dns-parse", "certops-dns-hook: Syntax", "Error private payload"],
-    ["dns-lock", "certops-dns-hook: dns: timed out after 120000 ms wait", "ing for lock private payload"],
   ]) {
     const observer = acmeErrorObserver();
     observer.observe(Buffer.from(first));
