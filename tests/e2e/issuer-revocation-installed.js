@@ -12,7 +12,7 @@
  *
  * Every scenario compares records that TokenTimer does not control: how many
  * revocation requests reached the CA for one certificate, and the status that
- * the CA itself reports. It qualifies neither a public CA nor ARM64.
+ * the CA itself reports. It does not qualify a public CA.
  */
 const assert = require("node:assert/strict");
 const { createHash, randomUUID, X509Certificate } = require("node:crypto");
@@ -205,6 +205,7 @@ async function main() {
   }
   const scheduled = [];
   const accepted = [{ status: 200, problem: null }];
+  const alreadyRevoked = { status: 400, problem: "urn:ietf:params:acme:error:alreadyRevoked" };
 
   try {
     run("systemctl", ["is-system-running", "--wait"], { timeout: 60000 });
@@ -367,6 +368,24 @@ async function main() {
       return { revocationRequestsAtCa: 1, caStatus: await lab.certificate(leaf.pem), confirmedBySignedStatus: inputs.statusKind };
     });
 
+    if (inputs.statusKind === "crl") await scenario("partitioned-crl-confirms-nothing", async () => {
+      leaf = await renew();
+      lab.setStatus("partitioned");
+      const { job: { id } } = await ask(leaf.fingerprint);
+      await finished(id, "succeeded");
+      assert.equal(await lab.certificate(leaf.pem), "Revoked");
+      await call(requester, "POST", `${revocation()}/${id}/check`, {}, 202);
+      await waitFor(async () => (await current(id)).confirmation.lastObservation, "a status check of the partitioned CRL");
+      assert.ok(lab.partitionedReads() > 0, "The agent never read the partitioned CRL");
+      const { confirmation } = await current(id);
+      assert.deepEqual([confirmation.state, confirmation.lastObservation.verdict], ["checking", "unknown"]);
+      await ask(leaf.fingerprint, { expected: 409 });
+      lab.setStatus("live");
+      await checkNow(id);
+      assert.deepEqual(lab.posts(leaf.fingerprint), accepted);
+      return { partitionedCrlVerdict: "unknown", confirmedByPartitionedCrl: false, confirmedByFullCrl: true, revocationRequestsAtCa: 1 };
+    });
+
     if (inputs.statusKind === "ocsp") {
       await scenario("lost-reply-restart-and-replacement", async () => {
         leaf = await renew();
@@ -494,9 +513,26 @@ async function main() {
         await startAgent();
         await finished(id, "succeeded");
         await checkNow(id);
-        assert.equal(lab.posts(leaf.fingerprint).length, 2);
+        assert.deepEqual(lab.posts(leaf.fingerprint), [...accepted, alreadyRevoked]);
         assert.equal(await lab.certificate(leaf.pem), "Revoked");
         return { databaseRestored: database, databaseAndAgentStateRestored: { jobStatus: "succeeded", revocationRequestsAtCa: 2, confirmedBySignedStatus: true } };
+      });
+
+      await scenario("already-revoked-at-the-ca", async () => {
+        leaf = await renew();
+        // Someone revokes the certificate at the CA without TokenTimer, with the
+        // same Certbot account.
+        await runAsync("certbot", ["revoke", "--non-interactive", "--no-delete-after-revoke", "--reason", "keycompromise", "--server", lab.directoryUrl,
+          "--cert-path", certPath, "--config-dir", `${STATE}/acme/certbot/config`, "--work-dir", path.join(work, "certbot-work"), "--logs-dir", path.join(work, "certbot-logs")]);
+        assert.deepEqual(lab.posts(leaf.fingerprint), accepted);
+        assert.equal(await lab.certificate(leaf.pem), "Revoked");
+        const { job: { id } } = await ask(leaf.fingerprint);
+        await finished(id, "succeeded");
+        assert.deepEqual(lab.posts(leaf.fingerprint), [...accepted, alreadyRevoked]);
+        const answered = await current(id);
+        assert.deepEqual([answered.caResponse.state, answered.confirmation.state], ["accepted", "checking"]);
+        await checkNow(id);
+        return { problem: alreadyRevoked.problem, caResponseShown: "accepted", confirmedBySignedStatus: true };
       });
 
       await scenario("ca-rejects-the-account", async () => {
