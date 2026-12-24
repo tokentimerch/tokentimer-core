@@ -847,6 +847,47 @@ describe('AgentFleetPanel', () => {
     });
   });
 
+  it('edits the groups for discovered certificates while downtime alerts are off', async () => {
+    useCertOpsCanManageMock.mockReturnValue(true);
+    const [agent, ...others] = sampleAgents();
+    useCertOpsAgentsMock.mockReturnValue(
+      agentsState({
+        agents: [{ ...agent, downtimeAlertsEnabled: false }, ...others],
+      })
+    );
+    updateAgentAlertSettingsMock.mockResolvedValue({ agent });
+
+    renderWithProviders(<AgentFleetPanel />);
+    fireEvent.click(
+      screen.getAllByRole('button', { name: /^Actions for / })[0]
+    );
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: 'Edit alerting' })
+    );
+    expect(
+      await screen.findByText(/Certificates already in the inventory keep/)
+    ).toBeInTheDocument();
+    const picker = await screen.findByRole('button', {
+      name: 'Contact groups',
+    });
+    await waitFor(() => expect(picker).toBeEnabled());
+    fireEvent.click(picker);
+    fireEvent.pointerDown(await screen.findByText(/On-call/));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(updateAgentAlertSettingsMock).toHaveBeenCalledWith(
+        'ws-1',
+        'row-1',
+        {
+          downtimeAlertsEnabled: false,
+          contactGroupId: 'g1',
+          contactGroupIds: ['g1'],
+        }
+      );
+    });
+  });
+
   it('surfaces an error when the selected contact group no longer exists', async () => {
     useCertOpsCanManageMock.mockReturnValue(true);
     useCertOpsAgentsMock.mockReturnValue(

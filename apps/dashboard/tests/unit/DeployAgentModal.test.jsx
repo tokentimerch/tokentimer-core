@@ -478,7 +478,7 @@ describe('DeployAgentModal', () => {
     ).toBeInTheDocument();
   });
 
-  it('hides the contact group selector once downtime alerts are unchecked, and sends the unchecked state', async () => {
+  it('keeps the contact groups for discovered certificates when downtime alerts are off', async () => {
     useCertOpsCanManageMock.mockReturnValue(true);
     createBootstrapTokenMock.mockResolvedValue({
       token: { id: 'bt-1', name: 'dc1-edge' },
@@ -490,7 +490,13 @@ describe('DeployAgentModal', () => {
     fireEvent.click(
       screen.getByRole('checkbox', { name: 'Agent downtime alerts' })
     );
-    expect(screen.queryByText('Contact groups')).not.toBeInTheDocument();
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Contact groups' })
+    );
+    fireEvent.pointerDown(await screen.findByText(/^Security$/));
+    expect(
+      screen.getByText(/New certificates this agent discovers start with/)
+    ).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText(/^Name/), {
       target: { value: 'dc1-edge' },
@@ -504,6 +510,7 @@ describe('DeployAgentModal', () => {
     });
     const [, payload] = createBootstrapTokenMock.mock.calls[0];
     expect(payload.downtimeAlertsEnabled).toBe(false);
+    expect(payload.contactGroupIds).toEqual(['g2']);
   });
 
   it('sends the explicitly selected contact group ids', async () => {

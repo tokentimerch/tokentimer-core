@@ -20,6 +20,7 @@ const {
   TOKEN_EXPIRY_ALERT_PREFIX,
 } = require("../../src/shared/retiredCertificateAlerts");
 const {
+  loadAssignedGroupIds,
   replaceAssetContactGroups,
 } = require("../../src/shared/replaceAssetContactGroups");
 
@@ -786,6 +787,38 @@ async function existingCertOpsToken(client, certificate, options, domains) {
   return byShape.rows[0] || null;
 }
 
+/**
+ * Contact groups a token takes from the agent that first reported its
+ * certificate. Membership is read from the database for the authenticated agent
+ * row, never from the observation. Groups deleted from the workspace are left
+ * out; an empty result means the workspace default.
+ *
+ * Contact groups are JSONB entries without a foreign key. The share lock makes a
+ * concurrent settings change wait for this transaction, so its cleanup of
+ * deleted groups also sees the memberships written here.
+ */
+async function contactGroupIdsFromAgent(client, { workspaceId, agentRowId }) {
+  const assignedIds = await loadAssignedGroupIds({
+    client,
+    kind: "agent",
+    assetId: agentRowId,
+    workspaceId,
+  });
+  if (assignedIds.length === 0) return [];
+
+  const settings = await client.query(
+    "SELECT contact_groups FROM workspace_settings WHERE workspace_id = $1 FOR SHARE",
+    [workspaceId],
+  );
+  const groups = settings.rows[0]?.contact_groups;
+  const currentIds = new Set(
+    (Array.isArray(groups) ? groups : [])
+      .filter((group) => group?.id != null)
+      .map((group) => String(group.id)),
+  );
+  return assignedIds.filter((id) => currentIds.has(id));
+}
+
 async function ensureManagedCertificateToken(
   client,
   certificate,
@@ -850,12 +883,20 @@ async function ensureManagedCertificateToken(
   );
   const tokenId = token.rows[0].id;
   if (options.workspaceId) {
+    // Only a token inserted here takes the agent's groups. Every reuse path
+    // above returned earlier and keeps the routing already on the token.
+    const contactGroupIds = options.contactGroupsFromAgentRowId
+      ? await contactGroupIdsFromAgent(client, {
+          workspaceId: options.workspaceId,
+          agentRowId: options.contactGroupsFromAgentRowId,
+        })
+      : [];
     await replaceAssetContactGroups({
       client,
       kind: "token",
       assetId: tokenId,
       workspaceId: options.workspaceId,
-      ids: [],
+      ids: contactGroupIds,
     });
   }
   return tokenId;
