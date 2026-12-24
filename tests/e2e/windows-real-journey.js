@@ -888,6 +888,10 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     keyReuseRefusalProof = await runNamedScenario(reuseHelper.scenarioName, () => reuseHelper.qualifyKeyReuseRefusal({publicSession,pool,workspaceId,certificateId,profileId:managed.profile_id,configDir,domain,port,roots,thumbprint,powershell:ps,run:command,dnsRequestCount:requestCount}));
     reuseHelper.verifyProof(keyReuseRefusalProof);
     multiTargetAdmissionProof=await runNamedScenario(multiTargetAdmission.SCENARIO,()=>multiTargetAdmission.qualify({receipt:installedPathReceipt,configDir,ps,pool,workspaceId,certificateId,profileId:managed.profile_id,agentId,publicSession,dnsRequestCount:requestCount,acmeReceiptDirectory:outputPrivacy.directory,ownedJobs,thumbprint,domain,port,roots}));
+    if (require("./helpers/temporary-repeat").attempt > 10) {
+      await require("./helpers/temporary-repeat").repeatWrongLeaf({publicSession,pool,workspaceId,agentId,certificateId,configDir,workDir,repoRoot,domain,port,roots,thumbprint,powershell:ps,run:command,ownedJobs}, require("./helpers/certops-windows-wrong-leaf").runWrongLeaf);
+      throw new Error("Temporary end of the measurement");
+    }
     await require("./helpers/certops-windows-wrong-leaf").qualifyWrongLeaf({publicSession,pool,workspaceId,agentId,certificateId,configDir,workDir,repoRoot,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil,ownedJobs});
     const worker = await import(require("node:url").pathToFileURL(path.join(repoRoot, "apps/worker/src/certops-worker.js")).href);
     const renewals = require("./helpers/certops-windows-two-renewals");
@@ -984,7 +988,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     });
     command("sc.exe", ["failure", "TokenTimerAgent", "reset=", "60", "actions=", "restart/1000"]);
     checkpoint?.journeyStep("verified-rollback");
-    const verifiedRollback=await runNamedScenario(verifyRollback.SCENARIO,()=>verifyRollback.qualify({receipt:installedPathReceipt,configDir,ps,run:command,pool,workspaceId,certificateId,agentId,publicSession,ownedJobs,ownedShadows:ownedVerifyRollback,mark:(stage)=>checkpoint?.journeyStep(stage),waitUntil,thumbprint:deployedThumbprint,domain,site,port,roots}));
+    const verifiedRollback=await runNamedScenario(verifyRollback.SCENARIO,()=>verifyRollback.qualify({temporary:{armDns,barrierObserved,releaseDns,worker,workDir,acmeRoot:acmeRoot.root,crash:{powershell:ps,workDir,configDir,nodePath:installedPaths.installedNode(installedPathReceipt),commandRoots:[path.join(workDir,"app/bin/tokentimer-agent.js"),path.join(workDir,"app/bin/tokentimer-agent-host-amd64.exe"),configDir,outputPrivacy.directory]}},receipt:installedPathReceipt,configDir,ps,run:command,pool,workspaceId,certificateId,agentId,publicSession,ownedJobs,ownedShadows:ownedVerifyRollback,mark:(stage)=>checkpoint?.journeyStep(stage),waitUntil,thumbprint:deployedThumbprint,domain,site,port,roots}));
     verifyRollbackProof=verifiedRollback.proof;renewed=verifiedRollback.latestLeaf;deployedThumbprint=verifiedRollback.latestThumbprint;
     checkpoint?.journeyStep("public-retirement");
     publicRetirementProof = await runNamedScenario(publicRetirement.SCENARIO, () => publicRetirement.qualifyPublicRetirement({receipt:installedPathReceipt,configDir,publicSession,pool,workspaceId,agentId,ps,baseUrl,domain,port,roots,thumbprint:deployedThumbprint}));
