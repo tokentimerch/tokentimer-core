@@ -127,7 +127,7 @@ test("upgrades a real main database with PagerDuty recovery at migration 114 and
       [139, "certops_identity_restore"],
       [141, "workspace_automation_tokens"],
       [142, "automation_renewal_requests"],
-      [148, "system_admin_membership_origin"],
+      [149, "system_admin_membership_origin"],
     ]);
     const preserved = await client.query("SELECT version,name,executed_at FROM migrations WHERE version <= 114 ORDER BY version");
     assert.deepEqual(preserved.rows, before);

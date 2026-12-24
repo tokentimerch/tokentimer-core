@@ -65,7 +65,8 @@ are reservations, not no-op migrations. They do not install another feature.
 | 138 | certops_store_only_connector | Pin the Windows Store connector to each distribution approval and snapshot |
 | 139 | certops_identity_restore | Require an audited action to restore a decommissioned identity |
 | 143–147 | Reserved | Appliance deployment destinations, not merged yet |
-| 148 | system_admin_membership_origin | Record workspace access created by the system admin role |
+| 148 | Reserved | Alert channel test results, not merged yet |
+| 149 | system_admin_membership_origin | Record workspace access created by the system admin role |
 
 Keep the solo confirmation migration at 134 and the weekly digest day at 136. The runner preserves both reviewed preview orders. Before integrating any later unpublished migration currently numbered 130–135, give it an unused reservation above 149. If a preview already applied that migration at a lower number, qualify that exact ledger and its schema dependencies before changing the canonical reservation.
 

@@ -51,28 +51,32 @@ test("retirement preview keeps an already applied rotation tail before recovery"
   }
 });
 
-test("an upgraded preview receives migrations 143 to 147 before or after 148", () => {
+test("an upgraded preview receives migrations 143 to 147 before or after 148 and 149", () => {
   const identities = (rows) => rows.map(({ version, name }) => ({ version, name }));
   const reserved = [143, 144, 145, 146, 147];
   const present = new Set(migrations.map(({ version }) => version));
   // Stand-ins until the reserved migrations are part of the registry.
-  const registry = [...migrations, ...reserved.filter((version) => !present.has(version))
+  const registry = [...migrations, ...[...reserved, 148].filter((version) => !present.has(version))
     .map((version) => ({ version, name: `reserved_${version}`, sql: "SELECT 1" }))];
   const nameOf = (number) => registry.find(({ version }) => version === number).name;
-  const without = (excluded) => registry.filter(({ version }) => !excluded.includes(version));
-  for (const [first, next] of [[without(reserved), reserved], [without([148]), [148]]]) {
-    const applied = identities(composeMigrations(first, [...preview, ...appended]));
-    const last = applied.at(-1).version;
-    const complete = [...applied, ...next.map((number, index) => ({ version: last + 1 + index, name: nameOf(number) }))];
-    // An interrupted upgrade resumes with the same plan.
-    for (let count = applied.length; count <= complete.length; count++) {
-      assert.deepEqual(identities(composeMigrations(registry, complete.slice(0, count))), complete);
-    }
-    if (next.length > 1) {
-      const gap = [...applied, { version: last + 1, name: nameOf(144) }];
-      assert.throws(() => composeMigrations(registry, gap), /Unsupported Core/);
+  const available = (versions) => registry.filter(({ version }) => version < 143 || versions.includes(version));
+  const base = identities(composeMigrations(available([]), [...preview, ...appended]));
+  const append = (rows, versions) => [...rows, ...versions.map((number, index) =>
+    ({ version: rows.at(-1).version + 1 + index, name: nameOf(number) }))];
+  for (const releases of [[reserved, [148], [149]], [[148], reserved, [149]], [[148], [149], reserved]]) {
+    let applied = base;
+    const released = [];
+    for (const added of releases) {
+      released.push(...added);
+      const complete = append(applied, added);
+      // An interrupted upgrade resumes with the same plan.
+      for (let count = applied.length; count <= complete.length; count++) {
+        assert.deepEqual(identities(composeMigrations(available(released), complete.slice(0, count))), complete);
+      }
+      applied = complete;
     }
   }
+  assert.throws(() => composeMigrations(registry, append(base, [148, 144])), /Unsupported Core/);
 });
 
 const storeDefinitions = [
@@ -248,7 +252,7 @@ test("the applied SSO preview retains 115 on released and retirement-preview his
 function independentAppends(firstVersion) {
   return ledger.filter(({ version }) =>
     (version >= 115 && version <= 126 && version !== 122) ||
-    [129, soloApproval?.version, 136, 137, 138, 139, 141, 142, 148].includes(version))
+    [129, soloApproval?.version, 136, 137, 138, 139, 141, 142, 149].includes(version))
     .map(({ name }, index) => ({ version: firstVersion + index, name }));
 }
 
