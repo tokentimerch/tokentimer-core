@@ -56,7 +56,7 @@ test("an upgraded preview receives migrations 143 to 147 before or after 148 and
   const reserved = [143, 144, 145, 146, 147];
   const present = new Set(migrations.map(({ version }) => version));
   // Stand-ins until the reserved migrations are part of the registry.
-  const registry = [...migrations, ...[...reserved, 148].filter((version) => !present.has(version))
+  const registry = [...migrations, ...[...reserved, 149].filter((version) => !present.has(version))
     .map((version) => ({ version, name: `reserved_${version}`, sql: "SELECT 1" }))];
   const nameOf = (number) => registry.find(({ version }) => version === number).name;
   const available = (versions) => registry.filter(({ version }) => version < 143 || versions.includes(version));
@@ -252,7 +252,7 @@ test("the applied SSO preview retains 115 on released and retirement-preview his
 function independentAppends(firstVersion) {
   return ledger.filter(({ version }) =>
     (version >= 115 && version <= 126 && version !== 122) ||
-    [129, soloApproval?.version, 136, 137, 138, 139, 141, 142, 149].includes(version))
+    [129, soloApproval?.version, 136, 137, 138, 139, 141, 142, 148].includes(version))
     .map(({ name }, index) => ({ version: firstVersion + index, name }));
 }
 

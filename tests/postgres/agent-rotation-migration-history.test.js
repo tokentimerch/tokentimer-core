@@ -64,7 +64,7 @@ const storeOnly = { version: 138, name: "certops_store_only_connector" };
 const restore = { version: 139, name: "certops_identity_restore" };
 const automationTokens = { version: 141, name: "workspace_automation_tokens" };
 const automationRenewals = { version: 142, name: "automation_renewal_requests" };
-const adminOrigin = { version: 149, name: "system_admin_membership_origin" };
+const adminOrigin = { version: 148, name: "system_admin_membership_origin" };
 const digest = { version: 136, name: "workspace_weekly_digest_day" };
 const soloApproval = require(entry).migrations.filter(({ name }) => name === "certops_solo_approval_authority")
   .map(({ version, name }) => ({ version, name }));
