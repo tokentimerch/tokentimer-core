@@ -169,7 +169,7 @@ pnpm --filter @tokentimer/worker start:certops
 
 ## Helm smoke test
 
-The Helm smoke test verifies API health, dashboard and CertOps controller readiness, and completion of one Job from each of the six worker CronJobs in a disposable cluster.
+The Helm smoke test verifies API health, dashboard, CertOps controller and auto-sync request listener readiness, and completion of one Job from each of the six worker CronJobs in a disposable cluster.
 
 ### Prerequisites
 

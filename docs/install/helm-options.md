@@ -88,6 +88,8 @@ config:
 
 Expect `tokentimer-alert-discovery`, `tokentimer-alert-delivery`, `tokentimer-weekly-digest`, `tokentimer-endpoint-check`, `tokentimer-auto-sync` and `tokentimer-certops`. If the last is missing, check `worker.cronjobs.certops.enabled` (default `true`). Without it, automatic certificate renewal and offline-agent detection stop.
 
+The `tokentimer-auto-sync-requests` Deployment starts [**Sync now** requests](../AUTO_SYNC.md#run-a-sync-now) at once. It runs one pod from the worker image with the same `worker.env` settings as the auto-sync CronJob. Set its resources in `worker.autoSyncRequests.resources`. With `worker.autoSyncRequests.enabled: false`, requests wait for the next `tokentimer-auto-sync` Job.
+
 For local diagnostics, run `kubectl port-forward svc/tokentimer-dashboard 8080:80 -n tokentimer` and open `http://localhost:8080`. The browser also needs a reachable API URL. Use HTTPS to sign in with [secure production cookies](../CONFIGURATION.md#authentication-and-security).
 
 [Return to installation](../INSTALL_HELM.md#install-the-chart)

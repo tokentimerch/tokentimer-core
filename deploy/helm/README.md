@@ -126,6 +126,11 @@ These values render the matching worker environment variables. A matching
 `worker.env` key is ignored in the delivery or auto-sync CronJob in favor of
 the first-class value; `worker.env` remains available for other worker settings.
 
+`worker.autoSyncRequests` controls the Deployment that starts **Sync now** requests
+at once. It is enabled by default, uses the worker image and needs
+`worker.cronjobs.autoSync.enabled`. When disabled, requests wait for the next
+auto-sync CronJob run.
+
 Any env var not exposed as a dedicated values key can be passed through:
 - `api.env` / `api.envFrom` for the API deployment (`envFrom` ref names support Helm `tpl`)
 - `worker.env` / `worker.envFrom` for all CronJob workers (same `tpl` behavior)

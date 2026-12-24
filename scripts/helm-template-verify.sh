@@ -855,6 +855,29 @@ for setting in OP_NOTIFICATION_EMAIL_DAILY_CAP AUTO_SYNC_CRITICAL_THRESHOLD ALER
   assert_not_contains "${discovery_defaults}" "${setting}" "discovery excludes operational tuning"
 done
 
+echo "==> assert the auto-sync request listener"
+render_auto_sync_requests() {
+  helm template "${RELEASE_NAME}" "${CHART}" \
+    --set config.adminEmail=ci@example.com \
+    --show-only templates/auto-sync-requests-deployment.yaml "$@"
+}
+requests_custom="$(render_auto_sync_requests \
+  --set worker.operationalNotifications.autoSyncCriticalThreshold=4 \
+  --set worker.env.AUTO_SYNC_CRITICAL_THRESHOLD=99 \
+  --set-string worker.env.AUTO_SYNC_MAX_ITEMS=500)"
+assert_contains "${requests_custom}" 'command: ["node", "apps/worker/src/auto-sync-requests.js"]' "listener command"
+assert_contains "${requests_custom}" $'- name: AUTO_SYNC_CRITICAL_THRESHOLD\n              value: "4"' "listener shares the auto-sync threshold"
+assert_contains "${requests_custom}" $'- name: AUTO_SYNC_MAX_ITEMS\n              value: "500"' "listener shares the scan limit"
+[[ "$(grep -c 'name: AUTO_SYNC_CRITICAL_THRESHOLD' <<< "${requests_custom}")" -eq 1 ]] || fail "listener threshold env duplicated"
+for disabled in worker.autoSyncRequests.enabled worker.cronjobs.autoSync.enabled; do
+  if render_auto_sync_requests --set "${disabled}=false" >/dev/null 2>&1; then
+    fail "listener rendered with ${disabled}=false"
+  fi
+done
+requests_policy="$(helm template "${RELEASE_NAME}" "${CHART}" --set config.adminEmail=ci@example.com \
+  --set networkPolicy.enabled=true --show-only templates/networkpolicy.yaml)"
+[[ "$(grep -c 'auto-sync-requests' <<< "${requests_policy}")" -eq 2 ]] || fail "listener needs worker egress and API ingress rules"
+
 delivery_custom="$(render_worker_job delivery \
   --set worker.operationalNotifications.emailDailyCap=20 \
   --set worker.operationalNotifications.degradedAttemptsThreshold=7 \

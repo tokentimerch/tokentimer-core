@@ -193,6 +193,17 @@ worker:
   tolerations: []
   affinity: {}
 
+  # Starts "Sync now" requests at once instead of at the next autoSync CronJob.
+  # Needs cronjobs.autoSync.enabled. When disabled, the CronJob runs requests.
+  autoSyncRequests:
+    enabled: true
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
+
   cronjobs:
     # Alert Discovery -- scans tokens and queues expiry alerts
     discovery:

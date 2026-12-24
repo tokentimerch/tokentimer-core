@@ -1,0 +1,97 @@
+{{- if and .Values.worker.cronjobs.autoSync.enabled .Values.worker.autoSyncRequests.enabled }}
+# Starts syncs requested from the dashboard. CronJobs cannot react to a request
+# before their next run, so this listener stays connected to PostgreSQL.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "tokentimer.fullname" . }}-auto-sync-requests
+  labels:
+    {{- include "tokentimer.labels" . | nindent 4 }}
+    app.kubernetes.io/component: auto-sync-requests
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "tokentimer.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: auto-sync-requests
+  template:
+    metadata:
+      labels:
+        {{- include "tokentimer.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: auto-sync-requests
+        {{- with .Values.worker.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        {{- include "tokentimer.workerRolloutPodAnnotations" . | nindent 8 }}
+        {{- with .Values.worker.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "tokentimer.serviceAccountName" . }}
+      # Leaves the listener its 30 seconds to finish active runs.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: auto-sync-requests
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          image: {{ include "tokentimer.image" (dict "image" .Values.worker.image "global" .Values.global "defaultTag" .Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ .Values.worker.image.pullPolicy }}
+          command: ["node", "apps/worker/src/auto-sync-requests.js"]
+          envFrom:
+            {{- include "tokentimer.envFrom" . | nindent 12 }}
+            {{- with .Values.worker.envFrom }}
+            {{- include "tokentimer.renderEnvFromExtras" (dict "root" $ "entries" .) | nindent 12 }}
+            {{- end }}
+          env:
+            - name: API_URL
+              value: "http://{{ include "tokentimer.fullname" . }}-api:{{ .Values.api.service.port }}"
+            - name: OP_NOTIFICATION_EMAIL_DAILY_CAP
+              value: {{ .Values.worker.operationalNotifications.emailDailyCap | quote }}
+            - name: AUTO_SYNC_CRITICAL_THRESHOLD
+              value: {{ .Values.worker.operationalNotifications.autoSyncCriticalThreshold | quote }}
+            {{- range $key, $value := .Values.worker.env }}
+            {{- if not (has $key (list "OP_NOTIFICATION_EMAIL_DAILY_CAP" "ALERT_DEGRADED_ATTEMPTS_THRESHOLD" "AUTO_SYNC_CRITICAL_THRESHOLD")) }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.postgresql.cloudnative.enabled }}
+            {{- include "tokentimer.pgCaVolumeMount" . | nindent 12 }}
+            {{- end }}
+            {{- with .Values.worker.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.worker.autoSyncRequests.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.postgresql.cloudnative.enabled }}
+        {{- include "tokentimer.pgCaVolume" . | nindent 8 }}
+        {{- end }}
+        {{- with .Values.worker.extraVolumes }}
+        {{- include "tokentimer.renderExtraVolumes" (dict "root" $ "volumes" .) | nindent 8 }}
+        {{- end }}
+      {{- with .Values.worker.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

@@ -24,6 +24,7 @@ const WORKER_IMAGE_ENTRYPOINTS = [
   "apps/worker/src/delivery-worker.js",
   "apps/worker/src/weekly-digest-runner.js",
   "apps/worker/src/auto-sync-worker.js",
+  "apps/worker/src/auto-sync-requests.js",
   "apps/worker/src/endpoint-check-worker.js",
   "apps/worker/src/certops-worker.js",
 ];
