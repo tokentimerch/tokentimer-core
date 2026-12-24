@@ -24,7 +24,8 @@ const fs = require("node:fs");
 const http = require("node:http");
 const https = require("node:https");
 const path = require("node:path");
-const { spawn, spawnSync } = require("node:child_process");
+const { spawnSync } = require("node:child_process");
+const { withPrograms } = require("./helper-programs");
 const { MIB, createFaultServer, delay, entryIds, makeEntriesDue, seedEntries } = require("./outage-memory");
 const { generateSigningKeyPair, signJobPayload } = require("../../src/signing");
 
@@ -162,7 +163,8 @@ function writeDnsCredentials() {
   run("chown", ["tokentimer-agent:tokentimer-agent", file]);
 }
 
-async function startPebble() {
+/** Runs `task` while a local Pebble CA and its DNS server are up. */
+function withPebble(task) {
   const key = `${WORK}/pebble-key.pem`;
   const certificate = `${WORK}/pebble-cert.pem`;
   run("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost",
@@ -172,19 +174,18 @@ async function startPebble() {
     listenAddress: "127.0.0.1:14000", managementListenAddress: "127.0.0.1:15000",
     certificate, privateKey: key, httpPort: 5002, tlsPort: 5001,
   } }));
-  const children = [
-    spawn("pebble-challtestsrv", ["-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", "",
-      "-dnsserver", "127.0.0.1:8053", "-management", "127.0.0.1:8055"], { stdio: "ignore" }),
-    spawn("pebble", ["-config", config, "-dnsserver", "127.0.0.1:8053"], {
-      stdio: "ignore", env: { ...process.env, PEBBLE_VA_NOSLEEP: "1" },
-    }),
+  // Options of Pebble v2.8.0, the version that the workflow installs.
+  const programs = [
+    { command: "pebble-challtestsrv", args: ["-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", "",
+      "-dns01", "127.0.0.1:8053", "-management", "127.0.0.1:8055"] },
+    { command: "pebble", args: ["-config", config, "-dnsserver", "127.0.0.1:8053"], env: { ...process.env, PEBBLE_VA_NOSLEEP: "1" } },
   ];
   const reachable = (client, url) => new Promise((resolve) => {
     const request = client.get(url, { rejectUnauthorized: false }, (response) => { response.resume(); resolve(true); });
     request.on("error", () => resolve(false));
   });
-  await waitFor(async () => await reachable(https, PEBBLE_DIRECTORY) && await reachable(http, "http://127.0.0.1:8055/"), "Pebble");
-  return () => children.forEach((child) => child.kill());
+  return withPrograms(programs,
+    async () => await reachable(https, PEBBLE_DIRECTORY) && await reachable(http, "http://127.0.0.1:8055/"), task);
 }
 
 async function checkRenewal({ server, signingKey }) {
@@ -199,8 +200,7 @@ async function checkRenewal({ server, signingKey }) {
   assert.equal(Number(property("MemoryMax")), PACKAGED_LIMIT);
 
   const report = {};
-  const stopPebble = await startPebble();
-  try {
+  await withPebble(async () => {
     writeDnsCredentials();
     // The TLS override is for the loopback test CA only.
     configure(executionConfig(["certbot", "--no-verify-ssl", "--agree-tos", "--register-unsafely-without-email"]));
@@ -221,9 +221,7 @@ async function checkRenewal({ server, signingKey }) {
     assert.equal(serials.size, 3, "each renewal must deploy a new certificate");
     report.renewals = finish();
     assert.equal(property("NRestarts"), restarts, "no restart during the renewals");
-  } finally {
-    stopPebble();
-  }
+  });
   return report;
 }
 
@@ -339,16 +337,17 @@ async function main() {
     const report = await scenarios[name]({ server, signingKey });
     process.stdout.write(`${JSON.stringify({ scenario: name, node: process.version, ...report }, null, 2)}\n`);
   } finally {
+    // First, so that a failed cleanup cannot leave it listening and keep this process alive.
+    await server.stop();
     for (const file of EXTRA_DROPINS) fs.rmSync(file, { force: true });
     run("sh", [INSTALLER, "--uninstall"]);
     assert.equal(fs.existsSync(DROPINS), false, "uninstall must remove the generated drop-ins");
     fs.rmSync(ROOT, { recursive: true, force: true });
     fs.rmSync(WORK, { recursive: true, force: true });
-    await server.stop();
   }
 }
 
 main().catch((error) => {
-  process.stderr.write(`${error.stack || error}\n`);
+  console.error(error);
   process.exitCode = 1;
 });
