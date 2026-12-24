@@ -133,6 +133,7 @@ const {
   resolveJobIssuerKind,
   assertIssuanceOutcome,
   createAcmeIssuer,
+  webrootRefusal,
 } = require("./issuers");
 const { HTTP01_CAPABILITY, findChallengeProblem, hasUsableWebroot, selectWebroot } = require("./acme/http01-job");
 const { createAdcsWindowsIisExecutors } = require("./adcs-windows-iis");
@@ -3166,7 +3167,7 @@ async function executeDryRunPlan({
             policyEngine,
             executionContext,
           });
-      if (http01 && !http01.ok) return { ...webrootProblemResult(http01), keyRotated: null };
+      if (http01 && !http01.ok) return { ...resultForUnissuedOutcome(webrootRefusal(http01, jobId)), keyRotated: null };
     }
   }
 
@@ -3237,13 +3238,6 @@ function discardStagedKeyReportingResidue({ keyPath, stagedKeyPath, log, jobId }
         `at ${outcome.residualPath}; delete it manually (${outcome.error})`,
     );
   }
-}
-
-/** Job result for a webroot that this host refuses or cannot use. */
-function webrootProblemResult({ detail, rejectionReason }) {
-  return rejectionReason
-    ? { status: "rejected", rejectionReason, errorMessage: boundErrorMessage(detail) }
-    : { status: "failed", errorMessage: boundErrorMessage(detail) };
 }
 
 /**
@@ -3353,7 +3347,11 @@ async function executeRenewJob({
 
   const acmeKind = SUPPORTED_ACME_KINDS.includes(job.acmeKind) ? job.acmeKind : "certbot";
   const http01 = selectWebroot({ job, domains, acmeKind, policyEngine, executionContext });
-  if (http01 && !http01.ok) return webrootProblemResult(http01);
+  if (http01 && !http01.ok) {
+    const refusal = webrootRefusal(http01, jobId);
+    await reportIssuanceEvidence(client, jobId, refusal);
+    return resultForUnissuedOutcome(refusal);
+  }
 
   if (typeof job.commandRef !== "string" || job.commandRef.length === 0) {
     return {
