@@ -76,7 +76,7 @@ function selectIntegrationTests(options) {
     }
   }
 
-  expandGroups(model.groups, selectedGroups);
+  expandImpactedGroups(model.groups, selectedGroups);
   const selectedTests = suite.files.filter((file) => directTests.has(file) || selectedGroups.has(testToGroup.get(file)));
   return {
     ...baseResult,
@@ -89,19 +89,22 @@ function selectIntegrationTests(options) {
   };
 }
 
-function expandGroups(groups, selected) {
+function expandImpactedGroups(groups, selected) {
+  // Dependents first: a changed group can break tests that rely on it.
+  // Dependencies are added afterward, and those dependency-only groups do
+  // not pull in their own dependents. Otherwise selecting any group that
+  // depends on auth would also select every other group that depends on auth.
+  expandWhile(groups, selected, (id, otherId, group) => group.dependsOn.includes(id));
+  expandWhile(groups, selected, (id, otherId, group) => groups[id].dependsOn.includes(otherId));
+}
+
+function expandWhile(groups, selected, shouldAdd) {
   let changed = true;
   while (changed) {
     changed = false;
     for (const id of [...selected]) {
-      for (const dep of groups[id].dependsOn) {
-        if (!selected.has(dep)) {
-          selected.add(dep);
-          changed = true;
-        }
-      }
-      for (const [otherId, group] of Object.entries(groups)) {
-        if (group.dependsOn.includes(id) && !selected.has(otherId)) {
+      for (const otherId of Object.keys(groups)) {
+        if (!selected.has(otherId) && shouldAdd(id, otherId, groups[otherId])) {
           selected.add(otherId);
           changed = true;
         }

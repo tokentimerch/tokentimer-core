@@ -183,7 +183,31 @@
       ]
     },
     {
-      "prefix": "apps/api/services/alert",
+      "prefix": "apps/api/services/alertDeliveryDisposition.js",
+      "groups": [
+        "alerts"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/alertEligibility.js",
+      "groups": [
+        "alerts"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/alertErrorRedaction.js",
+      "groups": [
+        "alerts"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/alertLifecycle.js",
+      "groups": [
+        "alerts"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/alertQueue.js",
       "groups": [
         "alerts"
       ]
@@ -195,7 +219,19 @@
       ]
     },
     {
-      "prefix": "apps/api/services/workspace",
+      "prefix": "apps/api/services/workspace.js",
+      "groups": [
+        "workspaces"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/workspaceDeletion.js",
+      "groups": [
+        "workspaces"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/workspaceTokenTransfer.js",
       "groups": [
         "workspaces"
       ]
@@ -219,37 +255,103 @@
       ]
     },
     {
-      "prefix": "apps/api/services/azure",
+      "prefix": "apps/api/services/azureADIntegration.js",
       "groups": [
         "integrations"
       ]
     },
     {
-      "prefix": "apps/api/services/gcp",
+      "prefix": "apps/api/services/azureClientCredentials.js",
       "groups": [
         "integrations"
       ]
     },
     {
-      "prefix": "apps/api/services/vault",
+      "prefix": "apps/api/services/azureIntegration.js",
       "groups": [
         "integrations"
       ]
     },
     {
-      "prefix": "apps/api/services/integration",
+      "prefix": "apps/api/services/azureScanUserMessages.js",
       "groups": [
         "integrations"
       ]
     },
     {
-      "prefix": "apps/api/services/import",
+      "prefix": "apps/api/services/gcpApiError.js",
+      "groups": [
+        "integrations"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/gcpIntegration.js",
+      "groups": [
+        "integrations"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/vaultIntegration.js",
+      "groups": [
+        "integrations"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/vaultKvMetadata.js",
+      "groups": [
+        "integrations"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/integrationScans.js",
+      "groups": [
+        "integrations"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/integrationUtils.js",
+      "groups": [
+        "integrations"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/importCleanup.js",
       "groups": [
         "autosync"
       ]
     },
     {
-      "prefix": "apps/api/services/autoSync",
+      "prefix": "apps/api/services/importFilterRules.js",
+      "groups": [
+        "autosync"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/autoSyncCredentials.js",
+      "groups": [
+        "autosync"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/autoSyncDetailMetrics.js",
+      "groups": [
+        "autosync"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/autoSyncMetricLabels.js",
+      "groups": [
+        "autosync"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/autoSyncMetrics.js",
+      "groups": [
+        "autosync"
+      ]
+    },
+    {
+      "prefix": "apps/api/services/autoSyncProvenance.js",
       "groups": [
         "autosync"
       ]

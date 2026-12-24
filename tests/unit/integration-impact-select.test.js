@@ -52,6 +52,23 @@ describe("integration impact selection", () => {
     assert.equal(selection.selectedTests.includes("tests/integration/tokens.test.js"), true);
     assert.equal(selection.domains.includes("tokens"), true);
     assert.equal(selection.domains.includes("alerts"), true);
+    assert.equal(selection.domains.includes("certops"), false);
+    assert.equal(selection.selectedSize < selection.suiteSize, true);
+  });
+
+  it("keeps a dependency from selecting every other group that shares it", () => {
+    const loaded = loadModel(repoRoot);
+    const selection = selectIntegrationTests({
+      repoRoot,
+      suite: "core",
+      modelResult: loaded,
+      diff: { ok: true, changes: [{ status: "M", path: "apps/api/services/alertQueue.js" }] },
+    });
+    assert.equal(selection.full, false);
+    assert.equal(selection.domains.includes("alerts"), true);
+    assert.equal(selection.domains.includes("auth"), true);
+    assert.equal(selection.domains.includes("certops"), false);
+    assert.equal(selection.selectedSize < selection.suiteSize, true);
   });
 
   it("forces the full suite for an unclassified path, a cross-cutting path, and a renamed test", () => {

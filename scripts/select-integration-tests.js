@@ -65,7 +65,11 @@ function writeSummary(selection) {
     "- Selected tests: " + selection.selectedSize + " of " + selection.suiteSize,
     "- Domains: " + selection.domains.join(", "),
     "",
+    "Selected tests:",
+    "",
   ];
+  for (const file of selection.selectedTests) lines.push("- `" + file + "`");
+  lines.push("");
   fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n"));
 }
 

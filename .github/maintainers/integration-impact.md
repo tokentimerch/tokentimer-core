@@ -23,8 +23,9 @@ A tag ref, or `--release`, also selects the full suite.
 
 1. If a suite file is added, give it one group in the model. A suite file that
    is missing from the model forces the full suite.
-2. If a source file belongs to one domain, add the longest matching prefix
-   under `sources`.
+2. If a source file belongs to one domain, add its path, or a directory
+   prefix ending in `/`, under `sources`. A prefix matches the path itself
+   or files below that directory.
 3. If a path can affect authentication, authorization, migrations, shared
    configuration, workers, or the test runner, add it to `fullPaths`.
 4. If a path cannot change integration behavior, add it to `noImpactPaths`.
@@ -32,8 +33,10 @@ A tag ref, or `--release`, also selects the full suite.
 
 A direct edit of a suite file selects at least that file. Removing or renaming
 a suite file, or editing an integration helper, forces the full suite.
-Group dependencies and dependents are expanded transitively. A cycle or an
-invalid model forces the full suite.
+Dependents of a changed group are expanded transitively, then that set's
+dependencies are added. A dependency does not pull in its other dependents.
+A cycle or an invalid model forces the full suite. The CI checkout uses the
+full Git history so the selector can diff against the previous commit.
 
 ## Shadow mode
 
