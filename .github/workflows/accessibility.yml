@@ -1,0 +1,70 @@
+name: Dashboard accessibility
+
+# Separate from CI: a failure here is visible on the commit but does not change
+# the checks that the release workflow requires.
+# See .github/maintainers/accessibility-gate.md.
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "apps/api/**"
+      - "apps/dashboard/**"
+      - "packages/**"
+      - "tests/accessibility/**"
+      - "scripts/run-accessibility-gate.cjs"
+      - "scripts/process-utils.js"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/accessibility.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: accessibility-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  accessibility:
+    name: Accessibility regression gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: "11.28.8"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps --only-shell chromium
+      # Starts and removes its own PostgreSQL container, also when it fails.
+      - name: Check the dashboard, then the gate itself
+        run: pnpm test:accessibility --self-test
+      - name: Publish the summary
+        if: always()
+        run: |
+          if [ -f test-results/accessibility/summary.md ]; then
+            cat test-results/accessibility/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The accessibility gate produced no result." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: accessibility-report
+          path: |
+            test-results/accessibility/*.json
+            test-results/accessibility/*.md
+            test-results/accessibility/*.png
+            test-results/accessibility/*.log
+          if-no-files-found: error
+          retention-days: 14
