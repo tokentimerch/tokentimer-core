@@ -60,6 +60,21 @@ test("observer refuses absolute, traversing, encoded or foreign paths and drains
  }finally{if(proof)await proof.close();upstream.closeAllConnections();await new Promise(resolve=>upstream.close(resolve));fs.rmSync(directory,{recursive:true,force:true});}
 });
 
+test("relay drops the claim of an agent that stopped while a PowerShell step blocked it",async()=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),"tt-stopped-agent-")),claims=[];let proof;
+ const upstream=http.createServer((request,response)=>{let body="";request.on("data",chunk=>{body+=chunk;});request.on("end",()=>{claims.push(body);response.end('{"jobs":[]}');});});
+ await new Promise(resolve=>upstream.listen(0,"127.0.0.1",resolve));
+ try{
+  proof=await prepareOutputPrivacy(directory,process.execPath,[],`http://127.0.0.1:${upstream.address().port}`);
+  const url=`${proof.agentUrl}/api/v1/certops/agent/jobs/claim`;
+  // A second process sends the claim and closes its connection cleanly, all while this one is blocked.
+  const stopped=spawnSync(process.execPath,["-e",`const socket=require("node:net").connect(${new URL(url).port},"127.0.0.1",()=>socket.end("POST /api/v1/certops/agent/jobs/claim HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nContent-Length: 7\\r\\n\\r\\nstopped",()=>process.exit(0)));`],{timeout:10000});
+  assert.equal(stopped.status,0);
+  const answer=await fetch(url,{method:"POST",body:"running"});
+  assert.deepEqual(await answer.json(),{jobs:[]});
+  assert.deepEqual(claims,["running"]);
+ }finally{if(proof)await proof.close();await new Promise(resolve=>{upstream.closeAllConnections();upstream.close(resolve);});fs.rmSync(directory,{recursive:true,force:true});}
+});
 test("privacy proof requires actual emission, withholding, HTTP persistence and both producer hashes",()=>{
  const crypto=require("node:crypto");const sourceFiles=["tests/e2e/helpers/certops-windows-output-child.js","tests/e2e/helpers/certops-windows-output-privacy.js","tests/e2e/windows-real-journey.js","packages/agent/bin/dns_certops.sh"];
  const report={startedAt:new Date(Date.now()-1000).toISOString(),finishedAt:new Date().toISOString(),schemaVersion:1,suite:"windows-native-child-output-privacy",status:"passed",strict:true,requiredScenarios:["windows-native-child-output-withheld"],scenarios:[{id:"windows-native-child-output-withheld",status:"passed"}],candidateSha:process.env.GITHUB_SHA||"a".repeat(40),qualificationEnvironment:{osFamily:"windows",osVersion:"2022",build:"20348",identity:"LocalSystem",measurement:"native",keyProfile:"rsa-2048",keyAlgorithm:"rsa",keySize:2048},actualNativeIdentity:"LocalSystem",actualStdoutAndStderrEmission:true,actualDelegatedSuccess:true,actualAcmeSuccessLogObserved:true,actualHttpUploadsSecretFree:true,persistedLogsEvidenceResultsSecretFree:true,scmConsoleSecretFree:true,childOutputPolicy:"captured-and-withheld-not-live-forwarded",nativeCertificateOutcome:"parent-independent-CNG-IIS-trusted-TLS",receiptCount:1,jobLogCount:2,evidenceCount:3,httpUploadCount:4,fixtureSources:sourceFiles.map(file=>({file,sha256:crypto.createHash("sha256").update(fs.readFileSync(path.resolve(__dirname,"../..",file))).digest("hex")}))};
