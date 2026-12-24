@@ -607,49 +607,9 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
     return response.body.job.id;
   };
   if (typeof c.mark === "function") c.mark("rollback-failure");
-  {
-    // Temporary: repeats the refused renewal and keeps every unexpected answer.
-    const { note, failure } = require("./temporary-diagnostic");
-    let expected = 0, other = 0;
-    for (let round = 1, end = performance.now() + 25 * 60000; performance.now() < end; round++) {
-      const begun = performance.now(), facts = { round };
-      try {
-        const response = await publicSession.request(`/api/v1/workspaces/${workspaceId}/certops/jobs`, "POST", {
-          operation: "renew", subjectType: "managed_certificate", subjectId: certificateId, assignedAgentId: agentRows[0].id,
-          idempotencyKey: crypto.randomUUID(), payload: { reason: "Owned installed verification rollback qualification" },
-        });
-        facts.http = response.status;
-        if (response.status !== 201) note(`BODY ${JSON.stringify(response.body).slice(0, 1500)}`);
-        const id = response.body?.job?.id; facts.id = id;
-        if (id) ownedJobs.push(id);
-        const states = [];
-        const row = await waitUntil(async () => {
-          const plain = (await pool.query("SELECT status,attempt_count,claimed_by_agent_id IS NOT NULL AS claimed,claim_id IS NOT NULL AS claim,error_code,left(error_message,60) AS message FROM certificate_jobs WHERE id=$1", [id])).rows[0];
-          const seen = JSON.stringify(plain); if (states.at(-1)?.seen !== seen) states.push({ ms: Math.round(performance.now() - begun), seen });
-          const current = await job(id);
-          return ["succeeded", "failed", "cancelled", "rejected"].includes(current?.status) ? current : null;
-        });
-        facts.ms = Math.round(performance.now() - begun);
-        const count = async () => (await pool.query("SELECT nonce FROM certops_consumed_nonces WHERE workspace_id=$1 AND job_id=$2 AND issued_to_agent_id=$3", [workspaceId, id, agentRows[0].id])).rows.length;
-        Object.assign(facts, { status: row.status, attempts: row.attempt_count, claim: uuid(row.claim_id), nonces: await count(), message: row.error_message });
-        try { validateClaim(row, c); facts.valid = true; } catch { facts.valid = false; }
-        facts.ok = facts.valid && facts.nonces === 1 && row.status === "failed" && /IIS binding deploy failed \(VERIFY_FAILED\).*rolledBack: true/s.test(row.error_message);
-        if (!facts.ok) {
-          await new Promise((resolve) => setTimeout(resolve, 3000));
-          const later = await job(id);
-          note(`LATER ${JSON.stringify({ status: later?.status, attempts: later?.attempt_count, message: later?.error_message, nonces: await count() }).slice(0, 1500)}`);
-          for (const state of states) note(`STATE ${state.ms}ms ${state.seen}`);
-        }
-      } catch (error) { facts.ok = false; facts.error = `${error.name} ${error.message}`.slice(0, 600); }
-      if (facts.ok) { expected++; if (round <= 2) note(`ROUND ${JSON.stringify(facts).slice(0, 900)}`); else note(`ROUND ${round} ok ${facts.ms}ms`); }
-      else {
-        other++; note(`UNEXPECTED ${JSON.stringify(facts).slice(0, 2500)}`);
-        await failure("rollback-failure", new Error("unexpected"), { pool, workspaceId, configDir });
-        if (facts.status === "succeeded") break;
-        try { note(`BINDING ${JSON.stringify(await endpoint(hostSelector)).slice(0, 600)} original=${originalThumb}`); } catch (error) { note(`BINDING ${error.message}`); }
-      }
-    }
-    note(`TOTAL expected=${expected} unexpected=${other}`);
+  if (c.temporary && require("./temporary-repeat").attempt <= 2) require("./temporary-repeat").forceLock({ ...c, ...c.temporary });
+  else if (c.temporary) {
+    await require("./temporary-repeat").repeatCrash({ ...c, ...c.temporary, agentRowId: agentRows[0].id });
     throw new Error("Temporary end of the measurement");
   }
   const failedJobId = await submit();

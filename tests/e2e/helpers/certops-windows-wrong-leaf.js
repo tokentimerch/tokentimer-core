@@ -292,6 +292,7 @@ async function qualifyWrongLeaf(context) {
 }
 module.exports = {
   qualifyWrongLeaf,
+  runWrongLeaf,
   requiredScenarios,
   requiredSources,
   verifyProof,
