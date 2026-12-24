@@ -12,6 +12,7 @@ const {
   isSystemTrustStorePath,
   isTrustStoreRecursiveAclPath,
   buildSystemdOverride,
+  buildMemoryOverride,
   buildPolkitRule,
   planPolkitRule,
   parseExistingPolkitUnits,
@@ -43,6 +44,28 @@ describe("host-sandbox path validation", () => {
     assert.throws(() => validateAbsolutePath("/etc"), /concrete/);
     assert.throws(() => validateAbsolutePath("/etc/../ssl"), /normalized/);
     assert.throws(() => validateAbsolutePath("/tmp/evil;rm"), /disallowed/);
+  });
+});
+
+describe("host-sandbox memory override", () => {
+  it("writes only the requested ceiling", () => {
+    for (const size of ["128M", "768M", "1G", "infinity"]) {
+      const settings = buildMemoryOverride(size).split("\n").filter((line) => line && !line.startsWith("#"));
+      assert.deepEqual(settings, ["[Service]", `MemoryMax=${size}`]);
+    }
+  });
+
+  it("rejects sizes systemd would read differently or that add another setting", () => {
+    // A bare number means bytes to systemd: 768 would stop the agent at start.
+    for (const size of ["", "768", "0M", "1.5G", "512m", "50%", "1G\nExecStart=/bin/false", undefined]) {
+      assert.throws(() => buildMemoryOverride(size), /memory limit must look like/);
+    }
+  });
+
+  it("rejects a ceiling the agent could not work under", () => {
+    for (const size of ["1M", "64M", "127M"]) {
+      assert.throws(() => buildMemoryOverride(size), /memory limit must be at least 128M/);
+    }
   });
 });
 

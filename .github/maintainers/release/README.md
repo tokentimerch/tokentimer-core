@@ -97,6 +97,9 @@ to `main` during these steps:
 If a step fails, do not tag. A new commit needs a new signature and all three
 installations again. CI with `native_windows_bundle` installs an unsigned package
 from a reviewed branch before signing and never qualifies it.
+The optional [IIS renewal workflow](../../workflows/windows-agent-bundled-acme-iis.yml)
+renews one certificate with a local ACME server. Give it the signed identity from
+`main`, or leave it empty for an unsigned package. It adds nothing to the tag.
 The standalone launcher is not part of this package: it checks the publisher
 certificate at the current time, and that certificate lasts three days.
 
