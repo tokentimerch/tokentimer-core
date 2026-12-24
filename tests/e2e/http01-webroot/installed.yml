@@ -1,0 +1,20 @@
+# Used with compose.yml by installed-agent.js. The agent runs as a systemd
+# service on the host, so the CA, DNS and web server share the host network.
+# LAB_DIR is a host directory created for the run.
+services:
+  ca:
+    command: ["-config", "/lab/pebble.json", "-strict", "-dnsserver", "127.0.0.1:8053"]
+    network_mode: host
+    networks: !reset null
+
+  dns:
+    command: ["-dns01", "127.0.0.1:8053", "-management", "127.0.0.1:8055", "-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", "", "-defaultIPv4", "127.0.0.1", "-defaultIPv6", ""]
+    network_mode: host
+    networks: !reset null
+
+  web:
+    network_mode: host
+    networks: !reset null
+    volumes:
+      - ${LAB_DIR:?}/site:/var/www/html:ro
+      - ${LAB_DIR:?}/logs:/logs

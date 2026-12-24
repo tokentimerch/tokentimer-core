@@ -3,6 +3,7 @@
 const crypto = require("node:crypto");
 const { pool } = require("../../db/database");
 const { SOLO_CONFIRMATION } = require("./jobApprovalAuthority");
+const { HTTP01_CHALLENGE, findHttp01Problem, usesHttp01 } = require("./acmeChallenge");
 const {
   assertNoUnredactedGenericSecretMaterial,
   containsPrivateKeyMaterial,
@@ -746,6 +747,19 @@ const EXECUTION_FIELD_VALIDATORS = Object.freeze({
       );
     }
   },
+  challengeType(value) {
+    if (value !== HTTP01_CHALLENGE) {
+      throw executionFieldError(
+        "challengeType",
+        "must be http-01; omit it for DNS-01",
+      );
+    }
+  },
+  webrootRef(value) {
+    if (typeof value !== "string") {
+      throw executionFieldError("webrootRef", "must be a string");
+    }
+  },
   keyMode(value) {
     if (typeof value !== "string" || !JOB_KEY_MODE_SET.has(value)) {
       throw executionFieldError(
@@ -777,6 +791,8 @@ const EXECUTION_FIELDS_BY_OPERATION = Object.freeze({
     "verifyPort",
     "dnsZone",
     "dnsProvider",
+    "challengeType",
+    "webrootRef",
     "keyMode",
   ]),
   renew: new Set([
@@ -790,6 +806,8 @@ const EXECUTION_FIELDS_BY_OPERATION = Object.freeze({
     "verifyPort",
     "dnsZone",
     "dnsProvider",
+    "challengeType",
+    "webrootRef",
     "keyMode",
   ]),
   deploy: new Set([
@@ -822,9 +840,10 @@ const EXECUTION_FIELDS_BY_OPERATION = Object.freeze({
 // Fields an operation cannot function without. Only `issue` is covered today:
 // it is the one operation with no renewalProfile to fall back on (only
 // renew jobs get one, via validateRenewalProfileOnPayload / dispatch-time
-// merge), and DNS-01 is the only challenge mechanism this agent supports
-// (.github/maintainers/certops/CONTEXT.md), so every field the agent needs to actually run
-// the ACME order must be present on the payload at creation time. Without
+// merge), so every field the agent needs to actually run
+// the ACME order must be present on the payload at creation time. DNS-01, the
+// default, needs the zone and provider; HTTP-01 needs a webroot instead
+// (validateAcmeChallenge). Without
 // this, validateExecutionFields only validated fields that were present,
 // so an issue request missing commandRef/caEndpoint/dnsZone/dnsProvider was
 // accepted, a provisioning certificate row and job were created, and the
@@ -847,9 +866,34 @@ function requiredExecutionFieldsForOperation(payload, operation) {
   if (!base) return base;
   if (operation !== "issue") return base;
   const required = new Set(base);
+  if (usesHttp01(payload)) {
+    required.delete("dnsZone");
+    required.delete("dnsProvider");
+  }
   if (payload?.publication) return required;
   required.add(["windows-iis", "windows-cert-store"].includes(payload?.target?.type) ? "keyMode" : "certPath");
   return required;
+}
+
+// An incomplete or unknown challenge is refused, never run as DNS-01.
+function validateAcmeChallenge(payload) {
+  if (payload.challengeType === undefined && payload.webrootRef === undefined) return;
+  if (!usesHttp01(payload)) {
+    throw executionFieldError(
+      "challengeType",
+      "webrootRef requires challengeType http-01; omit both fields for DNS-01",
+    );
+  }
+  const targets = Array.isArray(payload.deploymentTargets) ? payload.deploymentTargets : [];
+  const problem = findHttp01Problem({
+    webrootRef: payload.webrootRef,
+    acmeKind: payload.acmeKind,
+    names: [payload.target?.reference, ...(Array.isArray(payload.sans) ? payload.sans : [])],
+    targetTypes: [payload.target, ...targets].map((target) => target?.type),
+    hasDns: payload.dnsProvider != null || payload.dnsZone != null,
+    hasPublication: payload.publication != null || payload.publicationDestination != null,
+  });
+  if (problem) throw executionFieldError("challengeType", problem);
 }
 
 // Multi-destination deployment is a real agent capability, but only through a
@@ -936,6 +980,7 @@ function validateExecutionFields(payload, operation, { adcsEnrollmentIssue = fal
   }
 
   validateIssueDeploymentTargets(payload, operation);
+  validateAcmeChallenge(payload);
 
   if (adcsEnrollmentIssue) {
     for (const fieldName of EXECUTION_FIELD_NAMES) {
@@ -1528,6 +1573,12 @@ async function resolveManagedCertificateJobDefaults({
         "job cannot be created for it",
       CERTOPS_RENEWAL_AUTO_RENEW_DISABLED,
     );
+  }
+
+  // The webroot belongs to one host, so an HTTP-01 renewal stays with the
+  // agent that installed the certificate.
+  if (operation === "renew" && usesHttp01(payload) && row.deployed_agent_id) {
+    return { autoAssignedAgentId: row.deployed_agent_id };
   }
 
   // Windows store/IIS observations already persist the reporting agent's row
@@ -2254,6 +2305,12 @@ async function createCertificateJob(options) {
   if (["renew", "issue", "continue-enrollment"].includes(operation) && payload.target?.type === "windows-iis") {
     await require("./windowsIisConsent").assertIndependentIisTarget({ client:db,workspaceId,
       agentId:assignedAgentId,target:payload.target,recovery:operation === "continue-enrollment" });
+  }
+  if (usesHttp01(payload) && !assignedAgentId) {
+    throw serviceError(
+      "HTTP-01 runs on the host that serves the webroot, so the job must be assigned to that agent",
+      operation === "renew" ? CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE : CERTOPS_JOB_INVALID,
+    );
   }
   if (options.expectedRenewalRouting && (
     executorKind !== options.expectedRenewalRouting.executorKind ||

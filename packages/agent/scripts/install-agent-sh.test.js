@@ -208,6 +208,51 @@ describe(
       }
     });
 
+    it("grants a webroot's challenge directory only, and keeps its owner", t => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tt-agent-webroot-")));
+      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const webroot = path.join(root, "html");
+      const challengeDir = path.join(webroot, ".well-known", "acme-challenge");
+      fs.mkdirSync(webroot);
+
+      const fresh = dryRun(["--acme-webroot", webroot]);
+      assert.equal(fresh.status, 0, fresh.stderr);
+      assert.ok(fresh.stdout.includes(`[dry-run]   ReadWritePaths=${installRoot}/state -${challengeDir}`));
+      assert.ok(fresh.stdout.includes(`[dry-run] mkdir ${challengeDir}`));
+      const commands = fresh.stdout.split("\n").filter(line => line.startsWith("[dry-run] ch") || line.startsWith("[dry-run] setfacl"));
+      assert.ok(commands.some(line => line.endsWith(challengeDir)));
+      assert.ok(!commands.some(line => line.includes("chown") && line.includes(webroot)));
+      assert.ok(!commands.some(line => line.endsWith(` ${webroot}`)));
+      assert.deepEqual(fs.readdirSync(webroot), []);
+
+      fs.mkdirSync(challengeDir, { recursive: true });
+      const existing = dryRun([`--acme-webroot=${webroot}`]);
+      assert.equal(existing.status, 0, existing.stderr);
+      assert.doesNotMatch(existing.stdout, /\[dry-run\] (?:mkdir|chmod 0755) \S*\.well-known/);
+    });
+
+    it("refuses a missing, relative or redirected webroot before installing", t => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tt-agent-webroot-")));
+      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const webroot = path.join(root, "html");
+      fs.mkdirSync(webroot);
+      fs.symlinkSync(webroot, path.join(root, "current"));
+      const redirected = path.join(root, "redirected");
+      fs.mkdirSync(redirected);
+      fs.symlinkSync(root, path.join(redirected, ".well-known"));
+      for (const [candidate, message] of [
+        [path.join(root, "missing"), /not an existing directory/],
+        ["html", /invalid --acme-webroot/],
+        [path.join(root, "current"), new RegExp(`symbolic link; pass the real path ${webroot}`)],
+        [redirected, /\.well-known is a symbolic link/],
+      ]) {
+        const result = dryRun(["--acme-webroot", candidate]);
+        assert.equal(result.status, 1, result.stdout);
+        assert.match(result.stderr, message);
+        assert.doesNotMatch(result.stdout, /\[dry-run\]/);
+      }
+    });
+
     it("prepares the service group on a fresh install and after an interrupted install", t => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-agent-group-"));
       t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

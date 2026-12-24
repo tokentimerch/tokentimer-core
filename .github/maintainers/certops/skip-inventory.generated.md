@@ -8,7 +8,7 @@ Every skip below must carry a `// skip-reason: <tag>` comment immediately above 
 - `prerequisite`: needs the fixture or privilege supplied by its owning CI job
 - `unimplemented`: skipped because the feature does not exist yet
 
-Total skips found: 231
+Total skips found: 235
 
 | File | Line | Test/suite name | Kind | Reason |
 |---|---|---|---|---|
@@ -23,7 +23,7 @@ Total skips found: 231
 | `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 281 | installer rejects writable and unverified predecessor applications | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/install-agent-sh.test.js` | 36 | install-agent.sh polkit grants on re-run | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/install-agent-sh.test.js` | 129 | install-agent.sh Linux systemd dry runs | describe(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/install-agent-sh.test.js` | 244 | packaged service memory limit | describe(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/install-agent-sh.test.js` | 289 | packaged service memory limit | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-revocation-default.test.js` | 30 | Linux installer writes the requested default only to a new config | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-revocation-default.test.js` | 57 | Windows installer writes the requested default only to a new config | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-smoke.test.js` | 223 | selects the protected bundled root and refuses an occupied legacy or bundled slot | it(..., { skip }) option-object | `platform` |
@@ -57,6 +57,10 @@ Total skips found: 231
 | `packages/agent/src/acme/acme.test.js` | 298 | POSIX hook executes non-executable archive bytes with spaces and quotes in the path | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/acme/acme.test.js` | 816 | acme.sh wrapper uses the explicit runtime and never falls back to PATH | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/acme/command.test.js` | 61 | a POSIX client killed from outside explains itself, unlike one the agent stopped | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/acme/http01-challenge.test.js` | 76 | challenge file cleanup on a POSIX host | describe(..., { skip }) option-object | `platform` |
+| `packages/agent/src/acme/http01-challenge.test.js` | 112 | one HTTP-01 run on a POSIX host | describe(..., { skip }) option-object | `platform` |
+| `packages/agent/src/acme/http01-job.test.js` | 122 | HTTP-01 renewal on a Linux host | describe(..., { skip }) option-object | `platform` |
+| `packages/agent/src/acme/http01-webroot.test.js` | 173 | webroot inspection on a POSIX host | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/src/config/config.test.js` | 121 | sets 0700 permissions on non-win32 platforms | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/config/config.test.js` | 129 | re-asserts 0700 on every call even if the mode was loosened | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/config/config.test.js` | 139 | applies a real restricted ACL on win32 | it(..., { skip }) option-object | `platform` |

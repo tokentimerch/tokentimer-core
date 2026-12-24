@@ -83,6 +83,18 @@ describe("host-sandbox systemd override", () => {
     assert.doesNotMatch(text, /ReadWritePaths=\/etc\b/);
   });
 
+  it("lets the service start when an optional path has disappeared", () => {
+    const text = buildSystemdOverride({
+      stateDir: "/opt/tokentimer-agent/state",
+      optionalWritePaths: ["/var/www/html/.well-known/acme-challenge"],
+    });
+    assert.match(text, /ReadWritePaths=\/opt\/tokentimer-agent\/state -\/var\/www\/html\/\.well-known\/acme-challenge$/m);
+    assert.throws(
+      () => buildSystemdOverride({ stateDir: "/opt/tokentimer-agent/state", optionalWritePaths: ["relative"] }),
+      /absolute/,
+    );
+  });
+
   it("deduplicates paths", () => {
     const text = buildSystemdOverride({
       stateDir: "/opt/tokentimer-agent/state",

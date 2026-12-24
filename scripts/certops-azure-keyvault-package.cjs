@@ -26,8 +26,9 @@ function sourceMatchesReviewedCapabilities(qualified) {
   const encoded = JSON.stringify(qualified);
   if (encoded === reviewed || encoded === JSON.stringify(CAPABILITIES.slice(0, -1))) return true;
   const storeSource = [...CAPABILITIES, ...STORE_ADMISSION];
-  return encoded === JSON.stringify(storeSource) ||
-    encoded === JSON.stringify([...storeSource, "windows-material-store-only-v1"]);
+  const storeOnlySource = [...storeSource, "windows-material-store-only-v1"];
+  return [storeSource, storeOnlySource, [...storeOnlySource, "acme-http01-webroot-v1"]]
+    .some(source => encoded === JSON.stringify(source));
 }
 
 function verifyIdentity(value) {

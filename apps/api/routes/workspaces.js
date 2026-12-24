@@ -1151,7 +1151,7 @@ router.delete(
 // Section endpoints removed: sections have been simplified to a free-text token field.
 
 /**
- * Deployment topology (paths, CA endpoint, command reference, DNS zone/provider)
+ * Deployment topology (paths, CA endpoint, command reference, DNS zone/provider, webroot)
  * that a small number of machine-initiated CertOps audit events carry in
  * metadata, keyed by the action that carries it.
  *
@@ -1173,6 +1173,7 @@ const AUDIT_TOPOLOGY_FIELDS_BY_ACTION = Object.freeze({
     "certPath",
     "dnsProvider",
     "dnsZone",
+    "webrootRef",
   ],
   CERTOPS_CERTIFICATE_ISSUED: ["deployedCertPath"],
   CERTOPS_ISSUER_PREFLIGHT_DISPATCHED: ["caConfig"],

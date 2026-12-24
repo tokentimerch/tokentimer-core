@@ -346,7 +346,7 @@
     {
       "id": "70718b4d2cd8f4d45bf1",
       "file": "packages/agent/scripts/install-agent-sh.test.js",
-      "line": 244,
+      "line": 289,
       "name": "packaged service memory limit",
       "kind": "describe(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -647,6 +647,42 @@
       "line": 61,
       "name": "a POSIX client killed from outside explains itself, unlike one the agent stopped",
       "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "e189257fd0db14dec1dd",
+      "file": "packages/agent/src/acme/http01-challenge.test.js",
+      "line": 76,
+      "name": "challenge file cleanup on a POSIX host",
+      "kind": "describe(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "ee2a89fdaed8518a1646",
+      "file": "packages/agent/src/acme/http01-challenge.test.js",
+      "line": 112,
+      "name": "one HTTP-01 run on a POSIX host",
+      "kind": "describe(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "6b4ff606fe2a061ae987",
+      "file": "packages/agent/src/acme/http01-job.test.js",
+      "line": 122,
+      "name": "HTTP-01 renewal on a Linux host",
+      "kind": "describe(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "aab5c156bc0b6844a353",
+      "file": "packages/agent/src/acme/http01-webroot.test.js",
+      "line": 173,
+      "name": "webroot inspection on a POSIX host",
+      "kind": "describe(..., { skip }) option-object",
       "environment": "linux-filesystem",
       "workflowJob": "backend_quality"
     },

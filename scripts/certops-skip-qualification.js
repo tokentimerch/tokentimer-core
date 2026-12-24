@@ -46,7 +46,7 @@ function environmentFor(site) {
   if (site.file.startsWith("packages/mcp/")) return /Windows/i.test(site.name) ? "mcp-windows-filesystem" : "mcp-posix-filesystem";
   if (dedicatedSuites[site.file]) return dedicatedSuites[site.file][0];
   if (["packages/agent/scripts/install-agent-sh.test.js", "packages/agent/scripts/pack-release.test.js", "packages/agent/src/material-preflight.test.js",
-    "packages/agent/src/issuers/certbot-account.test.js", "packages/agent/src/revocation/issuer-helper.test.js", "packages/agent/src/revocation/issuer-journal.test.js"].includes(site.file)) return "linux-filesystem";
+    "packages/agent/src/acme/http01-job.test.js", "packages/agent/src/issuers/certbot-account.test.js", "packages/agent/src/revocation/issuer-helper.test.js", "packages/agent/src/revocation/issuer-journal.test.js"].includes(site.file)) return "linux-filesystem";
   if (["packages/agent/src/index.test.js", "packages/agent/scripts/windows-upgrade-recovery.test.js", "packages/agent/src/protocol/bound-rotation-startup.test.js", "packages/agent/src/protocol/credential-pipe.test.js"].includes(site.file)) return "windows-elevated";
   if (["packages/agent/scripts/windows-node-preflight.test.js", "packages/agent/scripts/windows-service-ca.test.js"].includes(site.file)) return "windows-elevated";
   if (site.file === "packages/agent/src/issuers/adcs-enrollment-reconcile.test.js") return "openssl-fixtures";
