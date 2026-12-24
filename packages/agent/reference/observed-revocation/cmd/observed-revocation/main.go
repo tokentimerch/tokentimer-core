@@ -23,6 +23,8 @@ type request struct {
 	SystemIntermediates []string `json:"systemIntermediates"`
 	AllowedOrigins      []string `json:"allowedOrigins"`
 	DeniedFingerprints  []string `json:"deniedFingerprints"`
+	// Mode "inspect" lists advertised addresses without any network access.
+	Mode string `json:"mode,omitempty"`
 }
 type response struct {
 	Verdict                        string     `json:"verdict"`
@@ -31,6 +33,12 @@ type response struct {
 	ValidUntil                     *time.Time `json:"validUntil,omitempty"`
 	Detail                         string     `json:"detail,omitempty"`
 	RevokedIssuerFingerprintSha256 string     `json:"revokedIssuerFingerprintSha256,omitempty"`
+	// Reason is a stable code, present only when no verdict was reached.
+	Reason    string                `json:"reason,omitempty"`
+	Endpoints []revocation.Endpoint `json:"endpoints,omitempty"`
+	// EndpointCount is absent when the certificate could not be read, so that
+	// no address found stays distinct from addresses that are not known.
+	EndpointCount *int `json:"endpointCount,omitempty"`
 }
 
 func parseCertificate(input string) (*x509.Certificate, error) {
@@ -51,6 +59,35 @@ func statusTLSRoots(roots []*x509.Certificate, denied map[[sha1.Size]byte]bool) 
 	return allowed
 }
 
+const (
+	maxInspectedIntermediates = 256
+	maxAllowedOrigins         = 128
+)
+
+// parseUsable ignores certificates it cannot read: inspection only follows
+// signatures between local certificates and never establishes trust.
+func parseUsable(groups ...[]string) []*x509.Certificate {
+	var usable []*x509.Certificate
+	for _, group := range groups {
+		for _, encoded := range group {
+			if len(usable) >= maxInspectedIntermediates {
+				return usable
+			}
+			if cert, err := parseCertificate(encoded); err == nil {
+				usable = append(usable, cert)
+			}
+		}
+	}
+	return usable
+}
+
+func boundedOrigins(origins []string) []string {
+	if len(origins) > maxAllowedOrigins {
+		return nil
+	}
+	return origins
+}
+
 func run(r io.Reader, w io.Writer, now time.Time) error {
 	var req request
 	decoder := json.NewDecoder(io.LimitReader(r, 2<<20))
@@ -62,14 +99,31 @@ func run(r io.Reader, w io.Writer, now time.Time) error {
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return fmt.Errorf("unexpected trailing input")
 	}
-	out := response{Verdict: "unknown", ChainStatus: "unknown", CheckedAt: now}
-	write := func() error { return json.NewEncoder(w).Encode(out) }
+	if req.Mode != "" && req.Mode != "inspect" {
+		return fmt.Errorf("unsupported mode")
+	}
+	out := response{Verdict: "unknown", ChainStatus: "unknown", CheckedAt: now, Reason: revocation.ReasonChainUnavailable}
+	write := func() error {
+		encoder := json.NewEncoder(w)
+		encoder.SetEscapeHTML(false)
+		return encoder.Encode(out)
+	}
+	report := func(endpoints []revocation.Endpoint, count int) { out.Endpoints, out.EndpointCount = endpoints, &count }
 	leaf, err := parseCertificate(req.Leaf)
 	if err != nil {
 		out.Detail = "invalid observed certificate"
 		return write()
 	}
+	if req.Mode == "inspect" {
+		out.Reason = ""
+		report(revocation.DescribeEndpoints(leaf, parseUsable(req.Intermediates, req.SystemIntermediates), boundedOrigins(req.AllowedOrigins)))
+		return write()
+	}
+	// Until the chain is validated, report only what the certificate itself
+	// advertises. Nothing is contacted on these paths.
+	report(revocation.DescribeEndpoints(leaf, nil, boundedOrigins(req.AllowedOrigins)))
 	if len(req.DeniedFingerprints) > 4096 {
+		out.Reason = revocation.ReasonTrustLimitsExceeded
 		out.Detail = "distrust material exceeds limits"
 		return write()
 	}
@@ -86,10 +140,12 @@ func run(r io.Reader, w io.Writer, now time.Time) error {
 	}
 	if denied[sha1.Sum(leaf.Raw)] {
 		out.ChainStatus = "invalid"
+		out.Reason = revocation.ReasonChainUntrusted
 		out.Detail = "certificate explicitly distrusted"
 		return write()
 	}
 	if len(req.Roots)+len(req.SystemRoots) > 512 || len(req.Intermediates)+len(req.SystemIntermediates) > 256 || len(req.AllowedOrigins) > 128 {
+		out.Reason = revocation.ReasonTrustLimitsExceeded
 		out.Detail = "input exceeds limits"
 		return write()
 	}
@@ -133,6 +189,7 @@ func run(r io.Reader, w io.Writer, now time.Time) error {
 	chains, err := revocation.VerifyChain(leaf, intermediates, roots, now)
 	if err != nil {
 		out.ChainStatus = "invalid"
+		out.Reason = revocation.ReasonChainUntrusted
 		out.Detail = "certificate chain validation failed"
 		return write()
 	}
@@ -152,10 +209,12 @@ func run(r io.Reader, w io.Writer, now time.Time) error {
 	chains = allowedChains
 	if len(chains) == 0 {
 		out.ChainStatus = "invalid"
+		out.Reason = revocation.ReasonChainUntrusted
 		out.Detail = "certificate chain explicitly distrusted"
 		return write()
 	}
 	if len(chains) != 1 {
+		out.Reason = revocation.ReasonChainAmbiguous
 		out.Detail = "multiple validated chains require disambiguation"
 		return write()
 	}
@@ -165,6 +224,8 @@ func run(r io.Reader, w io.Writer, now time.Time) error {
 	result := revocation.CheckChainWithDistrust(context.Background(), chains[0], req.AllowedOrigins, statusTLSRoots(roots, denied), denied, now)
 	out.Verdict = result.Verdict
 	out.Detail = result.Detail
+	out.Reason = result.Reason
+	report(result.Endpoints, result.EndpointCount)
 	out.RevokedIssuerFingerprintSha256 = result.RevokedIssuerFingerprintSha256
 	if !result.ValidUntil.IsZero() {
 		out.ValidUntil = &result.ValidUntil

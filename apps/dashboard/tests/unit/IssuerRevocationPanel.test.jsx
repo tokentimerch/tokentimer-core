@@ -184,7 +184,7 @@ describe('IssuerRevocationPanel: eligibility', () => {
     expect(screen.getByText(/Confirmed revocation/)).toBeInTheDocument();
   });
 
-  it('names the agent only when the answer contains it', async () => {
+  it('names the CA address and the agent to managers only', async () => {
     mockOverview(overview());
     const { unmount } = renderPanel();
     expect(
@@ -197,16 +197,19 @@ describe('IssuerRevocationPanel: eligibility', () => {
     // What a viewer receives.
     mockOverview(
       overview({
-        certificate: { ...CERT, agentName: undefined },
+        certificate: { ...CERT, directoryOrigin: null, agentName: null },
         deployments: { items: [], total: 1 },
         requests: [request()],
+        topologyRedacted: true,
       })
     );
     renderPanel();
     expect(
-      await screen.findByText('CA directory: https://ca.example.')
+      await screen.findByText(
+        'The CA address, agent and server names are visible to workspace managers.'
+      )
     ).toBeInTheDocument();
-    expect(screen.queryByText(/Agent:/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/CA directory:|Agent:/)).not.toBeInTheDocument();
   });
 
   it('shows the request button when eligible', async () => {

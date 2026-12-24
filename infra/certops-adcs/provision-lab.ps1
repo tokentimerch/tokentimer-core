@@ -48,7 +48,7 @@ if ($prepareSignedIis) {
 if($QualificationScope -eq 'operator-acceptance' -and ($ResponseLossExperiment -ne '0' -or $JournalPhaseExperiment -ne 'none')){throw 'Operator acceptance cannot include fault experiments'}
 # A diagnostic shard runs a subset of the plain comprehensive journeys in its own lab. It is never release evidence.
 if($Shard -ne 'all' -and ($QualificationScope -ne 'comprehensive' -or $HierarchyRole -ne 'root' -or $PendingElapsedQualification -ne '0' -or $IssuerReassignment -ne '0' -or $ResponseLossExperiment -ne '0' -or $JournalPhaseExperiment -ne 'none' -or $Retention24hPrepare -ne '0' -or $AdcsTtl24hPrepare -ne '0' -or $RetentionCadencePrepare -ne '0')){throw 'A diagnostic shard only applies to the plain comprehensive scope'}
-if($BundledWindowsRuntime -eq '1' -and ($Shard -ne 'renewals' -or $QualificationScope -ne 'comprehensive' -or $WindowsVersion -ne '2022' -or $Language -ne 'en-US')){throw 'Bundled runtime fixture requires the diagnostic Server 2022 en-US renewals shard'}
+if($BundledWindowsRuntime -eq '1' -and $QualificationScope -ne 'operator-acceptance' -and ($Shard -ne 'renewals' -or $QualificationScope -ne 'comprehensive' -or $WindowsVersion -ne '2022' -or $Language -ne 'en-US')){throw 'The bundled Windows package requires operator acceptance or the diagnostic Server 2022 en-US renewals shard'}
 # Production worker and package acceptance are scope-independent; exactly one shard (issuance) carries them.
 $runAcceptance=($Shard -in @('all','issuance') -or $BundledWindowsRuntime -eq '1')
 if($IssuerReassignment -eq '1' -and ($Hours -ne 4 -or $WindowsVersion -ne '2022' -or $Language -ne 'en-US' -or $HierarchyRole -ne 'root' -or $PendingElapsedQualification -ne '0' -or $Retention24hPrepare -ne '0' -or $AdcsTtl24hPrepare -ne '0' -or $RetentionCadencePrepare -ne '0' -or $ResponseLossExperiment -ne '0' -or $JournalPhaseExperiment -ne 'none')){throw 'Issuer reassignment requires its isolated four-hour two-CA Server2022 en-US profile'}
@@ -581,7 +581,7 @@ try {
       if($storeController){$storeReport.controller = $storeController}
       $storeReport | ConvertTo-Json -Depth 5 | Set-Content 'qualification-results/store-noiis-infrastructure.json'
   } elseif (!$prepareSignedIis) {
-    @{ candidateSha=$candidateSha; scope='disposable-enterprise-adcs-infrastructure'; qualificationScope=$QualificationScope; status=$reportStatus; resourceGroup=$ResourceGroup; expiresAt=$expiresAt; scenarioReport=$scenarioReport; hierarchyRole=$HierarchyRole; noncoverage=@('CMC renewal','Additional uncertainty fault variants','Retention and adoption'); stages=@($receipts) } | ConvertTo-Json -Depth 6 | Set-Content 'qualification-results/enterprise-adcs-infrastructure.json'
+    @{ candidateSha=$candidateSha; scope='disposable-enterprise-adcs-infrastructure'; qualificationScope=$QualificationScope; windowsPackage=$(if($BundledWindowsRuntime -eq '1'){'bundled'}else{'generic'}); status=$reportStatus; resourceGroup=$ResourceGroup; expiresAt=$expiresAt; scenarioReport=$scenarioReport; hierarchyRole=$HierarchyRole; noncoverage=@('CMC renewal','Additional uncertainty fault variants','Retention and adoption'); stages=@($receipts) } | ConvertTo-Json -Depth 6 | Set-Content 'qualification-results/enterprise-adcs-infrastructure.json'
   }
   Remove-Item -LiteralPath $parameterPath -Force -ErrorAction SilentlyContinue
   $password = $null

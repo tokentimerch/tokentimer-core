@@ -404,6 +404,37 @@ describe('CertificateInstances', () => {
     expect(screen.getByText('Agent offline')).toBeInTheDocument();
   });
 
+  it('tells a viewer that names are hidden instead of leaving blanks', async () => {
+    renderInstances({
+      instances: [
+        instance({
+          topologyRedacted: true,
+          deploymentReference: null,
+          observedSubject: 'CN=app.example.com',
+          locationKind: 'filesystem',
+          agent: {
+            agentId: null,
+            name: null,
+            hostname: null,
+            livenessState: 'live',
+          },
+        }),
+      ],
+    });
+
+    expect(
+      screen.getByText(
+        'Server and agent names are visible to workspace managers.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.getAllByText('Hidden')).toHaveLength(2);
+    expect(screen.getByText('Filesystem')).toBeInTheDocument();
+    fireEvent.pointerOver(screen.getByText('Reachable'));
+    expect(
+      await screen.findByText('The agent last reported in.')
+    ).toBeInTheDocument();
+  });
+
   it('retains every compact table column and exposes truncated values in titles', () => {
     const longLocation =
       'winstore://LocalMachine/My/very-long-certificate-location-reference';
@@ -439,5 +470,6 @@ describe('CertificateInstances', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('Reachable')).toBeInTheDocument();
     expect(screen.getByText('active')).toBeInTheDocument();
+    expect(screen.queryByText(/visible to workspace managers/)).toBeNull();
   });
 });

@@ -9,6 +9,8 @@ see [integration address settings](CONFIGURATION.md#integration-base-urls).
 Use the [scan and import API](https://tokentimer.ch/docs/self-hosted/integrations/openbao#api-workflow)
 for automated refreshes.
 
+For a one-time scripted scan, [use a workspace automation token](MANUAL_INTEGRATION_SCANS.md) with the Vault scan and import routes and separate OpenBao credentials.
+
 ## KV v2 expiration
 
 - **Read secret values** reads expiration fields and TLS certificates stored in KV v2 fields. Add [read access to the data paths](configuration/vault.md#read-secret-values) to the metadata listing policy. For an expiration field, use top-level `expires_at` in ISO 8601 UTC with a trailing `Z`.

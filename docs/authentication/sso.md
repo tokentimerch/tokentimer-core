@@ -15,6 +15,8 @@ Select **Save and run test** to save changes and check connectivity. **Test** ch
 
 In **Single Sign-On (SSO)**, map a group to Viewer or Workspace Manager for a workspace, or grant System Admin globally. Preview a sample claim in the provider editor’s Group mapping simulator. Removing a mapping revokes unmatched SSO-managed workspace memberships at the next sign-in only when `SSO_STRICT_MEMBERSHIP_SYNC` is enabled. It defaults off. Remove a System Admin grant explicitly in **Workspaces → Members**.
 
+Changing an SSO member's role in **Workspaces → Members** makes that membership manual. Group mappings then no longer update or remove it, even with strict sync. To return it to SSO, remove the member and ask them to sign in again.
+
 The provider slug and subject identify a returning user. Keep the slug stable. Local-account email linking is disabled by default, and sign-in then refuses an existing local email with `local_account_exists_auto_link_disabled`.
 
 If enabled with `SSO_ALLOW_AUTO_LINK_LOCAL_ACCOUNTS`, OIDC requires an IdP-verified email. SAML trusts the signed assertion for linking, so enable it only when the IdP controls the email claim.

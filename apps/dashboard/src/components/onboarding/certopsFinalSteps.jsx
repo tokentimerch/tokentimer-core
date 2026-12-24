@@ -16,6 +16,7 @@ import {
 import { DashboardActionButton } from '../DashboardPrimitives';
 import { useDashboardTheme } from '../../hooks/useDashboardTheme';
 import { createJob, getJob } from '../certops/certopsJobsApi.js';
+import { RevocationOriginsPanel } from '../certops/RevocationOrigins.jsx';
 import StepFrame from './StepFrame.jsx';
 import PrimaryButton from './PrimaryButton.jsx';
 import { CopyBlock, ErrorText } from './blocks.jsx';
@@ -103,6 +104,11 @@ function DiscoveredCertificateStep({ ctx }) {
   });
   // The agent reports on its own schedule: read again until one arrives.
   useSummaryPolling(ctx.refresh, total === 0, WAIT_POLL_MS);
+  const chosenWireId = saved.chosenAgentId
+    ? (ctx.summary?.certops?.agents?.items || []).find(
+        a => a.id === saved.chosenAgentId
+      )?.wireAgentId
+    : undefined;
   // Only what the summary really carries: the agent's last check-in, or the
   // controller's last report. Nothing is inferred.
   const discoveryEvents =
@@ -181,6 +187,17 @@ function DiscoveredCertificateStep({ ctx }) {
             label='Discovery timeline'
             events={discoveryEvents}
           />
+        ) : null}
+        {total > 0 && saved.infrastructure !== 'kubernetes' ? (
+          <DetailsSection
+            summary='Check these certificates for revocation (optional)'
+            testId='onboarding-revocation'
+          >
+            <RevocationOriginsPanel
+              workspaceId={ctx.workspaceId}
+              agentId={chosenWireId}
+            />
+          </DetailsSection>
         ) : null}
         {total === 0 ? (
           <Callout kind='check' title='If nothing shows up'>

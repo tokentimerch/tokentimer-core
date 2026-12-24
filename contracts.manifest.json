@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "4b14ab554b6a1543df1c188038003d2d720db84a21964bc719c8747170556bc2"
+          "sha256": "3c171fee98eb3747b5cc440ffc250958adc8e73ee989a7bbee4e315c69a04f24"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "4b14ab554b6a1543df1c188038003d2d720db84a21964bc719c8747170556bc2"
+          "sha256": "3c171fee98eb3747b5cc440ffc250958adc8e73ee989a7bbee4e315c69a04f24"
         },
         {
           "id": "auth-route-compat-contract",
@@ -172,6 +172,13 @@
     {
       "name": "certops",
       "entries": [
+        {
+          "id": "certops-observed-revocation-reasons",
+          "kind": "spec",
+          "path": "packages/contracts/certops/observed-revocation-reasons.json",
+          "status": "existing",
+          "sha256": "26c6011725cafb188b9bf4aa62c6e1e515e2f7e8525480ea0c591631c16ea7eb"
+        },
         {
           "id": "certops-inventory-schema",
           "kind": "schema",
@@ -332,7 +339,7 @@
           "kind": "spec",
           "path": "packages/contracts/api/certops-route-compat.contract.json",
           "status": "existing",
-          "sha256": "0c7dae9142394f8255e111d81265d88ec994584d7538c643342de18940f58d1d"
+          "sha256": "b0e44d7fb68dc0580fd94928a1758d293fb5eaeddce06d4ed187867d2a70cef4"
         },
         {
           "id": "certops-material-distribution-schema",
@@ -713,7 +720,7 @@
           "kind": "module",
           "path": "apps/api/services/operator/issuanceRequests.js",
           "status": "existing",
-          "sha256": "366961a37cbbea6b4bb62457622dfdbabaf71cb10da5233e1c79fabb5d283f26"
+          "sha256": "6eb8fd1e473b7e42670962883c0042ddeb491894ac28a358fc758a97c858a29c"
         },
         {
           "id": "mcp-issuance-validation",

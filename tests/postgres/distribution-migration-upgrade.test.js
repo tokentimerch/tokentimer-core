@@ -335,6 +335,8 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
   {"version":138,"name":"certops_store_only_connector"},
   {"version":139,"name":"certops_identity_restore"},
   {"version":140,"name":"certops_acme_file_issuance_receipts"},
+  {"version":141,"name":"workspace_automation_tokens"},
+  {"version":142,"name":"automation_renewal_requests"},
 ]);
     const constraints =
       await pool.query(`SELECT conname, pg_get_constraintdef(oid) AS definition

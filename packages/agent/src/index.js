@@ -158,6 +158,7 @@ const {
 } = require("./job-journal");
 const { reloadService } = require("./reload");
 const {
+  resolveCheckServername,
   verifyDeployedCertificate,
   computeCertificateFingerprint,
   describeDeployedCertificate,
@@ -6559,9 +6560,15 @@ async function runDeployReloadVerify({
       return { ...withRollbackNote(failedOutcome, rollback), deployResult };
     }
 
+    const servername = resolveCheckServername({
+      certificatePem: deployedPem,
+      host: job.verifyHost,
+      reference: job?.target?.reference,
+    });
     const probe = await verifyDeployedCertificateWithRetry({
       host: job.verifyHost,
       port: typeof job.verifyPort === "number" ? job.verifyPort : undefined,
+      servername,
       expectedFingerprintSha256: fingerprint,
     });
     if (probe.verified !== true) {
@@ -6577,7 +6584,8 @@ async function runDeployReloadVerify({
       const failedOutcome = {
         status: "failed",
         errorMessage: boundErrorMessage(
-          "verify step failed: live endpoint does not serve the deployed certificate",
+          "verify step failed: live endpoint does not serve the deployed certificate" +
+            (servername ? ` for ${servername}` : ""),
         ),
         deployResult,
       };

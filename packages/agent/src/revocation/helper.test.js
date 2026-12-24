@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { X509Certificate } = require("node:crypto");
-const { checkObservedCertificate, resolveHelperPath } = require("./helper");
+const { checkObservedCertificate, inspectObservedCertificate, resolveHelperPath } = require("./helper");
 
 const pem = fs.readFileSync(path.join(__dirname, "../verify/fixtures/chain-leaf.crt.pem"), "utf8");
 const fp = new X509Certificate(pem).fingerprint256.replace(/:/g, "").toLowerCase();
@@ -66,4 +66,28 @@ test("forwards bounded distrust fingerprints and refuses malformed entries", asy
   const result = await checkObservedCertificate({ ...args, deniedFingerprints: ["bad"], spawnImpl: () => { called = true; } });
   assert.equal(result.verdict, "unknown");
   assert.equal(called, false);
+});
+
+test("reads advertised addresses locally and never reports none for an older helper", async () => {
+  const endpoints = [{ url: "http://pki.example/ca.crl", origin: "http://pki.example", kind: "crl", source: "leaf", ca: "Example CA", approval: "not_approved", outcome: "not_contacted" }];
+  const inspectOnly = () => spawn(process.execPath, ["-e", `let s='';process.stdin.on('data',x=>s+=x);process.stdin.on('end',()=>{const v=JSON.parse(s);if(v.mode!=='inspect'||v.roots||v.systemRoots)process.exit(2);console.log(JSON.stringify({endpoints:${JSON.stringify(endpoints)},endpointCount:1}))});`], { stdio: ["pipe", "pipe", "ignore"] });
+  const args = { helperPath: process.execPath, certificatePem: pem, fingerprintSha256: fp };
+  assert.deepEqual(await inspectObservedCertificate({ ...args, spawnImpl: inspectOnly }), { endpoints, endpointCount: 1 });
+  const oldHelper = () => spawn(process.execPath, ["-e", "process.stdin.resume();process.stdin.on('end',()=>process.exit(1));"], { stdio: ["pipe", "pipe", "ignore"] });
+  assert.deepEqual(await inspectObservedCertificate({ ...args, spawnImpl: oldHelper }), {});
+  const oldCheck = await checkObservedCertificate({ ...args, roots: [pem], spawnImpl: fakeHelper({ verdict: "good", chainStatus: "valid", checkedAt: "2026-01-01T00:00:00Z", validUntil: "2026-01-01T01:00:00Z" }) });
+  assert.equal(oldCheck.verdict, "good");
+  assert.equal("endpointCount" in oldCheck, false);
+  assert.equal(await inspectObservedCertificate({ ...args, fingerprintSha256: "0".repeat(64), spawnImpl: () => assert.fail("must not spawn") }), null);
+});
+
+test("keeps the helper reason only when there is no verdict", async () => {
+  const checkedAt = "2026-01-01T00:00:00Z", validUntil = "2026-01-01T01:00:00Z";
+  const args = { certificatePem: pem, fingerprintSha256: fp, roots: [pem] };
+  const unknown = await checkObservedCertificate({ ...args, spawnImpl: fakeHelper({ verdict: "unknown", chainStatus: "valid", checkedAt, reason: "response_stale" }) });
+  assert.equal(unknown.reason, "response_stale");
+  const good = await checkObservedCertificate({ ...args, spawnImpl: fakeHelper({ verdict: "good", chainStatus: "valid", checkedAt, validUntil, reason: "response_stale" }) });
+  assert.equal("reason" in good, false);
+  assert.equal((await checkObservedCertificate({ ...args, spawnImpl: () => { throw new Error("blocked"); } })).reason, "verification_failed");
+  assert.equal((await checkObservedCertificate({ ...args, systemRoots: Array(6000).fill(pem), spawnImpl: () => assert.fail("must not spawn") })).reason, "trust_limits_exceeded");
 });

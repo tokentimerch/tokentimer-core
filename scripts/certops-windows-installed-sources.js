@@ -79,6 +79,7 @@ module.exports = Object.freeze([
   "tests/e2e/helpers/certops-windows-directory-hold.ps1",
   "tests/e2e/helpers/certops-windows-installed-handoff.js",
   "tests/e2e/helpers/certops-windows-installed-iis-refusal.js",
+  "tests/e2e/helpers/certops-windows-bundled-package.js",
   "tests/e2e/helpers/certops-windows-installed-paths.js",
   "tests/e2e/helpers/certops-windows-installed-verify-rollback.js",
   "tests/e2e/helpers/certops-windows-key-reuse-refusal.js",

@@ -22,6 +22,7 @@ import {
 } from '@chakra-ui/react';
 import { DashboardErrorAlert } from '../DashboardPrimitives';
 import { useDashboardTheme } from '../../hooks/useDashboardTheme';
+import { KnownRevocationOrigins } from '../certops/RevocationOrigins.jsx';
 import StepFrame from './StepFrame.jsx';
 import PrimaryButton from './PrimaryButton.jsx';
 import { CopyBlock, ErrorText } from './blocks.jsx';
@@ -43,10 +44,13 @@ import {
 } from './candidateMarks.jsx';
 import {
   INFRASTRUCTURES,
+  SHARED_DESTINATIONS,
   WINDOWS_DESTINATIONS,
   infrastructuresFor,
+  sharedDestinationFor,
   windowsDestinationFor,
 } from './certopsMatrix.js';
+import { featureReady } from './materialSetupModel.js';
 import ExistingAgentPick, { fittingAgents } from './ExistingAgentPick.jsx';
 import {
   DNS_PROVIDERS,
@@ -109,7 +113,8 @@ const BEFORE_YOU_START = {
   ],
   vault: [
     ...DNS_PREREQUISITES,
-    'A material store reachable over HTTPS and two Linux hosts, one to issue the certificate and one to install it. The guide shows which providers are ready for this deployment.',
+    'A material store reachable over HTTPS. The guide shows which providers are ready for this deployment.',
+    'A Linux host to issue the certificate, and at least one other Linux or Windows server to install it on.',
     STAGING_WARNING,
   ],
   adcs: [
@@ -217,24 +222,33 @@ export function ObjectiveStep({ ctx }) {
   const { muted } = useDashboardTheme();
   const goal = GOALS[ctx.session.intent?.goal];
   const objective = goal?.certopsObjective || 'observe';
-  const picks = infrastructuresFor(objective).map(o => {
+  const sharing = objective === 'vault';
+  const saved = certopsProgress(ctx);
+  // Sharing always issues from Linux, so its cards choose where to install.
+  const options = sharing
+    ? Object.entries(SHARED_DESTINATIONS)
+        .map(([id, option]) => ({ id, ...option }))
+        .filter(
+          o =>
+            !o.capability ||
+            saved.materialDestination === o.id ||
+            featureReady(ctx.capabilities, o.capability)
+        )
+    : infrastructuresFor(objective);
+  const picks = options.map(o => {
     const key = pickKey(ctx.session.intent?.goal, o.id);
     return {
       ...o,
-      ...(objective === 'vault' && o.id === 'linux'
-        ? {
-            detail:
-              'systemd, Node.js 22 or 24; web server only for service activation',
-          }
-        : {}),
       candidate: pickMarked(ctx.session.intent?.goal, o.id),
       hint:
         pickHint(key) ||
         pickHint(pickKey(ctx.session.intent?.goal, o.id, 'store')),
     };
   });
-  const saved = certopsProgress(ctx);
   const [infra, setInfra] = useState(saved.infrastructure || '');
+  const [sharedDestination, setSharedDestination] = useState(
+    saved.infrastructure ? sharedDestinationFor(saved) : ''
+  );
   // Reusing an agent is opt-in: ticked only with a choice already saved, or
   // when the operator ticks it here. Another pick starts unticked.
   const [agentId, setAgentId] = useState(saved.chosenAgentId || '');
@@ -283,6 +297,11 @@ export function ObjectiveStep({ ctx }) {
     setAgentId('');
   };
 
+  const pick = value => {
+    if (sharing) setSharedDestination(value);
+    pickInfra(sharing ? 'linux' : value);
+  };
+
   const save = async () => {
     try {
       if (changesScope && (requiresReview || unsettled)) {
@@ -304,16 +323,19 @@ export function ObjectiveStep({ ctx }) {
       await ctx.controller.update(session => ({
         progress: {
           ...session.progress,
-          certops: chooseInfrastructure(
-            session.progress?.certops,
-            objective,
-            infra,
-            nextAgentId,
-            {
-              destination: hasDestination ? destination : undefined,
-              reviewedJobIds: reviewed ? jobRefs : [],
-            }
-          ),
+          certops: {
+            ...chooseInfrastructure(
+              session.progress?.certops,
+              objective,
+              infra,
+              nextAgentId,
+              {
+                destination: hasDestination ? destination : undefined,
+                reviewedJobIds: reviewed ? jobRefs : [],
+              }
+            ),
+            ...(sharing ? { materialDestination: sharedDestination } : {}),
+          },
         },
       }));
       await ctx.refresh();
@@ -365,7 +387,20 @@ export function ObjectiveStep({ ctx }) {
           </Box>
         ) : null}
         {picks.some(o => o.candidate) ? <CandidateNote /> : null}
-        <RadioGroup value={infra} onChange={pickInfra}>
+        {sharing ? (
+          <Text
+            id='shared-destination-label'
+            fontSize='sm'
+            fontWeight='semibold'
+          >
+            Where should the certificate be installed?
+          </Text>
+        ) : null}
+        <RadioGroup
+          value={sharing ? sharedDestination : infra}
+          onChange={pick}
+          aria-labelledby={sharing ? 'shared-destination-label' : undefined}
+        >
           <Stack spacing={3}>
             {picks.map(o => (
               <Box key={o.id}>
@@ -415,6 +450,13 @@ export function ObjectiveStep({ ctx }) {
             ))}
           </Stack>
         </RadioGroup>
+        {sharing ? (
+          <Text fontSize='sm' data-testid='shared-issuer-note'>
+            You set up the Linux issuing agent first. You connect the server
+            chosen here at Connect and validate consumers, and can add Linux and
+            Windows servers there.
+          </Text>
+        ) : null}
         {hasDestination ? (
           <WindowsDestinationChoice
             testId='windows-destination'
@@ -1095,8 +1137,18 @@ export function ConfigStep({ ctx }) {
           </FormErrorMessage>
           <Text fontSize='xs' mt={1}>
             Enter the HTTP or HTTPS origins your agent may contact, one per
-            line. Until you add them, revocation is not checked.
+            line. Until you add them, revocation is not checked. If you do not
+            know them yet, leave this empty: after its first scan, the agent
+            lists the addresses found in your certificates so you can choose.
           </Text>
+          <KnownRevocationOrigins
+            workspaceId={ctx.workspaceId}
+            value={form.revocationOrigins}
+            onChange={value => {
+              markTouched('revocationOrigins');
+              setForm(f => ({ ...f, revocationOrigins: value }));
+            }}
+          />
         </FormControl>
         {!result.ok ? (
           <Text fontSize='xs' color={muted} data-testid='config-missing'>

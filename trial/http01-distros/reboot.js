@@ -85,12 +85,13 @@ async function api(route, method, body, status = 200) {
 const agentRow = async () => (await api("agents")).items.find(({ id }) => id === agentRowId);
 const seenAfter = (since) => waitFor(async () => new Date((await agentRow())?.lastSeenAt ?? 0) > since, "agent heartbeat", 5 * 60_000);
 
-async function finishedJob(id) {
+async function finishedJob(id, expected = "succeeded") {
   const job = await waitFor(async () => {
     const { job: current } = await api(`jobs/${id}`);
     return ["succeeded", "failed", "rejected", "blocked", "orphaned_unknown_effect"].includes(current.status) && current;
   }, `job ${id}`, 180_000);
-  assert.equal(job.status, "succeeded", job.errorMessage);
+  assert.equal(job.status, expected, job.errorMessage);
+  return job;
 }
 
 const deployedSerial = () => new X509Certificate(guest(`cat ${DEPLOYED}`)).serialNumber;
@@ -222,6 +223,44 @@ step("renews after a full reboot, without a manual step", async () => {
 step("renews after a power cut", async () => {
   await backAfterBoot(() => run("bash", [path.join(__dirname, "vm.sh"), "reset"]));
   await renewsBySchedule();
+});
+
+/** Runs the installer again on the registered agent, with only the given options. */
+async function reinstall(options) {
+  guest(`TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_unused sh /tmp/package/scripts/install-agent.sh \
+    --api-url ${API} --workspace-id ${fixture.workspaceId} --allow-insecure-local-http --write-path /etc/lab-tls ${options} 2>&1`);
+  await seenAfter(new Date());
+  assert.equal((await api("agents")).items.length, 1, "the same agent must come back");
+  return {
+    memoryMax: guest("systemctl show tokentimer-agent --property=MemoryMax --value"),
+    site: guest("systemctl show tokentimer-agent --property=ReadWritePaths --value").includes(CHALLENGES),
+  };
+}
+
+async function issueSecond(name, expected) {
+  const { job } = await api("jobs", "POST", {
+    operation: "issue", idempotencyKey: randomUUID(), assignedAgentId: agentRowId,
+    payload: { target: { type: "domain", reference: NAME }, sans: [NAME], certPath: `/etc/lab-tls/${name}.pem`, commandRef: "certbot",
+      caEndpoint: CA, acmeKind: "certbot", challengeType: "http-01", webrootRef: "site" },
+  }, 201);
+  return finishedJob(job.id, expected);
+}
+
+step("an upgrade with a memory limit and a webroot applies both", async () => {
+  assert.equal(guest("systemctl show tokentimer-agent --property=MemoryMax --value"), String(512 * 1024 ** 2));
+  assert.deepEqual(await reinstall(`--memory-max 768M --acme-webroot ${WEBROOT}`), { memoryMax: String(768 * 1024 ** 2), site: true });
+  await issueSecond("second", "succeeded");
+});
+
+step("without the options, a later upgrade keeps the limit and closes the site", async () => {
+  assert.deepEqual(await reinstall(""), { memoryMax: String(768 * 1024 ** 2), site: false });
+  const job = await issueSecond("third", "failed");
+  console.log(`refused: ${job.errorCode} ${job.errorMessage}`);
+  assert.match(job.errorMessage, /webroot|acme-challenge/i);
+  assert.equal(guest("test -e /etc/lab-tls/third.pem && echo written || true"), "");
+  assert.equal(deployedSerial(), serial, "the certificate in use must not change");
+  assert.deepEqual(await reinstall(`--acme-webroot ${WEBROOT}`), { memoryMax: String(768 * 1024 ** 2), site: true });
+  await issueSecond("third", "succeeded");
 });
 
 step("SELinux stays enforcing and refuses nothing", { skip: process.env.DISTRO !== "almalinux-9" }, () => {

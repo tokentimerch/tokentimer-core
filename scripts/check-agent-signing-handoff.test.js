@@ -1,8 +1,15 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const test = require("node:test");
-const { parseAnnotation, assertProducer, assertArtifact, assertReceipt } = require("./check-agent-signing-handoff.cjs");
+const { parseAnnotation, assertProducer, assertArtifact, assertReceipt, assertInventory, assertVerifyScript, assertNoInventory } =
+  require("./check-agent-signing-handoff.cjs");
+const { digest, writeDeterministicArchive } = require("../packages/agent/scripts/windows-runtime-package.js");
+const { version } = require("../packages/agent/package.json");
 const { verifyCurrentTag } = require("./check-release-provenance.cjs");
 const { OWNED } = require("./windows-signing-targets.cjs");
 
@@ -62,10 +69,10 @@ test("artifact admission rejects an incorrect attempt, artifact ID, source or ch
   ]) assert.throws(() => assertArtifact({ ...artifact, ...patch }, identity), /expected handoff/);
 });
 
-test("release rejects incomplete, untrusted or mismatched verification receipts", () => {
-  const receipt = {
+function receiptFor(identity) {
+  return {
     schemaVersion: 1, status: "passed", sourceSha, version: identity.version, runId: identity.runId,
-    runAttempt: identity.attempt, archive: identity.archive, archiveSha256: sha256, signedArtifactId: "310",
+    runAttempt: identity.attempt, archive: identity.archive, archiveSha256: identity.archiveSha256, signedArtifactId: "310",
     signedArtifactDigest: identity.digest, profileEku: "1.3.6.1.4.1.311.97.123.456.789", issuerSha256: sha256,
     architectures: ["amd64", "arm64"], fileDigest: "SHA256", timestampProtocol: "RFC3161", timestampDigest: "SHA256",
     files: [...OWNED, "src/windows-material/store-connector.ps1"].map(path => ({
@@ -73,10 +80,148 @@ test("release rejects incomplete, untrusted or mismatched verification receipts"
       publisherSha256: sha256, timestamp: "2026-11-29T17:00:00Z", timestampSignerSha256: sha256,
     })),
   };
+}
+
+test("release rejects incomplete, untrusted or mismatched verification receipts", () => {
+  const receipt = receiptFor(identity);
   assert.doesNotThrow(() => assertReceipt(receipt, identity));
   for (const patch of [
     { sourceSha: "c".repeat(40) }, { archiveSha256: "d".repeat(64) }, { runAttempt: "1" }, { timestampProtocol: "legacy" },
     { architectures: ["amd64"] }, { files: receipt.files.slice(1) }, { files: receipt.files.slice(0, -1) },
     { files: [{ ...receipt.files[0], timestamp: null }, ...receipt.files.slice(1)] },
   ]) assert.throws(() => assertReceipt({ ...receipt, ...patch }, identity));
+});
+
+test("the release requires an inventory of the exact archive, bound to its verification receipt", t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tt-generic-inventory-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const name = identity.archive.replace(".tgz", ".inventory.json");
+  const contents = new Map([
+    ["package/package.json", Buffer.from("{}")], ["package/src/index.js", Buffer.from("original")],
+  ]);
+  const write = (file, bytes) => fs.writeFileSync(path.join(directory, file), bytes);
+  const release = { ...identity };
+  let receipt;
+  // Everything except the signature can be recomputed, so only the packaged bytes differ.
+  function describe({ listed = contents, packaged = contents, patch = {} } = {}) {
+    const archive = writeDeterministicArchive(packaged);
+    write(identity.archive, archive);
+    release.archiveSha256 = digest(archive);
+    write(name, `${JSON.stringify({
+      schemaVersion: 1, sourceCommit: sourceSha, version: identity.version, architecture: "generic",
+      archive: { name: identity.archive, sha256: release.archiveSha256 },
+      files: [...listed].map(([file, bytes]) => ({ path: file, sha256: digest(bytes), size: bytes.length })), ...patch,
+    }, null, 2)}\n`);
+    write(`${name}.p7`, "signature");
+    receipt = {
+      inventory: { name, sha256: digest(fs.readFileSync(path.join(directory, name))) },
+      inventorySignature: { name: `${name}.p7`, sha256: digest("signature") },
+      inventoryPublisherSha256: sha256, files: [{ publisherSha256: sha256 }],
+    };
+  }
+  const check = () => assertInventory(directory, receipt, release);
+  describe();
+  assert.doesNotThrow(check);
+  assert.throws(() => assertNoInventory(directory, {}, release), /must not have a release inventory/);
+
+  const changed = new Map(contents).set("package/src/index.js", Buffer.from("modified"));
+  const added = new Map(contents).set("package/src/added.js", Buffer.from("added"));
+  for (const options of [
+    { packaged: changed }, { packaged: added }, { listed: added }, { patch: { version: "0.21.0" } },
+    { patch: { sourceCommit: "c".repeat(40) } }, { patch: { architecture: "amd64" } },
+  ]) {
+    describe(options);
+    assert.throws(check, /signed inventory differs from the archive/);
+  }
+
+  describe();
+  receipt.files.push({ publisherSha256: "d".repeat(64) });
+  assert.throws(check, /share one publisher certificate/);
+  describe();
+  write(`${name}.p7`, "another signature");
+  assert.throws(check, /differs from the verification receipt/);
+  for (const file of [`${name}.p7`, name]) {
+    describe();
+    fs.rmSync(path.join(directory, file));
+    assert.throws(check, /The release requires/);
+  }
+  fs.rmSync(path.join(directory, `${name}.p7`), { force: true });
+  assert.doesNotThrow(() => assertNoInventory(directory, {}, release));
+  assert.throws(() => assertNoInventory(directory, receipt, release), /must not have a release inventory/);
+});
+
+const reviewedScript = fs.readFileSync(path.join(__dirname, "verify-agent.ps1"));
+const signatureBlock = "\r\n# SIG # Begin signature block\r\n# MIIFixture+/=\r\n# SIG # End signature block\r\n";
+const signedScript = Buffer.concat([reviewedScript, Buffer.from(signatureBlock)]);
+
+test("the release requires the reviewed verification script, signed by the publisher of the package", t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tt-verify-script-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const file = path.join(directory, "verify-agent.ps1");
+  const check = (bytes, patch = {}) => () => {
+    fs.writeFileSync(file, bytes);
+    assertVerifyScript(directory, { inventoryPublisherSha256: sha256,
+      verifyScript: { name: "verify-agent.ps1", sha256: digest(bytes), publisherSha256: sha256, ...patch } });
+  };
+  assert.doesNotThrow(check(signedScript));
+  assert.throws(() => assertNoInventory(directory, {}, identity), /must not have a release inventory/);
+  for (const patch of [{ sha256: "c".repeat(64) }, { publisherSha256: "d".repeat(64) }]) {
+    assert.throws(check(signedScript, patch), /differs from the verification receipt/);
+  }
+  assert.throws(() => assertVerifyScript(directory, { inventoryPublisherSha256: sha256 }), /differs from the verification receipt/);
+  for (const bytes of [
+    reviewedScript, Buffer.from(signatureBlock), Buffer.concat([Buffer.from("# changed\n"), signedScript]),
+    Buffer.concat([reviewedScript, Buffer.from("# changed\n"), Buffer.from(signatureBlock)]),
+    Buffer.concat([signedScript, Buffer.from("# changed\r\n")]),
+  ]) assert.throws(check(bytes), /differs from the reviewed script/);
+  fs.rmSync(file);
+  assert.throws(() => assertVerifyScript(directory, {}), /The release requires verify-agent\.ps1/);
+});
+
+test("the release command fails without the signed files and returns their digests", t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tt-release-inventory-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const name = `tokentimer-agent-${version}`;
+  const write = (file, bytes) => fs.writeFileSync(path.join(directory, file), bytes);
+  const contents = Buffer.from("{}");
+  const archive = writeDeterministicArchive(new Map([["package/package.json", contents]]));
+  const release = { ...identity, version, archive: `${name}.tgz`, archiveSha256: digest(archive) };
+  const inventory = `${JSON.stringify({
+    schemaVersion: 1, sourceCommit: sourceSha, version, architecture: "generic",
+    archive: { name: release.archive, sha256: release.archiveSha256 },
+    files: [{ path: "package/package.json", sha256: digest(contents), size: contents.length }],
+  }, null, 2)}\n`;
+  write(release.archive, archive);
+  write(`${release.archive}.sha256`, `${release.archiveSha256}  ${release.archive}\n`);
+  write(`${name}.inventory.json`, inventory);
+  write(`${name}.inventory.json.p7`, "signature");
+  write("verify-agent.ps1", signedScript);
+  write("windows-authenticode.json", JSON.stringify({
+    ...receiptFor(release), inventoryPublisherSha256: sha256,
+    inventory: { name: `${name}.inventory.json`, sha256: digest(inventory) },
+    inventorySignature: { name: `${name}.inventory.json.p7`, sha256: digest("signature") },
+    verifyScript: { name: "verify-agent.ps1", sha256: digest(signedScript), publisherSha256: sha256 },
+  }));
+  const run = profile => {
+    write("outputs", "");
+    const result = spawnSync(process.execPath, [path.join(__dirname, "check-agent-signing-handoff.cjs"), "receipt", directory], {
+      encoding: "utf8", env: { ...process.env, GITHUB_REPOSITORY: repository.full_name, GITHUB_REPOSITORY_ID: "932",
+        EXPECTED_RELEASE_COMMIT: sourceSha, TT_PRODUCER_RUN: identity.runId, TT_PRODUCER_ATTEMPT: identity.attempt,
+        TT_PACKAGE_PROFILE: profile, GITHUB_OUTPUT: path.join(directory, "outputs") },
+    });
+    return { ...result, outputs: fs.readFileSync(path.join(directory, "outputs"), "utf8") };
+  };
+  const accepted = run("");
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(accepted.outputs, `archive-sha256=${release.archiveSha256}\ninventory-sha256=${digest(inventory)}\n` +
+    `inventory-signature-sha256=${digest("signature")}\nverify-script-sha256=${digest(signedScript)}\n`);
+  assert.match(run("windows-material-iis-qualification").stderr, /must not have a release inventory/);
+  assert.match(run("other").stderr, /Unknown Windows agent package profile/);
+  for (const file of ["verify-agent.ps1", `${name}.inventory.json.p7`]) {
+    fs.rmSync(path.join(directory, file));
+    const refused = run("");
+    assert.equal(refused.status, 1);
+    assert.ok(refused.stderr.includes(`The release requires ${file}`), refused.stderr);
+    assert.equal(refused.outputs, "");
+  }
 });

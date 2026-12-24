@@ -55,12 +55,20 @@ test("custody copy allowlist preserves source and excludes identity credentials 
     }
     fs.writeFileSync(path.join(source, "signing-key-pin.json"), "public-pin");
     const before = helper.stateFiles(source),
-      protectedEntries = [];
+      protectedEntries = [],
+      checkedFolders = [];
     const platform = {
       applyRestrictivePermissions(file, options) {
         protectedEntries.push([file, options.kind]);
       },
-      assertRestrictivePermissions() {},
+      // The agent's own check accepts files only.
+      assertRestrictivePermissions(file) {
+        assert.ok(fs.lstatSync(file).isFile());
+      },
+      assertWindowsAcl(folder, options) {
+        assert.ok(fs.lstatSync(folder).isDirectory() && options.requireProtected);
+        checkedFolders.push(folder);
+      },
     };
     const copied = helper.copyCustody(source, target, platform);
     assert.ok(copied.some((row) => row.file === "job-journal/owned.json"));
@@ -80,6 +88,10 @@ test("custody copy allowlist preserves source and excludes identity credentials 
       protectedEntries.some(
         ([file, kind]) => file === target && kind === "directory",
       ),
+    );
+    assert.deepEqual(
+      checkedFolders.sort(),
+      protectedEntries.filter(([, kind]) => kind === "directory").map(([file]) => file).sort(),
     );
     assert.throws(() => helper.copyCustody(source, target, platform));
   } finally {

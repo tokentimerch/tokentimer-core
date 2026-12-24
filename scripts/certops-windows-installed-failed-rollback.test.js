@@ -93,6 +93,7 @@ test("actual producer uses the separate finite native scope and waits for fixtur
           spawnProtectedTestNode(args, options) {
             assert.deepEqual(Array.from(args), [
               "--test",
+              "--test-force-exit",
               "--test-name-pattern=real Windows:",
               "tests/e2e/certops-agent-e2e.test.js",
             ]);

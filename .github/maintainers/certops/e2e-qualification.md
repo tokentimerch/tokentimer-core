@@ -19,6 +19,19 @@ The standard `certops-qualification.yml` lanes are `tooling`, `stack` and `windo
 
 Ordinary hosted Windows/Linux, API/PostgreSQL, browser, local ACME/DNS and kind runs need no Azure domain lab. They still need their documented tools and disposable fixtures. Live DNS qualification requires an explicitly authorized disposable zone and provider credentials. Published-package cases require complete candidate artifacts. Neither is implied by a local fixture pass.
 
+### Windows package used by each workflow
+
+| Workflow | Agent package |
+| --- | --- |
+| `certops-windows-e2e`, `-alive-grace`, `-failed-rollback`, `-installed-bind-failure`, `-stop-offline` | `windows_package`: `both` (default), `generic` or `bundled` |
+| `certops-enterprise-adcs-qualification` | `windows_package`: `generic` (default) or `bundled` |
+| `certops-windows-fixed-root`, `certops-windows-published-baseline`, `certops-windows-arm64-agent`, `windows-agent-release-signing` | Generic only |
+| `ci` with `native_windows_bundle` | Bundled: install, restart, repair and uninstall |
+| `windows-agent-bundled-acme-iis` | Bundled: unsigned by default, signed with an identity from `main` |
+| `windows-agent-bundled-qualification` | Bundled and signed |
+
+The generic package uses the Node.js installed on the server. The bundled package includes its own. Artifacts of the bundled package end in `-bundled`, and release collection ignores their reports. These reports list the scenarios that this package does not support, such as the upgrade from v0.21.1, as not applicable. An unsigned package never qualifies a release.
+
 ## Find the owning source
 
 - [API suite runner](../../../scripts/certops-api-qualification.js): maps suites to the actual E2E tests and report settings. Each test describes its own prerequisites and assertions.
@@ -62,7 +75,7 @@ For composed-image protocol acceptance, call `runStagedAgentProtocol` from `scri
 
 The 0.22.0 manual qualification passed live ACME renewal on Core (`1ab96a4c`, Server 2025), Cloud, and Enterprise (Server 2022 for both). The signed AMD64 agent used non-exportable RSA 2048 keys. Independent TLS checks confirmed each replacement and an unchanged second SNI binding. The results apply to the tested compositions. [Signed agent build](https://github.com/tokentimerch/tokentimer-core/actions/runs/49647377084).
 
-For 0.22.0, we are using those manual results and pausing the automated IIS workflow. Repeated failures and limited time before release make further runs impractical. The last run stopped at a rollback assertion on Server 2022 and during ACME adoption on Server 2025. Forced interruption and rollback remain open for end-to-end verification. [Latest workflow run](https://github.com/tokentimerch/tokentimer-core/actions/runs/49842229654).
+For 0.22.0, we used those manual results and paused the automated IIS workflow, which had [failed on both servers](https://github.com/tokentimerch/tokentimer-core/actions/runs/49842229654). The workflow now [passes on both servers](https://github.com/tokentimerch/tokentimer-core/actions/runs/51334366520) with both packages, including forced interruption and rollback. It relies on the agent fixes merged in [1150](https://github.com/tokentimerch/tokentimer-core/pull/1150), [1158](https://github.com/tokentimerch/tokentimer-core/pull/1158) and [1160](https://github.com/tokentimerch/tokentimer-core/pull/1160). That run used a test branch, unsigned packages and RSA 2048 keys, so it does not qualify a release.
 
 Even a green run would cover only Server 2022 and 2025. GitHub retired its Server 2019 runner image on June 30, 2025, so full IIS platform coverage requires a separate Server 2019 lab. The existing [Server 2019 evidence](#store-only-evidence-for-0220) covers the Windows certificate store without IIS. [GitHub runner retirement](https://github.blog/changelog/2025-04-15-upcoming-breaking-changes-and-releases-for-github-actions/#windows-server-2019-is-closing-down).
 

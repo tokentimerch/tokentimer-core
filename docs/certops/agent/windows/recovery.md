@@ -12,9 +12,27 @@ If registration or heartbeat fails, check `Get-Service TokenTimerAgent`, the Win
 
 ## Reinstall an enrolled agent
 
-For a controlled reinstall of an enrolled agent, use `--prepare-only` from the [verified generic archive](verify-archive.md) extracted into a protected directory. This mode requires a verified state restore, matching API URL and workspace, and an empty application and service slot. It preserves the restored state and leaves the new LocalSystem service disabled for inspection. The prepared service uses the verified API origin at startup. After an interruption, preserve the staged files and inspect the disabled registration before recovery. Enable the service only after verifying the installed candidate and its state.
+For a controlled reinstall of an enrolled agent, use `--prepare-only` from the [verified generic archive](verify-archive.md), in the folder that `verify-agent.ps1` created. This mode requires a verified state restore, matching API URL and workspace, and an empty application and service slot. It preserves the restored state and leaves the new LocalSystem service disabled for inspection. The prepared service uses the verified API origin at startup. After an interruption, preserve the staged files and inspect the disabled registration before recovery. Enable the service only after verifying the installed candidate and its state.
 
 **From the published v0.20.0 Windows package.** Its application directory has no installation fingerprint. In-place upgrades of that layout stop before changing the service. Preserve a verified backup of enrolled state and use this controlled reinstall to move to protected application storage. Confirm the original fleet row reports a fresh heartbeat before resuming unattended upgrades. During rollback, preserve the current enrolled state. Restoring an older agent disk can leave its signed request sequence behind the controller.
+
+## Repair a package with bundled Node.js
+
+This package is not published yet. See [package availability](setup.md#package-availability).
+
+For a damaged application, use the same [verified package](verify-archive.md#check-a-package-with-bundled-nodejs) that was installed. In an elevated PowerShell session, run these commands from its `package` folder. Use the original API URL and Workspace ID, saved as `serverUrl` and `workspaceId` in `C:\Program Files\TokenTimerAgent\state\config.json`. No token is needed:
+
+```powershell
+$workspaceId = Read-Host 'Workspace ID'
+.\scripts\install-agent.ps1 --uninstall
+.\scripts\install-agent.ps1 --api-url https://tokentimer.example.com --workspace-id $workspaceId
+```
+
+The uninstall removes the service and the app. It keeps `state` and `installed-package.json` in `C:\Program Files\TokenTimerAgent`. The last command restores the app and restarts the same enrolled agent. In **Agents**, check that this agent shows a new heartbeat.
+
+Any administrator can run the repair. It refuses another version, another server or another workspace. Options added by hand to the Windows service are not kept. The agent reserves some files and folders for itself: repair keeps them and lists them as `Not checked`, which does not block it.
+
+If a command refuses, keep all files and contact support. Repair needs an agent that registered at least once. If the agent never appeared in **Agents**, run `--uninstall`, delete `C:\Program Files\TokenTimerAgent`, then install again with a new token.
 
 ## Retained staging or `recovery_required`
 

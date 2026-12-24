@@ -23,7 +23,7 @@ For a new Core installation, start below. Already have an account? [Reset a loca
 You need to be the workspace owner or a Manager. If [manual invitations are disabled](authentication/administration.md#invitations), ask the system administrator how your installation provisions accounts.
 
 1. Open **Workspaces**, select the workspace and open **Members**.
-2. Invite the person by email. Choose **Viewer** unless they need **Manager** access to manage assets, alerts and invitations.
+2. Invite the person by email. Choose **Viewer** unless they need **Manager** access to manage assets, alerts and invitations. See [what each role can do](authentication/roles.md#workspace-permissions).
 3. Check the membership. A verified local user gets access immediately. Other users receive a pending invitation. Without SMTP, share the invitation link over a secure channel.
 4. Cancel unused invitations. The links never expire. See [membership audit events](audit-events.md#workspaces-and-membership).
 
@@ -90,6 +90,14 @@ For API clients, see the [authentication and membership API](authentication/api.
 <a id="grant-or-revoke-system-admin-system-admin-only"></a>[Grant or revoke system access](authentication/api.md#grant-or-revoke-system-admin-system-admin-only) · <a id="remove-member-admin-or-manager"></a>[Remove a member](authentication/api.md#remove-member-admin-or-manager) · <a id="accept-invitation-public"></a>[Accept an invitation](authentication/api.md#accept-invitation-public)
 
 <a id="login"></a>[Sign in](authentication/api.md#login) · <a id="logout"></a>[Sign out](authentication/api.md#logout)
+
+## Workspace automation tokens
+
+As a workspace manager or owner, open **Workspaces**, select the workspace, and choose **Manage automation tokens**. **Run provider scans** and **Import scan results** are selected by default; keep only the scopes your job needs. Leave **Delete obsolete items when requested** unchecked unless the job needs cleanup. **Expires in (days)** defaults to 90 and accepts 1 to 365. **Track expiry in Tokens inventory** is on by default and saves an expiry record, not the secret.
+
+After you select **Create token**, copy the `ttauto_` secret to your secret store before selecting **Done**. It cannot be shown again. If creation was not confirmed, select **Refresh token list**. If the new token is listed but you did not receive its secret, select **Revoke**, then **Confirm revoke**, and create a replacement. Any workspace manager can revoke it, even after the creator leaves.
+
+Send the token as `Authorization: Bearer` without cookies. Use the [manual scan guide](MANUAL_INTEGRATION_SCANS.md) for provider scans and imports; those operations do not need CertOps or MCP. For a CI job that requests a certificate renewal, select **Preview, request and check certificate renewals** (`renew`) and follow the [CI renewal examples](../examples/ci/README.md) on a build that supports this scope. Renewal requires CertOps, but not MCP. These tokens cannot authenticate a dashboard session or report executor job events.
 
 ## Contact
 

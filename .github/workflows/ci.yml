@@ -28,6 +28,11 @@ on:
         required: false
         default: false
         type: boolean
+      native_windows_bundle:
+        description: Also install the unsigned Windows package with bundled Node.js on disposable Servers
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -36,7 +41,7 @@ permissions:
 
 concurrency:
   # Keep the push run required by Release independent of manual CI and Windows qualification.
-  group: ci-${{ github.event_name }}-${{ github.ref }}${{ inputs.native_windows_revocation && '-revocation' || '' }}${{ inputs.native_windows_material && '-material' || '' }}${{ inputs.native_issuer_revocation && '-issuer-revocation' || '' }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}${{ inputs.native_windows_revocation && '-revocation' || '' }}${{ inputs.native_windows_material && '-material' || '' }}${{ inputs.native_issuer_revocation && '-issuer-revocation' || '' }}${{ inputs.native_windows_bundle && '-bundle' || '' }}
   cancel-in-progress: true
 
 env:
@@ -256,6 +261,15 @@ jobs:
 
       - name: Verify Windows release archive repacking
         run: python3 scripts/windows-release-artifact-binding.test.py StandardRepackTests PilotRepackTests -v
+
+      - name: Test the Windows package with bundled Node.js and its publication lock
+        run: >-
+          node --test
+          scripts/windows-bundle.test.js
+          scripts/windows-node-pins.test.js
+          scripts/windows-bundle-control-plane.test.js
+          scripts/check-windows-bundle-publication.test.js
+          scripts/verify-agent-release-assets.test.js
 
       - name: Validate contracts manifest
         run: pnpm run check:contracts
@@ -591,6 +605,8 @@ jobs:
               await client.query('CREATE DATABASE pr329_final_distribution_ci_test');
               await client.query('CREATE DATABASE wildcard_candidate_ci_test');
               await client.query('CREATE DATABASE pr329_issuance_path_reuse_ci_test');
+              await client.query('CREATE DATABASE certops_viewer_ci_test');
+              await client.query('CREATE DATABASE acme_renewal_retry_ci_test');
               await client.query('CREATE DATABASE pr329_workspace_delete_ci_test');
               await client.query('CREATE DATABASE issuer_revocation_ci_test');
               await client.query('CREATE DATABASE recipient_delivery_worker_ci_test');
@@ -692,6 +708,20 @@ jobs:
         run: |
           node apps/api/migrations/migrate.js
           node --test --test-force-exit tests/postgres/issuance-path-reuse.test.js
+      - name: Verify what each workspace role reads from CertOps
+        env:
+          DB_NAME: certops_viewer_ci_test
+          CERTOPS_ENABLED: "true"
+        run: |
+          node apps/api/migrations/migrate.js
+          node --test --test-force-exit tests/postgres/certops-viewer-visibility.test.js
+      - name: Prove automatic ACME renewal retries on isolated PostgreSQL
+        env:
+          DB_NAME: acme_renewal_retry_ci_test
+          CERTOPS_ENABLED: "true"
+        run: |
+          node apps/api/migrations/migrate.js
+          node --test --test-force-exit tests/postgres/certops-acme-renewal-retry.test.js
       - name: Prove workspace delete clears CertOps distribution material
         env:
           DB_NAME: pr329_workspace_delete_ci_test
@@ -919,6 +949,7 @@ jobs:
           tests/postgres/operator-enrollments.test.js
           tests/postgres/operator-enrollment-routes.test.js
           tests/postgres/operator-renew-requests.test.js
+          tests/postgres/automation-tokens.test.js
           tests/postgres/operator-oauth.test.js
           tests/postgres/operator-inventory.test.js
       - name: Adapter unit and stdio tests
@@ -1254,12 +1285,20 @@ jobs:
           if (-not $?) { throw 'Synthetic installer policy failed in Windows PowerShell' }
           pwsh -NoProfile -NonInteractive -File ./scripts/certops-installer-fresh.test.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic installer policy failed in PowerShell 7' }
+      - name: Check the published verification of the Windows package
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          & ./scripts/windows-package-guide.test.ps1
+          pwsh -NoProfile -NonInteractive -File ./scripts/windows-package-guide.test.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'The published verification failed in PowerShell 7' }
       - name: Exercise installer activation using owned temporary files
         if: runner.os == 'Windows'
         shell: powershell
         run: |
           if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Windows PowerShell 5.1 is required for installer compatibility' }
           & ./scripts/certops-installer-swap.test.ps1
+          & ./scripts/certops-installer-repair-state.test.ps1
           $env:PSExecutionPolicyPreference = 'Restricted'
           node scripts/certops-installer-second-rename-support.js
           if ($LASTEXITCODE -ne 0) { throw 'Restricted-parent installer activation control failed' }
@@ -1445,6 +1484,22 @@ jobs:
         env:
           TT_WINDOWS_MATERIAL_REAL: "1"
         run: node --test tests/e2e/windows-material-custody-real.test.js tests/e2e/windows-material-real.test.js
+      # The next test covers every key type, so one job per Windows version is enough.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.store == 'fixture' && matrix.key == 'rsa'
+        with:
+          go-version-file: packages/agent/windows-service-host/go.mod
+          cache: false
+      - name: Verify a failed store import without IIS, then a successful one
+        if: matrix.store == 'fixture' && matrix.key == 'rsa'
+        env:
+          TT_WINDOWS_MATERIAL_REAL: "1"
+        shell: pwsh
+        run: |
+          node packages/agent/scripts/build-windows-service-host.js
+          if ($LASTEXITCODE -ne 0) { throw 'Service host build failed' }
+          node --test tests/e2e/windows-store-import-real.test.js
+          if ($LASTEXITCODE -ne 0) { throw 'Store import verification failed' }
       - name: Stop only the owned OpenBao process
         if: always() && matrix.store == 'openbao'
         shell: pwsh
@@ -1671,6 +1726,149 @@ jobs:
       - name: Stop the application
         if: always()
         run: docker compose -f deploy/compose/docker-compose.test.yml down --volumes --remove-orphans
+
+  # The package built here is unsigned. These jobs test it and never qualify a release.
+  windows_bundle_build:
+    name: Build unsigned Windows bundled package
+    if: github.event_name == 'workflow_dispatch' && inputs.native_windows_bundle == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -buildvcs=false
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+      generic-sha256: ${{ steps.package.outputs.generic-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Build the package twice and describe it
+        id: package
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./packages/agent/package.json").version')"
+          archive="tokentimer-agent-$version-windows-amd64.tgz"
+          inputs="$RUNNER_TEMP/bundle-inputs"
+          node scripts/windows-bundle.cjs fetch --out "$inputs" --verify-node-release
+          for build in first second; do
+            node packages/agent/scripts/pack-release.js --windows-runtime-dir "$inputs" --windows-architecture amd64 --out-dir "$RUNNER_TEMP/$build"
+          done
+          cmp "$RUNNER_TEMP/first/$archive" "$RUNNER_TEMP/second/$archive"
+          sha256="$(sha256sum "$RUNNER_TEMP/first/$archive" | cut -d ' ' -f 1)"
+          mkdir "$RUNNER_TEMP/candidate"
+          cp "$RUNNER_TEMP/first/$archive" "$RUNNER_TEMP/first/$archive.sha256" "$RUNNER_TEMP/candidate/"
+          node scripts/windows-bundle.cjs describe --archive "$RUNNER_TEMP/candidate/$archive" --sha256 "$sha256" --inputs "$inputs" --source-commit "$GITHUB_SHA" --out "$RUNNER_TEMP/candidate"
+          node scripts/windows-bundle.cjs check --dir "$RUNNER_TEMP/candidate" --version "$version" --source-commit "$GITHUB_SHA"
+          generic_sha256="$(sha256sum "$RUNNER_TEMP/first/tokentimer-agent-$version.tgz" | cut -d ' ' -f 1)"
+          printf 'version=%s\nsha256=%s\ngeneric-sha256=%s\n' "$version" "$sha256" "$generic_sha256" >> "$GITHUB_OUTPUT"
+          echo "Unsigned test package $version, SHA-256 $sha256" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-bundle-unsigned-test-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: agent-generic-unsigned-test-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/first/tokentimer-agent-${{ steps.package.outputs.version }}.tgz
+          if-no-files-found: error
+          retention-days: 3
+
+  windows_bundle_install:
+    name: Windows bundled package lifecycle (${{ matrix.windows_server }})
+    if: github.event_name == 'workflow_dispatch' && inputs.native_windows_bundle == true
+    needs: windows_bundle_build
+    strategy:
+      fail-fast: false
+      matrix:
+        windows_server: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.windows_server }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-bundle-unsigned-test-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+      - name: Install, repair and uninstall without Node.js on the server
+        shell: pwsh
+        env:
+          TT_VERSION: ${{ needs.windows_bundle_build.outputs.version }}
+        run: |
+          ./scripts/windows-bundle-hosted-acceptance.ps1 -CandidateDirectory "$env:RUNNER_TEMP/candidate" -Version $env:TT_VERSION `
+            -SourceCommit $env:GITHUB_SHA -ReportPath "$env:RUNNER_TEMP/unsigned-report.json" -UnsignedTest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-bundle-unsigned-report-${{ matrix.windows_server }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unsigned-report.json
+          if-no-files-found: error
+          retention-days: 30
+
+  windows_bundle_signing_rehearsal:
+    name: Windows bundled package signing rehearsal
+    if: github.event_name == 'workflow_dispatch' && inputs.native_windows_bundle == true
+    needs: windows_bundle_build
+    # Runs every step of the protected signing job that needs no signing access.
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      TT_AGENT_VERSION: ${{ needs.windows_bundle_build.outputs.version }}
+      TT_ARCHIVE_SHA256: ${{ needs.windows_bundle_build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - id: stage
+        shell: pwsh
+        run: |
+          $stage = & ./scripts/windows-signing-pilot-stage.ps1 -RunnerTemp $env:RUNNER_TEMP
+          "path=$stage" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-bundle-unsigned-test-attempt-${{ github.run_attempt }}
+          path: ${{ steps.stage.outputs.path }}/unsigned
+      - name: Describe the package, compile the inventory signer and refuse the unsigned files
+        shell: pwsh
+        env:
+          TT_SIGNING_STAGE: ${{ steps.stage.outputs.path }}
+        run: ./scripts/windows-bundle-signing.ps1 -Operation Rehearse -Stage $env:TT_SIGNING_STAGE
+      - id: generic-stage
+        shell: pwsh
+        run: |
+          $stage = & ./scripts/windows-signing-pilot-stage.ps1 -RunnerTemp $env:RUNNER_TEMP
+          "path=$stage" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: agent-generic-unsigned-test-attempt-${{ github.run_attempt }}
+          path: ${{ steps.generic-stage.outputs.path }}/unsigned
+      - name: List the generic package files and refuse the unsigned files and an untrusted inventory
+        shell: pwsh
+        env:
+          TT_SIGNING_STAGE: ${{ steps.generic-stage.outputs.path }}
+          TT_ARCHIVE_SHA256: ${{ needs.windows_bundle_build.outputs.generic-sha256 }}
+        run: ./scripts/windows-generic-signing-rehearsal.ps1 -Stage $env:TT_SIGNING_STAGE
 
   windows_observed_revocation_native:
     name: Windows native observed revocation

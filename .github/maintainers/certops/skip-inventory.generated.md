@@ -8,10 +8,11 @@ Every skip below must carry a `// skip-reason: <tag>` comment immediately above 
 - `prerequisite`: needs the fixture or privilege supplied by its owning CI job
 - `unimplemented`: skipped because the feature does not exist yet
 
-Total skips found: 229
+Total skips found: 235
 
 | File | Line | Test/suite name | Kind | Reason |
 |---|---|---|---|---|
+| `packages/agent/scripts/host/outage-memory.test.js` | 19 | a control-plane outage with a large backlog keeps the agent's memory bounded and loses no outcome | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/host/windows-contained-process.test.js` | 13 | closed gate publication prevents Windows reader sharing failures and refuses clobber | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/host/windows-contained-process.test.js` | 77 | real owned JobObject preserves suspended identity and drains an actual descendant | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/host/windows-host.test.js` | 91 | Windows real-host discovery and service-host qualification | dynamic (this.skip() / t.skip()) | `platform` |
@@ -21,13 +22,14 @@ Total skips found: 229
 | `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 175 | actual installer filesystem branches preserve literal brackets and wildcard siblings | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 281 | installer rejects writable and unverified predecessor applications | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/install-agent-sh.test.js` | 36 | install-agent.sh polkit grants on re-run | describe(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/install-agent-sh.test.js` | 128 | install-agent.sh Linux systemd dry runs | describe(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/install-agent-sh.test.js` | 129 | install-agent.sh Linux systemd dry runs | describe(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/install-agent-sh.test.js` | 289 | packaged service memory limit | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-revocation-default.test.js` | 30 | Linux installer writes the requested default only to a new config | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-revocation-default.test.js` | 57 | Windows installer writes the requested default only to a new config | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-smoke.test.js` | 223 | selects the protected bundled root and refuses an occupied legacy or bundled slot | it(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-smoke.test.js` | 461 | reaches Running and survives a Stop-Service / Start-Service cycle | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `packages/agent/scripts/pack-release.test.js` | 229 | tracks install-agent.sh as executable in git (mode 100755) | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `packages/agent/scripts/pack-release.test.js` | 238 | assertExecutableEntries rejects a tarball whose installer lost the exec bit | dynamic (this.skip() / t.skip()) | `platform` |
+| `packages/agent/scripts/pack-release.test.js` | 241 | tracks install-agent.sh as executable in git (mode 100755) | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `packages/agent/scripts/pack-release.test.js` | 250 | assertExecutableEntries rejects a tarball whose installer lost the exec bit | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/scripts/windows-node-preflight.test.js` | 9 | checks external Node trust before any runtime probe | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/windows-service-ca.test.js` | 32 | Windows service CA arguments | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/windows-upgrade-recovery.test.js` | 133 | restores the original application after a process dies between renames | test(..., { skip }) option-object | `platform` |
@@ -54,6 +56,7 @@ Total skips found: 229
 | `packages/agent/scripts/windows-upgrade-recovery.test.js` | 793 | validated bundled runtime stays locked against replacement during bootstrap | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/acme/acme.test.js` | 298 | POSIX hook executes non-executable archive bytes with spaces and quotes in the path | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/acme/acme.test.js` | 816 | acme.sh wrapper uses the explicit runtime and never falls back to PATH | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `packages/agent/src/acme/command.test.js` | 61 | a POSIX client killed from outside explains itself, unlike one the agent stopped | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/acme/http01-challenge.test.js` | 76 | challenge file cleanup on a POSIX host | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/src/acme/http01-challenge.test.js` | 112 | one HTTP-01 run on a POSIX host | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/src/acme/http01-job.test.js` | 122 | HTTP-01 renewal on a Linux host | describe(..., { skip }) option-object | `platform` |
@@ -88,7 +91,7 @@ Total skips found: 229
 | `packages/agent/src/discovery/windows.test.js` | 568 | unions binding-referenced stores and resolves a duplicate thumbprint in the binding's declared store | it(..., { skip }) option-object | `prerequisite` |
 | `packages/agent/src/discovery/windows.test.js` | 622 | reports an http.sys binding with no matching IIS site as http_sys, not iis_binding | it(..., { skip }) option-object | `prerequisite` |
 | `packages/agent/src/discovery/windows.test.js` | 710 | reports real subjectAltNames end-to-end from the certificate's raw bytes | it(..., { skip }) option-object | `prerequisite` |
-| `packages/agent/src/index.test.js` | 4476 | refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/index.test.js` | 4527 | refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/issuers/adcs-enrollment-reconcile.test.js` | 420 | skips E_ACCESSDENIED and denied probes so a later unique match can attach | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/issuers/adcs-enrollment.test.js` | 170 | pins a CA cert under stateDir/adcs-ca and refuses a pin mismatch | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/issuers/certbot-account.test.js` | 16 | first issuance maps local account without certificate ID and creates a proven receipt | test(..., { skip }) option-object | `platform` |
@@ -98,8 +101,10 @@ Total skips found: 229
 | `packages/agent/src/material-preflight.test.js` | 10 | a local material policy refusal has no uncertain side effect | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/material-store/material-store.test.js` | 102 | real isolated Vault KV v2: pinned publication and idempotent CAS | test(..., { skip }) option-object | `prerequisite` |
 | `packages/agent/src/material-store/material-store.test.js` | 187 | real Vault ACL separates issuer, consumer, scanner and customer prefixes | test(..., { skip }) option-object | `prerequisite` |
-| `packages/agent/src/platform/platform.test.js` | 487 | refuses a group/other-readable file on POSIX | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/platform/platform.test.js` | 501 | enforces a real restricted ACL end to end on win32 | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/platform/platform.test.js` | 488 | refuses a group/other-readable file on POSIX | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/platform/platform.test.js` | 502 | enforces a real restricted ACL end to end on win32 | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/platform/platform.test.js` | 586 | gives the same decisions as Full Language Mode on real win32 files | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/platform/powershell-modules.test.js` | 22 | uses only the modules of Windows on real win32 commands | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/protocol/bound-rotation-startup.test.js` | 18 | bound startup refuses a live IPv6 endpoint before opening the credential pipe | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/src/protocol/bound-rotation-startup.test.js` | 23 | bound startup refuses a live IPv6 endpoint before opening the credential pipe | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/protocol/bound-rotation-startup.test.js` | 38 | bound startup requires matching protected context, TLS CA and remote workspace | dynamic (this.skip() / t.skip()) | `platform` |
@@ -138,17 +143,17 @@ Total skips found: 229
 | `packages/mcp/src/credentialStore.test.js` | 343 | rejects a symbolic link and a missing file | it(..., { skip }) option-object | `platform` |
 | `tests/e2e/certops-adcs-gates-api-e2e.test.js` | 17 | unqualified AD CS onboarding and dispatch gates through real API | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/e2e/certops-agent-alert-e2e.test.js` | 16 | agent alert governance persists policy and rejects foreign groups and unauthorized roles | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 495 | happy path: register, heartbeat, claim, verify, result, idempotent duplicate ack | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 611 | tamper: mutating a signed field fails agent-side verification | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 625 | bootstrap token reuse is rejected with 401 | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 643 | bad agent credential is rejected with 401 | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 659 | retired agent gets 410 on heartbeat, claim, and results | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 694 | workspace kill switch blocks claims with 409 | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 717 | evidence is accepted; private key material is rejected with 422 | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 759 | second claim returns no jobs while the lease is held | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 781 | lease reaper defers, then requeues once the claiming agent goes silent | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 843 | lease reaper fails an expired job with exhausted retry budget | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `tests/e2e/certops-agent-e2e.test.js` | 898 | sequence enforcement: monotonic accepted, regression 409, re-register resets the generation, sequence-less accepted | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 497 | happy path: register, heartbeat, claim, verify, result, idempotent duplicate ack | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 613 | tamper: mutating a signed field fails agent-side verification | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 627 | bootstrap token reuse is rejected with 401 | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 645 | bad agent credential is rejected with 401 | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 661 | retired agent gets 410 on heartbeat, claim, and results | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 696 | workspace kill switch blocks claims with 409 | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 719 | evidence is accepted; private key material is rejected with 422 | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 761 | second claim returns no jobs while the lease is held | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 783 | lease reaper defers, then requeues once the claiming agent goes silent | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 845 | lease reaper fails an expired job with exhausted retry budget | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `tests/e2e/certops-agent-e2e.test.js` | 900 | sequence enforcement: monotonic accepted, regression 409, re-register resets the generation, sequence-less accepted | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/e2e/certops-agent-lease-api-e2e.test.js` | 18 | active claim force retirement fences real agent HTTP | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/e2e/certops-agent-log-boundaries-e2e.test.js` | 18 | agent log size and ownership boundaries through real API | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/e2e/certops-agent-log-order-e2e.test.js` | 18 | actual agent telemetry ordering, conflict and final closure | dynamic (this.skip() / t.skip()) | `prerequisite` |
@@ -225,6 +230,7 @@ Total skips found: 229
 | `tests/e2e/material-providers-real.test.js` | 244 | real Azure Key Vault Secrets: publication, recovery and exact immutable retrieval | test(..., { skip }) option-object | `prerequisite` |
 | `tests/e2e/windows-material-custody-real.test.js` | 10 | native Windows existing-key custody and association reject unsafe reuse without mutation | test(..., { skip }) option-object | `platform` |
 | `tests/e2e/windows-material-real.test.js` | 33 | (unknown - no enclosing describe()/it()/test() title found above this line) | it(..., { skip }) option-object | `platform` |
+| `tests/e2e/windows-store-import-real.test.js` | 49 | real Windows store: a failed ${algorithm} import without effect does not block the next one, and a leftover key does | test(..., { skip }) option-object | `platform` |
 | `tests/integration/certops-agent-health-alerts-worker-cron.test.js` | 50 | (unknown - no enclosing it()/test() title found above this line) | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/integration/certops-agent-health-alerts-worker-cron.test.js` | 135 | sweepStaleAgents flips a real stale agent to offline and queues exactly one real down alert_queue row | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `tests/integration/certops-agent-health-alerts-worker-cron.test.js` | 177 | a second sweep tick over the same still-offline agent does not queue a duplicate down alert (transition, not level) | dynamic (this.skip() / t.skip()) | `prerequisite` |

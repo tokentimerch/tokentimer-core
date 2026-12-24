@@ -7,6 +7,7 @@ const path = require("node:path");
 const { canCancelCertOpsJob } = require("../../apps/api/services/certops/jobCancellation");
 const { attachJobPendingReasons } = require("../../apps/api/services/certops/jobPendingReason");
 const { attachUserDisplayNames } = require("../../apps/api/services/certops/userDisplayNames");
+const viewerVisibility = require("../../apps/api/services/certops/viewerVisibility");
 
 it("keeps job-detail cancellation unavailable for managed enrollment and distribution workflows", async () => {
   const job = {
@@ -165,11 +166,8 @@ function executorRouteBlock(routePath) {
 
 describe("CertOps route hardening", () => {
   it("redacts restartable registration topology for viewers while preserving manager access", () => {
-    const definition = routesSource.match(/function redactIdentityLocationsForViewers\(req, items\) \{[\s\S]*?\n\}/);
-    assert.ok(definition);
-    const redact = new Function("hasAtLeastRole", `return (${definition[0]});`)(
-      (role) => role === "workspace_manager",
-    );
+    const redact = (req, records) =>
+      viewerVisibility.forRole(req, records, viewerVisibility.identityForViewer);
     const items = [{ sources: [{ sourceRef: "private-source", targetHostname: "private-host" }], locations: [{ deploymentReference: "private-deployment", targetHostname: "private-host" }], restartableSources: [{
       managedCertificateId: "registration", source: "agent_filesystem", sourceRef: "/private/host/certificate.pem", targetHostname: "private-host",
     }] }];
@@ -225,6 +223,7 @@ describe("CertOps route hardening", () => {
       "GET /api/v1/workspaces/:id/certops/profiles/:profileId",
       "GET /api/v1/workspaces/:id/certops/renewals/upcoming",
       "GET /api/v1/workspaces/:id/certops/tokens",
+      "GET /api/v1/workspaces/:id/certops/revocation-origins",
       "GET /api/v1/workspaces/:id/certops/settings",
       "GET /api/v1/workspaces/:id/certops/sources/:managedCertificateId/reassociate-windows-store/candidates",
       "GET /api/v1/workspaces/:id/certops/targets",

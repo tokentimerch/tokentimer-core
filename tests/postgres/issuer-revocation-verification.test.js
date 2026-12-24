@@ -34,6 +34,9 @@ test("an accepted request is confirmed only by revoked evidence, even after a re
   assert.ok(state.deadline_at - state.started_at <= 7 * DAY && state.deadline_at > state.started_at);
   let shown = await only(f);
   assert.deepEqual([shown.request.state, shown.caResponse.state, shown.confirmation.state], ["done", "accepted", "checking"]);
+  // A revocation deploys nothing, so it is not reported as an unproven renewal.
+  assert.deepEqual(await query("SELECT reconciliation_reason FROM managed_certificates WHERE id = $1", [f.registrationId]), [{ reconciliation_reason: null }]);
+  assert.deepEqual(await query("SELECT action FROM audit_events WHERE workspace_id = $1 AND action LIKE '%UNRECONCILED'", [f.workspaceId]), []);
 
   await f.sweep();
   assert.equal(await count(f, "verify-issuer-revocation"), 0);

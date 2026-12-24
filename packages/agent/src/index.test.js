@@ -13,6 +13,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const tls = require("node:tls");
 const { EventEmitter } = require("node:events");
 
 const {
@@ -1002,7 +1003,7 @@ describe("registerIfNeeded", () => {
     // so whichever of them are also candidates on THIS host (win32: the three
     // Windows capabilities plus adcs-enroll-v1, and the four Store capabilities
     // on native AMD64; Linux: trust-anchor-deploy-v1
-    // when its prerequisites resolve, plus the Vault distribution trio) pass
+    // when its prerequisites resolve, plus the material distribution set) pass
     // the manifest gate and get declared. Native Windows AMD64 also
     // advertises the Store-only connector and its material providers.
     const nativeStore = process.platform === "win32" &&
@@ -1032,7 +1033,7 @@ describe("registerIfNeeded", () => {
         : [
             ...(AGENT_TRUST_STORE_PREREQUISITES.candidate ? ["trust-anchor-deploy-v1"] : []),
             ...(process.platform === "linux"
-              ? ["material-store-vault-kv2-v1", "material-store-openbao-kv2-v1", "certificate-publication-v1", "deploy-from-store-v1", "maintenance-calendar-v1"]
+              ? ["material-store-vault-kv2-v1", "material-store-openbao-kv2-v1", "material-store-azure-key-vault-v1", "deploy-from-store-v1", "certificate-publication-v1", "maintenance-calendar-v1"]
               : []),
           ]),
       "agent-id-binding-v1",
@@ -2176,6 +2177,56 @@ describe("signed-job dispatch chain (handleClaimedJob with executionContext)", (
     const deployResult = client.calls.reportResult.find((r) => r.jobId === "job-deploy");
     assert.match(deployResult.errorMessage, /certificatePem/);
   });
+
+  for (const reloaded of [true, false]) {
+    it(`checks the deployed site on a server with several sites (${reloaded ? "reloaded: keeps it" : "not reloaded: rolls back"})`, async () => {
+      const fixture = (name) => fs.readFileSync(path.join(__dirname, "verify", "fixtures", name), "utf8");
+      const previousPem = fixture("selfsigned.crt.pem");
+      const newPem = fixture("leaf.crt.pem");
+      const certPath = path.join(workDir, "tls", "cert.pem");
+      fs.mkdirSync(path.dirname(certPath), { recursive: true });
+      fs.writeFileSync(certPath, previousPem);
+      const server = tls.createServer({
+        cert: fixture("wrong-san.crt.pem"),
+        key: fixture("wrong-san.key.pem"),
+        SNICallback: (name, done) => done(null, name === "valid.example.com"
+          ? tls.createSecureContext({
+              cert: reloaded ? fs.readFileSync(certPath) : previousPem,
+              key: fixture("leaf.key.pem"),
+            })
+          : null),
+      });
+      await new Promise((resolve) => { server.listen(0, "127.0.0.1", resolve); });
+      const client = createRecordingClient();
+      try {
+        const outcome = await handleClaimedJob({
+          job: makeSignedJob({
+            jobId: "job-verify-site",
+            action: "deploy",
+            certificatePem: newPem,
+            certPath,
+            target: { type: "domain", reference: "valid.example.com" },
+            verifyHost: "127.0.0.1",
+            verifyPort: server.address().port,
+          }),
+          policyEngine: engineWith(
+            { allowedPaths: [workDir], allowedVerifyHosts: ["127.0.0.1"] },
+            { declaredTargetSelectors: ["valid.example.com"] },
+          ),
+          client,
+          executionContext: makeExecutionContext({ dryRun: false }),
+          boundAgentId: TEST_BOUND_AGENT_ID,
+          log: silentLog,
+        });
+        assert.equal(outcome.status, reloaded ? "succeeded" : "failed");
+        assert.equal(fs.readFileSync(certPath, "utf8"), reloaded ? newPem : previousPem);
+        const { errorMessage } = client.calls.reportResult.at(-1);
+        if (!reloaded) assert.match(errorMessage, /deployed certificate for valid\.example\.com.*rolled back/);
+      } finally {
+        await new Promise((resolve) => { server.close(resolve); });
+      }
+    });
+  }
 
   it("rejects an unauthorized verify destination after deploy and rolls back to the previous certificate", async () => {
     const client = createRecordingClient();

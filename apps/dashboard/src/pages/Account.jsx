@@ -225,6 +225,13 @@ function AccountProfileIdentity({
   );
 }
 
+function accountDeletionError(err) {
+  const data = err?.response?.data;
+  return data?.error && data.code !== 'INTERNAL_ERROR'
+    ? data.error
+    : 'Failed to delete account. Please try again.';
+}
+
 function Account({
   session,
   onAccountDeleted,
@@ -404,14 +411,15 @@ function Account({
             return;
           }
           setError('Account deletion canceled.');
-        } catch (_) {
-          setError(
-            'You are the only admin of one or more workspaces. Transfer admin rights or delete those workspaces before deleting your account.'
-          );
+        } catch (forceErr) {
+          logger.error('Forced account deletion error:', forceErr);
+          setError(accountDeletionError(forceErr));
         }
       } else {
-        setError('Failed to delete account. Please try again.');
+        setError(accountDeletionError(err));
       }
+      // The message is on the page, behind the open dialog.
+      onClose();
       setIsDeleting(false);
     }
   };

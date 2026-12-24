@@ -159,7 +159,30 @@ sudo -u tokentimer-agent env TOKENTIMER_AGENT_CONFIG_DIR=/opt/tokentimer-agent/s
   node /opt/tokentimer-agent/app/bin/reconcile-material-binding.js <bindingId>
 ```
 
-This checks local files/listeners and clears the local uncertain marker.
+On Windows, the agent account is SYSTEM. In Windows PowerShell as administrator,
+run the command through a temporary scheduled task. This example uses the package
+with bundled Node.js:
+
+```powershell
+$id = '<bindingId>'
+$root = 'C:\Program Files\TokenTimerAgent'
+$node = "$root\app\runtime\amd64\node.exe"
+$out = [IO.Path]::GetTempFileName()
+$run = "set TOKENTIMER_AGENT_CONFIG_DIR=$root\state&& `"$node`" `"$root\app\bin\reconcile-material-binding.js`" $id > `"$out`" 2>&1"
+$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument "/d /s /c `"$run`""
+Register-ScheduledTask TokenTimerRecovery -Action $action -User SYSTEM -RunLevel Highest | Start-ScheduledTask
+do { Start-Sleep 2 } while ((Get-ScheduledTaskInfo TokenTimerRecovery).LastTaskResult -in 267009, 267011)
+Unregister-ScheduledTask TokenTimerRecovery -Confirm:$false
+Get-Content $out
+```
+
+With the generic archive, set `$root = 'C:\ProgramData\TokenTimerAgent'` and
+`$node = (Get-Command node.exe).Source`.
+
+This checks local files/listeners and clears the local uncertain marker. For the
+Windows Certificate Store without IIS, `"installed":false` means that the failed
+import wrote nothing and the destination is available again. It stays blocked when
+a certificate or private key remains, or when Windows cannot confirm the result.
 It does not update server verification. Retry the original deployment job,
 then resume the rollout. Fresh, accepted deployment evidence is still required.
 
