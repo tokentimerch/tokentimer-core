@@ -2,7 +2,7 @@
 // Exercise archive extraction and immutable installed bytes, not a mocked tar
 // listing. The packaging regression in packages/agent covers the real Go files.
 const { test } = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs"), os = require("node:os"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { extractVerified, verifyInstalled, verifyBundledArchive, verifyBundledRuntimeEvidence, digest, verifyAdcsAcceptance, verifyOperatorScope, ADCS_ACCEPTANCE_SCENARIOS } = require("./certops-agent-package");
+const { extractVerified, verifyInstalled, verifyBundledArchive, verifyBundledRuntimeEvidence, digest, verifyAdcsAcceptance, verifyOperatorScope, ADCS_ACCEPTANCE_SCENARIOS, WINDOWS_INSTALL_ROOTS } = require("./certops-agent-package");
 const { RUNTIMES, VERSION: BUNDLED_NODE_VERSION } = require("../packages/agent/scripts/windows-runtime-package");
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "certops-package-"));
@@ -49,10 +49,21 @@ test("bundled AD CS receipt requires the real LocalSystem child and matching pin
   assert.throws(() => verifyBundledRuntimeEvidence(evidence, { ...artifact, runtimeNodeSha256: "0".repeat(64) }));
 });
 
+test("AD CS package acceptance looks where the installer puts each Windows package", () => {
+  const installer = fs.readFileSync(path.join(__dirname, "../packages/agent/scripts/install-agent.ps1"), "utf8");
+  assert.ok(installer.includes(`$LegacyInstallRoot = "${WINDOWS_INSTALL_ROOTS.generic}"`));
+  assert.ok(installer.includes("$BundledInstallRoot = Join-Path (Get-NativeProgramFiles) 'TokenTimerAgent'"));
+  assert.ok(installer.includes("$InstallRoot = if ($script:RequiresBundledRuntime) { $BundledInstallRoot } else { $LegacyInstallRoot }"));
+  assert.equal(WINDOWS_INSTALL_ROOTS.bundled, "C:\\Program Files\\TokenTimerAgent");
+  const acceptance = fs.readFileSync(path.join(__dirname, "../tests/e2e/certops-adcs-package-acceptance.test.js"), "utf8");
+  assert.match(acceptance, /installedRoot = WINDOWS_INSTALL_ROOTS\[bundled \? "bundled" : "generic"\]/);
+  assert.doesNotMatch(acceptance, /TokenTimerAgent\\\\|ProgramData/);
+});
+
 test("AD CS package receipt rejects missing execution, skipped scenarios and release promotion", () => {
   const candidateSha = "a".repeat(40), artifact = { candidateSha, sha256: "b".repeat(64), buildMode: "qualification-only-not-release" };
   const report = {
-    suite: "adcs-package-operator-acceptance", status: "passed", strict: true,
+    suite: "adcs-package-operator-acceptance", status: "passed", strict: true, windowsPackage: "generic",
     candidateSha, packageSha256: artifact.sha256, qualificationStatus: "not-qualified", buildMode: artifact.buildMode,
     publishedReleaseQualified: false, certificateDatabaseInjection: false, workerDriven: true,
     nativeEnvironment:{osFamily:"windows",productType:"3",windowsVersion:"2022",build:"20348",language:"en-US",uiCulture:"en-US",systemLocale:"en-US",identitySid:"S-1-5-18",domain:"lab.certops.test",installedDisplayResources:true,measurement:"native"},
@@ -66,11 +77,22 @@ test("AD CS package receipt rejects missing execution, skipped scenarios and rel
   report.nativeBrowserAdcs={scope:browser.SCOPE,lifecycle:"renew-existing-inventory-not-first-issue-or-manual-job",scheduler:"production-maintenance-worker",browserEngine:"chromium",browserMutationCount:6,successfulEnrollments:1,fingerprints:["1".repeat(64),"2".repeat(64)],spkiFingerprints:["3".repeat(64),"4".repeat(64)],requestId:"41",...Object.fromEntries(["enrollmentId","jobId","profileId","issuerId"].map((field,i)=>[field,`${i+1}1111111-1111-4111-8111-111111111111`])),...Object.fromEntries(browser.FLAGS.map(flag=>[flag,true]))};
   assert.equal(verifyAdcsAcceptance(report, artifact, candidateSha), true);
   assert.throws(() => verifyAdcsAcceptance(report, artifact, candidateSha, true), /Expected|equal|actual/i);
+  const bundledArtifact = { ...artifact, archiveKind: "windows-bundled-amd64", runtimeNodeSha256: RUNTIMES.amd64.sha256 };
+  const bundledReport = { ...report, windowsPackage: "bundled", bundledRuntime: { serviceAccount: "LocalSystem", childCount: 1,
+    childPath: `${WINDOWS_INSTALL_ROOTS.bundled}\\app\\runtime\\amd64\\node.exe`, childSha256: RUNTIMES.amd64.sha256 } };
+  assert.equal(verifyAdcsAcceptance(bundledReport, bundledArtifact, candidateSha, true), true);
+  // Neither package may pass under the name of the other.
+  assert.throws(() => verifyAdcsAcceptance({ ...bundledReport, windowsPackage: "generic" }, bundledArtifact, candidateSha, true));
+  assert.throws(() => verifyAdcsAcceptance({ ...report, windowsPackage: "bundled" }, artifact, candidateSha));
   const previousSha=process.env.GITHUB_SHA;
   try{
     process.env.GITHUB_SHA=candidateSha;
-    const infrastructure={candidateSha,scope:"disposable-enterprise-adcs-infrastructure",qualificationScope:"operator-acceptance",status:"provisioned-and-native-scenarios-completed",scenarioReport:"enterprise-adcs-package-acceptance.json",stages:["installed-language-verified","installed-language-verified","acceptance-worker-started","operator-package-acceptance-passed","acceptance-worker-stopped","operator-acceptance-only-completed-not-comprehensive"].map(value=>`CERTOPS_STAGE=${value}`)};
+    const infrastructure={candidateSha,scope:"disposable-enterprise-adcs-infrastructure",qualificationScope:"operator-acceptance",windowsPackage:"generic",status:"provisioned-and-native-scenarios-completed",scenarioReport:"enterprise-adcs-package-acceptance.json",stages:["installed-language-verified","installed-language-verified","acceptance-worker-started","operator-package-acceptance-passed","acceptance-worker-stopped","operator-acceptance-only-completed-not-comprehensive"].map(value=>`CERTOPS_STAGE=${value}`)};
     assert.equal(verifyOperatorScope(infrastructure,report),true);
+    assert.equal(verifyOperatorScope({...infrastructure,windowsPackage:"bundled"},bundledReport,"bundled"),true);
+    assert.throws(()=>verifyOperatorScope(infrastructure,report,"bundled"));
+    assert.throws(()=>verifyOperatorScope({...infrastructure,windowsPackage:"bundled"},report,"bundled"));
+    assert.throws(()=>verifyOperatorScope(infrastructure,bundledReport));
     for(const mutate of [value=>{delete value.scope;},value=>{value.scope="other";},value=>{value.qualificationScope="comprehensive";},value=>{value.scenarioReport="enterprise-adcs-real.json";},value=>{value.stages.pop();},value=>{value.stages.shift();},value=>{value.stages.push("CERTOPS_STAGE=real-enterprise-adcs-tests-passed");}]){const invalid=structuredClone(infrastructure);mutate(invalid);assert.throws(()=>verifyOperatorScope(invalid,report));}
     const invalid=structuredClone(report);invalid.nativeEnvironment.language="fr-FR";assert.throws(()=>verifyOperatorScope(infrastructure,invalid));
     for(const mutate of [value=>{delete value.nativeBrowserAdcs;},value=>{value.nativeBrowserAdcs.scheduler="production-default-sweep-not-background-worker-loop";},value=>{value.nativeBrowserAdcs.nonexportableMachineCng=false;},value=>{value.nativeBrowserAdcs.nativeCaRequestMatched=false;},value=>{value.nativeBrowserAdcs.requestId="0";}]){const invalid=structuredClone(report);mutate(invalid);assert.throws(()=>verifyOperatorScope(infrastructure,invalid));assert.throws(()=>verifyAdcsAcceptance(invalid,artifact,candidateSha));}
@@ -96,6 +118,10 @@ test("operator-only provisioning rejects fault experiments before any Azure oper
     const result=spawnSync("pwsh",["-NoProfile","-NonInteractive","-File",path.resolve(__dirname,"../infra/certops-adcs/provision-lab.ps1"),"-ResourceGroup","tt-certops-123-1","-Location","swedencentral","-QualificationScope","operator-acceptance",...extra],{encoding:"utf8",windowsHide:true,timeout:15000});
     assert.ifError(result.error);assert.notEqual(result.status,0);assert.match(result.stdout+result.stderr,/Operator acceptance cannot include fault experiments/);
   }
+});
+test("a bundled package lab is refused outside its supported scopes before any Azure operation",()=>{
+  const result=spawnSync("pwsh",["-NoProfile","-NonInteractive","-File",path.resolve(__dirname,"../infra/certops-adcs/provision-lab.ps1"),"-ResourceGroup","tt-certops-123-1","-Location","swedencentral","-BundledWindowsRuntime","1"],{encoding:"utf8",windowsHide:true,timeout:15000});
+  assert.ifError(result.error);assert.notEqual(result.status,0);assert.match(result.stdout+result.stderr,/bundled Windows package requires operator acceptance/);
 });
 test("acceptance verifies archive checksum and all installed bytes, refusing tampering and added files", t => {
   const { root, archive } = fixture(t);

@@ -4223,6 +4223,10 @@ paths:
     get:
       tags: [Audit]
       summary: Legacy workspace audit feed
+      description: >-
+        Any workspace member can read this feed. For a viewer, CertOps events
+        omit agent, server, path and location fields from metadata, which then
+        holds topologyRedacted true.
       parameters:
         - in: query
           name: workspace_id
@@ -4359,6 +4363,9 @@ paths:
     post:
       tags: [Integrations]
       summary: Scan Vault for importable credentials
+      security:
+        - cookieAuth: []
+        - automationTokenAuth: []
       requestBody:
         required: true
         content:
@@ -4386,6 +4393,10 @@ paths:
               example:
                 error: Vault returned 403 Forbidden. The token or AppRole policy may lack KV/PKI permissions, or a firewall/proxy is blocking the connection. A 403 is not retried as token expiry.
                 code: VAULT_PERMISSION_DENIED
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/AutomationRateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/v1/integrations/vault/mounts:
@@ -4431,6 +4442,10 @@ paths:
     post:
       tags: [Integrations]
       summary: Import selected Vault findings as tokens
+      description: Automation tokens require `import`, a completed Vault `scan_id` from their workspace, and `cleanup` if cleanup is enabled. Check `error_count` even on HTTP 201.
+      security:
+        - cookieAuth: []
+        - automationTokenAuth: []
       requestBody:
         required: true
         content:
@@ -4448,12 +4463,19 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/AutomationRateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/v1/integrations/gitlab/scan:
     post:
       tags: [Integrations]
       summary: Scan GitLab credentials and expirations
+      security:
+        - cookieAuth: []
+        - automationTokenAuth: []
       requestBody:
         required: true
         content:
@@ -4471,12 +4493,19 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/AutomationRateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/v1/integrations/github/scan:
     post:
       tags: [Integrations]
       summary: Scan GitHub credentials and expirations
+      security:
+        - cookieAuth: []
+        - automationTokenAuth: []
       requestBody:
         required: true
         content:
@@ -4494,6 +4523,10 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/AutomationRateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/v1/integrations/aws/detect-regions:
@@ -4525,6 +4558,9 @@ paths:
     post:
       tags: [Integrations]
       summary: Scan AWS resources for token-like credentials
+      security:
+        - cookieAuth: []
+        - automationTokenAuth: []
       requestBody:
         required: true
         content:
@@ -4542,12 +4578,19 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/AutomationRateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/v1/integrations/azure/scan:
     post:
       tags: [Integrations]
       summary: Scan Azure resources for credentials and expirations
+      security:
+        - cookieAuth: []
+        - automationTokenAuth: []
       description: >-
         Accepts a pasted access token or `authMethod: client_credentials`
         (tenant ID, client ID, client secret). Commercial Azure only
@@ -4572,12 +4615,19 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/AutomationRateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/v1/integrations/gcp/scan:
     post:
       tags: [Integrations]
       summary: Scan GCP Secret Manager, Certificate Manager, and Compute Engine SSL certificates
+      security:
+        - cookieAuth: []
+        - automationTokenAuth: []
       description: >-
         Lists Secret Manager secrets when `include.secrets` is true (the
         default) and, when `include.certificates` is true, Certificate
@@ -4607,12 +4657,19 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/AutomationRateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/v1/integrations/azure-ad/scan:
     post:
       tags: [Integrations]
       summary: Scan Azure AD apps and credentials
+      security:
+        - cookieAuth: []
+        - automationTokenAuth: []
       description: >-
         Accepts a pasted access token or `authMethod: client_credentials`
         (tenant ID, client ID, client secret). Commercial Azure only
@@ -4642,6 +4699,10 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/AutomationRateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/v1/integrations/check-duplicates:
@@ -4673,6 +4734,10 @@ paths:
     post:
       tags: [Integrations]
       summary: Generic import endpoint for integration findings
+      description: Automation tokens require `import`, a completed `scan_id` from their workspace, and `cleanup` if cleanup is enabled. Check `error_count` even on HTTP 201.
+      security:
+        - cookieAuth: []
+        - automationTokenAuth: []
       requestBody:
         required: true
         content:
@@ -4690,8 +4755,193 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/AutomationRateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/v1/workspaces/{workspaceId}/automation-tokens:
+    parameters:
+      - $ref: "#/components/parameters/workspaceIdParam"
+    get:
+      tags: [Integrations]
+      summary: List workspace automation tokens
+      description: Requires a workspace manager or owner session. Never returns a token secret.
+      responses:
+        "200":
+          description: Automation tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tokens]
+                properties:
+                  tokens:
+                    type: array
+                    items: { $ref: "#/components/schemas/AutomationToken" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      tags: [Integrations]
+      summary: Create a workspace automation token
+      description: Requires a workspace manager or owner session and CSRF protection. The secret is returned once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, scopes]
+              properties:
+                name: { type: string, minLength: 3, maxLength: 100 }
+                scopes:
+                  type: array
+                  minItems: 1
+                  items: { type: string, enum: [scan, import, cleanup, renew] }
+                expires_in_days: { type: integer, minimum: 1, maximum: 365, default: 90 }
+                track_inventory: { type: boolean, default: true }
+      responses:
+        "201":
+          description: Automation token created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, plaintextToken]
+                properties:
+                  token: { $ref: "#/components/schemas/AutomationToken" }
+                  plaintextToken:
+                    type: string
+                    pattern: '^ttauto_[a-f0-9]{16}_[a-f0-9]{64}$'
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/workspaces/{workspaceId}/automation-tokens/{tokenId}:
+    parameters:
+      - $ref: "#/components/parameters/workspaceIdParam"
+      - name: tokenId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [Integrations]
+      summary: Revoke a workspace automation token
+      description: Requires a workspace manager or owner session and CSRF protection. Revoking again returns the revoked token without changing it.
+      responses:
+        "200":
+          description: Automation token revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token]
+                properties:
+                  token: { $ref: "#/components/schemas/AutomationToken" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/workspaces/{workspaceId}/automation-renewals/preview:
+    parameters:
+      - { name: workspaceId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [CertOps]
+      operationId: previewAutomationRenewal
+      summary: Preview a certificate renewal using a workspace automation token
+      description: Requires the renew scope, CertOps availability and a cookie-free request. No MCP connection or flags are required. Stores a ten-minute plan but does not create a job.
+      security:
+        - automationTokenAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [identityId]
+              properties:
+                identityId: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Renewal plan
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [planId, planHash, expiresAt, effect]
+                properties:
+                  planId: { type: string, format: uuid }
+                  planHash: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  expiresAt: { type: string, format: date-time }
+                  effect: { type: object, description: Renewal effect including approval authority and standing renewal impact. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: Workspace paused or certificate is not eligible for renewal }
+        "429": { description: Rate limit exceeded }
+  /api/v1/workspaces/{workspaceId}/automation-renewals/requests:
+    parameters:
+      - { name: workspaceId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [CertOps]
+      operationId: submitAutomationRenewal
+      summary: Submit a previewed certificate renewal
+      description: Requires the renew scope and the same automation token that previewed the plan. Workspace Job approval determines whether the job waits for a person or can be claimed immediately. An identical request ID and plan replay the original request without creating a second job. A changed request using the same ID is refused.
+      security:
+        - automationTokenAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [planId, planHash, requestId]
+              properties:
+                planId: { type: string, format: uuid }
+                planHash: { type: string, pattern: '^[a-f0-9]{64}$' }
+                requestId: { type: string, format: uuid }
+      responses:
+        "200": { $ref: "#/components/responses/AutomationRenewalRequestResult" }
+        "201": { $ref: "#/components/responses/AutomationRenewalRequestResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Expired or changed plan, request conflict, pause, or renewal eligibility refusal
+        "429": { description: Rate limit or workspace renewal quota exceeded }
+  /api/v1/workspaces/{workspaceId}/automation-renewals/requests/{requestRecordId}:
+    parameters:
+      - { name: workspaceId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: requestRecordId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [CertOps]
+      operationId: getAutomationRenewal
+      summary: Check a certificate renewal request
+      description: Requires the renew scope and the originating automation token. Requests made by other tokens are not visible. Status can be checked while the workspace is paused.
+      security:
+        - automationTokenAuth: []
+      responses:
+        "200": { $ref: "#/components/responses/AutomationRenewalRequestResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { description: Rate limit exceeded }
   /api/account:
     delete:
       tags: [Account]
@@ -7604,7 +7854,8 @@ paths:
         with sourceCount reporting all historical associations,
         activeSourceCount reporting current managed sources, and locationCount
         reporting the full observation count. Viewer
-        responses omit key, source and deployment references. Each source period
+        responses omit key, source and deployment references, renewal agent
+        names and the revocation detail. Each source period
         includes its linked tokenId when a matching token exists. Retiring an
         identity closes periods still pointing to it and releases its managed
         quota; periods already rotated to another identity remain open.
@@ -9001,7 +9252,7 @@ paths:
       tags: [CertOps]
       summary: List certificate targets
       operationId: listCertOpsTargets
-      description: Returns the workspace's certificate targets (deployment/observation locations such as hosts, endpoints, load balancers, or Kubernetes secrets). Targets never hold key material.
+      description: Returns the workspace's certificate targets (deployment/observation locations such as hosts, endpoints, load balancers, or Kubernetes secrets). Targets never hold key material. For a workspace viewer, name, sourceRef, hostname, url and deploymentReference are null and topologyRedacted is true.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - $ref: "#/components/parameters/limitParam"
@@ -9048,6 +9299,11 @@ paths:
                           nullable: true
                         name:
                           type: string
+                          nullable: true
+                          description: Null for a workspace viewer.
+                        topologyRedacted:
+                          type: boolean
+                          description: True when names or references were hidden from a viewer. Absent otherwise.
                         targetType:
                           type: string
                         status:
@@ -13873,6 +14129,15 @@ components:
       in: cookie
       name: sessionId
       description: Session cookie authentication used by authenticated API routes.
+    automationTokenAuth:
+      type: http
+      scheme: bearer
+      description: >-
+        Workspace automation token (ttauto_). Accepted only on the provider scan, integration import,
+        and automation renewal routes, without cookies or a session. Scans require `scan`; imports require `import`;
+        renewal preview, submission and status require `renew`.
+        A supplied workspace ID must match the token's workspace. An invalid, expired, revoked, or mixed
+        session credential is refused. The token adds a limit of 30 requests per minute to existing limits.
     certOpsTokenAuth:
       type: http
       scheme: bearer
@@ -14136,6 +14401,21 @@ components:
       schema:
         type: string
   responses:
+    AutomationRenewalRequestResult:
+      description: Renewal request and current job state. Submission does not prove renewal.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [requestRecordId, requestId, state, stateReason, jobId, replayed, approvalExpiresAt]
+            properties:
+              requestRecordId: { type: string, format: uuid }
+              requestId: { type: string, format: uuid }
+              state: { type: string, enum: [pending, pending_approval, approved, executing, succeeded, failed, rejected, expired, cancelled, stale, unknown_effect] }
+              stateReason: { type: string, nullable: true }
+              jobId: { type: string, format: uuid, nullable: true }
+              replayed: { type: boolean }
+              approvalExpiresAt: { type: string, format: date-time, nullable: true }
     RecipientVerificationPage:
       description: Recipient verification HTML page
       content:
@@ -14178,6 +14458,8 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
+    AutomationRateLimited:
+      description: An API or automation token rate limit was exceeded
     Forbidden:
       description: Forbidden
       content:
@@ -14206,6 +14488,22 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    AutomationToken:
+      type: object
+      required: [id, workspace_id, name, token_prefix, scopes, inventory_token_id, created_at, expires_at, revoked_at, status]
+      properties:
+        id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        name: { type: string }
+        token_prefix: { type: string }
+        scopes:
+          type: array
+          items: { type: string, enum: [scan, import, cleanup, renew] }
+        inventory_token_id: { type: integer, nullable: true }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        revoked_at: { type: string, format: date-time, nullable: true }
+        status: { type: string, enum: [active, expired, revoked] }
     MaterialDistribution_materialReconciliation: {"type":"object","additionalProperties":false,"required":["originalJobId","assignedAgentId","workspaceAuthorizationRevision","intent"],"properties":{"originalJobId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"assignedAgentId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"workspaceAuthorizationRevision":{"type":"string","pattern":"^[0-9]{1,20}$"},"intent":{"$ref":"#/components/schemas/MaterialDistribution_materialDeployment"}}}
     MaterialDistribution_reconciliationReceipt: {"type":"object","additionalProperties":false,"required":["schemaVersion","workspaceId","originalJobId","groupId","bindingId","materialVersionId","generation","fingerprintSha256","observedAt","proofKind"],"properties":{"schemaVersion":{"enum":[1]},"workspaceId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"originalJobId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"groupId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"bindingId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"materialVersionId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"generation":{"$ref":"#/components/schemas/MaterialDistribution_generation"},"fingerprintSha256":{"$ref":"#/components/schemas/MaterialDistribution_fingerprint"},"observedAt":{"type":"string","format":"date-time","maxLength":40},"proofKind":{"enum":["staged","deployed"]}}}
     SsoProviderSlug:
@@ -16255,7 +16553,12 @@ components:
         sourceRef:
           type: string
           nullable: true
-          description: Opaque non-secret source reference.
+          description: Opaque non-secret source reference. Null for a workspace viewer.
+        topologyRedacted:
+          type: boolean
+          description: >-
+            True when the server hid sourceRef, keyReference, agent names or
+            the revocation detail from a workspace viewer. Absent otherwise.
         commonName:
           type: string
           nullable: true
@@ -16310,7 +16613,7 @@ components:
           type: string
           nullable: true
           maxLength: 256
-          description: Opaque non-secret external reference. Inline secrets, private-key material, PEM markers, and control characters are rejected.
+          description: Opaque non-secret external reference. Inline secrets, private-key material, PEM markers, and control characters are rejected. Null for a workspace viewer.
         createdAt:
           type: string
           format: date-time
@@ -16397,7 +16700,7 @@ components:
               agentId:
                 type: string
                 nullable: true
-                description: Stable protocol-level agent identifier.
+                description: Stable protocol-level agent identifier. Null for a workspace viewer, like agentName and hostname.
               agentName:
                 type: string
                 nullable: true
@@ -16433,6 +16736,11 @@ components:
         - target
       properties:
         observedRevocation: *observedRevocationSchema
+        topologyRedacted:
+          type: boolean
+          description: >-
+            True when the server hid source, agent, target and deployment names
+            from a workspace viewer; those fields are then null. Absent otherwise.
         id:
           type: string
           format: uuid
@@ -16483,6 +16791,7 @@ components:
           properties:
             agentId:
               type: string
+              nullable: true
             name:
               type: string
               nullable: true
@@ -16515,6 +16824,7 @@ components:
               format: uuid
             name:
               type: string
+              nullable: true
             targetType:
               type: string
             hostname:
@@ -16987,6 +17297,9 @@ components:
         - createdAt
         - updatedAt
       properties:
+        topologyRedacted:
+          type: boolean
+          description: True when the server hid the error message from a workspace viewer. Absent otherwise.
         soloConfirmationEligible:
           type: boolean
           description: Included in Jobs list items. Job origin permits solo confirmation. The deployment mode, current job status and viewer's approval role determine whether a confirmation is available.
@@ -17477,6 +17790,14 @@ components:
         - updatedAt
         - soloConfirmationEligible
       properties:
+        topologyRedacted:
+          type: boolean
+          description: >-
+            True when the server hid details from a workspace viewer. A viewer
+            keeps the status, errorCode, certificate names, dates and
+            fingerprints. payload and resultMetadata omit every other field,
+            and errorMessage and claimedByControllerClusterId are null. Absent
+            otherwise.
         soloConfirmationEligible:
           type: boolean
           description: Job origin permits solo confirmation. The deployment mode, current job status and viewer's approval role determine whether a confirmation is available.
@@ -17630,6 +17951,7 @@ components:
           type: string
           maxLength: 1024
           nullable: true
+          description: For a workspace viewer, null when it holds text written by an agent or executor. metadata then holds topologyRedacted true.
         metadata:
           $ref: "#/components/schemas/CertOpsPublicObject"
         createdByUserId:
@@ -17677,6 +17999,7 @@ components:
     CertOpsEvidenceItem:
       type: object
       additionalProperties: false
+      description: For a workspace viewer, metadata omits agent, server, path and location fields and holds topologyRedacted true when something was omitted.
       required: [id, workspaceId, evidenceType, metadata, createdAt]
       properties:
         id:

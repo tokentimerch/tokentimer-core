@@ -98,6 +98,14 @@ const VAULT_UNTESTED = [
   'The positive path of the reconcile script',
 ];
 
+const VAULT_WINDOWS_STORE_UNTESTED = [
+  'OpenBao through the guide (the installation itself passed with OpenBao on Windows Server 2022 and 2025)',
+  'A new publication created from the guide for Windows (the guided run selected an existing one)',
+  'Windows Server 2019 and non-English display languages',
+  'A private key read by an account other than LocalSystem',
+  'Azure Key Vault sign-in other than a system-assigned managed identity',
+];
+
 // Verified means the guided path was run end to end for what the picker row
 // promises. Keep untested to what is still not covered.
 export const GUIDED_SETUP_STATUS = {
@@ -140,6 +148,10 @@ export const GUIDED_SETUP_STATUS = {
   'certops_adcs:windows:store': verified(ADCS_STORE_REMAINING),
   certops_vault: verified(VAULT_UNTESTED),
   'certops_vault:linux': verified(VAULT_UNTESTED),
+  // A destination of the sharing goal, chosen beside the Linux issuer.
+  // Guided run on 2026-12-22: HashiCorp Vault and Azure Key Vault, one Linux
+  // issuer, two Windows servers, published 0.23.0 agents.
+  'certops_vault:windows-store': verified(VAULT_WINDOWS_STORE_UNTESTED),
 };
 // Windows picks have two destinations: the IIS path (the plain card key) and the
 // Windows Certificate Store only path (the same key with ":store").

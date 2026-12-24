@@ -5,6 +5,10 @@ const { OUTBOUND_POLICY_DENIED } = require("@tokentimer/config/network");
 const { writeAudit } = require("../services/audit");
 const { requireAuth } = require("../middleware/auth");
 const {
+  allowAutomationToken, requireAutomationImportScan, enforceAutomationImportProvenance,
+} = require("../middleware/automation-token-auth");
+const { integrationAuthAuditMetadata } = require("../services/automationTokens");
+const {
   resolveAutoSyncImportContext,
   reconcileAutoSyncRun,
   upsertImportedToken,
@@ -77,6 +81,16 @@ const { bindImportItemsToScan } = require("../services/scanBinding");
 const { vaultImportBindingsAreValid, vaultKvDeadlineDimensions, isVaultKvMetadataDeadline, annotateVaultRotationPreview } = require("../services/vaultKvMetadata");
 
 const router = require("express").Router();
+
+function writeIntegrationAudit(req, { metadata, ...event }) {
+  return writeAudit({
+    ...event,
+    workspaceId: req.automationToken?.workspace_id ?? event.workspaceId,
+    actorUserId: req.user?.id ?? null,
+    subjectUserId: req.user?.id ?? null,
+    metadata: { ...metadata, ...integrationAuthAuditMetadata(req) },
+  });
+}
 
 function publicScanResult(result) {
   for (const item of result.items || []) {
@@ -231,7 +245,7 @@ function resolveEffectiveCleanup(cleanup, topLevelScanId) {
 router.post(
   "/api/v1/integrations/vault/scan",
   getApiLimiter(),
-  requireAuth,
+  allowAutomationToken("scan"),
   ...requireIntegrationWorkspaceAccess,
   requireIntegrationQuota,
   async (req, res) => {
@@ -386,10 +400,8 @@ router.post(
 
       res.json(withQuota(publicScanResult(result)));
       try {
-        if (req && req.user) {
-          await writeAudit({
-            actorUserId: req.user.id,
-            subjectUserId: req.user.id,
+        if (req.user || req.automationToken) {
+          await writeIntegrationAudit(req, {
             action: "INTEGRATION_SCAN",
             targetType: "integration",
             targetId: null,
@@ -614,9 +626,10 @@ router.post(
 router.post(
   "/api/v1/integrations/vault/import",
   getApiLimiter(),
-  requireAuth,
+  allowAutomationToken("import"),
   loadWorkspace,
   requireWorkspaceMembership,
+  requireAutomationImportScan("vault"),
   async (req, res) => {
     try {
       res.set("Cache-Control", "no-store");
@@ -692,6 +705,10 @@ router.post(
       if (!vaultImportBindingsAreValid(scan, itemsToImport, resolveForItem)) {
         return res.status(409).json({ error: "Vault metadata items require a matching completed scan" });
       }
+      if (!enforceAutomationImportProvenance(req, res, {
+        itemCount: itemsToImport.length,
+        isBound: (index) => Boolean(resolveForItem(index)),
+      })) return;
       let autoSyncRun;
       try {
         autoSyncRun = await resolveAutoSyncImportContext(
@@ -856,16 +873,14 @@ router.post(
           // duplicate cleanup can never reach.
           let tok;
           const imported = await upsertImportedToken({ context: autoSyncRun,
-            payload: tokenPayload, workspaceId, userId: req.user.id, manual: !req.isWorkerCall,
+            payload: tokenPayload, workspaceId, userId: req.user?.id ?? null, manual: !req.isWorkerCall,
             assignMembership: (payload, options) => assignTokenContactGroups(payload, membership, options) });
           tok = imported.token;
           if (!imported.created) {
             updated.push(tok);
             // Audit per-token update (best-effort)
             try {
-              await writeAudit({
-                actorUserId: req.user.id,
-                subjectUserId: req.user.id,
+              await writeIntegrationAudit(req, {
                 action: "TOKEN_UPDATED",
                 targetType: "token",
                 targetId: tok.id,
@@ -888,9 +903,7 @@ router.post(
             created.push(tok);
             // Audit per-token import (best-effort)
             try {
-              await writeAudit({
-                actorUserId: req.user.id,
-                subjectUserId: req.user.id,
+              await writeIntegrationAudit(req, {
                 action: "TOKEN_IMPORTED",
                 targetType: "token",
                 targetId: tok.id,
@@ -934,7 +947,8 @@ router.post(
             // Unfenced legacy workers may import before activation, but never delete inventory.
             const cleanupResult = await cleanupObsoleteTokens({
               workspaceId,
-              actorUserId: req.user.id,
+              actorUserId: req.user?.id ?? null,
+              auditMetadata: integrationAuthAuditMetadata(req),
               cleanup: { ...effectiveCleanup, provider: "vault" },
               reason: "import_cleanup",
             });
@@ -958,9 +972,7 @@ router.post(
 
       // Batch audit summary (best-effort)
       try {
-        await writeAudit({
-          actorUserId: req.user.id,
-          subjectUserId: req.user.id,
+        await writeIntegrationAudit(req, {
           action: "TOKENS_IMPORTED",
           targetType: "workspace",
           targetId: null,
@@ -1013,7 +1025,7 @@ router.post(
 router.post(
   "/api/v1/integrations/gitlab/scan",
   getApiLimiter(),
-  requireAuth,
+  allowAutomationToken("scan"),
   ...requireIntegrationWorkspaceAccess,
   requireIntegrationQuota,
   async (req, res) => {
@@ -1146,10 +1158,8 @@ router.post(
 
       res.json(withQuota(publicScanResult(result)));
       try {
-        if (req && req.user) {
-          await writeAudit({
-            actorUserId: req.user.id,
-            subjectUserId: req.user.id,
+        if (req.user || req.automationToken) {
+          await writeIntegrationAudit(req, {
             action: "INTEGRATION_SCAN",
             targetType: "integration",
             targetId: null,
@@ -1237,7 +1247,7 @@ router.post(
 router.post(
   "/api/v1/integrations/github/scan",
   getApiLimiter(),
-  requireAuth,
+  allowAutomationToken("scan"),
   ...requireIntegrationWorkspaceAccess,
   requireIntegrationQuota,
   async (req, res) => {
@@ -1368,10 +1378,8 @@ router.post(
 
       res.json(withQuota(publicScanResult(result)));
       try {
-        if (req && req.user) {
-          await writeAudit({
-            actorUserId: req.user.id,
-            subjectUserId: req.user.id,
+        if (req.user || req.automationToken) {
+          await writeIntegrationAudit(req, {
             action: "INTEGRATION_SCAN",
             targetType: "integration",
             targetId: null,
@@ -1565,7 +1573,7 @@ router.post(
 router.post(
   "/api/v1/integrations/aws/scan",
   getApiLimiter(),
-  requireAuth,
+  allowAutomationToken("scan"),
   ...requireIntegrationWorkspaceAccess,
   requireIntegrationQuota,
   async (req, res) => {
@@ -1672,10 +1680,8 @@ router.post(
 
       res.json(withQuota(publicScanResult(result)));
       try {
-        if (req && req.user) {
-          await writeAudit({
-            actorUserId: req.user.id,
-            subjectUserId: req.user.id,
+        if (req.user || req.automationToken) {
+          await writeIntegrationAudit(req, {
             action: "INTEGRATION_SCAN",
             targetType: "integration",
             targetId: null,
@@ -1760,7 +1766,7 @@ router.post(
 router.post(
   "/api/v1/integrations/azure/scan",
   getApiLimiter(),
-  requireAuth,
+  allowAutomationToken("scan"),
   ...requireIntegrationWorkspaceAccess,
   requireIntegrationQuota,
   async (req, res) => {
@@ -1904,10 +1910,8 @@ router.post(
 
       res.json(withQuota(publicScanResult(result)));
       try {
-        if (req && req.user) {
-          await writeAudit({
-            actorUserId: req.user.id,
-            subjectUserId: req.user.id,
+        if (req.user || req.automationToken) {
+          await writeIntegrationAudit(req, {
             action: "INTEGRATION_SCAN",
             targetType: "integration",
             targetId: null,
@@ -1952,7 +1956,7 @@ router.post(
 router.post(
   "/api/v1/integrations/gcp/scan",
   getApiLimiter(),
-  requireAuth,
+  allowAutomationToken("scan"),
   ...requireIntegrationWorkspaceAccess,
   requireIntegrationQuota,
   async (req, res) => {
@@ -2041,10 +2045,8 @@ router.post(
 
       res.json(withQuota(publicScanResult(result)));
       try {
-        if (req && req.user) {
-          await writeAudit({
-            actorUserId: req.user.id,
-            subjectUserId: req.user.id,
+        if (req.user || req.automationToken) {
+          await writeIntegrationAudit(req, {
             action: "INTEGRATION_SCAN",
             targetType: "integration",
             targetId: null,
@@ -2137,7 +2139,7 @@ router.post(
 router.post(
   "/api/v1/integrations/azure-ad/scan",
   getApiLimiter(),
-  requireAuth,
+  allowAutomationToken("scan"),
   ...requireIntegrationWorkspaceAccess,
   requireIntegrationQuota,
   async (req, res) => {
@@ -2252,10 +2254,8 @@ router.post(
 
       res.json(withQuota(publicScanResult(result)));
       try {
-        if (req && req.user) {
-          await writeAudit({
-            actorUserId: req.user.id,
-            subjectUserId: req.user.id,
+        if (req.user || req.automationToken) {
+          await writeIntegrationAudit(req, {
             action: "INTEGRATION_SCAN",
             targetType: "integration",
             targetId: null,
@@ -2419,9 +2419,10 @@ router.post(
 router.post(
   "/api/v1/integrations/import",
   getApiLimiter(),
-  requireAuth,
+  allowAutomationToken("import"),
   loadWorkspace,
   requireWorkspaceMembership,
+  requireAutomationImportScan(null),
   async (req, res) => {
     try {
       res.set("Cache-Control", "no-store");
@@ -2531,6 +2532,11 @@ router.post(
           });
         }
       }
+
+      if (!enforceAutomationImportProvenance(req, res, {
+        itemCount: itemsToImport.length,
+        isBound: (index) => Boolean(resolvers[index]),
+      })) return;
 
       let autoSyncRun;
       try {
@@ -2926,16 +2932,14 @@ router.post(
           // stale/missing client scan_id), rather than shadowing it forever.
           let tok;
           const imported = await upsertImportedToken({ context: autoSyncRun,
-            payload: tokenPayload, workspaceId, userId: req.user.id, manual: !req.isWorkerCall,
+            payload: tokenPayload, workspaceId, userId: req.user?.id ?? null, manual: !req.isWorkerCall,
             legacyLocation: legacyManagedIdentityLocation(it),
             assignMembership: (payload, options) => assignTokenContactGroups(payload, membership, options) });
           tok = imported.token;
           if (!imported.created) {
             updated.push(tok);
             try {
-              await writeAudit({
-                actorUserId: req.user.id,
-                subjectUserId: req.user.id,
+              await writeIntegrationAudit(req, {
                 action: "TOKEN_UPDATED",
                 targetType: "token",
                 targetId: tok.id,
@@ -2955,9 +2959,7 @@ router.post(
           } else {
             created.push(tok);
             try {
-              await writeAudit({
-                actorUserId: req.user.id,
-                subjectUserId: req.user.id,
+              await writeIntegrationAudit(req, {
                 action: "TOKEN_IMPORTED",
                 targetType: "token",
                 targetId: tok.id,
@@ -3010,7 +3012,8 @@ router.post(
             // Unfenced legacy workers may import before activation, but never delete inventory.
             const cleanupResult = await cleanupObsoleteTokens({
               workspaceId,
-              actorUserId: req.user.id,
+              actorUserId: req.user?.id ?? null,
+              auditMetadata: integrationAuthAuditMetadata(req),
               cleanup: effectiveCleanup,
               reason: "import_cleanup",
             });
@@ -3033,9 +3036,7 @@ router.post(
       }
 
       try {
-        await writeAudit({
-          actorUserId: req.user.id,
-          subjectUserId: req.user.id,
+        await writeIntegrationAudit(req, {
           action: "TOKENS_IMPORTED",
           targetType: "workspace",
           targetId: null,

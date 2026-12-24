@@ -1102,6 +1102,55 @@ describe('EvidenceTimeline', () => {
     ).toBeInTheDocument();
   });
 
+  it('tells a viewer which job details are visible to managers', () => {
+    useCertOpsJobTimelineMock.mockReturnValue({
+      job: baseJob({
+        operation: 'cleanup-from-store',
+        status: 'failed',
+        errorCode: 'AGENT_RESULT_FAILED',
+        errorMessage: null,
+        payload: {},
+        topologyRedacted: true,
+      }),
+      logEntries: [
+        {
+          id: 'log-1',
+          eventType: 'job.failed',
+          status: 'failed',
+          message: null,
+          metadata: { topologyRedacted: true },
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      evidence: [
+        {
+          id: 'ev-1',
+          evidenceType: 'validation.failed',
+          observedAt: '2026-01-01T00:00:00.000Z',
+          metadata: { topologyRedacted: true },
+        },
+      ],
+      loading: false,
+      error: '',
+    });
+
+    renderWithProviders(<EvidenceTimeline jobId='job-1' />);
+
+    expect(screen.getByText('AGENT_RESULT_FAILED')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Server names, paths and agent messages are visible to workspace managers.'
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Details are visible to workspace managers.')
+    ).toBeInTheDocument();
+    expect(screen.queryByText('No subject recorded')).toBeNull();
+    expect(screen.queryByText(/Refresh Jobs before approving/)).toBeNull();
+    // Nothing was removed before storage, so the storage badge stays away.
+    expect(screen.queryByText('Redacted')).toBeNull();
+  });
+
   it('does not repeat the failure message on a job.failed log that says the same thing', () => {
     useCertOpsJobTimelineMock.mockReturnValue({
       job: baseJob({

@@ -252,3 +252,18 @@ test("command gate constructor records sticky ownership before private directory
     fs.rmSync(root, { recursive: true });
   }
 });
+test("the expected ACME job wrapper matches the one the agent starts", () => {
+  const fs = require("node:fs"), path = require("node:path");
+  const agent = path.join(__dirname, "../packages/agent");
+  const { ownedCommandScript } = require("../tests/e2e/helpers/certops-windows-alive-grace");
+  const script = ownedCommandScript({
+    barrier: { pid: 3, parentPid: 2 }, originalChildId: 1,
+    childArgv: ["node.exe", "gate.js"], parentArgv: ["node.exe", "launcher.js"],
+    agentEntry: "C:\\Agent\\app\\bin\\tokentimer-agent.js",
+  });
+  const { wrapperArgv } = JSON.parse(Buffer.from(script.match(/FromBase64String\('([^']+)'\)/)[1], "base64"));
+  assert.equal(wrapperArgv.at(-1), "C:\\Agent\\app\\src\\acme\\windows-command.ps1");
+  assert.ok(fs.existsSync(path.join(agent, "src/acme/windows-command.ps1")));
+  const options = wrapperArgv.slice(1, -1).map(value => JSON.stringify(value)).join(", ");
+  assert.ok(fs.readFileSync(path.join(agent, "src/acme/command.js"), "utf8").includes(`[${options}, `));
+});

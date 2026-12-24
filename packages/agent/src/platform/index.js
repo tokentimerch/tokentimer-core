@@ -337,6 +337,28 @@ function parseDaclSddl(sddl) {
 }
 
 /**
+ * First statement of every inline PowerShell command of the agent. It loads the
+ * built-in modules from the Windows PowerShell folder and turns off automatic
+ * module loading.
+ *
+ * Automatic loading searches all installed modules in `PSModulePath` order,
+ * starting with the Documents folder of the user. On a host with many modules
+ * that takes longer than the time limit of these commands, and a module found
+ * there could replace a cmdlet that a security check relies on. `$PSHOME` is a
+ * constant that names the folder of `powershell.exe`. The statement calls no
+ * .NET method, so Constrained Language Mode accepts it.
+ */
+const LOAD_SYSTEM_MODULES =
+  "$PSModuleAutoLoadingPreference = 'None'; " +
+  "foreach ($module in 'Management', 'Security', 'Utility') { " +
+  "$module = 'Microsoft.PowerShell.' + $module; " +
+  "Import-Module ($PSHOME + '\\Modules\\' + $module + '\\' + $module + '.psd1') -ErrorAction Stop }; ";
+
+/** The same for the IIS module, after `LOAD_SYSTEM_MODULES`. */
+const LOAD_IIS_MODULE =
+  "Import-Module ($PSHOME + '\\Modules\\WebAdministration\\WebAdministration.psd1') -ErrorAction Stop";
+
+/**
  * Reads the owner SID of a path via .NET's `ObjectSecurity.GetOwner`,
  * translated to a `SecurityIdentifier` rather than an `NTAccount`.
  * Requesting the SID type directly (instead of reading the display name
@@ -348,24 +370,17 @@ function parseDaclSddl(sddl) {
  * ever contains the `D:` (DACL) component on this codebase's target OS
  * versions, never `O:` (owner), so owner cannot be recovered from it.
  *
+ * App Control and AppLocker run this command in PowerShell's Constrained
+ * Language Mode, which refuses that method call. There the script returns the
+ * security descriptor text instead, and `parseSddlOwnerSid` reads its owner.
+ *
  * The path is passed through an environment variable rather than
  * interpolated into the PowerShell command string, so a path containing
  * quotes or `$` cannot affect what the script executes.
  *
- * That same environment is also where a subtler, host-dependent failure
- * lives: Windows PowerShell 5.1 (`powershell.exe`) resolves `Get-Acl`
- * through module auto-loading, and it trusts an inherited `PSModulePath`
- * as-is rather than recomputing it the way `pwsh` (PowerShell 7+) does. On
- * GitHub-hosted Windows runners (and any host where this process was
- * itself launched from, or inherited environment from, a PowerShell 7
- * parent), `PSModulePath` can list PowerShell 7's Core-edition module
- * paths ahead of Windows PowerShell's own Desktop-edition ones. `Get-Acl`
- * then autoloads the Core-edition `Microsoft.PowerShell.Security` binary
- * module into the Desktop CLR, which cannot load it, and fails closed with
- * `CouldNotAutoloadMatchingModule`. Deleting `PSModulePath` from the child
- * environment (rather than trying to reorder or filter it) makes
- * `powershell.exe` compute its own default, version-correct search path
- * exactly as it would with no ancestor process at all.
+ * `LOAD_SYSTEM_MODULES` provides `Get-Acl`. `PSModulePath` is also deleted from
+ * the child environment: a value inherited from PowerShell 7 lists modules that
+ * Windows PowerShell 5.1 cannot load.
  *
  * @param {string} targetPath
  * @param {{ spawn?: Function }} [options]
@@ -373,9 +388,12 @@ function parseDaclSddl(sddl) {
  */
 function readWindowsOwnerSid(targetPath, { spawn = spawnSync } = {}) {
   const script =
+    LOAD_SYSTEM_MODULES +
     "$p = $env:TOKENTIMER_ACL_PATH; " +
-    "$acl = Get-Acl -LiteralPath $p; " +
-    "$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value";
+    "$acl = Get-Acl -LiteralPath $p -ErrorAction Stop; " +
+    "if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') { " +
+    "$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value " +
+    "} else { 'sddl=' + $acl.Sddl }";
   const env = { ...process.env, TOKENTIMER_ACL_PATH: targetPath };
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() === "psmodulepath") delete env[key];
@@ -410,11 +428,33 @@ function readWindowsOwnerSid(targetPath, { spawn = spawnSync } = {}) {
         `${String(result.stderr || "").trim()}`,
     );
   }
-  const match = /(S-1-[0-9-]+)/.exec(String(result.stdout || ""));
-  if (!match) {
+  const output = String(result.stdout || "").trim();
+  const owner = output.startsWith("sddl=")
+    ? parseSddlOwnerSid(output.slice("sddl=".length))
+    : /^S-1-\d+(?:-\d+)+$/.exec(output)?.[0];
+  if (!owner) {
     throw buildError(`could not parse an owner SID for ${targetPath}`);
   }
-  return match[1];
+  return owner;
+}
+
+/**
+ * Reads the owner SID from a full security descriptor (`O:...G:...D:...`).
+ *
+ * An alias is accepted only when it names one fixed SID. `LA` is excluded: it
+ * is one specific account whose SID depends on the machine, and the DACL
+ * mapping to the Administrators group would trust an owner that the direct SID
+ * check refuses.
+ *
+ * @param {string} sddl
+ * @returns {string|null} the owner SID, or null when it is absent or ambiguous
+ */
+function parseSddlOwnerSid(sddl) {
+  const match = /^O:(S-1-\d+(?:-\d+)+|[A-Z]{2})(?=[GDS]:|$)/.exec(sddl);
+  if (!match) return null;
+  if (match[1].startsWith("S-1-")) return match[1];
+  if (match[1] === "LA" || !Object.hasOwn(SDDL_ALIAS_SIDS, match[1])) return null;
+  return SDDL_ALIAS_SIDS[match[1]];
 }
 
 /**
@@ -601,8 +641,45 @@ function assertRestrictivePermissions(
 const SERVICE_NAME = "TokenTimerAgent";
 const GENERATION_SERVICE_NAME = /^TokenTimerAgent-[a-f0-9]{64}$/;
 
+// Constrained Language Mode refuses the .NET registry and hashing calls of the
+// second part, so the first part uses the registry provider. It cannot compute
+// the digest: the write call receives the owner that Node.js approved, reads
+// the value again and removes only the token entries.
 const WINDOWS_BOOTSTRAP_REGISTRY_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
+${LOAD_SYSTEM_MODULES}
+if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+  try {
+    $expected = $env:TOKENTIMER_BOOTSTRAP_REGISTRY_SNAPSHOT
+    $path = 'Registry::HKEY_LOCAL_MACHINE\' + $env:TOKENTIMER_BOOTSTRAP_REGISTRY_SUBKEY
+    if (!(Test-Path -LiteralPath $path)) { '{"state":"missing"}'; return }
+    $entries = (Get-ItemProperty -LiteralPath $path).Environment
+    if ($null -eq $entries) { '{"state":"missing"}'; return }
+    if ($entries -isnot [string[]] -or $entries.Count -eq 0 -or
+        @($entries | Where-Object { $_ -notmatch '^[^=]+=' -or $_ -match '[\0\r\n]' }).Count -ne 0) {
+      '{"state":"invalid"}'; return
+    }
+    $owners = @($entries | Where-Object { $_ -like 'TOKENTIMER_AGENT_CONFIG_DIR=*' })
+    if ($owners.Count -ne 1) { '{"state":"owner-mismatch"}'; return }
+    $owner = $owners[0].Substring('TOKENTIMER_AGENT_CONFIG_DIR='.Length)
+    $isToken = { $_ -like 'TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=*' -or $_ -like 'TOKENTIMER_AGENT_BOOTSTRAP_TOKEN_ID=*' }
+    $hasToken = @($entries | Where-Object $isToken).Count -ne 0
+    if (!$expected) {
+      # Code units keep the path intact on any console code page.
+      @{state='ready'; ownerCodeUnits=[int[]][char[]]$owner; hasToken=$hasToken} | ConvertTo-Json -Compress
+      return
+    }
+    if (!$hasToken -or ('owner=' + $owner) -cne $expected) { '{"state":"changed"}'; return }
+    $retained = [string[]]@($entries | Where-Object { !(& $isToken) })
+    Set-ItemProperty -LiteralPath $path -Name Environment -Type MultiString -Value $retained
+    $written = @((Get-ItemProperty -LiteralPath $path).Environment | Where-Object $isToken)
+    if ($written.Count -ne 0) { '{"state":"unavailable"}'; return }
+    '{"state":"cleared"}'
+  } catch {
+    '{"state":"unavailable"}'
+  }
+  return
+}
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $expected = $env:TOKENTIMER_BOOTSTRAP_REGISTRY_SNAPSHOT
 $write = ![string]::IsNullOrEmpty($expected)
@@ -717,6 +794,12 @@ function clearWindowsServiceBootstrapToken({
   };
   const refused = (reason) => ({ attempted: true, cleared: false, reason });
   const snapshot = runRegistry();
+  if (snapshot.state === "ready" && Array.isArray(snapshot.ownerCodeUnits)) {
+    snapshot.owner = String.fromCharCode(...snapshot.ownerCodeUnits);
+    snapshot.confirmation = snapshot.hasToken === true ? `owner=${snapshot.owner}` : null;
+  } else if (snapshot.state === "ready") {
+    snapshot.confirmation = snapshot.digest;
+  }
   switch (snapshot.state) {
     case "missing": return refused("no service Environment registry value is present");
     case "invalid": return refused("service Environment is not an unambiguous REG_MULTI_SZ");
@@ -728,12 +811,13 @@ function clearWindowsServiceBootstrapToken({
   if (normalizeOwnedPath(snapshot.owner) !== callerPath) {
     return refused("service config directory does not match this agent");
   }
-  if (snapshot.digest === null) return refused("registry value already has no token");
-  if (typeof snapshot.digest !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(snapshot.digest)) {
+  if (snapshot.confirmation === null) return refused("registry value already has no token");
+  if (typeof snapshot.confirmation !== "string" ||
+      (!snapshot.ownerCodeUnits && !/^[A-Za-z0-9+/]{43}=$/.test(snapshot.confirmation))) {
     return refused("could not read the Windows service Environment");
   }
 
-  const updated = runRegistry(snapshot.digest);
+  const updated = runRegistry(snapshot.confirmation);
   if (updated.state === "cleared") return { attempted: true, cleared: true };
   if (["changed", "invalid", "missing", "owner-mismatch"].includes(updated.state)) {
     return refused("service Environment changed before the registry update");
@@ -743,6 +827,8 @@ function clearWindowsServiceBootstrapToken({
 
 module.exports = {
   ADMINISTRATORS_SID,
+  LOAD_IIS_MODULE,
+  LOAD_SYSTEM_MODULES,
   SYSTEM_SID,
   applyRestrictivePermissions,
   applyWindowsAcl,

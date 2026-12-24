@@ -452,8 +452,8 @@ export default function DeployAgentModal({
                       Use an empty folder owned by Administrators or SYSTEM,
                       writable only by them, with no linked paths. Install
                       machine-wide Node.js 22 or 24 from a protected location.
-                      Download all three TokenTimer {AGENT_PACKAGE_VERSION}{' '}
-                      files into that folder, then open elevated Windows
+                      Download all the TokenTimer {AGENT_PACKAGE_VERSION} files
+                      below into that folder, then open elevated Windows
                       PowerShell there.
                     </Text>
                     <WindowsPackageDownloads steps={windowsPackages} />
