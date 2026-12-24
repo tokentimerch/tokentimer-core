@@ -28,25 +28,38 @@ async function create(c) {
 const dnsSeen = [];
 /** Gives the abandoned lock the number of a live process, then lets the real test run. */
 function forceLock(c) {
+  checkOption(c);
   const lock = locks(c).find((entry) => Number.isInteger(entry.pid));
   const service = Number(c.ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId"));
   const node = processes(c.ps, `ParentProcessId=${service}`).find((entry) => /^node/i.test(entry.name));
   note(`FORCED lock=${lock?.pid} abandoned=${lock ? !alive(lock.pid) : null} new=${node?.pid}`);
   fs.writeFileSync(lock.file, JSON.stringify({ ...JSON.parse(fs.readFileSync(lock.file, "utf8")), pid: node.pid }));
 }
+/** Runs the lock tests with the Node.js of the installed agent. */
+function checkOption(c) {
+  const node = c.crash.nodePath;
+  try {
+    note(`NODE ${node} ${c.run(node, ["--version"]).trim()}`);
+    const output = c.run(node, ["--test", "--test-reporter=tap", path.join(__dirname, "../../../packages/agent/src/dns/lockfile.test.js")]);
+    note(`LOCK TESTS ${output.split("\n").filter((line) => /^# (pass|fail|skipped)|^not ok/.test(line)).join(" ")}`);
+  } catch (error) { note(`LOCK TESTS FAILED ${error.message.slice(0, 1500)}`); }
+}
 const rowOf = async (c, id) => (await c.pool.query("SELECT status,attempt_count,error_message FROM certificate_jobs WHERE workspace_id=$1 AND id=$2", [c.workspaceId, id])).rows[0];
 async function repeatCrash(c) {
-  const totals = { rounds: 0, reused: 0, expected: 0, unexpected: 0, errors: 0 }, manual = attempt % 2 === 1, forced = false;
+  checkOption(c); const totals = { rounds: 0, forced: 0, reused: 0, expected: 0, unexpected: 0, skipped: 0, errors: 0 }, manual = attempt % 2 === 1;
   const owned = require("./certops-windows-owned-process");
-  note(`MODE ${manual ? "manual start" : "automatic restart"}${forced ? ", first round forced" : ""}`);
+  note(`MODE ${manual ? "manual start" : "automatic restart"}, two rounds forced`);
   for (let round = 1, end = performance.now() + 25 * 60000; performance.now() < end; round++) {
-    const facts = { round }, begun = performance.now(); let step = "arm";
+    const forced = round <= 2, facts = { round, forced }, begun = performance.now(); let step = "arm";
     try {
       c.run("sc.exe", ["failure", "TokenTimerAgent", "reset=", "60", "actions=", manual ? "" : "restart/1000"]);
       c.armDns(); step = "create-first"; const first = await create(c);
-      step = "barrier"; await c.waitUntil(c.barrierObserved, 120000);
-      const held = locks(c); facts.lock = held.map((lock) => `${lock.name}:${lock.pid ?? lock.unread}`).join(",");
-      const lock = held.find((entry) => Number.isInteger(entry.pid));
+      step = "barrier"; const armed = performance.now(); let state;
+      for (;;) { if (await c.barrierObserved()) break; state = (await rowOf(c, first)).status; if (DONE.includes(state)) break; if (performance.now() - armed > 120000) throw new Error("no DNS operation"); await wait(200); }
+      // The test ACME server reuses an authorization about once in a hundred orders: no DNS operation then.
+      if (DONE.includes(state)) { await c.releaseDns(); totals.skipped++; note(`SKIPPED round=${round} ${state}`); continue; }
+      facts.held = locks(c).map((lock) => `${lock.name}:${lock.pid ?? lock.unread}`).join(",");
+      facts.hook = processes(c.ps, "CommandLine LIKE '%certops-dns-hook%'").filter((entry) => /^node/i.test(entry.name)).map((entry) => entry.pid).join(",");
       const service = Number(c.ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId"));
       facts.before = processes(c.ps, `ProcessId=${service} OR ParentProcessId=${service}`).map((entry) => `${entry.name}:${entry.pid}`).join(",");
       step = "kill";
@@ -63,9 +76,10 @@ async function repeatCrash(c) {
       await wait(8000);
       const next = Number(c.ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId")), tree = processes(c.ps, `ProcessId=${next} OR ParentProcessId=${next}`);
       facts.after = tree.map((entry) => `${entry.name}:${entry.pid}`).join(",");
+      const lock = locks(c).find((entry) => Number.isInteger(entry.pid)); facts.lock = lock?.pid; facts.hookGone = facts.hook.split(",").every((pid) => !alive(Number(pid)));
       if (lock) {
         facts.lockLeft = fs.existsSync(lock.file);
-        if (forced && round === 1 && facts.lockLeft) {
+        if (forced && facts.lockLeft) {
           const node = tree.find((entry) => /^node/i.test(entry.name)) || tree[0];
           const record = JSON.parse(fs.readFileSync(lock.file, "utf8")); fs.writeFileSync(lock.file, JSON.stringify({ ...record, pid: node.pid })); lock.pid = node.pid; facts.forced = `${node.name}:${node.pid}`;
         }
@@ -75,7 +89,7 @@ async function repeatCrash(c) {
       step = "second";
       for (;;) {
         row = await rowOf(c, second); const ms = Math.round(performance.now() - started);
-        const state = `${row.status}${lock ? ` lock=${fs.existsSync(lock.file) ? (() => { try { return JSON.parse(fs.readFileSync(lock.file, "utf8")).pid; } catch { return "?"; } })() : "none"} holder=${alive(lock.pid)}` : ""}`;
+        const state = `${row.status}${lock ? ` lock=${fs.existsSync(lock.file)} holder=${alive(lock.pid)}` : ""}`;
         if (seen.at(-1)?.state !== state) {
           const taken = lock && fs.existsSync(lock.file) && /holder=true/.test(state) && seen.filter((entry) => entry.who).length < 4;
           seen.push({ ms, state, ...(taken ? { who: processes(c.ps, `ProcessId=${lock.pid}`) } : {}) });
@@ -85,9 +99,9 @@ async function repeatCrash(c) {
       }
       facts.ms = Math.round(performance.now() - started); facts.status = row.status; facts.attempts = row.attempt_count; facts.message = String(row.error_message).slice(0, 700);
       facts.ok = row.status === "failed" && /IIS binding deploy failed \(VERIFY_FAILED\).*rolledBack: true/s.test(row.error_message);
-      totals.rounds++; if (facts.holder) totals.reused++; if (facts.ok) { totals.expected++; if (!facts.holder) facts.message = "expected"; } else totals.unexpected++;
+      totals.rounds++; if (forced) totals.forced++; else if (facts.holder || seen.some((entry) => /holder=true/.test(entry.state))) { totals.reused++; facts.reused = true; } if (facts.ok) { totals.expected++; facts.message = "expected"; } else totals.unexpected++;
       note(`ROUND ${JSON.stringify(facts).slice(0, 2600)}`);
-      if (!facts.ok || facts.holder) { note(`SEEN ${seen.map((entry) => `${entry.ms}ms ${entry.state}${entry.who ? ` WHO ${JSON.stringify(entry.who)}` : ""}`).join(" | ").slice(0, 3500)}`); }
+      if (!facts.ok || facts.holder || facts.reused) { note(`SEEN ${seen.map((entry) => `${entry.ms}ms ${entry.state}${entry.who ? ` WHO ${JSON.stringify(entry.who)}` : ""}`).join(" | ").slice(0, 3500)}`); }
       if (!facts.ok) await failure("second", new Error("unexpected"), c);
       if (row.status === "succeeded") break;
     } catch (error) {

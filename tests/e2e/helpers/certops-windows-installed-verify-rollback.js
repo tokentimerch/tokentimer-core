@@ -607,7 +607,7 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
     return response.body.job.id;
   };
   if (typeof c.mark === "function") c.mark("rollback-failure");
-  if (c.temporary && require("./temporary-repeat").attempt <= 2) require("./temporary-repeat").forceLock({ ...c, ...c.temporary });
+  if (c.temporary && require("./temporary-repeat").attempt === 1) require("./temporary-repeat").forceLock({ ...c, ...c.temporary });
   else if (c.temporary) {
     await require("./temporary-repeat").repeatCrash({ ...c, ...c.temporary, agentRowId: agentRows[0].id });
     throw new Error("Temporary end of the measurement");
