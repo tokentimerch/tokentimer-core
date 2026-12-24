@@ -46,7 +46,7 @@ jobs:
     timeout-minutes: 68
     strategy:
       fail-fast: false
-      max-parallel: 12
+      max-parallel: 16
       matrix:
         attempt: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         windows_server: ${{ fromJSON(inputs.windows_server == 'all' && '["windows-2022","windows-2025"]' || format('["{0}"]', inputs.windows_server)) }}
@@ -149,7 +149,7 @@ jobs:
           $launchDir = Join-Path $env:RUNNER_TEMP $taskName
           New-Item -ItemType Directory -Path $launchDir | Out-Null
           $environment = [ordered]@{}
-          foreach ($name in @('NODE_ENV','CERTOPS_ENABLED','CERTOPS_PROTOCOL_DISPOSABLE_STACK','CERTOPS_WINDOWS_KEY_PROFILE','CERTOPS_WINDOWS_PACKAGE','CERTOPS_WINDOWS_BUNDLE_INPUTS','CERTOPS_WINDOWS_DISPOSABLE_HOST','CERTOPS_WINDOWS_HISTORICAL_PACKAGE','CERTOPS_WER_EXPERIMENTAL_PROBE','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_TEMP','DB_HOST','DB_PORT','DB_USER','DB_PASSWORD','DB_NAME','CERTOPS_WINDOWS_BASH','CERTOPS_WINDOWS_ACMESH','GITHUB_SHA','PATH')) {
+          foreach ($name in @('NODE_ENV','CERTOPS_ENABLED','CERTOPS_PROTOCOL_DISPOSABLE_STACK','CERTOPS_WINDOWS_KEY_PROFILE','CERTOPS_WINDOWS_PACKAGE','TEMPORARY_ATTEMPT','CERTOPS_WINDOWS_BUNDLE_INPUTS','CERTOPS_WINDOWS_DISPOSABLE_HOST','CERTOPS_WINDOWS_HISTORICAL_PACKAGE','CERTOPS_WER_EXPERIMENTAL_PROBE','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_TEMP','DB_HOST','DB_PORT','DB_USER','DB_PASSWORD','DB_NAME','CERTOPS_WINDOWS_BASH','CERTOPS_WINDOWS_ACMESH','GITHUB_SHA','PATH')) {
             $environment[$name] = [Environment]::GetEnvironmentVariable($name)
           }
           $environment['GIT_CONFIG_COUNT'] = '1'
