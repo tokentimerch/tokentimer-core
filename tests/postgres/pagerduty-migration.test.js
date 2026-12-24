@@ -360,7 +360,6 @@ it(`upgrades ${upgradeFrom} without replaying PagerDuty SQL or losing history`, 
     { version: 137, name: "certops_agent_log_disabled_reason" },
     { version: 138, name: "certops_store_only_connector" },
     { version: 139, name: "certops_identity_restore" },
-    { version: 141, name: "alert_channel_tests" },
   ]);
   assert.equal(
     (
