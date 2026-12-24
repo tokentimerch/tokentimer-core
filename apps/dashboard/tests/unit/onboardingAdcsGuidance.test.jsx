@@ -294,9 +294,9 @@ describe('agent step for AD CS', () => {
         name: 'Install command (run as administrator) (command)',
       })
       .querySelector('pre');
-    expect(dryRun).toHaveTextContent(/\.\\scripts\\install-agent\.ps1/);
+    expect(dryRun).toHaveTextContent(/\\package\\scripts\\install-agent\.ps1/);
     expect(dryRun).toHaveTextContent('--dry-run');
-    expect(install).toHaveTextContent(/\.\\scripts\\install-agent\.ps1/);
+    expect(install).toHaveTextContent(/\\package\\scripts\\install-agent\.ps1/);
     expect(install).not.toHaveTextContent('--dry-run');
   });
 });

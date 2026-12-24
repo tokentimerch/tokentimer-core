@@ -730,6 +730,7 @@ docs/certops/agent/install-windows.md#worked-rollout-for-500-windows-agents
 docs/certops/agent/linux/installer.md#installer-flags
 docs/certops/agent/linux/installer.md#linux-installer-options
 docs/certops/agent/linux/installer.md#manual-installation
+docs/certops/agent/linux/installer.md#memory-limit
 docs/certops/agent/linux/installer.md#os-trust-store
 docs/certops/agent/linux/installer.md#private-api-ca
 docs/certops/agent/linux/installer.md#run-from-a-source-checkout
@@ -803,8 +804,11 @@ docs/certops/agent/windows/setup.md#private-api-ca
 docs/certops/agent/windows/setup.md#windows-agent-requirements-and-configuration
 docs/certops/agent/windows/verify-archive.md#check-a-package-with-bundled-nodejs
 docs/certops/agent/windows/verify-archive.md#check-a-signed-package
+docs/certops/agent/windows/verify-archive.md#check-the-package
 docs/certops/agent/windows/verify-archive.md#check-versions-0210-to-0230
+docs/certops/agent/windows/verify-archive.md#check-without-internet-access
 docs/certops/agent/windows/verify-archive.md#extract-into-a-protected-directory
+docs/certops/agent/windows/verify-archive.md#if-windows-asks-or-refuses
 docs/certops/agent/windows/verify-archive.md#install-manually
 docs/certops/agent/windows/verify-archive.md#offline-checks-and-refusals
 docs/certops/agent/windows/verify-archive.md#verify-the-windows-agent-archive

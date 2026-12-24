@@ -7,6 +7,8 @@
 
 const childProcess = require("node:child_process");
 
+const KILLED_OUTSIDE = "the command was killed (SIGKILL) before it finished, usually because the agent service reached its memory limit; see the agent journal";
+
 /**
  * acme.sh 3.1.2 leaves its home folder unquoted in the curl command it builds, so a
  * space in that path (as in "C:\Program Files") breaks every request. Start it in
@@ -108,7 +110,11 @@ function execWithoutShell(execFileImpl, requestedArgv, timeoutMs, requestedEnv, 
         child.once("error", error => finish(error));
         child.once("close", (code, killedSignal) => {
           const error = code === 0 ? null : Object.assign(new Error("ACME command exited unsuccessfully"), {code, signal: killedSignal});
-          finish(error, Buffer.concat(stdout).toString("utf8"), Buffer.concat(stderr).toString("utf8"));
+          // Callers report only the exit code and this output, and a client the
+          // kernel kills for memory leaves neither.
+          const killed = killedSignal === "SIGKILL" && !stoppedError ? KILLED_OUTSIDE : "";
+          const diagnostic = [killed, Buffer.concat(stderr).toString("utf8")].filter(Boolean).join("\n");
+          finish(error, Buffer.concat(stdout).toString("utf8"), diagnostic);
         });
       } else {
         child = execFileImpl(argv[0], argv.slice(1), {
