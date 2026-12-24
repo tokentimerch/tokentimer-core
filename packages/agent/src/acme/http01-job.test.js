@@ -253,8 +253,14 @@ describe("HTTP-01 renewal on a Linux host", { skip: LINUX_SKIP }, () => {
 
   it("checks the real directory before generating a key", async () => {
     fs.chmodSync(challengeDir, 0o777);
-    const { outcome, calls } = await run({ job: { keyRotation: true } });
+    const { outcome, evidence, calls } = await run({ job: { keyRotation: true } });
+    assert.equal(outcome.status, "failed");
     assert.match(outcome.errorMessage, /HTTP01_WEBROOT_WORLD_WRITABLE/);
+    // The control plane retries an automatic renewal only with this proof.
+    const [{ eventType, metadata }] = evidence;
+    assert.equal(eventType, "validation.failed");
+    assert.deepEqual(Object.fromEntries(metadata.map(({ name, value }) => [name, value])),
+      { step: "acme", clientStarted: false, code: "HTTP01_WEBROOT_WORLD_WRITABLE" });
     assert.equal(calls.length, 0);
     assert.deepEqual(fs.readdirSync(path.join(root, "state/keys")), [`${CERTIFICATE_ID}.key.pem`]);
   });

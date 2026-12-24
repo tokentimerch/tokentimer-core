@@ -27,7 +27,7 @@
  * `retrieve(requestId)`, which resolves to the same vocabulary.
  */
 
-const { createAcmeIssuer } = require("./acme");
+const { createAcmeIssuer, webrootRefusal } = require("./acme");
 const { createAdcsIssuer } = require("./adcs");
 const adcsEnrollment = require("./adcs-enrollment");
 const { validateIssuedCertificate } = require("./issued-certificate-validation");
@@ -124,6 +124,7 @@ module.exports = {
   resolveJobIssuerKind,
   assertIssuanceOutcome,
   createAcmeIssuer,
+  webrootRefusal,
   createAdcsIssuer,
   validateIssuedCertificate,
   resolveAdcsChainHelperPath,

@@ -73,7 +73,11 @@ function readStagedCertificateChain(paths) {
   return { error: errors.join("; ") };
 }
 
-/** Maps an HTTP-01 problem found before Certbot ran onto an issuer outcome. */
+/**
+ * Maps an HTTP-01 problem found before Certbot ran onto an issuer outcome.
+ * `clientStarted: false` proves that no order exists, so the control plane may
+ * retry an automatic renewal.
+ */
 function webrootRefusal({ code, detail, rejectionReason }, jobId) {
   if (rejectionReason) return { outcome: "refused", rejectionReason, detail };
   return {
@@ -84,7 +88,11 @@ function webrootRefusal({ code, detail, rejectionReason }, jobId) {
         eventType: "validation.failed",
         observedAt: new Date().toISOString(),
         summary: `ACME HTTP-01 check failed for job ${jobId} before contacting the CA.`,
-        metadata: [{ name: "step", value: "acme" }, { name: "code", value: code }],
+        metadata: [
+          { name: "step", value: "acme" },
+          { name: "clientStarted", value: false },
+          { name: "code", value: code },
+        ],
       }),
     ],
   };
@@ -224,4 +232,4 @@ function createAcmeIssuer({
   return Object.freeze({ kind: "acme", step: "acme", submit });
 }
 
-module.exports = { createAcmeIssuer };
+module.exports = { createAcmeIssuer, webrootRefusal };

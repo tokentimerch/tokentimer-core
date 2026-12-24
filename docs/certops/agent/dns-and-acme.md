@@ -69,7 +69,7 @@ The job error starts with one of these codes. A failed run leaves the installed 
 | `HTTP01_CLIENT_BUSY` | Another Certbot run is active on this agent | Wait for it to finish |
 | `HTTP01_WEBROOT_*` | The agent cannot use the directory | Follow the message, then re-run the installer with `--acme-webroot` if access is missing |
 
-Start the renewal again yourself after fixing the cause. TokenTimer does not retry a failed ACME renewal for the same expiry date.
+After you fix the cause, TokenTimer [retries an automatic renewal](operations.md#recover-a-failed-job) by itself. Start the renewal again yourself if the job was rejected: `HTTP01_DOMAIN_NOT_ALLOWED`, `HTTP01_WEBROOT_NOT_ALLOWED` and `HTTP01_WEBROOT_OVERLAP`.
 
 ### Change the check of an existing certificate
 
