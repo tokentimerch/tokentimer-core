@@ -6,7 +6,7 @@ name: Dashboard accessibility
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, test/024-1168]
     paths:
       - "apps/api/**"
       - "apps/dashboard/**"
