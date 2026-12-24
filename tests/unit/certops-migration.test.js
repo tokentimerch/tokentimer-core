@@ -17,6 +17,22 @@ const soloVersions = soloApproval ? [134] : [];
 const companionVersions = [130, 131, 132, 133, 134, 135].filter((version) => !soloVersions.includes(version));
 const unappliedVersions = [...companionVersions, 140];
 
+it("registers every reserved migration and every SQL file after 129", () => {
+  // Two migrations merged into one object keep only the last one, without an error.
+  const { reservations } = require("../../apps/api/migrations/migration-reservations.cjs");
+  const registered = new Map(migrations.map(({ version, name }) => [version, name]));
+  for (const [version, name] of Object.entries(reservations)) {
+    assert.equal(registered.get(Number(version)), name, `migration ${version} is reserved but not registered`);
+  }
+  // Some earlier files have another number than their migration.
+  const directory = path.join(__dirname, "../../apps/api/migrations");
+  for (const file of fs.readdirSync(directory).filter((entry) => entry.endsWith(".sql") && Number.parseInt(entry, 10) > 129)) {
+    const sql = fs.readFileSync(path.join(directory, file), "utf8");
+    const migration = migrations.find(({ version }) => version === Number.parseInt(file, 10));
+    assert.equal(migration?.sql, sql, `${file} is not registered`);
+  }
+});
+
 it("preserves the Store-only provider preview through its receipt deadline", () => {
   const { composeMigrations } = require("../../apps/api/migrations/compose-migrations");
   const names = new Map(migrations.map(({ version, name }) => [version, name]));
